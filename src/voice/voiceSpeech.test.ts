@@ -55,6 +55,22 @@ class FakeSynthesis implements SpeechSynthesisLike {
   }
 }
 
+/**
+ * A synthesis that reports the live flags the real platform
+ * exposes, including the paused state iOS can leave the engine in
+ * after a cancel.
+ */
+class PausableSynthesis extends FakeSynthesis {
+  speaking = false;
+  pending = false;
+  paused = false;
+  resumeCalls = 0;
+  resume(): void {
+    this.resumeCalls += 1;
+    this.paused = false;
+  }
+}
+
 class FakeStorage implements VoiceStorageLike {
   private readonly data = new Map<string, string>();
   getItem(key: string): string | null {
@@ -149,6 +165,14 @@ describe('VoiceSpeechController', () => {
     expect(voices[0]).toMatchObject({ gender: 'female', localService: true });
     expect(voices[1]).toMatchObject({ gender: 'female', localService: false });
     expect(voices[2]).toMatchObject({ gender: 'male', localService: false });
+  });
+
+  it('lists each device voice once even when getVoices repeats it', () => {
+    // iOS hands the same voice back more than once; the settings
+    // list keys options by voiceURI, so repeats must collapse.
+    const { controller } = makeController([KYOKO, KYOKO, ICHIRO, GOOGLE_JA, ENGLISH]);
+    const voices = controller.listJapaneseVoices();
+    expect(voices.map((voice) => voice.voiceURI)).toEqual(['kyoko-uri', 'google-ja-uri', 'ichiro-uri']);
   });
 
   it('speaks sentence by sentence with the selected voice and stored rate', () => {
@@ -273,6 +297,82 @@ describe('VoiceSpeechController', () => {
     const { controller } = makeController();
     expect(controller.speak('msg-1', '```\ncode only\n```')).toBe(false);
     expect(controller.getActiveId()).toBeNull();
+  });
+});
+
+function makePausableController(voices: SpeechVoiceLike[] = [KYOKO, ICHIRO, GOOGLE_JA, ENGLISH]) {
+  const synthesis = new PausableSynthesis(voices);
+  const controller = new VoiceSpeechController({
+    synthesis: () => synthesis,
+    createUtterance: (text) => new FakeUtterance(text),
+    storage: () => new FakeStorage(),
+  });
+  return { controller, synthesis };
+}
+
+describe('VoiceSpeechController idle-cancel and pause care (iOS)', () => {
+  it('resumes a paused engine before speaking', () => {
+    const { controller, synthesis } = makePausableController();
+    synthesis.paused = true;
+    expect(controller.speak('msg-1', 'こんにちは。')).toBe(true);
+    expect(synthesis.resumeCalls).toBe(1);
+    expect(synthesis.paused).toBe(false);
+    expect(synthesis.spoken).toHaveLength(1);
+  });
+
+  it('resumes a paused engine before a settings preview', () => {
+    const { controller, synthesis } = makePausableController();
+    synthesis.paused = true;
+    expect(controller.preview('kyoko-uri')).toBe(true);
+    expect(synthesis.resumeCalls).toBe(1);
+    expect(synthesis.spoken).toHaveLength(1);
+  });
+
+  it('does not resume an engine that is not paused', () => {
+    const { controller, synthesis } = makePausableController();
+    expect(controller.speak('msg-1', 'こんにちは。')).toBe(true);
+    expect(synthesis.resumeCalls).toBe(0);
+  });
+
+  it('never cancels an idle engine when starting playback or stopping', () => {
+    const { controller, synthesis } = makePausableController();
+    // The reported iPad failure: a fresh preview/read-aloud opened
+    // with a cancel against the idle engine and the utterance that
+    // followed was silently dropped.
+    expect(controller.speak('msg-1', 'こんにちは。')).toBe(true);
+    expect(synthesis.cancelCalls).toBe(0);
+    synthesis.spoken[0]?.onend?.();
+    expect(controller.getActiveId()).toBeNull();
+    // An explicit stop on the now-idle engine cancels nothing either.
+    controller.stop();
+    expect(synthesis.cancelCalls).toBe(0);
+    expect(controller.preview('kyoko-uri')).toBe(true);
+    expect(synthesis.cancelCalls).toBe(0);
+  });
+
+  it('still cancels to replace a playback in progress, and on stop during playback', () => {
+    const { controller, synthesis } = makePausableController();
+    controller.speak('msg-1', '前のです。');
+    expect(synthesis.cancelCalls).toBe(0);
+    controller.speak('msg-2', '次です。');
+    expect(synthesis.cancelCalls).toBe(1);
+    expect(controller.getActiveId()).toBe('msg-2');
+    expect(synthesis.spoken.at(-1)?.text).toBe('次です。');
+    controller.stop();
+    expect(synthesis.cancelCalls).toBe(2);
+    expect(controller.getActiveId()).toBeNull();
+  });
+
+  it('resumes after cancelling a replaced playback when the cancel left the engine paused', () => {
+    const { controller, synthesis } = makePausableController();
+    controller.speak('msg-1', '前のです。');
+    // iOS shape: the cancel that replaces a playback can leave the
+    // engine paused; the replacement must resume before speaking.
+    synthesis.paused = true;
+    controller.speak('msg-2', '次です。');
+    expect(synthesis.cancelCalls).toBe(1);
+    expect(synthesis.resumeCalls).toBe(1);
+    expect(synthesis.spoken.at(-1)?.text).toBe('次です。');
   });
 });
 

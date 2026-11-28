@@ -66,11 +66,19 @@ export interface SpeechSynthesisLike {
   speak(utterance: SpeechUtteranceLike): void;
   cancel(): void;
   getVoices(): SpeechVoiceLike[];
-  /** Live playback flags (the real SpeechSynthesis exposes both).
-   * Optional in the shape: the settle assurance below reads them
-   * only when the platform actually reports booleans. */
+  /** Live playback flags (the real SpeechSynthesis exposes all
+   * three). Optional in the shape: the settle assurance below and
+   * the cancel gate read them only when the platform actually
+   * reports booleans. */
   speaking?: boolean;
   pending?: boolean;
+  /** Pause flag and its release. iOS can leave the engine paused
+   * (notably after a cancel); while paused, speak() accepts
+   * utterances that then never play, with no error reported. The
+   * controller resumes a paused engine before speaking. Optional:
+   * platforms and fakes that never pause simply omit both. */
+  paused?: boolean;
+  resume?: () => void;
   addEventListener?(type: 'voiceschanged', listener: () => void): void;
   removeEventListener?(type: 'voiceschanged', listener: () => void): void;
 }
@@ -451,7 +459,7 @@ export class VoiceSpeechController {
     } catch {
       return [];
     }
-    return voices
+    const options = voices
       .filter((voice) => voice.lang.toLowerCase().replace('_', '-').startsWith('ja'))
       .map((voice) => ({
         voiceURI: voice.voiceURI,
@@ -461,6 +469,17 @@ export class VoiceSpeechController {
         gender: voiceGenderFromName(voice.name),
       }))
       .sort((a, b) => Number(b.localService) - Number(a.localService) || a.name.localeCompare(b.name));
+    // iOS returns some voices more than once from getVoices()
+    // (observed in production 2026-11-29: the same "Kyoko" entry
+    // listed twice in settings). voiceURI is the identity the
+    // settings UI keys and selects by, so collapse repeats to the
+    // best-ordered copy instead of rendering duplicates.
+    const seen = new Set<string>();
+    return options.filter((voice) => {
+      if (seen.has(voice.voiceURI)) return false;
+      seen.add(voice.voiceURI);
+      return true;
+    });
   }
 
   private findVoice(voiceURI: string): SpeechVoiceLike | null {
@@ -539,6 +558,50 @@ export class VoiceSpeechController {
   // -- Playback ---------------------------------------------------------
 
   /**
+   * Whether anything is playing or queued, as far as can be told:
+   * this controller's own bookkeeping (it is the app's only speaker,
+   * so a playback it started and has not settled is real activity)
+   * or the platform's live flags when it reports them.
+   */
+  private synthesisBusy(synthesis: SpeechSynthesisLike): boolean {
+    if (this.activeId !== null || this.pendingUtterances > 0) return true;
+    return synthesis.speaking === true || synthesis.pending === true;
+  }
+
+  /**
+   * Cancels synthesis playback, but only when something is actually
+   * playing or queued. An idle cancel is not harmless everywhere:
+   * on iOS a cancel() issued against an idle engine immediately
+   * before speak() silently drops the utterance that follows — the
+   * failure behind "no voice at all on iPad" (2026-11-29), where
+   * speak() and preview() both opened with an unconditional cancel.
+   * Skipping the idle cancel changes nothing where cancel is a true
+   * no-op on an idle engine (Android, desktop).
+   */
+  private cancelSynthesisIfBusy(synthesis: SpeechSynthesisLike | null): void {
+    if (!synthesis || !this.synthesisBusy(synthesis)) return;
+    try {
+      synthesis.cancel();
+    } catch { /* a failing cancel must not break the caller */ }
+  }
+
+  /**
+   * Releases a paused synthesis engine before speaking. iOS can
+   * leave the engine paused (notably after a cancel); while paused,
+   * speak() accepts utterances that never play and reports no
+   * error. resume() is only called when the platform reports the
+   * paused state, and is a no-op on engines that are not paused,
+   * so this is safe on every platform.
+   */
+  private resumeSynthesis(synthesis: SpeechSynthesisLike): void {
+    try {
+      if (synthesis.paused === true && typeof synthesis.resume === 'function') {
+        synthesis.resume();
+      }
+    } catch { /* best-effort: the speak attempt proceeds regardless */ }
+  }
+
+  /**
    * Reads `rawText` aloud under playback id `id` (the message id for
    * answers). Any current playback is replaced. Returns false when
    * speech is unavailable or the text has nothing speakable. The
@@ -551,6 +614,7 @@ export class VoiceSpeechController {
     const sentences = splitSpeechSentences(toSpeechText(rawText));
     if (sentences.length === 0) return false;
     this.stop();
+    this.resumeSynthesis(synthesis);
     const session = ++this.session;
     const voice = this.resolveVoice();
     const rate = style?.rate !== undefined && Number.isFinite(style.rate)
@@ -589,6 +653,7 @@ export class VoiceSpeechController {
     const voice = this.findVoice(voiceURI);
     if (!voice) return false;
     this.stop();
+    this.resumeSynthesis(synthesis);
     const session = ++this.session;
     this.pendingUtterances = 1;
     this.setActiveId(VOICE_PREVIEW_PLAYBACK_ID);
@@ -610,15 +675,15 @@ export class VoiceSpeechController {
     return true;
   }
 
-  /** Stops playback immediately and clears the queue. */
+  /** Stops playback immediately and clears the queue. The cancel is
+   * issued before the bookkeeping is cleared, and only when a
+   * playback is actually in flight (see cancelSynthesisIfBusy). */
   stop(): void {
+    this.cancelSynthesisIfBusy(this.synthesis());
     this.session += 1;
     this.pendingUtterances = 0;
     this.clearSettleAssurance();
     this.setActiveId(null);
-    try {
-      this.synthesis()?.cancel();
-    } catch { /* a failing cancel must not break the caller */ }
   }
 
   // -- Settle assurance -------------------------------------------------
@@ -679,16 +744,16 @@ export class VoiceSpeechController {
 
   private forceSettle(session: number, cancelSynthesis: boolean): void {
     if (session !== this.session) return;
+    // Cancel while the bookkeeping still shows this playback in
+    // flight (the gate in cancelSynthesisIfBusy reads it); the
+    // watchdog path passes a wedged playback here precisely so it
+    // gets cancelled.
+    if (cancelSynthesis) this.cancelSynthesisIfBusy(this.synthesis());
     // Invalidate first: any utterance event that still arrives for
     // this playback is stale from here on.
     this.session += 1;
     this.pendingUtterances = 0;
     this.clearSettleAssurance();
-    if (cancelSynthesis) {
-      try {
-        this.synthesis()?.cancel();
-      } catch { /* a failing cancel must not break the settle */ }
-    }
     this.setActiveId(null);
   }
 
