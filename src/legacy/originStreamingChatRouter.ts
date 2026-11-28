@@ -86,6 +86,7 @@ import {
 } from "./originChatValidation.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
+import { detectOriginEntityAttributeQuestion, resolveOriginEntityGateMode } from "../search/originEntityGate.js";
 
 export interface OriginStreamingChatRouterOptions {
   env?: NodeJS.ProcessEnv;
@@ -179,6 +180,19 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // the same delegation discipline as the research route.
       || (parseOriginDeterministicDateArithmeticQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
       || (requiresGroundedResearch(lastUserMessage, env) && !deckRequestText && !refinementOfPreviousAnswer)
+      // Entity gate (fabrication countermeasure, 2026-11-29): an
+      // existence-presupposing attribute question (a named person's
+      // biography, a named company's outline) delegates to the
+      // non-streaming router, whose entity gate resolves the entity
+      // against keyless primary sources before any generation — the
+      // same delegation discipline as the research route. Detection
+      // here is the gate module's synchronous pattern match only;
+      // the existence resolution itself runs in the blocking router.
+      // Shadow mode does not delegate (routing stays byte-identical;
+      // the blocking router's shadow logging covers the questions
+      // that reach it), and the switch's off value disables the
+      // clause entirely.
+      || (resolveOriginEntityGateMode(env) === "enforce" && detectOriginEntityAttributeQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
       || screenResult.outcome === "blocked") {
       return next();
     }
