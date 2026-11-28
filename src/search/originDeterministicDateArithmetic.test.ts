@@ -136,6 +136,27 @@ describe("deterministic date arithmetic answers", () => {
     expect(answer("How many days until December 25, 2026?"))
       .toBe("There are 27 days from today until December 25, 2026.");
   });
+
+  it("Q11-01 regression pin: at 2026-11-28T16:30Z the JST base is Nov 29, so relative shapes move one day past the UTC reading", () => {
+    // Same instant as the weekday failure: UTC 2026-11-28 (Saturday),
+    // Asia/Tokyo already 2026-11-29 (Sunday). Arithmetic and weekday
+    // answers share the one JST "today", so both must be computed
+    // from Nov 29 — the injected instant decides, under any TZ.
+    const productionInstant = Date.parse("2026-11-28T16:30:00.000Z");
+    const answerAt = (question: string) => {
+      const parsed = parseOriginDeterministicDateArithmeticQuestion(question);
+      if (!parsed) throw new Error(`not parsed: ${question}`);
+      return buildOriginDeterministicDateArithmeticAnswer(parsed, productionInstant);
+    };
+    expect(answerAt("今日から45日後は何日ですか？"))
+      .toBe("今日から45日後は2027年1月13日（水曜日）です。");
+    expect(answerAt("45日後は何日ですか？"))
+      .toBe("今日から45日後は2027年1月13日（水曜日）です。");
+    expect(answerAt("2026年12月25日まであと何日ですか？"))
+      .toBe("今日から2026年12月25日まではあと26日です。");
+    expect(answerAt("What date is 45 days from today?"))
+      .toBe("45 days after today is Wednesday, January 13, 2027.");
+  });
 });
 
 describe("routing classification for date arithmetic", () => {

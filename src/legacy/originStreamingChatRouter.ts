@@ -85,6 +85,7 @@ import {
   validateOriginChatMessages,
 } from "./originChatValidation.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
+import { parseOriginDeterministicDateQuestion } from "../search/originDeterministicDateAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
 import { detectOriginEntityAttributeQuestion, resolveOriginEntityGateMode } from "../search/originEntityGate.js";
 
@@ -179,6 +180,16 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // stream serves SSE requests), never by this router's model —
       // the same delegation discipline as the research route.
       || (parseOriginDeterministicDateArithmeticQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
+      // Plain date / weekday questions (「今日は何曜日？」) delegate
+      // the same way (Q11-01, 2026-11-29 post-deploy inspection):
+      // this was the one deterministic date family missing from the
+      // delegation list, so the streamed model path answered it
+      // itself — and, deriving "today" from the runtime's own clock
+      // sense (UTC on Vercel) instead of the Asia/Tokyo civil date,
+      // answered for the previous day while the arithmetic shapes
+      // beside it delegated and answered in JST. "Today" must not
+      // depend on which route a question happens to land on.
+      || (parseOriginDeterministicDateQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
       || (requiresGroundedResearch(lastUserMessage, env) && !deckRequestText && !refinementOfPreviousAnswer)
       // Entity gate (fabrication countermeasure, 2026-11-29): an
       // existence-presupposing attribute question (a named person's

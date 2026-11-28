@@ -15,8 +15,17 @@
 // dates are legitimate and stay as they are.
 //
 // Everything here is pure and deterministic: all functions take the
-// current time as an argument, and JST is a fixed UTC+9 offset (Japan has
-// no daylight saving), so tests can pin exact outputs.
+// current time as an argument, and "today" is read from the single
+// shared civil-date helper (OriginDateWeekdayVerification's
+// originJstCivilDate — Asia/Tokyo, a fixed UTC+9 offset with no
+// daylight saving), so tests can pin exact outputs and the anchor
+// can never disagree with the deterministic date routes about the
+// base date or its weekday (Q11-01 unification, 2026-11-29).
+
+import {
+  originJstCivilDate,
+  originWeekdayOfCivilDate,
+} from "./OriginDateWeekdayVerification.js";
 
 export interface OriginBusinessCalendarMonth {
   /** 1 = next month, 2 = the month after, 3 = three months ahead. */
@@ -57,7 +66,6 @@ export interface OriginBusinessCalendarAnchor {
   };
 }
 
-const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const WEEKDAY_JA = ["日", "月", "火", "水", "木", "金", "土"] as const;
 
 function pad2(value: number): string {
@@ -86,13 +94,15 @@ function addMonths(year: number, month: number, offset: number): { year: number;
 }
 
 export function computeOriginBusinessCalendarAnchor(now: Date): OriginBusinessCalendarAnchor {
-  // Shift into the JST frame and read the fields as UTC: with a fixed
-  // +9h offset this yields exactly the JST calendar date and weekday.
-  const jst = new Date(now.getTime() + JST_OFFSET_MS);
-  const year = jst.getUTCFullYear();
-  const month = jst.getUTCMonth() + 1;
-  const day = jst.getUTCDate();
-  const weekday = jst.getUTCDay(); // 0 = Sunday
+  // The base date and its weekday come from the shared civil-date
+  // helper (Asia/Tokyo), not from a private offset shift, so this
+  // anchor's "today" is the same value the deterministic date and
+  // date-arithmetic routes compute (Q11-01 unification, 2026-11-29).
+  const today = originJstCivilDate(now.getTime());
+  const year = today.year;
+  const month = today.month;
+  const day = today.day;
+  const weekday = originWeekdayOfCivilDate(today); // 0 = Sunday
 
   // Monday-start week containing the base date.
   const daysSinceMonday = (weekday + 6) % 7;

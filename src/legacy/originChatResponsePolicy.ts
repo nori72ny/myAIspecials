@@ -11,6 +11,10 @@ import {
   type OriginResolvedWorkPlan,
 } from "../lib/orchestration/OriginServiceRegistry.js";
 import { originRequirementClarificationInstruction } from "../lib/orchestration/OriginRequirementClarifier.js";
+import {
+  originJstCivilDate,
+  originWeekdayOfCivilDate,
+} from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { classifyOriginSearchQuestion, detectOriginHighRiskCategory } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
@@ -776,24 +780,33 @@ export function requiresOriginCurrentInformation(message: string): boolean {
  * whose point is unknown as current. Appended by both chat routers to the
  * full (routes 1-2) instruction; the route-3 compact instruction is a
  * fixed budget contract and is deliberately left untouched.
+ *
+ * Q11-01 unification (2026-11-29): the date AND its weekday are both
+ * derived here from the single shared civil-date helper
+ * (originJstCivilDate / originWeekdayOfCivilDate — the same arithmetic
+ * the deterministic date and date-arithmetic routes answer from), so
+ * every route's "today" is one value computed one way. The line used
+ * to name only the year/month/day, leaving the weekday for the model
+ * to derive; on the streamed route the model instead anchored on the
+ * runtime's own UTC date and answered 「今日は何曜日？」 for the
+ * previous day, while the deterministic arithmetic route beside it
+ * answered in Asia/Tokyo. Naming the weekday removes that second,
+ * route-dependent "today" entirely.
  */
+const ORIGIN_CURRENT_DATE_WEEKDAY_JA = ["日", "月", "火", "水", "木", "金", "土"] as const;
+const ORIGIN_CURRENT_DATE_WEEKDAY_EN = [
+  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+] as const;
+
 export function originCurrentDateInstruction(nowMs: number, language: "ja" | "en"): string {
-  const parts = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-  }).formatToParts(new Date(nowMs));
-  const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
-  const year = part("year");
-  const month = part("month");
-  const day = part("day");
-  const iso = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
-  const jaDate = `${year}年${Number(month)}月${Number(day)}日`;
+  const today = originJstCivilDate(nowMs);
+  const weekday = originWeekdayOfCivilDate(today);
+  const iso = `${today.year}-${String(today.month).padStart(2, "0")}-${String(today.day).padStart(2, "0")}`;
+  const jaDate = `${today.year}年${today.month}月${today.day}日`;
   if (language === "en") {
-    return `Current date (Asia/Tokyo): ${iso}. Judge every "current", "latest", or "recent" wording against this date, never against the cutoff of your training data. When your answer relies on current information, state the as-of point of the value in the form "(as of ${iso})", taken from its source or effective date; if that point is unknown, say so instead of presenting the value as current.`;
+    return `Current date (Asia/Tokyo): ${iso} (${ORIGIN_CURRENT_DATE_WEEKDAY_EN[weekday]}). Judge every "current", "latest", or "recent" wording against this date, never against the cutoff of your training data. When your answer relies on current information, state the as-of point of the value in the form "(as of ${iso})", taken from its source or effective date; if that point is unknown, say so instead of presenting the value as current.`;
   }
-  return `現在の日付（Asia/Tokyo）は${jaDate}（${iso}）です。「現在」「最新」「直近」といった表現は、学習データの時期ではなく、この日付を基準に判断してください。現在の情報に基づく値を述べる場合は、その値の時点を出典または適用日から取り、「（${jaDate}時点）」の形式で明示してください。その時点が分からない場合は、現在の値として断定せず、その旨を述べてください。`;
+  return `現在の日付（Asia/Tokyo）は${jaDate}（${ORIGIN_CURRENT_DATE_WEEKDAY_JA[weekday]}曜日）（${iso}）です。「現在」「最新」「直近」といった表現は、学習データの時期ではなく、この日付を基準に判断してください。現在の情報に基づく値を述べる場合は、その値の時点を出典または適用日から取り、「（${jaDate}時点）」の形式で明示してください。その時点が分からない場合は、現在の値として断定せず、その旨を述べてください。`;
 }
 
 /* ------------------------------------------------------------------ */

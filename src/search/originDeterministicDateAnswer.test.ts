@@ -114,6 +114,18 @@ describe("buildOriginDeterministicDateAnswer — §6 verification set, clock fix
     expect(answerFor("今日は何曜日ですか？", utcEvening)).toBe("今日は2026年11月27日（金曜日）です。");
   });
 
+  it("Q11-01 regression pin: the production instant 2026-11-28T16:30Z is Sunday Nov 29 in Tokyo, not Saturday Nov 28 (UTC)", () => {
+    // The exact shape of the production failure: UTC still on
+    // 2026-11-28 (Saturday) while Asia/Tokyo is already 2026-11-29
+    // 01:30 (Sunday). The injected instant — not the test process's
+    // timezone — decides the answer, so this pins under any TZ.
+    const productionInstant = Date.parse("2026-11-28T16:30:00.000Z");
+    expect(answerFor("今日は何曜日ですか？", productionInstant)).toBe("今日は2026年11月29日（日曜日）です。");
+    expect(answerFor("今日は何月何日ですか？", productionInstant)).toBe("今日は2026年11月29日（日曜日）です。");
+    expect(answerFor("What day of the week is it today?", productionInstant)).toBe("Today is Sunday, November 29, 2026.");
+    expect(answerFor("What date is today?", productionInstant)).toBe("Today is Sunday, November 29, 2026.");
+  });
+
   it("English answers", () => {
     expect(answerFor("What day of the week is it today?")).toBe("Today is Thursday, November 26, 2026.");
     expect(answerFor("What day is December 25, 2026?")).toBe("December 25, 2026 is a Friday.");

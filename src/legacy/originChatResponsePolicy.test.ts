@@ -237,6 +237,18 @@ describe("originCurrentDateInstruction (S-PR-1)", () => {
     expect(instruction).toContain("2026-11-14");
     expect(instruction).toContain("(as of 2026-11-14)");
   });
+
+  it("names the weekday from the same JST civil date (Q11-01: the model never derives 'today' itself)", () => {
+    // The production failure instant: UTC is still Saturday
+    // 2026-11-28 while Asia/Tokyo is already Sunday 2026-11-29.
+    const ja = originCurrentDateInstruction(Date.parse("2026-11-28T16:30:00Z"), "ja");
+    expect(ja).toContain("2026年11月29日（日曜日）");
+    expect(ja).not.toContain("2026年11月28日");
+    expect(ja).not.toContain("土曜日");
+    const en = originCurrentDateInstruction(Date.parse("2026-11-28T16:30:00Z"), "en");
+    expect(en).toContain("2026-11-29 (Sunday)");
+    expect(en).not.toContain("2026-11-28");
+  });
 });
 
 describe("ungrounded current-assertion gate (S-PR-1)", () => {
