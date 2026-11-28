@@ -65,7 +65,7 @@
    per-theme value. */
 .origin-composer.origin-composer--composing {
   border-color: var(--accent-primary) !important;
-  box-shadow: var(--shadow-1), 0 0 0 3px color-mix(in oklch, var(--accent-primary) 34%, transparent) !important;
+  box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 60%, transparent) !important;
 }
 .origin-composer textarea,
 .origin-composer__input {
@@ -309,7 +309,7 @@
   }
   .origin-app main .origin-composer.origin-composer--composing {
     border-color: var(--accent-primary) !important;
-    box-shadow: var(--shadow-1), 0 0 0 3px color-mix(in oklch, var(--accent-primary) 34%, transparent) !important;
+    box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 60%, transparent) !important;
   }
   .origin-app main .origin-composer textarea,
   .origin-app main .origin-composer__input {
@@ -364,7 +364,7 @@
   }
   .origin-app main .origin-composer.origin-composer--composing {
     box-shadow: var(--shadow-1),
-      0 0 0 3px color-mix(in oklch, var(--accent-primary) 34%, transparent) !important;
+      0 0 0 2px color-mix(in oklch, var(--accent-primary) 60%, transparent) !important;
   }
 }
 
