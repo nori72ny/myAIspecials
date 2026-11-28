@@ -24,9 +24,9 @@ describe('ORIGIN PWA boundary', () => {
     expect(manifest.display).toBe('standalone');
     expect(manifest.orientation).toBeUndefined();
     expect(manifest.icons).toEqual(expect.arrayContaining([
-      expect.objectContaining({ src: '/pwa-192.png?v=ribbon-20261108', sizes: '192x192', type: 'image/png', purpose: 'any' }),
-      expect.objectContaining({ src: '/pwa-512.png?v=ribbon-20261108', sizes: '512x512', type: 'image/png', purpose: 'any' }),
-      expect.objectContaining({ src: '/pwa-maskable-512.png?v=ribbon-20261108', sizes: '512x512', type: 'image/png', purpose: 'maskable' }),
+      expect.objectContaining({ src: '/pwa-192.png?v=ribbon-20261129', sizes: '192x192', type: 'image/png', purpose: 'any' }),
+      expect.objectContaining({ src: '/pwa-512.png?v=ribbon-20261129', sizes: '512x512', type: 'image/png', purpose: 'any' }),
+      expect.objectContaining({ src: '/pwa-maskable-512.png?v=ribbon-20261129', sizes: '512x512', type: 'image/png', purpose: 'maskable' }),
     ]));
   });
 
@@ -36,10 +36,10 @@ describe('ORIGIN PWA boundary', () => {
     const topUi = read('src/origin-top-ui.css');
     const mark = readFileSync(resolve(process.cwd(), 'public/brand/origin-ribbon-o.webp'));
 
-    expect(index).toContain('href="/manifest.json?v=ribbon-20261108"');
-    expect(index).toContain('href="/favicon.png?v=ribbon-20261108"');
-    expect(index).toContain('href="/favicon-dark.png?v=ribbon-20261108"');
-    expect(index).toContain('href="/apple-touch-icon.png?v=ribbon-20261108"');
+    expect(index).toContain('href="/manifest.json?v=ribbon-20261129"');
+    expect(index).toContain('href="/favicon.png?v=ribbon-20261129"');
+    expect(index).toContain('href="/favicon-dark.png?v=ribbon-20261129"');
+    expect(index).toContain('href="/apple-touch-icon.png?v=ribbon-20261129"');
     expect(index).toContain('content="#ffffff"');
     expect(worker).toContain("'/favicon.png'");
     expect(worker).toContain("'/favicon-dark.png'");
