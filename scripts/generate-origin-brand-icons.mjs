@@ -126,11 +126,12 @@ function resizeArea(source, size) {
   return { width: size, height: size, rgb: out };
 }
 
-// Maskable icons keep the artwork inside the safe zone (center 80%) over the
-// artwork's own midnight-blue background, sampled from its corner pixel.
-function renderMaskable(source, size) {
+// Draws the source artwork scaled around the centre over the artwork's own
+// background, sampled from its corner pixel (white for the colour sources,
+// black for the mono source).
+function renderScaled(source, size, scale) {
   const bg = [source.rgb[0], source.rgb[1], source.rgb[2]];
-  const innerSize = Math.round(size * 0.8);
+  const innerSize = Math.round(size * scale);
   const inner = resizeArea(source, innerSize);
   const offset = Math.floor((size - innerSize) / 2);
   const rgb = Buffer.alloc(size * size * 3);
@@ -158,13 +159,22 @@ const master = decodeSourcePng(resolve(SOURCE_DIR, 'origin-ribbon-o-source.png')
 const small = decodeSourcePng(resolve(SOURCE_DIR, 'origin-ribbon-o-small-source.png'));
 const mono = decodeSourcePng(resolve(SOURCE_DIR, 'origin-ribbon-o-mono-source.png'));
 
+// Owner request 2026-11-29: the ribbon-O artwork filled ~72% of the icon
+// canvas and read as oversized on the launch splash. The artwork now
+// occupies ~60% of the canvas: each scale below is 0.60 divided by the
+// source's own artwork width fraction (master 0.724, small/mono 0.727).
+// The maskable icon keeps its safe-zone treatment (artwork at 80% of the
+// canvas, i.e. ~58% artwork width), which already sits at the same scale.
+const MASTER_ICON_SCALE = 0.829;
+const SMALL_ICON_SCALE = 0.826;
+
 const targets = [
-  ['pwa-192.png', resizeArea(master, 192)],
-  ['pwa-512.png', resizeArea(master, 512)],
-  ['pwa-maskable-512.png', renderMaskable(master, 512)],
-  ['apple-touch-icon.png', resizeArea(master, 180)],
-  ['favicon.png', resizeArea(small, 64)],
-  ['favicon-dark.png', resizeArea(mono, 64)],
+  ['pwa-192.png', renderScaled(master, 192, MASTER_ICON_SCALE)],
+  ['pwa-512.png', renderScaled(master, 512, MASTER_ICON_SCALE)],
+  ['pwa-maskable-512.png', renderScaled(master, 512, 0.8)],
+  ['apple-touch-icon.png', renderScaled(master, 180, MASTER_ICON_SCALE)],
+  ['favicon.png', renderScaled(small, 64, SMALL_ICON_SCALE)],
+  ['favicon-dark.png', renderScaled(mono, 64, SMALL_ICON_SCALE)],
 ];
 
 for (const [name, image] of targets) {
