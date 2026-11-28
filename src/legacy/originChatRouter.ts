@@ -41,6 +41,14 @@ import {
   buildOriginDeterministicDateArithmeticAnswer,
   parseOriginDeterministicDateArithmeticQuestion,
 } from "../search/originDeterministicDateArithmetic.js";
+import {
+  buildOriginEntityGateUnconfirmedAnswer,
+  detectOriginEntityAttributeQuestion,
+  resolveOriginEntityExistence,
+  resolveOriginEntityGateMode,
+  type OriginEntityDetection,
+  type OriginEntityResolution,
+} from "../search/originEntityGate.js";
 import { buildGroundedResearchPartialAnswer, buildGroundedResearchReport } from "../research/groundedResearchV11.js";
 import { tryDeterministicCalculationFallback } from "../research/groundedDeterministicCalculation.js";
 import {
@@ -80,7 +88,7 @@ import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviou
 
 export type OriginChatExecutor = (request: OriginProviderExecutionRequest) => Promise<OriginProviderExecutionResult>;
 export type OriginResearchExecutor = (query: string) => Promise<OriginResearchResult>;
-export interface OriginChatRouterOptions { env?: NodeJS.ProcessEnv; execute?: OriginChatExecutor; research?: OriginResearchExecutor; researchSynthesis?: OriginChatExecutor | null; researchSynthesisProviderRetry?: GroundedResearchSynthesisProviderRetryExecutor; now?: () => number; catalogNow?: () => number; freeModelCatalog?: readonly OriginFreeModelEvidence[]; contextPolicy?: OriginContextPolicy; createRequestId?: () => string; searchGrounding?: OriginSearchGroundingDeps; answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader }; codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute }; }
+export interface OriginChatRouterOptions { env?: NodeJS.ProcessEnv; execute?: OriginChatExecutor; research?: OriginResearchExecutor; researchSynthesis?: OriginChatExecutor | null; researchSynthesisProviderRetry?: GroundedResearchSynthesisProviderRetryExecutor; now?: () => number; catalogNow?: () => number; freeModelCatalog?: readonly OriginFreeModelEvidence[]; contextPolicy?: OriginContextPolicy; createRequestId?: () => string; searchGrounding?: OriginSearchGroundingDeps; answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader }; codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute }; entityGate?: { resolveExistence?: (detection: OriginEntityDetection) => Promise<OriginEntityResolution> }; }
 const MAX_PROVIDER_ATTEMPT_TIMEOUT_MS = 52_000;
 /** Honest executed-route count: 1 unless the failover dispatcher actually executed a second verified free route. */
 function providerAttemptCount(result: OriginProviderExecutionResult): number { return result.attempts?.length ?? 1; }
@@ -554,10 +562,65 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     const sendMessages = screenResult.messages;
     const contextResult = minimizeOriginContext(sendMessages, contextPolicy); if (contextResult.ok === false) return res.status(contextResult.code === "LATEST_MESSAGE_TOO_LARGE" ? 413 : 500).json({ code: contextResult.code, message: contextResult.message, retryable: false, requestId });
     const intentInput = originIntentInputFromContext(contextResult.window.messages);
-    const researchIntent = groundedResearchRequired ? classifyOriginRequestIntent(intentInput, "research") : null;
+    // Entity gate (fabrication countermeasure, 2026-11-29): an
+    // existence-presupposing attribute question (a named person's
+    // biography, a named company's outline) carries no
+    // current-information marker and no explicit research request,
+    // so the determination above leaves it on the generative path —
+    // where the model invented a detailed biography for a
+    // non-existent person in production. The gate resolves the
+    // entity against keyless primary sources (Wikipedia / Wikidata;
+    // no search quota consumed) before the route is chosen:
+    // confirmed entities are promoted to the grounded path, and in
+    // enforce mode an unconfirmable entity is answered by the fixed
+    // template WITHOUT a model call. In shadow mode the detection
+    // and resolution are only logged; with the switch off nothing
+    // here runs. Questions the grounded determination already
+    // claimed keep their route untouched (their path abstains
+    // honestly on zero sources). Switch ORIGIN_ENTITY_GATE_MODE
+    // (default enforce).
+    let effectiveGroundedResearchRequired = groundedResearchRequired;
+    const entityGateMode = resolveOriginEntityGateMode(env);
+    if (entityGateMode !== "off" && !refinementOfPreviousAnswer && !groundedResearchRequired) {
+      const entityDetection = detectOriginEntityAttributeQuestion(lastUserMessage);
+      if (entityDetection) {
+        const resolveExistence = options.entityGate?.resolveExistence
+          ?? ((detection: OriginEntityDetection) => resolveOriginEntityExistence(detection));
+        let entityResolution: OriginEntityResolution;
+        try {
+          entityResolution = await resolveExistence(entityDetection);
+        } catch {
+          entityResolution = { status: "unconfirmable", source: null };
+        }
+        console.info("[origin-chat] entity gate", {
+          requestId,
+          entityGateMode,
+          entityKind: entityDetection.kind,
+          entityGateStatus: entityResolution.status,
+          entityGateSource: entityResolution.source,
+        });
+        if (entityGateMode === "enforce") {
+          if (entityResolution.status === "confirmed") {
+            effectiveGroundedResearchRequired = true;
+          } else {
+            const isEnglish = !/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage);
+            const content = buildOriginEntityGateUnconfirmedAnswer({
+              name: entityDetection.name,
+              kind: entityDetection.kind,
+              language: isEnglish ? "en" : "ja",
+            });
+            const reason = isEnglish
+              ? "The named entity could not be confirmed against Wikipedia or Wikidata, so no model was called and no biography was guessed."
+              : "名前の挙がった対象をWikipediaとWikidataで確認できなかったため、モデルを使わず、経歴を推測で作らずに回答しました。";
+            return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "entity-gate-unconfirmed" } });
+          }
+        }
+      }
+    }
+    const researchIntent = effectiveGroundedResearchRequired ? classifyOriginRequestIntent(intentInput, "research") : null;
     const researchRequestedOutputs = researchIntent?.requestedOutputs ?? [];
     const researchNeedsDownstreamDeliverable = researchRequestedOutputs.some((output) => ["presentation", "document", "spreadsheet", "chart", "image", "application", "website", "dashboard"].includes(output));
-    if (groundedResearchRequired) {
+    if (effectiveGroundedResearchRequired) {
       // Grounded-stage start, recorded for the synthesis retry time gate
       // (SYNTHESIS_RETRY_DESIGN_2026-11-14 §2.4): the retry may fire only
       // while the stage is still inside its elapsed-time budget.
