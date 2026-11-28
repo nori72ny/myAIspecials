@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import VoiceConversationBar from './VoiceConversationBar';
+import VoiceConversationBar, { VoiceConversationEntry } from './VoiceConversationBar';
 import { refreshVoiceOutputAvailability } from '../voice/voiceOutputAvailability';
 import {
   VoiceConversationController,
@@ -103,9 +103,13 @@ describe('VoiceConversationBar', () => {
   it('shows a single 「オリンと会話」 entry button that starts the conversation at once', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
-    render(<VoiceConversationBar language="ja" controller={controller} />);
+    render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
     const start = screen.getByTestId('voice-conversation-start');
-    expect(start.textContent).toContain('オリンと会話');
+    // Top-screen simplification (2026-11-29, spec §1): the entry is
+    // the composer's navy pill — visible label 「会話」, with the
+    // full 「オリンと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('オリンと会話');
+    expect(start.textContent).toContain('会話');
     expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
 
     fireEvent.click(start);
@@ -124,7 +128,7 @@ describe('VoiceConversationBar', () => {
   it('tells the owner while listening that 「バイバイ、オリン」 ends the conversation', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
-    render(<VoiceConversationBar language="ja" controller={controller} />);
+    render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
     fireEvent.click(screen.getByTestId('voice-conversation-start'));
     await finishOpening(speech);
     expect(controller.getState().phase).toBe('listening');
@@ -149,7 +153,7 @@ describe('VoiceConversationBar', () => {
   it('arms wake waiting from the toggle inside conversation mode', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
-    render(<VoiceConversationBar language="ja" controller={controller} />);
+    render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
     fireEvent.click(screen.getByTestId('voice-conversation-start'));
     await finishOpening(speech);
     const toggle = screen.getByTestId('voice-conversation-wake-toggle');

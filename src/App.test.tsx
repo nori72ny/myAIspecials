@@ -269,7 +269,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     const chips = within(chipRow).getAllByRole('button');
     expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを調べる', '企画書を作る', '画像を描く', 'メールの下書き']);
     for (const chip of chips) {
-      expect(chip.className).toContain('h-11');
+      // Top-screen simplification (2026-11-29, spec §3): the chips
+      // are 36px pills in one row (h-9), not 44px buttons.
+      expect(chip.className).toContain('h-9');
       expect(chip.className).toContain('rounded-full');
     }
   });

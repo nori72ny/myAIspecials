@@ -367,18 +367,21 @@ describe('ORIGIN top experience regression boundary', () => {
   });
 
   it('applies the 2026-11-25 external-evaluation display fixes', () => {
-    // Home group: the intro no longer flexes the group apart, the
-    // chips attach to the group at a fixed 24px, the composer keeps
-    // the bottom pin through an auto top margin, and the mobile
-    // heading-to-description span returns to a fixed 16px / 1.75.
+    // Home group: the intro no longer flexes the group apart and
+    // the composer keeps its bottom pin. Placement updated by the
+    // top-screen simplification spec (2026-11-29, §2/§3): the
+    // chips attach to the composer — below it at 640px and up
+    // (flex order, fixed 12px gap), above it below 640px on the
+    // auto top margin — and the heading-to-description span is
+    // the fixed 12px at every width (mobile keeps 1.75).
     const groupBlock = topUi.slice(topUi.indexOf('Home group spacing (external evaluation fix, 2026-11-25)'));
     expect(groupBlock).toContain('.origin-app main .origin-home-intro');
     expect(groupBlock).toContain('flex: 0 1 auto !important;');
     expect(groupBlock).toContain('[data-testid="origin-starter-chips"]');
-    expect(groupBlock).toContain('margin-top: 24px !important;');
+    expect(groupBlock).toContain('order: 3;');
+    expect(groupBlock).toContain('margin-top: 12px !important;');
     expect(groupBlock).toContain('.origin-app main .origin-home-composer');
     expect(groupBlock).toContain('margin-top: auto !important;');
-    expect(groupBlock).toContain('margin-top: 16px !important;');
     expect(groupBlock).toContain('line-height: 1.75 !important;');
     expect(groupBlock).toContain('padding-top: 40px !important;');
     // One Orin at a time + the history drawer never covers the name
