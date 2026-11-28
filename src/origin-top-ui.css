@@ -57,6 +57,16 @@
   border-color: var(--accent-primary) !important;
   box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;
 }
+/* IME composition in progress (App.tsx sets .origin-composer--composing
+   between compositionstart and compositionend). Deliberately stronger
+   than the plain focus halo — a wider, deeper accent ring — so the
+   "now converting" state is unmistakable in both themes and never
+   confused with mere focus. Token-based: --accent-primary carries the
+   per-theme value. */
+.origin-composer.origin-composer--composing {
+  border-color: var(--accent-primary) !important;
+  box-shadow: var(--shadow-1), 0 0 0 3px color-mix(in oklch, var(--accent-primary) 34%, transparent) !important;
+}
 .origin-composer textarea,
 .origin-composer__input {
   min-height: 44px !important;
@@ -297,6 +307,10 @@
     border-color: var(--accent-primary) !important;
     box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;
   }
+  .origin-app main .origin-composer.origin-composer--composing {
+    border-color: var(--accent-primary) !important;
+    box-shadow: var(--shadow-1), 0 0 0 3px color-mix(in oklch, var(--accent-primary) 34%, transparent) !important;
+  }
   .origin-app main .origin-composer textarea,
   .origin-app main .origin-composer__input {
     min-height: 44px !important;
@@ -347,6 +361,10 @@
   .origin-app main .origin-composer.is-focused {
     box-shadow: var(--shadow-1),
       0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;
+  }
+  .origin-app main .origin-composer.origin-composer--composing {
+    box-shadow: var(--shadow-1),
+      0 0 0 3px color-mix(in oklch, var(--accent-primary) 34%, transparent) !important;
   }
 }
 
