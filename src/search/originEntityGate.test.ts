@@ -98,7 +98,13 @@ describe("detectOriginEntityAttributeQuestion — near-misses stay on their rout
 function stubFetch(handlers: { wikipediaTitle?: string | null; wikidataLabel?: string | null; fail?: boolean }): OriginSearchFetch {
   return vi.fn(async (url: string) => {
     if (handlers.fail) throw new Error("network down");
-    const isWikipedia = url.includes("wikipedia.org");
+    let isWikipedia = false;
+    try {
+      const hostname = new URL(url).hostname;
+      isWikipedia = hostname === "wikipedia.org" || hostname.endsWith(".wikipedia.org");
+    } catch {
+      isWikipedia = false;
+    }
     const payload = isWikipedia
       ? (handlers.wikipediaTitle
         ? { query: { pages: { "123": { pageid: 123, title: handlers.wikipediaTitle } } } }
