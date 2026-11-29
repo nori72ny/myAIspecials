@@ -1154,6 +1154,26 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     vi.unstubAllGlobals();
   });
 
+  it('freezes composer geometry and marks the composing state during IME composition', () => {
+    render(<App language="ja" />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    const composer = input.closest('.origin-composer');
+    expect(composer?.className).not.toContain('origin-composer--composing');
+    // Sentinel height: the auto-resize effect would overwrite this with
+    // its computed value (jsdom scrollHeight is 0, so 44px) if it ran.
+    input.style.height = '123px';
+    fireEvent.compositionStart(input);
+    expect(composer?.className).toContain('origin-composer--composing');
+    fireEvent.change(input, { target: { value: 'へんかん' } });
+    // During composition the resize is deferred, so the field geometry
+    // the IME candidate UI is anchored to does not move per keystroke.
+    expect(input.style.height).toBe('123px');
+    fireEvent.compositionEnd(input);
+    expect(composer?.className).not.toContain('origin-composer--composing');
+    // At compositionend the deferred resize applies the final height.
+    expect(input.style.height).toBe('44px');
+  });
+
 it('keeps the unsent composer draft across Orin panel open/close and conversation changes (UIUX state retention, 2026-11-27)', () => {
     const { rerender } = render(<App language="ja" />);
     const homeInput = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
