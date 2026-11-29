@@ -821,10 +821,14 @@ describe('AgentWorkspaceView v3', () => {
     expect(within(panel).getByText('出典2件 · 12秒')).toBeTruthy();
     expect(within(panel).getByText('文書を作っています')).toBeTruthy();
     // 実況パネルのオリンは、制作系ステップ（document_generator）の
-    // 実行中は専用の「作っている」静止画になる（M2、2026-11-18）。
+    // 実行中は「作っている」状態で動く（M2、2026-11-18 では専用
+    // 静止画だったが、2026-11-29 のオーナー実機指摘で動画化。
+    // 専用素材が無い間は working の動画）。
     await waitFor(() => {
-      expect(within(panel).getByTestId('origin-cat-state').getAttribute('data-state')).toBe('making');
-      expect(within(panel).getByTestId('origin-cat-state').getAttribute('src')).toBe('/brand/origin-cat-making.webp');
+      const panelCat = within(panel).getByTestId('origin-cat-state');
+      expect(panelCat.getAttribute('data-state')).toBe('making');
+      expect(panelCat.tagName).toBe('VIDEO');
+      expect(panelCat.getAttribute('src')).toBe('/brand/origin-cat-working.webm');
     });
 
     // Completion: the delivered artifact is the research sources

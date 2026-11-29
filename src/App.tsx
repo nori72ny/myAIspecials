@@ -3152,9 +3152,9 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // だけでは稼働中か分からない）を受けて 'thinking' の静止画では
   // なく 'working' にし、タイピング動画で姿が実際に動くように
   // する。調査中は見回し動画（'searching'）、背景のエージェント
-  // 作業も 'working'。画像生成中は 'making'（描く姿の静止画。
-  // 対応する動画素材は無いため、稼働の合図はピル文末尾の点滅
-  // ドットが担う）。
+  // 作業も 'working'。画像生成中は 'making'（描く姿。専用の動画
+  // 素材が無い間は作業中動画を流用して姿を動かす。2026-11-29
+  // 是正。静止画へのフォールバックは OriginCatState 側の表が担う）。
   const agentActivityFresh = isAgentActivityFresh(agentActivity, Date.now());
   // Orin is speaking while any voice playback is live (conversation
   // or read-aloud): the floating presence shows the speaking motion

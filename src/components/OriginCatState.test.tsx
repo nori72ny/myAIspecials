@@ -49,7 +49,7 @@ describe('OriginCatState', () => {
 
   it('renders a still image for states without a motion video', () => {
     stubReducedMotion(false);
-    for (const state of ['thinking', 'making', 'waiting', 'done', 'sorry', 'sleep', 'listening', 'celebration'] as const) {
+    for (const state of ['thinking', 'waiting', 'done', 'sorry', 'sleep', 'listening', 'celebration'] as const) {
       const { unmount } = render(<OriginCatState state={state} />);
       const visual = screen.getByTestId('origin-cat-state');
       expect(visual.tagName).toBe('IMG');
@@ -231,9 +231,11 @@ describe('OriginCatState', () => {
     expect(visual.getAttribute('src')).toBe(ORIGIN_CAT_STILL_SRC.working);
   });
 
-  it('maps exactly the working and searching states to motion videos (M2-3)', () => {
-    expect(Object.keys(ORIGIN_CAT_VIDEO_SRC).sort()).toEqual(['searching', 'working']);
+  it('maps exactly the working, searching and making states to motion videos (M2-3)', () => {
+    expect(Object.keys(ORIGIN_CAT_VIDEO_SRC).sort()).toEqual(['making', 'searching', 'working']);
     expect(ORIGIN_CAT_VIDEO_SRC.working).toBe(ORIGIN_CAT_WORKING_VIDEO_SRC);
+    // making は専用素材が無い間、作業中動画を流用する（2026-11-29 是正）。
+    expect(ORIGIN_CAT_VIDEO_SRC.making).toBe(ORIGIN_CAT_WORKING_VIDEO_SRC);
     // 動画は透過チャンネルを持てる WebM に統一する（2026-11-21 の
     // 透過化で MP4 から変換）。配置先パスはこの文字列で固定する
     // （素材ファイルはバイナリのため GitHub Web から別途配置する手順）。
@@ -272,8 +274,17 @@ describe('OriginCatState', () => {
     expect(visual.getAttribute('src')).toBe(ORIGIN_CAT_STILL_SRC.searching);
   });
 
-  it('renders the making still for artifact creation (M2)', () => {
+  it('moves while making: the making state uses the working motion video (2026-11-29 owner fix)', () => {
     stubReducedMotion(false);
+    render(<OriginCatState state="making" />);
+    const visual = screen.getByTestId('origin-cat-state');
+    expect(visual.tagName).toBe('VIDEO');
+    expect(visual.getAttribute('data-state')).toBe('making');
+    expect(visual.getAttribute('src')).toBe(ORIGIN_CAT_WORKING_VIDEO_SRC);
+  });
+
+  it('renders the making still when reduced motion is preferred (M2)', () => {
+    stubReducedMotion(true);
     render(<OriginCatState state="making" />);
     const visual = screen.getByTestId('origin-cat-state');
     expect(visual.tagName).toBe('IMG');
