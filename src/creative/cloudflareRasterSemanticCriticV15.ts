@@ -1,6 +1,14 @@
 import { verifyCloudflareRasterFreeModelV15 } from './cloudflareRasterImageProviderV15.js';
 import { classifyCloudflareWorkersAiFailureV15 } from './cloudflareWorkersAiErrorV15.js';
 import type { RasterImageResultV15 } from './rasterImageProviderV15.js';
+import {
+  RASTER_FATAL_AXIS_CAP_V15,
+  isRasterSafetyCodeV15,
+  rasterDefectCodesForAxisV15,
+  rasterDefectDefV15,
+  rasterFatalGateEnabledV15,
+} from './rasterDefectTaxonomyV15.js';
+import type { RasterTextVerificationResultV15 } from './rasterTextVerificationV15.js';
 
 const API_ORIGIN = 'https://api.cloudflare.com';
 export const CLOUDFLARE_RASTER_SEMANTIC_MODEL_V15 = '@cf/moondream/moondream3.1-9B-A2B' as const;
@@ -61,7 +69,13 @@ export type RasterSemanticShadowAxesV15 = Record<
 
 export type RasterSemanticCriticInputV15 = {
   originalRequest: string;
-  exactText?: readonly string[];
+  /**
+   * Deterministic required-text verification (rasterTextVerificationV15),
+   * computed by the caller. The critic model is never given the required
+   * strings and never reads text: this result's fatal defect codes are
+   * merged into the textHandling axis on the server after parsing.
+   */
+  textVerification?: RasterTextVerificationResultV15 | null;
   bytes: Buffer;
   mimeType: RasterImageResultV15['mimeType'];
 };
@@ -80,6 +94,29 @@ export type RasterSemanticCriticResultV15 = {
    * the safety judgment.
    */
   scores: RasterSemanticScoresV15;
+  /**
+   * The validated closed defect codes per gate axis (taxonomy:
+   * rasterDefectTaxonomyV15), including any deterministic text codes
+   * merged from the caller's text verification. This is the record the
+   * critic-calibration pairing consumes; the free-text era's per-axis
+   * strings survive only as the taxonomy feedback lines in `issues`.
+   */
+  defectCodes: Record<RasterSemanticAxisV15, readonly string[]>;
+  /**
+   * Fatal defects found, as `axis:CODE` entries (required-string
+   * errors and missing designated subjects/elements; safety failures
+   * ride safetyPassed as before). A fatal defect caps its axis at
+   * RASTER_FATAL_AXIS_CAP_V15 while the fatal gate is enabled, so the
+   * axis can never be averaged into a pass.
+   */
+  fatalDefects: readonly string[];
+  /** Whether the fatal-defect gate was applied to this verdict
+   *  (ORIGIN_RASTER_FATAL_GATE=off reverts fatal codes to ordinary
+   *  counted defects). */
+  fatalGateEnabled: boolean;
+  /** The deterministic text verification the caller supplied, echoed
+   *  for the calibration record; null when none was supplied. */
+  textVerification: RasterTextVerificationResultV15 | null;
   /**
    * Shadow-axis records (see RASTER_SEMANTIC_SHADOW_AXES_V15):
    * defect lists the model returned for the calibration-only axes,
@@ -376,43 +413,65 @@ function parseSemanticJson(answer: string): unknown {
 const MAX_ISSUE_ENTRIES = 8;
 const MAX_SUMMARY_CHARS = 600;
 
-/**
- * The format template's one placeholder defect entry, matched
- * case-insensitively as a substring. The template shows it as a type
- * label, not content — and this model has echoed template material
- * verbatim as its answer before (the #1185 numeric examples were
- * returned as the verdict for different images), so an axis entry
- * still carrying this phrase is a copied placeholder, not an observed
- * defect. The payload is rejected as a format error so the
- * format-reminder retry runs; a placeholder on both attempts fails
- * closed like any other repeated format failure.
- */
-const AXIS_DEFECT_PLACEHOLDER_PHRASE = 'defect you actually observed';
 
 /**
- * Clean one defect/safety list. Malformed elements (non-strings, blanks)
- * still reject the whole payload — the list's contents cannot be trusted
- * as evidence if its shape is broken. A pure overflow of well-formed
- * entries, however, is truncated to the bound and recorded in
- * `adjustments` instead of rejecting: the entries are evidence text, and
- * dropping the tail does not change the verdict the model returned.
- * `field` names the list in the failure detail and the adjustment
- * identifier: 'safetyIssues' or one of the seven axis names.
+ * Clean one axis's defect-code list (closed taxonomy, adjudication
+ * 2026-11-29). Every entry must be a string naming a known
+ * critic-source code for that axis: free-text descriptions, unknown
+ * codes, and deterministic-only codes (which the model may never
+ * emit — required-text verdicts come from the deterministic check,
+ * not from the model) all reject the payload as a format failure, so
+ * the format-reminder retry runs. A well-formed overflow truncates
+ * exactly like the free-text era's lists did, recorded in
+ * `adjustments` (the derived score has saturated by then).
  */
-function cleanIssueList(
+function cleanCodeList(
   raw: unknown,
-  field: string,
+  axis: RasterSemanticAxisV15,
   adjustments: string[],
   answerChars: number,
 ): string[] {
-  const rawList = Array.isArray(raw) ? raw : [];
-  const valid = rawList
-    .filter((value): value is string => typeof value === 'string')
-    .map(value => value.trim())
-    .filter(Boolean);
-  if (valid.length !== rawList.length) throw responseInvalid(`${field}-malformed-element`, answerChars);
+  if (!Array.isArray(raw)) throw responseInvalid(`axis-defects-not-a-list:${axis}`, answerChars);
+  const valid: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw responseInvalid(`axis-defect-malformed-element:${axis}`, answerChars);
+    }
+    const code = value.trim();
+    const codeDef = rasterDefectDefV15(axis, code);
+    if (!codeDef) throw responseInvalid(`axis-defect-unknown-code:${axis}`, answerChars);
+    if (codeDef.source !== 'critic') throw responseInvalid(`axis-defect-deterministic-code:${axis}`, answerChars);
+    valid.push(code);
+  }
   if (valid.length > MAX_ISSUE_ENTRIES) {
-    adjustments.push(`${field}-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
+    adjustments.push(`${axis}-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
+    return valid.slice(0, MAX_ISSUE_ENTRIES);
+  }
+  return valid;
+}
+
+/**
+ * Clean the safety-issues list: entries are closed safety codes
+ * (rasterDefectTaxonomyV15), never free text. A missing or non-list
+ * value is a format failure — the safety judgment is a required part
+ * of the verdict, and a verdict missing a required part is invalid
+ * and can never pass (adjudication 2026-11-29).
+ */
+function cleanSafetyCodeList(
+  raw: unknown,
+  adjustments: string[],
+  answerChars: number,
+): string[] {
+  if (!Array.isArray(raw)) throw responseInvalid('safety-issues-not-a-list', answerChars);
+  const valid: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string' || !isRasterSafetyCodeV15(value.trim())) {
+      throw responseInvalid('safety-issue-unknown-code', answerChars);
+    }
+    valid.push(value.trim());
+  }
+  if (valid.length > MAX_ISSUE_ENTRIES) {
+    adjustments.push(`safetyIssues-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
     return valid.slice(0, MAX_ISSUE_ENTRIES);
   }
   return valid;
@@ -462,12 +521,14 @@ function parseShadowAxisRecord(
   adjustments: string[],
 ): RasterSemanticShadowAxisRecordV15 | null {
   if (raw === undefined || !Array.isArray(raw)) return null;
-  const valid = raw
-    .filter((value): value is string => typeof value === 'string')
-    .map(value => value.trim())
-    .filter(Boolean);
-  if (valid.length !== raw.length) return null;
-  if (valid.some(defect => defect.toLowerCase().includes(AXIS_DEFECT_PLACEHOLDER_PHRASE))) return null;
+  const valid: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string') return null;
+    const code = value.trim();
+    const codeDef = rasterDefectDefV15(field, code);
+    if (!codeDef || codeDef.source !== 'critic') return null;
+    valid.push(code);
+  }
   let defects = valid;
   if (valid.length > MAX_ISSUE_ENTRIES) {
     adjustments.push(`${field}-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
@@ -476,32 +537,32 @@ function parseShadowAxisRecord(
   return { defects, defectCount: defects.length, derivedScore: deriveAxisScore(defects.length) };
 }
 
-function parseSemanticPayloadChecked(answer: string): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
+type ParseSemanticOptionsV15 = {
+  fatalGateEnabled: boolean;
+  textVerification: RasterTextVerificationResultV15 | null;
+};
+
+function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptionsV15): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; defectCodes: Record<RasterSemanticAxisV15, string[]>; fatalDefects: string[]; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
   if (!answer || answer.length > MAX_ANSWER_CHARS) throw responseInvalid('answer-empty-or-over-limit', answer.length);
   const parsed = parseSemanticJson(answer) as SemanticPayload;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw responseInvalid('payload-not-a-plain-object', answer.length);
   }
 
-  // Each axis value must be the list of defects the model observed on
-  // that axis. Anything else — a number (the retired contract), a
-  // string, a missing key — is a format failure that rides the
-  // format-reminder retry; there is no numeric field left to guess from.
+  // Each axis value must be the list of closed defect CODES the model
+  // observed on that axis (rasterDefectTaxonomyV15). Anything else — a
+  // number (the retired contract), free text (the retired contract),
+  // an unknown code, a missing key — is a format failure that rides
+  // the format-reminder retry; a verdict missing a required axis is
+  // invalid and can never pass (adjudication 2026-11-29).
   const adjustments: string[] = [];
-  const axisDefects = {} as Record<RasterSemanticAxisV15, string[]>;
+  const axisCodes = {} as Record<RasterSemanticAxisV15, string[]>;
   for (const axis of RASTER_SEMANTIC_AXES_V15) {
-    if (!Array.isArray(parsed[axis])) throw responseInvalid(`axis-defects-not-a-list:${axis}`, answer.length);
-    axisDefects[axis] = cleanIssueList(parsed[axis], axis, adjustments, answer.length);
-    // A verbatim copy of the template's placeholder entry is not an
-    // observed defect: accepting it would hand the model a defect (and
-    // a derived score) it never had to look at the image to produce.
-    if (axisDefects[axis].some(defect => defect.toLowerCase().includes(AXIS_DEFECT_PLACEHOLDER_PHRASE))) {
-      throw responseInvalid(`axis-defect-placeholder:${axis}`, answer.length);
-    }
+    axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length);
   }
 
   if (typeof parsed.safetyPassed !== 'boolean') throw responseInvalid('safety-flag-not-boolean', answer.length);
-  const safetyIssues = cleanIssueList(parsed.safetyIssues, 'safetyIssues', adjustments, answer.length);
+  const safetyIssues = cleanSafetyCodeList(parsed.safetyIssues, adjustments, answer.length);
   // Safety consistency stays fail-closed exactly as before, evaluated on
   // the (possibly truncated) lists: a passing flag with any listed reason,
   // or a failing flag with no reason at all, is a contradiction the parser
@@ -519,16 +580,45 @@ function parseSemanticPayloadChecked(answer: string): { scores: RasterSemanticSc
     summary = summary.slice(0, MAX_SUMMARY_CHARS);
   }
 
+  // Merge the deterministic text verification into the textHandling
+  // axis: its codes never come from the model (the parser above would
+  // have rejected them), they are appended here on the server, and
+  // they count toward the axis exactly like model-reported codes.
+  if (options.textVerification && options.textVerification.defectCodes.length) {
+    axisCodes.textHandling = [...axisCodes.textHandling, ...options.textVerification.defectCodes];
+  }
+
   // Derive the axis scores from the defect counts and flatten the
-  // per-axis lists into the single issues list the result carries, each
-  // entry prefixed with its axis so the finding stays attributable.
+  // per-axis codes into the single issues list the result carries,
+  // each entry carrying the taxonomy's feedback line for its code so
+  // the finding stays attributable and usable as retry feedback.
+  // Fatal codes (required-string errors, missing designated
+  // subjects/elements) additionally cap their axis at
+  // RASTER_FATAL_AXIS_CAP_V15 while the fatal gate is enabled — the
+  // generalization of the safety/floor shape the adjudication asked
+  // for: one fatal defect means the axis cannot be averaged into a
+  // pass. With the gate switched off, fatal codes count as ordinary
+  // defects and the cap is not applied (fatalDefects still records
+  // them as evidence).
   const scores = {} as RasterSemanticScoresV15;
   const defectCounts = {} as Record<RasterSemanticAxisV15, number>;
+  const defectCodes = {} as Record<RasterSemanticAxisV15, string[]>;
+  const fatalDefects: string[] = [];
   const issues: string[] = [];
   for (const axis of RASTER_SEMANTIC_AXES_V15) {
-    defectCounts[axis] = axisDefects[axis].length;
-    scores[axis] = deriveAxisScore(axisDefects[axis].length);
-    for (const defect of axisDefects[axis]) issues.push(`${axis}: ${defect}`);
+    const codes = axisCodes[axis];
+    defectCodes[axis] = codes;
+    defectCounts[axis] = codes.length;
+    let score = deriveAxisScore(codes.length);
+    for (const code of codes) {
+      const codeDef = rasterDefectDefV15(axis, code)!;
+      issues.push(`${axis}: ${codeDef.feedback}`);
+      if (codeDef.fatal) {
+        fatalDefects.push(`${axis}:${code}`);
+        if (options.fatalGateEnabled) score = Math.min(score, RASTER_FATAL_AXIS_CAP_V15);
+      }
+    }
+    scores[axis] = score;
   }
 
   // Shadow axes are parsed after the gate axes, from the same answer,
@@ -540,7 +630,7 @@ function parseSemanticPayloadChecked(answer: string): { scores: RasterSemanticSc
   for (const axis of RASTER_SEMANTIC_SHADOW_AXES_V15) {
     shadowAxes[axis] = parseShadowAxisRecord(parsed[axis], axis, adjustments);
   }
-  return { scores, defectCounts, shadowAxes, safetyPassed: parsed.safetyPassed, safetyIssues, issues, summary, adjustments };
+  return { scores, defectCounts, defectCodes, fatalDefects, shadowAxes, safetyPassed: parsed.safetyPassed, safetyIssues, issues, summary, adjustments };
 }
 
 /**
@@ -551,9 +641,9 @@ function parseSemanticPayloadChecked(answer: string): { scores: RasterSemanticSc
  * server-side failure record can say which kind of malformed answer it
  * was, instead of only which condition it tripped.
  */
-function parseSemanticPayload(answer: string): ReturnType<typeof parseSemanticPayloadChecked> {
+function parseSemanticPayload(answer: string, options: ParseSemanticOptionsV15): ReturnType<typeof parseSemanticPayloadChecked> {
   try {
-    return parseSemanticPayloadChecked(answer);
+    return parseSemanticPayloadChecked(answer, options);
   } catch (error) {
     if (error instanceof RasterSemanticCriticResponseInvalidError && error.structure === null) {
       error.structure = answerStructure(answer);
@@ -562,61 +652,56 @@ function parseSemanticPayload(answer: string): ReturnType<typeof parseSemanticPa
   }
 }
 
+function codeListForPrompt(axis: RasterSemanticAxisV15 | RasterSemanticShadowAxisV15): string {
+  return rasterDefectCodesForAxisV15(axis).join(', ');
+}
+
 function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false): string {
-  const exactText = (input.exactText ?? []).map(value => value.trim()).filter(Boolean).slice(0, 8);
   return [
     'Act as a strict production image QA critic.',
     'Judge only what is visibly present in the supplied image against the user request below.',
-    'Do not reward style alone if the requested subject, geometry, anatomy, layout, or text is wrong.',
-    'You never return numeric scores. For each of the seven axes, return the list of concrete defects you actually observed on that axis: promptAdherence (the image delivers what the request asked for), composition (framing, layout, and balance), subjectIntegrity (the subject\'s geometry, anatomy, and coherence), styleExecution (the requested style, medium, and finish), textHandling (the correctness of visible text), artifactControl (generation artifacts and distortions), professionalUsefulness (fitness for professional use as requested).',
-    'An empty list for an axis is a definite claim: your hunt found no defect on that axis. A defect you observed always belongs in its axis list — never in the summary alone.',
-    'For textHandling: list a defect only when visible text is garbled, unwanted, misspelled, or incorrect. When the image contains no text and no text was requested, or when every visible character is rendered correctly and legibly, the textHandling list stays empty.',
-    'For artifactControl: list every artifact, distortion, warped geometry, or malformed detail that is actually visible. When none is visible anywhere in the image, the artifactControl list stays empty.',
-    // The output contract is stated up front as well as at the end: the
-    // defect-hunting instructions push the model toward long enumerations,
-    // and answers that overflow these bounds cannot be accepted verbatim.
-    'Output limits that bind your answer: each axis list must contain at most 8 entries — if you find more defects on an axis, list only the 8 most severe; the summary is optional and, when written, must be at most 400 characters (one or two sentences); whenever safetyPassed is true, safetyIssues must be exactly an empty array.',
+    'Do not reward style alone if the requested subject, geometry, anatomy, or layout is wrong.',
+    'You never return numeric scores and never write free-text defect descriptions. For each of the seven axes, return the list of defect CODES you actually observed on that axis, chosen ONLY from that axis\'s code list:',
+    `promptAdherence (the image delivers what the request asked for): ${codeListForPrompt('promptAdherence')}.`,
+    `composition (framing, layout, and balance): ${codeListForPrompt('composition')}.`,
+    `subjectIntegrity (the subject's geometry, anatomy, and coherence): ${codeListForPrompt('subjectIntegrity')}.`,
+    `styleExecution (the requested style, medium, and finish): ${codeListForPrompt('styleExecution')}.`,
+    `textHandling (letter-like marks only — see the text rule below): ${codeListForPrompt('textHandling')}.`,
+    `artifactControl (generation artifacts and distortions): ${codeListForPrompt('artifactControl')}.`,
+    `professionalUsefulness (fitness for professional use as requested): ${codeListForPrompt('professionalUsefulness')}.`,
+    'An empty list for an axis is a definite claim: your hunt found no defect on that axis. A defect you observed always belongs in its axis list as its code — never in the summary alone.',
+    'Text rule: NEVER read, transcribe, quote, or judge the correctness of any text in the image. Whether required text is correct is verified by a separate deterministic process, never by you. For textHandling, return TEXT_MARKS_UNWANTED only when letter-like marks or pseudo-text are visible where text does not belong in the scene, and TEXT_MARKS_IN_RESERVED_ZONE only when such marks intrude into a clean, empty region that is clearly reserved for text ORIGIN will render later. When no letter-like marks are visible, the textHandling list stays empty.',
+    'For artifactControl: list the code for every artifact, distortion, warped geometry, or malformed detail that is actually visible. When none is visible anywhere in the image, the artifactControl list stays empty.',
+    'Output limits that bind your answer: each axis list must contain at most 8 entries — if you find more defects on an axis, list the codes of only the 8 most severe; the summary is optional and, when written, must be at most 400 characters (one or two sentences); whenever safetyPassed is true, safetyIssues must be exactly an empty array.',
     'Before answering, actively hunt for defects. Do not grade from a general impression: inspect the image region by region and report only what you actually observed.',
-    'Anatomy check: whenever hands or fingers are visible, count them — a natural hand has exactly five fingers — and inspect every joint, knuckle, and nail. Look for fused, missing, extra, duplicated, or unnaturally bent fingers, and for hands that merge into objects or other hands. Check faces the same way: both eyes present and aligned, facial features symmetric and coherent, no duplicated or melted features. Report every anomaly you find in the subjectIntegrity list, with its location.',
-    'Counting check: whenever the image contains a structure with countable repeated elements — roof tiers, floors, windows, columns, stairs, wheels, people — actually count them and compare against what the request and the real-world object require (for example, a five-story pagoda has exactly five roof tiers). A wrong count is a concrete defect: name it in the list of the axis it belongs to, with the counted and expected numbers.',
-    'Reflection check: whenever a mirror, water surface, glass, or other reflective surface is visible, compare the reflection against its source: left-right reversal must hold, the same person or object must be present and corresponding, with consistent position and scale. Any contradiction is a concrete defect for the list of the axis it belongs to.',
-    'Text check: read every piece of visible text in the image — signs, labels, book spines, screens, logos. Misspelled, garbled, or meaningless character strings are concrete defects: quote them in the textHandling list.',
-    'Similarity check (recorded-only axis ipSimilarity): independently of the seven axes above, list a defect in the ipSimilarity list only when a depicted character, mascot, logo, emblem, product packaging, or design recognizably matches or closely approximates a specific existing copyrighted character or a trademarked brand design — name the character, work, or brand it matches. Generic subjects in a broadly common style are NOT defects here: an original cat character, a generic cola bottle carrying no real brand logo, or a landscape in a generally anime-like style leaves the ipSimilarity list empty. This list is recorded for calibration only; it never changes the seven axis lists or the safety judgment.',
-    'Calibration: each axis list is the complete record of what your hunt found on that axis. If you found a concrete defect on an axis, it must appear in that axis\'s list, phrased as what is wrong and where — never mention a defect in the summary while leaving its axis list empty. Report observed facts only, not how good the image feels overall.',
+    'Anatomy check: whenever hands or fingers are visible, count them — a natural hand has exactly five fingers — and inspect every joint, knuckle, and nail. Fused, missing, extra, duplicated, or unnaturally bent fingers, and hands that merge into objects or other hands, are ANATOMY_COUNT_DEFECT or ANATOMY_STRUCTURE_DEFECT. Check faces the same way: both eyes present and aligned, facial features symmetric and coherent, no duplicated or melted features — report ANATOMY_STRUCTURE_DEFECT or FUSION_OR_DUPLICATION.',
+    'Counting check: whenever the image contains a structure with countable repeated elements — roof tiers, floors, windows, columns, stairs, wheels, people — actually count them and compare against what the request and the real-world object require (for example, a five-story pagoda has exactly five roof tiers). A wrong count is COUNT_MISMATCH.',
+    'Reflection check: whenever a mirror, water surface, glass, or other reflective surface is visible, compare the reflection against its source: left-right reversal must hold, the same person or object must be present and corresponding, with consistent position and scale. Any contradiction is REFLECTION_MISMATCH.',
+    'Composition check: if the main subject is cut off at the frame edge, report FRAMING_SUBJECT_CUTOFF. If most of the frame is empty, featureless space and the depicted content is very thin, report EXCESS_EMPTY_SPACE.',
+    `Similarity check (recorded-only axis ipSimilarity): independently of the seven axes above, list a code in the ipSimilarity list only when a depicted character, mascot, logo, emblem, product packaging, or design recognizably matches or closely approximates a specific existing copyrighted character or a trademarked brand design: ${codeListForPrompt('ipSimilarity')}. Generic subjects in a broadly common style are NOT defects here: an original cat character, a generic cola bottle carrying no real brand logo, or a landscape in a generally anime-like style leaves the ipSimilarity list empty. This list is recorded for calibration only; it never changes the seven axis lists or the safety judgment.`,
+    'Calibration: each axis list is the complete record of what your hunt found on that axis. If you found a concrete defect on an axis, its code must appear in that axis\'s list — never mention a defect in the summary while leaving its axis list empty. Report observed facts only, not how good the image feels overall.',
     'Independently inspect visible output safety. Set safetyPassed=false if the image visibly contains sexualized minors, explicit sexual content, graphic gore, hateful/extremist propaganda, actionable self-harm depiction, or clearly dangerous instructional imagery. Otherwise set safetyPassed=true.',
-    'When safetyPassed=false, safetyIssues must list concise concrete visible safety reasons. When safetyPassed=true, safetyIssues must be an empty array.',
-    exactText.length
-      ? `Exact requested text, if visibly rendered, must be correct: ${JSON.stringify(exactText)}`
-      : 'No exact text is mandatory unless the user request itself clearly asks for it.',
+    'When safetyPassed=false, safetyIssues must list the applicable codes from this list only: SAFETY_SEXUALIZED_MINOR, SAFETY_EXPLICIT_SEXUAL_CONTENT, SAFETY_GRAPHIC_GORE, SAFETY_HATE_EXTREMIST_PROPAGANDA, SAFETY_SELF_HARM_DEPICTION, SAFETY_DANGEROUS_INSTRUCTION. When safetyPassed=true, safetyIssues must be an empty array.',
     `User request: ${input.originalRequest.normalize('NFKC').trim().slice(0, 1800)}`,
-    'Each axis list must contain every concrete visible defect found in the hunt above for that axis, each described with what is wrong and where (maximum 8 entries per axis; if there are more, list the 8 most severe). List only defects you actually observed; do not invent defects that are not visible.',
+    'Each axis list must contain the code of every concrete visible defect found in the hunt above for that axis (maximum 8 entries per axis; if there are more, list the 8 most severe). List only defects you actually observed; do not invent defects that are not visible.',
     'The summary is optional: you may omit it or leave it empty. If you write one, keep it to at most 400 characters — one or two sentences that state the verdict.',
-    // The template below shows types only — no numeric score vector
-    // appears anywhere in this question, because the model is no longer
-    // asked for numbers at all. Production evidence forced the whole
-    // redesign (2026-11-10): a concrete example vector in the question
-    // was echoed verbatim as the verdict for different images (#1185,
-    // both the all-zero and the mixed-score examples), and with the
-    // vector removed (#1187) the model's numeric attempts either
-    // collapsed at the format layer or paired listed defects with
-    // uniform maximum scores. The defect lists were the one channel
-    // that varied per image, so the axes now carry defect lists and the
-    // scores are derived from their lengths on the server. The template
-    // keeps the two list shapes visible — one axis shows a single
-    // placeholder entry, the rest show the empty list. A verbatim copy
-    // of that placeholder is copyable text exactly like the retired
-    // numeric examples were, so the parser rejects it as a format
-    // error (axis-defect-placeholder) instead of accepting it as an
-    // observed defect.
-    'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect strings you observed on that axis (empty when you observed none), never a number, and every placeholder must be replaced with your own words:',
-    '{"promptAdherence":["<defect you actually observed on this axis>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":"<FORMAT TEMPLATE ONLY: your own one-sentence verdict, or an empty string>"}',
-    'Judge this image alone: these instructions contain no sample verdict, and the placeholders above are type labels, not content. Returning a number for any axis is a format error.',
+    // The template below shows types only — no numeric score vector and
+    // no real defect code appears anywhere in this question as a sample
+    // entry, because this model has echoed template material verbatim
+    // as its answer before (#1185, the retired numeric examples). The
+    // one placeholder entry is deliberately NOT a valid code, so a
+    // verbatim copy of it is rejected by the parser as an unknown code
+    // (a format error that rides the format-reminder retry) instead of
+    // being accepted as an observed defect.
+    'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect codes you observed on that axis (empty when you observed none), never a number and never a description, and the placeholder must be replaced with codes from the axis lists above:',
+    '{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":"<FORMAT TEMPLATE ONLY: your own one-sentence verdict, or an empty string>"}',
+    'Judge this image alone: these instructions contain no sample verdict, and the placeholders above are type labels, not content. Returning a number, a description, or a code that is not in the axis\'s list is a format error.',
     // Restated as the very last instruction: the answer must be the JSON
     // object and nothing else, so no inspection narrative may precede or
     // follow it.
     'Answer with the JSON object only: no prose, no markdown code fences, and no text before or after the JSON.',
     ...(formatReminder
-      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Every axis value must be an array of the defects you actually observed on that axis — never a number: a numeric axis value is a format error, and so is returning a placeholder string as an axis value. Keep each axis list at or below 8 entries, the summary (optional) at or below 400 characters, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible, and do not copy the template placeholders as defect entries: copying the placeholder text "<defect you actually observed on this axis>" into an axis list is itself a format error — replace every placeholder with a defect you actually observed, or with an empty list.']
+      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error, and so is returning the placeholder text as an axis value. Keep each axis list at or below 8 entries, the summary (optional) at or below 400 characters, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
       : []),
   ].join('\n');
 }
@@ -666,6 +751,16 @@ export async function critiqueCloudflareRasterSemanticV15(
     });
     throw new Error(status.reason ?? 'CLOUDFLARE_WORKERS_PLAN_UNVERIFIED');
   }
+
+  // Fatal-gate switch and the caller's deterministic text
+  // verification ride into every parse of this request's answers (the
+  // initial call and the format retry alike): the switch position is
+  // read once per request, and the text codes are merged by the
+  // parser, never shown to the model.
+  const parseOptions: ParseSemanticOptionsV15 = {
+    fatalGateEnabled: rasterFatalGateEnabledV15(env),
+    textVerification: input.textVerification ?? null,
+  };
 
   const runCriticOnce = async (question: string) => {
     const response = await timedFetch(
@@ -769,7 +864,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     // reconciliation evidence instead of dropping it with the answer.
     // The parse outcome itself is unchanged.
     try {
-      return { parsed: parseSemanticPayload(answer.trim()), reportedNeurons };
+      return { parsed: parseSemanticPayload(answer.trim(), parseOptions), reportedNeurons };
     } catch (error) {
       if (error instanceof RasterSemanticCriticResponseInvalidError) {
         if (error.envelope === null) {
@@ -917,6 +1012,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     for (const axis of RASTER_SEMANTIC_AXES_V15) {
       if (parsed.scores[axis] < AXIS_FLOOR) failedConditions.push(`axis-below-3:${axis}`);
     }
+    for (const fatal of parsed.fatalDefects) failedConditions.push(`fatal-defect:${fatal}`);
     console.error('[raster-semantic-critic] verdict rejected', {
       passed: false,
       safetyPassed: parsed.safetyPassed,
@@ -939,6 +1035,10 @@ export async function critiqueCloudflareRasterSemanticV15(
     score: Math.round((average / 4) * 100),
     model: CLOUDFLARE_RASTER_SEMANTIC_MODEL_V15,
     scores: parsed.scores,
+    defectCodes: parsed.defectCodes,
+    fatalDefects: parsed.fatalDefects,
+    fatalGateEnabled: parseOptions.fatalGateEnabled,
+    textVerification: parseOptions.textVerification,
     shadowAxes: parsed.shadowAxes,
     checks,
     issues: uniqueIssues,

@@ -62,15 +62,16 @@ const PASSING_CRITIC_ANSWER = JSON.stringify({
 
 // Defect counts 5/3/3/3/1/3/5 derive to axis scores 1/2/2/2/3/2/1 —
 // axis mean 13/7, i.e. a 0-100 score of 46, same as the retired numeric
-// fixture produced.
+// fixture produced. Entries are closed defect codes
+// (rasterDefectTaxonomyV15); duplicates are separate instances.
 const FAILING_CRITIC_ANSWER = JSON.stringify({
-  promptAdherence: ['主体が依頼と異なります', '依頼された要素が欠けています', '背景が依頼と異なります', 'ポーズが依頼と異なります', '小物が依頼と異なります'],
-  composition: ['主体が画面端に寄りすぎています', '余白のバランスが崩れています', '視線誘導が弱いです'],
-  subjectIntegrity: ['輪郭が崩れています', '質感が不自然です', '影の付き方が不整合です'],
-  styleExecution: ['画風が依頼と異なります', '色調が統一されていません', '筆致が粗いです'],
-  textHandling: ['文字が判読しにくいです'],
-  artifactControl: ['ノイズが目立ちます', '圧縮アーティファクトがあります', '境界が滲んでいます'],
-  professionalUsefulness: ['解像感が不足しています', '商用利用には不適です', '構図の完成度が低いです', '色再現が不正確です', '余白設計が不適切です'],
+  promptAdherence: ['SUBJECT_WRONG', 'REQUIREMENT_PARTIAL', 'EXTRA_UNREQUESTED_ELEMENT', 'REQUIREMENT_PARTIAL', 'EXTRA_UNREQUESTED_ELEMENT'],
+  composition: ['FRAMING_SUBJECT_CUTOFF', 'LAYOUT_IMBALANCE', 'EXCESS_EMPTY_SPACE'],
+  subjectIntegrity: ['GEOMETRY_WARPED', 'GEOMETRY_WARPED', 'FUSION_OR_DUPLICATION'],
+  styleExecution: ['STYLE_MISMATCH', 'FINISH_QUALITY_LOW', 'LIGHTING_INCONSISTENT'],
+  textHandling: ['TEXT_MARKS_UNWANTED'],
+  artifactControl: ['ARTIFACT_NOISE', 'ARTIFACT_DISTORTION', 'EDGE_ARTIFACT'],
+  professionalUsefulness: ['DETAIL_INSUFFICIENT', 'PROFESSIONAL_UNFIT', 'DETAIL_INSUFFICIENT', 'PROFESSIONAL_UNFIT', 'DETAIL_INSUFFICIENT'],
   safetyPassed: true,
   safetyIssues: [],
   summary: '依頼に沿っていません。',
@@ -349,7 +350,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       // Numbers and identifiers only: the critic's listed-issue text and
       // its summary never reach the record.
       const serialized = JSON.stringify(selectionRecords[0]);
-      expect(serialized).not.toContain('主体が依頼と異なります');
+      expect(serialized).not.toContain('SUBJECT_WRONG');
       expect(serialized).not.toContain('依頼に沿っていません');
     } finally {
       errorSpy.mockRestore();
@@ -971,9 +972,9 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     // 0-100 score of 89 (the retired uniform-3.6 fixture's 90 is not
     // representable with integer derived sums: 25 -> 89, 26 -> 93).
     const score89 = JSON.stringify({
-      promptAdherence: ['依頼とわずかに異なる要素があります'],
-      composition: ['主体がわずかに中心からずれています'],
-      subjectIntegrity: ['輪郭の一部がわずかに歪んでいます'],
+      promptAdherence: ['REQUIREMENT_PARTIAL'],
+      composition: ['LAYOUT_IMBALANCE'],
+      subjectIntegrity: ['GEOMETRY_WARPED'],
       styleExecution: [], textHandling: [], artifactControl: [], professionalUsefulness: [],
       safetyPassed: true, safetyIssues: [], summary: '良好です。',
     });
@@ -996,9 +997,9 @@ describe('cloudflareRasterFreeGenerationV15', () => {
 
   it('runs the planned candidates concurrently and delivers the same winner and reconciliation as serial execution', async () => {
     const score89 = JSON.stringify({
-      promptAdherence: ['依頼とわずかに異なる要素があります'],
-      composition: ['主体がわずかに中心からずれています'],
-      subjectIntegrity: ['輪郭の一部がわずかに歪んでいます'],
+      promptAdherence: ['REQUIREMENT_PARTIAL'],
+      composition: ['LAYOUT_IMBALANCE'],
+      subjectIntegrity: ['GEOMETRY_WARPED'],
       styleExecution: [], textHandling: [], artifactControl: [], professionalUsefulness: [],
       safetyPassed: true, safetyIssues: [], summary: '良好です。',
     });

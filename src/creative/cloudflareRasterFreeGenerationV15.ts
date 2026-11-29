@@ -89,6 +89,7 @@ import {
   type CloudflareUsageReconciliationOptionsV15,
 } from './cloudflareRasterFreeQuotaV15.js';
 import { enhanceRasterPromptV15 } from './rasterPromptEnhancementV15.js';
+import { verifyRasterTextDeterministicV15 } from './rasterTextVerificationV15.js';
 
 export const CLOUDFLARE_RASTER_FREE_PROOF_DEFAULT_MODEL_V15 = '@cf/black-forest-labs/flux-2-klein-4b' as const;
 const MAX_CANDIDATES_V15 = 2;
@@ -261,6 +262,16 @@ export type CloudflareRasterFreeProofOptionsV15 = {
   maxCandidates?: number;
   /** Budget one revised retry when every candidate fails the gates. */
   allowRetry?: boolean;
+  /**
+   * Plan context for the deterministic required-text verification:
+   * the planner's exactText and whether the deterministic typography
+   * overlay will render it. The semantic critic never sees the
+   * strings; it only receives the verification result (fatal codes).
+   */
+  planContext?: {
+    exactText?: readonly string[];
+    requiresDeterministicTypography?: boolean;
+  };
 };
 
 function credentials(env: NodeJS.ProcessEnv): { accountId: string; apiToken: string } | null {
@@ -421,8 +432,25 @@ export async function generateCloudflareRasterImageFreeProofV15(
         };
       }
       criticAttempted = true;
+      // Deterministic required-text verification (adjudication
+      // 2026-11-29): with an overlay plan the strings are rendered
+      // later by the deterministic typography, so the base image is
+      // judged pre-overlay (deferred); required text WITHOUT an
+      // overlay plan has no local OCR reading at this stage and fails
+      // closed as unverified — it must never pass on the critic
+      // model's say-so, and the model is never shown the strings.
+      const planExactText = options.planContext?.exactText ?? [];
+      const textVerification = planExactText.length
+        ? verifyRasterTextDeterministicV15({
+          exactText: planExactText,
+          route: options.planContext?.requiresDeterministicTypography ? 'overlay' : 'direct',
+          overlayLines: null,
+          ocrText: null,
+        })
+        : null;
       const semantic = await critiqueCloudflareRasterSemanticV15({
         originalRequest: input.prompt,
+        textVerification,
         bytes: generated.bytes,
         mimeType: generated.mimeType,
       }, env, fetchImpl);
