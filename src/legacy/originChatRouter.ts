@@ -19,7 +19,7 @@ import { applyOriginPublicationGate, publicationGateFiringKinds } from "../lib/o
 import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
 import { generateOriginSupervisorArtifactsV2, ORIGIN_SUPERVISOR_VERSION_V2 } from "../lib/orchestration/OriginSupervisorV2.js";
-import { buildOriginProviderFailureDiagnostic, measureOriginProviderRequestChars, OriginProviderError, summarizeOriginProviderAttempts, type OriginProviderAttemptDiagnostic, type OriginProviderExecutionRequest, type OriginProviderExecutionResult } from "./originProviderClient.js";
+import { buildOriginProviderFailureDiagnostic, measureOriginProviderRequestChars, originDetailExpansionRequired, originExplicitBrevityRequested, originExplicitDetailRequested, OriginProviderError, summarizeOriginProviderAttempts, type OriginProviderAttemptDiagnostic, type OriginProviderExecutionRequest, type OriginProviderExecutionResult } from "./originProviderClient.js";
 import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover } from "./originProviderFailover.js";
 import { ORIGIN_CLOUDFLARE_FREE_MODEL } from "../lib/orchestration/OriginCloudflareFreeModelCatalog.js";
 import { ORIGIN_GROQ_FREE_MODEL_ID } from "../lib/orchestration/OriginGroqFreeModelCatalog.js";
@@ -89,7 +89,7 @@ import {
   resolveRecoveryRefusalValidationMode,
   RECOVERY_REFUSAL_RETRY_INSTRUCTION,
 } from "../research/groundedResearchRefusalValidation.js";
-import { applyOriginUngroundedAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
+import { applyOriginUngroundedAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
 import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
@@ -2401,7 +2401,16 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         : null;
       const premiseGuardBlockSuffix = premiseGuardPlan?.block ? `\n\n${premiseGuardPlan.block.text}` : "";
       const voiceTurnSuffix = voiceConversationTurnSuffix(req.body);
-      const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + voiceTurnSuffix };
+      // DR-P10 stage 1 (defect register §9): an explicit 「詳しく」
+      // becomes a concrete length floor in the instruction, as a
+      // per-request suffix on every route — the #1600 budget raise
+      // alone only lifted the cap, and models finished far below it.
+      // Voice turns are exempt: their delivered form is a spoken
+      // summary of the final answer by design.
+      const detailLengthSuffix = !voiceTurnSuffix && originExplicitDetailRequested(contextResult.window.messages) && !originExplicitBrevityRequested(contextResult.window.messages)
+        ? `\n\n${originDetailLengthInstruction(/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en")}`
+        : "";
+      const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix };
       let result = await execute(providerRequest); assertOriginZeroCostExecutionResultWithFailover(result, planningResult.plan.modelId);
       // Recovery build Stage 1, PR-5: refusal output validation
       // with ONE bounded re-execution (J-05: the round-5 direct path
@@ -2456,6 +2465,38 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               console.warn("[origin-chat] recovery refusal retry failed; original kept", { requestId });
             }
           }
+        }
+      }
+      // DR-P10 stage 2 (defect register §9): when an explicit-detail
+      // answer still lands far below the instruction's floor, run ONE
+      // expansion generation that adds the missing depth (no repeat
+      // of the first part) and merge it before every gate below sees
+      // the text. The trigger is deliberately narrow (eligible task
+      // type + explicit detail + under half the floor) to bound the
+      // extra token spend; any failure keeps the original answer.
+      // Truncated answers are out of scope — the provider clients'
+      // segment continuation already owns cut-off recovery. Voice
+      // turns are exempt, as in stage 1.
+      if (!voiceTurnSuffix && result.truncated !== true && originDetailExpansionRequired(planningResult.plan.taskType, contextResult.window.messages, result.text)) {
+        const expansionLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
+        try {
+          const expansion = await execute({
+            ...providerRequest,
+            messages: [
+              ...providerRequest.messages,
+              { role: "assistant", content: result.text },
+              { role: "user", content: originDetailExpansionInstruction(expansionLanguage) },
+            ],
+          });
+          assertOriginZeroCostExecutionResultWithFailover(expansion, planningResult.plan.modelId);
+          if (expansion.text.trim() && expansion.text.trim() !== result.text.trim() && !analyzeRefusalLikeOutput(expansion.text, expansionLanguage).isRefusal) {
+            result = { ...result, text: `${result.text.trim()}\n\n${expansion.text.trim()}` };
+            console.info("[origin-chat] detail expansion adopted", { requestId, expandedChars: expansion.text.trim().length });
+          } else {
+            console.info("[origin-chat] detail expansion unusable; original kept", { requestId });
+          }
+        } catch {
+          console.warn("[origin-chat] detail expansion failed; original kept", { requestId });
         }
       }
       // Output-side assertion gate (S-PR-1): this direct path carries no

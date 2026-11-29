@@ -33,7 +33,7 @@ import {
   resolveOriginDateWeekdayVerificationMode,
   type OriginDateWeekdayVerificationOutcome,
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
-import { buildOriginProviderFailureDiagnostic, mergeContinuation, OriginProviderError, type OriginProviderExecutionRequest } from "./originProviderClient.js";
+import { buildOriginProviderFailureDiagnostic, mergeContinuation, originDetailExpansionRequired, originExplicitBrevityRequested, originExplicitDetailRequested, OriginProviderError, type OriginProviderExecutionRequest } from "./originProviderClient.js";
 import { type OriginProviderStreamExecutor, type OriginProviderStreamHandlers } from "./originProviderStreamClient.js";
 import {
   analyzeRefusalLikeOutput,
@@ -59,7 +59,7 @@ import {
   resolveOriginIntentPremiseGuardEffectiveMode,
   runOriginIntentPremiseGuardShadow,
 } from "./originIntentPremiseGuard.js";
-import { applyOriginUngroundedAssertionGate, originAnswerNeedsAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
+import { applyOriginUngroundedAssertionGate, originAnswerNeedsAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
 import {
   buildProposalDeckChatArtifact,
   PROPOSAL_DECK_FAILURE_NOTE,
@@ -352,6 +352,13 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // エストでないとき、およびレコード経路で決定的配置が済み
       // 生成文を使わないとき（deckInstruction が無いとき）は空
       // 文字列であり、経路3の指示は従来とバイト単位で同一になる。
+      // DR-P10 stage 1 (defect register §9): same per-request suffix
+      // as the non-streaming router — an explicit 「詳しく」 becomes
+      // a concrete length floor on every route's instruction. Voice
+      // turns are exempt (spoken-summary form by design).
+      const detailLengthSuffix = !voiceTurnSuffix && originExplicitDetailRequested(contextResult.window.messages) && !originExplicitBrevityRequested(contextResult.window.messages)
+        ? `\n\n${originDetailLengthInstruction(/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en")}`
+        : "";
       const deckGroqSuffix = deckRequested && deckInstruction
         ? `\n\n${deckInstruction}`
         : "";
@@ -361,9 +368,9 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS),
         },
         messages: contextResult.window.messages,
-        systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix,
-        cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix,
-        groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { forDeck: deckRequested, alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + deckGroqSuffix + voiceTurnSuffix,
+        systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
+        cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
+        groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { forDeck: deckRequested, alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + deckGroqSuffix + voiceTurnSuffix + detailLengthSuffix,
         // Progressive display for responses that need no verification: the
         // upstream executor forwards each fragment as it is generated (after
         // that fragment's own routing/billing checks), so the first characters
@@ -574,6 +581,47 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           }
         }
       }
+      // DR-P10 stage 2 (defect register §9): the same narrow trigger
+      // as the non-streaming router — eligible task type, explicit
+      // detail request, finished answer under half the floor, not
+      // truncated, not a voice turn, not a deck. ONE expansion
+      // generation runs silently (its deltas are never forwarded:
+      // the text is an addition to an answer already being delivered,
+      // adopted only when usable). The merged text replaces
+      // adoptedResult before every gate below; how the addition
+      // reaches the client depends on the delivery branch — buffered
+      // answers emit the merged text once (flush disabled below),
+      // progressively streamed answers receive the addition as a
+      // final delta in the plain branch.
+      let detailExpansionSuffix = "";
+      if (
+        !deckRequested && !deckRecordsPlan && !voiceTurnSuffix && adoptedResult.truncated !== true &&
+        originDetailExpansionRequired(planningResult.plan.taskType, contextResult.window.messages, adoptedResult.text)
+      ) {
+        const expansionLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
+        try {
+          const expansion = await streamExecute(
+            {
+              ...providerRequest,
+              messages: [
+                ...providerRequest.messages,
+                { role: "assistant", content: adoptedResult.text },
+                { role: "user", content: originDetailExpansionInstruction(expansionLanguage) },
+              ],
+            },
+            { onDelta: () => {} },
+          );
+          if (expansion.text.trim() && expansion.text.trim() !== adoptedResult.text.trim() && !analyzeRefusalLikeOutput(expansion.text, expansionLanguage).isRefusal) {
+            detailExpansionSuffix = `\n\n${expansion.text.trim()}`;
+            adoptedResult = { ...adoptedResult, text: `${adoptedResult.text.trim()}${detailExpansionSuffix}` };
+            console.info("[origin-chat] detail expansion adopted (stream)", { requestId, expandedChars: expansion.text.trim().length });
+          } else {
+            console.info("[origin-chat] detail expansion unusable; original kept (stream)", { requestId });
+          }
+        } catch {
+          console.warn("[origin-chat] detail expansion failed; original kept (stream)", { requestId });
+        }
+      }
       let assertionGateReplaced = false;
       let auditGateOutcome: OriginBusinessPlanningAuditGateOutcome | null = null;
       let publicationGateOutcome: OriginPublicationGateOutcome | null = null;
@@ -659,6 +707,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           gatedText = adoptedResult.text;
           flushBuffered = true;
         }
+        // DR-P10: an adopted detail expansion is part of gatedText
+        // (adoptedResult was merged before this branch), so the
+        // buffered deltas — which hold only the pre-expansion text —
+        // must not be flushed; the merged text is emitted once below.
+        if (detailExpansionSuffix) flushBuffered = false;
         // Date/weekday verification runs on the text the earlier
         // gates decided to deliver (or on the raw answer when none of
         // them fired), before the publication gate sees it — the same
@@ -708,7 +761,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         }
       } else if (!deckRequested) {
         // Plain incremental streaming: the delivered body is the model
-        // answer itself, already forwarded delta by delta above.
+        // answer itself, already forwarded delta by delta above. A
+        // DR-P10 detail expansion adopted after streaming is appended
+        // as a final delta so the delivered body still equals
+        // adoptedResult.text.
+        if (detailExpansionSuffix) emitDelta(detailExpansionSuffix);
         publicationGateAnswerText = adoptedResult.text;
       }
       if (!downstreamStarted) {
