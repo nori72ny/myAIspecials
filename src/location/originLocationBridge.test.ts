@@ -42,6 +42,16 @@ describe("detectOriginLocationNeed", () => {
     expect(detectOriginLocationNeed("近くのコンビニを教えて")).toBe("nearby");
   });
 
+  it("classifies a weather question with no time word as weather (Q13-01: the server's test needs none)", () => {
+    expect(detectOriginLocationNeed("今いる場所の天気")).toBe("weather");
+    expect(detectOriginLocationNeed("現在地の天気を教えて")).toBe("weather");
+  });
+
+  it("does not claim weather-shaped questions with an excluded intent", () => {
+    expect(detectOriginLocationNeed("天気アプリの作り方を教えて")).toBeNull();
+    expect(detectOriginLocationNeed("天気予報の仕組みを設計して")).toBeNull();
+  });
+
   it("does not claim questions that name their own place or need nothing", () => {
     expect(detectOriginLocationNeed("長野市の今日の天気は？")).toBeNull();
     expect(detectOriginLocationNeed("東京の明日の天気は？")).toBeNull();
@@ -86,11 +96,39 @@ describe("attachOriginLocationToChatBody", () => {
     expect(attached?.userLocation).toBeUndefined();
   });
 
-  it("forwards unchanged when permission is denied or acquisition fails", async () => {
+  it("marks the request with the failure reason when acquisition fails (Q13-01)", async () => {
     const denied = deps({ acquire: vi.fn(async (): Promise<OriginLocationResult> => ({ ok: false, reason: "denied" })) });
-    expect(await attachOriginLocationToChatBody(body("近くのコンビニを教えて"), denied)).toBeNull();
+    const deniedAttached = await attachOriginLocationToChatBody(body("近くのコンビニを教えて"), denied);
+    expect(deniedAttached?.locationFailure).toEqual({ reason: "denied" });
+    expect(deniedAttached?.locationContext).toBeUndefined();
+    expect(deniedAttached?.userLocation).toBeUndefined();
+    expect(deniedAttached?.model).toBe("test-model");
     const throwing = deps({ acquire: vi.fn(async (): Promise<OriginLocationResult> => { throw new Error("boom"); }) });
-    expect(await attachOriginLocationToChatBody(body("近くのコンビニを教えて"), throwing)).toBeNull();
+    const throwingAttached = await attachOriginLocationToChatBody(body("近くのコンビニを教えて"), throwing);
+    expect(throwingAttached?.locationFailure).toEqual({ reason: "unavailable" });
+  });
+
+  it("marks a budget expiry as a timeout failure (Q13-01)", async () => {
+    const hanging = deps({
+      acquire: vi.fn((): Promise<OriginLocationResult> => new Promise(() => {})),
+      budgetMs: 10,
+    });
+    const attached = await attachOriginLocationToChatBody(body("近くのコンビニを教えて"), hanging);
+    expect(attached?.locationFailure).toEqual({ reason: "timeout" });
+  });
+
+  it("attaches no failure marker while the toggle is off or no location is needed", async () => {
+    const off = deps({ isEnabled: () => false, acquire: vi.fn(async (): Promise<OriginLocationResult> => ({ ok: false, reason: "denied" })) });
+    expect(await attachOriginLocationToChatBody(body("近くのコンビニを教えて"), off)).toBeNull();
+    const unneeded = deps({ acquire: vi.fn(async (): Promise<OriginLocationResult> => ({ ok: false, reason: "denied" })) });
+    expect(await attachOriginLocationToChatBody(body("200万円の消費税10%込みの金額は？"), unneeded)).toBeNull();
+    expect(unneeded.acquire).not.toHaveBeenCalled();
+  });
+
+  it("attaches the weather place for a weather question with no time word (Q13-01)", async () => {
+    const attached = await attachOriginLocationToChatBody(body("今いる場所の天気"), deps());
+    expect(attached?.userLocation).toBe("千代田区");
+    expect(attached?.locationContext).toEqual({ latitude: 35.681, longitude: 139.767, placeName: "東京都千代田区" });
   });
 
   it("still attaches coordinates when geocoding fails (directions keep working)", async () => {

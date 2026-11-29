@@ -7,6 +7,7 @@ import {
   type SensitiveInputSpan,
 } from "../lib/orchestration/SensitiveInputDetector.js";
 import type { OriginChatMessage } from "./originProviderClient.js";
+import type { OriginLocationFailureReason } from "../location/originLocation.js";
 import { enterActiveContext } from "../lib/orchestration/activeContextRequestStore.js";
 import { enterAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 
@@ -20,6 +21,16 @@ export interface OriginChatBody {
    * parseOriginLocationContext below.
    */
   locationContext?: unknown;
+  /**
+   * Current-location acquisition failure marker (Q13-01,
+   * 2026-11-29): attached by the client location bridge when the
+   * owner's toggle is on, the question needed the location, and
+   * acquiring it failed. Carries only a reason code — never a
+   * position. Read it ONLY through parseOriginLocationFailure
+   * below. Absent whenever the toggle is off, so the branches that
+   * read it can tell "on but failed" from "off".
+   */
+  locationFailure?: unknown;
   activeContext?: unknown;
   /**
    * Alter-ego mode marker (2026-11-27): a boolean only, sent by the
@@ -262,6 +273,26 @@ export function parseOriginLocationContext(value: unknown): OriginLocationContex
     longitude: Math.round(longitude * 1000) / 1000,
     placeName,
   };
+}
+
+const ORIGIN_LOCATION_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "unsupported",
+  "denied",
+  "timeout",
+  "unavailable",
+]);
+
+/**
+ * Validates the client's locationFailure marker (Q13-01). Only the
+ * four typed reason codes are accepted; anything else reads as
+ * null, exactly like an absent marker, so a stray or forged field
+ * never changes routing on its own.
+ */
+export function parseOriginLocationFailure(value: unknown): OriginLocationFailureReason | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const reason = (value as { reason?: unknown }).reason;
+  if (typeof reason !== "string" || !ORIGIN_LOCATION_FAILURE_REASONS.has(reason)) return null;
+  return reason as OriginLocationFailureReason;
 }
 
 export function hasOriginWeatherLocation(message: string, userLocation: unknown): boolean {
