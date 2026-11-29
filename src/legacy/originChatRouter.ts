@@ -84,7 +84,8 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
-import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
+import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
+import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, parseOriginDirectionsQuestion } from "../location/originDirections.js";
 
 export type OriginChatExecutor = (request: OriginProviderExecutionRequest) => Promise<OriginProviderExecutionResult>;
 export type OriginResearchExecutor = (query: string) => Promise<OriginResearchResult>;
@@ -478,6 +479,17 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     // research-request patterns (the P1 misrouting).
     const refinementOfPreviousAnswer = isRefinementOfPreviousAnswer(body, messages);
     const groundedResearchRequired = !refinementOfPreviousAnswer && requiresGroundedResearch(lastUserMessage, env);
+    // Current-location context (location phase 1, 2026-11-29):
+    // attached by the client location bridge only when the owner's
+    // "use current location" settings toggle is on. Validated and
+    // re-rounded here; absent or invalid reads as null and every
+    // branch below behaves exactly as it did before this feature.
+    // The server stores nothing from it.
+    const requestLocationContext = parseOriginLocationContext(body.locationContext);
+    // A location-dependent research question （近くの… etc.) carries
+    // the resolved place name into the search query; every other
+    // question's query is byte-identical to the pre-location one.
+    const researchQuery = buildOriginLocationAwareResearchQuery(lastUserMessage, requestLocationContext);
     if (!refinementOfPreviousAnswer && isOriginWeatherRequest(lastUserMessage)) { const isEnglish = /[a-zA-Z]/.test(lastUserMessage); if (!hasOriginWeatherLocation(lastUserMessage, body.userLocation)) { const content = isEnglish ? "Which location would you like to know the weather for?" : "どの地域の天気をお調べしますか？"; const reason = "地域確認のため外部AIを呼びませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: applicationRouting(requestId, reason) }); } const weather = await fetchOriginWeatherAnswer(lastUserMessage, body.userLocation, searchGroundingDeps); if (weather.ok) { const content = weather.text; const reason = isEnglish ? "Answered directly from the latest JMA forecast data without a model call." : "気象庁の最新予報データから、モデルを使わずに回答しました。"; const weatherEvidence = [{ label: isEnglish ? `JMA weather forecast (${weather.forecast.place})` : `気象庁 天気予報（${weather.forecast.place}）`, sourceUrl: weather.forecast.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const } }]; const weatherLimitations = [isEnglish ? "Forecast data by the Japan Meteorological Agency; conditions may change after retrieval." : "気象庁の予報データに基づきます。取得後に天気が変わる場合があります。"]; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason, weatherEvidence, weatherLimitations), routing: { ...applicationRouting(requestId, reason, "not-run"), answerMode: "weather", weatherProvider: "JMA" } }); } if (weather.ok === false && weather.reason !== "place-unknown") { const content = isEnglish ? "I tried to retrieve the latest weather information, but could not obtain it." : "最新の天気情報を取得しようとしましたが、取得できませんでした。"; const reason = isEnglish ? "Weather retrieval failed, so no forecast was guessed." : "天気情報を取得できなかったため、推測で回答しませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason), routing: applicationRouting(requestId, reason, "not-run") }); } }
     // Deterministic date branch (follow-up measure 1,
     // ANSWER_FOLLOWUP_DIAGNOSIS_2026-11-26): a question whose answer
@@ -556,6 +568,27 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         return res.json({ content, answer: answerEnvelope(content, calculationQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-calculation" } });
       }
     }
+    // Deterministic directions links (location phase 1, 2026-11-29):
+    // a whole-question directions / flight ask is answered with a
+    // Google Maps / Google Flights link — no search, no model, no
+    // API key (the link pattern the owner approved). The origin is
+    // the one named in the question, else the request's
+    // current-location context; with neither, a Maps link still
+    // answers (Google Maps starts from the device's own location),
+    // while a flight ask with no origin anywhere keeps its existing
+    // route (buildOriginDirectionsAnswer returns null for it).
+    if (!refinementOfPreviousAnswer) {
+      const directionsQuestion = parseOriginDirectionsQuestion(lastUserMessage);
+      if (directionsQuestion) {
+        const content = buildOriginDirectionsAnswer(directionsQuestion, requestLocationContext);
+        if (content) {
+          const reason = directionsQuestion.language === "en"
+            ? "Answered with a Google Maps / Google Flights link, without a search or a model call."
+            : "Google マップ／Google フライトへのリンクで、検索もモデルも使わずに回答しました。";
+          return res.json({ content, answer: answerEnvelope(content, directionsQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: directionsQuestion.kind === "flight" ? "directions-flight-link" : "directions-link" } });
+        }
+      }
+    }
     const screenResult = screenConversationForSend(messages);
     if (screenResult.outcome === "blocked") return res.status(422).json({ code: "SENSITIVE_INPUT_BLOCKED", messageKey: "errors.sensitiveInputBlocked", message: "秘密情報の可能性がある内容を検出したため、外部AIへの送信を停止しました。値を削除し、必要な内容だけを要約して再入力してください。", retryable: false, requestId, sensitiveKinds: screenResult.sensitiveKinds });
     if (screenResult.outcome === "sanitized") console.info("[origin-chat] sensitive input redacted from assistant history", { requestId, sensitiveKinds: screenResult.redactedKinds, redactionCount: screenResult.redactionCount, attribution: "assistant" });
@@ -628,7 +661,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       emitResearchPhase("searching");
       let researchResult: OriginResearchResult;
       try {
-        researchResult = await research(lastUserMessage.trim());
+        researchResult = await research(researchQuery);
       } catch {
         researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "NETWORK_FAILURE" } };
       }
@@ -659,7 +692,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         });
         if (recoveryRefusalMode === "enforce") {
           try {
-            researchResult = await research(lastUserMessage.trim());
+            researchResult = await research(researchQuery);
           } catch {
             researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "NETWORK_FAILURE" } };
           }

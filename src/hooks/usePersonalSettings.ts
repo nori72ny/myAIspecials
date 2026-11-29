@@ -22,6 +22,7 @@ export const DEFAULT_PERSONAL_SETTINGS: Settings = Object.freeze({
   designTheme: 'minimal',
   personalizationEnabled: true,
   alterEgoEnabled: false,
+  useCurrentLocationEnabled: false,
   alterEgoPersona: DEFAULT_ALTER_EGO_PERSONA_ID,
   maxCostCap: 0,
   retryCount: 0,
@@ -41,6 +42,10 @@ type StoredPersonalSettings = {
   // ego on deliberately, so the default is the opposite of the master
   // toggle's).
   alterEgoEnabled?: boolean;
+  // Current-location toggle (2026-11-29). Optional for the same
+  // reason; an absent field means the default (OFF — location is
+  // acquired only when the owner has deliberately turned this on).
+  useCurrentLocationEnabled?: boolean;
   // Selected alter-ego persona (2026-11-29). Optional for the same
   // reason; an absent or unknown field resolves to the default
   // persona (the owner-specified 'calm-capable').
@@ -55,6 +60,7 @@ function isStoredPersonalSettings(value: unknown): value is StoredPersonalSettin
     && (candidate.designTheme === undefined || candidate.designTheme === 'minimal' || candidate.designTheme === 'luxury' || candidate.designTheme === 'glass')
     && (candidate.personalizationEnabled === undefined || typeof candidate.personalizationEnabled === 'boolean')
     && (candidate.alterEgoEnabled === undefined || typeof candidate.alterEgoEnabled === 'boolean')
+    && (candidate.useCurrentLocationEnabled === undefined || typeof candidate.useCurrentLocationEnabled === 'boolean')
     && (candidate.alterEgoPersona === undefined || isAlterEgoPersonaId(candidate.alterEgoPersona));
 }
 
@@ -76,6 +82,7 @@ function toStoredPersonalSettings(nextSettings: Settings): StoredPersonalSetting
       : 'minimal',
     personalizationEnabled: nextSettings.personalizationEnabled !== false,
     alterEgoEnabled: nextSettings.alterEgoEnabled === true,
+    useCurrentLocationEnabled: nextSettings.useCurrentLocationEnabled === true,
     alterEgoPersona: resolveAlterEgoPersonaId(nextSettings.alterEgoPersona),
   };
 }
@@ -105,6 +112,20 @@ export function readAlterEgoEnabled(): boolean {
     isStoredPersonalSettings,
   );
   return stored?.alterEgoEnabled === true;
+}
+
+/**
+ * Reads the current-location toggle straight from the persisted
+ * settings, for non-React callers (the location chat bridge).
+ * Defaults to OFF when nothing valid is stored: no location is ever
+ * acquired unless the owner turned the toggle on.
+ */
+export function readUseCurrentLocationEnabled(): boolean {
+  const stored = SafeStorage.get<StoredPersonalSettings>(
+    PERSONAL_SETTINGS_STORAGE_KEY,
+    isStoredPersonalSettings,
+  );
+  return stored?.useCurrentLocationEnabled === true;
 }
 
 /**
