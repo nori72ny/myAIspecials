@@ -1907,6 +1907,10 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               // partial answer (N-1 §1.1).
               researchTier: "T3",
               researchOutcome: "PARTIAL",
+              // DR-P08 observability: how thick the evidence was
+              // when validation rejected the synthesis (counts only).
+              sourceExcerptChars: grounded.sources.map((source) => source.excerpt.length),
+              ...(researchResult.entityPrimaryExpansion ? { entityPrimaryExpansion: researchResult.entityPrimaryExpansion.status } : {}),
               totalFactualUnits: unitDiagnostics.totalFactualUnits,
               citedUnits: unitDiagnostics.citedUnits,
               uncitedUnits: unitDiagnostics.uncitedUnits,
@@ -2215,6 +2219,8 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         synthesisStatus,
         ...(synthesisFailureCode ? { synthesisFailureCode } : {}),
         sourceCount: grounded.sourceCount,
+        sourceExcerptChars: grounded.sources.map((source) => source.excerpt.length),
+        ...(researchResult.entityPrimaryExpansion ? { entityPrimaryExpansion: researchResult.entityPrimaryExpansion.status } : {}),
         ...(recoveryTemplate ? { recoveryTemplate: true } : {}),
         ...(recoveryConditional ? { recoveryRefusalKind: recoveryConditional.kind } : {}),
         ...(recoveryCalculation ? { recoveryCalculation: true } : {}),
@@ -2336,6 +2342,12 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           ...(synthesisRetrySkipped ? { synthesisRetrySkipped } : {}),
           researchTier: landing.tier,
           researchOutcome: landing.outcome,
+          // DR-P08 observability: whether the primary source's
+          // evidence was expanded, as a code + counts, next to the
+          // synthesis status/failure code above — the three fields
+          // together separate "expansion never fired", "generation
+          // failed" and "validation rejected thick evidence".
+          ...(researchResult.entityPrimaryExpansion ? { entityPrimaryExpansion: researchResult.entityPrimaryExpansion } : {}),
           ...(landing.abstainReason ? { researchAbstainReason: landing.abstainReason } : {}),
           ...(recoveryTemplate ? { recoveryTemplate: true } : {}),
           ...(recoveryConditional?.kind === "nonexistence" ? { recoveryNonexistence: true } : {}),

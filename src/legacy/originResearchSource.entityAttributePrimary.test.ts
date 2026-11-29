@@ -41,11 +41,25 @@ function targetPathname(target: string): string {
 const SOSEKI_LEAD =
   "夏目 漱石（なつめ そうせき、1867年2月9日 - 1916年12月9日）は、日本の小説家・評論家・英文学者。本名は夏目金之助。代表作に『吾輩は猫である』『坊っちゃん』『こころ』などがある。";
 
+// The REAL article's shape (verified against ja.wikipedia.org,
+// 2026-11-30): there is no 経歴 heading at all — a level-2 生涯
+// heading whose own body is a few bytes, with the chronology in
+// level-3 subsections. The first implementation took only the text
+// before the next heading of any level, composed an empty body, and
+// the expansion silently never fired (production d43273a1).
 const SOSEKI_EXTRACT = [
   SOSEKI_LEAD,
   "",
-  "== 経歴 ==",
-  "1884年に大学予備門に入学した。1900年に文部省の給費留学生としてイギリスへ留学し、1903年に帰国した。帰国後は東京帝国大学で講師を務め、1905年に『吾輩は猫である』を発表して文名を上げた。1907年に朝日新聞社へ入社し、職業作家としての活動を始めた。",
+  "== 生涯 ==",
+  "",
+  "=== 生い立ち ===",
+  "1867年に江戸で生まれた。1884年に大学予備門に入学した。",
+  "",
+  "=== イギリス留学 ===",
+  "1900年に文部省の給費留学生としてイギリスへ留学し、1903年に帰国した。",
+  "",
+  "=== 朝日新聞社に入社 ===",
+  "帰国後は東京帝国大学で講師を務め、1905年に『吾輩は猫である』を発表して文名を上げた。1907年に朝日新聞社へ入社し、職業作家としての活動を始めた。",
   "",
   "== 作風 ==",
   "後期の作品には心理描写の深まりが見られる。",
@@ -101,6 +115,11 @@ describe("DR-P08: entity-attribute primary source (selection + evidence depth)",
     expect(result.sources[0]!.excerpt).toContain("1903年");
     expect(result.sources[0]!.excerpt).toContain("1905年");
     expect(result.sources[0]!.excerpt).toContain("1907年");
+    // The peer section (作風) is not part of the biography section.
+    expect(result.sources[0]!.excerpt).not.toContain("心理描写の深まり");
+    // Observability (DR-P08): the outcome rides the result as a code.
+    expect(result.entityPrimaryExpansion?.status).toBe("expanded");
+    expect(result.entityPrimaryExpansion!.excerptCharsAfter).toBeGreaterThan(result.entityPrimaryExpansion!.excerptCharsBefore);
   });
 
   it("lets a chronology answer pass the unchanged synthesis validator", async () => {
@@ -139,5 +158,20 @@ describe("DR-P08: entity-attribute primary source (selection + evidence depth)",
     expect(result.ok).toBe(true);
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0]!.excerpt).toContain("1867年");
+    expect(result.entityPrimaryExpansion?.status).toBe("extract-unavailable");
+  });
+
+  it("reports no-matching-section when the article has no life-history section", async () => {
+    secureFetch.mockImplementation(async (target: string) => {
+      if (targetPathname(String(target)).startsWith("/w/api.php")) {
+        return JSON.stringify({ query: { pages: [{ extract: [SOSEKI_LEAD, "", "== 作品一覧 ==", "小説を多数発表した。"].join("\n") }] } });
+      }
+      return mockFetch(target);
+    });
+
+    const result = await researchCurrentInformation("夏目漱石の経歴を教えてください");
+    expect(result.ok).toBe(true);
+    expect(result.entityPrimaryExpansion?.status).toBe("no-matching-section");
+    expect(result.sources[0]!.excerpt).toBe(SOSEKI_LEAD);
   });
 });

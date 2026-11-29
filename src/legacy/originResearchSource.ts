@@ -180,6 +180,13 @@ export interface OriginResearchGroundingMetadata {
 
 export interface OriginResearchResult {
   ok: boolean;
+  /**
+   * DR-P08 observability: the entity-attribute primary-source
+   * expansion outcome, present when the question was an
+   * entity-attribute question served by the Wikipedia rung. Codes
+   * and counts only.
+   */
+  entityPrimaryExpansion?: OriginEntityPrimaryExpansionOutcome;
   sources: OriginResearchSource[];
   /**
    * Recovery build Stage 1, PR-4: candidates the search layer's
@@ -678,7 +685,16 @@ export async function retrieveResearchPages(sources: OriginResearchSource[]): Pr
  * seen by the synthesis and accepted by the validator. The
  * validator's rules are unchanged.
  */
-const ENTITY_PRIMARY_EXCERPT_MAX_CHARS = 6000;
+/**
+ * Sized from the real 夏目漱石 article (2026-11-30): in extract
+ * coordinates the chronology's key years sit at 1900→4,552,
+ * 1903→5,531, 1905→6,388, 1907→6,959, 1909→7,511 — a 6,000-char
+ * composed excerpt cut off just before 『吾輩は猫である』(1905) and
+ * the 朝日新聞社入社 (1907). 8,000 covers the biography section
+ * through the late-works period; the synthesis packet still selects
+ * its own coverage-first 600 chars per source from this pool.
+ */
+const ENTITY_PRIMARY_EXCERPT_MAX_CHARS = 8000;
 /** The lead portion kept ahead of the attribute section. */
 const ENTITY_PRIMARY_LEAD_CHARS = 900;
 /** Section headings that carry a biography's chronology when the asked attribute is a life-history noun. */
@@ -690,14 +706,25 @@ const ENTITY_SECTION_SYNONYMS = ["生涯", "経歴", "来歴", "略歴", "生い
  * heading matches the asked attribute (or a life-history synonym).
  * Returns null when the extract has no usable section structure, so
  * the caller keeps the existing excerpt.
+ *
+ * The section's body runs until the next heading of the SAME OR
+ * HIGHER level, so subsections are included. This is load-bearing
+ * for real Japanese biography articles (verified against the live
+ * 夏目漱石 article, 2026-11-30): the chronology sits in level-3
+ * subsections (生い立ち / イギリス留学 / 朝日新聞社に入社 …) under a
+ * level-2 生涯 heading whose own direct body is a few bytes — taking
+ * only the text before the next heading of any level yields an empty
+ * body and the expansion silently never fired in production
+ * (d43273a1 still landed sources-only).
  */
-function composeEntityAttributeExcerpt(extract: string, attributes: readonly string[]): string | null {
+export function composeEntityAttributeExcerpt(extract: string, attributes: readonly string[]): string | null {
   const text = extract.replace(/\r/g, "").trim();
   if (!text) return null;
   const headingPattern = /^={2,}\s*(.+?)\s*={2,}\s*$/gm;
-  const headings: Array<{ title: string; start: number; bodyStart: number }> = [];
+  const headings: Array<{ title: string; level: number; start: number; bodyStart: number }> = [];
   for (const match of text.matchAll(headingPattern)) {
-    headings.push({ title: match[1]!, start: match.index, bodyStart: match.index + match[0].length });
+    const marker = match[0].match(/^=+/);
+    headings.push({ title: match[1]!, level: marker ? marker[0].length : 2, start: match.index, bodyStart: match.index + match[0].length });
   }
   if (headings.length === 0) return null;
   const lead = text.slice(0, headings[0]!.start).trim().slice(0, ENTITY_PRIMARY_LEAD_CHARS);
@@ -705,11 +732,28 @@ function composeEntityAttributeExcerpt(extract: string, attributes: readonly str
   const sectionIndex = headings.findIndex((heading) => wanted.some((term) => heading.title.includes(term)));
   if (sectionIndex < 0) return null;
   const section = headings[sectionIndex]!;
-  const bodyEnd = headings[sectionIndex + 1]?.start ?? text.length;
+  const nextPeer = headings.find((heading, index) => index > sectionIndex && heading.level <= section.level);
+  const bodyEnd = nextPeer?.start ?? text.length;
   const body = text.slice(section.bodyStart, bodyEnd).replace(/^={2,}.*={2,}$/gm, " ").replace(/\s+/g, " ").trim();
   if (!body) return null;
   const composed = [lead, body].filter(Boolean).join("\n").slice(0, ENTITY_PRIMARY_EXCERPT_MAX_CHARS);
   return composed.length > 0 ? composed : null;
+}
+
+/**
+ * DR-P08 observability (2026-11-30): why the primary-source
+ * expansion did or did not happen, as codes and counts only. The
+ * production re-check on d43273a1 still landed sources-only and the
+ * three candidate causes (expansion never fired / generation failed
+ * / validation still rejected) were indistinguishable from outside;
+ * this outcome, the synthesis status/failure code the chat router
+ * already records, and the per-source excerpt lengths in the
+ * router's landing log separate them.
+ */
+export interface OriginEntityPrimaryExpansionOutcome {
+  status: "expanded" | "no-exact-source" | "extract-unavailable" | "no-matching-section" | "no-gain";
+  excerptCharsBefore: number;
+  excerptCharsAfter: number;
 }
 
 type WikipediaExtractResponse = {
@@ -728,26 +772,28 @@ async function expandEntityAttributePrimarySource(
   sources: OriginResearchSource[],
   intent: ResearchIntent,
   origin: string,
-): Promise<OriginResearchSource[]> {
+): Promise<{ sources: OriginResearchSource[]; outcome: OriginEntityPrimaryExpansionOutcome | null }> {
   const entity = entityAttributeSubject(intent);
-  if (!entity) return sources;
+  if (!entity) return { sources, outcome: null };
   const index = sources.findIndex(
     (source) => source.sourceType === "encyclopedia" && normalizedSourceTitle(source.title) === entity.subject,
   );
-  if (index < 0) return sources;
+  if (index < 0) return { sources, outcome: { status: "no-exact-source", excerptCharsBefore: 0, excerptCharsAfter: 0 } };
   const source = sources[index]!;
+  const before = source.excerpt.length;
   try {
     const apiUrl = `${origin}/w/api.php?action=query&prop=extracts&explaintext=1&format=json&formatversion=2&titles=${encodeURIComponent(source.title)}`;
     const payload = JSON.parse(await secureFetch(apiUrl)) as WikipediaExtractResponse;
     const extract = payload.query?.pages?.[0]?.extract;
-    if (!extract) return sources;
+    if (!extract) return { sources, outcome: { status: "extract-unavailable", excerptCharsBefore: before, excerptCharsAfter: before } };
     const expanded = composeEntityAttributeExcerpt(extract, entity.attributes);
-    if (!expanded || expanded.length <= source.excerpt.length) return sources;
+    if (!expanded) return { sources, outcome: { status: "no-matching-section", excerptCharsBefore: before, excerptCharsAfter: before } };
+    if (expanded.length <= before) return { sources, outcome: { status: "no-gain", excerptCharsBefore: before, excerptCharsAfter: before } };
     const next = [...sources];
     next[index] = { ...source, excerpt: expanded, evidenceLevel: "page-verified" as const };
-    return next;
+    return { sources: next, outcome: { status: "expanded", excerptCharsBefore: before, excerptCharsAfter: expanded.length } };
   } catch {
-    return sources;
+    return { sources, outcome: { status: "extract-unavailable", excerptCharsBefore: before, excerptCharsAfter: before } };
   }
 }
 
@@ -825,9 +871,21 @@ export async function researchCurrentInformation(query: string, now = new Date()
     const combined = mergeSources(webResult.sources, relevant);
     if (combined.length > 0 && distinctDomainCount(combined) >= intent.minimumDistinctDomains) {
       const paged = await retrieveResearchPages(combined);
+      const expansion = await expandEntityAttributePrimarySource(paged, intent, origin);
+      if (expansion.outcome) {
+        // Codes and counts only — the log line that separates
+        // "expansion never fired" from "evidence was thick and the
+        // synthesis still failed" in production diagnosis (DR-P08).
+        console.info("[origin-research] entity primary expansion", {
+          status: expansion.outcome.status,
+          excerptCharsBefore: expansion.outcome.excerptCharsBefore,
+          excerptCharsAfter: expansion.outcome.excerptCharsAfter,
+        });
+      }
       return {
         ok: true,
-        sources: await expandEntityAttributePrimarySource(paged, intent, origin),
+        sources: expansion.sources,
+        ...(expansion.outcome ? { entityPrimaryExpansion: expansion.outcome } : {}),
         fallback: webResult.failure,
         searchProvider: webResult.sources.length > 0 ? webResult.searchProvider : "Wikipedia",
       };
