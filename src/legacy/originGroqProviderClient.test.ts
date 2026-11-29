@@ -1171,14 +1171,20 @@ describe("Groq deck completion-budget floor (DOCUMENT_WAVE2 unit 3)", () => {
     expect(deck.messages[deck.messages.length - 1].content).toBe("あ".repeat(2_000));
   });
 
-  it("raises the completion budget up to the floor when the task-type budget is lower", async () => {
-    // taskType "test" falls in the 2,400 default budget class.
+  it("budgets the former 2,400-band task type at 4,096, level with the deck floor (answer-length 2026-11-29)", async () => {
+    // taskType "test" sat in the 2,400 default budget class until
+    // the 2026-11-29 answer-length package moved it to the 4,096
+    // band (the keyword trap: ordinary chat mentioning 検証・テスト
+    // landed here and was silently clipped). Its unmarked budget
+    // now equals the deck floor, so a deck mark changes nothing —
+    // the floor's raising behavior for genuinely lower budgets is
+    // pinned by the analyzer-floor tests below (floor 4,800).
     const lowBudgetRequest: OriginProviderExecutionRequest = {
       ...request,
       plan: { ...groqPlan(), taskType: "test" },
     };
     const standard = await captureBody(lowBudgetRequest);
-    expect(standard.max_tokens).toBe(2_400);
+    expect(standard.max_tokens).toBe(4_096);
     const deck = await captureBody({ ...lowBudgetRequest, deckRequest: true });
     expect(deck.max_tokens).toBe(4_096);
   });
@@ -1210,27 +1216,30 @@ describe("Groq analyzer-chunk completion-budget floor (AGENT_BASEL_BUDGET_FLOOR_
   };
 
   it("raises the completion budget to the floor for marked chunk calls", async () => {
-    // taskType "test" falls in the 2,400 default budget class — the
-    // Basel classification shape.
+    // taskType "test" is the Basel classification shape; its band
+    // rose 2,400 → 4,096 with the 2026-11-29 answer-length package
+    // and still sits under this floor, so the raising behavior is
+    // pinned unchanged.
     const lowBudgetRequest: OriginProviderExecutionRequest = {
       ...request,
       plan: { ...groqPlan(), taskType: "test" },
     };
     const standard = await captureBody(lowBudgetRequest);
-    expect(standard.max_tokens).toBe(2_400);
+    expect(standard.max_tokens).toBe(4_096);
     const marked = await captureBody({ ...lowBudgetRequest, analyzerChunkRequest: true });
     expect(marked.max_tokens).toBe(ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS);
     expect(marked.messages).toEqual(standard.messages);
   });
 
   it("clamps the floor at the TPM headroom instead of exceeding it", async () => {
-    // Five ~1,004-token messages (~5,030 estimated input tokens with
-    // the system instruction) leave ≈2,970 tokens of headroom under
-    // the 8,000 TPM ceiling: the marked budget rises above the
+    // Three ~1,204-token messages (~3,622 estimated input tokens
+    // with the system instruction) leave ≈4,378 tokens of headroom
+    // under the 8,000 TPM ceiling — above the 4,096 task band and
+    // below the 4,800 floor: the marked budget rises above the
     // task-type budget but stops at the headroom, not at the floor.
-    const history = Array.from({ length: 5 }, (_, index) => ({
+    const history = Array.from({ length: 3 }, (_, index) => ({
       role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
-      content: "あ".repeat(2_000),
+      content: "あ".repeat(2_400),
     }));
     const bigRequest: OriginProviderExecutionRequest = {
       ...request,
@@ -1238,9 +1247,9 @@ describe("Groq analyzer-chunk completion-budget floor (AGENT_BASEL_BUDGET_FLOOR_
       messages: history,
     };
     const standard = await captureBody(bigRequest);
-    expect(standard.max_tokens).toBe(2_400);
+    expect(standard.max_tokens).toBe(4_096);
     const marked = await captureBody({ ...bigRequest, analyzerChunkRequest: true });
-    expect(marked.max_tokens).toBeGreaterThan(2_400);
+    expect(marked.max_tokens).toBeGreaterThan(4_096);
     expect(marked.max_tokens).toBeLessThan(ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS);
   });
 
@@ -1254,7 +1263,11 @@ describe("Groq analyzer-chunk completion-budget floor (AGENT_BASEL_BUDGET_FLOOR_
     // tokens/minute enforcement.
     expect(ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS - 2_043).toBeGreaterThanOrEqual(2_000);
     expect(ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS).toBeLessThanOrEqual(5_418 - 500);
-    expect(originCompletionTokenBudget("test")).toBe(2_400);
+    // The "test" band moved 2,400 → 4,096 with the 2026-11-29
+    // answer-length package (the keyword trap that clipped
+    // ordinary chat); the floor arithmetic it pins is unchanged —
+    // the unmarked budget still sits under the analyzer floor.
+    expect(originCompletionTokenBudget("test")).toBe(4_096);
     expect(originCompletionTokenBudget("test")).toBeLessThan(ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS);
   });
 });

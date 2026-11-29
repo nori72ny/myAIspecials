@@ -615,6 +615,10 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
           }
           const synthesisRequest: OriginProviderExecutionRequest = {
             plan: { ...synthesisPlan.plan, timeoutMs: Math.min(synthesisPlan.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) },
+            // Answer-length package (2026-11-29, item 6): same
+            // source-count mark as the chat router's synthesis, so
+            // the rich-source budget floor applies here too.
+            synthesisSourceCount: safeSources.length,
             messages: [{
               role: "user",
               content: buildGroundedResearchSynthesisPrompt(

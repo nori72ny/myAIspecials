@@ -27,6 +27,7 @@ import { ORIGIN_OPENROUTER_ROUTE_DISPOSITION } from "../lib/orchestration/Origin
 import {
   assertOriginZeroCostExecutionResult,
   executeOriginProvider,
+  mergeContinuation,
   OriginProviderError,
   type OriginFetch,
   type OriginProviderAttemptEvidence,
@@ -789,7 +790,7 @@ async function runCloudflareRoute(
   }
   const execute = options.cloudflareExecute ?? executeOriginCloudflareProvider;
   return execute(
-    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, cloudflareSystemInstruction: request.cloudflareSystemInstruction },
+    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, cloudflareSystemInstruction: request.cloudflareSystemInstruction, synthesisSourceCount: request.synthesisSourceCount },
     env,
     fetchImpl,
     { catalog: options.cloudflareCatalog, nowMs: options.nowMs },
@@ -960,7 +961,7 @@ async function runGroqRoute(
   }
   const execute = options.groqExecute ?? executeOriginGroqProvider;
   return execute(
-    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, groqSystemInstruction: request.groqSystemInstruction, groqCapacityAllocation: request.groqCapacityAllocation },
+    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, groqSystemInstruction: request.groqSystemInstruction, groqCapacityAllocation: request.groqCapacityAllocation, synthesisSourceCount: request.synthesisSourceCount },
     env,
     fetchImpl,
     { catalog: options.groqCatalog, nowMs: options.nowMs },
@@ -1437,7 +1438,7 @@ async function runCloudflareRouteStream(
   }
   const execute = resolveCloudflareStreamExecutor(options);
   return execute(
-    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, cloudflareSystemInstruction: request.cloudflareSystemInstruction, streamRelease: request.streamRelease },
+    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, cloudflareSystemInstruction: request.cloudflareSystemInstruction, streamRelease: request.streamRelease, synthesisSourceCount: request.synthesisSourceCount },
     handlers,
     env,
     fetchImpl,
@@ -1468,7 +1469,7 @@ async function runGroqRouteStream(
   }
   const execute = resolveGroqStreamExecutor(options);
   return execute(
-    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, groqSystemInstruction: request.groqSystemInstruction, groqCapacityAllocation: request.groqCapacityAllocation, streamRelease: request.streamRelease },
+    { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, groqSystemInstruction: request.groqSystemInstruction, groqCapacityAllocation: request.groqCapacityAllocation, streamRelease: request.streamRelease, synthesisSourceCount: request.synthesisSourceCount },
     handlers,
     env,
     fetchImpl,
@@ -2089,6 +2090,106 @@ export async function executeOriginProviderWithFailover(
     return primary(providerRequest, env, fetchImpl);
   }
   const scopedOptions = withTotalBudgetWindow(options);
+  const result = await dispatchOriginProviderWithFailover(providerRequest, env, fetchImpl, scopedOptions, primary);
+  return continueTruncatedDirectChatAnswer(providerRequest, result, env, fetchImpl, scopedOptions);
+}
+
+/**
+ * One bounded continuation for a truncated direct-chat answer
+ * (answer-length audit 2026-11-29, item 5). The primary client's
+ * segment continuation (PKG-2) has always done this on route 1;
+ * the production routes (Cloudflare / Groq) returned the flagged
+ * partial as-is, so a cut answer stayed cut. The gates are narrow
+ * by construction:
+ *
+ * - Only a result already flagged truncated is continued, and only
+ *   on a direct chat dispatch (isDirectChatDispatch): synthesis,
+ *   records, and research requests never carry the route-3
+ *   substitute instruction, so they are excluded without a
+ *   separate mark — the synthesis stage in particular stays
+ *   continuation-free pending its own decision.
+ * - Only the route that actually served (per the result's verified
+ *   routing evidence) is re-run, once, with the PKG-2 continuation
+ *   shape: the partial as an assistant turn plus the standing
+ *   continuation instruction. The re-run goes through the bounded
+ *   route runner, so it lives inside the dispatch's remaining
+ *   total-budget slice and the route's own pre-send gates (the
+ *   Groq TPM gate included): when the continuation cannot fit —
+ *   no time left, or the enlarged input no longer fits the TPM
+ *   headroom — the runner throws before or during the send and
+ *   the flagged partial is returned exactly as it was.
+ * - Any continuation failure is contained the same way: the
+ *   flagged partial stands. A successful continuation merges with
+ *   mergeContinuation, sums usage and transport honestly, and
+ *   keeps the truncated flag only when the continuation itself
+ *   was cut again.
+ */
+const ORIGIN_CHAT_CONTINUATION_INSTRUCTION = "直前の回答が出力上限で途切れました。途切れた箇所から最後まで不足部分だけを続けてください。";
+
+async function continueTruncatedDirectChatAnswer(
+  request: OriginProviderExecutionRequest,
+  result: OriginProviderExecutionResult,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: OriginFetch,
+  options: OriginProviderFailoverOptions,
+): Promise<OriginProviderExecutionResult> {
+  if (result.truncated !== true) return result;
+  if (!isDirectChatDispatch(request)) return result;
+  const provider = result.routingEvidence?.provider;
+  if (provider !== "Cloudflare" && provider !== "Groq") return result;
+  const continuationRequest: OriginProviderExecutionRequest = {
+    ...request,
+    messages: [
+      ...request.messages,
+      { role: "assistant", content: result.text },
+      { role: "user", content: ORIGIN_CHAT_CONTINUATION_INSTRUCTION },
+    ],
+  };
+  let continuation: OriginProviderExecutionResult;
+  try {
+    continuation = provider === "Cloudflare"
+      ? await runCloudflareRouteBounded(continuationRequest, env, fetchImpl, options)
+      : await runGroqRouteBounded(continuationRequest, env, fetchImpl, options);
+  } catch {
+    return result;
+  }
+  if (!continuation.text.trim()) return result;
+  const continued: OriginProviderExecutionResult = {
+    ...result,
+    text: mergeContinuation(result.text, continuation.text),
+    transportRequestCount: result.transportRequestCount + continuation.transportRequestCount,
+    usage: {
+      promptTokens: (result.usage.promptTokens ?? 0) + (continuation.usage.promptTokens ?? 0),
+      completionTokens: (result.usage.completionTokens ?? 0) + (continuation.usage.completionTokens ?? 0),
+      totalTokens: (result.usage.totalTokens ?? 0) + (continuation.usage.totalTokens ?? 0),
+      ...(result.usage.cachedTokens !== undefined || continuation.usage.cachedTokens !== undefined
+        ? { cachedTokens: (result.usage.cachedTokens ?? 0) + (continuation.usage.cachedTokens ?? 0) }
+        : {}),
+      costUsd: 0,
+    },
+    ...(result.attempts
+      ? {
+          attempts: result.attempts.map((attempt) => attempt.outcome === "succeeded"
+            ? { ...attempt, transportRequestCount: (attempt.transportRequestCount ?? 0) + continuation.transportRequestCount }
+            : attempt),
+        }
+      : {}),
+  };
+  if (continuation.truncated === true) {
+    continued.truncated = true;
+  } else {
+    delete continued.truncated;
+  }
+  return continued;
+}
+
+async function dispatchOriginProviderWithFailover(
+  providerRequest: OriginProviderExecutionRequest,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: OriginFetch,
+  scopedOptions: OriginProviderFailoverOptions,
+  primary: NonNullable<OriginProviderFailoverOptions["primaryExecute"]>,
+): Promise<OriginProviderExecutionResult> {
   if (ORIGIN_PRIMARY_ROUTE_STOPPED) {
     // Route disposition (PKG-4 PR-2): the primary route is stopped and is
     // never attempted. Record the skip and enter the failover phase; the

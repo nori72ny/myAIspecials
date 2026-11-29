@@ -99,6 +99,23 @@ export interface OriginProviderExecutionRequest {
    */
   analyzerChunkRequest?: boolean;
   /**
+   * Optional mark recording how many retrieved sources a grounded-
+   * research synthesis request was built from. The two text-path
+   * synthesis construction sites (chat router and research router)
+   * set it from their grounded source list; no other caller sets it.
+   * The executors read it through originRequestCompletionBudget: at
+   * ORIGIN_SYNTHESIS_RICH_SOURCE_COUNT sources or more, the
+   * synthesis completion budget is floored at
+   * ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS, because a synthesis
+   * that must cite and reconcile many sources spends its 4,096-token
+   * budget on coverage before it can finish (answer-length audit
+   * 2026-11-29). The floor is a cap, not a target: generation still
+   * stops when the answer is complete. The records path's internal
+   * selection/slot calls do not set it — those are structured-output
+   * calls with their own contracts, not the prose synthesis.
+   */
+  synthesisSourceCount?: number;
+  /**
    * Optional last-resort-route eligibility mark for the OVHcloud AI
    * Endpoints anonymous tier (fourth route, owner-approved 2026-11-25 as
    * an auxiliary route). A caller may set this to true ONLY when the
@@ -633,9 +650,80 @@ export function originCompletionTokenBudget(taskType: OriginExecutionPlan["taskT
   if (requiredTool) return 8192;
   switch (taskType) {
     case "implementation": case "documentation": return 6144;
-    case "research": case "review": case "architecture": case "security": case "current-information": case "operations": case "ux": return 4096;
+    // "test" sits in the 4,096 band, not the 2,400 default (answer-
+    // length audit 2026-11-29): classifyTask lands ordinary chat
+    // questions that merely mention verification/testing words (検証・
+    // テスト) on this type, and the 2,400 default then silently
+    // clipped answers whose classified siblings (review etc.) received
+    // 4,096 for the same work. The correction is made here, on the
+    // budget side, so the classifier's routing semantics — which other
+    // consumers read — are untouched.
+    case "research": case "review": case "architecture": case "security": case "current-information": case "operations": case "ux": case "test": return 4096;
     default: return 2400;
   }
+}
+/**
+ * Source-count threshold and budget floor for the grounded-research
+ * synthesis (answer-length audit 2026-11-29, item 6): at this many
+ * sources the synthesis prompt carries enough cited material that
+ * the 4,096 band no longer leaves room to reconcile and finish, so
+ * the budget rises one band to 6,144 — the same band implementation
+ * and documentation already use. A cap, not a target.
+ */
+export const ORIGIN_SYNTHESIS_RICH_SOURCE_COUNT = 6;
+export const ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS = 6144;
+/**
+ * Explicit-detail budget raise (answer-length audit 2026-11-29,
+ * item 3): when the user's latest message explicitly asks for detail
+ * (詳しく・詳細・くわしく), explanation/comparison task types rise
+ * one band to 6,144. Short factual lookups are excluded twice over:
+ * their types are not in the eligible set, and without an explicit
+ * detail request nothing changes at all. A cap, not a target:
+ * generation still stops when the answer completes.
+ */
+export const ORIGIN_DETAIL_REQUEST_BUDGET_TOKENS = 6144;
+const ORIGIN_DETAIL_BOOST_TASK_TYPES: ReadonlySet<OriginExecutionPlan["taskType"]> = new Set([
+  "research",
+  "review",
+  "architecture",
+  "ux",
+]);
+const ORIGIN_DETAIL_REQUEST_PATTERN = /詳しく|詳細|くわしく/;
+/**
+ * Deterministic explicit-detail detection: only the LATEST user
+ * message counts, so a detail request made earlier in a conversation
+ * does not keep inflating later, unrelated turns.
+ */
+export function originExplicitDetailRequested(messages: readonly OriginChatMessage[]): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === "user") return ORIGIN_DETAIL_REQUEST_PATTERN.test(messages[index].content);
+  }
+  return false;
+}
+/**
+ * The completion budget for one concrete request: the task-type
+ * budget of originCompletionTokenBudget, raised by the two
+ * request-level rules above (rich-source synthesis floor, explicit-
+ * detail raise). Executors that send a chat or synthesis request
+ * read the budget through here so the rules apply identically on
+ * every production route; the route-specific floors (analyzer chunk,
+ * deck) still apply on top at their own sites. A synthesis request
+ * (synthesisSourceCount set) is governed by the source-count rule
+ * only: its single message is a built prompt, not a user turn, so
+ * the detail keyword rule must not read it.
+ */
+export function originRequestCompletionBudget(request: OriginProviderExecutionRequest): number {
+  const base = originCompletionTokenBudget(request.plan.taskType, Boolean(request.requiredTool));
+  if (request.requiredTool) return base;
+  if (typeof request.synthesisSourceCount === "number") {
+    return request.synthesisSourceCount >= ORIGIN_SYNTHESIS_RICH_SOURCE_COUNT
+      ? Math.max(base, ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS)
+      : base;
+  }
+  if (ORIGIN_DETAIL_BOOST_TASK_TYPES.has(request.plan.taskType) && originExplicitDetailRequested(request.messages)) {
+    return Math.max(base, ORIGIN_DETAIL_REQUEST_BUDGET_TOKENS);
+  }
+  return base;
 }
 const msgs = (messages: OriginChatMessage[], systemInstruction: string) => [
   { role: "system", content: sanitizePreEgress(systemInstruction) },
@@ -841,7 +929,7 @@ async function requestFetch(fetchImpl: OriginFetch, requestData: OriginProviderE
     const body = {
       model: requestData.plan.modelId,
       messages,
-      max_tokens: originCompletionTokenBudget(requestData.plan.taskType, Boolean(requestData.requiredTool)),
+      max_tokens: originRequestCompletionBudget(requestData),
       temperature: 0.2,
       top_p: 0.9,
       usage: { include: true },

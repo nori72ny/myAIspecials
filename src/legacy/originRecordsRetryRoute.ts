@@ -171,7 +171,7 @@ async function executeGroundedResearchRetryRoute(
     if (planResult.ok === false) return { kind: "skipped", skipDetail: `cloudflare-plan-failed:${planResult.code}` };
     const execute = deps.cloudflareExecute ?? executeOriginCloudflareProvider;
     const result = await execute(
-      { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction },
+      { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, synthesisSourceCount: request.synthesisSourceCount },
       deps.env,
       deps.fetchImpl ?? fetch,
       { catalog: deps.cloudflareCatalog, nowMs: deps.nowMs },
@@ -193,6 +193,7 @@ async function executeGroundedResearchRetryRoute(
       messages: request.messages,
       systemInstruction: request.systemInstruction,
       groqSystemInstruction: request.groqSystemInstruction,
+      synthesisSourceCount: request.synthesisSourceCount,
     },
     deps.env,
     deps.fetchImpl ?? fetch,

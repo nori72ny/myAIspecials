@@ -1395,6 +1395,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             }
             const synthesisRequest: OriginProviderExecutionRequest = {
               plan: { ...synthesisPlan.plan, timeoutMs: Math.min(synthesisPlan.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) },
+              // Answer-length package (2026-11-29, item 6): the
+              // source count rides the request so the executors can
+              // floor the synthesis budget at 6,144 when the packet
+              // is rich (see originRequestCompletionBudget).
+              synthesisSourceCount: grounded.sources.length,
               messages: [{
                 role: "user",
                 content: buildGroundedResearchSynthesisPrompt(
