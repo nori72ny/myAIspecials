@@ -6,6 +6,7 @@ import {
   readAlterEgoEnabled,
   readAlterEgoPersona,
   readPersonalizationEnabled,
+  readUseCurrentLocationEnabled,
   usePersonalSettings,
 } from './usePersonalSettings';
 
@@ -72,6 +73,7 @@ describe('usePersonalSettings', () => {
       designTheme: 'luxury',
       personalizationEnabled: true,
       alterEgoEnabled: false,
+      useCurrentLocationEnabled: false,
       alterEgoPersona: 'calm-capable',
     });
   });
@@ -92,6 +94,7 @@ describe('usePersonalSettings', () => {
       designTheme: 'minimal',
       personalizationEnabled: false,
       alterEgoEnabled: false,
+      useCurrentLocationEnabled: false,
       alterEgoPersona: 'calm-capable',
     });
   });
@@ -165,6 +168,7 @@ describe('usePersonalSettings', () => {
       designTheme: 'minimal',
       personalizationEnabled: true,
       alterEgoEnabled: true,
+      useCurrentLocationEnabled: false,
       alterEgoPersona: 'calm-capable',
     });
     expect(readAlterEgoEnabled()).toBe(true);
@@ -175,6 +179,29 @@ describe('usePersonalSettings', () => {
     expect(readAlterEgoEnabled()).toBe(false);
     localStorage.setItem(PERSONAL_SETTINGS_STORAGE_KEY, JSON.stringify({ language: 'ja', selectedTheme: 'light', alterEgoEnabled: 'yes' }));
     expect(readAlterEgoEnabled()).toBe(false);
+  });
+
+  it('defaults the current-location toggle to OFF and persists changes', () => {
+    const { result } = renderHook(() => usePersonalSettings());
+
+    // Nothing stored: the toggle is off and the non-React reader
+    // agrees — no location is acquired until the owner turns it on.
+    expect(result.current.settings.useCurrentLocationEnabled).toBe(false);
+    expect(readUseCurrentLocationEnabled()).toBe(false);
+
+    act(() => {
+      result.current.updateSettings({ ...result.current.settings, useCurrentLocationEnabled: true });
+    });
+
+    expect(result.current.settings.useCurrentLocationEnabled).toBe(true);
+    expect(readUseCurrentLocationEnabled()).toBe(true);
+
+    // A stored shape written before the toggle existed reads as OFF,
+    // and only the literal boolean true turns the reader on.
+    localStorage.setItem(PERSONAL_SETTINGS_STORAGE_KEY, JSON.stringify({ language: 'ja', selectedTheme: 'light' }));
+    expect(readUseCurrentLocationEnabled()).toBe(false);
+    localStorage.setItem(PERSONAL_SETTINGS_STORAGE_KEY, JSON.stringify({ language: 'ja', selectedTheme: 'light', useCurrentLocationEnabled: 'yes' }));
+    expect(readUseCurrentLocationEnabled()).toBe(false);
   });
 
   it('defaults the alter-ego persona to the owner-specified one and persists the selection', () => {
