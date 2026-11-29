@@ -255,6 +255,27 @@ describe('VoiceSpeechController', () => {
     expect(controller.preview('missing-uri')).toBe(false);
   });
 
+  it('applies a style override to the preview, clamped like read-aloud', () => {
+    const { controller, synthesis } = makeController();
+    expect(controller.preview('ichiro-uri', { rate: 0.88, pitch: 1.2 })).toBe(true);
+    expect(synthesis.spoken[0]?.rate).toBe(0.88);
+    expect(synthesis.spoken[0]?.pitch).toBe(1.2);
+    // Out-of-range values land on the same bounds speak() enforces.
+    expect(controller.preview('ichiro-uri', { rate: 9, pitch: 9 })).toBe(true);
+    expect(synthesis.spoken.at(-1)?.rate).toBe(2.0);
+    expect(synthesis.spoken.at(-1)?.pitch).toBe(2.0);
+    expect(controller.preview('ichiro-uri', { rate: 0.1, pitch: 0.1 })).toBe(true);
+    expect(synthesis.spoken.at(-1)?.rate).toBe(0.5);
+    expect(synthesis.spoken.at(-1)?.pitch).toBe(0.5);
+  });
+
+  it('previews with the stored rate and the default pitch when no style is given', () => {
+    const { controller, synthesis } = makeController();
+    expect(controller.preview('ichiro-uri')).toBe(true);
+    expect(synthesis.spoken[0]?.rate).toBe(controller.getRate());
+    expect(synthesis.spoken[0]?.pitch).toBe(1.0);
+  });
+
   it('persists the voice choice and rate across controller instances', () => {
     const { controller, storage } = makeController();
     controller.selectVoice('google-ja-uri');
