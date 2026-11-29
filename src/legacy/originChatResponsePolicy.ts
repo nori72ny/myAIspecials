@@ -17,6 +17,7 @@ import {
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { classifyOriginSearchQuestion, detectOriginHighRiskCategory } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
+import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "../search/originStableFacts.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
 import {
   buildOriginGroqBusinessPlanningInstruction,
@@ -685,6 +686,22 @@ function isDeterministicCalculationAnswerRequest(message: string): boolean {
   return parseOriginDeterministicCalculationQuestion(message) !== null;
 }
 
+/**
+ * Stable-fact table exemption (STABLE_FACTS_AND_ESTAT_DESIGN_
+ * 2026-11-28 §1.6 point 2): when the rollout switch is ON and the
+ * table's resolver itself serves the question (alias match +
+ * applicability period + review deadline), the bundled entry IS
+ * the current information — no grounding is required. The
+ * exemption calls the resolver, never a cue list, and it is inert
+ * in shadow / off, so the determination is unchanged until the
+ * table is deliberately enabled. An expired entry resolves as no
+ * hit and the question promotes to research exactly as before.
+ */
+function isStableFactTableRequest(message: string): boolean {
+  return resolveOriginStableFactTableMode(process.env) === "on"
+    && resolveOriginStableFactAnswer(message, Date.now()).status === "hit";
+}
+
 export function requiresOriginCurrentInformation(message: string): boolean {
   if (
     isTransformOnlyRequest(message)
@@ -695,6 +712,7 @@ export function requiresOriginCurrentInformation(message: string): boolean {
     || isDeterministicQuantitativeRequest(message)
     || isSelfContainedCalculationRequest(message)
     || isDeterministicCalculationAnswerRequest(message)
+    || isStableFactTableRequest(message)
     || isProvidedPriceDecisionRequest(message)
     || isBusinessPlanningRequest(message)
   ) return false;

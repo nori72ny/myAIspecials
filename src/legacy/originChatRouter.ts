@@ -38,6 +38,12 @@ import {
   parseOriginDeterministicCalculationQuestion,
 } from "../search/originDeterministicCalculationAnswer.js";
 import {
+  originStableFactShadowRecord,
+  resolveOriginStableFactAnswer,
+  resolveOriginStableFactTableMode,
+  verifyOriginStableFactAnswer,
+} from "../search/originStableFacts.js";
+import {
   buildOriginDeterministicDateArithmeticAnswer,
   parseOriginDeterministicDateArithmeticQuestion,
 } from "../search/originDeterministicDateArithmetic.js";
@@ -566,6 +572,31 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         const content = buildOriginDeterministicCalculationAnswer(calculationQuestion);
         const reason = "質問内の数値から、検索もモデルも使わずに決定的に計算して回答しました。";
         return res.json({ content, answer: answerEnvelope(content, calculationQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-calculation" } });
+      }
+    }
+    // Stable-fact table branch (STABLE_FACTS_AND_ESTAT_DESIGN_
+    // 2026-11-28 §1.6 point 3): a bare current-value ask for a
+    // bundled institutional fact (consumption tax rate, BOJ policy
+    // rate) is answered from the table — the entry is the only
+    // source of its numbers, rendered by template, with no search
+    // and no model. These questions were promoted to the research
+    // route and refused there in production (the successor's
+    // re-scoring on cf6e3100), which is the structural defect this
+    // branch removes. In shadow mode the match is only recorded
+    // and the answer keeps its legacy route; an expired entry
+    // never serves and falls through to research as before.
+    if (!refinementOfPreviousAnswer) {
+      const stableFactMode = resolveOriginStableFactTableMode(env);
+      if (stableFactMode === "on") {
+        const stableFactResolution = resolveOriginStableFactAnswer(lastUserMessage, now());
+        if (stableFactResolution.status === "hit") {
+          const content = verifyOriginStableFactAnswer(lastUserMessage, stableFactResolution.answer, now());
+          const reason = "安定事実テーブルに収載された公式の値から、検索もモデルも使わずに決定的に回答しました。";
+          return res.json({ content, answer: answerEnvelope(content, "ja", "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "stable-fact" } });
+        }
+      } else if (stableFactMode === "shadow") {
+        const stableFactRecord = originStableFactShadowRecord(lastUserMessage, now());
+        if (stableFactRecord) console.info("[origin-chat] stable fact table (shadow)", { requestId, ...stableFactRecord });
       }
     }
     // Deterministic directions links (location phase 1, 2026-11-29):
