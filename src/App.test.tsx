@@ -702,14 +702,15 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
-      // 画像生成中は浮遊プレゼンスのオリンが専用の「作っている」
-      // 静止画になる（M2、2026-11-18。それまでは working の動画）。
+      // 画像生成中は浮遊プレゼンスのオリンが「作っている」状態で
+      // 動く（M2、2026-11-18 では専用静止画だったが、2026-11-29 の
+      // オーナー実機指摘で動画化。専用素材が無い間は working の動画）。
       const presence = await screen.findByTestId('origin-orin-presence');
       await waitFor(() => {
         const presenceCat = within(presence).getByTestId('origin-cat-state');
         expect(presenceCat.getAttribute('data-state')).toBe('making');
-        expect(presenceCat.tagName).toBe('IMG');
-        expect(presenceCat.getAttribute('src')).toBe('/brand/origin-cat-making.webp');
+        expect(presenceCat.tagName).toBe('VIDEO');
+        expect(presenceCat.getAttribute('src')).toBe('/brand/origin-cat-working.webm');
       });
 
       resolveGeneration?.(new Response(JSON.stringify({

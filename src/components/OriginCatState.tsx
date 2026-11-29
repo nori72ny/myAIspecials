@@ -192,6 +192,11 @@ export const ORIGIN_CAT_SEARCHING_VIDEO_SRC = '/brand/origin-cat-searching.webm'
 export const ORIGIN_CAT_VIDEO_SRC: Partial<Record<OriginCatStateKind, string>> = {
   working: ORIGIN_CAT_WORKING_VIDEO_SRC,
   searching: ORIGIN_CAT_SEARCHING_VIDEO_SRC,
+  // 画像生成中（'making'）も姿が動くようにする（2026-11-29、オーナー
+  // 実機指摘「画像生成の時は動いていない」への是正）。専用の「描いて
+  // いる」動画素材はまだ無いため、当面は作業中動画を流用する。専用
+  // 素材が用意できたら、この行の向き先を差し替える。
+  making: ORIGIN_CAT_WORKING_VIDEO_SRC,
 };
 
 /**
