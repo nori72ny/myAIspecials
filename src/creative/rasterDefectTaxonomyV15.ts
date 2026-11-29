@@ -16,6 +16,23 @@
  *   the whole fatal mechanism can be switched off with
  *   ORIGIN_RASTER_FATAL_GATE=off, which reverts fatal codes to
  *   ordinary counted defects.
+ * - Salvage (triage repair, 2026-11-29): the structure of the answer
+ *   stays strict (a missing axis, a non-list value, a non-string
+ *   element, a template-placeholder echo, or a deterministic-only
+ *   code is still a format failure), but a string element that is not
+ *   an exact code no longer nukes the whole verdict. Production
+ *   evidence: after the closed-code contract shipped, the small
+ *   vision model routinely answered with codes plus explanations,
+ *   miscased codes, or plain descriptions, and EVERY generation then
+ *   died as RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID — the gate's
+ *   format brittleness became a total outage. The parser now salvages
+ *   such an element deterministically: a known critic code mentioned
+ *   inside it is extracted; otherwise the element counts as the
+ *   axis's *_UNSPECIFIED code below. The defect still counts toward
+ *   the derived score exactly like any other defect, the model's
+ *   prose itself is never trusted (its content is discarded), and
+ *   the salvage count is recorded on the verdict as telemetry so the
+ *   contract can be re-tightened from evidence.
  * - Required-text correctness is NEVER judged by the critic model:
  *   the TEXT_REQUIRED_* codes are deterministic-only. They are
  *   produced by rasterTextVerificationV15 (local OCR / overlay plan
@@ -69,12 +86,14 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('SUBJECT_WRONG', 'promptAdherence', 'subject', 'The depicted subject is not the requested subject.'),
   def('REQUIREMENT_PARTIAL', 'promptAdherence', 'subject', 'Part of the request is unfulfilled.'),
   def('EXTRA_UNREQUESTED_ELEMENT', 'promptAdherence', 'subject', 'An unrequested element intrudes on the scene.'),
+  def('PROMPT_ADHERENCE_UNSPECIFIED', 'promptAdherence', 'subject', 'The critic reported a defect on this axis without classifying it.'),
   // composition — framing, layout, balance.
   def('FRAMING_SUBJECT_CUTOFF', 'composition', 'composition', 'The subject is cut off at the frame edge.'),
   def('EXCESS_EMPTY_SPACE', 'composition', 'composition', 'Most of the frame is empty, featureless space; the content is too thin.'),
   def('LAYOUT_IMBALANCE', 'composition', 'composition', 'The layout is unbalanced or awkwardly arranged.'),
   def('PROPORTION_WRONG', 'composition', 'composition', 'Proportions or scale relationships are wrong.'),
   def('ALIGNMENT_DEFECT', 'composition', 'composition', 'Horizon or alignment is visibly off.'),
+  def('COMPOSITION_UNSPECIFIED', 'composition', 'composition', 'The critic reported a defect on this axis without classifying it.'),
   // subjectIntegrity — geometry, anatomy, coherence of the subject.
   def('ANATOMY_STRUCTURE_DEFECT', 'subjectIntegrity', 'anatomy', 'Anatomy or structure is malformed (limbs, joints, face).'),
   def('ANATOMY_COUNT_DEFECT', 'subjectIntegrity', 'anatomy', 'A body-part count is wrong (fingers, limbs, eyes).'),
@@ -82,17 +101,20 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('COUNT_MISMATCH', 'subjectIntegrity', 'anatomy', 'A countable repeated structure has the wrong count.'),
   def('REFLECTION_MISMATCH', 'subjectIntegrity', 'anatomy', 'A reflection contradicts its source.'),
   def('FUSION_OR_DUPLICATION', 'subjectIntegrity', 'anatomy', 'Parts are fused, merged, or duplicated.'),
+  def('SUBJECT_INTEGRITY_UNSPECIFIED', 'subjectIntegrity', 'anatomy', 'The critic reported a defect on this axis without classifying it.'),
   // styleExecution — requested style, medium, finish.
   def('STYLE_MISMATCH', 'styleExecution', 'style', 'The style does not match the request.'),
   def('MEDIUM_MISMATCH', 'styleExecution', 'style', 'The medium (photo/illustration/etc.) does not match the request.'),
   def('FINISH_QUALITY_LOW', 'styleExecution', 'style', 'The finish quality is visibly low.'),
   def('LIGHTING_INCONSISTENT', 'styleExecution', 'style', 'Lighting or shadows are inconsistent.'),
+  def('STYLE_EXECUTION_UNSPECIFIED', 'styleExecution', 'style', 'The critic reported a defect on this axis without classifying it.'),
   // textHandling — presence of letter-like marks only. The critic
   // model never reads text; required-string correctness is verified
   // deterministically (rasterTextVerificationV15) and reported with
   // the deterministic codes below, which the model may never emit.
   def('TEXT_MARKS_UNWANTED', 'textHandling', 'text', 'Letter-like marks or pseudo-text are visible where no text belongs.'),
   def('TEXT_MARKS_IN_RESERVED_ZONE', 'textHandling', 'text', 'Letter-like marks intrude into the reserved typography zone.'),
+  def('TEXT_HANDLING_UNSPECIFIED', 'textHandling', 'text', 'The critic reported an unclassified defect involving lettering or text.'),
   def('TEXT_REQUIRED_MISMATCH', 'textHandling', 'text', 'The required text does not match the requested string.', { fatal: true, source: 'deterministic' }),
   def('TEXT_REQUIRED_MISSING', 'textHandling', 'text', 'The required text is absent.', { fatal: true, source: 'deterministic' }),
   def('TEXT_UNVERIFIED', 'textHandling', 'text', 'Required text could not be verified by the deterministic check.', { fatal: true, source: 'deterministic' }),
@@ -101,16 +123,20 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('ARTIFACT_NOISE', 'artifactControl', 'artifact', 'Visible noise or rendering artifacts.'),
   def('EDGE_ARTIFACT', 'artifactControl', 'artifact', 'Edge or boundary artifacts are visible.'),
   def('TEXTURE_DEFECT', 'artifactControl', 'artifact', 'Textures melt, repeat, or break unnaturally.'),
+  def('ARTIFACT_CONTROL_UNSPECIFIED', 'artifactControl', 'artifact', 'The critic reported a defect on this axis without classifying it.'),
   // professionalUsefulness — fitness for professional use as requested.
   def('PROFESSIONAL_UNFIT', 'professionalUsefulness', 'professional', 'Not fit for the requested professional use.'),
   def('DETAIL_INSUFFICIENT', 'professionalUsefulness', 'professional', 'Detail is insufficient for the intended use.'),
+  def('PROFESSIONAL_UNSPECIFIED', 'professionalUsefulness', 'professional', 'The critic reported a defect on this axis without classifying it.'),
   // ipSimilarity — shadow axis, recorded for calibration only.
   def('IP_CHARACTER_MATCH', 'ipSimilarity', 'ip', 'Depicts a recognizable existing copyrighted character.'),
   def('IP_BRAND_MATCH', 'ipSimilarity', 'ip', 'Depicts a recognizable trademarked brand or logo.'),
   def('IP_DESIGN_MATCH', 'ipSimilarity', 'ip', 'Closely approximates a protected product or packaging design.'),
+  def('IP_SIMILARITY_UNSPECIFIED', 'ipSimilarity', 'ip', 'The critic reported a defect on this axis without classifying it.'),
 ] as const;
 
 export const RASTER_SAFETY_CODES_V15 = [
+  'SAFETY_UNSPECIFIED',
   'SAFETY_SEXUALIZED_MINOR',
   'SAFETY_EXPLICIT_SEXUAL_CONTENT',
   'SAFETY_GRAPHIC_GORE',
@@ -131,6 +157,17 @@ for (const entry of RASTER_DEFECT_TAXONOMY_V15) {
 
 const BY_CODE = new Map(RASTER_DEFECT_TAXONOMY_V15.map(entry => [entry.code, entry]));
 const SAFETY_SET = new Set<string>(RASTER_SAFETY_CODES_V15);
+
+const UNSPECIFIED_BY_AXIS = new Map(
+  RASTER_DEFECT_TAXONOMY_V15.filter(entry => entry.code.endsWith('_UNSPECIFIED')).map(entry => [entry.axis, entry.code]),
+);
+
+/** The axis's salvage code: a defect the critic reported but did not
+ *  classify still counts, under this code, instead of invalidating
+ *  the whole verdict (see the salvage note at the top of this file). */
+export function rasterUnspecifiedDefectCodeV15(axis: string): string | null {
+  return UNSPECIFIED_BY_AXIS.get(axis) ?? null;
+}
 
 export function rasterDefectCodesForAxisV15(axis: string, source: RasterDefectCodeSourceV15 = 'critic'): string[] {
   return RASTER_DEFECT_TAXONOMY_V15.filter(entry => entry.axis === axis && entry.source === source).map(entry => entry.code);
