@@ -18,7 +18,12 @@ node --import tsx --input-type=module -e '
 # dominates, ~550s total across files); measured suite growth is structural,
 # not from any single change. 420s restores ~40% headroom without weakening
 # any test.
-timeout --signal=TERM --kill-after=10s 420s docker run --rm --name "$name" \
+# Timeout raised 420s -> 600s (2026-11-29): the suite outgrew 420s again —
+# PR #1600's isolated-session run was killed at the limit twice with zero
+# assertion failures in the log. Same structural growth as 2026-11-22, not a
+# single change. 600s restores headroom without weakening any test; sharding
+# the parity suite is the tracked structural follow-up (defect register).
+timeout --signal=TERM --kill-after=10s 600s docker run --rm --name "$name" \
   --network none --cap-drop ALL --security-opt no-new-privileges \
   --read-only --user "$(id -u):$(id -g)" --pids-limit 128 --cpus 2 --memory 3g \
   --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
