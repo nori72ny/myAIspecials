@@ -89,6 +89,38 @@ function quotedText(input: string): string[] {
     const normalizedExplicit = explicit ? explicit.trim().replace(/[。,.，]+$/g, '') : '';
     if (normalizedExplicit && !values.includes(normalizedExplicit)) values.push(normalizedExplicit);
   }
+  if (values.length === 0) {
+    // Clarification continuation (2026-11-29 repair): the app resumes a
+    // pending image request by appending the user's answer after a
+    // "\n\n追加条件:" marker. Users answering the exact-text question
+    // naturally reply WITHOUT quote marks ("星空コンサート" or
+    // "タイトルは星空コンサート"), so the question fired again and the
+    // loop never converged. Read the answer segment as the answer it
+    // is: labeled forms first (タイトルは… / 日時は…), otherwise the
+    // whole segment when it is short and carries no size/platform
+    // markers (those answer the ratio question, not this one).
+    const marker = '\n\n追加条件:';
+    const markerIndex = input.lastIndexOf(marker);
+    const head = markerIndex >= 0 ? input.slice(0, markerIndex) : '';
+    // Guard: only when the original request actually asks for text.
+    // Without this, an answer to a DIFFERENT question (ratio, style)
+    // would be misread as text to render on the image.
+    if (markerIndex >= 0
+      && /(?:文字|テキスト|コピー|ロゴ|タイトル|題名|見出し|title|headline|caption)/i.test(head)
+      && !explicitlyRequestsNoText(head)) {
+      const segment = input.slice(markerIndex + marker.length).trim();
+      const labeled = [...segment.matchAll(/(?:タイトル|題名|見出し|文字|テキスト|コピー|日時|日付|著者名|名前)\s*(?:は|:|：)\s*([^、。\n]{1,60})/g)]
+        .map((match) => (match[1] ?? '').trim().replace(/(?:です|でした)$/, '').replace(/(?:で|を|に|が|は)$/, '').trim())
+        .filter(Boolean);
+      if (labeled.length > 0) {
+        for (const value of labeled) if (!values.includes(value)) values.push(value);
+      } else if (segment.length > 0 && segment.length <= 60
+        && !/(?:\d\s*[:：/]\s*\d|縦長|横長|正方形|instagram|インスタ|youtube|story|ストーリー)/i.test(segment)) {
+        const whole = segment.replace(/[。.]+$/g, '').trim();
+        if (whole && !values.includes(whole)) values.push(whole);
+      }
+    }
+  }
   if (values.length === 0 && /(?:ロゴ|logo)/i.test(input) && /\bORIGIN\b/i.test(input)) values.push('ORIGIN');
   return values.slice(0, 8);
 }

@@ -2207,6 +2207,107 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     vi.unstubAllGlobals();
   });
 
+  it('restores the failed draft into the composer when a failure notice says the input is preserved', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      code: 'PROVIDER_RATE_LIMITED',
+      retryable: true,
+      retryAttempted: true,
+    }), { status: 429, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App language="ja" />);
+    fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '混雑時の動作を確認' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
+
+    await waitFor(() => expect(screen.getByText('今、無料AIが混み合っています。入力した内容は残っています。少し待ってから、もう一度お試しください。')).toBeTruthy());
+    // The notice claims the input is preserved; the composer must
+    // actually hold the failed draft again (2026-11-29 repair).
+    expect((screen.getByTestId('origin-chat-request') as HTMLTextAreaElement).value).toBe('混雑時の動作を確認');
+    vi.unstubAllGlobals();
+  });
+
+  it('restores the image request into the composer when image generation fails', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      ok: false,
+      code: 'RASTER_GENERATION_DISABLED_ZERO_COST_POLICY',
+    }), { status: 503, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App language="ja" />);
+    fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海の画像を作ってください' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
+
+    await waitFor(() => expect(screen.getByText('無料で使えることを確認できなかったため、生成しませんでした。時間をおいて、もう一度お試しください。')).toBeTruthy());
+    expect((screen.getByTestId('origin-chat-request') as HTMLTextAreaElement).value).toBe('夕焼けの海の画像を作ってください');
+    vi.unstubAllGlobals();
+  });
+
+  it('completes a text-poster request after an unquoted clarification answer', async () => {
+    const digest = new Uint8Array(32);
+    digest.fill(0xab);
+    const sha = Array.from(digest).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: false,
+        code: 'IMAGE_REQUIREMENTS_INCOMPLETE',
+        questions: ['画像に必ず入れる文字を、そのまま正確に教えてください。'],
+      }), { status: 409, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/png',
+          'Content-Disposition': 'attachment; filename="origin-image.png"',
+          'X-Origin-Visual-Verified': 'true',
+          'X-Origin-Visual-Sha256': sha,
+          'X-Origin-Visual-Provider': 'cloudflare-workers-ai-free',
+          'X-Origin-Visual-Model': '@cf/black-forest-labs/flux-2-klein-4b',
+          'X-Origin-Visual-Generation-Id': `raster-${sha.slice(0, 24)}`,
+          'X-Origin-Visual-Brain': 'visual-brain-v1',
+          'X-Origin-Visual-Plan': 'raster-visual-plan-v1',
+          'X-Origin-Visual-Purpose': 'poster',
+          'X-Origin-Visual-Critic': 'raster-structural-critic-v1',
+          'X-Origin-Visual-Quality-Score': '100',
+          'X-Origin-Visual-Actual-Width': '1024',
+          'X-Origin-Visual-Actual-Height': '1024',
+          'X-Origin-Visual-Typography-Overlay': 'not-required',
+          'X-Origin-Visual-Plan-Sha256': 'f'.repeat(64),
+          'X-Origin-Visual-Width': '1024',
+          'X-Origin-Visual-Height': '1024',
+          'X-Origin-Free-Only': 'true',
+          'X-Origin-Cost-Usd': '0',
+          'X-Origin-Paid-Fallback': 'false',
+          'X-Origin-Secret-Delivery': 'server-only',
+        },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    const originalCrypto = globalThis.crypto;
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: { subtle: { digest: vi.fn(async () => digest.buffer) } },
+    });
+    const originalCreateObjectURL = URL.createObjectURL;
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:origin-poster-image') });
+
+    render(<App language="ja" />);
+    fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '音楽コンサートのポスターを作って。タイトル文字を大きく入れて' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
+    await waitFor(() => expect(screen.getByText(/必ず入れる文字/)).toBeTruthy());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // The user answers with the title only, without quote marks — the
+    // natural way to answer. The flow must converge, not re-ask.
+    fireEvent.change(screen.getByTestId('origin-chat-request'), { target: { value: '星空コンサート' } });
+    fireEvent.click(screen.getByTestId('send-request-button'));
+    await waitFor(() => expect(screen.getByAltText('ORIGINが生成した画像')).toBeTruthy());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(secondBody.prompt).toContain('追加条件: 星空コンサート');
+
+    if (originalCreateObjectURL) Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: originalCreateObjectURL });
+    else delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto });
+    vi.unstubAllGlobals();
+  });
+
   it('adds the recovery estimate when a non-retryable 429 reports how long to wait', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       code: 'PROVIDER_RATE_LIMITED',

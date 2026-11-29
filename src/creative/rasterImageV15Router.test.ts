@@ -619,6 +619,52 @@ describe('rasterImageV15Router', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('names the offending fields in the 400 body so contract mismatches are diagnosable', async () => {
+    const response = await request(app(CF_ENV))
+      .post('/api/generate-image')
+      .send({ prompt: 'test', callbackUrl: 'https://attacker.example', extraOne: 1 });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('INVALID_RASTER_REQUEST_FIELD');
+    expect(response.body.invalidFields).toEqual(['callbackUrl', 'extraOne']);
+  });
+
+  it('accepts the composite screenFlowRequest and plans from it (2026-11-29 regression repair)', async () => {
+    // The batch-5 composite pair: a text-free base prompt plus the
+    // original request carrying the exact text in quotes. Before the
+    // repair this was a 400; planning must now read screenFlowRequest
+    // (exact text present -> plan ready -> the request proceeds to the
+    // fail-closed generation stage instead of a contract error).
+    const ready = await request(app())
+      .post('/api/generate-image')
+      .send({
+        prompt: '星空が見える円形の図書館のイラスト。画面の端まで全面に描かれている。場面の中は文字なし・記号なし。',
+        screenFlowRequest: '本の表紙デザイン。タイトルは「星空の図書館」、著者名は「山田花子」と入っている',
+      });
+    expect(ready.status).toBe(503);
+    expect(ready.body.code).toBe('RASTER_GENERATION_DISABLED_ZERO_COST_POLICY');
+
+    // When the original request mentions text without giving it, the
+    // clarification question comes from the screenFlowRequest plan.
+    const incomplete = await request(app())
+      .post('/api/generate-image')
+      .send({
+        prompt: '星空が見える円形の図書館のイラスト。場面の中は文字なし・記号なし。',
+        screenFlowRequest: '本の表紙デザイン。タイトル文字を入れてください',
+      });
+    expect(incomplete.status).toBe(409);
+    expect(incomplete.body.code).toBe('IMAGE_REQUIREMENTS_INCOMPLETE');
+    expect(incomplete.body.questions.some((q: string) => q.includes('必ず入れる文字'))).toBe(true);
+  });
+
+  it('rejects a non-string screenFlowRequest with its own code', async () => {
+    const response = await request(app())
+      .post('/api/generate-image')
+      .send({ prompt: 'test', screenFlowRequest: 42 });
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('INVALID_RASTER_SCREEN_FLOW_REQUEST');
+  });
+
 
   it('fails closed for direct valid generate and edit API calls when the plan proof cannot complete', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-27T12:00:00.000Z'));
