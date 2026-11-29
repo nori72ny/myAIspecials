@@ -74,6 +74,32 @@ async function assertSurfaceContract(page: import('@playwright/test').Page, view
       const rect = node.getBoundingClientRect();
       const name = (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').replace(/\s+/g, ' ').trim();
       const href = element instanceof HTMLAnchorElement ? element.getAttribute('href') || '' : '';
+      // Horizontal bounds for this control. The default is the
+      // viewport: no control may escape the page layout (page-level
+      // overflow itself is asserted separately above). One designed
+      // exception (top-screen simplification spec §3, 2026-11-29):
+      // a control inside a horizontally scrollable rail — the
+      // starter-chip row — is reachable by scrolling the rail, so
+      // its bounds are the rail's own content extent, provided the
+      // rail itself lies inside the viewport. A control outside
+      // both the viewport and any such rail still fails.
+      let boundsLeft = -1;
+      let boundsRight = window.innerWidth + 1;
+      let ancestor = node.parentElement;
+      while (ancestor && ancestor !== document.body) {
+        const ancestorStyle = getComputedStyle(ancestor);
+        if ((ancestorStyle.overflowX === 'auto' || ancestorStyle.overflowX === 'scroll')
+          && ancestor.scrollWidth > ancestor.clientWidth + 1) {
+          const ancestorRect = ancestor.getBoundingClientRect();
+          if (ancestorRect.left >= -1 && ancestorRect.right <= window.innerWidth + 1) {
+            const contentLeft = ancestorRect.left - ancestor.scrollLeft;
+            boundsLeft = contentLeft - 1;
+            boundsRight = contentLeft + ancestor.scrollWidth + 1;
+          }
+          break;
+        }
+        ancestor = ancestor.parentElement;
+      }
       return {
         tag: element.tagName,
         name,
@@ -85,14 +111,16 @@ async function assertSurfaceContract(page: import('@playwright/test').Page, view
         bottom: rect.bottom,
         width: rect.width,
         height: rect.height,
+        boundsLeft,
+        boundsRight,
       };
     }));
 
   expect(audit.length).toBeGreaterThan(0);
   for (const item of audit) {
     expect(item.name, `interactive control must have an accessible name: ${JSON.stringify(item)}`).not.toBe('');
-    expect(item.left, `${item.name} left edge`).toBeGreaterThanOrEqual(-1);
-    expect(item.right, `${item.name} right edge`).toBeLessThanOrEqual(viewportWidth + 1);
+    expect(item.left, `${item.name} left edge`).toBeGreaterThanOrEqual(item.boundsLeft);
+    expect(item.right, `${item.name} right edge`).toBeLessThanOrEqual(item.boundsRight);
     if (viewportWidth <= 768 && item.tag === 'BUTTON') {
       // A control that is exactly 44px by design can measure 43.999996px
       // under a transformed ancestor (float32 ULP dust in

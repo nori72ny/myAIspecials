@@ -216,8 +216,10 @@ export function VoiceConversationEntry({ language, controller = voiceConversatio
       onClick={() => controller.pressMainButton()}
       className="origin-conversation-entry"
     >
-      <Mic aria-hidden="true" size={16} />
-      <span className="origin-conversation-entry__label">{ja ? '会話' : 'Talk'}</span>
+      <span className="origin-conversation-entry__pill">
+        <Mic aria-hidden="true" size={16} />
+        <span className="origin-conversation-entry__label">{ja ? '会話' : 'Talk'}</span>
+      </span>
     </button>
   );
 }

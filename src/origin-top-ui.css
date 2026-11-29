@@ -1976,13 +1976,22 @@ button.origin-orin-panel__feature-row {
    when the four pills outgrow the column it scrolls sideways
    with the bar hidden, centred while it fits (safe centring so
    an overflowing row still starts at its first pill). */
+/* The button is the 44px touch target the accessibility contract
+   requires; the visible 36px pill (spec §3) is carried by the inner
+   span, so the row's hit area grows without changing the pill's
+   shape, frame or hover surface. */
 .origin-starter-chip {
-  border: 1px solid var(--border-default);
+  border: 0;
   background: transparent;
   color: var(--text-primary);
+  cursor: pointer;
+}
+.origin-starter-chip__pill {
+  border: 1px solid var(--border-default);
+  background: transparent;
   transition: background-color 140ms ease;
 }
-.origin-starter-chip:hover {
+.origin-starter-chip:hover .origin-starter-chip__pill {
   background: var(--bg-surface-muted);
 }
 .origin-starter-chip__icon {
@@ -2002,30 +2011,42 @@ button.origin-orin-panel__feature-row {
    the left end of the composer's action row — accent-strong
    ground, 36px tall, icon + 「会話」; under 640px the label
    folds away and the pill becomes a 36px icon circle (the
-   aria-label keeps the full name). */
+   aria-label keeps the full name). The button itself is the
+   44px touch target the accessibility contract requires (it
+   shares the rail with 44px controls); the visible pill keeps
+   the spec's 36px shape on the inner span. */
 .origin-conversation-entry {
   display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.origin-conversation-entry__pill {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   height: 36px;
   min-width: 36px;
   padding-inline: 14px;
-  border: 0;
   border-radius: 999px;
   background: var(--accent-strong);
   color: var(--text-on-accent);
   font-size: 13px;
   font-weight: 600;
-  cursor: pointer;
   transition: background-color 140ms ease;
 }
-.origin-conversation-entry:hover {
+.origin-conversation-entry:hover .origin-conversation-entry__pill {
   background: var(--accent-hover);
 }
 @media (max-width: 639px) {
-  .origin-conversation-entry {
+  .origin-conversation-entry__pill {
     width: 36px;
     padding-inline: 0;
   }

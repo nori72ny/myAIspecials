@@ -34,7 +34,7 @@ async function readDecryptedPrimarySnapshot(page: Page) {
 }
 
 test.describe('ORIGIN Personal 2.0 critical journey', () => {
-  test('renders a focused core identity and a compact single-row command bar without starter-card noise', async ({ page }) => {
+  test('renders a focused core identity and a compact two-row command bar without starter-card noise', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('origin-core-logo')).toHaveCount(0);
     await expect(page.getByTestId('origin-orin-presence')).toBeVisible({ timeout: 15_000 });
@@ -49,8 +49,22 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(commandBar).toBeVisible();
     expect(Number.parseFloat(await commandBar.evaluate((element) => getComputedStyle(element).minHeight))).toBeGreaterThanOrEqual(44);
     const initialComposerHeight = await commandBar.evaluate((element) => element.closest('.origin-composer')!.getBoundingClientRect().height);
-    expect(initialComposerHeight).toBeGreaterThanOrEqual(60);
-    expect(initialComposerHeight).toBeLessThanOrEqual(80);
+    // Two-row command bar (top-screen simplification spec §1,
+    // 2026-11-29): the bar stacks the input row over a 44px action
+    // rail. Nominal height = input 48 + gap 4 + rail 44 + padding
+    // 16 + border 2 = 114px. The floor catches a lost rail (a
+    // single-row bar measures ~66px); the cap catches a re-added
+    // band or runaway growth (the retired single-row cap of 80px
+    // cannot hold two rows by construction).
+    expect(initialComposerHeight).toBeGreaterThanOrEqual(104);
+    expect(initialComposerHeight).toBeLessThanOrEqual(128);
+    // Two-row proof: the send action sits on the rail below the
+    // input row, not beside the input.
+    const inputBox = await commandBar.boundingBox();
+    const sendBox = await page.getByTestId('start-request-button').boundingBox();
+    expect(inputBox).not.toBeNull();
+    expect(sendBox).not.toBeNull();
+    expect(sendBox!.y).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height - 1);
     await expect(page.locator('[data-testid^="starter-"]')).toHaveCount(0);
     const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
     expect(accessibility.violations.filter((violation) => ['critical', 'serious'].includes(violation.impact ?? ''))).toEqual([]);

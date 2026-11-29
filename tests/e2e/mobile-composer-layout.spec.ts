@@ -62,22 +62,39 @@ test.describe('mobile composer layout', () => {
     expect(sendBox).not.toBeNull();
 
     expect(composerBox!.width).toBeGreaterThanOrEqual(360);
-    expect(inputBox!.width).toBeGreaterThanOrEqual(composerBox!.width - 140);
-    expect(composerBox!.height).toBeLessThanOrEqual(84);
+    // Two-row contract (top-screen simplification spec §1,
+    // 2026-11-29): the input owns the full width of its row (the
+    // old single-row allowance of composer-140px, which let the
+    // rail squeeze the text area, is retired), and the bar stacks
+    // input + gap + the 44px action rail + padding + border, so
+    // its height band is derived from those parts, not from the
+    // single-row cap of 84px.
+    expect(inputBox!.width).toBeGreaterThanOrEqual(composerBox!.width - 28);
+    expect(composerBox!.height).toBeGreaterThanOrEqual(100);
+    expect(composerBox!.height).toBeLessThanOrEqual(136);
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
-    // Single-row contract: the add menu leads, the input sits between the
-    // two controls, and all three share one bottom-aligned row.
-    expect(addBox!.x).toBeLessThan(inputBox!.x);
-    expect(inputBox!.x).toBeLessThan(sendBox!.x);
-    const inputBottom = inputBox!.y + inputBox!.height;
-    expect(Math.abs(inputBottom - (addBox!.y + addBox!.height))).toBeLessThanOrEqual(2);
-    expect(Math.abs(inputBottom - (sendBox!.y + sendBox!.height))).toBeLessThanOrEqual(2);
+    // Two-row placement: the input row comes first; the action rail
+    // below it carries the conversation entry / add menu on the left
+    // and the send action on the right, on one shared baseline.
+    expect(inputBox!.x).toBeLessThanOrEqual(addBox!.x);
+    expect(addBox!.x).toBeLessThan(sendBox!.x);
+    expect(addBox!.y).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height - 1);
+    expect(sendBox!.y).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height - 1);
+    const addBottom = addBox!.y + addBox!.height;
+    const sendBottom = sendBox!.y + sendBox!.height;
+    expect(Math.abs(addBottom - sendBottom)).toBeLessThanOrEqual(2);
     expect(addBox!.width).toBeGreaterThanOrEqual(44);
     expect(addBox!.height).toBeGreaterThanOrEqual(44);
     expect(sendBox!.width).toBeGreaterThanOrEqual(44);
     expect(sendBox!.height).toBeGreaterThanOrEqual(44);
-    expect(addBox!.x - composerBox!.x).toBeLessThanOrEqual(14);
+    // The rail's first control (the conversation entry when voice is
+    // available, otherwise the add menu) starts within the frame's
+    // padding, and the send action ends within it.
+    const entry = page.getByTestId('voice-conversation-start');
+    const firstRailBox = (await entry.count()) > 0 ? await entry.boundingBox() : addBox;
+    expect(firstRailBox).not.toBeNull();
+    expect(firstRailBox!.x - composerBox!.x).toBeLessThanOrEqual(14);
     expect((composerBox!.x + composerBox!.width) - (sendBox!.x + sendBox!.width)).toBeLessThanOrEqual(14);
 
     await input.focus();
@@ -156,19 +173,27 @@ test.describe('mobile composer layout', () => {
     expect(headingBox!.y).toBeGreaterThan(80);
     expect(headingBox!.y).toBeLessThan(viewport.height * 0.55);
     // Home group contract (external evaluation fix, 2026-11-25):
-    // the Orin presence, the heading, the description and the
-    // starter chips form ONE group with fixed internal spacing
-    // (24px / 16px / 24px design values, asserted with slack for
-    // font rendering). This supersedes the 2026-11-14 calibration,
-    // which centred the intro and capped the description-to-
-    // composer distance at 30% of the viewport: the group's gaps
-    // are now the contract, and the flexible void collects above
-    // the bottom-pinned composer instead of inside the group
-    // (measured before the fix: presence-to-heading 151px,
-    // heading-to-description 64px).
+    // the Orin presence, the heading and the description form ONE
+    // group with fixed internal spacing (24px / 16px design values,
+    // asserted with slack for font rendering). This supersedes the
+    // 2026-11-14 calibration, which centred the intro and capped
+    // the description-to-composer distance at 30% of the viewport:
+    // the group's gaps are the contract, and the flexible void
+    // collects above the bottom-pinned composer instead of inside
+    // the group (measured before the fix: presence-to-heading
+    // 151px, heading-to-description 64px).
     expect(headingBox!.y - (presenceBox!.y + presenceBox!.height)).toBeLessThanOrEqual(48);
     expect(descriptionBox!.y - (headingBox!.y + headingBox!.height)).toBeLessThanOrEqual(24);
-    expect(chipsBox!.y - (descriptionBox!.y + descriptionBox!.height)).toBeLessThanOrEqual(40);
+    // Chip placement (top-screen simplification spec §3,
+    // 2026-11-29) supersedes the 2026-11-25 group membership: the
+    // chips leave the intro group and attach to the composer —
+    // directly above it below 640px — so the cohesion contract for
+    // the chips is now the fixed 12px joint to the composer
+    // (asserted with slack) and the row staying a single line,
+    // while the intro group keeps them below itself in order.
+    expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(chipsBox!.y);
+    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(16);
+    expect(chipsBox!.height).toBeLessThanOrEqual(48);
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
