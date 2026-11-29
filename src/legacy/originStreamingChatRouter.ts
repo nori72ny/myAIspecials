@@ -59,7 +59,7 @@ import {
   resolveOriginIntentPremiseGuardEffectiveMode,
   runOriginIntentPremiseGuardShadow,
 } from "./originIntentPremiseGuard.js";
-import { applyOriginUngroundedAssertionGate, originAnswerNeedsAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
+import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import {
   buildProposalDeckChatArtifact,
   PROPOSAL_DECK_FAILURE_NOTE,
@@ -431,6 +431,20 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         !deckRequested &&
         !deckRecordsPlan &&
         originDateWeekdayVerificationMayApply(lastUserMessage);
+      // DR-P09 unverified-URL gate: a streamed answer cannot be
+      // corrected after its deltas are emitted, so for the question
+      // classes where a model-supplied link is plausible and
+      // dangerous (institutional / procedural / official-site
+      // questions — production Q14-03 was a My Number procedure
+      // answer carrying an invented look-alike link), the answer is
+      // buffered like an assertion-gated one and any URL the user did
+      // not supply themselves is stripped before release. Other
+      // questions keep progressive streaming untouched; the
+      // non-streaming router strips every direct answer.
+      const urlGateArmed =
+        !deckRequested &&
+        !deckRecordsPlan &&
+        originAnswerMayCarryRiskyUrl(lastUserMessage);
       // Answer verification, shadow (V-PR-3; design sections 3-5):
       // the class-A core — an answer the review policy requires an
       // independent check for — joins the buffer-armed set, so the
@@ -492,7 +506,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -530,7 +544,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // off (default) does nothing; shadow logs the detection only;
       // enforce runs the single retry.
       const refusalValidationMode = resolveRecoveryRefusalValidationMode(env);
-      const refusalRetryBuffered = assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed;
+      const refusalRetryBuffered = assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || urlGateArmed;
       if (refusalValidationMode !== "off" && refusalRetryBuffered && !deckRequested && !deckRecordsPlan) {
         const streamLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
         const refusalAnalysis = analyzeRefusalLikeOutput(result.text, streamLanguage);
@@ -575,6 +589,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         }
       }
       let assertionGateReplaced = false;
+      let urlGateRemovedCount = 0;
       let auditGateOutcome: OriginBusinessPlanningAuditGateOutcome | null = null;
       let publicationGateOutcome: OriginPublicationGateOutcome | null = null;
       let dateGateOutcome: OriginDateWeekdayVerificationOutcome | null = null;
@@ -632,7 +647,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed) {
+      } else if (assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -658,6 +673,20 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         } else {
           gatedText = adoptedResult.text;
           flushBuffered = true;
+        }
+        // DR-P09: strip unverified URLs from the text the earlier
+        // gates decided to deliver, before the date and publication
+        // gates see it — the same relative order as the non-streaming
+        // router. A stripped answer is emitted once below, never
+        // flushed from the buffered deltas.
+        if (urlGateArmed) {
+          const urlGate = stripUnverifiedAnswerUrls(gatedText, extractOriginAnswerUrls(lastUserMessage));
+          if (urlGate.removedCount > 0) {
+            gatedText = urlGate.text;
+            flushBuffered = false;
+            urlGateRemovedCount = urlGate.removedCount;
+            console.info("[origin-chat] unverified answer URLs stripped (stream)", { requestId, removedCount: urlGate.removedCount });
+          }
         }
         // Date/weekday verification runs on the text the earlier
         // gates decided to deliver (or on the raw answer when none of
@@ -967,6 +996,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         providerDeltaCount,
         truncated: adoptedResult.truncated === true,
         ...(assertionGateArmed ? { ungroundedAssertionGate: assertionGateReplaced ? "replaced" : "passed" } : {}),
+        ...(urlGateArmed ? { unverifiedUrlGate: urlGateRemovedCount > 0 ? "stripped" : "passed", unverifiedUrlsRemoved: urlGateRemovedCount } : {}),
         ...(assertionGateReplaced ? { failClosedReasonCode: "GATE_REPLACED" } : {}),
         ...(auditGateOutcome ? { businessPlanningAuditMode: "enforce" as const, businessPlanningAuditFixedCount: auditGateOutcome.fixedCount, businessPlanningAuditNotedCodes: auditGateOutcome.notedCodes } : {}),
         ...(dateGateOutcome ? { dateWeekdayVerificationMode: "enforce" as const, dateWeekdayVerificationCorrectedCount: dateGateOutcome.summary?.correctedCount ?? 0 } : {}),

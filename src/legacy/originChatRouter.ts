@@ -89,7 +89,7 @@ import {
   resolveRecoveryRefusalValidationMode,
   RECOVERY_REFUSAL_RETRY_INSTRUCTION,
 } from "../research/groundedResearchRefusalValidation.js";
-import { applyOriginUngroundedAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
+import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
 import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
@@ -2477,6 +2477,16 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // extraction, envelope, response body) can see the raw text.
       const assertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, result.text, false);
       if (assertionGate.replaced) console.info("[origin-chat] ungrounded current assertion replaced", { requestId, reasonCode: "GATE_REPLACED" });
+      // DR-P09 unverified-URL gate: this direct path holds no retrieved
+      // sources, so a URL in the model's text is verifiable only when
+      // the user supplied it themselves. Anything else — in production
+      // Q14-03, an invented link to a look-alike unofficial domain in a
+      // My Number procedure answer — is stripped here, before the
+      // audit/date/publication gates and evidence extraction see the
+      // text. Markdown links keep their visible label; bare URLs are
+      // dropped. Code-generated links never pass through model text.
+      const urlGate = stripUnverifiedAnswerUrls(assertionGate.text, extractOriginAnswerUrls(lastUserMessage));
+      if (urlGate.removedCount > 0) console.info("[origin-chat] unverified answer URLs stripped", { requestId, removedCount: urlGate.removedCount });
       // Numeric audit gate (stage 1 shadow / stage 2 enforcement):
       // planning/marketing answers are re-checked deterministically.
       // In shadow mode (the default) the outcome is only logged and the
@@ -2487,7 +2497,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       const auditGate = applyOriginBusinessPlanningAuditGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: assertionGate.text,
+        answerText: urlGate.text,
         requestText: lastUserMessage,
         env,
         now: new Date(now()),
@@ -2501,7 +2511,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       logOriginBusinessPlanningPremiseRecordsShadow({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: assertionGate.text,
+        answerText: urlGate.text,
         requestText: lastUserMessage,
       });
       // Date/weekday verification: deterministically check the
