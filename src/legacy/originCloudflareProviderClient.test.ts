@@ -444,10 +444,13 @@ describe("executeOriginCloudflareProvider", () => {
   });
 
   it("floors the completion budget for marked analyzer chunk calls only (AGENT_BASEL_BUDGET_FLOOR_DESIGN_2026-11-27)", async () => {
-    // taskType "test" falls in the 2,400 default budget class — the
-    // Basel classification shape. This route is bound by the same
-    // plan budget as route 3 and has no reasoning-effort bound, so
-    // the shared analyzer floor applies here too.
+    // taskType "test" is the Basel classification shape. Its band
+    // rose 2,400 → 4,096 with the 2026-11-29 answer-length package,
+    // but it still sits under the 4,800 analyzer floor, so the
+    // floor's raising behavior is pinned here unchanged. This route
+    // is bound by the same plan budget as route 3 and has no
+    // reasoning-effort bound, so the shared analyzer floor applies
+    // here too.
     const testPlan: OriginExecutionPlan = { ...plan, taskType: "test" };
     const captureMaxTokens = async (chunkRequest: OriginProviderExecutionRequest) => {
       const fetchMock = fullFetch(async () => cloudflareJson({
@@ -462,7 +465,7 @@ describe("executeOriginCloudflareProvider", () => {
       const inferenceInit = inferenceCall?.[1] as RequestInit;
       return (JSON.parse(String(inferenceInit.body)) as { max_tokens: number }).max_tokens;
     };
-    await expect(captureMaxTokens({ ...request, plan: testPlan })).resolves.toBe(2400);
+    await expect(captureMaxTokens({ ...request, plan: testPlan })).resolves.toBe(4096);
     await expect(captureMaxTokens({ ...request, plan: testPlan, analyzerChunkRequest: true })).resolves.toBe(4800);
   });
 

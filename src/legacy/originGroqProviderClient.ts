@@ -14,7 +14,7 @@ import {
 import { sanitizePreEgress } from "../services/securitySanitizer.js";
 import {
   ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS,
-  originCompletionTokenBudget,
+  originRequestCompletionBudget,
   OriginProviderError,
   safeOriginFinishReason,
   safeOriginUpstreamErrorCode,
@@ -539,18 +539,25 @@ function prepareGroqModelAttempt(
   // never above the actual TPM headroom, and the preflight skip
   // below still applies unchanged when headroom is short.
   const analyzerChunkRequest = providerRequest.analyzerChunkRequest === true;
+  // The base budget is the request-level budget
+  // (originRequestCompletionBudget): the task-type band plus the
+  // rich-source synthesis floor and the explicit-detail raise of
+  // the 2026-11-29 answer-length package. The TPM clamp below
+  // still binds every branch, so a raised budget never pushes a
+  // send over the model's free tokens/minute ceiling.
+  const requestBudget = originRequestCompletionBudget(providerRequest);
   const completionBudget = deckRequest
     ? Math.min(
-        Math.max(originCompletionTokenBudget(plan.taskType), ORIGIN_GROQ_DECK_COMPLETION_FLOOR_TOKENS),
+        Math.max(requestBudget, ORIGIN_GROQ_DECK_COMPLETION_FLOOR_TOKENS),
         originGroqTokensPerMinuteLimit(modelId) - estimatedInputTokens,
       )
     : analyzerChunkRequest
     ? Math.min(
-        Math.max(originCompletionTokenBudget(plan.taskType), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS),
+        Math.max(requestBudget, ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS),
         originGroqTokensPerMinuteLimit(modelId) - estimatedInputTokens,
       )
     : Math.min(
-        originCompletionTokenBudget(plan.taskType),
+        requestBudget,
         originGroqTokensPerMinuteLimit(modelId) - estimatedInputTokens,
       );
   if (completionBudget < MIN_GROQ_COMPLETION_TOKENS) {
@@ -572,9 +579,19 @@ function composeGroqAttemptResult(
   transport: { count: number },
   usage: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number },
   rateLimit?: OriginRateLimitSnapshot,
+  truncated = false,
 ): OriginProviderExecutionResult {
   const result: OriginProviderExecutionResult = {
     text,
+    // Truncation flag (answer-length audit 2026-11-29, item 4): a
+    // "length" finish means the completion budget cut the answer.
+    // The Cloudflare route has always flagged this from usage; this
+    // route previously surfaced the finish reason only inside
+    // failure diagnostics, so a cut chat answer looked complete.
+    // The flag is the standing result contract — the blocking
+    // dispatcher's continuation and the streaming router's
+    // completion event both already consume it.
+    ...(truncated ? { truncated: true } : {}),
     transportRequestCount: transport.count,
     actualCostUsd: 0,
     providerDataPolicy: plan.providerDataPolicy,
@@ -604,7 +621,25 @@ function composeGroqAttemptResult(
  * first analyzer chunk — 42 rows whose minimal correct output
  * alone needed ~85% of the plan's completion budget — came back
  * with an empty body because the unbounded reasoning pass ate
- * the rest. Unmarked requests keep their previous shape exactly:
+ * the rest.
+ *
+ * Direct chat dispatches are bounded to "low" as well
+ * (answer-length audit 2026-11-29, item 1): the same reasoning-
+ * first spend was left unbounded there, so a chat answer's
+ * completion budget could be consumed by reasoning tokens before
+ * the visible body finished — and, this route carrying no
+ * truncation signal at the time, the cut was silent. The mark of
+ * a direct chat dispatch is the route-3 substitute instruction,
+ * the same signal the failover dispatcher reads
+ * (isDirectChatDispatch): only the two direct chat routers attach
+ * it, so synthesis, records, and agent calls keep their previous
+ * shape exactly. "low" is the analyzer precedent's value — the
+ * most conservative bound in the codebase that still leaves the
+ * model room to reason — and the Cloudflare route is deliberately
+ * not given a field: its native endpoint has no reasoning-effort
+ * precedent in this codebase, and its truncation is already
+ * detected from usage and continued by the dispatcher.
+ * Unmarked, non-chat requests keep their previous shape exactly:
  * no reasoning_effort field is sent at all.
  */
 function groqReasoningEffortForAttempt(
@@ -614,6 +649,7 @@ function groqReasoningEffortForAttempt(
   if (modelId === ORIGIN_GROQ_QWEN_MODEL_ID) return "none";
   const allocation = providerRequest.groqCapacityAllocation;
   if (allocation === "agent-analyzer-chunk" || allocation === "agent-analyzer-chunk-primary") return "low";
+  if (typeof providerRequest.groqSystemInstruction === "string") return "low";
   return undefined;
 }
 
@@ -657,7 +693,8 @@ async function executeGroqModelAttempt(
         temperature: 0.2,
         // reasoning_effort (see groqReasoningEffortForAttempt):
         // "none" for qwen, "low" for the gpt-oss models on an
-        // analyzer-marked request, and no field at all otherwise.
+        // analyzer-marked or direct-chat request, and no field at
+        // all otherwise.
         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       }),
       signal: controller.signal,
@@ -682,18 +719,18 @@ async function executeGroqModelAttempt(
   const usage = extractUsage(body);
   const content = body.choices?.[0]?.message?.content;
   const text = typeof content === "string" ? content.trim() : "";
+  const finishReason = safeOriginFinishReason(body.choices?.[0]?.finish_reason);
   if (!text) {
     // The classification is unchanged; the diagnostic now records why the
     // body carried no answer — most importantly a "length" finish whose
     // completion tokens went to reasoning, which is indistinguishable from
     // a bare empty body without the finish reason and usage.
-    const finishReason = safeOriginFinishReason(body.choices?.[0]?.finish_reason);
     throw withRateLimitDiagnostic(new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
       ...(finishReason ? { finishReason } : {}),
       ...usageDiagnosticFields(usage, extractReasoningTokens(body.usage)),
     }), rateLimit);
   }
-  return composeGroqAttemptResult(text, plan, modelId, transport, usage, rateLimit);
+  return composeGroqAttemptResult(text, plan, modelId, transport, usage, rateLimit, finishReason === "length");
 }
 
 /**
@@ -1181,7 +1218,8 @@ async function executeGroqModelAttemptStream(
         stream_options: { include_usage: true },
         // reasoning_effort (see groqReasoningEffortForAttempt):
         // "none" for qwen, "low" for the gpt-oss models on an
-        // analyzer-marked request, and no field at all otherwise.
+        // analyzer-marked or direct-chat request, and no field at
+        // all otherwise.
         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       }),
       signal: controller.signal,
@@ -1222,8 +1260,13 @@ async function executeGroqModelAttemptStream(
         const observedReasoningTokens = extractReasoningTokens(chunk.usage);
         if (observedReasoningTokens !== undefined) reasoningTokens = observedReasoningTokens;
       }
-      // The finish reason is observed for failure diagnostics only: it
-      // never changes what is forwarded or how the stream is judged.
+      // The finish reason never changes what is forwarded or how
+      // the stream is judged; it is recorded for failure diagnostics
+      // and, since the 2026-11-29 answer-length package, a "length"
+      // finish also flags the composed result as truncated — the
+      // flag the streaming router's completion event already
+      // carries to the client (which appends the incomplete notice)
+      // and the deck path already continues from.
       const observedFinishReason = safeOriginFinishReason(chunk.choices?.[0]?.finish_reason);
       if (observedFinishReason) finishReason = observedFinishReason;
       const content = chunk.choices?.[0]?.delta?.content;
@@ -1249,7 +1292,7 @@ async function executeGroqModelAttemptStream(
         ...usageDiagnosticFields(usage, reasoningTokens),
       }), rateLimit);
     }
-    const result = composeGroqAttemptResult(output.trim(), plan, modelId, transport, usage, rateLimit);
+    const result = composeGroqAttemptResult(output.trim(), plan, modelId, transport, usage, rateLimit, finishReason === "length");
     // Hold mode releases the verified full text once, at the end, exactly
     // like the blocking attempt's single delivery; incremental mode has
     // already forwarded every fragment as it was generated.

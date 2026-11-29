@@ -11,7 +11,7 @@ import {
 import { sanitizePreEgress } from "../services/securitySanitizer.js";
 import {
   ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS,
-  originCompletionTokenBudget,
+  originRequestCompletionBudget,
   OriginProviderError,
   safeOriginUpstreamErrorCode,
   type OriginFetch,
@@ -640,10 +640,13 @@ async function prepareOriginCloudflareInference(
   // 2026-11-27): this route is bound by the same plan budget as
   // route 3 and hits the same reasoning-first wall on chunk calls,
   // so the shared floor applies here too. Unmarked requests keep
-  // the task-type budget exactly.
+  // the request budget exactly. The base is the request-level
+  // budget (originRequestCompletionBudget), which carries the
+  // task-type band plus the rich-source synthesis floor and the
+  // explicit-detail raise of the 2026-11-29 answer-length package.
   const completionTokenBudget = providerRequest.analyzerChunkRequest === true
-    ? Math.max(originCompletionTokenBudget(providerRequest.plan.taskType), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS)
-    : originCompletionTokenBudget(providerRequest.plan.taskType);
+    ? Math.max(originRequestCompletionBudget(providerRequest), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS)
+    : originRequestCompletionBudget(providerRequest);
   return { messages, timeoutMs, completionTokenBudget };
 }
 
