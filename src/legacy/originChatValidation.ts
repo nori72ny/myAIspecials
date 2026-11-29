@@ -13,6 +13,13 @@ import { enterAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js"
 export interface OriginChatBody {
   messages?: unknown;
   userLocation?: unknown;
+  /**
+   * Current-location context attached by the client location bridge
+   * (2026-11-29) when the owner's "use current location" toggle is
+   * on. Untrusted like every body field — read it ONLY through
+   * parseOriginLocationContext below.
+   */
+  locationContext?: unknown;
   activeContext?: unknown;
   /**
    * Alter-ego mode marker (2026-11-27): a boolean only, sent by the
@@ -212,6 +219,41 @@ export function isOriginWeatherRequest(message: string): boolean {
   const hasWeatherSignal = message.includes("天気") || message.includes("傘は必要") || message.includes("傘いる") || message.includes("雨降る") || message.includes("雨？") || normalized.includes("weather");
   const hasExcludedIntent = message.includes("アプリ") || normalized.includes("api") || message.includes("設計") || message.includes("作る") || message.includes("方法") || normalized.includes("how to") || normalized.includes("build") || normalized.includes("create") || message.includes("気分");
   return hasWeatherSignal && !hasExcludedIntent;
+}
+
+/**
+ * A validated current-location context (location phase 1,
+ * 2026-11-29). Coordinates arrive already rounded by the client and
+ * are re-rounded here, so no server path can ever hold a fix more
+ * precise than 3 decimal places (~100 m). The place name is the GSI
+ * reverse-geocoded prefecture + municipality label.
+ */
+export interface OriginLocationContext {
+  latitude: number;
+  longitude: number;
+  placeName: string | null;
+}
+
+export function parseOriginLocationContext(value: unknown): OriginLocationContext | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const candidate = value as { latitude?: unknown; longitude?: unknown; placeName?: unknown };
+  const { latitude, longitude } = candidate;
+  if (typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) return null;
+  if (typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return null;
+  let placeName: string | null = null;
+  if (typeof candidate.placeName === "string") {
+    const trimmed = candidate.placeName.trim();
+    // Same guards as the weather place extraction: a short plain
+    // place label only — never an address or an identifier.
+    if (trimmed.length > 0 && trimmed.length <= 50 && !trimmed.includes("@") && !/\d{5,}/.test(trimmed)) {
+      placeName = trimmed;
+    }
+  }
+  return {
+    latitude: Math.round(latitude * 1000) / 1000,
+    longitude: Math.round(longitude * 1000) / 1000,
+    placeName,
+  };
 }
 
 export function hasOriginWeatherLocation(message: string, userLocation: unknown): boolean {

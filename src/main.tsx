@@ -14,6 +14,7 @@ import { decryptHistoryText, encryptHistoryText, isEncryptedHistoryText, migrate
 import { isResearchReportResult } from './research/researchReport';
 import { PWA_APPLY_UPDATE_EVENT, registerOriginServiceWorker } from './pwa/registerServiceWorker';
 import { installActiveContextChatBridge } from './services/activeContextChatBridge';
+import { installOriginLocationBridge } from './location/originLocationBridge';
 import { refreshVoiceAvailability } from './voice/voiceAvailability';
 import { refreshVoiceOutputAvailability } from './voice/voiceOutputAvailability';
 import '@fontsource/m-plus-rounded-1c/400.css';
@@ -30,6 +31,11 @@ import './origin-top-ui.css';
 
 registerOriginServiceWorker();
 installActiveContextChatBridge();
+// Current location (2026-11-29): wraps fetch outside the
+// active-context bridge. While the owner's "use current location"
+// settings toggle is off it never acquires a position; when on, it
+// attaches the location to chat requests that presume it.
+installOriginLocationBridge();
 // Voice input (PR-V3): probe the transcribe endpoint's kill switch once
 // at startup. The composer reads the result from the availability store
 // and shows the microphone button only when the endpoint proves it is

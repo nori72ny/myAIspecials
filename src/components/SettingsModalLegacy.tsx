@@ -4,6 +4,7 @@ import { Check, ChevronRight, Copy, Download, Globe, Info, Laptop, Moon, RotateC
 import { getTranslations } from '../i18n';
 import type { Settings } from '../types';
 import { cn } from '../utils';
+import LocationSettings from './LocationSettings';
 import McpConnectionsSettings from './McpConnectionsSettings';
 import PersonalizationSettings from './PersonalizationSettings';
 import VoiceOutputSettings from './VoiceOutputSettings';
@@ -226,6 +227,7 @@ export default function SettingsModalLegacy({
               <section aria-labelledby="history-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="history-heading" className="text-sm font-bold">{t.historyHeading}</h3><p className="origin-muted text-[13px] leading-5">{t.historyCount(savedConversationCount)}</p><input ref={importInputRef} type="file" accept="application/json,.json" tabIndex={-1} className="sr-only" aria-label={t.historyFileLabel} onChange={(event) => void handleImport(event)} /><div className="flex flex-wrap gap-2"><button type="button" onClick={(event) => { stopPointer(event); onExportHistory(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-sm font-semibold"><Download className="h-4 w-4 shrink-0" aria-hidden="true" />{t.exportHistory}</button><button type="button" onClick={(event) => { stopPointer(event); importInputRef.current?.click(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-sm font-semibold"><Upload className="h-4 w-4 shrink-0" aria-hidden="true" />{t.importHistory}</button><button type="button" onClick={(event) => { stopPointer(event); resetHistory(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-sm font-semibold"><RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />{t.clearHistory}</button></div><p className="origin-muted text-[13px] leading-5">{t.historyResetNote}</p><p role="status" aria-live="polite" className={cn('text-sm leading-5', historyStatus.kind === 'error' ? 'text-[var(--danger)]' : 'origin-muted')}>{historyStatus.kind === 'idle' ? t.portableHistoryNotice : historyStatus.message}</p></section>
               <PersonalizationSettings language={settings.language} enabled={settings.personalizationEnabled !== false} onToggleEnabled={(next) => update({ personalizationEnabled: next })} alterEgoEnabled={settings.alterEgoEnabled === true} onToggleAlterEgo={(next) => update({ alterEgoEnabled: next })} sourceSessionIds={sourceSessionIds} onOpenSourceSession={onOpenSourceSession} />
               <VoiceOutputSettings language={settings.language} />
+              <LocationSettings language={settings.language} enabled={settings.useCurrentLocationEnabled === true} onToggle={(next) => update({ useCurrentLocationEnabled: next })} />
               {/* 2つのキー節への案内。キーの注意書き（ORIGIN専用／
                   APIキーではない／保存されない）の正本は「コード実行」
                   の節の1箇所に一本化した（品質検査 Q6-15 の是正、

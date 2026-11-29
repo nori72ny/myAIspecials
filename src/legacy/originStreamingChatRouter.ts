@@ -80,6 +80,7 @@ import {
   isOriginWeatherRequest,
   isRefinementOfPreviousAnswer,
   originClientPolicy,
+  parseOriginLocationContext,
   screenConversationForSend,
   type OriginChatBody,
   validateOriginChatMessages,
@@ -87,6 +88,7 @@ import {
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicDateQuestion } from "../search/originDeterministicDateAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
+import { buildOriginDirectionsAnswer, parseOriginDirectionsQuestion } from "../location/originDirections.js";
 import { detectOriginEntityAttributeQuestion, resolveOriginEntityGateMode } from "../search/originEntityGate.js";
 
 export interface OriginStreamingChatRouterOptions {
@@ -180,6 +182,14 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // stream serves SSE requests), never by this router's model —
       // the same delegation discipline as the research route.
       || (parseOriginDeterministicDateArithmeticQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
+      // Deterministic directions links (location phase 1,
+      // 2026-11-29) delegate to the non-streaming router, whose
+      // directions branch answers with the Google Maps / Flights
+      // link — the same delegation discipline as calculation. The
+      // clause mirrors the branch's own firing condition exactly
+      // (a flight ask with no origin anywhere does not fire there,
+      // so it does not delegate here either).
+      || (!refinementOfPreviousAnswer && (() => { const directionsQuestion = parseOriginDirectionsQuestion(lastUserMessage); return directionsQuestion !== null && buildOriginDirectionsAnswer(directionsQuestion, parseOriginLocationContext(body.locationContext)) !== null; })())
       // Plain date / weekday questions (「今日は何曜日？」) delegate
       // the same way (Q11-01, 2026-11-29 post-deploy inspection):
       // this was the one deterministic date family missing from the
