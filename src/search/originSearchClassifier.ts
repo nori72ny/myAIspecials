@@ -12,6 +12,7 @@
 import { parseOriginDeterministicDateQuestion } from "./originDeterministicDateAnswer.js";
 import { parseOriginDeterministicCalculationQuestion } from "./originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "./originDeterministicDateArithmetic.js";
+import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "./originStableFacts.js";
 
 export type OriginSearchQuestionType =
 | "weather"
@@ -390,6 +391,22 @@ if (parseOriginDeterministicCalculationQuestion(text)) return done("no_search", 
 // observed 2026-11-28). The parser is whole-question strict, so a
 // date-CONTAINING request never lands here.
 if (parseOriginDeterministicDateArithmeticQuestion(text)) return done("no_search", "deterministic-date-arithmetic");
+// Stable-fact table (STABLE_FACTS_AND_ESTAT_DESIGN_2026-11-28 §1.6):
+// a bare current-value ask for a bundled institutional fact
+// (consumption tax rate, BOJ policy rate) is served from the table
+// when the rollout switch is ON — the resolver itself decides
+// (alias dictionary match + applicability period + review
+// deadline), never a surface cue list. Placed after the
+// calculation guards, so a question that USES a rate as an input
+// stays a calculation, and before the freshness / policy signals,
+// which otherwise promoted these questions to the research route
+// that refused them in production. In shadow / off the guard is
+// inert and classification is exactly what it was; the routers
+// record the shadow observation.
+if (resolveOriginStableFactTableMode(process.env) === "on"
+  && resolveOriginStableFactAnswer(text, Date.now()).status === "hit") {
+  return done("no_search", "stable-fact-table");
+}
 
 const hasFreshnessMarker = FRESHNESS_MARKER.test(text);
 const hasConceptMarker = CONCEPT_MARKER.test(text);
