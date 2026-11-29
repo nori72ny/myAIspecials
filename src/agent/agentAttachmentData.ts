@@ -197,6 +197,16 @@ export type AgentDataChunk = {
    */
   rowKeys?: string[];
   numericSums?: Record<string, number>;
+  /**
+   * Primary-table chunks only: the chunk's total estimated
+   * output tokens — the sum of the per-row estimates the packing
+   * budget already computes (estimatePrimaryTableRowOutputTokens).
+   * The budget preflight (adjudication 2026-11-29) reads it to
+   * price a chunk's answer before any call is made; chunks the
+   * packing did not estimate (every non-primary chunk) carry
+   * nothing and keep their previous shape.
+   */
+  estimatedOutputTokens?: number;
 };
 
 export type AgentDataAggregate = { sum: number; count: number; mean: number };
@@ -427,7 +437,12 @@ function chunkTable(
   let currentEstimatedOutputTokens = 0;
   const flush = () => {
     if (current.length === 0) return;
-    chunks.push({ index: startIndex + chunks.length, fileName: name, text: [headerLine, ...current].join('\n') });
+    chunks.push({
+      index: startIndex + chunks.length,
+      fileName: name,
+      text: [headerLine, ...current].join('\n'),
+      ...(rowOutputTokenEstimates !== undefined ? { estimatedOutputTokens: currentEstimatedOutputTokens } : {}),
+    });
     rowIndexesPerChunk.push(currentRowIndexes);
     current = [];
     currentRowIndexes = [];
@@ -471,6 +486,110 @@ function chunkTable(
 
 function tableHeaderLine(table: ParsedTable): string {
   return table.header.join(table.delimiter);
+}
+
+/**
+ * The budget preflight (adjudication 2026-11-29, the Basel
+ * budget fix generalized into a formula): before an analyzer
+ * chunk is called, its price is reserved from three parts —
+ * B_answer = ceil(rows × per-row tokens × 1.35), the answer the
+ * chunk will produce; B_verify = items × 15, the verification
+ * tail; B_plan = 400, the planning reserve. When the total
+ * exceeds the completion budget the call is guaranteed, the
+ * chunk is split into pieces of 10–15 items BEFORE any call, so
+ * an oversized answer is never requested in the first place.
+ * The formula lives in code only — no verification policy is
+ * written into any prompt (the adjudication is explicit: the
+ * prompt is not where budget is spent explaining itself).
+ */
+export const AGENT_ANALYZER_BUDGET_VERIFY_TOKENS_PER_ITEM = 15;
+export const AGENT_ANALYZER_BUDGET_PLAN_TOKENS = 400;
+export const AGENT_ANALYZER_PREFLIGHT_PIECE_MAX_ITEMS = 15;
+export const AGENT_ANALYZER_PREFLIGHT_PIECE_MIN_ITEMS = 10;
+
+export type AgentAnalyzerChunkBudget = {
+  itemCount: number;
+  bAnswer: number;
+  bVerify: number;
+  bPlan: number;
+  total: number;
+};
+
+/**
+ * The preflight price of one chunk, or null when the chunk is
+ * not priceable: only primary-table chunks carry both the row
+ * keys (the items) and the packing estimate (the per-row price).
+ * Per-row tokens are the chunk's own measured estimate divided
+ * by its rows — the same numbers the packing budget used.
+ */
+export function estimateAnalyzerChunkBudget(chunk: AgentDataChunk): AgentAnalyzerChunkBudget | null {
+  const itemCount = chunk.rowKeys?.length ?? 0;
+  if (itemCount === 0 || chunk.estimatedOutputTokens === undefined) return null;
+  const perItemTokens = chunk.estimatedOutputTokens / itemCount;
+  // The 1e-9 guard keeps binary floating dust (60 × 100 × 1.35
+  // evaluating to 8100.000000000001) from adding a phantom token
+  // to an exactly-integral price.
+  const bAnswer = Math.ceil(itemCount * perItemTokens * 1.35 - 1e-9);
+  const bVerify = itemCount * AGENT_ANALYZER_BUDGET_VERIFY_TOKENS_PER_ITEM;
+  const bPlan = AGENT_ANALYZER_BUDGET_PLAN_TOKENS;
+  return { itemCount, bAnswer, bVerify, bPlan, total: bAnswer + bVerify + bPlan };
+}
+
+/**
+ * Splits a primary-table chunk into row-aligned pieces of at
+ * most `rowsPerPiece` rows: the header line rides every piece,
+ * the row lines and their keys stay in order and aligned (the
+ * packing built them from the same parse). A chunk whose text
+ * and keys do not align — never produced by the packing — is
+ * returned unsplit rather than cut on a guess. Pieces are
+ * call-sized views of the chunk: coverage keeps judging the
+ * original chunk in the step's range, so a piece carries no
+ * numericSums of its own.
+ */
+export function splitAnalyzerChunkByRows(chunk: AgentDataChunk, rowsPerPiece: number): AgentDataChunk[] {
+  const rowKeys = chunk.rowKeys;
+  if (!rowKeys || rowKeys.length === 0 || rowsPerPiece < 1 || rowKeys.length <= rowsPerPiece) return [chunk];
+  const lines = chunk.text.split('\n');
+  const header = lines[0] ?? '';
+  const rowLines = lines.slice(1);
+  if (rowLines.length !== rowKeys.length) return [chunk];
+  const perRowEstimate = chunk.estimatedOutputTokens !== undefined
+    ? chunk.estimatedOutputTokens / rowKeys.length
+    : undefined;
+  const pieces: AgentDataChunk[] = [];
+  for (let offset = 0; offset < rowKeys.length; offset += rowsPerPiece) {
+    const keys = rowKeys.slice(offset, offset + rowsPerPiece);
+    pieces.push({
+      ...chunk,
+      text: [header, ...rowLines.slice(offset, offset + rowsPerPiece)].join('\n'),
+      rowKeys: keys,
+      numericSums: undefined,
+      ...(perRowEstimate !== undefined ? { estimatedOutputTokens: Math.ceil(perRowEstimate * keys.length) } : {}),
+    });
+  }
+  return pieces;
+}
+
+/**
+ * The preflight's plan for one chunk: the chunk itself when it
+ * is not priceable or already fits the available completion
+ * budget; otherwise pieces sized to the largest band in
+ * 10–15 items whose own preflight price fits. When even a
+ * 10-item piece cannot fit (single rows priced above the
+ * budget), the piece size falls below the band rather than
+ * refusing the work — the budget_truncated split at execution
+ * time is the backstop for what the preflight cannot solve.
+ */
+export function planAnalyzerChunkPieces(chunk: AgentDataChunk, availableCompletionTokens: number): AgentDataChunk[] {
+  const budget = estimateAnalyzerChunkBudget(chunk);
+  if (!budget || budget.total <= availableCompletionTokens) return [chunk];
+  const perItemTokens = (chunk.estimatedOutputTokens ?? 0) / budget.itemCount;
+  const requiredFor = (items: number): number => Math.ceil(items * perItemTokens * 1.35 - 1e-9)
+    + items * AGENT_ANALYZER_BUDGET_VERIFY_TOKENS_PER_ITEM
+    + AGENT_ANALYZER_BUDGET_PLAN_TOKENS;
+  let rowsPerPiece = AGENT_ANALYZER_PREFLIGHT_PIECE_MAX_ITEMS;
+  while (rowsPerPiece > 1 && requiredFor(rowsPerPiece) > availableCompletionTokens) rowsPerPiece -= 1;
+  return splitAnalyzerChunkByRows(chunk, rowsPerPiece);
 }
 
 function chunkProse(name: string, text: string, startIndex: number): AgentDataChunk[] {

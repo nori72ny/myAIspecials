@@ -5,6 +5,15 @@ import { getSessionCredential } from '../security/sessionCredentials';
 import AgentLivePanel, { AgentResearchSourceCards, parseAgentResearchArtifact } from './AgentLivePanel';
 import FormattedMarkdown from './FormattedMarkdown';
 import { loadCheckpointsFromIndexedDB, saveCheckpointToIndexedDB } from '../agent/indexedDbCheckpointStore';
+import {
+  buildStoredAgentPlan,
+  clearAgentPlanFromIndexedDB,
+  evaluateStoredAgentPlanRestore,
+  loadAgentPlanFromIndexedDB,
+  readAgentPlanIdFromUrl,
+  saveAgentPlanToIndexedDB,
+  writeAgentPlanIdToUrl,
+} from '../agent/agentPlanStore';
 import type { CheckpointState } from '../agent/checkpointManager';
 import {
   AGENT_RUN_SMALL_ADVANCE_BUDGET_MS,
@@ -310,8 +319,10 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
   const [checkpoints, setCheckpoints] = useState<CheckpointState[]>([]);
   const [restoring, setRestoring] = useState(true);
   // Attachment intake state (F3, design §1.3): the set id and upload
-  // token are capabilities and live in memory only — never persisted,
-  // exactly like the plan token. The chips carry names and counts;
+  // token are capabilities and live in memory only — never persisted
+  // (the plan token, by contrast, is stored encrypted on-device for
+  // plan retention, adjudication 2026-11-29; the attachment token is
+  // not part of that design). The chips carry names and counts;
   // file bodies are read at selection time, uploaded, and not kept.
   const [attachmentFiles, setAttachmentFiles] = useState<AgentAttachmentChip[]>([]);
   const [attachmentSetId, setAttachmentSetId] = useState<string | null>(null);
@@ -366,6 +377,54 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
       mounted = false;
       abortRef.current?.abort();
     };
+  }, []);
+
+  // Plan retention (adjudication 2026-11-29): when the URL
+  // addresses a plan, restore the stored body as the
+  // awaiting-approval plan — without re-planning. A plan whose
+  // capability has lapsed, or whose steps' input hashes no
+  // longer match (the inputs changed under it), is discarded
+  // with the reason shown, never silently revived.
+  useEffect(() => {
+    const planId = readAgentPlanIdFromUrl();
+    if (!planId) return undefined;
+    let mounted = true;
+    void loadAgentPlanFromIndexedDB()
+      .then((stored) => {
+        if (!mounted) return;
+        if (!stored || stored.planId !== planId) {
+          writeAgentPlanIdToUrl(null);
+          return;
+        }
+        const decision = evaluateStoredAgentPlanRestore(stored, Date.now());
+        const stepsValid = isAgentTool(stored.selectedTool)
+          && stored.steps.every((step) => isAgentTool(step.toolName));
+        if (decision.kind === 'restore' && stepsValid) {
+          setPlan({
+            runId: stored.planId,
+            planToken: stored.planToken,
+            expiresAt: stored.expiresAt,
+            selectedTool: stored.selectedTool as AgentTool,
+            params: stored.params,
+            steps: stored.steps.map((step) => ({ toolName: step.toolName as AgentTool, params: step.params })),
+            goal: stored.goal,
+            plan: stored.plan,
+            attachments: stored.attachments,
+          });
+          setBoardPlanToken(stored.planToken);
+          setGoal(stored.goal);
+          setPhase('awaiting_approval');
+          setLog((current) => [...current, '承認待ちの計画を復元しました。内容を確認して承認してください。']);
+          return;
+        }
+        void clearAgentPlanFromIndexedDB();
+        writeAgentPlanIdToUrl(null);
+        setLog((current) => [...current, decision.kind === 'expired'
+          ? '保存されていた計画は承認期限が切れていたため破棄しました。新しい計画を作成してください。'
+          : '保存されていた計画は入力が変わっていたため破棄しました。新しい計画を作成してください。']);
+      })
+      .catch(() => undefined);
+    return () => { mounted = false; };
   }, []);
 
   const persistCheckpoint = useCallback(async (checkpoint: CheckpointState) => {
@@ -593,6 +652,14 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
       setPlan(next);
       setBoardPlanToken(next.planToken);
       setPhase('awaiting_approval');
+      // Plan retention (adjudication 2026-11-29): the plan body
+      // is stored on-device (encrypted, like the checkpoints)
+      // and its id rides the URL, so leaving this screen no
+      // longer destroys an unapproved plan. A failed save never
+      // blocks the plan itself — the in-memory copy still works
+      // for this session exactly as before.
+      writeAgentPlanIdToUrl(next.runId);
+      void saveAgentPlanToIndexedDB(buildStoredAgentPlan(next, Date.now())).catch(() => undefined);
       // The plan itself is shown once, in the plan section on the left
       // (steps, work summary, attachment line, approval actions). The
       // right-hand panel is for results only, so while approval is
@@ -619,6 +686,10 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
     if (plan.expiresAt && Date.parse(plan.expiresAt) <= Date.now()) {
       setPlan(null);
       setPhase('failed');
+      // The stored copy is dead with the capability: clear it
+      // so a later visit does not restore a lapsed plan.
+      void clearAgentPlanFromIndexedDB();
+      writeAgentPlanIdToUrl(null);
       setLog((current) => [...current, '計画の承認期限が切れました。新しい計画を作成してください。']);
       return;
     }
@@ -689,6 +760,11 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
         setLog((current) => [...current, '作業の記録が使えないため、止まりました。実行は始めていません。']);
         return;
       }
+      // The plan is consumed: the durable run owns the work
+      // now, so the stored awaiting-approval copy and its URL
+      // address are cleared (the board keeps its own binding).
+      void clearAgentPlanFromIndexedDB();
+      writeAgentPlanIdToUrl(null);
       if (plan.attachments) {
         // The set now belongs to the recorded run (claimed at
         // creation); this screen's upload capability has done its

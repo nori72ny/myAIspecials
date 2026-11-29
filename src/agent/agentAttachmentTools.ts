@@ -9,7 +9,9 @@ import {
   buildAgentAttachmentDataView,
   clipAgentAttachmentInstruction,
   findMissingAgentDataRequiredColumns,
+  planAnalyzerChunkPieces,
   renderAgentDataRowsCsv,
+  splitAnalyzerChunkByRows,
   verifyAgentDataChunkCoverage,
   verifyAgentDataCoverage,
   verifyAgentDataLocalCoverage,
@@ -22,6 +24,7 @@ import {
   type AgentDataRow,
 } from './agentAttachmentData.js';
 import { createAgentModelExecutor, MAX_AGENT_MODEL_CALL_TIMINGS_PER_STEP, type AgentModelCallInput, type AgentModelCallTiming, type AgentModelExecutor, type AgentModelCallResult } from './agentModelCall.js';
+import { ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS } from '../legacy/originProviderClient.js';
 import { buildAgentReferenceContext } from './agentAttachmentReference.js';
 import { parseBaselBiaInputs } from './agentBaselBia.js';
 import { createAgentLocationPageResolver } from './agentValuePageLocations.js';
@@ -144,6 +147,17 @@ export function agentAnalyzerChunkIntervalEnabled(env: NodeJS.ProcessEnv): boole
  * precedes a send.
  */
 export const AGENT_ANALYZER_CHUNK_INTERVAL_MS = 15_000;
+
+/**
+ * How deep a budget_truncated piece may keep splitting before
+ * the step accepts the execution failure (adjudication
+ * 2026-11-29): each split halves the piece, so depth 3 turns a
+ * 42-row piece into 21, then 11 (inside the 10–15 band), then
+ * 6 — past that the truncation is not a size problem the split
+ * can solve, and continuing would spend the step's calls
+ * without bound.
+ */
+export const AGENT_ANALYZER_BUDGET_SPLIT_MAX_DEPTH = 3;
 
 const defaultSleepMs = (ms: number): Promise<void> => new Promise((resolve) => {
   setTimeout(resolve, ms);
@@ -2259,9 +2273,26 @@ export async function executeAttachmentAnalyzer(
   const stepPrimaryRows: AgentDataRow[] = [];
   let discardedRowsThisStep = 0;
   let isFirstChunkOfStep = true;
-  for (const chunk of range) {
-    if (!isFirstChunkOfStep && chunkIntervalOn) await sleepMs(AGENT_ANALYZER_CHUNK_INTERVAL_MS);
-    isFirstChunkOfStep = false;
+  // Budget preflight and budget_truncated split (adjudication
+  // 2026-11-29): each chunk is priced before its first call and,
+  // when its reserved budget exceeds the completion budget its
+  // calls are guaranteed, split into 10–15-item pieces up front
+  // (planAnalyzerChunkPieces). A call the provider cut short —
+  // the failure diagnostic's finish reason is 'length' — is a
+  // budget_truncated EXECUTION failure, never an item failure:
+  // the piece is split and re-run instead of failing its items,
+  // bounded by AGENT_ANALYZER_BUDGET_SPLIT_MAX_DEPTH; a piece
+  // that still truncates at the bound fails the step under
+  // AGENT_DATA_BUDGET_TRUNCATED, a code distinct from the
+  // content failure AGENT_DATA_OUTPUT_INVALID so the record
+  // keeps execution failures and item failures apart.
+  type ChunkCallOutcome =
+    | { kind: 'ok'; output: ChunkOutput }
+    | { kind: 'failed'; result: ToolResult }
+    | { kind: 'budget_truncated'; failure: Extract<AgentModelCallResult, { ok: false }> };
+  const isBudgetTruncated = (result: Extract<AgentModelCallResult, { ok: false }>): boolean =>
+    result.providerFailureDetail?.finishReason === 'length';
+  const callChunk = async (chunk: AgentDataChunk): Promise<ChunkCallOutcome> => {
     const userText = chunkModelInput(view, chunk, referenceContext);
     // The chunk's global index rides every call for this chunk —
     // first attempt and repair alike — so the alternating allocation
@@ -2269,7 +2300,10 @@ export async function executeAttachmentAnalyzer(
     // across a resume that replays the step.
     const first = await callModelWithTransientRetry({ instruction, userText, goal: goalInstruction, chunkIndex: chunk.index });
     noteExecutionServing(first);
-    if (first.ok === false) return fail(analyzerProviderFailureMessage(first) + executionParenthetical());
+    if (first.ok === false) {
+      if (isBudgetTruncated(first)) return { kind: 'budget_truncated', failure: first };
+      return { kind: 'failed', result: fail(analyzerProviderFailureMessage(first) + executionParenthetical()) };
+    }
     const firstParsed = parseChunkOutputDetailed(outputKind, first.text, view, { auditMode });
     let output: ChunkOutput | null = firstParsed.ok ? firstParsed.output : null;
     if (firstParsed.ok === false) {
@@ -2286,7 +2320,10 @@ export async function executeAttachmentAnalyzer(
         chunkIndex: chunk.index,
       });
       noteExecutionServing(repair);
-      if (repair.ok === false) return fail(analyzerProviderFailureMessage(repair) + executionParenthetical());
+      if (repair.ok === false) {
+        if (isBudgetTruncated(repair)) return { kind: 'budget_truncated', failure: repair };
+        return { kind: 'failed', result: fail(analyzerProviderFailureMessage(repair) + executionParenthetical()) };
+      }
       const repairParsed = parseChunkOutputDetailed(outputKind, repair.text, view, { auditMode });
       if (repairParsed.ok === false) {
         // Observability (Basel fix, diagnosis §4): the terminal code
@@ -2296,11 +2333,42 @@ export async function executeAttachmentAnalyzer(
         // names the chunk's global index and the parse-failure
         // reason, never the response body, so the step record can
         // say which chunk failed and why.
-        return fail(`AGENT_DATA_OUTPUT_INVALID (chunk ${chunk.index}, parse: ${repairParsed.reason})${executionParenthetical()}`);
+        return { kind: 'failed', result: fail(`AGENT_DATA_OUTPUT_INVALID (chunk ${chunk.index}, parse: ${repairParsed.reason})${executionParenthetical()}`) };
       }
       output = repairParsed.output;
     }
-    if (!output) return fail('AGENT_DATA_OUTPUT_INVALID' + executionParenthetical());
+    if (!output) return { kind: 'failed', result: fail('AGENT_DATA_OUTPUT_INVALID' + executionParenthetical()) };
+    return { kind: 'ok', output };
+  };
+  const processChunkPiece = async (piece: AgentDataChunk, depth: number): Promise<ToolResult | null> => {
+    const outcome = await callChunk(piece);
+    if (outcome.kind === 'ok') {
+      mergeChunkOutput(outcome.output, piece);
+      return null;
+    }
+    if (outcome.kind === 'failed') return outcome.result;
+    // budget_truncated: split and re-run; the items are not
+    // failed. Only row-bearing pieces can split — a piece with
+    // at most one row, or the depth bound, ends the splitting
+    // and the step fails as an execution failure. The terminal
+    // message keeps the 案C failure detail of the last truncated
+    // dispatch (finish reason and reasoning tokens), so the
+    // record still says the budget went to reasoning even
+    // though the failure's code is now the budget one.
+    const rows = piece.rowKeys?.length ?? 0;
+    if (depth < AGENT_ANALYZER_BUDGET_SPLIT_MAX_DEPTH && rows > 1) {
+      const halves = splitAnalyzerChunkByRows(piece, Math.ceil(rows / 2));
+      if (halves.length >= 2) {
+        for (const half of halves) {
+          const failure = await processChunkPiece(half, depth + 1);
+          if (failure) return failure;
+        }
+        return null;
+      }
+    }
+    return fail(`AGENT_DATA_BUDGET_TRUNCATED (chunk ${piece.index})${analyzerProviderFailureDetailParenthetical(outcome.failure)}${executionParenthetical()}`);
+  };
+  const mergeChunkOutput = (output: ChunkOutput, chunk: AgentDataChunk): void => {
     if (outputKind === 'rows' && primaryFileName !== undefined && chunk.fileName !== primaryFileName) {
       // Primary-table contract (Basel segment-2 fix, 案1): in a
       // keyed rows run only the primary table's chunks are
@@ -2359,6 +2427,19 @@ export async function executeAttachmentAnalyzer(
       // or the rendered content, only the table the deterministic
       // candidate computation reads.
       merged.values = applyAgentDataValueSeeds(merged.values, extractAgentDataValueSeeds(chunk), merged.structure);
+    }
+  };
+
+  for (const chunk of range) {
+    if (!isFirstChunkOfStep && chunkIntervalOn) await sleepMs(AGENT_ANALYZER_CHUNK_INTERVAL_MS);
+    isFirstChunkOfStep = false;
+    // The preflight's pieces of this chunk are one chunk's
+    // business — like a first call and its repair, no interval
+    // separates them.
+    const pieces = planAnalyzerChunkPieces(chunk, ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS);
+    for (const piece of pieces) {
+      const failure = await processChunkPiece(piece, 0);
+      if (failure) return failure;
     }
   }
 
@@ -2628,7 +2709,22 @@ export type AgentDataReconciliationSummary = {
    * could not judge carries neither list.
    */
   keptIndexes?: number[];
-  droppedIndexes?: { index: number; reason: string }[];
+  droppedIndexes?: { index: number; reason: string; canonicalReason?: string }[];
+  /**
+   * Findings the pair gate's citation re-link repaired and
+   * kept (circuit-breaker design, adjudication 2026-11-29).
+   * Present only when the reconciliation was judged and the
+   * bundle carried the audit sections the gate anchors against.
+   */
+  relinkedCount?: number;
+  /**
+   * The circuit breaker (adjudication 2026-11-29): candidates
+   * existed but the gate passed zero, so instead of an empty
+   * delivery the run delivered the last snapshot that passed
+   * the deterministic gates — the merged findings — with this
+   * record attached. Present only when it tripped.
+   */
+  circuitBreaker?: { tripped: true; deliveredSnapshot: 'merged' };
 };
 
 type AuditBundle = {
@@ -2759,7 +2855,13 @@ export function parseReconciliationOutput(
     const explanation = typeof item.explanation === 'string' ? item.explanation.trim().slice(0, 1000) : '';
     const evidence = typeof item.evidence === 'string' ? item.evidence.trim().slice(0, 200) : '';
     const evidenceB = typeof item.evidenceB === 'string' ? item.evidenceB.trim().slice(0, 200) : '';
-    if (!claim || !explanation || !evidence || !evidenceB) return { ok: false };
+    // A missing second citation no longer invalidates the whole
+    // output (circuit-breaker design, adjudication 2026-11-29):
+    // a forgotten citation is the pair gate's re-link job, and
+    // where the table cannot repair it the gate drops that one
+    // finding with the canonical filter_miss — it is not a
+    // parse failure of every other finding the model vetted.
+    if (!claim || !explanation || !evidence) return { ok: false };
     const source = item.source;
     if (!source || typeof source !== 'object' || Array.isArray(source)) return { ok: false };
     const sourceRecord = source as Record<string, unknown>;
@@ -2829,15 +2931,21 @@ function countReconciliationDropReasons(
 /**
  * One anchor group for the pair gate (D3): the conflicting
  * values of one (entity, canonical attribute) group, each with
- * its deterministic comparison key and its raw text.
+ * its deterministic comparison key and its raw text. The group
+ * also carries its entity and each value's recorded source
+ * (file / location in the value table) — the material the
+ * citation re-link and the canonical drop classification below
+ * read (circuit-breaker design, adjudication 2026-11-29). The
+ * anchor predicate itself reads only key / raw, unchanged.
  */
 type AgentDataPairAnchorGroup = {
-  values: { key: string; raw: string }[];
+  entity: string;
+  values: { key: string; raw: string; file: string; location: string }[];
 };
 
 function pairAnchorGroupFromCandidate(candidate: AgentDataValueMismatch): AgentDataPairAnchorGroup | null {
   const canonicalAttribute = canonicalAgentDataAttribute(candidate.attribute);
-  const byKey = new Map<string, string>();
+  const byKey = new Map<string, { raw: string; file: string; location: string }>();
   for (const entry of candidate.values) {
     const key = effectiveAgentDataValue(
       {
@@ -2850,10 +2958,13 @@ function pairAnchorGroupFromCandidate(candidate: AgentDataValueMismatch): AgentD
       },
       canonicalAttribute,
     );
-    if (!byKey.has(key)) byKey.set(key, entry.value);
+    if (!byKey.has(key)) byKey.set(key, { raw: entry.value, file: entry.file, location: entry.location });
   }
   if (byKey.size < 2) return null;
-  return { values: [...byKey.entries()].map(([key, raw]) => ({ key, raw })) };
+  return {
+    entity: candidate.entity,
+    values: [...byKey.entries()].map(([key, value]) => ({ key, raw: value.raw, file: value.file, location: value.location })),
+  };
 }
 
 function buildPairAnchorGroups(bundle: {
@@ -2870,7 +2981,8 @@ function buildPairAnchorGroups(bundle: {
   // additionally, aligned by index for candidate-built findings.
   const tableGroups = computeAgentDataValueMismatches(bundle.values, bundle.structure)
     .map((mismatch) => ({
-      values: mismatch.values.map((entry) => ({ key: entry.normalizedValue, raw: entry.value })),
+      entity: mismatch.entity,
+      values: mismatch.values.map((entry) => ({ key: entry.normalizedValue, raw: entry.value, file: entry.file, location: entry.location })),
     }));
   const candidateGroups = bundle.candidates.map((candidate) => pairAnchorGroupFromCandidate(candidate));
   return { tableGroups, candidateGroups };
@@ -2945,14 +3057,114 @@ function findingAnchoredToGroup(finding: AgentDataFinding, group: AgentDataPairA
   return union.size >= 2;
 }
 
+/**
+ * The only two canonical reasons the deterministic publication
+ * layer may finally drop a finding for (circuit-breaker design,
+ * adjudication 2026-11-29): `identity_miss` — the finding's two
+ * citations pull values of different entities, so the pair's
+ * identity does not hold; `filter_miss` — the pair's formal
+ * requirements (two resolvable, distinct citations) are not met
+ * for any other reason. The model's own drop vocabulary stays
+ * what it is (observability of its judgment); these codes govern
+ * only the gate's final removals, whose observability reason
+ * remains 'no-pair' alongside.
+ */
+export type AgentDataCanonicalDropReason = 'identity_miss' | 'filter_miss';
+
+/** The entities one citation pulls values from, across groups. */
+function citationPulledEntities(citation: string, groups: readonly AgentDataPairAnchorGroup[]): Set<string> {
+  const entities = new Set<string>();
+  if (!citation) return entities;
+  for (const group of groups) {
+    if (citationAnchorKeys(citation, group).size > 0) entities.add(group.entity);
+  }
+  return entities;
+}
+
+/**
+ * Classifies one gate removal into the canonical two codes: the
+ * pair is an identity miss when each citation demonstrably pulls
+ * a value and the two value sets belong to disjoint entities —
+ * positive evidence the sides are about different subjects.
+ * Everything else (a citation resolving nowhere, both sides
+ * pulling the same single value, a missing second citation the
+ * re-link could not repair) is a filter miss.
+ */
+function classifyGateDrop(
+  finding: AgentDataFinding,
+  groups: readonly AgentDataPairAnchorGroup[],
+): AgentDataCanonicalDropReason {
+  const firstEntities = citationPulledEntities(finding.evidence, groups);
+  const secondEntities = citationPulledEntities(finding.evidenceB ?? '', groups);
+  if (firstEntities.size > 0 && secondEntities.size > 0) {
+    const disjoint = [...firstEntities].every((entity) => !secondEntities.has(entity));
+    if (disjoint) return 'identity_miss';
+  }
+  return 'filter_miss';
+}
+
+/**
+ * The citation re-link (circuit-breaker design, adjudication
+ * 2026-11-29): a citation the model FORGOT to attach — the
+ * second citation absent or empty — is the code's repair job,
+ * not a finding failure, while the value table itself records
+ * the pair. When the present citation anchors to a group
+ * holding at least two values, the missing side is re-linked
+ * deterministically from that group's recorded entries: the
+ * citation text is the value's own raw text and its file /
+ * location are the table's recorded source for that exact
+ * value. Nothing is invented — every filled field is copied
+ * from the table — and the finding must still pass the
+ * unchanged anchor predicate afterwards.
+ *
+ * The scope is omission only. A citation that is present but
+ * quotes the wrong or the same value is a misquote, not an
+ * omission: replacing it would rewrite what the finding claims
+ * its evidence is, which is the gate's judgment to make, not
+ * the re-link's. Such findings gate out exactly as before.
+ * Returns the repaired finding, or null when no group can
+ * repair it.
+ */
+function relinkFindingCitations(
+  finding: AgentDataFinding,
+  groups: readonly AgentDataPairAnchorGroup[],
+): AgentDataFinding | null {
+  const missingSecond = (finding.evidenceB ?? '').trim().length === 0;
+  const missingFirst = finding.evidence.trim().length === 0;
+  if (!missingSecond && !missingFirst) return null;
+  if (missingSecond && missingFirst) return null;
+  for (const group of groups) {
+    const present = missingSecond ? finding.evidence : (finding.evidenceB ?? '');
+    const anchoredKeys = citationAnchorKeys(present, group);
+    if (anchoredKeys.size === 0) continue;
+    // The partner value: one the present citation does not pull;
+    // when the present citation already quotes both values of
+    // the pair (a complete first citation), the partner is the
+    // value whose recorded source differs from the finding's
+    // own file / location.
+    const partner = group.values.find((value) => !anchoredKeys.has(value.key))
+      ?? group.values.find((value) => value.file !== finding.file || value.location !== finding.location);
+    if (!partner) continue;
+    const repaired: AgentDataFinding = missingSecond
+      ? { ...finding, evidenceB: partner.raw, fileB: partner.file, locationB: partner.location }
+      : { ...finding, evidence: partner.raw, file: partner.file, location: partner.location };
+    if (findingAnchoredToGroup(repaired, group)) return repaired;
+  }
+  return null;
+}
+
 export type AgentDataPairGateResult = {
   findings: AgentDataFinding[];
   keptIndexes: number[];
-  dropped: { index: number; reason: string }[];
+  dropped: { index: number; reason: string; canonicalReason?: AgentDataCanonicalDropReason }[];
   pickedUpCount: number;
   /** Kept originals the gate removed, ascending (observability:
    * they join `dropped` with the reason 'no-pair'). */
   gatedOutKeptIndexes: number[];
+  /** Findings the citation re-link repaired and the gate then
+   * kept (circuit-breaker design): a missing citation is a
+   * re-link job for the code, never a failure. */
+  relinkedCount: number;
 };
 
 /**
@@ -2982,10 +3194,16 @@ export function applyAgentDataPairGate(
   },
 ): AgentDataPairGateResult {
   const { tableGroups, candidateGroups } = buildPairAnchorGroups(bundle);
+  const allGroups: AgentDataPairAnchorGroup[] = [
+    ...tableGroups,
+    ...candidateGroups.filter((group): group is AgentDataPairAnchorGroup => group !== null),
+  ];
   const findings: AgentDataFinding[] = [];
   const keptIndexes: number[] = [];
   const gatedOutKeptIndexes: number[] = [];
+  const gateDropReasons = new Map<number, AgentDataCanonicalDropReason>();
   let pickedUpCount = 0;
+  let relinkedCount = 0;
   parsed.findings.forEach((finding, position) => {
     const source = parsed.sources[position];
     let anchored = false;
@@ -2996,23 +3214,47 @@ export function applyAgentDataPairGate(
       anchored = tableGroups.some((group) => findingAnchoredToGroup(finding, group))
         || candidateGroups.some((group) => group !== null && findingAnchoredToGroup(finding, group));
     }
+    let effective = finding;
     if (!anchored) {
-      if (source?.kind === 'kept') gatedOutKeptIndexes.push(source.index);
+      // Citation re-link before any drop (circuit-breaker
+      // design): a citation the model forgot to attach is the
+      // code's repair job, not a finding failure. The candidate
+      // discipline is unchanged — a candidate-built finding may
+      // only re-link within its own candidate's group.
+      const relinkGroups = source?.kind === 'candidate'
+        ? [candidateGroups[source.index]].filter((group): group is AgentDataPairAnchorGroup => group !== null && group !== undefined)
+        : allGroups;
+      const relinked = relinkFindingCitations(finding, relinkGroups);
+      if (relinked) {
+        effective = relinked;
+        anchored = true;
+        relinkedCount += 1;
+      }
+    }
+    if (!anchored) {
+      if (source?.kind === 'kept') {
+        gatedOutKeptIndexes.push(source.index);
+        gateDropReasons.set(source.index, classifyGateDrop(finding, allGroups));
+      }
       return;
     }
-    findings.push(finding);
+    findings.push(effective);
     if (source?.kind === 'kept') keptIndexes.push(source.index);
     else if (source?.kind === 'candidate') pickedUpCount += 1;
   });
-  const dropped = [...parsed.dropped];
+  const dropped: AgentDataPairGateResult['dropped'] = [...parsed.dropped];
   for (const index of gatedOutKeptIndexes) {
-    if (!dropped.some((entry) => entry.index === index)) {
-      dropped.push({ index, reason: 'no-pair' });
+    const canonicalReason = gateDropReasons.get(index);
+    const existingAt = dropped.findIndex((entry) => entry.index === index);
+    if (existingAt >= 0) {
+      if (canonicalReason) dropped[existingAt] = { ...dropped[existingAt], canonicalReason };
+    } else {
+      dropped.push({ index, reason: 'no-pair', ...(canonicalReason ? { canonicalReason } : {}) });
     }
   }
   keptIndexes.sort((a, b) => a - b);
   gatedOutKeptIndexes.sort((a, b) => a - b);
-  return { findings, keptIndexes, dropped, pickedUpCount, gatedOutKeptIndexes };
+  return { findings, keptIndexes, dropped, pickedUpCount, gatedOutKeptIndexes, relinkedCount };
 }
 
 export type AgentDataCandidatePickupResult = {
@@ -3160,13 +3402,18 @@ export function synthesizeDeterministicCandidatePickups(
  * the gate, the deterministic candidate pickup (案B, gate
  * diagnosis 2026-11-26) synthesizes findings for candidates the
  * model's output left uncovered, so a candidate's survival no
- * longer depends on the model alone. Enforce fails closed when
- * candidates exist but the judged list — vetted, gated and
- * picked up — is still empty (AGENT_RECONCILIATION_NO_FINDINGS):
- * an audit that could not judge its candidates must not silently
- * report nothing. Shadow never fails the step and never changes
- * the deliverable — an unjudgeable reconciliation is recorded
- * with `failed: true` and the original bundle passes through.
+ * longer depends on the model alone. When candidates exist but
+ * the judged list — vetted, gated and picked up — is still
+ * empty, the circuit breaker trips (adjudication 2026-11-29,
+ * replacing the earlier fail-closed AGENT_RECONCILIATION_NO_
+ * FINDINGS): an all-dropped outcome is a gate fault, not
+ * strictness, so the step delivers the merged findings snapshot
+ * with the judgment record and the breaker mark attached,
+ * instead of failing with an empty delivery. Shadow never fails
+ * the step and never changes the deliverable — an unjudgeable
+ * reconciliation is recorded with `failed: true` and the
+ * original bundle passes through; a judged-but-empty one now
+ * records the breaker instead of the failure code.
  */
 export async function executeAttachmentReconciler(
   params: ToolParams,
@@ -3287,7 +3534,7 @@ export async function executeAttachmentReconciler(
   // findings whose cited pair stands in the value table. Audit
   // bundles only — a bundle without the layer-1 sections has no
   // table to anchor against and keeps the pre-gate judgment.
-  const gated = bundle.hasAuditSections
+  const gated: AgentDataPairGateResult = bundle.hasAuditSections
     ? applyAgentDataPairGate(parsed, bundle)
     : {
         findings: parsed.findings,
@@ -3295,6 +3542,7 @@ export async function executeAttachmentReconciler(
         dropped: parsed.dropped,
         pickedUpCount: parsed.pickedUpCount,
         gatedOutKeptIndexes: [] as number[],
+        relinkedCount: 0,
       };
   // The deterministic candidate pickup (案B, gate diagnosis
   // 2026-11-26): candidates the model's output left uncovered
@@ -3322,36 +3570,46 @@ export async function executeAttachmentReconciler(
     // only — the shadow-failure summaries built earlier carry
     // neither list, because nothing was judged there.
     keptIndexes: gated.keptIndexes,
-    droppedIndexes: gated.dropped.map((dropped) => ({ index: dropped.index, reason: dropped.reason })),
+    droppedIndexes: gated.dropped.map((dropped) => ({
+      index: dropped.index,
+      reason: dropped.reason,
+      ...(dropped.canonicalReason ? { canonicalReason: dropped.canonicalReason } : {}),
+    })),
+    ...(bundle.hasAuditSections && gated.relinkedCount > 0 ? { relinkedCount: gated.relinkedCount } : {}),
   };
   if (judgedFindings.length === 0 && (bundle.candidates.length > 0 || parsed.findings.length > 0)) {
-    // Fail closed (enforce): candidates the run could not judge —
-    // or vetted findings the pair gate could not anchor — must
-    // not become a silently empty report. Shadow records the
-    // same fact and passes the original findings through.
-    if (mode === 'enforce') {
-      // C0 (diagnosis 2026-11-26): the summary computed just
-      // above would otherwise be discarded with the failure —
-      // attach it to the K-17 diagnostic channel (counts and
-      // indexes only, never finding text) together with how many
-      // findings the model vetted, so the next failed run's
-      // record says whether the model or the gate emptied the
-      // list. The code and message are unchanged; ok stays false.
-      return fail('AGENT_RECONCILIATION_NO_FINDINGS', JSON.stringify({
-        kind: 'attachment-reconciliation-failure',
-        reconciliation: summary,
-        parsedFindingsCount: parsed.findings.length,
-        // 案C (gate diagnosis 2026-11-26): the parse stage's own
-        // pickup count and the gate's added drops ride alongside,
-        // so the record separates what the model declared (its
-        // dropped list, its candidate findings) from what the
-        // gate removed — the decomposition the C0 record alone
-        // could not make.
-        parsedPickedUpCount: parsed.pickedUpCount,
-        gatedOutKeptIndexes: gated.gatedOutKeptIndexes,
-      }));
-    }
-    return passThrough({ ...summary, failed: true, failureCode: 'AGENT_RECONCILIATION_NO_FINDINGS' });
+    // The circuit breaker (adjudication 2026-11-29): candidates
+    // existed and the gate passed zero. An all-dropped outcome
+    // is treated as a gate fault, not as strictness — the run
+    // must not deliver nothing. Instead of the previous
+    // fail-closed AGENT_RECONCILIATION_NO_FINDINGS, the step
+    // delivers the last snapshot that passed the deterministic
+    // gates — the merged findings, which cleared the analyzer's
+    // coverage gates to reach this step — with the full judgment
+    // record attached and the breaker marked in the summary, so
+    // the degraded delivery is never mistaken for a vetted one.
+    // Shadow already passed the original findings through; it
+    // now records the same breaker fact. The C0/案C decomposition
+    // (what the model declared vs what the gate removed) stays
+    // readable from the summary's kept/dropped indexes and the
+    // gated-out list the advancer records.
+    const breakerSummary: AgentDataReconciliationSummary = {
+      ...summary,
+      circuitBreaker: { tripped: true, deliveredSnapshot: 'merged' },
+    };
+    if (mode === 'shadow') return passThrough(breakerSummary);
+    return {
+      ok: true,
+      tool,
+      artifact: buildArtifact({
+        findings: bundle.findings,
+        content: renderFindings(bundle.findings, goalInstruction),
+        summary: breakerSummary,
+        reconciledFindings: judgedFindings,
+      }),
+      message: `Attachment findings reconciliation circuit breaker tripped: delivered the merged findings snapshot (candidates ${summary.candidateCount}, kept ${summary.keptCount}, dropped ${summary.droppedCount}, picked up ${summary.pickedUpCount}).`,
+      ...(modelCallTimings.length > 0 ? { modelCallTimings: [...modelCallTimings] } : {}),
+    };
   }
   if (mode === 'shadow') {
     return {
