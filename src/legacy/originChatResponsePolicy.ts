@@ -914,6 +914,88 @@ export function applyOriginUngroundedAssertionGate(
 }
 
 /**
+ * DR-P09 (defect register §8; production Q14-03 on 2fbb00d7): a
+ * procedural question classified `no_search` was answered on the
+ * direct path with a model-invented link to a look-alike unofficial
+ * domain (koza.mae-japan.jp) and no official source. The direct path
+ * carries no retrieved sources, and — unlike the grounded synthesis,
+ * whose validator rejects any URL outside the source set — nothing
+ * checked the URLs in the finished text, so an invented URL passed
+ * straight through.
+ *
+ * The rule for direct answers: a URL may appear only when it is
+ * verifiable from material the system itself holds — here, a URL the
+ * user supplied in their own message. Everything else is removed
+ * before delivery: a markdown link keeps its visible label (the
+ * sentence still reads naturally, it just no longer links anywhere),
+ * a bare or autolinked URL is dropped. Links the code itself
+ * generates (map links and other structured affordances) never pass
+ * through model text, so they are untouched by construction.
+ */
+export function extractOriginAnswerUrls(text: string): string[] {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/https?:\/\/[^\s<>\])）」]+/g)) found.add(match[0]);
+  for (const match of text.matchAll(/\bwww\.[^\s<>\])）」]+/g)) found.add(match[0]);
+  return [...found];
+}
+
+function normalizeAnswerUrlForComparison(url: string): string {
+  return url.trim().replace(/[.,、。！？!?]+$/u, "").replace(/\/$/, "").toLowerCase();
+}
+
+export function stripUnverifiedAnswerUrls(
+  answer: string,
+  allowedUrls: readonly string[],
+): { text: string; removedCount: number } {
+  const allowed = new Set(allowedUrls.map(normalizeAnswerUrlForComparison));
+  const isAllowed = (url: string) => allowed.has(normalizeAnswerUrlForComparison(url));
+  let removedCount = 0;
+  let text = answer;
+  // Markdown links and images: keep the visible label, drop the target.
+  text = text.replace(/!?\[([^\]]*)\]\(\s*(https?:\/\/[^\s)]+|www\.[^\s)]+)(?:\s+"[^"]*")?\s*\)/g, (whole, label: string, url: string) => {
+    if (isAllowed(url)) return whole;
+    removedCount += 1;
+    return label;
+  });
+  // Autolinks: <https://…>
+  text = text.replace(/<(https?:\/\/[^\s>]+)>/g, (whole, url: string) => {
+    if (isAllowed(url)) return whole;
+    removedCount += 1;
+    return "";
+  });
+  // Bare URLs in prose.
+  text = text.replace(/https?:\/\/[^\s<>\])）」]+|\bwww\.[^\s<>\])）」]+/g, (url) => {
+    if (isAllowed(url)) return url;
+    removedCount += 1;
+    return "";
+  });
+  if (removedCount > 0) {
+    // Tidy the gaps a dropped bare URL leaves behind: doubled spaces
+    // and now-empty parentheses, without touching line structure.
+    text = text
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\(\s*\)|（\s*）/g, "")
+      .replace(/[ \t]+\n/g, "\n");
+  }
+  return { text, removedCount };
+}
+
+/**
+ * Streaming arming predicate for the same gate (DR-P09): a streamed
+ * answer cannot be corrected after its deltas are emitted, so the
+ * streaming router buffers — and gates — only the question classes
+ * where a model-supplied link is both plausible and dangerous:
+ * institutional / procedural / official-site questions and explicit
+ * requests for a site or link. The non-streaming router applies the
+ * strip to every direct answer.
+ */
+const ORIGIN_URL_RISK_QUESTION = /公式|手続き|手続|申請|申込|届出|窓口|役所|マイナンバー|サイト|ホームページ|ポータル|リンク|URL|official|procedure|apply|application|website|portal/i;
+
+export function originAnswerMayCarryRiskyUrl(question: string): boolean {
+  return ORIGIN_URL_RISK_QUESTION.test(question);
+}
+
+/**
  * Request contexts for intent-aware responses (INTENT_AWARE_RESPONSE_DESIGN_2026-11-10).
  *
  * This is the purpose/setting axis of a request — why and in what capacity the

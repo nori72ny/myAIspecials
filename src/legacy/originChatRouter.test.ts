@@ -154,16 +154,20 @@ describe("createOriginChatRouter", () => {
     expect(response.body.answer.nextActions).toContain("「続き」と送ると、この回答の続きを依頼できます。");
     expect(executeMock).toHaveBeenCalledTimes(1);
   });
-  it("preserves model-provided HTTPS evidence without claiming verification", async () => {
+  it("strips model-invented URLs on the direct path instead of presenting them as provided evidence (DR-P09)", async () => {
+    // Before DR-P09 this case pinned the opposite behavior: a URL the
+    // model invented was preserved and surfaced as "provided" evidence
+    // with the model's own label （公式資料）. That is exactly the Q14-03
+    // hole (an invented link to a look-alike unofficial domain in a
+    // procedural answer), so the direct path now strips any URL the
+    // user did not supply: the markdown label stays as plain text and
+    // no evidence entry is created.
     executeMock.mockResolvedValueOnce({ ...defaultExecutionResult, text: "詳細は[公式資料](https://example.com/current)を参照してください。" });
     const response = await request(createApp(execute)).post("/api/chat").send({ messages: [{ role: "user", content: "この候補について説明してください" }] });
     expect(response.status).toBe(200);
-    expect(response.body.answer.evidence).toEqual([expect.objectContaining({
-      label: "公式資料",
-      sourceUrl: "https://example.com/current",
-      evidenceLevel: "provided",
-      checks: { safeUrl: "passed", content: "not-run", freshness: "not-run", claimSupport: "not-run" },
-    })]);
+    expect(response.body.content).toContain("公式資料");
+    expect(response.body.content).not.toContain("example.com");
+    expect(response.body.answer.evidence).toEqual([]);
     expect(executeMock).toHaveBeenCalledTimes(1);
   });
 
