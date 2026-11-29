@@ -17,7 +17,22 @@
  * inside a larger request (a comparison, a booking ask, a research
  * request) does not parse and keeps its existing route. No search,
  * no model.
+ *
+ * Answer shape (phase 1 design): a question that names a travel
+ * mode gets that mode's link; a question that names none is offered
+ * the per-mode links （車・電車・徒歩・自転車, each with its
+ * travelmode), plus a Google Flights link whenever a flight origin
+ * name is known (stated in the question, or the reverse-geocoded
+ * current place). When the client's acquisition failure is on
+ * record (Q13-01), the answer leads with the failure in plain
+ * language and never claims a starting point the link does not
+ * carry (Q13-02).
  */
+
+import {
+  originLocationFailureMessage,
+  type OriginLocationFailureReason,
+} from "./originLocation";
 
 export type OriginTravelMode = "driving" | "transit" | "walking" | "bicycling" | "flight";
 
@@ -274,17 +289,31 @@ const MODE_LABEL_JA: Record<Exclude<OriginTravelMode, "flight">, string> = {
 
 /**
  * Builds the deterministic answer text for a parsed question, using
- * the request's location context when present. Returns null when the
- * question cannot be answered as a link (a flight with no origin
- * anywhere) — the caller then keeps the existing route.
+ * the request's location context when present. A mode the question
+ * names yields that mode's single link; no named mode yields the
+ * per-mode links, plus a Flights link when a flight origin name is
+ * known (Q13-02). Returns null when the question cannot be answered
+ * as a link (a flight with no origin anywhere and no acquisition
+ * failure on record) — the caller then keeps the existing route.
+ * With a failure on record, a flight ask answers with the failure
+ * and the missing piece instead of keeping a route that could only
+ * guess, and a directions answer leads with the failure and says
+ * plainly that its links carry no starting point (Q13-01).
  */
 export function buildOriginDirectionsAnswer(
   question: OriginDirectionsQuestion,
   location: OriginDirectionsLocation | null,
+  failure?: OriginLocationFailureReason | null,
 ): string | null {
   if (question.kind === "flight") {
     const origin = question.origin ?? location?.placeName ?? null;
-    if (!origin) return null;
+    if (!origin) {
+      if (!failure) return null;
+      const message = originLocationFailureMessage(failure, question.language);
+      return question.language === "en"
+        ? `${message}\nA flight search needs a departure place name. Please ask again with the place you are leaving from.`
+        : `${message}\n飛行機の検索には出発地の地名が必要です。出発地を入れて、もう一度聞いてください。`;
+    }
     const url = buildGoogleFlightsUrl({ origin, destination: question.destination });
     return question.language === "en"
       ? `Here is a flight search from ${origin} to ${question.destination} on Google Flights:\n${url}\nFares and availability change, so please check the link before booking.`
@@ -292,24 +321,53 @@ export function buildOriginDirectionsAnswer(
   }
   const originParam = question.origin
     ?? (location ? `${location.latitude},${location.longitude}` : null);
-  const url = buildGoogleMapsDirectionsUrl({
+  const flightOrigin = question.origin ?? location?.placeName ?? null;
+  const specifiedMode = question.travelMode && question.travelMode !== "flight"
+    ? question.travelMode
+    : null;
+  const modeUrl = (mode: Exclude<OriginTravelMode, "flight">): string => buildGoogleMapsDirectionsUrl({
     origin: originParam,
     destination: question.destination,
-    travelMode: question.travelMode,
+    travelMode: mode,
   });
+  const linkLines = (labels: Record<Exclude<OriginTravelMode, "flight">, string>, flightLabel: string): string[] => specifiedMode
+    ? [modeUrl(specifiedMode)]
+    : [
+        `${labels.driving}${modeUrl("driving")}`,
+        `${labels.transit}${modeUrl("transit")}`,
+        `${labels.walking}${modeUrl("walking")}`,
+        `${labels.bicycling}${modeUrl("bicycling")}`,
+        ...(flightOrigin ? [`${flightLabel}${buildGoogleFlightsUrl({ origin: flightOrigin, destination: question.destination })}`] : []),
+      ];
+  // The failure is stated only when there is no origin to put in
+  // the link; with an origin (stated or acquired) it changes
+  // nothing about the answer.
+  const failureLine = failure && !originParam
+    ? originLocationFailureMessage(failure, question.language)
+    : null;
   if (question.language === "en") {
-    const modePart = question.travelMode ? ` by ${question.travelMode}` : "";
-    return originParam
-      ? `Here are directions to ${question.destination}${modePart} on Google Maps:\n${url}\nTraffic and timetables change, so please check the link before you set out.`
-      : `Here are directions to ${question.destination}${modePart} on Google Maps (the starting point will be your device's current location):\n${url}\nTraffic and timetables change, so please check the link before you set out.`;
+    const modePart = specifiedMode ? ` by ${specifiedMode}` : "";
+    const header = originParam
+      ? `Here are directions to ${question.destination}${modePart} on Google Maps:`
+      : `Here are directions to ${question.destination}${modePart} on Google Maps (${failureLine ? "the link has no starting point, so please set it after opening" : "the starting point will be your device's current location"}):`;
+    return [
+      ...(failureLine ? [failureLine] : []),
+      header,
+      ...linkLines({ driving: "By car: ", transit: "By train: ", walking: "On foot: ", bicycling: "By bicycle: " }, "Flights (Google Flights): "),
+      "Traffic and timetables change, so please check the link before you set out.",
+    ].join("\n");
   }
-  const modePart = question.travelMode && question.travelMode !== "flight"
-    ? `（${MODE_LABEL_JA[question.travelMode]}）`
-    : "";
+  const modePart = specifiedMode ? `（${MODE_LABEL_JA[specifiedMode]}）` : "";
   const originLabel = question.origin ?? (location ? "現在地" : null);
-  return originLabel
-    ? `${originLabel}から${question.destination}への行き方です${modePart}。Google マップで経路を確認できます。\n${url}\n交通状況やダイヤは変わるため、出発前にリンク先でご確認ください。`
-    : `${question.destination}への行き方です${modePart}。Google マップで経路を確認できます（出発地には端末の現在地が使われます）。\n${url}\n交通状況やダイヤは変わるため、出発前にリンク先でご確認ください。`;
+  const header = originLabel
+    ? `${originLabel}から${question.destination}への行き方です${modePart}。Google マップで経路を確認できます。`
+    : `${question.destination}への行き方です${modePart}。Google マップで経路を確認できます（${failureLine ? "リンクには出発地が含まれていないため、開いた先で出発地を指定してください" : "出発地には端末の現在地が使われます"}）。`;
+  return [
+    ...(failureLine ? [failureLine] : []),
+    header,
+    ...linkLines({ driving: "車：", transit: "電車：", walking: "徒歩：", bicycling: "自転車：" }, "飛行機（Google フライト）："),
+    "交通状況やダイヤは変わるため、出発前にリンク先でご確認ください。",
+  ].join("\n");
 }
 
 /**

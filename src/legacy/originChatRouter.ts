@@ -91,8 +91,9 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted } from "./originChatResponsePolicy.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
-import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
-import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, parseOriginDirectionsQuestion } from "../location/originDirections.js";
+import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
+import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
+import { originLocationFailureMessage } from "../location/originLocation.js";
 
 export type OriginChatExecutor = (request: OriginProviderExecutionRequest) => Promise<OriginProviderExecutionResult>;
 export type OriginResearchExecutor = (query: string) => Promise<OriginResearchResult>;
@@ -523,11 +524,17 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     // branch below behaves exactly as it did before this feature.
     // The server stores nothing from it.
     const requestLocationContext = parseOriginLocationContext(body.locationContext);
+    // Acquisition failure marker (Q13-01, 2026-11-29): present only
+    // when the owner's toggle is on and acquiring the position
+    // failed, so the weather / directions / nearby branches below
+    // can say so instead of answering as if the toggle were off.
+    // The server stores nothing from it either.
+    const requestLocationFailure = parseOriginLocationFailure(body.locationFailure);
     // A location-dependent research question （近くの… etc.) carries
     // the resolved place name into the search query; every other
     // question's query is byte-identical to the pre-location one.
     const researchQuery = buildOriginLocationAwareResearchQuery(lastUserMessage, requestLocationContext);
-    if (!refinementOfPreviousAnswer && isOriginWeatherRequest(lastUserMessage)) { const isEnglish = /[a-zA-Z]/.test(lastUserMessage); if (!hasOriginWeatherLocation(lastUserMessage, body.userLocation)) { const content = isEnglish ? "Which location would you like to know the weather for?" : "どの地域の天気をお調べしますか？"; const reason = "地域確認のため外部AIを呼びませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: applicationRouting(requestId, reason) }); } const weather = await fetchOriginWeatherAnswer(lastUserMessage, body.userLocation, searchGroundingDeps); if (weather.ok) { const content = weather.text; const reason = isEnglish ? "Answered directly from the latest JMA forecast data without a model call." : "気象庁の最新予報データから、モデルを使わずに回答しました。"; const weatherEvidence = [{ label: isEnglish ? `JMA weather forecast (${weather.forecast.place})` : `気象庁 天気予報（${weather.forecast.place}）`, sourceUrl: weather.forecast.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const } }]; const weatherLimitations = [isEnglish ? "Forecast data by the Japan Meteorological Agency; conditions may change after retrieval." : "気象庁の予報データに基づきます。取得後に天気が変わる場合があります。"]; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason, weatherEvidence, weatherLimitations), routing: { ...applicationRouting(requestId, reason, "not-run"), answerMode: "weather", weatherProvider: "JMA" } }); } if (weather.ok === false && weather.reason !== "place-unknown") { const content = isEnglish ? "I tried to retrieve the latest weather information, but could not obtain it." : "最新の天気情報を取得しようとしましたが、取得できませんでした。"; const reason = isEnglish ? "Weather retrieval failed, so no forecast was guessed." : "天気情報を取得できなかったため、推測で回答しませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason), routing: applicationRouting(requestId, reason, "not-run") }); } }
+    if (!refinementOfPreviousAnswer && isOriginWeatherRequest(lastUserMessage)) { const isEnglish = /[a-zA-Z]/.test(lastUserMessage); if (!hasOriginWeatherLocation(lastUserMessage, body.userLocation)) { const content = requestLocationFailure ? `${originLocationFailureMessage(requestLocationFailure, isEnglish ? "en" : "ja")}\n${isEnglish ? "If you add a place name, I can look up the weather for that area instead." : "地名を入れて聞いていただければ、その地域の天気をお調べします。"}` : isEnglish ? "Which location would you like to know the weather for?" : "どの地域の天気をお調べしますか？"; const reason = requestLocationFailure ? "現在地を取得できなかったため、その旨を伝えて回答しました。" : "地域確認のため外部AIを呼びませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: applicationRouting(requestId, reason) }); } const weather = await fetchOriginWeatherAnswer(lastUserMessage, body.userLocation, searchGroundingDeps); if (weather.ok) { const content = weather.text; const reason = isEnglish ? "Answered directly from the latest JMA forecast data without a model call." : "気象庁の最新予報データから、モデルを使わずに回答しました。"; const weatherEvidence = [{ label: isEnglish ? `JMA weather forecast (${weather.forecast.place})` : `気象庁 天気予報（${weather.forecast.place}）`, sourceUrl: weather.forecast.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const } }]; const weatherLimitations = [isEnglish ? "Forecast data by the Japan Meteorological Agency; conditions may change after retrieval." : "気象庁の予報データに基づきます。取得後に天気が変わる場合があります。"]; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason, weatherEvidence, weatherLimitations), routing: { ...applicationRouting(requestId, reason, "not-run"), answerMode: "weather", weatherProvider: "JMA" } }); } if (weather.ok === false && weather.reason !== "place-unknown") { const content = isEnglish ? "I tried to retrieve the latest weather information, but could not obtain it." : "最新の天気情報を取得しようとしましたが、取得できませんでした。"; const reason = isEnglish ? "Weather retrieval failed, so no forecast was guessed." : "天気情報を取得できなかったため、推測で回答しませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason), routing: applicationRouting(requestId, reason, "not-run") }); } }
     // Deterministic date branch (follow-up measure 1,
     // ANSWER_FOLLOWUP_DIAGNOSIS_2026-11-26): a question whose answer
     // is a pure function of the clock — a relative day's weekday or
@@ -642,14 +649,31 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     if (!refinementOfPreviousAnswer) {
       const directionsQuestion = parseOriginDirectionsQuestion(lastUserMessage);
       if (directionsQuestion) {
-        const content = buildOriginDirectionsAnswer(directionsQuestion, requestLocationContext);
+        const content = buildOriginDirectionsAnswer(directionsQuestion, requestLocationContext, requestLocationFailure);
         if (content) {
           const reason = directionsQuestion.language === "en"
             ? "Answered with a Google Maps / Google Flights link, without a search or a model call."
             : "Google マップ／Google フライトへのリンクで、検索もモデルも使わずに回答しました。";
-          return res.json({ content, answer: answerEnvelope(content, directionsQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: directionsQuestion.kind === "flight" ? "directions-flight-link" : "directions-link" } });
+          const flightAnswered = directionsQuestion.kind === "flight"
+            && (directionsQuestion.origin !== null || requestLocationContext?.placeName != null);
+          return res.json({ content, answer: answerEnvelope(content, directionsQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: directionsQuestion.kind === "flight" ? (flightAnswered ? "directions-flight-link" : "directions-location-unavailable") : "directions-link" } });
         }
       }
+    }
+    // Location-dependent research with a failed acquisition
+    // (Q13-01, 2026-11-29): the toggle is on, the question presumes
+    // the current location （近くの… etc.), and acquiring it failed.
+    // A place-less search could only guess at the area, so answer
+    // deterministically with the failure and the way forward. With
+    // no failure marker (toggle off, or a context attached) this
+    // branch never fires and research proceeds exactly as before.
+    if (!refinementOfPreviousAnswer && requestLocationFailure && !requestLocationContext && isOriginCurrentLocationDependent(lastUserMessage)) {
+      const isEnglish = /[a-zA-Z]/.test(lastUserMessage) && !/[぀-ヿ一-鿿]/.test(lastUserMessage);
+      const content = isEnglish
+        ? `${originLocationFailureMessage(requestLocationFailure, "en")}\nIf you add a place name to your question, I can look it up for that area instead.`
+        : `${originLocationFailureMessage(requestLocationFailure, "ja")}\n地名を入れて聞いていただければ、その地域で調べられます。`;
+      const reason = "現在地を取得できなかったため、その旨を伝えて回答しました。";
+      return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "location-unavailable" } });
     }
     const screenResult = screenConversationForSend(messages);
     if (screenResult.outcome === "blocked") return res.status(422).json({ code: "SENSITIVE_INPUT_BLOCKED", messageKey: "errors.sensitiveInputBlocked", message: "秘密情報の可能性がある内容を検出したため、外部AIへの送信を停止しました。値を削除し、必要な内容だけを要約して再入力してください。", retryable: false, requestId, sensitiveKinds: screenResult.sensitiveKinds });

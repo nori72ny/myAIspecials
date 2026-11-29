@@ -164,6 +164,85 @@ describe("buildOriginDirectionsAnswer", () => {
   });
 });
 
+describe("buildOriginDirectionsAnswer — per-mode links (Q13-02)", () => {
+  it("offers every travel mode with a label when the question names none, from the current location", () => {
+    const question = parseOriginDirectionsQuestion("ここから東京駅への行き方")!;
+    const answer = buildOriginDirectionsAnswer(question, TOKYO)!;
+    expect(answer).toContain("現在地から東京駅への行き方です");
+    expect(answer).toContain("車：https://www.google.com/maps/dir/?api=1&origin=35.681%2C139.767");
+    expect(answer).toContain("travelmode=driving");
+    expect(answer).toContain("電車：https://www.google.com/maps/dir/");
+    expect(answer).toContain("travelmode=transit");
+    expect(answer).toContain("徒歩：https://www.google.com/maps/dir/");
+    expect(answer).toContain("travelmode=walking");
+    expect(answer).toContain("自転車：https://www.google.com/maps/dir/");
+    expect(answer).toContain("travelmode=bicycling");
+  });
+
+  it("adds a Flights link when the current place name is known", () => {
+    const question = parseOriginDirectionsQuestion("ここから東京駅への行き方")!;
+    const answer = buildOriginDirectionsAnswer(question, TOKYO)!;
+    expect(answer).toContain("飛行機（Google フライト）：https://www.google.com/travel/flights?q=");
+  });
+
+  it("adds a Flights link from a stated origin, and uses it in every mode link", () => {
+    const question = parseOriginDirectionsQuestion("東京駅から長野駅への行き方を教えて")!;
+    const answer = buildOriginDirectionsAnswer(question, null)!;
+    expect(answer).toContain("車：https://www.google.com/maps/dir/?api=1&origin=%E6%9D%B1%E4%BA%AC%E9%A7%85");
+    expect(answer).toContain("飛行機（Google フライト）：https://www.google.com/travel/flights?q=");
+    expect(decodeURIComponent(answer.split("travel/flights?q=")[1].split("\n")[0].replace(/\+/g, " "))).toContain("東京駅 から 長野駅");
+  });
+
+  it("offers the per-mode links without an origin when there is no location and no failure", () => {
+    const question = parseOriginDirectionsQuestion("羽田空港への行き方")!;
+    const answer = buildOriginDirectionsAnswer(question, null)!;
+    expect(answer).toContain("端末の現在地が使われます");
+    expect(answer).toContain("車：https://www.google.com/maps/dir/");
+    expect(answer).toContain("自転車：https://www.google.com/maps/dir/");
+    expect(answer).not.toContain("origin=");
+    expect(answer).not.toContain("travel/flights");
+  });
+
+  it("keeps the single link when the question names a mode", () => {
+    const question = parseOriginDirectionsQuestion("ここから長野駅まで車での行き方を教えて")!;
+    const answer = buildOriginDirectionsAnswer(question, TOKYO)!;
+    expect(answer).not.toContain("電車：");
+    expect(answer).not.toContain("travelmode=transit");
+  });
+});
+
+describe("buildOriginDirectionsAnswer — acquisition failure on record (Q13-01)", () => {
+  it("leads with the failure and drops the device-location claim for a directions ask", () => {
+    const question = parseOriginDirectionsQuestion("ここから東京駅への行き方")!;
+    const answer = buildOriginDirectionsAnswer(question, null, "denied")!;
+    expect(answer).toContain("位置情報の許可がないため、現在地は使えませんでした。");
+    expect(answer).toContain("リンクには出発地が含まれていないため、開いた先で出発地を指定してください");
+    expect(answer).not.toContain("端末の現在地が使われます");
+    expect(answer).toContain("travelmode=driving");
+    expect(answer).not.toContain("origin=");
+  });
+
+  it("answers a flight ask with the failure and the missing departure place", () => {
+    const question = parseOriginDirectionsQuestion("福岡への飛行機を教えて")!;
+    const answer = buildOriginDirectionsAnswer(question, null, "timeout")!;
+    expect(answer).toContain("現在地の取得に時間がかかったため、今回は使いませんでした。");
+    expect(answer).toContain("飛行機の検索には出発地の地名が必要です");
+  });
+
+  it("still returns null for a flight ask with no origin and no failure", () => {
+    const question = parseOriginDirectionsQuestion("福岡への飛行機を教えて")!;
+    expect(buildOriginDirectionsAnswer(question, null, null)).toBeNull();
+    expect(buildOriginDirectionsAnswer(question, null, undefined)).toBeNull();
+  });
+
+  it("ignores the failure when an origin is in hand", () => {
+    const question = parseOriginDirectionsQuestion("ここから長野駅まで車での行き方を教えて")!;
+    const answer = buildOriginDirectionsAnswer(question, TOKYO, "denied")!;
+    expect(answer).toContain("現在地から長野駅への行き方です（車）");
+    expect(answer).not.toContain("位置情報の許可がないため");
+  });
+});
+
 describe("location-dependent detection and research queries", () => {
   it("detects questions that presume the current location", () => {
     expect(isOriginCurrentLocationDependent("近くのコンビニを教えて")).toBe(true);
