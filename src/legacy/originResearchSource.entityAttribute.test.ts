@@ -16,6 +16,23 @@ import { researchCurrentInformation } from "./originResearchSource.js";
  * the ladder with the production-shaped payloads: the attribute
  * noun names the aspect, the subject terms carry relevance.
  */
+/** Host / path of a fetch target, parsed (never substring-matched). */
+function targetHostname(target: string): string {
+  try {
+    return new URL(target).hostname;
+  } catch {
+    return "";
+  }
+}
+
+function targetPathname(target: string): string {
+  try {
+    return new URL(target).pathname;
+  } catch {
+    return "";
+  }
+}
+
 const SOSEKI_LEAD =
   "夏目 漱石（なつめ そうせき、1867年2月9日 - 1916年12月9日）は、日本の小説家・評論家・英文学者。本名は夏目金之助。代表作に『吾輩は猫である』『坊っちゃん』『こころ』などがある。";
 
@@ -27,10 +44,10 @@ describe("entity-attribute questions in the legacy research ladder", () => {
   it("keeps the confirmed person's Wikipedia article (Wikipedia rung)", async () => {
     secureFetch.mockImplementation(async (url: string) => {
       const target = String(url);
-      if (target.includes("duckduckgo.com")) {
+      if ((targetHostname(target) === "duckduckgo.com" || targetHostname(target) === "html.duckduckgo.com")) {
         return "<html><body><div class='anomaly'>If this persists, please contact us.</div></body></html>";
       }
-      if (target.includes("bing.com/search")) {
+      if ((targetHostname(target) === "www.bing.com" && targetPathname(target) === "/search")) {
         return "<?xml version='1.0'?><rss><channel><title>results</title></channel></rss>";
       }
       return mockWikipediaSosekiFetch(target);
@@ -46,7 +63,7 @@ describe("entity-attribute questions in the legacy research ladder", () => {
   it("keeps the same article when the web rung returns it (DuckDuckGo rung)", async () => {
     secureFetch.mockImplementation(async (url: string) => {
       const target = String(url);
-      if (target.includes("html.duckduckgo.com")) {
+      if (targetHostname(target) === "html.duckduckgo.com") {
         return `<a class="result__a" href="https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%BC%B1%E7%9F%B3">夏目漱石 - Wikipedia</a>`
           + `<div class="result__snippet">${SOSEKI_LEAD}</div>`;
       }
@@ -62,11 +79,11 @@ describe("entity-attribute questions in the legacy research ladder", () => {
   it("keeps a company's article for a 沿革 question", async () => {
     secureFetch.mockImplementation(async (url: string) => {
       const target = String(url);
-      if (target.includes("duckduckgo.com")) return "<html><body></body></html>";
-      if (target.includes("bing.com/search")) {
+      if ((targetHostname(target) === "duckduckgo.com" || targetHostname(target) === "html.duckduckgo.com")) return "<html><body></body></html>";
+      if ((targetHostname(target) === "www.bing.com" && targetPathname(target) === "/search")) {
         return "<?xml version='1.0'?><rss><channel></channel></rss>";
       }
-      if (target.includes("/w/rest.php/v1/search/page")) {
+      if (targetPathname(target).startsWith("/w/rest.php/v1/search/page")) {
         return JSON.stringify({
           pages: [{
             key: "トヨタ自動車",
@@ -76,7 +93,7 @@ describe("entity-attribute questions in the legacy research ladder", () => {
           }],
         });
       }
-      if (target.includes("/w/rest.php/v1/page/")) {
+      if (targetPathname(target).startsWith("/w/rest.php/v1/page/")) {
         return JSON.stringify({
           latest: { timestamp: "2026-11-01T00:00:00Z" },
           html_url: "https://ja.wikipedia.org/wiki/%E3%83%88%E3%83%A8%E3%82%BF%E8%87%AA%E5%8B%95%E8%BB%8A",
@@ -95,11 +112,11 @@ describe("entity-attribute questions in the legacy research ladder", () => {
     // to co-occur: a page matching only one stays irrelevant.
     secureFetch.mockImplementation(async (url: string) => {
       const target = String(url);
-      if (target.includes("duckduckgo.com")) return "<html><body></body></html>";
-      if (target.includes("bing.com/search")) {
+      if ((targetHostname(target) === "duckduckgo.com" || targetHostname(target) === "html.duckduckgo.com")) return "<html><body></body></html>";
+      if ((targetHostname(target) === "www.bing.com" && targetPathname(target) === "/search")) {
         return "<?xml version='1.0'?><rss><channel></channel></rss>";
       }
-      if (target.includes("/w/rest.php/v1/search/page")) {
+      if (targetPathname(target).startsWith("/w/rest.php/v1/search/page")) {
         return JSON.stringify({
           pages: [{
             key: "コンピュータ",
@@ -109,7 +126,7 @@ describe("entity-attribute questions in the legacy research ladder", () => {
           }],
         });
       }
-      if (target.includes("/w/rest.php/v1/page/")) {
+      if (targetPathname(target).startsWith("/w/rest.php/v1/page/")) {
         return JSON.stringify({
           latest: { timestamp: "2026-11-01T00:00:00Z" },
           html_url: "https://ja.wikipedia.org/wiki/%E3%82%B3%E3%83%B3%E3%83%94%E3%83%A5%E3%83%BC%E3%82%BF",
@@ -125,7 +142,7 @@ describe("entity-attribute questions in the legacy research ladder", () => {
 });
 
 async function mockWikipediaSosekiFetch(target: string): Promise<string> {
-  if (target.includes("/w/rest.php/v1/search/page")) {
+  if (targetPathname(target).startsWith("/w/rest.php/v1/search/page")) {
     return JSON.stringify({
       pages: [{
         key: "夏目漱石",
@@ -135,7 +152,7 @@ async function mockWikipediaSosekiFetch(target: string): Promise<string> {
       }],
     });
   }
-  if (target.includes("/w/rest.php/v1/page/")) {
+  if (targetPathname(target).startsWith("/w/rest.php/v1/page/")) {
     return JSON.stringify({
       latest: { timestamp: "2026-11-01T00:00:00Z" },
       html_url: "https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%BC%B1%E7%9F%B3",
