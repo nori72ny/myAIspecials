@@ -11,6 +11,30 @@ vi.mock('../agent/indexedDbCheckpointStore', () => ({
   saveCheckpointToIndexedDB,
 }));
 
+// Plan retention (adjudication 2026-11-29): the store's pure
+// functions stay real; only its IO (IndexedDB and the URL) is
+// mocked, so restore decisions in these tests are the
+// production ones.
+const planStoreMocks = vi.hoisted(() => ({
+  loadAgentPlanFromIndexedDB: vi.fn(async () => null),
+  saveAgentPlanToIndexedDB: vi.fn(async (_plan: unknown) => undefined),
+  clearAgentPlanFromIndexedDB: vi.fn(async () => undefined),
+  readAgentPlanIdFromUrl: vi.fn(() => null),
+  writeAgentPlanIdToUrl: vi.fn(() => undefined),
+}));
+vi.mock('../agent/agentPlanStore', async (importActual) => {
+  const actual = await importActual<typeof import('../agent/agentPlanStore')>();
+  return {
+    ...actual,
+    loadAgentPlanFromIndexedDB: planStoreMocks.loadAgentPlanFromIndexedDB,
+    saveAgentPlanToIndexedDB: planStoreMocks.saveAgentPlanToIndexedDB,
+    clearAgentPlanFromIndexedDB: planStoreMocks.clearAgentPlanFromIndexedDB,
+    readAgentPlanIdFromUrl: planStoreMocks.readAgentPlanIdFromUrl,
+    writeAgentPlanIdToUrl: planStoreMocks.writeAgentPlanIdToUrl,
+  };
+});
+import { buildStoredAgentPlan, type StoredAgentPlan } from '../agent/agentPlanStore';
+
 import AgentWorkspaceView, { catStateForPhase } from './AgentWorkspaceView';
 import { getAgentActivitySnapshot, reportAgentActivity } from '../agent/agentActivityStore';
 import { setSessionCredential } from '../security/sessionCredentials';
@@ -28,6 +52,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
   loadCheckpointsFromIndexedDB.mockClear();
   saveCheckpointToIndexedDB.mockClear();
+  planStoreMocks.loadAgentPlanFromIndexedDB.mockReset();
+  planStoreMocks.loadAgentPlanFromIndexedDB.mockResolvedValue(null);
+  planStoreMocks.saveAgentPlanToIndexedDB.mockClear();
+  planStoreMocks.clearAgentPlanFromIndexedDB.mockClear();
+  planStoreMocks.readAgentPlanIdFromUrl.mockReset();
+  planStoreMocks.readAgentPlanIdFromUrl.mockReturnValue(null);
+  planStoreMocks.writeAgentPlanIdToUrl.mockClear();
 });
 
 function readyStatus() {
@@ -1152,5 +1183,82 @@ describe('catStateForPhase', () => {
     fireEvent.click(docCard);
     await screen.findByRole('heading', { name: '完成した文書' });
     expect(screen.getByText('この端末に保存した結果を表示しました（サーバー側の状態は変わりません）。')).toBeTruthy();
+  });
+});
+
+describe('plan retention (adjudication 2026-11-29)', () => {
+  const storedPlan = (expiresAt: string): StoredAgentPlan => buildStoredAgentPlan({
+    runId: 'run-test-1',
+    goal: '文書案を作ってください',
+    planToken: 'signed-plan-token',
+    expiresAt,
+    selectedTool: 'document_generator',
+    params: { content: '文書案を作ってください' },
+    steps: [{ toolName: 'document_generator', params: { content: '文書案を作ってください' } }],
+    plan: [{ id: 'task-1', title: 'Goal analysis' }],
+  }, Date.now());
+
+  it('stores the plan on-device and addresses it in the URL when a plan is created', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      if (url === '/api/agent/v3/plan') return json(planResponse(), 201);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('利用できます');
+    fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
+    fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
+    await screen.findByText('まだ実行していません · 承認待ち');
+
+    expect(planStoreMocks.writeAgentPlanIdToUrl).toHaveBeenCalledWith('run-test-1');
+    expect(planStoreMocks.saveAgentPlanToIndexedDB).toHaveBeenCalledTimes(1);
+    const saved = planStoreMocks.saveAgentPlanToIndexedDB.mock.calls[0]?.[0] as StoredAgentPlan;
+    expect(saved.planId).toBe('run-test-1');
+    expect(saved.planToken).toBe('signed-plan-token');
+    expect(saved.stepStates).toHaveLength(1);
+    expect(saved.stepStates[0]?.status).toBe('pending');
+    expect(saved.stepStates[0]?.inputHash).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  it('restores an awaiting-approval plan from the URL without re-planning', async () => {
+    planStoreMocks.readAgentPlanIdFromUrl.mockReturnValue('run-test-1');
+    planStoreMocks.loadAgentPlanFromIndexedDB.mockResolvedValue(
+      storedPlan(new Date(Date.now() + 60_000).toISOString()),
+    );
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('まだ実行していません · 承認待ち');
+    expect(screen.getByText('承認待ちの計画を復元しました。内容を確認して承認してください。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '承認して実行' })).toBeTruthy();
+    // No re-plan: the plan endpoint was never called.
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/agent/v3/plan')).toBe(false);
+  });
+
+  it('discards a stored plan whose approval window has lapsed', async () => {
+    planStoreMocks.readAgentPlanIdFromUrl.mockReturnValue('run-test-1');
+    planStoreMocks.loadAgentPlanFromIndexedDB.mockResolvedValue(
+      storedPlan(new Date(Date.now() - 60_000).toISOString()),
+    );
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText(/保存されていた計画は承認期限が切れていたため破棄しました/);
+    expect(planStoreMocks.clearAgentPlanFromIndexedDB).toHaveBeenCalled();
+    expect(planStoreMocks.writeAgentPlanIdToUrl).toHaveBeenCalledWith(null);
+    expect(screen.queryByText('まだ実行していません · 承認待ち')).toBeNull();
   });
 });

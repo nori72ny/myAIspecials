@@ -5,12 +5,16 @@ import {
   applyAgentDataNumericCopy,
   buildAgentAttachmentDataView,
   clipAgentAttachmentInstruction,
+  estimateAnalyzerChunkBudget,
   findMissingAgentDataRequiredColumns,
+  planAnalyzerChunkPieces,
   renderAgentDataRowsCsv,
+  splitAnalyzerChunkByRows,
   verifyAgentDataChunkCoverage,
   verifyAgentDataCoverage,
   verifyAgentDataLocalCoverage,
   AGENT_ATTACHMENT_CHUNK_MAX_CHARS,
+  type AgentDataChunk,
 } from './agentAttachmentData.js';
 
 const FRUITS = [
@@ -731,5 +735,63 @@ describe('required output columns from an output schema (対策4)', () => {
     expect(findMissingAgentDataRequiredColumns(view, [])).toEqual([
       'Event_ID', 'Loss_Event_Category', 'Business_Line', 'Loss_Amount_CNY',
     ]);
+  });
+});
+
+describe('budget preflight (adjudication 2026-11-29)', () => {
+  const bigChunk = (rows: number, estimatedOutputTokens: number): AgentDataChunk => ({
+    index: 0,
+    fileName: 'events.tsv',
+    text: ['Event_ID\tAmount', ...Array.from({ length: rows }, (_, i) => `OR${String(i + 1).padStart(3, '0')}\t${(i + 1) * 100}`)].join('\n'),
+    rowKeys: Array.from({ length: rows }, (_, i) => `OR${String(i + 1).padStart(3, '0')}`),
+    estimatedOutputTokens,
+  });
+
+  it('prices a chunk by the canonical formula: B_answer = ceil(rows × per-row × 1.35), B_verify = items × 15, B_plan = 400', () => {
+    // 60 rows priced at 100 tokens each by the packing estimate.
+    expect(estimateAnalyzerChunkBudget(bigChunk(60, 6_000))).toEqual({
+      itemCount: 60,
+      bAnswer: 8_100,
+      bVerify: 900,
+      bPlan: 400,
+      total: 9_400,
+    });
+    // A chunk without rows or without the packing estimate is
+    // not priceable.
+    expect(estimateAnalyzerChunkBudget({ index: 0, fileName: 'a.txt', text: 'prose' })).toBeNull();
+    expect(estimateAnalyzerChunkBudget({ index: 0, fileName: 'a.tsv', text: 'h\nr', rowKeys: ['r'] })).toBeNull();
+  });
+
+  it('splits an over-budget chunk into pieces of at most 15 items, keys and lines aligned', () => {
+    const chunk = bigChunk(60, 6_000);
+    const pieces = planAnalyzerChunkPieces(chunk, 4_800);
+    expect(pieces).toHaveLength(4);
+    for (const piece of pieces) {
+      expect(piece.rowKeys).toHaveLength(15);
+      const lines = piece.text.split('\n');
+      expect(lines[0]).toBe('Event_ID\tAmount');
+      expect(lines).toHaveLength(16);
+      expect(lines[1]?.split('\t')[0]).toBe(piece.rowKeys?.[0]);
+      expect(lines[15]?.split('\t')[0]).toBe(piece.rowKeys?.[14]);
+    }
+    expect(pieces.flatMap((piece) => piece.rowKeys ?? [])).toEqual(chunk.rowKeys);
+  });
+
+  it('leaves a chunk that fits the budget untouched', () => {
+    const chunk = bigChunk(22, 1_200);
+    // total = ceil(1200 × 1.35) + 22 × 15 + 400 = 2,350 ≤ 4,800.
+    expect(planAnalyzerChunkPieces(chunk, 4_800)).toEqual([chunk]);
+  });
+
+  it('refuses to split a chunk whose text and keys do not align', () => {
+    const misaligned: AgentDataChunk = {
+      index: 0,
+      fileName: 'events.tsv',
+      text: 'Event_ID\tAmount\nOR001\t100',
+      rowKeys: ['OR001', 'OR002'],
+      estimatedOutputTokens: 20_000,
+    };
+    expect(splitAnalyzerChunkByRows(misaligned, 1)).toEqual([misaligned]);
+    expect(planAnalyzerChunkPieces(misaligned, 4_800)).toEqual([misaligned]);
   });
 });

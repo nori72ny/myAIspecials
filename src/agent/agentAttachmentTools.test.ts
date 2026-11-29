@@ -577,13 +577,18 @@ describe('attachment_analyzer transient provider retry (segment-2 wall)', () => 
     );
     expect(result.ok).toBe(false);
     // The production Basel shape with the 案C detail: the dispatch
-    // died on an invalid response, and the record can now say the
-    // completion ended at the length limit with its budget spent
-    // on reasoning — the subtype the 2026-11-26 run could not
-    // recover. The detail rides after the attempts, before the
-    // execution segment, in the same fixed-shape style.
+    // died on an invalid response whose completion ended at the
+    // length limit with its budget spent on reasoning — the
+    // subtype the 2026-11-26 run could not recover. Since the
+    // 2026-11-29 adjudication, a length finish is a
+    // budget_truncated execution failure: the chunk is split and
+    // re-run (this executor truncates at every size, so the
+    // splits exhaust), and the terminal message is the budget
+    // code — with the 案C detail of the last truncated dispatch
+    // still riding it, so the record keeps saying where the
+    // budget went.
     expect(result.message).toBe(
-      'PROVIDER_INVALID_RESPONSE (attempts: groq-free|openai/gpt-oss-120b|failed|PROVIDER_INVALID_RESPONSE|12000|1) (finish: length; reasoningTokens: 2400) (execution: servings=groq-free|openai/gpt-oss-120b; repair=0)',
+      'AGENT_DATA_BUDGET_TRUNCATED (chunk 0) (finish: length; reasoningTokens: 2400) (execution: servings=groq-free|openai/gpt-oss-120b; repair=0)',
     );
   });
 
@@ -1980,7 +1985,7 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     expect(bundle.content).toContain('- 根拠:');
   });
 
-  it('enforce: fails closed when candidates exist but the vetted list is empty', async () => {
+  it('enforce: the circuit breaker delivers the merged snapshot when the gate passes zero (adjudication 2026-11-29)', async () => {
     const { store, setDigest } = await storeWithFiles(RECONCILER_FILES);
     const executor: AgentModelExecutor = async () => ({
       ok: true,
@@ -1988,16 +1993,31 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     });
     // The degenerate-candidate bundle: the candidate cannot be
     // picked up deterministically either, so the judged list is
-    // empty after every layer and the step fails closed (案B).
+    // empty after every layer. Before the adjudication this
+    // failed closed (AGENT_RECONCILIATION_NO_FINDINGS); an
+    // all-dropped outcome is now treated as a gate fault and the
+    // breaker delivers the merged findings snapshot instead of
+    // an empty delivery.
     const result = await toolRegistry.attachment_reconciler.execute(
       reconcilerParams(setDigest, { content: ANALYZER_BUNDLE_DEGENERATE_CANDIDATE }),
       contextWithMode(store, executor, 'enforce'),
     );
-    expect(result.ok).toBe(false);
-    expect(result.message).toBe('AGENT_RECONCILIATION_NO_FINDINGS');
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('circuit breaker');
+    const bundle = JSON.parse(result.artifact ?? '{}') as {
+      findings: { claim: string }[];
+      reconciledFindings: { claim: string }[];
+      reconciliation: { circuitBreaker?: { tripped: boolean; deliveredSnapshot: string }; keptCount: number };
+    };
+    expect(bundle.findings.map((finding) => finding.claim)).toEqual([
+      '対価の金額が食い違う', '承認手続きが未了である',
+    ]);
+    expect(bundle.reconciledFindings).toEqual([]);
+    expect(bundle.reconciliation.circuitBreaker).toEqual({ tripped: true, deliveredSnapshot: 'merged' });
+    expect(bundle.reconciliation.keptCount).toBe(0);
   });
 
-  it('enforce: a NO_FINDINGS failure carries the reconciliation summary on the diagnostic channel (C0)', async () => {
+  it('enforce: the circuit breaker carries the reconciliation summary on the delivered artifact (C0, adjudication 2026-11-29)', async () => {
     const { store, setDigest } = await storeWithFiles(RECONCILER_FILES);
     // The model vetted one finding, but its pair (999,999 vs
     // 888,888) stands nowhere in the value table, so the pair
@@ -2017,33 +2037,34 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
       }),
     });
     // The degenerate-candidate bundle, so the deterministic
-    // pickup cannot rescue the judgment either and the failure
-    // (and its diagnostic channel) is what is exercised.
+    // pickup cannot rescue the judgment either and the circuit
+    // breaker's delivery is what is exercised.
     const result = await toolRegistry.attachment_reconciler.execute(
       reconcilerParams(setDigest, { content: ANALYZER_BUNDLE_DEGENERATE_CANDIDATE }),
       contextWithMode(store, executor, 'enforce'),
     );
-    expect(result.ok).toBe(false);
-    expect(result.message).toBe('AGENT_RECONCILIATION_NO_FINDINGS');
-    const diagnostic = JSON.parse(result.diagnosticArtifact ?? '{}') as {
-      kind: string;
-      reconciliation: { mode: string; candidateCount: number; keptCount: number; droppedCount: number; droppedReasons: Record<string, number>; pickedUpCount: number; keptIndexes: number[]; droppedIndexes: { index: number; reason: string }[] };
-      parsedFindingsCount: number;
-      parsedPickedUpCount: number;
-      gatedOutKeptIndexes: number[];
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('circuit breaker');
+    const bundle = JSON.parse(result.artifact ?? '{}') as {
+      findings: { claim: string }[];
+      reconciliation: {
+        mode: string; candidateCount: number; keptCount: number; droppedCount: number;
+        droppedReasons: Record<string, number>; pickedUpCount: number;
+        keptIndexes: number[]; droppedIndexes: { index: number; reason: string; canonicalReason?: string }[];
+        circuitBreaker?: { tripped: boolean; deliveredSnapshot: string };
+      };
     };
-    expect(diagnostic.kind).toBe('attachment-reconciliation-failure');
-    // One candidate existed, the model kept one finding (so the
-    // model did not empty the list), the gate dropped it.
-    expect(diagnostic.parsedFindingsCount).toBe(1);
-    // 案C: the parse stage's pickup count and the gate's own
-    // drops ride the same channel, separating the model's
-    // declarations from the gate's removals — the model built
-    // no candidate finding (parse pickup 0) and the gate, not
-    // the model, removed kept original 0.
-    expect(diagnostic.parsedPickedUpCount).toBe(0);
-    expect(diagnostic.gatedOutKeptIndexes).toEqual([0]);
-    expect(diagnostic.reconciliation).toEqual({
+    // The deliverable is the merged snapshot (the bundle's own
+    // two findings), not the emptied judged list.
+    expect(bundle.findings.map((finding) => finding.claim)).toEqual([
+      '対価の金額が食い違う', '承認手続きが未了である',
+    ]);
+    // The C0 decomposition survives on the delivered artifact:
+    // one candidate existed, the model kept one finding (so the
+    // model did not empty the list), the gate dropped it — and
+    // the gate's drop carries the canonical code (its quoted
+    // values stand nowhere in the table: a filter miss).
+    expect(bundle.reconciliation).toEqual({
       mode: 'enforce',
       candidateCount: 1,
       keptCount: 0,
@@ -2051,7 +2072,8 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
       droppedReasons: { boilerplate: 1, 'no-pair': 1 },
       pickedUpCount: 0,
       keptIndexes: [],
-      droppedIndexes: [{ index: 1, reason: 'boilerplate' }, { index: 0, reason: 'no-pair' }],
+      droppedIndexes: [{ index: 1, reason: 'boilerplate' }, { index: 0, reason: 'no-pair', canonicalReason: 'filter_miss' }],
+      circuitBreaker: { tripped: true, deliveredSnapshot: 'merged' },
     });
   });
 
@@ -2160,24 +2182,29 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     expect(bundle.reconciliation.candidateCount).toBe(1);
   });
 
-  it('shadow: candidates with no vetted findings record AGENT_RECONCILIATION_NO_FINDINGS (D4)', async () => {
+  it('shadow: candidates with no vetted findings record the circuit breaker, not a failure (adjudication 2026-11-29)', async () => {
     const { store, setDigest } = await storeWithFiles(RECONCILER_FILES);
     const executor: AgentModelExecutor = async () => ({
       ok: true,
       text: JSON.stringify({ findings: [], dropped: [{ index: 0, reason: 'no-pair' }, { index: 1, reason: 'boilerplate' }] }),
     });
     // The degenerate-candidate bundle, so the deterministic
-    // pickup (案B) cannot fill the judged list either.
+    // pickup (案B) cannot fill the judged list either. Shadow
+    // always shipped the originals; what changed is the record:
+    // a judged-but-empty outcome is the breaker's fact, not a
+    // failure code (the D4 failure record remains for outcomes
+    // that could not be judged at all).
     const result = await toolRegistry.attachment_reconciler.execute(
       reconcilerParams(setDigest, { content: ANALYZER_BUNDLE_DEGENERATE_CANDIDATE }),
       contextWithMode(store, executor, 'shadow'),
     );
     expect(result.ok).toBe(true);
     const bundle = JSON.parse(result.artifact ?? '{}') as {
-      reconciliation: { failed?: boolean; failureCode?: string; keptCount: number };
+      reconciliation: { failed?: boolean; failureCode?: string; keptCount: number; circuitBreaker?: { tripped: boolean; deliveredSnapshot: string } };
     };
-    expect(bundle.reconciliation.failed).toBe(true);
-    expect(bundle.reconciliation.failureCode).toBe('AGENT_RECONCILIATION_NO_FINDINGS');
+    expect(bundle.reconciliation.failed).toBeUndefined();
+    expect(bundle.reconciliation.failureCode).toBeUndefined();
+    expect(bundle.reconciliation.circuitBreaker).toEqual({ tripped: true, deliveredSnapshot: 'merged' });
     expect(bundle.reconciliation.keptCount).toBe(0);
   });
 
@@ -2244,9 +2271,15 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     }), 1, 0).ok).toBe(false);
     // Candidate index out of range.
     expect(parseReconciliationOutput(JSON.stringify({ findings: [{ ...vetted, source: { kind: 'candidate', index: 0 } }] }), 1, 0).ok).toBe(false);
-    // Missing second citation: not vetted.
+    // Missing second citation: the finding is carried, not
+    // rejected (adjudication 2026-11-29) — the pair gate
+    // re-links the omission from the value table or drops that
+    // one finding with filter_miss; it no longer invalidates
+    // the model's whole output.
     const { evidenceB: _dropped, ...noPair } = vetted;
-    expect(parseReconciliationOutput(JSON.stringify({ findings: [{ ...noPair, source: { kind: 'kept', index: 0 } }] }), 1, 0).ok).toBe(false);
+    const noPairParsed = parseReconciliationOutput(JSON.stringify({ findings: [{ ...noPair, source: { kind: 'kept', index: 0 } }] }), 1, 0);
+    expect(noPairParsed.ok).toBe(true);
+    if (noPairParsed.ok) expect(noPairParsed.findings[0]?.evidenceB).toBe('');
     // A dropped entry with an unknown reason is discarded, not fatal.
     const withBadDrop = parseReconciliationOutput(JSON.stringify({
       findings: [{ ...vetted, source: { kind: 'kept', index: 0 } }],
@@ -2486,8 +2519,75 @@ describe('function inspection 2026-11-25: D2 deterministic pairing, D3 pair gate
     expect(gated.findings.map((finding) => finding.claim)).toEqual(['対価の金額が食い違う']);
     expect(gated.keptIndexes).toEqual([0]);
     expect(gated.gatedOutKeptIndexes).toEqual([1]);
-    expect(gated.dropped).toEqual([{ index: 1, reason: 'no-pair' }]);
+    // The gate's drop carries the canonical code beside the
+    // observability reason (adjudication 2026-11-29): the
+    // mispair's second citation pulls no table value at all, so
+    // the pair fails the formal filter — a filter miss, not an
+    // identity miss.
+    expect(gated.dropped).toEqual([{ index: 1, reason: 'no-pair', canonicalReason: 'filter_miss' }]);
     expect(gated.pickedUpCount).toBe(0);
+    expect(gated.relinkedCount).toBe(0);
+  });
+
+  it('re-links a forgotten second citation from the value table instead of dropping the finding (adjudication 2026-11-29)', () => {
+    const material = {
+      values: [
+        { entity: '聚源盛业', attribute: '持分', value: '45%', file: 'announcement.txt', location: 'p.4' },
+        { entity: '聚源盛业', attribute: '持分', value: '40%', file: 'buyer1_report.txt', location: 'p.5' },
+      ] as AgentDataValue[],
+      structure: { agreements: [], definitions: [] },
+      candidates: [],
+    };
+    const parsed = parseReconciliationOutput(JSON.stringify({
+      findings: [{
+        claim: '持分の比率が食い違う', explanation: '説明',
+        evidence: '持分は45%', file: 'announcement.txt', location: 'p.4',
+        source: { kind: 'kept', index: 0 },
+      }],
+      dropped: [],
+    }), 1, 0);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const gated = applyAgentDataPairGate(parsed, material);
+    expect(gated.keptIndexes).toEqual([0]);
+    expect(gated.relinkedCount).toBe(1);
+    // The filled side is the table's own record for the pair's
+    // other value — text, file and location all copied, nothing
+    // invented.
+    expect(gated.findings[0]?.evidenceB).toBe('40%');
+    expect(gated.findings[0]?.fileB).toBe('buyer1_report.txt');
+    expect(gated.findings[0]?.locationB).toBe('p.5');
+    expect(gated.dropped).toEqual([]);
+  });
+
+  it('classifies a cross-entity pair as identity_miss, the other canonical drop code (adjudication 2026-11-29)', () => {
+    const material = {
+      values: [
+        { entity: '买方一', attribute: '金額', value: '100', file: 'a.txt', location: 'p.1' },
+        { entity: '买方一', attribute: '金額', value: '150', file: 'a.txt', location: 'p.2' },
+        { entity: '买方二', attribute: '金額', value: '200', file: 'b.txt', location: 'p.1' },
+        { entity: '买方二', attribute: '金額', value: '250', file: 'b.txt', location: 'p.2' },
+      ] as AgentDataValue[],
+      structure: { agreements: [], definitions: [] },
+      candidates: [],
+    };
+    const parsed = parseReconciliationOutput(JSON.stringify({
+      findings: [{
+        claim: '金額が食い違う', explanation: '説明',
+        evidence: '金額は100', file: 'a.txt', location: 'p.1',
+        evidenceB: '金額は200', fileB: 'b.txt', locationB: 'p.1',
+        source: { kind: 'kept', index: 0 },
+      }],
+      dropped: [],
+    }), 1, 0);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const gated = applyAgentDataPairGate(parsed, material);
+    // Each citation demonstrably pulls a value, but of disjoint
+    // entities: positive evidence the pair's identity does not
+    // hold — the one identity_miss shape.
+    expect(gated.keptIndexes).toEqual([]);
+    expect(gated.dropped).toEqual([{ index: 0, reason: 'no-pair', canonicalReason: 'identity_miss' }]);
   });
 
   it('gates out a candidate-built finding that misquotes its own candidate (D3)', () => {
@@ -2615,10 +2715,10 @@ describe('function inspection 2026-11-25: D2 deterministic pairing, D3 pair gate
     expect(bundle.reconciliation.droppedCount).toBe(1);
     expect(bundle.reconciliation.droppedReasons).toEqual({ 'no-pair': 1 });
     expect(bundle.reconciliation.keptIndexes).toEqual([0]);
-    expect(bundle.reconciliation.droppedIndexes).toEqual([{ index: 1, reason: 'no-pair' }]);
+    expect(bundle.reconciliation.droppedIndexes).toEqual([{ index: 1, reason: 'no-pair', canonicalReason: 'filter_miss' }]);
   });
 
-  it('enforce: fails closed when the gate empties the vetted list (D3)', async () => {
+  it('enforce: the circuit breaker delivers the merged snapshot when the gate empties the vetted list (D3, adjudication 2026-11-29)', async () => {
     const { store, setDigest } = await storeWithFiles(GATE_FILES);
     const executor: AgentModelExecutor = async () => ({
       ok: true,
@@ -2633,13 +2733,23 @@ describe('function inspection 2026-11-25: D2 deterministic pairing, D3 pair gate
       }),
     });
     // The degenerate-candidate variant, so the deterministic
-    // pickup (案B) cannot refill the emptied list either.
+    // pickup (案B) cannot refill the emptied list either. The
+    // gate emptying the list no longer fails the step: the
+    // breaker delivers the merged snapshot with the record.
     const result = await toolRegistry.attachment_reconciler.execute(
       gateParams(setDigest, { content: GATE_BUNDLE_DEGENERATE_CANDIDATE }),
       gateContext(store, executor, 'enforce'),
     );
-    expect(result.ok).toBe(false);
-    expect(result.message).toBe('AGENT_RECONCILIATION_NO_FINDINGS');
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('circuit breaker');
+    const bundle = JSON.parse(result.artifact ?? '{}') as {
+      findings: { claim: string }[];
+      reconciliation: { circuitBreaker?: { tripped: boolean; deliveredSnapshot: string } };
+    };
+    expect(bundle.findings.map((finding) => finding.claim)).toEqual([
+      '対価の金額が食い違う', '資金源泉と承認手続きが不整合である',
+    ]);
+    expect(bundle.reconciliation.circuitBreaker).toEqual({ tripped: true, deliveredSnapshot: 'merged' });
   });
 
   it('shadow: the gate shapes the recorded judgment but the deliverable still ships the originals (D3)', async () => {
@@ -2670,7 +2780,7 @@ describe('function inspection 2026-11-25: D2 deterministic pairing, D3 pair gate
     ]);
     expect(bundle.reconciliation.failed).toBeUndefined();
     expect(bundle.reconciliation.keptIndexes).toEqual([0]);
-    expect(bundle.reconciliation.droppedIndexes).toEqual([{ index: 1, reason: 'no-pair' }]);
+    expect(bundle.reconciliation.droppedIndexes).toEqual([{ index: 1, reason: 'no-pair', canonicalReason: 'filter_miss' }]);
   });
 });
 
@@ -3960,5 +4070,94 @@ describe('rerun countermeasures 2026-11-27 (M-1 basis / M-3 page locations / B-1
       { key: 'OR001', department: '证券营业部', from: 'BL6', to: 'BL8' },
     ]);
     expect(bundle.businessLineCheck?.unmappedDepartments).toEqual(['信息技术部']);
+  });
+});
+
+describe('budget preflight and budget_truncated split re-execution (adjudication 2026-11-29)', () => {
+  async function storeWithFiles(files: ReadonlyArray<readonly [string, string, string]>) {
+    const store = new InMemoryAgentAttachmentStore();
+    await store.createSet({
+      setId: SET_ID,
+      ownerBinding: OWNER,
+      uploadTokenDigest: 'cd'.repeat(32),
+      expiresAt: Date.now() + 3_600_000,
+    });
+    for (const [name, text, mediaType] of files) {
+      const measured = validateAgentAttachmentFileText(text);
+      await store.addFile(SET_ID, OWNER, {
+        name,
+        mediaType,
+        kind: 'text',
+        byteSize: measured.byteSize,
+        charCount: measured.charCount,
+        sha256: measured.sha256,
+        extractedText: text,
+      });
+    }
+    const set = await store.getSet(SET_ID, OWNER);
+    if (!set) throw new Error('fixture set missing');
+    return { store, setDigest: computeAgentAttachmentSetDigest(set.files) };
+  }
+
+  const EVENTS_30 = [
+    'Event_ID\tAmount',
+    ...Array.from({ length: 30 }, (_, i) => `OR${String(i + 1).padStart(3, '0')}\t${(i + 1) * 100}`),
+  ].join('\n');
+
+  /** An executor that answers the rows it was actually shown,
+   * unless the piece is larger than `maxRows`, in which case
+   * the provider cuts the completion short (finish: length). */
+  function truncatingExecutor(maxRows: number, calls: number[]): AgentModelExecutor {
+    return async ({ userText }) => {
+      const rowLines = userText.split('\n').filter((line) => /^OR\d+\t/.test(line));
+      calls.push(rowLines.length);
+      if (rowLines.length > maxRows) {
+        return {
+          ok: false,
+          code: 'PROVIDER_INVALID_RESPONSE',
+          providerFailureDetail: { finishReason: 'length' },
+        };
+      }
+      return {
+        ok: true,
+        text: JSON.stringify({
+          rows: rowLines.map((line) => {
+            const [id, amount] = line.split('\t');
+            return { Event_ID: id, Amount: amount };
+          }),
+        }),
+      };
+    };
+  }
+
+  it('a budget_truncated chunk is split and re-run; its items are not failed', async () => {
+    const { store, setDigest } = await storeWithFiles([['events.tsv', EVENTS_30, 'text/tab-separated-values']]);
+    const calls: number[] = [];
+    const result = await toolRegistry.attachment_analyzer.execute(
+      analyzerParams(setDigest, { chunkCount: 1 }),
+      contextFor(store, truncatingExecutor(15, calls)),
+    );
+    expect(result.ok).toBe(true);
+    // The full 30-row call truncated, then the two halves ran.
+    expect(calls).toEqual([30, 15, 15]);
+    const bundle = JSON.parse(result.artifact ?? '{}') as { rows: Array<Record<string, string>> };
+    expect(bundle.rows.map((row) => row.Event_ID)).toHaveLength(30);
+    expect(bundle.rows[0]?.Event_ID).toBe('OR001');
+    expect(bundle.rows[29]?.Event_ID).toBe('OR030');
+  });
+
+  it('a chunk that truncates at every size fails as an execution failure, not an item failure', async () => {
+    const { store, setDigest } = await storeWithFiles([['events.tsv', EVENTS_30, 'text/tab-separated-values']]);
+    const calls: number[] = [];
+    const result = await toolRegistry.attachment_analyzer.execute(
+      analyzerParams(setDigest, { chunkCount: 1 }),
+      contextFor(store, truncatingExecutor(0, calls)),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('AGENT_DATA_BUDGET_TRUNCATED');
+    expect(result.message).not.toContain('AGENT_DATA_OUTPUT_INVALID');
+    // Splitting is bounded: 30 → 15 → 8 → 4 rows at depth 3,
+    // never an unbounded retry.
+    expect(calls.length).toBeLessThanOrEqual(8);
   });
 });
