@@ -2,7 +2,7 @@ import express from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORIGIN_FREE_MODEL_CATALOG } from "../lib/orchestration/OriginFreeModelCatalog";
-import { parseOriginLocationContext } from "./originChatValidation";
+import { parseOriginLocationContext, parseOriginLocationFailure } from "./originChatValidation";
 import { createOriginChatRouter, type OriginChatExecutor, type OriginResearchExecutor } from "./originChatRouter";
 import { createOriginStreamingChatRouter } from "./originStreamingChatRouter";
 import type { OriginProviderStreamExecutor } from "./originProviderStreamClient";
@@ -102,6 +102,65 @@ describe("deterministic directions branch", () => {
   });
 });
 
+describe("acquisition failure marker (Q13-01)", () => {
+  it("answers a directions ask with the failure stated and per-mode links, no model", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask("ここから東京駅への行き方", { locationFailure: { reason: "denied" } });
+    expect(response.status).toBe(200);
+    expect(response.body.routing.answerMode).toBe("directions-link");
+    expect(response.body.content).toContain("位置情報の許可がないため、現在地は使えませんでした。");
+    expect(response.body.content).toContain("リンクには出発地が含まれていないため");
+    expect(response.body.content).toContain("travelmode=driving");
+    expect(response.body.content).toContain("travelmode=bicycling");
+    expect(response.body.content).not.toContain("端末の現在地が使われます");
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
+
+  it("answers a flight ask with the failure and the missing departure place, no model", async () => {
+    executeMock.mockClear();
+    const response = await ask("福岡への飛行機を教えて", { locationFailure: { reason: "timeout" } });
+    expect(response.status).toBe(200);
+    expect(response.body.routing.answerMode).toBe("directions-location-unavailable");
+    expect(response.body.content).toContain("現在地の取得に時間がかかったため、今回は使いませんでした。");
+    expect(response.body.content).toContain("飛行機の検索には出発地の地名が必要です");
+    expect(executeMock).not.toHaveBeenCalled();
+  });
+
+  it("answers a current-location weather ask with the failure instead of asking for a region", async () => {
+    const response = await ask("今いる場所の天気", { locationFailure: { reason: "denied" } });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toContain("位置情報の許可がないため、現在地は使えませんでした。");
+    expect(response.body.content).toContain("地名を入れて聞いていただければ、その地域の天気をお調べします。");
+    expect(response.body.content).not.toContain("どの地域の天気をお調べしますか？");
+  });
+
+  it("answers a nearby ask with the failure instead of a place-less search", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask("近くのコンビニを教えて", { locationFailure: { reason: "unsupported" } });
+    expect(response.status).toBe(200);
+    expect(response.body.routing.answerMode).toBe("location-unavailable");
+    expect(response.body.content).toContain("この端末やブラウザでは、位置情報を取得できません。");
+    expect(response.body.content).toContain("地名を入れて聞いていただければ、その地域で調べられます。");
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the plain no-location behaviour when no failure marker is attached (toggle off)", async () => {
+    const response = await ask("今いる場所の天気");
+    expect(response.body.content).toBe("どの地域の天気をお調べしますか？");
+  });
+
+  it("ignores a malformed failure marker", async () => {
+    const response = await ask("羽田空港への行き方", { locationFailure: { reason: "exploded" } });
+    expect(response.status).toBe(200);
+    expect(response.body.routing.answerMode).toBe("directions-link");
+    expect(response.body.content).toContain("端末の現在地が使われます");
+  });
+});
+
 describe("location-aware research query", () => {
   it("adds the place name to a nearby research question, and only to it", async () => {
     researchMock.mockClear();
@@ -164,6 +223,28 @@ describe("streaming router delegation", () => {
     expect(response.status).not.toBe(418);
     expect(streamExecute).toHaveBeenCalled();
   });
+
+  it("delegates a flight ask with an acquisition failure on record (Q13-01: the branch now answers)", async () => {
+    const streamExecute = streamExecuteMock();
+    const response = await request(createStreamingApp(streamExecute))
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: "福岡への飛行機を教えて" }], locationFailure: { reason: "denied" } });
+    expect(response.status).toBe(418);
+    expect(response.body).toEqual({ delegated: true });
+    expect(streamExecute).not.toHaveBeenCalled();
+  });
+
+  it("delegates a nearby ask with an acquisition failure on record (Q13-01)", async () => {
+    const streamExecute = streamExecuteMock();
+    const response = await request(createStreamingApp(streamExecute))
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: "近くのコンビニを教えて" }], locationFailure: { reason: "unsupported" } });
+    expect(response.status).toBe(418);
+    expect(response.body).toEqual({ delegated: true });
+    expect(streamExecute).not.toHaveBeenCalled();
+  });
 });
 
 describe("parseOriginLocationContext", () => {
@@ -186,5 +267,24 @@ describe("parseOriginLocationContext", () => {
       .toEqual({ latitude: 35.681, longitude: 139.767, placeName: null });
     expect(parseOriginLocationContext({ latitude: 35.681, longitude: 139.767 }))
       .toEqual({ latitude: 35.681, longitude: 139.767, placeName: null });
+  });
+});
+
+describe("parseOriginLocationFailure", () => {
+  it("accepts exactly the four typed reason codes", () => {
+    expect(parseOriginLocationFailure({ reason: "denied" })).toBe("denied");
+    expect(parseOriginLocationFailure({ reason: "unsupported" })).toBe("unsupported");
+    expect(parseOriginLocationFailure({ reason: "timeout" })).toBe("timeout");
+    expect(parseOriginLocationFailure({ reason: "unavailable" })).toBe("unavailable");
+  });
+
+  it("rejects anything else as an absent marker", () => {
+    expect(parseOriginLocationFailure(null)).toBeNull();
+    expect(parseOriginLocationFailure(undefined)).toBeNull();
+    expect(parseOriginLocationFailure("denied")).toBeNull();
+    expect(parseOriginLocationFailure({})).toBeNull();
+    expect(parseOriginLocationFailure({ reason: "exploded" })).toBeNull();
+    expect(parseOriginLocationFailure({ reason: 1 })).toBeNull();
+    expect(parseOriginLocationFailure([{ reason: "denied" }])).toBeNull();
   });
 });

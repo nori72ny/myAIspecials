@@ -8,6 +8,7 @@ import {
 import {
   acquireOriginCurrentLocation,
   type OriginCoordinates,
+  type OriginLocationFailureReason,
   type OriginLocationResult,
 } from "./originLocation";
 import {
@@ -34,14 +35,28 @@ import {
  *                    coordinates (~100 m) for the deterministic
  *                    directions branch and the place name for
  *                    location-aware research.
+ *   locationFailure: { reason } — attached INSTEAD of the above
+ *                    when acquisition itself failed, so the server
+ *                    can say so instead of answering as if the
+ *                    toggle were off (Q13-01).
  *
  * Everything else passes through untouched, byte for byte: toggle
- * off, no location need, permission denied, acquisition failed,
- * geocoding failed (coordinates still attach for directions), or any
- * error anywhere — the request proceeds exactly as it did before
- * this feature existed. The position is acquired per send, held in
- * memory only, and never written to any storage; nothing here runs
- * at all while the toggle is off.
+ * off, no location need, geocoding failed (coordinates still attach
+ * for directions), or any error anywhere — the request proceeds
+ * exactly as it did before this feature existed. The position is
+ * acquired per send, held in memory only, and never written to any
+ * storage; nothing here runs at all while the toggle is off.
+ *
+ * One deliberate exception (post-deploy inspection Q13-01,
+ * 2026-11-29): when the toggle is ON, the question needs the
+ * location, and acquisition itself fails — permission denied, a
+ * timeout, or no geolocation on this device/browser — the request
+ * carries a `locationFailure: { reason }` marker instead of passing
+ * through silently. Without it the server could not tell "on but
+ * failed" from "off", and the owner got the plain no-location
+ * answer with no sign that anything had gone wrong. The marker
+ * holds only the failure reason — never a position — and the
+ * server answers the affected branches in plain language.
  */
 
 export interface OriginLocationBridgeDeps {
@@ -65,15 +80,23 @@ const defaultDeps: OriginLocationBridgeDeps = {
 };
 
 /**
- * The weather-signal half of the server's weather test, mirrored
- * (originChatValidation.isOriginWeatherRequest). The place half is
- * NOT mirrored: the bridge calls the server's own
- * extractOriginWeatherPlace, so a question that names a place is
- * never overridden by the current location.
+ * The server's weather test, mirrored exactly
+ * (originChatValidation.isOriginWeatherRequest). An earlier version
+ * of this mirror additionally required a time word （今日・明日・
+ * 予報…), which the server does not — so a question like
+ * 「今いる場所の天気」 was classified "nearby" here, the weather
+ * place was never attached, and the server asked which region the
+ * owner meant even when acquisition had succeeded (post-deploy
+ * inspection Q13-01, 2026-11-29). The place half is NOT mirrored:
+ * the bridge calls the server's own extractOriginWeatherPlace, so
+ * a question that names a place is never overridden by the current
+ * location.
  */
 function isWeatherSignal(message: string): boolean {
-  return /(天気|気温|降水|雨|雪|台風|weather|forecast|temperature)/i.test(message)
-    && /(今日|明日|明後日|今夜|週末|週間|予報|today|tomorrow|tonight|weekend|forecast)/i.test(message);
+  const normalized = message.toLowerCase();
+  const hasWeatherSignal = message.includes("天気") || message.includes("傘は必要") || message.includes("傘いる") || message.includes("雨降る") || message.includes("雨？") || normalized.includes("weather");
+  const hasExcludedIntent = message.includes("アプリ") || normalized.includes("api") || message.includes("設計") || message.includes("作る") || message.includes("方法") || normalized.includes("how to") || normalized.includes("build") || normalized.includes("create") || message.includes("気分");
+  return hasWeatherSignal && !hasExcludedIntent;
 }
 
 export type OriginLocationNeed = "weather" | "directions" | "nearby";
@@ -124,7 +147,8 @@ function withBudget<T>(promise: Promise<T>, budgetMs: number): Promise<T | null>
 
 /**
  * The bridge's core: given a chat request body, return a new body
- * carrying the location fields, or null to forward the request
+ * carrying the location fields (or, when acquisition failed, the
+ * locationFailure marker), or null to forward the request
  * unchanged. Exported for tests; the fetch wrapper below is a thin
  * shell around it.
  */
@@ -139,8 +163,25 @@ export async function attachOriginLocationToChatBody(
     const need = detectOriginLocationNeed(message);
     if (!need) return null;
     const budgetMs = deps.budgetMs ?? 10_000;
-    const acquired = await withBudget(deps.acquire(), budgetMs);
-    if (!acquired || !acquired.ok) return null;
+    const attempt = (async (): Promise<OriginLocationResult> => {
+      try {
+        return await deps.acquire();
+      } catch {
+        return { ok: false, reason: "unavailable" };
+      }
+    })();
+    const acquired = await withBudget(attempt, budgetMs);
+    // Q13-01: the toggle is on and this question needed the
+    // location, so the failure itself is information the answer
+    // must carry — mark the request instead of forwarding it
+    // indistinguishably from the toggle-off case. A budget expiry
+    // reads as a timeout; the marker holds no position.
+    if (!acquired) {
+      return { ...body, locationFailure: { reason: "timeout" } };
+    }
+    if (acquired.ok === false) {
+      return { ...body, locationFailure: { reason: acquired.reason } };
+    }
     const coords = acquired.coords;
     // Directions links need only the coordinates; a flight link and
     // the weather / nearby paths need the place name, so geocoding
