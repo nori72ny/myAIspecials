@@ -1,4 +1,5 @@
 import { secureFetch } from "../../services/mission-engine/src/application/agent/ToolExecutor.js";
+import { ORIGIN_ENTITY_ATTRIBUTE_NOUNS } from "../search/originEntityGate.js";
 import type { ResearchProviderName } from "../research/researchProviderVocabulary.js";
 import type { OriginSourceAuthorityTier } from "../search/originSearchProviders.js";
 
@@ -510,12 +511,24 @@ function sourceMatchesIntent(source: OriginResearchSource, intent: ResearchInten
   const topicTerms = intent.terms.filter((term) => !domainTokens.has(term));
   if (topicTerms.length === 0) return intent.requiredHostSuffixes.length > 0 || intent.terms.length === 0;
 
+  // Entity-attribute questions ("Xの経歴" / "X社の沿革"): the
+  // attribute noun names the aspect asked about, not a topic that
+  // must co-occur in a source's title or lead excerpt. A biography
+  // article's lead almost never contains the word 経歴, so requiring
+  // it judged the entity's own Wikipedia article irrelevant at every
+  // rung of this ladder and the confirmed entity's biography ended
+  // in a provider-error abstention (production, 2026-11-29). The
+  // subject terms alone carry the relevance requirement; the
+  // attribute noun stays required only when nothing else remains.
+  const subjectTerms = topicTerms.filter((term) => !ORIGIN_ENTITY_ATTRIBUTE_NOUNS.has(term));
+  const requiredTerms = subjectTerms.length > 0 ? subjectTerms : topicTerms;
+
   const haystack = `${source.title} ${source.excerpt} ${source.url} ${host}`.normalize("NFKC").toLowerCase();
   const compactLatinHaystack = haystack.replace(/[^a-z0-9]/g, "");
-  const matched = topicTerms.filter((term) =>
+  const matched = requiredTerms.filter((term) =>
     termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
   ).length;
-  const requiredMatches = Math.min(2, topicTerms.length);
+  const requiredMatches = Math.min(2, requiredTerms.length);
   return matched >= requiredMatches;
 }
 
