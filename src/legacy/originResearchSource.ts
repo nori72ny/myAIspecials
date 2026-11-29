@@ -542,10 +542,45 @@ function sourceAuthorityFor(source: OriginResearchSource, intent: ResearchIntent
   return "unclassified";
 }
 
+/**
+ * DR-P08 (defect register §7, measure 2 — selection priority): for an
+ * entity-attribute question ("Xの経歴" / "X社の沿革"), the subject and
+ * its attribute noun in the intent's terms. Returns null for every
+ * other question shape, so all rules keyed on this stay scoped to the
+ * entity-attribute class that produced the production failures.
+ */
+function entityAttributeSubject(intent: ResearchIntent): { subject: string; attributes: string[] } | null {
+  const domainTokens = new Set(intent.requiredHostSuffixes.flatMap((suffix) => suffix.split(".").filter((part) => part.length >= 3)));
+  const topicTerms = intent.terms.filter((term) => !domainTokens.has(term));
+  const attributes = topicTerms.filter((term) => ORIGIN_ENTITY_ATTRIBUTE_NOUNS.has(term));
+  const subjects = topicTerms.filter((term) => !ORIGIN_ENTITY_ATTRIBUTE_NOUNS.has(term));
+  if (attributes.length === 0 || subjects.length === 0) return null;
+  return { subject: subjects[0]!, attributes };
+}
+
+/** Title comparison form: NFKC, case-folded, with the " - Wikipedia" suffix search engines append removed. */
+function normalizedSourceTitle(title: string): string {
+  return title.normalize("NFKC").trim().toLowerCase().replace(/\s+-\s+wikipedia$/, "").trim();
+}
+
 function filterRelevantSources(sources: OriginResearchSource[], intent: ResearchIntent): OriginResearchSource[] {
-  return sources
+  const matched = sources
     .filter((source) => sourceMatchesIntent(source, intent))
     .map((source) => ({ ...source, sourceAuthority: sourceAuthorityFor(source, intent) }));
+  // DR-P08 measure 2: the relevance screen above admits anything whose
+  // title/lead merely CONTAINS the subject term, so for
+  // 「夏目漱石の経歴」 the drama article 「夏目漱石の妻」 was adopted
+  // as S2 next to the subject's own article (production 2fbb00d7).
+  // When a source whose title IS the subject exists, it is the
+  // subject's own article: keep only exact-title sources (the first
+  // one becomes S1 after merging) and drop the "subject + another
+  // concept" titles. With no exact-title source, behaviour is exactly
+  // as before — the #1589/#1601 fixes that stopped the subject's own
+  // article from being dropped are untouched.
+  const entity = entityAttributeSubject(intent);
+  if (!entity) return matched;
+  const exact = matched.filter((source) => normalizedSourceTitle(source.title) === entity.subject);
+  return exact.length > 0 ? exact : matched;
 }
 
 async function searchWeb(intent: ResearchIntent, retrievedAt: string): Promise<OriginResearchResult> {
@@ -633,6 +668,89 @@ export async function retrieveResearchPages(sources: OriginResearchSource[]): Pr
   }));
 }
 
+/**
+ * DR-P08 (defect register §7, measure 1 — thicker evidence for the
+ * primary source): total bound for the expanded primary excerpt. The
+ * synthesis packet still compacts each source coverage-first into its
+ * own cap, and the synthesis validator judges numbers against the
+ * full source excerpt — so widening THIS excerpt is what lets a
+ * biography's chronology (years that sit far past the lead) be both
+ * seen by the synthesis and accepted by the validator. The
+ * validator's rules are unchanged.
+ */
+const ENTITY_PRIMARY_EXCERPT_MAX_CHARS = 6000;
+/** The lead portion kept ahead of the attribute section. */
+const ENTITY_PRIMARY_LEAD_CHARS = 900;
+/** Section headings that carry a biography's chronology when the asked attribute is a life-history noun. */
+const ENTITY_SECTION_SYNONYMS = ["生涯", "経歴", "来歴", "略歴", "生い立ち"] as const;
+
+/**
+ * Compose the expanded excerpt from a Wikipedia plain-text extract:
+ * the lead (before the first section heading), then the section whose
+ * heading matches the asked attribute (or a life-history synonym).
+ * Returns null when the extract has no usable section structure, so
+ * the caller keeps the existing excerpt.
+ */
+function composeEntityAttributeExcerpt(extract: string, attributes: readonly string[]): string | null {
+  const text = extract.replace(/\r/g, "").trim();
+  if (!text) return null;
+  const headingPattern = /^={2,}\s*(.+?)\s*={2,}\s*$/gm;
+  const headings: Array<{ title: string; start: number; bodyStart: number }> = [];
+  for (const match of text.matchAll(headingPattern)) {
+    headings.push({ title: match[1]!, start: match.index, bodyStart: match.index + match[0].length });
+  }
+  if (headings.length === 0) return null;
+  const lead = text.slice(0, headings[0]!.start).trim().slice(0, ENTITY_PRIMARY_LEAD_CHARS);
+  const wanted = [...attributes, ...ENTITY_SECTION_SYNONYMS];
+  const sectionIndex = headings.findIndex((heading) => wanted.some((term) => heading.title.includes(term)));
+  if (sectionIndex < 0) return null;
+  const section = headings[sectionIndex]!;
+  const bodyEnd = headings[sectionIndex + 1]?.start ?? text.length;
+  const body = text.slice(section.bodyStart, bodyEnd).replace(/^={2,}.*={2,}$/gm, " ").replace(/\s+/g, " ").trim();
+  if (!body) return null;
+  const composed = [lead, body].filter(Boolean).join("\n").slice(0, ENTITY_PRIMARY_EXCERPT_MAX_CHARS);
+  return composed.length > 0 ? composed : null;
+}
+
+type WikipediaExtractResponse = {
+  query?: { pages?: Array<{ extract?: string }> };
+};
+
+/**
+ * For an entity-attribute question, expand the exact-title
+ * encyclopedia source's excerpt with the article's own attribute
+ * section (fetched as a plain-text extract). Any failure — no exact
+ * source, no extract, no matching section, a section that adds
+ * nothing — leaves the sources untouched: this widens evidence, it
+ * never narrows or replaces it on a guess.
+ */
+async function expandEntityAttributePrimarySource(
+  sources: OriginResearchSource[],
+  intent: ResearchIntent,
+  origin: string,
+): Promise<OriginResearchSource[]> {
+  const entity = entityAttributeSubject(intent);
+  if (!entity) return sources;
+  const index = sources.findIndex(
+    (source) => source.sourceType === "encyclopedia" && normalizedSourceTitle(source.title) === entity.subject,
+  );
+  if (index < 0) return sources;
+  const source = sources[index]!;
+  try {
+    const apiUrl = `${origin}/w/api.php?action=query&prop=extracts&explaintext=1&format=json&formatversion=2&titles=${encodeURIComponent(source.title)}`;
+    const payload = JSON.parse(await secureFetch(apiUrl)) as WikipediaExtractResponse;
+    const extract = payload.query?.pages?.[0]?.extract;
+    if (!extract) return sources;
+    const expanded = composeEntityAttributeExcerpt(extract, entity.attributes);
+    if (!expanded || expanded.length <= source.excerpt.length) return sources;
+    const next = [...sources];
+    next[index] = { ...source, excerpt: expanded, evidenceLevel: "page-verified" as const };
+    return next;
+  } catch {
+    return sources;
+  }
+}
+
 export async function researchCurrentInformation(query: string, now = new Date()): Promise<OriginResearchResult> {
   const retrievedAt = now.toISOString();
   const intent = researchIntent(query);
@@ -706,9 +824,10 @@ export async function researchCurrentInformation(query: string, now = new Date()
     }
     const combined = mergeSources(webResult.sources, relevant);
     if (combined.length > 0 && distinctDomainCount(combined) >= intent.minimumDistinctDomains) {
+      const paged = await retrieveResearchPages(combined);
       return {
         ok: true,
-        sources: await retrieveResearchPages(combined),
+        sources: await expandEntityAttributePrimarySource(paged, intent, origin),
         fallback: webResult.failure,
         searchProvider: webResult.sources.length > 0 ? webResult.searchProvider : "Wikipedia",
       };
