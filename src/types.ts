@@ -1,3 +1,5 @@
+import type { AlterEgoPersonaId } from './services/alterEgoPersona';
+
 export interface TaskTemplate {
   id: string;
   name: string;
@@ -28,6 +30,7 @@ export interface Settings {
   personalizationEnabled?: boolean; // Personalization Stage 1 master toggle (§7.4): when false, memory extraction and reflection both stop
   alterEgoEnabled?: boolean; // Alter-ego mode 【ノリ】 (2026-11-27): when true, the chat persona switches to the owner's alter ego. Defaults OFF — the opposite default of personalization, because the owner turns this on deliberately.
   useCurrentLocationEnabled?: boolean; // Current location (2026-11-29): when true, a request that presumes the current location (nearby places, local weather, directions from here) may acquire the device position at that moment. Defaults OFF — the owner turns this on deliberately. The position is fetched only when used and is never stored.
+  alterEgoPersona?: AlterEgoPersonaId; // Selected alter-ego persona (2026-11-29): which character core the alter ego speaks with while the mode is on. Defaults to the owner-specified persona ('calm-capable') when unset.
   maxCostCap?: number; // Cost settings (Max cost cap per mission in USD)
   retryCount?: number; // Error Recovery: Retry count
   timeoutSeconds?: number; // Error Recovery: Timeout in seconds

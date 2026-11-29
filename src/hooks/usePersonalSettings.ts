@@ -1,5 +1,11 @@
 import { useState } from 'react';
 import type { Settings } from '../types';
+import {
+  DEFAULT_ALTER_EGO_PERSONA_ID,
+  isAlterEgoPersonaId,
+  resolveAlterEgoPersonaId,
+  type AlterEgoPersonaId,
+} from '../services/alterEgoPersona';
 import { SafeStorage } from '../utils';
 
 export const PERSONAL_SETTINGS_STORAGE_KEY = 'origin_personal_settings';
@@ -17,6 +23,7 @@ export const DEFAULT_PERSONAL_SETTINGS: Settings = Object.freeze({
   personalizationEnabled: true,
   alterEgoEnabled: false,
   useCurrentLocationEnabled: false,
+  alterEgoPersona: DEFAULT_ALTER_EGO_PERSONA_ID,
   maxCostCap: 0,
   retryCount: 0,
   timeoutSeconds: 45,
@@ -39,6 +46,10 @@ type StoredPersonalSettings = {
   // reason; an absent field means the default (OFF — location is
   // acquired only when the owner has deliberately turned this on).
   useCurrentLocationEnabled?: boolean;
+  // Selected alter-ego persona (2026-11-29). Optional for the same
+  // reason; an absent or unknown field resolves to the default
+  // persona (the owner-specified 'calm-capable').
+  alterEgoPersona?: AlterEgoPersonaId;
 };
 
 function isStoredPersonalSettings(value: unknown): value is StoredPersonalSettings {
@@ -49,7 +60,8 @@ function isStoredPersonalSettings(value: unknown): value is StoredPersonalSettin
     && (candidate.designTheme === undefined || candidate.designTheme === 'minimal' || candidate.designTheme === 'luxury' || candidate.designTheme === 'glass')
     && (candidate.personalizationEnabled === undefined || typeof candidate.personalizationEnabled === 'boolean')
     && (candidate.alterEgoEnabled === undefined || typeof candidate.alterEgoEnabled === 'boolean')
-    && (candidate.useCurrentLocationEnabled === undefined || typeof candidate.useCurrentLocationEnabled === 'boolean');
+    && (candidate.useCurrentLocationEnabled === undefined || typeof candidate.useCurrentLocationEnabled === 'boolean')
+    && (candidate.alterEgoPersona === undefined || isAlterEgoPersonaId(candidate.alterEgoPersona));
 }
 
 function toPersonalSettings(value: StoredPersonalSettings | null): Settings {
@@ -71,6 +83,7 @@ function toStoredPersonalSettings(nextSettings: Settings): StoredPersonalSetting
     personalizationEnabled: nextSettings.personalizationEnabled !== false,
     alterEgoEnabled: nextSettings.alterEgoEnabled === true,
     useCurrentLocationEnabled: nextSettings.useCurrentLocationEnabled === true,
+    alterEgoPersona: resolveAlterEgoPersonaId(nextSettings.alterEgoPersona),
   };
 }
 
@@ -113,6 +126,21 @@ export function readUseCurrentLocationEnabled(): boolean {
     isStoredPersonalSettings,
   );
   return stored?.useCurrentLocationEnabled === true;
+}
+
+/**
+ * Reads the selected alter-ego persona straight from the persisted
+ * settings, for non-React callers (the chat bridge sends the bare id
+ * next to the mode marker). An absent or unknown value resolves to
+ * the default persona — the owner-specified 'calm-capable' — matching
+ * the server-side resolution in the request store.
+ */
+export function readAlterEgoPersona(): AlterEgoPersonaId {
+  const stored = SafeStorage.get<StoredPersonalSettings>(
+    PERSONAL_SETTINGS_STORAGE_KEY,
+    isStoredPersonalSettings,
+  );
+  return resolveAlterEgoPersonaId(stored?.alterEgoPersona);
 }
 
 /**

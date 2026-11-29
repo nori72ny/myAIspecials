@@ -4,6 +4,7 @@ import {
   DEFAULT_PERSONAL_SETTINGS,
   PERSONAL_SETTINGS_STORAGE_KEY,
   readAlterEgoEnabled,
+  readAlterEgoPersona,
   readPersonalizationEnabled,
   readUseCurrentLocationEnabled,
   usePersonalSettings,
@@ -73,6 +74,7 @@ describe('usePersonalSettings', () => {
       personalizationEnabled: true,
       alterEgoEnabled: false,
       useCurrentLocationEnabled: false,
+      alterEgoPersona: 'calm-capable',
     });
   });
 
@@ -93,6 +95,7 @@ describe('usePersonalSettings', () => {
       personalizationEnabled: false,
       alterEgoEnabled: false,
       useCurrentLocationEnabled: false,
+      alterEgoPersona: 'calm-capable',
     });
   });
 
@@ -166,6 +169,7 @@ describe('usePersonalSettings', () => {
       personalizationEnabled: true,
       alterEgoEnabled: true,
       useCurrentLocationEnabled: false,
+      alterEgoPersona: 'calm-capable',
     });
     expect(readAlterEgoEnabled()).toBe(true);
 
@@ -198,5 +202,31 @@ describe('usePersonalSettings', () => {
     expect(readUseCurrentLocationEnabled()).toBe(false);
     localStorage.setItem(PERSONAL_SETTINGS_STORAGE_KEY, JSON.stringify({ language: 'ja', selectedTheme: 'light', useCurrentLocationEnabled: 'yes' }));
     expect(readUseCurrentLocationEnabled()).toBe(false);
+  });
+
+  it('defaults the alter-ego persona to the owner-specified one and persists the selection', () => {
+    const { result } = renderHook(() => usePersonalSettings());
+
+    // Nothing stored: the owner's specified persona is the default —
+    // in the hook state and in the non-React reader the bridge uses.
+    expect(result.current.settings.alterEgoPersona).toBe('calm-capable');
+    expect(readAlterEgoPersona()).toBe('calm-capable');
+
+    act(() => {
+      result.current.updateSettings({ ...result.current.settings, alterEgoPersona: 'standard' });
+    });
+
+    expect(result.current.settings.alterEgoPersona).toBe('standard');
+    expect(JSON.parse(localStorage.getItem(PERSONAL_SETTINGS_STORAGE_KEY) ?? '{}')).toMatchObject({
+      alterEgoPersona: 'standard',
+    });
+    expect(readAlterEgoPersona()).toBe('standard');
+
+    // A stored shape written before the selection existed, and an
+    // unknown stored id, both resolve to the default persona.
+    localStorage.setItem(PERSONAL_SETTINGS_STORAGE_KEY, JSON.stringify({ language: 'ja', selectedTheme: 'light', alterEgoEnabled: true }));
+    expect(readAlterEgoPersona()).toBe('calm-capable');
+    localStorage.setItem(PERSONAL_SETTINGS_STORAGE_KEY, JSON.stringify({ language: 'ja', selectedTheme: 'light', alterEgoPersona: 'bogus' }));
+    expect(readAlterEgoPersona()).toBe('calm-capable');
   });
 });

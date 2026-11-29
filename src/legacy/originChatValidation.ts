@@ -28,6 +28,14 @@ export interface OriginChatBody {
    * server-side and is appended by the answer quality policy.
    */
   alterEgoMode?: unknown;
+  /**
+   * Selected alter-ego persona id (2026-11-29): a bare id only
+   * ('standard' | 'calm-capable'), sent next to the mode marker when
+   * the owner has the mode on. The persona texts themselves live in
+   * code server-side; an absent or unknown id resolves to the
+   * default persona in the request store.
+   */
+  alterEgoPersona?: unknown;
   executionPolicy?: { maxEstimatedCostUsd?: unknown; timeoutMs?: unknown };
   /**
    * Explicit client marker (P1 countermeasure 2): this send is a
@@ -205,7 +213,7 @@ export function screenConversationForSend(messages: OriginChatMessage[]): Origin
 
 export function originClientPolicy(body: OriginChatBody): Partial<OriginExecutionPolicy> | undefined {
   enterActiveContext(body.activeContext);
-  enterAlterEgoMode(body.alterEgoMode);
+  enterAlterEgoMode(body.alterEgoMode, body.alterEgoPersona);
   const input = body.executionPolicy;
   if (!input) return undefined;
   const policy: Partial<OriginExecutionPolicy> = {};
