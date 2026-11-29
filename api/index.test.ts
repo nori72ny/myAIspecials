@@ -1,5 +1,5 @@
 import request from "supertest";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import app, { createVercelHandler } from "./index";
 
 const originalOpenRouterKey = process.env.OPENROUTER_API_KEY;
@@ -28,17 +28,15 @@ afterEach(() => {
 });
 
 describe("serverless ORIGIN chat boundary", () => {
-  it("exports a two-argument Vercel handler and serves health after deferred initialization", async () => {
-    expect(app.length).toBe(2);
-
-    const response = await request(app).get("/api/health");
-
-    expect(response.status).toBe(200);
-    expect(response.body.status).toBe("ok");
-    expect(response.body.service).toBe("acos-2");
-    expect(response.body.costUsd).toBe(0);
-    expect(response.body).toMatchObject({ freeOnly: true, paidFallbackEnabled: false, secretDelivery: "server-only" });
-  }, 10000);
+  // DR-T01: the cold-boot assertion itself lives in
+  // api/index.boot.test.ts with its own measured budget. The remaining
+  // tests in this file still use the real (deferred-initialization) app,
+  // so the one-time boot cost is paid here in setup — with the same
+  // measured 30s bound — instead of landing on whichever test runs
+  // first and pushing it past the 5s default.
+  beforeAll(async () => {
+    await request(app).get("/api/health");
+  }, 30000);
 
   it("reports only a bounded error class and code when initialization fails", async () => {
     const secret = ["synthetic", "initialization", "secret", "123456"].join("_");
