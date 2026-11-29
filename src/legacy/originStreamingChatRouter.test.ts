@@ -86,6 +86,35 @@ describe("createOriginStreamingChatRouter", () => {
     expect(JSON.stringify(seenMessages)).not.toContain("sample.co.jp");
   });
 
+  it("delegates plain date / weekday questions to the non-streaming router's deterministic date branch (Q11-01)", async () => {
+    // Regression pin for the 2026-11-29 production failure: the
+    // arithmetic shapes delegated, but 「今日は何曜日？」 did not, so
+    // the streamed model answered it from the runtime's UTC date
+    // (Saturday Nov 28) while JST was already Sunday Nov 29. Every
+    // enumerated date shape must delegate; the deterministic branch
+    // downstream answers from the shared Asia/Tokyo civil date.
+    const streamExecute = vi.fn(async (_providerRequest, handlers) => {
+      handlers.onDelta("回答");
+      return result("回答");
+    }) as unknown as OriginProviderStreamExecutor;
+    const app = appWith(streamExecute);
+    for (const content of [
+      "今日は何曜日ですか？",
+      "今日は何月何日ですか？",
+      "明日は何曜日ですか？",
+      "2026年12月25日は何曜日ですか？",
+      "What day of the week is it today?",
+    ]) {
+      const response = await request(app)
+        .post("/api/chat")
+        .set("Accept", "text/event-stream")
+        .send({ messages: [{ role: "user", content }] });
+      expect(response.status, content).toBe(418);
+      expect(response.body, content).toEqual({ delegated: true });
+    }
+    expect(streamExecute).not.toHaveBeenCalled();
+  });
+
   it("delegates a blocked screen to the non-streaming router instead of streaming (S-1b)", async () => {
     const streamExecute = vi.fn(async (_providerRequest, handlers) => {
       handlers.onDelta("回答");

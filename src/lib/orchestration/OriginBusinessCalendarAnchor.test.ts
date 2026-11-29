@@ -78,6 +78,13 @@ describe("OriginBusinessCalendarAnchor computation", () => {
     expect(computeOriginBusinessCalendarAnchor(new Date("2026-11-16T15:00:00Z")).baseDate).toBe("2026-11-17");
     expect(computeOriginBusinessCalendarAnchor(new Date("2026-11-16T15:30:00Z")).weekdayJa).toBe("火");
   });
+
+  it("Q11-01 regression pin: the production instant 2026-11-28T16:30Z anchors on Sunday Nov 29 (JST), not Saturday Nov 28 (UTC)", () => {
+    const anchor = computeOriginBusinessCalendarAnchor(new Date("2026-11-28T16:30:00Z"));
+    expect(anchor.baseDate).toBe("2026-11-29");
+    expect(anchor.baseDateJa).toBe("2026年11月29日");
+    expect(anchor.weekdayJa).toBe("日");
+  });
 });
 
 describe("OriginBusinessCalendarAnchor formatting", () => {
