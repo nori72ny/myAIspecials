@@ -77,6 +77,18 @@ const PERSON_ATTRIBUTE_NOUNS = ["経歴", "プロフィール", "学歴", "職�
 const COMPANY_ATTRIBUTE_NOUNS = ["概要", "沿革", "事業内容", "設立", "歴史"] as const;
 
 /**
+ * The attribute nouns above, shared with the research relevance
+ * filter (legacy/originResearchSource.ts): in an attribute question
+ * the noun names the ASPECT asked about ("Xの経歴"), not a topic
+ * that must co-occur in a source's title or lead — a biography
+ * article's lead almost never contains the word 経歴 itself.
+ */
+export const ORIGIN_ENTITY_ATTRIBUTE_NOUNS: ReadonlySet<string> = new Set([
+  ...PERSON_ATTRIBUTE_NOUNS,
+  ...COMPANY_ATTRIBUTE_NOUNS,
+]);
+
+/**
  * Substrings that disqualify a candidate outright: pronouns and
  * demonstratives (the entity is the user, the owner, or someone in
  * the conversation — never a gate target), fiction markers (a
