@@ -177,7 +177,14 @@ const EN_MODE_WORDS: Record<string, OriginTravelMode> = {
 };
 
 function parseEnglishDirections(message: string): OriginDirectionsQuestion | null {
-  const text = message.trim().replace(/[?.!\s]+$/, "");
+  const trimmedMessage = message.trim();
+  let textEnd = trimmedMessage.length;
+  while (textEnd > 0) {
+    const last = trimmedMessage[textEnd - 1];
+    if (last !== "?" && last !== "." && last !== "!") break;
+    textEnd -= 1;
+  }
+  const text = trimmedMessage.slice(0, textEnd);
   if (text.length === 0 || text.length > 120) return null;
   let match = text.match(
     /^(?:directions|how to get|how do i get) from (.+?) to (.+?)(?: by (car|train|foot|walking|bike|bicycle|plane|flight))?$/i,
