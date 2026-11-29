@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
-import { isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
+import { getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { voiceConversationTurnSuffix } from "../voice/voiceConversationTurn.js";
 import { DEFAULT_ORIGIN_CONTEXT_POLICY, minimizeOriginContext, type OriginContextPolicy } from "../lib/orchestration/OriginContextPolicy.js";
 import { buildOriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
@@ -337,7 +337,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         messages: contextResult.window.messages,
         systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix,
         cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix,
-        groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { forDeck: deckRequested, alterEgo: isAlterEgoMode() }) + premiseGuardBlockSuffix + deckGroqSuffix + voiceTurnSuffix,
+        groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { forDeck: deckRequested, alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + deckGroqSuffix + voiceTurnSuffix,
         // Progressive display for responses that need no verification: the
         // upstream executor forwards each fragment as it is generated (after
         // that fragment's own routing/billing checks), so the first characters

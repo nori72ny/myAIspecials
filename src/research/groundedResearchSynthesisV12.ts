@@ -11,7 +11,7 @@ import {
   type QuoteFirstRegistry,
   type QuoteFirstVerifiedQuote,
 } from "./groundedResearchQuoteFirst.js";
-import { isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
+import { getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { buildAlterEgoResearchStyleSuffix } from "../services/alterEgoPersona.js";
 
 export type GroundedResearchSynthesisValidationCode =
@@ -307,8 +307,12 @@ export function buildGroundedResearchSynthesisInstruction(
   // synthesis stage, as a style suffix at the very end — the section
   // structure and citation discipline above stay exactly as specified.
   // With the mode off the return value is byte-identical to before.
+  // Persona selection (2026-11-29): the suffix is built for the
+  // persona selected for this request, so the calm-capable character
+  // colors the synthesis' attitude as well — still style only, never
+  // the persona's grounding discipline.
   return isAlterEgoMode()
-    ? `${withContract}\n${buildAlterEgoResearchStyleSuffix(language)}`
+    ? `${withContract}\n${buildAlterEgoResearchStyleSuffix(language, getAlterEgoPersonaId())}`
     : withContract;
 }
 

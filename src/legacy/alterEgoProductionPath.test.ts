@@ -100,12 +100,64 @@ describe("alter-ego mode through the production streaming chat path", () => {
   });
 });
 
+describe("selected persona through the production streaming chat path (2026-11-29)", () => {
+  // The character core of the owner-specified persona, in the owner's
+  // own words — the text that must reach every route's instruction
+  // while that persona is selected.
+  const OWNER_CHARACTER = "冷静・有能で、プライドがある";
+
+  it("defaults to the owner-specified persona when the request carries no selection", async () => {
+    const seen = await captureProviderRequest({ ...casualMessage, alterEgoMode: true });
+    expect(seen.systemInstruction).toContain(OWNER_CHARACTER);
+    expect(seen.cloudflareSystemInstruction).toContain(OWNER_CHARACTER);
+    expect(seen.groqSystemInstruction).toContain(OWNER_CHARACTER);
+  });
+
+  it("carries the owner-specified persona into every route instruction when selected", async () => {
+    const seen = await captureProviderRequest({ ...casualMessage, alterEgoMode: true, alterEgoPersona: "calm-capable" });
+    expect(seen.systemInstruction).toContain(OWNER_CHARACTER);
+    // Route 2 (Cloudflare): the persona rides the full instruction —
+    // this also pins that the persona's character line is NOT dropped
+    // by the route-2 compression's redundant-line filter.
+    expect(seen.cloudflareSystemInstruction).toContain(OWNER_CHARACTER);
+    expect(seen.groqSystemInstruction).toContain(OWNER_CHARACTER);
+  });
+
+  it("carries the standard persona — and not the owner-specified character — when standard is selected", async () => {
+    const seen = await captureProviderRequest({ ...casualMessage, alterEgoMode: true, alterEgoPersona: "standard" });
+    expect(seen.systemInstruction).toContain(PERSONA_MARKER);
+    expect(seen.systemInstruction).not.toContain(OWNER_CHARACTER);
+    expect(seen.cloudflareSystemInstruction).toContain(PERSONA_MARKER);
+    expect(seen.cloudflareSystemInstruction).not.toContain(OWNER_CHARACTER);
+    expect(seen.groqSystemInstruction).toContain("Loyal but never subservient");
+    expect(seen.groqSystemInstruction).not.toContain(OWNER_CHARACTER);
+  });
+
+  it("keeps every route instruction persona-free while the mode is off, even with a selection present", async () => {
+    const seen = await captureProviderRequest({ ...casualMessage, alterEgoPersona: "calm-capable" });
+    expect(seen.systemInstruction).not.toContain(PERSONA_MARKER);
+    expect(seen.cloudflareSystemInstruction).not.toContain(PERSONA_MARKER);
+    expect(seen.groqSystemInstruction).not.toContain(PERSONA_MARKER);
+    expect(seen.systemInstruction).not.toContain(OWNER_CHARACTER);
+  });
+});
+
 describe("route-3 instruction contract for alter-ego mode (diagnosis §8)", () => {
   it("carries the compact persona within the 6,700-character cap, without the polite-register default", () => {
     const on = originGroqRouteSystemInstruction(undefined, { alterEgo: true });
     expect(on).toContain(PERSONA_MARKER);
     expect(on.length).toBeLessThanOrEqual(6_700);
     expect(on).not.toContain("use the polite desu/masu register by default");
+  });
+
+  it("keeps both persona variants within the cap and switches the character core", () => {
+    const calm = originGroqRouteSystemInstruction(undefined, { alterEgo: true, alterEgoPersona: "calm-capable" });
+    expect(calm).toContain("冷静・有能で、プライドがある");
+    expect(calm.length).toBeLessThanOrEqual(6_700);
+    const standard = originGroqRouteSystemInstruction(undefined, { alterEgo: true, alterEgoPersona: "standard" });
+    expect(standard).toContain("Loyal but never subservient");
+    expect(standard).not.toContain("冷静・有能で、プライドがある");
+    expect(standard.length).toBeLessThanOrEqual(6_700);
   });
 
   it("is byte-identical to the pre-fix output while the mode is off", () => {
@@ -121,5 +173,15 @@ describe("alter-ego mode on the grounded-research synthesis path", () => {
   it("carries the persona into the research synthesis instruction while the mode is on", () => {
     const instruction = withAlterEgoMode(true, () => buildGroundedResearchSynthesisInstruction("ja", []));
     expect(instruction).toContain(PERSONA_MARKER);
+  });
+
+  it("carries the selected persona's character into the synthesis style suffix", () => {
+    const calm = withAlterEgoMode(true, () => buildGroundedResearchSynthesisInstruction("ja", []), "calm-capable");
+    expect(calm).toContain("冷静・有能で、プライドがある");
+    const standard = withAlterEgoMode(true, () => buildGroundedResearchSynthesisInstruction("ja", []), "standard");
+    expect(standard).toContain(PERSONA_MARKER);
+    expect(standard).not.toContain("冷静・有能で、プライドがある");
+    const off = withAlterEgoMode(false, () => buildGroundedResearchSynthesisInstruction("ja", []), "calm-capable");
+    expect(off).not.toContain(PERSONA_MARKER);
   });
 });

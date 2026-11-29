@@ -745,3 +745,37 @@ describe('PersonalizationSettings alter-ego note', () => {
     expect(screen.queryByText('オフの間は、いつものオリンのままです。')).toBeNull();
   });
 });
+
+describe('PersonalizationSettings alter-ego persona selector', () => {
+  it('shows no persona selector while alter-ego mode is off', async () => {
+    const { PersonalizationSettings } = await loadModules();
+    renderSection(PersonalizationSettings);
+    expect(screen.queryByText('分身の人格')).toBeNull();
+    expect(screen.queryByTestId('alter-ego-persona-calm-capable')).toBeNull();
+  });
+
+  it('offers the two personas while on, with the owner-specified one selected by default', async () => {
+    const { PersonalizationSettings } = await loadModules();
+    renderSection(PersonalizationSettings, { alterEgoEnabled: true });
+    expect(screen.getByText('分身の人格')).toBeTruthy();
+    const calm = screen.getByTestId('alter-ego-persona-calm-capable');
+    const standard = screen.getByTestId('alter-ego-persona-standard');
+    expect(calm.textContent).toContain('冷静・有能（指定の人格）');
+    expect(standard.textContent).toContain('標準');
+    expect(calm.getAttribute('aria-checked')).toBe('true');
+    expect(standard.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('reports the selection change and reflects the selected persona', async () => {
+    const { PersonalizationSettings } = await loadModules();
+    const onChangeAlterEgoPersona = vi.fn();
+    renderSection(PersonalizationSettings, {
+      alterEgoEnabled: true,
+      alterEgoPersona: 'standard',
+      onChangeAlterEgoPersona,
+    });
+    expect(screen.getByTestId('alter-ego-persona-standard').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByTestId('alter-ego-persona-calm-capable'));
+    expect(onChangeAlterEgoPersona).toHaveBeenCalledWith('calm-capable');
+  });
+});

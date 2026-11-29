@@ -219,6 +219,10 @@ type Translation = {
     alterEgoHeading: string;
     alterEgoDescription: string;
     alterEgoToggleLabel: string;
+    alterEgoPersonaLabel: string;
+    alterEgoPersonaNote: string;
+    alterEgoPersonaCalmCapable: string;
+    alterEgoPersonaStandard: string;
     alterEgoOffNote: string;
     alterEgoOnNote: string;
     alterEgoNeedsPersonalization: string;
@@ -469,6 +473,10 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       alterEgoHeading: '分身モード（オリンの性格）',
       alterEgoDescription: 'オンにすると、オリンそのままの姿で、性格だけがあなたの分身【ノリ】に切り替わります。一人称は「僕」、あなたにはタメ口で、結論から率直に話す相棒になります。答えられる内容の範囲は変わりません。',
       alterEgoToggleLabel: 'オリンの性格を分身【ノリ】に切り替える',
+      alterEgoPersonaLabel: '分身の人格',
+      alterEgoPersonaNote: '分身モードのときに、オリンがどの性格で話すかを選べます。',
+      alterEgoPersonaCalmCapable: '冷静・有能（指定の人格）',
+      alterEgoPersonaStandard: '標準',
       alterEgoOffNote: 'オフの間は、いつものオリンのままです。',
       alterEgoOnNote: '分身モードがオンです。ノリとしてふるまっています。',
       alterEgoNeedsPersonalization: '分身モードは「覚えている内容を、回答に活かす」がオンのときに働きます。',
@@ -717,6 +725,10 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       alterEgoHeading: "Alter-ego mode (Orin's personality)",
       alterEgoDescription: 'When on, Orin stays Orin — only the personality switches to your alter ego. It speaks as "boku", casually with you, conclusion first and frank: a companion version of Orin. What it can answer does not change.',
       alterEgoToggleLabel: "Switch Orin's personality to my alter ego",
+      alterEgoPersonaLabel: 'Alter-ego persona',
+      alterEgoPersonaNote: 'Choose which personality Orin speaks with while alter-ego mode is on.',
+      alterEgoPersonaCalmCapable: 'Calm & capable (your specified persona)',
+      alterEgoPersonaStandard: 'Standard',
       alterEgoOffNote: 'While off, Orin is exactly as always.',
       alterEgoOnNote: 'Alter-ego mode is on. Orin is acting as Nori.',
       alterEgoNeedsPersonalization: 'Alter-ego mode works while "use what ORIGIN remembers in answers" is on.',

@@ -3,7 +3,7 @@ import type { OriginRequestIntent } from "./OriginRequestIntent.js";
 import { buildActiveContextInstruction } from "../../services/activeContextGraph.js";
 import { buildAlterEgoInstruction, buildAlterEgoRegisterReminder } from "../../services/alterEgoPersona.js";
 import { getActiveContext } from "./activeContextRequestStore.js";
-import { isAlterEgoMode } from "./alterEgoRequestStore.js";
+import { getAlterEgoPersonaId, isAlterEgoMode } from "./alterEgoRequestStore.js";
 import {
   buildOriginBusinessPlanningInstruction,
   resolveOriginBusinessPlanning,
@@ -117,7 +117,7 @@ export function originAnswerQualityInstructionWithActiveContext(
   // the mode off, nothing is appended and the output below is exactly
   // what it was before the mode existed.
   const alterEgoOn = isAlterEgoMode();
-  const alterEgoInstruction = alterEgoOn ? buildAlterEgoInstruction() : "";
+  const alterEgoInstruction = alterEgoOn ? buildAlterEgoInstruction(getAlterEgoPersonaId()) : "";
   // Alter-ego strengthening (owner report 2026-11-28): the assembly
   // order above is base → persona → records, so when records exist
   // the records' own speaking-style text lands AFTER the persona and

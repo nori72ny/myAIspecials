@@ -1,5 +1,5 @@
 import { generateProposalsForPrompt, resolveActiveContextUserId, retrieveRelevantContext } from "./activeContextGraph.js";
-import { readAlterEgoEnabled, readPersonalizationEnabled, readPersonalLanguage } from "../hooks/usePersonalSettings";
+import { readAlterEgoEnabled, readAlterEgoPersona, readPersonalizationEnabled, readPersonalLanguage } from "../hooks/usePersonalSettings";
 
 const installedKey = "__originActiveContextChatBridgeInstalled";
 
@@ -69,7 +69,10 @@ export function installActiveContextChatBridge(): void {
     // so the alter ego can never attach anything either. When on, the
     // assembled context gains the alter-ego profile section and the
     // request gains a boolean marker (no personal data) that lets the
-    // server append the persona instruction held in code.
+    // server append the persona instruction held in code. Persona
+    // selection (2026-11-29): the request also gains the bare id of
+    // the persona selected in settings, so the server appends THAT
+    // persona's instruction on every route.
     const alterEgo = readAlterEgoEnabled();
 
     let activeContext = "";
@@ -100,7 +103,7 @@ export function installActiveContextChatBridge(): void {
       body: JSON.stringify({
         ...body,
         activeContext,
-        ...(alterEgo ? { alterEgoMode: true } : {}),
+        ...(alterEgo ? { alterEgoMode: true, alterEgoPersona: readAlterEgoPersona() } : {}),
       }),
     };
     return originalFetch(input, nextInit);
