@@ -653,11 +653,12 @@ export async function researchCurrentInformation(query: string, now = new Date()
 
   const language = languageForQuery(query);
   const origin = WIKI_ORIGINS[language];
-  const searchUrl = `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(query)}&limit=3`;
-  try {
+
+  const fetchWikipediaSources = async (searchText: string): Promise<OriginResearchSource[]> => {
+    const searchUrl = `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(searchText)}&limit=3`;
     const searchPayload = JSON.parse(await secureFetch(searchUrl)) as WikipediaSearchResponse;
     const pages = Array.isArray(searchPayload.pages) ? searchPayload.pages.slice(0, 3) : [];
-    const sources: OriginResearchSource[] = [];
+    const found: OriginResearchSource[] = [];
     for (const page of pages) {
       const key = typeof page.key === "string" ? page.key : "";
       const title = typeof page.title === "string" ? page.title : key;
@@ -670,14 +671,39 @@ export async function researchCurrentInformation(query: string, now = new Date()
           : `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
         const excerpt = cleanExcerpt(page.excerpt) || cleanExcerpt(page.description);
         if (!excerpt) continue;
-        sources.push({ title, url, excerpt, revisionTimestamp: metadata.latest?.timestamp, sourceType: "encyclopedia", sourceAuthority: "secondary-reference", domain: new URL(url).hostname, rank: sources.length + 1, evidenceLevel: "snippet", retrievedAt, freshness: freshnessOf(metadata.latest?.timestamp, retrievedAt) });
+        found.push({ title, url, excerpt, revisionTimestamp: metadata.latest?.timestamp, sourceType: "encyclopedia", sourceAuthority: "secondary-reference", domain: new URL(url).hostname, rank: found.length + 1, evidenceLevel: "snippet", retrievedAt, freshness: freshnessOf(metadata.latest?.timestamp, retrievedAt) });
       } catch {
         const excerpt = cleanExcerpt(page.excerpt) || cleanExcerpt(page.description);
-        if (excerpt) sources.push({ title, url: `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`, excerpt, sourceType: "encyclopedia", sourceAuthority: "secondary-reference", domain: new URL(origin).hostname, rank: sources.length + 1, evidenceLevel: "snippet", retrievedAt, freshness: "unknown" });
+        if (excerpt) found.push({ title, url: `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`, excerpt, sourceType: "encyclopedia", sourceAuthority: "secondary-reference", domain: new URL(origin).hostname, rank: found.length + 1, evidenceLevel: "snippet", retrievedAt, freshness: "unknown" });
       }
     }
+    return found;
+  };
 
-    const relevant = filterRelevantSources(sources, intent);
+  try {
+    let sources = await fetchWikipediaSources(query);
+    let relevant = filterRelevantSources(sources, intent);
+    if (relevant.length === 0) {
+      // Full-text search with the raw sentence buries the subject's
+      // own article: for 「夏目漱石の経歴を教えてください」 the live
+      // top-3 was 三四郎 / 安倍能成 / 故事 — the article itself never
+      // arrived, so the (already aspect-aware) relevance filter had
+      // nothing to keep and a gate-confirmed biography abstained
+      // (production, 2026-11-29, after the attribute-noun fix).
+      // Retry once with the primary subject term, which ranks the
+      // subject's article first; the same relevance filter still
+      // validates whatever comes back.
+      const subject = intent.terms[0];
+      if (subject && subject !== query) {
+        const retrySources = await fetchWikipediaSources(subject).catch(
+          () => [] as OriginResearchSource[],
+        );
+        if (retrySources.length > 0) {
+          sources = mergeSources(sources, retrySources);
+          relevant = filterRelevantSources(sources, intent);
+        }
+      }
+    }
     const combined = mergeSources(webResult.sources, relevant);
     if (combined.length > 0 && distinctDomainCount(combined) >= intent.minimumDistinctDomains) {
       return {
