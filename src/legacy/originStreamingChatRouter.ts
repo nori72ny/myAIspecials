@@ -88,6 +88,7 @@ import {
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicDateQuestion } from "../search/originDeterministicDateAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
+import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "../search/originStableFacts.js";
 import { buildOriginDirectionsAnswer, parseOriginDirectionsQuestion } from "../location/originDirections.js";
 import { detectOriginEntityAttributeQuestion, resolveOriginEntityGateMode } from "../search/originEntityGate.js";
 
@@ -182,6 +183,14 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // stream serves SSE requests), never by this router's model —
       // the same delegation discipline as the research route.
       || (parseOriginDeterministicDateArithmeticQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
+      // Stable-fact questions (consumption tax rate, BOJ policy
+      // rate) delegate to the non-streaming router's table branch
+      // when the rollout switch is ON — the streamed model path
+      // must not re-decide a value the bundled table owns. In
+      // shadow / off this router's routing is unchanged.
+      || (resolveOriginStableFactTableMode(env) === "on"
+        && resolveOriginStableFactAnswer(lastUserMessage, now()).status === "hit"
+        && !refinementOfPreviousAnswer)
       // Deterministic directions links (location phase 1,
       // 2026-11-29) delegate to the non-streaming router, whose
       // directions branch answers with the Google Maps / Flights
