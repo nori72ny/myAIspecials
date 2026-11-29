@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
+import { rateLimit, type AugmentedRequest } from "express-rate-limit";
 import { createOriginAnswerEnvelope, type OriginAnswerEnvelope, type OriginAnswerEvidenceItem, type OriginAnswerRichOutput, type OriginAnswerVerificationStatus } from "../lib/orchestration/OriginAnswerEnvelope.js";
 import { extractProvidedOriginEvidence } from "../lib/orchestration/OriginAnswerEvidence.js";
 import { enterAlterEgoMode, getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
@@ -298,7 +299,37 @@ function answerEnvelope(content: string, language: "ja" | "en", verificationStat
 
 export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
   const router = Router(); const env = options.env ?? process.env; const now = options.now ?? Date.now; const catalogNow = options.catalogNow ?? Date.now; const contextPolicy = options.contextPolicy ?? DEFAULT_ORIGIN_CONTEXT_POLICY; const createRequestId = options.createRequestId ?? (() => `origin-${now()}-${randomUUID()}`); const execute = options.execute ?? ((request: OriginProviderExecutionRequest) => executeOriginProviderWithFailover(request, env)); const searchGroundingDeps: OriginSearchGroundingDeps = { env, ...(options.searchGrounding ?? {}) }; const research = options.research ?? createDefaultOriginResearchExecutor(searchGroundingDeps, (query: string) => researchCurrentInformation(query)); const researchSynthesis = options.researchSynthesis === null ? null : options.researchSynthesis ?? (options.execute ? execute : (request: OriginProviderExecutionRequest) => executeOriginSynthesisWithFailover(request, env));
-  router.post("/api/chat", async (req, res) => {
+  // Outer guard: express-rate-limit, the standard library that static
+  // analysis (CodeQL js/missing-rate-limiting) recognizes as rate limiting.
+  // It enforces the sustained ceiling of 60 requests per minute per IP —
+  // the same ceiling as the agent router's outer guard and as the sustained
+  // rate of the app-level limiter mounted on this path in createOriginApp
+  // (burst 8, sustained 60/min, concurrency 2), which stays the binding
+  // constraint in the composed app — and answers with the same 429 contract
+  // (CHAT_RATE_LIMITED + Retry-After).
+  const chatRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      const resetTime = (req as AugmentedRequest).rateLimit?.resetTime;
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(((resetTime?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1_000),
+      );
+      res.setHeader("Retry-After", String(retryAfterSeconds));
+      res.status(429).json({
+        code: "CHAT_RATE_LIMITED",
+        message: "短時間の依頼が集中しています。少し待ってから再度お試しください。",
+        retryable: true,
+        requestId: `origin-${randomUUID()}`,
+        retryAfterSeconds,
+        retryAfterMs: retryAfterSeconds * 1_000,
+      });
+    },
+  });
+  router.post("/api/chat", chatRateLimitGuard, async (req, res) => {
     const wantsStreaming = String(req.headers.accept ?? "").toLowerCase().includes("text/event-stream");
     // Phased streaming (origin-phased-sse-v1): when the client asked for an
     // event stream, the grounded-research branch below reports its progress
