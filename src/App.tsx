@@ -1953,6 +1953,9 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   const rasterHydratingIds = useRef(new Set<string>());
   const rasterSessionBlobs = useRef(new Map<string, Blob>());
   const pendingImageRequestRef = useRef<PendingImageRequest | null>(null);
+  // DR-P12 (Q16-03): the draft the latest failure restored into the
+  // composer, so an unchanged re-send can reuse the failed turn.
+  const restoredFailureDraftRef = useRef<string | null>(null);
   const observedResetSignal = useRef(resetSignal);
   const observedImagePanelSignal = useRef(imagePanelSignal);
   const messages = controlledMessages ?? uncontrolledMessages;
@@ -2231,7 +2234,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   }, []);
   const updateMessages = (updater: (current: ConversationMessage[]) => ConversationMessage[]) => { const next = updater(messagesRef.current); messagesRef.current = next; setUncontrolledMessages(next); onMessagesChange?.(next); return next; };
   const updateArtifacts = (updater: (current: ArtifactBlock[]) => ArtifactBlock[]) => { const next = updater([...artifacts]); setUncontrolledArtifacts(next); onArtifactsChange?.(next); return next; };
-  const resetConversation = () => { onArchiveSession?.(messagesRef.current); voiceSpeech.stop(); cancelAnswerReplay(); abortRef.current?.abort(); abortRef.current = null; pendingImageRequestRef.current = null; rasterSessionBlobs.current.clear(); setIsImageGenerationPanelOpen(false); setMotionImage(null); setExpandedImage(null); setImageEditTarget(null); setResearchMode(false); setResearchRun(null); setResearchReader(null); setIsLoading(false); setInputText(''); setAttachments([]); setAttachmentError(''); setIsSafeWaiting(false); setFailedChatRequest(null); setActiveArtifact(null); setIsWorkspaceOpen(false); setImagePhase(null); setWorkSheetOpen(false); setLastCompletedWork(null); updateMessages(() => []); };
+  const resetConversation = () => { onArchiveSession?.(messagesRef.current); voiceSpeech.stop(); cancelAnswerReplay(); abortRef.current?.abort(); abortRef.current = null; pendingImageRequestRef.current = null; restoredFailureDraftRef.current = null; rasterSessionBlobs.current.clear(); setIsImageGenerationPanelOpen(false); setMotionImage(null); setExpandedImage(null); setImageEditTarget(null); setResearchMode(false); setResearchRun(null); setResearchReader(null); setIsLoading(false); setInputText(''); setAttachments([]); setAttachmentError(''); setIsSafeWaiting(false); setFailedChatRequest(null); setActiveArtifact(null); setIsWorkspaceOpen(false); setImagePhase(null); setWorkSheetOpen(false); setLastCompletedWork(null); updateMessages(() => []); };
   useEffect(() => { if (observedResetSignal.current === resetSignal) return; observedResetSignal.current = resetSignal; resetConversation(); }, [resetSignal]);
   // サイドバーの画像項目（シェル側）からの「開く」要求は、resetSignal と
   // 同じ「信号を変えて反応させる」型で受ける（デザイン是正バッチ6、
@@ -2438,9 +2441,25 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     // 同じ質問を送り直す。既存の user 発言をそのまま使い、会話には
     // 新しい回答だけが追加される。既存の発言が見つからなければ
     // 通常どおり追加する（fail-safe）。
+    // DR-P12 (Q16-03): re-sending the draft a failure restored into
+    // the composer is the same retry — when the text is unchanged and
+    // the failed turn is still the tail of the history, reuse that
+    // turn instead of adding a second copy. An edited draft (text
+    // differs) is a new utterance and is added normally.
+    const restoredDraft = restoredFailureDraftRef.current;
+    const reuseFailedRestoredTurn = !reuseExistingUserTurn
+      && restoredDraft !== null
+      && restoredDraft === text
+      && sendAttachments.length === 0
+      && messagesRef.current.at(-1)?.role === 'user'
+      && messagesRef.current.at(-1)?.content === text.trim();
+    if (restoredDraft !== null && !reuseFailedRestoredTurn) restoredFailureDraftRef.current = null;
     const existingUserMessage = reuseExistingUserTurn
       ? [...messagesRef.current].reverse().find((message) => message.role === 'user')
-      : undefined;
+      : reuseFailedRestoredTurn
+        ? messagesRef.current.at(-1)
+        : undefined;
+    if (reuseFailedRestoredTurn) restoredFailureDraftRef.current = null;
     const userMessage: ConversationMessage = existingUserMessage ?? { id: nextMessageId('u'), role: 'user', content: `${displayText}${attachmentMessage}`.trim(), ...(displayContent ? { displayContent } : {}), ...(refinementOfPreviousAnswer ? { requestKind: 'refinement' as const } : {}) };
     const conversation = existingUserMessage
       ? messagesRef.current
@@ -2461,7 +2480,16 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     const appendFailure = (content: string) => {
       setAttachmentError(content);
       setIsSafeWaiting(true);
-      if (failureRestoreDraft) restoreComposerDraft(failureRestoreDraft);
+      if (failureRestoreDraft) {
+        restoreComposerDraft(failureRestoreDraft);
+        // DR-P12 (Q16-03): remember the restored draft so a re-send of
+        // the SAME text reuses the failed turn still sitting at the
+        // tail of the history instead of posting the utterance twice
+        // (production d43273a1: the failed image request stayed
+        // doubled). The turn itself stays in the history — the
+        // failure notice and the conversation layout are unchanged.
+        restoredFailureDraftRef.current = failureRestoreDraft;
+      }
       // A response that failed during streaming is never eligible for a
       // verification trace. Remove that incomplete frame fail-closed.
       updateMessages((current) => current.at(-1)?.role === 'assistant' && current.at(-1)?.deliveryState !== 'verified'
