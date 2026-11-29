@@ -134,12 +134,13 @@ async function loadBridge(): Promise<{ graph: GraphModule; bridge: BridgeModule 
   return { graph, bridge };
 }
 
-function setSettings(settings: { language?: 'ja' | 'en'; personalizationEnabled: boolean; alterEgoEnabled?: boolean }): void {
+function setSettings(settings: { language?: 'ja' | 'en'; personalizationEnabled: boolean; alterEgoEnabled?: boolean; alterEgoPersona?: string }): void {
   window.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
     language: settings.language ?? 'ja',
     selectedTheme: 'light',
     personalizationEnabled: settings.personalizationEnabled,
     ...(settings.alterEgoEnabled !== undefined ? { alterEgoEnabled: settings.alterEgoEnabled } : {}),
+    ...(settings.alterEgoPersona !== undefined ? { alterEgoPersona: settings.alterEgoPersona } : {}),
   }));
 }
 
@@ -350,6 +351,35 @@ describe('active context chat bridge alter-ego mode (2026-11-27)', () => {
     expect(String(forwarded[0].init?.body)).not.toContain('青い鳥');
   });
 
+  it('sends the selected persona id next to the marker while the mode is on', async () => {
+    const { graph, bridge } = await loadBridge();
+    bridge.installActiveContextChatBridge();
+    const userId = storedUserId();
+    await seedAlterEgoProfile(graph, userId);
+    setSettings({ personalizationEnabled: true, alterEgoEnabled: true, alterEgoPersona: 'standard' });
+
+    await window.fetch('/api/chat', { method: 'POST', body: chatBody('今日の予定を教えて') });
+
+    expect(forwarded).toHaveLength(1);
+    const body = JSON.parse(String(forwarded[0].init?.body)) as { alterEgoMode?: unknown; alterEgoPersona?: unknown };
+    expect(body.alterEgoMode).toBe(true);
+    // The selection travels as a bare id — never as persona text.
+    expect(body.alterEgoPersona).toBe('standard');
+  });
+
+  it('sends the default persona id when no selection was stored', async () => {
+    const { graph, bridge } = await loadBridge();
+    bridge.installActiveContextChatBridge();
+    const userId = storedUserId();
+    await seedAlterEgoProfile(graph, userId);
+    setSettings({ personalizationEnabled: true, alterEgoEnabled: true });
+
+    await window.fetch('/api/chat', { method: 'POST', body: chatBody('今日の予定を教えて') });
+
+    const body = JSON.parse(String(forwarded[0].init?.body)) as { alterEgoPersona?: unknown };
+    expect(body.alterEgoPersona).toBe('calm-capable');
+  });
+
   it('sends no marker key and no alter-ego section while the mode is off', async () => {
     const { graph, bridge } = await loadBridge();
     bridge.installActiveContextChatBridge();
@@ -362,6 +392,7 @@ describe('active context chat bridge alter-ego mode (2026-11-27)', () => {
     expect(forwarded).toHaveLength(1);
     const body = JSON.parse(String(forwarded[0].init?.body)) as Record<string, unknown>;
     expect(body).not.toHaveProperty('alterEgoMode');
+    expect(body).not.toHaveProperty('alterEgoPersona');
     expect(String(forwarded[0].init?.body)).not.toContain('分身プロフィール');
     expect(String(forwarded[0].init?.body)).not.toContain('自分らしさ');
   });

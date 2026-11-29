@@ -39,7 +39,7 @@ import {
   type OriginStyleTrait,
   type PersonalMemoryUsage,
 } from '../services/activeContextGraph';
-import { ALTER_EGO_FIELD_KEYS, ALTER_EGO_FIELD_LABELS, type AlterEgoFieldKey } from '../services/alterEgoPersona';
+import { ALTER_EGO_FIELD_KEYS, ALTER_EGO_FIELD_LABELS, ALTER_EGO_PERSONA_IDS, DEFAULT_ALTER_EGO_PERSONA_ID, type AlterEgoFieldKey, type AlterEgoPersonaId } from '../services/alterEgoPersona';
 
 // ---------------------------------------------------------------------------
 // "About you" settings section (Personalization Stage 1, PR P1-3).
@@ -64,6 +64,11 @@ interface Props {
   /** Alter-ego mode 【ノリ】: Orin's personality switch (default OFF). */
   alterEgoEnabled?: boolean;
   onToggleAlterEgo?: (enabled: boolean) => void;
+  /** Selected alter-ego persona (2026-11-29): which character core the
+   * alter ego speaks with while the mode is on. Defaults to the
+   * owner-specified persona ('calm-capable'). */
+  alterEgoPersona?: AlterEgoPersonaId;
+  onChangeAlterEgoPersona?: (persona: AlterEgoPersonaId) => void;
   /** Ids of saved conversation sessions that still exist (for source links). */
   sourceSessionIds?: ReadonlySet<string>;
   /** Opens the conversation a memory item came from, when it still exists. */
@@ -95,7 +100,7 @@ function ToggleSwitch({ checked, onChange, ariaLabel }: { checked: boolean; onCh
   );
 }
 
-export default function PersonalizationSettings({ language, enabled, onToggleEnabled, alterEgoEnabled = false, onToggleAlterEgo = () => undefined, sourceSessionIds, onOpenSourceSession }: Props) {
+export default function PersonalizationSettings({ language, enabled, onToggleEnabled, alterEgoEnabled = false, onToggleAlterEgo = () => undefined, alterEgoPersona = DEFAULT_ALTER_EGO_PERSONA_ID, onChangeAlterEgoPersona = () => undefined, sourceSessionIds, onOpenSourceSession }: Props) {
   const p = getTranslations(language).personal;
   const userIdRef = useRef<string | null>(null);
   const [profileItems, setProfileItems] = useState<OriginProfileItem[]>([]);
@@ -609,6 +614,33 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
         {alterEgoEnabled
           ? <p className="origin-muted text-[13px] leading-5">{p.alterEgoOnNote}</p>
           : <p className="origin-muted text-[13px] leading-5">{p.alterEgoOffNote}</p>}
+        {alterEgoEnabled && (
+          <div>
+            <span id="alter-ego-persona-label" className="text-sm font-semibold">{p.alterEgoPersonaLabel}</span>
+            <p className="origin-muted text-[13px] leading-5">{p.alterEgoPersonaNote}</p>
+            <div role="radiogroup" aria-labelledby="alter-ego-persona-label" className="mt-2 flex flex-wrap gap-2">
+              {ALTER_EGO_PERSONA_IDS.map((personaId) => {
+                const selected = personaId === alterEgoPersona;
+                return (
+                  <button
+                    type="button"
+                    key={personaId}
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`alter-ego-persona-${personaId}`}
+                    onClick={(event) => { event.stopPropagation(); onChangeAlterEgoPersona(personaId); }}
+                    className={cn(
+                      'inline-flex min-h-11 items-center rounded-full border px-3 text-sm font-semibold transition',
+                      selected ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button',
+                    )}
+                  >
+                    {personaId === 'calm-capable' ? p.alterEgoPersonaCalmCapable : p.alterEgoPersonaStandard}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {!enabled && <p className="origin-muted text-[13px] leading-5">{p.alterEgoNeedsPersonalization}</p>}
         <p className="origin-muted text-[13px] leading-5">{p.alterEgoFieldsIntro}</p>
         {alterEgoDraft && ALTER_EGO_FIELD_KEYS.map((key) => (

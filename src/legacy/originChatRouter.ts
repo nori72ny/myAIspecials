@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { createOriginAnswerEnvelope, type OriginAnswerEnvelope, type OriginAnswerEvidenceItem, type OriginAnswerRichOutput, type OriginAnswerVerificationStatus } from "../lib/orchestration/OriginAnswerEnvelope.js";
 import { extractProvidedOriginEvidence } from "../lib/orchestration/OriginAnswerEvidence.js";
-import { enterAlterEgoMode, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
+import { enterAlterEgoMode, getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { DEFAULT_ORIGIN_CONTEXT_POLICY, minimizeOriginContext, type OriginContextPolicy } from "../lib/orchestration/OriginContextPolicy.js";
 import { buildOriginExecutionPlan, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_PROVIDER_ID, ORIGIN_GROQ_FREE_PROVIDER_ID, type OriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
 import type { OriginFreeModelEvidence } from "../lib/orchestration/OriginFreeModelCatalog.js";
@@ -470,7 +470,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     // originClientPolicy re-enters the same value when the plan is
     // built, so this early entry changes nothing else; with the mode
     // off it enters false and every output stays byte-identical.
-    enterAlterEgoMode(body.alterEgoMode);
+    enterAlterEgoMode(body.alterEgoMode, body.alterEgoPersona);
     // P1 countermeasure 2: a client-marked refinement of the previous
     // answer is a transformation of that answer, not a new request, so
     // the text-scan route classification does not apply to it — its
@@ -2277,7 +2277,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         : null;
       const premiseGuardBlockSuffix = premiseGuardPlan?.block ? `\n\n${premiseGuardPlan.block.text}` : "";
       const voiceTurnSuffix = voiceConversationTurnSuffix(req.body);
-      const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode() }) + premiseGuardBlockSuffix + voiceTurnSuffix };
+      const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + voiceTurnSuffix };
       let result = await execute(providerRequest); assertOriginZeroCostExecutionResultWithFailover(result, planningResult.plan.modelId);
       // Recovery build Stage 1, PR-5: refusal output validation
       // with ONE bounded re-execution (J-05: the round-5 direct path

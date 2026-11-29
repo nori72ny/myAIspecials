@@ -23,7 +23,11 @@ import {
   detectOriginBusinessPlanningKind,
   type OriginBusinessPlanningProfile,
 } from "../lib/orchestration/OriginBusinessPlanning.js";
-import { buildAlterEgoCompactInstruction } from "../services/alterEgoPersona.js";
+import {
+  buildAlterEgoCompactInstruction,
+  DEFAULT_ALTER_EGO_PERSONA_ID,
+  type AlterEgoPersonaId,
+} from "../services/alterEgoPersona.js";
 
 export function requiresOriginFutureReleaseInformation(message: string): boolean {
   return /(?:今後|これから|次に).{0,18}(?:登場|出てくる|発売|公開|リリース|提供開始|予定)|(?:登場|発売|公開|リリース|提供開始)予定|次世代.{0,12}(?:AI|モデル)/.test(message)
@@ -1198,7 +1202,7 @@ export function originIntentAwarenessInstruction(): string {
  */
 export function originGroqRouteSystemInstruction(
   planningProfile?: OriginBusinessPlanningProfile | null,
-  options?: { forDeck?: boolean; alterEgo?: boolean },
+  options?: { forDeck?: boolean; alterEgo?: boolean; alterEgoPersona?: AlterEgoPersonaId },
 ): string {
   const base = `You are ORIGIN Personal AI on the last-resort free route.
 - Reply in the language used by the user; in Japanese, use the polite desu/masu register by default.
@@ -1237,7 +1241,7 @@ export function originGroqRouteSystemInstruction(
     ? `${base.replace(
       "in Japanese, use the polite desu/masu register by default.",
       "in Japanese, use the register the alter-ego block at the end prescribes.",
-    )}\n${buildAlterEgoCompactInstruction()}`
+    )}\n${buildAlterEgoCompactInstruction(options?.alterEgoPersona ?? DEFAULT_ALTER_EGO_PERSONA_ID)}`
     : base;
   if (!planningProfile) return routedBase;
   // Deck requests (DOCUMENT_WAVE2 §4 unit 1): the planning addendum is

@@ -6,6 +6,7 @@ import {
 import type { OriginRequestIntent } from "./OriginRequestIntent";
 import {
   enterAlterEgoMode,
+  getAlterEgoPersonaId,
   isAlterEgoMode,
   withAlterEgoMode,
 } from "./alterEgoRequestStore";
@@ -57,6 +58,33 @@ describe("alterEgoRequestStore", () => {
     expect(isAlterEgoMode()).toBe(true);
     enterAlterEgoMode(false);
     expect(isAlterEgoMode()).toBe(false);
+  });
+
+  // Persona selection (2026-11-29): the store carries the selected
+  // persona id next to the flag. While the mode is on, a persona is
+  // always in force — an absent or unknown id resolves to the
+  // owner-specified default, never to "no persona".
+  it("carries the selected persona while the mode is on, defaulting to the owner-specified one", () => {
+    expect(withAlterEgoMode(true, () => getAlterEgoPersonaId())).toBe("calm-capable");
+    expect(withAlterEgoMode(true, () => getAlterEgoPersonaId(), "standard")).toBe("standard");
+    expect(withAlterEgoMode(true, () => getAlterEgoPersonaId(), "calm-capable")).toBe("calm-capable");
+    expect(withAlterEgoMode(true, () => getAlterEgoPersonaId(), "bogus")).toBe("calm-capable");
+    expect(withAlterEgoMode(true, () => getAlterEgoPersonaId(), 42)).toBe("calm-capable");
+    enterAlterEgoMode(true, "standard");
+    expect(getAlterEgoPersonaId()).toBe("standard");
+    enterAlterEgoMode(true);
+    expect(getAlterEgoPersonaId()).toBe("calm-capable");
+    enterAlterEgoMode(false);
+    expect(isAlterEgoMode()).toBe(false);
+  });
+
+  it("assembles the selected persona into the answer instruction", () => {
+    const calm = withAlterEgoMode(true, () => originAnswerQualityInstructionWithActiveContext(researchPolicy, "日本の失業率は？", ""), "calm-capable");
+    expect(calm).toContain("冷静・有能で、プライドがある");
+    const standard = withAlterEgoMode(true, () => originAnswerQualityInstructionWithActiveContext(researchPolicy, "日本の失業率は？", ""), "standard");
+    expect(standard).toContain("Alter-ego mode");
+    expect(standard).not.toContain("冷静・有能で、プライドがある");
+    expect(standard).toContain("calm and capable, with pride");
   });
 });
 
