@@ -113,7 +113,13 @@ describe('ORIGIN top experience regression boundary', () => {
     // rendered element and were removed as dead CSS.
     expect(topUi).not.toContain('.origin-composer__action');
     expect(topUi).toContain('font-size: 16px !important;');
-    expect(functionalUi).toContain('order: -1;');
+    // Two-row composer (simplification spec §1, 2026-11-29): the add
+    // menu lives in the action rail, its toggle takes no positioning,
+    // and the panel anchors above the composer box. The single-row
+    // era's direct-child order rule is retired with its selector.
+    expect(functionalUi).toContain('.origin-composer .origin-add-menu {');
+    expect(functionalUi).toContain('bottom: calc(100% + 8px);');
+    expect(functionalUi).not.toContain('order: -1;');
     expect(functionalUi).not.toContain('grid-template-rows: auto 44px;');
     expect(functionalUi).not.toContain('grid-column: 1 / -1;');
     expect(functionalUi).not.toContain('grid-column: 2;');
@@ -123,7 +129,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).not.toContain('box-shadow: 0 18px 50px color-mix');
   });
 
-  it('keeps the mobile composer compact and single-row while preserving 44px touch targets and keyboard-safe type', () => {
+  it('keeps the mobile composer a compact two-row stack while preserving 44px touch targets and keyboard-safe type', () => {
     expect(topUi).toContain('@media (max-width: 639px)');
     expect(topUi).toContain('min-height: 60px !important;');
     expect(topUi).toContain('min-height: 44px !important;');
@@ -132,8 +138,13 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).not.toContain('min-height: 116px !important;');
     expect(topUi).not.toContain('max-height: min(176px, 28dvh) !important;');
     expect(functionalUi).toContain('display: flex !important;');
-    expect(functionalUi).toContain('flex-direction: row !important;');
-    expect(functionalUi).toContain('align-items: flex-end !important;');
+    // Two-row composer (simplification spec §1, 2026-11-29): the
+    // mobile direction override stacks the input over the action
+    // rail like every other width; the single-row override that
+    // squeezed the input beside the rail is retired.
+    expect(functionalUi).toContain('flex-direction: column !important;');
+    expect(functionalUi).toContain('align-items: stretch !important;');
+    expect(functionalUi).not.toContain('flex-direction: row !important;');
     expect(functionalUi).not.toContain('grid-template-columns: minmax(0, 1fr) 44px;');
     expect(functionalUi).not.toContain('grid-template-rows: auto 44px;');
     // K-19 (2026-11-24): the 44px width/height pair belonged to the
@@ -367,18 +378,21 @@ describe('ORIGIN top experience regression boundary', () => {
   });
 
   it('applies the 2026-11-25 external-evaluation display fixes', () => {
-    // Home group: the intro no longer flexes the group apart, the
-    // chips attach to the group at a fixed 24px, the composer keeps
-    // the bottom pin through an auto top margin, and the mobile
-    // heading-to-description span returns to a fixed 16px / 1.75.
+    // Home group: the intro no longer flexes the group apart and
+    // the composer keeps its bottom pin. Placement updated by the
+    // top-screen simplification spec (2026-11-29, §2/§3): the
+    // chips attach to the composer — below it at 640px and up
+    // (flex order, fixed 12px gap), above it below 640px on the
+    // auto top margin — and the heading-to-description span is
+    // the fixed 12px at every width (mobile keeps 1.75).
     const groupBlock = topUi.slice(topUi.indexOf('Home group spacing (external evaluation fix, 2026-11-25)'));
     expect(groupBlock).toContain('.origin-app main .origin-home-intro');
     expect(groupBlock).toContain('flex: 0 1 auto !important;');
     expect(groupBlock).toContain('[data-testid="origin-starter-chips"]');
-    expect(groupBlock).toContain('margin-top: 24px !important;');
+    expect(groupBlock).toContain('order: 3;');
+    expect(groupBlock).toContain('margin-top: 12px !important;');
     expect(groupBlock).toContain('.origin-app main .origin-home-composer');
     expect(groupBlock).toContain('margin-top: auto !important;');
-    expect(groupBlock).toContain('margin-top: 16px !important;');
     expect(groupBlock).toContain('line-height: 1.75 !important;');
     expect(groupBlock).toContain('padding-top: 40px !important;');
     // One Orin at a time + the history drawer never covers the name

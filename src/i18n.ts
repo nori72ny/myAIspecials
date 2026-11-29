@@ -349,7 +349,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     error: 'エラーが発生しました。再度お試しください。',
     keyboardGuidance: 'Enterで送信、Shift+Enterで改行できます。',
     homeHeading: '今日は何をしますか？',
-    homeDescription: '相談や調べもの、文章・資料づくり、コードまで。ふだんの言葉で頼むだけで、ORIGIN が進め方を選びます。',
+    homeDescription: 'ふだんの言葉で頼むだけ。あとは ORIGIN が進め方を選びます。',
     startWith: '始め方を選ぶ',
     freeOnlyNotice: '無料で使えるAIのみを利用します。詳しくは設定をご確認ください。',
     starterCards: [
@@ -597,7 +597,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     error: 'Something went wrong. Please try again.',
     keyboardGuidance: 'Press Enter to send, Shift+Enter for a new line.',
     homeHeading: 'What are we working on today?',
-    homeDescription: 'Get help with questions, research, writing, documents, and code. Just ask in your own words, and ORIGIN will choose how to proceed.',
+    homeDescription: 'Just ask in your own words. ORIGIN will choose how to proceed.',
     startWith: 'Start with an executive workflow',
     freeOnlyNotice: 'Uses only AI options available at no cost. See Settings for details.',
     starterCards: [

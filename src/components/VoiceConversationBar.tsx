@@ -37,6 +37,14 @@ interface Props {
  * ends with the stop button or the owner's spoken 「バイバイ、
  * オリン」, and the wake toggle arms the 「ハイ、オリン」 waiting
  * for when the conversation rests.
+ *
+ * Top-screen simplification (2026-11-29, spec §1): the idle entry
+ * no longer sits in its own grey band above the composer. The
+ * entry button is exported separately as VoiceConversationEntry
+ * and lives at the left end of the composer's action row (navy
+ * pill 「会話」, icon-only under 640px); this component keeps the
+ * in-conversation control band and any notice that has to surface
+ * while the mode rests.
  */
 export default function VoiceConversationBar({ language, controller = voiceConversation }: Props) {
   const availability = useSyncExternalStore(
@@ -92,19 +100,12 @@ export default function VoiceConversationBar({ language, controller = voiceConve
   );
 
   if (mode === 'off') {
+    // The idle entry moved into the composer's action row
+    // (VoiceConversationEntry); above the composer only a pending
+    // notice (daily limit, permission, failure) still surfaces.
+    if (!noticeText) return null;
     return (
-      <div data-testid="voice-conversation-bar" className="origin-surface-muted mb-2 rounded-xl px-3 py-2 text-sm">
-        <div className="flex min-h-11 items-center">
-          <button
-            type="button"
-            data-testid="voice-conversation-start"
-            onClick={() => controller.pressMainButton()}
-            className="origin-primary-button origin-brand-button inline-flex min-h-11 shrink-0 items-center gap-1.5 px-3 text-sm font-semibold"
-          >
-            <Mic aria-hidden="true" size={16} />
-            {ja ? 'オリンと会話' : 'Talk with Orin'}
-          </button>
-        </div>
+      <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
         {noticeRow}
       </div>
     );
@@ -177,5 +178,48 @@ export default function VoiceConversationBar({ language, controller = voiceConve
       )}
       {noticeRow}
     </div>
+  );
+}
+
+/**
+ * The conversation entry (top-screen simplification, 2026-11-29,
+ * spec §1): a navy pill at the left end of the composer's action
+ * row — icon + 「会話」 at 640px and up, a 36px icon-only circle
+ * under 640px (aria-label keeps the full 「オリンと会話」 name).
+ * Pressing it starts conversation mode at once, exactly as the
+ * retired band's button did (same controller call). Renders only
+ * while the mode rests; inside the mode the control band above
+ * the composer (VoiceConversationBar) carries the controls.
+ */
+export function VoiceConversationEntry({ language, controller = voiceConversation }: Props) {
+  const availability = useSyncExternalStore(
+    subscribeVoiceOutputAvailability,
+    getVoiceOutputAvailability,
+    getVoiceOutputAvailability,
+  );
+  const state = useSyncExternalStore(
+    (listener) => controller.subscribe(listener),
+    () => controller.getState(),
+    () => controller.getState(),
+  );
+  const supported = useMemo(() => controller.supported(), [controller]);
+
+  if (availability !== 'available' || !supported) return null;
+  if (state.mode !== 'off') return null;
+
+  const ja = language === 'ja';
+  return (
+    <button
+      type="button"
+      data-testid="voice-conversation-start"
+      aria-label={ja ? 'オリンと会話' : 'Talk with Orin'}
+      onClick={() => controller.pressMainButton()}
+      className="origin-conversation-entry"
+    >
+      <span className="origin-conversation-entry__pill">
+        <Mic aria-hidden="true" size={16} />
+        <span className="origin-conversation-entry__label">{ja ? '会話' : 'Talk'}</span>
+      </span>
+    </button>
   );
 }

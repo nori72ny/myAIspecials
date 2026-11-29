@@ -269,8 +269,15 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     const chips = within(chipRow).getAllByRole('button');
     expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを調べる', '企画書を作る', '画像を描く', 'メールの下書き']);
     for (const chip of chips) {
+      // Top-screen simplification (2026-11-29, spec §3): the visible
+      // pill stays a 36px pill in one row (h-9), carried by an inner
+      // span; the button itself is the 44px touch target (h-11) the
+      // accessibility contract requires.
       expect(chip.className).toContain('h-11');
-      expect(chip.className).toContain('rounded-full');
+      const pill = chip.querySelector('.origin-starter-chip__pill');
+      expect(pill).not.toBeNull();
+      expect(pill!.className).toContain('h-9');
+      expect(pill!.className).toContain('rounded-full');
     }
   });
 

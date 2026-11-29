@@ -76,7 +76,7 @@ export default function OriginSidebar({
         onClick={() => onNavigate(mode)}
         className={`${
           active ? 'origin-nav-active' : 'origin-sidebar-item'
-        } flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm`}
+        } flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm`}
       >
         <Icon aria-hidden="true" size={18} strokeWidth={1.9} />
         {isEn ? en : ja}
@@ -101,11 +101,11 @@ export default function OriginSidebar({
         aria-hidden={!open}
         inert={!open}
         data-open={open}
-        className={`origin-sidebar-safe-area origin-sidebar fixed inset-y-0 left-0 z-50 flex w-[280px] max-w-[85vw] flex-col border-r border-origin-border lg:static lg:z-auto lg:shrink-0 lg:translate-x-0 ${
-          open ? 'translate-x-0' : '-translate-x-full lg:-ml-[280px]'
+        className={`origin-sidebar-safe-area origin-sidebar fixed inset-y-0 left-0 z-50 flex w-[232px] max-w-[85vw] flex-col border-r border-origin-border lg:static lg:z-auto lg:shrink-0 lg:translate-x-0 ${
+          open ? 'translate-x-0' : '-translate-x-full lg:-ml-[232px]'
         }`}
       >
-        <div className="flex items-center justify-between gap-2 px-3 py-2">
+        <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-3">
           <OriginBrandLockup />
           <button
             type="button"
@@ -124,19 +124,19 @@ export default function OriginSidebar({
           </button>
         </div>
 
-        <div className="px-3 py-2">
+        <div className="mt-4 px-3">
           <button
             type="button"
             data-testid="sidebar-new-conversation"
             onClick={onNewConversation}
-            className="origin-sidebar-item flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Plus aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'New conversation' : '新しい会話'}
           </button>
         </div>
 
-        <nav aria-label={isEn ? 'Switch screen' : '画面切り替え'} className="flex flex-col gap-1 px-3 py-1">
+        <nav aria-label={isEn ? 'Switch screen' : '画面切り替え'} className="mt-4 flex flex-col gap-1 px-3">
           {NAV_ITEMS.slice(0, 3).map(renderNavItem)}
           {/* 画像（仕様B）：作業の入口としてコードの次に置く操作行。
               画面ではないため選択状態（aria-current／origin-nav-active）
@@ -148,7 +148,7 @@ export default function OriginSidebar({
             disabled={imageDisabled}
             title={imageDisabledTitle}
             onClick={onOpenImagePanel}
-            className="origin-sidebar-item flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm disabled:cursor-not-allowed"
+            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm disabled:cursor-not-allowed"
           >
             <ImagePlus aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Image' : '画像'}
@@ -156,12 +156,12 @@ export default function OriginSidebar({
           {NAV_ITEMS.slice(3).map(renderNavItem)}
         </nav>
 
-        <div className="mt-auto px-3 pb-1 pt-2">
+        <div className="mt-auto px-3 pb-3 pt-4">
           <button
             type="button"
             data-testid="sidebar-settings"
             onClick={onOpenSettings}
-            className="origin-sidebar-item flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Settings aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Settings' : '設定'}

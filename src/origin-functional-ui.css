@@ -8,7 +8,13 @@
   width: 100%;
   max-width: none;
   margin-inline: auto;
-  align-items: flex-end;
+  /* Two-row composer (top-screen simplification spec §1,
+     2026-11-29): the element is a column — a full-width input row
+     over the action rail — so its children stretch to the full
+     width. The single-row era's flex-end alignment shrink-wrapped
+     the action rail to the right edge, which carried the add menu
+     (and its panel) out of the viewport. */
+  align-items: stretch;
   gap: 8px;
 }
 .origin-composer__input {
@@ -17,18 +23,23 @@
   flex: 1 1 auto;
   resize: none;
 }
-/* Single-row composer contract (owner-approved compact redesign,
-   2026-11-09): the add menu leads the row, the input flexes in the
-   middle, and the send/stop actions trail — the familiar chat composer
-   shape at every width. The menu panel anchors to the menu's new left
-   position instead of the composer's right edge. */
-.origin-composer > .origin-add-menu {
-  order: -1;
+/* Two-row composer contract (top-screen simplification spec §1,
+   2026-11-29): the add menu sits in the action rail under the
+   input, between the conversation entry and the spacer. The toggle
+   itself takes no positioning — the panel anchors to the composer
+   box (its nearest positioned ancestor) and always opens above the
+   full composer, so it can neither ride the toggle past the right
+   viewport edge nor overlap the input it belongs to. This retires
+   the single-row era's direct-child order rule (2026-11-09), whose
+   selector no longer matches the rail markup. */
+.origin-composer .origin-add-menu {
+  position: static;
   flex: 0 0 auto;
 }
-.origin-composer > .origin-add-menu .origin-add-menu__panel {
+.origin-composer .origin-add-menu__panel {
   left: 0;
   right: auto;
+  bottom: calc(100% + 8px);
 }
 .origin-add-menu__panel {
   max-height: min(420px, calc(100dvh - 120px));
@@ -60,7 +71,7 @@
    2026-11-25: with the add menu open, only the main column dimmed
    and the sidebar stayed bright). A second overlay inside the
    sidebar itself mirrors the sidebar's own box (fixed, left
-   anchored, 280px / 85vw — the aside's geometry in both forms) and
+   anchored, 232px / 85vw — the aside's geometry in both forms) and
    carries the same scrim treatment, its background likewise from
    origin-top-ui.css, so the whole screen dims uniformly while the
    composer (z-20, above the z-15 scrim) stays lit. The overlay only
@@ -70,7 +81,7 @@
   content: "";
   position: fixed;
   inset: 0 auto 0 0;
-  width: 280px;
+  width: 232px;
   max-width: 85vw;
   z-index: 1;
   pointer-events: auto;
@@ -113,17 +124,19 @@
 .artifact-workspace__actions [role="group"] { max-width: 100%; }
 
 @media (max-width: 639px) {
-  /* Mobile uses the same single-row composer as desktop (owner-approved
-     compact redesign, 2026-11-09): add menu, flexible input, and actions
-     share one row and stay bottom-aligned while the input grows. The
-     previous two-row grid — full-width text over a dedicated control
-     rail — is retired; the 44px touch targets are unchanged. */
+  /* Mobile uses the same two-row composer as desktop (top-screen
+     simplification spec §1, 2026-11-29): the full-width input sits
+     over a dedicated 44px action rail. The single-row direction
+     override from the 2026-11-09 compact redesign is retired — left
+     in place it forced the rail back beside the input and squeezed
+     the text area to a fraction of the composer width. The 44px
+     touch targets are unchanged. */
   .origin-app main .origin-composer {
     bottom: max(24px, env(safe-area-inset-bottom));
     display: flex !important;
-    flex-direction: row !important;
-    align-items: flex-end !important;
-    column-gap: 4px !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    row-gap: 4px !important;
   }
   .origin-app main .origin-composer > textarea,
   .origin-app main .origin-composer > .origin-composer__input {
@@ -132,7 +145,7 @@
     overflow-y: auto !important;
     overscroll-behavior: contain;
   }
-  .origin-app main .origin-composer > .origin-add-menu {
+  .origin-app main .origin-composer .origin-add-menu {
     position: static !important;
   }
 
