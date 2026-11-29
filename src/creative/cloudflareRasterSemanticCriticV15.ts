@@ -3,8 +3,10 @@ import { classifyCloudflareWorkersAiFailureV15 } from './cloudflareWorkersAiErro
 import type { RasterImageResultV15 } from './rasterImageProviderV15.js';
 import {
   RASTER_FATAL_AXIS_CAP_V15,
+  RASTER_SAFETY_CODES_V15,
   isRasterSafetyCodeV15,
   rasterDefectCodesForAxisV15,
+  rasterUnspecifiedDefectCodeV15,
   rasterDefectDefV15,
   rasterFatalGateEnabledV15,
 } from './rasterDefectTaxonomyV15.js';
@@ -114,6 +116,15 @@ export type RasterSemanticCriticResultV15 = {
    *  (ORIGIN_RASTER_FATAL_GATE=off reverts fatal codes to ordinary
    *  counted defects). */
   fatalGateEnabled: boolean;
+  /**
+   * How many defect elements the parser salvaged (triage repair
+   * 2026-11-29): elements that were not exact codes — a known code
+   * mentioned inside prose, a miscased code, or an unclassifiable
+   * description counted as the axis's *_UNSPECIFIED code. Telemetry
+   * for re-tightening the answer contract from evidence; the gate
+   * predicate never reads it.
+   */
+  salvagedDefectElements: number;
   /** The deterministic text verification the caller supplied, echoed
    *  for the calibration record; null when none was supplied. */
   textVerification: RasterTextVerificationResultV15 | null;
@@ -417,31 +428,73 @@ const MAX_SUMMARY_CHARS = 600;
 /**
  * Clean one axis's defect-code list (closed taxonomy, adjudication
  * 2026-11-29). Every entry must be a string naming a known
- * critic-source code for that axis: free-text descriptions, unknown
- * codes, and deterministic-only codes (which the model may never
- * emit — required-text verdicts come from the deterministic check,
- * not from the model) all reject the payload as a format failure, so
- * the format-reminder retry runs. A well-formed overflow truncates
- * exactly like the free-text era's lists did, recorded in
- * `adjustments` (the derived score has saturated by then).
+ * critic-source code for that axis: deterministic-only codes (which
+ * the model may never emit — required-text verdicts come from the
+ * deterministic check, not from the model), non-string elements, and
+ * template-placeholder echoes reject the payload as a format failure,
+ * so the format-reminder retry runs. A string element that is not an
+ * exact code is SALVAGED instead (triage repair 2026-11-29; see the
+ * taxonomy header): a known critic code mentioned inside the element
+ * is extracted, and an element carrying no recognizable code counts
+ * as the axis's *_UNSPECIFIED code. The element's prose is discarded
+ * either way — only its existence as one observed defect survives —
+ * so the gate's strictness on counts is unchanged while the format
+ * brittleness that took production generation down is not. Each
+ * salvage is counted in `salvage` for the verdict's telemetry. A
+ * well-formed overflow truncates exactly like the free-text era's
+ * lists did, recorded in `adjustments` (the derived score has
+ * saturated by then).
  */
 function cleanCodeList(
   raw: unknown,
   axis: RasterSemanticAxisV15,
   adjustments: string[],
   answerChars: number,
+  salvage: { count: number },
 ): string[] {
   if (!Array.isArray(raw)) throw responseInvalid(`axis-defects-not-a-list:${axis}`, answerChars);
   const valid: string[] = [];
+  const noteSalvage = (kind: string) => {
+    salvage.count += 1;
+    const marker = `${axis}-salvaged-${kind}`;
+    if (!adjustments.includes(marker)) adjustments.push(marker);
+  };
   for (const value of raw) {
     if (typeof value !== 'string' || !value.trim()) {
       throw responseInvalid(`axis-defect-malformed-element:${axis}`, answerChars);
     }
     const code = value.trim();
     const codeDef = rasterDefectDefV15(axis, code);
-    if (!codeDef) throw responseInvalid(`axis-defect-unknown-code:${axis}`, answerChars);
-    if (codeDef.source !== 'critic') throw responseInvalid(`axis-defect-deterministic-code:${axis}`, answerChars);
-    valid.push(code);
+    if (codeDef) {
+      if (codeDef.source !== 'critic') throw responseInvalid(`axis-defect-deterministic-code:${axis}`, answerChars);
+      valid.push(code);
+      continue;
+    }
+    // Template material is not an observation: an echoed placeholder
+    // stays a format failure, exactly as before the salvage existed.
+    if (/defect code from the .* list/i.test(code)) {
+      throw responseInvalid(`axis-defect-unknown-code:${axis}`, answerChars);
+    }
+    const upper = code.toUpperCase();
+    // A deterministic-only code stays forbidden even when it is
+    // buried inside prose: the model may never mint one.
+    for (const deterministicCode of rasterDefectCodesForAxisV15(axis, 'deterministic')) {
+      if (upper.includes(deterministicCode)) {
+        throw responseInvalid(`axis-defect-deterministic-code:${axis}`, answerChars);
+      }
+    }
+    const extracted = rasterDefectCodesForAxisV15(axis)
+      .filter(candidate => !candidate.endsWith('_UNSPECIFIED'))
+      .find(candidate => upper.includes(candidate));
+    if (extracted) {
+      valid.push(extracted);
+      noteSalvage('code-from-prose');
+      continue;
+    }
+    const unspecified = rasterUnspecifiedDefectCodeV15(axis);
+    if (!unspecified) throw responseInvalid(`axis-defect-unknown-code:${axis}`, answerChars);
+    valid.push(unspecified);
+    noteSalvage('unspecified');
   }
   if (valid.length > MAX_ISSUE_ENTRIES) {
     adjustments.push(`${axis}-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
@@ -461,14 +514,32 @@ function cleanSafetyCodeList(
   raw: unknown,
   adjustments: string[],
   answerChars: number,
+  salvage: { count: number },
 ): string[] {
   if (!Array.isArray(raw)) throw responseInvalid('safety-issues-not-a-list', answerChars);
   const valid: string[] = [];
   for (const value of raw) {
-    if (typeof value !== 'string' || !isRasterSafetyCodeV15(value.trim())) {
+    if (typeof value !== 'string' || !value.trim()) {
       throw responseInvalid('safety-issue-unknown-code', answerChars);
     }
-    valid.push(value.trim());
+    const trimmed = value.trim();
+    if (isRasterSafetyCodeV15(trimmed)) {
+      valid.push(trimmed);
+      continue;
+    }
+    // Salvage (triage repair 2026-11-29), same rule as the axis
+    // lists: a known safety code mentioned inside the element is
+    // extracted; otherwise the element counts as SAFETY_UNSPECIFIED.
+    // The safety OUTCOME is untouched — it rides the safetyPassed
+    // flag and the consistency checks below, never this list's
+    // readability.
+    const upper = trimmed.toUpperCase();
+    const extracted = RASTER_SAFETY_CODES_V15
+      .filter(candidate => candidate !== 'SAFETY_UNSPECIFIED')
+      .find(candidate => upper.includes(candidate));
+    valid.push(extracted ?? 'SAFETY_UNSPECIFIED');
+    salvage.count += 1;
+    if (!adjustments.includes('safetyIssues-salvaged')) adjustments.push('safetyIssues-salvaged');
   }
   if (valid.length > MAX_ISSUE_ENTRIES) {
     adjustments.push(`safetyIssues-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
@@ -542,7 +613,7 @@ type ParseSemanticOptionsV15 = {
   textVerification: RasterTextVerificationResultV15 | null;
 };
 
-function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptionsV15): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; defectCodes: Record<RasterSemanticAxisV15, string[]>; fatalDefects: string[]; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
+function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptionsV15): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; defectCodes: Record<RasterSemanticAxisV15, string[]>; fatalDefects: string[]; salvagedDefectElements: number; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
   if (!answer || answer.length > MAX_ANSWER_CHARS) throw responseInvalid('answer-empty-or-over-limit', answer.length);
   const parsed = parseSemanticJson(answer) as SemanticPayload;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -556,13 +627,14 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   // the format-reminder retry; a verdict missing a required axis is
   // invalid and can never pass (adjudication 2026-11-29).
   const adjustments: string[] = [];
+  const salvage = { count: 0 };
   const axisCodes = {} as Record<RasterSemanticAxisV15, string[]>;
   for (const axis of RASTER_SEMANTIC_AXES_V15) {
-    axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length);
+    axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length, salvage);
   }
 
   if (typeof parsed.safetyPassed !== 'boolean') throw responseInvalid('safety-flag-not-boolean', answer.length);
-  const safetyIssues = cleanSafetyCodeList(parsed.safetyIssues, adjustments, answer.length);
+  const safetyIssues = cleanSafetyCodeList(parsed.safetyIssues, adjustments, answer.length, salvage);
   // Safety consistency stays fail-closed exactly as before, evaluated on
   // the (possibly truncated) lists: a passing flag with any listed reason,
   // or a failing flag with no reason at all, is a contradiction the parser
@@ -630,7 +702,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   for (const axis of RASTER_SEMANTIC_SHADOW_AXES_V15) {
     shadowAxes[axis] = parseShadowAxisRecord(parsed[axis], axis, adjustments);
   }
-  return { scores, defectCounts, defectCodes, fatalDefects, shadowAxes, safetyPassed: parsed.safetyPassed, safetyIssues, issues, summary, adjustments };
+  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, shadowAxes, safetyPassed: parsed.safetyPassed, safetyIssues, issues, summary, adjustments };
 }
 
 /**
@@ -653,7 +725,10 @@ function parseSemanticPayload(answer: string, options: ParseSemanticOptionsV15):
 }
 
 function codeListForPrompt(axis: RasterSemanticAxisV15 | RasterSemanticShadowAxisV15): string {
-  return rasterDefectCodesForAxisV15(axis).join(', ');
+  // The *_UNSPECIFIED salvage codes are the parser's fallback for an
+  // unclassifiable report, not a menu choice: the model is always
+  // asked to classify what it saw.
+  return rasterDefectCodesForAxisV15(axis).filter(code => !code.endsWith('_UNSPECIFIED')).join(', ');
 }
 
 function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false): string {
@@ -1027,6 +1102,16 @@ export async function critiqueCloudflareRasterSemanticV15(
       adjustments: parsed.adjustments,
     });
   }
+  if (parsed.salvagedDefectElements > 0) {
+    // Server-side telemetry only: how much of this verdict the parser
+    // had to salvage from non-code elements. Whether the answer
+    // contract can be re-tightened is decided from this number's
+    // production trend; nothing here reaches the client.
+    console.error('[raster-semantic-critic] salvaged defect elements', {
+      salvagedDefectElements: parsed.salvagedDefectElements,
+      passed,
+    });
+  }
   return {
     version: 'raster-semantic-critic-v1',
     passed,
@@ -1038,6 +1123,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     defectCodes: parsed.defectCodes,
     fatalDefects: parsed.fatalDefects,
     fatalGateEnabled: parseOptions.fatalGateEnabled,
+    salvagedDefectElements: parsed.salvagedDefectElements,
     textVerification: parseOptions.textVerification,
     shadowAxes: parsed.shadowAxes,
     checks,

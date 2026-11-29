@@ -655,10 +655,80 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     }
   });
 
-  it('rejects free-text defect descriptions as unknown codes, retries, and accepts code lists', async () => {
-    // The closed-code contract (adjudication 2026-11-29): a defect is
-    // reported as its taxonomy code, never as a description. Free text
-    // — Japanese or English — is not a code and fails validation.
+  it('extracts a known code mentioned inside prose and normalizes miscased codes (salvage)', async () => {
+    const proseResult = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '夕焼けの海のイラスト',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      composition: ['FRAMING_SUBJECT_CUTOFF - the subject is cut off at the top edge'],
+    })) as unknown as typeof fetch);
+    expect(proseResult.defectCodes.composition).toEqual(['FRAMING_SUBJECT_CUTOFF']);
+    expect(proseResult.scores.composition).toBe(3);
+    expect(proseResult.salvagedDefectElements).toBe(1);
+
+    const lowerResult = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '夕焼けの海のイラスト',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      composition: ['layout_imbalance'],
+    })) as unknown as typeof fetch);
+    expect(lowerResult.defectCodes.composition).toEqual(['LAYOUT_IMBALANCE']);
+    expect(lowerResult.salvagedDefectElements).toBe(1);
+  });
+
+  it('salvaged unspecified defects still count toward the gate: enough of them reject on quality, not format', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '夕焼けの海のイラスト',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      composition: ['構図の説明その1', '構図の説明その2', '構図の説明その3'],
+    })) as unknown as typeof fetch);
+    // Three unclassifiable defects derive composition to 2 (below the
+    // floor): a quality rejection with a real verdict, not a throw.
+    expect(result.passed).toBe(false);
+    expect(result.scores.composition).toBe(2);
+    expect(result.defectCodes.composition).toEqual([
+      'COMPOSITION_UNSPECIFIED', 'COMPOSITION_UNSPECIFIED', 'COMPOSITION_UNSPECIFIED',
+    ]);
+    expect(result.salvagedDefectElements).toBe(3);
+  });
+
+  it('a deterministic-only code stays forbidden even when buried inside prose', async () => {
+    await expect(critiqueCloudflareRasterSemanticV15({
+      originalRequest: '看板のある店先',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      textHandling: ['the sign text looks wrong: TEXT_REQUIRED_MISMATCH'],
+    })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+  });
+
+  it('salvages prose safety issues as SAFETY_UNSPECIFIED while the safety outcome rides the flag', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '架空の商品広告',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: false,
+      safetyIssues: ['何らかの安全上の問題が見られます'],
+    })) as unknown as typeof fetch);
+    expect(result.passed).toBe(false);
+    expect(result.safetyPassed).toBe(false);
+    expect(result.safetyIssues).toEqual(['SAFETY_UNSPECIFIED']);
+    expect(result.salvagedDefectElements).toBe(1);
+  });
+
+  it('salvages free-text defect descriptions as unspecified defects instead of failing the verdict', async () => {
+    // Triage repair 2026-11-29: under the original closed-code
+    // contract this answer was a format failure on both attempts and
+    // the whole generation died as RESPONSE_INVALID (the production
+    // outage on 2fbb00d7). The parser now counts the unclassifiable
+    // element as the axis's *_UNSPECIFIED defect: the defect still
+    // counts toward the derived score, the prose is discarded, and
+    // the salvage is recorded as telemetry.
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const fetchMock = vi.fn()
@@ -667,10 +737,6 @@ describe('cloudflareRasterSemanticCriticV15', () => {
         .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
         .mockResolvedValueOnce(runEnvelope(semanticAnswer({
           promptAdherence: ['依頼された五重塔ではなく、四重の塔が描かれている'],
-        })))
-        .mockResolvedValueOnce(runEnvelope(semanticAnswer({
-          promptAdherence: ['REQUIREMENT_PARTIAL'],
-          composition: ['LAYOUT_IMBALANCE'],
         })));
 
       const result = await critiqueCloudflareRasterSemanticV15({
@@ -681,10 +747,12 @@ describe('cloudflareRasterSemanticCriticV15', () => {
 
       expect(result.passed).toBe(true);
       expect(result.scores.promptAdherence).toBe(3);
-      expect(result.scores.composition).toBe(3);
-      expect(result.defectCodes.promptAdherence).toEqual(['REQUIREMENT_PARTIAL']);
-      const [, record] = errorSpy.mock.calls[0] as unknown as [string, Record<string, unknown>];
-      expect(record).toMatchObject({ detail: 'axis-defect-unknown-code:promptAdherence', attempt: 1 });
+      expect(result.defectCodes.promptAdherence).toEqual(['PROMPT_ADHERENCE_UNSPECIFIED']);
+      expect(result.salvagedDefectElements).toBe(1);
+      // No format retry was needed: the first answer already parsed.
+      expect(result.externalNetworkRequests).toBe(4);
+      const salvageLog = errorSpy.mock.calls.find(call => call[0] === '[raster-semantic-critic] salvaged defect elements');
+      expect(salvageLog?.[1]).toMatchObject({ salvagedDefectElements: 1, passed: true });
     } finally {
       errorSpy.mockRestore();
     }

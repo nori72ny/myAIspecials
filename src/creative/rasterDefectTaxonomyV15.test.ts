@@ -35,7 +35,11 @@ describe('rasterDefectTaxonomyV15', () => {
       expect(rasterDefectDefV15('textHandling', code)?.source).toBe('deterministic');
       expect(rasterDefectCodesForAxisV15('textHandling')).not.toContain(code);
     }
-    expect(rasterDefectCodesForAxisV15('textHandling')).toEqual(['TEXT_MARKS_UNWANTED', 'TEXT_MARKS_IN_RESERVED_ZONE']);
+    // TEXT_HANDLING_UNSPECIFIED is the parser's salvage code (triage
+    // repair 2026-11-29): critic-source so the parser may count an
+    // unclassifiable text-axis report under it, but the deterministic
+    // TEXT_REQUIRED_* codes stay model-forbidden.
+    expect(rasterDefectCodesForAxisV15('textHandling')).toEqual(['TEXT_MARKS_UNWANTED', 'TEXT_MARKS_IN_RESERVED_ZONE', 'TEXT_HANDLING_UNSPECIFIED']);
   });
 
   it('caps a fatal axis below the gate floor of 3', () => {
