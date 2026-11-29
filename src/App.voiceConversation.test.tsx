@@ -111,7 +111,11 @@ describe('App voice conversation (VC-2)', () => {
     render(<App language="ja" />);
 
     const start = await screen.findByTestId('voice-conversation-start');
-    expect(start.textContent).toContain('オリンと会話');
+    // Top-screen simplification (2026-11-29, spec §1): the entry is
+    // the composer's navy pill — visible label 「会話」, with the
+    // full 「オリンと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('オリンと会話');
+    expect(start.textContent).toContain('会話');
     fireEvent.click(start);
 
     // Orin opens the conversation with the greeting before the

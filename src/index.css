@@ -38,11 +38,14 @@
      warm cream and the primary text from a blue-leaning black to a
      warm black, carrying the logo's cream into the reading surface
      (quality inspection F-2). Lightness is tuned as a pair so the
-     text contrast does not drop: oklch(0.225 0.012 70) on
-     oklch(0.987 0.008 85) measures 16.5:1, matching the previous
-     pairing (16.5:1). The splash keeps its own plain white
-     (.origin-ultra-splash) and the dark theme overrides both tokens. */
-  --bg-primary: oklch(0.987 0.008 85);
+     text contrast does not drop: oklch(0.225 0.012 70) on the
+     former oklch(0.987 0.008 85) measured 16.5:1, and the
+     three-layer ground of the top-screen simplification spec
+     (2026-11-29, §5) darkens the main layer to oklch(0.97 0.010 85),
+     which only raises that pairing's contrast. The splash keeps
+     its own plain white (.origin-ultra-splash) and the dark theme
+     overrides both tokens. */
+  --bg-primary: oklch(0.97 0.010 85);
 }
 
 /* Ensure central heading and description are crisp dark slate against white canvas. */
@@ -58,8 +61,15 @@
 :root[data-theme="dark"],
 .dark {
   color-scheme: light only;
-  --bg-primary: oklch(0.987 0.008 85);
-  --bg-surface: oklch(1 0 0);
+  /* Three-layer ground (top-screen simplification spec, 2026-11-29,
+     §5): the hue stays warm (~85) and the layers separate by
+     lightness alone — main 97%, sidebar 94.5% (its own token so the
+     panel reads as a step below the main ground), card / composer
+     99.5% (the lightest). The reading surface keeps its own
+     treatment; selection is the pale navy wash in --accent-soft. */
+  --bg-primary: oklch(0.97 0.010 85);
+  --bg-surface: oklch(0.995 0.004 85);
+  --bg-sidebar: oklch(0.945 0.014 85);
   --bg-surface-muted: oklch(0.968 0.003 258);
   --bg-elevated: oklch(0.995 0.002 258);
   --text-primary: oklch(0.225 0.012 70);
@@ -67,12 +77,14 @@
   --text-placeholder: oklch(0.55 0.010 258);
   --text-on-accent: oklch(0.99 0.004 260);
   /* Hairline borders (design redesign D-PR-1, 2026-11-19): the
-     dividers drop to oklch(0.885) (~1.4:1 on white) and separation is
-     carried by the surface tone steps plus --border-strong on
-     operable elements, replacing the former ~3:1 contrast-led
-     borders (0.60 / 0.67). Measured values and the fallback are
-     recorded in DESIGN_REDESIGN_SPEC_2026-11-19 §4.2 / §8. */
-  --border-default: oklch(0.885 0.006 258);
+     dividers drop to a hairline (~1.4:1 on the lightest surface)
+     and separation is carried by the surface tone steps plus
+     --border-strong on operable elements, replacing the former
+     ~3:1 contrast-led borders (0.60 / 0.67). Measured values and
+     the fallback are recorded in DESIGN_REDESIGN_SPEC_2026-11-19
+     §4.2 / §8. The 2026-11-29 simplification spec (§5) warms the
+     hairline to the ground's hue: oklch(0.88 0.010 85). */
+  --border-default: oklch(0.88 0.010 85);
   --border-strong: oklch(0.78 0.010 258);
   /* Accent is derived from the logo navy (#182d5f). Text-on-accent
      on --accent-primary measures ~10:1 (was 5.31:1 on the retired
@@ -82,7 +94,11 @@
   --accent-primary: oklch(0.375 0.075 260);
   --accent-hover: oklch(0.325 0.075 260);
   --accent-strong: oklch(0.30 0.07 260);
-  --accent-soft: oklch(0.958 0.010 260);
+  /* Selection wash (top-screen simplification spec §5): the pale
+     navy layer a selected row wears — sidebar active item, badges,
+     pressed answer tools. --accent-strong text on it stays well
+     above 9:1. */
+  --accent-soft: oklch(0.93 0.030 262);
   --accent-border: oklch(0.85 0.02 260);
   /* User bubbles: a single flat near-neutral tone with dark text
      (design redesign D-PR-1). The lavender gradient and the bubble
@@ -367,7 +383,15 @@
    solid primary fill, so the current screen reads clearly without a
    heavy block of color. Contrast of --accent-strong on --accent-soft
    measures ~12.1:1 in the default theme. */
-.origin-nav-active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.origin-nav-active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 500; }
+/* Sidebar rows are 40px (top-screen simplification spec, 2026-11-29,
+   §4): the shared 44px min-height above yields inside the sidebar,
+   and the active row's only distinction is the pale accent surface
+   (no outline, no weight step). The new-conversation row is the one
+   emphasised row: primary text colour at 600, same row shape as
+   every other item (the former outlined-button form is retired). */
+.origin-sidebar .origin-nav-active { min-height: 40px; }
+.origin-sidebar [data-testid="sidebar-new-conversation"] { color: var(--text-primary); font-weight: 600; }
 .origin-nav-active:hover:not(:disabled) { background: color-mix(in oklch, var(--accent-primary) 12%, var(--accent-soft)); }
 /* Sidebar (design refinement 2026-11-17): a flat, border-led panel —
    no card radius and no drop shadow (the .origin-surface treatment it
@@ -379,7 +403,7 @@
    light blur on the same duration. On desktop the sidebar is a
    static flex item whose own width never changes (its content must
    not reflow mid-animation); closing instead animates margin-left
-   to -280px, exactly its own width, on the same panel tokens, so
+   to -232px, exactly its own width, on the same panel tokens, so
    the panel slides out of the flow and the main column widens
    smoothly instead of snapping (design evaluation round 2,
    2026-11-17). The shell's overflow hidden clips whatever slides
@@ -388,7 +412,7 @@
 .origin-sidebar {
   border-radius: 0;
   box-shadow: none;
-  background: var(--bg-surface);
+  background: var(--bg-sidebar, var(--bg-surface));
   /* Drawer layering (design evaluation round 3, 2026-11-17): the app
      header also carries z-index 50 and comes later in the DOM, so at
      equal z-index it painted over the drawer's top strip and blocked
@@ -872,8 +896,13 @@ a[href]:focus-visible {
    counterbalance was removed; light surfaces are token/component driven. */
 :root[data-theme="dark"] {
   color-scheme: dark !important;
-  --bg-primary: oklch(0.155 0.014 260);
-  --bg-surface: oklch(0.19 0.013 260);
+  /* Dark three-layer ground (top-screen simplification spec,
+     2026-11-29, §5): the same lightness-step structure as the
+     light ground in a low-chroma navy grey — main 22%, sidebar
+     19%, card / composer 26%. */
+  --bg-primary: oklch(0.22 0.012 260);
+  --bg-surface: oklch(0.26 0.012 260);
+  --bg-sidebar: oklch(0.19 0.012 260);
   --bg-surface-muted: oklch(0.225 0.012 260);
   --bg-elevated: oklch(0.25 0.012 260);
   --text-primary: #edf2ff;
