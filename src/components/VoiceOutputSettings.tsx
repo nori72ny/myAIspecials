@@ -15,6 +15,7 @@ import {
 } from '../voice/voiceSpeech';
 import {
   getStoredVoiceConversationTone,
+  resolveStoredVoiceConversationStyle,
   setStoredVoiceConversationTone,
   VOICE_CONVERSATION_TONES,
   type VoiceConversationTone,
@@ -104,7 +105,7 @@ export default function VoiceOutputSettings({ language }: Props) {
       voiceSpeech.stop();
       return;
     }
-    if (effectiveURI) voiceSpeech.preview(effectiveURI);
+    if (effectiveURI) voiceSpeech.preview(effectiveURI, resolveStoredVoiceConversationStyle());
   };
 
   return (

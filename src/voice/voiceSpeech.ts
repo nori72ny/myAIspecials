@@ -646,8 +646,16 @@ export class VoiceSpeechController {
     return true;
   }
 
-  /** Speaks the settings preview line with the given voice candidate. */
-  preview(voiceURI: string): boolean {
+  /**
+   * Speaks the settings preview line with the given voice candidate.
+   * The optional style is applied with the same discipline as
+   * speak() — the settings screen passes the resolved conversation
+   * style, so the preview sounds the way the conversation will
+   * (tone rate factor composed onto the stored rate, tone pitch).
+   * Without a style the stored rate and the default pitch apply,
+   * exactly as before.
+   */
+  preview(voiceURI: string, style?: SpeechStyleOptions): boolean {
     const synthesis = this.synthesis();
     if (!synthesis || !this.deps.createUtterance) return false;
     const voice = this.findVoice(voiceURI);
@@ -655,13 +663,17 @@ export class VoiceSpeechController {
     this.stop();
     this.resumeSynthesis(synthesis);
     const session = ++this.session;
+    const rate = style?.rate !== undefined && Number.isFinite(style.rate)
+      ? Math.min(MAX_SPEECH_RATE, Math.max(MIN_SPEECH_RATE, style.rate))
+      : this.getRate();
+    const pitch = clampPitch(style?.pitch ?? DEFAULT_SPEECH_PITCH);
     this.pendingUtterances = 1;
     this.setActiveId(VOICE_PREVIEW_PLAYBACK_ID);
     const utterance = this.deps.createUtterance(ORIN_VOICE_PREVIEW_TEXT);
     utterance.voice = voice;
     utterance.lang = voice.lang;
-    utterance.rate = this.getRate();
-    utterance.pitch = DEFAULT_SPEECH_PITCH;
+    utterance.rate = rate;
+    utterance.pitch = pitch;
     const settle = () => {
       if (session !== this.session) return;
       this.pendingUtterances = 0;
@@ -671,7 +683,7 @@ export class VoiceSpeechController {
     utterance.onend = settle;
     utterance.onerror = settle;
     synthesis.speak(utterance);
-    this.startSettleAssurance(session, [ORIN_VOICE_PREVIEW_TEXT], this.getRate());
+    this.startSettleAssurance(session, [ORIN_VOICE_PREVIEW_TEXT], rate);
     return true;
   }
 

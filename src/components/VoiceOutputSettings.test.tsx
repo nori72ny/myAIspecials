@@ -23,6 +23,7 @@ import { VOICE_CONVERSATION_START_STYLE_STORAGE_KEY } from '../voice/voiceConver
 class FakeUtterance {
   lang = '';
   rate = 1;
+  pitch = 1;
   voice: SpeechVoiceLike | null = null;
   onend: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -130,6 +131,20 @@ describe('VoiceOutputSettings', () => {
     expect(window.localStorage.getItem(VOICE_CONVERSATION_TONE_STORAGE_KEY)).toBe('gentle');
     expect(screen.getByTestId('orin-voice-tone-gentle').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('orin-voice-tone-everyday').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('previews with the chosen conversation tone applied', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    render(<VoiceOutputSettings language="ja" />);
+    fireEvent.click(screen.getByTestId('orin-voice-tone-gentle'));
+
+    fireEvent.click(screen.getByTestId('orin-voice-preview-button'));
+    expect(synthesis.spoken).toHaveLength(1);
+    // The gentle profile resolved against the default stored rate:
+    // rate factor 0.88, pitch 1.2 — the style the conversation
+    // itself will speak with, so the preview is a faithful sample.
+    expect(synthesis.spoken[0]?.rate).toBe(0.88);
+    expect(synthesis.spoken[0]?.pitch).toBe(1.2);
   });
 
   it('offers the two conversation start styles and persists the choice on the device', async () => {
