@@ -15,7 +15,7 @@ import {
   CloudflareRasterUsageReconciliationErrorV15,
 } from './cloudflareRasterFreeGenerationV15.js';
 
-const BASE_BODY_KEYS = new Set(['prompt', 'negativePrompt', 'width', 'height', 'model']);
+const BASE_BODY_KEYS = new Set(['prompt', 'negativePrompt', 'width', 'height', 'model', 'screenFlowRequest']);
 const EDIT_BODY_KEYS = new Set([...BASE_BODY_KEYS, 'referenceImages']);
 const MAX_REFERENCE_IMAGES = 4;
 const MAX_REFERENCE_IMAGE_BYTES = 768 * 1024;
@@ -36,6 +36,15 @@ function sensitiveKinds(body: unknown): string[] {
   let serialized = '';
   try { serialized = JSON.stringify(safeBody ?? {}); } catch { return ['unserializable_input']; }
   return detectSensitiveConversation([{ role: 'user', content: serialized }]);
+}
+
+function failRasterParseErrorV15(res: Response, error: unknown) {
+  if (error instanceof RasterRequestFieldErrorV15) {
+    return fail(res, 400, 'INVALID_RASTER_REQUEST_FIELD', undefined, false, {
+      invalidFields: [...error.invalidFields],
+    });
+  }
+  return fail(res, 400, error instanceof Error ? error.message : 'INVALID_RASTER_REQUEST');
 }
 
 function fail(
@@ -86,12 +95,34 @@ function parseReferenceImages(value: unknown): RasterReferenceImageV15[] {
   });
 }
 
+/**
+ * A request-body field mismatch. Carries the offending field names so
+ * the 400 response can say WHICH fields are outside the contract
+ * (2026-11-29 repair: the composite route's screenFlowRequest was
+ * rejected with a bare code and no field name, which made the
+ * regression undiagnosable from the response alone).
+ */
+class RasterRequestFieldErrorV15 extends Error {
+  readonly invalidFields: readonly string[];
+  constructor(fields: readonly string[]) {
+    super('INVALID_RASTER_REQUEST_FIELD');
+    this.invalidFields = fields;
+  }
+}
+
 function parseBody(body: unknown, mode: 'generate' | 'edit' = 'generate'): RasterImageRequestV15 {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('INVALID_RASTER_REQUEST');
   const record = body as Record<string, unknown>;
   const allowedKeys = mode === 'edit' ? EDIT_BODY_KEYS : BASE_BODY_KEYS;
-  if (Object.keys(record).some((key) => !allowedKeys.has(key))) throw new Error('INVALID_RASTER_REQUEST_FIELD');
+  const unknownKeys = Object.keys(record).filter((key) => !allowedKeys.has(key)).sort();
+  if (unknownKeys.length > 0) throw new RasterRequestFieldErrorV15(unknownKeys);
   if (typeof record.prompt !== 'string' || !record.prompt.trim()) throw new Error('INVALID_RASTER_PROMPT');
+  if (record.screenFlowRequest !== undefined
+    && (typeof record.screenFlowRequest !== 'string'
+      || !record.screenFlowRequest.trim()
+      || record.screenFlowRequest.length > 4_000)) {
+    throw new Error('INVALID_RASTER_SCREEN_FLOW_REQUEST');
+  }
   if (record.negativePrompt !== undefined && typeof record.negativePrompt !== 'string') throw new Error('INVALID_RASTER_NEGATIVE_PROMPT');
   if (record.model !== undefined && typeof record.model !== 'string') throw new Error('INVALID_RASTER_MODEL');
   for (const key of ['width', 'height'] as const) {
@@ -113,6 +144,7 @@ function parseBody(body: unknown, mode: 'generate' | 'edit' = 'generate'): Raste
     height: record.height as number | undefined,
     model: record.model as string | undefined,
     referenceImages,
+    screenFlowRequest: record.screenFlowRequest as string | undefined,
   };
 }
 
@@ -234,7 +266,18 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
       if (ipPolicy.action === 'block') {
         return fail(res, 422, 'RASTER_IP_IMITATION_BLOCKED', RASTER_IP_POLICY_BLOCK_MESSAGE_V15, false);
       }
-      const plan = planRasterVisualRequestV15(ipPolicy.prompt, { width: input.width, height: input.height });
+      // Composite flow: plan from the original request text when the
+      // client supplied it (purpose / exact text live there); the
+      // generation prompt itself stays the derived base prompt.
+      let planningSource = ipPolicy.prompt;
+      if (input.screenFlowRequest) {
+        const screenPolicy = applyRasterIpPolicyV15(input.screenFlowRequest);
+        if (screenPolicy.action === 'block') {
+          return fail(res, 422, 'RASTER_IP_IMITATION_BLOCKED', RASTER_IP_POLICY_BLOCK_MESSAGE_V15, false);
+        }
+        planningSource = screenPolicy.prompt;
+      }
+      const plan = planRasterVisualRequestV15(planningSource, { width: input.width, height: input.height });
       return res.status(plan.ready ? 200 : 409).json({
         ok: plan.ready,
         code: plan.ready ? 'RASTER_PLAN_READY' : 'IMAGE_REQUIREMENTS_INCOMPLETE',
@@ -246,7 +289,7 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
         providerExecutions: 0,
       });
     } catch (error) {
-      return fail(res, 400, error instanceof Error ? error.message : 'INVALID_RASTER_REQUEST');
+      return failRasterParseErrorV15(res, error);
     }
   });
 
@@ -260,7 +303,7 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
     try {
       input = parseBody(req.body, mode);
     } catch (error) {
-      return fail(res, 400, error instanceof Error ? error.message : 'INVALID_RASTER_REQUEST');
+      return failRasterParseErrorV15(res, error);
     }
 
     // Copyright policy (owner policy, adopted 2026-11-16), enforced
@@ -279,9 +322,22 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
       input = { ...input, prompt: ipPolicy.prompt };
     }
 
+    // Composite flow: when the client supplied the original request
+    // text (screenFlowRequest), planning reads it — the exact text and
+    // purpose live there, while `prompt` is the derived text-free
+    // base-image prompt used for generation. The same IP policy applies
+    // to the planning source.
+    let planningSource = input.prompt;
+    if (input.screenFlowRequest) {
+      const screenPolicy = applyRasterIpPolicyV15(input.screenFlowRequest);
+      if (screenPolicy.action === 'block') {
+        return fail(res, 422, 'RASTER_IP_IMITATION_BLOCKED', RASTER_IP_POLICY_BLOCK_MESSAGE_V15, false);
+      }
+      planningSource = screenPolicy.prompt;
+    }
     let plan: ReturnType<typeof planRasterVisualRequestV15>;
     try {
-      plan = planRasterVisualRequestV15(input.prompt, { width: input.width, height: input.height });
+      plan = planRasterVisualRequestV15(planningSource, { width: input.width, height: input.height });
     } catch (error) {
       return fail(res, 400, error instanceof Error ? error.message : 'INVALID_RASTER_REQUEST');
     }

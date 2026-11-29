@@ -3,6 +3,39 @@ import { describe, expect, it } from 'vitest';
 import { planRasterVisualRequestV15 } from './rasterVisualPlannerV15';
 
 describe('rasterVisualPlannerV15', () => {
+  // Clarification continuation (2026-11-29 repair): the app resumes a
+  // pending request as "<original>\n\n追加条件: <answer>". An unquoted
+  // answer to the exact-text question must converge instead of
+  // re-asking the same question forever.
+  it('accepts an unquoted continuation answer as the exact text', () => {
+    const original = '音楽コンサートのポスターを作って。タイトル文字を大きく入れて';
+    const first = planRasterVisualRequestV15(original, { width: 1024, height: 1024 });
+    expect(first.ready).toBe(false);
+    expect(first.questions.some((q) => q.includes('必ず入れる文字'))).toBe(true);
+    const resumed = planRasterVisualRequestV15(`${original}\n\n追加条件: 星空コンサート`, { width: 1024, height: 1024 });
+    expect(resumed.ready).toBe(true);
+    expect(resumed.exactText).toEqual(['星空コンサート']);
+  });
+
+  it('extracts labeled continuation answers (タイトルは…、日時…) as separate exact texts', () => {
+    const original = '音楽コンサートのポスターを作って。タイトル文字と日時を入れて';
+    const resumed = planRasterVisualRequestV15(`${original}\n\n追加条件: タイトルは星空コンサート、日時は12月24日です`, { width: 1024, height: 1024 });
+    expect(resumed.ready).toBe(true);
+    expect(resumed.exactText).toEqual(['星空コンサート', '12月24日']);
+  });
+
+  it('does not mistake a ratio-only continuation answer for exact text', () => {
+    const original = '音楽コンサートのポスターを作って。タイトル文字を大きく入れて';
+    const resumed = planRasterVisualRequestV15(`${original}\n\n追加条件: Instagram 4:5でお願いします`, { width: 1024, height: 1024 });
+    expect(resumed.exactText).toEqual([]);
+    expect(resumed.ready).toBe(false);
+  });
+
+  it('does not treat a continuation answer as text when the original never requested text', () => {
+    const plan = planRasterVisualRequestV15('夕焼けの海の写真\n\n追加条件: 明るい雰囲気で', { width: 1024, height: 1024 });
+    expect(plan.exactText).toEqual([]);
+  });
+
   it('asks focused questions for an underspecified image request instead of generating a generic image', () => {
     const plan = planRasterVisualRequestV15('画像を作ってください');
     expect(plan.ready).toBe(false);

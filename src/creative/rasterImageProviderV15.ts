@@ -33,6 +33,17 @@ export type RasterImageRequestV15 = {
   height?: number;
   model?: string;
   referenceImages?: readonly RasterReferenceImageV15[];
+  /**
+   * The original free-form request the generation prompt was derived
+   * from (the composite/typography flow: `prompt` carries the text-free
+   * base-image prompt, this carries the user's original wording with
+   * the exact text). When present, planning (purpose / exact text /
+   * typography) reads this field; generation still uses `prompt`.
+   * Accepted since the field-named-400 repair (2026-11-29): earlier
+   * builds rejected it as an unknown field, which broke the composite
+   * route with an opaque 400.
+   */
+  screenFlowRequest?: string;
 };
 
 export type RasterProviderStatusV15 = {

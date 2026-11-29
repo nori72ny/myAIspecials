@@ -1823,6 +1823,16 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   const t = getTranslations(language);
   const [uncontrolledMessages, setUncontrolledMessages] = useState<ConversationMessage[]>([]);
   const [inputText, setInputText] = useState('');
+  const inputTextRef = useRef('');
+  useEffect(() => { inputTextRef.current = inputText; }, [inputText]);
+  // Failure notices tell the user their input is preserved; make that
+  // literally true by putting the failed draft back into the composer
+  // (only when the composer is empty, so newer typing is never
+  // overwritten). 2026-11-29 repair: the notice previously claimed
+  // preservation while the composer had already been cleared.
+  const restoreComposerDraft = useCallback((draft: string) => {
+    if (draft.trim() && !inputTextRef.current.trim()) setInputText(draft);
+  }, []);
   // IME composition state for the main composer. While a Japanese
   // conversion is in progress, the composer geometry is frozen (the
   // auto-resize effect below is deferred until compositionend) so the
@@ -2444,9 +2454,14 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     setIsLoading(true);
     isLoadingRef.current = true;
     const controller = new AbortController(); abortRef.current = controller;
+    // The draft a failure notice must preserve: the sent text, upgraded
+    // to the full image request (original + clarification answers) once
+    // the image path computes it.
+    let failureRestoreDraft: string | null = text;
     const appendFailure = (content: string) => {
       setAttachmentError(content);
       setIsSafeWaiting(true);
+      if (failureRestoreDraft) restoreComposerDraft(failureRestoreDraft);
       // A response that failed during streaming is never eligible for a
       // verification trace. Remove that incomplete frame fail-closed.
       updateMessages((current) => current.at(-1)?.role === 'assistant' && current.at(-1)?.deliveryState !== 'verified'
@@ -2475,6 +2490,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
         const imageRequestText = pendingImageRequest
           ? `${pendingImageRequest.prompt}${text.trim() && text.trim() !== pendingImageRequest.prompt ? `\n\n追加条件: ${text.trim()}` : ''}`
           : text.trim();
+        failureRestoreDraft = imageRequestText;
         const requestedRelation = pendingImageRequest?.relation ?? 'generated';
         const requestedParentId = pendingImageRequest?.parentId;
         const referenceAssetId = pendingImageRequest?.referenceAssetId;
