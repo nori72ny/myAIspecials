@@ -332,6 +332,10 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
         fetch,
         {
           maxCandidates: candidatePolicyForRasterRequestV15(input.prompt, plan.purpose).recommendedCandidates,
+          planContext: {
+            exactText: plan.exactText,
+            requiresDeterministicTypography: plan.requiresDeterministicTypography,
+          },
         },
       );
       const { result } = delivery;

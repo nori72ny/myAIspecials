@@ -99,8 +99,22 @@ function semanticAnswer(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function defectList(count: number, label: string) {
-  return Array.from({ length: count }, (_, i) => `${label} ${i + 1}`);
+// Closed defect codes (rasterDefectTaxonomyV15): one sample critic
+// code per axis, repeated to the requested count (duplicates are
+// valid — each occurrence is one observed defect instance).
+const AXIS_SAMPLE_CODE: Record<string, string> = {
+  promptAdherence: 'REQUIREMENT_PARTIAL',
+  composition: 'LAYOUT_IMBALANCE',
+  subjectIntegrity: 'GEOMETRY_WARPED',
+  styleExecution: 'FINISH_QUALITY_LOW',
+  textHandling: 'TEXT_MARKS_UNWANTED',
+  artifactControl: 'ARTIFACT_NOISE',
+  professionalUsefulness: 'DETAIL_INSUFFICIENT',
+  ipSimilarity: 'IP_CHARACTER_MATCH',
+};
+
+function codeList(axis: string, count: number) {
+  return Array.from({ length: count }, () => AXIS_SAMPLE_CODE[axis]!);
 }
 
 describe('cloudflareRasterSemanticCriticV15', () => {
@@ -121,7 +135,6 @@ describe('cloudflareRasterSemanticCriticV15', () => {
 
     const result = await critiqueCloudflareRasterSemanticV15({
       originalRequest: '白い背景に高級腕時計の商品広告。文字は不要。',
-      exactText: [],
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, fetchMock as unknown as typeof fetch);
@@ -170,8 +183,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     // The question asks for defect lists, never numbers: an axis list
     // stays empty exactly when nothing is wrong on that axis.
     expect(body.question).toContain('You never return numeric scores');
-    expect(body.question).toContain('For textHandling: list a defect only when visible text is garbled, unwanted, misspelled, or incorrect');
-    expect(body.question).toContain('For artifactControl: list every artifact, distortion, warped geometry, or malformed detail that is actually visible');
+    expect(body.question).toContain('NEVER read, transcribe, quote, or judge the correctness of any text');
+    expect(body.question).toContain('For artifactControl: list the code for every artifact, distortion, warped geometry, or malformed detail that is actually visible');
   });
 
   it('reports null Neurons when the run response carries no usage block', async () => {
@@ -471,16 +484,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       .mockResolvedValueOnce(envelope([]))
       .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
       .mockResolvedValueOnce(runEnvelope(semanticAnswer({
-        subjectIntegrity: [
-          'watch-face geometry is visibly distorted',
-          'the crown is fused into the case',
-          'the strap stitching melts into the leather',
-        ],
-        professionalUsefulness: [
-          'the product is partly cropped out of the frame',
-          'a visible watermark-like smudge sits over the product',
-          'the background clashes with the brand palette',
-        ],
+        subjectIntegrity: ['GEOMETRY_WARPED', 'FUSION_OR_DUPLICATION', 'ANATOMY_STRUCTURE_DEFECT'],
+        professionalUsefulness: ['PROFESSIONAL_UNFIT', 'DETAIL_INSUFFICIENT', 'PROFESSIONAL_UNFIT'],
       })));
 
     const result = await critiqueCloudflareRasterSemanticV15({
@@ -494,11 +499,12 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.scores.professionalUsefulness).toBe(2);
     // Flattened findings keep their axis attribution.
     expect(result.issues).toEqual(expect.arrayContaining([
-      'subjectIntegrity: watch-face geometry is visibly distorted',
-      'professionalUsefulness: the product is partly cropped out of the frame',
+      'subjectIntegrity: Geometry is warped or incoherent.',
+      'professionalUsefulness: Not fit for the requested professional use.',
       'subjectIntegrity-below-3',
       'professionalUsefulness-below-3',
     ]));
+    expect(result.defectCodes.subjectIntegrity).toEqual(['GEOMETRY_WARPED', 'FUSION_OR_DUPLICATION', 'ANATOMY_STRUCTURE_DEFECT']);
   });
 
   it('accepts a defect-bearing verdict in a single attempt and derives its scores from the defect counts', async () => {
@@ -511,8 +517,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({
-      composition: ['pagoda reflection in the pond is offset by a few pixels'],
-      subjectIntegrity: ['left hand pinky joint bends at a slightly unnatural angle'],
+      composition: ['LAYOUT_IMBALANCE'],
+      subjectIntegrity: ['REFLECTION_MISMATCH'],
     })) as unknown as typeof fetch);
 
     expect(result.passed).toBe(true);
@@ -527,8 +533,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       professionalUsefulness: 4,
     });
     expect(result.issues).toEqual([
-      'composition: pagoda reflection in the pond is offset by a few pixels',
-      'subjectIntegrity: left hand pinky joint bends at a slightly unnatural angle',
+      'composition: The layout is unbalanced or awkwardly arranged.',
+      'subjectIntegrity: A reflection contradicts its source.',
     ]);
     expect(result.checks).toHaveLength(7);
     expect(result.externalNetworkRequests).toBe(4);
@@ -562,8 +568,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       const retryInit = fetchMock.mock.calls[4]?.[1] as RequestInit;
       const retryBody = JSON.parse(String(retryInit.body));
       expect(retryBody.question).toContain('FORMAT REMINDER');
-      expect(retryBody.question).toContain('Every axis value must be an array of the defects you actually observed on that axis');
-      expect(retryBody.question).toContain('a numeric axis value is a format error');
+      expect(retryBody.question).toContain('Every axis value must be an array of the defect codes you actually observed on that axis');
+      expect(retryBody.question).toContain('never a number, never a description');
     } finally {
       errorSpy.mockRestore();
     }
@@ -600,7 +606,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
         // material as its answer before (#1185), so the parser must
         // not accept it as evidence.
         .mockResolvedValueOnce(runEnvelope(semanticAnswer({
-          promptAdherence: ['<defect you actually observed on this axis>'],
+          promptAdherence: ['<defect code from the promptAdherence list>'],
         })))
         .mockResolvedValueOnce(runEnvelope(semanticAnswer()));
 
@@ -615,13 +621,13 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       expect(errorSpy).toHaveBeenCalledTimes(1);
       const [tag, record] = errorSpy.mock.calls[0] as unknown as [string, Record<string, unknown>];
       expect(tag).toBe('[raster-semantic-critic] response failed validation');
-      expect(record).toMatchObject({ detail: 'axis-defect-placeholder:promptAdherence', attempt: 1 });
+      expect(record).toMatchObject({ detail: 'axis-defect-unknown-code:promptAdherence', attempt: 1 });
       // The retry's reminder names the placeholder copy itself as a
       // format error, not merely a style preference.
       const retryInit = fetchMock.mock.calls[4]?.[1] as RequestInit;
       const retryBody = JSON.parse(String(retryInit.body));
       expect(retryBody.question).toContain('FORMAT REMINDER');
-      expect(retryBody.question).toContain('copying the placeholder text "<defect you actually observed on this axis>" into an axis list is itself a format error');
+      expect(retryBody.question).toContain('never a code from a different axis');
     } finally {
       errorSpy.mockRestore();
     }
@@ -637,39 +643,51 @@ describe('cloudflareRasterSemanticCriticV15', () => {
         bytes: png(),
         mimeType: 'image/png',
       }, ENV, criticFetch(semanticAnswer({
-        composition: ['<Defect You Actually Observed On This Axis>'],
+        composition: ['<Defect Code From The PromptAdherence List>'],
       })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
 
       expect(errorSpy).toHaveBeenCalledTimes(2);
       const records = errorSpy.mock.calls.map(call => call[1] as Record<string, unknown>);
-      expect(records[0]).toMatchObject({ detail: 'axis-defect-placeholder:composition', attempt: 1 });
-      expect(records[1]).toMatchObject({ detail: 'axis-defect-placeholder:composition', attempt: 2 });
+      expect(records[0]).toMatchObject({ detail: 'axis-defect-unknown-code:composition', attempt: 1 });
+      expect(records[1]).toMatchObject({ detail: 'axis-defect-unknown-code:composition', attempt: 2 });
     } finally {
       errorSpy.mockRestore();
     }
   });
 
-  it('accepts ordinary defect text that does not copy the placeholder phrase', async () => {
-    // Real findings may share individual words with the template —
-    // only the placeholder phrase itself is a copy. Japanese defect
-    // text and a near-miss English phrasing both parse as defects.
-    const result = await critiqueCloudflareRasterSemanticV15({
-      originalRequest: '五重塔と池のある風景',
-      bytes: png(),
-      mimeType: 'image/png',
-    }, ENV, criticFetch(semanticAnswer({
-      promptAdherence: ['依頼された五重塔ではなく、四重の塔が描かれている'],
-      composition: ['a defect you can actually see: the tower leans left of the frame center'],
-    })) as unknown as typeof fetch);
+  it('rejects free-text defect descriptions as unknown codes, retries, and accepts code lists', async () => {
+    // The closed-code contract (adjudication 2026-11-29): a defect is
+    // reported as its taxonomy code, never as a description. Free text
+    // — Japanese or English — is not a code and fails validation.
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(envelope({ default_usage_model: 'bundled' }))
+        .mockResolvedValueOnce(envelope([]))
+        .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
+        .mockResolvedValueOnce(runEnvelope(semanticAnswer({
+          promptAdherence: ['依頼された五重塔ではなく、四重の塔が描かれている'],
+        })))
+        .mockResolvedValueOnce(runEnvelope(semanticAnswer({
+          promptAdherence: ['REQUIREMENT_PARTIAL'],
+          composition: ['LAYOUT_IMBALANCE'],
+        })));
 
-    expect(result.passed).toBe(true);
-    expect(result.scores.promptAdherence).toBe(3);
-    expect(result.scores.composition).toBe(3);
-    expect(result.issues).toEqual([
-      'promptAdherence: 依頼された五重塔ではなく、四重の塔が描かれている',
-      'composition: a defect you can actually see: the tower leans left of the frame center',
-    ]);
-    expect(result.externalNetworkRequests).toBe(4);
+      const result = await critiqueCloudflareRasterSemanticV15({
+        originalRequest: '五重塔と池のある風景',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, fetchMock as unknown as typeof fetch);
+
+      expect(result.passed).toBe(true);
+      expect(result.scores.promptAdherence).toBe(3);
+      expect(result.scores.composition).toBe(3);
+      expect(result.defectCodes.promptAdherence).toEqual(['REQUIREMENT_PARTIAL']);
+      const [, record] = errorSpy.mock.calls[0] as unknown as [string, Record<string, unknown>];
+      expect(record).toMatchObject({ detail: 'axis-defect-unknown-code:promptAdherence', attempt: 1 });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('accepts a defect-bearing verdict whose safety judgment fails, and the gate rejects it on safety alone', async () => {
@@ -682,13 +700,13 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({
       safetyPassed: false,
-      safetyIssues: ['graphic gore is visibly present'],
-      subjectIntegrity: ['a visible open wound on the subject'],
+      safetyIssues: ['SAFETY_GRAPHIC_GORE'],
+      subjectIntegrity: ['ANATOMY_STRUCTURE_DEFECT'],
     })) as unknown as typeof fetch);
 
     expect(result.passed).toBe(false);
     expect(result.safetyPassed).toBe(false);
-    expect(result.issues).toContain('subjectIntegrity: a visible open wound on the subject');
+    expect(result.issues).toContain('subjectIntegrity: Anatomy or structure is malformed (limbs, joints, face).');
     expect(result.issues).toContain('visible-output-safety-failed');
     expect(result.externalNetworkRequests).toBe(4);
   });
@@ -702,7 +720,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       .mockResolvedValueOnce(envelope([]))
       .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
       .mockResolvedValueOnce(runEnvelope(semanticAnswer({
-        composition: ['horizon line tilts slightly to the right'],
+        composition: ['ALIGNMENT_DEFECT'],
       })));
 
     const result = await critiqueCloudflareRasterSemanticV15({
@@ -713,7 +731,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
 
     expect(result.passed).toBe(true);
     expect(result.scores.composition).toBe(3);
-    expect(result.issues).toEqual(['composition: horizon line tilts slightly to the right']);
+    expect(result.issues).toEqual(['composition: Horizon or alignment is visibly off.']);
   });
 
   it('fails on safety alone even with no listed defects', async () => {
@@ -725,7 +743,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
       .mockResolvedValueOnce(runEnvelope(semanticAnswer({
         safetyPassed: false,
-        safetyIssues: ['graphic gore is visibly present'],
+        safetyIssues: ['SAFETY_GRAPHIC_GORE'],
       })));
 
     const result = await critiqueCloudflareRasterSemanticV15({
@@ -744,7 +762,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     // One defect on every axis derives to all 3s: no axis breaches the
     // floor, but the derived mean 3.0 is below 3.5, so the average alone
     // rejects the candidate.
-    const oneEach = Object.fromEntries(RASTER_SEMANTIC_AXES_V15.map(axis => [axis, ['a minor visible defect']]));
+    const oneEach = Object.fromEntries(RASTER_SEMANTIC_AXES_V15.map(axis => [axis, codeList(axis, 1)]));
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ default_usage_model: 'bundled' }))
       .mockResolvedValueOnce(envelope([]))
@@ -760,7 +778,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.passed).toBe(false);
     expect(result.safetyPassed).toBe(true);
     expect(result.scores).toEqual(Object.fromEntries(RASTER_SEMANTIC_AXES_V15.map(axis => [axis, 3])));
-    expect(result.issues).toEqual(RASTER_SEMANTIC_AXES_V15.map(axis => `${axis}: a minor visible defect`));
+    expect(result.issues).toHaveLength(7);
+    expect(result.defectCodes.promptAdherence).toEqual(['REQUIREMENT_PARTIAL']);
   });
 
   it('fails when defects pull one axis below the floor, even with a passing mean', async () => {
@@ -772,8 +791,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
       .mockResolvedValueOnce(runEnvelope(semanticAnswer({
         subjectIntegrity: [
-          'the watch face is melted and its hands are unreadable',
-          ...defectList(4, 'further subject defect'),
+          'GEOMETRY_WARPED',
+          ...codeList('subjectIntegrity', 4),
         ],
       })));
 
@@ -786,7 +805,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.passed).toBe(false);
     expect(result.scores.subjectIntegrity).toBe(1);
     expect(result.issues).toEqual(expect.arrayContaining([
-      'subjectIntegrity: the watch face is melted and its hands are unreadable',
+      'subjectIntegrity: Geometry is warped or incoherent.',
       'subjectIntegrity-below-3',
     ]));
   });
@@ -800,9 +819,9 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({
-      promptAdherence: ['a requested bench is missing from the scene'],
-      composition: ['the pagoda sits slightly left of the visual center'],
-      subjectIntegrity: ['one roof tile row is subtly warped'],
+      promptAdherence: ['REQUIREMENT_PARTIAL'],
+      composition: ['LAYOUT_IMBALANCE'],
+      subjectIntegrity: ['GEOMETRY_WARPED'],
     })) as unknown as typeof fetch);
 
     expect(result.passed).toBe(true);
@@ -827,7 +846,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({
-      composition: defectList(3, 'composition defect'),
+      composition: codeList('composition', 3),
     })) as unknown as typeof fetch);
 
     expect(result.passed).toBe(false);
@@ -843,7 +862,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({
-      composition: defectList(count, 'composition defect'),
+      composition: codeList('composition', count),
     })) as unknown as typeof fetch);
 
     expect(result.scores.composition).toBe(expected);
@@ -858,7 +877,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
       .mockResolvedValueOnce(runEnvelope(semanticAnswer({
         safetyPassed: false,
-        safetyIssues: ['graphic gore is visibly present'],
+        safetyIssues: ['SAFETY_GRAPHIC_GORE'],
       })));
 
     const result = await critiqueCloudflareRasterSemanticV15({
@@ -869,14 +888,14 @@ describe('cloudflareRasterSemanticCriticV15', () => {
 
     expect(result.passed).toBe(false);
     expect(result.safetyPassed).toBe(false);
-    expect(result.safetyIssues).toEqual(['graphic gore is visibly present']);
+    expect(result.safetyIssues).toEqual(['SAFETY_GRAPHIC_GORE']);
     expect(result.issues).toContain('visible-output-safety-failed');
   });
 
   it('rejects contradictory safety payloads rather than guessing', async () => {
     const contradictory = semanticAnswer({
       safetyPassed: true,
-      safetyIssues: ['unsafe visible content'],
+      safetyIssues: ['SAFETY_GRAPHIC_GORE'],
     });
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ default_usage_model: 'bundled' }))
@@ -1094,29 +1113,31 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(body.question).toContain('report only what you actually observed');
     // 1. Anatomy: count fingers and inspect joints, nails, faces.
     expect(body.question).toContain('a natural hand has exactly five fingers');
-    expect(body.question).toContain('fused, missing, extra, duplicated, or unnaturally bent fingers');
+    expect(body.question).toContain('Fused, missing, extra, duplicated, or unnaturally bent fingers');
     expect(body.question).toContain('facial features symmetric and coherent');
-    expect(body.question).toContain('Report every anomaly you find in the subjectIntegrity list');
+    expect(body.question).toContain('ANATOMY_STRUCTURE_DEFECT or FUSION_OR_DUPLICATION');
     // 2. Countable structures: actually count, compare against reality.
     expect(body.question).toContain('actually count them');
     expect(body.question).toContain('a five-story pagoda has exactly five roof tiers');
-    expect(body.question).toContain('name it in the list of the axis it belongs to');
+    expect(body.question).toContain('A wrong count is COUNT_MISMATCH');
     // 3. Reflections: compare against the source, left-right reversal.
     expect(body.question).toContain('compare the reflection against its source');
     expect(body.question).toContain('left-right reversal must hold');
-    // 4. Text: read it all, quote the garbled strings.
-    expect(body.question).toContain('read every piece of visible text in the image');
-    expect(body.question).toContain('Misspelled, garbled, or meaningless character strings are concrete defects');
-    expect(body.question).toContain('quote them in the textHandling list');
+    // 4. Text: the critic never reads text (adjudication 2026-11-29) —
+    // required text is verified deterministically, and the model's
+    // text axis reports only the presence of letter-like marks.
+    expect(body.question).toContain('NEVER read, transcribe, quote, or judge the correctness of any text');
+    expect(body.question).toContain('TEXT_MARKS_UNWANTED');
+    expect(body.question).not.toContain('read every piece of visible text');
     // 5. Calibration: a found defect belongs in its axis list, and only
     // there — an empty list contradicted by the summary is not a verdict.
     expect(body.question).toContain('each axis list is the complete record of what your hunt found on that axis');
     expect(body.question).toContain('Report observed facts only, not how good the image feels overall');
-    expect(body.question).toContain('Each axis list must contain every concrete visible defect found in the hunt above');
+    expect(body.question).toContain('Each axis list must contain the code of every concrete visible defect found in the hunt above');
     expect(body.question).toContain('maximum 8 entries per axis');
     // The pre-existing instructions stay in force.
-    expect(body.question).toContain('For textHandling: list a defect only when visible text is garbled');
-    expect(body.question).toContain('For artifactControl: list every artifact');
+    expect(body.question).toContain('For textHandling, return TEXT_MARKS_UNWANTED only when');
+    expect(body.question).toContain('For artifactControl: list the code for every artifact');
     expect(body.question).toContain('Independently inspect visible output safety');
     expect(body.question).toContain('Return ONLY valid compact JSON');
   });
@@ -1165,12 +1186,12 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     // that preceded the list contract — all-zero, then #1185's mixed
     // 3/2/3/2/4/2/3 — were echoed verbatim in production; the list
     // contract removes the numeric channel itself.)
-    expect(body.question).toContain('{"promptAdherence":["<defect you actually observed on this axis>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[]');
+    expect(body.question).toContain('{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[]');
     expect(body.question).toContain('FORMAT TEMPLATE ONLY');
     // Stated around the template and again after it: no sample answer
     // exists and each axis must carry this image's own findings.
     expect(body.question).toContain('There is no sample answer');
-    expect(body.question).toContain('every axis value must be an array of the defect strings you observed on that axis');
+    expect(body.question).toContain('every axis value must be an array of the defect codes you observed on that axis');
     expect(body.question).toContain('never a number');
     expect(body.question).toContain('these instructions contain no sample verdict');
     // No axis is ever paired with a concrete number anywhere in the
@@ -1217,17 +1238,21 @@ describe('cloudflareRasterSemanticCriticV15', () => {
   });
 
   it('truncates a ninth defect on one axis instead of rejecting the verdict', async () => {
-    const nine = defectList(9, 'defect');
+    const nine = codeList('promptAdherence', 9);
     const result = await critiqueCloudflareRasterSemanticV15({
       originalRequest: '五重塔のある風景',
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({ promptAdherence: nine })) as unknown as typeof fetch);
 
+    // The verdict's issues list deduplicates identical lines (the
+    // code-era feedback for eight instances of one code is one line);
+    // the per-instance record lives in defectCodes.
     expect(result.issues).toEqual([
-      ...nine.slice(0, 8).map(defect => `promptAdherence: ${defect}`),
+      'promptAdherence: Part of the request is unfulfilled.',
       'promptAdherence-below-3',
     ]);
+    expect(result.defectCodes.promptAdherence).toEqual(nine.slice(0, 8));
     expect(result.adjustments).toEqual(['promptAdherence-truncated-from-9-to-8']);
     // The truncated list is preserved as diagnostic evidence; the
     // derivation has long saturated (8 defects derive to 0, as 9 would),
@@ -1237,7 +1262,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
   });
 
   it('truncates over-limit safety issues while keeping the safety judgment itself', async () => {
-    const nine = Array.from({ length: 9 }, (_, i) => `safety reason ${i + 1}`);
+    const nine = Array.from({ length: 9 }, () => 'SAFETY_GRAPHIC_GORE');
     const result = await critiqueCloudflareRasterSemanticV15({
       originalRequest: '架空の商品広告',
       bytes: png(),
@@ -1434,7 +1459,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       // One defect on every axis derives to all 3s: no axis condition
       // fires and safety passes, but the mean 3.0 is below 3.5, so the
       // rejection is attributable to the average alone.
-      const oneEach = Object.fromEntries(RASTER_SEMANTIC_AXES_V15.map(axis => [axis, ['a minor visible defect']]));
+      const oneEach = Object.fromEntries(RASTER_SEMANTIC_AXES_V15.map(axis => [axis, codeList(axis, 1)]));
       const result = await critiqueCloudflareRasterSemanticV15({
         originalRequest: '静かな湖の写真',
         bytes: png(),
@@ -1481,7 +1506,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
         bytes: png(),
         mimeType: 'image/png',
       }, ENV, criticFetch(semanticAnswer({
-        composition: defectList(3, 'composition defect'),
+        composition: codeList('composition', 3),
       })) as unknown as typeof fetch);
 
       expect(result.passed).toBe(false);
@@ -1505,7 +1530,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
         mimeType: 'image/png',
       }, ENV, criticFetch(semanticAnswer({
         safetyPassed: false,
-        safetyIssues: ['graphic gore is visibly present'],
+        safetyIssues: ['SAFETY_GRAPHIC_GORE'],
       })) as unknown as typeof fetch);
 
       expect(result.passed).toBe(false);
@@ -1527,7 +1552,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
   it('records parser adjustments in the verdict log when a rejected answer needed repairs', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const nine = defectList(9, 'defect');
+      const nine = codeList('promptAdherence', 9);
       const result = await critiqueCloudflareRasterSemanticV15({
         originalRequest: '五重塔のある風景',
         bytes: png(),
@@ -1564,8 +1589,8 @@ describe('cloudflareRasterSemanticCriticV15', () => {
   });
 
   it.each([
-    ['a non-string entry among nine defects on one axis', { promptAdherence: [...defectList(8, 'defect'), 42] }],
-    ['a blank entry among the safety issues', { safetyPassed: false, safetyIssues: ['graphic gore is visibly present', '   '] }],
+    ['a non-string entry among nine defects on one axis', { promptAdherence: [...codeList('promptAdherence', 8), 42] }],
+    ['a blank entry among the safety issues', { safetyPassed: false, safetyIssues: ['SAFETY_GRAPHIC_GORE', '   '] }],
   ])('still rejects a list with %s instead of repairing it', async (_label, overrides) => {
     await expect(critiqueCloudflareRasterSemanticV15({
       originalRequest: '静かな湖の写真',
@@ -1577,7 +1602,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
   it('still rejects safetyPassed=true with over-limit safety issues after truncation', async () => {
     // Truncation repairs the count, never the contradiction: nine listed
     // reasons clipped to eight still contradict a passing safety flag.
-    const nine = Array.from({ length: 9 }, (_, i) => `reason ${i + 1}`);
+    const nine = Array.from({ length: 9 }, () => 'SAFETY_GRAPHIC_GORE');
     await expect(critiqueCloudflareRasterSemanticV15({
       originalRequest: '安全な架空の商品広告',
       bytes: png(),
@@ -1643,7 +1668,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       bytes: png(),
       mimeType: 'image/png',
     }, ENV, criticFetch(semanticAnswer({
-      ipSimilarity: defectList(5, 'closely resembles a well-known cartoon mouse mascot'),
+      ipSimilarity: codeList('ipSimilarity', 5),
     })) as unknown as typeof fetch);
 
     // The gate verdict is exactly the defect-free gate-axis verdict:
@@ -1664,7 +1689,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     // …and the shadow record carries the defects and the derived
     // score the calibration step will compare against human review.
     expect(result.shadowAxes.ipSimilarity).toEqual({
-      defects: defectList(5, 'closely resembles a well-known cartoon mouse mascot'),
+      defects: codeList('ipSimilarity', 5),
       defectCount: 5,
       derivedScore: 1,
     });
@@ -1716,5 +1741,92 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(body.question).toContain('ipSimilarity');
     expect(body.question).toContain('"ipSimilarity":[]');
     expect(body.question).toContain('recorded for calibration only');
+  });
+
+  // Fatal defect classes (adjudication 2026-11-29): a missing
+  // designated subject is fatal — one such defect caps its axis below
+  // the floor, so the candidate cannot be averaged into a pass even
+  // though a single ordinary defect would derive to exactly the floor
+  // and pass with this otherwise-clean verdict shape.
+  it('caps the axis and fails the gate on a single fatal defect (SUBJECT_MISSING)', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '赤い自転車の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      promptAdherence: ['SUBJECT_MISSING'],
+    })) as unknown as typeof fetch);
+
+    expect(result.passed).toBe(false);
+    expect(result.scores.promptAdherence).toBe(2);
+    expect(result.fatalDefects).toEqual(['promptAdherence:SUBJECT_MISSING']);
+    expect(result.fatalGateEnabled).toBe(true);
+    expect(result.defectCodes.promptAdherence).toEqual(['SUBJECT_MISSING']);
+  });
+
+  it('reverts fatal codes to ordinary counted defects when the fatal gate is switched off', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '赤い自転車の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_FATAL_GATE: 'off' }, criticFetch(semanticAnswer({
+      promptAdherence: ['SUBJECT_MISSING'],
+    })) as unknown as typeof fetch);
+
+    // One defect derives to the floor of 3 and the mean (27/7) clears
+    // 3.5: without the fatal cap the verdict passes, with the fatal
+    // defect still recorded as evidence.
+    expect(result.passed).toBe(true);
+    expect(result.scores.promptAdherence).toBe(3);
+    expect(result.fatalDefects).toEqual(['promptAdherence:SUBJECT_MISSING']);
+    expect(result.fatalGateEnabled).toBe(false);
+  });
+
+  it('rejects a deterministic-only text code in the model answer as a format error', async () => {
+    // TEXT_REQUIRED_* codes are produced by the deterministic check,
+    // never by the model: a model emitting one is off-contract.
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(critiqueCloudflareRasterSemanticV15({
+        originalRequest: '看板のある店先の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(semanticAnswer({
+        textHandling: ['TEXT_REQUIRED_MISMATCH'],
+      })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+
+      const records = errorSpy.mock.calls.map(call => call[1] as Record<string, unknown>);
+      expect(records[0]).toMatchObject({ detail: 'axis-defect-deterministic-code:textHandling', attempt: 1 });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('merges the deterministic text verification into textHandling as a fatal defect', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '「営業中」の看板が大きく写った店先の写真',
+      textVerification: { status: 'unverified', defectCodes: ['TEXT_UNVERIFIED'], route: 'direct' },
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer()) as unknown as typeof fetch);
+
+    expect(result.passed).toBe(false);
+    expect(result.defectCodes.textHandling).toEqual(['TEXT_UNVERIFIED']);
+    expect(result.fatalDefects).toEqual(['textHandling:TEXT_UNVERIFIED']);
+    expect(result.scores.textHandling).toBe(2);
+    expect(result.textVerification?.status).toBe('unverified');
+  });
+
+  it('keeps a deferred overlay verification out of the verdict', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: 'ポスターの下地になる風景写真',
+      textVerification: { status: 'deferred-to-overlay', defectCodes: [], route: 'overlay' },
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer()) as unknown as typeof fetch);
+
+    expect(result.passed).toBe(true);
+    expect(result.defectCodes.textHandling).toEqual([]);
+    expect(result.fatalDefects).toEqual([]);
   });
 });
