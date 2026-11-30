@@ -25,6 +25,7 @@ export type NumericPrimitiveFailureReason =
   | "dimension-mismatch"
   | "division-by-zero"
   | "domain-error"
+  | "no-solution"
   | "check-failed";
 
 export type NumericPrimitiveOutcome<T> =
@@ -370,5 +371,411 @@ export function numericContributionPercent(partChange: number, totalChange: numb
   const value = (partChange / totalChange) * 100;
   return pass(value, "寄与度（部分の変化÷全体の変化）", [
     { name: "reverse", passed: near((value / 100) * totalChange, partChange) },
+  ]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Finance (Phase 1 Wave 2, F-01〜F-06)                                */
+/* ------------------------------------------------------------------ */
+
+function checkRateYears(annualRatePercent: number, years: number): NumericPrimitiveFailureReason | null {
+  if (!Number.isFinite(annualRatePercent) || annualRatePercent < 0) return "domain-error";
+  if (!Number.isInteger(years) || years < 1 || years > 200) return "domain-error";
+  return null;
+}
+
+/** Compound future value (F-01): principal × (1+r)^years. */
+export function numericCompoundFutureValue(
+  principal: number,
+  annualRatePercent: number,
+  years: number,
+): NumericPrimitiveOutcome<number> {
+  const bad = checkRateYears(annualRatePercent, years);
+  if (bad) return fail(bad, "compound-fv");
+  const value = principal * Math.pow(1 + annualRatePercent / 100, years);
+  return pass(value, "複利の将来価値（元本×(1＋年率)^年数、年1回複利）", [
+    { name: "reverse", passed: near(value / Math.pow(1 + annualRatePercent / 100, years), principal) },
+  ]);
+}
+
+/** Compound present value (F-01): future ÷ (1+r)^years. */
+export function numericCompoundPresentValue(
+  futureValue: number,
+  annualRatePercent: number,
+  years: number,
+): NumericPrimitiveOutcome<number> {
+  const bad = checkRateYears(annualRatePercent, years);
+  if (bad) return fail(bad, "compound-pv");
+  const value = futureValue / Math.pow(1 + annualRatePercent / 100, years);
+  return pass(value, "現在価値（将来価値÷(1＋年率)^年数、年1回複利）", [
+    { name: "reverse", passed: near(value * Math.pow(1 + annualRatePercent / 100, years), futureValue) },
+  ]);
+}
+
+/** Simple-interest future value (F-01 variant): principal × (1 + r×years). */
+export function numericSimpleFutureValue(
+  principal: number,
+  annualRatePercent: number,
+  years: number,
+): NumericPrimitiveOutcome<number> {
+  const bad = checkRateYears(annualRatePercent, years);
+  if (bad) return fail(bad, "simple-fv");
+  const value = principal * (1 + (annualRatePercent / 100) * years);
+  return pass(value, "単利の将来価値（元本×(1＋年率×年数)、利息は元本に対してのみ）", [
+    { name: "reverse", passed: near((value - principal) / years / ((annualRatePercent / 100) || 1), annualRatePercent === 0 ? 0 : principal) || annualRatePercent === 0 },
+  ]);
+}
+
+/** Future value of year-end deposits (F-02): payment × ((1+r)^n − 1)/r. */
+export function numericAnnuityFutureValue(
+  paymentPerPeriod: number,
+  annualRatePercent: number,
+  periods: number,
+): NumericPrimitiveOutcome<{ total: number; contributions: number; interest: number }> {
+  if (!Number.isInteger(periods) || periods < 1 || periods > 600) return fail("domain-error", "annuity-fv");
+  if (!Number.isFinite(annualRatePercent) || annualRatePercent < 0) return fail("domain-error", "annuity-fv");
+  const r = annualRatePercent / 100;
+  const total = r === 0 ? paymentPerPeriod * periods : paymentPerPeriod * ((Math.pow(1 + r, periods) - 1) / r);
+  // Separate-path check: sum the per-deposit growth directly.
+  let direct = 0;
+  for (let k = 0; k < periods; k += 1) direct += paymentPerPeriod * Math.pow(1 + r, periods - 1 - k);
+  const contributions = paymentPerPeriod * periods;
+  return pass({ total, contributions, interest: total - contributions }, "積立の将来価値（毎期末払い、年金将来価値）", [
+    { name: "alternate-path", passed: near(direct, total) },
+    { name: "alternate-path", passed: near(contributions + (total - contributions), total) },
+  ]);
+}
+
+/** Present value of year-end receipts (F-02 variant): payment × (1 − (1+r)^−n)/r. */
+export function numericAnnuityPresentValue(
+  paymentPerPeriod: number,
+  annualRatePercent: number,
+  periods: number,
+): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(periods) || periods < 1 || periods > 600) return fail("domain-error", "annuity-pv");
+  if (!Number.isFinite(annualRatePercent) || annualRatePercent < 0) return fail("domain-error", "annuity-pv");
+  const r = annualRatePercent / 100;
+  const value = r === 0 ? paymentPerPeriod * periods : paymentPerPeriod * ((1 - Math.pow(1 + r, -periods)) / r);
+  let direct = 0;
+  for (let k = 1; k <= periods; k += 1) direct += paymentPerPeriod / Math.pow(1 + r, k);
+  return pass(value, "年金の現在価値（毎期末受取を年率で割り引く）", [
+    { name: "alternate-path", passed: near(direct, value) },
+  ]);
+}
+
+/** Level-payment loan (F-03). Totals use the unrounded monthly payment. */
+export function numericLoanPayment(
+  principal: number,
+  annualRatePercent: number,
+  months: number,
+): NumericPrimitiveOutcome<{ monthly: number; totalPayment: number; totalInterest: number }> {
+  if (!Number.isInteger(months) || months < 1 || months > 600) return fail("domain-error", "loan");
+  if (!Number.isFinite(annualRatePercent) || annualRatePercent < 0) return fail("domain-error", "loan");
+  const r = annualRatePercent / 100 / 12;
+  const monthly = r === 0 ? principal / months : (principal * r) / (1 - Math.pow(1 + r, -months));
+  const totalPayment = monthly * months;
+  // Separate-path check: amortize the balance month by month.
+  let balance = principal;
+  for (let k = 0; k < months; k += 1) balance = balance * (1 + r) - monthly;
+  return pass({ monthly, totalPayment, totalInterest: totalPayment - principal }, "元利均等返済（ボーナス払いなし）", [
+    { name: "alternate-path", passed: Math.abs(balance) <= Math.max(0.01, principal * 1e-9) },
+  ]);
+}
+
+/** Effective annual rate (F-04): (1 + periodicRate)^periods − 1, in percent. */
+export function numericEffectiveAnnualRatePercent(
+  periodicRatePercent: number,
+  periodsPerYear: number,
+): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(periodsPerYear) || periodsPerYear < 1 || periodsPerYear > 365) return fail("domain-error", "ear");
+  if (!Number.isFinite(periodicRatePercent) || periodicRatePercent < 0) return fail("domain-error", "ear");
+  const value = (Math.pow(1 + periodicRatePercent / 100, periodsPerYear) - 1) * 100;
+  return pass(value, "実質年率（期間利率の複利換算）", [
+    { name: "reverse", passed: near((Math.pow(1 + value / 100, 1 / periodsPerYear) - 1) * 100, periodicRatePercent) },
+  ]);
+}
+
+/** Break-even quantity and sales (F-05). Fails with no-solution when price ≤ variable cost. */
+export function numericBreakEvenQuantity(
+  fixedCost: number,
+  pricePerUnit: number,
+  variableCostPerUnit: number,
+): NumericPrimitiveOutcome<{ quantity: number; sales: number }> {
+  const margin = pricePerUnit - variableCostPerUnit;
+  if (margin <= 0) return fail("no-solution", "break-even");
+  const quantity = fixedCost / margin;
+  const sales = quantity * pricePerUnit;
+  const profit = sales - (fixedCost + quantity * variableCostPerUnit);
+  return pass({ quantity, sales }, "損益分岐点（固定費÷(単価−変動費)）", [
+    { name: "alternate-path", passed: near(profit, 0) },
+  ]);
+}
+
+/** Break-even sales from a gross-margin rate (F-05 variant): fixed ÷ marginRate. */
+export function numericBreakEvenSalesByMargin(
+  fixedCost: number,
+  marginRatePercent: number,
+): NumericPrimitiveOutcome<number> {
+  if (marginRatePercent <= 0) return fail("no-solution", "break-even-margin");
+  if (marginRatePercent > 100) return fail("domain-error", "break-even-margin");
+  const value = fixedCost / (marginRatePercent / 100);
+  return pass(value, "損益分岐点売上高（固定費÷粗利率）", [
+    { name: "reverse", passed: near(value * (marginRatePercent / 100), fixedCost) },
+  ]);
+}
+
+/** Gross profit / margin / cost ratio (F-06). */
+export function numericGrossProfit(
+  sales: number,
+  cost: number,
+): NumericPrimitiveOutcome<{ profit: number; marginPercent: number; costRatioPercent: number }> {
+  if (sales === 0) return fail("division-by-zero", "gross-profit");
+  const profit = sales - cost;
+  const marginPercent = (profit / sales) * 100;
+  const costRatioPercent = (cost / sales) * 100;
+  return pass({ profit, marginPercent, costRatioPercent }, "粗利・粗利率・原価率（売上基準）", [
+    { name: "alternate-path", passed: near(marginPercent + costRatioPercent, 100) },
+    { name: "reverse", passed: near(profit + cost, sales) },
+  ]);
+}
+
+/** Gross profit and cost from sales and a margin rate (F-06 variant). */
+export function numericGrossFromMargin(
+  sales: number,
+  marginPercent: number,
+): NumericPrimitiveOutcome<{ profit: number; cost: number }> {
+  if (marginPercent < 0 || marginPercent > 100) return fail("domain-error", "gross-from-margin");
+  const profit = sales * (marginPercent / 100);
+  const cost = sales - profit;
+  return pass({ profit, cost }, "粗利と原価（売上×粗利率）", [
+    { name: "reverse", passed: near(profit + cost, sales) },
+  ]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Probability (Phase 1 Wave 2, P-01〜P-05)                            */
+/* ------------------------------------------------------------------ */
+
+/** Conditional probability from frequencies (P-01): both ÷ base. */
+export function numericConditionalProbability(
+  baseCount: number,
+  bothCount: number,
+): NumericPrimitiveOutcome<number> {
+  if (baseCount <= 0) return fail("division-by-zero", "conditional-probability");
+  if (bothCount < 0 || bothCount > baseCount) return fail("domain-error", "conditional-probability");
+  const value = (bothCount / baseCount) * 100;
+  return pass(value, "条件付き確率（該当者中の割合、%)", [
+    { name: "range", passed: value >= 0 && value <= 100 },
+    { name: "reverse", passed: near((value / 100) * baseCount, bothCount) },
+  ]);
+}
+
+export interface BayesBreakdown {
+  scale: number;
+  targetCount: number;
+  truePositive: number;
+  healthyCount: number;
+  falsePositive: number;
+  totalPositive: number;
+}
+
+/** Bayes posterior with a natural-frequency breakdown (P-02). */
+export function numericBayesPosterior(
+  prevalencePercent: number,
+  sensitivityPercent: number,
+  falsePositivePercent: number,
+): NumericPrimitiveOutcome<{ posteriorPercent: number; breakdown: BayesBreakdown }> {
+  for (const p of [prevalencePercent, sensitivityPercent, falsePositivePercent]) {
+    if (!Number.isFinite(p) || p < 0 || p > 100) return fail("domain-error", "bayes");
+  }
+  const prev = prevalencePercent / 100;
+  const sens = sensitivityPercent / 100;
+  const fpr = falsePositivePercent / 100;
+  const posterior = (prev * sens) / (prev * sens + (1 - prev) * fpr);
+  if (!Number.isFinite(posterior)) return fail("division-by-zero", "bayes");
+  // Pick the smallest scale (10k → 100k → 1M) whose frequency counts are whole.
+  let scale = 10000;
+  let counts: BayesBreakdown | null = null;
+  while (scale <= 1000000) {
+    const targetCount = scale * prev;
+    const truePositive = targetCount * sens;
+    const healthyCount = scale - targetCount;
+    const falsePositive = healthyCount * fpr;
+    if ([targetCount, truePositive, healthyCount, falsePositive].every((v) => near(v, Math.round(v), 1e-9))) {
+      counts = {
+        scale,
+        targetCount: Math.round(targetCount),
+        truePositive: Math.round(truePositive),
+        healthyCount: Math.round(healthyCount),
+        falsePositive: Math.round(falsePositive),
+        totalPositive: Math.round(truePositive) + Math.round(falsePositive),
+      };
+      break;
+    }
+    scale *= 10;
+  }
+  if (!counts) return fail("check-failed", "bayes-scale");
+  const posteriorPercent = posterior * 100;
+  return pass({ posteriorPercent, breakdown: counts }, "ベイズ更新（事後確率、自然頻度併記）", [
+    { name: "alternate-path", passed: near((counts.truePositive / counts.totalPositive) * 100, posteriorPercent) },
+    { name: "range", passed: posteriorPercent >= 0 && posteriorPercent <= 100 },
+  ]);
+}
+
+/** Expected value (and optional variance/SD) over probability-weighted outcomes (P-03). */
+export function numericExpectedValue(
+  outcomes: readonly { probabilityPercent: number; value: number }[],
+): NumericPrimitiveOutcome<{ expected: number; variance: number; standardDeviation: number }> {
+  if (outcomes.length === 0) return fail("insufficient-input", "expected-value");
+  const totalProbability = outcomes.reduce((a, o) => a + o.probabilityPercent, 0);
+  if (!near(totalProbability, 100)) return fail("domain-error", "expected-value-probability-sum");
+  const expected = outcomes.reduce((a, o) => a + (o.probabilityPercent / 100) * o.value, 0);
+  const variance = outcomes.reduce((a, o) => a + (o.probabilityPercent / 100) * Math.pow(o.value - expected, 2), 0);
+  return pass({ expected, variance, standardDeviation: Math.sqrt(variance) }, "期待値（確率加重平均）と分散", [
+    { name: "dimension", passed: near(totalProbability, 100) },
+    { name: "range", passed: variance >= -EPS },
+  ]);
+}
+
+/** Probability that an independent event happens on every trial (P-04). */
+export function numericIndependentAll(probabilityPercent: number, trials: number): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(trials) || trials < 1 || trials > 1000) return fail("domain-error", "independent-all");
+  if (probabilityPercent < 0 || probabilityPercent > 100) return fail("domain-error", "independent-all");
+  const value = Math.pow(probabilityPercent / 100, trials) * 100;
+  return pass(value, "独立試行が全回起こる確率（独立の前提つき、%)", [
+    { name: "range", passed: value >= 0 && value <= 100 },
+  ]);
+}
+
+/** Probability of at least one success in independent trials (P-04, complement). */
+export function numericIndependentAtLeastOne(probabilityPercent: number, trials: number): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(trials) || trials < 1 || trials > 1000) return fail("domain-error", "at-least-one");
+  if (probabilityPercent < 0 || probabilityPercent > 100) return fail("domain-error", "at-least-one");
+  const value = (1 - Math.pow(1 - probabilityPercent / 100, trials)) * 100;
+  return pass(value, "少なくとも1回起こる確率（余事象、独立の前提つき、%)", [
+    { name: "alternate-path", passed: near(value + Math.pow(1 - probabilityPercent / 100, trials) * 100, 100) },
+  ]);
+}
+
+/** Classical probability from counts (favorable ÷ total), in percent. */
+export function numericClassicalProbability(favorable: number, total: number): NumericPrimitiveOutcome<number> {
+  if (total <= 0) return fail("division-by-zero", "classical-probability");
+  if (favorable < 0 || favorable > total) return fail("domain-error", "classical-probability");
+  const value = (favorable / total) * 100;
+  return pass(value, "古典的確率（該当数÷全体数、%)", [
+    { name: "range", passed: value >= 0 && value <= 100 },
+  ]);
+}
+
+/** Sequential draws without replacement, all favorable: Π (f−k)/(t−k). */
+export function numericDrawWithoutReplacement(
+  favorable: number,
+  total: number,
+  draws: number,
+): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(draws) || draws < 1 || draws > favorable || draws > total) return fail("domain-error", "draw-without-replacement");
+  let p = 1;
+  for (let k = 0; k < draws; k += 1) p *= (favorable - k) / (total - k);
+  const value = p * 100;
+  return pass(value, "戻さずに続けて引く確率（非復元抽出、%)", [
+    { name: "range", passed: value >= 0 && value <= 100 },
+  ]);
+}
+
+/** Binomial probability of exactly k successes in n trials (P-04/P-05 bridge). */
+export function numericBinomialExactly(
+  trials: number,
+  successes: number,
+  successPercent: number,
+): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(trials) || !Number.isInteger(successes) || successes < 0 || successes > trials || trials > 200) {
+    return fail("domain-error", "binomial");
+  }
+  const comb = numericCombination(trials, successes);
+  if (!comb.ok) return comb;
+  const p = successPercent / 100;
+  const value = comb.value * Math.pow(p, successes) * Math.pow(1 - p, trials - successes) * 100;
+  return pass(value, "二項確率（ちょうどk回成功、%)", [
+    { name: "range", passed: value >= 0 && value <= 100 },
+  ]);
+}
+
+/** Two-dice sum probability by full enumeration (36 outcomes). */
+export function numericTwoDiceSum(target: number): NumericPrimitiveOutcome<{ favorable: number; percent: number }> {
+  if (!Number.isInteger(target) || target < 2 || target > 12) return fail("domain-error", "two-dice-sum");
+  let favorable = 0;
+  for (let a = 1; a <= 6; a += 1) for (let b = 1; b <= 6; b += 1) if (a + b === target) favorable += 1;
+  return pass({ favorable, percent: (favorable / 36) * 100 }, "2つのサイコロの合計（36通りの列挙）", [
+    { name: "alternate-path", passed: favorable >= 1 && favorable <= 6 },
+  ]);
+}
+
+/** Combination nCr (P-05), computed multiplicatively to stay exact. */
+export function numericCombination(n: number, r: number): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(n) || !Number.isInteger(r) || n < 0 || r < 0 || r > n || n > 200) return fail("domain-error", "combination");
+  const k = Math.min(r, n - r);
+  let value = 1;
+  for (let i = 0; i < k; i += 1) value = (value * (n - i)) / (i + 1);
+  return pass(value, "組合せ nCr", [{ name: "range", passed: near(value, Math.round(value)) }]);
+}
+
+/** Permutation nPr (P-05); factorial is the r = n case. */
+export function numericPermutation(n: number, r: number): NumericPrimitiveOutcome<number> {
+  if (!Number.isInteger(n) || !Number.isInteger(r) || n < 0 || r < 0 || r > n || n > 200) return fail("domain-error", "permutation");
+  let value = 1;
+  for (let i = 0; i < r; i += 1) value *= n - i;
+  return pass(value, "順列 nPr", [{ name: "range", passed: value >= 1 }]);
+}
+
+/* ------------------------------------------------------------------ */
+/* AHP (Phase 2 asset, coordinator ruling 2026-11-30: adopted)         */
+/* ------------------------------------------------------------------ */
+
+const AHP_RANDOM_INDEX: Record<number, number> = {
+  1: 0, 2: 0, 3: 0.58, 4: 0.9, 5: 1.12, 6: 1.24, 7: 1.32, 8: 1.41, 9: 1.45, 10: 1.49,
+};
+
+export interface AhpResult {
+  weights: number[];
+  lambdaMax: number;
+  consistencyIndex: number;
+  consistencyRatio: number;
+}
+
+/**
+ * AHP priority weights from a reciprocal pairwise-comparison matrix,
+ * by the geometric-mean method, with Saaty's consistency ratio.
+ * The matrix itself is the caller's stated input; this primitive only
+ * computes. Fails when the matrix is not reciprocal (a_ji ≠ 1/a_ij),
+ * because a non-reciprocal matrix is not an AHP input.
+ */
+export function numericAhpWeights(matrix: readonly (readonly number[])[]): NumericPrimitiveOutcome<AhpResult> {
+  const n = matrix.length;
+  if (n < 2 || n > 10) return fail("insufficient-input", "ahp-size");
+  for (const row of matrix) if (row.length !== n) return fail("dimension-mismatch", "ahp-shape");
+  for (let i = 0; i < n; i += 1) {
+    for (let j = 0; j < n; j += 1) {
+      const v = matrix[i][j];
+      if (!Number.isFinite(v) || v <= 0) return fail("domain-error", "ahp-positive");
+      if (!near(v * matrix[j][i], 1, 1e-6)) return fail("domain-error", "ahp-reciprocity");
+    }
+    if (!near(matrix[i][i], 1)) return fail("domain-error", "ahp-diagonal");
+  }
+  const geoMeans = matrix.map((row) => Math.pow(row.reduce((a, v) => a * v, 1), 1 / n));
+  const sum = geoMeans.reduce((a, v) => a + v, 0);
+  const weights = geoMeans.map((v) => v / sum);
+  // λmax from (A·w)/w averaged.
+  let lambdaMax = 0;
+  for (let i = 0; i < n; i += 1) {
+    const aw = matrix[i].reduce((a, v, j) => a + v * weights[j], 0);
+    lambdaMax += aw / weights[i];
+  }
+  lambdaMax /= n;
+  const ci = n === 1 ? 0 : (lambdaMax - n) / (n - 1);
+  const ri = AHP_RANDOM_INDEX[n];
+  const cr = ri === 0 ? 0 : ci / ri;
+  return pass({ weights, lambdaMax, consistencyIndex: ci, consistencyRatio: cr }, "AHP優先度（幾何平均法）と整合性指標CR", [
+    { name: "alternate-path", passed: near(weights.reduce((a, v) => a + v, 0), 1) },
+    { name: "range", passed: lambdaMax >= n - 1e-6 },
   ]);
 }

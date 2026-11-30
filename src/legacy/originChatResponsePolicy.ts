@@ -18,6 +18,7 @@ import {
 import { classifyOriginSearchQuestion, detectOriginHighRiskCategory } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
+import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "../search/originStableFacts.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
 import {
@@ -685,7 +686,8 @@ export function requiresOriginGroundedResearchRouted(
  */
 function isDeterministicCalculationAnswerRequest(message: string): boolean {
   return parseOriginDeterministicCalculationQuestion(message) !== null
-    || parseOriginDeterministicNumericQuestion(message) !== null;
+    || parseOriginDeterministicNumericQuestion(message) !== null
+    || parseOriginDeterministicFinanceProbabilityQuestion(message) !== null;
 }
 
 /**

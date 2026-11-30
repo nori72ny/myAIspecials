@@ -22,6 +22,29 @@ import {
   numericTaxChain,
   numericVariance,
   numericWeightedMean,
+  numericAhpWeights,
+  numericAnnuityFutureValue,
+  numericAnnuityPresentValue,
+  numericBayesPosterior,
+  numericBinomialExactly,
+  numericBreakEvenQuantity,
+  numericBreakEvenSalesByMargin,
+  numericClassicalProbability,
+  numericCombination,
+  numericCompoundFutureValue,
+  numericCompoundPresentValue,
+  numericConditionalProbability,
+  numericDrawWithoutReplacement,
+  numericEffectiveAnnualRatePercent,
+  numericExpectedValue,
+  numericGrossFromMargin,
+  numericGrossProfit,
+  numericIndependentAll,
+  numericIndependentAtLeastOne,
+  numericLoanPayment,
+  numericPermutation,
+  numericSimpleFutureValue,
+  numericTwoDiceSum,
 } from "./originNumericPrimitives";
 
 describe("originNumericPrimitives — arithmetic", () => {
@@ -114,5 +137,98 @@ describe("originNumericPrimitives — statistics", () => {
     expect(numericMean([]).ok).toBe(false);
     expect(numericMean(new Array(201).fill(1)).ok).toBe(false);
     expect(numericMean(new Array(200).fill(1)).ok).toBe(true);
+  });
+});
+
+describe("originNumericPrimitives — finance (Wave 2)", () => {
+  it("compound FV/PV round-trip", () => {
+    const fv3 = numericCompoundFutureValue(1000000, 5, 3);
+    expect(fv3.ok && Math.abs(fv3.value - 1157625) < 1e-6).toBe(true);
+    const pv3 = numericCompoundPresentValue(1331000, 10, 3);
+    expect(pv3.ok && Math.abs(pv3.value - 1000000) < 1e-6).toBe(true);
+    const sfv = numericSimpleFutureValue(1000000, 2, 5);
+    expect(sfv.ok && Math.abs(sfv.value - 1100000) < 1e-6).toBe(true);
+  });
+  it("annuity FV and PV by separate path", () => {
+    const fv = numericAnnuityFutureValue(100000, 5, 3);
+    expect(fv.ok && Math.abs(fv.value.total - 315250) < 1e-6).toBe(true);
+    const pv = numericAnnuityPresentValue(200000, 5, 3);
+    expect(pv.ok && Math.abs(pv.value - 544649.68) < 1).toBe(true);
+  });
+  it("loan payment incl. the zero-rate path", () => {
+    const loan = numericLoanPayment(2000000, 2, 24);
+    expect(loan.ok && Math.abs(loan.value.monthly - 85081) < 1).toBe(true);
+    expect(loan.ok && Math.abs(loan.value.totalInterest - 41933) < 5).toBe(true);
+    const zero = numericLoanPayment(3000000, 0, 36);
+    expect(zero.ok && Math.abs(zero.value.monthly - 83333.333) < 0.01).toBe(true);
+  });
+  it("effective annual rate", () => {
+    const ear = numericEffectiveAnnualRatePercent(1, 12);
+    expect(ear.ok && Math.abs(ear.value - 12.6825) < 0.001).toBe(true);
+  });
+  it("break-even, incl. no-solution", () => {
+    const be = numericBreakEvenQuantity(500000, 2000, 1200);
+    expect(be).toMatchObject({ ok: true, value: { quantity: 625, sales: 1250000 } });
+    expect(numericBreakEvenQuantity(300000, 1000, 1200)).toMatchObject({ ok: false, reason: "no-solution" });
+    expect(numericBreakEvenSalesByMargin(900000, 30)).toMatchObject({ ok: true, value: 3000000 });
+  });
+  it("gross profit family", () => {
+    expect(numericGrossProfit(800000, 560000)).toMatchObject({ ok: true, value: { profit: 240000, marginPercent: 30, costRatioPercent: 70 } });
+    expect(numericGrossFromMargin(500000, 20)).toMatchObject({ ok: true, value: { profit: 100000, cost: 400000 } });
+  });
+});
+
+describe("originNumericPrimitives — probability (Wave 2)", () => {
+  it("conditional probability and Bayes with frequency breakdown", () => {
+    expect(numericConditionalProbability(40, 10)).toMatchObject({ ok: true, value: 25 });
+    const bayes = numericBayesPosterior(1, 90, 5);
+    expect(bayes.ok && Math.abs(bayes.value.posteriorPercent - 15.3846) < 0.001).toBe(true);
+    expect(bayes.ok && bayes.value.breakdown).toMatchObject({ scale: 10000, targetCount: 100, truePositive: 90, falsePositive: 495, totalPositive: 585 });
+  });
+  it("expected value validates the probability sum", () => {
+    const ev = numericExpectedValue([
+      { probabilityPercent: 10, value: 10000 },
+      { probabilityPercent: 30, value: 1000 },
+      { probabilityPercent: 60, value: 0 },
+    ]);
+    expect(ev).toMatchObject({ ok: true, value: { expected: 1300 } });
+    expect(numericExpectedValue([{ probabilityPercent: 50, value: 100 }])).toMatchObject({ ok: false, reason: "domain-error" });
+  });
+  it("independent composition, classical probability, draws, binomial, dice", () => {
+    const ia = numericIndependentAll(80, 2);
+    expect(ia.ok && Math.abs(ia.value - 64) < 1e-9).toBe(true);
+    const alo = numericIndependentAtLeastOne(30, 3);
+    expect(alo.ok && Math.abs(alo.value - 65.7) < 1e-9).toBe(true);
+    expect(numericClassicalProbability(4, 10)).toMatchObject({ ok: true, value: 40 });
+    const draw = numericDrawWithoutReplacement(4, 10, 2);
+    expect(draw.ok && Math.abs(draw.value - 13.3333) < 0.001).toBe(true);
+    expect(numericBinomialExactly(3, 2, 50)).toMatchObject({ ok: true, value: 37.5 });
+    expect(numericTwoDiceSum(7)).toMatchObject({ ok: true, value: { favorable: 6, percent: 16.666666666666664 } });
+  });
+  it("combination and permutation", () => {
+    expect(numericCombination(5, 2)).toMatchObject({ ok: true, value: 10 });
+    expect(numericPermutation(5, 5)).toMatchObject({ ok: true, value: 120 });
+    expect(numericPermutation(5, 2)).toMatchObject({ ok: true, value: 20 });
+  });
+});
+
+describe("originNumericPrimitives — AHP (Phase 2 asset)", () => {
+  it("weights sum to 1 and CR is 0 for a perfectly consistent matrix", () => {
+    const r = numericAhpWeights([
+      [1, 2, 4],
+      [1 / 2, 1, 2],
+      [1 / 4, 1 / 2, 1],
+    ]);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(Math.abs(r.value.weights[0] - 4 / 7) < 1e-9).toBe(true);
+      expect(Math.abs(r.value.consistencyRatio) < 1e-9).toBe(true);
+    }
+  });
+  it("rejects a non-reciprocal matrix", () => {
+    expect(numericAhpWeights([
+      [1, 2],
+      [1 / 3, 1],
+    ])).toMatchObject({ ok: false, reason: "domain-error" });
   });
 });

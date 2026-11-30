@@ -1,0 +1,532 @@
+/**
+ * Deterministic finance / probability answers — Numeric Analysis
+ * Engine Phase 1, Wave 2 (F-01..F-06, P-01..P-05).
+ *
+ * Design source of truth:
+ *   ~/workspace/origin-fix/NUMERIC_PHASE1_DETAIL_DESIGN_2026-11-29.md §3
+ *   ~/workspace/origin-fix/NUMERIC_ANALYSIS_ENGINE_DESIGN_2026-11-29.md
+ *
+ * Same discipline as Wave 1 (originDeterministicNumericAnswer.ts):
+ * - Whole-question matching only. A shape fires solely when every
+ *   input is inside the question; anything else returns null and the
+ *   legacy routes answer as before.
+ * - All arithmetic goes through originNumericPrimitives (each result
+ *   is self-checked there); this module never computes inline.
+ * - Calculation conditions are stated in the answer (annual
+ *   compounding, no bonus payments, independence where assumed) —
+ *   design §6 item 4: a fixed definition is always named, never
+ *   silently assumed.
+ * - Bayes shapes fire only when prevalence, sensitivity AND the
+ *   false-positive rate are all stated (P-02); independent-trial
+ *   shapes fire only when independence is stated in the question,
+ *   or is definitional for the apparatus (dice, coins, draws with
+ *   replacement) — P-04.
+ *
+ * The classical-probability shapes in N4 (dice / coins / balls /
+ * cards) are enumerated counting instances of the P-01/P-04/P-05
+ * families and are implemented as such below.
+ */
+
+import {
+  numericAnnuityFutureValue,
+  numericAnnuityPresentValue,
+  numericBayesPosterior,
+  numericBinomialExactly,
+  numericBreakEvenQuantity,
+  numericBreakEvenSalesByMargin,
+  numericClassicalProbability,
+  numericCombination,
+  numericCompoundFutureValue,
+  numericCompoundPresentValue,
+  numericConditionalProbability,
+  numericDrawWithoutReplacement,
+  numericEffectiveAnnualRatePercent,
+  numericExpectedValue,
+  numericGrossFromMargin,
+  numericGrossProfit,
+  numericIndependentAll,
+  numericIndependentAtLeastOne,
+  numericLoanPayment,
+  numericPermutation,
+  numericSimpleFutureValue,
+  numericTwoDiceSum,
+  type NumericPrimitiveOutcome,
+} from "./originNumericPrimitives.js";
+
+export type OriginFinanceProbabilityPatternId =
+  | "F-01-fv" | "F-01-pv" | "F-01-simple" | "F-01-diff"
+  | "F-02-fv" | "F-02-pv" | "F-03" | "F-04" | "F-05-qty" | "F-05-margin"
+  | "F-06-gross" | "F-06-from-margin"
+  | "P-01" | "P-02" | "P-03-ev" | "P-03-ev-sd" | "P-03-dice-ev"
+  | "P-04-all" | "P-04-at-least-one"
+  | "P-05-combination" | "P-05-permutation"
+  | "PC-die-parity" | "PC-dice-both" | "PC-dice-sum" | "PC-coin-exactly"
+  | "PC-ball-single" | "PC-ball-sequence" | "PC-card-face" | "PC-lottery-replace";
+
+export interface OriginDeterministicFinanceProbabilityQuestion {
+  patternId: OriginFinanceProbabilityPatternId;
+  language: "ja";
+  /** Pattern-specific operands, already validated as finite numbers. */
+  operands: Record<string, number>;
+  /** Extra display nouns for the Bayes family. */
+  nouns?: { target: string; healthy: string; unit: string };
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared helpers (kept local; Wave 1 helpers stay module-private)     */
+/* ------------------------------------------------------------------ */
+
+const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set(["。", ".", "？", "?", "！", "!"]);
+
+function questionCore(message: string): string {
+  const normalized = message.normalize("NFKC").replace(/\s+/g, " ").trim();
+  let core = normalized;
+  while (core.length > 0 && TRAILING_PUNCTUATION.has(core.charAt(core.length - 1))) {
+    core = core.slice(0, -1);
+  }
+  return core;
+}
+
+function formatYen(value: number): string {
+  return `${Math.round(value).toLocaleString("en-US")}円`;
+}
+
+function formatCount(value: number): string {
+  return Math.round(value).toLocaleString("en-US");
+}
+
+/** Percent with up to 1 decimal; returns the text and whether rounding occurred. */
+function formatPercent(value: number): { text: string; rounded: boolean } {
+  const rounded1 = Math.round(value * 10) / 10;
+  const text = Number.isInteger(rounded1) ? `${rounded1}%` : `${rounded1.toFixed(1)}%`;
+  return { text, rounded: Math.abs(rounded1 - value) > 1e-9 };
+}
+
+function formatPercent2(value: number): string {
+  return `${(Math.round(value * 100) / 100).toFixed(2)}%`;
+}
+
+const NUM = "(\\d+(?:\\.\\d+)?)";
+const AMOUNT = "([^、]+?)円";
+
+const KANJI_DIGIT: Readonly<Record<string, number>> = {
+  "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+};
+
+/**
+ * Amount tokens in every written form the finance shapes accept:
+ * plain digits, digit+magnitude (50万), full kanji (三千), and the
+ * mixed journalistic forms (133万1千 / 110万2千5百).
+ */
+export function parseAmountToken(token: string): number | null {
+  const s = token.replace(/,/g, "").trim();
+  if (s === "") return null;
+  if (/^\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  const tokens = s.match(/\d+|[一二三四五六七八九]|十|百|千|万|億/g);
+  if (!tokens || tokens.join("") !== s) return null;
+  let total = 0;
+  let section = 0;
+  let current: number | null = null;
+  let saw = false;
+  for (const t of tokens) {
+    if (/^\d+$/.test(t)) { current = Number(t); saw = true; continue; }
+    if (t in KANJI_DIGIT) { current = KANJI_DIGIT[t]; saw = true; continue; }
+    if (t === "十" || t === "百" || t === "千") {
+      const unit = t === "十" ? 10 : t === "百" ? 100 : 1000;
+      section += (current ?? 1) * unit;
+      current = null;
+      saw = true;
+      continue;
+    }
+    const magnitude = t === "万" ? 10000 : 100000000;
+    total += (section + (current ?? 0) || 1) * magnitude;
+    section = 0;
+    current = null;
+    saw = true;
+  }
+  total += section + (current ?? 0);
+  return saw && Number.isFinite(total) ? total : null;
+}
+
+function outcome<T>(r: NumericPrimitiveOutcome<T>): T | null {
+  return r.ok ? r.value : null;
+}
+
+function make(
+  patternId: OriginFinanceProbabilityPatternId,
+  operands: Record<string, number>,
+  nouns?: OriginDeterministicFinanceProbabilityQuestion["nouns"],
+): OriginDeterministicFinanceProbabilityQuestion | null {
+  if (Object.values(operands).some((v) => typeof v !== "number" || !Number.isFinite(v))) return null;
+  return { patternId, language: "ja", operands, nouns };
+}
+
+/* ------------------------------------------------------------------ */
+/* Finance shapes                                                      */
+/* ------------------------------------------------------------------ */
+
+function parseFinance(core: string): OriginDeterministicFinanceProbabilityQuestion | null {
+  let m: RegExpMatchArray | null;
+
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%の複利で(\\d+)年運用すると、いくらになりますか$`)))) {
+    const principal = parseAmountToken(m[1]);
+    if (principal !== null) return make("F-01-fv", { principal, rate: Number(m[2]), years: Number(m[3]) });
+  }
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%の単利で(\\d+)年運用すると、いくらになりますか$`)))) {
+    const principal = parseAmountToken(m[1]);
+    if (principal !== null) return make("F-01-simple", { principal, rate: Number(m[2]), years: Number(m[3]) });
+  }
+  if ((m = core.match(new RegExp(`^年率${NUM}%で割り引くと、(\\d+)年後の${AMOUNT}の現在価値はいくらですか$`)))) {
+    const future = parseAmountToken(m[3]);
+    if (future !== null) return make("F-01-pv", { future, rate: Number(m[1]), years: Number(m[2]) });
+  }
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%で(\\d+)年運用するとき、複利と単利ではいくら差が出ますか$`)))) {
+    const principal = parseAmountToken(m[1]);
+    if (principal !== null) return make("F-01-diff", { principal, rate: Number(m[2]), years: Number(m[3]) });
+  }
+  if ((m = core.match(new RegExp(`^毎年末に${AMOUNT}ずつ、年率${NUM}%で(\\d+)回積み立てると、(\\d+)回目の積立直後の合計はいくらですか$`)))) {
+    const payment = parseAmountToken(m[1]);
+    if (payment !== null && m[3] === m[4]) return make("F-02-fv", { payment, rate: Number(m[2]), periods: Number(m[3]) });
+  }
+  if ((m = core.match(new RegExp(`^毎年末に${AMOUNT}を(\\d+)年間受け取る権利は、年率${NUM}%で割り引くと現在価値はいくらですか$`)))) {
+    const payment = parseAmountToken(m[1]);
+    if (payment !== null) return make("F-02-pv", { payment, rate: Number(m[3]), periods: Number(m[2]) });
+  }
+  const loanTail = "、元利均等で借りると、?";
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%[、で](\\d+)年\\((\\d+)回\\)${loanTail}毎月の返済額と利息の総額はおよそいくらですか$`)))
+    || (m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%[、で](\\d+)年\\((\\d+)回\\)${loanTail}毎月の返済額はおよそいくらですか$`)))
+    || (m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%[、で](\\d+)年\\((\\d+)回\\)${loanTail}毎月の返済額はいくらですか$`)))) {
+    const principal = parseAmountToken(m[1]);
+    const years = Number(m[3]);
+    const months = Number(m[4]);
+    if (principal !== null && months === years * 12) {
+      return make("F-03", { principal, rate: Number(m[2]), months });
+    }
+  }
+  if ((m = core.match(new RegExp(`^月率${NUM}%の実質年率は$`)))) {
+    return make("F-04", { periodicRate: Number(m[1]), periodsPerYear: 12 });
+  }
+  if ((m = core.match(new RegExp(`^年率${NUM}%を年(\\d+)回の複利で運用すると、実質年率は$`)))) {
+    const periods = Number(m[2]);
+    if (periods >= 1) return make("F-04", { periodicRate: Number(m[1]) / periods, periodsPerYear: periods });
+  }
+  if ((m = core.match(new RegExp(`^固定費${AMOUNT}、販売価格${AMOUNT}、1個あたり変動費${AMOUNT}の損益分岐点の販売数量と売上高は$`)))
+    || (m = core.match(new RegExp(`^固定費${AMOUNT}、販売価格${AMOUNT}、1個あたり変動費${AMOUNT}の損益分岐点は$`)))) {
+    const fixed = parseAmountToken(m[1]);
+    const price = parseAmountToken(m[2]);
+    const variable = parseAmountToken(m[3]);
+    if (fixed !== null && price !== null && variable !== null) {
+      return make("F-05-qty", { fixed, price, variable });
+    }
+  }
+  if ((m = core.match(new RegExp(`^固定費${AMOUNT}、粗利率${NUM}%の事業の損益分岐点売上高は$`)))) {
+    const fixed = parseAmountToken(m[1]);
+    if (fixed !== null) return make("F-05-margin", { fixed, marginRate: Number(m[2]) });
+  }
+  if ((m = core.match(new RegExp(`^売上${AMOUNT}、原価${AMOUNT}の粗利と粗利率、原価率は$`)))) {
+    const sales = parseAmountToken(m[1]);
+    const cost = parseAmountToken(m[2]);
+    if (sales !== null && cost !== null) return make("F-06-gross", { sales, cost });
+  }
+  if ((m = core.match(new RegExp(`^売上が${AMOUNT}で粗利率が${NUM}%のとき、粗利と原価はいくらですか$`)))) {
+    const sales = parseAmountToken(m[1]);
+    if (sales !== null) return make("F-06-from-margin", { sales, marginRate: Number(m[2]) });
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Probability shapes                                                  */
+/* ------------------------------------------------------------------ */
+
+function parseProbability(core: string): OriginDeterministicFinanceProbabilityQuestion | null {
+  let m: RegExpMatchArray | null;
+
+  if ((m = core.match(/^全体(\d+)人中、Aに当てはまる人は(\d+)人、そのうちBにも当てはまる人は(\d+)人でした。Aの人がBでもある確率は$/))) {
+    return make("P-01", { total: Number(m[1]), base: Number(m[2]), both: Number(m[3]) });
+  }
+  if ((m = core.match(new RegExp(`^有病率${NUM}%、感度${NUM}%、偽陽性率${NUM}%の検査で陽性でした。本当に病気である確率は$`)))) {
+    return make("P-02", { prevalence: Number(m[1]), sensitivity: Number(m[2]), falsePositive: Number(m[3]) },
+      { target: "病気", healthy: "健康", unit: "人" });
+  }
+  if ((m = core.match(new RegExp(`^不良率${NUM}%、感度${NUM}%、特異度${NUM}%\\(偽陽性率${NUM}%\\)の検査で「不良」と判定されました。本当に不良である確率は$`)))) {
+    return make("P-02", { prevalence: Number(m[1]), sensitivity: Number(m[2]), falsePositive: Number(m[4]) },
+      { target: "不良", healthy: "正常", unit: "個" });
+  }
+  if ((m = core.match(new RegExp(`^迷惑メールの割合が${NUM}%、感度${NUM}%、偽陽性率${NUM}%のフィルタで「迷惑」と判定されました。本当に迷惑メールである確率は$`)))) {
+    return make("P-02", { prevalence: Number(m[1]), sensitivity: Number(m[2]), falsePositive: Number(m[3]) },
+      { target: "迷惑メール", healthy: "通常のメール", unit: "通" });
+  }
+  if ((m = core.match(new RegExp(`^${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}、残り${NUM}%は0円がもらえるくじの期待値は$`)))) {
+    const v1 = parseAmountToken(m[2]);
+    const v2 = parseAmountToken(m[4]);
+    if (v1 !== null && v2 !== null) {
+      return make("P-03-ev", { p1: Number(m[1]), v1, p2: Number(m[3]), v2, p3: Number(m[5]), v3: 0 });
+    }
+  }
+  if ((m = core.match(new RegExp(`^確率${NUM}%で${AMOUNT}、確率${NUM}%で${AMOUNT}のくじの期待値と標準偏差は$`)))) {
+    const v1 = parseAmountToken(m[2]);
+    const v2 = parseAmountToken(m[4]);
+    if (v1 !== null && v2 !== null) {
+      return make("P-03-ev-sd", { p1: Number(m[1]), v1, p2: Number(m[3]), v2 });
+    }
+  }
+  if ((m = core.match(/^サイコロの出目×(\d+)円がもらえるゲームの期待値は$/))) {
+    return make("P-03-dice-ev", { unitYen: Number(m[1]) });
+  }
+  if ((m = core.match(new RegExp(`^各日とも独立に、雨の確率が${NUM}%の日が(\\d+)日続きます。(\\d+)日とも雨である確率は$`)))) {
+    if (m[2] === m[3]) return make("P-04-all", { probability: Number(m[1]), trials: Number(m[2]) });
+  }
+  if ((m = core.match(new RegExp(`^各回独立に、成功率${NUM}%の試行を(\\d+)回行います。少なくとも1回成功する確率は$`)))) {
+    return make("P-04-at-least-one", { probability: Number(m[1]), trials: Number(m[2]) });
+  }
+  if ((m = core.match(new RegExp(`^確率${NUM}%のことが(\\d+)回とも起こる確率は\\(各回は独立\\)$`)))) {
+    return make("P-04-all", { probability: Number(m[1]), trials: Number(m[2]) });
+  }
+  if ((m = core.match(/^(\d+)人から(\d+)人の代表を選ぶ組合せは何通りですか$/))) {
+    return make("P-05-combination", { n: Number(m[1]), r: Number(m[2]) });
+  }
+  if ((m = core.match(/^(\d+)人から(\d+)人を選ぶ組合せは何通りですか$/))) {
+    return make("P-05-combination", { n: Number(m[1]), r: Number(m[2]) });
+  }
+  if ((m = core.match(/^(\d+)つの異なる品物を並べる順列は何通りですか$/))) {
+    return make("P-05-permutation", { n: Number(m[1]), r: Number(m[1]) });
+  }
+  if ((m = core.match(/^(\d+)個から(\d+)個を並べる順列は何通りですか$/))) {
+    return make("P-05-permutation", { n: Number(m[1]), r: Number(m[2]) });
+  }
+  // Classical counting shapes (enumerated instances of the families).
+  if ((m = core.match(/^サイコロを1回振って(偶数|奇数)が出る確率は$/))) {
+    return make("PC-die-parity", { favorable: 3, total: 6, parity: m[1] === "偶数" ? 0 : 1 });
+  }
+  if ((m = core.match(/^サイコロを2回振って、2回とも(\d)が出る確率は$/))) {
+    return make("PC-dice-both", { face: Number(m[1]) });
+  }
+  if ((m = core.match(/^2つのサイコロの目の合計が(\d+)になる確率は$/))) {
+    return make("PC-dice-sum", { target: Number(m[1]) });
+  }
+  if ((m = core.match(/^コインを(\d+)回投げて、表がちょうど(\d+)回出る確率は$/))) {
+    return make("PC-coin-exactly", { trials: Number(m[1]), successes: Number(m[2]) });
+  }
+  if ((m = core.match(/^赤玉(\d+)個、白玉(\d+)個の袋から1個取り出すとき、赤である確率は$/))) {
+    return make("PC-ball-single", { red: Number(m[1]), white: Number(m[2]) });
+  }
+  if ((m = core.match(/^赤玉(\d+)個、白玉(\d+)個の袋から、戻さずに(\d+)個続けて取り出すとき、(\d+)個とも赤である確率は$/))) {
+    if (m[3] === m[4]) return make("PC-ball-sequence", { red: Number(m[1]), white: Number(m[2]), draws: Number(m[3]) });
+  }
+  if (core.match(/^52枚のトランプから1枚引いて絵札\(J・Q・K\)である確率は$/)) {
+    return make("PC-card-face", { favorable: 12, total: 52 });
+  }
+  if ((m = core.match(/^袋に当たりが(\d+)本、はずれが(\d+)本あります。1本引いて当たりである確率と、引いたくじを戻してからもう1本引いてまた当たりである確率は$/))) {
+    return make("PC-lottery-replace", { win: Number(m[1]), lose: Number(m[2]) });
+  }
+  return null;
+}
+
+export function parseOriginDeterministicFinanceProbabilityQuestion(
+  message: string,
+): OriginDeterministicFinanceProbabilityQuestion | null {
+  if (typeof message !== "string") return null;
+  const core = questionCore(message);
+  if (core === "") return null;
+  return parseFinance(core) ?? parseProbability(core);
+}
+
+/* ------------------------------------------------------------------ */
+/* Builders                                                            */
+/* ------------------------------------------------------------------ */
+
+function ensureEnding(text: string): string {
+  return /[。！？]$/.test(text) ? text : `${text}。`;
+}
+
+export function buildOriginDeterministicFinanceProbabilityAnswer(
+  question: OriginDeterministicFinanceProbabilityQuestion,
+): string {
+  const o = question.operands;
+  switch (question.patternId) {
+    case "F-01-fv": {
+      const v = outcome(numericCompoundFutureValue(o.principal, o.rate, o.years));
+      if (v === null) return "";
+      return ensureEnding(`${formatYen(o.principal)}を年率${o.rate}%の複利で${o.years}年運用すると、${formatYen(v)}になります(計算条件:年1回複利)`);
+    }
+    case "F-01-simple": {
+      const v = outcome(numericSimpleFutureValue(o.principal, o.rate, o.years));
+      if (v === null) return "";
+      return ensureEnding(`${formatYen(o.principal)}を年率${o.rate}%の単利で${o.years}年運用すると、${formatYen(v)}になります(単利では利息は元本に対してのみ付きます)`);
+    }
+    case "F-01-pv": {
+      const v = outcome(numericCompoundPresentValue(o.future, o.rate, o.years));
+      if (v === null) return "";
+      return ensureEnding(`${o.years}年後の${formatYen(o.future)}を年率${o.rate}%で割り引いた現在価値は、${formatYen(v)}です(計算条件:年1回複利)`);
+    }
+    case "F-01-diff": {
+      const compound = outcome(numericCompoundFutureValue(o.principal, o.rate, o.years));
+      const simple = outcome(numericSimpleFutureValue(o.principal, o.rate, o.years));
+      if (compound === null || simple === null) return "";
+      return ensureEnding(`複利では${formatYen(compound)}、単利では${formatYen(simple)}になり、差は${formatYen(compound - simple)}です(計算条件:年1回複利)`);
+    }
+    case "F-02-fv": {
+      const v = outcome(numericAnnuityFutureValue(o.payment, o.rate, o.periods));
+      if (v === null) return "";
+      return ensureEnding(`毎年末に${formatYen(o.payment)}ずつ${o.periods}回積み立てると、${o.periods}回目の積立直後の合計は${formatYen(v.total)}です(内訳:積立総額${formatYen(v.contributions)}+利息${formatYen(v.interest)}。計算条件:年率${o.rate}%、年1回複利)`);
+    }
+    case "F-02-pv": {
+      const v = outcome(numericAnnuityPresentValue(o.payment, o.rate, o.periods));
+      if (v === null) return "";
+      return ensureEnding(`毎年末に${formatYen(o.payment)}を${o.periods}年間受け取る権利の現在価値は、年率${o.rate}%で割り引くと約${formatYen(v)}です`);
+    }
+    case "F-03": {
+      const v = outcome(numericLoanPayment(o.principal, o.rate, o.months));
+      if (v === null) return "";
+      const roundingNote = Number.isInteger(v.monthly) ? "" : "(割り切れないため円未満を四捨五入)";
+      return ensureEnding(`毎月の返済額は約${formatYen(v.monthly)}、総返済額は約${formatYen(v.totalPayment)}、利息の総額は約${formatYen(v.totalInterest)}です(条件:元利均等、ボーナス払いなし)${roundingNote}`);
+    }
+    case "F-04": {
+      const v = outcome(numericEffectiveAnnualRatePercent(o.periodicRate, o.periodsPerYear));
+      if (v === null) return "";
+      return ensureEnding(`実質年率は約${formatPercent2(v)}です`);
+    }
+    case "F-05-qty": {
+      const r = numericBreakEvenQuantity(o.fixed, o.price, o.variable);
+      if (!r.ok) {
+        return ensureEnding(`損益分岐点は存在しません。販売価格(${formatYen(o.price)})が1個あたり変動費(${formatYen(o.variable)})を下回るため、売るほど赤字が増えます`);
+      }
+      return ensureEnding(`損益分岐点の販売数量は${formatCount(r.value.quantity)}個、売上高は${formatYen(r.value.sales)}です`);
+    }
+    case "F-05-margin": {
+      const v = outcome(numericBreakEvenSalesByMargin(o.fixed, o.marginRate));
+      if (v === null) return "";
+      return ensureEnding(`損益分岐点売上高は${formatYen(v)}です(固定費${formatYen(o.fixed)}÷粗利率${o.marginRate}%)`);
+    }
+    case "F-06-gross": {
+      const v = outcome(numericGrossProfit(o.sales, o.cost));
+      if (v === null) return "";
+      const margin = formatPercent(v.marginPercent);
+      const costRatio = formatPercent(v.costRatioPercent);
+      return ensureEnding(`粗利は${formatYen(v.profit)}、粗利率は${margin.rounded ? "約" : ""}${margin.text}、原価率は${costRatio.rounded ? "約" : ""}${costRatio.text}です`);
+    }
+    case "F-06-from-margin": {
+      const v = outcome(numericGrossFromMargin(o.sales, o.marginRate));
+      if (v === null) return "";
+      return ensureEnding(`粗利は${formatYen(v.profit)}、原価は${formatYen(v.cost)}です`);
+    }
+    case "P-01": {
+      const v = outcome(numericConditionalProbability(o.base, o.both));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`Aの人がBでもある確率は${p.rounded ? "約" : ""}${p.text}です(${formatCount(o.base)}人中${formatCount(o.both)}人)`);
+    }
+    case "P-02": {
+      const v = outcome(numericBayesPosterior(o.prevalence, o.sensitivity, o.falsePositive));
+      if (v === null || !question.nouns) return "";
+      const b = v.breakdown;
+      const p = formatPercent(v.posteriorPercent);
+      const scaleLabel = `${b.scale / 10000}万`;
+      return ensureEnding(
+        `本当に${question.nouns.target}である確率は約${p.text}です。${scaleLabel}${question.nouns.unit}で考えると、${question.nouns.target}の${formatCount(b.targetCount)}${question.nouns.unit}のうち陽性は${formatCount(b.truePositive)}${question.nouns.unit}、${question.nouns.healthy}の${formatCount(b.healthyCount)}${question.nouns.unit}のうち偽陽性は${formatCount(b.falsePositive)}${question.nouns.unit}で、陽性は合計${formatCount(b.totalPositive)}${question.nouns.unit}。そのうち本当に${question.nouns.target}なのは${formatCount(b.truePositive)}${question.nouns.unit}です`,
+      );
+    }
+    case "P-03-ev": {
+      const v = outcome(numericExpectedValue([
+        { probabilityPercent: o.p1, value: o.v1 },
+        { probabilityPercent: o.p2, value: o.v2 },
+        { probabilityPercent: o.p3, value: o.v3 },
+      ]));
+      if (v === null) return "";
+      return ensureEnding(`期待値は${formatYen(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)}+${o.p3}%×0円)`);
+    }
+    case "P-03-ev-sd": {
+      const v = outcome(numericExpectedValue([
+        { probabilityPercent: o.p1, value: o.v1 },
+        { probabilityPercent: o.p2, value: o.v2 },
+      ]));
+      if (v === null) return "";
+      return ensureEnding(`期待値は${formatYen(v.expected)}、標準偏差は${formatYen(v.standardDeviation)}です(分散は${formatCount(v.variance)})`);
+    }
+    case "P-03-dice-ev": {
+      const outcomes = [1, 2, 3, 4, 5, 6].map((face) => ({ probabilityPercent: 100 / 6, value: face * o.unitYen }));
+      const v = outcome(numericExpectedValue(outcomes));
+      if (v === null) return "";
+      return ensureEnding(`期待値は${formatYen(v.expected)}です(出目の平均3.5×${formatYen(o.unitYen)})`);
+    }
+    case "P-04-all": {
+      const v = outcome(numericIndependentAll(o.probability, o.trials));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`${o.trials}回とも起こる確率は${p.rounded ? "約" : ""}${p.text}です(各回が独立である前提で計算しています)`);
+    }
+    case "P-04-at-least-one": {
+      const v = outcome(numericIndependentAtLeastOne(o.probability, o.trials));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`少なくとも1回成功する確率は${p.rounded ? "約" : ""}${p.text}です(1回も成功しない確率の余事象。各回が独立である前提で計算しています)`);
+    }
+    case "P-05-combination": {
+      const v = outcome(numericCombination(o.n, o.r));
+      if (v === null) return "";
+      return ensureEnding(`組合せは${formatCount(v)}通りです(${o.n}C${o.r})`);
+    }
+    case "P-05-permutation": {
+      const v = outcome(numericPermutation(o.n, o.r));
+      if (v === null) return "";
+      return ensureEnding(`順列は${formatCount(v)}通りです`);
+    }
+    case "PC-die-parity": {
+      const v = outcome(numericClassicalProbability(o.favorable, o.total));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`${o.parity === 0 ? "偶数" : "奇数"}が出る確率は${p.text}です(6面中3面)`);
+    }
+    case "PC-dice-both": {
+      const v = outcome(numericClassicalProbability(1, 36));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`2回とも${o.face}が出る確率は約${p.text}です(36通り中1通り)`);
+    }
+    case "PC-dice-sum": {
+      const v = outcome(numericTwoDiceSum(o.target));
+      if (v === null) return "";
+      const p = formatPercent(v.percent);
+      return ensureEnding(`合計が${o.target}になる確率は${p.rounded ? "約" : ""}${p.text}です(36通り中${v.favorable}通り)`);
+    }
+    case "PC-coin-exactly": {
+      const v = outcome(numericBinomialExactly(o.trials, o.successes, 50));
+      const comb = outcome(numericCombination(o.trials, o.successes));
+      if (v === null || comb === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`表がちょうど${o.successes}回出る確率は${p.rounded ? "約" : ""}${p.text}です(${Math.pow(2, o.trials)}通り中${formatCount(comb)}通り)`);
+    }
+    case "PC-ball-single": {
+      const total = o.red + o.white;
+      const v = outcome(numericClassicalProbability(o.red, total));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`赤である確率は${p.rounded ? "約" : ""}${p.text}です(${formatCount(total)}個中${formatCount(o.red)}個)`);
+    }
+    case "PC-ball-sequence": {
+      const total = o.red + o.white;
+      const v = outcome(numericDrawWithoutReplacement(o.red, total, o.draws));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      const fractions: string[] = [];
+      for (let k = 0; k < o.draws; k += 1) fractions.push(`${o.red - k}/${total - k}`);
+      return ensureEnding(`${o.draws}個とも赤である確率は${p.rounded ? "約" : ""}${p.text}です(${fractions.join("×")})`);
+    }
+    case "PC-card-face": {
+      const v = outcome(numericClassicalProbability(o.favorable, o.total));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`絵札である確率は${p.rounded ? "約" : ""}${p.text}です(52枚中12枚)`);
+    }
+    case "PC-lottery-replace": {
+      const total = o.win + o.lose;
+      const v = outcome(numericClassicalProbability(o.win, total));
+      if (v === null) return "";
+      const p = formatPercent(v);
+      return ensureEnding(`どちらも${p.rounded ? "約" : ""}${p.text}です(引いたくじを戻すため、確率は変わりません)`);
+    }
+    default:
+      return "";
+  }
+}
