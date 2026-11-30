@@ -15,6 +15,7 @@ import {
 import type { OriginCloudflareExecutionOptions } from "./originCloudflareProviderClient.js";
 import type { OriginGroqExecutionOptions } from "./originGroqProviderClient.js";
 import {
+  buildOriginCodeEquivalenceCorrectionMessage,
   buildOriginCodeEquivalenceVerificationPayload,
   classifyOriginCodeEquivalenceTarget,
   extractOriginCodeFences,
@@ -132,10 +133,10 @@ describe("resolveOriginCodeEquivalenceVerificationMode", () => {
     expect(resolveOriginCodeEquivalenceVerificationMode({ ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "SHADOW" })).toBe("off");
   });
 
-  it("resolves shadow and enforce; the effective mode maps enforce to shadow", () => {
+  it("resolves shadow and enforce; the effective mode is the configured mode (stage 2)", () => {
     expect(resolveOriginCodeEquivalenceVerificationMode({ ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "shadow" })).toBe("shadow");
     expect(resolveOriginCodeEquivalenceVerificationMode({ ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" })).toBe("enforce");
-    expect(resolveOriginCodeEquivalenceVerificationEffectiveMode({ ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" })).toBe("shadow");
+    expect(resolveOriginCodeEquivalenceVerificationEffectiveMode({ ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" })).toBe("enforce");
     expect(resolveOriginCodeEquivalenceVerificationEffectiveMode({ ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "shadow" })).toBe("shadow");
     expect(resolveOriginCodeEquivalenceVerificationEffectiveMode({})).toBe("off");
   });
@@ -532,6 +533,60 @@ describe("runOriginCodeEquivalenceVerificationShadow", () => {
     });
   });
 
+  it("stage 2: surfaces the enforce signal (case text included) only on the outcome, and labels the stage when asked", async () => {
+    const outcome = await runOriginCodeEquivalenceVerificationShadow(
+      {
+        requestId: "req-b1-test",
+        message: E05_MESSAGE,
+        answerText: E05_ANSWER,
+        generationResult: generationResult(ORIGIN_GROQ_FREE_MODEL_ID),
+        sourcePlan: sourcePlanStub(),
+      },
+      {
+        env: { ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" },
+        verify: async () => completedResult,
+        logger: () => {},
+        mode: "enforce",
+      },
+    );
+    expect(outcome.effectiveMode).toBe("enforce");
+    expect(outcome.metadata.verificationMode).toBe("enforce");
+    expect(outcome.metadata.verificationConfiguredMode).toBe("enforce");
+    expect(outcome.enforceSignal).toEqual({
+      verdict: "non-equivalent",
+      differingCases: ["明細行のない注文が結果から落ち、合計が返らない"],
+      sameResultClaimed: true,
+      mainBlockIndex: 1,
+    });
+    // The metadata and its counts-only rule are unchanged by the signal.
+    expect(JSON.stringify(outcome.metadata)).not.toContain("明細行のない注文");
+  });
+
+  it("stage 2: a not-run outcome carries no enforce signal", async () => {
+    const outcome = await runOriginCodeEquivalenceVerificationShadow(
+      {
+        requestId: "req-b1-test",
+        message: E05_MESSAGE,
+        answerText: E05_ANSWER,
+        generationResult: generationResult(ORIGIN_GROQ_FREE_MODEL_ID),
+        sourcePlan: sourcePlanStub(),
+      },
+      {
+        env: { ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" },
+        verify: async () => ({
+          status: "not-run",
+          failureKind: "rate-limited",
+          servedRoute: "groq",
+          verifierRoute: "cloudflare",
+          durationMs: 30,
+        }),
+        logger: () => {},
+        mode: "enforce",
+      },
+    );
+    expect(outcome.enforceSignal).toBeUndefined();
+  });
+
   it("never throws when the verification seam itself throws", async () => {
     const outcome = await runOriginCodeEquivalenceVerificationShadow(
       {
@@ -549,5 +604,27 @@ describe("runOriginCodeEquivalenceVerificationShadow", () => {
     );
     expect(outcome.status).toBe("not-run");
     expect(outcome.failureKind).toBe("provider-error");
+  });
+});
+
+describe("buildOriginCodeEquivalenceCorrectionMessage", () => {
+  it("names every differing case and asks for a complete re-answer (ja)", () => {
+    const message = buildOriginCodeEquivalenceCorrectionMessage({
+      differingCases: ["明細行のない注文が結果から落ち、合計が返らない", "数量ゼロの明細の扱いが異なる"],
+      language: "ja",
+    });
+    expect(message).toContain("明細行のない注文が結果から落ち、合計が返らない");
+    expect(message).toContain("数量ゼロの明細の扱いが異なる");
+    expect(message).toContain("出し直してください");
+    expect(message).toContain("主たる置き換えコード");
+  });
+
+  it("names every differing case and asks for a complete re-answer (en)", () => {
+    const message = buildOriginCodeEquivalenceCorrectionMessage({
+      differingCases: ["orders without item rows drop out of the result"],
+      language: "en",
+    });
+    expect(message).toContain("orders without item rows drop out of the result");
+    expect(message).toContain("Answer the original request again in full");
   });
 });

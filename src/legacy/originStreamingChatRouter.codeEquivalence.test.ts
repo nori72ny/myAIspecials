@@ -177,6 +177,30 @@ describe("code equivalence verification shadow wiring — streaming path (B-1)",
     expect(complete?.codeEquivalenceVerification).toBeUndefined();
   });
 
+  it("enforce configuration records exactly as shadow: the stream is already delivered, so nothing is applied", async () => {
+    const verify = vi.fn(async () => completedEquivalence());
+    const response = await request(appWith({
+      streamExecute: streamExecutorWith(CODE_ANSWER),
+      env: { ...SHADOW_ENV, ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" },
+      verify,
+    }))
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: CODE_QUESTION }] });
+    expect(response.status).toBe(200);
+    expect(verify).toHaveBeenCalledTimes(1);
+    const events = parseEvents(response.text);
+    const deltas = events.filter((event) => event.type === "delta").map((event) => String(event.text)).join("");
+    expect(deltas).toBe(CODE_ANSWER);
+    const complete = events.find((event) => event.type === "complete");
+    expect(complete?.codeEquivalenceVerification).toMatchObject({
+      verificationMode: "shadow",
+      verificationConfiguredMode: "enforce",
+      verdict: "non-equivalent",
+      appliedAction: "none",
+    });
+  });
+
   it("shadow: a non-target question is never verified", async () => {
     const verify = vi.fn(async () => completedEquivalence());
     const response = await request(appWith({

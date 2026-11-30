@@ -46,12 +46,19 @@ type OriginAnswerVerificationFailureKind,
 * (route identification, failure taxonomy, fail-open runner shape)
 * it deliberately mirrors.
 *
-* Stage 1 is shadow only. The mode switch is
-* ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "off" is the default —
-* unset or any other value reproduces the pre-feature behaviour
-* exactly — "shadow" verifies and records, and "enforce" resolves
-* but behaves as shadow in every respect: no enforcement stage
-* exists yet, and no mode value ever changes a delivered answer.
+* The mode switch is ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE:
+* "off" is the default — unset or any other value reproduces the
+* pre-feature behaviour exactly — and "shadow" verifies and
+* records without ever changing a delivered answer. Stage 2 adds
+* the enforcement stage for the NON-streaming router only: under
+* "enforce", a completed "non-equivalent" verdict with named
+* differing cases triggers ONE regeneration carrying those cases
+* as a correction request, the regenerated answer passes the same
+* deterministic gates and is re-verified, and it is delivered
+* only when the re-verification judges it equivalent; every
+* other outcome delivers the original answer (fail open, never
+* worse). The streaming router always runs the shadow stage —
+* its answer is already delivered by the time the check runs.
 * The shadow record carries what the next measurement run needs to
 * compute the detection rate and the false-detection rate: whether
 * the request was a target, the verdict, which answer block the
@@ -154,8 +161,10 @@ groqCatalog?: readonly OriginGroqFreeModelEvidence[];
 }
 
 // ---------------------------------------------------------------------------
-// Mode resolution. "enforce" resolves as a configured value but the
-// effective mode maps it to shadow: no enforcement stage exists.
+// Mode resolution. Stage 2: the effective mode is the configured
+// mode. "enforce" engages the regeneration stage in the
+// non-streaming router; the streaming router deliberately treats
+// every non-off mode as shadow (its answer is already delivered).
 // ---------------------------------------------------------------------------
 
 export type OriginCodeEquivalenceVerificationMode = "off" | "shadow" | "enforce";
@@ -169,11 +178,11 @@ if (value === "enforce") return "enforce";
 return "off";
 }
 
-/** The mode that actually governs behaviour in stage 1: enforce is shadow until an enforcement stage is designed. */
+/** The mode that governs behaviour: identical to the configured mode since stage 2. */
 export function resolveOriginCodeEquivalenceVerificationEffectiveMode(
 env: NodeJS.ProcessEnv | undefined,
-): "off" | "shadow" {
-return resolveOriginCodeEquivalenceVerificationMode(env) === "off"? "off": "shadow";
+): OriginCodeEquivalenceVerificationMode {
+return resolveOriginCodeEquivalenceVerificationMode(env);
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +348,37 @@ blocksTruncated,
 answerBlockCount: answer.blocks.length,
 includedBlockCount: included.length,
 };
+}
+
+/**
+* The correction request the enforcement stage appends after the
+* previous answer when a verdict names differing cases. It rides
+* the conversation (an assistant turn carrying the delivered
+* answer, then this user turn) rather than any system instruction,
+* so it reaches every route — the route-3 compact instruction has
+* a hard character budget and is deliberately left untouched, the
+* same constraint the refusal-retry design recorded. The request
+* asks for a complete re-answer whose MAIN replacement matches
+* the original on the named cases; it does not ask the model to
+* patch prose or to merely restate the claim of sameness.
+*/
+export function buildOriginCodeEquivalenceCorrectionMessage(input: {
+differingCases: readonly string[];
+language: "ja" | "en";
+}): string {
+const cases = input.differingCases.slice(0, ORIGIN_CODE_EQUIVALENCE_MAX_DIFFERING_CASES);
+if (input.language === "en") {
+return [
+"A different AI checked your previous answer against the original code and found cases where the replacement behaves differently:",
+...cases.map((text) => `- ${text}`),
+"Answer the original request again in full. In the main replacement code, make those cases behave exactly as the original code does, and check the remaining cases — including empty, missing, and zero cases — against the original as well. Do not claim the results are the same for any case where they differ.",
+].join("\n");
+}
+return [
+"直前の回答について、元のコードとの等価性を別のAIが検証したところ、次のケースで置き換えコードの振る舞いが元のコードと異なることが分かりました：",
+...cases.map((text) => `- ${text}`),
+"元の依頼への回答を、最初から完全な形で出し直してください。主たる置き換えコードでは、上記のケースで元のコードとまったく同じ振る舞いになるようにし、それ以外のケース（空・欠落・ゼロのケースを含む）も元のコードと照合してください。結果が異なるケースについて「結果は同じ」とは書かないでください。",
+].join("\n");
 }
 
 export type OriginCodeEquivalenceVerdictParseResult =
@@ -617,15 +657,36 @@ verify?: typeof verifyOriginCodeEquivalenceCrossRoute;
 /** Extra options forwarded to the verification call (executors, catalogs). */
 verifyOptions?: OriginCodeEquivalenceVerificationOptions;
 logger?: (message: string, fields: Record<string, unknown>) => void;
+/**
+* The stage label recorded on the outcome and metadata. The
+* non-streaming router passes its effective mode; every other
+* caller (the streaming router included) leaves the default
+* "shadow", because only that router can act on a verdict.
+*/
+mode?: "shadow" | "enforce";
 }
 
 export interface OriginCodeEquivalenceVerificationShadowOutcome {
 configuredMode: OriginCodeEquivalenceVerificationMode;
-effectiveMode: "shadow";
+effectiveMode: "shadow" | "enforce";
 status: "completed" | "not-run";
 failureKind?: OriginAnswerVerificationFailureKind;
 /** The routing-metadata block: kinds and counts only, never code or case text. */
 metadata: Record<string, unknown>;
+/**
+* Stage-2 enforcement signal, present only on a completed run.
+* Unlike the metadata and the log — which carry kinds and counts
+* only — this carries the differing-case TEXT, and it flows to
+* exactly one place: the correction message the non-streaming
+* router appends to its single regeneration request. It is never
+* logged, stored, or put on the response.
+*/
+enforceSignal?: {
+verdict: OriginCodeEquivalenceVerdictKind;
+differingCases: readonly string[];
+sameResultClaimed: boolean;
+mainBlockIndex: number | null;
+};
 }
 
 /**
@@ -692,8 +753,9 @@ durationMs: 0,
 }
 
 const completed = result.status === "completed"? result: null;
+const stageMode = options.mode ?? "shadow";
 const metadata: Record<string, unknown> = {
-verificationMode: "shadow",
+verificationMode: stageMode,
 verificationConfiguredMode: configuredMode,
 verificationStatus: result.status,
 ...(result.status === "not-run"
@@ -734,9 +796,19 @@ requestId: input.requestId,
 }
 return {
 configuredMode,
-effectiveMode: "shadow",
+effectiveMode: stageMode,
 status: result.status,
 ...(result.status === "not-run"? { failureKind: result.failureKind}: {}),
 metadata,
+...(completed
+? {
+enforceSignal: {
+verdict: completed.verdict,
+differingCases: completed.differingCases,
+sameResultClaimed: completed.sameResultClaimed,
+mainBlockIndex: completed.mainBlockIndex,
+},
+}
+: {}),
 };
 }
