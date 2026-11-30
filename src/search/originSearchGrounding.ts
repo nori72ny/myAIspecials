@@ -148,7 +148,7 @@ export interface OriginSearchGroundingFreshnessStats {
  */
 export interface OriginSearchIssuedQuery {
   provider: OriginSearchProviderId;
-  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page";
+  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry";
   query: string;
   includeDomains?: readonly string[];
   /**
@@ -194,6 +194,25 @@ export interface OriginSearchOfficialRetryObservation {
   /** Candidates the retry search returned (post relevance screen). */
   candidateCount: number;
   /** Retry candidates that passed the freshness gate. */
+  keptCount: number;
+  /** Retry-kept sources present in the final adopted selection. */
+  adoptedCount: number;
+}
+
+/**
+ * The entity-coverage retry (DR-P17 / Q18-01), present only when the
+ * question enumerated entities whose data the adopted pool did not
+ * cover. Counts only, in the same discipline as the official retry.
+ */
+export interface OriginSearchCoverageRetryObservation {
+  /** Entities the question enumerated. */
+  entityCount: number;
+  /** Entities no adopted source's title named. */
+  uncoveredCount: number;
+  fired: boolean;
+  /** Candidates the retry searches returned (post relevance screen). */
+  candidateCount: number;
+  /** Retry candidates that passed the freshness gate and were new. */
   keptCount: number;
   /** Retry-kept sources present in the final adopted selection. */
   adoptedCount: number;
@@ -290,6 +309,11 @@ export interface OriginSearchCandidateStats {
    */
   officialRetry?: OriginSearchOfficialRetryObservation;
   /**
+   * The entity-coverage retry (DR-P17), present only when the
+   * question's enumerated entities were not all covered.
+   */
+  coverageRetry?: OriginSearchCoverageRetryObservation;
+  /**
    * Tavily HTTP 429 responses this request met, across every
    * Tavily call it made — searches, the release-page extract
    * fallback, the insufficiency retry, the extract stage
@@ -325,6 +349,8 @@ interface CandidateStatsInputs {
   selection: OriginSearchSelectionObservation | null;
   /** The measure-B retry observation, when insufficiency was detected. */
   officialRetry?: OriginSearchOfficialRetryObservation;
+  /** The entity-coverage retry observation (DR-P17), when it was assessed. */
+  coverageRetry?: OriginSearchCoverageRetryObservation;
   /** Tavily HTTP 429 responses this request met (対策4 observation). */
   tavilyRateLimitCount: number;
 }
@@ -407,6 +433,7 @@ function summarizeCandidateStats(inputs: CandidateStatsInputs): OriginSearchCand
     screenDropTierCounts: inputs.screenDropTierCounts,
     freshnessDecisions: inputs.freshnessDecisions,
     ...(inputs.officialRetry ? { officialRetry: inputs.officialRetry } : {}),
+    ...(inputs.coverageRetry ? { coverageRetry: inputs.coverageRetry } : {}),
     tavilyRateLimitCount: inputs.tavilyRateLimitCount,
   };
 }
@@ -798,6 +825,14 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
      * routing case, where the order is unchanged.
      */
     expectedEdition?: OriginOfficialEdition | null;
+    /**
+     * Per-article diversity for Wikipedia (DR-P17): set only when
+     * the question enumerates entities and requests data attributes
+     * — the comparison shape whose entities each need their own
+     * article. Every other question keeps the one-per-domain rule,
+     * under which a single topic's top hit wins its domain's slot.
+     */
+    perArticleWikipedia?: boolean;
   },
 ): { selected: T[]; observation: OriginSearchSelectionObservation } {
   const seenUrls = new Set<string>();
@@ -912,13 +947,37 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
   const selected: T[] = [];
   let droppedDuplicateDomainCount = 0;
   let droppedOverLimitCount = 0;
+  // The diversity unit is the domain — except, under the caller's
+  // per-article option (DR-P17 / Q18-01), for Wikipedia, whose unit
+  // becomes the ARTICLE: every article is an independent source with
+  // its own data, and an enumerated comparison question ("compare
+  // the population and area of Tokyo, Osaka and Nagoya") needs
+  // several of them at once. The one-per-domain rule capped the
+  // encyclopedia at a single article, so such a question was
+  // unservable however good the retrieval was. The option is scoped
+  // to that question shape; every other question — and every other
+  // domain — keeps the one-per-domain rule unchanged, under which a
+  // single topic's top hit wins the domain's slot over a
+  // more recently revised sub-article.
+  const diversityKey = (source: T): string => {
+    if (!source.domain) return "";
+    if (options?.perArticleWikipedia && /(^|\.)wikipedia\.org$/.test(source.domain)) {
+      try {
+        return `${source.domain}${new URL(source.url).pathname}`;
+      } catch {
+        return source.domain;
+      }
+    }
+    return source.domain;
+  };
   for (let index = 0; index < sorted.length; index += 1) {
     const source = sorted[index];
-    if (source.domain && seenDomains.has(source.domain)) {
+    const key = diversityKey(source);
+    if (key && seenDomains.has(key)) {
       droppedDuplicateDomainCount += 1;
       continue;
     }
-    if (source.domain) seenDomains.add(source.domain);
+    if (key) seenDomains.add(key);
     selected.push(source);
     if (selected.length >= limit) {
       droppedOverLimitCount = sorted.length - index - 1;
@@ -1387,6 +1446,65 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
     ...(screenedOutDomainCounts ? { screenedOutDomainCounts } : {}),
     ...(screenedOutTierCounts ? { screenedOutTierCounts } : {}),
   };
+}
+
+/**
+ * Data attributes a question can request of an enumerated entity
+ * (DR-P17 / Q18-01): concrete measurable values that live on the
+ * entity's own reference page or statistics release. The list is a
+ * lexicon of data nouns, not question shapes — the coverage
+ * mechanism below is generic over it.
+ */
+const COVERAGE_ATTRIBUTE_TERMS: readonly string[] = [
+  "人口密度", "人口", "面積", "世帯数", "標高", "水深", "降水量", "気温",
+  "長さ", "重さ", "価格", "料金", "予算", "売上高", "件数",
+];
+
+/**
+ * The entities a question enumerates for comparison: a parenthesised
+ * list （東京・大阪・名古屋） or a ・-joined run. Deterministic and
+ * narrow — one list, 2–6 items of at most 10 characters each — so a
+ * passing mention of ・ inside prose never reads as an enumeration.
+ */
+export function extractEnumeratedEntities(message: string): string[] {
+  const text = (message ?? "").normalize("NFKC");
+  const usable = (items: string[]): string[] | null => {
+    const cleaned = items.map((item) => item.trim()).filter((item) => item.length >= 1 && item.length <= 10 && !/\s/.test(item));
+    if (cleaned.length < 2 || cleaned.length > 6) return null;
+    if (cleaned.some((item) => COVERAGE_ATTRIBUTE_TERMS.some((term) => item.includes(term)))) return null;
+    return [...new Set(cleaned)];
+  };
+  for (const match of text.matchAll(/[（(]([^（）()]{2,60})[）)]/g)) {
+    const found = usable((match[1] ?? "").split(/[・、，,]/));
+    if (found) return found;
+  }
+  for (const match of text.matchAll(/[\p{L}\p{N}]{1,10}(?:・[\p{L}\p{N}]{1,10}){1,5}/gu)) {
+    const found = usable(match[0].split("・"));
+    if (found) return found;
+  }
+  return [];
+}
+
+/** The data attributes the question requests, longest terms first
+ * so 人口密度 is not double-counted as 人口. */
+export function extractRequestedDataAttributes(message: string): string[] {
+  const text = (message ?? "").normalize("NFKC");
+  const found: string[] = [];
+  for (const term of COVERAGE_ATTRIBUTE_TERMS) {
+    if (!text.includes(term)) continue;
+    if (found.some((kept) => kept.includes(term))) continue;
+    found.push(term);
+  }
+  return found;
+}
+
+/** Entities no adopted source's title names (DR-P17 coverage test). */
+export function findUncoveredEntities(
+  selected: readonly OriginSearchSource[],
+  entities: readonly string[],
+): string[] {
+  const titles = selected.map((source) => (source.title ?? "").normalize("NFKC"));
+  return entities.filter((entity) => !titles.some((title) => title.includes(entity)));
 }
 
 export async function executeOriginSearchGrounding(
@@ -1960,6 +2078,17 @@ export async function executeOriginSearchGrounding(
     };
   }
 
+  // DR-P17 coverage assessment, computed once for the whole
+  // request: the enumerated entities and requested data attributes
+  // drive both the per-article selection option below and the
+  // coverage retry further down.
+  const coverageTypes: readonly string[] = ["policy", "fresh_general", "stable"];
+  const coverageEntities = extractEnumeratedEntities(message);
+  const coverageAttributes = extractRequestedDataAttributes(message);
+  const coverageAssessed = coverageTypes.includes(questionType)
+    && coverageEntities.length >= 2
+    && coverageAttributes.length >= 1;
+
   let selection = selectOriginSearchSourcesWithObservation(
     kept,
     MAX_SELECTED_SOURCES,
@@ -1969,6 +2098,7 @@ export async function executeOriginSearchGrounding(
       // Round-4 measures 3-6 + 4-2: the primary planned topic's
       // expected edition keys the selection's edition sub-rank.
       expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
+      perArticleWikipedia: coverageAssessed,
     },
   );
   let selected = selection.selected;
@@ -2076,6 +2206,7 @@ export async function executeOriginSearchGrounding(
                   editionDateFallback: officialRoutingEnabled,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
+                  perArticleWikipedia: coverageAssessed,
                 },
               );
               selected = selection.selected;
@@ -2092,6 +2223,121 @@ export async function executeOriginSearchGrounding(
         keptCount: retryKeptCount,
         adoptedCount: retryAdoptedCount,
       };
+    }
+  }
+
+  // Entity-coverage retry (DR-P17 / Q18-01): a comparison question
+  // enumerates its entities — 「日本の三大都市（東京・大阪・名古屋）
+  // の人口と面積を表で比較」 — but the aggregate query's surviving
+  // pool can be a single tangential article (the metropolitan-area
+  // page) that names none of them as its subject and carries none
+  // of their data. The official insufficiency retry above covers
+  // curated statistical topics only; this is the general form, with
+  // the same disciplines: exactly ONE retry round, only when the
+  // adopted pool is judged insufficient (here: an enumerated entity
+  // no adopted source's title names, while the question requests a
+  // concrete data attribute), per-entity queries that differ from
+  // the aggregate one, the same relevance screen and freshness
+  // gate, a re-run selection over the union, and counts-only
+  // observation. Per-entity queries go to the keyless encyclopedia
+  // route (an entity's own article carries the requested values)
+  // and to Tavily when its access check covers one credit per
+  // entity; a denied Tavily check narrows the retry to the keyless
+  // route instead of blocking it.
+  let coverageRetry: OriginSearchCoverageRetryObservation | undefined;
+  {
+    const entities = coverageEntities;
+    const attributes = coverageAttributes;
+    if (coverageAssessed) {
+      const uncovered = findUncoveredEntities(selected, entities);
+      if (uncovered.length > 0) {
+        let fired = false;
+        let retryCandidateCount = 0;
+        let retryKeptCount = 0;
+        let retryAdoptedCount = 0;
+        const targets = uncovered.slice(0, 4);
+        const tavilyWanted = tavilyEnabled && providerAccess("tavily", deps, targets.length).enabled;
+        if (remainingMs() >= 1_000 && (wikipediaAccess.enabled || tavilyWanted)) {
+          fired = true;
+          const retryRuns: Array<Promise<RouteResult>> = [];
+          const retryProviders: OriginSearchProviderId[] = [];
+          for (const entity of targets) {
+            const retryQuery = `${entity} ${attributes.join(" ")}`;
+            if (wikipediaAccess.enabled) {
+              retryProviders.push("wikipedia");
+              retryRuns.push(runWikipediaRoute(deps, retryQuery, searchTimeoutMs()));
+              queriesIssued.push({ provider: "wikipedia", kind: "coverage-retry", query: retryQuery });
+            }
+            if (tavilyWanted) {
+              retryProviders.push("tavily");
+              retryRuns.push(runTavilyRoute(deps, retryQuery, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs()));
+              queriesIssued.push({ provider: "tavily", kind: "coverage-retry", query: retryQuery });
+            }
+          }
+          const retryResults = await Promise.all(retryRuns);
+          const retryCandidates: OriginSearchSource[] = [];
+          for (const [index, result] of retryResults.entries()) {
+            if (result.errorStatus === 429 && retryProviders[index] === "tavily") tavilyRateLimitCount += 1;
+            if (result.sources.length > 0) {
+              const provider = retryProviders[index];
+              if (provider && !providersUsed.includes(provider)) providersUsed.push(provider);
+              retryCandidates.push(...result.sources);
+            }
+            droppedByScreenCount += result.screenedOutCount ?? 0;
+            if (result.screenedOutDomainCounts) {
+              for (const [domain, count] of Object.entries(result.screenedOutDomainCounts)) {
+                screenDropDomainCounts[domain] = (screenDropDomainCounts[domain] ?? 0) + count;
+              }
+            }
+            if (result.screenedOutTierCounts) {
+              for (const tier of Object.keys(result.screenedOutTierCounts) as OriginSourceAuthorityTier[]) {
+                screenDropTierCounts[tier] += result.screenedOutTierCounts[tier];
+              }
+            }
+          }
+          retryCandidateCount = retryCandidates.length;
+          if (retryCandidates.length > 0) {
+            candidates = [...candidates, ...retryCandidates];
+            const retryGate = evaluateOriginSourceFreshness(
+              retryCandidates,
+              requirement,
+              questionType,
+              startedAtMs,
+              gateOptions,
+            );
+            stats = mergeFreshnessStats(stats, retryGate.stats);
+            dropTallies = mergeFreshnessDropTallies(dropTallies, retryGate.dropTallies);
+            freshnessDecisions = [...freshnessDecisions, ...retryGate.decisions];
+            const keptUrls = new Set(kept.map((source) => source.url.split("#")[0]));
+            const newKept = retryGate.kept.filter((source) => !keptUrls.has(source.url.split("#")[0]));
+            retryKeptCount = newKept.length;
+            if (newKept.length > 0) {
+              kept = [...kept, ...newKept];
+              selection = selectOriginSearchSourcesWithObservation(
+                kept,
+                MAX_SELECTED_SOURCES,
+                {
+                  editionDateFallback: officialRoutingEnabled,
+                  officialSubRanking: officialRoutingEnabled,
+                  expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
+                  perArticleWikipedia: coverageAssessed,
+                },
+              );
+              selected = selection.selected;
+              const selectedUrls = new Set(selected.map((source) => source.url.split("#")[0]));
+              retryAdoptedCount = newKept.filter((source) => selectedUrls.has(source.url.split("#")[0])).length;
+            }
+          }
+        }
+        coverageRetry = {
+          entityCount: entities.length,
+          uncoveredCount: uncovered.length,
+          fired,
+          candidateCount: retryCandidateCount,
+          keptCount: retryKeptCount,
+          adoptedCount: retryAdoptedCount,
+        };
+      }
     }
   }
 
@@ -2196,6 +2442,7 @@ export async function executeOriginSearchGrounding(
       keptCount: kept.length,
       selection: selection.observation,
       ...(officialRetry ? { officialRetry } : {}),
+      ...(coverageRetry ? { coverageRetry } : {}),
       tavilyRateLimitCount,
     }),
     queriesIssued,
@@ -2429,6 +2676,9 @@ function groundingMetadataFromOutcome(
             freshnessDecisions: candidateStats.freshnessDecisions,
             ...(candidateStats.officialRetry
               ? { officialRetry: candidateStats.officialRetry }
+              : {}),
+            ...(candidateStats.coverageRetry
+              ? { coverageRetry: candidateStats.coverageRetry }
               : {}),
             // Tavily-resilience observation (対策4): the request's
             // Tavily 429 count, so the exhaustion approach is

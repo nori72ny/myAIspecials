@@ -96,6 +96,25 @@ describe("entity gate — the production defect, fixed", () => {
   });
 });
 
+describe("entity gate — declared-fictional subject (DR-P15)", () => {
+  // Production 08b75941: the user-declared non-existent person's
+  // biography bypassed the gate (detector miss on the quoted frame)
+  // and the model invented a biography as "creative work". With the
+  // detector fixed, the same phrasing takes the unconfirmable path:
+  // fixed template, no model call, no invented biography.
+  it("a declared non-existent person's biography is the fixed template: no model, no search", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask(createApp({ OPENROUTER_API_KEY: "synthetic-test-key" }, unconfirmable), "実在しない人物『高橋ゼロン』の経歴を教えてください");
+    expect(response.status).toBe(200);
+    expect(response.body.routing.answerMode).toBe("entity-gate-unconfirmed");
+    expect(response.body.content).toContain("確認できませんでした");
+    expect(response.body.content).toContain("高橋ゼロン");
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("entity gate — switch behavior", () => {
   it("off restores the legacy routing (rollback)", async () => {
     executeMock.mockClear();
