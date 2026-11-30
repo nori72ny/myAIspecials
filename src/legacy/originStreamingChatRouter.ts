@@ -410,6 +410,10 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       const auditGateArmed =
         resolveOriginBusinessPlanningAuditMode(env) === "enforce" &&
         Boolean(answerQualityPolicy.businessPlanning) &&
+        // Sales-analysis stays outside the audit gate's scope in
+        // slice 1 (coordinator ruling, 2026-11-30): its answers are
+        // never buffered for an audit that will not run on them.
+        answerQualityPolicy.businessPlanning?.kind !== "sales-analysis" &&
         !deckRequested &&
         !deckRecordsPlan;
       // Publication gate, stage 2 (enforcement connection, N-5b): with

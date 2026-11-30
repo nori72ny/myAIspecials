@@ -1882,6 +1882,13 @@ export function applyOriginBusinessPlanningAuditGate(input: {
     remainingViolations: [],
   };
   if (!input.profile) return unchanged;
+  // Sales-analysis scope (coordinator ruling, 2026-11-30, slice 1):
+  // the kind ships instruction-only via the answer quality policy.
+  // The audit gate's scope is deliberately NOT widened to it in this
+  // slice — no shadow result, no fixes, no notes for sales answers —
+  // until the coordinator widens the gate from measured instruction
+  // compliance. Removing this guard is the one-line widening step.
+  if (input.profile.kind === "sales-analysis") return unchanged;
   const logger = input.logger ?? ((message, fields) => console.info(message, fields));
   try {
     const result = auditOriginBusinessPlanningAnswer(input.profile, input.answerText, {

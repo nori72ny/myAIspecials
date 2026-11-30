@@ -5,6 +5,17 @@ import {
   formatOriginBusinessCalendarAnchorCompact,
   formatOriginBusinessCurrentDateInstruction,
 } from "./OriginBusinessCalendarAnchor.js";
+import {
+  computeSalesKpiTree,
+  detectStalledDeals,
+  parseSalesAnalysisFigures,
+  reconcileForecastVsActual,
+  SALES_GRADE_WEIGHTS_PROVISIONAL,
+  type SalesAnalysisFigures,
+  type SalesKpiComputation,
+  type SalesReconciliation,
+  type SalesStallDetection,
+} from "./OriginSalesKpi.js";
 
 // Business planning & marketing capability for chat answers.
 //
@@ -33,7 +44,8 @@ export type OriginBusinessPlanningKind =
   | "campaign-plan"
   | "promotion-ideas"
   | "proposal-outline"
-  | "marketing-plan";
+  | "marketing-plan"
+  | "sales-analysis";
 
 export interface OriginBusinessPlanningFigures {
   /** User-supplied revenue goal, in yen. */
@@ -65,6 +77,17 @@ export interface OriginBusinessPlanningProfile {
   kind: OriginBusinessPlanningKind;
   figures: OriginBusinessPlanningFigures;
   backcast: OriginFunnelBackcast | null;
+  /** Sales-analysis bundle (slice 1, 2026-11-30): present only when
+   * kind is "sales-analysis", so every other kind's profile object —
+   * and the instruction built from it — stays exactly as before. */
+  salesAnalysis?: OriginSalesAnalysisBundle;
+}
+
+export interface OriginSalesAnalysisBundle {
+  figures: SalesAnalysisFigures;
+  kpi: SalesKpiComputation;
+  stalled: SalesStallDetection | null;
+  reconciliation: SalesReconciliation | null;
 }
 
 const KIND_RULES: readonly { kind: OriginBusinessPlanningKind; patterns: readonly RegExp[] }[] = [
@@ -153,6 +176,19 @@ export function detectOriginBusinessPlanningKind(
       return "campaign-plan";
     }
   }
+  // Sales analysis (slice 1, ANALYSIS_PROPOSAL_STRENGTHENING_2026-11-30
+  // §3.2): a sales-work context AND an analysis intent, both required —
+  // mirroring the both-required structure of the plan fallback above.
+  // Until this kind existed, a monthly sales report / KPI shortfall
+  // request matched no kind and fell through to a raw model answer
+  // with no deterministic calculation, no premise table and no audit.
+  // It runs after every marketing kind and the numeric-goal fallback
+  // (a 達成計画/逆算 request stays campaign-plan), and before the
+  // generic business-plan pattern (a 売上計画 with an analysis intent
+  // is an analysis request, not a plan draft).
+  if (SALES_ANALYSIS_CONTEXT.test(text) && SALES_ANALYSIS_INTENT.test(text)) {
+    return "sales-analysis";
+  }
   // Business-plan coverage (BUSINESS_ANCHOR_DIAGNOSIS_2026-11-18, item 3):
   // a business noun compounded with a plan noun （運営計画・開業計画・
   // 事業計画・経営計画・店舗計画・売上計画・集客計画）, or a business
@@ -171,6 +207,11 @@ export function detectOriginBusinessPlanningKind(
 
 const BUSINESS_PLAN_PATTERN =
   /(?:運営|開業|事業|経営|店舗|売上|集客)(?:の)?(?:計画|プラン)(?!性)|(?:事業|経営|開業|店舗|運営|営業|販路)(?:の)?[^。！？\n]{0,6}(?:計画|プラン)(?:を|の)?(?:立て|作|考え|練|策定)/;
+
+const SALES_ANALYSIS_CONTEXT =
+  /(?:売上|営業|受注|商談|案件|パイプライン|フォーキャスト|達成率|成約率|客単価|平均単価)|\b(?:sales|pipeline|forecast|quota)\b/i;
+const SALES_ANALYSIS_INTENT =
+  /(?:分析|未達|対策|要因|見込み|報告|レビュー|振り返り|届かない|足りな|ギャップ|停滞)|\b(?:analy[sz]e|analysis|gap|shortfall|review)\b/i;
 
 // ---------------------------------------------------------------------------
 // Figure parsing: only explicitly labelled numbers are taken. A bare number
@@ -330,8 +371,38 @@ export function resolveOriginBusinessPlanning(input: string, intent?: OriginRequ
   const kind = detectOriginBusinessPlanningKind(input, intent);
   if (!kind) return null;
   const figures = parseBusinessPlanningFigures(input);
+  if (kind === "sales-analysis") {
+    // Sales analysis runs on the KPI tree, not the funnel backcast:
+    // the tree carries its own required-orders / required-meetings
+    // derivation, so backcast stays null for this kind.
+    return { kind, figures, backcast: null, salesAnalysis: buildSalesAnalysisBundle(input, figures) };
+  }
   const backcast = computeFunnelBackcast(figures);
   return { kind, figures, backcast };
+}
+
+// Sales-analysis bundle assembly: parse the sales figures from the
+// same text, run the deterministic engine, and attach stall detection
+// and forecast reconciliation when their inputs exist. Nothing here
+// invents an input: a missing revenue goal reaches the engine as 0
+// and comes back as the TARGET_MISSING reason, which the instruction
+// turns into 未確定 parts rather than estimated figures.
+function buildSalesAnalysisBundle(input: string, figures: OriginBusinessPlanningFigures): OriginSalesAnalysisBundle {
+  const salesFigures = parseSalesAnalysisFigures(input);
+  const kpi = computeSalesKpiTree({
+    targetRevenueYen: figures.goalRevenueYen ?? salesFigures.targetRevenueYen ?? 0,
+    achievedRevenueYen: salesFigures.achievedRevenueYen,
+    deals: salesFigures.deals,
+    averageCycleDays: salesFigures.averageCycleDays,
+    winRate: figures.meetingToOrderRate,
+  });
+  const stalled = salesFigures.deals.length > 0
+    ? detectStalledDeals(salesFigures.deals, { averageCycleDays: salesFigures.averageCycleDays })
+    : null;
+  const reconciliation = typeof salesFigures.forecastRevenueYen === "number" && typeof salesFigures.achievedRevenueYen === "number"
+    ? reconcileForecastVsActual({ forecastYen: salesFigures.forecastRevenueYen, actualYen: salesFigures.achievedRevenueYen })
+    : null;
+  return { figures: salesFigures, kpi, stalled, reconciliation };
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +461,7 @@ const KIND_EMPHASIS: Record<OriginBusinessPlanningKind, string> = {
   "promotion-ideas": "Give each idea the same four parts: who it targets, the mechanism, the cost feel against any stated budget, and how its effect will be measured. Rank the ideas by expected effect x certainty / effort and put the ranking first; do not present an unordered idea dump. Respect a stated budget as a hard constraint.",
   "proposal-outline": "Return the outline itself as the deliverable: open with who decides what and by when (the decision-maker framing), then the chapter list; under each chapter state the single claim it must land and the evidence or material needed to support it. Do not write the full proposal body unless asked — the outline plus what each chapter must prove is the sharp deliverable.",
   "marketing-plan": "Cover the full standard structure below; where the request is narrow, keep the structure but compress the parts that do not bind the decision.",
+  "sales-analysis": "Shape the answer as a sales analysis and report: the verdict first — whether the goal is reachable on the supplied numbers, with the computed gap — then the KPI tree table built from the system-computed values, the gap levers, forecast vs actual, and next actions. Every figure is user-supplied or system-computed; a figure the request did not supply and the system did not compute is marked 未確定, never silently estimated, and no deal, rate, or pipeline amount may be invented.",
 };
 
 // Required parts per kind, in the canon's part vocabulary. These are the
@@ -412,6 +484,11 @@ export const ORIGIN_BUSINESS_PLANNING_REQUIRED_PARTS: Record<OriginBusinessPlann
   "proposal-outline": ["目的とゴール", "対象", "提供価値", "リスクと代替案", "次の一手"],
   // No fixed brief covers marketing-plan; it takes the full standard structure.
   "marketing-plan": ["目的とゴール", "対象", "提供価値", "市場・競合の見立て", "施策とチャネル", "数値の逆算", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
+  // Sales analysis (slice 1, 2026-11-30): the part vocabulary of the
+  // sales playbook （プログラム §2.2/§2.3). 前提表 is not a part here
+  // either — it is rendered by the premise-table line, as for every
+  // other kind.
+  "sales-analysis": ["結論", "KPIツリー", "ギャップと打ち手", "予測vs実績", "次の一手", "仮置き"],
 };
 
 // Kinds whose deliverable is an execution plan: every measure and next
@@ -472,6 +549,98 @@ function formatRequiredPartsLine(kind: OriginBusinessPlanningKind): string {
 const PREMISE_TABLE_LINE =
   "- Answer structure — premise table first: before the first required section, open with a premise table listing every figure the plan uses, one row per figure, under the columns 指標 / 値 / 単位 / 対象期間 / 種別 / 根拠. 種別 is exactly one of 入力事実 (supplied by the user), 仮置き（仮定） (an assumption you are making), 計算結果 (computed from other rows — its 根拠 cell shows the formula, and for a rate the numerator and denominator it divides, e.g. 受注 120件 ÷ 商談 600件), or 未確定 (cannot be fixed from what was supplied — its 値 cell states what is missing instead of a number). After the premise table, the body only references figures that appear in it: introduce no new number in the body, and never restate a figure with a different value from its premise-table row. A 計算結果 row's formula takes the premise table's own rows as its operands, referenced by row name: never embed a figure's current value as a bare literal in a formula, because the value can change while the formula must stay true — a rate the formula uses is itself a premise-table row and is referenced by name (write 商談必要数 ÷ SQL→商談 コンバージョン率, not ÷ 0.5); if you show a row's value beside its name for readability, put it in parentheses as an annotation, e.g. 商談必要数 ÷ SQL→商談 コンバージョン率 (0.5). The only literals a formula may contain are constants that are not figures of the plan (12 months in a year, 100 in a percent conversion). Compute every derived figure exactly once, in its premise-table row; everywhere else — the 要点 summary, the body, the sensitivity analysis — reuse the figure by copying its (指標名, 値) pair from the premise table: never recompute a figure outside its row, and never present one row's value under a different row's name. A sensitivity figure is the same chain recomputed with one premise varied: give it its own premise-table row, under a name that states both the figure and the varied premise (e.g. 必要商談数（成約率半減時）), so a recomputed value can never be read as another stage's count. Amounts use exactly one unit across the whole answer — 円 or 万円, chosen once — and 千円 amounts are never written (rewrite 50千円 as 50,000円, or as 5万円 in the chosen unit).";
 
+// ---------------------------------------------------------------------------
+// Sales-analysis instruction block (slice 1, 2026-11-30): the computed
+// KPI tree, the provisional grade weights with their ±0.1 sensitivity,
+// the stalled deals and the forecast reconciliation, formatted for the
+// model to copy verbatim — the same role formatBackcastBlock plays for
+// the funnel kinds. Fields the engine could not determine are listed
+// as not supplied, so the answer marks them 未確定 instead of
+// estimating them.
+// ---------------------------------------------------------------------------
+
+const SALES_PARTS_CARRY_LINE =
+  "- What the parts must carry: 結論 states the verdict — reachable or not on the supplied numbers — with the size of the computed gap, in its first lines. KPIツリー presents the tree as a table （目標 / 実績 / 達成率 / パイプライン（生） / パイプライン（確度加重） / ギャップ / カバレッジ / ベロシティ / 必要受注数 / 必要商談数） using the system-computed values verbatim; a value the system could not determine is written as 未確定, never replaced by an estimate. ギャップと打ち手 works the four levers — 新規開拓 (new deals), 単価 (deal size), 成約率 (win rate), 既存深耕 (existing accounts) — and states in numbers how much of the gap each lever can close; if the four levers together cannot close the computed gap, say plainly that the gap does not close （埋まらない） and give the remaining size — never raise a rate, invent deals, or shrink the gap on paper. 予測vs実績 compares the supplied forecast and actual (amount, difference rate, and per-deal unit price) when both were supplied; when they were not, the part still appears and states in one line that the forecast/actual pair was not supplied. 次の一手 names concrete actions — stalled deals by name when the system detected them — each as who does what, by when.";
+
+const SALES_VOCABULARY_LINE =
+  "- KPI tree vocabulary is fixed: 売上 = 案件数 × 成約率 × 平均単価. Present the tree from the goal down: 目標 → 実績（達成率） → パイプライン（生 / 確度加重） → ギャップ → 必要受注数 → 必要商談数 → カバレッジ → ベロシティ. A rate is always result ÷ input — write the division beside the rate.";
+
+function formatSalesKpiBlock(profile: OriginBusinessPlanningProfile): string[] {
+  const bundle = profile.salesAnalysis;
+  if (!bundle) return [];
+  const { figures, kpi, stalled, reconciliation } = bundle;
+  const lines: string[] = [];
+  const supplied: string[] = [];
+  if (typeof figures.achievedRevenueYen === "number") supplied.push(`achieved revenue ${formatYen(figures.achievedRevenueYen)}`);
+  if (figures.deals.length > 0) supplied.push(`${figures.deals.length} deals enumerated in the request`);
+  if (typeof figures.averageCycleDays === "number") supplied.push(`average sales cycle ${figures.averageCycleDays} days`);
+  if (supplied.length > 0) {
+    lines.push(`- User-supplied sales figures (treat as given facts, do not alter them): ${supplied.join("; ")}.`);
+  }
+  if (kpi.ok === false) {
+    lines.push(`- The system's sales KPI engine could not run (reason: ${kpi.reason}) — no revenue goal was supplied in the request. Present no KPI figure as computed: mark the KPI tree's derived figures 未確定 in the premise table, state what is missing, and analyse only what was actually supplied.`);
+    return lines;
+  }
+  const tree = kpi.tree;
+  const parts: string[] = [];
+  if (tree.achievementRatePercent !== null && tree.achievedRevenueYen !== null) {
+    parts.push(`achievement rate ${tree.achievementRatePercent}% (achieved ${formatYen(tree.achievedRevenueYen)} of goal ${formatYen(tree.targetRevenueYen)})`);
+  }
+  parts.push(`pipeline raw ${formatYen(tree.pipelineRawYen)} across ${tree.dealCount} deals`);
+  parts.push(`probability-weighted pipeline ${formatYen(tree.pipelineWeightedYen)}`);
+  if (tree.gapYen !== null) {
+    parts.push(tree.gapYen > 0
+      ? `gap ${formatYen(tree.gapYen)} (= goal − achieved − weighted pipeline)`
+      : `gap ${formatYen(tree.gapYen)} — the weighted pipeline already covers the goal by ${formatYen(-tree.gapYen)}`);
+  }
+  if (tree.coverageRaw !== null && tree.coverageWeighted !== null) {
+    parts.push(`coverage raw ${Math.round(tree.coverageRaw * 100) / 100} / weighted ${Math.round(tree.coverageWeighted * 100) / 100}`);
+  }
+  if (tree.requiredAdditionalOrders !== null && tree.averageDealYen !== null) {
+    parts.push(`required additional orders ${tree.requiredAdditionalOrders} (at the pipeline average deal size ${formatYen(tree.averageDealYen)})`);
+  }
+  if (tree.requiredAdditionalMeetings !== null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) {
+    parts.push(`required meetings ${tree.requiredAdditionalMeetings} at the supplied win rate`);
+  }
+  if (tree.velocityYenPerDay !== null) {
+    parts.push(`velocity ${formatYen(tree.velocityYenPerDay)} per day (weighted pipeline ÷ average cycle)`);
+  }
+  lines.push(`- Deterministic sales KPI computation by the system (use these exact figures; do not recompute, round differently, or substitute your own arithmetic): ${parts.join("; ")}.`);
+  if (tree.unweightedDealCount > 0) {
+    lines.push(`- ${tree.unweightedDealCount} of the enumerated deals carry no probability, grade, or stage in the request, so they count in the raw pipeline but contribute 0 to the weighted pipeline. Say so next to the weighted figure instead of silently dropping them.`);
+  }
+  if (tree.gradeWeightsProvisional && tree.gradeSensitivity) {
+    const s = tree.gradeSensitivity;
+    const gapNote = s.gapYenAtMinus !== null && s.gapYenAtPlus !== null
+      ? `, and the gap moves from ${formatYen(s.gapYenAtMinus)} to ${formatYen(s.gapYenAtPlus)}`
+      : "";
+    lines.push(`- Grade weights are PROVISIONAL placeholders (仮置き): A = ${SALES_GRADE_WEIGHTS_PROVISIONAL.A}, B = ${SALES_GRADE_WEIGHTS_PROVISIONAL.B}, C = ${SALES_GRADE_WEIGHTS_PROVISIONAL.C}. Label them 「仮置き（仮定）」 at the point of use, and state the ±0.1 sensitivity next to the weighted pipeline: with every grade weight 0.1 lower the weighted pipeline is ${formatYen(s.weightedYenAtMinus)}, with every grade weight 0.1 higher it is ${formatYen(s.weightedYenAtPlus)}${gapNote}.`);
+  }
+  const undetermined: string[] = [];
+  if (tree.achievementRatePercent === null) undetermined.push("achieved revenue (so the achievement rate, the gap, and coverage are undetermined)");
+  if (tree.requiredAdditionalOrders === null && tree.gapYen !== null && tree.gapYen > 0) undetermined.push("the required additional orders (no average deal size can be derived from the request)");
+  if (tree.requiredAdditionalMeetings === null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) undetermined.push("the required meetings (no win rate was supplied)");
+  if (tree.velocityYenPerDay === null) undetermined.push("velocity (no average sales cycle was supplied)");
+  if (undetermined.length > 0) {
+    lines.push(`- Not supplied in the request: ${undetermined.join("; ")}. Mark these 未確定 in the premise table; do not estimate them.`);
+  }
+  if (stalled && stalled.stalled.length > 0) {
+    const names = stalled.stalled.map((deal) => `${deal.name ?? deal.id} (${deal.daysSinceActivity} days without activity)`).join(", ");
+    const basis = stalled.thresholdBasis === "fallback-45-days"
+      ? "the provisional 45-day fallback, because no average cycle was supplied — label the threshold 仮置き"
+      : "average cycle × 1.5";
+    lines.push(`- Stalled deals detected by the system (no activity beyond the threshold of ${stalled.thresholdDays} days = ${basis}): ${names}. Name them in 次の一手, each with a concrete revival or close-out action.`);
+  }
+  if (reconciliation?.ok) {
+    const r = reconciliation.reconciliation;
+    const unitNote = r.unitDiffYen !== null && r.forecastUnitYen !== null && r.actualUnitYen !== null
+      ? `; per-deal unit price forecast ${formatYen(r.forecastUnitYen)} vs actual ${formatYen(r.actualUnitYen)} (difference ${formatYen(r.unitDiffYen)})`
+      : "";
+    lines.push(`- Forecast vs actual, computed by the system: forecast ${formatYen(r.forecastYen)}, actual ${formatYen(r.actualYen)}, difference ${formatYen(r.diffYen)}${r.diffPercent !== null ? ` (${r.diffPercent}%)` : ""}${unitNote}. Use these exact figures in 予測vs実績.`);
+  }
+  return lines;
+}
+
 export function buildOriginBusinessPlanningInstruction(
   profile: OriginBusinessPlanningProfile,
   now: Date = new Date(),
@@ -497,8 +666,13 @@ export function buildOriginBusinessPlanningInstruction(
       `- Request kind: ${profile.kind}. ${KIND_EMPHASIS[profile.kind]}`,
       formatRequiredPartsLine(profile.kind),
       PREMISE_TABLE_LINE,
-      "- What the parts must carry: 目的とゴール states the higher purpose behind the request in one line (if you inferred it, say it is your reading) and the goal in SMART form. 対象 defines who it is for — the ICP or persona by their problem and decision conditions, not demographics alone. 提供価値 states the value against that problem and the decisive difference from alternatives. 市場・競合の見立て rests on sourced facts and labels estimates as estimates. 施策とチャネル ties every measure to the funnel stage it moves.",
-      "- Funnel vocabulary is fixed: リーチ -> リード -> MQL -> SQL -> 商談 -> 受注. Show the backcast from the goal backwards: goal -> required orders -> meetings -> SQL -> MQL -> leads -> reach, with the conversion rate written next to the stage it produces.",
+      ...(profile.kind === "sales-analysis" ? [
+        SALES_PARTS_CARRY_LINE,
+        SALES_VOCABULARY_LINE,
+      ] : [
+        "- What the parts must carry: 目的とゴール states the higher purpose behind the request in one line (if you inferred it, say it is your reading) and the goal in SMART form. 対象 defines who it is for — the ICP or persona by their problem and decision conditions, not demographics alone. 提供価値 states the value against that problem and the decisive difference from alternatives. 市場・競合の見立て rests on sourced facts and labels estimates as estimates. 施策とチャネル ties every measure to the funnel stage it moves.",
+        "- Funnel vocabulary is fixed: リーチ -> リード -> MQL -> SQL -> 商談 -> 受注. Show the backcast from the goal backwards: goal -> required orders -> meetings -> SQL -> MQL -> leads -> reach, with the conversion rate written next to the stage it produces.",
+      ]),
     ]),
     "- Number discipline (hard rule): every number in the plan is user-supplied, computed from user-supplied numbers by arithmetic you show, or an assumption. An assumed rate, price, or volume must be visibly labelled 「仮置き（仮定）」 at the point of use, with a note that it will be calibrated once actual results exist. Never fill a missing figure with a plausible-looking number presented as fact, and never raise a rate to make the plan appear to reach the goal — if the numbers do not close the gap, say plainly that they do not close it and show the size of the remaining gap.",
     "- Number sanity (hard rules, check before finishing): (a) A conversion rate is always result ÷ input — 成約率 = 受注数 ÷ 商談数, 商談化率 = 商談数 ÷ リード数 — never the inverse; whenever you state a rate, write the division it comes from next to it so the direction can be checked. (b) A figure presented with a formula — a market size built as 対象数 × 比率 × 単価 × 期間, a revenue forecast built from a unit price and a customer count — must equal the value that formula produces; recompute it before writing, and never let a forecast table drift away from the price model stated in the same answer. (c) Never present a statistic as fact dressed as 「業界平均」「調査によると」「統計によると」, or with an institution's name attached, when you cannot actually source it; an unsourced benchmark figure may appear only labelled 「仮置き（仮定）」. (d) The same quantity must carry the same value everywhere it appears — summary, tables, and body must agree; if two numbers for the same thing disagree, fix the inconsistency instead of shipping both.",
@@ -509,6 +683,7 @@ export function buildOriginBusinessPlanningInstruction(
       "- Keep the added sections smaller than the body of the plan. The plan itself, at decision-ready specificity, is the deliverable.",
     ]),
     ...formatBackcastBlock(profile),
+    ...formatSalesKpiBlock(profile),
     // Calendar anchor last (adoption item 1): the precomputed JST date
     // table sits at the end of the planning instruction — the position
     // closest to the user's request — so dates are copied from it rather
@@ -596,6 +771,41 @@ function formatGroqBackcastLines(profile: OriginBusinessPlanningProfile): string
   return lines;
 }
 
+// Compact sales lines for route 3: the computed tree and the
+// provisional-weight sensitivity, compressed like the backcast lines.
+function formatGroqSalesLines(profile: OriginBusinessPlanningProfile): string[] {
+  const bundle = profile.salesAnalysis;
+  if (!bundle) return [];
+  const { figures, kpi, stalled } = bundle;
+  const lines: string[] = [];
+  const supplied: string[] = [];
+  if (typeof figures.achievedRevenueYen === "number") supplied.push(`achieved revenue ${formatYen(figures.achievedRevenueYen)}`);
+  if (figures.deals.length > 0) supplied.push(`${figures.deals.length} deals enumerated`);
+  if (typeof figures.averageCycleDays === "number") supplied.push(`average cycle ${figures.averageCycleDays} days`);
+  if (supplied.length > 0) lines.push(`- User-supplied sales figures (given facts; do not alter them): ${supplied.join("; ")}.`);
+  if (kpi.ok === false) {
+    lines.push(`- The sales KPI engine could not run (reason: ${kpi.reason}) — no revenue goal was supplied. Present no KPI figure as computed; mark derived figures 未確定 and state what is missing.`);
+    return lines;
+  }
+  const tree = kpi.tree;
+  const parts: string[] = [];
+  if (tree.achievementRatePercent !== null) parts.push(`achievement rate ${tree.achievementRatePercent}%`);
+  parts.push(`pipeline raw ${formatYen(tree.pipelineRawYen)}`);
+  parts.push(`weighted pipeline ${formatYen(tree.pipelineWeightedYen)}`);
+  if (tree.gapYen !== null) parts.push(`gap ${formatYen(tree.gapYen)}`);
+  if (tree.requiredAdditionalOrders !== null) parts.push(`required additional orders ${tree.requiredAdditionalOrders}`);
+  if (tree.requiredAdditionalMeetings !== null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) parts.push(`required meetings ${tree.requiredAdditionalMeetings}`);
+  lines.push(`- System-computed sales KPI tree — use these exact figures; do not recompute or round differently: ${parts.join("; ")}.`);
+  if (tree.gradeWeightsProvisional && tree.gradeSensitivity) {
+    lines.push(`- Grade weights are PROVISIONAL (仮置き): A = ${SALES_GRADE_WEIGHTS_PROVISIONAL.A}, B = ${SALES_GRADE_WEIGHTS_PROVISIONAL.B}, C = ${SALES_GRADE_WEIGHTS_PROVISIONAL.C}; label them 「仮置き（仮定）」 and state the ±0.1 sensitivity (weighted pipeline ${formatYen(tree.gradeSensitivity.weightedYenAtMinus)} to ${formatYen(tree.gradeSensitivity.weightedYenAtPlus)}).`);
+  }
+  if (stalled && stalled.stalled.length > 0) {
+    const names = stalled.stalled.map((deal) => `${deal.name ?? deal.id} (${deal.daysSinceActivity} days)`).join(", ");
+    lines.push(`- Stalled deals (threshold ${stalled.thresholdDays} days${stalled.thresholdBasis === "fallback-45-days" ? ", provisional fallback — label 仮置き" : " = cycle × 1.5"}): ${names}. Name them in 次の一手.`);
+  }
+  return lines;
+}
+
 export function buildOriginGroqBusinessPlanningInstruction(
   profile: OriginBusinessPlanningProfile,
   now: Date = new Date(),
@@ -625,10 +835,15 @@ export function buildOriginGroqBusinessPlanningInstruction(
     ]),
     "- Numbers: use user-supplied figures, shown arithmetic from them, or assumptions labelled 「仮置き（仮定）」. A rate is result ÷ input — write the division beside the rate. A figure presented with a formula must equal that formula's result, and the same quantity must carry the same value in the summary, tables, and body. Formulas name rows, not numbers; compute once, then cite by name — never recompute or relabel. Never state an unsourced market size, competitor fact, or statistic as fact; label estimates as estimates （推定）.",
     ...(forDeck ? [] : [
-      "- Funnel order is fixed: リーチ → リード → MQL → SQL → 商談 → 受注. Show the backcast from the goal backwards, with the conversion rate beside the stage it produces.",
+      ...(profile.kind === "sales-analysis" ? [
+        "- KPI tree order is fixed: 目標 → 実績（達成率） → パイプライン（生 / 確度加重） → ギャップ → 必要受注数 → 必要商談数 → カバレッジ → ベロシティ. A rate is result ÷ input — write the division beside it. In ギャップと打ち手, work the four levers （新規開拓 / 単価 / 成約率 / 既存深耕）; if they cannot close the computed gap, say plainly that it does not close （埋まらない） with the remaining size.",
+      ] : [
+        "- Funnel order is fixed: リーチ → リード → MQL → SQL → 商談 → 受注. Show the backcast from the goal backwards, with the conversion rate beside the stage it produces.",
+      ]),
       ...(EXECUTION_PLAN_KINDS.has(profile.kind) ? ["- Ownership and deadlines: every measure and every next action must name its 担当 (a role name is enough) and its 期限 (a calendar date or a relative deadline such as 「2週間以内」). A measure or action without both does not count as part of the plan."] : []),
     ]),
     ...formatGroqBackcastLines(profile),
+    ...formatGroqSalesLines(profile),
     // Date blocks last, mirroring the full instruction's recency
     // position for the anchor: the current-date line, then the compact
     // calendar anchor the answer's dates are copied from.
