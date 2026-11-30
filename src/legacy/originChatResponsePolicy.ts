@@ -899,6 +899,39 @@ export const ORIGIN_UNGROUNDED_ASSERTION_FALLBACK_JA =
 export const ORIGIN_UNGROUNDED_ASSERTION_FALLBACK_EN =
   "I could not verify the current information, so I will not present stale or guessed values as current. Please try again later, or check an official source.";
 
+/**
+ * DR-P10 stage 1 (defect register §9; production Q14-01 on
+ * 2fbb00d7): an explicit 「詳しく」 raised the completion BUDGET
+ * (#1600) but nothing turned "detail" into a length TARGET — the
+ * budget is a cap, not a goal, the instruction set carried only
+ * shrink-side rules, and a model that finished early simply
+ * finished (≈450–500 characters for a photosynthesis explainer).
+ * This instruction converts the explicit detail request into a
+ * concrete floor, as a per-request suffix next to the other dynamic
+ * suffixes (premise guard, voice turn). A user-specified form or
+ * length still wins, per the existing priority rule.
+ */
+export const ORIGIN_DETAIL_TARGET_MIN_CHARS = 1200;
+
+export function originDetailLengthInstruction(language: "ja" | "en"): string {
+  return language === "ja"
+    ? `【詳しい説明の指定】利用者は「詳しく」を明示しました。短い要約で済ませず、主題を掘り下げて説明してください。本文の目安は${ORIGIN_DETAIL_TARGET_MIN_CHARS.toLocaleString("ja-JP")}文字以上です（上限ではなく、十分な詳しさの下限の目安）。見出しや段落で構成を整理し、仕組み・理由・具体例・注意点まで含めてください。利用者が別の形式や長さを指定している場合は、そちらを優先してください。`
+    : `[Detail requested] The user explicitly asked for a detailed explanation. Do not settle for a brief summary: develop the topic thoroughly, aiming for at least about ${ORIGIN_DETAIL_TARGET_MIN_CHARS.toLocaleString("en-US")} characters of body text (a floor for depth, not a cap), organised with headings or paragraphs and covering the mechanism, the reasons, concrete examples and caveats. If the user specified a different form or length, that specification takes priority.`;
+}
+
+/**
+ * DR-P10 stage 2: the user-turn text for the single expansion
+ * generation that runs when a detail answer still lands far below
+ * the floor (see originDetailExpansionRequired in
+ * originProviderClient.ts). It asks for the missing depth only, so
+ * the merged answer does not repeat the first part.
+ */
+export function originDetailExpansionInstruction(language: "ja" | "en"): string {
+  return language === "ja"
+    ? "直前の回答は、求められた詳しさに対して短すぎます。直前の回答の繰り返しは避け、不足している詳しい説明（仕組みの掘り下げ、具体例、注意点など）だけを続けて書いてください。"
+    : "The previous answer is too short for the level of detail requested. Without repeating the previous answer, continue with only the missing detailed explanation (a deeper account of the mechanism, concrete examples, caveats).";
+}
+
 export function applyOriginUngroundedAssertionGate(
   question: string,
   answer: string,

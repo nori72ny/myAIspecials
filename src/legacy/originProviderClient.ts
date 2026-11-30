@@ -712,6 +712,47 @@ export function originExplicitDetailRequested(messages: readonly OriginChatMessa
  * only: its single message is a built prompt, not a user turn, so
  * the detail keyword rule must not read it.
  */
+/**
+ * DR-P10 stage 2 trigger (defect register §9): the expansion
+ * generation runs only when ALL of these hold — the task type is in
+ * the same eligible set as the #1600 budget raise, the latest user
+ * message explicitly requests detail, and the finished answer is far
+ * below the instruction's floor (less than half of
+ * ORIGIN_DETAIL_TARGET_MIN_CHARS — "大きく下回る"). The narrow
+ * trigger bounds the extra generation's token spend to the cases
+ * stage 1 demonstrably did not fix.
+ */
+export const ORIGIN_DETAIL_EXPANSION_TRIGGER_CHARS = 600;
+
+/**
+ * An explicit brevity / length instruction in the latest user
+ * message ("200字以内に短くして", "簡潔に", "要約して") overrides any
+ * detail expansion: the user's own form specification wins, exactly
+ * as the stage-1 instruction itself states. This also keeps the
+ * detail keyword inside SUPPLIED material (a quoted 「詳細料金は…」
+ * in a text to rewrite) from triggering expansion on a shortening
+ * request.
+ */
+const ORIGIN_BREVITY_REQUEST_PATTERN = /短く|簡潔|要約|字以内|文字以内|以内に|brief|concise|summar/i;
+
+export function originExplicitBrevityRequested(messages: readonly OriginChatMessage[]): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === "user") return ORIGIN_BREVITY_REQUEST_PATTERN.test(messages[index].content);
+  }
+  return false;
+}
+
+export function originDetailExpansionRequired(
+  taskType: OriginExecutionPlan["taskType"],
+  messages: readonly OriginChatMessage[],
+  answerText: string,
+): boolean {
+  if (!ORIGIN_DETAIL_BOOST_TASK_TYPES.has(taskType)) return false;
+  if (!originExplicitDetailRequested(messages)) return false;
+  if (originExplicitBrevityRequested(messages)) return false;
+  return answerText.trim().length < ORIGIN_DETAIL_EXPANSION_TRIGGER_CHARS;
+}
+
 export function originRequestCompletionBudget(request: OriginProviderExecutionRequest): number {
   const base = originCompletionTokenBudget(request.plan.taskType, Boolean(request.requiredTool));
   if (request.requiredTool) return base;
