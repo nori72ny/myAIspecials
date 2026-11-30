@@ -220,6 +220,32 @@ export default function SettingsModalLegacy({
                   no text line is cut at the bottom stop on either
                   form. Reveal stops are unaffected: they are
                   governed by the region's scroll-padding-top. */}
+              {/* 設定の目次（P2、週次品質検査 第2回 欠陥#5、2026-11-30）：
+                  縦に長いモーダルで目的の節を探せるよう、主要な節への
+                  移動ボタンを先頭に置く。移動先は各節の見出しで、
+                  スクロール位置はスクロール領域の scroll-padding-top が
+                  固定ヘッダーの下に合わせてくれる。 */}
+              <nav aria-label={settings.language === 'ja' ? '設定の目次' : 'Settings contents'} className="flex flex-wrap gap-1.5 px-5 pt-4">
+                {([
+                  ['language-heading', t.languageHeading],
+                  ['appearance-heading', t.appearanceHeading],
+                  ['history-heading', t.historyHeading],
+                  ['personal-heading', t.personal.heading],
+                  ['orin-voice-heading', settings.language === 'ja' ? 'オリンの声' : "Orin's voice"],
+                  ['location-heading', settings.language === 'ja' ? '現在地' : 'Current location'],
+                  ['coding-execution-heading', settings.language === 'ja' ? 'コード実行' : 'Code execution'],
+                  ['safety-heading', t.safetyHeading],
+                ] as const).map(([targetId, label]) => (
+                  <button
+                    key={targetId}
+                    type="button"
+                    onClick={(event) => { stopPointer(event); document.getElementById(targetId)?.scrollIntoView({ block: 'start' }); }}
+                    className="origin-secondary-button inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-semibold"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </nav>
               <div className="space-y-6 p-5 pb-5">
               <section aria-labelledby="language-heading" className="space-y-3"><h3 id="language-heading" className="flex items-center gap-2 text-sm font-bold"><Globe className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />{t.languageHeading}</h3><div className="grid grid-cols-2 gap-2">{[{ id: 'ja', label: t.languageJapanese }, { id: 'en', label: t.languageEnglish }].map((language) => { const selected = settings.language === language.id; return <button type="button" key={language.id} onClick={(event) => { stopPointer(event); update({ language: language.id as Settings['language'] }); }} aria-pressed={selected} style={{ minHeight: 48 }} className={cn('flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition', selected ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}>{selected && <Check className="h-4 w-4" aria-hidden="true" />}{language.label}</button>; })}</div></section>
               <section aria-labelledby="appearance-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="appearance-heading" className="text-sm font-bold">{t.appearanceHeading}</h3><div className="grid grid-cols-3 gap-2">{[{ id: 'light', label: t.themeLight, icon: Sun }, { id: 'dark', label: t.themeDark, icon: Moon }, { id: 'system', label: t.themeSystem, icon: Laptop }].map((theme) => { const selected = selectedTheme === theme.id; return <button type="button" key={theme.id} onClick={(event) => { stopPointer(event); update({ selectedTheme: theme.id as Settings['selectedTheme'] }); }} aria-pressed={selected} style={{ minHeight: 48 }} className={cn('flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl border px-2 py-1 text-sm font-semibold transition', selected ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}><theme.icon className="h-4 w-4" aria-hidden="true" />{theme.label}</button>; })}</div><p className="origin-muted text-[13px] leading-5">{t.systemThemeDescription}</p></section>

@@ -107,7 +107,7 @@ describe('CodingJobWorkspaceV14', () => {
     await screen.findByText('準備できています');
     // 状態表示は1文だけ：キー未入力では統合した理由文のみで、
     // 「利用できます」は併記しない。キー入力欄はこの画面に無い。
-    expect(screen.getByText('始めるには、先に実行キーを入力してください')).toBeTruthy();
+    expect(screen.getByText('始めるには、先に設定で実行キーを入力してください')).toBeTruthy();
     expect(screen.queryByText('利用できます')).toBeNull();
     expect(screen.queryByText('キーを入力すると始められます')).toBeNull();
     expect(screen.queryByLabelText('実行キーを入力')).toBeNull();
@@ -141,12 +141,13 @@ describe('CodingJobWorkspaceV14', () => {
     render(<CodingJobWorkspaceV14 />);
     await screen.findByText('準備できています');
     const guide = screen.getByRole('region', { name: '進み方' });
-    // キー未入力の主ボタンは「実行キーを入力する」。
-    expect(guide.textContent).toContain('「実行キーを入力する」を押すと');
+    // キー未入力の主ボタンは「実行キーを設定する」（P4 で改名：
+    // 実処理は設定を開くこと）。
+    expect(guide.textContent).toContain('「実行キーを設定する」を押すと設定が開きます');
     expect(guide.textContent).not.toContain('「作成・修正を始める」を押すと');
     act(() => { setSessionCredential('coding', 'operator-secret-that-is-long-enough-for-production'); });
     await waitFor(() => expect(guide.textContent).toContain('「作成・修正を始める」を押すと'));
-    expect(guide.textContent).not.toContain('「実行キーを入力する」を押すと');
+    expect(guide.textContent).not.toContain('「実行キーを設定する」を押すと');
   });
 
   it('keeps the key-entry guidance to the button line and the guide row (Q9-02)', async () => {
@@ -155,13 +156,13 @@ describe('CodingJobWorkspaceV14', () => {
     render(<CodingJobWorkspaceV14 />);
     await screen.findByText('準備できています');
     // 開始条件はボタン直下の状態行に集約する。
-    expect(screen.getAllByText('始めるには、先に実行キーを入力してください')).toHaveLength(1);
+    expect(screen.getAllByText('始めるには、先に設定で実行キーを入力してください')).toHaveLength(1);
     // 入力場所の案内はガイド行の1回だけ。進み方の締めの文では
     // 繰り返さない（同趣旨の行を1〜2行に収める）。
     expect(screen.getAllByText(/実行キーは、設定の「コード実行」で入力します/)).toHaveLength(1);
     const guide = screen.getByRole('region', { name: '進み方' });
     expect(guide.textContent).not.toContain('設定で実行キーを入力してから始められます');
-    expect(guide.textContent).toContain('「実行キーを入力する」を押すと、進み具合と結果はここに表示されます。');
+    expect(guide.textContent).toContain('「実行キーを設定する」を押すと設定が開きます。キーを入力すると、ここから作成・修正を始められます。');
   });
 
   it('keeps submission fail-closed without an internal readiness breakdown when prerequisites are missing', async () => {
@@ -300,9 +301,9 @@ describe('CodingJobWorkspaceV14', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<CodingJobWorkspaceV14 onOpenSettings={onOpenSettings} />);
     await screen.findByText('準備できています');
-    expect(screen.getByText('始めるには、先に実行キーを入力してください')).toBeTruthy();
+    expect(screen.getByText('始めるには、先に設定で実行キーを入力してください')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('作りたいもの・直したいこと'), { target: { value: 'Fix the parser.' } });
-    const button = screen.getByRole('button', { name: '実行キーを入力する' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: '実行キーを設定する' }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
@@ -319,10 +320,10 @@ describe('CodingJobWorkspaceV14', () => {
     await screen.findByText('準備できています');
     // 依頼文が空でも、主ボタン自体が「次の一手」を示し、押せる。
     // 理由も title 属性の中ではなく、ボタン直下の文で出る。
-    const button = screen.getByRole('button', { name: '実行キーを入力する' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: '実行キーを設定する' }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     // 理由文は状態行の1箇所だけ（Q6-14 の是正：同義の2行目を置かない）。
-    expect(screen.queryAllByText('始めるには、先に実行キーを入力してください')).toHaveLength(1);
+    expect(screen.queryAllByText('始めるには、先に設定で実行キーを入力してください')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: '作成・修正を始める' })).toBeNull();
     fireEvent.click(button);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);

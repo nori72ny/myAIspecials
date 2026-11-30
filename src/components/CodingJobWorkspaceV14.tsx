@@ -386,11 +386,11 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
           title={promptForCredential ? undefined : !ready ? '今は利用できないため、始められません' : jobActive ? '今の作業が終わるまで、新しい依頼は始められません' : hasCredential && !goal.trim() ? '作りたいもの・直したいことを入力してください' : undefined}
           className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold text-white disabled:cursor-not-allowed"
         >
-          {busy ? '始めています…' : job && ACTIVE.has(job.status) ? '実行中' : promptForCredential ? '実行キーを入力する' : '作成・修正を始める'}
+          {busy ? '始めています…' : job && ACTIVE.has(job.status) ? '実行中' : promptForCredential ? '実行キーを設定する' : '作成・修正を始める'}
         </button>
 
         <div id="coding-run-status" role="status" className="mt-3 text-[13px]">
-          <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? '利用できるか確認しています…' : !ready ? '今は利用できません' : hasCredential ? '利用できます' : '始めるには、先に実行キーを入力してください'}</span>
+          <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? '利用できるか確認しています…' : !ready ? '今は利用できません' : hasCredential ? '利用できます' : '始めるには、先に設定で実行キーを入力してください'}</span>
         </div>
         {/* External evaluation fix (2026-11-25): the disabled start
             button no longer fades to opacity 0.5 — the class-level
@@ -456,15 +456,22 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
         </ol>
         {/* R6-4: the line must name the button as it actually reads
             right now. Without a key the main button says
-            「実行キーを入力する」, not 「作成・修正を始める」
+            「実行キーを設定する」, not 「作成・修正を始める」
             (the canon name applies once the key is entered).
             Q9-02 (2026-11-28): the key-entry explanation itself is
             NOT repeated here — the start condition lives in the
             status line under the button and the place to enter the
             key lives in the guide row right below it; this closing
-            line only names the button and where progress appears. */}
+            line only names the button and where progress appears.
+            P4 (週次品質検査 第2回 欠陥#4、2026-11-30): the button
+            was renamed from 「実行キーを入力する」 to
+            「実行キーを設定する」 — its handler opens the settings
+            modal rather than accepting a key on this screen, so the
+            old label contradicted the action. The no-key closing
+            line now says what pressing it actually does (opens
+            settings) instead of promising progress display. */}
         <p className="mt-3 text-[13px] leading-5 text-origin-muted">{promptForCredential
-          ? '上に書いて「実行キーを入力する」を押すと、進み具合と結果はここに表示されます。'
+          ? '「実行キーを設定する」を押すと設定が開きます。キーを入力すると、ここから作成・修正を始められます。'
           : '上に書いて「作成・修正を始める」を押すと、進み具合と結果はここに表示されます。'}</p>
       </section>}
 

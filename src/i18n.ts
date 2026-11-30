@@ -212,6 +212,7 @@ type Translation = {
     styleIntro: string;
     styleEmpty: string;
     styleScopes: { general: string; work: string; private: string };
+    styleDimensions: { politeness: string; 'sentence-length': string; 'conclusion-order': string; 'frequent-phrase': string };
     styleForming: string;
     styleEstablished: string;
     styleEvidence: (turns: number) => string;
@@ -227,6 +228,9 @@ type Translation = {
     alterEgoOnNote: string;
     alterEgoNeedsPersonalization: string;
     alterEgoFieldsIntro: string;
+    alterEgoFieldsSummary: (filled: number, total: number) => string;
+    alterEgoFieldsShow: string;
+    alterEgoFieldsHide: string;
     alterEgoSave: string;
     alterEgoSaved: string;
     clearAll: string;
@@ -466,6 +470,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       styleIntro: '会話の中での言い方から、ORIGINが感じ取った特徴です。代理で答えるときや、声で答えるときの言い方に使います。違っていたら、短く直せます。',
       styleEmpty: 'まだ特徴は記録されていません。会話を重ねると、ここに少しずつ出てきます。',
       styleScopes: { general: 'いつも', work: '仕事のとき', private: 'プライベートのとき' },
+      styleDimensions: { politeness: '言い方', 'sentence-length': '一文の長さ', 'conclusion-order': '話の順序', 'frequent-phrase': 'よく使う言葉' },
       styleForming: '観察中',
       styleEstablished: '特徴として記録',
       styleEvidence: (turns) => `${turns} 回の会話から`,
@@ -481,6 +486,9 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       alterEgoOnNote: '分身モードがオンです。ノリとしてふるまっています。',
       alterEgoNeedsPersonalization: '分身モードは「覚えている内容を、回答に活かす」がオンのときに働きます。',
       alterEgoFieldsIntro: '分身があなたのことを語るときの根拠になる情報です。端末の中にだけ保存され、項目ごとに「回答に使う」を切れます。カード番号や暗証番号などは保存できません。',
+      alterEgoFieldsSummary: (filled, total) => `入力済み ${filled} / ${total} 項目`,
+      alterEgoFieldsShow: '項目を開く',
+      alterEgoFieldsHide: '項目を閉じる',
       alterEgoSave: '分身の情報を保存',
       alterEgoSaved: '分身の情報を保存しました。',
       clearAll: '覚えていることを全て消す',
@@ -718,6 +726,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       styleIntro: 'Traits ORIGIN has picked up from the way you phrase things in conversation. They shape how it answers in your stead and how spoken answers are phrased. If one feels wrong, a short edit is enough.',
       styleEmpty: 'No traits recorded yet. They will appear here little by little as you keep talking.',
       styleScopes: { general: 'In general', work: 'At work', private: 'In private' },
+      styleDimensions: { politeness: 'Phrasing', 'sentence-length': 'Sentence length', 'conclusion-order': 'Order of points', 'frequent-phrase': 'Frequent phrases' },
       styleForming: 'Still observing',
       styleEstablished: 'Recorded as a trait',
       styleEvidence: (turns) => `From ${turns} conversations`,
@@ -733,6 +742,9 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       alterEgoOnNote: 'Alter-ego mode is on. Orin is acting as Nori.',
       alterEgoNeedsPersonalization: 'Alter-ego mode works while "use what ORIGIN remembers in answers" is on.',
       alterEgoFieldsIntro: 'The information your alter ego grounds itself in when speaking about you. It is stored only on this device, and each field can be excluded from answers. Card numbers, PINs and the like cannot be saved.',
+      alterEgoFieldsSummary: (filled, total) => `${filled} of ${total} fields filled in`,
+      alterEgoFieldsShow: 'Open the fields',
+      alterEgoFieldsHide: 'Close the fields',
       alterEgoSave: 'Save alter-ego information',
       alterEgoSaved: 'Alter-ego information saved.',
       clearAll: 'Delete everything ORIGIN remembers',
