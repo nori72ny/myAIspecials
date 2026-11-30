@@ -11,6 +11,7 @@
 
 import { parseOriginDeterministicDateQuestion } from "./originDeterministicDateAnswer.js";
 import { parseOriginDeterministicCalculationQuestion } from "./originDeterministicCalculationAnswer.js";
+import { parseOriginDeterministicNumericQuestion } from "./originDeterministicNumericAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "./originDeterministicDateArithmetic.js";
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "./originStableFacts.js";
 
@@ -382,6 +383,13 @@ if (parseOriginDeterministicDateQuestion(text)) return done("no_search", "determ
 // (「消費税率の歴史は？」), and a calculation embedded in a larger
 // request never land here.
 if (parseOriginDeterministicCalculationQuestion(text)) return done("no_search", "deterministic-calculation-answer");
+// Numeric Analysis Engine Phase 1 (Wave 1): the arithmetic /
+// statistics shapes (A-01..A-08, S-01..S-07) are likewise a pure
+// function of the numbers inside the question. The parser is
+// whole-question strict and every input must be inside the
+// question, so a shape needing an external value never lands
+// here; the established calculation parser above keeps priority.
+if (parseOriginDeterministicNumericQuestion(text)) return done("no_search", "deterministic-numeric-answer");
 // Date ARITHMETIC (deterministic date-arithmetic route): an offset
 // from a stated date / relative day, or the span between two stated
 // dates, is likewise a pure function of the question and the clock.

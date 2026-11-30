@@ -15,6 +15,7 @@ import { createOriginCapabilityGuide, isOriginCapabilityQuestion } from "../lib/
 import { originAnswerQualityInstruction, resolveOriginAnswerQualityPolicy } from "../lib/orchestration/OriginAnswerQualityPolicy.js";
 import { applyOriginBusinessPlanningAuditGate } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
 import { logOriginBusinessPlanningPremiseRecordsShadow } from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
+import { logOriginNumericPresentationShadow } from "../lib/orchestration/OriginNumericPresentationCheck.js";
 import { applyOriginPublicationGate, publicationGateFiringKinds } from "../lib/orchestration/OriginPublicationGate.js";
 import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
@@ -38,6 +39,10 @@ import {
   buildOriginDeterministicCalculationAnswer,
   parseOriginDeterministicCalculationQuestion,
 } from "../search/originDeterministicCalculationAnswer.js";
+import {
+  buildOriginDeterministicNumericAnswer,
+  parseOriginDeterministicNumericQuestion,
+} from "../search/originDeterministicNumericAnswer.js";
 import {
   originStableFactShadowRecord,
   resolveOriginStableFactAnswer,
@@ -610,6 +615,12 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         const content = buildOriginDeterministicCalculationAnswer(calculationQuestion);
         const reason = "質問内の数値から、検索もモデルも使わずに決定的に計算して回答しました。";
         return res.json({ content, answer: answerEnvelope(content, calculationQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-calculation" } });
+      }
+      const numericQuestion = parseOriginDeterministicNumericQuestion(lastUserMessage);
+      if (numericQuestion) {
+        const content = buildOriginDeterministicNumericAnswer(numericQuestion);
+        const reason = "質問内の数値から、検索もモデルも使わずに決定的に計算して回答しました（数値Phase 1）。";
+        return res.json({ content, answer: answerEnvelope(content, numericQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-numeric" } });
       }
     }
     // Stable-fact table branch (STABLE_FACTS_AND_ESTAT_DESIGN_
@@ -2554,6 +2565,14 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         profile: answerQualityPolicy.businessPlanning,
         answerText: urlGate.text,
         requestText: lastUserMessage,
+      });
+      // Numeric presentation rules (Phase 1, shadow): the three
+      // deterministic presentation detectors (natural frequency,
+      // % vs points, point estimates) observe the same pre-gate
+      // text, log counts and codes only, and never alter delivery.
+      logOriginNumericPresentationShadow({
+        requestId,
+        answerText: assertionGate.text,
       });
       // Date/weekday verification: deterministically check the
       // answer's date+weekday pairs and any relative-date (base ± N
