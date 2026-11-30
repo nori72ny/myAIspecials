@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { currentConversationSession, withCurrentConversationSession } from './App';
+import { currentConversationSession, groupHistorySessions, historySessionDateLabel, historyTitleText, withCurrentConversationSession } from './App';
 import { reportAgentActivity } from './agent/agentActivityStore';
 
 vi.mock('./creative/localRasterHistoryV15', async (importOriginal) => {
@@ -4293,5 +4293,92 @@ describe('answer replay for finalized text (display stage 2)', () => {
     await waitFor(() => expect(container.textContent).toContain('終わりの文です'));
     expect(container.querySelector('[data-answer-replaying="true"]')).toBeNull();
     vi.unstubAllGlobals();
+  });
+});
+
+describe('history list improvements (weekly inspection 2026-11-30, defect #6)', () => {
+  const sessionAt = (id: string, createdAt: number, title = id): ConversationSession => ({
+    id, title, createdAt,
+    messages: [{ id: `${id}-u`, role: 'user', content: title }],
+  });
+
+  it('groups sessions into today, yesterday, this week and earlier', () => {
+    // Wednesday 2026-12-02 12:00 local; the week starts Monday 11-30.
+    const now = new Date(2026, 11, 2, 12, 0);
+    const at = (day: number, hour = 9) => new Date(2026, 11, day, hour).getTime();
+    const groups = groupHistorySessions([
+      sessionAt('today', at(2)),
+      sessionAt('yesterday', at(1)),
+      sessionAt('monday', new Date(2026, 10, 30, 9).getTime()),
+      sessionAt('last-sunday', new Date(2026, 10, 29, 9).getTime()),
+      sessionAt('old', new Date(2026, 10, 1).getTime()),
+    ], now);
+    expect(groups.map((group) => group.label)).toEqual(['今日', '昨日', '今週', 'それ以前']);
+    expect(groups[0].entries.map((entry) => entry.session.id)).toEqual(['today']);
+    expect(groups[1].entries.map((entry) => entry.session.id)).toEqual(['yesterday']);
+    expect(groups[2].entries.map((entry) => entry.session.id)).toEqual(['monday']);
+    expect(groups[3].entries.map((entry) => entry.session.id)).toEqual(['last-sunday', 'old']);
+    // Indexes stay global across groups (the drawer testids use them).
+    expect(groups[3].entries.map((entry) => entry.index)).toEqual([3, 4]);
+  });
+
+  it('labels every row with a date: time today and yesterday, month/day this week, full date earlier', () => {
+    const now = new Date(2026, 11, 2, 12, 0);
+    const at = (day: number) => new Date(2026, 11, day, 9, 5).getTime();
+    expect(historySessionDateLabel(at(2), now)).toBe('09:05');
+    expect(historySessionDateLabel(at(1), now)).toBe('09:05');
+    expect(historySessionDateLabel(new Date(2026, 10, 30, 9, 5).getTime(), now)).toBe('11/30 09:05');
+    expect(historySessionDateLabel(new Date(2026, 10, 1, 9, 5).getTime(), now)).toBe('2026/11/01');
+  });
+
+  it('cleans stored titles for display: markdown and internal labels never reach the list', () => {
+    expect(historyTitleText('**太字**の質問です')).toBe('太字の質問です');
+    expect(historyTitleText('Version 1（仮設計）\n実際の質問です')).toBe('実際の質問です');
+    expect(historyTitleText('| 列1 | 列2 |\n| --- | --- |\n質問です')).not.toContain('|');
+    expect(historyTitleText('')).toBe('ORIGIN セッション');
+  });
+
+  it('deletes a stored session from the list after a confirmation step', async () => {
+    const onDeleteSession = vi.fn();
+    const target = sessionAt('session-del', Date.now(), '消す会話');
+    const keeper = sessionAt('session-keep', Date.now() - 1_000, '残す会話');
+    render(<App messages={[]} sessions={[target, keeper]} onDeleteSession={onDeleteSession} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    // The on-device-only note is stated in the drawer.
+    expect(screen.getByText('履歴はこの端末の中だけに保存されます。サーバーには送られません。')).toBeTruthy();
+    fireEvent.click(within(list).getByTestId('history-session-delete-0'));
+    // Nothing is deleted until the confirmation is pressed.
+    expect(onDeleteSession).not.toHaveBeenCalled();
+    expect(screen.getByText('この履歴を削除しますか？')).toBeTruthy();
+    fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
+    expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del' }));
+    await waitFor(() => expect(within(list).queryByText('消す会話')).toBeNull());
+    expect(within(list).getByText('残す会話')).toBeTruthy();
+  });
+
+  it('renames a stored session from the list and shows the new title', async () => {
+    const onRenameSession = vi.fn();
+    const target = sessionAt('session-rename', Date.now(), '古い名前の会話');
+    render(<App messages={[]} sessions={[target]} onRenameSession={onRenameSession} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-rename-0'));
+    const input = within(list).getByTestId('history-session-rename-input-0') as HTMLInputElement;
+    expect(input.value).toBe('古い名前の会話');
+    fireEvent.change(input, { target: { value: '新しい名前の会話' } });
+    fireEvent.click(within(list).getByTestId('history-session-rename-save-0'));
+    expect(onRenameSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-rename' }), '新しい名前の会話');
+    await waitFor(() => expect(within(list).getByText('新しい名前の会話')).toBeTruthy());
+  });
+
+  it('offers no delete or rename for the current conversation row', () => {
+    const current: ConversationMessage[] = [{ id: 'live-1', role: 'user', content: 'いまの会話' }];
+    render(<App messages={current} sessions={[]} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    expect(within(list).getByTestId('history-session-item-0').textContent).toContain('現在の会話');
+    expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
+    expect(within(list).queryByTestId('history-session-rename-0')).toBeNull();
   });
 });

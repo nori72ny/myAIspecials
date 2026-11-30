@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildOrinFeatureCatalog, orinFeatureStatusText } from './orinFeatureCatalog';
+import { buildAgentCapabilityGuide, buildOrinFeatureCatalog, orinFeatureStatusText } from './orinFeatureCatalog';
 
 const allItems = (health: { voiceOutput: boolean; voiceConversation: boolean; attachments: boolean }) =>
   buildOrinFeatureCatalog(health).flatMap((group) => group.items);
@@ -59,5 +59,18 @@ describe('orinFeatureCatalog (design §6)', () => {
     expect(orinFeatureStatusText('ready', true)).toBe('使えます');
     expect(orinFeatureStatusText('partial', true)).toBe('一部使えます');
     expect(orinFeatureStatusText('preparing', true)).toBe('準備中');
+  });
+
+  it('gives the agent guide an example for every capability and marks the attachment-bound ones', () => {
+    const guide = buildAgentCapabilityGuide();
+    expect(guide.length).toBeGreaterThanOrEqual(4);
+    for (const item of guide) {
+      expect(item.name.ja.length).toBeGreaterThan(0);
+      expect(item.description.ja.length).toBeGreaterThan(0);
+      expect(item.example.ja.length).toBeGreaterThan(0);
+    }
+    const attachmentBound = guide.filter((item) => item.requiresAttachments);
+    expect(attachmentBound.length).toBeGreaterThanOrEqual(2);
+    expect(guide.some((item) => !item.requiresAttachments)).toBe(true);
   });
 });

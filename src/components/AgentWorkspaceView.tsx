@@ -24,6 +24,7 @@ import {
   type AgentRunView,
 } from '../agent/agentRunClient';
 import { X } from 'lucide-react';
+import { buildAgentCapabilityGuide } from './orinFeatureCatalog';
 import { reportAgentActivity, type AgentActivityStepStatus } from '../agent/agentActivityStore';
 import { detectSensitiveInput } from '../lib/orchestration/SensitiveInputDetector';
 
@@ -263,16 +264,33 @@ function savedResultTitle(goal: string): string | undefined {
 }
 
 /**
+ * 調査結果の見出しを、調査の中身から作る（週次品質検査 2026-11-30
+ * 欠陥#3：題名の無い調査記録が全て「調査の結果」になり区別でき
+ * なかった）。出典の先頭の題名が「何を調べたか」を最も具体的に
+ * 示すため、それを60字で整えて使う。出典が無い・題名が空の
+ * 調査では作れないため null を返し、呼び出し側が固定文に落とす。
+ */
+function researchHeadline(sources: readonly { title: string }[]): string | null {
+  for (const source of sources) {
+    const line = source.title.replace(/\s+/g, ' ').replace(/\*\*/g, '').trim();
+    if (line) return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+  }
+  return null;
+}
+
+/**
  * 保存した結果1件の表示内容。状態語だけが並ばないよう、結果の中身
  * から分かる「何の結果か・いつ・成果物」を一対一に組み立てる。
  * 記録に無い項目は作らず、行ごと省く（捏造しない）。
  * 見出しは、保存時に依頼文から作った題名があればそれを使い、
- * 無い記録（旧形式）は従来どおり本文からの導出に落ちる。
+ * 無い記録（旧形式）は本文からの導出に落ちる。調査結果は出典の
+ * 題名から導出し、「調査の結果」の同一タイトルにしない。
  */
 function savedResultView(item: CheckpointState): { title: string; meta: string; status: string } {
   const research = parseAgentResearchArtifact(item.artifact);
   const storedTitle = typeof item.title === 'string' ? item.title.trim() : '';
-  const title = storedTitle || (research ? '調査の結果' : artifactHeadline(item.artifact) ?? '作業の結果');
+  const title = storedTitle
+    || (research ? researchHeadline(research.sources) ?? '調査の結果' : artifactHeadline(item.artifact) ?? '作業の結果');
   const meta = [
     formatSavedResultDate(item.createdAt),
     ...(research ? [`出典${research.sources.length}件`] : []),
@@ -287,13 +305,15 @@ const ARTIFACT_PLACEHOLDER = '終わると、結果がここに表示されま�
 
 function phaseLabel(phase: Phase): string {
   if (phase === 'planning') return '計画を作っています';
-  if (phase === 'awaiting_approval') return '承認待ち';
+  if (phase === 'awaiting_approval') return '計画の承認待ち';
   if (phase === 'executing') return '実行しています';
   if (phase === 'completed') return '完了';
   if (phase === 'failed') return '止まりました';
   if (phase === 'held') return '保留中';
   if (phase === 'recorded') return '実行中';
-  return '待機中';
+  // 何が待機しているのかを明記する（週次品質検査 2026-11-30 欠陥#3：
+  // 「待機中」だけでは何の待機か分からない）。
+  return '新しい依頼を待っています';
 }
 
 export default function AgentWorkspaceView({ onOpenSettings }: {
@@ -870,6 +890,25 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
     return catStateForPhase(phase, checkingCapability, ready);
   })();
 
+  // 「実行計画を作る」が押せない理由は、状態ごとにボタンの近くへ
+  // 出す（週次品質検査 2026-11-30 欠陥#3：以前は未入力のときだけ
+  // 理由があり、実行中・計画表示中・使えないときは無言でグレーに
+  // なっていた）。押せる状態では null（理由は出さない）。
+  const planButtonDisabled = !ready || !goal.trim() || Boolean(plan) || phase === 'planning' || phase === 'executing';
+  const planButtonHint: string | null = !planButtonDisabled
+    ? null
+    : checkingCapability
+      ? 'エージェントが利用できるか確認しています。確認が終わると押せます。'
+      : !ready
+        ? '今はエージェントが使えないため押せません。上の「もう一度確認する」で確認し直せます。'
+        : plan
+          ? '計画が表示されています。作り直すときは「計画をやめる」を押してください。'
+          : phase === 'planning'
+            ? '計画を作っています。終わるまでお待ちください。'
+            : phase === 'executing'
+              ? '実行中です。終わるまで新しい計画は作れません。'
+              : '「任せたいこと」を書くと、このボタンを押せます。';
+
   return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label="エージェント">
     <div className="mx-auto grid w-full max-w-[var(--content-wide)] items-start gap-4 lg:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.35fr)]">
       <aside className="origin-workspace rounded-2xl p-4">
@@ -879,6 +918,30 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             見出しは「エージェントに任せる」の1本にする。 */}
         <h1 className="text-xl font-bold">エージェントに任せる</h1>
         <p className="mt-1 text-sm leading-6 text-origin-muted">任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。</p>
+
+        {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
+            一覧と、そのまま依頼文に使える例文。能力の正本は
+            orinFeatureCatalog のエージェント案内。例文ボタンは
+            依頼文へ例を入れるところまで（送信はしない）。 */}
+        <section aria-label="何を頼めるか" className="mt-4">
+          <h2 className="text-sm font-bold">何を頼めるか</h2>
+          <ul className="mt-2 space-y-3">
+            {buildAgentCapabilityGuide().map((item) => (
+              <li key={item.id}>
+                <p className="text-sm font-semibold">{item.name.ja}</p>
+                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{item.description.ja}</p>
+                {item.requiresAttachments && !capability?.attachmentsEnabled && (
+                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">ファイル添付が使えるときに使えます。</p>
+                )}
+                <button type="button" onClick={() => setGoal(item.example.ja)}
+                  disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
+                  className="origin-secondary-button mt-1 min-h-11 px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+                  例：{item.example.ja}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
 
         <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">任せたいこと</label>
         <textarea id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
@@ -922,7 +985,7 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             重なっていた。段階は使えるときにしか存在しないため、
             右の文は ready のときだけ描く。 */}
         <div role="status" className="mt-3 flex items-center justify-between gap-3 text-[13px]">
-          <span className="text-origin-muted">{checkingCapability ? '利用できるか確認しています…' : ready ? '利用できます' : 'エージェントは今は使えません'}</span>
+          <span className="text-origin-muted">{checkingCapability ? 'エージェントが利用できるか確認しています…' : ready ? 'エージェントを利用できます' : 'エージェントは今は使えません'}</span>
           <span className="flex items-center gap-2">
             <OriginCatState state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
             {ready && (
@@ -938,8 +1001,8 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
           <button type="button" onClick={checkCapability} className="origin-secondary-button mt-2 min-h-11 px-3 text-sm font-semibold">もう一度確認する</button>
         )}
 
-        <button type="button" onClick={() => void requestPlan()} disabled={!ready || !goal.trim() || Boolean(plan) || phase === 'planning' || phase === 'executing'}
-          {...(ready && !goal.trim() && !plan && phase === 'idle' ? { 'aria-describedby': 'agent-plan-button-hint' } : {})}
+        <button type="button" onClick={() => void requestPlan()} disabled={planButtonDisabled}
+          {...(planButtonHint ? { 'aria-describedby': 'agent-plan-button-hint' } : {})}
           className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold disabled:cursor-not-allowed">
           {phase === 'planning' ? '計画を作っています…' : '実行計画を作る'}
         </button>
@@ -947,9 +1010,11 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             ready but nothing written yet, the status row said
             「利用できます」 while this button stayed unpressable
             with no visible reason. The hint names the one missing
-            step, directly under the button it belongs to. */}
-        {ready && !goal.trim() && !plan && phase === 'idle' && (
-          <p id="agent-plan-button-hint" className="mt-2 text-[13px] leading-5 text-origin-muted">「任せたいこと」を書くと、このボタンを押せます。</p>
+            step, directly under the button it belongs to. Extended
+            2026-11-30 (weekly inspection defect #3): every disabled
+            state names its reason here, not only the empty goal. */}
+        {planButtonHint && (
+          <p id="agent-plan-button-hint" className="mt-2 text-[13px] leading-5 text-origin-muted">{planButtonHint}</p>
         )}
 
         {plan && <section className="mt-4 rounded-xl border border-origin-border p-3" aria-label="実行計画">

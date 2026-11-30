@@ -65,6 +65,89 @@ export function orinFeatureStatusText(status: OrinFeatureStatus, ja: boolean): s
 }
 
 /**
+ * エージェント画面の「何を頼めるか」（週次品質検査 2026-11-30
+ * 欠陥#3）。能力一覧の正本はこのファイルに置く規律のまま、
+ * エージェントに任せられる作業と、そのまま依頼文に使える
+ * 例文の組をここで定義する。例文はボタンを押すと依頼文へ
+ * 入る。添付が要る作業は requiresAttachments で区別し、
+ * 画面側は添付が使えない間その旨を添える。
+ */
+export interface OrinAgentCapabilityItem {
+  id: string;
+  name: { ja: string; en: string };
+  description: { ja: string; en: string };
+  example: { ja: string; en: string };
+  requiresAttachments?: boolean;
+}
+
+export function buildAgentCapabilityGuide(): OrinAgentCapabilityItem[] {
+  return [
+    {
+      id: 'agent-research',
+      name: { ja: '出典つきで調べる', en: 'Research with sources' },
+      description: {
+        ja: '最新の情報や事実を、複数の出典を確かめて調べます。',
+        en: 'Checks multiple sources for the latest facts.',
+      },
+      example: {
+        ja: '年金の支給開始年齢の最新の制度を調べて、出典つきでまとめてください',
+        en: 'Research the latest pension eligibility rules and summarise them with sources',
+      },
+    },
+    {
+      id: 'agent-audit',
+      name: { ja: '資料の食い違いを見つける', en: 'Find inconsistencies across documents' },
+      description: {
+        ja: '添付した複数の資料の、金額・割合・日付などの食い違いを全て見つけます。',
+        en: 'Finds every mismatch of amounts, ratios and dates across attached documents.',
+      },
+      example: {
+        ja: '添付した資料の金額や割合の食い違いを全て見つけてください',
+        en: 'Find every mismatch of amounts and ratios in the attached documents',
+      },
+      requiresAttachments: true,
+    },
+    {
+      id: 'agent-table',
+      name: { ja: '表を集計・分類する', en: 'Total and classify a table' },
+      description: {
+        ja: '添付した表データを集計し、分類した一覧表を作ります。',
+        en: 'Totals an attached table and builds a classified listing.',
+      },
+      example: {
+        ja: '添付した表を分類して、合計と一覧表を作ってください',
+        en: 'Classify the attached table and produce totals and a listing',
+      },
+      requiresAttachments: true,
+    },
+    {
+      id: 'agent-document',
+      name: { ja: '調べて文書にまとめる', en: 'Research and write a document' },
+      description: {
+        ja: '調べた内容を、報告書などの文書の形にまとめます。',
+        en: 'Turns research into a report-shaped document.',
+      },
+      example: {
+        ja: '再生可能エネルギーの現状を調べて、報告書にまとめてください',
+        en: 'Research the current state of renewable energy and write it up as a report',
+      },
+    },
+    {
+      id: 'agent-code',
+      name: { ja: 'プログラムを書く・直す', en: 'Write or fix a program' },
+      description: {
+        ja: 'プログラムの作成や修正を、手順を示して行います。',
+        en: 'Writes or fixes programs, showing the steps it takes.',
+      },
+      example: {
+        ja: 'CSVの合計を計算するプログラムを書いてください',
+        en: 'Write a program that totals a CSV file',
+      },
+    },
+  ];
+}
+
+/**
  * カタログ本体。並びは「日常で使う順」（設計 §6.2）。
  * health は開いた時点の確認結果（取れなかった項目は false）。
  */
