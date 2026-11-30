@@ -88,6 +88,7 @@ import {
 } from "./originChatValidation.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
+import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
 import { parseOriginDeterministicDateQuestion } from "../search/originDeterministicDateAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "../search/originStableFacts.js";
@@ -182,6 +183,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       || (parseOriginDeterministicCalculationQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
       // Numeric Phase 1 shapes (A/S patterns) delegate the same way.
       || (parseOriginDeterministicNumericQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
+      || (parseOriginDeterministicFinanceProbabilityQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
       // Date arithmetic is answered deterministically by the
       // non-streaming router's date-arithmetic branch (its phased
       // stream serves SSE requests), never by this router's model —

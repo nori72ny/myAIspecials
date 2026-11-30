@@ -16,6 +16,8 @@ import { originAnswerQualityInstruction, resolveOriginAnswerQualityPolicy } from
 import { applyOriginBusinessPlanningAuditGate } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
 import { logOriginBusinessPlanningPremiseRecordsShadow } from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
 import { logOriginNumericPresentationShadow } from "../lib/orchestration/OriginNumericPresentationCheck.js";
+import { logOriginNumericLedgerShadow } from "../lib/orchestration/OriginNumericLedgerCheck.js";
+import { logOriginPremiseExaminationShadow } from "../lib/orchestration/OriginPremiseExaminationCheck.js";
 import { applyOriginPublicationGate, publicationGateFiringKinds } from "../lib/orchestration/OriginPublicationGate.js";
 import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
@@ -43,6 +45,10 @@ import {
   buildOriginDeterministicNumericAnswer,
   parseOriginDeterministicNumericQuestion,
 } from "../search/originDeterministicNumericAnswer.js";
+import {
+  buildOriginDeterministicFinanceProbabilityAnswer,
+  parseOriginDeterministicFinanceProbabilityQuestion,
+} from "../search/originDeterministicFinanceProbabilityAnswer.js";
 import {
   originStableFactShadowRecord,
   resolveOriginStableFactAnswer,
@@ -696,6 +702,12 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         const content = buildOriginDeterministicNumericAnswer(numericQuestion);
         const reason = "質問内の数値から、検索もモデルも使わずに決定的に計算して回答しました（数値Phase 1）。";
         return res.json({ content, answer: answerEnvelope(content, numericQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-numeric" } });
+      }
+      const financeProbabilityQuestion = parseOriginDeterministicFinanceProbabilityQuestion(lastUserMessage);
+      if (financeProbabilityQuestion) {
+        const content = buildOriginDeterministicFinanceProbabilityAnswer(financeProbabilityQuestion);
+        const reason = "質問内の数値から、検索もモデルも使わずに決定的に計算して回答しました（数値Phase 1 Wave 2）。";
+        return res.json({ content, answer: answerEnvelope(content, financeProbabilityQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-finance-probability" } });
       }
     }
     // Stable-fact table branch (STABLE_FACTS_AND_ESTAT_DESIGN_
@@ -2719,6 +2731,24 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // % vs points, point estimates) observe the same pre-gate
       // text, log counts and codes only, and never alter delivery.
       logOriginNumericPresentationShadow({
+        requestId,
+        answerText: assertionGate.text,
+      });
+      // Numeric ledger check (Phase 1 Wave 2, shadow; design §7.2):
+      // the ledger is built from the figures stated in the request,
+      // and the pre-gate answer is checked against it — a figure in
+      // no ledger entry and not reconstructible through the
+      // primitives is logged. Counts and codes only; delivery is
+      // never altered.
+      logOriginNumericLedgerShadow({
+        requestId,
+        answerText: urlGate.text,
+        requestText: lastUserMessage,
+      });
+      // Premise-examination form (formulation layer, first step;
+      // shadow): premises stated, sensitivity noted, causation
+      // discipline, confidence calibration. Counts and codes only.
+      logOriginPremiseExaminationShadow({
         requestId,
         answerText: assertionGate.text,
       });

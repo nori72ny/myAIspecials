@@ -12,6 +12,7 @@
 import { parseOriginDeterministicDateQuestion } from "./originDeterministicDateAnswer.js";
 import { parseOriginDeterministicCalculationQuestion } from "./originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "./originDeterministicNumericAnswer.js";
+import { parseOriginDeterministicFinanceProbabilityQuestion } from "./originDeterministicFinanceProbabilityAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "./originDeterministicDateArithmetic.js";
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "./originStableFacts.js";
 
@@ -390,6 +391,10 @@ if (parseOriginDeterministicCalculationQuestion(text)) return done("no_search", 
 // question, so a shape needing an external value never lands
 // here; the established calculation parser above keeps priority.
 if (parseOriginDeterministicNumericQuestion(text)) return done("no_search", "deterministic-numeric-answer");
+// Numeric Phase 1 Wave 2: the finance / probability shapes
+// (F-01..F-06, P-01..P-05) are likewise a pure function of the
+// numbers inside the question; chained after Wave 1.
+if (parseOriginDeterministicFinanceProbabilityQuestion(text)) return done("no_search", "deterministic-finance-probability-answer");
 // Date ARITHMETIC (deterministic date-arithmetic route): an offset
 // from a stated date / relative day, or the span between two stated
 // dates, is likewise a pure function of the question and the clock.
