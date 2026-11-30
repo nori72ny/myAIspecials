@@ -503,53 +503,70 @@ describe("third-route reserve and attempt durations (PKG-4 PR-1)", () => {
   });
 });
 
-describe("synthesis attempt budget (round-6 measure 6-1c)", () => {
-  // ANSWER_STATISTICS_ROUND6_DIAGNOSIS_2026-11-27 §1/§5: every
-  // round-6 synthesis provider failure was the main route hitting
-  // the general 25s attempt budget (measured 25,002–25,003ms) while
-  // the Groq pool was exhausted. The synthesis dispatch entry gives
-  // the synthesis stage 32s; every other dispatch keeps 25s.
-  it("pins the synthesis budget inside every enclosing bound", () => {
-    expect(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS).toBe(32_000);
-    expect(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS).toBeGreaterThan(ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS);
-    // The slice formula caps at remaining − Groq reserve, so the
-    // synthesis budget must fit under total − reserve with the
-    // reserve itself untouched.
+describe("synthesis attempt budget and order (research-latency design, 2026-11-30)", () => {
+  // Supersedes round-6 measure 6-1c's 32s Cloudflare raise: the
+  // latency design (RESEARCH_LATENCY_DESIGN_MEMO_2026-11-30 §3,
+  // coordinator-approved) runs synthesis Groq-first — the measured
+  // stable route at 2.3–3.8s — and caps the Cloudflare slice at
+  // 12s, inside the research stage's 35s hard deadline.
+  it("pins the synthesis Cloudflare budget at 12s inside every enclosing bound", () => {
+    expect(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS).toBe(12_000);
     expect(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS)
       .toBeLessThanOrEqual(ORIGIN_CHAT_TOTAL_BUDGET_MS - ORIGIN_GROQ_ROUTE_RESERVE_MS);
-    // Below the route/client caps; the 120s function limit sits far
-    // above all of these (vercel.json maxDuration).
     expect(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS).toBeLessThan(ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS);
   });
 
-  it("dispatches through the general failover with caller options honored after the synthesis default", async () => {
-    const cloudflareExecute = vi.fn(async () => new Promise<OriginProviderExecutionResult>(() => undefined));
-    const groqExecute = groqOk();
-    const startedAt = Date.now();
-    const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
-      nowMs: NOW_MS, cloudflareExecute, groqExecute,
-      totalBudgetMs: 4_000, groqReserveMs: 500, cloudflareAttemptBudgetMs: 300,
-    });
-    const elapsedMs = Date.now() - startedAt;
-    // The hanging second route is cut at the caller's 300ms budget
-    // and the third route answers — the synthesis entry is the
-    // general dispatch with its options plumbed through.
-    expect(result.text).toBe("第3経路の回答です。");
-    expect(groqExecute).toHaveBeenCalledTimes(1);
-    expect(elapsedMs).toBeGreaterThanOrEqual(250);
-    expect(elapsedMs).toBeLessThan(2_000);
-    expect(result.attempts?.[1]).toMatchObject({ outcome: "availability-error", errorCode: "PROVIDER_TIMEOUT" });
-  });
-
-  it("serves a healthy second route exactly like the general entry", async () => {
+  it("runs Groq first for synthesis and never touches Cloudflare when Groq answers", async () => {
     const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
     const groqExecute = groqOk();
+    const primaryExecute = primaryRateLimited();
     const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
-      nowMs: NOW_MS, cloudflareExecute, groqExecute,
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
+    });
+    expect(result.text).toBe("第3経路の回答です。");
+    expect(groqExecute).toHaveBeenCalledTimes(1);
+    expect(cloudflareExecute).not.toHaveBeenCalled();
+    expect(() => assertOriginZeroCostExecutionResultWithFailover(result, ORIGIN_OPENROUTER_FREE_MODEL)).not.toThrow();
+  });
+
+  it("falls through to Cloudflare when the Groq attempt fails, honoring caller options after the synthesis defaults", async () => {
+    const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
+    const groqExecute = vi.fn(async () => { throw rateLimitedError(1); });
+    const primaryExecute = primaryRateLimited();
+    const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
     });
     expect(result.text).toBe("第2経路の回答です。");
-    expect(groqExecute).not.toHaveBeenCalled();
-    expect(() => assertOriginZeroCostExecutionResultWithFailover(result, ORIGIN_OPENROUTER_FREE_MODEL)).not.toThrow();
+    expect(groqExecute).toHaveBeenCalledTimes(1);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it("cuts a hanging Groq attempt at the caller's budget and lets Cloudflare answer", async () => {
+    const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
+    const groqExecute = vi.fn(async () => new Promise<OriginProviderExecutionResult>(() => undefined));
+    const primaryExecute = primaryRateLimited();
+    const startedAt = Date.now();
+    const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
+      totalBudgetMs: 4_000, groqAttemptBudgetMs: 300,
+    });
+    const elapsedMs = Date.now() - startedAt;
+    expect(result.text).toBe("第2経路の回答です。");
+    expect(elapsedMs).toBeGreaterThanOrEqual(250);
+    expect(elapsedMs).toBeLessThan(2_000);
+    expect(result.attempts?.some((attempt) => attempt.outcome === "availability-error" && attempt.errorCode === "PROVIDER_TIMEOUT")).toBe(true);
+  });
+
+  it("groqOnly: a failed Groq attempt ends the dispatch without touching Cloudflare", async () => {
+    const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
+    const groqExecute = vi.fn(async () => { throw rateLimitedError(1); });
+    const primaryExecute = primaryRateLimited();
+    const error = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute, groqOnly: true,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(OriginProviderError);
+    expect(groqExecute).toHaveBeenCalledTimes(1);
+    expect(cloudflareExecute).not.toHaveBeenCalled();
   });
 });
 

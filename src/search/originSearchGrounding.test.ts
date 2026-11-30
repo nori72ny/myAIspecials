@@ -6,6 +6,7 @@ import {
 } from "../research/groundedResearchSynthesisV12";
 import { ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS } from "./originSearchClassifier";
 import {
+  DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG,
   OriginSearchUsageCounter,
 } from "./originSearchProviderCatalog";
 import { OriginSearchTtlCache } from "./originSearchCache";
@@ -194,14 +195,38 @@ describe("executeOriginSearchGrounding", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("stops at the monthly self cap without calling the provider", async () => {
+  it("stops calling Tavily at the monthly self cap and falls back to the keyless route (ruling 4, 2026-11-30)", async () => {
+    // Coordinator ruling 4 (research-latency design): Tavily quota
+    // exhaustion must not fail the request outright — the keyless
+    // encyclopedia route takes the question immediately. Tavily
+    // itself is still never called past the cap and no credits are
+    // charged; only the outcome contract changed (the keyless
+    // route's honest no-sources replaces monthly-cap-reached when
+    // it also finds nothing).
+    const counter = new OriginSearchUsageCounter();
+    counter.record("tavily", 800, NOW);
+    const { fetchImpl, calls } = routedFetch([
+      { match: "/search/page", respond: () => ({ pages: [] }) },
+      { match: "wikipedia.org", respond: () => ({ html_url: "https://ja.wikipedia.org/wiki/x", latest: { timestamp: "2026-11-06T00:00:00.000Z" } }) },
+    ]);
+    const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl, counter }));
+    expect(calls.some((call) => new URL(call.url).hostname === "api.tavily.com")).toBe(false);
+    expect(calls.some((call) => new URL(call.url).hostname.endsWith(".wikipedia.org"))).toBe(true);
+    expect(counter.usage("tavily", NOW)).toBe(800);
+    expect(outcome.kind).toBe("unavailable");
+    if (outcome.kind === "unavailable") expect(outcome.reason).toBe("no-sources");
+  });
+
+  it("keeps the monthly-cap-reached outcome when the keyless route's evidence has lapsed too", async () => {
     const counter = new OriginSearchUsageCounter();
     counter.record("tavily", 800, NOW);
     const { fetchImpl, calls } = routedFetch([]);
-    const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl, counter }));
+    const lapsedCatalog = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+      entry.providerId === "wikipedia" ? { ...entry, reviewAfter: "2026-01-01T00:00:00.000Z" } : entry);
+    const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl, counter, catalog: lapsedCatalog }));
+    expect(calls).toHaveLength(0);
     expect(outcome.kind).toBe("unavailable");
     if (outcome.kind === "unavailable") expect(outcome.reason).toBe("monthly-cap-reached");
-    expect(calls).toHaveLength(0);
   });
 
   it("grounds news from GDELT alone when Tavily is not configured (Phase 0)", async () => {
@@ -1537,6 +1562,40 @@ describe("Tavily resilience — failure attribution and 429 observation", () => 
     if (outcome.kind !== "unavailable") return;
     expect(outcome.reason).toBe("no-sources");
     expect(outcome.candidateStats?.tavilyRateLimitCount).toBe(0);
+  });
+
+  it("a Tavily 429 on a Tavily-only type falls back to the keyless route inside the same request (ruling 4)", async () => {
+    // price_spec runs Tavily alone in the standing routing; when
+    // that route meets a 429 and produces nothing, the keyless
+    // encyclopedia route runs immediately (same request, same
+    // latency budget) instead of the question failing outright.
+    const fetchImpl: OriginSearchFetch = async (url) => {
+      if (url.includes("api.tavily.com/search")) return jsonResponse({ message: "rate limited" }, 429);
+      if (url.includes("api.tavily.com/extract")) return jsonResponse({ results: [], failed_results: [] });
+      if (url.includes("/search/page")) {
+        return jsonResponse({
+          pages: [{
+            key: "iPhone17",
+            title: "iPhone 17",
+            excerpt: "iPhone 17はAppleの最新モデルである。日本での価格は128,800円からで、発売日は2026年9月である。".repeat(6),
+            description: "スマートフォン",
+          }],
+        });
+      }
+      const host = new URL(url).hostname;
+      if (host === "wikipedia.org" || host.endsWith(".wikipedia.org")) {
+        return jsonResponse({
+          html_url: "https://ja.wikipedia.org/wiki/iPhone_17",
+          latest: { timestamp: "2026-11-06T00:00:00.000Z" },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+    const outcome = groundedOf(await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl })));
+    expect(outcome.questionType).toBe("price_spec");
+    expect(outcome.providersUsed).toContain("wikipedia");
+    expect(outcome.candidateStats?.tavilyRateLimitCount).toBe(1);
+    expect(outcome.queriesIssued?.some((issued) => issued.provider === "wikipedia" && issued.kind === "ordinary")).toBe(true);
   });
 
   it("a Tavily 429 is counted even when the Wikipedia route still grounds the answer", async () => {

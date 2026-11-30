@@ -357,11 +357,14 @@ const LAW_NAME_CANDIDATE_PATTERN = /[一-龠ァ-ヶー・々ヶ]{1,31}法/g;
 
 interface LawScan {
   hits: OriginPublicationClaimHit[];
+  /** The subset of hits the bundled list could NOT confirm (spans only). */
+  unverifiedHits: OriginPublicationClaimHit[];
   lawCheck: OriginPublicationLawCheck;
 }
 
 function scanLawNames(text: string): LawScan {
   const hits: OriginPublicationClaimHit[] = [];
+  const unverifiedHits: OriginPublicationClaimHit[] = [];
   let verifiedCount = 0;
   let unverifiedCount = 0;
   for (const match of text.matchAll(LAW_NAME_CANDIDATE_PATTERN)) {
@@ -395,10 +398,12 @@ function scanLawNames(text: string): LawScan {
       verifiedCount += 1;
     } else {
       unverifiedCount += 1;
+      unverifiedHits.push({ kind: "law-name", index, length: candidate.length });
     }
   }
   return {
     hits,
+    unverifiedHits,
     lawCheck: { candidateCount: hits.length, verifiedCount, unverifiedCount },
   };
 }
@@ -593,10 +598,16 @@ function detectOfficialPriceSpans(text: string, amountSpans: readonly Span[]): S
  * `nowMs` exists so the PR-G4 past-date evaluation can be pinned in
  * fixtures and offline measurement; production callers omit it.
  */
-export function detectOriginPublicationClaims(
+interface OriginPublicationGateScan {
+  summary: OriginPublicationGateSummary;
+  /** Spans of the statute-name candidates the bundled list could not confirm. */
+  unverifiedLawHits: readonly OriginPublicationClaimHit[];
+}
+
+function detectOriginPublicationClaimsInternal(
   text: string,
   options?: { nowMs?: number },
-): OriginPublicationGateSummary {
+): OriginPublicationGateScan {
   const scanned = text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text;
   const lawScan = scanLawNames(scanned);
   const hits: OriginPublicationClaimHit[] = [...lawScan.hits];
@@ -637,12 +648,22 @@ export function detectOriginPublicationClaims(
     if (accompanimentHolds) suppressibleCount += 1;
   }
   return {
-    hits,
-    counts,
-    totalCount: hits.length,
-    lawCheck: lawScan.lawCheck,
-    lawEnforcement: { pastDateCount, suppressibleCount },
+    summary: {
+      hits,
+      counts,
+      totalCount: hits.length,
+      lawCheck: lawScan.lawCheck,
+      lawEnforcement: { pastDateCount, suppressibleCount },
+    },
+    unverifiedLawHits: lawScan.unverifiedHits,
   };
+}
+
+export function detectOriginPublicationClaims(
+  text: string,
+  options?: { nowMs?: number },
+): OriginPublicationGateSummary {
+  return detectOriginPublicationClaimsInternal(text, options).summary;
 }
 
 /** Flat scalar log fields for a gate summary (kinds and counts only —
@@ -825,6 +846,143 @@ export interface OriginPublicationGateOutcome {
    * landing vocabulary is metadata and logs only — it never appears
    * in the delivered text. */
   landing: OriginResearchLanding | null;
+  /** Sentence-level partial hold (DR-P13): present when enforcement
+   * removed only the firing sentences and delivered the remainder
+   * instead of replacing the whole answer with the tier-T4 hold. */
+  partialHold?: { removedSentences: number };
+}
+
+/**
+ * The final firing-kind computation of the enforcement branch,
+ * factored so the partial hold's re-scan is judged by exactly the
+ * same rules as the original text: the base evidence-required kinds,
+ * the PR-G4 law-enforcement suppression filter, and the official-
+ * price subclass addition under its own sub-switch.
+ */
+function computeGateFiringKinds(
+  summary: OriginPublicationGateSummary,
+  lawEnforcementMode: OriginPublicationGateLawEnforcementMode,
+  priceMode: OriginPublicationGatePriceMode,
+): OriginPublicationClaimKind[] {
+  const baseFiringKinds = publicationGateFiringKinds(summary);
+  const withoutSuppressedLawEnforcement =
+    lawEnforcementMode === "enforce" && publicationGateLawEnforcementSuppressed(summary)
+      ? baseFiringKinds.filter((kind) => kind !== "law-enforcement")
+      : baseFiringKinds;
+  return priceMode === "enforce" && summary.counts["official-price"] > 0
+    ? [...withoutSuppressedLawEnforcement, "official-price"]
+    : withoutSuppressedLawEnforcement;
+}
+
+const SENTENCE_TERMINATOR_CHARS = new Set(["。", "．", "！", "？", "!", "?"]);
+
+/** Sentence segments of the text as [start, end) offsets: a segment
+ * ends just after a sentence terminator or at a line break. */
+function sentenceSegments(text: string): Array<{ start: number; end: number }> {
+  const segments: Array<{ start: number; end: number }> = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (SENTENCE_TERMINATOR_CHARS.has(char) || char === "\n") {
+      segments.push({ start, end: i + 1 });
+      start = i + 1;
+    }
+  }
+  if (start < text.length) segments.push({ start, end: text.length });
+  return segments;
+}
+
+/**
+ * Removes every sentence segment intersecting one of the spans.
+ * Returns null when nothing was removed. Blank lines left behind by
+ * a removal collapse to at most one, and the result is trimmed.
+ */
+function stripSpannedSentences(
+  text: string,
+  spans: readonly Span[],
+): { text: string; removedSentences: number } | null {
+  let removedSentences = 0;
+  const kept: string[] = [];
+  for (const segment of sentenceSegments(text)) {
+    const slice = text.slice(segment.start, segment.end);
+    const hit = spans.some(
+      (span) => span.index < segment.end && span.index + span.length > segment.start,
+    );
+    if (hit) {
+      if (/[\p{L}\p{N}]/u.test(slice)) removedSentences += 1;
+      continue;
+    }
+    kept.push(slice);
+  }
+  if (removedSentences === 0) return null;
+  const cleaned = kept
+    .join("")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { text: cleaned, removedSentences };
+}
+
+/** Substantive sentence count (non-heading lines, ≥10 chars with a letter/digit). */
+function countSubstantiveSentences(text: string): number {
+  let substantive = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim().startsWith("#")) continue;
+    for (const segment of sentenceSegments(line)) {
+      const slice = line.slice(segment.start, segment.end).trim();
+      if (slice.length >= 10 && /[\p{L}\p{N}]/u.test(slice)) substantive += 1;
+    }
+  }
+  return substantive;
+}
+
+/**
+ * Sentence-level partial hold (DR-P13, 2026-11-30): the whole-answer
+ * hold converted a detailed answer into a tier-T4 abstention when a
+ * SINGLE peripheral sentence carried an evidence-required claim
+ * shape — in production, a detailed Mt. Fuji follow-up answer died
+ * over one age-condition aside while its on-topic remainder was
+ * discarded with it. The partial hold is deliberately narrow, so
+ * the gate's fatal shapes keep their whole-answer hold:
+ *  - exactly ONE substantive sentence may be removed (when the
+ *    firing claim is the answer's core — the stale Diet capacity,
+ *    the passport age — it repeats across the answer and this
+ *    condition fails);
+ *  - at least three substantive sentences must remain;
+ *  - an unverified statute NAME anywhere excludes the partial hold
+ *    entirely: the fabrication may be the answer's premise (the
+ *    fabricated-statute shape), not a removable aside.
+ * The safety property is unchanged (an unverified evidence-required
+ * claim is never published): the stripped text is re-scanned under
+ * the same firing computation, and any residue falls back to the
+ * whole-answer hold exactly as before.
+ */
+function attemptGatePartialHold(input: {
+  answerText: string;
+  scan: OriginPublicationGateScan;
+  firingKinds: readonly OriginPublicationClaimKind[];
+  lawEnforcementMode: OriginPublicationGateLawEnforcementMode;
+  priceMode: OriginPublicationGatePriceMode;
+  nowMs?: number;
+}): { text: string; removedSentences: number } | null {
+  if (input.answerText.length > MAX_SCAN_CHARS) return null;
+  const firing = new Set(input.firingKinds);
+  const spans: Span[] = [];
+  for (const hit of input.scan.summary.hits) {
+    if (hit.kind === "law-name") continue;
+    if (firing.has(hit.kind)) spans.push({ index: hit.index, length: hit.length });
+  }
+  if (firing.has("law-name")) {
+    for (const hit of input.scan.unverifiedLawHits) spans.push({ index: hit.index, length: hit.length });
+  }
+  if (spans.length === 0) return null;
+  if (firing.has("law-name")) return null;
+  const stripped = stripSpannedSentences(input.answerText, spans);
+  if (!stripped || stripped.removedSentences !== 1) return null;
+  const rescan = detectOriginPublicationClaimsInternal(stripped.text, { nowMs: input.nowMs });
+  if (computeGateFiringKinds(rescan.summary, input.lawEnforcementMode, input.priceMode).length > 0) return null;
+  if (countSubstantiveSentences(stripped.text) < 3) return null;
+  return stripped;
 }
 
 /**
@@ -859,7 +1017,8 @@ export function applyOriginPublicationGate(input: {
   };
   const logger = input.logger ?? ((message, fields) => console.info(message, fields));
   try {
-    const summary = detectOriginPublicationClaims(input.answerText, { nowMs: input.nowMs });
+    const scan = detectOriginPublicationClaimsInternal(input.answerText, { nowMs: input.nowMs });
+    const summary = scan.summary;
     const lawEnforcementMode = resolveOriginPublicationGateLawEnforcementMode(input.env);
     const lawEnforcementSuppressed = publicationGateLawEnforcementSuppressed(summary);
     const lawEnforcementLogFields =
@@ -877,17 +1036,34 @@ export function applyOriginPublicationGate(input: {
       });
       return { ...unchanged, summary };
     }
-    const baseFiringKinds = publicationGateFiringKinds(summary);
     const priceMode = resolveOriginPublicationGatePriceMode(input.env);
-    const withoutSuppressedLawEnforcement =
-      lawEnforcementMode === "enforce" && lawEnforcementSuppressed
-        ? baseFiringKinds.filter((kind) => kind !== "law-enforcement")
-        : baseFiringKinds;
-    const firingKinds: OriginPublicationClaimKind[] =
-      priceMode === "enforce" && summary.counts["official-price"] > 0
-        ? [...withoutSuppressedLawEnforcement, "official-price"]
-        : withoutSuppressedLawEnforcement;
-    const held = firingKinds.length > 0;
+    const firingKinds: OriginPublicationClaimKind[] = computeGateFiringKinds(
+      summary,
+      lawEnforcementMode,
+      priceMode,
+    );
+    // Sentence-level partial hold (DR-P13): before the whole answer
+    // is replaced, try removing only the firing sentences. The
+    // attempt is judged by the same firing computation on the
+    // stripped text; any residue keeps the whole-answer hold.
+    let held = firingKinds.length > 0;
+    let partialHold: { removedSentences: number } | undefined;
+    let deliverText = input.answerText;
+    if (held) {
+      const partial = attemptGatePartialHold({
+        answerText: input.answerText,
+        scan,
+        firingKinds,
+        lawEnforcementMode,
+        priceMode,
+        nowMs: input.nowMs,
+      });
+      if (partial) {
+        held = false;
+        partialHold = { removedSentences: partial.removedSentences };
+        deliverText = partial.text;
+      }
+    }
     const landing = held ? researchLandingForAbstain("high-risk-insufficient-sources") : null;
     logger("[origin-chat] publication gate (enforce)", {
       requestId: input.requestId,
@@ -897,6 +1073,12 @@ export function applyOriginPublicationGate(input: {
       publicationGatePriceMode: priceMode,
       publicationGateHeld: held,
       publicationGateFiringKinds: firingKinds,
+      ...(partialHold
+        ? {
+            publicationGatePartialHold: true,
+            publicationGateRemovedSentences: partialHold.removedSentences,
+          }
+        : {}),
       ...(landing
         ? {
             researchTier: landing.tier,
@@ -905,7 +1087,15 @@ export function applyOriginPublicationGate(input: {
           }
         : {}),
     });
-    if (!held) return { ...unchanged, summary, firingKinds };
+    if (!held) {
+      return {
+        ...unchanged,
+        answerText: deliverText,
+        summary,
+        firingKinds,
+        ...(partialHold ? { partialHold } : {}),
+      };
+    }
     return {
       mode,
       answerText: buildGroundedResearchAbstainAnswer({

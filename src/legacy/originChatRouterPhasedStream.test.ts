@@ -141,8 +141,13 @@ describe("createOriginChatRouter phased streaming (origin-phased-sse-v1)", () =>
     expect(kinds[0]).toBe("phase");
     expect((events[0] as { phase: string }).phase).toBe("searching");
     expect(kinds[1]).toBe("sources");
+    // Research-latency design (2026-11-30 §2): the sources-collected
+    // phase ("checking") now sits between the sources event and the
+    // composing phase.
     expect(kinds[2]).toBe("phase");
-    expect((events[2] as { phase: string }).phase).toBe("composing");
+    expect((events[2] as { phase: string }).phase).toBe("checking");
+    expect(kinds[3]).toBe("phase");
+    expect((events[3] as { phase: string }).phase).toBe("composing");
     expect(kinds.at(-1)).toBe("complete");
     expect(kinds.filter((kind) => kind === "delta").length).toBeGreaterThan(0);
 
@@ -151,7 +156,7 @@ describe("createOriginChatRouter phased streaming (origin-phased-sse-v1)", () =>
     // (after the composing phase, before the first delta) so the client
     // can offer a retry under the fallback answer.
     const outcomeIndex = kinds.indexOf("outcome");
-    expect(outcomeIndex).toBe(3);
+    expect(outcomeIndex).toBe(4);
     expect(events[outcomeIndex]).toEqual({ type: "outcome", researchTier: "T3", researchOutcome: "PARTIAL" });
     expect(kinds.indexOf("delta")).toBeGreaterThan(outcomeIndex);
 

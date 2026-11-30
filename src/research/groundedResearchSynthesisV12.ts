@@ -900,6 +900,76 @@ const REDACTION_DEBRIS_PATTERN = /[\[(]*\[REDACTED(?:_[A-Z0-9]+)?\][\])]*/g;
 const CITATION_TOKEN_START_PATTERN = /^\[S\d+\]\(https:\/\//;
 const SUBSTANTIVE_CHARACTER_PATTERN = /[\p{L}\p{N}]/u;
 
+export interface GroundedResearchSynthesisCitationRepair {
+  /** Text with every repairable bare marker completed (the input, unchanged, when none was present). */
+  text: string;
+  /** Markers completed into full citation tokens. */
+  markersRepaired: number;
+}
+
+/**
+ * Citation-form repair (DR-P08 citation stage, 2026-11-30): a draft
+ * whose facts are all supported can still score ZERO coverage when
+ * the model writes the citation marker bare — "[S1]" instead of the
+ * full token "[S1](URL)" the output contract demands. Validation
+ * counts only exact tokens, and salvage cannot create coverage
+ * (INSUFFICIENT_SOURCE_COVERAGE is not line-local), so the whole
+ * answer was discarded over a form deviation. Production (main
+ * 1a067e23, Soseki) showed exactly that signature: 0 of 11 units
+ * cited, every numeric token "unsupported" (the cited-evidence union
+ * is empty when nothing is cited), discard code
+ * INSUFFICIENT_SOURCE_COVERAGE.
+ *
+ * The repair is form-only and deterministic: a bare marker whose id
+ * names a known source is completed with THAT source's URL — the
+ * very source the model named — and a spaced token whose URL already
+ * matches its source is closed up. It invents no fact and no
+ * citation target: unknown ids and mismatched URLs are left exactly
+ * as written for the unchanged validator to judge, and every fact in
+ * the repaired text still has to pass the same numeric / citation
+ * gates against the same evidence. Markers inside fenced code blocks
+ * are not citations and are left alone.
+ */
+export function repairBareCitationMarkers(
+  text: string,
+  sources: readonly SynthesisSource[],
+): GroundedResearchSynthesisCitationRepair {
+  const urlById = new Map<string, string>();
+  sources.slice(0, 8).forEach((source, index) => {
+    if (!safeHttpsUrl(source.url)) return;
+    // Write the source's own URL form (the form the packet showed
+    // the model); fall back to the normalized form only when the raw
+    // form cannot sit inside a citation token.
+    urlById.set(sourceId(index), /^https:\/\/[^)\s]+$/.test(source.url) ? source.url : safeHttpsUrl(source.url)!);
+  });
+  if (urlById.size === 0 || !text.includes("[S")) return { text, markersRepaired: 0 };
+  let markersRepaired = 0;
+  let inFence = false;
+  const lines = text.replace(/\r\n/g, "\n").split("\n").map((line) => {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+    const closed = line.replace(
+      /\[S(\d+)\] \((https:\/\/[^)\s]+)\)/g,
+      (whole: string, num: string, url: string) => {
+        const target = urlById.get(`S${num}`);
+        if (!target || safeHttpsUrl(url) !== safeHttpsUrl(target)) return whole;
+        markersRepaired += 1;
+        return `[S${num}](${target})`;
+      },
+    );
+    return closed.replace(/\[S(\d+)\](?!\s?\()/g, (whole: string, num: string) => {
+      const url = urlById.get(`S${num}`);
+      if (!url) return whole;
+      markersRepaired += 1;
+      return `[S${num}](${url})`;
+    });
+  });
+  return { text: lines.join("\n"), markersRepaired };
+}
+
 export interface GroundedResearchSynthesisRedactionScrub {
   /** Text with every redaction remnant removed (the input, unchanged, when no marker was present). */
   text: string;
@@ -1068,6 +1138,8 @@ export type GroundedResearchSynthesisAdoption =
       redactionRemnantsRemoved?: number;
       /** Unit lines the redaction scrub dropped as broken / contentless. */
       redactionUnitsDropped?: number;
+      /** Bare citation markers the form repair completed into full tokens (DR-P08); present only when at least one was repaired. */
+      citationMarkersRepaired?: number;
       /** Quote-first binding report (counts only); present only when the caller passed a quote-first context. */
       quoteFirst?: GroundedResearchQuoteBindingReport;
     }
@@ -1084,6 +1156,8 @@ export type GroundedResearchSynthesisAdoption =
       redactionRemnantsRemoved?: number;
       /** Unit lines the redaction scrub dropped as broken / contentless. */
       redactionUnitsDropped?: number;
+      /** Bare citation markers the form repair completed into full tokens (DR-P08); present only when at least one was repaired. */
+      citationMarkersRepaired?: number;
       /** Quote-first binding report (counts only); present only when the caller passed a quote-first context. */
       quoteFirst?: GroundedResearchQuoteBindingReport;
     };
@@ -1541,9 +1615,16 @@ function adoptGroundedResearchSynthesisGated(
   // or the broken unit carrying one is dropped — BEFORE the unchanged
   // validator judges the text, so no delivered text can contain one.
   const scrub = scrubGroundedResearchSynthesisRedactionRemnants(text);
-  const workingText = scrub.text;
+  // Citation-form repair (DR-P08): complete bare "[S<n>]" markers
+  // into full tokens before the unchanged validator judges the text,
+  // so a form deviation cannot discard a fully supported answer.
+  const repair = repairBareCitationMarkers(scrub.text, sources);
+  const workingText = repair.text;
   const redactionFields = scrub.markersRemoved > 0
     ? { redactionRemnantsRemoved: scrub.markersRemoved, redactionUnitsDropped: scrub.unitsDropped }
+    : {};
+  const citationFields = repair.markersRepaired > 0
+    ? { citationMarkersRepaired: repair.markersRepaired }
     : {};
   const initial = validateGroundedResearchSynthesis(workingText, sources);
   if (initial.ok === true) {
@@ -1554,13 +1635,14 @@ function adoptGroundedResearchSynthesisGated(
       salvaged: scrub.unitsDropped > 0,
       removedUnits: scrub.unitsDropped,
       ...redactionFields,
+      ...citationFields,
     };
   }
   if (!GROUNDED_RESEARCH_SYNTHESIS_SALVAGEABLE_CODES.has(initial.code)) {
     // Salvage is defined for line-local failures only. Every other failure
     // (empty text, insufficient coverage) keeps the existing discard path
     // untouched: removing lines cannot repair it.
-    return { adopted: false, failureCode: initial.code, salvageAttempted: false, salvageRemovedUnits: 0, ...redactionFields };
+    return { adopted: false, failureCode: initial.code, salvageAttempted: false, salvageRemovedUnits: 0, ...redactionFields, ...citationFields };
   }
   const sourceMaps = buildSynthesisSourceMaps(sources);
   let lines = classifySynthesisTextLines(workingText.replace(/\r\n/g, "\n").trim());
@@ -1597,6 +1679,7 @@ function adoptGroundedResearchSynthesisGated(
       lines.map((line) => line.raw).join("\n"),
     ).uncitedUnits,
     ...redactionFields,
+    ...citationFields,
   });
   let removed = 0;
   let firstUnitRemoved = false;
@@ -1618,6 +1701,7 @@ function adoptGroundedResearchSynthesisGated(
           salvaged: scrub.unitsDropped > 0,
           removedUnits: scrub.unitsDropped,
           ...redactionFields,
+          ...citationFields,
         };
       }
       if (firstUnitRemoved && lines.filter((line) => line.kind === "unit").length < 2) {
@@ -1643,6 +1727,7 @@ function adoptGroundedResearchSynthesisGated(
         salvaged: true,
         removedUnits: removed + scrub.unitsDropped,
         ...redactionFields,
+        ...citationFields,
       };
     }
     if (!GROUNDED_RESEARCH_SYNTHESIS_SALVAGEABLE_CODES.has(validation.code)) {
@@ -2005,6 +2090,15 @@ export interface GroundedResearchSynthesisRetryOptions {
   /** Kill switch verdict (isGroundedResearchSynthesisRetryEnabled). */
   enabled: boolean;
   /**
+   * Optional tighter time gate (research-latency design
+   * 2026-11-30 §1.1): the retry may start only while the caller's
+   * elapsed time is within this bound. The chat router passes the
+   * research deadline's retry bound (deadline − 10s) so the retry
+   * never starts without at least 10 seconds left; absent, the
+   * standing gate applies unchanged.
+   */
+  timeGateMs?: number;
+  /**
    * Quote-first context, when the caller resolved the mode to
    * shadow/enforce. The retry request reuses the initial request
    * verbatim, so the registry and contract reach the retry unchanged;
@@ -2067,7 +2161,7 @@ export async function executeGroundedResearchSynthesisWithRetry(
   if (initialAdoption.adopted === true) return base;
   if (!SYNTHESIS_RETRY_TARGET_CODES.has(initialAdoption.failureCode)) return base;
   if (!options.enabled) return { ...base, retrySkipped: "disabled" };
-  if (elapsedMs > GROUNDED_RESEARCH_SYNTHESIS_RETRY_TIME_GATE_MS) return { ...base, retrySkipped: "time-budget" };
+  if (elapsedMs > (options.timeGateMs ?? GROUNDED_RESEARCH_SYNTHESIS_RETRY_TIME_GATE_MS)) return { ...base, retrySkipped: "time-budget" };
   const lastMessage = options.initialRequest.messages[options.initialRequest.messages.length - 1];
   if (!lastMessage) return base;
 

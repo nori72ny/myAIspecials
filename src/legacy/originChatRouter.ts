@@ -21,7 +21,7 @@ import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/Ori
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
 import { generateOriginSupervisorArtifactsV2, ORIGIN_SUPERVISOR_VERSION_V2 } from "../lib/orchestration/OriginSupervisorV2.js";
 import { buildOriginProviderFailureDiagnostic, measureOriginProviderRequestChars, originDetailExpansionRequired, originExplicitBrevityRequested, originExplicitDetailRequested, OriginProviderError, summarizeOriginProviderAttempts, type OriginProviderAttemptDiagnostic, type OriginProviderExecutionRequest, type OriginProviderExecutionResult } from "./originProviderClient.js";
-import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover } from "./originProviderFailover.js";
+import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover, type OriginProviderFailoverOptions } from "./originProviderFailover.js";
 import { ORIGIN_CLOUDFLARE_FREE_MODEL } from "../lib/orchestration/OriginCloudflareFreeModelCatalog.js";
 import { ORIGIN_GROQ_FREE_MODEL_ID } from "../lib/orchestration/OriginGroqFreeModelCatalog.js";
 import { assertGroundedResearchRecordsZeroCost, createGroundedResearchRecordsRetryExecutorWithDetail, createGroundedResearchSynthesisProviderRetryExecutor, type GroundedResearchSynthesisProviderRetryExecutor, type GroundedResearchSynthesisProviderRetryOutcome } from "./originRecordsRetryRoute.js";
@@ -102,7 +102,61 @@ import { originLocationFailureMessage } from "../location/originLocation.js";
 
 export type OriginChatExecutor = (request: OriginProviderExecutionRequest) => Promise<OriginProviderExecutionResult>;
 export type OriginResearchExecutor = (query: string) => Promise<OriginResearchResult>;
-export interface OriginChatRouterOptions { env?: NodeJS.ProcessEnv; execute?: OriginChatExecutor; research?: OriginResearchExecutor; researchSynthesis?: OriginChatExecutor | null; researchSynthesisProviderRetry?: GroundedResearchSynthesisProviderRetryExecutor; now?: () => number; catalogNow?: () => number; freeModelCatalog?: readonly OriginFreeModelEvidence[]; contextPolicy?: OriginContextPolicy; createRequestId?: () => string; searchGrounding?: OriginSearchGroundingDeps; answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader }; codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute }; entityGate?: { resolveExistence?: (detection: OriginEntityDetection) => Promise<OriginEntityResolution> }; }
+export type OriginResearchSynthesisExecutor = (request: OriginProviderExecutionRequest, failoverOptions?: OriginProviderFailoverOptions) => Promise<OriginProviderExecutionResult>;
+
+/**
+ * Research-latency design (2026-11-30, coordinator-approved): the
+ * grounded research stage runs against ONE hard deadline of 35
+ * seconds, allocated to the stages as "never start a stage without
+ * its budget left": retrieval 8s, synthesis first attempt 12s, the
+ * validation retry starts only with at least 10s left and runs at
+ * most 8s, and a 5s reserve for validation + assembly is always
+ * kept. When time runs out with sources gathered but no adopted
+ * synthesis, the landing is the standing sources floor with the
+ * deadline note prepended — an unverified synthesis is never
+ * released because of the deadline.
+ */
+export const ORIGIN_RESEARCH_DEADLINE_MS = 35_000;
+export const ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS = 8_000;
+export const ORIGIN_RESEARCH_SYNTHESIS_BUDGET_MS = 12_000;
+export const ORIGIN_RESEARCH_RETRY_BUDGET_MS = 8_000;
+export const ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS = 10_000;
+export const ORIGIN_RESEARCH_RESERVE_MS = 5_000;
+export const ORIGIN_RESEARCH_DEADLINE_NOTE_JA = "時間内にまとめきれなかったため、集まった出典をそのままお渡しします";
+export const ORIGIN_RESEARCH_DEADLINE_NOTE_EN = "The answer could not be put together in time, so the sources gathered are shown as they are.";
+
+/**
+ * Races the retrieval stage against its budget slice. On a budget
+ * win the outcome is "timeout" and the caller lands on the deadline
+ * path; the abandoned promise keeps running in the background (its
+ * late settlement is always handled) — the research executor's own
+ * per-fetch timeouts bound that tail, and the router never waits
+ * for it.
+ */
+export async function raceOriginResearchRetrieval(
+  promise: Promise<OriginResearchResult>,
+  budgetMs: number,
+): Promise<{ kind: "result"; result: OriginResearchResult } | { kind: "error" } | { kind: "timeout" }> {
+  if (!(budgetMs > 0)) {
+    promise.catch(() => undefined);
+    return { kind: "timeout" };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(
+        (result): { kind: "result"; result: OriginResearchResult } => ({ kind: "result", result }),
+        (): { kind: "error" } => ({ kind: "error" }),
+      ),
+      new Promise<{ kind: "timeout" }>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: "timeout" }), budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+export interface OriginChatRouterOptions { env?: NodeJS.ProcessEnv; execute?: OriginChatExecutor; research?: OriginResearchExecutor; researchSynthesis?: OriginResearchSynthesisExecutor | null; researchSynthesisProviderRetry?: GroundedResearchSynthesisProviderRetryExecutor; now?: () => number; catalogNow?: () => number; freeModelCatalog?: readonly OriginFreeModelEvidence[]; contextPolicy?: OriginContextPolicy; createRequestId?: () => string; searchGrounding?: OriginSearchGroundingDeps; answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader }; codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute }; entityGate?: { resolveExistence?: (detection: OriginEntityDetection) => Promise<OriginEntityResolution> }; }
 const MAX_PROVIDER_ATTEMPT_TIMEOUT_MS = 52_000;
 /** Honest executed-route count: 1 unless the failover dispatcher actually executed a second verified free route. */
 function providerAttemptCount(result: OriginProviderExecutionResult): number { return result.attempts?.length ?? 1; }
@@ -304,7 +358,7 @@ function firstAnswerBlock(content: string): string { const firstBlock = content.
 function answerEnvelope(content: string, language: "ja" | "en", verificationStatus: OriginAnswerVerificationStatus, verificationSummary: string, evidence: readonly OriginAnswerEvidenceItem[] = [], limitations: readonly string[] = [], nextActions: readonly string[] = [], richOutputs: readonly OriginAnswerRichOutput[] = []): OriginAnswerEnvelope { const result = createOriginAnswerEnvelope({ language, conclusion: firstAnswerBlock(content), answer: content, evidence, verification: { status: verificationStatus, independentReviewPerformed: verificationStatus === "passed", summary: verificationSummary }, limitations, nextActions, richOutputs }); if (result.ok === false) throw new Error(result.code); return result.value; }
 
 export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
-  const router = Router(); const env = options.env ?? process.env; const now = options.now ?? Date.now; const catalogNow = options.catalogNow ?? Date.now; const contextPolicy = options.contextPolicy ?? DEFAULT_ORIGIN_CONTEXT_POLICY; const createRequestId = options.createRequestId ?? (() => `origin-${now()}-${randomUUID()}`); const execute = options.execute ?? ((request: OriginProviderExecutionRequest) => executeOriginProviderWithFailover(request, env)); const searchGroundingDeps: OriginSearchGroundingDeps = { env, ...(options.searchGrounding ?? {}) }; const research = options.research ?? createDefaultOriginResearchExecutor(searchGroundingDeps, (query: string) => researchCurrentInformation(query)); const researchSynthesis = options.researchSynthesis === null ? null : options.researchSynthesis ?? (options.execute ? execute : (request: OriginProviderExecutionRequest) => executeOriginSynthesisWithFailover(request, env));
+  const router = Router(); const env = options.env ?? process.env; const now = options.now ?? Date.now; const catalogNow = options.catalogNow ?? Date.now; const contextPolicy = options.contextPolicy ?? DEFAULT_ORIGIN_CONTEXT_POLICY; const createRequestId = options.createRequestId ?? (() => `origin-${now()}-${randomUUID()}`); const execute = options.execute ?? ((request: OriginProviderExecutionRequest) => executeOriginProviderWithFailover(request, env)); const searchGroundingDeps: OriginSearchGroundingDeps = { env, ...(options.searchGrounding ?? {}) }; const research = options.research ?? createDefaultOriginResearchExecutor(searchGroundingDeps, (query: string) => researchCurrentInformation(query)); const researchSynthesis: OriginResearchSynthesisExecutor | null = options.researchSynthesis === null ? null : options.researchSynthesis ?? (options.execute ? ((request: OriginProviderExecutionRequest) => execute(request)) : ((request: OriginProviderExecutionRequest, failoverOptions?: OriginProviderFailoverOptions) => executeOriginSynthesisWithFailover(request, env, fetch, failoverOptions)));
   // Outer guard: express-rate-limit, the standard library that static
   // analysis (CodeQL js/missing-rate-limiting) recognizes as rate limiting.
   // It enforces the sustained ceiling of 60 requests per minute per IP —
@@ -363,10 +417,31 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       res.setHeader("X-Origin-Stream-Protocol", "origin-phased-sse-v1");
       res.flushHeaders?.();
     };
-    const emitResearchPhase = (phase: "searching" | "composing") => {
+    let currentResearchPhase: "searching" | "checking" | "composing" | "sources-only" = "searching";
+    let researchPhaseKeepalive: ReturnType<typeof setInterval> | undefined;
+    const emitResearchPhase = (phase: "searching" | "checking" | "composing" | "sources-only") => {
+      currentResearchPhase = phase;
       if (!wantsStreaming) return;
       startPhaseStream();
       writePhasedEvent({ type: "phase", phase });
+    };
+    // Research-latency design §2: a stage that runs 10+ seconds
+    // re-emits its phase so the client never faces a silent gap.
+    // Self-terminating: it stops when the response has ended or
+    // after the research deadline plus slack, whichever is first,
+    // so no return path in the handler has to clear it.
+    const startResearchPhaseKeepalive = () => {
+      if (!wantsStreaming || researchPhaseKeepalive) return;
+      const keepaliveStartedAt = Date.now();
+      researchPhaseKeepalive = setInterval(() => {
+        if (res.writableEnded || Date.now() - keepaliveStartedAt > ORIGIN_RESEARCH_DEADLINE_MS + 10_000) {
+          if (researchPhaseKeepalive) clearInterval(researchPhaseKeepalive);
+          researchPhaseKeepalive = undefined;
+          return;
+        }
+        writePhasedEvent({ type: "phase", phase: currentResearchPhase });
+      }, 5_000);
+      researchPhaseKeepalive.unref?.();
     };
     const emitResearchSources = (sources: readonly OriginResearchSource[]) => {
       if (!wantsStreaming || sources.length === 0) return;
@@ -755,12 +830,26 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // (SYNTHESIS_RETRY_DESIGN_2026-11-14 §2.4): the retry may fire only
       // while the stage is still inside its elapsed-time budget.
       const groundedStartedAt = now();
+      // Research-latency design (2026-11-30): one hard deadline for
+      // the whole grounded stage; every later stage checks what is
+      // left before it starts (see the constants at module scope).
+      const researchDeadlineAt = groundedStartedAt + ORIGIN_RESEARCH_DEADLINE_MS;
+      const researchRemainingMs = () => Math.max(0, researchDeadlineAt - now());
+      let researchDeadlineExceeded = false;
       emitResearchPhase("searching");
+      startResearchPhaseKeepalive();
       let researchResult: OriginResearchResult;
-      try {
-        researchResult = await research(researchQuery);
-      } catch {
+      const retrievalOutcome = await raceOriginResearchRetrieval(
+        research(researchQuery),
+        Math.min(ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS, researchRemainingMs()),
+      );
+      if (retrievalOutcome.kind === "timeout") {
+        researchDeadlineExceeded = true;
+        researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "RESEARCH_DEADLINE" } };
+      } else if (retrievalOutcome.kind === "error") {
         researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "NETWORK_FAILURE" } };
+      } else {
+        researchResult = retrievalOutcome.result;
       }
       // Recovery build Stage 1, PR-5: one bounded retry of the
       // research execution when it failed with a provider error
@@ -778,7 +867,9 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       if (
         recoveryRefusalMode !== "off" &&
         researchResult.failure &&
-        researchResult.groundingFailure === "provider-error"
+        researchResult.groundingFailure === "provider-error" &&
+        !researchDeadlineExceeded &&
+        researchRemainingMs() > ORIGIN_RESEARCH_RESERVE_MS
       ) {
         console.info("[origin-chat] recovery refusal validation", {
           requestId,
@@ -814,6 +905,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // The sources event carries exactly the citable set the answer will
       // use (same safe filter as groundedResearchAnswer), titles/domains only.
       emitResearchSources(safeOriginResearchSources(researchResult.sources));
+      if (researchResult.sources.length > 0) emitResearchPhase("checking");
       emitResearchPhase("composing");
       const grounded = groundedResearchAnswer(lastUserMessage, researchResult);
       // Recovery build Stage 1, PR-3 (shadow only): record the
@@ -1156,7 +1248,35 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // attributed to its payload from the response alone.
       let synthesisPayloadChars: number | undefined;
 
-      if (researchSynthesis && grounded.sources.length > 0) {
+      // Research-latency design: the synthesis stage starts only
+      // while more than the reserve is left; past that, the landing
+      // is the sources floor with the deadline note (final assembly
+      // below). The per-attempt executors carry the stage windows:
+      // the first attempt gets min(12s, remaining − reserve) as one
+      // shared failover window, and the validation retry is
+      // Groq-only inside min(8s, remaining − reserve).
+      const synthesisDeadlineBlocked = researchSynthesis !== null
+        && grounded.sources.length > 0
+        && researchRemainingMs() <= ORIGIN_RESEARCH_RESERVE_MS;
+      if (synthesisDeadlineBlocked) researchDeadlineExceeded = true;
+      const synthesisAttemptExecutor: OriginResearchSynthesisExecutor = (request, failoverOptions) =>
+        researchSynthesis!(request, {
+          totalBudgetWindow: {
+            startedAtMs: now(),
+            totalBudgetMs: Math.max(1, Math.min(ORIGIN_RESEARCH_SYNTHESIS_BUDGET_MS, researchRemainingMs() - ORIGIN_RESEARCH_RESERVE_MS)),
+          },
+          ...failoverOptions,
+        });
+      const synthesisRetryExecutor: OriginResearchSynthesisExecutor = (request, failoverOptions) =>
+        researchSynthesis!(request, {
+          groqOnly: true,
+          totalBudgetWindow: {
+            startedAtMs: now(),
+            totalBudgetMs: Math.max(1, Math.min(ORIGIN_RESEARCH_RETRY_BUDGET_MS, researchRemainingMs() - ORIGIN_RESEARCH_RESERVE_MS)),
+          },
+          ...failoverOptions,
+        });
+      if (researchSynthesis && grounded.sources.length > 0 && !synthesisDeadlineBlocked) {
         const synthesisPlan = buildOriginExecutionPlan(
           { goal: lastUserMessage.trim(), requiresCodeChanges: false, requiresFreshResearch: true, containsSecrets: false },
           { openRouterConfigured: Boolean(env.OPENROUTER_API_KEY) },
@@ -1178,7 +1298,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           let recordsSettled = false;
           if (researchRequestedOutputs.length === 0) {
             try {
-              const recordsOutcome = await executeGroundedResearchRecordsSynthesis(researchSynthesis, {
+              const recordsOutcome = await executeGroundedResearchRecordsSynthesis(synthesisAttemptExecutor, {
                 plan: { ...synthesisPlan.plan, timeoutMs: Math.min(synthesisPlan.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) },
                 query: lastUserMessage,
                 sources: grounded.sources,
@@ -1195,7 +1315,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                 // clock pair (groundedStartedAt / now). The detailed
                 // executor (R-PR-8d) names the derivation stage when
                 // no next route exists, recorded as retrySkipDetail.
-                executeRetry: createGroundedResearchRecordsRetryExecutorWithDetail({ env, nowMs: catalogNow() }),
+                executeRetry: researchRemainingMs() >= ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS ? createGroundedResearchRecordsRetryExecutorWithDetail({ env, nowMs: catalogNow() }) : undefined,
                 startedAtMs: groundedStartedAt,
                 now,
               });
@@ -1472,7 +1592,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               ?? createGroundedResearchSynthesisProviderRetryExecutor({ env, nowMs: catalogNow() });
             let initialSynthesisResult: OriginProviderExecutionResult;
             try {
-              initialSynthesisResult = await researchSynthesis(synthesisRequest);
+              initialSynthesisResult = await synthesisAttemptExecutor(synthesisRequest);
               assertOriginZeroCostExecutionResultWithFailover(initialSynthesisResult, synthesisPlan.plan.modelId);
             } catch (initialSynthesisError) {
               // Round-5 measure 5-2a: keep the failed dispatch's
@@ -1487,7 +1607,9 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               let retryOutcome: GroundedResearchSynthesisProviderRetryOutcome | null = null;
               const providerRetryStartedAt = now();
               try {
-                retryOutcome = await synthesisProviderRetryExecutor(
+                retryOutcome = researchRemainingMs() < ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS
+                  ? { kind: "skipped", skipDetail: "time-budget" }
+                  : await synthesisProviderRetryExecutor(
                   synthesisRequest,
                   initialSynthesisError,
                   Math.max(0, now() - groundedStartedAt),
@@ -1596,13 +1718,14 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             // its time gate and kill switch. It returns the final verdict
             // and the execution result to consume; when the retry also
             // fails, the initial verdict stands unchanged.
-            const retryOutcome = await executeGroundedResearchSynthesisWithRetry(researchSynthesis, {
+            const retryOutcome = await executeGroundedResearchSynthesisWithRetry(synthesisRetryExecutor, {
               initialRequest: synthesisRequest,
               initialResult: initialSynthesisResult,
               initialAdoption,
               sources: grounded.sources,
               language: grounded.language,
               elapsedMs: Math.max(0, now() - groundedStartedAt),
+              timeGateMs: ORIGIN_RESEARCH_DEADLINE_MS - ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS,
               enabled: isGroundedResearchSynthesisRetryEnabled(env),
               quoteFirst: quoteFirstContext,
               assertZeroCost: (result) => assertOriginZeroCostExecutionResultWithFailover(result, synthesisPlan.plan.modelId),
@@ -1855,6 +1978,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   researchOutcome: "ANSWERED",
                   synthesisSourceCount: adoption.usedSourceIds.length,
                   ...(adoption.salvaged ? { synthesisSalvaged: true, synthesisSalvageRemovedUnits: adoption.removedUnits } : {}),
+                  ...(adoption.citationMarkersRepaired ? { synthesisCitationMarkersRepaired: adoption.citationMarkersRepaired } : {}),
                   ...(retryOutcome.retried ? { synthesisRetried: true } : {}),
                   ...(synthesisProviderRetryRoute ? { synthesisProviderRetried: true, synthesisProviderRetryRoute } : {}),
                   providerDataPolicy: synthesisResult.providerDataPolicy,
@@ -1977,6 +2101,8 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         }
       } else if (!researchSynthesis) {
         synthesisStatus = "disabled";
+      } else if (synthesisDeadlineBlocked) {
+        synthesisFailureCode = "RESEARCH_DEADLINE";
       }
 
       // PR-4, T3 site: reaching this assembly means the synthesis
@@ -2197,6 +2323,26 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // emptiness.
       let terminalContent = terminal.content;
       let terminalGuardFired = terminal.guardFired;
+      // Research-latency design §1.2: when time ran out and the body
+      // is the standing sources floor (no adopted synthesis, no
+      // deterministic template / conditional / calculation /
+      // reconstruction — those are verified answers, not the floor),
+      // the floor is delivered with the honest deadline note in
+      // front, and the phased stream says so before the payload.
+      const researchOutOfTime = researchDeadlineExceeded || researchRemainingMs() <= ORIGIN_RESEARCH_RESERVE_MS;
+      if (
+        researchOutOfTime &&
+        grounded.sourceCount > 0 &&
+        !recoveryTemplate &&
+        !recoveryConditional &&
+        !recoveryCalculation &&
+        !researchReconstruction &&
+        !terminalGuardFired
+      ) {
+        researchDeadlineExceeded = true;
+        terminalContent = `${grounded.language === "en" ? ORIGIN_RESEARCH_DEADLINE_NOTE_EN : ORIGIN_RESEARCH_DEADLINE_NOTE_JA}\n\n${terminalContent}`;
+        emitResearchPhase("sources-only");
+      }
       if (!terminalContent.trim()) {
         terminalContent = buildGroundedResearchAbstainAnswer({ query: lastUserMessage, language: grounded.language, reason: "provider-error" });
         terminalGuardFired = true;
@@ -2232,6 +2378,8 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         sourceCount: grounded.sourceCount,
         sourceExcerptChars: grounded.sources.map((source) => source.excerpt.length),
         ...(researchResult.entityPrimaryExpansion ? { entityPrimaryExpansion: researchResult.entityPrimaryExpansion.status } : {}),
+        ...(researchDeadlineExceeded ? { researchDeadlineExceeded: true } : {}),
+        researchElapsedMs: Math.max(0, now() - groundedStartedAt),
         ...(recoveryTemplate ? { recoveryTemplate: true } : {}),
         ...(recoveryConditional ? { recoveryRefusalKind: recoveryConditional.kind } : {}),
         ...(recoveryCalculation ? { recoveryCalculation: true } : {}),

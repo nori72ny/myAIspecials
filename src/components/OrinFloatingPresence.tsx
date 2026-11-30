@@ -208,7 +208,7 @@ export const ORIN_PRESENCE_RESIZE_MS = 200;
 export interface OrinBubbleSignals {
   imagePhase: 'designing' | 'drawing' | 'checking' | null;
   researchStage: 'searching' | 'checking' | 'writing' | null;
-  streamPhase: 'searching' | 'composing' | null;
+  streamPhase: 'searching' | 'checking' | 'composing' | 'sources-only' | null;
   isLoading: boolean;
 }
 

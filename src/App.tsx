@@ -1846,7 +1846,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // Progress phases for search-grounded requests (origin-phased-sse-v1):
   // which stage the server is in, plus the already-gathered source cards
   // shown ahead of the verified answer. Display-only; reset on every send.
-  const [streamPhase, setStreamPhase] = useState<'searching' | 'composing' | null>(null);
+  const [streamPhase, setStreamPhase] = useState<'searching' | 'checking' | 'composing' | 'sources-only' | null>(null);
   const [streamSources, setStreamSources] = useState<readonly { title: string; domain: string }[]>([]);
   // 1-B（回答表示の外部比較 2026-11-26 §1）：直接経路の長い待ちへの
   // 状態表示のための経過印。読み込みが始まってから一定時間（4秒）を
@@ -3047,7 +3047,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
             if (doneSeen) throw new Error('event-after-done');
             if (raw === '[DONE]') { doneSeen = true; return; }
             const event = JSON.parse(raw) as { type?: unknown; phase?: unknown; sources?: unknown; text?: unknown; researchTier?: unknown };
-            if (event.type === 'phase' && (event.phase === 'searching' || event.phase === 'composing')) { setStreamPhase(event.phase); return; }
+            if (event.type === 'phase' && (event.phase === 'searching' || event.phase === 'checking' || event.phase === 'composing' || event.phase === 'sources-only')) { setStreamPhase(event.phase); return; }
             if (event.type === 'outcome') { if (typeof event.researchTier === 'string') researchLandingTier = event.researchTier; return; }
             if (event.type === 'sources' && Array.isArray(event.sources)) {
               const safeSources: { title: string; domain: string }[] = [];
@@ -3167,7 +3167,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     }
   };
   handleSendRef.current = handleSend;
-  const waitingText = streamPhase === 'searching' ? t.searchingLatest : streamPhase === 'composing' ? t.composingAnswer : t.thinking;
+  const waitingText = streamPhase === 'searching' ? t.searchingLatest : streamPhase === 'checking' ? (language === 'ja' ? '出典を確認しています' : 'Checking the sources') : streamPhase === 'composing' ? t.composingAnswer : streamPhase === 'sources-only' ? (language === 'ja' ? '集まった出典をお渡しします' : 'Showing the sources gathered') : t.thinking;
   const researchStageText = researchRun?.stage === 'checking'
     ? (language === 'ja' ? '出典を確認しています' : 'Checking the sources')
     : researchRun?.stage === 'writing'
@@ -3214,7 +3214,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
       ? 'listening'
       : imagePhase
         ? 'making'
-        : researchRun || streamPhase === 'searching'
+        : researchRun || streamPhase === 'searching' || streamPhase === 'checking'
           ? 'searching'
           : isLoading
             ? 'working'
