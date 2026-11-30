@@ -143,21 +143,30 @@ describe("selected persona through the production streaming chat path (2026-11-2
 });
 
 describe("route-3 instruction contract for alter-ego mode (diagnosis §8)", () => {
-  it("carries the compact persona within the 6,700-character cap, without the polite-register default", () => {
+  // Cap history: the persona-carrying variant shared the base
+  // substitute's 6,700-character budget while the persona swap was
+  // length-neutral. CB-8 (CB8_DESIGN_ADDENDUM_2026-11-28 section 1)
+  // added the mandatory self-report rule to the route-3 base (the
+  // base itself still fits its unchanged 6,700 budget at 6,675),
+  // and the persona-carrying variant now measures 7,162, so this
+  // variant's cap rises to 7,300. Its shortest-question estimate
+  // (~3,600 tokens at the gate's characters/2) stays far under the
+  // 8,000 tokens/minute ceiling.
+  it("carries the compact persona within the 7,300-character cap, without the polite-register default", () => {
     const on = originGroqRouteSystemInstruction(undefined, { alterEgo: true });
     expect(on).toContain(PERSONA_MARKER);
-    expect(on.length).toBeLessThanOrEqual(6_700);
+    expect(on.length).toBeLessThanOrEqual(7_300);
     expect(on).not.toContain("use the polite desu/masu register by default");
   });
 
   it("keeps both persona variants within the cap and switches the character core", () => {
     const calm = originGroqRouteSystemInstruction(undefined, { alterEgo: true, alterEgoPersona: "calm-capable" });
     expect(calm).toContain("冷静・有能で、プライドがある");
-    expect(calm.length).toBeLessThanOrEqual(6_700);
+    expect(calm.length).toBeLessThanOrEqual(7_300);
     const standard = originGroqRouteSystemInstruction(undefined, { alterEgo: true, alterEgoPersona: "standard" });
     expect(standard).toContain("Loyal but never subservient");
     expect(standard).not.toContain("冷静・有能で、プライドがある");
-    expect(standard.length).toBeLessThanOrEqual(6_700);
+    expect(standard.length).toBeLessThanOrEqual(7_300);
   });
 
   it("is byte-identical to the pre-fix output while the mode is off", () => {
