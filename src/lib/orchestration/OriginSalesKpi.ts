@@ -440,38 +440,89 @@ function firstSalesMatch(text: string, patterns: readonly RegExp[]): RegExpMatch
 const AGGREGATE_LABEL = /(?:目標|実績|合計|総額|平均|単価|予算|見込み|予測|売上高|成約率|達成率|サイクル|期間|今期|今月|先月|当月|四半期|年度|全体)/;
 const DEAL_STAGE_WORDS = ["受注確実", "クロージング", "成約間近", "商談中", "商談", "見積もり", "見積", "提案", "交渉", "アポ", "リード"] as const;
 
-function parseDealSegment(segment: string, index: number): SalesDealInput | null {
-  const match = segment.match(new RegExp(`^(.{1,24}?)\\s*${SALES_AMOUNT}\\s*${SALES_YEN_UNIT}(.*)$`));
-  if (!match) return null;
-  const rawName = match[1].replace(/^(?:案件は|案件|・|※|\s)+/, "").replace(/(?:は|が|：|:|の案件|案件)$/, "").trim();
-  if (!rawName || AGGREGATE_LABEL.test(rawName)) return null;
-  if (/[0-9]/.test(rawName)) return null;
-  const amountYen = parseSalesYen(match[2], match[3]);
-  if (amountYen === null) return null;
-  const tail = match[4] ?? "";
-  const deal: SalesDealInput = { id: `deal-${index + 1}`, name: rawName, amountYen };
-  const grade = tail.match(/確度\s*([ABC])/) ?? tail.match(/([ABC])\s*ランク/);
-  if (grade) deal.grade = grade[1] as "A" | "B" | "C";
-  const probability = tail.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:%|％)/);
-  if (probability) {
-    const percent = Number(probability[1]);
-    if (Number.isFinite(percent) && percent >= 0 && percent <= 100) deal.probabilityPercent = percent;
+// A grade token in either form (確度A / Aランク). Searched in the name
+// part before the amount as well as after it: the natural phrasing
+// "確度Aの案件300万円" puts the grade first (2026-11-30 production
+// question), while "A社 300万円 確度A" puts it after.
+const GRADE_RE = /(?:確度\s*([ABC])|([ABC])\s*ランク)/;
+
+function gradeOf(text: string): "A" | "B" | "C" | null {
+  const match = text.match(GRADE_RE);
+  const letter = match?.[1] ?? match?.[2];
+  return letter === "A" || letter === "B" || letter === "C" ? letter : null;
+}
+
+function cleanDealName(rawName: string): string {
+  return rawName
+    .replace(/^(?:案件は|案件|と|・|※|\s)+/, "")
+    .replace(/(?:は|が|：|:|の案件|案件)$/, "")
+    .trim();
+}
+
+// Every yen amount in one segment is a deal candidate, not just the
+// first: "確度Aの案件300万円と確度Bの案件200万円" carries two deals
+// in a single clause. Each amount reads its own grade from the text
+// before it (name part) or between it and the next amount.
+function parseDealSegments(segment: string, startIndex: number): SalesDealInput[] {
+  const amountRe = /([0-9][0-9,]*(?:\.[0-9]*)?)\s*(億円|万円|千円|円|億|万)/g;
+  const amounts = [...segment.matchAll(amountRe)];
+  const deals: SalesDealInput[] = [];
+  for (let i = 0; i < amounts.length; i += 1) {
+    const amount = amounts[i];
+    const amountStart = amount.index ?? 0;
+    const amountEnd = amountStart + amount[0].length;
+    const nextStart = i + 1 < amounts.length ? (amounts[i + 1].index ?? segment.length) : segment.length;
+    const prevEnd = i === 0 ? 0 : (amounts[i - 1].index ?? 0) + amounts[i - 1][0].length;
+    // The name sits in the last 24 characters before this amount.
+    const namePart = segment.slice(prevEnd, amountStart).slice(-24);
+    // The tail is the text up to the next amount (its own grade/stage
+    // fields live there; the next deal's grade must not be stolen).
+    const tail = segment.slice(amountEnd, nextStart);
+    const amountYen = parseSalesYen(amount[1], amount[2]);
+    if (amountYen === null) continue;
+    // Grade first: a grade in the name part wins (it belongs to this
+    // amount); otherwise the tail's grade applies (grade after amount).
+    const grade = gradeOf(namePart) ?? gradeOf(tail);
+    let rawName = cleanDealName(namePart);
+    if (grade) {
+      // Remove the grade token from the name; what remains is the
+      // company/name, or nothing when the grade itself was the name
+      // ("確度Aの案件" -> the grade is the name).
+      const withoutGrade = rawName
+        .replace(/確度\s*[ABC]/, "")
+        .replace(/[ABC]\s*ランク/, "")
+        .replace(/(?:は|が|：|:|の案件|案件)$/, "")
+        .trim();
+      rawName = withoutGrade && !AGGREGATE_LABEL.test(withoutGrade)
+        ? withoutGrade
+        : `確度${grade}の案件`;
+    }
+    if (!rawName || AGGREGATE_LABEL.test(rawName)) continue;
+    if (/[0-9]/.test(rawName)) continue;
+    const deal: SalesDealInput = { id: `deal-${startIndex + deals.length + 1}`, name: rawName, amountYen };
+    if (grade) deal.grade = grade;
+    const probability = tail.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:%|％)/);
+    if (probability) {
+      const percent = Number(probability[1]);
+      if (Number.isFinite(percent) && percent >= 0 && percent <= 100) deal.probabilityPercent = percent;
+    }
+    const stage = DEAL_STAGE_WORDS.find((word) => tail.includes(word));
+    if (stage) deal.stage = stage;
+    const activity = tail.match(/([0-9]+)\s*日(?:前|間)?(?:[^\d]{0,6})(?:動きなし|停滞|放置)/) ?? tail.match(/(?:最終活動|最後の活動|動きなし)\s*([0-9]+)\s*日/);
+    if (activity) deal.lastActivityDaysAgo = Number(activity[1]);
+    else {
+      const daysAgo = tail.match(/([0-9]+)\s*日前/);
+      if (daysAgo && /(?:活動|連絡|訪問|商談)/.test(tail)) deal.lastActivityDaysAgo = Number(daysAgo[1]);
+    }
+    const created = tail.match(/(?:発生|登録|起票)(?:から)?\s*([0-9]+)\s*日/);
+    if (created) deal.createdDaysAgo = Number(created[1]);
+    if (typeof deal.expectedCloseMonth !== "string") {
+      const closeMonth = tail.match(/([0-9]{1,2})月(?:に)?(?:受注|成約|クローズ|予定)/);
+      if (closeMonth) deal.expectedCloseMonth = `${closeMonth[1]}月`;
+    }
+    deals.push(deal);
   }
-  const stage = DEAL_STAGE_WORDS.find((word) => tail.includes(word));
-  if (stage) deal.stage = stage;
-  const activity = tail.match(/([0-9]+)\s*日(?:前|間)?(?:[^\d]{0,6})(?:動きなし|停滞|放置)/) ?? tail.match(/(?:最終活動|最後の活動|動きなし)\s*([0-9]+)\s*日/);
-  if (activity) deal.lastActivityDaysAgo = Number(activity[1]);
-  else {
-    const daysAgo = tail.match(/([0-9]+)\s*日前/);
-    if (daysAgo && /(?:活動|連絡|訪問|商談)/.test(tail)) deal.lastActivityDaysAgo = Number(daysAgo[1]);
-  }
-  const created = tail.match(/(?:発生|登録|起票)(?:から)?\s*([0-9]+)\s*日/);
-  if (created) deal.createdDaysAgo = Number(created[1]);
-  if (typeof deal.expectedCloseMonth !== "string") {
-    const closeMonth = tail.match(/([0-9]{1,2})月(?:に)?(?:受注|成約|クローズ|予定)/);
-    if (closeMonth) deal.expectedCloseMonth = `${closeMonth[1]}月`;
-  }
-  return deal;
+  return deals;
 }
 
 export function parseSalesAnalysisFigures(input: string): SalesAnalysisFigures {
@@ -515,8 +566,10 @@ export function parseSalesAnalysisFigures(input: string): SalesAnalysisFigures {
   const segments = text.split(/[、,\n。;；]/);
   for (const segment of segments) {
     if (figures.deals.length >= 50) break;
-    const deal = parseDealSegment(segment.trim(), figures.deals.length);
-    if (deal) figures.deals.push(deal);
+    for (const deal of parseDealSegments(segment.trim(), figures.deals.length)) {
+      if (figures.deals.length >= 50) break;
+      figures.deals.push(deal);
+    }
   }
   return figures;
 }

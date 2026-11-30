@@ -171,6 +171,36 @@ describe("parseSalesAnalysisFigures", () => {
     expect(figures.deals[0]).toMatchObject({ name: "A社", amountYen: 3_000_000, grade: "A" });
   });
 
+  it("reads grade-first deals joined by と (2026-11-30 production question, verbatim)", () => {
+    const figures = parseSalesAnalysisFigures(
+      "目標1000万円、実績600万円、見込みは確度Aの案件300万円と確度Bの案件200万円があります。達成見込みを分析して",
+    );
+    expect(figures.targetRevenueYen).toBe(10_000_000);
+    expect(figures.achievedRevenueYen).toBe(6_000_000);
+    expect(figures.deals).toHaveLength(2);
+    expect(figures.deals[0]).toMatchObject({ name: "確度Aの案件", amountYen: 3_000_000, grade: "A" });
+    expect(figures.deals[1]).toMatchObject({ name: "確度Bの案件", amountYen: 2_000_000, grade: "B" });
+    const computed = computeSalesKpiTree({
+      targetRevenueYen: figures.targetRevenueYen ?? 0,
+      achievedRevenueYen: figures.achievedRevenueYen,
+      deals: figures.deals,
+    });
+    expect(computed.ok).toBe(true);
+    if (!computed.ok) return;
+    // weighted = 3,000,000*0.7 + 2,000,000*0.45 = 3,000,000
+    expect(computed.tree.pipelineWeightedYen).toBe(3_000_000);
+    // gap = 10,000,000 - 6,000,000 - 3,000,000 = 1,000,000
+    expect(computed.tree.gapYen).toBe(1_000_000);
+    expect(computed.tree.achievementRatePercent).toBe(60);
+  });
+
+  it("reads a grade before the amount when a company name is present", () => {
+    const figures = parseSalesAnalysisFigures("A社 確度A 300万円、B社 確度B 200万円");
+    expect(figures.deals).toHaveLength(2);
+    expect(figures.deals[0]).toMatchObject({ name: "A社", amountYen: 3_000_000, grade: "A" });
+    expect(figures.deals[1]).toMatchObject({ name: "B社", amountYen: 2_000_000, grade: "B" });
+  });
+
   it("finds nothing in a number-free request (the engine must not fire)", () => {
     const figures = parseSalesAnalysisFigures("今月の営業状況を分析して、未達の対策を考えて。");
     expect(figures.deals).toEqual([]);
