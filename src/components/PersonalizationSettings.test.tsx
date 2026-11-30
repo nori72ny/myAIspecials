@@ -763,9 +763,11 @@ describe('PersonalizationSettings style traits', () => {
 
     renderSection(PersonalizationSettings);
     await screen.findByText('話し方・答え方の特徴');
-    // Dimension headings organize the list.
-    expect(screen.getByText('言い方')).toBeTruthy();
-    expect(screen.getByText('一文の長さ')).toBeTruthy();
+    // Dimension headings organize the list. The traits load asynchronously
+    // after the section heading renders, so await the headings themselves
+    // (a synchronous getByText races the trait load and flakes under CI load).
+    expect(await screen.findByText('言い方')).toBeTruthy();
+    expect(await screen.findByText('一文の長さ')).toBeTruthy();
     // The identical politeness summary renders once, with all scopes.
     expect(screen.getAllByText('丁寧な言い方（です・ます調）が中心')).toHaveLength(1);
     const politenessRow = screen.getByTestId('style-trait-style:politeness:general');

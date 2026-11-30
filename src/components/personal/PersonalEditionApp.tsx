@@ -41,6 +41,8 @@ type PersonalEditionAppProps = {
   onRestoreSession?: (session: ConversationSession) => void;
   onMessagesChange?: (messages: ConversationMessage[]) => void;
   onArtifactsChange?: (artifacts: ArtifactBlock[]) => void;
+  onDeleteSession?: (session: ConversationSession) => void;
+  onRenameSession?: (session: ConversationSession, title: string) => void;
   resetSignal?: number;
 };
 
@@ -54,6 +56,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   onRestoreSession: parentOnRestoreSession,
   onMessagesChange: parentOnMessagesChange,
   onArtifactsChange: parentOnArtifactsChange,
+  onDeleteSession: parentOnDeleteSession,
+  onRenameSession: parentOnRenameSession,
   resetSignal = 0,
 }: PersonalEditionAppProps) {
   const [messages, setMessages] = useState<ConversationMessage[]>(() => parentMessages ?? []);
@@ -226,7 +230,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         <span className={sidebarOpen ? 'lg:hidden' : undefined}><OriginBrandLockup /></span>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
         <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
-          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} onRestoreSession={handleHeaderRestoreSession} />
+          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} onRestoreSession={handleHeaderRestoreSession} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} />
         </div>
       </div>
     </header>
@@ -251,6 +255,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           onRestoreSession={handleRestoreSession}
           onMessagesChange={handleMessagesChange}
           onArtifactsChange={handleArtifactsChange}
+          onDeleteSession={parentOnDeleteSession}
+          onRenameSession={parentOnRenameSession}
           resetSignal={resetSignal + newConversationSignal}
           imagePanelSignal={imagePanelSignal}
           onImagePanelAvailabilityChange={setImagePanelAvailability}

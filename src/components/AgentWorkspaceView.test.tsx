@@ -114,7 +114,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
 
@@ -149,7 +149,7 @@ describe('AgentWorkspaceView v3', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'もう一度確認する' }));
 
-    expect(await screen.findByText('利用できます')).toBeTruthy();
+    expect(await screen.findByText('エージェントを利用できます')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'もう一度確認する' })).toBeNull();
     expect(statusCalls).toBe(2);
   });
@@ -180,9 +180,9 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    expect(await screen.findByText('利用できます')).toBeTruthy();
-    // 使える場合は、段階（待機中）が右側に出る。
-    expect(screen.getByText('待機中')).toBeTruthy();
+    expect(await screen.findByText('エージェントを利用できます')).toBeTruthy();
+    // 使える場合は、段階（新しい依頼を待っています）が右側に出る。
+    expect(screen.getByText('新しい依頼を待っています')).toBeTruthy();
   });
 
   it('keeps headings at weight 700 and primary buttons on the disabled canon (K-07/K-08)', async () => {
@@ -195,7 +195,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     // 見出しは正本のウェイト階層（700まで）に従い、900（font-black）は使わない。
     const heading = screen.getByRole('heading', { name: 'エージェントに任せる' });
     expect(heading.className).toContain('font-bold');
@@ -233,7 +233,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
 
@@ -251,7 +251,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
 
@@ -314,7 +314,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -384,7 +384,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: goal } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -412,7 +412,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -461,7 +461,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -518,7 +518,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -581,7 +581,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -614,7 +614,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -644,7 +644,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -676,7 +676,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -713,7 +713,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -746,7 +746,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -836,7 +836,7 @@ describe('AgentWorkspaceView v3', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '富士山について調べてまとめてください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -923,7 +923,7 @@ describe('AgentWorkspaceView attachments (F3)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     expect(screen.queryByText('添付データ')).toBeNull();
     expect(screen.queryByRole('button', { name: 'ファイルを選ぶ' })).toBeNull();
   });
@@ -965,7 +965,7 @@ describe('AgentWorkspaceView attachments (F3)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '各行を分類してレポートを作成してください' } });
 
     const file = new File([FRUITS], 'fruits.csv', { type: 'text/csv' });
@@ -996,7 +996,7 @@ describe('AgentWorkspaceView attachments (F3)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     const file = new File(['a'.repeat(200_001)], 'big.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('添付ファイルを選ぶ'), { target: { files: [file] } });
 
@@ -1014,7 +1014,7 @@ describe('AgentWorkspaceView attachments (F3)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     // 秘密スキャン（Gitleaks）の誤検出を避けるため、キー風の合成文字列は実行時に組み立てる
     const fakeApiKey = ['sk', 'abcdefghijklmnop1234'].join('-');
     const file = new File([`key: ${fakeApiKey}`], 'keys.txt', { type: 'text/plain' });
@@ -1045,7 +1045,7 @@ describe('AgentWorkspaceView attachments (F3)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     const file = new File([FRUITS], 'fruits.csv', { type: 'text/csv' });
     fireEvent.change(screen.getByLabelText('添付ファイルを選ぶ'), { target: { files: [file] } });
     await screen.findByText(`fruits.csv（${FRUITS.length}文字）`);
@@ -1086,7 +1086,7 @@ describe('catStateForPhase', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
 
@@ -1153,7 +1153,7 @@ describe('catStateForPhase', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
 
     // Newest first; each card pairs a content-derived title with its
     // status, and the meta line carries the date (plus the source
@@ -1161,18 +1161,22 @@ describe('catStateForPhase', () => {
     const docCard = await screen.findByRole('button', { name: /完成した文書/ });
     expect(docCard.textContent).toContain('完了');
     expect(docCard.textContent).toContain(dateLabel(docAt));
-    const researchCard = screen.getByRole('button', { name: /調査の結果/ });
+    // An untitled research record is identified by its content —
+    // the first source's title — not by the generic label every
+    // research result used to share (weekly inspection 2026-11-30,
+    // defect #3).
+    const researchCard = screen.getByRole('button', { name: /出典その1/ });
     expect(researchCard.textContent).toContain('完了');
     expect(researchCard.textContent).toContain(dateLabel(researchAt));
     expect(researchCard.textContent).toContain('出典2件');
+    expect(researchCard.textContent).not.toContain('調査の結果');
     // The raw sources JSON never leaks into the card.
     expect(researchCard.textContent).not.toContain('tavily');
     const fileCard = screen.getByRole('button', { name: /直した内容の説明です/ });
     expect(fileCard.textContent).toContain('修正済み');
     expect(fileCard.textContent).toContain(dateLabel(fileAt));
     expect(fileCard.textContent).toContain('artifacts/report.md');
-    // The titled research record is identified by its request text;
-    // only the untitled legacy record keeps the generic label.
+    // The titled research record is identified by its request text.
     const titledCard = screen.getByRole('button', { name: /年金の支給額を調べて/ });
     expect(titledCard.textContent).toContain('完了');
     expect(titledCard.textContent).toContain(dateLabel(titledAt));
@@ -1208,7 +1212,7 @@ describe('plan retention (adjudication 2026-11-29)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<AgentWorkspaceView />);
-    await screen.findByText('利用できます');
+    await screen.findByText('エージェントを利用できます');
     fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
     await screen.findByText('まだ実行していません · 承認待ち');
@@ -1260,5 +1264,60 @@ describe('plan retention (adjudication 2026-11-29)', () => {
     expect(planStoreMocks.clearAgentPlanFromIndexedDB).toHaveBeenCalled();
     expect(planStoreMocks.writeAgentPlanIdToUrl).toHaveBeenCalledWith(null);
     expect(screen.queryByText('まだ実行していません · 承認待ち')).toBeNull();
+  });
+});
+
+describe('agent screen guidance (weekly inspection 2026-11-30, defect #3)', () => {
+  it('lists what can be delegated and fills the goal from an example without sending anything', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+
+    const guide = screen.getByLabelText('何を頼めるか');
+    expect(guide.textContent).toContain('出典つきで調べる');
+    expect(guide.textContent).toContain('資料の食い違いを見つける');
+    expect(guide.textContent).toContain('表を集計・分類する');
+    expect(guide.textContent).toContain('調べて文書にまとめる');
+    expect(guide.textContent).toContain('プログラムを書く・直す');
+
+    const example = screen.getByRole('button', { name: /例：年金の支給開始年齢/ });
+    fireEvent.click(example);
+    expect((screen.getByLabelText('任せたいこと') as HTMLTextAreaElement).value)
+      .toBe('年金の支給開始年齢の最新の制度を調べて、出典つきでまとめてください');
+    // Filling the goal never creates a plan by itself.
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/agent/v3/plan')).toBe(false);
+  });
+
+  it('names the reason next to the plan button for the empty goal and for an existing plan', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      if (url === '/api/agent/v3/plan') return json(planResponse(), 201);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    // Empty goal: the button is disabled and says why, right under it.
+    const planButton = screen.getByRole('button', { name: '実行計画を作る' }) as HTMLButtonElement;
+    expect(planButton.disabled).toBe(true);
+    expect(screen.getByText('「任せたいこと」を書くと、このボタンを押せます。')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
+    expect(planButton.disabled).toBe(false);
+    expect(screen.queryByText('「任せたいこと」を書くと、このボタンを押せます。')).toBeNull();
+
+    fireEvent.click(planButton);
+    await screen.findByText('まだ実行していません · 承認待ち');
+    // A plan is on screen: the reason changes to the plan's presence.
+    expect(planButton.disabled).toBe(true);
+    expect(screen.getByText('計画が表示されています。作り直すときは「計画をやめる」を押してください。')).toBeTruthy();
   });
 });

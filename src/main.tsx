@@ -333,12 +333,17 @@ function PersonalReleaseRoot() {
   const importHistory = async (file: File) => { if (file.size > 1_500_000) throw new Error(t.historyImportFailed); try { dirtyDuringHydration.current.messages = true; setMessages(parseImportedHistory(JSON.parse(await file.text()))); } catch { throw new Error(t.historyImportFailed); } };
   const resetConversation = () => { archiveSession(messages); dirtyDuringHydration.current.messages = true; setMessages([]); setResetSignal((value) => value + 1); };
   const restoreSession = (session: ConversationSession) => { const next = session.messages.map((message) => ({ ...message })); dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); };
+  // 履歴一覧からの削除・名前変更（週次品質検査 2026-11-30 欠陥#6）。
+  // 状態の持ち主はここ（main）のため、永続化は通常の保存経路
+  // （sessions の変化でスナップショット保存）に乗る。
+  const deleteSession = (session: ConversationSession) => { dirtyDuringHydration.current.sessions = true; setSessions((current) => current.filter((item) => item.id !== session.id)); };
+  const renameSession = (session: ConversationSession, title: string) => { const next = title.replace(/\s+/g, ' ').trim(); if (!next) return; dirtyDuringHydration.current.sessions = true; setSessions((current) => current.map((item) => (item.id === session.id ? { ...item, title: next } : item))); };
   const openSourceSession = (sessionId: string) => { const session = sessions.find((candidate) => candidate.id === sessionId); if (!session) return; restoreSession(session); setIsSettingsOpen(false); };
 
   return <>
     <FocusModeController />
     <SplashScreen ready={hasPainted} oncePerSession />
-    <PersonalEditionApp settings={settings} onOpenSettings={(section) => { setSettingsFocusSection(section ?? null); setIsSettingsOpen(true); }} messages={messages} sessions={sessions} artifacts={artifacts} onArchiveSession={archiveSession} onRestoreSession={restoreSession} onMessagesChange={(next) => { dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); }} onArtifactsChange={(next) => { dirtyDuringHydration.current.artifacts = true; setArtifacts(next); }} resetSignal={resetSignal} />
+    <PersonalEditionApp settings={settings} onOpenSettings={(section) => { setSettingsFocusSection(section ?? null); setIsSettingsOpen(true); }} messages={messages} sessions={sessions} artifacts={artifacts} onArchiveSession={archiveSession} onRestoreSession={restoreSession} onDeleteSession={deleteSession} onRenameSession={renameSession} onMessagesChange={(next) => { dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); }} onArtifactsChange={(next) => { dirtyDuringHydration.current.artifacts = true; setArtifacts(next); }} resetSignal={resetSignal} />
     <SettingsErrorBoundary>
       <SettingsModal isOpen={isSettingsOpen} focusSection={settingsFocusSection} onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} settings={settings} updateSettings={updateSettings} savedConversationCount={sessions.length} onExportHistory={exportHistory} onImportHistory={importHistory} onResetHistory={resetConversation} sourceSessionIds={new Set(sessions.map((session) => session.id))} onOpenSourceSession={openSourceSession} />
     </SettingsErrorBoundary>
