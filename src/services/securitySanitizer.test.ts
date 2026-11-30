@@ -66,3 +66,47 @@ describe("sanitizePreEgress — public URL exemption (DR-P08 round 2)", () => {
     expect(sanitizePreEgress(prose)).toBe(prose);
   });
 });
+
+// DR-P08 round 3 (2026-11-30): production 379a7155 still discarded
+// every synthesis with citedUnits 0 after the round-2 fix, because
+// the packet's citation_token field — `[S1](URL)`, the one field the
+// output contract tells the model to copy character-for-character —
+// was masked: the entropy pass strips the brackets as punctuation,
+// leaving a core that does not start with the scheme, so the round-2
+// exemption missed it and the model received
+// `citation_token: [[REDACTED_SECRET])`. The exemption now covers the
+// S-numbered citation-token shape, with the wrapped URL judged by the
+// same public-URL rules as the bare form.
+describe("sanitizePreEgress — citation-token exemption (DR-P08 round 3)", () => {
+  const sosekiUrl = "https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%BC%B1%E7%9F%B3";
+
+  it("keeps the packet's citation_token line intact", () => {
+    const line = `citation_token: [S1](${sosekiUrl})`;
+    expect(sanitizePreEgress(line)).toBe(line);
+  });
+
+  it("keeps citation tokens intact in prose and history shapes", () => {
+    expect(sanitizePreEgress(`[S1](${sosekiUrl})`)).toBe(`[S1](${sosekiUrl})`);
+    expect(sanitizePreEgress(`[S12](${sosekiUrl})`)).toBe(`[S12](${sosekiUrl})`);
+    const history = `夏目漱石は小説家です。[S2](${sosekiUrl}) 詳しくは出典を参照。`;
+    expect(sanitizePreEgress(history)).toBe(history);
+    expect(sanitizePreEgress(`"[S1](${sosekiUrl})"`)).toBe(`"[S1](${sosekiUrl})"`);
+  });
+
+  it("still masks a citation token wrapping a credential-shaped URL", () => {
+    const out = sanitizePreEgress(`[S1](https://example.com/reset/${resetToken})`);
+    expect(out).toContain("[REDACTED_SECRET]");
+    expect(out).not.toContain(resetToken);
+    const signed = sanitizePreEgress(
+      `[S1](https://storage.example.com/file.pdf?X-Amz-Signature=${signedSig})`,
+    );
+    expect(signed).toContain("[REDACTED_SECRET]");
+    expect(signed).not.toContain(signedSig);
+  });
+
+  it("does not extend the exemption to non-citation link shapes", () => {
+    const out = sanitizePreEgress(`[Click here](${sosekiUrl})`);
+    expect(out).toContain("[REDACTED_SECRET]");
+    expect(out).not.toContain(sosekiUrl);
+  });
+});

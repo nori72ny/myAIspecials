@@ -1033,6 +1033,23 @@ interface WikipediaBareResponse {
   latest?: { timestamp?: string };
 }
 
+interface WikipediaExtractsResponse {
+  query?: {
+    pages?: Array<{ title?: string; extract?: string }>;
+  };
+}
+
+/**
+ * Keyless excerpt enrichment bounds (DR-P17 round 3, 2026-11-30): a
+ * source whose search snippet is shorter than the grounding extract
+ * stage's own thinness threshold (EXTRACT_SNIPPET_THRESHOLD, 600) is
+ * widened from the article's plaintext lead, capped here. The
+ * synthesis packet re-compacts excerpts coverage-first, so a wider
+ * source excerpt only ever adds citable evidence.
+ */
+const WIKIPEDIA_EXTRACT_MIN_CHARS = 600;
+const WIKIPEDIA_EXTRACT_CHARS = 2000;
+
 export interface WikipediaSearchOutcome {
   sources: OriginSearchSource[];
   /**
@@ -1081,6 +1098,7 @@ export async function searchWikipediaSourcesObserved(
     specialist: 0,
     general: 0,
   };
+  const sourcePageKeys: string[] = [];
   for (const [index, page] of pages.entries()) {
     const key = typeof page.key === "string" ? page.key : "";
     const title = stripHtml(page.title) || key;
@@ -1127,6 +1145,52 @@ export async function searchWikipediaSourcesObserved(
       // revision-recency contest among equal scores.
       providerScore: (pages.length - index) / pages.length,
     });
+    sourcePageKeys.push(key);
+  }
+  // Keyless excerpt enrichment (DR-P17 round 3, 2026-11-30): the REST
+  // search excerpt is a ~160-character snippet window around the query
+  // terms — too thin to carry the values a data or comparison
+  // question asks for (production 379a7155, three-cities: five adopted
+  // Wikipedia sources at 134–172 chars each). The grounding extract
+  // stage is Tavily-only, so with Tavily exhausted the generic route
+  // had no enrichment at all — unlike the entity-primary path, which
+  // widens its source by direct page fetch. One batched, keyless
+  // extracts call against the same MediaWiki API family widens thin
+  // excerpts in place. Best-effort exactly like the bare metadata
+  // fetch above: any failure keeps the snippets, and an extract only
+  // ever replaces a snippet when it is longer.
+  const thinIndexes = sources
+    .map((source, index) => (source.excerpt.length < WIKIPEDIA_EXTRACT_MIN_CHARS ? index : -1))
+    .filter((index) => index >= 0);
+  if (thinIndexes.length > 0) {
+    try {
+      const titlesParam = thinIndexes.map((index) => sourcePageKeys[index]).join("|");
+      const extractsUrl =
+        `${origin}/w/api.php?action=query&format=json&formatversion=2&prop=extracts` +
+        `&explaintext=1&exchars=${WIKIPEDIA_EXTRACT_CHARS}&exlimit=max&titles=${encodeURIComponent(titlesParam)}`;
+      const payload = await requestJson<WikipediaExtractsResponse>("wikipedia", deps, extractsUrl, { headers });
+      const extractByTitle = new Map<string, string>();
+      for (const page of payload?.query?.pages ?? []) {
+        if (typeof page?.title === "string" && typeof page?.extract === "string") {
+          extractByTitle.set(page.title, page.extract);
+        }
+      }
+      for (const index of thinIndexes) {
+        const source = sources[index];
+        const extract = extractByTitle.get(source.title)
+          ?? extractByTitle.get((sourcePageKeys[index] ?? "").replace(/_/g, " "));
+        const widened = typeof extract === "string" ? extract.replace(/\s+/g, " ").trim() : "";
+        if (widened.length > source.excerpt.length) {
+          sources[index] = {
+            ...source,
+            excerpt: widened.slice(0, WIKIPEDIA_EXTRACT_CHARS),
+            evidenceLevel: "extracted",
+          };
+        }
+      }
+    } catch {
+      // Enrichment is best-effort; the search snippets remain the evidence.
+    }
   }
   return { sources, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts };
 }

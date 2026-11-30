@@ -528,6 +528,78 @@ describe("searchWikipediaSources", () => {
     expect(bareCalls).toHaveLength(1);
   });
 
+  // DR-P17 round 3 (2026-11-30): the REST search excerpt is a
+  // ~160-char snippet window — too thin to carry the values a data /
+  // comparison question asks for, and the Tavily-only extract stage
+  // cannot widen it when Tavily is exhausted. The route now widens
+  // thin excerpts itself with one batched keyless extracts call.
+  it("widens a thin search snippet from the article extract (keyless enrichment)", async () => {
+    const lead = "大阪市は、大阪府の府庁所在地および政令指定都市である。人口は約275万人で、面積は225.31平方キロメートルである。";
+    const { fetchImpl, calls } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [{ key: "大阪市", title: "大阪市", excerpt: "大阪市は大阪府の府庁所在地である。人口の多い都市。" }],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({
+          html_url: "https://ja.wikipedia.org/wiki/大阪市",
+          latest: { timestamp: "2026-10-01T00:00:00Z" },
+        }),
+      },
+      {
+        match: "/w/api.php",
+        respond: () => ({ query: { pages: [{ title: "大阪市", extract: lead.repeat(12) }] } }),
+      },
+    ]);
+    const sources = await searchWikipediaSources("大阪市 人口", { fetchImpl });
+    expect(sources).toHaveLength(1);
+    expect(sources[0]?.excerpt).toContain("面積は225.31平方キロメートル");
+    expect(sources[0]?.excerpt.length).toBeGreaterThan(600);
+    expect(sources[0]?.evidenceLevel).toBe("extracted");
+    expect(calls.some((call) => call.url.includes("/w/api.php"))).toBe(true);
+  });
+
+  it("keeps the search snippet when the extracts call fails", async () => {
+    const { fetchImpl } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [{ key: "大阪市", title: "大阪市", excerpt: "大阪市は大阪府の府庁所在地である。人口の多い都市。" }],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+      // No /w/api.php route: routedFetch throws, enrichment must absorb it.
+    ]);
+    const sources = await searchWikipediaSources("大阪市 人口", { fetchImpl });
+    expect(sources).toHaveLength(1);
+    expect(sources[0]?.excerpt).toContain("府庁所在地である");
+    expect(sources[0]?.evidenceLevel).toBe("snippet");
+  });
+
+  it("does not call the extracts API when the snippet is already thick", async () => {
+    const thick = "光合成は植物が光エネルギーを使う反応である。".repeat(40);
+    const { fetchImpl, calls } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({ pages: [{ key: "光合成", title: "光合成", excerpt: thick }] }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+    ]);
+    const sources = await searchWikipediaSources("光合成 とは", { fetchImpl });
+    expect(sources).toHaveLength(1);
+    expect(calls.some((call) => call.url.includes("/w/api.php"))).toBe(false);
+    expect(sources[0]?.evidenceLevel).toBe("snippet");
+  });
+
   it("reports the screen drop with domain / tier tallies in the observed variant (案1)", async () => {
     const { fetchImpl } = routedFetch([
       {
