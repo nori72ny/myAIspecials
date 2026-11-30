@@ -14,7 +14,7 @@ import { buildOriginAgentWorkPlan, type OriginAgentWorkPlan } from "../lib/orche
 import { createOriginCapabilityGuide, isOriginCapabilityQuestion } from "../lib/orchestration/OriginCapabilityGuide.js";
 import { originAnswerQualityInstruction, resolveOriginAnswerQualityPolicy } from "../lib/orchestration/OriginAnswerQualityPolicy.js";
 import { applyOriginBusinessPlanningAuditGate } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
-import { logOriginBusinessPlanningPremiseRecordsShadow } from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
+import { applyOriginBusinessPlanningPremiseRecordsGate } from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
 import { logOriginNumericPresentationShadow } from "../lib/orchestration/OriginNumericPresentationCheck.js";
 import { logOriginNumericLedgerShadow } from "../lib/orchestration/OriginNumericLedgerCheck.js";
 import { logOriginPremiseExaminationShadow } from "../lib/orchestration/OriginPremiseExaminationCheck.js";
@@ -2723,16 +2723,23 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         now: new Date(now()),
         language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
       });
-      // Premise-records verification, wave 2 stage 0 (shadow): the
-      // records-based counterpart of the audit gate, sharing only this
-      // connection point. It observes the same pre-gate text the gate
-      // audited, logs counts and codes only, and never alters delivery
-      // in either audit mode.
-      logOriginBusinessPlanningPremiseRecordsShadow({
+      // Premise-records verification, wave 2 stage 2 (enforcement,
+      // K-05 rollout, owner-approved 2026-11-30): the records-based
+      // counterpart of the audit gate, sharing only this connection
+      // point. It runs on the audit-gated text, so in shadow mode
+      // (the default) the audit returns the text unchanged and the
+      // premise gate observes exactly what the old shadow hook saw;
+      // in enforce mode it returns the text to deliver — deterministically
+      // corrected premise-table figures plus a plain-language disclosure
+      // note for what could not be fixed — and the date gate below
+      // sees that text.
+      const premiseRecordsGate = applyOriginBusinessPlanningPremiseRecordsGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: urlGate.text,
+        answerText: auditGate.answerText,
         requestText: lastUserMessage,
+        env,
+        language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
       });
       // Numeric presentation rules (Phase 1, shadow): the three
       // deterministic presentation detectors (natural frequency,
@@ -2768,7 +2775,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // enforce mode the gate returns the re-verified corrected text.
       const dateGate = applyOriginDateWeekdayVerificationGate({
         requestId,
-        answerText: auditGate.answerText,
+        answerText: premiseRecordsGate.answerText,
         requestText: lastUserMessage,
         env,
         now: new Date(now()),
