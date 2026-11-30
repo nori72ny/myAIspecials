@@ -210,8 +210,8 @@ describe("executeOriginSearchGrounding", () => {
       { match: "wikipedia.org", respond: () => ({ html_url: "https://ja.wikipedia.org/wiki/x", latest: { timestamp: "2026-11-06T00:00:00.000Z" } }) },
     ]);
     const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl, counter }));
-    expect(calls.some((call) => call.url.includes("api.tavily.com"))).toBe(false);
-    expect(calls.some((call) => call.url.includes("wikipedia.org"))).toBe(true);
+    expect(calls.some((call) => new URL(call.url).hostname === "api.tavily.com")).toBe(false);
+    expect(calls.some((call) => new URL(call.url).hostname.endsWith(".wikipedia.org"))).toBe(true);
     expect(counter.usage("tavily", NOW)).toBe(800);
     expect(outcome.kind).toBe("unavailable");
     if (outcome.kind === "unavailable") expect(outcome.reason).toBe("no-sources");
