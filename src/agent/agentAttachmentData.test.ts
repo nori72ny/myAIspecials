@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
+  agentDataChunkLinePage,
   agentDataUsesFileNameKeys,
   applyAgentDataNumericCopy,
   buildAgentAttachmentDataView,
@@ -793,5 +794,50 @@ describe('budget preflight (adjudication 2026-11-29)', () => {
     };
     expect(splitAnalyzerChunkByRows(misaligned, 1)).toEqual([misaligned]);
     expect(planAnalyzerChunkPieces(misaligned, 4_800)).toEqual([misaligned]);
+  });
+});
+
+describe('page context (F11)', () => {
+  const pagedText = [
+    '=== Page 1 ===',
+    '',
+    '表紙の文。',
+    '',
+    '=== Page 2 ===',
+    '',
+    '二頁目の文。',
+    '',
+    '=== Page 3 ===',
+    '',
+    '三頁目の文。',
+  ].join('\n');
+
+  it('annotates chunks with the page in effect at their first line and resolves lines to pages', () => {
+    const view = buildAgentAttachmentDataView([{ name: 'paged.txt', text: pagedText }]);
+    expect(view.chunks.length).toBeGreaterThan(0);
+    const first = view.chunks[0]!;
+    expect(first.startPage).toBe(1);
+    // Line 0 is the Page 1 marker itself; the cover sentence is line 2.
+    expect(agentDataChunkLinePage(first, 0)).toBe(1);
+    expect(agentDataChunkLinePage(first, 2)).toBe(1);
+    // The marker line switches the page for itself and what follows.
+    const markerLine = first.text.split('\n').findIndex((line) => line.includes('=== Page 2 ==='));
+    if (markerLine >= 0) {
+      expect(agentDataChunkLinePage(first, markerLine)).toBe(2);
+      expect(agentDataChunkLinePage(first, markerLine + 2)).toBe(2);
+    }
+  });
+
+  it('carries the page across a chunk boundary through the annotation alone', () => {
+    const chunk: AgentDataChunk = { index: 3, fileName: 'paged.txt', text: '境界の次の文。', startPage: 7 };
+    expect(agentDataChunkLinePage(chunk, 0)).toBe(7);
+  });
+
+  it('leaves unpaged files unannotated and unresolvable', () => {
+    const view = buildAgentAttachmentDataView([{ name: 'plain.txt', text: 'ただの文。\n\n次の文。' }]);
+    for (const chunk of view.chunks) {
+      expect(chunk.startPage).toBeUndefined();
+      expect(agentDataChunkLinePage(chunk, 0)).toBeNull();
+    }
   });
 });

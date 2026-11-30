@@ -207,7 +207,78 @@ export type AgentDataChunk = {
    * nothing and keep their previous shape.
    */
   estimatedOutputTokens?: number;
+  /**
+   * Page context (F11, base-factor audit 2026-11-29): when the
+   * chunk's file carries `=== Page N ===` markers, the page in
+   * effect at this chunk's first line, annotated at view build
+   * from the file's own text. Locations resolved from the chunk
+   * (deterministic seeds) can then be stated as page numbers —
+   * the form audit goals require — instead of chunk/line
+   * positions. Absent when the file has no markers, and every
+   * consumer falls back to the previous location shape.
+   */
+  startPage?: number;
 };
+
+/** One `=== Page N ===` separator line of a paged text file. */
+export const AGENT_DATA_PAGE_MARKER_PATTERN = /^===\s*Page\s+(\d+)\s*===\s*$/;
+
+function agentDataPageMarkerValue(line: string): number | null {
+  const match = AGENT_DATA_PAGE_MARKER_PATTERN.exec(line.trim());
+  if (!match) return null;
+  const page = Number(match[1]);
+  return Number.isSafeInteger(page) && page > 0 ? page : null;
+}
+
+/**
+ * Annotate a file's chunks with the page in effect at each
+ * chunk's first line (F11). Chunks consume the file in order,
+ * so a moving cursor over the file text locates each chunk's
+ * first line; the page at that position is the last marker at
+ * or before it. Fail-soft throughout: a file without markers,
+ * or a chunk whose first line cannot be located, is left
+ * unannotated and keeps the previous behavior.
+ */
+function annotateAgentDataChunkStartPages(fileText: string, fileChunks: readonly AgentDataChunk[]): void {
+  if (!fileText.includes('=== Page')) return;
+  const lines = fileText.split('\n');
+  // Page in effect at the start of each file line.
+  const pageAtLine: number[] = new Array(lines.length);
+  let current: number | null = null;
+  lines.forEach((line, index) => {
+    const marker = agentDataPageMarkerValue(line);
+    if (marker !== null) current = marker;
+    pageAtLine[index] = current ?? 0;
+  });
+  let cursor = 0;
+  for (const chunk of fileChunks) {
+    const firstLine = chunk.text.split('\n').map((line) => line.trim()).find((line) => line.length > 0);
+    if (!firstLine) continue;
+    const found = lines.findIndex((line, index) => index >= cursor && line.trim() === firstLine);
+    if (found < 0) continue;
+    const page = pageAtLine[found];
+    if (page !== undefined && page > 0) chunk.startPage = page;
+    cursor = found;
+  }
+}
+
+/**
+ * The page a chunk-local line falls on (F11): the chunk's
+ * annotated start page, advanced by any marker lines inside
+ * the chunk up to and including the line itself. Null when no
+ * page can be determined (the file has no markers) — callers
+ * then keep their previous location shape.
+ */
+export function agentDataChunkLinePage(chunk: AgentDataChunk, lineIndex: number): number | null {
+  let page: number | null = chunk.startPage ?? null;
+  const lines = chunk.text.split('\n');
+  const last = Math.min(lineIndex, lines.length - 1);
+  for (let index = 0; index <= last; index += 1) {
+    const marker = agentDataPageMarkerValue(lines[index] ?? '');
+    if (marker !== null) page = marker;
+  }
+  return page;
+}
 
 export type AgentDataAggregate = { sum: number; count: number; mean: number };
 
@@ -656,6 +727,7 @@ export function buildAgentAttachmentDataView(files: readonly AgentAttachmentData
   }
 
   for (const file of files) {
+    const chunkCountBeforeFile = chunks.length;
     const table = parseTable(file.text);
     if (table) {
       const key = detectKeyColumn(table);
@@ -692,6 +764,9 @@ export function buildAgentAttachmentDataView(files: readonly AgentAttachmentData
       profiles.push({ name: file.name, kind: 'prose', charCount: file.text.length });
       chunks.push(...chunkProse(file.name, file.text, chunks.length));
     }
+    // F11: page context for this file's chunks, from the file's
+    // own `=== Page N ===` markers (no-op without markers).
+    annotateAgentDataChunkStartPages(file.text, chunks.slice(chunkCountBeforeFile));
   }
 
   const primaryName = profiles.find((profile) => profile.kind === 'table' && tables.get(profile.name)?.key)?.name

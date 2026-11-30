@@ -20,6 +20,7 @@ import {
   computeAgentDataValueMismatches,
   extractAgentDataValueSeeds,
   mergeAgentDataStructures,
+  normalizeAgentDataLocation,
   normalizeAgentDataValueText,
   parseAgentDataValues,
   parseChunkOutputDetailed,
@@ -4159,5 +4160,39 @@ describe('budget preflight and budget_truncated split re-execution (adjudication
     // Splitting is bounded: 30 → 15 → 8 → 4 rows at depth 3,
     // never an unbounded retry.
     expect(calls.length).toBeLessThanOrEqual(8);
+  });
+});
+
+describe('page locations (F11)', () => {
+  it('states a seed location as the page the line falls on', () => {
+    const text = ['前文の行', '=== Page 6 ===', '物美科技集团有限公司持有100%'].join('\n');
+    const paged = extractAgentDataValueSeeds({ index: 0, fileName: 'seller_report.txt', text, startPage: 5 });
+    const holding = paged.find((seed) => seed.attribute === '比率・持分');
+    expect(holding?.location).toBe('Page 6');
+    // Without any page context the previous shape is kept.
+    const unpaged = extractAgentDataValueSeeds({ index: 2, fileName: 'seller_report.txt', text: '物美科技集团有限公司持有100%' });
+    expect(unpaged.find((seed) => seed.attribute === '比率・持分')?.location).toBe('チャンク 3・行 1');
+  });
+
+  it('canonicalizes any stated page into exactly Page N and leaves other locations as written', () => {
+    expect(normalizeAgentDataLocation('Page 16')).toBe('Page 16');
+    expect(normalizeAgentDataLocation('page 16')).toBe('Page 16');
+    expect(normalizeAgentDataLocation('16ページ')).toBe('Page 16');
+    expect(normalizeAgentDataLocation('第16ページの表')).toBe('Page 16');
+    expect(normalizeAgentDataLocation('チャンク 3・行 5')).toBe('チャンク 3・行 5');
+    expect(normalizeAgentDataLocation('')).toBe('');
+  });
+
+  it('canonicalizes model-reported value and finding locations at parse time', () => {
+    const values = parseAgentDataValues([
+      { entity: '甲社', attribute: '比率・持分', value: '5%', file: 'seller_report.txt', location: 'page 16' },
+    ]);
+    expect(values[0]?.location).toBe('Page 16');
+    const view = buildAgentAttachmentDataView([{ name: 'seller_report.txt', text: '本文' }]);
+    const parsed = parseChunkOutputDetailed('findings', JSON.stringify({
+      findings: [{ claim: '食い違い', evidence: '引用', file: 'seller_report.txt', location: '16ページ', explanation: '説明' }],
+    }), view, { auditMode: true });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.output.findings[0]?.location).toBe('Page 16');
   });
 });
