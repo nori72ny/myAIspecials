@@ -155,4 +155,43 @@ describe("buildProposalDeckChatArtifact", () => {
       expect(outcome.violationCodes).toContain("PLACEHOLDER_REMAINING");
     }
   });
+
+  it("finish gate enforce: a doubled-politeness deck is not created", () => {
+    const doubled = VALID_SKELETON.replace(
+      "営業部の定型作業が商談時間を圧迫しています。",
+      "営業部の定型作業が商談時間を圧迫していますです。",
+    );
+    const enforced = buildProposalDeckChatArtifact(doubled, { finishGateMode: "enforce" });
+    expect(enforced.status).toBe("failed");
+    if (enforced.status === "failed") {
+      expect(enforced.failureCode).toBe("PROPOSAL_DECK_SELF_CHECK_FAILED");
+      expect(enforced.violationCodes).toContain("GRAMMAR_POLITENESS_DUPLICATION");
+    }
+    // Shadow (the default) still creates the file and only reports the code.
+    const shadowed = buildProposalDeckChatArtifact(doubled);
+    expect(shadowed.status).toBe("created");
+    if (shadowed.status === "created") {
+      expect(shadowed.finishGateViolationCodes).toContain("GRAMMAR_POLITENESS_DUPLICATION");
+    }
+  });
+
+  it("numeric grounding enforce: an ungrounded figure deck is not created", () => {
+    const enforced = buildProposalDeckChatArtifact(VALID_SKELETON, {
+      numericGroundingSourceTexts: ["営業部の定型作業を自動化する提案"],
+      numericGroundingMode: "enforce",
+    });
+    expect(enforced.status).toBe("failed");
+    if (enforced.status === "failed") {
+      expect(enforced.failureCode).toBe("PROPOSAL_DECK_SELF_CHECK_FAILED");
+      expect(enforced.violationCodes).toContain("NUMERIC_NOT_GROUNDED");
+    }
+    // Shadow (the default) still creates the file and only reports the codes.
+    const shadowed = buildProposalDeckChatArtifact(VALID_SKELETON, {
+      numericGroundingSourceTexts: ["営業部の定型作業を自動化する提案"],
+    });
+    expect(shadowed.status).toBe("created");
+    if (shadowed.status === "created") {
+      expect(shadowed.numericGroundingViolationCodes).toContain("NUMERIC_NOT_GROUNDED");
+    }
+  });
 });
