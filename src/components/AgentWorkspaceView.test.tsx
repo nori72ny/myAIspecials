@@ -272,6 +272,55 @@ describe('AgentWorkspaceView v3', () => {
     expect(screen.getByRole('button', { name: '計画をやめる' })).toBeTruthy();
   });
 
+  it('switches the plan heading badge from awaiting approval to running when execution starts (Q17-04)', async () => {
+    let resolveAdvance: ((response: unknown) => void) | undefined;
+    const advanceGate = new Promise<unknown>((resolve) => { resolveAdvance = resolve; });
+    let advanceCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      if (url === '/api/agent/v3/plan') return json(planResponse(), 201);
+      if (url.startsWith('/api/agent/v3/runs?')) return json({ ok: true, runs: [] });
+      if (url === '/api/agent/v3/approval') {
+        return json({ ok: true, protocolVersion: 3, runId: 'run-test-1', approvalToken: 'signed-approval-token', scope: 'exact-operation' }, 201);
+      }
+      if (url === '/api/agent/v3/runs') {
+        return json({ ok: true, protocolVersion: 3, runId: 'run-test-1', status: 'queued', run: { runId: 'run-test-1', status: 'queued' } }, 201);
+      }
+      if (url === '/api/agent/v3/runs/run-test-1/advance') {
+        advanceCalls += 1;
+        if (advanceCalls === 1) return advanceGate;
+        return json({ ok: true, protocolVersion: 3, runId: 'run-test-1', status: 'completed', artifact: '# 完成した文書', run: { runId: 'run-test-1', status: 'completed' } });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
+    fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
+    await screen.findByText('まだ実行していません · 承認待ち');
+
+    setSessionCredential('admin', 'owner-agent-key');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '承認して実行' })); });
+
+    // While the advance is in flight, the plan heading agrees with the
+    // status row: both say the work is running (two matching elements —
+    // the status row and the plan badge — are the point of the fix).
+    await waitFor(() => expect(screen.getAllByText('実行しています').length).toBeGreaterThanOrEqual(2));
+    expect(screen.queryByText('まだ実行していません · 承認待ち')).toBeNull();
+
+    await act(async () => {
+      resolveAdvance?.(json({ ok: true, protocolVersion: 3, runId: 'run-test-1', status: 'completed', artifact: '# 完成した文書', run: { runId: 'run-test-1', status: 'completed' } }));
+    });
+    await waitFor(() => expect(screen.getByRole('heading', { name: '完成した文書' })).toBeTruthy());
+    // On completion the plan is consumed and its section closes, so no
+    // badge of any kind remains next to the result.
+    expect(screen.queryByText('まだ実行していません · 承認待ち')).toBeNull();
+    expect(screen.queryByText('実行の流れ')).toBeNull();
+  });
+
   it('records and drives the run for the operator path with the Bearer binding (PR-D3)', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

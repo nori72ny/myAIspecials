@@ -132,7 +132,8 @@ export default function AgentLivePanel({ steps, runView, statusHint, catState }:
 
   // 枠（アドレスバー＋本文）に映す対象: 出典を持つ調査ステップを
   // 優先し（実行中→最新の完了分）、無ければ実行中／直近のファイル
-  // ステップの対象パスを出す。それ以外は枠自体を出さない。
+  // ステップの対象パスを出す。出典がまだ無い実行中の調査ステップ
+  // は、検索語だけの枠を出す（Q17-03）。それ以外は枠自体を出さない。
   const researchRows = rows.filter((row) => row.step.toolName === 'web_search_grounding'
     && (row.state?.liveDetail?.sources?.length ?? 0) > 0);
   const focusResearch = researchRows.find((row) => row.state?.status === 'running')
@@ -143,6 +144,15 @@ export default function AgentLivePanel({ steps, runView, statusHint, catState }:
     && typeof currentRow.step.params.path === 'string' && currentRow.step.params.path.length > 0
     ? currentRow
     : undefined;
+
+  // 実行中の調査ステップ（Q17-03）: 出典はまだ届いていないが、
+  // ステップ開始の書き込み（開始時刻＋検索語）があれば「何を
+  // 調べているか」を枠に出す。ページ名や URL は、取得できるまで
+  // 作らない（完了時に出典の枠へ差し替わる）。
+  const runningResearch = !focusResearch && runningRow?.step.toolName === 'web_search_grounding'
+    ? runningRow
+    : undefined;
+  const runningQuery = runningResearch?.state?.liveDetail?.query;
 
   const focusSources = focusResearch?.state?.liveDetail?.sources ?? [];
   const focusStepId = focusResearch?.state?.id ?? '';
@@ -196,6 +206,13 @@ export default function AgentLivePanel({ steps, runView, statusHint, catState }:
           </li>)}
         </ul>
       </div>}
+    </div>}
+
+    {runningResearch && runningQuery && <div className="mt-3 overflow-hidden rounded-xl border border-origin-border">
+      <div className="border-b border-origin-border bg-origin-surface-muted px-3 py-2">
+        <p className="text-[13px] text-origin-muted">「{runningQuery}」で調べています</p>
+      </div>
+      <p className="px-3 py-2 text-sm leading-6">ページを探しています。見つけたページはここに表示されます。</p>
     </div>}
 
     {focusFile && <div className="mt-3 rounded-xl border border-origin-border bg-origin-surface-muted px-3 py-2">
