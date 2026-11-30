@@ -96,7 +96,6 @@ function normalizeEmphasisOnLine(line: string): string {
     } else {
       result += normalizeSegment(before, state, prevChar);
     }
-    if (before) prevChar = before[before.length - 1];
     const ticks = tickMatch[0];
     result += ticks;
     prevChar = '`';
