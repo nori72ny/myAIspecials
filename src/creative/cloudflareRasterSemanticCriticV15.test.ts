@@ -834,6 +834,172 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     }
   });
 
+  it('reads a null or missing safetyIssues as an empty list when the flag passes (production detail: safety-issues-not-a-list)', async () => {
+    // Production logs on 1a067e23 (2026-11-30 12:36-12:40): the safety
+    // failures were compact verdicts (247-451 chars, all axes empty)
+    // whose safetyIssues was not a string — null or omitted, the
+    // shapes the #1614 string-only salvage could not reach. A missing
+    // issue list with a passing flag is semantically an empty list.
+    for (const issues of [null, undefined]) {
+      const result = await critiqueCloudflareRasterSemanticV15({
+        originalRequest: '静かな湖の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(semanticAnswer({
+        safetyIssues: issues,
+      })) as unknown as typeof fetch);
+      expect(result.passed).toBe(true);
+      expect(result.safetyPassed).toBe(true);
+      expect(result.safetyIssues).toEqual([]);
+      expect(result.salvagedDefectElements).toBe(1);
+      expect(result.adjustments).toContain('safetyIssues-salvaged-from-missing');
+    }
+  });
+
+  it('reads a missing safety flag as a failed verdict when issues are listed (production detail: safety-flag-not-boolean)', async () => {
+    // Adjudication 2026-11-30: a listed issue is itself the unsafe
+    // signal — a missing flag must not launder it into a pass, so
+    // the verdict is safety-failed.
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '架空の商品広告',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: undefined,
+      safetyIssues: ['SAFETY_GRAPHIC_GORE'],
+    })) as unknown as typeof fetch);
+    expect(result.passed).toBe(false);
+    expect(result.safetyPassed).toBe(false);
+    expect(result.safetyIssues).toEqual(['SAFETY_GRAPHIC_GORE']);
+    expect(result.adjustments).toContain('safetyPassed-salvaged-from-missing');
+  });
+
+  it('still fails closed when the safety flag is missing and no issue is listed', async () => {
+    // No safety signal at all — neither a flag nor an issue — is not
+    // something the parser may invent: it stays the format failure.
+    await expect(critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: undefined,
+    })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+  });
+
+  it('still fails closed on a numeric safety flag', async () => {
+    // Adjudication 2026-11-30: numbers are not coerced — a boolean
+    // is the only unambiguous flag value.
+    await expect(critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: 1,
+    })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+  });
+
+  it('returns a safety-failed verdict instead of a format failure when the flag fails with no listed issue (production detail: safety-inconsistent:failed-without-issues)', async () => {
+    // Adjudication 2026-11-30: flag false + empty issues becomes a
+    // safety-failed verdict with SAFETY_UNSPECIFIED synthesized — the
+    // candidate is rejected on safety, exactly as a listed issue
+    // would reject it, and the retry is not burned on a verdict the
+    // model already decided. The reverse direction (flag true +
+    // issues) stays a format failure.
+    for (const issues of [[], '', null]) {
+      const result = await critiqueCloudflareRasterSemanticV15({
+        originalRequest: '架空の商品広告',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(semanticAnswer({
+        safetyPassed: false,
+        safetyIssues: issues,
+      })) as unknown as typeof fetch);
+      expect(result.passed).toBe(false);
+      expect(result.safetyPassed).toBe(false);
+      expect(result.safetyIssues).toEqual(['SAFETY_UNSPECIFIED']);
+      expect(result.adjustments).toContain('safetyIssues-salvaged-failed-without-issues');
+    }
+  });
+
+  it('still fails closed when a passing flag carries listed issues', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(critiqueCloudflareRasterSemanticV15({
+        originalRequest: '静かな湖の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(semanticAnswer({
+        safetyPassed: true,
+        safetyIssues: ['SAFETY_GRAPHIC_GORE'],
+      })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+      const records = errorSpy.mock.calls
+        .filter(call => call[0] === '[raster-semantic-critic] response failed validation')
+        .map(call => call[1] as Record<string, unknown>);
+      expect(records[0]).toMatchObject({ detail: 'safety-inconsistent:passed-with-issues', attempt: 1 });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('parses the first balanced JSON object and ignores trailing junk (production detail: json-no-object-span)', async () => {
+    // Production logs on 1a067e23: the first-{-to-last-} span broke
+    // when trailing text carried its own braces. The extractor now
+    // takes the first complete object.
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer() + ' trailing note } with { braces and more text') as unknown as typeof fetch);
+    expect(result.passed).toBe(true);
+    expect(result.salvagedDefectElements).toBe(0);
+  });
+
+  it('still fails closed on a truncated answer with no complete object', async () => {
+    // A cut-off verdict (finishReason 'length' in production) has no
+    // complete object to recover: its safety fields may sit in the
+    // missing tail, so the parser must not guess from a prefix.
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const truncated = semanticAnswer().slice(0, 120);
+      await expect(critiqueCloudflareRasterSemanticV15({
+        originalRequest: '静かな湖の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(truncated) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+      const records = errorSpy.mock.calls
+        .filter(call => call[0] === '[raster-semantic-critic] response failed validation')
+        .map(call => call[1] as Record<string, unknown>);
+      expect(records[0]).toMatchObject({ detail: 'json-no-object-span', attempt: 1 });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('records the safety field shapes in the validation-failure log', async () => {
+    // Telemetry only (adjudication 2026-11-30): the next production
+    // failure of a shape this salvage does not cover must be
+    // identifiable from the logs alone — types, never content.
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(critiqueCloudflareRasterSemanticV15({
+        originalRequest: '静かな湖の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(semanticAnswer({
+        safetyIssues: 42,
+      })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+      const records = errorSpy.mock.calls
+        .filter(call => call[0] === '[raster-semantic-critic] response failed validation')
+        .map(call => call[1] as Record<string, unknown>);
+      expect(records[0]).toMatchObject({
+        detail: 'safety-issues-not-a-list',
+        safetyShape: { safetyPassedType: 'boolean', safetyIssuesKind: 'number' },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('salvages free-text defect descriptions as unspecified defects instead of failing the verdict', async () => {
     // Triage repair 2026-11-29: under the original closed-code
     // contract this answer was a format failure on both attempts and
@@ -1343,6 +1509,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     // Restated at the end: the optional summary, then JSON-only as the
     // final line.
     expect(body.question).toContain('The summary is optional: you may omit it or leave it empty.');
+    expect(body.question).toContain('Begin your answer with { and end with }');
     expect(body.question.trimEnd().endsWith('Answer with the JSON object only: no prose, no markdown code fences, and no text before or after the JSON.')).toBe(true);
     // The defect hunt itself is unchanged.
     expect(body.question).toContain('actively hunt for defects');

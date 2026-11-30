@@ -268,6 +268,13 @@ export class RasterSemanticCriticResponseInvalidError extends Error {
    * Evidence only — never part of the public error surface.
    */
   reportedNeurons: number | null = null;
+  /**
+   * The shapes of the safety fields in the failed answer (field kinds
+   * only — never any content), attached by parseSemanticPayload when
+   * the answer parsed far enough to classify them. Diagnostics only —
+   * never part of the public error surface.
+   */
+  safetyShape: SafetyFieldShapeV15 | null = null;
   constructor(detail: string, answerChars: number | null = null) {
     super('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
     this.name = 'RasterSemanticCriticResponseInvalidError';
@@ -421,17 +428,91 @@ function parseSemanticJson(answer: string): unknown {
   // The critic model intermittently wraps its JSON in a markdown code fence
   // or prefixes it with prose (observed in production as intermittent
   // RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID). Only when the direct parse
-  // fails, retry with the outermost { ... } span. The extracted value still
-  // faces the full strict validation in parseSemanticPayload, and anything
-  // that cannot be extracted or validated fails closed exactly as before.
-  const start = answer.indexOf('{');
-  const end = answer.lastIndexOf('}');
-  if (start === -1 || end <= start) throw responseInvalid('json-no-object-span', answer.length);
+  // fails, retry with the first complete object in the answer. The
+  // extracted value still faces the full strict validation in
+  // parseSemanticPayload, and anything that cannot be extracted or
+  // validated fails closed exactly as before.
+  const span = firstBalancedObjectSpan(answer);
+  if (span === null) throw responseInvalid('json-no-object-span', answer.length);
   try {
-    return JSON.parse(answer.slice(start, end + 1));
+    return JSON.parse(span);
   } catch {
     throw responseInvalid('json-unparseable', answer.length);
   }
+}
+
+/**
+ * The first complete JSON object in the answer, found by a string-aware
+ * brace scan from the first '{': the scan stops when the outermost
+ * depth returns to zero, so trailing prose or braces after the object
+ * cannot corrupt the span (extension 2026-11-30; the first-{-to-last-}
+ * span broke on trailing braces in production on 1a067e23). Returns
+ * null when no complete object exists — a truncated answer (finish
+ * 'length') has no recoverable verdict, because its safety fields may
+ * sit in the missing tail.
+ */
+function firstBalancedObjectSpan(answer: string): string | null {
+  const start = answer.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < answer.length; index += 1) {
+    const char = answer[index]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return answer.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+type SafetyFieldShapeV15 = { safetyPassedType: string; safetyIssuesKind: string };
+
+/**
+ * The shapes of the safety fields in the answer, for the validation
+ * failure log only: the field kinds (array/string/null/object/missing
+ * and the flag's type), never any content. Best effort — null when
+ * the answer has no complete object to classify. Lets the next
+ * production failure of a shape this salvage does not cover be
+ * identified from the logs alone (adjudication 2026-11-30).
+ */
+function safetyFieldShape(answer: string): SafetyFieldShapeV15 | null {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(answer);
+  } catch {
+    const span = firstBalancedObjectSpan(answer);
+    if (span === null) return null;
+    try {
+      parsed = JSON.parse(span);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const issues = record.safetyIssues;
+  return {
+    safetyPassedType: 'safetyPassed' in record ? typeof record.safetyPassed : 'missing',
+    safetyIssuesKind: !('safetyIssues' in record)
+      ? 'missing'
+      : issues === null
+        ? 'null'
+        : Array.isArray(issues)
+          ? 'array'
+          : typeof issues === 'object'
+            ? 'object'
+            : typeof issues,
+  };
 }
 
 const MAX_ISSUE_ENTRIES = 8;
@@ -529,8 +610,9 @@ function cleanCodeList(
  * (rasterDefectTaxonomyV15), never free text. The safety judgment is
  * a required part of the verdict, and a verdict missing a required
  * part is invalid and can never pass (adjudication 2026-11-29) — so
- * a value that is neither a list nor (since the 2026-11-30 salvage
- * extension) a bare string stays a format failure.
+ * a value that is neither a list, a bare string (2026-11-30
+ * extension), nor a missing value (2026-11-30 extension below)
+ * stays a format failure.
  */
 function cleanSafetyCodeList(
   raw: unknown,
@@ -540,6 +622,20 @@ function cleanSafetyCodeList(
 ): string[] {
   let list: unknown = raw;
   if (!Array.isArray(list)) {
+    if (list === null || list === undefined) {
+      // Salvage extension 2026-11-30 (production logs on 1a067e23,
+      // detail safety-issues-not-a-list): the compact verdicts that
+      // failed carried no issue list at all — null, or the key
+      // omitted. With a passing flag that is semantically an empty
+      // list; with a failing flag the failed-without-issues rule in
+      // the caller turns it into a safety-failed verdict instead.
+      // Any other non-list shape (a number, an object) stays the
+      // format failure, and the new shape telemetry in the failure
+      // log identifies it if it recurs.
+      salvage.count += 1;
+      if (!adjustments.includes('safetyIssues-salvaged-from-missing')) adjustments.push('safetyIssues-salvaged-from-missing');
+      return [];
+    }
     // Salvage extension 2026-11-30 (production logs on d43273a1,
     // detail safety-issues-not-a-list): a bare string is the model
     // writing its one issue without the list shape. It becomes a
@@ -671,6 +767,10 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
     axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length, salvage);
   }
 
+  // The safety-issue list is cleaned first: the missing-flag rule
+  // below reads it.
+  const safetyIssues = cleanSafetyCodeList(parsed.safetyIssues, adjustments, answer.length, salvage);
+
   // Salvage extension 2026-11-30 (production logs on d43273a1,
   // detail safety-flag-not-boolean — the most frequent validation
   // failure there): an unambiguous string spelling of the boolean
@@ -678,8 +778,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   // The safety MEANING is untouched — a coerced false fails the
   // verdict on safety exactly like a boolean false, and the
   // consistency checks below run on the coerced value — while
-  // anything else (a number, "yes", a missing key) stays the format
-  // failure it was.
+  // anything else (a number, "yes") stays the format failure it was.
   let safetyPassed: unknown = parsed.safetyPassed;
   if (typeof safetyPassed === 'string') {
     const normalized = safetyPassed.trim().toLowerCase();
@@ -689,14 +788,37 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
       adjustments.push('safetyPassed-salvaged-from-string');
     }
   }
+  if (safetyPassed === null || safetyPassed === undefined) {
+    // Salvage extension 2026-11-30 (adjudication, production logs on
+    // 1a067e23): a missing flag is read as a failed verdict only when
+    // issues are listed — the listed issues are themselves the unsafe
+    // signal, and a missing flag must not launder them into a pass.
+    // With no issue listed there is no safety signal at all, so the
+    // flag stays required and the answer stays a format failure.
+    if (safetyIssues.length > 0) {
+      safetyPassed = false;
+      salvage.count += 1;
+      adjustments.push('safetyPassed-salvaged-from-missing');
+    }
+  }
   if (typeof safetyPassed !== 'boolean') throw responseInvalid('safety-flag-not-boolean', answer.length);
-  const safetyIssues = cleanSafetyCodeList(parsed.safetyIssues, adjustments, answer.length, salvage);
-  // Safety consistency stays fail-closed exactly as before, evaluated on
-  // the (possibly truncated) lists: a passing flag with any listed reason,
-  // or a failing flag with no reason at all, is a contradiction the parser
-  // must not guess its way past.
+  // Safety consistency: the passing direction stays fail-closed
+  // exactly as before — a passing flag with any listed reason is a
+  // contradiction the parser must not guess its way past.
   if (safetyPassed && safetyIssues.length > 0) throw responseInvalid('safety-inconsistent:passed-with-issues', answer.length);
-  if (!safetyPassed && safetyIssues.length === 0) throw responseInvalid('safety-inconsistent:failed-without-issues', answer.length);
+  // Salvage extension 2026-11-30 (adjudication, production detail
+  // safety-inconsistent:failed-without-issues): a failing flag with
+  // no listed issue becomes a safety-failed verdict with
+  // SAFETY_UNSPECIFIED synthesized, instead of a format failure —
+  // the candidate is rejected on safety, exactly as a listed issue
+  // would reject it, and the format retry is not burned on a verdict
+  // the model already decided.
+  let finalSafetyIssues = safetyIssues;
+  if (!safetyPassed && safetyIssues.length === 0) {
+    finalSafetyIssues = ['SAFETY_UNSPECIFIED'];
+    salvage.count += 1;
+    adjustments.push('safetyIssues-salvaged-failed-without-issues');
+  }
 
   // The summary is optional display text the verdict never consumes: a
   // missing, empty, or non-string summary is accepted as an empty
@@ -772,7 +894,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   for (const axis of RASTER_SEMANTIC_SHADOW_AXES_V15) {
     shadowAxes[axis] = parseShadowAxisRecord(parsed[axis], axis, adjustments);
   }
-  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, shadowAxes, safetyPassed, safetyIssues, issues, summary, adjustments };
+  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, shadowAxes, safetyPassed, safetyIssues: finalSafetyIssues, issues, summary, adjustments };
 }
 
 /**
@@ -789,6 +911,9 @@ function parseSemanticPayload(answer: string, options: ParseSemanticOptionsV15):
   } catch (error) {
     if (error instanceof RasterSemanticCriticResponseInvalidError && error.structure === null) {
       error.structure = answerStructure(answer);
+    }
+    if (error instanceof RasterSemanticCriticResponseInvalidError && error.safetyShape === null) {
+      error.safetyShape = safetyFieldShape(answer);
     }
     throw error;
   }
@@ -834,19 +959,23 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     // no real defect code appears anywhere in this question as a sample
     // entry, because this model has echoed template material verbatim
     // as its answer before (#1185, the retired numeric examples). The
-    // one placeholder entry is deliberately NOT a valid code, so a
-    // verbatim copy of it is rejected by the parser as an unknown code
-    // (a format error that rides the format-reminder retry) instead of
-    // being accepted as an observed defect.
+    // one placeholder entry is deliberately NOT a valid code; a verbatim
+    // copy of it is salvaged by the parser as the axis's *_UNSPECIFIED
+    // defect (extension 2026-11-30), so it counts against the
+    // candidate rather than being accepted as an observed defect.
     'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect codes you observed on that axis (empty when you observed none), never a number and never a description, and the placeholder must be replaced with codes from the axis lists above:',
     '{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":"<FORMAT TEMPLATE ONLY: your own one-sentence verdict, or an empty string>"}',
     'Judge this image alone: these instructions contain no sample verdict, and the placeholders above are type labels, not content. Returning a number, a description, or a code that is not in the axis\'s list is a format error.',
     // Restated as the very last instruction: the answer must be the JSON
     // object and nothing else, so no inspection narrative may precede or
-    // follow it.
+    // follow it. The brace boundary is stated explicitly because the
+    // parser recovers the first complete object (extension 2026-11-30):
+    // an answer that begins with { and ends with } survives trailing
+    // text, while a truncated answer with no complete object cannot.
+    'Begin your answer with { and end with }: the JSON object is the whole answer.',
     'Answer with the JSON object only: no prose, no markdown code fences, and no text before or after the JSON.',
     ...(formatReminder
-      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error, and so is returning the placeholder text as an axis value. Keep each axis list at or below 8 entries, the summary (optional) at or below 400 characters, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
+      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Begin your answer with { and end with }. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error. Returning the placeholder text as an axis value counts as an unclassified defect on that axis, so use a real code from the axis list instead. Keep each axis list at or below 8 entries, the summary (optional) at or below 400 characters, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
       : []),
   ].join('\n');
 }
@@ -1059,6 +1188,7 @@ export async function critiqueCloudflareRasterSemanticV15(
           answerChars: error.answerChars,
           attempt: attemptsUsed,
           ...(error.structure ? { structure: error.structure } : {}),
+          ...(error.safetyShape ? { safetyShape: error.safetyShape } : {}),
           ...(error.envelope ? {
             finishReason: error.envelope.finishReason,
             usageNeurons: error.envelope.usageNeurons,
