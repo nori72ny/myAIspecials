@@ -351,6 +351,18 @@ describe("ungrounded current-assertion gate (S-PR-1)", () => {
       "the expected results must include the boundary cases the original handles",
       "Present anything you worked out by reading or tracing the code as a traced expectation",
       "never as a result you observed by running it",
+      // CB-8 (CB8_DESIGN_ADDENDUM_2026-11-28 section 1): the
+      // mandatory self-report (R-1 to R-6) a review/rewrite answer
+      // must close with when the replacement processes a set of
+      // input records.
+      "close the answer with a machine-readable self-report of what the replacement does to those records",
+      "a fenced block whose info string is `self-report`",
+      "the record counts before and after",
+      "each ID whose occurrence count differs",
+      "how many input records have no detail lines",
+      "the full ID lists the counts are taken from",
+      "Count every value from the traced behavior of the code you present, never from the behavior you intended",
+      "where it shows any difference from the original, fix the code rather than explaining the difference away",
     ]) expect(instruction).toContain(phrase);
   });
 });
@@ -429,6 +441,13 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
       "「このコードは実行して確認していません。」",
       "the smallest check the user can run",
       "Present traced results as traced expectations, never as observed outcomes",
+      // CB-8 (CB8_DESIGN_ADDENDUM_2026-11-28 section 1): the
+      // mandatory self-report (R-1 to R-6) for replacements that
+      // process a set of input records, in condensed form.
+      "close with a fenced `self-report` block holding one JSON object",
+      "\"zeroDetailInputCount\", \"zeroDetailAllRetained\", \"inputIds\", \"outputIds\"",
+      "counted from the traced behavior of the code presented, never from intent",
+      "Where it shows a difference from the original, fix the code; never claim the results are the same",
     ]) {
       expect(compact).toContain(phrase);
     }
@@ -1246,9 +1265,20 @@ describe("originGroqRouteSystemInstruction planning augmentation (round-2 adjudi
       // 4,493 input tokens - still about seventy-five percent of
       // the route's 6,000-token input budget. The addendum bound is
       // unchanged (measured maximum 2,390).
+      // CB-8 (CB8_DESIGN_ADDENDUM_2026-11-28 section 1) added the
+      // mandatory self-report rule (R-1 to R-6) to route 3 in
+      // condensed form. The base substitute measured 6,675
+      // characters after the change - inside the existing 6,700
+      // budget, and its shortest-question estimate measured 3,352
+      // against the unchanged 3,400 pin - so neither base pin
+      // moved. The combined maxima rose with the base: now
+      // combined 9,065 characters and an estimated 4,573 input
+      // tokens (BP-7) - still about seventy-six percent of the
+      // route's 6,000-token input budget. The addendum bound is
+      // unchanged (measured maximum 2,390).
       expect(augmented.length - base.length, brief.id).toBeLessThanOrEqual(2_400);
-      expect(augmented.length, brief.id).toBeLessThanOrEqual(8_950);
-      expect(estimateOriginGroqInputTokens([augmented, brief.prompt]), brief.id).toBeLessThanOrEqual(4_550);
+      expect(augmented.length, brief.id).toBeLessThanOrEqual(9_100);
+      expect(estimateOriginGroqInputTokens([augmented, brief.prompt]), brief.id).toBeLessThanOrEqual(4_650);
     }
   });
 });
@@ -1420,6 +1450,18 @@ describe("originCloudflareRouteSystemInstruction (route-2 compressed instruction
       "the expected results must include the boundary cases the original handles",
       "Present anything you worked out by reading or tracing the code as a traced expectation",
       "never as a result you observed by running it",
+      // CB-8 (CB8_DESIGN_ADDENDUM_2026-11-28 section 1): the
+      // mandatory self-report (R-1 to R-6) for replacements that
+      // process a set of input records, carried verbatim from the
+      // full base.
+      "close the answer with a machine-readable self-report of what the replacement does to those records",
+      "a fenced block whose info string is `self-report`",
+      "the record counts before and after",
+      "each ID whose occurrence count differs",
+      "how many input records have no detail lines",
+      "the full ID lists the counts are taken from",
+      "Count every value from the traced behavior of the code you present, never from the behavior you intended",
+      "where it shows any difference from the original, fix the code rather than explaining the difference away",
       "state that basis compactly when it helps the user inspect the reasoning",
       "never introduce case studies, competitive superiority, adoption results, benchmarks, customer outcomes, certifications",
       "do not turn a possible rule into a universal rule without verified jurisdiction/context",
