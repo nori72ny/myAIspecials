@@ -90,6 +90,11 @@ import {
 } from './cloudflareRasterFreeQuotaV15.js';
 import { enhanceRasterPromptV15 } from './rasterPromptEnhancementV15.js';
 import { verifyRasterTextDeterministicV15 } from './rasterTextVerificationV15.js';
+import {
+  runRasterDeterministicVisualChecksV15,
+  type RasterClockHandSpecV15,
+  type RasterRequestedPlainBandV15,
+} from './rasterDeterministicVisualChecksV15.js';
 
 export const CLOUDFLARE_RASTER_FREE_PROOF_DEFAULT_MODEL_V15 = '@cf/black-forest-labs/flux-2-klein-4b' as const;
 const MAX_CANDIDATES_V15 = 2;
@@ -271,6 +276,11 @@ export type CloudflareRasterFreeProofOptionsV15 = {
   planContext?: {
     exactText?: readonly string[];
     requiresDeterministicTypography?: boolean;
+    /** Plan typography zone and the request's own stated measurable
+     *  requirements, for the deterministic visual checks. */
+    typographyZone?: string;
+    requestedPlainBand?: RasterRequestedPlainBandV15 | null;
+    clockHandSpec?: RasterClockHandSpecV15 | null;
   };
 };
 
@@ -448,9 +458,25 @@ export async function generateCloudflareRasterImageFreeProofV15(
           ocrText: null,
         })
         : null;
+      // Deterministic visual checks (adjudication 2026-11-30): plain
+      // -band ratios and clock-hand angles are measured from the
+      // candidate's pixels, never judged by the critic model. The
+      // runner is inert unless the plan carries a measurable
+      // requirement, and reports 'unsupported' for formats the
+      // dependency-free decoder does not cover yet.
+      const visualChecks = runRasterDeterministicVisualChecksV15({
+        bytes: generated.bytes,
+        mimeType: generated.mimeType,
+        typographyZone: options.planContext?.typographyZone ?? null,
+        requiresDeterministicTypography: options.planContext?.requiresDeterministicTypography,
+        exactTextLines: planExactText.length,
+        requestedBand: options.planContext?.requestedPlainBand ?? null,
+        clockSpec: options.planContext?.clockHandSpec ?? null,
+      });
       const semantic = await critiqueCloudflareRasterSemanticV15({
         originalRequest: input.prompt,
         textVerification,
+        visualChecks,
         bytes: generated.bytes,
         mimeType: generated.mimeType,
       }, env, fetchImpl);

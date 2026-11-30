@@ -391,6 +391,9 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
           planContext: {
             exactText: plan.exactText,
             requiresDeterministicTypography: plan.requiresDeterministicTypography,
+            typographyZone: plan.typographyZone,
+            requestedPlainBand: plan.requestedPlainBand ?? null,
+            clockHandSpec: plan.clockHandSpec ?? null,
           },
         },
       );

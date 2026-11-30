@@ -7,10 +7,12 @@ import {
   isRasterSafetyCodeV15,
   rasterDefectCodesForAxisV15,
   rasterUnspecifiedDefectCodeV15,
+  rasterDefectDefByCodeV15,
   rasterDefectDefV15,
   rasterFatalGateEnabledV15,
 } from './rasterDefectTaxonomyV15.js';
 import type { RasterTextVerificationResultV15 } from './rasterTextVerificationV15.js';
+import type { RasterDeterministicVisualChecksV15 } from './rasterDeterministicVisualChecksV15.js';
 
 const API_ORIGIN = 'https://api.cloudflare.com';
 export const CLOUDFLARE_RASTER_SEMANTIC_MODEL_V15 = '@cf/moondream/moondream3.1-9B-A2B' as const;
@@ -78,6 +80,14 @@ export type RasterSemanticCriticInputV15 = {
    * merged into the textHandling axis on the server after parsing.
    */
   textVerification?: RasterTextVerificationResultV15 | null;
+  /**
+   * Deterministic visual measurements (rasterDeterministicVisualChecksV15),
+   * computed by the caller from the candidate's pixels: plain-band
+   * ratios and clock-hand angles. Its closed deterministic codes are
+   * merged into their taxonomy axes on the server after parsing; the
+   * model is never asked to judge a ratio or an angle.
+   */
+  visualChecks?: RasterDeterministicVisualChecksV15 | null;
   bytes: Buffer;
   mimeType: RasterImageResultV15['mimeType'];
 };
@@ -128,6 +138,9 @@ export type RasterSemanticCriticResultV15 = {
   /** The deterministic text verification the caller supplied, echoed
    *  for the calibration record; null when none was supplied. */
   textVerification: RasterTextVerificationResultV15 | null;
+  /** The deterministic visual checks the caller supplied, echoed for
+   *  the calibration record; null when none was supplied. */
+  visualChecks: RasterDeterministicVisualChecksV15 | null;
   /**
    * Shadow-axis records (see RASTER_SEMANTIC_SHADOW_AXES_V15):
    * defect lists the model returned for the calibration-only axes,
@@ -634,6 +647,7 @@ function parseShadowAxisRecord(
 type ParseSemanticOptionsV15 = {
   fatalGateEnabled: boolean;
   textVerification: RasterTextVerificationResultV15 | null;
+  visualChecks: RasterDeterministicVisualChecksV15 | null;
 };
 
 function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptionsV15): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; defectCodes: Record<RasterSemanticAxisV15, string[]>; fatalDefects: string[]; salvagedDefectElements: number; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
@@ -700,6 +714,20 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   // they count toward the axis exactly like model-reported codes.
   if (options.textVerification && options.textVerification.defectCodes.length) {
     axisCodes.textHandling = [...axisCodes.textHandling, ...options.textVerification.defectCodes];
+  }
+
+  // Merge the deterministic visual checks the same way: each code is
+  // routed to its taxonomy axis (deterministic entries only — a
+  // non-deterministic or unknown code here would be a caller bug and
+  // is ignored rather than miscounted), and counts toward the axis
+  // exactly like a model-reported code, fatal caps included.
+  if (options.visualChecks && options.visualChecks.defectCodes.length) {
+    for (const code of options.visualChecks.defectCodes) {
+      const entry = rasterDefectDefByCodeV15(code);
+      if (entry && entry.source === 'deterministic') {
+        axisCodes[entry.axis] = [...axisCodes[entry.axis], code];
+      }
+    }
   }
 
   // Derive the axis scores from the defect counts and flatten the
@@ -877,6 +905,7 @@ export async function critiqueCloudflareRasterSemanticV15(
   const parseOptions: ParseSemanticOptionsV15 = {
     fatalGateEnabled: rasterFatalGateEnabledV15(env),
     textVerification: input.textVerification ?? null,
+    visualChecks: input.visualChecks ?? null,
   };
 
   const runCriticOnce = async (question: string) => {
@@ -1167,6 +1196,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     fatalGateEnabled: parseOptions.fatalGateEnabled,
     salvagedDefectElements: parsed.salvagedDefectElements,
     textVerification: parseOptions.textVerification,
+    visualChecks: parseOptions.visualChecks,
     shadowAxes: parsed.shadowAxes,
     checks,
     issues: uniqueIssues,
