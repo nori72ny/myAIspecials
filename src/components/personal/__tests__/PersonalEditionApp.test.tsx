@@ -298,6 +298,13 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     const artifact = screen.getByRole('tab', { name: '成果物' });
     expect(tabs).toBeTruthy();
     expect(conversation.getAttribute('aria-selected')).toBe('true');
+    // The switch is a slim segmented pill in the approved chip spec
+    // (36px height, full radius, 13px text), not the original
+    // full-width 44px button bar (lane-6 fix, 2026-12-01, Q19-03).
+    expect(tabs.className).toContain('rounded-full');
+    expect(conversation.className).toContain('h-9');
+    expect(conversation.className).toContain('rounded-full');
+    expect(conversation.className).not.toContain('min-h-11');
 
     fireEvent.click(artifact);
     expect(artifact.getAttribute('aria-selected')).toBe('true');
