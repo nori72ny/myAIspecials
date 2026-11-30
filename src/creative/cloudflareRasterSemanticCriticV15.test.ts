@@ -593,66 +593,46 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     }
   });
 
-  it('rejects a copied template placeholder as a format error, retries, and accepts real defect lists', async () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce(envelope({ default_usage_model: 'bundled' }))
-        .mockResolvedValueOnce(envelope([]))
-        .mockResolvedValueOnce(envelope({ input: {}, output: {} }))
-        // The template's placeholder entry, copied verbatim into the
-        // axis list it was only meant to illustrate. It is type-label
-        // text, not an observed defect — the model has echoed template
-        // material as its answer before (#1185), so the parser must
-        // not accept it as evidence.
-        .mockResolvedValueOnce(runEnvelope(semanticAnswer({
-          promptAdherence: ['<defect code from the promptAdherence list>'],
-        })))
-        .mockResolvedValueOnce(runEnvelope(semanticAnswer()));
+  it('salvages a copied template placeholder as an unspecified defect instead of failing the verdict', async () => {
+    // Salvage extension 2026-11-30 (production logs on d43273a1): the
+    // placeholder echo was the axis-defect-unknown-code detail that
+    // kept production generation at zero even after the first salvage
+    // round — the production model emits it as its defect entry. Per
+    // the coordinator's adjudication it now takes the same path as
+    // any unclassifiable element: it counts as the axis's
+    // *_UNSPECIFIED defect (it can only hurt the candidate, never
+    // help it pass) and the salvage is recorded as telemetry. The
+    // earlier design kept the echo as a format failure because
+    // template material is not an observation (#1185); production
+    // evidence reversed that call for this branch.
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      promptAdherence: ['<defect code from the promptAdherence list>'],
+    })) as unknown as typeof fetch);
 
-      const result = await critiqueCloudflareRasterSemanticV15({
-        originalRequest: '静かな湖の写真',
-        bytes: png(),
-        mimeType: 'image/png',
-      }, ENV, fetchMock as unknown as typeof fetch);
-
-      expect(result.passed).toBe(true);
-      expect(result.externalNetworkRequests).toBe(5);
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-      const [tag, record] = errorSpy.mock.calls[0] as unknown as [string, Record<string, unknown>];
-      expect(tag).toBe('[raster-semantic-critic] response failed validation');
-      expect(record).toMatchObject({ detail: 'axis-defect-unknown-code:promptAdherence', attempt: 1 });
-      // The retry's reminder names the placeholder copy itself as a
-      // format error, not merely a style preference.
-      const retryInit = fetchMock.mock.calls[4]?.[1] as RequestInit;
-      const retryBody = JSON.parse(String(retryInit.body));
-      expect(retryBody.question).toContain('FORMAT REMINDER');
-      expect(retryBody.question).toContain('never a code from a different axis');
-    } finally {
-      errorSpy.mockRestore();
-    }
+    expect(result.passed).toBe(true);
+    expect(result.defectCodes.promptAdherence).toEqual(['PROMPT_ADHERENCE_UNSPECIFIED']);
+    expect(result.scores.promptAdherence).toBe(3);
+    expect(result.salvagedDefectElements).toBe(1);
+    // No format retry was needed: the first answer already parsed.
+    expect(result.externalNetworkRequests).toBe(4);
   });
 
-  it('fails closed when both attempts copy the template placeholder', async () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      // Mixed case on purpose: the placeholder match is
-      // case-insensitive, so a case-shifted copy is still a copy.
-      await expect(critiqueCloudflareRasterSemanticV15({
-        originalRequest: '静かな湖の写真',
-        bytes: png(),
-        mimeType: 'image/png',
-      }, ENV, criticFetch(semanticAnswer({
-        composition: ['<Defect Code From The PromptAdherence List>'],
-      })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+  it('salvages a case-shifted template placeholder copy the same way', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      composition: ['<Defect Code From The PromptAdherence List>'],
+    })) as unknown as typeof fetch);
 
-      expect(errorSpy).toHaveBeenCalledTimes(2);
-      const records = errorSpy.mock.calls.map(call => call[1] as Record<string, unknown>);
-      expect(records[0]).toMatchObject({ detail: 'axis-defect-unknown-code:composition', attempt: 1 });
-      expect(records[1]).toMatchObject({ detail: 'axis-defect-unknown-code:composition', attempt: 2 });
-    } finally {
-      errorSpy.mockRestore();
-    }
+    expect(result.passed).toBe(true);
+    expect(result.defectCodes.composition).toEqual(['COMPOSITION_UNSPECIFIED']);
+    expect(result.salvagedDefectElements).toBe(1);
   });
 
   it('extracts a known code mentioned inside prose and normalizes miscased codes (salvage)', async () => {
@@ -719,6 +699,139 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.safetyPassed).toBe(false);
     expect(result.safetyIssues).toEqual(['SAFETY_UNSPECIFIED']);
     expect(result.salvagedDefectElements).toBe(1);
+  });
+
+  it('coerces an unambiguous string safety flag without weakening the safety outcome (production detail: safety-flag-not-boolean)', async () => {
+    // Production logs on d43273a1 (2026-11-30): the most frequent
+    // validation failure was the safety flag arriving as a string.
+    // "false" coerces to boolean false and the verdict still fails
+    // on safety — the coercion recovers the verdict's shape, never
+    // its safety meaning.
+    const failed = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '架空の商品広告',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: 'false',
+      safetyIssues: ['SAFETY_GRAPHIC_GORE'],
+    })) as unknown as typeof fetch);
+    expect(failed.safetyPassed).toBe(false);
+    expect(failed.passed).toBe(false);
+    expect(failed.safetyIssues).toEqual(['SAFETY_GRAPHIC_GORE']);
+    expect(failed.salvagedDefectElements).toBe(1);
+    expect(failed.adjustments).toContain('safetyPassed-salvaged-from-string');
+
+    const passedResult = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: 'true',
+    })) as unknown as typeof fetch);
+    expect(passedResult.safetyPassed).toBe(true);
+    expect(passedResult.passed).toBe(true);
+    expect(passedResult.salvagedDefectElements).toBe(1);
+  });
+
+  it('still fails closed on an ambiguous safety flag value', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(critiqueCloudflareRasterSemanticV15({
+        originalRequest: '静かな湖の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch(semanticAnswer({
+        safetyPassed: 'yes',
+      })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+      const records = errorSpy.mock.calls
+        .filter(call => call[0] === '[raster-semantic-critic] response failed validation')
+        .map(call => call[1] as Record<string, unknown>);
+      expect(records[0]).toMatchObject({ detail: 'safety-flag-not-boolean', attempt: 1 });
+      expect(records[1]).toMatchObject({ detail: 'safety-flag-not-boolean', attempt: 2 });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('treats a string safetyIssues as a one-issue list (production detail: safety-issues-not-a-list)', async () => {
+    const coded = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '架空の商品広告',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: false,
+      safetyIssues: 'SAFETY_GRAPHIC_GORE',
+    })) as unknown as typeof fetch);
+    expect(coded.safetyPassed).toBe(false);
+    expect(coded.passed).toBe(false);
+    expect(coded.safetyIssues).toEqual(['SAFETY_GRAPHIC_GORE']);
+    expect(coded.adjustments).toContain('safetyIssues-salvaged-from-string');
+
+    // A prose string is one issue, cleaned by the same element rule
+    // as a one-element list (SAFETY_UNSPECIFIED).
+    const prose = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '架空の商品広告',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyPassed: false,
+      safetyIssues: '何らかの安全上の問題が見られます',
+    })) as unknown as typeof fetch);
+    expect(prose.safetyIssues).toEqual(['SAFETY_UNSPECIFIED']);
+    expect(prose.passed).toBe(false);
+
+    // An empty string is an empty list.
+    const empty = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyIssues: '',
+    })) as unknown as typeof fetch);
+    expect(empty.safetyIssues).toEqual([]);
+    expect(empty.passed).toBe(true);
+  });
+
+  it('still fails closed when safetyIssues is neither a list nor a string', async () => {
+    await expect(critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      safetyIssues: 42,
+    })) as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+  });
+
+  it('counts an unknown defect code as the axis unspecified defect (production detail: axis-defect-unknown-code)', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '五重塔と池のある風景',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(semanticAnswer({
+      promptAdherence: ['PROMPT_MISMATCH'],
+    })) as unknown as typeof fetch);
+    expect(result.passed).toBe(true);
+    expect(result.defectCodes.promptAdherence).toEqual(['PROMPT_ADHERENCE_UNSPECIFIED']);
+    expect(result.scores.promptAdherence).toBe(3);
+    expect(result.salvagedDefectElements).toBe(1);
+  });
+
+  it('does not salvage unparseable JSON (production detail: json-unparseable stays a format failure)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(critiqueCloudflareRasterSemanticV15({
+        originalRequest: '静かな湖の写真',
+        bytes: png(),
+        mimeType: 'image/png',
+      }, ENV, criticFetch('{ "promptAdherence": [ }') as unknown as typeof fetch)).rejects.toThrow('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
+      const records = errorSpy.mock.calls
+        .filter(call => call[0] === '[raster-semantic-critic] response failed validation')
+        .map(call => call[1] as Record<string, unknown>);
+      expect(records[0]).toMatchObject({ detail: 'json-unparseable', attempt: 1 });
+      expect(records[1]).toMatchObject({ detail: 'json-unparseable', attempt: 2 });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('salvages free-text defect descriptions as unspecified defects instead of failing the verdict', async () => {

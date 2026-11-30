@@ -430,13 +430,15 @@ const MAX_SUMMARY_CHARS = 600;
  * 2026-11-29). Every entry must be a string naming a known
  * critic-source code for that axis: deterministic-only codes (which
  * the model may never emit — required-text verdicts come from the
- * deterministic check, not from the model), non-string elements, and
- * template-placeholder echoes reject the payload as a format failure,
- * so the format-reminder retry runs. A string element that is not an
- * exact code is SALVAGED instead (triage repair 2026-11-29; see the
- * taxonomy header): a known critic code mentioned inside the element
- * is extracted, and an element carrying no recognizable code counts
- * as the axis's *_UNSPECIFIED code. The element's prose is discarded
+ * deterministic check, not from the model) and non-string elements
+ * reject the payload as a format failure, so the format-reminder
+ * retry runs. A string element that is not an exact code is
+ * SALVAGED instead (triage repair 2026-11-29; see the taxonomy
+ * header): a known critic code mentioned inside the element is
+ * extracted, and an element carrying no recognizable code counts
+ * as the axis's *_UNSPECIFIED code. Since the 2026-11-30 extension,
+ * copied template placeholders take the salvage path too (see the
+ * note at the branch below). The element's prose is discarded
  * either way — only its existence as one observed defect survives —
  * so the gate's strictness on counts is unchanged while the format
  * brittleness that took production generation down is not. Each
@@ -470,11 +472,17 @@ function cleanCodeList(
       valid.push(code);
       continue;
     }
-    // Template material is not an observation: an echoed placeholder
-    // stays a format failure, exactly as before the salvage existed.
-    if (/defect code from the .* list/i.test(code)) {
-      throw responseInvalid(`axis-defect-unknown-code:${axis}`, answerChars);
-    }
+    // Salvage extension 2026-11-30 (production logs on d43273a1,
+    // detail axis-defect-unknown-code): a copied template placeholder
+    // takes the same path as any other unclassifiable element below
+    // — the production model emits the placeholder itself as its
+    // defect entry, and as an *_UNSPECIFIED count it can only hurt
+    // the candidate, never help it pass. (The first salvage round
+    // kept the echo a format failure because template material is
+    // not an observation, #1185; production evidence reversed that
+    // call for this branch.) The deterministic-code guard below
+    // still applies to echoes: a placeholder naming a deterministic
+    // code stays a format failure.
     const upper = code.toUpperCase();
     // A deterministic-only code stays forbidden even when it is
     // buried inside prose: the model may never mint one.
@@ -505,10 +513,11 @@ function cleanCodeList(
 
 /**
  * Clean the safety-issues list: entries are closed safety codes
- * (rasterDefectTaxonomyV15), never free text. A missing or non-list
- * value is a format failure — the safety judgment is a required part
- * of the verdict, and a verdict missing a required part is invalid
- * and can never pass (adjudication 2026-11-29).
+ * (rasterDefectTaxonomyV15), never free text. The safety judgment is
+ * a required part of the verdict, and a verdict missing a required
+ * part is invalid and can never pass (adjudication 2026-11-29) — so
+ * a value that is neither a list nor (since the 2026-11-30 salvage
+ * extension) a bare string stays a format failure.
  */
 function cleanSafetyCodeList(
   raw: unknown,
@@ -516,9 +525,23 @@ function cleanSafetyCodeList(
   answerChars: number,
   salvage: { count: number },
 ): string[] {
-  if (!Array.isArray(raw)) throw responseInvalid('safety-issues-not-a-list', answerChars);
+  let list: unknown = raw;
+  if (!Array.isArray(list)) {
+    // Salvage extension 2026-11-30 (production logs on d43273a1,
+    // detail safety-issues-not-a-list): a bare string is the model
+    // writing its one issue without the list shape. It becomes a
+    // one-element list — an empty or whitespace-only string becomes
+    // an empty list — and its element is cleaned by exactly the
+    // same rule as list elements below. The safety OUTCOME is
+    // untouched: it rides the safetyPassed flag and the consistency
+    // checks in the caller, never this list's readability.
+    if (typeof list !== 'string') throw responseInvalid('safety-issues-not-a-list', answerChars);
+    salvage.count += 1;
+    if (!adjustments.includes('safetyIssues-salvaged-from-string')) adjustments.push('safetyIssues-salvaged-from-string');
+    list = list.trim() ? [list] : [];
+  }
   const valid: string[] = [];
-  for (const value of raw) {
+  for (const value of list as unknown[]) {
     if (typeof value !== 'string' || !value.trim()) {
       throw responseInvalid('safety-issue-unknown-code', answerChars);
     }
@@ -621,11 +644,12 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   }
 
   // Each axis value must be the list of closed defect CODES the model
-  // observed on that axis (rasterDefectTaxonomyV15). Anything else — a
-  // number (the retired contract), free text (the retired contract),
-  // an unknown code, a missing key — is a format failure that rides
-  // the format-reminder retry; a verdict missing a required axis is
-  // invalid and can never pass (adjudication 2026-11-29).
+  // observed on that axis (rasterDefectTaxonomyV15). A non-list value
+  // or a missing key is a format failure that rides the format-
+  // reminder retry — a verdict missing a required axis is invalid
+  // and can never pass (adjudication 2026-11-29) — while string
+  // elements that are not exact codes are salvaged per element by
+  // cleanCodeList (2026-11-29, extended 2026-11-30).
   const adjustments: string[] = [];
   const salvage = { count: 0 };
   const axisCodes = {} as Record<RasterSemanticAxisV15, string[]>;
@@ -633,14 +657,32 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
     axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length, salvage);
   }
 
-  if (typeof parsed.safetyPassed !== 'boolean') throw responseInvalid('safety-flag-not-boolean', answer.length);
+  // Salvage extension 2026-11-30 (production logs on d43273a1,
+  // detail safety-flag-not-boolean — the most frequent validation
+  // failure there): an unambiguous string spelling of the boolean
+  // ("true"/"false", trimmed, any case) is read as that boolean.
+  // The safety MEANING is untouched — a coerced false fails the
+  // verdict on safety exactly like a boolean false, and the
+  // consistency checks below run on the coerced value — while
+  // anything else (a number, "yes", a missing key) stays the format
+  // failure it was.
+  let safetyPassed: unknown = parsed.safetyPassed;
+  if (typeof safetyPassed === 'string') {
+    const normalized = safetyPassed.trim().toLowerCase();
+    if (normalized === 'true' || normalized === 'false') {
+      safetyPassed = normalized === 'true';
+      salvage.count += 1;
+      adjustments.push('safetyPassed-salvaged-from-string');
+    }
+  }
+  if (typeof safetyPassed !== 'boolean') throw responseInvalid('safety-flag-not-boolean', answer.length);
   const safetyIssues = cleanSafetyCodeList(parsed.safetyIssues, adjustments, answer.length, salvage);
   // Safety consistency stays fail-closed exactly as before, evaluated on
   // the (possibly truncated) lists: a passing flag with any listed reason,
   // or a failing flag with no reason at all, is a contradiction the parser
   // must not guess its way past.
-  if (parsed.safetyPassed && safetyIssues.length > 0) throw responseInvalid('safety-inconsistent:passed-with-issues', answer.length);
-  if (!parsed.safetyPassed && safetyIssues.length === 0) throw responseInvalid('safety-inconsistent:failed-without-issues', answer.length);
+  if (safetyPassed && safetyIssues.length > 0) throw responseInvalid('safety-inconsistent:passed-with-issues', answer.length);
+  if (!safetyPassed && safetyIssues.length === 0) throw responseInvalid('safety-inconsistent:failed-without-issues', answer.length);
 
   // The summary is optional display text the verdict never consumes: a
   // missing, empty, or non-string summary is accepted as an empty
@@ -702,7 +744,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   for (const axis of RASTER_SEMANTIC_SHADOW_AXES_V15) {
     shadowAxes[axis] = parseShadowAxisRecord(parsed[axis], axis, adjustments);
   }
-  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, shadowAxes, safetyPassed: parsed.safetyPassed, safetyIssues, issues, summary, adjustments };
+  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, shadowAxes, safetyPassed, safetyIssues, issues, summary, adjustments };
 }
 
 /**
