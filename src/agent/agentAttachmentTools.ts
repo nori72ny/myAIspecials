@@ -4,6 +4,7 @@ import {
   type AgentAttachmentStore,
 } from './agentAttachmentRecord.js';
 import {
+  agentDataChunkLinePage,
   agentDataUsesFileNameKeys,
   applyAgentDataNumericCopy,
   buildAgentAttachmentDataView,
@@ -729,7 +730,7 @@ export function parseAgentDataValues(raw: unknown): AgentDataValue[] {
       value,
       ...(normalizedValue ? { normalizedValue } : {}),
       file: trimmedAuditText(record.file, 200),
-      location: trimmedAuditText(record.location, 200),
+      location: normalizeAgentDataLocation(trimmedAuditText(record.location, 200)),
       ...(scope && AGENT_DATA_VALUE_SCOPES.includes(scope) ? { scope } : {}),
       ...(basis ? { basis } : {}),
     });
@@ -772,7 +773,7 @@ export function parseAgentDataStructure(raw: unknown): AgentDataStructure {
         short,
         full,
         file: trimmedAuditText(definition.file, 200),
-        location: trimmedAuditText(definition.location, 200),
+        location: normalizeAgentDataLocation(trimmedAuditText(definition.location, 200)),
       });
     }
   }
@@ -1232,7 +1233,30 @@ function seedChunkContext(lines: readonly string[]): AgentDataSeedContext {
 }
 
 function seedLocation(chunk: AgentDataChunk, lineIndex: number): string {
-  return `チャンク ${chunk.index + 1}・行 ${lineIndex + 1}`;
+  // F11 (base-factor audit 2026-11-29): when the chunk's file
+  // is paged, the seed's location is the page the line falls
+  // on — the form audit goals require (document name + page
+  // number, the file riding on the value itself). Unpaged
+  // files keep the chunk/line shape exactly as before.
+  const page = agentDataChunkLinePage(chunk, lineIndex);
+  return page !== null ? `Page ${page}` : `チャンク ${chunk.index + 1}・行 ${lineIndex + 1}`;
+}
+
+/**
+ * Canonical form of a stated location (F11): any location
+ * text that states a page — `Page 16`, `page 16`, `16ページ`,
+ * `第16ページ` — normalizes to exactly `Page 16`, so a bundle
+ * never mixes shapes for the same kind of position and the
+ * rendered citation is uniformly "file, Page N". A location
+ * that states no page is kept as written (it may be a
+ * chunk/line position, which only its source chunk could
+ * resolve).
+ */
+export function normalizeAgentDataLocation(location: string): string {
+  const trimmed = location.trim();
+  const stated = /(?:page|ページ)\s*(\d+)|(\d+)\s*ページ/i.exec(trimmed);
+  const page = stated ? Number(stated[1] ?? stated[2]) : NaN;
+  return Number.isSafeInteger(page) && page > 0 ? `Page ${page}` : trimmed;
 }
 
 /**
@@ -1614,7 +1638,7 @@ export function parseChunkOutputDetailed(
       }
       const evidenceB = typeof finding.evidenceB === 'string' ? finding.evidenceB.trim().slice(0, 200) : '';
       const fileB = typeof finding.fileB === 'string' ? finding.fileB.trim() : '';
-      const locationB = typeof finding.locationB === 'string' ? finding.locationB.trim() : '';
+      const locationB = typeof finding.locationB === 'string' ? normalizeAgentDataLocation(finding.locationB) : '';
       const type = typeof finding.type === 'string' && finding.type.trim()
         ? finding.type.trim().slice(0, 80)
         : undefined;
@@ -1623,7 +1647,7 @@ export function parseChunkOutputDetailed(
         claim: finding.claim.trim(),
         evidence: typeof finding.evidence === 'string' ? finding.evidence.trim().slice(0, 200) : '',
         file: typeof finding.file === 'string' ? finding.file.trim() : '',
-        location: typeof finding.location === 'string' ? finding.location.trim() : '',
+        location: typeof finding.location === 'string' ? normalizeAgentDataLocation(finding.location) : '',
         ...(explanation ? { explanation } : {}),
         ...(evidenceB ? { evidenceB } : {}),
         ...(fileB ? { fileB } : {}),
@@ -1878,11 +1902,11 @@ function parsePriorBundle(content: string, outputKind: AgentDataOutputKind, view
         claim: finding.claim,
         evidence: typeof finding.evidence === 'string' ? finding.evidence : '',
         file: typeof finding.file === 'string' ? finding.file : '',
-        location: typeof finding.location === 'string' ? finding.location : '',
+        location: typeof finding.location === 'string' ? normalizeAgentDataLocation(finding.location) : '',
         ...(typeof finding.explanation === 'string' && finding.explanation ? { explanation: finding.explanation } : {}),
         ...(typeof finding.evidenceB === 'string' && finding.evidenceB ? { evidenceB: finding.evidenceB } : {}),
         ...(typeof finding.fileB === 'string' && finding.fileB ? { fileB: finding.fileB } : {}),
-        ...(typeof finding.locationB === 'string' && finding.locationB ? { locationB: finding.locationB } : {}),
+        ...(typeof finding.locationB === 'string' && finding.locationB ? { locationB: normalizeAgentDataLocation(finding.locationB) } : {}),
         ...(type ? { type } : {}),
         ...(severity ? { severity } : {}),
         // The deterministic-pickup mark (案B) survives the chain
@@ -2885,11 +2909,11 @@ export function parseReconciliationOutput(
       claim,
       evidence,
       file: typeof item.file === 'string' ? item.file.trim() : '',
-      location: typeof item.location === 'string' ? item.location.trim() : '',
+      location: typeof item.location === 'string' ? normalizeAgentDataLocation(item.location) : '',
       explanation,
       evidenceB,
       fileB: typeof item.fileB === 'string' ? item.fileB.trim() : '',
-      locationB: typeof item.locationB === 'string' ? item.locationB.trim() : '',
+      locationB: typeof item.locationB === 'string' ? normalizeAgentDataLocation(item.locationB) : '',
       ...(type ? { type } : {}),
       ...(severity ? { severity } : {}),
     });
