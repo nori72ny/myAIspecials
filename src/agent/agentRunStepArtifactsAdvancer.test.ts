@@ -480,11 +480,13 @@ describe('advanceAgentRun with step-artifact persistence ON', () => {
     const seeded = await seedRun(store, clock, chainPlan);
 
     const first = await advanceAgentRun(deps, seeded, 'driver-claim-01', { budgetMs: 60_000, leaseSeconds: LEASE_SECONDS });
-    // The fenced progress write failed, so the advance reports busy:
-    // neither the step state nor the artifact was persisted.
+    // The fenced completion write failed, so the advance reports busy
+    // and no artifact was persisted. The step state carries only the
+    // step-start marker (Q17-03): the step was left `running`, never
+    // completed, and the next advance re-queues it (graphForRecord).
     expect(first.kind).toBe('busy');
     expect(await store.listStepArtifacts(RUN_ID)).toEqual([]);
-    expect((await store.get(RUN_ID, OWNER))?.stepsState[0]?.status).toBe('queued');
+    expect((await store.get(RUN_ID, OWNER))?.stepsState[0]?.status).toBe('running');
 
     const recovered = await store.recoverStale(RUN_ID);
     const second = await advanceAgentRun(deps, recovered!, 'driver-claim-02', { budgetMs: 60_000, leaseSeconds: LEASE_SECONDS });

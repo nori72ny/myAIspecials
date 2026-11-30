@@ -316,6 +316,23 @@ function phaseLabel(phase: Phase): string {
   return '新しい依頼を待っています';
 }
 
+/**
+ * 計画の見出しに出す状態文（Q17-04、週次品質検査 2026-11-30 の
+ * 公開後検査で実測）。計画の節は実行中も表示され続けるため、
+ * 見出しの文も段階に合わせる。以前は「まだ実行していません ·
+ * 承認待ち」が固定で、実行中に横の状態表示（実行しています）と
+ * 矛盾していた。承認待ちの文が正しいのは承認待ちの間だけ。
+ */
+function planStatusBadge(phase: Phase): { text: string; className: string } {
+  if (phase === 'executing' || phase === 'recorded') {
+    return { text: '実行しています', className: 'text-[13px] font-bold text-origin-success' };
+  }
+  if (phase === 'completed') return { text: '実行が終わりました', className: 'text-[13px] font-bold text-origin-muted' };
+  if (phase === 'failed') return { text: '実行が止まりました', className: 'text-[13px] font-bold text-origin-muted' };
+  if (phase === 'held') return { text: '実行は保留中です', className: 'text-[13px] font-bold text-origin-muted' };
+  return { text: 'まだ実行していません · 承認待ち', className: 'text-[13px] font-bold text-origin-warning' };
+}
+
 export default function AgentWorkspaceView({ onOpenSettings }: {
   /** 「これまでの作業」の権限なし表示からの「設定を開く」導線（Q6-05）。 */
   onOpenSettings?: (section?: 'coding' | 'admin') => void;
@@ -908,6 +925,7 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             : phase === 'executing'
               ? '実行中です。終わるまで新しい計画は作れません。'
               : '「任せたいこと」を書くと、このボタンを押せます。';
+  const planBadge = planStatusBadge(phase);
 
   return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label="エージェント">
     <div className="mx-auto grid w-full max-w-[var(--content-wide)] items-start gap-4 lg:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.35fr)]">
@@ -1020,7 +1038,7 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
         {plan && <section className="mt-4 rounded-xl border border-origin-border p-3" aria-label="実行計画">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-bold">実行の流れ</h2>
-            <span className="text-[13px] font-bold text-origin-warning">まだ実行していません · 承認待ち</span>
+            <span className={planBadge.className}>{planBadge.text}</span>
           </div>
           <ol className="mt-2 space-y-2 text-sm">{plan.plan.map((step, index) => <li key={step.id} className="flex gap-2">
             <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-origin-brand-soft text-[13px] font-bold text-origin-brand">{index + 1}</span>

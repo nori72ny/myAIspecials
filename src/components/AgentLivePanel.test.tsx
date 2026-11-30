@@ -105,6 +105,39 @@ describe('AgentLivePanel (PR-L2)', () => {
     expect(screen.getByText('対象のファイル')).toBeTruthy();
     expect(screen.getByText('artifacts/request-draft.md')).toBeTruthy();
   });
+
+  it('shows what a running research step is searching before any page arrives (Q17-03)', () => {
+    const weatherSteps = [{ toolName: 'web_search_grounding', params: { query: '東京の天気' } }];
+    const view: AgentRunView = {
+      runId: 'run-q17',
+      status: 'running',
+      goal: '東京の天気を調べて',
+      plan: weatherSteps,
+      stepsState: [{ id: 'task-1', status: 'running', attempts: 1, liveDetail: { startedAt: 5000, query: '東京の天気' } }],
+    };
+    render(<AgentLivePanel steps={weatherSteps} runView={view} statusHint="active" catState="working" />);
+    expect(screen.getByText('ウェブで調べています')).toBeTruthy();
+    expect(screen.getByText('「東京の天気」で調べています')).toBeTruthy();
+    expect(screen.getByText('ページを探しています。見つけたページはここに表示されます。')).toBeTruthy();
+    // No page is invented while the search is still running.
+    expect(screen.queryByRole('link', { name: '原文を開く' })).toBeNull();
+    expect(screen.queryByText('ほかに見たページ')).toBeNull();
+  });
+
+  it('shows no query frame for a running research step from an old record without a start detail (Q17-03)', () => {
+    const weatherSteps = [{ toolName: 'web_search_grounding', params: { query: '東京の天気' } }];
+    const view: AgentRunView = {
+      runId: 'run-q17-old',
+      status: 'running',
+      goal: '東京の天気を調べて',
+      plan: weatherSteps,
+      stepsState: [{ id: 'task-1', status: 'running', attempts: 1 }],
+    };
+    render(<AgentLivePanel steps={weatherSteps} runView={view} statusHint="active" catState="working" />);
+    expect(screen.getByText('ウェブで調べています')).toBeTruthy();
+    expect(screen.queryByText(/「東京の天気」で調べています/)).toBeNull();
+    expect(screen.queryByText(/ページを探しています/)).toBeNull();
+  });
 });
 
 describe('parseAgentResearchArtifact (PR-L2)', () => {

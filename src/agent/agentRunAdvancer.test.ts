@@ -14,7 +14,7 @@ import {
 } from './agentOrchestratorV3.js';
 import { InMemoryAgentRunStore } from './agentRunStoreMemory.fixture.js';
 import { InMemoryAgentRunWriteLockStore } from './agentRunWriteLockStoreMemory.fixture.js';
-import type { AgentRunRecord, AgentRunStore } from './agentRunRecord.js';
+import type { AgentRunRecord, AgentRunStepState, AgentRunStore } from './agentRunRecord.js';
 import type { ToolName, ToolParams, ToolResult } from './toolRegistry.js';
 
 const OWNER = createHash('sha256').update('advancer-test-owner').digest('hex');
@@ -494,6 +494,71 @@ describe('advanceAgentRun', () => {
     // artifact (evidence level, authority, freshness) never enters it.
     expect(JSON.stringify(detail)).not.toContain('evidenceLevel');
     expect(JSON.stringify(detail)).not.toContain('sourceAuthority');
+  });
+
+  it('persists the running step with its query before the tool executes, so a live view can show it mid-run (Q17-03)', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const artifact = JSON.stringify({
+      sources: [{ title: '気象庁 東京の天気', url: 'https://www.jma.go.jp/tokyo', domain: 'jma.go.jp', excerpt: '晴れ' }],
+    });
+    let duringExecution: AgentRunStepState | undefined;
+    const runTool = vi.fn(async (name: ToolName): Promise<ToolResult> => {
+      duringExecution = (await store.get(RUN_ID, OWNER))?.stepsState[0];
+      return { ok: true, tool: name, artifact, message: 'ok' };
+    });
+    const seeded = await seedRun(store, [{ toolName: 'web_search_grounding', params: { query: '東京の天気' } }]);
+
+    const outcome = await advanceAgentRun(
+      { runStore: store, consumptionStore, runTool, verifyArtifact: okVerifier },
+      seeded,
+      'driver-alpha-01',
+    );
+
+    expect(outcome.kind).toBe('completed');
+    // While the tool was running, the record already showed the step as
+    // running with the query it was searching — and nothing it could
+    // not know yet (no finish time, no sources).
+    expect(duringExecution?.status).toBe('running');
+    expect(duringExecution?.liveDetail?.query).toBe('東京の天気');
+    expect(typeof duringExecution?.liveDetail?.startedAt).toBe('number');
+    expect(duringExecution?.liveDetail?.finishedAt).toBeUndefined();
+    expect(duringExecution?.liveDetail?.sources).toBeUndefined();
+    // Completion replaces the start detail, keeping the same startedAt
+    // and adding the finish time and the sources actually returned.
+    const final = (await store.get(RUN_ID, OWNER))?.stepsState[0];
+    expect(final?.status).toBe('completed');
+    expect(final?.liveDetail?.startedAt).toBe(duringExecution?.liveDetail?.startedAt);
+    expect(typeof final?.liveDetail?.finishedAt).toBe('number');
+    expect(final?.liveDetail?.sources).toHaveLength(1);
+  });
+
+  it('does not execute the step when the step-start write loses the fence (Q17-03)', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const originalUpdateProgress = store.updateProgress.bind(store);
+    let stepStateWrites = 0;
+    store.updateProgress = async (...args: Parameters<typeof originalUpdateProgress>) => {
+      // Fail only the step-start write (the first patch carrying a
+      // stepsState); the earlier reservation write goes through.
+      if (typeof args[2] === 'object' && args[2] !== null && 'stepsState' in args[2]) {
+        stepStateWrites += 1;
+        if (stepStateWrites === 1) return false;
+      }
+      return originalUpdateProgress(...args);
+    };
+    const runTool = makeRunTool();
+    const seeded = await seedRun(store, [{ toolName: 'web_search_grounding', params: { query: '東京の天気' } }]);
+
+    const outcome = await advanceAgentRun(
+      { runStore: store, consumptionStore, runTool, verifyArtifact: okVerifier },
+      seeded,
+      'driver-alpha-01',
+    );
+
+    expect(outcome.kind).toBe('busy');
+    expect(runTool).not.toHaveBeenCalled();
+    expect((await store.get(RUN_ID, OWNER))?.stepsState[0]?.status).toBe('queued');
   });
 
   it('records timing-only live detail for a non-research step (PR-L1)', async () => {

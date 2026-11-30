@@ -910,6 +910,47 @@ export function valueTableFromAnalyzerArtifact(
   return { entryCount, groupCount, groups };
 }
 
+/**
+ * The query a research step actually runs with, extracted from its
+ * resolved params under the same rules the completion detail uses
+ * (trimmed, secret-screened, capped). Shared by the start detail
+ * below and the completion detail so the two can never disagree
+ * about what the step was searching for.
+ */
+function liveQueryFromParams(toolName: ToolName, params: ToolParams): string | undefined {
+  if (toolName !== 'web_search_grounding') return undefined;
+  const query = typeof params.query === 'string' ? params.query.trim() : '';
+  if (!query || containsLikelySecret(query)) return undefined;
+  return query.slice(0, MAX_AGENT_RUN_LIVE_QUERY_LENGTH);
+}
+
+/**
+ * The live detail as it stands when a step STARTS (Q17-03, weekly
+ * inspection follow-up 2026-11-30): until now a step's state was
+ * written only after it finished, so while a research step ran —
+ * the whole run, for a one-step plan — the record still showed it
+ * queued with no query and no sources, and the live view could
+ * only say "working on it". The start write carries what is
+ * already true at that moment: the start time and, for a research
+ * step, the query it is searching with. Pages are NOT predicted:
+ * the sources replace this detail when the step completes, with
+ * the same startedAt. Fail-soft like the completion builder.
+ */
+export function buildStepStartLiveDetail(input: {
+  toolName: ToolName;
+  params: ToolParams;
+  startedAt: number;
+}): AgentRunStepLiveDetail | undefined {
+  try {
+    const detail: AgentRunStepLiveDetail = { startedAt: input.startedAt };
+    const query = liveQueryFromParams(input.toolName, input.params);
+    if (query) detail.query = query;
+    return detail;
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildStepLiveDetail(input: {
   toolName: ToolName;
   params: ToolParams;
@@ -957,10 +998,8 @@ export function buildStepLiveDetail(input: {
       if (reconciliation) detail.reconciliation = reconciliation;
     }
     if (input.toolName === 'web_search_grounding') {
-      const query = typeof input.params.query === 'string' ? input.params.query.trim() : '';
-      if (query && !containsLikelySecret(query)) {
-        detail.query = query.slice(0, MAX_AGENT_RUN_LIVE_QUERY_LENGTH);
-      }
+      const query = liveQueryFromParams(input.toolName, input.params);
+      if (query) detail.query = query;
       const sources = liveSourcesFromArtifact(input.artifact);
       if (sources.length > 0) detail.sources = sources;
     }
@@ -1470,6 +1509,33 @@ export async function advanceAgentRun(
       const stepStateBeforeExecution = stepsState[index];
       const stepStartedAt = now();
       currentStepTiming = { index, startedAt: stepStartedAt };
+      // Step-start write (Q17-03): the step is marked running, with
+      // the start detail (start time + the research query when the
+      // step has one), BEFORE the tool executes — the same fenced
+      // progress channel as every other write. Until now the first
+      // write for a step was its completion, so a live view polling
+      // during execution saw a queued step with nothing to show.
+      // Losing the fence here is the same busy outcome as any other
+      // write point: another driver owns the run, so this advance
+      // must not execute the step either.
+      const startLiveDetail = buildStepStartLiveDetail({
+        toolName: step.toolName,
+        params: stepParams,
+        startedAt: stepStartedAt,
+      });
+      stepsState[index] = {
+        id: `task-${index + 1}`,
+        status: 'running',
+        attempts: stepStateBeforeExecution.attempts,
+        ...(stepStateBeforeExecution.rateLimitHolds
+          ? { rateLimitHolds: stepStateBeforeExecution.rateLimitHolds }
+          : {}),
+        ...(startLiveDetail ? { liveDetail: startLiveDetail } : {}),
+      };
+      if (!await runStore.updateProgress(record.runId, driverId, { stepsState })) {
+        await releaseWriteLock();
+        return { kind: 'busy', record: { ...record, stepsState, status: 'running' } };
+      }
       const execution = await executeNextTask(graph, async () => {
         if ('error' in resolved) return { ok: false, message: resolved.error };
         return runTool(step.toolName, stepParams);
