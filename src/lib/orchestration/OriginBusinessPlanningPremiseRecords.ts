@@ -618,6 +618,10 @@ export function checkOriginPremiseRecords(input: {
       violations.push({
         code: "RECORD_FORMULA_MISMATCH",
         detail: {
+          // The record name identifies the premise-table row to fix in
+          // enforce mode. It is never logged (logs carry codes and
+          // counts only, as in the shadow hook below).
+          record: record.name,
           computed: roundForDetail(evaluated.value),
           stated: roundForDetail(record.value),
           dimension: evaluated.dimension,
@@ -736,6 +740,285 @@ export function checkOriginPremiseRecords(input: {
 }
 
 // ---------------------------------------------------------------------------
+// Stage 2: enforcement (K-05 rollout, owner-approved 2026-11-30).
+// Selected by ORIGIN_BUSINESS_PLANNING_PREMISE_RECORDS_MODE
+// (default shadow). Mirrors the numeric audit gate's contract:
+// deterministic formula fixes verified by a re-check, and a
+// plain-language disclosure note for everything that cannot be
+// corrected safely. No model call, no invented content.
+// ---------------------------------------------------------------------------
+
+export type OriginBusinessPlanningPremiseRecordsMode = "shadow" | "enforce";
+
+export function resolveOriginBusinessPlanningPremiseRecordsMode(
+  env: NodeJS.ProcessEnv | undefined,
+): OriginBusinessPlanningPremiseRecordsMode {
+  return env?.ORIGIN_BUSINESS_PLANNING_PREMISE_RECORDS_MODE === "enforce" ? "enforce" : "shadow";
+}
+
+function premiseViolationKey(violation: OriginPremiseRecordsViolation): string {
+  return `${violation.code}|${JSON.stringify(violation.detail)}`;
+}
+
+/** Renders a normalised value back into a premise-table value cell's
+ * raw number, in the record's own unit (yen scale, ratio as a percent
+ * number, count/plain as-is). Null when the unit cannot be inverted. */
+function formatPremiseCellNumber(value: number, dimension: Dimension, unit: string): string | null {
+  let raw: number;
+  if (dimension === "yen") {
+    const scale = YEN_UNIT_VALUES[unit];
+    if (!scale) return null;
+    raw = value / scale;
+  } else if (dimension === "ratio") {
+    raw = value * 100;
+  } else {
+    raw = value;
+  }
+  if (!Number.isFinite(raw)) return null;
+  const rounded = Math.round(raw * 10000) / 10000;
+  return rounded.toLocaleString("ja-JP", { maximumFractionDigits: 4 });
+}
+
+function splitPipeRowCells(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("|")) return null;
+  const cells = trimmed.split("|").map((cell) => cell.trim());
+  if (cells.length > 0 && cells[0] === "") cells.shift();
+  if (cells.length > 0 && cells[cells.length - 1] === "") cells.pop();
+  return cells;
+}
+
+/** Locates the premise-table row for a record name: the line index and
+ * the value cell's column. Null unless exactly one row matches, so a
+ * duplicated or absent name is never rewritten on a guess. */
+function locatePremiseTableRow(
+  answerText: string,
+  recordName: string,
+): { lineIndex: number; valueColumn: number } | null {
+  const lines = answerText.split("\n");
+  let found: { lineIndex: number; valueColumn: number } | null = null;
+  let matches = 0;
+  let columns: PremiseRecordColumns | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const cells = splitPipeRowCells(lines[i]);
+    if (cells === null) {
+      columns = null;
+      continue;
+    }
+    const headerColumns = premiseRecordColumnsOf(cells);
+    if (headerColumns) {
+      columns = headerColumns;
+      continue;
+    }
+    if (!columns) continue;
+    if (cells.every((cell) => TABLE_SEPARATOR_CELL_RE.test(cell))) continue;
+    const name = normalizeText(cells[columns.name] ?? "").replace(/\*/g, "").trim();
+    if (name === recordName) {
+      matches += 1;
+      found = { lineIndex: i, valueColumn: columns.value };
+    }
+  }
+  return matches === 1 ? found : null;
+}
+
+interface PremiseFormulaFixCandidate {
+  lineIndex: number;
+  valueColumn: number;
+  replacement: string;
+  violationKey: string;
+}
+
+function findPremiseFormulaFixCandidates(
+  answerText: string,
+  result: OriginPremiseRecordsResult,
+): PremiseFormulaFixCandidate[] {
+  const records = parseOriginPremiseRecords(answerText);
+  const byName = new Map<string, OriginPremiseRecord>();
+  for (const record of records) {
+    if (!byName.has(record.name)) byName.set(record.name, record);
+  }
+  const candidates: PremiseFormulaFixCandidate[] = [];
+  for (const violation of result.violations) {
+    if (violation.code !== "RECORD_FORMULA_MISMATCH") continue;
+    const recordName = violation.detail.record;
+    const computed = violation.detail.computed;
+    if (typeof recordName !== "string" || typeof computed !== "number") continue;
+    const record = byName.get(recordName);
+    if (!record || record.value === null) continue;
+    const dimension = violation.detail.dimension;
+    if (dimension !== "yen" && dimension !== "ratio" && dimension !== "count" && dimension !== "plain") continue;
+    const replacement = formatPremiseCellNumber(computed, dimension, record.unit);
+    if (replacement === null) continue;
+    const located = locatePremiseTableRow(answerText, recordName);
+    if (!located) continue;
+    candidates.push({ ...located, replacement, violationKey: premiseViolationKey(violation) });
+  }
+  return candidates;
+}
+
+function applyPremiseFormulaFixCandidates(answerText: string, candidates: readonly PremiseFormulaFixCandidate[]): string {
+  const lines = answerText.split("\n");
+  for (const candidate of candidates) {
+    const cells = splitPipeRowCells(lines[candidate.lineIndex]);
+    if (cells === null) continue;
+    const cell = cells[candidate.valueColumn];
+    if (cell === undefined) continue;
+    // Replace only the leading number token, keeping any bold markers
+    // or trailing text in the cell.
+    const match = cell.match(/^(\s*\**\s*)([0-9][0-9,]*(?:\.[0-9]*)?)/);
+    if (!match) continue;
+    cells[candidate.valueColumn] = `${match[1]}${candidate.replacement}${cell.slice(match[0].length)}`;
+    lines[candidate.lineIndex] = `| ${cells.join(" | ")} |`;
+  }
+  return lines.join("\n");
+}
+
+function premiseFormulaFixesAreSafe(
+  before: readonly OriginPremiseRecordsViolation[],
+  candidates: readonly PremiseFormulaFixCandidate[],
+  after: readonly OriginPremiseRecordsViolation[],
+): boolean {
+  const afterKeys = new Set(after.map(premiseViolationKey));
+  const beforeKeys = new Set(before.map(premiseViolationKey));
+  // Every targeted violation must be gone, and nothing new may appear.
+  if (!candidates.every((candidate) => !afterKeys.has(candidate.violationKey))) return false;
+  return after.every((violation) => beforeKeys.has(premiseViolationKey(violation)));
+}
+
+const PREMISE_RECORDS_NOTE_SENTENCES: Record<
+  OriginPremiseRecordsViolationCode,
+  { ja: string; en: string }
+> = {
+  RECORD_FORMULA_MISMATCH: {
+    ja: "前提表の計算結果が、式から計算した値と一致しません。",
+    en: "A calculated figure in the premise table does not match its formula.",
+  },
+  RECORD_INPUT_FACT_MISMATCH: {
+    ja: "前提表の入力事実が、依頼文の数値と一致しません。",
+    en: "An input fact in the premise table does not match the figure in the request.",
+  },
+  RECORD_ESTIMATE_GOAL_MISMATCH: {
+    ja: "前提表の目標が、市場規模の見積もりを超えています。",
+    en: "A goal in the premise table exceeds the market-size estimate.",
+  },
+  RECORD_UNIT_PERIOD_MISMATCH: {
+    ja: "前提表の計算で、月次と年次（または税込と税抜）の単位が混ざっています。",
+    en: "The premise table's calculation mixes monthly and annual figures (or tax-included and tax-excluded figures).",
+  },
+};
+
+function buildPremiseRecordsDisclosureNote(
+  remaining: readonly OriginPremiseRecordsViolation[],
+  language: "ja" | "en",
+): { text: string; codes: readonly OriginPremiseRecordsViolationCode[] } | null {
+  const codes = [...new Set(remaining.map((violation) => violation.code))];
+  if (codes.length === 0) return null;
+  const header = language === "ja" ? "**自動チェックで気づいた点**" : "**Points found by an automatic check**";
+  const sentences = codes.map((code) => `- ${PREMISE_RECORDS_NOTE_SENTENCES[code][language]}`).join("\n");
+  return { text: `\n\n---\n\n${header}\n${sentences}`, codes };
+}
+
+export interface OriginBusinessPlanningPremiseRecordsGateOutcome {
+  mode: OriginBusinessPlanningPremiseRecordsMode;
+  /** The text to deliver: the original in shadow mode, the corrected
+   * and/or note-appended text in enforce mode. */
+  answerText: string;
+  result: OriginPremiseRecordsResult | null;
+  fixedCount: number;
+  notedCodes: readonly OriginPremiseRecordsViolationCode[];
+  remainingViolations: readonly OriginPremiseRecordsViolation[];
+}
+
+/**
+ * Router-facing gate for both modes. Shadow mode reproduces the
+ * stage-0 behaviour exactly (check + log, text untouched). Enforce
+ * mode applies the deterministic formula fixes that survive a full
+ * re-check and appends the disclosure note for the rest. The gate is
+ * isolated in a try/catch: any check failure delivers the original
+ * text, exactly as in shadow mode.
+ */
+export function applyOriginBusinessPlanningPremiseRecordsGate(input: {
+  requestId: string;
+  profile: OriginBusinessPlanningProfile | null;
+  answerText: string;
+  requestText?: string;
+  env?: NodeJS.ProcessEnv;
+  language?: "ja" | "en";
+  logger?: (message: string, fields: Record<string, unknown>) => void;
+}): OriginBusinessPlanningPremiseRecordsGateOutcome {
+  const mode = resolveOriginBusinessPlanningPremiseRecordsMode(input.env);
+  const unchanged: OriginBusinessPlanningPremiseRecordsGateOutcome = {
+    mode,
+    answerText: input.answerText,
+    result: null,
+    fixedCount: 0,
+    notedCodes: [],
+    remainingViolations: [],
+  };
+  if (!input.profile) return unchanged;
+  const logger = input.logger ?? ((message, fields) => console.info(message, fields));
+  try {
+    const result = checkOriginPremiseRecords({
+      answerText: input.answerText,
+      sourceTexts: input.requestText ? [input.requestText] : [],
+    });
+    if (mode === "shadow") {
+      logger("[origin-chat] business planning premise records (shadow)", {
+        requestId: input.requestId,
+        kind: input.profile.kind,
+        recordCount: result.checks.records,
+        violationCount: result.violations.length,
+        violationCodes: [...new Set(result.violations.map((violation) => violation.code))],
+        checks: result.checks,
+      });
+      return { ...unchanged, result, remainingViolations: result.violations };
+    }
+    let answerText = input.answerText;
+    let remaining: readonly OriginPremiseRecordsViolation[] = result.violations;
+    let fixedCount = 0;
+    const candidates = findPremiseFormulaFixCandidates(input.answerText, result);
+    if (candidates.length > 0) {
+      const fixedText = applyPremiseFormulaFixCandidates(input.answerText, candidates);
+      const after = checkOriginPremiseRecords({
+        answerText: fixedText,
+        sourceTexts: input.requestText ? [input.requestText] : [],
+      });
+      if (premiseFormulaFixesAreSafe(result.violations, candidates, after.violations)) {
+        answerText = fixedText;
+        remaining = after.violations;
+        fixedCount = candidates.length;
+      }
+    }
+    const note = buildPremiseRecordsDisclosureNote(remaining, input.language ?? "ja");
+    if (note) answerText += note.text;
+    logger("[origin-chat] business planning premise records (enforce)", {
+      requestId: input.requestId,
+      kind: input.profile.kind,
+      mode,
+      fixedCount,
+      notedCodes: note?.codes ?? [],
+      remainingViolationCount: remaining.length,
+      remainingViolationCodes: [...new Set(remaining.map((violation) => violation.code))],
+      checks: result.checks,
+    });
+    return {
+      mode,
+      answerText,
+      result,
+      fixedCount,
+      notedCodes: note?.codes ?? [],
+      remainingViolations: remaining,
+    };
+  } catch (error) {
+    logger("[origin-chat] business planning premise records (gate) failed", {
+      requestId: input.requestId,
+      auditError: error instanceof Error ? error.name : "UnknownError",
+    });
+    return unchanged;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Stage 0 (shadow) router hook. Invoked at the same connection point
 // as the numeric audit gate's shadow log; audits the finished answer
 // and records the outcome in the server log. The delivered answer is
@@ -751,27 +1034,7 @@ export function logOriginBusinessPlanningPremiseRecordsShadow(input: {
   requestText?: string;
   logger?: (message: string, fields: Record<string, unknown>) => void;
 }): OriginPremiseRecordsResult | null {
-  if (!input.profile) return null;
-  const logger = input.logger ?? ((message, fields) => console.info(message, fields));
-  try {
-    const result = checkOriginPremiseRecords({
-      answerText: input.answerText,
-      sourceTexts: input.requestText ? [input.requestText] : [],
-    });
-    logger("[origin-chat] business planning premise records (shadow)", {
-      requestId: input.requestId,
-      kind: input.profile.kind,
-      recordCount: result.checks.records,
-      violationCount: result.violations.length,
-      violationCodes: [...new Set(result.violations.map((violation) => violation.code))],
-      checks: result.checks,
-    });
-    return result;
-  } catch (error) {
-    logger("[origin-chat] business planning premise records (shadow) failed", {
-      requestId: input.requestId,
-      auditError: error instanceof Error ? error.name : "UnknownError",
-    });
-    return null;
-  }
+  // The gate in shadow mode (env unset) reproduces this hook exactly:
+  // same check, same log line, text untouched.
+  return applyOriginBusinessPlanningPremiseRecordsGate(input).result;
 }

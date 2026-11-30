@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyOriginBusinessPlanningPremiseRecordsGate,
   checkOriginPremiseRecords,
   logOriginBusinessPlanningPremiseRecordsShadow,
   parseOriginPremiseRecords,
+  resolveOriginBusinessPlanningPremiseRecordsMode,
   type OriginPremiseRecordsViolationCode,
 } from "./OriginBusinessPlanningPremiseRecords.js";
 import type { OriginBusinessPlanningProfile } from "./OriginBusinessPlanning.js";
@@ -344,5 +346,130 @@ describe("shadow hook", () => {
     });
     expect(result).toBeNull();
     expect(lines).toEqual([]);
+  });
+});
+
+describe("enforce gate (K-05 stage 2, owner-approved 2026-11-30)", () => {
+  const profile: OriginBusinessPlanningProfile = { kind: "campaign-plan", figures: {}, backcast: null };
+  const enforceEnv = { ORIGIN_BUSINESS_PLANNING_PREMISE_RECORDS_MODE: "enforce" } as NodeJS.ProcessEnv;
+
+  it("resolves the mode from the environment, defaulting to shadow", () => {
+    expect(resolveOriginBusinessPlanningPremiseRecordsMode({ ORIGIN_BUSINESS_PLANNING_PREMISE_RECORDS_MODE: "enforce" })).toBe("enforce");
+    expect(resolveOriginBusinessPlanningPremiseRecordsMode({})).toBe("shadow");
+    expect(resolveOriginBusinessPlanningPremiseRecordsMode(undefined)).toBe("shadow");
+    expect(resolveOriginBusinessPlanningPremiseRecordsMode({ ORIGIN_BUSINESS_PLANNING_PREMISE_RECORDS_MODE: "bogus" })).toBe("shadow");
+  });
+
+  it("leaves the text untouched in shadow mode", () => {
+    const answerText = [
+      HEADER,
+      "| 受注目標 | 10 | 件 | 2027年Q1 | 入力事実 | ユーザー指定 |",
+      "| 平均単価 | 800,000 | 円 | 2027年Q1 | 入力事実 | ユーザー指定 |",
+      "| 受注目標売上 | 7,000,000 | 円 | 2027年Q1 | 計算結果 | 受注目標 × 平均単価 |",
+    ].join("\n");
+    const outcome = applyOriginBusinessPlanningPremiseRecordsGate({
+      requestId: "req-shadow",
+      profile,
+      answerText,
+      requestText: "受注目標10件、平均単価800,000円の計画を立てて",
+    });
+    expect(outcome.mode).toBe("shadow");
+    expect(outcome.answerText).toBe(answerText);
+    expect(outcome.fixedCount).toBe(0);
+    expect(outcome.remainingViolations).toHaveLength(1);
+  });
+
+  it("corrects a formula cell deterministically and verifies it by re-check (yen)", () => {
+    const outcome = applyOriginBusinessPlanningPremiseRecordsGate({
+      requestId: "req-fix-yen",
+      profile,
+      answerText: [
+        HEADER,
+        "| 受注目標 | 10 | 件 | 2027年Q1 | 入力事実 | ユーザー指定 |",
+        "| 平均単価 | 800,000 | 円 | 2027年Q1 | 入力事実 | ユーザー指定 |",
+        "| 受注目標売上 | 7,000,000 | 円 | 2027年Q1 | 計算結果 | 受注目標 × 平均単価 |",
+      ].join("\n"),
+      requestText: "受注目標10件、平均単価800,000円の計画を立てて",
+      env: enforceEnv,
+      language: "ja",
+    });
+    expect(outcome.mode).toBe("enforce");
+    expect(outcome.fixedCount).toBe(1);
+    expect(outcome.remainingViolations).toEqual([]);
+    expect(outcome.notedCodes).toEqual([]);
+    // 10 × 800,000 = 8,000,000; the wrong 7,000,000 is gone, no note appended.
+    expect(outcome.answerText).toContain("| 受注目標売上 | 8,000,000 | 円 |");
+    expect(outcome.answerText).not.toContain("7,000,000");
+    expect(outcome.answerText).not.toContain("自動チェックで気づいた点");
+  });
+
+  it("corrects a ratio formula cell (the shadow-hook fixture's 167 vs 1,666.67)", () => {
+    const outcome = applyOriginBusinessPlanningPremiseRecordsGate({
+      requestId: "req-fix-ratio",
+      profile,
+      answerText: [
+        HEADER,
+        "| 商談数 | 500 | 件 | 2027年Q1 | 仮置き（仮定） | 目標設定 |",
+        "| SQL必要数 | 167 | 件 | 2027年Q1 | 計算結果 | 商談数 ÷ SQL→商談 コンバージョン率 |",
+        "| SQL→商談 コンバージョン率 | 30 | % | 2027年Q1 | 仮置き（仮定） | - |",
+      ].join("\n"),
+      requestText: "キャンペーン計画を作って",
+      env: enforceEnv,
+      language: "ja",
+    });
+    expect(outcome.fixedCount).toBe(1);
+    expect(outcome.remainingViolations).toEqual([]);
+    expect(outcome.answerText).toContain("1,666.6667");
+    expect(outcome.answerText).not.toContain("| SQL必要数 | 167 |");
+  });
+
+  it("appends the disclosure note for an input-fact mismatch it cannot fix", () => {
+    const outcome = applyOriginBusinessPlanningPremiseRecordsGate({
+      requestId: "req-note",
+      profile,
+      answerText: [HEADER, "| 月予算 | 100 | 万円 | 2026年11月 | 入力事実 | ユーザー情報 |"].join("\n"),
+      requestText: "カフェの販促案を考えて。予算は月10万円まで。",
+      env: enforceEnv,
+      language: "ja",
+    });
+    expect(outcome.fixedCount).toBe(0);
+    expect(outcome.remainingViolations).toHaveLength(1);
+    expect(outcome.notedCodes).toEqual(["RECORD_INPUT_FACT_MISMATCH"]);
+    expect(outcome.answerText).toContain("自動チェックで気づいた点");
+    expect(outcome.answerText).toContain("前提表の入力事実が、依頼文の数値と一致しません。");
+    // The wrong figure stays in the table; the note discloses it.
+    expect(outcome.answerText).toContain("| 月予算 | 100 | 万円 |");
+  });
+
+  it("fixes what it can and notes the rest in the same answer", () => {
+    const outcome = applyOriginBusinessPlanningPremiseRecordsGate({
+      requestId: "req-mixed",
+      profile,
+      answerText: [
+        HEADER,
+        "| 月予算 | 100 | 万円 | 2026年11月 | 入力事実 | ユーザー情報 |",
+        "| 受注目標 | 10 | 件 | 2027年Q1 | 入力事実 | ユーザー指定 |",
+        "| 平均単価 | 800,000 | 円 | 2027年Q1 | 入力事実 | ユーザー指定 |",
+        "| 受注目標売上 | 7,000,000 | 円 | 2027年Q1 | 計算結果 | 受注目標 × 平均単価 |",
+      ].join("\n"),
+      requestText: "カフェの販促案を考えて。予算は月10万円まで。受注目標10件、平均単価800,000円の計画を立てて",
+      env: enforceEnv,
+      language: "ja",
+    });
+    expect(outcome.fixedCount).toBe(1);
+    expect(outcome.answerText).toContain("| 受注目標売上 | 8,000,000 | 円 |");
+    expect(outcome.notedCodes).toEqual(["RECORD_INPUT_FACT_MISMATCH"]);
+    expect(outcome.answerText).toContain("自動チェックで気づいた点");
+  });
+
+  it("delivers the original text when there is no planning profile", () => {
+    const outcome = applyOriginBusinessPlanningPremiseRecordsGate({
+      requestId: "req-noprofile",
+      profile: null,
+      answerText: "plain answer",
+      env: enforceEnv,
+    });
+    expect(outcome.answerText).toBe("plain answer");
+    expect(outcome.result).toBeNull();
   });
 });
