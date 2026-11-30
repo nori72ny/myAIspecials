@@ -377,6 +377,15 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(indexCss).toContain('.origin-answer-table-fade');
   });
 
+  it('keeps the user bubble clearly distinct from the page background (P6, 2026-11-30)', () => {
+    // 週次品質検査 第2回 欠陥#7：吹き出しの色が地の色とほぼ同明度で
+    // 回答との区別が付かなかった。選択色トーン（--accent-soft と
+    // 同値）を正本とする。
+    expect(indexCss).toContain('--bubble-from: oklch(0.93 0.030 262);');
+    expect(indexCss).toContain('--bubble-from: oklch(0.30 0.07 265);');
+    expect(indexCss).not.toContain('--bubble-from: oklch(0.958 0.003 258);');
+  });
+
   it('applies the 2026-11-25 external-evaluation display fixes', () => {
     // Home group: the intro no longer flexes the group apart and
     // the composer keeps its bottom pin. Placement updated by the

@@ -231,3 +231,21 @@ describe('SettingsModalLegacy key sections (design batch 6)', () => {
     expect(screen.getByLabelText('管理者キー')).toBeTruthy();
   });
 });
+
+// --- Section contents (P2, 週次品質検査 第2回 欠陥#5、2026-11-30) -------------
+// 縦に長いモーダルで目的の節へ直接移動できる目次。
+
+describe('SettingsModalLegacy section contents', () => {
+  it('offers contents buttons that scroll to each section heading', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    await renderModal();
+    const nav = screen.getByRole('navigation', { name: '設定の目次' });
+    const codingButton = Array.from(nav.querySelectorAll('button')).find((button) => button.textContent === 'コード実行');
+    expect(codingButton).toBeTruthy();
+    fireEvent.click(codingButton!);
+    expect(scrollIntoView).toHaveBeenCalled();
+    const personalButton = Array.from(nav.querySelectorAll('button')).find((button) => button.textContent === 'あなたについて');
+    expect(personalButton).toBeTruthy();
+  });
+});

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyRound, User } from 'lucide-react';
 import { getTranslations, type OriginLanguage } from '../i18n';
+import InlineMarkdownText from './InlineMarkdownText';
 import { cn } from '../utils';
 import {
   isPasskeyConfigured,
@@ -36,6 +37,8 @@ import {
   type OriginProfileCategory,
   type OriginProfileItem,
   type OriginProposal,
+  type OriginStyleDimension,
+  type OriginStyleScope,
   type OriginStyleTrait,
   type PersonalMemoryUsage,
 } from '../services/activeContextGraph';
@@ -124,6 +127,11 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyMessage, setPasskeyMessage] = useState<string | null>(null);
   const [alterEgoDraft, setAlterEgoDraft] = useState<Record<AlterEgoFieldKey, AlterEgoField> | null>(null);
+  // 分身の項目欄の開閉（P2、2026-11-30）：未入力の項目欄が縦に
+  // 積み上がって場所を取るため、初期状態は「入力済みの項目が
+  // 1つでもあれば開く／全て空なら閉じる」。本人が切り替えたら
+  // その状態を優先する。
+  const [alterEgoFieldsOpenOverride, setAlterEgoFieldsOpenOverride] = useState<boolean | null>(null);
 
   const userId = (): string => {
     if (!userIdRef.current) userIdRef.current = resolveActiveContextUserId();
@@ -315,20 +323,25 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
   // definitive). The sendToModel toggle is the "do not use for answers"
   // switch, labelled exactly as on profile and memory items.
 
-  const saveStyleEdit = async (trait: OriginStyleTrait) => {
+  // 統合表示された特性グループ（同じ次元・同じ要約）では、編集は
+  // グループ全件に同じ要約を適用する（P2、2026-11-30）。1件の
+  // グループでは従来と同一の挙動。
+  const saveStyleEdit = async (traits: OriginStyleTrait[]) => {
     const text = editDraft.trim();
     if (!text) return;
     try {
-      const result = await upsertStyleTrait(userId(), {
-        ...trait,
-        customSummary: text,
-        ownerEdited: true,
-        status: 'established',
-        updatedAt: Date.now(),
-      });
-      if (!result.saved) {
-        setNotice({ kind: 'error', message: p.blockedSave });
-        return;
+      for (const trait of traits) {
+        const result = await upsertStyleTrait(userId(), {
+          ...trait,
+          customSummary: text,
+          ownerEdited: true,
+          status: 'established',
+          updatedAt: Date.now(),
+        });
+        if (!result.saved) {
+          setNotice({ kind: 'error', message: p.blockedSave });
+          return;
+        }
       }
       setEditingStyleId(null);
       setNotice({ kind: 'idle' });
@@ -397,6 +410,27 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
 
   const sortedStyleTraits = [...styleTraits].sort((a, b) => (a.status === b.status ? 0 : a.status === 'established' ? -1 : 1)
     || b.updatedAt - a.updatedAt);
+  // 話し方特性の表示統合（P2、週次品質検査 第2回 欠陥#5、2026-11-30）：
+  // 特性は次元×範囲（いつも／仕事／プライベート）で別々に記録される
+  // ため、平らに並べると同じ言い方の繰り返しや、範囲違いの言い方が
+  // 矛盾に見えた。表示では次元ごとにまとめ、同じ次元で要約が同一の
+  // 特性は1行に統合する（範囲は行の中に並べて示す）。記録そのもの
+  // （範囲ごとの蓄積・使い分け）は変えない。
+  const styleTraitGroups = (['politeness', 'conclusion-order', 'sentence-length', 'frequent-phrase'] as OriginStyleDimension[])
+    .map((dimension) => {
+      const dimensionTraits = sortedStyleTraits.filter((trait) => trait.dimension === dimension);
+      const groups: OriginStyleTrait[][] = [];
+      for (const trait of dimensionTraits) {
+        const summary = describeStyleTrait(trait, language);
+        const group = groups.find((candidate) => describeStyleTrait(candidate[0], language) === summary);
+        if (group) group.push(trait);
+        else groups.push([trait]);
+      }
+      const scopeRank = (scope: OriginStyleScope) => (scope === 'general' ? 0 : scope === 'work' ? 1 : 2);
+      for (const group of groups) group.sort((a, b) => scopeRank(a.scope) - scopeRank(b.scope));
+      return { dimension, groups };
+    })
+    .filter((entry) => entry.groups.length > 0);
   const activeMemory = memoryItems.filter((item) => item.status === 'active');
   const needsCheckGroups = MEMORY_KIND_ORDER
     .map((kind) => ({ kind, items: memoryItems.filter((item) => item.status === 'needs-check' && item.kind === kind) }))
@@ -458,7 +492,7 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
         </div>
       ) : (
         <>
-          <p className="text-sm leading-6">{item.text}</p>
+          <p className="text-sm leading-6"><InlineMarkdownText text={item.text} /></p>
           <p className="origin-muted text-[13px] leading-5">{originLabel(item)} ・ {renderSource(item)}</p>
           <div className="flex flex-wrap items-center gap-2">
             <span className="origin-muted text-[13px]">{p.sendToModel}</span>
@@ -480,7 +514,16 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
     </li>
   );
 
-  const renderStyleTrait = (trait: OriginStyleTrait) => (
+  // 統合表示の1行（同じ次元・同じ要約の特性グループ）。操作は
+  // グループ全件に効く：オン／オフと削除は全件へ、編集は全件に
+  // 同じ要約を書く。1件だけのグループでは従来の行と同一。
+  const renderStyleTrait = (traits: OriginStyleTrait[]) => {
+    const trait = traits[0];
+    const allSendToModel = traits.every((entry) => entry.sendToModel);
+    const evidenceTurns = traits.reduce((total, entry) => total + entry.evidenceTurns, 0);
+    const latestUpdatedAt = Math.max(...traits.map((entry) => entry.updatedAt));
+    const statusLabel = [...new Set(traits.map((entry) => (entry.status === 'established' ? p.styleEstablished : p.styleForming)))].join(' ・ ');
+    return (
     <li key={trait.id} data-testid={`style-trait-${trait.id}`} className="origin-surface-muted space-y-2 rounded-xl border p-3">
       {editingStyleId === trait.id ? (
         <div className="space-y-2">
@@ -492,7 +535,7 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
             className="w-full rounded-xl border bg-transparent px-3 py-2 text-sm leading-6"
           />
           <div className="flex gap-2">
-            <button type="button" onClick={(event) => { event.stopPropagation(); void saveStyleEdit(trait); }} className="origin-primary-button min-h-11 rounded-xl px-3 text-sm font-semibold">{p.saveEdit}</button>
+            <button type="button" onClick={(event) => { event.stopPropagation(); void saveStyleEdit(traits); }} className="origin-primary-button min-h-11 rounded-xl px-3 text-sm font-semibold">{p.saveEdit}</button>
             <button type="button" onClick={(event) => { event.stopPropagation(); setEditingStyleId(null); }} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{p.cancelEdit}</button>
           </div>
         </div>
@@ -500,24 +543,25 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
         <>
           <p className="text-sm leading-6">{describeStyleTrait(trait, language)}</p>
           <p className="origin-muted text-[13px] leading-5">
-            {p.styleScopes[trait.scope]} ・ {trait.status === 'established' ? p.styleEstablished : p.styleForming} ・ {p.styleEvidence(trait.evidenceTurns)} ・ {p.updatedOn(formatMonthDay(trait.updatedAt, language))}
-            {trait.ownerEdited ? ` ・ ${p.styleOwnerSet}` : ''}
+            {traits.map((entry) => p.styleScopes[entry.scope]).join(' ・ ')} ・ {statusLabel} ・ {p.styleEvidence(evidenceTurns)} ・ {p.updatedOn(formatMonthDay(latestUpdatedAt, language))}
+            {traits.some((entry) => entry.ownerEdited) ? ` ・ ${p.styleOwnerSet}` : ''}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <span className="origin-muted text-[13px]">{p.sendToModel}</span>
             <ToggleSwitch
-              checked={trait.sendToModel}
+              checked={allSendToModel}
               ariaLabel={`${p.sendToModel}: ${describeStyleTrait(trait, language)}`}
-              onChange={(next) => { void runMutation(async () => { await upsertStyleTrait(userId(), { ...trait, sendToModel: next }); }); }}
+              onChange={(next) => { void runMutation(async () => { for (const entry of traits) await upsertStyleTrait(userId(), { ...entry, sendToModel: next }); }); }}
             />
             <button type="button" onClick={(event) => { event.stopPropagation(); setEditingStyleId(trait.id); setEditDraft(describeStyleTrait(trait, language)); }} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{p.edit}</button>
-            <button type="button" onClick={(event) => { event.stopPropagation(); void runMutation(async () => { await deleteStyleTrait(userId(), trait.id); }); }} className="origin-danger-button min-h-11 rounded-xl border px-3 text-sm font-semibold">{p.delete}</button>
+            <button type="button" onClick={(event) => { event.stopPropagation(); void runMutation(async () => { for (const entry of traits) await deleteStyleTrait(userId(), entry.id); }); }} className="origin-danger-button min-h-11 rounded-xl border px-3 text-sm font-semibold">{p.delete}</button>
           </div>
-          {!trait.sendToModel && <p className="origin-muted text-[13px] leading-5">{p.deviceOnlyNote}</p>}
+          {!allSendToModel && <p className="origin-muted text-[13px] leading-5">{p.deviceOnlyNote}</p>}
         </>
       )}
     </li>
-  );
+    );
+  };
 
   const renderProposal = (proposal: OriginProposal) => {
     const memoryBasis = proposal.memoryItemIds
@@ -535,7 +579,7 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
             <ul className="space-y-1">
               {memoryBasis.map((item) => (
                 <li key={item.id} className="text-sm leading-6">
-                  {item.text}
+                  <InlineMarkdownText text={item.text} />
                   <span className="origin-muted text-[13px]">（{formatMonthDay(item.createdAt, language)}）</span>
                 </li>
               ))}
@@ -551,12 +595,12 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
             <ul className="space-y-1">
               {memoryBasis.map((item) => (
                 <li key={item.id} className="text-sm leading-6">
-                  <span className="origin-muted text-[13px]">{p.memoryKinds[item.kind]}：</span>{item.text}
+                  <span className="origin-muted text-[13px]">{p.memoryKinds[item.kind]}：</span><InlineMarkdownText text={item.text} />
                 </li>
               ))}
               {profileBasis.map((item) => (
                 <li key={item.id} className="text-sm leading-6">
-                  <span className="origin-muted text-[13px]">{p.profileCategories[item.category]}：</span>{item.text}
+                  <span className="origin-muted text-[13px]">{p.profileCategories[item.category]}：</span><InlineMarkdownText text={item.text} />
                 </li>
               ))}
             </ul>
@@ -643,7 +687,17 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
         )}
         {!enabled && <p className="origin-muted text-[13px] leading-5">{p.alterEgoNeedsPersonalization}</p>}
         <p className="origin-muted text-[13px] leading-5">{p.alterEgoFieldsIntro}</p>
-        {alterEgoDraft && ALTER_EGO_FIELD_KEYS.map((key) => (
+        {alterEgoDraft && (() => {
+          const filledCount = ALTER_EGO_FIELD_KEYS.filter((key) => alterEgoDraft[key].text.trim() !== '').length;
+          const fieldsOpen = alterEgoFieldsOpenOverride ?? filledCount > 0;
+          return (
+            <div className="flex items-center justify-between gap-2">
+              <span className="origin-muted text-[13px]">{p.alterEgoFieldsSummary(filledCount, ALTER_EGO_FIELD_KEYS.length)}</span>
+              <button type="button" aria-expanded={fieldsOpen} onClick={(event) => { event.stopPropagation(); setAlterEgoFieldsOpenOverride(!fieldsOpen); }} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{fieldsOpen ? p.alterEgoFieldsHide : p.alterEgoFieldsShow}</button>
+            </div>
+          );
+        })()}
+        {alterEgoDraft && (alterEgoFieldsOpenOverride ?? ALTER_EGO_FIELD_KEYS.some((key) => alterEgoDraft[key].text.trim() !== '')) && ALTER_EGO_FIELD_KEYS.map((key) => (
           <div key={key} className="origin-surface-muted space-y-2 rounded-xl border p-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold">{ALTER_EGO_FIELD_LABELS[language][key]}</span>
@@ -691,7 +745,7 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
                     </div>
                   ) : (
                     <>
-                      <p className="text-sm leading-6">{item.text}</p>
+                      <p className="text-sm leading-6"><InlineMarkdownText text={item.text} /></p>
                       <p className="origin-muted text-[13px] leading-5">{p.profileCategories[item.category]} ・ {p.updatedOn(formatMonthDay(item.updatedAt, language))}</p>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="origin-muted text-[13px]">{p.sendToModel}</span>
@@ -797,7 +851,7 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
             <ul className="space-y-2 pt-1">
               {historyItems.map((item) => (
                 <li key={item.id} data-testid={`memory-item-${item.id}`} className="origin-surface-muted space-y-1 rounded-xl border p-3">
-                  <p className="origin-muted text-sm leading-6">{item.text}</p>
+                  <p className="origin-muted text-sm leading-6"><InlineMarkdownText text={item.text} /></p>
                   <p className="origin-muted text-[13px] leading-5">{p.memoryKinds[item.kind]} ・ {originLabel(item)}</p>
                 </li>
               ))}
@@ -843,9 +897,16 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
         {sortedStyleTraits.length === 0
           ? <p className="origin-muted text-[13px] leading-5">{p.styleEmpty}</p>
           : (
-            <ul className="space-y-2">
-              {sortedStyleTraits.map((trait) => renderStyleTrait(trait))}
-            </ul>
+            <div className="space-y-4">
+              {styleTraitGroups.map(({ dimension, groups }) => (
+                <div key={dimension} className="space-y-2">
+                  <h5 className="text-[13px] font-bold">{p.styleDimensions[dimension]}</h5>
+                  <ul className="space-y-2">
+                    {groups.map((traits) => renderStyleTrait(traits))}
+                  </ul>
+                </div>
+              ))}
+            </div>
           )}
       </div>
     </section>

@@ -206,12 +206,19 @@ describe('Japanese line-breaking rules (P6) and the chat scroller anchor (P5)', 
   });
 
   it('keeps table cell tokens whole and lets the wrapper scroll horizontally', () => {
-    // 表は枠内で横スクロールする現行仕様を維持する。
+    // 表は枠内で横スクロールする現行仕様を維持する（狭い幅の受け皿）。
     expect(css).toContain('.origin-answer-table-scroll { max-width: 100%; overflow-x: auto;');
-    // セル内では一切折り返さない（nowrap）。keep-all だけでは
-    // 列幅の配分でセルが狭くなったときに語が割れる実測があった。
+    // 2026-11-30 改訂（週次品質検査 第2回 欠陥#1）：セルの全面
+    // nowrap は、文章セルのある表がデスクトップ幅でも回答幅に
+    // 収まらず右列が切れる原因だったため、文章は通常の折り返しに
+    // 戻した。語の保護は全面 nowrap から、時刻・数値の語だけを
+    // 包む .origin-answer-table-token（OriginAnswerMarkdown の
+    // protectCellTokens が付ける）へ移した。ブラウザ実測で、
+    // 広い表が回答幅に収まること・狭幅ではスクロールできること・
+    // 「12:00〜13:30」が両幅で割れないことを確認済み。
     const cellRules = css.match(/\.origin-answer-table-scroll td \{[^}]*\}/g) ?? [];
-    expect(cellRules.some((rule) => rule.includes('white-space: nowrap'))).toBe(true);
+    expect(cellRules.some((rule) => rule.includes('white-space: normal'))).toBe(true);
+    expect(css).toContain('.origin-answer-table-token { white-space: nowrap; }');
   });
 
   it('disables browser scroll anchoring on the chat scroller (P5)', () => {
@@ -296,5 +303,62 @@ describe('answer display adjustments (2026-11-26 batch 1)', () => {
     expect(screen.getByText('公表日：2026年10月31日')).toBeTruthy();
     // 日付は1件だけ（S2 には付けない）。
     expect(screen.getAllByText(/^公表日：/)).toHaveLength(1);
+  });
+
+  // 週次品質検査 第2回 欠陥#1（2026-11-30）：日本語の句読点に
+  // 隣接した太字が CommonMark の flanking 規則で描画漏れし、
+  // `**` が文字通り表示された。検査で実測された形を回帰固定する。
+  it('renders bold next to Japanese punctuation instead of leaking **', () => {
+    const { container } = render(<OriginAnswerMarkdown language="ja" content={[
+      '**子どもの興味を引く要素…**が大切です。',
+      '',
+      'あ**「体験」**を重視します。',
+      '',
+      '頻度は **月3回** です。',
+    ].join('\n')} />);
+    const strongs = Array.from(container.querySelectorAll('strong')).map((el) => el.textContent.replace(/\u200B/g, ''));
+    expect(strongs).toContain('子どもの興味を引く要素…');
+    expect(strongs).toContain('「体験」');
+    expect(strongs).toContain('月3回');
+    expect(container.textContent).not.toContain('**');
+  });
+
+  it('keeps ** literal inside code spans and fenced code', () => {
+    const { container } = render(<OriginAnswerMarkdown language="ja" content={'`**そのまま**` と書きます。\n\n```\n**フェンス内**\n```'} />);
+    expect(container.querySelector('code')?.textContent).toContain('**そのまま**');
+    expect(container.textContent).toContain('**フェンス内**');
+    expect(container.querySelector('strong')).toBeNull();
+  });
+
+  // 欠陥#1 の表：表＋太字を含む回答が、スクロール枠つきの表として
+  // 描かれ、セル内の太字と時刻の語の保護が効くことを固定する。
+  // P6 (週次品質検査 第2回 欠陥#7、2026-11-30): 企画系の質問に
+  // 「実務向けに詳しく」は合わないため出さない。仕事の質問では
+  // 従来どおり出す。
+  it('hides the practical-depth refinement for planning-like questions', () => {
+    const onRefine = vi.fn();
+    const { unmount } = render(<OriginAnswerMarkdown language="ja" content="回答本文" onRefine={onRefine} questionText="子ども向けイベントを企画したい。アイデアをください" />);
+    expect(screen.queryByRole('button', { name: '実務向けに詳しく' })).toBeNull();
+    expect(screen.getByRole('button', { name: '具体例を足す' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '実行プランにする' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '要点だけ' })).toBeTruthy();
+    unmount();
+    render(<OriginAnswerMarkdown language="ja" content="回答本文" onRefine={onRefine} questionText="営業資料の構成を実務レベルでレビューして" />);
+    expect(screen.getByRole('button', { name: '実務向けに詳しく' })).toBeTruthy();
+  });
+
+  // （幅に収まる／狭幅でスクロールできることは CSS の実測で確認済み。
+  // ここでは描画構造を固定する。）
+  it('renders a table with bold cells inside the scroll frame and protects time tokens', () => {
+    const { container } = render(<OriginAnswerMarkdown language="ja" content={[
+      '| 時間 | 内容 |',
+      '| --- | --- |',
+      '| 12:00〜13:30 | **月3回** 開催します |',
+    ].join('\n')} />);
+    expect(screen.getByRole('region', { name: '横にスクロールできる回答表' })).toBeTruthy();
+    expect(container.querySelector('strong')?.textContent).toContain('月3回');
+    const token = container.querySelector('.origin-answer-table-token');
+    expect(token?.textContent).toBe('12:00〜13:30');
+    expect(container.textContent).not.toContain('**');
   });
 });

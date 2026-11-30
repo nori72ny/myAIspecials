@@ -400,6 +400,23 @@ describe('PersonalizationSettings memory block', () => {
     expect(screen.getByText('まだ覚えていることはありません。')).toBeTruthy();
   });
 
+  // 週次品質検査 第2回 欠陥#1（2026-11-30）：記憶項目の本文に
+  // 含まれる `**` が文字通り表示されていた。表示では太字にし、
+  // 記号を露出させない（保存される原文と編集欄は従来どおり）。
+  it('renders ** in a memory item as bold instead of leaking the markers', async () => {
+    const { graph, PersonalizationSettings } = await loadModules();
+    const userId = graph.resolveActiveContextUserId();
+    await graph.upsertMemoryItem(userId, memoryItem({
+      id: 'memory-bold', text: '※各ウェビナーは **月3回** まで参加できます',
+    }));
+
+    renderSection(PersonalizationSettings);
+    const row = await screen.findByTestId('memory-item-memory-bold');
+    const strong = row.querySelector('p strong');
+    expect(strong?.textContent).toBe('月3回');
+    expect(row.querySelector('p')?.textContent).not.toContain('**');
+  });
+
   it('resolves needs-check items by choosing one, and can delete both', async () => {
     const { graph, PersonalizationSettings } = await loadModules();
     const userId = graph.resolveActiveContextUserId();
@@ -726,6 +743,48 @@ describe('PersonalizationSettings style traits', () => {
       expect(traits.map((trait) => trait.id)).toEqual(['style:phrase:general:ですね']);
     });
   });
+
+  // P2 (週次品質検査 第2回 欠陥#5、2026-11-30): 同じ言い方が範囲
+  // 違いで3行並ぶ「重複」と、範囲違いの文の長さが「矛盾」に見える
+  // 問題への表示統合。次元見出しの下にまとめ、要約が同一の特性は
+  // 1行に統合して範囲を並べる。
+  it('groups traits by dimension and merges identical summaries across scopes', async () => {
+    const { graph, PersonalizationSettings } = await loadModules();
+    const userId = graph.resolveActiveContextUserId();
+    await graph.upsertStyleTrait(userId, styleTrait());
+    await graph.upsertStyleTrait(userId, styleTrait({ id: 'style:politeness:work', scope: 'work' }));
+    await graph.upsertStyleTrait(userId, styleTrait({ id: 'style:politeness:private', scope: 'private' }));
+    await graph.upsertStyleTrait(userId, styleTrait({
+      id: 'style:length:work', dimension: 'sentence-length', scope: 'work', value: 'short', stats: { short: 9, medium: 1, long: 0 },
+    }));
+    await graph.upsertStyleTrait(userId, styleTrait({
+      id: 'style:length:private', dimension: 'sentence-length', scope: 'private', value: 'medium', stats: { short: 1, medium: 9, long: 0 },
+    }));
+
+    renderSection(PersonalizationSettings);
+    await screen.findByText('話し方・答え方の特徴');
+    // Dimension headings organize the list.
+    expect(screen.getByText('言い方')).toBeTruthy();
+    expect(screen.getByText('一文の長さ')).toBeTruthy();
+    // The identical politeness summary renders once, with all scopes.
+    expect(screen.getAllByText('丁寧な言い方（です・ます調）が中心')).toHaveLength(1);
+    const politenessRow = screen.getByTestId('style-trait-style:politeness:general');
+    expect(politenessRow.textContent).toContain('いつも');
+    expect(politenessRow.textContent).toContain('仕事のとき');
+    expect(politenessRow.textContent).toContain('プライベートのとき');
+    // Different summaries stay separate rows, each labelled by scope.
+    expect(screen.getByTestId('style-trait-style:length:work').textContent).toContain('一文は短め');
+    expect(screen.getByTestId('style-trait-style:length:work').textContent).toContain('仕事のとき');
+    expect(screen.getByTestId('style-trait-style:length:private').textContent).toContain('一文の長さはふつう');
+    expect(screen.getByTestId('style-trait-style:length:private').textContent).toContain('プライベートのとき');
+
+    // The merged row's toggle applies to every trait in the group.
+    fireEvent.click(within(politenessRow).getByRole('switch', { name: /チャットのAIに渡す/ }));
+    await waitFor(async () => {
+      const traits = await graph.listStyleTraits(userId);
+      expect(traits.filter((trait) => trait.dimension === 'politeness').every((trait) => !trait.sendToModel)).toBe(true);
+    });
+  });
 });
 
 // --- Alter-ego mode note -------------------------------------------------------
@@ -777,5 +836,22 @@ describe('PersonalizationSettings alter-ego persona selector', () => {
     expect(screen.getByTestId('alter-ego-persona-standard').getAttribute('aria-checked')).toBe('true');
     fireEvent.click(screen.getByTestId('alter-ego-persona-calm-capable'));
     expect(onChangeAlterEgoPersona).toHaveBeenCalledWith('calm-capable');
+  });
+});
+
+// --- Alter-ego fields disclosure (P2, 2026-11-30) ------------------------------
+// 空の項目欄が縦に積み上がって場所を取るため、全て未入力のときは
+// 折りたたみ、要約（入力済み件数）だけを見せる。
+
+describe('PersonalizationSettings alter-ego fields disclosure', () => {
+  it('keeps all-empty alter-ego fields folded until the owner opens them', async () => {
+    const { PersonalizationSettings } = await loadModules();
+    renderSection(PersonalizationSettings);
+    await screen.findByText('入力済み 0 / 8 項目');
+    expect(screen.queryByLabelText('呼び方')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '項目を開く' }));
+    expect(screen.getByLabelText('呼び方')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '項目を閉じる' }));
+    expect(screen.queryByLabelText('呼び方')).toBeNull();
   });
 });

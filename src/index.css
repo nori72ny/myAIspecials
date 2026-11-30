@@ -100,12 +100,18 @@
      above 9:1. */
   --accent-soft: oklch(0.93 0.030 262);
   --accent-border: oklch(0.85 0.02 260);
-  /* User bubbles: a single flat near-neutral tone with dark text
-     (design redesign D-PR-1). The lavender gradient and the bubble
-     border are retired; --bubble-to is kept equal to --bubble-from
-     because the frozen luxury / glass themes still define the pair. */
-  --bubble-from: oklch(0.958 0.003 258);
-  --bubble-to: oklch(0.958 0.003 258);
+  /* User bubbles: a single flat tone with dark text (design
+     redesign D-PR-1). The lavender gradient and the bubble border
+     are retired; --bubble-to is kept equal to --bubble-from
+     because the frozen luxury / glass themes still define the pair.
+     P6 (週次品質検査 第2回 欠陥#7、2026-11-30): the previous tone
+     (lightness 0.958) sat within ~1 point of the page background
+     (0.97) and the bubble read as plain text with no distinction
+     from the answer. The bubble now wears the established
+     selection wash (--accent-soft), clearly distinct from the
+     page while staying in the same quiet register. */
+  --bubble-from: oklch(0.93 0.030 262);
+  --bubble-to: oklch(0.93 0.030 262);
   /* Same warm black as --text-primary (typography fix 2026-11-28):
      the bubble sits on the reading surface, so its text follows the
      surface temperature. */
@@ -610,15 +616,23 @@
 .origin-answer-table-scroll table { width: 100%; min-width: 34rem; border-collapse: collapse; }
 .origin-answer-table-scroll th,
 .origin-answer-table-scroll td { border-bottom: 1px solid var(--border-default); padding: 0.7rem 0.8rem; text-align: left; vertical-align: top; }
-/* 表セルの折り返し規則（P6、2026-11-24）：セル内では一切
-   折り返さない（nowrap）。keep-all だけでは、列幅の配分で
-   セルが語の最小幅より狭くなったときに break-word の緊急避難が
-   先に働き、「12:00〜13:30」が割れる実測があったため。nowrap
-   ではセルの最小幅＝内容幅になり、表が広くなれば外側の
-   .origin-answer-table-scroll が横スクロールで受ける
-   （現行仕様どおり）。 */
+/* 表セルの折り返し規則（P6、2026-11-24→改訂 2026-11-30）：
+   当初は全面 nowrap で、時刻などの語が割れる事故を防いだ。
+   しかし週次品質検査 第2回（欠陥#1）で、文章セルのある表が
+   デスクトップ幅でも回答幅に収まらず、右列が切れて横スクロール
+   必須になることが実測された。改訂後は文章を通常の日本語の
+   折り返しで回答幅に収め、横スクロールは狭い幅だけの受け皿に
+   戻す。時刻・数値などの語は割らない：セルで overflow-wrap を
+   既定（normal）のままにすると、語の最小幅が列幅の交渉で尊重
+   され、「12:00〜13:30」のような語は列が確保されて1行に収まる
+   （break-word を入れると最小幅が崩れて語の途中で割れることが
+   実測されたため入れない）。日本語の文章は文字間で折り返せる
+   ので、文章セルの最小幅は小さく、表は回答幅に収まる。 */
 .origin-answer-table-scroll th,
-.origin-answer-table-scroll td { white-space: nowrap; }
+.origin-answer-table-scroll td { white-space: normal; word-break: normal; }
+/* 時刻・数値の語だけは割らない（P6。包む処理は OriginAnswerMarkdown
+   の protectCellTokens）。 */
+.origin-answer-table-token { white-space: nowrap; }
 .origin-answer-table-scroll th { background: var(--bg-surface-muted); font-size: 0.875rem; }
 /* 表の右端の手がかり（K-26、2026-11-24）：枠組み（frame）が
    スクロール枠の余白を引き受け、まだ右へスクロールできる
@@ -917,9 +931,12 @@ a[href]:focus-visible {
   --accent-soft: oklch(0.30 0.07 265);
   --accent-border: oklch(0.48 0.09 262);
   /* Dark user bubbles sit on a dark surface with primary text
-     (design redesign D-PR-1); the light lavender bubble is retired. */
-  --bubble-from: oklch(0.27 0.010 260);
-  --bubble-to: oklch(0.27 0.010 260);
+     (design redesign D-PR-1); the light lavender bubble is retired.
+     P6 (2026-11-30): aligned with the dark selection wash
+     (--accent-soft) for the same reason as the light theme — a
+     clearer step from the page background. */
+  --bubble-from: oklch(0.30 0.07 265);
+  --bubble-to: oklch(0.30 0.07 265);
   --bubble-text: #edf2ff;
   --success: oklch(0.78 0.09 258);
   --warning: oklch(0.79 0.11 70);

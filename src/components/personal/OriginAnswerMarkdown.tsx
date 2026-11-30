@@ -7,6 +7,7 @@ import { safeExternalUrl } from '../../research/researchReport';
 import MarkdownTableV12 from '../MarkdownTableV12';
 import { splitPartialAnswerSources, type PartialAnswerSourceCard, type PartialAnswerSourcesSection } from './partialAnswerSourceCards';
 import { normalizeAnswerMath } from './answerMathNormalization';
+import { normalizeAnswerEmphasis } from './answerEmphasisNormalization';
 import { isSourcesOnlyPartialLead, reshapeReconstructionLanding, SOURCES_ONLY_FOUND_HEADING, SOURCES_ONLY_STATUS_LINE } from './sourcesOnlyLanding';
 
 export type AnswerRefinementKind = 'depth' | 'example' | 'plan' | 'summary';
@@ -33,7 +34,24 @@ type OriginAnswerMarkdownProps = {
   // 表示する短いラベル（ピルの表示文そのもの）。内部指示文をそのまま
   // 吹き出しに出さないため、表示文は必ず分けて渡す。
   onRefine?: (prompt: string, displayLabel: string) => void;
+  // 直前の利用者の質問文（P6、週次品質検査 第2回 欠陥#7、2026-11-30）。
+  // 調整チップの出し分けにだけ使う：企画・計画系の質問では
+  // 「実務向けに詳しく」が文脈に合わないため出さない。
+  questionText?: string;
 };
+
+// 企画・計画系の質問の目印。決め打ちの語で判定する（推測で
+// 広げない）：イベント・旅行・献立など「計画を立てる」依頼。
+const PLANNING_QUESTION_CUES = [
+  '企画', 'イベント', 'プラン', '旅行', '観光', 'お出かけ', '日帰り', '遠足', '運動会',
+  'パーティー', 'プレゼント', '献立', 'メニュー', '遊び', 'レジャー', '行程', '旅程',
+  'ツアー', 'ピクニック', 'キャンプ', '誕生日', '発表会', '文化祭', 'バザー',
+] as const;
+
+export function isPlanningLikeQuestion(text: string): boolean {
+  if (PLANNING_QUESTION_CUES.some((cue) => text.includes(cue))) return true;
+  return /\b(plan|trip|itinerary|event|party|menu|picnic|tour|birthday|camping|outing)\b/i.test(text);
+}
 
 function CopyButton({ text, language, label }: { text: string; language: OriginLanguage; label: string }) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -171,11 +189,29 @@ function answerLinkLabel(children: ReactNode, href: string | undefined): ReactNo
   }
 }
 
+/**
+ * 表セルの語の保護（P6 の維持、2026-11-30）：セル全体の nowrap を
+ * やめて文章を折り返すようにした（欠陥#1）代わりに、時刻・数値の
+ * 語（例「12:00〜13:30」）だけを nowrap の span で包み、語の途中
+ * （〜の前後を含む）で割れないようにする。文章は通常どおり
+ * 折り返され、表は回答幅に収まる。
+ */
+const TABLE_TOKEN_PATTERN = /(\d(?:[\d.,:〜~\-–—/]*\d)?)/g;
+
+function protectCellTokens(text: string, keyPrefix: string): ReactNode {
+  if (!/\d/.test(text)) return text;
+  const parts = text.split(TABLE_TOKEN_PATTERN);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) => (index % 2 === 1
+    ? <span key={`${keyPrefix}-tok-${index}`} className="origin-answer-table-token">{part}</span>
+    : part));
+}
+
 function splitCellBreaks(node: ReactNode): ReactNode {
   if (typeof node === 'string') {
     const parts = node.split(/(<br\s*\/?>|&lt;br\s*\/?&gt;)/gi);
-    if (parts.length === 1) return node;
-    return parts.map((part, index) => (index % 2 === 1 ? <br key={index} /> : part));
+    if (parts.length === 1) return protectCellTokens(node, 'cell');
+    return parts.map((part, index) => (index % 2 === 1 ? <br key={index} /> : protectCellTokens(part, `cell-${index}`)));
   }
   if (Array.isArray(node)) {
     return node.map((child, index) => <Fragment key={index}>{splitCellBreaks(child)}</Fragment>);
@@ -242,7 +278,7 @@ function PartialAnswerSources({ section, language }: { section: PartialAnswerSou
  * external image loading. Semantic elements are styled in index.css so long
  * answers remain readable on narrow screens.
  */
-export default function OriginAnswerMarkdown({ content, language, onRefine, resultKind = 'answer', actionsSuspended = false }: OriginAnswerMarkdownProps) {
+export default function OriginAnswerMarkdown({ content, language, onRefine, resultKind = 'answer', actionsSuspended = false, questionText }: OriginAnswerMarkdownProps) {
   // 操作行（コピー＋調整チップ）は通常のテキスト回答にだけ付ける。
   const showActions = resultKind === 'answer' && !actionsSuspended;
   const refinementOptions: { kind: AnswerRefinementKind; label: string }[] = [
@@ -251,6 +287,10 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
     { kind: 'plan', label: language === 'en' ? 'Make a plan' : '実行プランにする' },
     { kind: 'summary', label: language === 'en' ? 'Key points' : '要点だけ' },
   ];
+  // 企画・計画系の質問では「実務向けに詳しく」を出さない（P6）。
+  const visibleRefinementOptions = questionText && isPlanningLikeQuestion(questionText)
+    ? refinementOptions.filter((option) => option.kind !== 'depth')
+    : refinementOptions;
   // 部分回答の出典セクションは、Markdown のテキスト羅列ではなく
   // 通常経路と同じ出典カードで描く（読み取れない書式なら従来どおり
   // Markdown のまま）。コピー等の操作は本文全体に対して従来どおり。
@@ -286,7 +326,7 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
         th: ({ children }) => <th>{splitCellBreaks(children)}</th>,
       }}
     >
-      {normalizeAnswerBreaks(normalizeAnswerMath(text))}
+      {normalizeAnswerBreaks(normalizeAnswerMath(normalizeAnswerEmphasis(text)))}
     </ReactMarkdown>
   );
   return (
@@ -304,7 +344,7 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
       {showActions && content.trim() && <div className="origin-answer-actions">
         <CopyButton text={content} language={language} label={language === 'en' ? 'Copy answer' : '回答をコピー'} />
         {onRefine && <div className="origin-answer-refinements" role="group" aria-label={language === 'en' ? 'Refine this answer' : '回答を調整'}>
-          {refinementOptions.map((option) => (
+          {visibleRefinementOptions.map((option) => (
             <button key={option.kind} type="button" onClick={() => onRefine(refinementPrompt(language, option.kind), option.label)}>{option.label}</button>
           ))}
         </div>}
