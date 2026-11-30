@@ -771,7 +771,8 @@ export function numericAhpWeights(matrix: readonly (readonly number[])[]): Numer
     lambdaMax += aw / weights[i];
   }
   lambdaMax /= n;
-  const ci = n === 1 ? 0 : (lambdaMax - n) / (n - 1);
+  // n >= 2 is guaranteed by the size guard above, so no n === 1 case exists.
+  const ci = (lambdaMax - n) / (n - 1);
   const ri = AHP_RANDOM_INDEX[n];
   const cr = ri === 0 ? 0 : ci / ri;
   return pass({ weights, lambdaMax, consistencyIndex: ci, consistencyRatio: cr }, "AHP優先度（幾何平均法）と整合性指標CR", [
