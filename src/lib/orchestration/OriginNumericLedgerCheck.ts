@@ -73,7 +73,11 @@ interface ExtractedFigure {
   sentence: string;
 }
 
-const FIGURE_PATTERN = /([\d,]+(?:\.\d+)?)\s*(億円|万円|円|%|％)/g;
+// Well-formed figures only: plain digits, or 1-3 digits followed by
+// 3-digit comma groups, with an optional decimal part. The loose
+// [\d,]+ form is a polynomial-ReDoS hazard on comma-heavy input
+// (CodeQL js/polynomial-redos), so the token shape is kept unambiguous.
+const FIGURE_PATTERN = /((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(億円|万円|円|%|％)/g;
 
 function extractFigures(text: string): ExtractedFigure[] {
   const normalized = text.normalize("NFKC");
