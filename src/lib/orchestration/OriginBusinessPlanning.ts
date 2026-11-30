@@ -88,6 +88,13 @@ export interface OriginSalesAnalysisBundle {
   kpi: SalesKpiComputation;
   stalled: SalesStallDetection | null;
   reconciliation: SalesReconciliation | null;
+  /** True when the request names deal figures (grades/deal amounts) but
+   * none could be read deterministically. The pipeline and everything
+   * derived from it are 未確定 in that case — never a computed 0, which
+   * the model would otherwise "fix" with invented weights (2026-11-30
+   * production question: A=1.0/B=0.5 substituted for the engine's
+   * provisional 0.7/0.45). */
+  pipelineUndetermined: boolean;
 }
 
 const KIND_RULES: readonly { kind: OriginBusinessPlanningKind; patterns: readonly RegExp[] }[] = [
@@ -402,8 +409,17 @@ function buildSalesAnalysisBundle(input: string, figures: OriginBusinessPlanning
   const reconciliation = typeof salesFigures.forecastRevenueYen === "number" && typeof salesFigures.achievedRevenueYen === "number"
     ? reconcileForecastVsActual({ forecastYen: salesFigures.forecastRevenueYen, actualYen: salesFigures.achievedRevenueYen })
     : null;
-  return { figures: salesFigures, kpi, stalled, reconciliation };
+  // Deal figures the parser could not read at all, although the request
+  // names them: grade tokens or a deal amount. With no deal read, the
+  // tree's pipeline 0 is not a computed fact, so the instruction must
+  // not present it as one.
+  const pipelineUndetermined = salesFigures.deals.length === 0 && UNPARSED_DEAL_SIGNAL.test(input);
+  return { figures: salesFigures, kpi, stalled, reconciliation, pipelineUndetermined };
 }
+
+// A deal the parser could not read: a grade token, or 案件 with an
+// amount next to it. Full-width grades are covered as well.
+const UNPARSED_DEAL_SIGNAL = /確度\s*[ABCＡＢＣ]|[ABCＡＢＣ]\s*ランク|案件\s*(?:は|が|の)?\s*[0-9０-９]/;
 
 // ---------------------------------------------------------------------------
 // Instruction (the 型). Appended by the answer quality policy only when a
@@ -586,26 +602,31 @@ function formatSalesKpiBlock(profile: OriginBusinessPlanningProfile): string[] {
   if (tree.achievementRatePercent !== null && tree.achievedRevenueYen !== null) {
     parts.push(`achievement rate ${tree.achievementRatePercent}% (achieved ${formatYen(tree.achievedRevenueYen)} of goal ${formatYen(tree.targetRevenueYen)})`);
   }
-  parts.push(`pipeline raw ${formatYen(tree.pipelineRawYen)} across ${tree.dealCount} deals`);
-  parts.push(`probability-weighted pipeline ${formatYen(tree.pipelineWeightedYen)}`);
-  if (tree.gapYen !== null) {
-    parts.push(tree.gapYen > 0
-      ? `gap ${formatYen(tree.gapYen)} (= goal − achieved − weighted pipeline)`
-      : `gap ${formatYen(tree.gapYen)} — the weighted pipeline already covers the goal by ${formatYen(-tree.gapYen)}`);
-  }
-  if (tree.coverageRaw !== null && tree.coverageWeighted !== null) {
-    parts.push(`coverage raw ${Math.round(tree.coverageRaw * 100) / 100} / weighted ${Math.round(tree.coverageWeighted * 100) / 100}`);
-  }
-  if (tree.requiredAdditionalOrders !== null && tree.averageDealYen !== null) {
-    parts.push(`required additional orders ${tree.requiredAdditionalOrders} (at the pipeline average deal size ${formatYen(tree.averageDealYen)})`);
-  }
-  if (tree.requiredAdditionalMeetings !== null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) {
-    parts.push(`required meetings ${tree.requiredAdditionalMeetings} at the supplied win rate`);
-  }
-  if (tree.velocityYenPerDay !== null) {
-    parts.push(`velocity ${formatYen(tree.velocityYenPerDay)} per day (weighted pipeline ÷ average cycle)`);
+  if (!bundle.pipelineUndetermined) {
+    parts.push(`pipeline raw ${formatYen(tree.pipelineRawYen)} across ${tree.dealCount} deals`);
+    parts.push(`probability-weighted pipeline ${formatYen(tree.pipelineWeightedYen)}`);
+    if (tree.gapYen !== null) {
+      parts.push(tree.gapYen > 0
+        ? `gap ${formatYen(tree.gapYen)} (= goal − achieved − weighted pipeline)`
+        : `gap ${formatYen(tree.gapYen)} — the weighted pipeline already covers the goal by ${formatYen(-tree.gapYen)}`);
+    }
+    if (tree.coverageRaw !== null && tree.coverageWeighted !== null) {
+      parts.push(`coverage raw ${Math.round(tree.coverageRaw * 100) / 100} / weighted ${Math.round(tree.coverageWeighted * 100) / 100}`);
+    }
+    if (tree.requiredAdditionalOrders !== null && tree.averageDealYen !== null) {
+      parts.push(`required additional orders ${tree.requiredAdditionalOrders} (at the pipeline average deal size ${formatYen(tree.averageDealYen)})`);
+    }
+    if (tree.requiredAdditionalMeetings !== null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) {
+      parts.push(`required meetings ${tree.requiredAdditionalMeetings} at the supplied win rate`);
+    }
+    if (tree.velocityYenPerDay !== null) {
+      parts.push(`velocity ${formatYen(tree.velocityYenPerDay)} per day (weighted pipeline ÷ average cycle)`);
+    }
   }
   lines.push(`- Deterministic sales KPI computation by the system (use these exact figures; do not recompute, round differently, or substitute your own arithmetic): ${parts.join("; ")}.`);
+  if (bundle.pipelineUndetermined) {
+    lines.push(`- The request names deal figures (grades/deal amounts) that the system could not read deterministically, so the probability-weighted pipeline, the gap, and the required orders/meetings are 未確定 — do not compute them from the raw text, do not substitute your own grade weights, and do not present the pipeline as 0. State the pipeline as 未確定, analyse only the goal and the achieved revenue, and ask the user to list the deals one per line with grade and amount.`);
+  }
   if (tree.unweightedDealCount > 0) {
     lines.push(`- ${tree.unweightedDealCount} of the enumerated deals carry no probability, grade, or stage in the request, so they count in the raw pipeline but contribute 0 to the weighted pipeline. Say so next to the weighted figure instead of silently dropping them.`);
   }
@@ -617,6 +638,7 @@ function formatSalesKpiBlock(profile: OriginBusinessPlanningProfile): string[] {
     lines.push(`- Grade weights are PROVISIONAL placeholders (仮置き): A = ${SALES_GRADE_WEIGHTS_PROVISIONAL.A}, B = ${SALES_GRADE_WEIGHTS_PROVISIONAL.B}, C = ${SALES_GRADE_WEIGHTS_PROVISIONAL.C}. Label them 「仮置き（仮定）」 at the point of use, and state the ±0.1 sensitivity next to the weighted pipeline: with every grade weight 0.1 lower the weighted pipeline is ${formatYen(s.weightedYenAtMinus)}, with every grade weight 0.1 higher it is ${formatYen(s.weightedYenAtPlus)}${gapNote}.`);
   }
   const undetermined: string[] = [];
+  if (bundle.pipelineUndetermined) undetermined.push("the probability-weighted pipeline, the gap, and the required additional orders/meetings (the request names deal figures the system could not read deterministically)");
   if (tree.achievementRatePercent === null) undetermined.push("achieved revenue (so the achievement rate, the gap, and coverage are undetermined)");
   if (tree.requiredAdditionalOrders === null && tree.gapYen !== null && tree.gapYen > 0) undetermined.push("the required additional orders (no average deal size can be derived from the request)");
   if (tree.requiredAdditionalMeetings === null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) undetermined.push("the required meetings (no win rate was supplied)");
@@ -790,12 +812,17 @@ function formatGroqSalesLines(profile: OriginBusinessPlanningProfile): string[] 
   const tree = kpi.tree;
   const parts: string[] = [];
   if (tree.achievementRatePercent !== null) parts.push(`achievement rate ${tree.achievementRatePercent}%`);
-  parts.push(`pipeline raw ${formatYen(tree.pipelineRawYen)}`);
-  parts.push(`weighted pipeline ${formatYen(tree.pipelineWeightedYen)}`);
-  if (tree.gapYen !== null) parts.push(`gap ${formatYen(tree.gapYen)}`);
-  if (tree.requiredAdditionalOrders !== null) parts.push(`required additional orders ${tree.requiredAdditionalOrders}`);
-  if (tree.requiredAdditionalMeetings !== null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) parts.push(`required meetings ${tree.requiredAdditionalMeetings}`);
+  if (!bundle.pipelineUndetermined) {
+    parts.push(`pipeline raw ${formatYen(tree.pipelineRawYen)}`);
+    parts.push(`weighted pipeline ${formatYen(tree.pipelineWeightedYen)}`);
+    if (tree.gapYen !== null) parts.push(`gap ${formatYen(tree.gapYen)}`);
+    if (tree.requiredAdditionalOrders !== null) parts.push(`required additional orders ${tree.requiredAdditionalOrders}`);
+    if (tree.requiredAdditionalMeetings !== null && tree.requiredAdditionalOrders !== null && tree.requiredAdditionalOrders > 0) parts.push(`required meetings ${tree.requiredAdditionalMeetings}`);
+  }
   lines.push(`- System-computed sales KPI tree — use these exact figures; do not recompute or round differently: ${parts.join("; ")}.`);
+  if (bundle.pipelineUndetermined) {
+    lines.push(`- The request names deal figures the system could not read deterministically: pipeline, gap, and required orders/meetings are 未確定 — do not compute them from the raw text or substitute your own weights. Ask the user to list the deals one per line with grade and amount.`);
+  }
   if (tree.gradeWeightsProvisional && tree.gradeSensitivity) {
     lines.push(`- Grade weights are PROVISIONAL (仮置き): A = ${SALES_GRADE_WEIGHTS_PROVISIONAL.A}, B = ${SALES_GRADE_WEIGHTS_PROVISIONAL.B}, C = ${SALES_GRADE_WEIGHTS_PROVISIONAL.C}; label them 「仮置き（仮定）」 and state the ±0.1 sensitivity (weighted pipeline ${formatYen(tree.gradeSensitivity.weightedYenAtMinus)} to ${formatYen(tree.gradeSensitivity.weightedYenAtPlus)}).`);
   }

@@ -610,6 +610,45 @@ describe("OriginBusinessPlanning sales-analysis (slice 1, 2026-11-30)", () => {
     expect(groq).toContain("PROVISIONAL (仮置き)");
   });
 
+  it("reads the 2026-11-30 production question's grade-first deals and embeds the engine's weights (not the model's)", () => {
+    const question =
+      "目標1000万円、実績600万円、見込みは確度Aの案件300万円と確度Bの案件200万円があります。達成見込みを分析して";
+    const profile = resolveOriginBusinessPlanning(question)!;
+    expect(profile.kind).toBe("sales-analysis");
+    const bundle = profile.salesAnalysis!;
+    expect(bundle.pipelineUndetermined).toBe(false);
+    expect(bundle.figures.deals).toHaveLength(2);
+    expect(bundle.kpi.ok).toBe(true);
+    if (!bundle.kpi.ok) return;
+    expect(bundle.kpi.tree.pipelineWeightedYen).toBe(3_000_000);
+    expect(bundle.kpi.tree.gapYen).toBe(1_000_000);
+    const instruction = buildOriginBusinessPlanningInstruction(profile);
+    expect(instruction).toContain("3,000,000円"); // weighted pipeline, verbatim
+    expect(instruction).toContain("1,000,000円"); // gap, verbatim
+    expect(instruction).toContain("A = 0.7, B = 0.45"); // provisional weights, verbatim
+    const groq = buildOriginGroqBusinessPlanningInstruction(profile);
+    expect(groq).toContain("3,000,000円");
+    expect(groq).toContain("1,000,000円");
+  });
+
+  it("marks the pipeline 未確定 instead of a computed 0 when deal figures are named but unreadable", () => {
+    const profile = resolveOriginBusinessPlanning(
+      "目標1000万円、実績600万円、確度Aの案件があります。達成見込みを分析して",
+    )!;
+    expect(profile.kind).toBe("sales-analysis");
+    const bundle = profile.salesAnalysis!;
+    expect(bundle.figures.deals).toHaveLength(0);
+    expect(bundle.pipelineUndetermined).toBe(true);
+    const instruction = buildOriginBusinessPlanningInstruction(profile);
+    expect(instruction).toContain("could not read deterministically");
+    expect(instruction).toContain("未確定");
+    expect(instruction).not.toContain("probability-weighted pipeline 0円");
+    expect(instruction).not.toContain("4,000,000円"); // the tree's gap must not leak as a computed fact
+    const groq = buildOriginGroqBusinessPlanningInstruction(profile);
+    expect(groq).toContain("未確定");
+    expect(groq).not.toContain("weighted pipeline 0円");
+  });
+
   it("does not fire the engine when no figures are supplied (no fabrication path)", () => {
     const profile = resolveOriginBusinessPlanning("今月の営業状況を分析して、未達の対策を考えて。")!;
     expect(profile.kind).toBe("sales-analysis");
