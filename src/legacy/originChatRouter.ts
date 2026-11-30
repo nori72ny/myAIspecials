@@ -18,6 +18,7 @@ import { logOriginBusinessPlanningPremiseRecordsShadow } from "../lib/orchestrat
 import { logOriginNumericPresentationShadow } from "../lib/orchestration/OriginNumericPresentationCheck.js";
 import { logOriginNumericLedgerShadow } from "../lib/orchestration/OriginNumericLedgerCheck.js";
 import { logOriginPremiseExaminationShadow } from "../lib/orchestration/OriginPremiseExaminationCheck.js";
+import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import { applyOriginPublicationGate, publicationGateFiringKinds } from "../lib/orchestration/OriginPublicationGate.js";
 import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
@@ -2687,7 +2688,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // about a volatile fact in the finished text is replaced with the
       // honest could-not-confirm form before anything downstream (evidence
       // extraction, envelope, response body) can see the raw text.
-      const assertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, result.text, false);
+      // Q17-01: LaTeX notation in model text is rewritten to plain
+      // formula text here, at the gate entry, so every downstream gate
+      // (and the user) sees the plain form — the client does not
+      // render LaTeX, and raw \text{...} reached users as literals.
+      const assertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, normalizeLatexToPlainText(result.text), false);
       if (assertionGate.replaced) console.info("[origin-chat] ungrounded current assertion replaced", { requestId, reasonCode: "GATE_REPLACED" });
       // DR-P09 unverified-URL gate: this direct path holds no retrieved
       // sources, so a URL in the model's text is verifiable only when
@@ -2913,7 +2918,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               } else {
                 // The same deterministic gates the original answer
                 // passed, in the same order, on the regenerated text.
-                const retryAssertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, retryResult.text, false);
+                const retryAssertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, normalizeLatexToPlainText(retryResult.text), false);
                 const retryAuditGate = applyOriginBusinessPlanningAuditGate({
                   requestId,
                   profile: answerQualityPolicy.businessPlanning,

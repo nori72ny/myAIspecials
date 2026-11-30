@@ -18,6 +18,11 @@ describe("parseOriginDeterministicNumericQuestion — arithmetic shapes fire", (
   });
   it("A-02 percent chains keep the intermediate value visible", () => {
     expect(answerFor("80,000円の15%の、さらに20%はいくらですか？")).toContain("2,400円");
+    // Q17-02: operands carry the same thousands separators as the
+    // result, even when the asker typed them without any.
+    expect(answerFor("12345×678は？")).toBe("12,345×678は、8,369,910です。");
+    expect(answerFor("80000円の15%の、さらに20%はいくらですか？")).toContain("80,000円の15%");
+    expect(answerFor("150000円に消費税10%を加えた税込価格は？")).toContain("150,000円に消費税10%");
     expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toContain("49,500円");
   });
   it("A-03 separates relative change from point difference", () => {

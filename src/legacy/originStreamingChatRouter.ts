@@ -60,6 +60,7 @@ import {
   runOriginIntentPremiseGuardShadow,
 } from "./originIntentPremiseGuard.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
+import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
   buildProposalDeckChatArtifact,
   PROPOSAL_DECK_FAILURE_NOTE,
@@ -645,6 +646,13 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           console.warn("[origin-chat] detail expansion failed; original kept (stream)", { requestId });
         }
       }
+      // Q17-01: rewrite LaTeX notation in the adopted text to plain
+      // formula text before the gates run (the client does not render
+      // LaTeX). When the rewrite changes the text, the gated branch
+      // below runs and emits the plain text once, like a gate rewrite.
+      const latexNormalizedText = normalizeLatexToPlainText(adoptedResult.text);
+      const latexNormalized = latexNormalizedText !== adoptedResult.text;
+      if (latexNormalized) adoptedResult = { ...adoptedResult, text: latexNormalizedText };
       let assertionGateReplaced = false;
       let urlGateRemovedCount = 0;
       let auditGateOutcome: OriginBusinessPlanningAuditGateOutcome | null = null;
@@ -704,7 +712,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed) {
+      } else if (assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -750,6 +758,9 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         // buffered deltas — which hold only the pre-expansion text —
         // must not be flushed; the merged text is emitted once below.
         if (detailExpansionSuffix) flushBuffered = false;
+        // Q17-01: a LaTeX-normalized text likewise must be emitted
+        // once, never flushed from the raw buffered deltas.
+        if (latexNormalized) flushBuffered = false;
         // Date/weekday verification runs on the text the earlier
         // gates decided to deliver (or on the raw answer when none of
         // them fired), before the publication gate sees it — the same

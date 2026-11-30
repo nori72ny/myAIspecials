@@ -295,7 +295,15 @@ function parseExpressionShape(core: string): OriginDeterministicNumericQuestion 
   }
   if (evaluated === null) return null;
   const result = evaluated.yen ? formatYen(evaluated.value) : formatNumber(evaluated.value, 6);
-  return make("A-01", exprText.replace(/\s+/g, ""), result);
+  // Q17-02: the surface is rebuilt from the parsed tokens, never
+  // echoed raw — the asker's unseparated digits (12345×678) made the
+  // expression side disagree with the separated result side.
+  const surface = tokens.map((token) => {
+    if (token.type === "number") return `${formatNumber(token.value, 6)}${token.yen ? "円" : ""}`;
+    if (token.type === "op") return token.op === "*" ? "×" : token.op === "/" ? "÷" : token.op;
+    return token.type === "open" ? "(" : ")";
+  }).join("");
+  return make("A-01", surface, result);
 }
 
 /* ------------------------------------------------------------------ */
@@ -314,9 +322,9 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
     if (step2 === null) return null;
     return make(
       "A-02",
-      `${a[1]}円の${a[2]}%の、さらに${a[3]}%`,
+      `${formatNumber(base, 6)}円の${a[2]}%の、さらに${a[3]}%`,
       formatYen(step2),
-      `途中: ${a[1]}円の${a[2]}%は${formatYen(step1)}`,
+      `途中: ${formatNumber(base, 6)}円の${a[2]}%は${formatYen(step1)}`,
     );
   }
   // A-02b: 「50000円を10%増やしてから、10%減らすといくらになりますか」
@@ -329,7 +337,7 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
     const step2 = apply(step1, Number(b2[4]), b2[5] as string);
     return make(
       "A-02",
-      `${b2[1]}円を${b2[2]}%${b2[3]}てから${b2[4]}%${b2[5]}`,
+      `${formatNumber(base, 6)}円を${b2[2]}%${b2[3]}てから${b2[4]}%${b2[5]}`,
       formatYen(step2),
       `途中: ${formatYen(step1)}`,
     );
@@ -346,7 +354,7 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
     if (change === null) return null;
     return make(
       "A-02",
-      `${c[1]}円の${c[2]}%`,
+      `${formatNumber(base, 6)}円の${c[2]}%`,
       formatYen(value),
       `元の金額からは${formatSignedPercent(change.rateFraction)}`,
     );
@@ -400,8 +408,8 @@ function parseRatioShare(core: string): OriginDeterministicNumericQuestion | nul
     if (ratio === null || share === null) return null;
     return make(
       "A-04",
-      `${a[1]}円と${a[2]}円の関係`,
-      `${a[1]}円は${a[2]}円の${formatNumber(ratio, 2)}倍、${a[3]}円は${a[4]}円の${formatPercent(share)}`,
+      `${formatNumber(v1, 6)}円と${formatNumber(v2, 6)}円の関係`,
+      `${formatNumber(v1, 6)}円は${formatNumber(v2, 6)}円の${formatNumber(ratio, 2)}倍、${formatNumber(v3, 6)}円は${formatNumber(v4, 6)}円の${formatPercent(share)}`,
     );
   }
   const b = core.match(new RegExp(`^Aは${NUM}、Bは${NUM}です。AはBの何倍で、BはAの何%ですか$`));
@@ -467,7 +475,7 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     if (chain === null) return null;
     return make(
       "A-06",
-      `税抜${a[1]}円の${a[2]}%引きに消費税${a[3]}%をかけた支払額`,
+      `税抜${formatNumber(base, 6)}円の${a[2]}%引きに消費税${a[3]}%をかけた支払額`,
       formatYen(chain.totalYen),
       `割引後は${formatYen(chain.discountedYen)}、税額は${formatYen(chain.taxYen)}`,
     );
@@ -483,7 +491,7 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     const tax = total - excluded;
     return make(
       "A-06",
-      `消費税${b[1]}%込みの${b[2]}円の税抜価格と税額`,
+      `消費税${b[1]}%込みの${formatNumber(total, 6)}円の税抜価格と税額`,
       `税抜価格は${formatYen(excluded)}、税額は${formatYen(tax)}`,
     );
   }
@@ -500,7 +508,7 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     if (chain === null) return null;
     return make(
       "A-06",
-      `${added[1]}円に消費税${added[2]}%を加えた税込価格`,
+      `${formatNumber(base, 6)}円に消費税${added[2]}%を加えた税込価格`,
       formatYen(chain.totalYen),
       `税額は${formatYen(chain.taxYen)}`,
     );
@@ -536,7 +544,7 @@ function parseProportions(core: string): OriginDeterministicNumericQuestion | nu
     if (scaled === null) return null;
     return make(
       "A-07",
-      `${direct[1]}${direct[2]}で${direct[3]}円の品物の${direct[4]}${direct[2]}分`,
+      `${direct[1]}${direct[2]}で${formatNumber(total, 6)}円の品物の${direct[4]}${direct[2]}分`,
       formatYen(scaled.value),
       `1${direct[2]}あたり${formatYen(scaled.unitValue)}`,
     );
@@ -569,7 +577,7 @@ function parsePerUnit(core: string): OriginDeterministicNumericQuestion | null {
     if (div === null) return null;
     return make(
       "A-08",
-      `合計${split[1]}円を${split[2]}人で割り勘した場合の1人あたり`,
+      `合計${formatNumber(total, 6)}円を${split[2]}人で割り勘した場合の1人あたり`,
       div.remainder === 0 ? formatYen(div.quotient) : `${formatYen(div.quotient)}（余り${formatYen(div.remainder)}）`,
     );
   }
@@ -582,7 +590,7 @@ function parsePerUnit(core: string): OriginDeterministicNumericQuestion | null {
     if (div === null) return null;
     return make(
       "A-08",
-      `${remainder[1]}円を${remainder[2]}人で等しく分けた場合`,
+      `${formatNumber(total, 6)}円を${remainder[2]}人で等しく分けた場合`,
       `1人${formatYen(div.quotient)}で、余りは${formatYen(div.remainder)}`,
     );
   }
