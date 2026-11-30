@@ -48,6 +48,65 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
 ];
 
+const CJK_CHARACTER_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/g;
+
+function segmentLooksLikePublicText(segment: string): boolean {
+  if (segment.length < MIN_ENTROPY_LENGTH) return true;
+  // A long hex run is a credential shape (e.g. a SigV4 signature):
+  // its per-character entropy caps at 4.0, under the threshold, but
+  // its total entropy is hundreds of bits.
+  if (/^[0-9a-f]{32,}$/i.test(segment)) return false;
+  if ((segment.match(CJK_CHARACTER_PATTERN) ?? []).length >= 2) return true;
+  if (shannonEntropy(segment) > MIN_SHANNON_ENTROPY) return false;
+  // A percent-encoded secret hides behind low per-character entropy in
+  // its raw form; judge the decoded form too when it differs.
+  try {
+    const decoded = decodeURIComponent(segment);
+    if (decoded !== segment) {
+      if ((decoded.match(CJK_CHARACTER_PATTERN) ?? []).length >= 2) return true;
+      if (decoded.length >= MIN_ENTROPY_LENGTH && shannonEntropy(decoded) > MIN_SHANNON_ENTROPY) return false;
+    }
+  } catch {
+    // Malformed percent-encoding: the raw-form verdict stands.
+  }
+  return true;
+}
+
+/**
+ * A well-formed public http(s) URL is not a secret candidate for the
+ * entropy pass (DR-P08 round 2, 2026-11-30). The grounded-research
+ * evidence packet presents each source's URL as a JSON string —
+ * `url_json: "https://…"` — and the surrounding quotes tip the token's
+ * entropy over the masking threshold (measured: the bare Wikipedia
+ * URL for 夏目漱石 scores 4.495, the quoted form 4.555, threshold
+ * 4.5), so the synthesis model received `url_json:
+ * [REDACTED_SECRET]`, could not write the citation token the output
+ * contract demands, and every synthesis was discarded for zero
+ * coverage. Credential-shaped material is still caught before this
+ * pass by SECRET_PATTERNS, and the exemption is refused whenever any
+ * part of the URL could carry a credential: userinfo, or a
+ * high-entropy segment in the path, query, or fragment (a signed
+ * URL's signature, a reset link's token) — those tokens keep today's
+ * masking exactly.
+ */
+function isPublicUrlCandidate(candidate: string): boolean {
+  const unquoted = candidate.replace(/^["']+|["']+$/g, "");
+  if (!/^https?:\/\//i.test(unquoted) || unquoted.includes("REDACTED")) return false;
+  let url: URL;
+  try {
+    url = new URL(unquoted);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return false;
+  const segments = [
+    ...url.pathname.split("/"),
+    ...url.search.replace(/^\?/, "").split(/[&=]/),
+    ...url.hash.replace(/^#/, "").split(/[&=]/),
+  ];
+  return segments.every(segmentLooksLikePublicText);
+}
+
 function maskHighEntropyTokens(value: string): string {
   return value.replace(/\S+/g, (token) => {
     const candidate = token.replace(/^[({[<]+|[\])}>.,;:]+$/g, "");
@@ -55,7 +114,8 @@ function maskHighEntropyTokens(value: string): string {
     // Natural-language CJK tokens are high-entropy under character-frequency
     // heuristics but are not useful secret candidates. Explicit secret patterns
     // above still redact credential-shaped CJK-adjacent values before this pass.
-    if ((candidate.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/g) ?? []).length >= 2) return token;
+    if ((candidate.match(CJK_CHARACTER_PATTERN) ?? []).length >= 2) return token;
+    if (isPublicUrlCandidate(candidate)) return token;
     return token.replace(candidate, REDACTION);
   });
 }

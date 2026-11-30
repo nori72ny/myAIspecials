@@ -352,6 +352,9 @@ function groundingObservationForResponse(
     ...(grounding.candidateStats?.officialRetry
       ? { officialRetry: grounding.candidateStats.officialRetry }
       : {}),
+    ...(grounding.candidateStats?.coverageRetry
+      ? { coverageRetry: grounding.candidateStats.coverageRetry }
+      : {}),
     adoptedSources: adoptedSources.map((source) => {
       let domain = source.domain ?? "";
       if (!domain) {

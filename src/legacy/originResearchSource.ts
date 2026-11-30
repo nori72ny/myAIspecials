@@ -98,6 +98,12 @@ export interface OriginResearchGroundingCandidateStats {
    */
   officialRetry?: OriginResearchGroundingOfficialRetry;
   /**
+   * The entity-coverage retry (DR-P17): present only when the
+   * question's enumerated entities were not all covered by the
+   * adopted pool and per-entity re-search ran (or was assessed).
+   */
+  coverageRetry?: OriginResearchGroundingCoverageRetry;
+  /**
    * Tavily HTTP 429 responses the request met across all its
    * Tavily calls (Tavily-resilience observation,
    * ANSWER_ROUND8_REGRESSION_DIAGNOSIS_2026-11-27 対策4): the
@@ -125,6 +131,15 @@ export interface OriginResearchGroundingOfficialRetry {
   adoptedCount: number;
 }
 
+export interface OriginResearchGroundingCoverageRetry {
+  entityCount: number;
+  uncoveredCount: number;
+  fired: boolean;
+  candidateCount: number;
+  keptCount: number;
+  adoptedCount: number;
+}
+
 /**
  * One search the grounding pipeline issued (round-8 measure D): the
  * route, the search kind, and the minimized query text (extracted
@@ -133,7 +148,7 @@ export interface OriginResearchGroundingOfficialRetry {
  */
 export interface OriginResearchGroundingIssuedQuery {
   provider: string;
-  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page";
+  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry";
   query: string;
   includeDomains?: readonly string[];
   /**

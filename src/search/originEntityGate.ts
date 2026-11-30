@@ -154,6 +154,24 @@ const COMPANY_PREFIX_ATTRIBUTE_PATTERN = new RegExp(`(?:株式会社|有限会�
 const COMPANY_TOKIU_PATTERN = /(.+?)という会社の/;
 const COMPANY_SHA_PATTERN = new RegExp(`(.+?)社の(${COMPANY_ATTRIBUTE_NOUNS.join("|")})`);
 const COMPANY_WHO_PATTERN = /^(.+?)(は|とは)(どんな会社|どういう会社)/;
+/**
+ * Declared-subject quoted frames: 「実在しない人物『高橋ゼロン』の経歴」.
+ * The generic attribute pattern captures everything before の経歴 as
+ * the candidate — descriptor and quotes included — and the candidate
+ * is then rejected for the quote characters and fiction markers it
+ * contains, so the gate never fired and the model invented a
+ * biography for a person the user had declared non-existent
+ * (DR-P15, production 08b75941). The quoted span IS the name; the
+ * words outside it are framing. The frame stays scoped to attribute
+ * questions (an attribute noun must be present), and an explicit
+ * creation request is still excluded above by
+ * isExcludedCreationRequest — declaring a subject fictional does
+ * not turn a biography question into a creative one; only a
+ * creation verb does.
+ */
+const PERSON_DECLARED_QUOTED_PATTERN = /(?:人物|キャラクター)[『「“"]([^』」”"]{2,24})[』」”"]/;
+const COMPANY_DECLARED_QUOTED_PATTERN = /(?:会社|企業)[『「“"]([^』」”"]{2,24})[』」”"]/;
+
 const EN_WHO_PATTERN = /\bwho is ([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})\b/i;
 const EN_ATTRIBUTE_PATTERN = /\b([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})'s\s+(?:career|biography|background|education|life story)\b/;
 const EN_BIOGRAPHY_OF_PATTERN = /\b(?:biography|career|background) of ([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})\b/i;
@@ -206,6 +224,23 @@ export function detectOriginEntityAttributeQuestion(message: string): OriginEnti
     }
     return null;
   };
+
+  // Declared-subject quoted frames first: their candidate shape is
+  // invisible to the generic patterns below (see the pattern note).
+  if (PERSON_ATTRIBUTE_NOUNS.some((noun) => text.includes(noun))) {
+    const declaredPerson = PERSON_DECLARED_QUOTED_PATTERN.exec(text);
+    if (declaredPerson?.[1]) {
+      const detection = personFrom(declaredPerson[1], false);
+      if (detection) return detection;
+    }
+  }
+  if (COMPANY_ATTRIBUTE_NOUNS.some((noun) => text.includes(noun))) {
+    const declaredCompany = COMPANY_DECLARED_QUOTED_PATTERN.exec(text);
+    if (declaredCompany?.[1]) {
+      const detection = companyFrom(declaredCompany[1]);
+      if (detection) return detection;
+    }
+  }
 
   const personAttribute = firstValid(PERSON_ATTRIBUTE_PATTERN, (raw) => personFrom(raw, false));
   if (personAttribute) return personAttribute;
