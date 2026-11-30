@@ -987,7 +987,12 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // stay out of scope. The runner never throws (fail open).
       let codeEquivalenceVerification: Record<string, unknown> | null = null;
       if (
-        resolveOriginCodeEquivalenceVerificationEffectiveMode(env) === "shadow" &&
+        // The streaming router always runs the shadow stage: the
+        // answer is already delivered when the check runs, so an
+        // "enforce" configuration is recorded here exactly as
+        // shadow is (the runner's stage label stays "shadow").
+        // Enforcement lives only in the non-streaming router.
+        resolveOriginCodeEquivalenceVerificationEffectiveMode(env) !== "off" &&
         publicationGateAnswerText !== null &&
         !deckRequested &&
         !deckRecordsPlan

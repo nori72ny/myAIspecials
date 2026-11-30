@@ -85,6 +85,31 @@ function groqServedExecutorWith(text: string): OriginChatExecutor {
   })) as unknown as OriginChatExecutor;
 }
 
+const CORRECTED_ANSWER = [
+  "主コードはこちらです。",
+  "",
+  "```sql",
+  "SELECT o.id, COALESCE(SUM(i.price * i.qty), 0) AS total",
+  "FROM orders o",
+  "LEFT JOIN items i ON i.order_id = o.id",
+  "GROUP BY o.id",
+  "```",
+  "",
+  "明細行のない注文も、合計0で結果に残ります。",
+].join("\n");
+
+/** An executor that serves the given texts in call order (the last one repeats). */
+function sequencedGroqExecutor(texts: string[]): OriginChatExecutor {
+  let callIndex = 0;
+  const base = groqServedExecutorWith(texts[0]) as unknown as (request: unknown) => Promise<{ text: string }>;
+  return vi.fn(async (request: unknown) => {
+    const text = texts[Math.min(callIndex, texts.length - 1)];
+    callIndex += 1;
+    const result = await base(request);
+    return { ...result, text };
+  }) as unknown as OriginChatExecutor;
+}
+
 function createApp(options: {
   execute: OriginChatExecutor;
   env?: NodeJS.ProcessEnv;
@@ -193,22 +218,6 @@ describe("code equivalence verification shadow wiring — direct path (B-1)", ()
     expect(response.body.routing.codeEquivalenceVerification).toBeUndefined();
   });
 
-  it("enforce value behaves as shadow in stage 1 (configured mode recorded, nothing applied)", async () => {
-    const verify = vi.fn(async () => completedEquivalence());
-    const response = await request(createApp({
-      execute: groqServedExecutorWith(CODE_ANSWER),
-      env: { ...SHADOW_ENV, ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" },
-      verify,
-    })).post("/api/chat").send({ messages: [{ role: "user", content: CODE_QUESTION }] });
-    expect(response.status).toBe(200);
-    expect(response.body.content).toBe(CODE_ANSWER);
-    expect(response.body.routing.codeEquivalenceVerification).toMatchObject({
-      verificationMode: "shadow",
-      verificationConfiguredMode: "enforce",
-      appliedAction: "none",
-    });
-  });
-
   it("fails open when the verification seam throws: the answer is delivered and the failure is recorded", async () => {
     const verify = vi.fn(async () => { throw new Error("seam failure"); });
     const response = await request(createApp({
@@ -223,5 +232,116 @@ describe("code equivalence verification shadow wiring — direct path (B-1)", ()
       verificationFailureKind: "provider-error",
       appliedAction: "none",
     });
+  });
+});
+
+describe("code equivalence verification enforce wiring — direct path (B-1 stage 2)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const ENFORCE_ENV = { ...SHADOW_ENV, ORIGIN_CODE_EQUIVALENCE_VERIFICATION_MODE: "enforce" };
+
+  it("adopts the regenerated answer when the re-verification judges it equivalent", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const execute = sequencedGroqExecutor([CODE_ANSWER, CORRECTED_ANSWER]);
+    const verify = vi.fn()
+      .mockResolvedValueOnce(completedEquivalence())
+      .mockResolvedValueOnce(completedEquivalence({ verdict: "equivalent", differingCases: [], sameResultClaimed: false }));
+    const response = await request(createApp({
+      execute,
+      env: ENFORCE_ENV,
+      verify,
+    })).post("/api/chat").send({ messages: [{ role: "user", content: CODE_QUESTION }] });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe(CORRECTED_ANSWER);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(response.body.routing.codeEquivalenceVerification).toMatchObject({
+      verificationMode: "enforce",
+      verificationConfiguredMode: "enforce",
+      verdict: "non-equivalent",
+      appliedAction: "regenerated-adopted",
+      reverifiedVerdict: "equivalent",
+    });
+    // The regeneration request carries the delivered answer and a
+    // correction naming the differing case; the enforcement log
+    // itself carries kinds only.
+    const secondRequest = (execute as unknown as ReturnType<typeof vi.fn>).mock.calls[1][0] as { messages: Array<{ role: string; content: string }> };
+    const lastTwo = secondRequest.messages.slice(-2);
+    expect(lastTwo[0].content).toBe(CODE_ANSWER);
+    expect(lastTwo[1].content).toContain("明細行のない注文が結果から落ち、合計が返らない");
+    const enforcementCall = infoSpy.mock.calls.find(([message]) => String(message).includes("code equivalence enforcement"));
+    expect(enforcementCall).toBeDefined();
+    expect(JSON.stringify(enforcementCall?.[1])).not.toContain("明細行のない注文");
+  });
+
+  it("delivers the original answer when the regenerated answer is still non-equivalent", async () => {
+    const execute = sequencedGroqExecutor([CODE_ANSWER, CODE_ANSWER]);
+    const verify = vi.fn(async () => completedEquivalence());
+    const response = await request(createApp({
+      execute,
+      env: ENFORCE_ENV,
+      verify,
+    })).post("/api/chat").send({ messages: [{ role: "user", content: CODE_QUESTION }] });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe(CODE_ANSWER);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(response.body.routing.codeEquivalenceVerification).toMatchObject({
+      appliedAction: "regenerated-rejected",
+      reverifiedVerdict: "non-equivalent",
+    });
+  });
+
+  it("does not regenerate when the first verdict is equivalent or uncertain", async () => {
+    for (const verdict of ["equivalent", "uncertain"] as const) {
+      const execute = sequencedGroqExecutor([CODE_ANSWER, CORRECTED_ANSWER]);
+      const verify = vi.fn(async () => completedEquivalence({ verdict, differingCases: verdict === "equivalent" ? [] : ["判定できないケース"], sameResultClaimed: false }));
+      const response = await request(createApp({
+        execute,
+        env: ENFORCE_ENV,
+        verify,
+      })).post("/api/chat").send({ messages: [{ role: "user", content: CODE_QUESTION }] });
+      expect(response.status).toBe(200);
+      expect(response.body.content).toBe(CODE_ANSWER);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(response.body.routing.codeEquivalenceVerification).toMatchObject({ appliedAction: "none" });
+    }
+  });
+
+  it("delivers the original answer when the regeneration itself fails", async () => {
+    let calls = 0;
+    const base = groqServedExecutorWith(CODE_ANSWER) as unknown as (request: unknown) => Promise<unknown>;
+    const execute = vi.fn(async (request: unknown) => {
+      calls += 1;
+      if (calls === 2) throw new Error("regeneration provider failure");
+      return base(request);
+    }) as unknown as OriginChatExecutor;
+    const verify = vi.fn(async () => completedEquivalence());
+    const response = await request(createApp({
+      execute,
+      env: ENFORCE_ENV,
+      verify,
+    })).post("/api/chat").send({ messages: [{ role: "user", content: CODE_QUESTION }] });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe(CODE_ANSWER);
+    expect(response.body.routing.codeEquivalenceVerification).toMatchObject({
+      appliedAction: "regeneration-failed",
+    });
+  });
+
+  it("shadow mode never regenerates, even on a non-equivalent verdict", async () => {
+    const execute = sequencedGroqExecutor([CODE_ANSWER, CORRECTED_ANSWER]);
+    const verify = vi.fn(async () => completedEquivalence());
+    const response = await request(createApp({
+      execute,
+      env: SHADOW_ENV,
+      verify,
+    })).post("/api/chat").send({ messages: [{ role: "user", content: CODE_QUESTION }] });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe(CODE_ANSWER);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(response.body.routing.codeEquivalenceVerification).toMatchObject({ appliedAction: "none" });
   });
 });

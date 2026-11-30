@@ -71,7 +71,7 @@ import { adoptGroundedResearchSynthesis, buildGroundedResearchSynthesisInstructi
 import { buildQuoteFirstContractInstruction, buildQuoteFirstRegistry, buildQuoteFirstRegistrySection, describeQuoteFirstEngagement, resolveQuoteFirstMode } from "../research/groundedResearchQuoteFirst.js";
 import { buildGroundedResearchEvidenceCards } from "../research/groundedResearchEvidenceCards.js";
 import { classifyDirectAnswerVerificationTarget, classifyResearchAnswerVerificationTarget, resolveOriginAnswerVerificationEffectiveMode, runOriginAnswerVerificationShadow, verifyOriginAnswerCrossRoute, type OriginAnswerVerificationDailyUsageReader, type OriginAnswerVerificationSource } from "./originAnswerVerification.js";
-import { classifyOriginCodeEquivalenceTarget, resolveOriginCodeEquivalenceVerificationEffectiveMode, runOriginCodeEquivalenceVerificationShadow, verifyOriginCodeEquivalenceCrossRoute } from "./originCodeEquivalenceVerification.js";
+import { buildOriginCodeEquivalenceCorrectionMessage, classifyOriginCodeEquivalenceTarget, resolveOriginCodeEquivalenceVerificationEffectiveMode, runOriginCodeEquivalenceVerificationShadow, verifyOriginCodeEquivalenceCrossRoute } from "./originCodeEquivalenceVerification.js";
 import { planOriginPremiseGuard, resolveOriginIntentPremiseGuardEffectiveMode, runOriginIntentPremiseGuardShadow } from "./originIntentPremiseGuard.js";
 import { executeGroundedResearchRecordsSynthesis, isGroundedResearchRecordsEnabled } from "../research/groundedResearchRecordsV13.js";
 import { logRecoveryValueVoteShadow, resolveRecoveryValueVoteMode } from "../research/groundedResearchValueExtraction.js";
@@ -2581,14 +2581,17 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // not published: the delivered text is the tier-T4 hold and the
       // landing rides the routing metadata below. A detector failure
       // skips detection instead of delaying or breaking the answer.
-      const publicationGate = applyOriginPublicationGate({
+      let publicationGate = applyOriginPublicationGate({
         requestId,
         answerText,
         query: lastUserMessage,
         language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
         env,
       });
-      const deliverableText = publicationGate.answerText;
+      // `let`, not `const`: the code-equivalence enforcement stage
+      // below may replace the delivered text (and its publication
+      // gate outcome) with a re-verified regenerated answer.
+      let deliverableText = publicationGate.answerText;
       // Answer verification (V-PR-2, shadow; design sections 3-5):
       // after every deterministic gate has settled the text, the OTHER
       // production route cross-checks the answer. Shadow never changes
@@ -2639,7 +2642,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           }
         }
       }
-      // Code equivalence verification (B-1, shadow;
+      // Code equivalence verification (B-1;
       // CODE_CB7_CONFIRM_DIAGNOSIS_2026-11-27 sections 4.3/6): for a
       // review/rewrite answer, the OTHER production route compares
       // the delivered main replacement code against the original the
@@ -2650,8 +2653,30 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // are narrow by construction: fenced original code, a
       // review/rewrite operation, and a fenced replacement; a
       // gate-held answer is the gate's hold text, never a target.
+      //
+      // Stage 2 (enforce, this router only — the streaming router
+      // records as shadow because its answer is already delivered):
+      // a completed "non-equivalent" verdict with named differing
+      // cases triggers ONE regeneration. The correction rides the
+      // conversation (the delivered answer as an assistant turn,
+      // then the module-built correction request), so it reaches
+      // every route without touching any system instruction — the
+      // route-3 compact instruction's character budget stays intact,
+      // the same constraint the refusal retry above recorded. The
+      // regenerated answer passes the same deterministic gates as
+      // the original (assertion, numeric audit, date/weekday,
+      // publication) and is re-verified; it replaces the delivered
+      // text only when the re-verification judges it equivalent.
+      // Every other outcome — an uncertain or not-run first check,
+      // a failed or refusal-like regeneration, a gate-held or
+      // non-target regenerated text, a non-equivalent re-verdict —
+      // delivers the original answer exactly as before (fail open,
+      // never worse). The enforcement record below carries kinds
+      // only; the differing-case text never leaves the regeneration
+      // request.
       let directCodeEquivalenceVerification: Record<string, unknown> | null = null;
-      if (resolveOriginCodeEquivalenceVerificationEffectiveMode(env) === "shadow") {
+      const codeEquivalenceEffectiveMode = resolveOriginCodeEquivalenceVerificationEffectiveMode(env);
+      if (codeEquivalenceEffectiveMode !== "off") {
         const codeEquivalenceTarget = classifyOriginCodeEquivalenceTarget({
           message: lastUserMessage,
           answerText: deliverableText,
@@ -2664,8 +2689,91 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             answerText: deliverableText,
             generationResult: result,
             sourcePlan: providerRequest.plan,
-          }, { env, nowMs: now(), verify: options.codeEquivalenceVerification?.verify });
+          }, { env, nowMs: now(), verify: options.codeEquivalenceVerification?.verify, mode: codeEquivalenceEffectiveMode === "enforce" ? "enforce" : "shadow" });
           directCodeEquivalenceVerification = codeEquivalenceOutcome.metadata;
+          const differingCases = codeEquivalenceOutcome.enforceSignal?.verdict === "non-equivalent"
+            ? codeEquivalenceOutcome.enforceSignal.differingCases
+            : null;
+          if (codeEquivalenceEffectiveMode === "enforce" && differingCases && differingCases.length > 0) {
+            let appliedAction: "regenerated-adopted" | "regenerated-rejected" | "regeneration-failed" = "regenerated-rejected";
+            let reverifiedVerdict: string | null = null;
+            try {
+              const correctionMessage = buildOriginCodeEquivalenceCorrectionMessage({
+                differingCases,
+                language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+              });
+              const retryResult = await execute({
+                ...providerRequest,
+                messages: [
+                  ...providerRequest.messages,
+                  { role: "assistant" as const, content: deliverableText },
+                  { role: "user" as const, content: correctionMessage },
+                ],
+              });
+              assertOriginZeroCostExecutionResultWithFailover(retryResult, planningResult.plan.modelId);
+              if (analyzeRefusalLikeOutput(retryResult.text, /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en").isRefusal) {
+                appliedAction = "regenerated-rejected";
+              } else {
+                // The same deterministic gates the original answer
+                // passed, in the same order, on the regenerated text.
+                const retryAssertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, retryResult.text, false);
+                const retryAuditGate = applyOriginBusinessPlanningAuditGate({
+                  requestId,
+                  profile: answerQualityPolicy.businessPlanning,
+                  answerText: retryAssertionGate.text,
+                  requestText: lastUserMessage,
+                  env,
+                  now: new Date(now()),
+                });
+                const retryDateGate = applyOriginDateWeekdayVerificationGate({
+                  requestId,
+                  answerText: retryAuditGate.answerText,
+                  requestText: lastUserMessage,
+                  env,
+                  now: new Date(now()),
+                });
+                const retryPublicationGate = applyOriginPublicationGate({
+                  requestId,
+                  answerText: retryDateGate.answerText,
+                  query: lastUserMessage,
+                  language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+                  env,
+                });
+                const retryTarget = classifyOriginCodeEquivalenceTarget({
+                  message: lastUserMessage,
+                  answerText: retryPublicationGate.answerText,
+                  publicationGateHeld: retryPublicationGate.held,
+                });
+                if (retryTarget.targeted) {
+                  const reverifyOutcome = await runOriginCodeEquivalenceVerificationShadow({
+                    requestId,
+                    message: lastUserMessage,
+                    answerText: retryPublicationGate.answerText,
+                    generationResult: retryResult,
+                    sourcePlan: providerRequest.plan,
+                  }, { env, nowMs: now(), verify: options.codeEquivalenceVerification?.verify, mode: "enforce" });
+                  reverifiedVerdict = reverifyOutcome.enforceSignal?.verdict ?? null;
+                  if (reverifyOutcome.enforceSignal?.verdict === "equivalent") {
+                    deliverableText = retryPublicationGate.answerText;
+                    publicationGate = retryPublicationGate;
+                    appliedAction = "regenerated-adopted";
+                  }
+                }
+              }
+            } catch {
+              appliedAction = "regeneration-failed";
+            }
+            console.info("[origin-chat] code equivalence enforcement", {
+              requestId,
+              appliedAction,
+              ...(reverifiedVerdict ? { reverifiedVerdict } : {}),
+            });
+            directCodeEquivalenceVerification = {
+              ...directCodeEquivalenceVerification,
+              appliedAction,
+              ...(reverifiedVerdict ? { reverifiedVerdict } : {}),
+            };
+          }
         }
       }
       // Intent premise guard (I5-PR1/PR2, shadow; design
