@@ -43,6 +43,7 @@ export default function SettingsModalLegacy({
 }: Props) {
   const t = getTranslations(settings.language);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const scrollRegionRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const importInputRef = useRef<HTMLInputElement>(null);
   const [mcpConfigured, setMcpConfigured] = useState(false);
@@ -189,7 +190,7 @@ export default function SettingsModalLegacy({
         >
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="origin-dialog-overlay pointer-events-none absolute inset-0" aria-hidden="true" />
           <motion.div data-testid="settings-modal" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="origin-surface relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border sm:max-h-[calc(100dvh-2rem)]" onPointerDown={stopPointer} style={{ overscrollBehavior: 'contain' }}>
-            <div data-testid="settings-scroll-region" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div ref={scrollRegionRef} data-testid="settings-scroll-region" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {/* The dialog header lives inside the scroll region as a
                   sticky bar (external evaluation fix batch 2,
                   2026-11-25): as a sibling above the region, the
@@ -286,6 +287,17 @@ export default function SettingsModalLegacy({
               {mcpConfigured && <details className="border-t border-[var(--border-default)] pt-5"><summary className="min-h-11 cursor-pointer py-3 text-sm font-bold">{settings.language === 'ja' ? '外部サービス連携（設定・状態確認）' : 'Connected services (setup & status)'}</summary><p className="origin-muted -mt-1 mb-3 text-[13px] leading-5">{settings.language === 'ja' ? '必要な場合だけ設定します。通常の利用では変更不要です。' : 'Set this up only when needed. No changes are required for normal use.'}</p><McpConnectionsSettings language={settings.language} /></details>}
               <section data-testid="origin-execution-policy" aria-labelledby="safety-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="safety-heading" className="flex items-center gap-2 text-sm font-bold"><ShieldCheck className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />{t.safetyHeading}</h3><div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4 text-sm leading-6 text-[var(--accent-primary)]"><p className="font-bold">{t.freeOnlyTitle}</p><p className="mt-1 text-sm leading-5">{t.freeOnlyDescription}</p></div><p className="origin-muted text-[13px] leading-5">{t.secretWarning}</p><p className="origin-muted text-[13px] leading-5">{t.secretWarningException}</p></section>
               <details data-testid="release-identity" className="border-t border-[var(--border-default)] pt-5"><summary id="release-identity-heading" className="flex min-h-11 cursor-pointer items-center gap-2 py-3 text-sm font-bold"><Info className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />{t.technicalInformation}<ChevronRight className="release-identity__chevron ml-auto h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" /></summary><section aria-labelledby="release-identity-heading" className="space-y-3"><div className="origin-surface-muted rounded-xl border p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="origin-muted text-sm font-semibold">{t.releaseId}</p>{releaseIdentity.status === 'loading' && <p role="status" className="origin-muted mt-1 text-sm">{t.releaseChecking}</p>}{releaseIdentity.status === 'unavailable' && <p role="status" className="mt-1 text-sm font-semibold text-[var(--danger)]">{t.releaseUnavailable}</p>}{releaseIdentity.status === 'ready' && <code data-testid="release-sha-value" className="mt-1 block max-w-full break-all text-sm font-semibold">{showFullReleaseSha ? releaseIdentity.sha : `${releaseIdentity.sha.slice(0, 12)}…`}</code>}</div>{releaseIdentity.status === 'ready' && <div className="flex flex-wrap gap-2"><button type="button" onClick={(event) => { stopPointer(event); setShowFullReleaseSha((current) => !current); }} aria-expanded={showFullReleaseSha} className="origin-secondary-button min-h-12 whitespace-nowrap rounded-xl px-3 text-sm font-semibold">{showFullReleaseSha ? t.shortenReleaseId : t.showFullReleaseId}</button><button type="button" onClick={(event) => { stopPointer(event); void copyReleaseSha(); }} className="origin-secondary-button inline-flex min-h-12 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-sm font-semibold">{copyStatus === 'success' ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}{copyStatus === 'success' ? t.copied : t.copy}</button></div>}</div><p aria-live="polite" className="origin-muted mt-2 text-[13px] leading-5">{copyStatus === 'error' ? t.releaseIdCopyFailed : t.releaseIdHelp}</p></div></section></details>
+              {/* Bottom exit row (lane-6 full-page inspection, 2026-12-01;
+                  owner report Q19-02): at the very bottom of a long
+                  settings scroll there was no way out and no way back —
+                  the table of contents scrolls away and the only close
+                  button is the sticky header's. Whatever a device does
+                  to the sticky bar, the bottom of the scroll now always
+                  offers both: back to the top and close. */}
+              <div data-testid="settings-bottom-actions" className="flex flex-wrap gap-2 border-t border-[var(--border-default)] pt-5">
+                <button type="button" data-testid="settings-back-to-top" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
+                <button type="button" data-testid="settings-close-bottom" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
+              </div>
               </div>
             </div>
           </motion.div>

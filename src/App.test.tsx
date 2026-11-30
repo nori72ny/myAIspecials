@@ -4347,6 +4347,11 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     const list = screen.getByTestId('history-session-list');
     // The on-device-only note is stated in the drawer.
     expect(screen.getByText('履歴はこの端末の中だけに保存されます。サーバーには送られません。')).toBeTruthy();
+    // The drawer must opt out of the white-space: nowrap it inherits
+    // from the shell header's right-side container, or its note lines
+    // never wrap and run off the drawer's right edge at every width
+    // (lane-6 full-page inspection, 2026-12-01, Q19-01).
+    expect(screen.getByTestId('history-drawer').className).toContain('whitespace-normal');
     fireEvent.click(within(list).getByTestId('history-session-delete-0'));
     // Nothing is deleted until the confirmation is pressed.
     expect(onDeleteSession).not.toHaveBeenCalled();

@@ -65,10 +65,11 @@ describe('SettingsModalLegacy focus trap', () => {
     expect(details.open).toBe(false);
 
     const closeButton = screen.getByTestId('close-settings-button');
-    // The コード実行 section (PR-D) sits after "About you", so its key
-    // input is now the last focusable control before the closed
-    // technical-information <details>.
-    const lastButton = screen.getByLabelText('実行キー');
+    // The bottom exit row (lane-6, 2026-12-01) sits after the
+    // technical-information <details> and is always rendered, so its
+    // close button is now the last focusable control; the wrap must
+    // land there and never on a button inside the closed <details>.
+    const lastButton = screen.getByTestId('settings-close-bottom');
     closeButton.focus();
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
 
@@ -170,16 +171,19 @@ describe('SettingsModalLegacy focus trap', () => {
     expect(stored).not.toContain('admin-secret');
   });
 
-  it('wraps focus to a button inside an open <details>', async () => {
-    const { details, insideButtons } = await renderModal();
+  it('wraps focus to the bottom close button even with an open <details>', async () => {
+    const { details } = await renderModal();
     details.open = true;
 
     const closeButton = screen.getByTestId('close-settings-button');
-    const copyButton = insideButtons[insideButtons.length - 1];
+    // The bottom exit row follows the <details> in DOM order, so its
+    // close button is the last focusable control whether the details
+    // is open or closed (lane-6, 2026-12-01).
+    const lastButton = screen.getByTestId('settings-close-bottom');
     closeButton.focus();
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
 
-    expect(document.activeElement).toBe(copyButton);
+    expect(document.activeElement).toBe(lastButton);
   });
 });
 
@@ -271,5 +275,37 @@ describe('SettingsModalLegacy section contents', () => {
     const themeIndex = labels.indexOf('見た目のテーマ');
     fireEvent.click(Array.from(nav.querySelectorAll('button'))[themeIndex]);
     expect(scrollIntoView).toHaveBeenCalled();
+  });
+});
+
+describe('SettingsModalLegacy bottom exit row (lane-6, 2026-12-01)', () => {
+  it('offers back-to-top and close at the very bottom of the scroll region', async () => {
+    const onClose = vi.fn();
+    render(
+      <SettingsModalLegacy
+        isOpen
+        onClose={onClose}
+        settings={settings}
+        updateSettings={() => undefined}
+      />,
+    );
+    await screen.findByTestId('release-identity');
+
+    const scrollRegion = screen.getByTestId('settings-scroll-region');
+    const row = screen.getByTestId('settings-bottom-actions');
+    // The row lives inside the scroll region, after every section, so
+    // it is what a user reaches at the bottom of the scroll.
+    expect(scrollRegion.contains(row)).toBe(true);
+    const sections = scrollRegion.querySelectorAll('section, details');
+    const lastSection = sections[sections.length - 1];
+    expect(lastSection.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const scrollTo = vi.fn();
+    (scrollRegion as unknown as { scrollTo: unknown }).scrollTo = scrollTo;
+    fireEvent.click(screen.getByTestId('settings-back-to-top'));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+
+    fireEvent.click(screen.getByTestId('settings-close-bottom'));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
