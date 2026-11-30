@@ -16,7 +16,11 @@ import {
   resolveOriginBusinessPlanningAuditMode,
   type OriginBusinessPlanningAuditGateOutcome,
 } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
-import { logOriginBusinessPlanningPremiseRecordsShadow } from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
+import {
+  applyOriginBusinessPlanningPremiseRecordsGate,
+  logOriginBusinessPlanningPremiseRecordsShadow,
+  resolveOriginBusinessPlanningPremiseRecordsMode,
+} from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
 import {
   applyOriginPublicationGate,
@@ -66,6 +70,10 @@ import {
   PROPOSAL_DECK_FAILURE_NOTE,
   PROPOSAL_DECK_SKELETON_INSTRUCTION,
 } from "./originProposalDeckChat.js";
+import {
+  resolveProposalDeckFinishGateMode,
+  resolveProposalDeckNumericGroundingMode,
+} from "../artifacts/proposalDeckSelfCheckV1.js";
 import {
   buildDeckRecordsChatArtifact,
   isDeckRecordsEnabled,
@@ -419,6 +427,20 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         answerQualityPolicy.businessPlanning?.kind !== "sales-analysis" &&
         !deckRequested &&
         !deckRecordsPlan;
+      // Premise-records gate, stage 2 (enforcement connection, K-05
+      // rollout, owner-approved 2026-11-30): same buffering shape as
+      // the audit gate — with the mode on, planning answers are held
+      // so the gate can correct premise-table figures and append its
+      // disclosure note before anything is released. The gate's scope
+      // is the shadow hook's scope (all planning kinds, including
+      // sales-analysis, whose answers also carry a premise table).
+      // In shadow mode (the default) nothing is buffered here and
+      // the gate stays the log-only hook below.
+      const premiseRecordsGateArmed =
+        resolveOriginBusinessPlanningPremiseRecordsMode(env) === "enforce" &&
+        Boolean(answerQualityPolicy.businessPlanning) &&
+        !deckRequested &&
+        !deckRecordsPlan;
       // Publication gate, stage 2 (enforcement connection, N-5b): with
       // ORIGIN_PUBLICATION_GATE_MODE=enforce, every non-deck direct
       // answer is buffered like an assertion-gated one so the
@@ -523,7 +545,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -561,7 +583,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // off (default) does nothing; shadow logs the detection only;
       // enforce runs the single retry.
       const refusalValidationMode = resolveRecoveryRefusalValidationMode(env);
-      const refusalRetryBuffered = assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || urlGateArmed;
+      const refusalRetryBuffered = assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || urlGateArmed;
       if (refusalValidationMode !== "off" && refusalRetryBuffered && !deckRequested && !deckRecordsPlan) {
         const streamLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
         const refusalAnalysis = analyzeRefusalLikeOutput(result.text, streamLanguage);
@@ -712,7 +734,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || latexNormalized) {
+      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -738,6 +760,23 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         } else {
           gatedText = adoptedResult.text;
           flushBuffered = true;
+        }
+        // Premise-records gate, stage 2: runs on the audit-gated text
+        // (same relative order as the non-streaming router), so its
+        // corrections and note ride the delivered text. When armed,
+        // the text is emitted once below, never flushed from the
+        // buffered deltas.
+        if (premiseRecordsGateArmed) {
+          const premiseRecordsGate = applyOriginBusinessPlanningPremiseRecordsGate({
+            requestId,
+            profile: answerQualityPolicy.businessPlanning,
+            answerText: gatedText,
+            requestText: lastUserMessage,
+            env,
+            language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+          });
+          gatedText = premiseRecordsGate.answerText;
+          flushBuffered = false;
         }
         // DR-P09: strip unverified URLs from the text the earlier
         // gates decided to deliver, before the date and publication
@@ -848,6 +887,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             .filter((message) => message.role === "user")
             .map((message) => message.content),
           referenceDate: new Date(now()),
+          // Deck gates, stage 2 (DOCUMENT_WAVE2 §4 unit 4,
+          // owner-approved 2026-11-30): each gate's mode is selected
+          // by its own environment switch (default shadow).
+          numericGroundingMode: resolveProposalDeckNumericGroundingMode(env),
+          finishGateMode: resolveProposalDeckFinishGateMode(env),
         };
         let outcome = buildProposalDeckChatArtifact(adoptedResult.text, deckGroundingOptions);
         // Completion recovery (unit 3, S-6 shape): the draft was cut
@@ -906,7 +950,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // mode the gate already ran in the buffered branch above and the
       // enforced text was emitted there, so this log-only hook is
       // skipped to avoid counting the same answer twice.
-      if (!deckRecordsPlan && !deckRequested && !assertionGateReplaced && !auditGateArmed) {
+      if (!deckRecordsPlan && !deckRequested && !assertionGateReplaced && !auditGateArmed && !premiseRecordsGateArmed) {
         logOriginBusinessPlanningAuditShadow({ requestId, profile: answerQualityPolicy.businessPlanning, answerText: adoptedResult.text, requestText: lastUserMessage });
         // Premise-records verification, wave 2 stage 0 (shadow): the
         // records-based counterpart of the audit above, sharing only
