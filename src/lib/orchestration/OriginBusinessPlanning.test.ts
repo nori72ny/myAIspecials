@@ -549,3 +549,84 @@ describe("OriginBusinessPlanning deck variant (DOCUMENT_WAVE2 unit 1, S-5 counte
     expect(standardInstruction).toContain("Required parts for this kind");
   });
 });
+
+describe("OriginBusinessPlanning sales-analysis (slice 1, 2026-11-30)", () => {
+  const SALES_PROMPT =
+    "今期の売上目標は1億円、実績は6,200万円です。案件は、A社 300万円 確度A、B社 200万円 確度B 60日前から動きなし、C社 150万円 50%、D社 100万円。平均サイクルは30日です。成約率は25%です。未達の要因を分析して対策をください。";
+
+  it("detects a sales report / shortfall analysis request as sales-analysis (both conditions required)", () => {
+    expect(detectOriginBusinessPlanningKind(SALES_PROMPT)).toBe("sales-analysis");
+    expect(detectOriginBusinessPlanningKind("今月の営業報告を作って。売上の見込みと実績をまとめて")).toBe("sales-analysis");
+    // Context without analysis intent does not fire.
+    expect(detectOriginBusinessPlanningKind("売上を上げる方法を一般論で教えて")).toBeNull();
+    // Analysis intent without a sales context does not fire.
+    expect(detectOriginBusinessPlanningKind("この文章の要因を分析して")).toBeNull();
+    // Planning precedence is unchanged: a backcast request stays campaign-plan,
+    // and a business-plan noun stays marketing-plan.
+    expect(detectOriginBusinessPlanningKind(ORIGIN_BUSINESS_PLANNING_BRIEFS[6].prompt)).toBe("campaign-plan");
+    expect(detectOriginBusinessPlanningKind("店舗の売上計画を考えて")).toBe("marketing-plan");
+    // Definition questions never fire.
+    expect(detectOriginBusinessPlanningKind("売上とは何ですか？")).toBeNull();
+  });
+
+  it("runs the KPI engine on the parsed figures with hand-computed results", () => {
+    const profile = resolveOriginBusinessPlanning(SALES_PROMPT)!;
+    expect(profile.kind).toBe("sales-analysis");
+    expect(profile.backcast).toBeNull();
+    const bundle = profile.salesAnalysis!;
+    expect(bundle.kpi.ok).toBe(true);
+    if (!bundle.kpi.ok) return;
+    const tree = bundle.kpi.tree;
+    // raw = 3,000,000+2,000,000+1,500,000+1,000,000 = 7,500,000
+    // weighted = 3,000,000*0.7 + 2,000,000*0.45 + 1,500,000*0.5 + 0 = 3,750,000
+    expect(tree.pipelineRawYen).toBe(7_500_000);
+    expect(tree.pipelineWeightedYen).toBe(3_750_000);
+    expect(tree.achievementRatePercent).toBe(62.0);
+    expect(tree.gapYen).toBe(34_250_000); // 100,000,000 - 62,000,000 - 3,750,000
+    expect(tree.requiredAdditionalOrders).toBe(19); // ceil(34,250,000 / 1,875,000)
+    expect(tree.requiredAdditionalMeetings).toBe(76); // ceil(19 / 0.25)
+    expect(tree.velocityYenPerDay).toBe(125_000); // 3,750,000 / 30
+    expect(bundle.kpi.verified).toBe(true);
+    // Stall detection: threshold 45 days (cycle 30 x 1.5); B社 is stalled at 60 days.
+    expect(bundle.stalled?.thresholdDays).toBe(45);
+    expect(bundle.stalled?.stalled.map((deal) => deal.name)).toEqual(["B社"]);
+  });
+
+  it("embeds the computed tree, the provisional weights with sensitivity, and the stall in the instruction", () => {
+    const profile = resolveOriginBusinessPlanning(SALES_PROMPT)!;
+    const instruction = buildOriginBusinessPlanningInstruction(profile);
+    for (const part of ["結論", "KPIツリー", "ギャップと打ち手", "予測vs実績", "次の一手"]) {
+      expect(instruction).toContain(part);
+    }
+    expect(instruction).toContain("34,250,000円"); // the computed gap, verbatim
+    expect(instruction).toContain("PROVISIONAL placeholders (仮置き)");
+    expect(instruction).toContain("3,250,000円"); // weighted at -0.1 sensitivity
+    expect(instruction).toContain("B社 (60 days without activity)");
+    expect(instruction).toContain("埋まらない");
+    // The Groq compact form carries the same computed core.
+    const groq = buildOriginGroqBusinessPlanningInstruction(profile);
+    expect(groq).toContain("sales KPI tree");
+    expect(groq).toContain("34,250,000円");
+    expect(groq).toContain("PROVISIONAL (仮置き)");
+  });
+
+  it("does not fire the engine when no figures are supplied (no fabrication path)", () => {
+    const profile = resolveOriginBusinessPlanning("今月の営業状況を分析して、未達の対策を考えて。")!;
+    expect(profile.kind).toBe("sales-analysis");
+    // No revenue goal anywhere: the engine reports TARGET_MISSING and
+    // the instruction forbids presenting any computed KPI figure.
+    expect(profile.salesAnalysis!.kpi).toEqual({ ok: false, reason: "TARGET_MISSING" });
+    const instruction = buildOriginBusinessPlanningInstruction(profile);
+    expect(instruction).toContain("could not run (reason: TARGET_MISSING)");
+    expect(instruction).toContain("未確定");
+    expect(instruction).not.toContain("Deterministic sales KPI computation");
+  });
+
+  it("reaches the answer quality policy as a business planning profile", () => {
+    const policy = resolveOriginAnswerQualityPolicy({ intent: intent(), taskType: "documentation", independentReviewRequired: false, promptText: SALES_PROMPT });
+    expect(policy.businessPlanning?.kind).toBe("sales-analysis");
+    const instruction = originAnswerQualityInstruction(policy);
+    expect(instruction).toContain("Request kind: sales-analysis");
+    expect(instruction).toContain("34,250,000円");
+  });
+});
