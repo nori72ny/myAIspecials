@@ -7,6 +7,8 @@ import type {
 import {
   checkProposalDeck,
   extractNumericTokens,
+  resolveProposalDeckFinishGateMode,
+  resolveProposalDeckNumericGroundingMode,
   type ProposalDeckViolationCode,
 } from './proposalDeckSelfCheckV1.js';
 
@@ -250,5 +252,70 @@ describe('checkProposalDeck numeric token preservation', () => {
 
   it('does not run the numeric check without the option (backward compatible)', () => {
     expect(codes(validDeck())).not.toContain('NUMERIC_TOKEN_NOT_PRESERVED');
+  });
+});
+
+describe("checkProposalDeck gate enforcement (DOCUMENT_WAVE2 unit 4, owner-approved 2026-11-30)", () => {
+  const sourceTexts = ["導入で営業部の月40時間を削減できます。"];
+
+  it("resolves each gate mode from its own environment switch, defaulting to shadow", () => {
+    expect(resolveProposalDeckNumericGroundingMode({ ORIGIN_PROPOSAL_DECK_NUMERIC_GROUNDING_MODE: "enforce" })).toBe("enforce");
+    expect(resolveProposalDeckNumericGroundingMode({})).toBe("shadow");
+    expect(resolveProposalDeckNumericGroundingMode(undefined)).toBe("shadow");
+    expect(resolveProposalDeckFinishGateMode({ ORIGIN_PROPOSAL_DECK_FINISH_GATE_MODE: "enforce" })).toBe("enforce");
+    expect(resolveProposalDeckFinishGateMode({})).toBe("shadow");
+  });
+
+  it("shadow: a major numeric violation is reported separately and the deck still passes", () => {
+    const result = checkProposalDeck(validDeck(), {
+      numericGrounding: { sourceTexts, referenceDate: new Date("2026-11-12T00:00:00+09:00") },
+    });
+    expect(result.numericGroundingViolations?.map((violation) => violation.code)).toContain("NUMERIC_NOT_GROUNDED");
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("enforce: the same major violation fails the deck, and stays reported separately", () => {
+    const result = checkProposalDeck(validDeck(), {
+      numericGrounding: { sourceTexts, referenceDate: new Date("2026-11-12T00:00:00+09:00"), enforce: true },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.violations.map((violation) => violation.code)).toContain("NUMERIC_NOT_GROUNDED");
+    expect(result.numericGroundingViolations?.map((violation) => violation.code)).toContain("NUMERIC_NOT_GROUNDED");
+  });
+
+  it("enforce: a minor-only source-number gap still passes (minor stays a note by design)", () => {
+    const result = checkProposalDeck(validDeck(), {
+      numericGrounding: {
+        sourceTexts: [
+          "導入で営業部の月40時間を削減できます。年間120万円のコストを削減できます。利用人数は20名を前提とします。転記作業は週10時間を占めます。さらに500万円の追加投資があります。",
+        ],
+        referenceDate: new Date("2026-11-12T00:00:00+09:00"),
+        enforce: true,
+      },
+    });
+    expect(result.numericGroundingViolations?.map((violation) => violation.code)).toEqual(["SOURCE_NUMERIC_MISSING"]);
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("shadow: a finish-gate violation is reported separately and the deck still passes", () => {
+    const deck = validDeck();
+    deck.sections[0] = section("challenge", "本提案により、転記作業を自動化しますです。");
+    const result = checkProposalDeck(deck, { finishGate: {} });
+    // The valid deck itself also carries ASSUMPTION_NOT_LABELED (its
+    // money figure has no assumption marker), so assert containment.
+    expect(result.finishGateViolations?.map((violation) => violation.code)).toContain("GRAMMAR_POLITENESS_DUPLICATION");
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("enforce: the same finish-gate violation fails the deck", () => {
+    const deck = validDeck();
+    deck.sections[0] = section("challenge", "本提案により、転記作業を自動化しますです。");
+    const result = checkProposalDeck(deck, { finishGate: { enforce: true } });
+    expect(result.ok).toBe(false);
+    expect(result.violations.map((violation) => violation.code)).toContain("GRAMMAR_POLITENESS_DUPLICATION");
+    expect(result.finishGateViolations?.map((violation) => violation.code)).toContain("GRAMMAR_POLITENESS_DUPLICATION");
   });
 });

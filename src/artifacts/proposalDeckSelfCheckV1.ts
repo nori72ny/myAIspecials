@@ -236,6 +236,11 @@ export interface ProposalDeckSelfCheckOptions {
     sourceTexts: readonly string[];
     /** 当日日付の刻印を根拠なしとしないための基準日。 */
     referenceDate?: Date;
+    /** enforce 時、major 違反（NUMERIC_FORMULA_MISMATCH /
+     * NUMERIC_NOT_GROUNDED）を成立可否に数える。minor の
+     * SOURCE_NUMERIC_MISSING は設計どおり注記扱いを維持し、決して
+     * 成立可否に数えない（物差し §3.5）。未指定時は shadow。 */
+    enforce?: boolean;
   };
   /**
    * 指定された場合のみ、生成物の仕上がり（定型文の残存・文法の
@@ -247,8 +252,36 @@ export interface ProposalDeckSelfCheckOptions {
    */
   finishGate?: {
     enabled?: boolean;
+    /** enforce 時、全ての仕上がり違反を成立可否に数える。未指定時は shadow。 */
+    enforce?: boolean;
   };
 }
+
+export type ProposalDeckGateMode = "shadow" | "enforce";
+
+/** Numeric-grounding gate mode (default shadow). Selected by
+ * ORIGIN_PROPOSAL_DECK_NUMERIC_GROUNDING_MODE=enforce. */
+export function resolveProposalDeckNumericGroundingMode(
+  env: NodeJS.ProcessEnv | undefined,
+): ProposalDeckGateMode {
+  return env?.ORIGIN_PROPOSAL_DECK_NUMERIC_GROUNDING_MODE === "enforce" ? "enforce" : "shadow";
+}
+
+/** Finish-gate mode (default shadow). Selected by
+ * ORIGIN_PROPOSAL_DECK_FINISH_GATE_MODE=enforce. */
+export function resolveProposalDeckFinishGateMode(
+  env: NodeJS.ProcessEnv | undefined,
+): ProposalDeckGateMode {
+  return env?.ORIGIN_PROPOSAL_DECK_FINISH_GATE_MODE === "enforce" ? "enforce" : "shadow";
+}
+
+/** Numeric-grounding violations that fail the deck in enforce mode:
+ * the major codes only. The minor SOURCE_NUMERIC_MISSING (a source
+ * number the draft did not use) stays a note by design. */
+const PROPOSAL_DECK_NUMERIC_GROUNDING_MAJOR_CODES: ReadonlySet<ProposalDeckViolationCode> = new Set([
+  "NUMERIC_FORMULA_MISMATCH",
+  "NUMERIC_NOT_GROUNDED",
+]);
 
 export function checkProposalDeck(
   deck: ProposalDeck,
@@ -377,8 +410,8 @@ export function checkProposalDeck(
     }
   }
 
-  // 数値の素材照合（shadow、options 指定時のみ）: 検出は成立可否に
-  // 一切影響させず、別のフィールドで返す（DOCUMENT_WAVE2 §4 単位2）。
+  // 数値の素材照合（shadow が既定、enforce 時は major 違反を成立可否
+  // に数える。DOCUMENT_WAVE2 §4 単位4、オーナー承認 2026-11-30）。
   const numericGroundingViolations = options?.numericGrounding
     ? checkProposalDeckNumericGrounding({
         deckSegments: collectProposalDeckTextSegments(source),
@@ -386,15 +419,24 @@ export function checkProposalDeck(
         referenceDate: options.numericGrounding.referenceDate,
       })
     : undefined;
+  if (options?.numericGrounding?.enforce && numericGroundingViolations) {
+    for (const violation of numericGroundingViolations) {
+      if (PROPOSAL_DECK_NUMERIC_GROUNDING_MAJOR_CODES.has(violation.code)) {
+        violations.push(violation);
+      }
+    }
+  }
 
-  // 仕上がり検証（shadow、options 指定時のみ）: 数値照合と同じ段階
-  // 付けで、検出は成立可否に一切影響させず、別のフィールドで返す。
+  // 仕上がり検証（shadow が既定、enforce 時は全違反を成立可否に数える）。
   const finishGateViolations =
     options?.finishGate && options.finishGate.enabled !== false
       ? checkProposalDeckFinishGate({
           deckSegments: collectProposalDeckTextSegments(source),
         })
       : undefined;
+  if (options?.finishGate?.enforce && finishGateViolations) {
+    violations.push(...finishGateViolations);
+  }
 
   return {
     ok: violations.length === 0,

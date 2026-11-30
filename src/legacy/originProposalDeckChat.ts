@@ -21,6 +21,7 @@ import { renderProposalDeckPptx } from "../artifacts/proposalDeckPptxV1.js";
 import {
   checkProposalDeck,
   proposalDeckNumericSourceTexts,
+  type ProposalDeckGateMode,
 } from "../artifacts/proposalDeckSelfCheckV1.js";
 import {
   classifyProposalDeckParseFailureCode,
@@ -101,6 +102,12 @@ export interface BuildProposalDeckChatArtifactOptions {
   numericGroundingSourceTexts?: readonly string[];
   /** 当日日付の刻印を根拠なしとしないための基準日（既定は現在日時）。 */
   referenceDate?: Date;
+  /** 数値の素材照合のモード（既定 shadow）。enforce 時は major 違反で
+   * デッキ作成が失敗する（DOCUMENT_WAVE2 §4 単位4）。 */
+  numericGroundingMode?: ProposalDeckGateMode;
+  /** 仕上がり検証のモード（既定 shadow）。enforce 時は全違反で
+   * デッキ作成が失敗する。 */
+  finishGateMode?: ProposalDeckGateMode;
 }
 
 /** artifactGeneratorV12 の safeName と同じ規則でファイル名の stem を作る。 */
@@ -157,12 +164,14 @@ export function buildProposalDeckChatArtifact(
           numericGrounding: {
             sourceTexts: options.numericGroundingSourceTexts,
             referenceDate: options.referenceDate ?? new Date(),
+            enforce: options.numericGroundingMode === "enforce",
           },
         }
       : {}),
-    // 仕上がり検証（shadow）: 素材テキストが不要なため常時実行する。
-    // 検出はファイル作成の成否を変えず、コードだけが outcome に乗る。
-    finishGate: {},
+    // 仕上がり検証: 素材テキストが不要なため常時実行する。
+    // shadow 時は検出はファイル作成の成否を変えず、コードだけが
+    // outcome に乗る。enforce 時は全違反で作成が失敗する。
+    finishGate: { enforce: options?.finishGateMode === "enforce" },
   });
   if (!selfCheck.ok) {
     return fail(
