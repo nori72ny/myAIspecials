@@ -229,6 +229,11 @@ export default function SettingsModalLegacy({
                 {([
                   ['language-heading', t.languageHeading],
                   ['appearance-heading', t.appearanceHeading],
+                  // Q18-02 (2026-11-30): the design-theme section was the
+                  // one section missing from this index. Its position
+                  // mirrors the section order in the modal body (right
+                  // after the appearance section).
+                  ['design-theme-heading', settings.language === 'ja' ? '見た目のテーマ' : 'Visual theme'],
                   ['history-heading', t.historyHeading],
                   ['personal-heading', t.personal.heading],
                   ['orin-voice-heading', settings.language === 'ja' ? 'オリンの声' : "Orin's voice"],

@@ -248,4 +248,28 @@ describe('SettingsModalLegacy section contents', () => {
     const personalButton = Array.from(nav.querySelectorAll('button')).find((button) => button.textContent === 'あなたについて');
     expect(personalButton).toBeTruthy();
   });
+
+  it('includes the visual theme section in the contents, in section order (Q18-02)', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    await renderModal();
+    const nav = screen.getByRole('navigation', { name: '設定の目次' });
+    const labels = Array.from(nav.querySelectorAll('button')).map((button) => button.textContent);
+    // The index mirrors the section order in the modal body; the
+    // design-theme section sits right after the appearance section.
+    expect(labels).toEqual([
+      '表示言語',
+      '明るさ（ライト／ダーク）',
+      '見た目のテーマ',
+      '会話履歴',
+      'あなたについて',
+      'オリンの声',
+      '現在地',
+      'コード実行',
+      '安全と費用',
+    ]);
+    const themeIndex = labels.indexOf('見た目のテーマ');
+    fireEvent.click(Array.from(nav.querySelectorAll('button'))[themeIndex]);
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
 });
