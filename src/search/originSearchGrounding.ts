@@ -1628,10 +1628,21 @@ export async function executeOriginSearchGrounding(
       // takes the question under the weather freshness requirement,
       // instead of the weather route guessing a forecast.
       if (tavilyEnabled) addRoute("tavily", runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs()), ordinaryIssued("tavily"));
+      // Tavily-exhaustion fallback (coordinator ruling 4, 2026-11-30):
+      // when Tavily's monthly quota is exhausted (the self cap says
+      // so before any call), the keyless encyclopedia route takes
+      // the question instead of the request failing with no route
+      // at all. A missing key or expired evidence is NOT exhaustion:
+      // those keep the not-applicable contract that lets the legacy
+      // path serve. The candidates face the same freshness
+      // requirement as Tavily's.
+      else if (capReached && wikipediaAccess.enabled) addRoute("wikipedia", runWikipediaRoute(deps, query, searchTimeoutMs()), ordinaryIssued("wikipedia"));
       break;
     case "market":
     case "price_spec":
       if (tavilyEnabled) addRoute("tavily", runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs()), ordinaryIssued("tavily"));
+      // Same Tavily-exhaustion fallback as weather above.
+      else if (capReached && wikipediaAccess.enabled) addRoute("wikipedia", runWikipediaRoute(deps, query, searchTimeoutMs()), ordinaryIssued("wikipedia"));
       break;
     case "policy":
       if (tavilyEnabled) addRoute("tavily", runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs()), ordinaryIssued("tavily"));
@@ -1770,6 +1781,31 @@ export async function executeOriginSearchGrounding(
     queriesIssued.push({ provider: "tavily", kind: "stable-fallback", query });
     if (fallback.sources.length > 0) providersUsed.push("tavily");
     candidates = fallback.sources;
+  }
+
+  // Tavily-exhaustion fallback, runtime form (coordinator ruling 4,
+  // 2026-11-30): Tavily was enabled and its ordinary route ran, but
+  // every Tavily route errored and produced nothing, and no keyless
+  // route has run for this question — run the keyless encyclopedia
+  // route once, immediately, inside the same request and latency
+  // budget, and pool its candidates with the rest. A Tavily route
+  // that answered (even thinly) never triggers this: thin results
+  // are a relevance outcome, not an exhaustion.
+  const tavilyOrdinaryRan = queriesIssued.some((issued) => issued.provider === "tavily" && issued.kind === "ordinary");
+  const keylessOrdinaryRan = queriesIssued.some((issued) => issued.kind === "ordinary" && issued.provider !== "tavily");
+  const tavilyResults = results.filter((_, index) => routeProviders[index] === "tavily");
+  const tavilyExhaustedAtRuntime = tavilyResults.length > 0
+    && tavilyResults.every((result) => result.sources.length === 0)
+    && tavilyResults.some((result) => result.errorStatus === 429);
+  if (tavilyOrdinaryRan && !keylessOrdinaryRan && tavilyExhaustedAtRuntime && candidates.length === 0 && wikipediaAccess.enabled && remainingMs() >= 1_000) {
+    const fallback = await runWikipediaRoute(deps, query, searchTimeoutMs());
+    results = [...results, fallback];
+    routeProviders.push("wikipedia");
+    queriesIssued.push({ provider: "wikipedia", kind: "ordinary", query });
+    if (fallback.sources.length > 0) {
+      providersUsed.push("wikipedia");
+      candidates = [...candidates, ...fallback.sources];
+    }
   }
 
   // Observation (round-8 diagnosis 対策4): the Tavily HTTP 429

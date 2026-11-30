@@ -35,7 +35,8 @@ export type OriginResearchFailureCode =
   | "DNS_FAILURE"
   | "RESPONSE_REJECTED"
   | "INVALID_RESPONSE"
-  | "NETWORK_FAILURE";
+  | "NETWORK_FAILURE"
+  | "RESEARCH_DEADLINE";
 
 export type OriginResearchFailure = {
   stage: "web-search" | "encyclopedia-search";

@@ -376,7 +376,7 @@ export const ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS = 25_000;
  * if successful synthesis durations sit well below 25s, the timeout
  * was input size (measure 6-1b) and this headroom can shrink back.
  */
-export const ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS = 32_000;
+export const ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS = 12_000;
 /** Consecutive counted availability failures of the second route that open its circuit breaker. */
 export const ORIGIN_CLOUDFLARE_CIRCUIT_FAILURE_THRESHOLD = 2;
 /** How long the second route is skipped after its circuit breaker opens. */
@@ -432,6 +432,24 @@ export interface OriginProviderFailoverOptions {
   cloudflareAttemptBudgetMs?: number;
   /** Overrides ORIGIN_GROQ_ATTEMPT_BUDGET_MS (tests and tuning). */
   groqAttemptBudgetMs?: number;
+  /**
+   * Forces the Groq-first route order for this dispatch regardless of
+   * the direct-chat switch (research-latency design, 2026-11-30 §3):
+   * the synthesis entry sets it so synthesis always runs Groq first
+   * while the Groq route is configured. Slice computations and the
+   * failover entries all read the same predicate, so the order is
+   * consistent across the whole dispatch.
+   */
+  forceGroqFirstOrder?: boolean;
+  /**
+   * Restricts the failover phase to the Groq route only: when the
+   * Groq attempt fails, the dispatch fails with that attempt's error
+   * instead of falling through to Cloudflare. Used by the grounded
+   * synthesis validation retry (research-latency design §1.1/§3),
+   * which is Groq-only by design. Only meaningful with the Groq-first
+   * order in effect.
+   */
+  groqOnly?: boolean;
   /** Overrides ORIGIN_CLOUDFLARE_CIRCUIT_COOLDOWN_MS (tests and tuning). */
   cloudflareCircuitCooldownMs?: number;
   /** Overrides ORIGIN_CLOUDFLARE_CIRCUIT_FAILURE_THRESHOLD (tests and tuning). */
@@ -821,14 +839,18 @@ function isDirectChatDispatch(request: OriginProviderExecutionRequest): boolean 
 }
 
 /**
- * Whether the Groq-first order (S-1) governs this dispatch: the owner switch
- * is on, the Groq route exists, and the dispatch is a direct chat dispatch.
- * Every other dispatch — switch off, no Groq route, or any non-direct caller —
- * follows the current order exactly.
+ * Whether the Groq-first order governs this dispatch: the Groq route
+ * exists, and either the dispatch is a direct chat dispatch under
+ * the owner switch (S-1), or the caller forced the order through
+ * options (the synthesis entry — research-latency design
+ * 2026-11-30 §3). Every other dispatch — switch off, no Groq
+ * route, or any non-direct caller — follows the current order
+ * exactly.
  */
-function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: NodeJS.ProcessEnv): boolean {
+function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: NodeJS.ProcessEnv, options?: OriginProviderFailoverOptions): boolean {
+  if (!isOriginGroqRouteConfigured(env)) return false;
+  if (options?.forceGroqFirstOrder === true) return true;
   return isOriginGroqFirstEnabled(env)
-    && isOriginGroqRouteConfigured(env)
     && isDirectChatDispatch(request);
 }
 
@@ -849,7 +871,7 @@ function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: Nod
  */
 function cloudflareSliceMs(request: OriginProviderExecutionRequest, options: OriginProviderFailoverOptions, env: NodeJS.ProcessEnv): number {
   const remainingMs = totalBudgetRemainingMs(options);
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     const attemptBudgetMs = Math.max(1, options.cloudflareAttemptBudgetMs ?? ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS);
     return Math.min(remainingMs, attemptBudgetMs);
   }
@@ -869,7 +891,7 @@ function cloudflareSliceMs(request: OriginProviderExecutionRequest, options: Ori
  */
 function groqSliceMs(request: OriginProviderExecutionRequest, options: OriginProviderFailoverOptions, env: NodeJS.ProcessEnv): number {
   const remainingMs = totalBudgetRemainingMs(options);
-  if (!groqFirstOrderApplies(request, env)) return remainingMs;
+  if (!groqFirstOrderApplies(request, env, options)) return remainingMs;
   const attemptBudgetMs = Math.max(1, options.groqAttemptBudgetMs ?? ORIGIN_GROQ_ATTEMPT_BUDGET_MS);
   return Math.min(remainingMs, attemptBudgetMs);
 }
@@ -1362,6 +1384,9 @@ async function failOverFromGroqRoute(
         skipReason: error.reason,
         transportRequestCount: 0,
       });
+      if (options.groqOnly === true) {
+        throw withFailoverAttempts(skippedFallbackError(), [primaryAttempt, skipped]);
+      }
       return attemptCloudflareRoute(request, env, fetchImpl, options, [primaryAttempt, skipped], skippedFallbackError());
     }
     if (error instanceof OriginProviderError) {
@@ -1369,7 +1394,7 @@ async function failOverFromGroqRoute(
         ORIGIN_FAILOVER_TRIGGER_CODES.has(error.code) ? "availability-error" : "failed",
         { errorCode: error.code, ...upstreamAttemptFields(error), transportRequestCount: error.diagnostic?.transportRequestCount, durationMs: Date.now() - groqStartedAtMs },
       );
-      if (failoverSwitchApplies(request, error)) {
+      if (failoverSwitchApplies(request, error) && options.groqOnly !== true) {
         return attemptCloudflareRoute(request, env, fetchImpl, options, [primaryAttempt, failed], error);
       }
       throw withFailoverAttempts(error, [primaryAttempt, failed]);
@@ -1799,7 +1824,7 @@ async function failOverStreamFromPrimaryError(
   primaryDurationMs?: number,
 ): Promise<OriginProviderExecutionResult> {
   const primaryAttempt = primaryAttemptEvidence(request, "availability-error", primaryError, primaryDurationMs);
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     return failOverStreamFromGroqRoute(request, handlers, env, fetchImpl, options, primaryAttempt, () => primaryError);
   }
   return failOverStreamFromCloudflareRoute(request, handlers, env, fetchImpl, options, primaryAttempt, () => primaryError);
@@ -1822,7 +1847,7 @@ async function failOverStreamFromOpenCircuit(
     errorCode: circuit.errorCode,
     transportRequestCount: 0,
   };
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     return failOverStreamFromGroqRoute(
       request,
       handlers,
@@ -1926,7 +1951,7 @@ async function failOverFromPrimaryError(
   primaryDurationMs?: number,
 ): Promise<OriginProviderExecutionResult> {
   const primaryAttempt = primaryAttemptEvidence(request, "availability-error", primaryError, primaryDurationMs);
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     return failOverFromGroqRoute(request, env, fetchImpl, options, primaryAttempt, () => primaryError);
   }
   return failOverFromCloudflareRoute(request, env, fetchImpl, options, primaryAttempt, () => primaryError);
@@ -1993,7 +2018,7 @@ async function failOverFromOpenCircuit(
     errorCode: circuit.errorCode,
     transportRequestCount: 0,
   };
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     return failOverFromGroqRoute(
       request,
       env,
@@ -2051,7 +2076,7 @@ async function failOverFromRouteStopped(
   options: OriginProviderFailoverOptions,
 ): Promise<OriginProviderExecutionResult> {
   const primaryAttempt = primaryRouteStoppedAttempt(request);
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     return failOverFromGroqRoute(request, env, fetchImpl, options, primaryAttempt, () => primaryRouteStoppedError());
   }
   return failOverFromCloudflareRoute(request, env, fetchImpl, options, primaryAttempt, () => primaryRouteStoppedError());
@@ -2075,6 +2100,10 @@ export async function executeOriginSynthesisWithFailover(
 ): Promise<OriginProviderExecutionResult> {
   return executeOriginProviderWithFailover(providerRequest, env, fetchImpl, {
     cloudflareAttemptBudgetMs: ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS,
+    // Research-latency design (2026-11-30 §3): synthesis runs Groq
+    // first — the measured-stable route — with Cloudflare second.
+    // Caller options still win (tests and the deadline windows).
+    forceGroqFirstOrder: true,
     ...options,
   });
 }
@@ -2238,7 +2267,7 @@ async function failOverStreamFromRouteStopped(
   options: OriginProviderFailoverOptions,
 ): Promise<OriginProviderExecutionResult> {
   const primaryAttempt = primaryRouteStoppedAttempt(request);
-  if (groqFirstOrderApplies(request, env)) {
+  if (groqFirstOrderApplies(request, env, options)) {
     return failOverStreamFromGroqRoute(request, handlers, env, fetchImpl, options, primaryAttempt, () => primaryRouteStoppedError());
   }
   return failOverStreamFromCloudflareRoute(request, handlers, env, fetchImpl, options, primaryAttempt, () => primaryRouteStoppedError());
