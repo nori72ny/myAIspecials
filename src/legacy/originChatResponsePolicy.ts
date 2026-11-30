@@ -17,6 +17,7 @@ import {
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { classifyOriginSearchQuestion, detectOriginHighRiskCategory } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
+import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "../search/originStableFacts.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "../search/originDeterministicDateArithmetic.js";
 import {
@@ -683,7 +684,8 @@ export function requiresOriginGroundedResearchRouted(
  * branch, exactly as with the other exemptions.
  */
 function isDeterministicCalculationAnswerRequest(message: string): boolean {
-  return parseOriginDeterministicCalculationQuestion(message) !== null;
+  return parseOriginDeterministicCalculationQuestion(message) !== null
+    || parseOriginDeterministicNumericQuestion(message) !== null;
 }
 
 /**

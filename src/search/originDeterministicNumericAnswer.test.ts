@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildOriginDeterministicNumericAnswer,
+  parseOriginDeterministicNumericQuestion,
+} from "./originDeterministicNumericAnswer";
+
+function answerFor(message: string): string | null {
+  const parsed = parseOriginDeterministicNumericQuestion(message);
+  return parsed ? buildOriginDeterministicNumericAnswer(parsed) : null;
+}
+
+describe("parseOriginDeterministicNumericQuestion — arithmetic shapes fire", () => {
+  it("A-01 evaluates a parenthesised yen expression", () => {
+    expect(answerFor("（1,200円＋800円）×3－500円はいくらですか？")).toContain("5,500円");
+    expect(answerFor("15×24＋180÷9を計算してください")).toContain("380");
+    expect(answerFor("960÷（4×3）＋25は？")).toContain("105");
+    expect(answerFor("12,500円＋8,300円－4,700円は？")).toContain("16,100円");
+  });
+  it("A-02 percent chains keep the intermediate value visible", () => {
+    expect(answerFor("80,000円の15%の、さらに20%はいくらですか？")).toContain("2,400円");
+    expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toContain("49,500円");
+  });
+  it("A-03 separates relative change from point difference", () => {
+    const a = answerFor("金利が2%から2.5%になりました。何%上がりましたか？何ポイント上がりましたか？");
+    expect(a).toContain("25");
+    expect(a).toContain("0.5ポイント");
+    const b = answerFor("失業率が2.6%から2.9%になりました。ポイント差と、相対的な増え方を教えてください");
+    expect(b).toContain("0.3ポイント");
+    expect(b).toContain("11.5");
+  });
+  it("A-04 ratio and share pairs", () => {
+    const a = answerFor("12,000円は3,000円の何倍ですか？また、3,000円は12,000円の何%ですか？");
+    expect(a).toContain("4倍");
+    expect(a).toContain("25%");
+    const b = answerFor("Aは450、Bは150です。AはBの何倍で、BはAの何%ですか？");
+    expect(b).toContain("3倍");
+    expect(b).toContain("33.3%");
+  });
+  it("A-05 mixed units", () => {
+    expect(answerFor("1時間20分と45分を合わせると何分ですか？何時間何分ですか？")).toContain("125分");
+    expect(answerFor("3kg500gから1kg200gを引くと何gですか？")).toContain("2,300g");
+  });
+  it("A-06 discount→tax chain, tax pair, and the kanji shape", () => {
+    const a = answerFor("税抜10,000円の商品を20%引きにし、消費税10%をかけると支払額はいくらですか？");
+    expect(a).toContain("8,800円");
+    expect(answerFor("税抜25,000円の商品を30%引きにし、消費税10%をかけると支払額はいくらですか？")).toContain("19,250円");
+    const pair = answerFor("消費税10%込みで22,000円の商品の税抜価格と税額は？");
+    expect(pair).toContain("20,000円");
+    expect(pair).toContain("2,000円");
+    expect(answerFor("三千円の二割引きはいくらですか？")).toContain("2,400円");
+  });
+  it("A-07 proportion and inverse proportion", () => {
+    expect(answerFor("6個で900円の品物は、14個ではいくらですか？")).toContain("2,100円");
+    expect(answerFor("8人で12日かかる作業は、12人では何日かかりますか？（全員の能率は同じとします）")).toContain("8日");
+  });
+  it("A-08 per-unit, remainder, speed", () => {
+    expect(answerFor("合計4,800円を4人で割り勘すると、1人あたりいくらですか？")).toContain("1,200円");
+    const r = answerFor("1,000円を3人で等しく分けると、1人いくらで、いくら余りますか？");
+    expect(r).toContain("333円");
+    expect(r).toContain("1円");
+    expect(answerFor("150kmを2.5時間で走る車の平均速度は時速何kmですか？")).toContain("60");
+  });
+});
+
+describe("parseOriginDeterministicNumericQuestion — statistics shapes fire", () => {
+  it("S-01 list statistics", () => {
+    expect(answerFor("次の数値の平均は？：12, 18, 20, 22, 28")).toContain("20");
+    expect(answerFor("次の数値の中央値は？：4, 8, 15, 16, 23, 42")).toContain("15.5");
+    expect(answerFor("次の数値の最頻値は？：3, 5, 5, 7, 9, 9, 9")).toContain("9");
+    expect(answerFor("次の数値の幾何平均は？：4, 9")).toContain("6");
+    expect(answerFor("6つの数値の平均が24のとき、合計はいくつですか？")).toContain("144");
+  });
+  it("S-02 weighted shapes", () => {
+    expect(answerFor("80点が3人、90点が2人、70点が5人のクラス全体の平均点は？")).toContain("77");
+    expect(answerFor("2単位の科目で90点、3単位の科目で70点の加重平均は？")).toContain("78");
+    expect(answerFor("濃度10%の食塩水200gと濃度30%の食塩水300gを混ぜると濃度は何%ですか？")).toContain("22%");
+  });
+  it("S-03 dispersion requires and states the kind", () => {
+    const pop = answerFor("次の数値の標準偏差（母集団）は？：2, 4, 4, 4, 5, 5, 7, 9");
+    expect(pop).toContain("2");
+    expect(pop).toContain("母集団");
+    const sample = answerFor("次の数値の標準偏差（標本）は？：10, 12, 14");
+    expect(sample).toContain("標本");
+    expect(answerFor("次の数値の分散（母集団）は？：2, 4, 4, 4, 5, 5, 7, 9")).toContain("4");
+  });
+  it("S-04 change and contribution", () => {
+    expect(answerFor("売上240万円から300万円への増減率は？")).toContain("25%");
+    expect(answerFor("500円から425円への増減率は？")).toContain("15%");
+    expect(answerFor("全体の売上が200万円増え、うち部門Xの増加分が50万円でした。全体の増加に対する部門Xの寄与度は？")).toContain("25%");
+  });
+  it("S-05 CAGR, S-06 moving average, S-07 correlation", () => {
+    expect(answerFor("100万円が2年で121万円になりました。年平均成長率（CAGR）は？")).toContain("10%");
+    expect(answerFor("1,000万円が3年で1,331万円になりました。年平均成長率（CAGR）は？")).toContain("10%");
+    const ma = answerFor("月次売上 10, 20, 30, 40, 50（万円）の3か月移動平均は？");
+    expect(ma).toContain("20");
+    expect(ma).toContain("30");
+    expect(ma).toContain("40");
+    expect(answerFor("2つの数列 X: 1, 2, 3, 4 と Y: 2, 4, 6, 8 の相関係数は？")).toContain("1");
+    expect(answerFor("2つの数列 X: 1, 2, 3, 4 と Y: 8, 6, 4, 2 の相関係数は？")).toContain("-1");
+  });
+});
+
+describe("parseOriginDeterministicNumericQuestion — near-misses stay unparsed", () => {
+  it("does not fire when the population/sample marker is missing (ruling 3)", () => {
+    expect(parseOriginDeterministicNumericQuestion("次の数値の標準偏差は？：10, 12, 14")).toBeNull();
+  });
+  it("does not fire on a Bayes question missing its base rate", () => {
+    expect(parseOriginDeterministicNumericQuestion("感度90%の検査で陽性でした。病気の確率は何%ですか？")).toBeNull();
+  });
+  it("does not fire when a research request is attached", () => {
+    expect(parseOriginDeterministicNumericQuestion("200万円の消費税10%込みの金額を、念のため調べて確認してから教えてください")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("（1,200円＋800円）×3はいくらですか？なぜそうなりますか？")).toBeNull();
+  });
+  it("does not fire on external-value or free-form questions", () => {
+    expect(parseOriginDeterministicNumericQuestion("日本の平均年収はいくらですか？")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("明日の日経平均はいくらになりますか？")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("飲み会の割り勘、1人いくらですか？")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("クラスの平均身長を教えてください")).toBeNull();
+  });
+  it("does not fire on a bare number or a partial expression", () => {
+    expect(parseOriginDeterministicNumericQuestion("42は？")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("1200円")).toBeNull();
+  });
+});
