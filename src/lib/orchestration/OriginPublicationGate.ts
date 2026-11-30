@@ -120,7 +120,8 @@ export type OriginPublicationClaimKind =
   | "age-condition"
   | "amount-fee"
   | "official-price"
-  | "position-status";
+  | "position-status"
+  | "inconsistent-relative-age";
 
 export interface OriginPublicationClaimHit {
   kind: OriginPublicationClaimKind;
@@ -598,6 +599,45 @@ function detectOfficialPriceSpans(text: string, amountSpans: readonly Span[]): S
  * `nowMs` exists so the PR-G4 past-date evaluation can be pinned in
  * fixtures and offline measurement; production callers omit it.
  */
+const GREGORIAN_YEAR_PATTERN = /(\d{4})年/g;
+const RELATIVE_AGE_PATTERN = /約?\s*(\d[\d,]*)\s*(万)?\s*年前/g;
+
+/**
+ * Sentences whose single stated Gregorian year and single stated
+ * relative age contradict each other (DR-P16). Returns the span of
+ * the relative-age expression in each offending sentence — the
+ * partial hold strips the whole sentence around it. Multi-year or
+ * multi-age sentences are skipped: which year an age belongs to is
+ * not determinable there, and a wrong attribution would remove good
+ * text.
+ */
+function detectInconsistentRelativeAgeSpans(text: string, todayYear: number): Span[] {
+  const spans: Span[] = [];
+  for (const segment of sentenceSegments(text)) {
+    const slice = text.slice(segment.start, segment.end);
+    const years = new Set<number>();
+    for (const match of slice.matchAll(GREGORIAN_YEAR_PATTERN)) {
+      const index = match.index ?? 0;
+      if (index > 0 && /\d/.test(slice[index - 1])) continue;
+      if (slice.slice(Math.max(0, index - 3), index) === "紀元前") continue;
+      const year = Number(match[1]);
+      if (year >= 1000 && year <= 2099) years.add(year);
+    }
+    if (years.size !== 1) continue;
+    const ages = [...slice.matchAll(RELATIVE_AGE_PATTERN)];
+    if (ages.length !== 1) continue;
+    const ageMatch = ages[0];
+    const age = Number((ageMatch[1] ?? "0").replace(/,/g, "")) * (ageMatch[2] ? 10_000 : 1);
+    if (!Number.isFinite(age) || age < 30) continue;
+    const [statedYear] = [...years];
+    const impliedYear = todayYear - age;
+    if (Math.abs(statedYear - impliedYear) > Math.max(50, age * 0.25)) {
+      spans.push({ index: segment.start + (ageMatch.index ?? 0), length: ageMatch[0].length });
+    }
+  }
+  return spans;
+}
+
 interface OriginPublicationGateScan {
   summary: OriginPublicationGateSummary;
   /** Spans of the statute-name candidates the bundled list could not confirm. */
@@ -619,6 +659,7 @@ function detectOriginPublicationClaimsInternal(
     "amount-fee": 0,
     "official-price": 0,
     "position-status": 0,
+    "inconsistent-relative-age": 0,
   };
   let amountFeeSpans: Span[] = [];
   let lawEnforcementSpans: Span[] = [];
@@ -632,6 +673,20 @@ function detectOriginPublicationClaimsInternal(
   const officialPriceSpans = detectOfficialPriceSpans(scanned, amountFeeSpans);
   counts["official-price"] = officialPriceSpans.length;
   for (const span of officialPriceSpans) hits.push({ kind: "official-price", index: span.index, length: span.length });
+  // DR-P16 (2026-11-30): a sentence that states BOTH a Gregorian year
+  // and a relative age for the same event can be checked against
+  // itself — no evidence needed. Production's detailed Mt. Fuji
+  // answer said the last eruption was "約3,000年前" (the 宝永 eruption
+  // is 1707, roughly 300 years ago): a digit slip no direct-path layer
+  // could catch, because the publication gate judged claim SHAPES and
+  // the numeric audit judges arithmetic, never a plain factual
+  // number. The check is deliberately narrow — exactly one distinct
+  // year and exactly one relative age in the sentence, and the gap
+  // must exceed generous rounding tolerance — so legitimate rounded
+  // pairings ("1707年（約300年前）") never fire.
+  const relativeAgeSpans = detectInconsistentRelativeAgeSpans(scanned, tokyoCivilDate(options?.nowMs ?? Date.now()).year);
+  counts["inconsistent-relative-age"] = relativeAgeSpans.length;
+  for (const span of relativeAgeSpans) hits.push({ kind: "inconsistent-relative-age", index: span.index, length: span.length });
   hits.sort((a, b) => a.index - b.index);
   // PR-G4 accompaniment evaluation: a law-enforcement hit is
   // suppressible when its own asserted date is past and the answer's
@@ -678,6 +733,7 @@ function publicationGateLogFields(summary: OriginPublicationGateSummary): Record
     publicationGateAmountFeeCount: summary.counts["amount-fee"],
     publicationGateOfficialPriceCount: summary.counts["official-price"],
     publicationGatePositionStatusCount: summary.counts["position-status"],
+    publicationGateInconsistentRelativeAgeCount: summary.counts["inconsistent-relative-age"],
     publicationGateTotalCount: summary.totalCount,
     lawNameCandidateCount: summary.lawCheck.candidateCount,
     lawNameVerifiedCount: summary.lawCheck.verifiedCount,
@@ -828,6 +884,7 @@ export function publicationGateFiringKinds(
   if (summary.counts["statutory-capacity"] > 0) kinds.push("statutory-capacity");
   if (summary.counts["age-condition"] > 0) kinds.push("age-condition");
   if (summary.counts["position-status"] > 0) kinds.push("position-status");
+  if (summary.counts["inconsistent-relative-age"] > 0) kinds.push("inconsistent-relative-age");
   return kinds;
 }
 

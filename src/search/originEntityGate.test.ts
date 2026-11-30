@@ -168,6 +168,36 @@ describe("buildOriginEntityGateUnconfirmedAnswer", () => {
   });
 });
 
+describe("detectOriginEntityAttributeQuestion — declared-subject quoted frames (DR-P15)", () => {
+  // Production 08b75941: 「実在しない人物『高橋ゼロン』の経歴を教えて
+  // ください」 bypassed the gate entirely — the generic attribute
+  // pattern captured the descriptor and quotes as part of the
+  // candidate, which the rejection rules then discarded — and the
+  // model invented a full biography labeled as creative work. A
+  // declared-fictional subject with an attribute question and NO
+  // creation verb is an existence question, not a creative one.
+  it("detects the quoted name behind a non-existence descriptor", () => {
+    expect(detectOriginEntityAttributeQuestion("実在しない人物『高橋ゼロン』の経歴を教えてください"))
+      .toEqual({ kind: "person", name: "高橋ゼロン" });
+    expect(detectOriginEntityAttributeQuestion("架空の人物『高橋ゼロン』の経歴を教えてください"))
+      .toEqual({ kind: "person", name: "高橋ゼロン" });
+    expect(detectOriginEntityAttributeQuestion("実在しない人物「高橋ゼロン」の学歴を教えてください"))
+      .toEqual({ kind: "person", name: "高橋ゼロン" });
+    expect(detectOriginEntityAttributeQuestion("実在しない会社『ゼロン商事』の概要を教えてください"))
+      .toEqual({ kind: "company", name: "ゼロン商事" });
+  });
+
+  it("an explicit creation verb keeps the creative exclusion", () => {
+    expect(detectOriginEntityAttributeQuestion("架空の人物『高橋ゼロン』の経歴を作ってください")).toBeNull();
+    expect(detectOriginEntityAttributeQuestion("創作のキャラクターのプロフィールを考えて")).toBeNull();
+  });
+
+  it("does not widen to quoted work titles or non-attribute questions", () => {
+    expect(detectOriginEntityAttributeQuestion("『吾輩は猫である』の作者の経歴を教えてください")).toBeNull();
+    expect(detectOriginEntityAttributeQuestion("実在しない人物『高橋ゼロン』について教えてください")).toBeNull();
+  });
+});
+
 describe("resolveOriginEntityGateMode", () => {
   it("defaults to enforce (the safe side) and honors off/shadow", () => {
     expect(resolveOriginEntityGateMode({})).toBe("enforce");
