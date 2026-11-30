@@ -73,26 +73,39 @@ interface ExtractedFigure {
   sentence: string;
 }
 
-// Well-formed figures only: plain digits, or 1-3 digits followed by
-// 3-digit comma groups, with an optional decimal part. The loose
-// [\d,]+ form is a polynomial-ReDoS hazard on comma-heavy input
-// (CodeQL js/polynomial-redos), so the token shape is kept unambiguous.
-const FIGURE_PATTERN = /((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(億円|万円|円|%|％)/g;
+// Figure extraction runs on user-provided text, so the numeric token is
+// never matched with a quantified regex (any quantified number pattern is
+// a polynomial-ReDoS hazard here — CodeQL js/polynomial-redos). Instead,
+// unit tokens are located with a literal alternation and the number is
+// read by a linear backward scan over [0-9,.] characters.
+const UNIT_PATTERN = /(億円|万円|円|%|％)/g;
+const NUMERIC_SPAN_CHAR = /[0-9,.]/;
+const WHITESPACE_CHAR = /\s/;
 
 function extractFigures(text: string): ExtractedFigure[] {
   const normalized = text.normalize("NFKC");
   const sentences = normalized.split(/(?<=[。！？\n])/);
   const figures: ExtractedFigure[] = [];
   for (const sentence of sentences) {
-    for (const match of sentence.matchAll(FIGURE_PATTERN)) {
-      const base = Number(match[1].replace(/,/g, ""));
+    for (const match of sentence.matchAll(UNIT_PATTERN)) {
+      const unitToken = match[1];
+      const unitStart = match.index;
+      // Skip whitespace before the unit, then scan the numeric span back.
+      let start = unitStart;
+      while (start > 0 && WHITESPACE_CHAR.test(sentence[start - 1])) start -= 1;
+      const numberEnd = start;
+      while (start > 0 && NUMERIC_SPAN_CHAR.test(sentence[start - 1])) start -= 1;
+      const rawNumber = sentence.slice(start, numberEnd);
+      if (!/\d/.test(rawNumber)) continue;
+      if (rawNumber.indexOf(".") !== rawNumber.lastIndexOf(".")) continue;
+      const base = Number(rawNumber.replace(/,/g, ""));
       if (!Number.isFinite(base)) continue;
-      const unitToken = match[2];
+      const raw = sentence.slice(start, unitStart + unitToken.length);
       if (unitToken === "%" || unitToken === "％") {
-        figures.push({ raw: match[0], value: base, unit: "percent", sentence });
+        figures.push({ raw, value: base, unit: "percent", sentence });
       } else {
         const multiplier = unitToken === "億円" ? 100000000 : unitToken === "万円" ? 10000 : 1;
-        figures.push({ raw: match[0], value: base * multiplier, unit: "yen", sentence });
+        figures.push({ raw, value: base * multiplier, unit: "yen", sentence });
       }
     }
   }
