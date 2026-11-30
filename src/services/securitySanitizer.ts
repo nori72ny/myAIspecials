@@ -89,12 +89,10 @@ function segmentLooksLikePublicText(segment: string): boolean {
  * URL's signature, a reset link's token) — those tokens keep today's
  * masking exactly.
  */
-function isPublicUrlCandidate(candidate: string): boolean {
-  const unquoted = candidate.replace(/^["']+|["']+$/g, "");
-  if (!/^https?:\/\//i.test(unquoted) || unquoted.includes("REDACTED")) return false;
+function isPublicUrlValue(value: string): boolean {
   let url: URL;
   try {
-    url = new URL(unquoted);
+    url = new URL(value);
   } catch {
     return false;
   }
@@ -105,6 +103,36 @@ function isPublicUrlCandidate(candidate: string): boolean {
     ...url.hash.replace(/^#/, "").split(/[&=]/),
   ];
   return segments.every(segmentLooksLikePublicText);
+}
+
+/**
+ * The grounded-research evidence packet presents each source's
+ * citation token as a standalone token — `citation_token:
+ * [S1](https://…)` — and the output contract instructs the model to
+ * copy that token character-for-character. The entropy pass saw only
+ * the token's core (`S1](https://…`, bracket and closing paren
+ * stripped as punctuation), which does not start with the scheme, so
+ * the round-2 exemption missed it and the model received
+ * `citation_token: [[REDACTED_SECRET])` — the one field it must copy
+ * verbatim, destroyed (DR-P08 round 3, production 379a7155: every
+ * synthesis discarded with citedUnits 0 while the scrub removed the
+ * copied debris from the drafts). The same token shape rides
+ * conversation history (prior answers' citations) and the
+ * quote-first registry, so the exemption belongs here, in the pass
+ * itself. The shape is anchored and S-numbered — the app's own
+ * citation syntax only — and the wrapped URL must still pass the
+ * full public-URL judgement above, so a credential-shaped segment
+ * inside the token keeps today's masking exactly.
+ */
+const CITATION_TOKEN_CORE_PATTERN = /^\[?S\d+\]\((https?:\/\/[^\s)]+)\)?$/;
+
+function isPublicUrlCandidate(candidate: string): boolean {
+  const unquoted = candidate.replace(/^["']+|["']+$/g, "");
+  if (unquoted.includes("REDACTED")) return false;
+  if (/^https?:\/\//i.test(unquoted)) return isPublicUrlValue(unquoted);
+  const citationCore = CITATION_TOKEN_CORE_PATTERN.exec(unquoted);
+  if (citationCore) return isPublicUrlValue(citationCore[1]);
+  return false;
 }
 
 function maskHighEntropyTokens(value: string): string {
