@@ -1,5 +1,11 @@
 import { resolveRasterVisualTemplateV15 } from './rasterVisualTemplatesV15.js';
 import { WORLD_CLASS_ORIGINALITY_CONSTRAINT_V16 } from './worldClassImagePromptCompilerV16.js';
+import {
+  extractClockHandSpecV15,
+  extractRequestedPlainBandV15,
+  type RasterClockHandSpecV15,
+  type RasterRequestedPlainBandV15,
+} from './rasterDeterministicVisualChecksV15.js';
 export type RasterVisualPurposeV15 =
   | 'photograph'
   | 'illustration'
@@ -32,6 +38,14 @@ export type RasterVisualPlanV15 = {
   camera: readonly string[];
   exactText: readonly string[];
   requiresDeterministicTypography: boolean;
+  /** Plain-band share the request itself states, if any (measured
+   *  deterministically against the delivered pixels). Always set by
+   *  the planner; optional in the type so existing plan literals in
+   *  tests and tools stay valid. */
+  requestedPlainBand?: RasterRequestedPlainBandV15 | null;
+  /** Clock-hand positions the request states, if any (measured
+   *  deterministically against the delivered pixels). */
+  clockHandSpec?: RasterClockHandSpecV15 | null;
   compiledPrompt: string;
   negativePrompt: string;
 };
@@ -287,6 +301,8 @@ export function planRasterVisualRequestV15(
     camera: cameraFor(purpose),
     exactText,
     requiresDeterministicTypography: !noText && (exactText.length > 0 || purpose === 'infographic' || purpose === 'ui-visual' || purpose === 'poster' || purpose === 'thumbnail'),
+    requestedPlainBand: extractRequestedPlainBandV15(originalRequest),
+    clockHandSpec: extractClockHandSpecV15(originalRequest),
   };
   const negatives = [
     'low quality',

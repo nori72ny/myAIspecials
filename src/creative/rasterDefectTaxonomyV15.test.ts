@@ -22,11 +22,18 @@ describe('rasterDefectTaxonomyV15', () => {
   it('marks exactly the adjudicated fatal classes as fatal', () => {
     const fatal = RASTER_DEFECT_TAXONOMY_V15.filter(entry => entry.fatal).map(entry => entry.code).sort();
     expect(fatal).toEqual([
+      // Added 2026-11-30 (deterministic visual checks adjudication):
+      // measured typography-zone insufficiency and measured clock-hand
+      // angle mismatch join the fatal class in the same pattern as the
+      // required-text codes — a designated, measurable property of the
+      // request is verifiably wrong.
+      'CLOCK_HAND_ANGLE_MISMATCH',
       'REQUIRED_ELEMENT_MISSING',
       'SUBJECT_MISSING',
       'TEXT_REQUIRED_MISMATCH',
       'TEXT_REQUIRED_MISSING',
       'TEXT_UNVERIFIED',
+      'TYPOGRAPHY_ZONE_PLAIN_INSUFFICIENT',
     ]);
   });
 

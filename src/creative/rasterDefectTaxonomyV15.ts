@@ -87,6 +87,9 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('REQUIREMENT_PARTIAL', 'promptAdherence', 'subject', 'Part of the request is unfulfilled.'),
   def('EXTRA_UNREQUESTED_ELEMENT', 'promptAdherence', 'subject', 'An unrequested element intrudes on the scene.'),
   def('PROMPT_ADHERENCE_UNSPECIFIED', 'promptAdherence', 'subject', 'The critic reported a defect on this axis without classifying it.'),
+  // Deterministic-only: measured by the radial hand detector in
+  // rasterDeterministicVisualChecksV15, never emitted by the model.
+  def('CLOCK_HAND_ANGLE_MISMATCH', 'promptAdherence', 'subject', 'A clock hand points at a measurably wrong angle for the requested time.', { fatal: true, source: 'deterministic' }),
   // composition — framing, layout, balance.
   def('FRAMING_SUBJECT_CUTOFF', 'composition', 'composition', 'The subject is cut off at the frame edge.'),
   def('EXCESS_EMPTY_SPACE', 'composition', 'composition', 'Most of the frame is empty, featureless space; the content is too thin.'),
@@ -94,6 +97,9 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('PROPORTION_WRONG', 'composition', 'composition', 'Proportions or scale relationships are wrong.'),
   def('ALIGNMENT_DEFECT', 'composition', 'composition', 'Horizon or alignment is visibly off.'),
   def('COMPOSITION_UNSPECIFIED', 'composition', 'composition', 'The critic reported a defect on this axis without classifying it.'),
+  // Deterministic-only: measured by the plain-band analysis in
+  // rasterDeterministicVisualChecksV15, never emitted by the model.
+  def('REQUESTED_PLAIN_BAND_INSUFFICIENT', 'composition', 'composition', 'The plain band requested at a stated share of the frame measures smaller than requested.', { source: 'deterministic' }),
   // subjectIntegrity — geometry, anatomy, coherence of the subject.
   def('ANATOMY_STRUCTURE_DEFECT', 'subjectIntegrity', 'anatomy', 'Anatomy or structure is malformed (limbs, joints, face).'),
   def('ANATOMY_COUNT_DEFECT', 'subjectIntegrity', 'anatomy', 'A body-part count is wrong (fingers, limbs, eyes).'),
@@ -118,6 +124,9 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('TEXT_REQUIRED_MISMATCH', 'textHandling', 'text', 'The required text does not match the requested string.', { fatal: true, source: 'deterministic' }),
   def('TEXT_REQUIRED_MISSING', 'textHandling', 'text', 'The required text is absent.', { fatal: true, source: 'deterministic' }),
   def('TEXT_UNVERIFIED', 'textHandling', 'text', 'Required text could not be verified by the deterministic check.', { fatal: true, source: 'deterministic' }),
+  // Deterministic-only: measured by the plain-band analysis in
+  // rasterDeterministicVisualChecksV15, never emitted by the model.
+  def('TYPOGRAPHY_ZONE_PLAIN_INSUFFICIENT', 'textHandling', 'text', 'The plain zone reserved for deterministic typography measures smaller than the overlay panel requires.', { fatal: true, source: 'deterministic' }),
   // artifactControl — generation artifacts and distortions.
   def('ARTIFACT_DISTORTION', 'artifactControl', 'artifact', 'Visible generation artifacts or distortions.'),
   def('ARTIFACT_NOISE', 'artifactControl', 'artifact', 'Visible noise or rendering artifacts.'),
