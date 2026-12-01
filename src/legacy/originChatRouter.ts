@@ -13,7 +13,7 @@ import { classifyOriginRequestIntent, originIntentInputFromContext, type OriginR
 import { buildOriginAgentWorkPlan, type OriginAgentWorkPlan } from "../lib/orchestration/OriginAgentWorkPlan.js";
 import { createOriginCapabilityGuide, isOriginCapabilityQuestion } from "../lib/orchestration/OriginCapabilityGuide.js";
 import { originAnswerQualityInstruction, resolveOriginAnswerQualityPolicy } from "../lib/orchestration/OriginAnswerQualityPolicy.js";
-import { applyOriginBusinessPlanningAuditGate, applyOriginGeneralNumericConsistencyGate } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
+import { applyOriginBusinessPlanningAuditGate, applyOriginGeneralNumericConsistencyGate, logOriginProseQuantitativeClaimsShadow } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
 import { applyOriginBusinessPlanningPremiseRecordsGate } from "../lib/orchestration/OriginBusinessPlanningPremiseRecords.js";
 import { logOriginNumericPresentationShadow } from "../lib/orchestration/OriginNumericPresentationCheck.js";
 import { logOriginNumericLedgerShadow } from "../lib/orchestration/OriginNumericLedgerCheck.js";
@@ -3044,6 +3044,14 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         answerText: deliverableText,
         language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
       }).answerText;
+      // Prose quantitative claims (DR-P25, shadow): records
+      // unsourced multiplier / percentage-change assertions in the
+      // finished answer. Log-only; never alters the text.
+      logOriginProseQuantitativeClaimsShadow({
+        requestId,
+        requestText: lastUserMessage,
+        answerText: deliverableText,
+      });
       const evidence = extractProvidedOriginEvidence(deliverableText); const sourceEvidenceExpected = planningResult.plan.taskType === "research";
       if (evidence.length > 0) { limitations.push("表示した出典はAIが提示したもので、ORIGINによる内容確認はまだ実施していません。"); if (evidence.some((item) => item.claim === undefined)) limitations.push("一部の出典は、回答内のどの主張に対応するか明示されていません。"); nextActions.push("重要な判断の前に、出典リンクの内容と更新日を確認してください。"); } else if (sourceEvidenceExpected) { limitations.push("調査・最新情報に関する依頼ですが、回答内に確認可能なHTTPS出典が提示されていません。"); nextActions.push("一次情報の出典を確認してから判断してください。"); }
       console.info("[origin-chat] provider request completed", { requestId, durationMs: Math.max(0, now() - startedAt), servedModel: result.routingEvidence.servedModel, fallbackUsed: result.routingEvidence.fallbackUsed, routeAttempts: (result.attempts ?? []).map((attempt) => ({ providerId: attempt.providerId, outcome: attempt.outcome, ...(attempt.durationMs !== undefined ? { durationMs: attempt.durationMs } : {}) })), modelId: planningResult.plan.modelId, costEvidenceStatus: "NOT_MEASURED", truncated: result.truncated === true });
