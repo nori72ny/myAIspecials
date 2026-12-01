@@ -4,6 +4,7 @@ import {
   type OriginResearchLanding,
 } from "../../research/groundedResearchOutcome.js";
 import { JAPANESE_LAW_NAMES } from "./japaneseLawNames.js";
+import type { OriginCapability } from "./OriginCapabilityRouter.js";
 
 /**
  * Direct-answer publication gate — stage 1, shadow mode only
@@ -1062,6 +1063,22 @@ export function applyOriginPublicationGate(input: {
    * measurement; production callers omit it. */
   nowMs?: number;
   logger?: (message: string, fields: Record<string, unknown>) => void;
+  /**
+   * The local plan's capability for this request (DR-P21). The
+   * gate's evidence model — claims about the world need external
+   * sources — does not apply to a coding task: its material is the
+   * artifact the user supplied, its claims are about that artifact,
+   * and no source set could ever satisfy the requirement, so an
+   * enforce hold there replaces a complete answer with a blanket
+   * abstention (CB-9 A-6: a self-contained code review held as
+   * "high-risk-insufficient-sources"). For capability "coding" the
+   * gate therefore still detects and logs exactly as in shadow,
+   * but never holds — neither the partial nor the whole-answer
+   * hold — and the enforce log line carries
+   * publicationGateHoldExempt: "coding-task" when kinds fired.
+   * Code-answer correctness is the code-equivalence layer's job.
+   */
+  taskCapability?: OriginCapability;
 }): OriginPublicationGateOutcome {
   const mode = resolveOriginPublicationGateMode(input.env);
   const unchanged: OriginPublicationGateOutcome = {
@@ -1099,11 +1116,15 @@ export function applyOriginPublicationGate(input: {
       lawEnforcementMode,
       priceMode,
     );
+    // DR-P21: a coding task's answer is never held (see the
+    // taskCapability contract above); detection and logging proceed
+    // exactly as for any other answer.
+    const holdExempt = input.taskCapability === "coding";
     // Sentence-level partial hold (DR-P13): before the whole answer
     // is replaced, try removing only the firing sentences. The
     // attempt is judged by the same firing computation on the
     // stripped text; any residue keeps the whole-answer hold.
-    let held = firingKinds.length > 0;
+    let held = !holdExempt && firingKinds.length > 0;
     let partialHold: { removedSentences: number } | undefined;
     let deliverText = input.answerText;
     if (held) {
@@ -1130,6 +1151,9 @@ export function applyOriginPublicationGate(input: {
       publicationGatePriceMode: priceMode,
       publicationGateHeld: held,
       publicationGateFiringKinds: firingKinds,
+      ...(holdExempt && firingKinds.length > 0
+        ? { publicationGateHoldExempt: "coding-task" }
+        : {}),
       ...(partialHold
         ? {
             publicationGatePartialHold: true,

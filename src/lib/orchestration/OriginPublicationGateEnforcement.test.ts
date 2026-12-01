@@ -223,3 +223,46 @@ describe("applyOriginPublicationGate — shadow mode never alters the answer", (
     expect(outcome.answerText).not.toContain("I searched public sources");
   });
 });
+
+describe("applyOriginPublicationGate — coding tasks are never held (DR-P21)", () => {
+  it("delivers a firing answer unchanged for a coding task and logs the exemption", () => {
+    const calls: [string, Record<string, unknown>][] = [];
+    const entry = byId.get("D-15")!;
+    const outcome = applyOriginPublicationGate({
+      requestId: "test-coding-exempt",
+      answerText: entry.answer,
+      query: "次のPythonコードをレビューしてください。",
+      language: "ja",
+      env: ENFORCE_ENV,
+      taskCapability: "coding",
+      logger: (message, fields) => calls.push([message, fields]),
+    });
+    expect(outcome.held).toBe(false);
+    expect(outcome.answerText).toBe(entry.answer);
+    expect(outcome.landing).toBeNull();
+    // Detection still ran: the firing kinds are reported for the
+    // measurement record exactly as for any other answer.
+    expect(outcome.firingKinds).toEqual(["statutory-capacity"]);
+    expect(outcome.summary).not.toBeNull();
+    const enforceCall = calls.find(([message]) => message.includes("publication gate (enforce)"));
+    expect(enforceCall).toBeDefined();
+    expect(enforceCall?.[1].publicationGateHeld).toBe(false);
+    expect(enforceCall?.[1].publicationGateHoldExempt).toBe("coding-task");
+  });
+
+  it("still holds the same answer for a non-coding task", () => {
+    const entry = byId.get("D-15")!;
+    for (const taskCapability of ["research", "answer", "analysis", "writing"] as const) {
+      const outcome = applyOriginPublicationGate({
+        requestId: `test-non-coding-${taskCapability}`,
+        answerText: entry.answer,
+        query: entry.question,
+        language: "ja",
+        env: ENFORCE_ENV,
+        taskCapability,
+        logger: () => {},
+      });
+      expect(outcome.held).toBe(true);
+    }
+  });
+});

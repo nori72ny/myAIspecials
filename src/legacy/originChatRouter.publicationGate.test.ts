@@ -146,4 +146,46 @@ describe("publication gate enforcement mode (non-streaming router)", () => {
     expect(response.body.routing.publicationGateAction).toBeUndefined();
     expect(response.body.routing.researchTier).toBeUndefined();
   });
+
+  it("never holds a coding task's answer (DR-P21: CB-9 A-6)", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    // The A-6 shape: a self-contained code review (all material in
+    // the request) whose generated answer happens to trip an
+    // evidence-required kind. The answer is about the supplied
+    // artifact, so the gate logs the detection but delivers it.
+    const codeReviewRequest = [
+      "次のPythonコードをレビューしてください。性能上の問題点があれば、理由と、結果が同じになる改善コードを示してください。",
+      "",
+      "```python",
+      "def order_totals(db):",
+      "    orders = db.execute('SELECT id FROM orders').fetchall()",
+      "    result = []",
+      "    for (order_id,) in orders:",
+      "        rows = db.execute('SELECT price, qty FROM items WHERE order_id = ?', (order_id,)).fetchall()",
+      "        result.append((order_id, sum(p * q for p, q in rows)))",
+      "    return result",
+      "```",
+    ].join("\n");
+    const response = await request(createAppWithEnv(executorWith(FABRICATED_LAW_ANSWER), {
+      OPENROUTER_API_KEY: "synthetic-test-key",
+      ORIGIN_PUBLICATION_GATE_MODE: "enforce",
+      // The CB-1 code-task exemption in enforce reproduces the
+      // production routing for this request class: without it the
+      // in-code identifier `price` promotes the request to the
+      // grounded path before the gate is ever reached (a separate,
+      // switch-staged routing design); A-6 was served on the
+      // direct path, where the gate held it.
+      ORIGIN_CODE_TASK_ROUTING_MODE: "enforce",
+    })).post("/api/chat").send({ messages: [{ role: "user", content: codeReviewRequest }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe(FABRICATED_LAW_ANSWER);
+    expect(response.body.routing.publicationGateAction).toBeUndefined();
+    expect(response.body.routing.researchOutcome).toBeUndefined();
+    const enforceCall = infoSpy.mock.calls.find(([message]) => String(message).includes("publication gate (enforce)"));
+    expect(enforceCall).toBeDefined();
+    const fields = enforceCall?.[1] as Record<string, unknown>;
+    expect(fields.publicationGateHeld).toBe(false);
+    expect(fields.publicationGateHoldExempt).toBe("coding-task");
+  });
 });

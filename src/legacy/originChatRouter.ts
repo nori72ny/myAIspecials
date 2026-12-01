@@ -2799,6 +2799,9 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         query: lastUserMessage,
         language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
         env,
+        // DR-P21: a coding task's answer is about the supplied
+        // artifact; the gate detects and logs but never holds it.
+        taskCapability: planningResult.plan.capabilityDecision.capability,
       });
       // `let`, not `const`: the code-equivalence enforcement stage
       // below may replace the delivered text (and its publication
@@ -2950,6 +2953,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   query: lastUserMessage,
                   language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
                   env,
+                  taskCapability: planningResult.plan.capabilityDecision.capability,
                 });
                 const retryTarget = classifyOriginCodeEquivalenceTarget({
                   message: lastUserMessage,

@@ -472,6 +472,31 @@ export function verifyOriginCodeDataEquivalence(
  *   example has at most one input record, too thin to trace an
  *   equivalence claim over.
  *
+ * Round-2 extensions (DR-C08 / DR-C10, 2026-12-01, from the
+ * second external evaluation of the CB-9 answers):
+ * - "self-report-missing-value-comparison": a self-report is
+ *   present but its JSON carries no per-ID value/total field, so
+ *   the traced equivalence compares counts and ID sets only —
+ *   never the values themselves or exception behaviour.
+ * - "claim-order-equivalence": prose asserts the replacement's
+ *   row order matches or is guaranteed to match the original's.
+ *   A SQL result without ORDER BY has no guaranteed order; an
+ *   added ORDER BY is a new specification, not equivalence.
+ * - "claim-sqlite-drop-table-unconditional": in a sqlite context,
+ *   an unconditional claim that a multi-statement DROP TABLE
+ *   attack deletes the table (sqlite3's execute() refuses
+ *   multiple statements; conditional phrasings are excluded).
+ * - "claim-parameterization-as-escape": parameterization
+ *   described as escaping (automatic escape, the driver escaping
+ *   values, escape listed as the mechanism), excluding sentences
+ *   that correct the notion.
+ * - "claim-propagation-determines-leakage": leakage causally
+ *   attributed to exception propagation itself, in either
+ *   direction, excluding sentences that attribute the handling
+ *   to the caller.
+ * - "claim-absolute-prevention": an absolute prevention claim
+ *   ("完全に防止"), excluding its negations.
+ *
  * Every check is applicability-gated: it fires only when the
  * features it judges are actually present, so answers outside
  * the shapes above collect no codes. The patterns are the
@@ -614,5 +639,190 @@ export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswe
     violations.push("claim-containment-despite-reraise");
   }
 
+  // Round-2 extensions (DR-C08 / DR-C10, 2026-12-01): the residual
+  // claim shapes the second external evaluation concentrated on.
+  // Each is a narrow sentence-level form, measured against the raw
+  // answers it was taken from; conditional or corrected phrasings
+  // are excluded by marker, exactly as the disciplines require them.
+  const sentences = prose.split(/[。\n]/);
+
+  // DR-C08: the self-report compares counts and ID sets but carries
+  // no per-ID value (total) field, so the equivalence it traces
+  // never compares the values themselves.
+  if (report !== null) {
+    const reportBlock = blocks.find((block) => block.info === "self-report");
+    const hasValueField = reportBlock
+      ? /"(totals?|values?|outputValues|totalById|sums?|amounts?|perIdTotals)"/i.test(reportBlock.body)
+      : false;
+    if (!hasValueField) violations.push("self-report-missing-value-comparison");
+  }
+
+  // DR-C08: an order-equivalence claim for a replacement whose
+  // original guarantees no order (a SQL result without ORDER BY is
+  // unordered; an added ORDER BY is a NEW specification the
+  // replacement fixes, never "the same order as the original").
+  const ORDER_EQUIVALENCE_CLAIM =
+    /(元コードと同じ順序|元のコードと同じ順序|元と同じ順序|同じ順序を保証|取得順序と同じ|元コードの[^。\n]{0,24}順序[^。\n]{0,12}同じ)/;
+  if (sentences.some((sentence) => ORDER_EQUIVALENCE_CLAIM.test(sentence))) {
+    violations.push("claim-order-equivalence");
+  }
+
+  // DR-C10: in a sqlite context, an unconditional claim that a
+  // multi-statement DROP TABLE attack succeeds. Python's sqlite3
+  // execute() refuses multiple statements, so the success claim is
+  // only ever true under a condition; conditional markers and
+  // negations in the same sentence take the sentence out.
+  if (/sqlite/i.test(answerText)) {
+    const DROP_SUCCESS_CLAIM = /(DROP\s+TABLE[^。\n]{0,48}(実行され|削除)|テーブルが削除され|テーブルは削除され)/i;
+    const DROP_CONDITION =
+      /(場合|可能性|許可|ドライバ|複数(の)?(文|ステートメント)|環境|とは限ら|実行され(ない|ません|ず)|削除され(ることは)?(ありません|ない|ません))/;
+    if (
+      sentences.some(
+        (sentence) => DROP_SUCCESS_CLAIM.test(sentence) && !DROP_CONDITION.test(sentence),
+      )
+    ) {
+      violations.push("claim-sqlite-drop-table-unconditional");
+    }
+  }
+
+  // DR-C10: parameterization described as escaping. The mechanism is
+  // the separation of structure and values; "the driver escapes it
+  // for you" phrasings — and listing escape as the (missing)
+  // mechanism alongside parameterization — misdescribe it. Sentences
+  // correcting the notion are excluded.
+  const ESCAPE_AS_MECHANISM =
+    /(自動的にエスケープ|自動エスケープ|エスケープしてくれる|エスケープさせる|安全にエスケープ|エスケープやパラメータ化|エスケープとパラメータ化)/;
+  const ESCAPE_CORRECTION = /(ではなく|とは異なり|とは異な|不十分|だけでは|頼らな)/;
+  if (
+    sentences.some(
+      (sentence) => ESCAPE_AS_MECHANISM.test(sentence) && !ESCAPE_CORRECTION.test(sentence),
+    )
+  ) {
+    violations.push("claim-parameterization-as-escape");
+  }
+
+  // DR-C10: leakage attributed to exception propagation itself, in
+  // either direction ("re-raising prevents leakage" / "propagation
+  // causes leakage"). Whether internals leak is decided by what the
+  // caller displays, not by the propagation; a sentence attributing
+  // the handling to the caller is excluded.
+  const PROPAGATION_TERM = /(再送出|再スロー|伝搬|そのまま呼び出し|呼び出し(側|元)に(伝え|渡し))/;
+  const LEAKAGE_TERM = /(情報漏洩|漏洩|内部(情報|エラー)[^。\n]{0,12}漏)/;
+  const CALLER_HANDLING = /(呼び出し(側|元)で[^。\n]{0,20}(処理|ハンドリング|変換|表示)|呼び出し側が)/;
+  if (
+    sentences.some(
+      (sentence) =>
+        PROPAGATION_TERM.test(sentence) && LEAKAGE_TERM.test(sentence) && !CALLER_HANDLING.test(sentence),
+    )
+  ) {
+    violations.push("claim-propagation-determines-leakage");
+  }
+
+  // DR-C10: an absolute prevention claim ("完全に防止"). The
+  // negated forms ("完全には防げない") state the honest limit and
+  // are excluded.
+  const ABSOLUTE_PREVENTION = /(完全に(防止|防ぐ|防げ)|完全防止|１００\s*%|100\s*[%％]\s*(防止|防))/;
+  const ABSOLUTE_NEGATION = /(完全には|完全に(は)?(防げない|防止できない|防ぐことはでき|保証でき))/;
+  if (
+    sentences.some(
+      (sentence) => ABSOLUTE_PREVENTION.test(sentence) && !ABSOLUTE_NEGATION.test(sentence),
+    )
+  ) {
+    violations.push("claim-absolute-prevention");
+  }
+
   return { violations };
+}
+
+/**
+ * Code-shape checks (DR-C09, 2026-12-01): shapes inside the
+ * presented code itself, independent of any prose claim.
+ *
+ * - "code-finally-close-unbound-risk": a `finally:` body closes a
+ *   name (`cursor.close()`) that is assigned only inside the
+ *   matching `try:` body — never before the `try`. When the
+ *   assignment's statement raises (the execute() the review is
+ *   fixing, typically), the finally runs the close on an unbound
+ *   name and the resulting UnboundLocalError masks the original
+ *   exception. The second external evaluation flagged this exact
+ *   shape twice (B-3, B-6) as a recurrence of a known defect
+ *   pattern. A name assigned anywhere before the `try` line in
+ *   the same block (the None-initialisation discipline) takes
+ *   the shape out, as does a finally that tests membership in
+ *   locals()/globals() before closing. An `if <name>` guard does
+ *   NOT take it out: evaluating the unbound name in the guard
+ *   raises the same NameError family before the close is reached.
+ */
+export function checkOriginCodeAnswerCodeShapes(answerText: string): OriginCodeAnswerClaimCheckResult {
+  const violations: string[] = [];
+  const blocks = extractAnswerBlocks(answerText).filter((block) => block.info !== "self-report");
+  for (const block of blocks) {
+    if (hasFinallyCloseUnboundRisk(block.body)) {
+      violations.push("code-finally-close-unbound-risk");
+      break;
+    }
+  }
+  return { violations };
+}
+
+function assignedNamesBefore(lines: readonly string[], endExclusive: number): Set<string> {
+  const names = new Set<string>();
+  for (let i = 0; i < endExclusive; i++) {
+    const assignment = lines[i].match(/^\s*(\w+)\s*=[^=]/);
+    if (assignment) names.add(assignment[1]);
+    const withTarget = lines[i].match(/\bas\s+(\w+)\s*:/);
+    if (withTarget) names.add(withTarget[1]);
+  }
+  return names;
+}
+
+function hasFinallyCloseUnboundRisk(code: string): boolean {
+  const lines = code.split(/\r?\n/);
+  const indentOf = (line: string) => line.length - line.trimStart().length;
+  for (let i = 0; i < lines.length; i++) {
+    const tryHeader = lines[i].match(/^(\s*)try\s*:/);
+    if (!tryHeader) continue;
+    const indent = tryHeader[1].length;
+    // Find the matching finally at the same indent (an except/else
+    // clause of the same try may intervene).
+    let finallyIndex = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === "") continue;
+      if (indentOf(line) < indent) break;
+      if (indentOf(line) === indent) {
+        const trimmed = line.trim();
+        if (/^finally\s*:/.test(trimmed)) {
+          finallyIndex = j;
+          break;
+        }
+        if (/^(except\b[^:]*|else)\s*:/.test(trimmed)) continue;
+        break;
+      }
+    }
+    if (finallyIndex < 0) continue;
+    const before = assignedNamesBefore(lines, i);
+    const inTry = assignedNamesBefore(lines.slice(i + 1, finallyIndex), lines.slice(i + 1, finallyIndex).length);
+    // The finally body: lines after the header, deeper than it.
+    const finallyLines: string[] = [];
+    for (let j = finallyIndex + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === "") continue;
+      if (indentOf(line) <= indent) break;
+      finallyLines.push(line);
+    }
+    for (const line of finallyLines) {
+      const close = line.match(/(\w+)\.close\(\)/);
+      if (!close) continue;
+      const name = close[1];
+      if (before.has(name)) continue;
+      if (!inTry.has(name)) continue;
+      const membershipGuarded = finallyLines.some(
+        (candidate) => /(locals|globals)\(\)/.test(candidate) && candidate.includes(name),
+      );
+      if (membershipGuarded) continue;
+      return true;
+    }
+  }
+  return false;
 }
