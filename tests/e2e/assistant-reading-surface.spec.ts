@@ -80,7 +80,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     await expect(presence.locator('[data-testid="origin-cat-pedestal"]')).toHaveCount(0);
     const presenceCatImage = presence.locator('img[data-testid="origin-cat-state"]');
     await expect(presenceCatImage).toBeVisible();
-    expect(await presenceCatImage.getAttribute('src')).toContain('origin-cat.webp');
+    expect(await presenceCatImage.getAttribute('src')).toMatch(/\/brand\/origin-cat(-[a-z]+)?\.webp/);
     const presenceCatStyle = await presenceCatImage.evaluate((element) => {
       const style = getComputedStyle(element);
       return {
