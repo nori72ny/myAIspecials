@@ -555,6 +555,21 @@ describe("supplied-value tax calculation guard (DR-P22)", () => {
   it("predicate: no amount supplied never fires", () => {
     expect(isOriginSuppliedValueCalculation("消費税10%込みの金額と、その内訳を表で教えて")).toBe(false);
   });
+
+  it("stays linear on ReDoS-shaped inputs (comma runs, tab runs, long digit runs)", () => {
+    // The original patterns (\d[\d,]* for the amount, \d+(\.\d+)?
+    // for the rate) backtrack polynomially on these shapes when no
+    // unit follows (CodeQL js/polynomial-redos). Completion within
+    // the normal test timeout is itself the assertion.
+    const commaRun = `${"9,".repeat(3000)}の消費税10%を込めた金額を教えて`;
+    expect(isOriginSuppliedValueCalculation(commaRun)).toBe(false);
+    const tabRun = `${"9".repeat(2000)}${"\t".repeat(2000)}円の商品に消費税10%を込めた金額と、その内訳を表で教えて`;
+    expect(isOriginSuppliedValueCalculation(tabRun)).toBe(true);
+    const decimalRun = `${"1".repeat(4000)}.${"1".repeat(4000)}の消費税を込めた金額と内訳を教えて`;
+    expect(isOriginSuppliedValueCalculation(decimalRun)).toBe(false);
+    const rateRun = `${"1".repeat(5000)}%の消費税、200万円の内訳を教えて`;
+    expect(isOriginSuppliedValueCalculation(rateRun)).toBe(true);
+  });
 });
 
 describe("parseOriginFxRequest", () => {
