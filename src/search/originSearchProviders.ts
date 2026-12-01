@@ -1114,7 +1114,14 @@ export async function searchWikipediaSourcesObserved(
       screenedOutTierCounts.specialist += 1;
       continue;
     }
-    let url = `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
+    // DR-P27: the source URL is always the canonical reading URL
+    // constructed here. The bare metadata's html_url is the REST
+    // representation URL (/w/rest.php/v1/page/<key>/html) — a fetch
+    // address, not the page a reader should be sent to — and
+    // adopting it exposed the API path in citations (production
+    // f13acc6c). The metadata is still used for the revision
+    // timestamp below.
+    const url = `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
     let publishedAt: string | undefined;
     try {
       const bare = await requestJson<WikipediaBareResponse>(
@@ -1123,7 +1130,6 @@ export async function searchWikipediaSourcesObserved(
         `${origin}/w/rest.php/v1/page/${encodeURIComponent(key)}/bare`,
         { headers },
       );
-      if (typeof bare.html_url === "string" && bare.html_url.startsWith(origin)) url = bare.html_url;
       if (typeof bare.latest?.timestamp === "string") publishedAt = bare.latest.timestamp;
     } catch {
       // Metadata is best-effort; the search result itself is still usable.

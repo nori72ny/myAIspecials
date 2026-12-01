@@ -451,6 +451,31 @@ describe("searchWikipediaSources", () => {
     expect(calls[0]?.init?.headers?.["User-Agent"]).toContain("ORIGIN-Personal");
   });
 
+  it("keeps the canonical /wiki/ URL even when the bare metadata returns the REST html_url (DR-P27)", async () => {
+    const { fetchImpl } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [{ key: "光合成", title: "光合成", excerpt: "光合成は植物が光エネルギーを使う反応。" }],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({
+          // The live API's html_url is the REST representation URL.
+          html_url: "https://ja.wikipedia.org/w/rest.php/v1/page/%E5%85%89%E5%90%88%E6%88%90/html",
+          latest: { timestamp: "2026-10-01T00:00:00Z" },
+        }),
+      },
+    ]);
+    const sources = await searchWikipediaSources("光合成 とは", { fetchImpl });
+    expect(sources).toHaveLength(1);
+    expect(sources[0]?.url).toBe("https://ja.wikipedia.org/wiki/%E5%85%89%E5%90%88%E6%88%90");
+    expect(sources[0]?.url).not.toContain("rest.php");
+    // The revision timestamp from the same metadata is still used.
+    expect(sources[0]?.publishedAt).toBe("2026-10-01T00:00:00Z");
+  });
+
   it("decodes HTML entities in a single pass without double-decoding", async () => {
     const { fetchImpl } = routedFetch([
       {
