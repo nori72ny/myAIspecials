@@ -405,7 +405,7 @@ describe("executeOriginGroqProvider route activation (compact instruction)", () 
     // The payload carries the compact substitute, not the 15,713-character original.
     expect(body.messages[0].role).toBe("system");
     expect(body.messages[0].content).toBe(sanitizePreEgress(originGroqRouteSystemInstruction()));
-    expect(body.messages[0].content.length).toBeLessThanOrEqual(8_600); // I-4: compact budget 3,800 (INTENT_I4_DESIGN_2026-11-21); CB-4: raised to 4,800 (CODEBENCH_CB4_DESIGN_2026-11-23); CB-5: raised to 5,600 (CODEBENCH_CB5_DESIGN_2026-11-23); CB-6: raised to 6,000 (CODEBENCH_CB6_DESIGN_2026-11-25); CB-7: raised to 6,200 (CODE_E05_E02_DIAGNOSIS_2026-11-26); V-1: raised to 6,700 (CODE_CB7_CONFIRM_DIAGNOSIS_2026-11-27); CB-9: raised to 7,700 (CB-8 residual defects, 2026-12-01); DR-C05/C06: raised to 8,600 (external-evaluation follow-up, 2026-12-01)
+    expect(body.messages[0].content.length).toBeLessThanOrEqual(9_350); // I-4: compact budget 3,800 (INTENT_I4_DESIGN_2026-11-21); CB-4: raised to 4,800 (CODEBENCH_CB4_DESIGN_2026-11-23); CB-5: raised to 5,600 (CODEBENCH_CB5_DESIGN_2026-11-23); CB-6: raised to 6,000 (CODEBENCH_CB6_DESIGN_2026-11-25); CB-7: raised to 6,200 (CODE_E05_E02_DIAGNOSIS_2026-11-26); V-1: raised to 6,700 (CODE_CB7_CONFIRM_DIAGNOSIS_2026-11-27); CB-9: raised to 7,700 (CB-8 residual defects, 2026-12-01); DR-C05/C06: raised to 8,600 (external-evaluation follow-up, 2026-12-01); DR-C05/C06 detail: raised to 9,350 (external-evaluation teachings, 2026-12-01)
     expect(body.messages[1]).toEqual({ role: "user", content: "日本の首都はどこですか？" });
     // The gate math on the sent payload: estimated input plus the granted completion
     // stays under the tokens/minute ceiling, with real headroom (not the old 129).

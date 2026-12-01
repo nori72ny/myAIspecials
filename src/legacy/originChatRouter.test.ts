@@ -59,7 +59,7 @@ describe("createOriginChatRouter", () => {
     // Route-3 activation wiring: the Groq executor receives the compact substitute
     // via this field; routes 1 and 2 keep the full standard instruction.
     expect(call?.groqSystemInstruction).toBe(originGroqRouteSystemInstruction());
-    expect(call?.groqSystemInstruction?.length).toBeLessThanOrEqual(8_600); // I-4: compact budget 3,800 (INTENT_I4_DESIGN_2026-11-21); CB-4: raised to 4,800 (CODEBENCH_CB4_DESIGN_2026-11-23); CB-5: raised to 5,600 (CODEBENCH_CB5_DESIGN_2026-11-23); CB-6: raised to 6,000 (CODEBENCH_CB6_DESIGN_2026-11-25); CB-7: raised to 6,200 (CODE_E05_E02_DIAGNOSIS_2026-11-26); V-1: raised to 6,700 (CODE_CB7_CONFIRM_DIAGNOSIS_2026-11-27); CB-9: raised to 7,700 (CB-8 residual defects, 2026-12-01); DR-C05/C06: raised to 8,600 (external-evaluation follow-up, 2026-12-01)
+    expect(call?.groqSystemInstruction?.length).toBeLessThanOrEqual(9_350); // I-4: compact budget 3,800 (INTENT_I4_DESIGN_2026-11-21); CB-4: raised to 4,800 (CODEBENCH_CB4_DESIGN_2026-11-23); CB-5: raised to 5,600 (CODEBENCH_CB5_DESIGN_2026-11-23); CB-6: raised to 6,000 (CODEBENCH_CB6_DESIGN_2026-11-25); CB-7: raised to 6,200 (CODE_E05_E02_DIAGNOSIS_2026-11-26); V-1: raised to 6,700 (CODE_CB7_CONFIRM_DIAGNOSIS_2026-11-27); CB-9: raised to 7,700 (CB-8 residual defects, 2026-12-01); DR-C05/C06: raised to 8,600 (external-evaluation follow-up, 2026-12-01); DR-C05/C06 detail: raised to 9,350 (external-evaluation teachings, 2026-12-01)
     expect(call?.systemInstruction.length).toBeGreaterThan(9_000);
     expect(call?.systemInstruction).not.toBe(call?.groqSystemInstruction);
   });
