@@ -124,19 +124,50 @@ return /(?:この|以下|次の|上記).{0,24}(?:文章|文|資料|内容|テキ
  * price branch promotes independently of this classifier).
  */
 export function isOriginSuppliedValueCalculation(message: string): boolean {
-const text = (message ?? "").normalize("NFKC");
+// Normalized exactly as hasSuppliedCalculationValue below (the
+// CodeQL alert #928 fix): NFKC, then thousands separators between
+// digits are dropped in a single linear pass, so the patterns here
+// only ever face a plain digit run followed by a unit — a single
+// quantifier owns each run, with no overlapping character classes
+// that could split a run in polynomially many ways.
+const text = (message ?? "").normalize("NFKC").replace(/(\d),(?=\d)/g, "$1");
 if (/(?:検索|調査|リサーチ)(?:して|する|で|から)|調べて|出典を/.test(text)) return false;
 if (/(?:税率|利率|割合)(?:は|が|を)[^。\n]{0,8}(?:何|いくら|教え|知り|確認|調べ)/.test(text)) return false;
 if (/(?:最新|現在|直近)の?(?:税率|金利|レート|価格|料金)/.test(text)) return false;
-const suppliedAmount = /(?:\d[\d,]*\s*(?:万|億)?\s*円|[$€£]\s*\d[\d,]*)/.test(text);
+const suppliedAmount = /(?:\d+\s*(?:万|億)?\s*円|[$€£]\s*\d+)/.test(text);
 if (!suppliedAmount) return false;
-const suppliedRate = /\d+(?:\.\d+)?\s*(?:%|パーセント)/.test(text);
+const suppliedRate = hasSuppliedRateValue(text);
 const taxContext = /(?:消費税|税込|税抜)/.test(text);
 if (!taxContext) return false;
 const calcConstruction = /(?:込めた|込み|加えた|足した|掛けた|かけた|引いた|内訳)/.test(text);
 if (suppliedRate && calcConstruction) return true;
 const breakdownDeliverable = /(?:内訳|表で|表に)/.test(text);
 return /(?:税込|税抜)/.test(text) && breakdownDeliverable;
+}
+
+/**
+ * A supplied percentage ("10%", "2.5パーセント") in already-normalized
+ * text. Deliberately NOT a single /\d+(\.\d+)?\s*%/ pattern: the
+ * optional decimal group is a second quantifier that can also
+ * consume digits, so a long digit run can be split between the two
+ * in polynomially many ways when no unit follows (CodeQL
+ * js/polynomial-redos). Instead the unit is located first, the
+ * numeric token is walked back over [0-9.] characters in a linear
+ * scan, and the token's shape is validated by splitting on "." —
+ * every check here is linear.
+ */
+function hasSuppliedRateValue(normalizedText: string): boolean {
+const unitPattern = /\s*(?:%|パーセント)/g;
+let unit: RegExpExecArray | null;
+while ((unit = unitPattern.exec(normalizedText)) !== null) {
+let start = unit.index;
+while (start > 0 && /[0-9.]/.test(normalizedText[start - 1])) start -= 1;
+const token = normalizedText.slice(start, unit.index);
+if (!token) continue;
+const parts = token.split(".");
+if (parts.length <= 2 && parts.every((part) => /^\d+$/.test(part))) return true;
+}
+return false;
 }
 
 /**
