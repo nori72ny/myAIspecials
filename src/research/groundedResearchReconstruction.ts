@@ -41,6 +41,14 @@
  * stated edition is carried, sentences from sources stating a
  * strictly older edition are excluded, so a superseded edition's
  * value is never quoted alongside the current release.
+ *
+ * DR-P24 measure 3 (2026-12-01) supersedes that trigger: whenever
+ * the pool states a target edition, a quoted sentence must match
+ * it — its period read from its own statement first, then its
+ * source's title — because the production failure quoted
+ * snippets whose periods were readable in their own text but
+ * whose sources stated no title edition, under a landing whose
+ * carried sentences included no current official one.
  */
 import type { OriginResearchSource } from "../legacy/originResearchSource.js";
 import {
@@ -83,6 +91,27 @@ export interface GroundedResearchReconstructionAttempt {
   voteFired: boolean;
   voteType: RecoveryTemplateFallbackResult["type"];
   voteReason?: string;
+}
+
+/**
+ * The period a sentence itself states, as a sort key
+ * (year * 100 + month): the formal edition label when the
+ * sentence carries one (parseOriginOfficialEdition), else a
+ * year-bearing year-month mention in either calendar
+ * (2025年9月度 / 令和7年12月の — the prose forms aggregator and
+ * listing-page snippets actually use, which the title-edition
+ * patterns, built on 月分 forms, do not read). Null when the
+ * sentence states no year-bearing period.
+ */
+function statedPeriodSortKeyOf(sentenceText: string): number | null {
+  const edition = parseOriginOfficialEdition(sentenceText);
+  if (edition) return edition.sortKey;
+  const normalized = (sentenceText ?? "").normalize("NFKC");
+  const seireki = normalized.match(/(20\d{2})年(\d{1,2})月/);
+  if (seireki) return Number(seireki[1]) * 100 + Number(seireki[2]);
+  const wareki = normalized.match(/令和(元|\d{1,2})年(\d{1,2})月/);
+  if (wareki) return (2018 + (wareki[1] === "元" ? 1 : Number(wareki[1]))) * 100 + Number(wareki[2]);
+  return null;
 }
 
 function sourceDomain(source: OriginResearchSource): string {
@@ -209,14 +238,23 @@ export function tryGroundedResearchReconstruction(input: {
       || (b.score - a.score)
       || (a.order - b.order),
   );
-  // Measure C prohibition (ANSWER_SOURCES_ONLY_DIAGNOSIS_2026-11-26):
-  // when the answer carries a sentence from an official-tier source
-  // at the pool's latest stated edition, a sentence whose source
-  // states a strictly older edition never rides along — the landing
-  // must not present a superseded edition's value under a source
-  // list headed by the current release. Only a deterministically
-  // older edition is suppressed: a source stating no edition is of
-  // unknown vintage, and an unknown vintage is not a stale one.
+  // DR-P24 measure 3 (supersedes the measure-C trigger of
+  // ANSWER_SOURCES_ONLY_DIAGNOSIS_2026-11-26): when the pool states
+  // a target edition — the newest edition any source's title
+  // names — a quoted sentence rides only when its own period
+  // MATCHES that edition. The period is read from the sentence's
+  // own statement first (a quote is placed by the period it itself
+  // names: the production snippets stated 2025年9月度 / 2025年12月
+  // in their own text while their sources' titles named no
+  // edition at all), then from its source's title edition. A
+  // sentence whose period is older, or that states no period
+  // while the pool names one, does not ride: the 2026-12-01
+  // production landing quoted 2025 snippets from a keyword
+  // listing page under a current-value head precisely because
+  // unreadable vintages were treated as neutral and the old
+  // trigger additionally required a current official sentence to
+  // be carried first. With no edition anywhere in the pool the
+  // filter is inert, exactly as before.
   const editionSortKeys = sources.map((source) => {
     const edition = parseOriginOfficialEdition(source.title ?? "");
     return edition ? edition.sortKey : null;
@@ -226,19 +264,14 @@ export function tryGroundedResearchReconstruction(input: {
       sortKey !== null && (latest === null || sortKey > latest) ? sortKey : latest,
     null,
   );
-  const carriesCurrentOfficial =
-    latestEditionSortKey !== null &&
-    sentences.some(
-      (sentence) =>
-        sources[sentence.sourceIndex]?.authorityTier === "official" &&
-        (editionSortKeys[sentence.sourceIndex] ?? null) === latestEditionSortKey,
-    );
-  const eligible = carriesCurrentOfficial
-    ? sentences.filter((sentence) => {
-        const sortKey = editionSortKeys[sentence.sourceIndex] ?? null;
-        return sortKey === null || sortKey >= (latestEditionSortKey ?? 0);
-      })
-    : sentences;
+  const eligible = latestEditionSortKey === null
+    ? sentences
+    : sentences.filter((sentence) => {
+        const period = statedPeriodSortKeyOf(sentence.prepared)
+          ?? editionSortKeys[sentence.sourceIndex]
+          ?? null;
+        return period === latestEditionSortKey;
+      });
   const selected = eligible.slice(0, GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES);
 
   const base: GroundedResearchReconstructionAttempt = {
