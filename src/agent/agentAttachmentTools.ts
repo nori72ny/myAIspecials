@@ -12,6 +12,7 @@ import {
   findMissingAgentDataRequiredColumns,
   planAnalyzerChunkPieces,
   renderAgentDataRowsCsv,
+  restrictAnalyzerChunkToRowKeys,
   splitAnalyzerChunkByRows,
   verifyAgentDataChunkCoverage,
   verifyAgentDataCoverage,
@@ -2364,10 +2365,63 @@ export async function executeAttachmentAnalyzer(
     if (!output) return { kind: 'failed', result: fail('AGENT_DATA_OUTPUT_INVALID' + executionParenthetical()) };
     return { kind: 'ok', output };
   };
-  const processChunkPiece = async (piece: AgentDataChunk, depth: number): Promise<ToolResult | null> => {
+  const processChunkPiece = async (
+    piece: AgentDataChunk,
+    depth: number,
+    onlyKeys?: ReadonlySet<string>,
+  ): Promise<ToolResult | null> => {
     const outcome = await callChunk(piece);
     if (outcome.kind === 'ok') {
+      // DR-G17 recovery calls ask about a named key set: rows the
+      // answer carries beyond that set are the model re-emitting
+      // rows it was not asked about, and merging them would
+      // duplicate keys an earlier call already produced. The
+      // filter applies only to those calls; a step's ordinary
+      // calls keep their full output, and the coverage gate keeps
+      // judging unexpected keys exactly as before.
+      if (onlyKeys) {
+        outcome.output.rows = outcome.output.rows.filter((row) => onlyKeys.has(row[view.keyField]));
+      }
       mergeChunkOutput(outcome.output, piece);
+      // Completeness recovery (DR-G17): a primary-table piece's
+      // answer can be parseable yet omit some — or all — of the
+      // piece's keyed rows (production Basel, 2026-12-01: a chunk
+      // of 21 rows answered with none of them; an empty rows array
+      // is a legitimate answer for a reference fragment, so the
+      // parse cannot reject it, and until now nothing between the
+      // parse and the step-end coverage gate compared the answer
+      // against the piece's own keys — the deficiency surfaced
+      // only as the whole step's terminal failure). The piece is
+      // therefore re-asked about exactly the rows it is missing,
+      // as a restricted sub-piece holding only those rows; a piece
+      // that comes back with none of its rows is split in half
+      // first, the shape the budget_truncated path below uses.
+      // The recovery is bounded by the same depth bound and
+      // changes no judgment: what it cannot recover, the step-end
+      // coverage gate still refuses, with its canonical message.
+      if (outputKind === 'rows' && depth < AGENT_ANALYZER_BUDGET_SPLIT_MAX_DEPTH) {
+        const pieceKeys = piece.rowKeys ?? [];
+        if (pieceKeys.length > 0) {
+          const present = new Set(outcome.output.rows.map((row) => row[view.keyField]));
+          const missing = pieceKeys.filter((key) => !present.has(key));
+          if (missing.length > 0) {
+            const targets: AgentDataChunk[] = [];
+            if (missing.length === pieceKeys.length && missing.length > 1) {
+              for (const half of splitAnalyzerChunkByRows(piece, Math.ceil(pieceKeys.length / 2))) {
+                if (half !== piece) targets.push(half);
+              }
+            } else {
+              const restricted = restrictAnalyzerChunkToRowKeys(piece, missing);
+              if (restricted) targets.push(restricted);
+            }
+            const missingSet = new Set(missing);
+            for (const target of targets) {
+              const failure = await processChunkPiece(target, depth + 1, missingSet);
+              if (failure) return failure;
+            }
+          }
+        }
+      }
       return null;
     }
     if (outcome.kind === 'failed') return outcome.result;
@@ -2384,7 +2438,7 @@ export async function executeAttachmentAnalyzer(
       const halves = splitAnalyzerChunkByRows(piece, Math.ceil(rows / 2));
       if (halves.length >= 2) {
         for (const half of halves) {
-          const failure = await processChunkPiece(half, depth + 1);
+          const failure = await processChunkPiece(half, depth + 1, onlyKeys);
           if (failure) return failure;
         }
         return null;
