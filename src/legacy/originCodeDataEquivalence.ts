@@ -83,15 +83,45 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+/** Names the shape a value actually has, for the malformed detail. */
+function valueKind(value: unknown): string {
+  if (value === undefined) return "missing";
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+/**
+ * Canonicalizes one ID list. IDs are identifiers, so a numeric ID
+ * in the report (1) and the same ID carried as a string in the
+ * record data ("1") are the same ID: numbers are normalized to
+ * their string form (CB-9, 2026-12-01 — the CB-8 run's best-formed
+ * fence listed numeric IDs and was unreadable as a report).
+ * Anything else (null, booleans, objects) is not an ID and fails
+ * the list. Counts and the retention boolean are never coerced:
+ * this canonicalization covers ID spelling only.
+ */
+function canonicalIdList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string") out.push(entry);
+    else if (typeof entry === "number" && Number.isFinite(entry)) out.push(String(entry));
+    else return null;
+  }
+  return out;
 }
 
 /**
  * Extracts and validates the self-report from an answer's text.
  * The instruction places the block at the close of the answer, so
- * the LAST `self-report` fence wins. Anything that is not exactly
- * the pinned shape is "malformed", never partially trusted.
+ * the LAST `self-report` fence wins. Anything that is not the
+ * pinned shape is "malformed", never partially trusted — with one
+ * representation-only exception (CB-9): ID entries may be JSON
+ * numbers, canonicalized to their string form, because an ID's
+ * spelling is not a value the report can misstate to its own
+ * advantage; counts and the retention boolean are never coerced.
+ * The malformed detail enumerates every offending field.
  */
 export function parseOriginCodeSelfReport(answerText: string): OriginCodeSelfReportParse {
   const matches = [...answerText.matchAll(SELF_REPORT_FENCE)];
@@ -118,39 +148,68 @@ export function parseOriginCodeSelfReport(answerText: string): OriginCodeSelfRep
     inputIds,
     outputIds,
   } = record;
-  if (!isNonNegativeInteger(inputCount) || !isNonNegativeInteger(outputCount)) {
-    return { status: "malformed", detail: "inputCount/outputCount must be non-negative integers" };
+  // Every shape violation is collected, not just the first: the
+  // malformed detail names each offending field with the shape it
+  // actually has, so a measurement can attribute format
+  // instability per field (CB-9 — CB-8's fences failed variously
+  // with nulls and prose strings in different fields per attempt).
+  const violations: string[] = [];
+  if (!isNonNegativeInteger(inputCount)) violations.push(`inputCount (${valueKind(inputCount)})`);
+  if (!isNonNegativeInteger(outputCount)) violations.push(`outputCount (${valueKind(outputCount)})`);
+  const canonicalMissingIds = canonicalIdList(missingIds);
+  if (canonicalMissingIds === null) violations.push(`missingIds (${valueKind(missingIds)})`);
+  const canonicalAddedIds = canonicalIdList(addedIds);
+  if (canonicalAddedIds === null) violations.push(`addedIds (${valueKind(addedIds)})`);
+  const canonicalInputIds = canonicalIdList(inputIds);
+  if (canonicalInputIds === null) violations.push(`inputIds (${valueKind(inputIds)})`);
+  const canonicalOutputIds = canonicalIdList(outputIds);
+  if (canonicalOutputIds === null) violations.push(`outputIds (${valueKind(outputIds)})`);
+  if (!isNonNegativeInteger(zeroDetailInputCount)) {
+    violations.push(`zeroDetailInputCount (${valueKind(zeroDetailInputCount)})`);
   }
-  if (!isStringArray(missingIds) || !isStringArray(addedIds) || !isStringArray(inputIds) || !isStringArray(outputIds)) {
-    return { status: "malformed", detail: "missingIds/addedIds/inputIds/outputIds must be string arrays" };
+  if (typeof zeroDetailAllRetained !== "boolean") {
+    violations.push(`zeroDetailAllRetained (${valueKind(zeroDetailAllRetained)})`);
   }
-  if (!isNonNegativeInteger(zeroDetailInputCount) || typeof zeroDetailAllRetained !== "boolean") {
-    return { status: "malformed", detail: "zeroDetailInputCount/zeroDetailAllRetained have the wrong shape" };
+  let canonicalDuplicateIds: OriginCodeSelfReportDuplicate[] | null = null;
+  if (Array.isArray(duplicateIds)) {
+    canonicalDuplicateIds = [];
+    for (const entry of duplicateIds) {
+      const entryId = (entry as { id?: unknown } | null)?.id;
+      const entryDifference = (entry as { countDifference?: unknown } | null)?.countDifference;
+      const canonicalId =
+        typeof entryId === "string"
+          ? entryId
+          : typeof entryId === "number" && Number.isFinite(entryId)
+            ? String(entryId)
+            : null;
+      if (
+        typeof entry !== "object"
+        || entry === null
+        || canonicalId === null
+        || !Number.isInteger(entryDifference)
+      ) {
+        canonicalDuplicateIds = null;
+        break;
+      }
+      canonicalDuplicateIds.push({ id: canonicalId, countDifference: entryDifference as number });
+    }
   }
-  if (
-    !Array.isArray(duplicateIds)
-    || !duplicateIds.every(
-      (entry) =>
-        typeof entry === "object"
-        && entry !== null
-        && typeof (entry as { id?: unknown }).id === "string"
-        && Number.isInteger((entry as { countDifference?: unknown }).countDifference),
-    )
-  ) {
-    return { status: "malformed", detail: "duplicateIds must be {id, countDifference} entries" };
+  if (canonicalDuplicateIds === null) violations.push(`duplicateIds (${valueKind(duplicateIds)})`);
+  if (violations.length > 0) {
+    return { status: "malformed", detail: `self-report shape violations: ${violations.join(", ")}` };
   }
   return {
     status: "present",
     report: {
-      inputCount,
-      outputCount,
-      missingIds,
-      addedIds,
-      duplicateIds: duplicateIds as OriginCodeSelfReportDuplicate[],
-      zeroDetailInputCount,
-      zeroDetailAllRetained,
-      inputIds,
-      outputIds,
+      inputCount: inputCount as number,
+      outputCount: outputCount as number,
+      missingIds: canonicalMissingIds as string[],
+      addedIds: canonicalAddedIds as string[],
+      duplicateIds: canonicalDuplicateIds as OriginCodeSelfReportDuplicate[],
+      zeroDetailInputCount: zeroDetailInputCount as number,
+      zeroDetailAllRetained: zeroDetailAllRetained as boolean,
+      inputIds: canonicalInputIds as string[],
+      outputIds: canonicalOutputIds as string[],
     },
   };
 }
