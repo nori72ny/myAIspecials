@@ -2054,10 +2054,31 @@ export async function executeOriginSearchGrounding(
   let dropTallies = initialGate.dropTallies;
   let freshnessDecisions = initialGate.decisions;
   if (kept.length === 0) {
+    // DR-P19 attribution (2026-12-01): when every Tavily route this
+    // request ran errored, the pool the gate just emptied is only
+    // what the keyless routes could scrape together — the provider
+    // failure is the primary event, exactly as the empty-pool
+    // branch above already separates it. Reporting no-fresh-sources
+    // here told the user the found sources were too old when the
+    // search provider had in fact never delivered the current ones:
+    // in the measured B2 case every Tavily route met a provider
+    // error (not a 429) and the sole gated-out candidate was a 2023
+    // concept article from the keyless route, correctly dropped —
+    // the abstention was a pool collapse, not a freshness
+    // misjudgment, and its wording sent diagnosis in the wrong
+    // direction for a day. The freshness stats, tallies and
+    // decisions still ride the outcome, so the gate's record is
+    // not lost. The PR-4 dropped-source fallback stays with the
+    // genuine freshness wipeout: those candidates are ones the
+    // provider did deliver and the gate judged, which is the only
+    // case where presenting them as "the sources we found" is
+    // honest.
+    const tavilyAllErrored = tavilyRouteIndexes.length > 0
+      && tavilyRouteIndexes.every((index) => results[index]?.errored);
     return {
       kind: "unavailable",
       questionType,
-      reason: "no-fresh-sources",
+      reason: tavilyAllErrored ? "provider-error" : "no-fresh-sources",
       freshness: stats,
       candidateStats: summarizeCandidateStats({
         candidates,
@@ -2074,7 +2095,7 @@ export async function executeOriginSearchGrounding(
       queriesIssued,
       // PR-4: every candidate here reached the freshness gate and was
       // dropped by it; carry the first five for the template fallback.
-      droppedSources: candidates.slice(0, 5),
+      ...(tavilyAllErrored ? {} : { droppedSources: candidates.slice(0, 5) }),
     };
   }
 
