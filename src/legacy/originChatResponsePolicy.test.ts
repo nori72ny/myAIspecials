@@ -390,6 +390,31 @@ describe("ungrounded current-assertion gate (S-PR-1)", () => {
       "an empty finally block, a pass, a comment in place of the call",
       "when the code catches and re-raises, or otherwise propagates them",
       "describe the behavior the code as written has, not the behavior its shape suggests",
+      // DR-C05/C06 detail (external-evaluation teachings,
+      // 2026-12-01): attack preconditions, the executing
+      // object, the check exercising the presented code, the
+      // boundary case, and the selected-columns rule.
+      "separate attacks that succeed as written",
+      "sqlite3's execute() refuses them",
+      "never assert a conditional attack's effect",
+      "run each query on the object that API defines",
+      "never define a function around a connection and call it with a cursor",
+      "The check must exercise the presented code itself",
+      "no undefined placeholders such as a bare connection-string variable",
+      "the check's cases include at least one boundary case the agreement turns on",
+      "a replacement keeps the original's selected columns",
+      "never invent columns the given code does not show",
+      // Checklist cross-check (external teachings,
+      // 2026-12-01): separation-not-escaping, validation as
+      // supplement, performance-claim basis, numeric types,
+      // and the fuller example coverage.
+      "not as escaping them",
+      "the value is sent apart from the statement",
+      "is a supplement to parameterization, never its substitute",
+      "state its measurable basis as a traced expectation",
+      "the numeric type and rounding each version produces",
+      "one with several detail lines",
+      "where the original handles it, an empty input set",
     ]) expect(instruction).toContain(phrase);
   });
 });
@@ -397,9 +422,9 @@ describe("ungrounded current-assertion gate (S-PR-1)", () => {
 describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () => {
   const compact = originGroqRouteSystemInstruction();
 
-  it("stays within the 2,000-8,600 character budget the Groq TPM gate can carry", () => {
+  it("stays within the 2,000-9,350 character budget the Groq TPM gate can carry", () => {
     expect(compact.length).toBeGreaterThanOrEqual(2_000);
-    expect(compact.length).toBeLessThanOrEqual(8_600);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
     // The full standard instruction is several times larger; the compact variant
     // must remain a small fraction of it.
     expect(compact.length * 3).toBeLessThan(originChatSystemInstruction().length);
@@ -498,6 +523,17 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
       "for a finally that closes nothing",
       "for code that re-raises",
       "when an effect is deliberately left to the caller, say that instead",
+      // DR-C05/C06 detail (external-evaluation teachings,
+      // 2026-12-01), condensed.
+      "a multi-statement attack works only where the driver runs multiple statements",
+      "Run queries on the object the chosen API defines",
+      "The check must call the presented code itself",
+      "no undefined placeholders such as a dsn",
+      "a boundary case the sameness claim turns on",
+      "Keep the original's selected columns",
+      "a column change is named with its effect",
+      "never invent columns",
+      "Parameterization separates structure from values, not escaping",
     ]) {
       expect(compact).toContain(phrase);
     }
@@ -556,7 +592,7 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
     // completeness definition of the paired check, the
     // verification-status statement for code examples and
     // worked examples, and the self-report counting procedure;
-    // at that cap the estimator reads ceil(8600/2)+4 = 4,304
+    // at that cap the estimator reads ceil(9350/2)+4 = 4,679
     // tokens for the instruction alone, so the pin sits at
     // 3,900 - and even cap + question + a 256-token completion
     // (~4,120) stays far under the ceiling below. The measured
@@ -564,7 +600,7 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
     const productionAssembledEstimate = estimateOriginGroqInputTokens(["x".repeat(15_713), "日本の首都はどこですか？"]);
     expect(productionAssembledEstimate + 256).toBeGreaterThan(ORIGIN_GROQ_TOKENS_PER_MINUTE_LIMIT);
     const compactEstimate = estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"]);
-    expect(compactEstimate).toBeLessThanOrEqual(4_300);
+    expect(compactEstimate).toBeLessThanOrEqual(4_700);
     expect(compactEstimate + 256).toBeLessThan(ORIGIN_GROQ_TOKENS_PER_MINUTE_LIMIT);
   });
 });
@@ -743,8 +779,8 @@ describe("answer-quality follow-ups (PKG-9 batch 1: safety standards and form/le
       "Specified form or length (brief, items only, one line) is strict",
       "no added versions, premises, or follow-up questions; otherwise one version only",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(8_600);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_300);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_700);
   });
 });
 
@@ -833,8 +869,8 @@ describe("intent awareness (request-context adaptation)", () => {
       "once per topic, never repeat",
       "If unclear, keep the neutral style",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(8_600);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_300);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_700);
   });
 
   it("pins false-premise correction: correct first at the start, then answer under the corrected premise (I-2)", () => {
@@ -954,8 +990,8 @@ describe("intent awareness (request-context adaptation)", () => {
       "Assumptions stand as posed only when explicitly framed as an assumption or hypothetical",
       "Corrections replace the old premise: rebuild on the new one alone",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(8_600);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_300);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_700);
   });
 
   // The I-1 measurement's REP-02 was fatal: the turn-2 correction
@@ -1038,8 +1074,8 @@ describe("intent awareness (request-context adaptation)", () => {
       "a hypothetical framed as one may be answered as one",
       "Stated backgrounds and form preferences persist across topics",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(8_600);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_300);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_700);
   });
 
   // The I-1 R2 re-measurement (production bc1c1918, I-3 live) found the
@@ -1098,8 +1134,8 @@ describe("intent awareness (request-context adaptation)", () => {
     expect(compact).toContain("\n- Corrections replace the old premise");
     // The unbounded exception form is gone.
     expect(compact).not.toContain("Hypotheticals and assumptions stand as posed");
-    expect(compact.length).toBeLessThanOrEqual(8_600);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_300);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(4_700);
   });
 
   it("pins the attribute/topic split and the vacuum rule on the route-3 compact instruction (I-4, D-1/D-2/D-3)", () => {
@@ -1113,7 +1149,7 @@ describe("intent awareness (request-context adaptation)", () => {
     ]) expect(compact).toContain(phrase);
     // The general negative form measured too weak in R2 is gone.
     expect(compact).not.toContain("never drag them in when they do not");
-    expect(compact.length).toBeLessThanOrEqual(8_600);
+    expect(compact.length).toBeLessThanOrEqual(9_350);
   });
 });
 
@@ -1227,7 +1263,7 @@ describe("originGroqRouteSystemInstruction planning augmentation (round-2 adjudi
     expect(originGroqRouteSystemInstruction(null)).toBe(base);
     expect(originGroqRouteSystemInstruction(undefined)).toBe(base);
     expect(base.length).toBeGreaterThanOrEqual(2_000);
-    expect(base.length).toBeLessThanOrEqual(8_600);
+    expect(base.length).toBeLessThanOrEqual(9_350);
     expect(base).not.toContain("Business planning rules for this request");
   });
 
@@ -1346,8 +1382,8 @@ describe("originGroqRouteSystemInstruction planning augmentation (round-2 adjudi
       // route's 6,000-token input budget. The addendum bound is
       // unchanged (measured maximum 2,390).
       expect(augmented.length - base.length, brief.id).toBeLessThanOrEqual(2_400);
-      expect(augmented.length, brief.id).toBeLessThanOrEqual(10_990);
-      expect(estimateOriginGroqInputTokens([augmented, brief.prompt]), brief.id).toBeLessThanOrEqual(5_550);
+      expect(augmented.length, brief.id).toBeLessThanOrEqual(11_750);
+      expect(estimateOriginGroqInputTokens([augmented, brief.prompt]), brief.id).toBeLessThanOrEqual(5_920);
     }
   });
 });
@@ -1558,6 +1594,31 @@ describe("originCloudflareRouteSystemInstruction (route-2 compressed instruction
       "an empty finally block, a pass, a comment in place of the call",
       "when the code catches and re-raises, or otherwise propagates them",
       "describe the behavior the code as written has, not the behavior its shape suggests",
+      // DR-C05/C06 detail (external-evaluation teachings,
+      // 2026-12-01): attack preconditions, the executing
+      // object, the check exercising the presented code, the
+      // boundary case, and the selected-columns rule.
+      "separate attacks that succeed as written",
+      "sqlite3's execute() refuses them",
+      "never assert a conditional attack's effect",
+      "run each query on the object that API defines",
+      "never define a function around a connection and call it with a cursor",
+      "The check must exercise the presented code itself",
+      "no undefined placeholders such as a bare connection-string variable",
+      "the check's cases include at least one boundary case the agreement turns on",
+      "a replacement keeps the original's selected columns",
+      "never invent columns the given code does not show",
+      // Checklist cross-check (external teachings,
+      // 2026-12-01): separation-not-escaping, validation as
+      // supplement, performance-claim basis, numeric types,
+      // and the fuller example coverage.
+      "not as escaping them",
+      "the value is sent apart from the statement",
+      "is a supplement to parameterization, never its substitute",
+      "state its measurable basis as a traced expectation",
+      "the numeric type and rounding each version produces",
+      "one with several detail lines",
+      "where the original handles it, an empty input set",
       "state that basis compactly when it helps the user inspect the reasoning",
       "never introduce case studies, competitive superiority, adoption results, benchmarks, customer outcomes, certifications",
       "do not turn a possible rule into a universal rule without verified jurisdiction/context",
