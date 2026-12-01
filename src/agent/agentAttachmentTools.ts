@@ -31,6 +31,7 @@ import { buildAgentReferenceContext } from './agentAttachmentReference.js';
 import { parseBaselBiaInputs } from './agentBaselBia.js';
 import { createAgentLocationPageResolver } from './agentValuePageLocations.js';
 import { applyBusinessLineDepartmentCheck } from './agentBaselBusinessLines.js';
+import { applyEventCategoryCheck } from './agentBaselEventCategories.js';
 import type { ToolParams, ToolResult } from './toolRegistry.js';
 
 /**
@@ -264,6 +265,44 @@ export const AGENT_AUDIT_ATTRIBUTE_VOCABULARY: readonly string[] = [
   '日付',
   '主体名',
 ];
+
+/**
+ * English display labels for the controlled attribute vocabulary
+ * (external evaluation follow-up 2026-12-02): an English report
+ * must not carry the vocabulary's CJK labels as its item names —
+ * the phase-1 external review traced part of the accuracy score
+ * to exactly that. The map covers the closed vocabulary only; a
+ * label outside it renders as written. Values themselves are
+ * never translated — they are quotations.
+ */
+const AGENT_AUDIT_ATTRIBUTE_ENGLISH_LABELS: Readonly<Record<string, string>> = {
+  '金額': 'amount',
+  '株数': 'share count',
+  '比率・持分': 'ratio / shareholding',
+  '資金源泉': 'source of funds',
+  '日付': 'date',
+  '主体名': 'entity name',
+};
+
+/**
+ * The vocabulary's core figures — the numbers a disclosure
+ * stands on. The deterministic severity rule for synthesized
+ * cross-check findings (design: deterministic scoring, Claude
+ * Code consult 2026-12-01): a core figure contradicted inside a
+ * single document is critical; a core figure contradicted across
+ * documents, or any attribute contradicted inside one document,
+ * is high; any other value contradiction is medium. The rule is
+ * stated in the report's summary so a reader can re-derive every
+ * grade.
+ */
+const AGENT_AUDIT_CORE_ATTRIBUTES: ReadonlySet<string> = new Set(['金額', '株数', '比率・持分']);
+
+function deterministicCandidateSeverity(attribute: string, intraDocument: boolean): string {
+  const core = AGENT_AUDIT_CORE_ATTRIBUTES.has(attribute);
+  if (core && intraDocument) return 'critical';
+  if (core || intraDocument) return 'high';
+  return 'medium';
+}
 
 /**
  * Deterministic attribute canonicalization (function inspection
@@ -568,6 +607,28 @@ type AgentDataFinding = {
   /** One of critical/high/medium/low; optional — invalid or absent
    * values default at assembly. */
   severity?: string;
+  /** The controlled attribute label this finding's pair stands
+   * under, when the deterministic side established it (candidate
+   * coverage at reconciliation, 2026-12-02). The renderer derives
+   * the disclosure-impact category from it. Absent for findings
+   * no candidate covers — the impact is then not stated, never
+   * guessed from the claim's wording. */
+  attribute?: string;
+  /** The program-sliced sentence contexts of the two citations
+   * (carried from the value table), quoted in place of the bare
+   * values when present. */
+  context?: string;
+  contextB?: string;
+  /** Every recorded statement of the covered candidate's group,
+   * present when the group holds more than the cited pair, so
+   * the report shows which value is isolated and which is
+   * corroborated by the other documents. */
+  statements?: { value: string; file: string; location: string }[];
+  /** Deterministic corroboration lines computed from the value
+   * table at reconciliation (the ratio sum check). Finished
+   * sentences in the report's language; the renderer prints
+   * them verbatim. */
+  corroboration?: string[];
   /** How this finding entered the list when no model wrote it:
    * 'deterministic-candidate' marks a finding the deterministic
    * candidate pickup (gate diagnosis 2026-11-26, 案B) synthesized
@@ -617,6 +678,15 @@ export type AgentDataValue = {
    * exactly as before, so existing extractions keep their
    * detections. */
   basis?: string;
+  /** The sentence containing this value, sliced deterministically
+   * by the program from the file's own text at analysis time
+   * (sentence-level citations, external evaluation stage 2,
+   * 2026-12-02): a bare value fragment loses the sentence's
+   * qualifiers — the funds-source sentence's "partly" — so the
+   * report quotes the whole sentence the value stands in. Sliced,
+   * never written by the model; absent when the value could not
+   * be located verbatim in its file's text. */
+  context?: string;
 };
 
 /** One abbreviation definition a chunk reports (layer 1, C-2). */
@@ -725,6 +795,11 @@ export function parseAgentDataValues(raw: unknown): AgentDataValue[] {
     // value is of; it is kept as written and only the grouping
     // normalizes it — an unstated basis stays absent.
     const basis = trimmedAuditText(record.basis, 120);
+    // The program-sliced sentence context survives the chain
+    // like the basis does; it is data the analyzer computed, and
+    // a continuation that dropped it would silently degrade the
+    // final report's citations back to bare fragments.
+    const context = trimmedAuditText(record.context, 600);
     values.push({
       entity,
       attribute,
@@ -734,6 +809,7 @@ export function parseAgentDataValues(raw: unknown): AgentDataValue[] {
       location: normalizeAgentDataLocation(trimmedAuditText(record.location, 200)),
       ...(scope && AGENT_DATA_VALUE_SCOPES.includes(scope) ? { scope } : {}),
       ...(basis ? { basis } : {}),
+      ...(context ? { context } : {}),
     });
   }
   return values;
@@ -1582,6 +1658,126 @@ export type AgentDataParseResult =
   | { ok: true; output: ChunkOutput }
   | { ok: false; reason: AgentDataParseFailureReason };
 
+const AGENT_VALUE_CONTEXT_MAX_CHARS = 500;
+const AGENT_VALUE_CONTEXT_WINDOW_CHARS = 200;
+
+/**
+ * Slice the sentence containing a recorded value out of its
+ * file's text (sentence-level citations, external evaluation
+ * stage 2, 2026-12-02). The search is restricted to the value's
+ * page segment when the text carries `=== Page N ===` markers
+ * and the location names that page. A value not found verbatim
+ * is retried against a whitespace-compacted form (extracted
+ * filings text breaks figures across lines) and then as a
+ * tight subsequence (an extraction may normalize a stated
+ * phrase, dropping a particle); still not found, the value
+ * gets no context and the citation falls back to the bare
+ * recorded value — a context is never invented. Sentence
+ * boundaries are the CJK terminators, semicolons and newlines,
+ * plus a period not followed by a digit (a figure's decimal
+ * point is not a boundary). An over-long sentence is windowed
+ * around the value with the cut marked, so the value itself is
+ * always inside the quote.
+ */
+export function sliceAgentValueSentenceContext(
+  text: string,
+  value: string,
+  location: string,
+): string | undefined {
+  if (!text || !value) return undefined;
+  let segment = text;
+  const pageMatch = /(\d+)/.exec(location);
+  if (pageMatch) {
+    const marker = new RegExp(`^===\\s*Page\\s+${pageMatch[1]}\\s*===\\s*$`, 'm');
+    const markerMatch = marker.exec(text);
+    if (markerMatch) {
+      const start = markerMatch.index + markerMatch[0].length;
+      const rest = text.slice(start);
+      const nextMarker = /^===\s*Page\s+\d+\s*===\s*$/m.exec(rest);
+      segment = nextMarker ? rest.slice(0, nextMarker.index) : rest;
+    }
+  }
+  let at = segment.indexOf(value);
+  let valueEnd = at + value.length;
+  if (at < 0) {
+    // Whitespace-compacted retry, with a position map back into
+    // the original segment.
+    const compactValue = value.replace(/\s+/g, '');
+    if (!compactValue) return undefined;
+    const positions: number[] = [];
+    let compact = '';
+    for (let i = 0; i < segment.length; i += 1) {
+      if (!/\s/.test(segment[i] ?? '')) {
+        positions.push(i);
+        compact += segment[i];
+      }
+    }
+    const compactAt = compact.indexOf(compactValue);
+    if (compactAt >= 0) {
+      at = positions[compactAt] ?? -1;
+      const lastOriginal = positions[compactAt + compactValue.length - 1];
+      if (at < 0 || lastOriginal === undefined) return undefined;
+      valueEnd = lastOriginal + 1;
+    }
+  }
+  if (at < 0) {
+    // Subsequence retry: an extraction sometimes normalizes a
+    // stated phrase — the table's 银行借款 for the document's
+    // 银行的借款 — so the value's characters appear in order
+    // with a few characters between them. The match must stay
+    // tight (the whole span may exceed the value by at most 12
+    // characters) so a scattered coincidence never qualifies.
+    const maxSpan = value.length + 12;
+    for (let start = 0; start < segment.length && at < 0; start += 1) {
+      if (segment[start] !== value[0]) continue;
+      let matched = 1;
+      let cursor = start + 1;
+      while (matched < value.length && cursor < segment.length && cursor - start < maxSpan) {
+        if (segment[cursor] === value[matched]) matched += 1;
+        cursor += 1;
+      }
+      if (matched === value.length && cursor - start <= maxSpan) {
+        at = start;
+        valueEnd = cursor;
+      }
+    }
+    if (at < 0) return undefined;
+  }
+  const isTerminator = (index: number): boolean => {
+    const ch = segment[index] ?? '';
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '；' || ch === ';') return true;
+    if (ch === '.' || ch === '!' || ch === '?') return !/\d/.test(segment[index + 1] ?? '');
+    return false;
+  };
+  let start = 0;
+  for (let i = at - 1; i >= 0 && at - i <= AGENT_VALUE_CONTEXT_MAX_CHARS; i -= 1) {
+    if (isTerminator(i) || segment[i] === '\n') {
+      start = i + 1;
+      break;
+    }
+  }
+  let end = segment.length;
+  for (let i = valueEnd; i < segment.length && i - valueEnd <= AGENT_VALUE_CONTEXT_MAX_CHARS; i += 1) {
+    if (isTerminator(i)) {
+      end = i + 1;
+      break;
+    }
+    if (segment[i] === '\n') {
+      end = i;
+      break;
+    }
+  }
+  let sentence = segment.slice(start, end).trim().replace(/\s+/g, ' ');
+  if (sentence.length > AGENT_VALUE_CONTEXT_MAX_CHARS) {
+    const valueAt = sentence.indexOf(value.replace(/\s+/g, ' '));
+    const anchor = valueAt >= 0 ? valueAt : AGENT_VALUE_CONTEXT_WINDOW_CHARS;
+    const from = Math.max(0, anchor - AGENT_VALUE_CONTEXT_WINDOW_CHARS);
+    const to = Math.min(sentence.length, anchor + value.length + AGENT_VALUE_CONTEXT_WINDOW_CHARS);
+    sentence = `${from > 0 ? '…' : ''}${sentence.slice(from, to)}${to < sentence.length ? '…' : ''}`;
+  }
+  return sentence.length > value.length ? sentence : undefined;
+}
+
 export function parseChunkOutputDetailed(
   outputKind: AgentDataOutputKind,
   text: string,
@@ -1916,6 +2112,27 @@ function parsePriorBundle(content: string, outputKind: AgentDataOutputKind, view
         ...(finding.origin === 'deterministic-candidate'
           ? { origin: 'deterministic-candidate' as const }
           : {}),
+        // The report-context fields (2026-12-02) survive the
+        // chain the same way: a continuation that dropped them
+        // would degrade the final report's citations, impact
+        // lines and corroboration without any record of the loss.
+        ...(typeof finding.attribute === 'string' && finding.attribute ? { attribute: finding.attribute } : {}),
+        ...(typeof finding.context === 'string' && finding.context ? { context: finding.context } : {}),
+        ...(typeof finding.contextB === 'string' && finding.contextB ? { contextB: finding.contextB } : {}),
+        ...(Array.isArray(finding.statements)
+          ? {
+            statements: finding.statements.flatMap((statement) => {
+              if (!statement || typeof statement !== 'object' || Array.isArray(statement)) return [];
+              const entry = statement as Record<string, unknown>;
+              return typeof entry.value === 'string' && typeof entry.file === 'string'
+                ? [{ value: entry.value, file: entry.file, location: typeof entry.location === 'string' ? entry.location : '' }]
+                : [];
+            }),
+          }
+          : {}),
+        ...(Array.isArray(finding.corroboration)
+          ? { corroboration: finding.corroboration.filter((line): line is string => typeof line === 'string' && line.length > 0) }
+          : {}),
       });
     }
     // Structured sections survive the chain the same way findings do;
@@ -1999,45 +2216,262 @@ function agentGoalRendersJapaneseLabels(goal: string): boolean {
   return agentGoalUsesCjk(goal);
 }
 
+/**
+ * The disclosure-impact category of each controlled attribute
+ * (external evaluation stage 2, 2026-12-02): severity is stated
+ * together with the kind of disclosure accuracy the finding
+ * affects — the consideration, the funding, or the ownership
+ * structure — so a reader sees what kind of statement is wrong,
+ * not only how badly.
+ */
+const AGENT_AUDIT_IMPACT_LABELS: Readonly<Record<string, { en: string; ja: string }>> = {
+  '金額': { en: 'consideration', ja: '対価' },
+  '株数': { en: 'consideration (share count)', ja: '対価（株数）' },
+  '比率・持分': { en: 'ownership structure', ja: '所有構造' },
+  '資金源泉': { en: 'funding', ja: '資金調達' },
+  '日付': { en: 'dates', ja: '日付' },
+  '主体名': { en: 'party identity', ja: '主体の同一性' },
+};
+
 function renderFindingPair(finding: AgentDataFinding, index: number, japanese: boolean): string {
   const citation = (file: string, location: string, evidence: string): string => {
     const source = [file, location].filter(Boolean).join(', ');
     return japanese ? `  - \`${source}\`: 「${evidence}」` : `  - \`${source}\`: \`${evidence}\``;
   };
+  const documents = [...new Set([finding.file, finding.fileB].filter(Boolean))];
   const lines = [
     japanese ? `## 所見 ${index}: ${finding.claim}` : `## Finding ${index}: ${finding.claim}`,
-    japanese ? `- 矛盾の説明: ${finding.explanation ?? ''}` : `- Why it is inconsistent: ${finding.explanation ?? ''}`,
-    japanese ? '- 根拠:' : '- Evidence:',
-    citation(finding.file, finding.location, finding.evidence),
+    japanese
+      ? `- 対象文書: ${documents.join(', ')}`
+      : `- Documents: ${documents.join(', ')}`,
   ];
+  if (finding.severity) {
+    lines.push(japanese ? `- 重要度: ${finding.severity}` : `- Severity: ${finding.severity}`);
+  }
+  const impact = finding.attribute ? AGENT_AUDIT_IMPACT_LABELS[finding.attribute] : undefined;
+  if (impact) {
+    lines.push(japanese ? `- 影響の種類: ${impact.ja}` : `- Impact: ${impact.en}`);
+  }
+  lines.push(
+    japanese ? `- 矛盾の説明: ${finding.explanation ?? ''}` : `- Why it is inconsistent: ${finding.explanation ?? ''}`,
+  );
   if (finding.evidenceB) {
-    lines.push(citation(finding.fileB ?? '', finding.locationB ?? '', finding.evidenceB));
+    // A pair inside one document is a different defect from a
+    // pair across documents — the document contradicts itself —
+    // and the report says which it is (external evaluation
+    // follow-up 2026-12-02).
+    lines.push(
+      finding.fileB && finding.fileB === finding.file
+        ? (japanese
+          ? `- 範囲: 同一文書内の不整合（${finding.file}）`
+          : `- Scope: inconsistency within a single document (${finding.file})`)
+        : (japanese
+          ? `- 範囲: 文書間の不整合（${finding.file} と ${finding.fileB ?? ''}）`
+          : `- Scope: inconsistency between documents (${finding.file} and ${finding.fileB ?? ''})`),
+    );
+  }
+  lines.push(japanese ? '- 根拠:' : '- Evidence:');
+  // Sentence-level citations (stage 2): when the program sliced
+  // the sentence the value stands in, the sentence is the quote
+  // — its qualifiers (a "partly", a condition) are part of the
+  // evidence. The bare value remains the fallback.
+  lines.push(citation(finding.file, finding.location, finding.context ?? finding.evidence));
+  if (finding.evidenceB) {
+    lines.push(citation(finding.fileB ?? '', finding.locationB ?? '', finding.contextB ?? finding.evidenceB));
+  }
+  if (finding.statements && finding.statements.length > 2) {
+    // The group's full distribution: which documents state
+    // which value, so an isolated misstatement reads as isolated
+    // and a corroborated value reads as corroborated.
+    const byValue = new Map<string, { file: string; location: string }[]>();
+    for (const statement of finding.statements) {
+      const list = byValue.get(statement.value) ?? [];
+      list.push({ file: statement.file, location: statement.location });
+      byValue.set(statement.value, list);
+    }
+    const groups = [...byValue.entries()].sort((a, b) => b[1].length - a[1].length);
+    lines.push(japanese ? '- 記載の全体:' : '- All recorded statements:');
+    for (const [value, places] of groups) {
+      const placesText = places
+        .map((place) => `${place.file}${place.location ? ` (${place.location})` : ''}`)
+        .join(', ');
+      const isolated = places.length === 1 && groups.length > 1;
+      lines.push(
+        japanese
+          ? `  - 「${value}」: ${placesText}${isolated ? '（この記載のみ）' : ''}`
+          : `  - \`${value}\`: ${placesText}${isolated ? ' (only statement)' : ''}`,
+      );
+    }
+  }
+  for (const line of finding.corroboration ?? []) {
+    lines.push(japanese ? `- 裏付け: ${line}` : `- Corroboration: ${line}`);
   }
   return lines.join('\n');
+}
+
+const FINDING_SEVERITY_RANK: Readonly<Record<string, number>> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+/**
+ * The audit report's frame (external evaluation follow-up
+ * 2026-12-02, and the deterministic-rendering direction of the
+ * Claude Code consult 2026-12-01): a title and summary up front —
+ * finding count, the severity distribution, the documents cited
+ * and the ordering rule — and a coverage-and-limitations section
+ * at the end, so the report states what it does not cover
+ * instead of leaving silence to read as completeness.
+ */
+function renderFindingsHeader(findings: readonly AgentDataFinding[], japanese: boolean, ranked: boolean): string {
+  const severityCounts = new Map<string, number>();
+  for (const finding of findings) {
+    if (finding.severity) {
+      severityCounts.set(finding.severity, (severityCounts.get(finding.severity) ?? 0) + 1);
+    }
+  }
+  const documents = [...new Set(findings.flatMap((finding) => [finding.file, finding.fileB]).filter(Boolean))];
+  // The summary's main types: findings counted by the kind of
+  // disclosure accuracy they affect (stage 2), in the fixed
+  // category order of the impact table.
+  const impactCounts = new Map<string, number>();
+  for (const finding of findings) {
+    if (finding.attribute && AGENT_AUDIT_IMPACT_LABELS[finding.attribute]) {
+      impactCounts.set(finding.attribute, (impactCounts.get(finding.attribute) ?? 0) + 1);
+    }
+  }
+  const impactSummary = (separator: string, format: (label: string, count: number) => string): string =>
+    Object.keys(AGENT_AUDIT_IMPACT_LABELS)
+      .filter((attribute) => impactCounts.has(attribute))
+      .map((attribute) => format(
+        japanese ? AGENT_AUDIT_IMPACT_LABELS[attribute]?.ja ?? attribute : AGENT_AUDIT_IMPACT_LABELS[attribute]?.en ?? attribute,
+        impactCounts.get(attribute) ?? 0,
+      ))
+      .join(separator);
+  // Whether further investigation is needed, from the severity
+  // distribution alone, under a stated rule: a critical finding
+  // means the documents cannot all be correct as stated.
+  const furtherInvestigation = (severityCounts.get('critical') ?? 0) > 0
+    ? (japanese
+      ? '必要です。同一文書内で中核の数値が矛盾しており、記載のままでは全て正しいとは言えません。'
+      : 'Required — a core figure is contradicted within a single document, so the documents cannot all be correct as stated.')
+    : (severityCounts.get('high') ?? 0) > 0
+      ? (japanese
+        ? '推奨します。中核の数値が文書間で矛盾しています。'
+        : 'Recommended — core figures are contradicted across documents.')
+      : (japanese
+        ? 'これらの所見だけからは、追加調査の必要は示されていません。'
+        : 'Not indicated by these findings alone.');
+  const lines: string[] = [];
+  if (japanese) {
+    lines.push('# 整合性監査レポート', '', '## 要約');
+    const distribution = [...severityCounts.entries()]
+      .sort((a, b) => (FINDING_SEVERITY_RANK[a[0]] ?? 9) - (FINDING_SEVERITY_RANK[b[0]] ?? 9))
+      .map(([severity, count]) => `${severity} ${count}件`)
+      .join('、');
+    lines.push(`- 所見の件数: ${findings.length}件${distribution ? `（${distribution}）` : ''}`);
+    lines.push(`- 引用文書: ${documents.join(', ')}`);
+    if (impactCounts.size > 0) {
+      lines.push(`- 主な種類: ${impactSummary('、', (label, count) => `${label} ${count}件`)}`);
+    }
+    if (severityCounts.size > 0) {
+      lines.push('- 並び順: 重要度順（決定的規則：金額・株数・比率など中核の数値を上位とし、同一文書内の不整合は文書間の不整合より上に置く）');
+      if (ranked && findings[0]) {
+        lines.push(`- 特に重要な問題: ${findings[0].claim}`);
+      }
+      lines.push(`- 追加調査の要否: ${furtherInvestigation}`);
+    }
+  } else {
+    lines.push('# Consistency Audit Report', '', '## Summary');
+    const distribution = [...severityCounts.entries()]
+      .sort((a, b) => (FINDING_SEVERITY_RANK[a[0]] ?? 9) - (FINDING_SEVERITY_RANK[b[0]] ?? 9))
+      .map(([severity, count]) => `${severity}: ${count}`)
+      .join(', ');
+    lines.push(`- Findings: ${findings.length}${distribution ? ` (${distribution})` : ''}`);
+    lines.push(`- Documents cited: ${documents.join(', ')}`);
+    if (impactCounts.size > 0) {
+      lines.push(`- Main types: ${impactSummary(', ', (label, count) => `${label}: ${count}`)}`);
+    }
+    if (severityCounts.size > 0) {
+      lines.push('- Order: by severity under a deterministic rule (core figures — amounts, share counts, ratios — rank highest; an inconsistency within a single document ranks above the same figure across documents).');
+      if (ranked && findings[0]) {
+        lines.push(`- Most significant: ${findings[0].claim}`);
+      }
+      lines.push(`- Further investigation: ${furtherInvestigation}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function renderFindingsFooter(japanese: boolean): string {
+  return japanese
+    ? [
+      '## カバレッジと限界',
+      '- 対象は、文書から抽出された比較可能な値の間の不整合です。本文だけに現れる、比較可能な値を持たない不整合は対象外です。',
+      '- 引用は各文書・ページに記録された値をそのまま示します。周辺の文の引用は含みません。',
+    ].join('\n')
+    : [
+      '## Coverage and limitations',
+      '- Coverage: inconsistencies between comparable values extracted from the documents. Inconsistencies that appear only in narrative text, without comparable values, are out of scope.',
+      '- Citations reproduce the exact values recorded from each document and page; the surrounding sentences are not quoted.',
+    ].join('\n');
 }
 
 /**
  * Renders the findings bundle's text form. A finding carrying an
  * explanation renders in the layer-3 pair structure (design §2
- * C-4) — heading, why-it-is-inconsistent, and the pair of citations
- * — with labels in the goal's language; a finding without one
- * renders exactly as it did before the extension, so a non-audit
- * bundle's text is byte-identical to the pre-measure rendering.
+ * C-4) — heading, documents, severity, why-it-is-inconsistent,
+ * scope, and the pair of citations — with labels in the goal's
+ * language, framed by the report header (title + summary) and
+ * the coverage-and-limitations footer. When every pair finding
+ * carries a severity, the pairs are ordered by it (rank, then
+ * intra-document first, then original order); a mixed list keeps
+ * its recorded order rather than being partially re-sorted. A
+ * finding without an explanation renders exactly as it did
+ * before the extension, so a non-audit bundle's text is
+ * byte-identical to the pre-measure rendering.
  */
 function renderFindings(findings: readonly AgentDataFinding[], goal = ''): string {
   const japanese = agentGoalRendersJapaneseLabels(goal);
   const hasPairs = findings.some((finding) => Boolean(finding.explanation));
-  let pairIndex = 0;
-  const segments = findings.map((finding) => {
-    if (finding.explanation) {
-      pairIndex += 1;
-      return renderFindingPair(finding, pairIndex, japanese);
-    }
-    const source = [finding.file, finding.location].filter(Boolean).join(' ');
-    const evidence = finding.evidence ? `「${finding.evidence}」` : '';
-    return source || evidence ? `- ${finding.claim}（根拠: ${[source, evidence].filter(Boolean).join(' ')}）` : `- ${finding.claim}`;
-  });
-  return segments.join(hasPairs ? '\n\n' : '\n');
+  if (!hasPairs) {
+    const segments = findings.map((finding) => {
+      const source = [finding.file, finding.location].filter(Boolean).join(' ');
+      const evidence = finding.evidence ? `「${finding.evidence}」` : '';
+      return source || evidence ? `- ${finding.claim}（根拠: ${[source, evidence].filter(Boolean).join(' ')}）` : `- ${finding.claim}`;
+    });
+    return segments.join('\n');
+  }
+  const pairs = findings.filter((finding) => Boolean(finding.explanation));
+  const rest = findings.filter((finding) => !finding.explanation);
+  const sortable = pairs.every((finding) => Boolean(finding.severity));
+  const orderedPairs = sortable
+    ? pairs
+      .map((finding, index) => ({ finding, index }))
+      .sort((a, b) => {
+        const rankDelta = (FINDING_SEVERITY_RANK[a.finding.severity ?? ''] ?? 9)
+          - (FINDING_SEVERITY_RANK[b.finding.severity ?? ''] ?? 9);
+        if (rankDelta !== 0) return rankDelta;
+        const intraDelta = (a.finding.fileB && a.finding.fileB === a.finding.file ? 0 : 1)
+          - (b.finding.fileB && b.finding.fileB === b.finding.file ? 0 : 1);
+        if (intraDelta !== 0) return intraDelta;
+        return a.index - b.index;
+      })
+      .map((entry) => entry.finding)
+    : pairs;
+  const segments = [
+    renderFindingsHeader(orderedPairs, japanese, sortable),
+    ...orderedPairs.map((finding, index) => renderFindingPair(finding, index + 1, japanese)),
+    ...rest.map((finding) => {
+      const source = [finding.file, finding.location].filter(Boolean).join(' ');
+      const evidence = finding.evidence ? `「${finding.evidence}」` : '';
+      return source || evidence ? `- ${finding.claim}（根拠: ${[source, evidence].filter(Boolean).join(' ')}）` : `- ${finding.claim}`;
+    }),
+    renderFindingsFooter(japanese),
+  ];
+  return segments.join('\n\n');
 }
 
 export type AgentDataCoverageFailure = Extract<AgentDataCoverageResult, { ok: false }>;
@@ -2535,6 +2969,24 @@ export async function executeAttachmentAnalyzer(
       const location = resolveLocation(entry.location);
       return location === entry.location ? entry : { ...entry, location };
     });
+    // Sentence contexts (external evaluation stage 2,
+    // 2026-12-02): with locations in their final page form, each
+    // value gets the sentence it stands in, sliced by the
+    // program from the file's own text (the set's chunks
+    // concatenated in order). A value that cannot be located
+    // verbatim keeps no context; its citation falls back to the
+    // recorded value alone.
+    const fileTexts = new Map<string, string>();
+    for (const chunk of view.chunks) {
+      fileTexts.set(chunk.fileName, (fileTexts.get(chunk.fileName) ?? '') + chunk.text);
+    }
+    merged.values = merged.values.map((entry) => {
+      if (entry.context) return entry;
+      const text = fileTexts.get(entry.file);
+      if (!text) return entry;
+      const context = sliceAgentValueSentenceContext(text, entry.value, entry.location);
+      return context ? { ...entry, context } : entry;
+    });
   }
 
   // Business-line department check (B-2, rerun diagnosis
@@ -2547,6 +2999,21 @@ export async function executeAttachmentAnalyzer(
   // carries no such mapping: their bundles stay byte-identical.
   const businessLineCheck = isFinalStep && outputKind === 'rows'
     ? applyBusinessLineDepartmentCheck({
+        files,
+        rows: merged.rows,
+        keyField: view.keyField,
+        requiredOutputColumns: view.requiredOutputColumns,
+      })
+    : null;
+
+  // Event-category check (stage 2, 2026-12-02): the same
+  // position for the loss-event category — the deterministic
+  // signal rules (fraud actor / intent / primary cause) run on
+  // the merged rows next to B-2, so the artifact, the gates and
+  // the record all see the checked categories. Null for every
+  // set that carries no event-description table.
+  const eventCategoryCheck = isFinalStep && outputKind === 'rows'
+    ? applyEventCategoryCheck({
         files,
         rows: merged.rows,
         keyField: view.keyField,
@@ -2624,6 +3091,11 @@ export async function executeAttachmentAnalyzer(
       // departments it left unmapped, identifiers only — present
       // exactly when the set carries a department mapping.
       ...(businessLineCheck ? { businessLineCheck } : {}),
+      // Event-category check record (stage 2): per-event EL
+      // basis — corrections with their rule, flags with their
+      // reason — present exactly when the set carries an
+      // event-description table.
+      ...(eventCategoryCheck ? { eventCategoryCheck } : {}),
       coverage: {
         totalChunks: view.totalChunks,
         processedChunks: chunkOffset + range.length,
@@ -3384,6 +3856,128 @@ function findingCoversCandidateGroup(finding: AgentDataFinding, group: AgentData
  * unchanged: when synthesis still leaves the judged list empty,
  * the caller fails exactly as before.
  */
+/** Format a summed percentage deterministically: at most two
+ * decimals, no trailing zeros, no exponent. */
+function formatAgentPercentSum(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * The ratio sum check (external evaluation stage 2, 2026-12-02):
+ * for a shareholding-ratio candidate, sum every ratio the value
+ * table records on the same basis in each of the pair's two
+ * files. A set of ratios of one whole must total 100%; when one
+ * document's statements total 105% and the other's total 100%,
+ * that arithmetic — computed from the table alone — corroborates
+ * which side is internally inconsistent, and the report shows
+ * it. Conservative by construction: it fires only when both
+ * files state at least two ratios on the candidate's own basis
+ * and the totals actually diverge (or miss 100%).
+ */
+export function ratioSumCorroboration(
+  values: readonly AgentDataValue[],
+  candidate: AgentDataValueMismatch,
+  fileA: string,
+  fileB: string,
+  japanese: boolean,
+): string[] {
+  if (candidate.attribute !== '比率・持分' || !fileA || !fileB || fileA === fileB) return [];
+  const sumFor = (file: string): number | null => {
+    const own = values.find(
+      (entry) => entry.entity === candidate.entity && entry.attribute === candidate.attribute && entry.file === file,
+    );
+    const basis = own?.basis;
+    let total = 0;
+    let counted = 0;
+    for (const entry of values) {
+      if (entry.attribute !== candidate.attribute || entry.file !== file) continue;
+      if ((entry.basis ?? undefined) !== (basis ?? undefined)) continue;
+      const match = /([+-]?[\d,]+(?:\.\d+)?)\s*[%％]/.exec(entry.value);
+      if (!match) continue;
+      const parsed = Number((match[1] ?? '').replace(/,/g, ''));
+      if (!Number.isFinite(parsed)) continue;
+      total += parsed;
+      counted += 1;
+    }
+    return counted >= 2 ? total : null;
+  };
+  const sumA = sumFor(fileA);
+  const sumB = sumFor(fileB);
+  if (sumA === null || sumB === null) return [];
+  if (Math.abs(sumA - 100) <= 0.5 && Math.abs(sumB - 100) <= 0.5 && Math.abs(sumA - sumB) <= 0.5) return [];
+  return [
+    japanese
+      ? `合計チェック：同じ分母で記載された比率の合計は、${fileA} で ${formatAgentPercentSum(sumA)}%、${fileB} で ${formatAgentPercentSum(sumB)}% です。`
+      : `Sum check: the ratios stated on the same basis total ${formatAgentPercentSum(sumA)}% in ${fileA} and ${formatAgentPercentSum(sumB)}% in ${fileB}.`,
+  ];
+}
+
+/**
+ * Attach the report-context fields to the reconciler's judged
+ * findings (external evaluation stage 2, 2026-12-02): a kept
+ * finding that covers a value-table candidate inherits the
+ * candidate's attribute (hence its impact category), the group's
+ * full statement list when the group holds more than the cited
+ * pair, and the deterministic corroboration the table supports;
+ * every finding whose citation is exactly a recorded value
+ * inherits that value's program-sliced sentence context.
+ * Deterministic candidates arrive already attached from their
+ * synthesis and are passed through untouched. Nothing is
+ * attached on a guess: no candidate coverage, no attribute; no
+ * verbatim value match, no context.
+ */
+export function attachFindingReportContext(
+  findings: readonly AgentDataFinding[],
+  bundle: {
+    values: readonly AgentDataValue[];
+    structure: AgentDataStructure;
+    candidates: readonly AgentDataValueMismatch[];
+  },
+  japanese: boolean,
+): AgentDataFinding[] {
+  const { candidateGroups } = buildPairAnchorGroups(bundle);
+  const contextOf = (file: string, value: string): string | undefined =>
+    bundle.values.find((entry) => entry.file === file && entry.value === value && entry.context)?.context;
+  return findings.map((finding) => {
+    if (finding.origin === 'deterministic-candidate') return finding;
+    const patch: Partial<AgentDataFinding> = {};
+    for (let index = 0; index < bundle.candidates.length; index += 1) {
+      const group = candidateGroups[index];
+      const candidate = bundle.candidates[index];
+      if (!group || !candidate) continue;
+      if (!findingCoversCandidateGroup(finding, group)) continue;
+      patch.attribute = candidate.attribute;
+      const seen = new Set<string>();
+      const statements = candidate.values.flatMap((entry) => {
+        const key = `${entry.value}|${entry.file}|${entry.location}`;
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ value: entry.value, file: entry.file, location: entry.location }];
+      });
+      if (statements.length > 2) patch.statements = statements;
+      const corroboration = ratioSumCorroboration(
+        bundle.values,
+        candidate,
+        finding.file,
+        finding.fileB ?? '',
+        japanese,
+      );
+      if (corroboration.length > 0) patch.corroboration = corroboration;
+      break;
+    }
+    if (!finding.context) {
+      const context = contextOf(finding.file, finding.evidence);
+      if (context && context !== finding.evidence) patch.context = context;
+    }
+    if (finding.evidenceB && !finding.contextB) {
+      const contextB = contextOf(finding.fileB ?? '', finding.evidenceB);
+      if (contextB && contextB !== finding.evidenceB) patch.contextB = contextB;
+    }
+    return Object.keys(patch).length > 0 ? { ...finding, ...patch } : finding;
+  });
+}
+
 export function synthesizeDeterministicCandidatePickups(
   parsed: Extract<AgentReconciliationParseResult, { ok: true }>,
   gated: AgentDataPairGateResult,
@@ -3431,10 +4025,42 @@ export function synthesizeDeterministicCandidatePickups(
     const firstEntry = candidate.values.find((entry) => entry.value === firstValue.raw) ?? candidate.values[0];
     const secondEntry = candidate.values.find((entry) => entry.value === secondValue.raw) ?? candidate.values[1] ?? firstEntry;
     if (!firstEntry || !secondEntry) return;
+    const attributeLabel = japanese
+      ? candidate.attribute
+      : (AGENT_AUDIT_ATTRIBUTE_ENGLISH_LABELS[candidate.attribute] ?? candidate.attribute);
+    // Report context (external evaluation stage 2, 2026-12-02),
+    // attached at synthesis where the candidate's own entries
+    // identify everything precisely: the attribute (hence the
+    // impact category), the group's full statement list when it
+    // holds more than the cited pair, the program-sliced
+    // sentence context of each cited value (looked up in the
+    // value table by entity, file and value — never by value
+    // alone, so another entity's sentence is never borrowed),
+    // and the ratio sum check when the table supports it.
+    const seenStatements = new Set<string>();
+    const statements = candidate.values.flatMap((entry) => {
+      const key = `${entry.value}|${entry.file}|${entry.location}`;
+      if (seenStatements.has(key)) return [];
+      seenStatements.add(key);
+      return [{ value: entry.value, file: entry.file, location: entry.location }];
+    });
+    const contextFor = (entry: { file: string }, raw: string): string | undefined =>
+      bundle.values.find(
+        (value) => value.entity === candidate.entity && value.file === entry.file && value.value === raw,
+      )?.context;
+    const contextA = contextFor(firstEntry, firstValue.raw);
+    const contextB = contextFor(secondEntry, secondValue.raw);
+    const corroboration = ratioSumCorroboration(
+      bundle.values,
+      candidate,
+      firstEntry.file,
+      secondEntry.file,
+      japanese,
+    );
     const finding: AgentDataFinding = {
       claim: japanese
         ? `${candidate.entity}の${candidate.attribute}について、${firstValue.raw}と${secondValue.raw}という異なる値が示されています`
-        : `Inconsistent ${candidate.attribute} values for ${candidate.entity}: ${firstValue.raw} versus ${secondValue.raw}`,
+        : `Inconsistent ${attributeLabel} values for ${candidate.entity}: ${firstValue.raw} versus ${secondValue.raw}`,
       explanation: japanese
         ? `値の照合で検出された食い違いです。${firstEntry.file}（${firstEntry.location}）では${firstValue.raw}、${secondEntry.file}（${secondEntry.location}）では${secondValue.raw}とされています。`
         : `Detected by the deterministic value cross-check: ${firstEntry.file} (${firstEntry.location}) states ${firstValue.raw}, while ${secondEntry.file} (${secondEntry.location}) states ${secondValue.raw}.`,
@@ -3444,6 +4070,12 @@ export function synthesizeDeterministicCandidatePickups(
       evidenceB: secondValue.raw,
       fileB: secondEntry.file,
       locationB: secondEntry.location,
+      severity: deterministicCandidateSeverity(candidate.attribute, firstEntry.file === secondEntry.file),
+      attribute: candidate.attribute,
+      ...(contextA && contextA !== firstValue.raw ? { context: contextA } : {}),
+      ...(contextB && contextB !== secondValue.raw ? { contextB } : {}),
+      ...(statements.length > 2 ? { statements } : {}),
+      ...(corroboration.length > 0 ? { corroboration } : {}),
       origin: 'deterministic-candidate',
     };
     if (!findingAnchoredToGroup(finding, group)) return;
@@ -3637,6 +4269,20 @@ export async function executeAttachmentReconciler(
       )
     : { findings: [] as AgentDataFinding[], pickedUpCount: 0 };
   const judgedFindings = [...gated.findings, ...pickup.findings];
+  // Report context for the delivered findings (external
+  // evaluation stage 2, 2026-12-02): kept findings inherit their
+  // covered candidate's attribute, statement list and
+  // corroboration, and every finding inherits the sentence
+  // context of the values it cites. Only the enforce delivery
+  // below renders from this list — the shadow and breaker paths
+  // keep delivering the un-enriched snapshots they document.
+  const judgedWithContext = bundle.hasAuditSections
+    ? attachFindingReportContext(
+        judgedFindings,
+        bundle,
+        agentGoalRendersJapaneseLabels(goalInstruction),
+      )
+    : judgedFindings;
   const summary: AgentDataReconciliationSummary = {
     mode,
     candidateCount: bundle.candidates.length,
@@ -3707,8 +4353,8 @@ export async function executeAttachmentReconciler(
     ok: true,
     tool,
     artifact: buildArtifact({
-      findings: judgedFindings,
-      content: renderFindings(judgedFindings, goalInstruction),
+      findings: judgedWithContext,
+      content: renderFindings(judgedWithContext, goalInstruction),
       summary,
     }),
     message: `Attachment findings reconciled (candidates ${summary.candidateCount}, kept ${summary.keptCount}, dropped ${summary.droppedCount}, picked up ${summary.pickedUpCount}).`,

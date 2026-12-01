@@ -26,6 +26,8 @@ import {
   parseChunkOutputDetailed,
   parseFailureRepairGuidance,
   parseReconciliationOutput,
+  ratioSumCorroboration,
+  sliceAgentValueSentenceContext,
   summarizeAgentDataValueTable,
   synthesizeDeterministicCandidatePickups,
   type AgentDataValue,
@@ -2055,6 +2057,151 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     expect(bundle.content).toContain('- 根拠:');
   });
 
+  it('enforce: synthesized findings render as a framed English report — title, summary, severity order, scope (2026-12-02)', async () => {
+    const { store, setDigest } = await storeWithFiles(RECONCILER_FILES);
+    const bundleWithCandidates = JSON.stringify({
+      kind: 'data-analysis',
+      content: 'prior rendering',
+      outputKind: 'findings',
+      findings: [],
+      values: [],
+      structure: { agreements: [], definitions: [] },
+      candidates: [
+        {
+          entity: '杭州景祺',
+          attribute: '資金源泉',
+          values: [
+            { value: '自有资金', normalizedValue: '自有资金', file: 'announcement.txt', location: 'p.2' },
+            { value: '银行借款', normalizedValue: '银行借款', file: 'buyer1_report.txt', location: 'p.12' },
+          ],
+        },
+        {
+          entity: '厦门联芯美',
+          attribute: '金額',
+          values: [
+            { value: '146,660,323.00', normalizedValue: '146660323', file: 'announcement.txt', location: 'p.2' },
+            { value: '146,660,332.00', normalizedValue: '146660332', file: 'announcement.txt', location: 'p.11' },
+          ],
+        },
+      ],
+      coverage: { totalChunks: 2, processedChunks: 2 },
+      chunkRange: { offset: 0, count: 2 },
+    });
+    const executor: AgentModelExecutor = async () => ({
+      ok: true,
+      text: JSON.stringify({ findings: [], dropped: [] }),
+    });
+    const result = await toolRegistry.attachment_reconciler.execute(
+      reconcilerParams(setDigest, { content: bundleWithCandidates }),
+      contextWithMode(store, executor, 'enforce'),
+    );
+    expect(result.ok).toBe(true);
+    const bundle = JSON.parse(result.artifact ?? '{}') as { content: string };
+    expect(bundle.content.startsWith('# Consistency Audit Report')).toBe(true);
+    expect(bundle.content).toContain('## Summary');
+    expect(bundle.content).toContain('- Findings: 2 (critical: 1, medium: 1)');
+    expect(bundle.content).toContain('- Documents cited: announcement.txt, buyer1_report.txt');
+    // Severity order: the critical intra-document amount finding
+    // leads, ahead of the medium cross-document funds finding,
+    // although the candidate list named the funds pair first.
+    const amountAt = bundle.content.indexOf('## Finding 1: Inconsistent amount values for');
+    const fundsAt = bundle.content.indexOf('## Finding 2: Inconsistent source of funds values for');
+    expect(amountAt).toBeGreaterThanOrEqual(0);
+    expect(fundsAt).toBeGreaterThan(amountAt);
+    expect(bundle.content).toContain('- Severity: critical');
+    expect(bundle.content).toContain('- Severity: medium');
+    expect(bundle.content).toContain('- Scope: inconsistency within a single document (announcement.txt)');
+    expect(bundle.content).toContain('- Scope: inconsistency between documents (announcement.txt and buyer1_report.txt)');
+    expect(bundle.content).toContain('## Coverage and limitations');
+    // Stage 2 (2026-12-02): impact categories, the summary's
+    // main types, the most significant finding, and the
+    // further-investigation line.
+    expect(bundle.content).toContain('- Impact: consideration');
+    expect(bundle.content).toContain('- Impact: funding');
+    expect(bundle.content).toContain('- Main types: consideration: 1, funding: 1');
+    expect(bundle.content).toContain('- Most significant: Inconsistent amount values for');
+    expect(bundle.content).toContain('- Further investigation: Required');
+  });
+
+  it('enforce: stage-2 rendering — sentence citations, statement distribution, ratio sum check (2026-12-02)', async () => {
+    const { store, setDigest } = await storeWithFiles(RECONCILER_FILES);
+    const bundleStage2 = JSON.stringify({
+      kind: 'data-analysis',
+      content: 'prior rendering',
+      outputKind: 'findings',
+      findings: [],
+      values: [
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,323.00', file: 'announcement.txt', location: 'Page 2', context: '协议转让对价为146,660,323.00元。' },
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'announcement.txt', location: 'Page 11', context: '协议转让对价146,660,332.00元已经支付。' },
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'buyer2_report.txt', location: 'Page 3' },
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'seller_report.txt', location: 'Page 4' },
+        { entity: '聚源盛业', attribute: '比率・持分', value: '45%', file: 'announcement.txt', location: 'Page 4' },
+        { entity: '投资家甲', attribute: '比率・持分', value: '35%', file: 'announcement.txt', location: 'Page 4' },
+        { entity: '投资家乙', attribute: '比率・持分', value: '25%', file: 'announcement.txt', location: 'Page 4' },
+        { entity: '聚源盛业', attribute: '比率・持分', value: '40%', file: 'buyer1_report.txt', location: 'Page 5' },
+        { entity: '投资家甲', attribute: '比率・持分', value: '35%', file: 'buyer1_report.txt', location: 'Page 5' },
+        { entity: '投资家乙', attribute: '比率・持分', value: '25%', file: 'buyer1_report.txt', location: 'Page 5' },
+        { entity: '杭州景祺', attribute: '資金源泉', value: '自有资金', file: 'announcement.txt', location: 'Page 2', context: '本次权益变动的资金来源为自有资金。' },
+        { entity: '杭州景祺', attribute: '資金源泉', value: '银行借款', file: 'buyer1_report.txt', location: 'Page 12', context: '本次权益变动资金来源部分来源于信息披露义务人向银行的借款。' },
+      ],
+      structure: { agreements: [], definitions: [] },
+      candidates: [
+        {
+          entity: '厦门联芯美',
+          attribute: '金額',
+          values: [
+            { value: '146,660,323.00', normalizedValue: '146660323', file: 'announcement.txt', location: 'Page 2' },
+            { value: '146,660,332.00', normalizedValue: '146660332', file: 'announcement.txt', location: 'Page 11' },
+            { value: '146,660,332.00', normalizedValue: '146660332', file: 'buyer2_report.txt', location: 'Page 3' },
+            { value: '146,660,332.00', normalizedValue: '146660332', file: 'seller_report.txt', location: 'Page 4' },
+          ],
+        },
+        {
+          entity: '聚源盛业',
+          attribute: '比率・持分',
+          values: [
+            { value: '45%', normalizedValue: '45', file: 'announcement.txt', location: 'Page 4' },
+            { value: '40%', normalizedValue: '40', file: 'buyer1_report.txt', location: 'Page 5' },
+          ],
+        },
+        {
+          entity: '杭州景祺',
+          attribute: '資金源泉',
+          values: [
+            { value: '自有资金', normalizedValue: '自有资金', file: 'announcement.txt', location: 'Page 2' },
+            { value: '银行借款', normalizedValue: '银行借款', file: 'buyer1_report.txt', location: 'Page 12' },
+          ],
+        },
+      ],
+      coverage: { totalChunks: 2, processedChunks: 2 },
+      chunkRange: { offset: 0, count: 2 },
+    });
+    const executor: AgentModelExecutor = async () => ({
+      ok: true,
+      text: JSON.stringify({ findings: [], dropped: [] }),
+    });
+    const result = await toolRegistry.attachment_reconciler.execute(
+      reconcilerParams(setDigest, { content: bundleStage2 }),
+      contextWithMode(store, executor, 'enforce'),
+    );
+    expect(result.ok).toBe(true);
+    const bundle = JSON.parse(result.artifact ?? '{}') as { content: string };
+    // The funds citation quotes the whole sentence, so the
+    // "partly" qualifier survives into the report.
+    expect(bundle.content).toContain('本次权益变动资金来源部分来源于信息披露义务人向银行的借款。');
+    expect(bundle.content).toContain('本次权益变动的资金来源为自有资金。');
+    // The amount finding shows the full distribution: the 332
+    // value is corroborated by three statements across three
+    // documents; the 323 value stands alone.
+    expect(bundle.content).toContain('- All recorded statements:');
+    expect(bundle.content).toContain('`146,660,332.00`: announcement.txt (Page 11), buyer2_report.txt (Page 3), seller_report.txt (Page 4)');
+    expect(bundle.content).toContain('`146,660,323.00`: announcement.txt (Page 2) (only statement)');
+    // The ratio finding carries the deterministic sum check.
+    expect(bundle.content).toContain('- Corroboration: Sum check: the ratios stated on the same basis total 105% in announcement.txt and 100% in buyer1_report.txt.');
+    expect(bundle.content).toContain('- Impact: ownership structure');
+    expect(bundle.content).toContain('- Main types: consideration: 1, ownership structure: 1, funding: 1');
+  });
+
   it('enforce: the circuit breaker delivers the merged snapshot when the gate passes zero (adjudication 2026-11-29)', async () => {
     const { store, setDigest } = await storeWithFiles(RECONCILER_FILES);
     const executor: AgentModelExecutor = async () => ({
@@ -3752,6 +3899,100 @@ describe('M&A gate follow-up: corrected anchor predicate, deterministic pickup, 
     expect(pickup.findings[0]?.evidenceB).toBe('40%');
     expect(pickup.findings[0]?.file).toBe('announcement.txt');
     expect(pickup.findings[0]?.fileB).toBe('buyer1_report.txt');
+    // English label for the vocabulary attribute, and the
+    // deterministic severity: a core figure (ratio) across
+    // documents is high.
+    expect(pickup.findings[0]?.claim).toContain('Inconsistent ratio / shareholding values for');
+    expect(pickup.findings[0]?.severity).toBe('high');
+  });
+
+  it('案B severity rule: core figure inside one document is critical; a non-core attribute across documents is medium', () => {
+    const bundle = {
+      values: [] as AgentDataValue[],
+      structure: { agreements: [], definitions: [] },
+      candidates: [
+        {
+          entity: '厦门联芯美',
+          attribute: '金額',
+          values: [
+            { value: '146,660,323.00', normalizedValue: '146660323', file: 'announcement.txt', location: 'p.2' },
+            { value: '146,660,332.00', normalizedValue: '146660332', file: 'announcement.txt', location: 'p.11' },
+          ],
+        },
+        {
+          entity: '杭州景祺',
+          attribute: '資金源泉',
+          values: [
+            { value: '自有资金', normalizedValue: '自有资金', file: 'announcement.txt', location: 'p.2' },
+            { value: '银行借款', normalizedValue: '银行借款', file: 'buyer1_report.txt', location: 'p.12' },
+          ],
+        },
+      ],
+    };
+    const empty = parseReconciliationOutput(JSON.stringify({ findings: [], dropped: [] }), 0, 2);
+    expect(empty.ok).toBe(true);
+    if (!empty.ok) return;
+    const pickup = synthesizeDeterministicCandidatePickups(
+      empty,
+      applyAgentDataPairGate(empty, bundle),
+      bundle,
+      false,
+    );
+    expect(pickup.pickedUpCount).toBe(2);
+    const byAttribute = new Map(pickup.findings.map((finding) => [finding.claim, finding]));
+    const amount = pickup.findings.find((finding) => finding.claim.includes('amount values'));
+    const funds = pickup.findings.find((finding) => finding.claim.includes('source of funds values'));
+    expect(amount?.severity).toBe('critical');
+    expect(funds?.severity).toBe('medium');
+    expect(byAttribute.size).toBe(2);
+  });
+
+  it('sentence context slicing: the whole sentence, page-scoped, decimal-safe (stage 2, 2026-12-02)', () => {
+    const text = [
+      '=== Page 2 ===',
+      '本次权益变动的资金来源为自有资金。其他事项另行公告。',
+      '=== Page 12 ===',
+      '本次权益变动资金来源部分来源于信息披露义务人向银行的借款。协议转让对价146,660,332.00元已经支付。',
+    ].join('\n');
+    // The funds sentence on page 12, with its "partly" qualifier.
+    expect(sliceAgentValueSentenceContext(text, '银行借款', 'Page 12'))
+      .toBe('本次权益变动资金来源部分来源于信息披露义务人向银行的借款。');
+    // The page segment restricts the search to page 2's sentence.
+    expect(sliceAgentValueSentenceContext(text, '自有资金', 'Page 2'))
+      .toBe('本次权益变动的资金来源为自有资金。');
+    // A figure's decimal point is not a sentence boundary.
+    expect(sliceAgentValueSentenceContext(text, '146,660,332.00', 'Page 12'))
+      .toBe('协议转让对价146,660,332.00元已经支付。');
+    // A value the text does not contain gets no context.
+    expect(sliceAgentValueSentenceContext(text, '存在しない値', 'Page 2')).toBeUndefined();
+    // A value that IS the whole sentence adds nothing.
+    expect(sliceAgentValueSentenceContext('自有资金', '自有资金', 'Page 1')).toBeUndefined();
+  });
+
+  it('ratio sum corroboration: fires on divergent totals, silent when both sides total 100%', () => {
+    const values: AgentDataValue[] = [
+      { entity: '聚源盛业', attribute: '比率・持分', value: '45%', file: 'announcement.txt', location: 'Page 4' },
+      { entity: '甲', attribute: '比率・持分', value: '35%', file: 'announcement.txt', location: 'Page 4' },
+      { entity: '乙', attribute: '比率・持分', value: '25%', file: 'announcement.txt', location: 'Page 4' },
+      { entity: '聚源盛业', attribute: '比率・持分', value: '40%', file: 'buyer1_report.txt', location: 'Page 5' },
+      { entity: '甲', attribute: '比率・持分', value: '35%', file: 'buyer1_report.txt', location: 'Page 5' },
+      { entity: '乙', attribute: '比率・持分', value: '25%', file: 'buyer1_report.txt', location: 'Page 5' },
+    ];
+    const candidate = {
+      entity: '聚源盛业',
+      attribute: '比率・持分',
+      values: [
+        { value: '45%', normalizedValue: '45', file: 'announcement.txt', location: 'Page 4' },
+        { value: '40%', normalizedValue: '40', file: 'buyer1_report.txt', location: 'Page 5' },
+      ],
+    };
+    expect(ratioSumCorroboration(values, candidate, 'announcement.txt', 'buyer1_report.txt', false))
+      .toEqual(['Sum check: the ratios stated on the same basis total 105% in announcement.txt and 100% in buyer1_report.txt.']);
+    const balanced = values.map((entry) => entry.file === 'announcement.txt' && entry.value === '45%'
+      ? { ...entry, value: '40%' }
+      : entry);
+    expect(ratioSumCorroboration(balanced, candidate, 'announcement.txt', 'buyer1_report.txt', false))
+      .toEqual([]);
   });
 
   it('案B: a kept original stating the candidate pair covers it; a partial quote of a wider group does not', () => {

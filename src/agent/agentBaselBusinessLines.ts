@@ -60,6 +60,25 @@ export type AgentBusinessLineUnmappedEvent = {
   assigned: string;
 };
 
+/** The three grades of basis a business-line assignment can
+ * rest on (external evaluation stage 2, 2026-12-02): the mapping
+ * table names the event's department ('table'); the department
+ * is the line's own name plus the department suffix, an
+ * interpretation of the materials rather than a literal table
+ * entry ('line-name'); or no basis in the materials at all, so
+ * the value is the classifier's judgment ('judgment'). The
+ * report discloses the grades separately — an interpretation
+ * must never read as a literal table entry. */
+export type AgentBusinessLineBasis = 'table' | 'line-name' | 'judgment';
+
+export type AgentBusinessLineEventBasis = {
+  key: string;
+  department: string;
+  basis: AgentBusinessLineBasis;
+  /** The business line the row carries after the check. */
+  assigned: string;
+};
+
 export type AgentBusinessLineCheck = {
   corrections: AgentBusinessLineCorrection[];
   /** Departments of checked events that the set's mapping table
@@ -69,6 +88,10 @@ export type AgentBusinessLineCheck = {
   /** Per-event detail of the unmapped rows (first-seen order,
    * capped), for the execution log's disclosure. */
   unmappedEvents: AgentBusinessLineUnmappedEvent[];
+  /** Every checked event's basis grade (row order), the single
+   * source the report's basis counts are derived from, so a
+   * printed count always equals the printed list. */
+  eventBases: AgentBusinessLineEventBasis[];
 };
 
 const UNMAPPED_DEPARTMENTS_MAX = 20;
@@ -99,21 +122,25 @@ function parseDelimitedTable(
 }
 
 /**
- * The set's department → business-line map, from the mapping
- * table the set itself carries (a `BL_Code` column and a
- * `Key_Departments` column of comma-separated department
- * names). Null when the set carries no such table. A department
- * named under two different lines is removed — ambiguous
- * entries correct nothing.
+ * The set's department → business-line map WITH the grade of
+ * basis for each department (stage 2, 2026-12-02), from the
+ * mapping table the set itself carries (a `BL_Code` column and
+ * a `Key_Departments` column of comma-separated department
+ * names) plus the line-name derivation (a department named
+ * exactly after the line itself — the table's own BL_Name_CN
+ * plus the department suffix 部）. Null when the set carries no
+ * such table. A department named under two different lines —
+ * from either source — is removed: ambiguous entries correct
+ * nothing and ground nothing.
  */
-export function parseBusinessLineDepartmentMap(
+export function parseBusinessLineDepartmentBasisMap(
   files: readonly BaselTextFile[],
-): ReadonlyMap<string, string> | null {
+): ReadonlyMap<string, { line: string; basis: Exclude<AgentBusinessLineBasis, 'judgment'> }> | null {
   const table = parseDelimitedTable(files, ['BL_Code', 'Key_Departments']);
   if (!table) return null;
   const codeIndex = table.header.indexOf('BL_Code');
   const departmentsIndex = table.header.indexOf('Key_Departments');
-  const map = new Map<string, string>();
+  const map = new Map<string, { line: string; basis: Exclude<AgentBusinessLineBasis, 'judgment'> }>();
   const ambiguous = new Set<string>();
   for (const row of table.rows) {
     const code = (row[codeIndex] ?? '').normalize('NFKC').trim();
@@ -122,20 +149,18 @@ export function parseBusinessLineDepartmentMap(
       const department = rawDepartment.normalize('NFKC').trim();
       if (!department) continue;
       const existing = map.get(department);
-      if (existing !== undefined && existing !== code) {
+      if (existing !== undefined && existing.line !== code) {
         ambiguous.add(department);
       } else {
-        map.set(department, code);
+        map.set(department, { line: code, basis: 'table' });
       }
     }
   }
   for (const department of ambiguous) map.delete(department);
-  // Line-name basis: a department named exactly after the line
-  // itself (the table's own BL_Name_CN plus the department
-  // suffix 部） is a basis in the materials too. Merged under
-  // the same ambiguity discipline: a derived name that collides
-  // with a different line's assignment — from either source —
-  // is dropped, never resolved by order.
+  // Line-name basis, merged under the same ambiguity discipline:
+  // a derived name that collides with a different line's
+  // assignment — from either source — is dropped, never
+  // resolved by order.
   const nameTable = parseDelimitedTable(files, ['BL_Code', 'BL_Name_CN']);
   if (nameTable) {
     const nameCodeIndex = nameTable.header.indexOf('BL_Code');
@@ -158,14 +183,28 @@ export function parseBusinessLineDepartmentMap(
     for (const [department, code] of derived) {
       if (derivedAmbiguous.has(department)) continue;
       const existing = map.get(department);
-      if (existing !== undefined && existing !== code) {
+      if (existing !== undefined && existing.line !== code) {
         map.delete(department);
-      } else {
-        map.set(department, code);
+      } else if (existing === undefined) {
+        map.set(department, { line: code, basis: 'line-name' });
       }
     }
   }
   return map.size > 0 ? map : null;
+}
+
+/**
+ * The set's department → business-line map, from the mapping
+ * table the set itself carries. Null when the set carries no
+ * such table. A department named under two different lines is
+ * removed — ambiguous entries correct nothing.
+ */
+export function parseBusinessLineDepartmentMap(
+  files: readonly BaselTextFile[],
+): ReadonlyMap<string, string> | null {
+  const basisMap = parseBusinessLineDepartmentBasisMap(files);
+  if (!basisMap) return null;
+  return new Map([...basisMap.entries()].map(([department, entry]) => [department, entry.line]));
 }
 
 /**
@@ -220,7 +259,7 @@ export function applyBusinessLineDepartmentCheck(input: {
   keyField: string;
   requiredOutputColumns?: readonly string[];
 }): AgentBusinessLineCheck | null {
-  const departmentMap = parseBusinessLineDepartmentMap(input.files);
+  const departmentMap = parseBusinessLineDepartmentBasisMap(input.files);
   if (!departmentMap) return null;
   const departmentByEvent = parseEventDepartments(input.files);
   if (!departmentByEvent) return null;
@@ -229,6 +268,7 @@ export function applyBusinessLineDepartmentCheck(input: {
   const corrections: AgentBusinessLineCorrection[] = [];
   const unmappedDepartments: string[] = [];
   const unmappedEvents: AgentBusinessLineUnmappedEvent[] = [];
+  const eventBases: AgentBusinessLineEventBasis[] = [];
   for (const row of input.rows) {
     const key = (row[input.keyField] ?? '').trim();
     if (!key) continue;
@@ -236,23 +276,22 @@ export function applyBusinessLineDepartmentCheck(input: {
     if (!department) continue;
     const mapped = departmentMap.get(department);
     if (mapped === undefined) {
+      const assigned = (row[column] ?? '').normalize('NFKC').trim();
       if (!unmappedDepartments.includes(department) && unmappedDepartments.length < UNMAPPED_DEPARTMENTS_MAX) {
         unmappedDepartments.push(department);
       }
       if (unmappedEvents.length < UNMAPPED_EVENTS_MAX) {
-        unmappedEvents.push({
-          key,
-          department,
-          assigned: (row[column] ?? '').normalize('NFKC').trim(),
-        });
+        unmappedEvents.push({ key, department, assigned });
       }
+      eventBases.push({ key, department, basis: 'judgment', assigned });
       continue;
     }
     const current = (row[column] ?? '').normalize('NFKC').trim();
-    if (current !== mapped) {
-      corrections.push({ key, department, from: current, to: mapped });
-      row[column] = mapped;
+    if (current !== mapped.line) {
+      corrections.push({ key, department, from: current, to: mapped.line });
+      row[column] = mapped.line;
     }
+    eventBases.push({ key, department, basis: mapped.basis, assigned: mapped.line });
   }
-  return { corrections, unmappedDepartments, unmappedEvents };
+  return { corrections, unmappedDepartments, unmappedEvents, eventBases };
 }

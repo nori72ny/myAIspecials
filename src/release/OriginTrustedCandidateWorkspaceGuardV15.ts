@@ -55,6 +55,13 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // this advisory on 2026-12-01; exact dependency-only PR lockfile blob
     // after review of the single-entry lockfile delta.
     'cbb03d34fb562b60b2f677ff195807e35066adfc',
+    // 2026-12-02 ws 8.21.0 -> 8.23.1 (transitive via @google/genai) for
+    // GHSA-37g9-w4hg-h9qr (High: memory exhaustion DoS via unbounded
+    // automatic pong responses; vulnerable range 8.0.0 - 8.22.2). The CI
+    // production dependency audit (npm audit --omit=dev) began failing on
+    // this advisory on 2026-12-02; exact dependency-only PR lockfile blob
+    // after review of the single-entry lockfile delta.
+    'a6c38fe8c49f1e83f84cb4f7fc579e2a8bc0857a',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',

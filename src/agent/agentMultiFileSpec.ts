@@ -133,6 +133,21 @@ export type ExecutionLogInput = {
   businessLineCheck?: {
     corrections: readonly { key: string; department: string; from: string; to: string }[];
     unmappedEvents: readonly { key: string; department: string; assigned: string }[];
+    /** Every checked event's basis grade ('table' / 'line-name'
+     * / 'judgment'), when the check recorded it. The basis
+     * counts in the log are derived from this list itself, so a
+     * printed count always equals the printed list. */
+    eventBases?: readonly { key: string; department: string; basis: string; assigned: string }[];
+  };
+  /** The final bundle's event-category check record (stage 2),
+   * when the set carried an event-description table: the
+   * deterministic corrections with their rule, the events
+   * flagged for re-judgment with their reason, and every
+   * checked event's EL basis entry. */
+  eventCategoryCheck?: {
+    corrections: readonly { key: string; from: string; to: string; rule: string }[];
+    flagged: readonly { key: string; assigned: string; reason: string }[];
+    entries: readonly { key: string; assigned: string; outcome: string; rule?: string; from?: string; reason: string }[];
   };
 };
 
@@ -179,6 +194,29 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
       .join('; ');
     lines.push(`- Business lines without a mapping-table basis: the set's mapping table does not name the department of ${input.businessLineCheck.unmappedEvents.length} event(s): ${events}. Their Business_Line values are the classifier's judgment from the event text, not assignments from the mapping table.`);
   }
+  if (input.businessLineCheck?.eventBases && input.businessLineCheck.eventBases.length > 0) {
+    // Basis partition (stage 2): the counts are counted FROM
+    // the per-event list itself — the same list the
+    // Classification basis section below prints — so the counts
+    // and the list can never disagree.
+    const bases = input.businessLineCheck.eventBases;
+    const tableCount = bases.filter((entry) => entry.basis === 'table').length;
+    const lineNameCount = bases.filter((entry) => entry.basis === 'line-name').length;
+    const judgmentCount = bases.filter((entry) => entry.basis === 'judgment').length;
+    lines.push(`- Business-line basis: ${tableCount} assignment(s) rest on the mapping table's department entries, ${lineNameCount} on a line-name interpretation (the department is the line's own name plus the department suffix — an interpretation of the materials, not a literal table entry), and ${judgmentCount} on the classifier's judgment with no basis in the materials (${bases.length} checked event(s) in total).`);
+  }
+  if (input.eventCategoryCheck && input.eventCategoryCheck.corrections.length > 0) {
+    const corrections = input.eventCategoryCheck.corrections
+      .map((correction) => `${correction.key} ${correction.from} -> ${correction.to} (${correction.rule})`)
+      .join('; ');
+    lines.push(`- Event-category check: ${input.eventCategoryCheck.corrections.length} assignment(s) corrected by the deterministic signal rules (fraud actor / intent / primary cause): ${corrections}.`);
+  }
+  if (input.eventCategoryCheck && input.eventCategoryCheck.flagged.length > 0) {
+    const flagged = input.eventCategoryCheck.flagged
+      .map((entry) => `${entry.key} (assigned ${entry.assigned}: ${entry.reason})`)
+      .join('; ');
+    lines.push(`- Event-category check: ${input.eventCategoryCheck.flagged.length} event(s) flagged for re-judgment and left as classified: ${flagged}.`);
+  }
   if (input.bia) {
     const bia = input.bia;
     lines.push('');
@@ -190,6 +228,43 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
     lines.push(`- Positive gross income sum: ${bia.positiveGiSumCny} CNY over ${bia.numberOfYears} year(s).`);
     lines.push(`- Average annual gross income: ${bia.positiveGiSumCny} / ${bia.numberOfYears} = ${bia.averageAnnualGiCny} CNY.`);
     lines.push(`- OR regulatory capital: ${bia.alphaCoefficient} * ${bia.averageAnnualGiCny} = ${bia.orRegulatoryCapitalCny} CNY${bia.capitalRounded ? ' (rounded to the nearest integer)' : ''}.`);
+  }
+  const blBases = input.businessLineCheck?.eventBases ?? [];
+  const elEntries = input.eventCategoryCheck?.entries ?? [];
+  if (blBases.length > 0 || elEntries.length > 0) {
+    // Per-event classification basis (stage 2): every checked
+    // event's BL basis grade and EL basis, one compact line per
+    // event, so any single assignment in the deliverable can be
+    // traced to the grade of basis it rests on.
+    const elByKey = new Map(elEntries.map((entry) => [entry.key, entry]));
+    const keys: string[] = [];
+    for (const entry of blBases) if (!keys.includes(entry.key)) keys.push(entry.key);
+    for (const entry of elEntries) if (!keys.includes(entry.key)) keys.push(entry.key);
+    const blByKey = new Map(blBases.map((entry) => [entry.key, entry]));
+    lines.push('');
+    lines.push('Classification basis (per event):');
+    for (const key of keys) {
+      const parts: string[] = [];
+      const bl = blByKey.get(key);
+      if (bl) {
+        const grade = bl.basis === 'table'
+          ? 'mapping table'
+          : bl.basis === 'line-name'
+            ? 'line-name interpretation'
+            : "classifier's judgment";
+        parts.push(`BL ${bl.assigned} — ${grade} (${bl.department})`);
+      }
+      const el = elByKey.get(key);
+      if (el) {
+        const grade = el.outcome === 'corrected'
+          ? `corrected ${el.from ?? ''} -> ${el.assigned} (${el.rule ?? 'deterministic rule'}): ${el.reason}`
+          : el.outcome === 'flagged'
+            ? `flagged for re-judgment, left as classified: ${el.reason}`
+            : `classifier's judgment (${el.reason})`;
+        parts.push(`EL ${el.assigned} — ${grade}`);
+      }
+      lines.push(`- ${key}: ${parts.join('; ')}`);
+    }
   }
   lines.push('');
   lines.push(`Outputs written: ${input.outputs.join(', ')}.`);

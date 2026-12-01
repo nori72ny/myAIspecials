@@ -107,4 +107,38 @@ describe('renderExecutionLog', () => {
     expect(log).toContain('Business lines without a mapping-table basis: the set\'s mapping table does not name the department of 2 event(s): OR022 (运营管理部, assigned BL1); OR034 (运营管理部, assigned BL1).');
     expect(log).toContain('classifier\'s judgment from the event text, not assignments from the mapping table');
   });
+
+  it('discloses the three BL basis grades, the EL corrections and the per-event basis (stage 2)', () => {
+    const log = renderExecutionLog({
+      files: [{ name: 'events.tsv', kind: 'table', rowCount: 60, charCount: 4918 }],
+      outputs: ['classified_events.csv', 'execution_log.txt'],
+      businessLineCheck: {
+        corrections: [],
+        unmappedEvents: [{ key: 'OR003', department: '信息技术部', assigned: 'BL5' }],
+        eventBases: [
+          { key: 'OR001', department: '证券营业部', basis: 'table', assigned: 'BL8' },
+          { key: 'OR002', department: '公司金融部', basis: 'line-name', assigned: 'BL1' },
+          { key: 'OR003', department: '信息技术部', basis: 'judgment', assigned: 'BL5' },
+        ],
+      },
+      eventCategoryCheck: {
+        corrections: [{ key: 'OR002', from: 'EL1', to: 'EL2', rule: 'external-fraud' }],
+        flagged: [],
+        entries: [
+          { key: 'OR001', assigned: 'EL1', outcome: 'classifier', reason: 'Internal authorship stated.' },
+          { key: 'OR002', assigned: 'EL2', outcome: 'corrected', rule: 'external-fraud', from: 'EL1', reason: 'External deception.' },
+          { key: 'OR003', assigned: 'EL7', outcome: 'classifier', reason: 'No markers.' },
+        ],
+      },
+    });
+    // The partition counts are counted from the printed list:
+    // 1 table + 1 line-name + 1 judgment = 3 checked events.
+    expect(log).toContain('Business-line basis: 1 assignment(s) rest on the mapping table\'s department entries, 1 on a line-name interpretation');
+    expect(log).toContain('and 1 on the classifier\'s judgment with no basis in the materials (3 checked event(s) in total)');
+    expect(log).toContain('Event-category check: 1 assignment(s) corrected by the deterministic signal rules (fraud actor / intent / primary cause): OR002 EL1 -> EL2 (external-fraud).');
+    expect(log).toContain('Classification basis (per event):');
+    expect(log).toContain('- OR001: BL BL8 — mapping table (证券营业部); EL EL1 — classifier\'s judgment (Internal authorship stated.)');
+    expect(log).toContain('- OR002: BL BL1 — line-name interpretation (公司金融部); EL EL2 — corrected EL1 -> EL2 (external-fraud): External deception.');
+    expect(log).toContain('- OR003: BL BL5 — classifier\'s judgment (信息技术部); EL EL7 — classifier\'s judgment (No markers.)');
+  });
 });
