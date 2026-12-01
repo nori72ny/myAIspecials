@@ -346,8 +346,10 @@ describe("ungrounded current-assertion gate (S-PR-1)", () => {
       "show the code's verification status as part of the answer's form",
       "Immediately after the code block, state in one sentence that the code has not been run to verify it",
       "「このコードは実行して確認していません。」",
-      "Pair the code with the smallest check the user can run themselves",
-      "the command to run it and the result to expect",
+      "Pair the code with the smallest complete check the user can run themselves",
+      "one self-contained unit that creates the schema",
+      "never an import from a placeholder module",
+      "never setup omitted as an abbreviation",
       "the expected results must include the boundary cases the original handles",
       "Present anything you worked out by reading or tracing the code as a traced expectation",
       "never as a result you observed by running it",
@@ -356,13 +358,25 @@ describe("ungrounded current-assertion gate (S-PR-1)", () => {
       // must close with when the replacement processes a set of
       // input records.
       "close the answer with a machine-readable self-report of what the replacement does to those records",
-      "a fenced block whose info string is `self-report`",
+      "a fenced block whose info string is exactly `self-report`",
       "the record counts before and after",
       "each ID whose occurrence count differs",
       "how many input records have no detail lines",
       "the full ID lists the counts are taken from",
-      "Count every value from the traced behavior of the code you present, never from the behavior you intended",
+      "Count every value from one concrete traced example",
       "where it shows any difference from the original, fix the code rather than explaining the difference away",
+      // CB-9 (CB-8 residual defects, 2026-12-01): the placeholder
+      // identification step, the worked-example verification
+      // statement, and the self-report counting procedure with
+      // pinned JSON types.
+      "first identify the exact placeholder token the given code's API uses",
+      "never ship a different dialect's token alongside a note that it can be adjusted",
+      "code examples inside explanations alike",
+      "「この例は実行して確認していません。」",
+      "the same example the paired check runs on",
+      "quote an ID even when it is numeric in the data",
+      "never null, and never a description or an explanation in place of a value",
+      "it does not replace the verification-status statement above",
     ]) expect(instruction).toContain(phrase);
   });
 });
@@ -370,9 +384,9 @@ describe("ungrounded current-assertion gate (S-PR-1)", () => {
 describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () => {
   const compact = originGroqRouteSystemInstruction();
 
-  it("stays within the 2,000-6,700 character budget the Groq TPM gate can carry", () => {
+  it("stays within the 2,000-7,700 character budget the Groq TPM gate can carry", () => {
     expect(compact.length).toBeGreaterThanOrEqual(2_000);
-    expect(compact.length).toBeLessThanOrEqual(6_700);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
     // The full standard instruction is several times larger; the compact variant
     // must remain a small fraction of it.
     expect(compact.length * 3).toBeLessThan(originChatSystemInstruction().length);
@@ -439,15 +453,26 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
       "state its verification status as part of the form",
       "immediately after the code block, one sentence that the code has not been run to verify it",
       "「このコードは実行して確認していません。」",
-      "the smallest check the user can run",
+      "the smallest complete check the user can run",
       "Present traced results as traced expectations, never as observed outcomes",
       // CB-8 (CB8_DESIGN_ADDENDUM_2026-11-28 section 1): the
       // mandatory self-report (R-1 to R-6) for replacements that
       // process a set of input records, in condensed form.
-      "close with a fenced `self-report` block holding one JSON object",
+      "close with a fenced block whose info string is exactly `self-report` (not `json`), holding one JSON object",
       "\"zeroDetailInputCount\", \"zeroDetailAllRetained\", \"inputIds\", \"outputIds\"",
-      "counted from the traced behavior of the code presented, never from intent",
+      "counted from one concrete traced example",
       "Where it shows a difference from the original, fix the code; never claim the results are the same",
+      // CB-9 (CB-8 residual defects, 2026-12-01): the condensed
+      // placeholder identification, check completeness,
+      // worked-example statement, and counting procedure.
+      "use its exact placeholder token",
+      "a note about other dialects does not excuse a different token in the code",
+      "examples inside explanations included",
+      "「この例は実行して確認していません。」",
+      "the same example the paired check runs on",
+      "no placeholder imports, no omitted setup",
+      "quote numeric IDs",
+      "never null, never prose in place of a value",
     ]) {
       expect(compact).toContain(phrase);
     }
@@ -500,10 +525,21 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
     // so the pin sits at 3,400 - and even cap + question + a
     // 256-token completion (~3,620) stays far under the ceiling
     // below. The measured estimate after the change is 3,272.
+    // CB-9 (CB-8 residual defects, 2026-12-01) raised the base
+    // budget to 7,700 so this route could carry the
+    // placeholder-identification step, the self-contained
+    // completeness definition of the paired check, the
+    // verification-status statement for code examples and
+    // worked examples, and the self-report counting procedure;
+    // at that cap the estimator reads ceil(7700/2)+4 = 3,854
+    // tokens for the instruction alone, so the pin sits at
+    // 3,900 - and even cap + question + a 256-token completion
+    // (~4,120) stays far under the ceiling below. The measured
+    // estimate after the change is 3,819.
     const productionAssembledEstimate = estimateOriginGroqInputTokens(["x".repeat(15_713), "日本の首都はどこですか？"]);
     expect(productionAssembledEstimate + 256).toBeGreaterThan(ORIGIN_GROQ_TOKENS_PER_MINUTE_LIMIT);
     const compactEstimate = estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"]);
-    expect(compactEstimate).toBeLessThanOrEqual(3_400);
+    expect(compactEstimate).toBeLessThanOrEqual(3_900);
     expect(compactEstimate + 256).toBeLessThan(ORIGIN_GROQ_TOKENS_PER_MINUTE_LIMIT);
   });
 });
@@ -682,8 +718,8 @@ describe("answer-quality follow-ups (PKG-9 batch 1: safety standards and form/le
       "Specified form or length (brief, items only, one line) is strict",
       "no added versions, premises, or follow-up questions; otherwise one version only",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(6_700);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_400);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_900);
   });
 });
 
@@ -772,8 +808,8 @@ describe("intent awareness (request-context adaptation)", () => {
       "once per topic, never repeat",
       "If unclear, keep the neutral style",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(6_700);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_400);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_900);
   });
 
   it("pins false-premise correction: correct first at the start, then answer under the corrected premise (I-2)", () => {
@@ -893,8 +929,8 @@ describe("intent awareness (request-context adaptation)", () => {
       "Assumptions stand as posed only when explicitly framed as an assumption or hypothetical",
       "Corrections replace the old premise: rebuild on the new one alone",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(6_700);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_400);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_900);
   });
 
   // The I-1 measurement's REP-02 was fatal: the turn-2 correction
@@ -977,8 +1013,8 @@ describe("intent awareness (request-context adaptation)", () => {
       "a hypothetical framed as one may be answered as one",
       "Stated backgrounds and form preferences persist across topics",
     ]) expect(compact).toContain(phrase);
-    expect(compact.length).toBeLessThanOrEqual(6_700);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_400);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_900);
   });
 
   // The I-1 R2 re-measurement (production bc1c1918, I-3 live) found the
@@ -1037,8 +1073,8 @@ describe("intent awareness (request-context adaptation)", () => {
     expect(compact).toContain("\n- Corrections replace the old premise");
     // The unbounded exception form is gone.
     expect(compact).not.toContain("Hypotheticals and assumptions stand as posed");
-    expect(compact.length).toBeLessThanOrEqual(6_700);
-    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_400);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
+    expect(estimateOriginGroqInputTokens([compact, "日本の首都はどこですか？"])).toBeLessThanOrEqual(3_900);
   });
 
   it("pins the attribute/topic split and the vacuum rule on the route-3 compact instruction (I-4, D-1/D-2/D-3)", () => {
@@ -1052,7 +1088,7 @@ describe("intent awareness (request-context adaptation)", () => {
     ]) expect(compact).toContain(phrase);
     // The general negative form measured too weak in R2 is gone.
     expect(compact).not.toContain("never drag them in when they do not");
-    expect(compact.length).toBeLessThanOrEqual(6_700);
+    expect(compact.length).toBeLessThanOrEqual(7_700);
   });
 });
 
@@ -1166,7 +1202,7 @@ describe("originGroqRouteSystemInstruction planning augmentation (round-2 adjudi
     expect(originGroqRouteSystemInstruction(null)).toBe(base);
     expect(originGroqRouteSystemInstruction(undefined)).toBe(base);
     expect(base.length).toBeGreaterThanOrEqual(2_000);
-    expect(base.length).toBeLessThanOrEqual(6_700);
+    expect(base.length).toBeLessThanOrEqual(7_700);
     expect(base).not.toContain("Business planning rules for this request");
   });
 
@@ -1276,9 +1312,17 @@ describe("originGroqRouteSystemInstruction planning augmentation (round-2 adjudi
       // tokens (BP-7) - still about seventy-six percent of the
       // route's 6,000-token input budget. The addendum bound is
       // unchanged (measured maximum 2,390).
+      // CB-9 (CB-8 residual defects, 2026-12-01) raised the base
+      // budget to 7,700 (base measured 7,609) for the four
+      // strengthened code disciplines, so the combined and
+      // estimate pins rose with it: measured maxima are now
+      // combined 9,996 characters and an estimated 5,038 input
+      // tokens (BP-7) - still about eighty-four percent of the
+      // route's 6,000-token input budget. The addendum bound is
+      // unchanged (measured maximum 2,390).
       expect(augmented.length - base.length, brief.id).toBeLessThanOrEqual(2_400);
-      expect(augmented.length, brief.id).toBeLessThanOrEqual(9_100);
-      expect(estimateOriginGroqInputTokens([augmented, brief.prompt]), brief.id).toBeLessThanOrEqual(4_650);
+      expect(augmented.length, brief.id).toBeLessThanOrEqual(10_100);
+      expect(estimateOriginGroqInputTokens([augmented, brief.prompt]), brief.id).toBeLessThanOrEqual(5_150);
     }
   });
 });
@@ -1445,8 +1489,10 @@ describe("originCloudflareRouteSystemInstruction (route-2 compressed instruction
       "show the code's verification status as part of the answer's form",
       "Immediately after the code block, state in one sentence that the code has not been run to verify it",
       "「このコードは実行して確認していません。」",
-      "Pair the code with the smallest check the user can run themselves",
-      "the command to run it and the result to expect",
+      "Pair the code with the smallest complete check the user can run themselves",
+      "one self-contained unit that creates the schema",
+      "never an import from a placeholder module",
+      "never setup omitted as an abbreviation",
       "the expected results must include the boundary cases the original handles",
       "Present anything you worked out by reading or tracing the code as a traced expectation",
       "never as a result you observed by running it",
@@ -1455,13 +1501,25 @@ describe("originCloudflareRouteSystemInstruction (route-2 compressed instruction
       // process a set of input records, carried verbatim from the
       // full base.
       "close the answer with a machine-readable self-report of what the replacement does to those records",
-      "a fenced block whose info string is `self-report`",
+      "a fenced block whose info string is exactly `self-report`",
       "the record counts before and after",
       "each ID whose occurrence count differs",
       "how many input records have no detail lines",
       "the full ID lists the counts are taken from",
-      "Count every value from the traced behavior of the code you present, never from the behavior you intended",
+      "Count every value from one concrete traced example",
       "where it shows any difference from the original, fix the code rather than explaining the difference away",
+      // CB-9 (CB-8 residual defects, 2026-12-01): the placeholder
+      // identification step, the worked-example verification
+      // statement, and the self-report counting procedure with
+      // pinned JSON types.
+      "first identify the exact placeholder token the given code's API uses",
+      "never ship a different dialect's token alongside a note that it can be adjusted",
+      "code examples inside explanations alike",
+      "「この例は実行して確認していません。」",
+      "the same example the paired check runs on",
+      "quote an ID even when it is numeric in the data",
+      "never null, and never a description or an explanation in place of a value",
+      "it does not replace the verification-status statement above",
       "state that basis compactly when it helps the user inspect the reasoning",
       "never introduce case studies, competitive superiority, adoption results, benchmarks, customer outcomes, certifications",
       "do not turn a possible rule into a universal rule without verified jurisdiction/context",

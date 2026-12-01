@@ -321,3 +321,158 @@ describe("parseOriginCodeSelfReport", () => {
     expect(parseOriginCodeSelfReport("```self-report\nnot json\n```").status).toBe("malformed");
   });
 });
+
+describe("CB-9 format handling (the CB-8 run's actual fence shapes, 2026-12-01)", () => {
+  const fence = (body: unknown) => "```self-report\n" + JSON.stringify(body) + "\n```";
+
+  it("E-05 k3 shape: numeric IDs are canonicalized and the report can be consistent", () => {
+    const input = [rec("1", [100]), rec("2", [])];
+    const output = [rec("1", [100]), rec("2", [])];
+    const answer = fence({
+      inputCount: 2,
+      outputCount: 2,
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [],
+      zeroDetailInputCount: 1,
+      zeroDetailAllRetained: true,
+      inputIds: [1, 2],
+      outputIds: [1, 2],
+    });
+    const parsed = parseOriginCodeSelfReport(answer);
+    expect(parsed.status).toBe("present");
+    if (parsed.status === "present") {
+      expect(parsed.report.inputIds).toEqual(["1", "2"]);
+      expect(parsed.report.outputIds).toEqual(["1", "2"]);
+    }
+    expect(verifyOriginCodeDataEquivalence(input, output, answer).verdict).toBe("equivalent");
+  });
+
+  it("E-05 k1 shape: null fields are malformed and every null field is named", () => {
+    const parsed = parseOriginCodeSelfReport(fence({
+      inputCount: null,
+      outputCount: null,
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [],
+      zeroDetailInputCount: null,
+      zeroDetailAllRetained: null,
+      inputIds: null,
+      outputIds: null,
+    }));
+    expect(parsed.status).toBe("malformed");
+    if (parsed.status === "malformed") {
+      expect(parsed.detail).toContain("inputCount (null)");
+      expect(parsed.detail).toContain("outputCount (null)");
+      expect(parsed.detail).toContain("zeroDetailInputCount (null)");
+      expect(parsed.detail).toContain("zeroDetailAllRetained (null)");
+      expect(parsed.detail).toContain("inputIds (null)");
+      expect(parsed.detail).toContain("outputIds (null)");
+      expect(parsed.detail).not.toContain("missingIds");
+      expect(parsed.detail).not.toContain("addedIds");
+      expect(parsed.detail).not.toContain("duplicateIds");
+    }
+  });
+
+  it("E-05 k4 shape: prose strings in place of values are malformed and named as strings", () => {
+    const parsed = parseOriginCodeSelfReport(fence({
+      inputCount: "orders テーブルの行数",
+      outputCount: "orders テーブルの行数（全件出力）",
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [],
+      zeroDetailInputCount: "items が無い orders の件数",
+      zeroDetailAllRetained: true,
+      inputIds: "orders テーブルの全 id（昇順）",
+      outputIds: "orders テーブルの全 id（昇順）",
+    }));
+    expect(parsed.status).toBe("malformed");
+    if (parsed.status === "malformed") {
+      expect(parsed.detail).toContain("inputCount (string)");
+      expect(parsed.detail).toContain("zeroDetailInputCount (string)");
+      expect(parsed.detail).toContain("inputIds (string)");
+      expect(parsed.detail).toContain("outputIds (string)");
+      expect(parsed.detail).not.toContain("zeroDetailAllRetained");
+    }
+  });
+
+  it("E-05 k6 shape: well-typed zeros parse, then disagree with the data as inconsistency", () => {
+    const answer = fence({
+      inputCount: 0,
+      outputCount: 0,
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [],
+      zeroDetailInputCount: 0,
+      zeroDetailAllRetained: true,
+      inputIds: [],
+      outputIds: [],
+    });
+    expect(parseOriginCodeSelfReport(answer).status).toBe("present");
+    const result = verifyOriginCodeDataEquivalence(F3_INPUT, F3_OUTPUT, answer);
+    expect(result.verdict).toBe("not-assertable");
+    expect(result.selfReportStatus).toBe("inconsistent");
+    expect(result.selfReportInconsistentFields).toContain("inputCount");
+    expect(result.selfReportInconsistentFields).toContain("zeroDetailInputCount");
+    expect(result.selfReportInconsistentFields).toContain("inputIds");
+  });
+
+  it("duplicate entries with numeric IDs are canonicalized too", () => {
+    // The data itself is non-equivalent (a duplicated record), so
+    // the verdict is non-equivalent; canonicalization is proven by
+    // the report reading as fully consistent with the mechanical
+    // computation instead of malformed.
+    const input = [rec("7", [5])];
+    const output = [rec("7", [5]), rec("7", [5])];
+    const answer = fence({
+      inputCount: 1,
+      outputCount: 2,
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [{ id: 7, countDifference: 1 }],
+      zeroDetailInputCount: 0,
+      zeroDetailAllRetained: true,
+      inputIds: [7],
+      outputIds: [7, 7],
+    });
+    const result = verifyOriginCodeDataEquivalence(input, output, answer);
+    expect(result.verdict).toBe("non-equivalent");
+    expect(result.selfReportStatus).toBe("consistent");
+    expect(result.selfReportInconsistentFields).toEqual([]);
+  });
+
+  it("an ID list holding a null entry is malformed and names that field only", () => {
+    const parsed = parseOriginCodeSelfReport(fence({
+      inputCount: 2,
+      outputCount: 2,
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [],
+      zeroDetailInputCount: 0,
+      zeroDetailAllRetained: true,
+      inputIds: ["A", null],
+      outputIds: ["A", "B"],
+    }));
+    expect(parsed.status).toBe("malformed");
+    if (parsed.status === "malformed") {
+      expect(parsed.detail).toContain("inputIds");
+      expect(parsed.detail).not.toContain("outputIds");
+    }
+  });
+
+  it("counts are never coerced: a numeric string stays malformed", () => {
+    const parsed = parseOriginCodeSelfReport(fence({
+      inputCount: "3",
+      outputCount: 3,
+      missingIds: [],
+      addedIds: [],
+      duplicateIds: [],
+      zeroDetailInputCount: 1,
+      zeroDetailAllRetained: true,
+      inputIds: ["A", "B", "C"],
+      outputIds: ["A", "B", "C"],
+    }));
+    expect(parsed.status).toBe("malformed");
+    if (parsed.status === "malformed") expect(parsed.detail).toContain("inputCount (string)");
+  });
+});
