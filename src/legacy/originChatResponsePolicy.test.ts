@@ -563,6 +563,18 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
       "a column change is named with its effect",
       "never invent columns",
       "Parameterization separates structure from values, not escaping",
+      // CB-10 / DR-C11 (2026-12-02): the three operative
+      // prohibitions the earlier condensation had dropped to
+      // positive summaries — the attack separation and
+      // conditional-effect rule, the leak-prevention ban for
+      // re-raising code with propagation neutrality, and the
+      // ban on calling parameterization escaping (automatic or
+      // driver). Pinned so a future re-compression cannot
+      // silently drop them again.
+      "A tautology works as written",
+      "never assert the conditional effect ('the table is dropped') unconditionally",
+      "no leak-prevention claim for code that re-raises: re-raising neither prevents nor causes leaks",
+      "never automatic escaping, never driver escaping",
     ]) {
       expect(compact).toContain(phrase);
     }
