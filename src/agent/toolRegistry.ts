@@ -452,6 +452,30 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
     const aggregatesRaw = bundle.aggregates && typeof bundle.aggregates === 'object' && !Array.isArray(bundle.aggregates)
       ? (bundle.aggregates as Record<string, { sum: number; count: number }>)
       : undefined;
+    // Business-line check record (B-2): rides the final rows
+    // bundle exactly when the set carried a department mapping.
+    // Shape-validated field by field, in the coverage style —
+    // anything malformed is dropped, never rendered.
+    const businessLineCheckRaw = bundle.businessLineCheck && typeof bundle.businessLineCheck === 'object' && !Array.isArray(bundle.businessLineCheck)
+      ? (bundle.businessLineCheck as Record<string, unknown>)
+      : null;
+    const businessLineCheck = businessLineCheckRaw
+      ? {
+          corrections: (Array.isArray(businessLineCheckRaw.corrections) ? businessLineCheckRaw.corrections : [])
+            .filter((entry): entry is { key: string; department: string; from: string; to: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { from?: unknown }).from === 'string'
+              && typeof (entry as { to?: unknown }).to === 'string'),
+          unmappedEvents: (Array.isArray(businessLineCheckRaw.unmappedEvents) ? businessLineCheckRaw.unmappedEvents : [])
+            .filter((entry): entry is { key: string; department: string; assigned: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'),
+        }
+      : undefined;
     content = renderExecutionLog({
       files: logFilesParam(params),
       outputs: stringArrayParam(params, 'outputFileNames'),
@@ -470,6 +494,7 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
         : {}),
       ...(aggregatesRaw ? { aggregates: aggregatesRaw } : {}),
       ...(biaInputs ? { bia: computeBaselBia(biaInputs) } : {}),
+      ...(businessLineCheck ? { businessLineCheck } : {}),
     });
   }
   if (!content.trim()) return fail('AGENT_DOCUMENT_JSON_INVALID');

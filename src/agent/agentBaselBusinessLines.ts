@@ -22,11 +22,22 @@
  * - A department the table names for two different lines is
  *   ambiguous and dropped from the map: no correction is ever
  *   made on an ambiguous basis.
+ * - A department named exactly after a line itself — the
+ *   table's own local-language name for the line plus the
+ *   department suffix （公司金融部 for the line the table calls
+ *   公司金融） — is also a basis in the materials and maps the
+ *   same way, under the same ambiguity discipline (blind
+ *   scoring follow-up 2026-12-01: the corporate-finance
+ *   department's events carried no stated basis at all).
  * - An event whose department the table does NOT name is left
  *   exactly as the model classified it and reported in
- *   `unmappedDepartments` — the check never assigns a line
- *   without a basis in the materials (the diagnosis's rule for
- *   unmapped departments).
+ *   `unmappedDepartments` and, per event, in `unmappedEvents`
+ *   — the check never assigns a line without a basis in the
+ *   materials (the diagnosis's rule for unmapped departments).
+ *   The per-event record rides the bundle into the execution
+ *   log, so a delivered report states which lines rest on the
+ *   classifier's judgment instead of presenting them with the
+ *   same confidence as table-grounded assignments.
  * - Corrections are recorded (event key, department, from, to)
  *   in the bundle as observability, in the style of the
  *   coverage block's discarded-row count.
@@ -41,15 +52,27 @@ export type AgentBusinessLineCorrection = {
   to: string;
 };
 
+export type AgentBusinessLineUnmappedEvent = {
+  key: string;
+  department: string;
+  /** The business line the row carries (the classifier's
+   * judgment, left untouched). */
+  assigned: string;
+};
+
 export type AgentBusinessLineCheck = {
   corrections: AgentBusinessLineCorrection[];
   /** Departments of checked events that the set's mapping table
    * does not name (unique, first-seen order, capped). Their rows
    * were left as classified — never assigned without basis. */
   unmappedDepartments: string[];
+  /** Per-event detail of the unmapped rows (first-seen order,
+   * capped), for the execution log's disclosure. */
+  unmappedEvents: AgentBusinessLineUnmappedEvent[];
 };
 
 const UNMAPPED_DEPARTMENTS_MAX = 20;
+const UNMAPPED_EVENTS_MAX = 100;
 
 type BaselTextFile = { name: string; text: string };
 
@@ -107,6 +130,41 @@ export function parseBusinessLineDepartmentMap(
     }
   }
   for (const department of ambiguous) map.delete(department);
+  // Line-name basis: a department named exactly after the line
+  // itself (the table's own BL_Name_CN plus the department
+  // suffix 部） is a basis in the materials too. Merged under
+  // the same ambiguity discipline: a derived name that collides
+  // with a different line's assignment — from either source —
+  // is dropped, never resolved by order.
+  const nameTable = parseDelimitedTable(files, ['BL_Code', 'BL_Name_CN']);
+  if (nameTable) {
+    const nameCodeIndex = nameTable.header.indexOf('BL_Code');
+    const nameIndex = nameTable.header.indexOf('BL_Name_CN');
+    const derived = new Map<string, string>();
+    const derivedAmbiguous = new Set<string>();
+    for (const row of nameTable.rows) {
+      const code = (row[nameCodeIndex] ?? '').normalize('NFKC').trim();
+      if (!/^BL\d+$/.test(code)) continue;
+      const lineName = (row[nameIndex] ?? '').normalize('NFKC').trim();
+      if (!lineName) continue;
+      const department = `${lineName}部`;
+      const existing = derived.get(department);
+      if (existing !== undefined && existing !== code) {
+        derivedAmbiguous.add(department);
+      } else {
+        derived.set(department, code);
+      }
+    }
+    for (const [department, code] of derived) {
+      if (derivedAmbiguous.has(department)) continue;
+      const existing = map.get(department);
+      if (existing !== undefined && existing !== code) {
+        map.delete(department);
+      } else {
+        map.set(department, code);
+      }
+    }
+  }
   return map.size > 0 ? map : null;
 }
 
@@ -170,6 +228,7 @@ export function applyBusinessLineDepartmentCheck(input: {
   if (!column) return null;
   const corrections: AgentBusinessLineCorrection[] = [];
   const unmappedDepartments: string[] = [];
+  const unmappedEvents: AgentBusinessLineUnmappedEvent[] = [];
   for (const row of input.rows) {
     const key = (row[input.keyField] ?? '').trim();
     if (!key) continue;
@@ -180,6 +239,13 @@ export function applyBusinessLineDepartmentCheck(input: {
       if (!unmappedDepartments.includes(department) && unmappedDepartments.length < UNMAPPED_DEPARTMENTS_MAX) {
         unmappedDepartments.push(department);
       }
+      if (unmappedEvents.length < UNMAPPED_EVENTS_MAX) {
+        unmappedEvents.push({
+          key,
+          department,
+          assigned: (row[column] ?? '').normalize('NFKC').trim(),
+        });
+      }
       continue;
     }
     const current = (row[column] ?? '').normalize('NFKC').trim();
@@ -188,5 +254,5 @@ export function applyBusinessLineDepartmentCheck(input: {
       row[column] = mapped;
     }
   }
-  return { corrections, unmappedDepartments };
+  return { corrections, unmappedDepartments, unmappedEvents };
 }
