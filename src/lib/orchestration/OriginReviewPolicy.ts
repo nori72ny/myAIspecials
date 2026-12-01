@@ -117,14 +117,33 @@ export function decideOriginReview(
   };
 }
 
+/**
+ * The term scans below judge the user's own words — what they ask
+ * for and what their request claims — never the material they
+ * attach for the assistant to work on. Code embedded in a request
+ * (fenced blocks and inline spans) is stripped before scanning
+ * (DR-P21): the E-05 code-review request's column name `price`
+ * matched FRESH_CLAIM_TERMS and stamped a self-contained code task
+ * as "contains freshness-requiring claims", the same
+ * classification defect that let the publication gate hold it.
+ * An unclosed fence strips to the end of the message, which only
+ * ever narrows the scan.
+ */
+function stripEmbeddedCode(message: string): string {
+  return message
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(/`[^`\n]*`/g, " ");
+}
+
 export function decideOriginReviewForMessage(
   taskType: AITaskType,
   message: string,
 ): OriginReviewPolicyDecision {
+  const scannable = stripEmbeddedCode(message);
   return decideOriginReview({
     taskType,
-    consequential: containsAnyTerm(message, CONSEQUENTIAL_TERMS),
-    containsFreshClaims: containsAnyTerm(message, FRESH_CLAIM_TERMS),
-    userRequestedReview: containsAnyTerm(message, USER_REVIEW_TERMS),
+    consequential: containsAnyTerm(scannable, CONSEQUENTIAL_TERMS),
+    containsFreshClaims: containsAnyTerm(scannable, FRESH_CLAIM_TERMS),
+    userRequestedReview: containsAnyTerm(scannable, USER_REVIEW_TERMS),
   });
 }

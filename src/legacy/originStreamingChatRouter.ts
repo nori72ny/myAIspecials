@@ -458,7 +458,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       const publicationGateArmed =
         resolveOriginPublicationGateMode(env) === "enforce" &&
         !deckRequested &&
-        !deckRecordsPlan;
+        !deckRecordsPlan &&
+        // DR-P21: a coding task's answer is about the supplied
+        // artifact; the gate never holds it (detection still runs
+        // in the completion shadow hook below).
+        planningResult.plan.capabilityDecision.capability !== "coding";
       // Date/weekday verification, enforcement: with
       // ORIGIN_DATE_WEEKDAY_VERIFICATION_MODE=enforce, an answer to a
       // date-bearing question (a date expression, an N日後/日前

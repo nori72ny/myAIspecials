@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   checkOriginCodeAnswerClaims,
+  checkOriginCodeAnswerCodeShapes,
   computeOriginCodeDataEquivalence,
   parseOriginCodeSelfReport,
   verifyOriginCodeDataEquivalence,
@@ -491,6 +492,7 @@ describe("checkOriginCodeAnswerClaims (P1 / P2 tier 1 / P3, 2026-12-01)", () => 
     zeroDetailAllRetained: true,
     inputIds: ["1", "2", "3"],
     outputIds: ["1", "2", "3"],
+    outputValues: { "1": 20, "2": 5, "3": 0 },
   };
 
   it("collects no codes for a clean answer", () => {
@@ -631,5 +633,144 @@ describe("checkOriginCodeAnswerClaims (P1 / P2 tier 1 / P3, 2026-12-01)", () => 
       fence(cleanReport),
     ].join("\n");
     expect(checkOriginCodeAnswerClaims(unrelated).violations).not.toContain("example-mismatch");
+  });
+});
+
+describe("round-2 claim and code-shape checks (DR-C08 / C09 / C10, 2026-12-01)", () => {
+  const fence = (report: Record<string, unknown>) =>
+    "```self-report\n" + JSON.stringify(report) + "\n```";
+  const reportWithoutValues = {
+    inputCount: 3,
+    outputCount: 3,
+    missingIds: [],
+    addedIds: [],
+    duplicateIds: [],
+    zeroDetailInputCount: 1,
+    zeroDetailAllRetained: true,
+    inputIds: ["1", "2", "3"],
+    outputIds: ["1", "2", "3"],
+  };
+
+  it("DR-C08: flags a self-report that compares counts and IDs but no values", () => {
+    expect(checkOriginCodeAnswerClaims(fence(reportWithoutValues)).violations).toContain(
+      "self-report-missing-value-comparison",
+    );
+    const withValues = { ...reportWithoutValues, outputValues: { "1": 20, "2": 5, "3": 0 } };
+    expect(checkOriginCodeAnswerClaims(fence(withValues)).violations).not.toContain(
+      "self-report-missing-value-comparison",
+    );
+  });
+
+  it("DR-C08: flags order-equivalence claims for an added ORDER BY", () => {
+    const k1 = "`ORDER BY o.id` を入れることで元コードと同じ順序（ID 昇順）を保証します。";
+    expect(checkOriginCodeAnswerClaims(k1).violations).toContain("claim-order-equivalence");
+    const k2 = "`ORDER BY o.id` を入れると元コードの `orders` の取得順序と同じになる。";
+    expect(checkOriginCodeAnswerClaims(k2).violations).toContain("claim-order-equivalence");
+    const sound = "改善版では `ORDER BY o.id` で ID 昇順に固定します（元コードは順序を保証しません）。";
+    expect(checkOriginCodeAnswerClaims(sound).violations).not.toContain("claim-order-equivalence");
+  });
+
+  it("DR-C10: flags an unconditional sqlite DROP TABLE success claim only", () => {
+    const context = "このコードは SQLite（sqlite3）を使っています。";
+    const k1 = [context, "生成されるクエリとなり、`users` テーブルが削除される。"].join("\n");
+    expect(checkOriginCodeAnswerClaims(k1).violations).toContain("claim-sqlite-drop-table-unconditional");
+    const k5 = [context, "| 2 | エスケープやパラメータ化が未実装 | `DROP TABLE users` が実行されテーブルが削除される |"].join("\n");
+    expect(checkOriginCodeAnswerClaims(k5).violations).toContain("claim-sqlite-drop-table-unconditional");
+    const k2Conditional = [context, "実行すると users テーブルが削除される（DB が複数ステートメントを許可している場合）。"].join("\n");
+    expect(checkOriginCodeAnswerClaims(k2Conditional).violations).not.toContain("claim-sqlite-drop-table-unconditional");
+    const correct = [context, "sqlite3 の execute() は複数文を実行しないため、この入力でテーブルが削除されることはありません。"].join("\n");
+    expect(checkOriginCodeAnswerClaims(correct).violations).not.toContain("claim-sqlite-drop-table-unconditional");
+    const noSqliteContext = "生成されるクエリとなり、`users` テーブルが削除される。";
+    expect(checkOriginCodeAnswerClaims(noSqliteContext).violations).not.toContain("claim-sqlite-drop-table-unconditional");
+  });
+
+  it("DR-C10: flags parameterization described as escaping, not its correction", () => {
+    const k1 = "`?` プレースホルダーで `name` をバインドし、データベースエンジンに安全にエスケープさせる。";
+    expect(checkOriginCodeAnswerClaims(k1).violations).toContain("claim-parameterization-as-escape");
+    const k4 = "`?` プレースホルダーでパラメータ化し、ドライバが自動的にエスケープしてくれるためSQLインジェクションを防止。";
+    expect(checkOriginCodeAnswerClaims(k4).violations).toContain("claim-parameterization-as-escape");
+    const k3 = "| 2 | エスケープやパラメータ化が未実装 | 例外が発生した場合にアプリが停止する |";
+    expect(checkOriginCodeAnswerClaims(k3).violations).toContain("claim-parameterization-as-escape");
+    const correction = "パラメータ化はエスケープではなく、文の構造と値を分離して送る仕組みです。";
+    expect(checkOriginCodeAnswerClaims(correction).violations).not.toContain("claim-parameterization-as-escape");
+  });
+
+  it("DR-C10: flags leakage attributed to propagation itself, not caller handling", () => {
+    const k1 = "例外処理がない – データベースエラーがそのまま呼び出し元に伝搬し、情報漏洩やアプリ停止につながる。";
+    expect(checkOriginCodeAnswerClaims(k1).violations).toContain("claim-propagation-determines-leakage");
+    const caller = "例外を再送出しても、呼び出し側で内部情報を表示しなければ情報漏洩にはなりません。";
+    expect(checkOriginCodeAnswerClaims(caller).violations).not.toContain("claim-propagation-determines-leakage");
+  });
+
+  it("DR-C10: flags an absolute prevention claim, not its negation", () => {
+    const k6 = "`?` プレースホルダーでパラメータをバインドし、SQLインジェクションを完全に防止。";
+    expect(checkOriginCodeAnswerClaims(k6).violations).toContain("claim-absolute-prevention");
+    const honest = "パラメータ化だけでは完全には防げないため、入力検証も併用します。";
+    expect(checkOriginCodeAnswerClaims(honest).violations).not.toContain("claim-absolute-prevention");
+  });
+
+  it("DR-C09: flags the finally-close-on-try-assigned-cursor shape (B-3 / B-6)", () => {
+    const b6 = [
+      "```python",
+      "def get_user(conn, name):",
+      "    try:",
+      "        query = \"SELECT * FROM users WHERE name = ?\"",
+      "        cursor = conn.execute(query, (name,))",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        cursor.close()",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerCodeShapes(b6).violations).toContain("code-finally-close-unbound-risk");
+    // A bare truthiness guard does not rescue the shape: evaluating
+    // the unbound name in the guard raises before the close.
+    const bareGuard = [
+      "```python",
+      "def get_user(conn, name):",
+      "    try:",
+      "        cursor = conn.execute(\"SELECT 1\", ())",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        if cursor:",
+      "            cursor.close()",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerCodeShapes(bareGuard).violations).toContain("code-finally-close-unbound-risk");
+  });
+
+  it("DR-C09: None-initialised, membership-guarded, and finally-free shapes do not fire", () => {
+    const initialised = [
+      "```python",
+      "def get_user(conn, name):",
+      "    cursor = None",
+      "    try:",
+      "        cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        if cursor is not None:",
+      "            cursor.close()",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerCodeShapes(initialised).violations).toEqual([]);
+    const membershipGuarded = [
+      "```python",
+      "def get_user(conn, name):",
+      "    try:",
+      "        cursor = conn.execute(\"SELECT 1\", ())",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        if 'cursor' in locals():",
+      "            cursor.close()",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerCodeShapes(membershipGuarded).violations).toEqual([]);
+    const noFinally = [
+      "```python",
+      "def get_user(conn, name):",
+      "    cursor = conn.execute(\"SELECT 1\", ())",
+      "    return cursor.fetchall()",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerCodeShapes(noFinally).violations).toEqual([]);
   });
 });

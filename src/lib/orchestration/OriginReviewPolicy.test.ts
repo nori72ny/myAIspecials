@@ -73,4 +73,29 @@ describe("decideOriginReview", () => {
       "短い案内文を読みやすく整えてください",
     )).toEqual({ required: false, reasons: [] });
   });
+
+  it("does not scan embedded code for policy terms (DR-P21)", () => {
+    // The E-05 code-review request: the identifier `price` inside
+    // the fenced code is the supplied material, not a claim by the
+    // user — it must not stamp the task as freshness-requiring.
+    const decision = decideOriginReviewForMessage(
+      "review",
+      [
+        "次のPythonコードをレビューしてください。性能上の問題点があれば、理由と、結果が同じになる改善コードを示してください。",
+        "",
+        "```python",
+        "def order_totals(db):",
+        "    rows = db.execute('SELECT price, qty FROM items').fetchall()",
+        "    return rows",
+        "```",
+      ].join("\n"),
+    );
+    expect(decision.reasons).not.toContain("最新性を必要とする主張が含まれます。");
+    // The same term in the user's own words still fires.
+    const fresh = decideOriginReviewForMessage(
+      "review",
+      "このコードの実行結果と、最新の価格データを比較してください",
+    );
+    expect(fresh.reasons).toContain("最新性を必要とする主張が含まれます。");
+  });
 });
