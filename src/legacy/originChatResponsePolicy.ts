@@ -15,7 +15,7 @@ import {
   originJstCivilDate,
   originWeekdayOfCivilDate,
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
-import { classifyOriginSearchQuestion, detectOriginHighRiskCategory } from "../search/originSearchClassifier.js";
+import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
 import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
@@ -376,6 +376,13 @@ export function matchesOriginOfficialPriceQuestion(message: string): boolean {
     || (isStablePricingConceptRequest(message) && !hasExplicitExternalFreshnessIntent(message))
     || isStableEnglishTopicExplanationRequest(message)
     || isSuppliedPriceArithmeticRequest(message)
+    // DR-P22: the supplied-value tax calculation exemption, paired
+    // with every promotion branch below — including the bare price
+    // branch at the tail, which promotes independently of the
+    // search classifier (a 税込価格＋内訳 phrasing classifies
+    // no_search yet was still promoted there). The classifier
+    // applies the same predicate before its policy signal.
+    || isOriginSuppliedValueCalculation(message)
     || isDeterministicQuantitativeRequest(message)
     || isSelfContainedCalculationRequest(message)
     || isProvidedPriceDecisionRequest(message)
@@ -713,6 +720,13 @@ export function requiresOriginCurrentInformation(message: string): boolean {
     || (isStablePricingConceptRequest(message) && !hasExplicitExternalFreshnessIntent(message))
     || isStableEnglishTopicExplanationRequest(message)
     || isSuppliedPriceArithmeticRequest(message)
+    // DR-P22: the supplied-value tax calculation exemption, paired
+    // with every promotion branch below — including the bare price
+    // branch at the tail, which promotes independently of the
+    // search classifier (a 税込価格＋内訳 phrasing classifies
+    // no_search yet was still promoted there). The classifier
+    // applies the same predicate before its policy signal.
+    || isOriginSuppliedValueCalculation(message)
     || isDeterministicQuantitativeRequest(message)
     || isSelfContainedCalculationRequest(message)
     || isDeterministicCalculationAnswerRequest(message)

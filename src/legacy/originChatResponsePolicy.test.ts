@@ -132,6 +132,35 @@ describe("originChatResponsePolicy", () => {
     expect(requiresOriginGroundedResearch("強みは、導入が簡単で月額料金が安いことです。トーンは丁寧で信頼感のある形でお願いします。")).toBe(false);
   });
 
+  // DR-P22 (production f13acc6c, 2026-12-01): a supplied-value tax
+  // calculation was promoted to the grounded research path and came
+  // back as a sources-only answer with no amount and no breakdown.
+  // The exemption is paired with every promotion branch: the
+  // classifier's policy signal AND this function's bare price tail
+  // （価格＋教えて）, which promotes independently of the classifier.
+  it.each([
+    ["200万円の商品に消費税10%を込めた金額と、その内訳を表で教えて"],
+    ["200万円の商品に消費税10%を込めた金額を教えて"],
+    ["200万円の商品の税込価格と、その内訳を表で教えて"],
+    ["2,000,000円の商品を買いました。消費税10%で税込総額はいくらですか。内訳も計算してください"],
+    ["200万円の10%はいくらですか"],
+  ])("keeps supplied-value calculation out of grounded research (DR-P22): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
+  // The other direction is mandatory: a question ABOUT the tax rate
+  // or the institution itself stays on the grounded route.
+  it.each([
+    ["消費税率は何%ですか"],
+    ["最新の税率で200万円の税込を計算して"],
+    ["200万円の消費税10%込みの金額を調べて教えて"],
+    ["消費税10%の軽減税率の対象になる200万円の設備投資の扱いを教えて"],
+  ])("keeps institutional tax question in grounded research (DR-P22): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
   // Regression (2026-11-07 production benchmark, SEARCH_BENCHMARK_2026-11-07):
   // these freshness questions were answered from stale memorized knowledge
   // with no sources because this gate returned false, while the search
