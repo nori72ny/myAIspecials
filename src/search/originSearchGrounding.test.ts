@@ -311,6 +311,114 @@ describe("executeOriginSearchGrounding", () => {
     expect(accepted.freshnessVerified).toBe(true);
   });
 
+  it("attributes a gate-emptied pool to the provider when every Tavily route errored (DR-P19, the B2 shape)", async () => {
+    // Production shape, 2026-12-01 (B2, real GDP): every Tavily
+    // route — ordinary and official — met a provider error, and the
+    // only candidate the keyless route produced was the encyclopedia
+    // concept article 「実質経済成長率」, last revised 2023-12-01,
+    // whose text is definitional and carries no current value. The
+    // freshness gate correctly dropped it; the defect was the
+    // attribution, which reported the wipeout as a freshness
+    // failure ("the sources were too old") when the search provider
+    // had never delivered the current sources at all.
+    const wikiExcerpt = "実質経済成長率（じっしつけいざいせいちょうりつ, Growth Rates of real GDP）とは、国内総生産の実質値に基づいた経済成長率のこと。実質成長率とも呼ばれる。名目経済成長率の対義語。実質GDPは名目GDPと下記のような関係をもつ。名目GDP＝実質GDP × GDPデフレーター(物価)。上式より、名目GDPをGDPデフレーターで除したものが実質GDPとなる。実質経済成長率とは、この実質GDPの変化率のことをいう。";
+    const { fetchImpl } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [
+            { key: "実質経済成長率", title: "実質経済成長率", excerpt: wikiExcerpt },
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({
+          html_url: "https://ja.wikipedia.org/wiki/実質経済成長率",
+          latest: { timestamp: "2023-12-01T04:26:44Z" },
+        }),
+      },
+      { match: "api.php", respond: () => ({ query: { pages: [] } }) },
+      // No api.tavily.com route: routedFetch throws for it, so both
+      // Tavily routes (ordinary + official) end errored, not 429.
+    ]);
+    const outcome = await executeOriginSearchGrounding(
+      "日本の最新の実質GDP成長率を教えてください",
+      makeDeps({
+        env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" },
+        fetchImpl,
+      }),
+    );
+    expect(outcome.kind).toBe("unavailable");
+    if (outcome.kind === "unavailable") {
+      expect(outcome.reason).toBe("provider-error");
+      // The gate's own record is preserved: the concept article was
+      // judged and dropped as stale, on its revision date.
+      expect(outcome.freshness.droppedStaleCount).toBe(1);
+      expect(outcome.candidateStats?.freshnessDecisions).toEqual([
+        expect.objectContaining({ domain: "ja.wikipedia.org", outcome: "dropped-stale", basisDate: "2023-12-01" }),
+      ]);
+      // No PR-4 dropped-source fallback: the provider delivered
+      // nothing, so there is no delivered source to present.
+      expect(outcome.droppedSources).toBeUndefined();
+    }
+  });
+
+  it("keeps the no-fresh-sources attribution when Tavily answered and the gate emptied the pool (DR-P19 contrast)", async () => {
+    // Same stale concept article from the keyless route, but this
+    // time Tavily answered — with one stale-dated article of its
+    // own. The wipeout is then a genuine freshness judgment on
+    // delivered sources: the reason stays no-fresh-sources and the
+    // PR-4 dropped sources ride along.
+    const wikiExcerpt = "実質経済成長率（じっしつけいざいせいちょうりつ, Growth Rates of real GDP）とは、国内総生産の実質値に基づいた経済成長率のこと。実質成長率とも呼ばれる。名目経済成長率の対義語。実質GDPは名目GDPと下記のような関係をもつ。名目GDP＝実質GDP × GDPデフレーター(物価)。上式より、名目GDPをGDPデフレーターで除したものが実質GDPとなる。実質経済成長率とは、この実質GDPの変化率のことをいう。";
+    const { fetchImpl } = routedFetch([
+      {
+        match: "api.tavily.com/search",
+        respond: () => ({
+          results: [
+            {
+              title: "日本の実質GDP成長率、前期比で横ばい",
+              url: "https://example.com/gdp-old",
+              content: "日本の実質GDP成長率についての過去の報道記事。本文では実質成長率の推移を説明する。",
+              score: 0.8,
+              published_date: "2025-06-01T00:00:00.000Z",
+            },
+          ],
+        }),
+      },
+      { match: "api.tavily.com/extract", respond: () => ({ results: [], failed_results: [] }) },
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [
+            { key: "実質経済成長率", title: "実質経済成長率", excerpt: wikiExcerpt },
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({
+          html_url: "https://ja.wikipedia.org/wiki/実質経済成長率",
+          latest: { timestamp: "2023-12-01T04:26:44Z" },
+        }),
+      },
+      { match: "api.php", respond: () => ({ query: { pages: [] } }) },
+    ]);
+    const outcome = await executeOriginSearchGrounding(
+      "日本の最新の実質GDP成長率を教えてください",
+      makeDeps({
+        env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" },
+        fetchImpl,
+      }),
+    );
+    expect(outcome.kind).toBe("unavailable");
+    if (outcome.kind === "unavailable") {
+      expect(outcome.reason).toBe("no-fresh-sources");
+      expect(outcome.freshness.droppedStaleCount).toBe(2);
+      expect(outcome.droppedSources).toHaveLength(2);
+    }
+  });
+
   it("serves a repeated identical search from the cache without charging credits twice", async () => {
     const { fetchImpl, calls } = routedFetch(tavilyRoute([
       { title: "ChatGPT 最新モデル 公式発表", url: "https://openai.com/news/model", content: LONG_EXCERPT, score: 0.9, published_date: "2026-11-05T00:00:00.000Z" },
