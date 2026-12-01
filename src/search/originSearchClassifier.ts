@@ -98,6 +98,48 @@ return /(?:この|以下|次の|上記).{0,24}(?:文章|文|資料|内容|テキ
 }
 
 /**
+ * Supplied-value tax calculation (DR-P22, 2026-12-01): every value
+ * the calculation needs is inside the question — a yen amount and,
+ * for shape R, the tax rate itself — so the grounded path can only
+ * fetch unrelated sources and discard the arithmetic. The
+ * deterministic-calculation parser above owns the whole-question
+ * strict shapes; this predicate owns the compound phrasings that
+ * enumeration cannot keep up with (「200万円の商品に消費税10%を込めた
+ * 金額と、その内訳を表で教えて」 — a verb-form construction plus a
+ * second deliverable), which the policy signal below otherwise
+ * promotes on the bare word 消費税. Two shapes:
+ * - R (rate supplied): amount + percentage + tax context + a
+ *   calculation construction （込めた／込み／加えた／足した／掛けた／
+ *   引いた／内訳）.
+ * - N (rate not supplied): amount + 税込／税抜 + a breakdown
+ *   deliverable （内訳／表で／表に） — the rate is the standard one
+ *   the stable-fact layer owns, and the ask is the breakdown of a
+ *   supplied amount, not the rate itself.
+ * Vetoes keep genuinely institutional questions grounded: an
+ * explicit research request, a question asking FOR the rate, and
+ * a freshness demand on the rate itself never fire the predicate.
+ * A rate question (「消費税率は何%ですか」) supplies no amount and
+ * never fires it either. Exported so the response policy can pair
+ * the same exemption with its own promotion branches (the bare
+ * price branch promotes independently of this classifier).
+ */
+export function isOriginSuppliedValueCalculation(message: string): boolean {
+const text = (message ?? "").normalize("NFKC");
+if (/(?:検索|調査|リサーチ)(?:して|する|で|から)|調べて|出典を/.test(text)) return false;
+if (/(?:税率|利率|割合)(?:は|が|を)[^。\n]{0,8}(?:何|いくら|教え|知り|確認|調べ)/.test(text)) return false;
+if (/(?:最新|現在|直近)の?(?:税率|金利|レート|価格|料金)/.test(text)) return false;
+const suppliedAmount = /(?:\d[\d,]*\s*(?:万|億)?\s*円|[$€£]\s*\d[\d,]*)/.test(text);
+if (!suppliedAmount) return false;
+const suppliedRate = /\d+(?:\.\d+)?\s*(?:%|パーセント)/.test(text);
+const taxContext = /(?:消費税|税込|税抜)/.test(text);
+if (!taxContext) return false;
+const calcConstruction = /(?:込めた|込み|加えた|足した|掛けた|かけた|引いた|内訳)/.test(text);
+if (suppliedRate && calcConstruction) return true;
+const breakdownDeliverable = /(?:内訳|表で|表に)/.test(text);
+return /(?:税込|税抜)/.test(text) && breakdownDeliverable;
+}
+
+/**
 * Supplied numeric values for the calculation route: an amount or percentage
 * the user provided ("12,800円", "10%") or a multiplication of two numbers
 * ("500 × 3"). The message is normalized in a single linear pass first —
@@ -453,6 +495,12 @@ if (MARKET_SIGNAL.test(text) &&!hasConceptMarker) {
 return done("market", "market-signal", { instruments: extractOriginMarketInstruments(text) });
 }
 if (NEWS_SIGNAL.test(text) &&!hasConceptMarker) return done("news", "news-signal");
+// Supplied-value calculation guard (DR-P22): a tax calculation
+// whose values are all supplied in the question is not a policy
+// question, however it is phrased. Placed immediately before the
+// policy signal — the promotion it was falling into — so market /
+// news / weather shapes keep their own priority above it.
+if (isOriginSuppliedValueCalculation(text)) return done("no_search", "supplied-value-calculation");
 if (POLICY_SIGNAL.test(text) &&!hasConceptMarker) return done("policy", "policy-signal");
 if (isStablePricingConcept(text)) return done("stable", "pricing-concept");
 if (PRICE_SIGNAL.test(text) && PRODUCT_SIGNAL.test(text)) return done("price_spec", "price-with-product");
