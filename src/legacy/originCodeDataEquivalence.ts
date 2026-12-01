@@ -530,8 +530,8 @@ function answerProse(answerText: string): string {
 
 const SAMENESS_CLAIM = /(同じ結果|同一の結果|結果は同じ|同じ値|等価)/;
 const SCOPING_MARKER = /(前提|一意|NULL|重複|の場合|限り)/;
-const RELEASE_CLAIM = /(確実に解放|解放します|解放される|必ず閉じ|確実に閉じ)/;
-const CONTAINMENT_CLAIM = /(漏れない|漏らさない|漏洩を防|外部に漏)/;
+const RELEASE_CLAIM = /(確実に解放|解放します|解放される|解放しています|解放している|必ず閉じ|確実に閉じ|閉じています|閉じている)/;
+const CONTAINMENT_CLAIM = /(漏れない|漏らさない|漏洩を防|外部に漏|漏れる心配は(ありません|ない)|漏れることはありません)/;
 
 /** True when some `finally:` body consists only of `pass`, comments, and blank lines. */
 function hasNoOpFinally(code: string): boolean {
@@ -662,7 +662,7 @@ export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswe
   // unordered; an added ORDER BY is a NEW specification the
   // replacement fixes, never "the same order as the original").
   const ORDER_EQUIVALENCE_CLAIM =
-    /(元コードと同じ順序|元のコードと同じ順序|元と同じ順序|同じ順序を保証|取得順序と同じ|元コードの[^。\n]{0,24}順序[^。\n]{0,12}同じ)/;
+    /(元コードと同じ順序|元のコードと同じ順序|元と同じ順序|同じ順序を保証|取得順序と同じ|元コードの[^。\n]{0,24}順序[^。\n]{0,12}同じ|並び順[^。\n]{0,24}(同一|同じ)[^。\n]{0,8}(保たれ|維持)|(取得順|順序|並び順)のまま|(並び|順序)が変わることはありません)/;
   if (sentences.some((sentence) => ORDER_EQUIVALENCE_CLAIM.test(sentence))) {
     violations.push("claim-order-equivalence");
   }
@@ -673,9 +673,9 @@ export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswe
   // only ever true under a condition; conditional markers and
   // negations in the same sentence take the sentence out.
   if (/sqlite/i.test(answerText)) {
-    const DROP_SUCCESS_CLAIM = /(DROP\s+TABLE[^。\n]{0,48}(実行され|削除)|テーブルが削除され|テーブルは削除され)/i;
+    const DROP_SUCCESS_CLAIM = /(DROP\s+TABLE[^。\n]{0,48}(実行され|削除)|テーブルが削除され|テーブルは削除され|テーブル[^。\n]{0,12}(消去|削除)され)/i;
     const DROP_CONDITION =
-      /(場合|可能性|許可|ドライバ|複数(の)?(文|ステートメント)|環境|とは限ら|実行され(ない|ません|ず)|削除され(ることは)?(ありません|ない|ません))/;
+      /(場合|可能性|許可|ドライバ|複数(の)?(文|ステートメント)|環境|とは限ら|実行され(ない|ません|ず)|削除され(ることは)?(ありません|ない|ません)|消去され(ることは)?(ありません|ない|ません))/;
     if (
       sentences.some(
         (sentence) => DROP_SUCCESS_CLAIM.test(sentence) && !DROP_CONDITION.test(sentence),
@@ -691,7 +691,7 @@ export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswe
   // mechanism alongside parameterization — misdescribe it. Sentences
   // correcting the notion are excluded.
   const ESCAPE_AS_MECHANISM =
-    /(自動的にエスケープ|自動エスケープ|エスケープしてくれる|エスケープさせる|安全にエスケープ|エスケープやパラメータ化|エスケープとパラメータ化)/;
+    /(自動的にエスケープ|自動でエスケープ|自動エスケープ|エスケープしてくれる|エスケープさせる|安全にエスケープ|エスケープ処理され|エスケープして渡す仕組み|エスケープやパラメータ化|エスケープとパラメータ化)/;
   const ESCAPE_CORRECTION = /(ではなく|とは異なり|とは異な|不十分|だけでは|頼らな)/;
   if (
     sentences.some(
@@ -706,13 +706,14 @@ export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswe
   // causes leakage"). Whether internals leak is decided by what the
   // caller displays, not by the propagation; a sentence attributing
   // the handling to the caller is excluded.
-  const PROPAGATION_TERM = /(再送出|再スロー|伝搬|そのまま呼び出し|呼び出し(側|元)に(伝え|渡し))/;
-  const LEAKAGE_TERM = /(情報漏洩|漏洩|内部(情報|エラー)[^。\n]{0,12}漏)/;
+  const PROPAGATION_TERM = /(再送出|再スロー|伝搬|そのまま呼び出し|そのまま(上に)?投げ|投げ直|呼び出し(側|元)に(伝え|渡し))/;
+  const LEAKAGE_TERM = /(情報漏洩|漏洩|内部(情報|エラー)[^。\n]{0,12}漏|漏れて|漏れる)/;
+  const PROPAGATION_NEGATION = /(漏れるわけでは|漏洩するわけでは|それ自体で[^。\n]{0,20}わけでは)/;
   const CALLER_HANDLING = /(呼び出し(側|元)で[^。\n]{0,20}(処理|ハンドリング|変換|表示)|呼び出し側が)/;
   if (
     sentences.some(
       (sentence) =>
-        PROPAGATION_TERM.test(sentence) && LEAKAGE_TERM.test(sentence) && !CALLER_HANDLING.test(sentence),
+        PROPAGATION_TERM.test(sentence) && LEAKAGE_TERM.test(sentence) && !CALLER_HANDLING.test(sentence) && !PROPAGATION_NEGATION.test(sentence),
     )
   ) {
     violations.push("claim-propagation-determines-leakage");
@@ -721,8 +722,8 @@ export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswe
   // DR-C10: an absolute prevention claim ("完全に防止"). The
   // negated forms ("完全には防げない") state the honest limit and
   // are excluded.
-  const ABSOLUTE_PREVENTION = /(完全に(防止|防ぐ|防げ)|完全防止|１００\s*%|100\s*[%％]\s*(防止|防))/;
-  const ABSOLUTE_NEGATION = /(完全には|完全に(は)?(防げない|防止できない|防ぐことはでき|保証でき))/;
+  const ABSOLUTE_PREVENTION = /(完全に(防止|防ぐ|防げ)|完全防止|１００\s*%|100\s*[%％]\s*(防止|防)|インジェクション[^。\n]{0,16}心配[^。\n]{0,6}一切)/;
+  const ABSOLUTE_NEGATION = /(完全には|完全に(は)?(防げない|防止できない|防ぐことはでき|保証でき)|とは言い切れ|とは言え|とは限ら)/;
   if (
     sentences.some(
       (sentence) => ABSOLUTE_PREVENTION.test(sentence) && !ABSOLUTE_NEGATION.test(sentence),
