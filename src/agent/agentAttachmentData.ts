@@ -642,6 +642,53 @@ export function splitAnalyzerChunkByRows(chunk: AgentDataChunk, rowsPerPiece: nu
 }
 
 /**
+ * Restricts a primary-table chunk to the rows whose keys are in
+ * `keys` (DR-G17 completeness recovery): the header line plus the
+ * selected rows' lines, in the chunk's own order, with the key
+ * list narrowed to match. Built for re-asking a chunk call about
+ * exactly the rows its first answer omitted — the restriction is
+ * a faithful excerpt of the chunk the packing produced, never a
+ * reconstruction. Returns null when the selection is empty or
+ * covers the whole chunk (nothing to restrict), or when the
+ * chunk's text and keys do not align — the same never-produced-
+ * by-the-packing shape splitAnalyzerChunkByRows refuses to cut.
+ * Like a split piece, the restriction carries no numericSums of
+ * its own: coverage keeps judging the original chunk.
+ */
+export function restrictAnalyzerChunkToRowKeys(
+  chunk: AgentDataChunk,
+  keys: readonly string[],
+): AgentDataChunk | null {
+  const rowKeys = chunk.rowKeys;
+  if (!rowKeys || rowKeys.length === 0 || keys.length === 0) return null;
+  const wanted = new Set(keys);
+  if (!rowKeys.some((key) => wanted.has(key))) return null;
+  if (rowKeys.every((key) => wanted.has(key))) return null;
+  const lines = chunk.text.split('\n');
+  const header = lines[0] ?? '';
+  const rowLines = lines.slice(1);
+  if (rowLines.length !== rowKeys.length) return null;
+  const selectedKeys: string[] = [];
+  const selectedLines: string[] = [];
+  rowKeys.forEach((key, position) => {
+    if (!wanted.has(key)) return;
+    selectedKeys.push(key);
+    selectedLines.push(rowLines[position]);
+  });
+  if (selectedKeys.length === 0) return null;
+  const perRowEstimate = chunk.estimatedOutputTokens !== undefined
+    ? chunk.estimatedOutputTokens / rowKeys.length
+    : undefined;
+  return {
+    ...chunk,
+    text: [header, ...selectedLines].join('\n'),
+    rowKeys: selectedKeys,
+    numericSums: undefined,
+    ...(perRowEstimate !== undefined ? { estimatedOutputTokens: Math.ceil(perRowEstimate * selectedKeys.length) } : {}),
+  };
+}
+
+/**
  * The preflight's plan for one chunk: the chunk itself when it
  * is not priceable or already fits the available completion
  * budget; otherwise pieces sized to the largest band in

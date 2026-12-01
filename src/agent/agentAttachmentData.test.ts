@@ -10,6 +10,7 @@ import {
   findMissingAgentDataRequiredColumns,
   planAnalyzerChunkPieces,
   renderAgentDataRowsCsv,
+  restrictAnalyzerChunkToRowKeys,
   splitAnalyzerChunkByRows,
   verifyAgentDataChunkCoverage,
   verifyAgentDataCoverage,
@@ -794,6 +795,47 @@ describe('budget preflight (adjudication 2026-11-29)', () => {
     };
     expect(splitAnalyzerChunkByRows(misaligned, 1)).toEqual([misaligned]);
     expect(planAnalyzerChunkPieces(misaligned, 4_800)).toEqual([misaligned]);
+  });
+});
+
+describe('completeness recovery restriction (DR-G17)', () => {
+  const chunk: AgentDataChunk = {
+    index: 1,
+    fileName: 'events.tsv',
+    text: ['Event_ID\tAmount', 'OR001\t100', 'OR002\t200', 'OR003\t300', 'OR004\t400'].join('\n'),
+    rowKeys: ['OR001', 'OR002', 'OR003', 'OR004'],
+    numericSums: { Amount: 1000 },
+    estimatedOutputTokens: 400,
+  };
+
+  it('restricts a chunk to the named rows, header first, keys and lines aligned, order preserved', () => {
+    const restricted = restrictAnalyzerChunkToRowKeys(chunk, ['OR003', 'OR002']);
+    expect(restricted?.rowKeys).toEqual(['OR002', 'OR003']);
+    expect(restricted?.text.split('\n')).toEqual(['Event_ID\tAmount', 'OR002\t200', 'OR003\t300']);
+    expect(restricted?.index).toBe(1);
+    expect(restricted?.fileName).toBe('events.tsv');
+    // A restriction carries no numericSums of its own: coverage
+    // keeps judging the original chunk.
+    expect(restricted?.numericSums).toBeUndefined();
+    // The packing estimate scales with the selected rows.
+    expect(restricted?.estimatedOutputTokens).toBe(200);
+  });
+
+  it('returns null when there is nothing to restrict', () => {
+    expect(restrictAnalyzerChunkToRowKeys(chunk, [])).toBeNull();
+    expect(restrictAnalyzerChunkToRowKeys(chunk, ['OR999'])).toBeNull();
+    expect(restrictAnalyzerChunkToRowKeys(chunk, ['OR001', 'OR002', 'OR003', 'OR004'])).toBeNull();
+    expect(restrictAnalyzerChunkToRowKeys({ index: 0, fileName: 'a.txt', text: 'prose' }, ['x'])).toBeNull();
+  });
+
+  it('returns null when the chunk text and keys do not align', () => {
+    const misaligned: AgentDataChunk = {
+      index: 0,
+      fileName: 'events.tsv',
+      text: 'Event_ID\tAmount\nOR001\t100',
+      rowKeys: ['OR001', 'OR002'],
+    };
+    expect(restrictAnalyzerChunkToRowKeys(misaligned, ['OR002'])).toBeNull();
   });
 });
 
