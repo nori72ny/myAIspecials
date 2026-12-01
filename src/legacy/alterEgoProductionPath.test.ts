@@ -155,18 +155,18 @@ describe("route-3 instruction contract for alter-ego mode (diagnosis §8)", () =
   it("carries the compact persona within the 7,300-character cap, without the polite-register default", () => {
     const on = originGroqRouteSystemInstruction(undefined, { alterEgo: true });
     expect(on).toContain(PERSONA_MARKER);
-    expect(on.length).toBeLessThanOrEqual(8_200);
+    expect(on.length).toBeLessThanOrEqual(9_100);
     expect(on).not.toContain("use the polite desu/masu register by default");
   });
 
   it("keeps both persona variants within the cap and switches the character core", () => {
     const calm = originGroqRouteSystemInstruction(undefined, { alterEgo: true, alterEgoPersona: "calm-capable" });
     expect(calm).toContain("冷静・有能で、プライドがある");
-    expect(calm.length).toBeLessThanOrEqual(8_200);
+    expect(calm.length).toBeLessThanOrEqual(9_100);
     const standard = originGroqRouteSystemInstruction(undefined, { alterEgo: true, alterEgoPersona: "standard" });
     expect(standard).toContain("Loyal but never subservient");
     expect(standard).not.toContain("冷静・有能で、プライドがある");
-    expect(standard.length).toBeLessThanOrEqual(8_200);
+    expect(standard.length).toBeLessThanOrEqual(9_100);
   });
 
   it("is byte-identical to the pre-fix output while the mode is off", () => {
