@@ -481,6 +481,47 @@ describe("statistics remeasure fixes (diagnosis 2026-11-26, measures 1-1 / 1-2)"
     expect(compacted).not.toContain("1. 19");
   });
 
+  it("keeps the lead's defining sentence in the packet under coverage-first compaction (DR-P26 事象2)", () => {
+    // The production shape (f13acc6c): the composed biography
+    // excerpt opens with the article lead — whose second sentence
+    // names the representative works and carries no digit, so the
+    // coverage-first score never selected it — followed by a long
+    // chronology of digit-bearing early-life sentences that filled
+    // the whole 600-char cap. The career answer reached the reader
+    // with birth, family and teaching posts and not one work title.
+    const lead =
+      "夏目 漱石（なつめ そうせき、1867年2月9日 - 1916年12月9日）は、日本の小説家・評論家・英文学者。" +
+      "本名は夏目金之助で、代表作に『吾輩は猫である』『坊っちゃん』『こころ』などがある。";
+    const chronology = [
+      "1868年に塩原昌之助の養子となり、名主の家で幼少期を過ごした。",
+      "1878年に東京府立第一中学校へ入学し、正則科で学んだ。",
+      "1884年に大学予備門へ進学し、英語と漢学を修めた。",
+      "1889年に第一高等学校へ入学し、正岡子規と交友を深めた。",
+      "1890年に夏目漱石と改名した記録が戸籍に残っている。",
+      "1893年に東京帝国大学を卒業し、大学院へ進んだ。",
+      "1895年に愛媛県尋常中学校の教師となり、松山へ赴任した。",
+      "1896年に熊本県第五高等学校の教授となり、熊本で教えた。",
+      "1900年に文部省から英国留学を命じられ、ロンドンへ渡った。",
+      "1901年にロンドンで下宿生活を送り、研究に専念した。",
+      "1903年に帰国し、第一高等学校と東京帝国大学の講師となった。",
+      "1904年に明治大学の講師も務め、英文学を講じた。",
+      "1906年に池辺三山の訪問を受け、文壇の交友が広がった。",
+      "1908年に本郷へ転居し、漱石山房と呼ばれる家に住んだ。",
+      "1910年に修善寺で療養し、大吐血して生死の境をさまよった。",
+      "1911年に各地へ講演旅行を行い、多くの聴衆を集めた。",
+      "1912年に早稲田へ転居し、則天去私を唱えるようになった。",
+      "1914年に胃潰瘍を患い、静養を余儀なくされた。",
+      "1915年に京都へ旅行し、旧友と再会した。",
+      "1916年に自宅で執筆を続け、門下生に囲まれて過ごした。",
+    ].join("");
+    const compacted = compactExcerpt(lead + chronology);
+    expect(compacted.length).toBeLessThanOrEqual(600);
+    expect(compacted).toContain("『吾輩は猫である』");
+    expect(compacted).toContain("代表作に");
+    // Coverage-first still applies past the lead floor.
+    expect(compacted).toContain("1868年");
+  });
+
   it("judges an answer-side 19 unsupported against evidence that only holds 1.19 (measure 1-2)", () => {
     const truncated = "有効求人倍率は19倍でした。[S1](https://www.mhlw.go.jp/stf/newpage_20261030.html) [S2](https://example.net/employment-commentary)";
     expect(validateGroundedResearchSynthesis(truncated, mhlwSources)).toEqual(

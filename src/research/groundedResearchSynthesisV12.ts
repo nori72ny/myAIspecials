@@ -128,6 +128,24 @@ export function splitGroundedResearchSentences(value: string): string[] {
   return splitRecoverySentences(value);
 }
 
+/**
+ * The lead floor (DR-P26 事象2, 2026-12-01): how much of an excerpt's
+ * opening is guaranteed a place in the packet before coverage-first
+ * selection spends the cap. An encyclopedia excerpt opens with the
+ * source's own summary — for a person, the lead is where the
+ * defining facts live (a novelist's representative works are named
+ * in the lead's second sentence, not in the chronology). The
+ * coverage-first score counts digits, so a biography's early-life
+ * sentences (years, ages, salaries) filled the whole cap and the
+ * lead's defining sentence never reached the synthesis: the
+ * production career answer for 夏目漱石 carried birth, family and
+ * teaching posts and not one work title (f13acc6c). The floor is
+ * bounded both ways — at least the opening sentence, never more
+ * than half the cap — so a statistical excerpt, whose opening is
+ * usually the value sentence itself, is unchanged in shape.
+ */
+const COMPACT_EXCERPT_LEAD_FLOOR_CHARS = 180;
+
 export function compactExcerpt(
   value: string,
   capChars: number = GROUNDED_RESEARCH_SYNTHESIS_EXCERPT_CHARS,
@@ -141,11 +159,12 @@ export function compactExcerpt(
   // No answer-bearing sentence to protect: the head of the excerpt is
   // the context that matters, exactly as a plain truncation kept it.
   if (scored.length === 0) return normalized.slice(0, capChars);
-  // Coverage-first selection within the same cap: answer-bearing
-  // sentences first (highest score, earliest first), then the remaining
-  // context in original order while budget remains. Chosen sentences
-  // are reassembled in their original order, so the excerpt still reads
-  // as the source wrote it; sentences are kept whole or not at all.
+  // Coverage-first selection within the same cap: the lead floor
+  // first (see above), then answer-bearing sentences (highest
+  // score, earliest first), then the remaining context in original
+  // order while budget remains. Chosen sentences are reassembled in
+  // their original order, so the excerpt still reads as the source
+  // wrote it; sentences are kept whole or not at all.
   const chosen = new Set<number>();
   let usedChars = 0;
   const tryAdd = (entry: { sentence: string; index: number }): void => {
@@ -155,6 +174,15 @@ export function compactExcerpt(
     chosen.add(entry.index);
     usedChars += cost;
   };
+  const leadBudget = Math.min(
+    COMPACT_EXCERPT_LEAD_FLOOR_CHARS,
+    Math.floor(capChars / 2),
+  );
+  for (const [index, sentence] of sentences.entries()) {
+    if (chosen.size > 0 && usedChars >= leadBudget) break;
+    if (sentence.length + (chosen.size > 0 ? 1 : 0) > Math.floor(capChars / 2)) break;
+    tryAdd({ sentence, index });
+  }
   [...scored]
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .forEach(tryAdd);

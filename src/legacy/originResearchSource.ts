@@ -548,6 +548,30 @@ function sourceMatchesIntent(source: OriginResearchSource, intent: ResearchInten
 
   const haystack = `${source.title} ${source.excerpt} ${source.url} ${host}`.normalize("NFKC").toLowerCase();
   const compactLatinHaystack = haystack.replace(/[^a-z0-9]/g, "");
+
+  // DR-P26 (DR-P08 family, 事象1): the entity's own article — the
+  // source whose title IS the parsed subject — is relevant on the
+  // subject term alone. The two-match rule below scales with the
+  // question's verbosity, and instructional clauses (「重要な出来事を
+  // 簡潔に」「出典が必要な部分は明記してください」) add non-topical
+  // terms （重要/簡潔/部分/明記…) that the subject's article snippet
+  // never contains: the raw-sentence search returned zero pages
+  // for the long phrasing, the subject retry DID fetch the article,
+  // and this screen then discarded it for matching only its own
+  // name — a gate-confirmed biography abstained as provider-error
+  // (production f13acc6c, reproduced by the coordinator with the
+  // audit phrasing). The exact-title condition keeps the rescue
+  // scoped to the entity's own article, the same identification
+  // the selection-priority rule (measure 2) already trusts.
+  const entity = entityAttributeSubject(intent);
+  if (
+    entity
+    && normalizedSourceTitle(source.title) === entity.subject
+    && termMatchesResearchHaystack(entity.subject, haystack, compactLatinHaystack)
+  ) {
+    return true;
+  }
+
   const matched = requiredTerms.filter((term) =>
     termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
   ).length;
@@ -846,9 +870,13 @@ export async function researchCurrentInformation(query: string, now = new Date()
       const bareUrl = `${origin}/w/rest.php/v1/page/${encodeURIComponent(key)}/bare`;
       try {
         const metadata = JSON.parse(await secureFetch(bareUrl)) as WikipediaPageResponse;
-        const url = typeof metadata.html_url === "string" && metadata.html_url.startsWith(origin)
-          ? metadata.html_url
-          : `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
+        // DR-P27: the citation URL is always the canonical reading
+        // URL. The metadata's html_url is the REST representation
+        // URL (/w/rest.php/v1/page/<key>/html) — a fetch address,
+        // not the page a reader should be sent to — and adopting it
+        // exposed the API path in every citation (production
+        // f13acc6c). The constructed /wiki/<key> names the same page.
+        const url = `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
         const excerpt = cleanExcerpt(page.excerpt) || cleanExcerpt(page.description);
         if (!excerpt) continue;
         found.push({ title, url, excerpt, revisionTimestamp: metadata.latest?.timestamp, sourceType: "encyclopedia", sourceAuthority: "secondary-reference", domain: new URL(url).hostname, rank: found.length + 1, evidenceLevel: "snippet", retrievedAt, freshness: freshnessOf(metadata.latest?.timestamp, retrievedAt) });
