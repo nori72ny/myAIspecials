@@ -15,6 +15,7 @@ import {
   applyOriginGeneralNumericConsistencyGate,
   logOriginBusinessPlanningAuditShadow,
   logOriginGeneralNumericConsistencyShadow,
+  logOriginProseQuantitativeClaimsShadow,
   originGeneralNumericGateMayArm,
   resolveOriginBusinessPlanningAuditMode,
   type OriginBusinessPlanningAuditGateOutcome,
@@ -862,6 +863,14 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             gatedText = generalNumericGate.answerText;
             flushBuffered = false;
           }
+          // Prose quantitative claims (DR-P25, shadow): records
+          // unsourced multiplier / percentage-change assertions in
+          // the gated text. Log-only; never alters the text.
+          logOriginProseQuantitativeClaimsShadow({
+            requestId,
+            requestText: lastUserMessage,
+            answerText: gatedText,
+          });
         }
         if (publicationGateArmed) {
           // Stage-2 enforcement runs on the exact text that would be

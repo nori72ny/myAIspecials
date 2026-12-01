@@ -2227,3 +2227,190 @@ export function originGeneralNumericGateMayArm(requestText: string): boolean {
   if (yenTokensIn(normalized.replace(/\n/g, " ")).length !== 1) return false;
   return /%|消費税|税込|税抜|計算/.test(normalized);
 }
+
+// ---------------------------------------------------------------------------
+// Prose quantitative claims (DR-P25, 2026-12-01): quantitative
+// assertions about the world — a multiplier, a percentage change —
+// stated in an answer's prose with nothing behind them. The
+// production shape (f13acc6c): a sales-advice answer asserted
+// 「既存顧客は新規獲得コストが約3倍高い」 — subject and predicate
+// inverted against the folklore it half-remembered, the figure
+// unsourced, on the direct path with an empty evidence set. The
+// numeric audits above anchor on the request's own figures and on
+// tables; a free-floating ratio in prose has no anchor and passed
+// every layer. This checker is detection-only (shadow): it records
+// the class so its size can be measured before any enforcement is
+// considered. A claim is NOT flagged when the sentence itself
+// carries its backing or its framing: a citation marker or a named
+// attribution （〜によると／〜の調査では), a hearsay hedge
+// （と言われている／という説がある — attributed folklore is not an
+// assertion), an explicit assumption label （仮定／前提／想定 — the
+// planning discipline's own marker), a conditional/scenario frame
+// （仮に／もし／場合), or a restatement of a figure the request
+// itself supplied. Tables and code fences are other checkers'
+// territory and are skipped.
+// ---------------------------------------------------------------------------
+
+export type OriginProseQuantitativeClaimKind = "multiplier" | "percent-change";
+
+export interface OriginProseQuantitativeClaimViolation {
+  code: "UNSOURCED_QUANTITATIVE_CLAIM";
+  detail: {
+    kind: OriginProseQuantitativeClaimKind;
+    value: number;
+    /** The offending sentence, for offline measurement only — the
+     * shadow log line never carries answer text. */
+    sentence: string;
+  };
+}
+
+export interface OriginProseQuantitativeClaimsResult {
+  violations: readonly OriginProseQuantitativeClaimViolation[];
+}
+
+const PROSE_MULTIPLIER_PATTERN = /(\d+(?:\.\d+)?)\s*倍/g;
+const PROSE_PERCENT_CHANGE_PATTERN =
+  /(\d+(?:\.\d+)?)\s*(?:%|％|パーセント)\s*(?:ポイント)?\s*(?:の)?\s*(?:増加|減少|上昇|低下|改善|悪化|向上|増|減)/g;
+const PROSE_CLAIM_BACKING_PATTERN =
+  /\[\s*S?\d+\s*\]|https?:\/\/|出典|によると|の調査|のデータ|の統計|の発表/;
+const PROSE_CLAIM_HEDGE_PATTERN = /と言われ|とされる|という説|俗説|通説/;
+const PROSE_CLAIM_ASSUMPTION_PATTERN = /仮定|前提として|想定では|想定する|シナリオ/;
+const PROSE_CLAIM_CONDITIONAL_PATTERN = /仮に|もし|の場合|ならば/;
+
+function proseClaimSentences(answerText: string): string[] {
+  const sentences: string[] = [];
+  let inFence = false;
+  for (const rawLine of answerText.split("\n")) {
+    const line = rawLine.trim();
+    if (line.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (line.startsWith("|")) continue;
+    const stripped = line.replace(/^[-*・]\s*/, "").replace(/\*\*/g, "");
+    if (!stripped) continue;
+    for (const part of stripped.split(/(?<=[。！？])/)) {
+      const sentence = part.trim();
+      if (!sentence) continue;
+      // A citation marker that rides immediately after the sentence
+      // terminator ("…でした。[S1](url)") backs the sentence it
+      // follows; keep it attached instead of splitting it away.
+      if (/^\[\s*S?\d+\s*\]\(/.test(sentence) && sentences.length > 0) {
+        sentences[sentences.length - 1] += sentence;
+        continue;
+      }
+      sentences.push(sentence);
+    }
+  }
+  return sentences;
+}
+
+function requestQuantitativeValues(requestText: string): {
+  multipliers: Set<number>;
+  percents: Set<number>;
+  numbers: Set<number>;
+} {
+  const normalized = normalizeAuditText(requestText);
+  const multipliers = new Set<number>();
+  const percents = new Set<number>();
+  const numbers = new Set<number>();
+  for (const match of normalized.matchAll(PROSE_MULTIPLIER_PATTERN)) {
+    multipliers.add(Number(match[1]));
+  }
+  PROSE_MULTIPLIER_PATTERN.lastIndex = 0;
+  for (const match of normalized.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|％|パーセント)/g)) {
+    percents.add(Number(match[1]));
+  }
+  for (const match of normalized.matchAll(/\d+(?:\.\d+)?/g)) {
+    numbers.add(Number(match[0]));
+  }
+  return { multipliers, percents, numbers };
+}
+
+/**
+ * A multiplier stated as arithmetic on a figure the request itself
+ * supplied — 「100円の3倍で300円」 — is a derivation, not a claim
+ * about the world. The production assertion （コストが約3倍高い)
+ * carries no numeric base and is untouched by this exemption.
+ */
+function multiplierIsDerived(sentence: string, matchIndex: number, requestNumbers: Set<number>): boolean {
+  const prefix = sentence.slice(0, matchIndex);
+  const base = prefix.match(/(\d+(?:\.\d+)?)\s*(?:円|個|人|件|台|本|枚|倍)?\s*の\s*$/);
+  return base !== null && requestNumbers.has(Number(base[1]));
+}
+
+export function checkOriginProseQuantitativeClaims(input: {
+  requestText: string;
+  answerText: string;
+}): OriginProseQuantitativeClaimsResult {
+  const violations: OriginProseQuantitativeClaimViolation[] = [];
+  const answer = normalizeAuditText(input.answerText);
+  const requestValues = requestQuantitativeValues(input.requestText);
+  for (const sentence of proseClaimSentences(answer)) {
+    if (PROSE_CLAIM_BACKING_PATTERN.test(sentence)) continue;
+    if (PROSE_CLAIM_HEDGE_PATTERN.test(sentence)) continue;
+    if (PROSE_CLAIM_ASSUMPTION_PATTERN.test(sentence)) continue;
+    if (PROSE_CLAIM_CONDITIONAL_PATTERN.test(sentence)) continue;
+    if (/[？?]$/.test(sentence)) continue;
+    for (const match of sentence.matchAll(PROSE_MULTIPLIER_PATTERN)) {
+      const value = Number(match[1]);
+      if (requestValues.multipliers.has(value)) continue;
+      if (multiplierIsDerived(sentence, match.index ?? 0, requestValues.numbers)) continue;
+      violations.push({
+        code: "UNSOURCED_QUANTITATIVE_CLAIM",
+        detail: { kind: "multiplier", value, sentence },
+      });
+    }
+    PROSE_MULTIPLIER_PATTERN.lastIndex = 0;
+    for (const match of sentence.matchAll(PROSE_PERCENT_CHANGE_PATTERN)) {
+      const value = Number(match[1]);
+      if (requestValues.percents.has(value)) continue;
+      violations.push({
+        code: "UNSOURCED_QUANTITATIVE_CLAIM",
+        detail: { kind: "percent-change", value, sentence },
+      });
+    }
+    PROSE_PERCENT_CHANGE_PATTERN.lastIndex = 0;
+  }
+  return { violations };
+}
+
+/**
+ * Shadow hook for the chat routers (DR-P25): records unsourced
+ * quantitative claims in a finished answer. Log-only, isolated in a
+ * try/catch, and the log fields carry codes, kinds and values only —
+ * never answer text. Only firings are logged.
+ */
+export function logOriginProseQuantitativeClaimsShadow(input: {
+  requestId: string;
+  requestText: string;
+  answerText: string;
+  logger?: (message: string, fields: Record<string, unknown>) => void;
+}): OriginProseQuantitativeClaimsResult | null {
+  const logger = input.logger ?? ((message, fields) => console.info(message, fields));
+  try {
+    const result = checkOriginProseQuantitativeClaims({
+      requestText: input.requestText,
+      answerText: input.answerText,
+    });
+    if (result.violations.length > 0) {
+      logger("[origin-chat] prose quantitative claims (shadow)", {
+        requestId: input.requestId,
+        violationCount: result.violations.length,
+        violationCodes: ["UNSOURCED_QUANTITATIVE_CLAIM"],
+        claims: result.violations.map((violation) => ({
+          kind: violation.detail.kind,
+          value: violation.detail.value,
+        })),
+      });
+    }
+    return result;
+  } catch (error) {
+    logger("[origin-chat] prose quantitative claims (shadow) failed", {
+      requestId: input.requestId,
+      auditError: error instanceof Error ? error.name : "UnknownError",
+    });
+    return null;
+  }
+}
