@@ -8,7 +8,11 @@ import {
   type RecoveryValueSourceInput,
 } from "./groundedResearchValueExtraction.js";
 import { ORIGIN_OFFICIAL_SOURCE_TOPICS } from "../search/originOfficialSourceRouting.js";
-import { originSourcePeriodAnnotation } from "../search/originOfficialEdition.js";
+import {
+  originSourcePeriodAnnotation,
+  parseOriginOfficialEdition,
+  type OriginOfficialEdition,
+} from "../search/originOfficialEdition.js";
 
 /**
  * Recovery build Stage 1, PR-4: the template direct-answer fallback
@@ -129,6 +133,37 @@ import { originSourcePeriodAnnotation } from "../search/originOfficialEdition.js
  * currency provable only by its edition).
  */
 
+/**
+ * DR-P24 binding discipline (2026-12-01, production f13acc6c):
+ * the audit battery's statistics question ("今月の有効求人倍率と
+ * 完全失業率を教えて") landed on this template after the synthesis
+ * timed out, and the landing stated ONE value (2.4%, the
+ * unemployment rate) bound to a source page's date (2026-12-01),
+ * with neither the indicator it belonged to nor the reference
+ * period it described (令和8年10月分) — while the pool DID hold
+ * the current official releases. The value was right; its binding
+ * was absent. Four rules now govern firing and stating:
+ *
+ *  1. A question asking for two or more indicators never fires
+ *     the single-value template (reason
+ *     "multi-indicator-question"): the template has one slot and
+ *     no way to name which indicator it filled, so a partial
+ *     value presented as the whole answer is worse than the
+ *     ordinary fallback. Detection is deterministic: the
+ *     question's conjunction segments are counted when they carry
+ *     an indicator term.
+ *  2. When a confirming source states an edition, the opening
+ *     sentence binds the value to that reference period
+ *     （令和8年10月分の公表値では…), not to a page date.
+ *  3. (Reconstruction side) quoted excerpts are limited to the
+ *     target period — see groundedResearchReconstruction.ts.
+ *  4. For the statistical scalar types, a winner whose period
+ *     cannot be identified at all — no edition on any of its
+ *     candidates, no date stated in a value's own sentence, only
+ *     a page's publication/revision date — is not stated
+ *     (reason "value-period-unidentified"). A page date is a
+ *     property of the page, not of the statistic.
+ */
 export type RecoveryTemplateFallbackMode = "off" | "shadow" | "enforce";
 
 /**
@@ -223,10 +258,12 @@ export interface RecoveryTemplateFallbackResult {
   reason?:
     | "mode-off"
     | "type-not-templated"
+    | "multi-indicator-question"
     | "no-candidates"
     | "not-confirmed"
     | "contested-without-freshness-winner"
     | "no-official-support"
+    | "value-period-unidentified"
     | "value-undated"
     | "value-future-dated"
     | "value-stale";
@@ -243,6 +280,14 @@ export interface RecoveryTemplateFallbackResult {
   domains: string[];
   /** ISO date (YYYY-MM-DD) of the value's newest publication point. */
   asOf?: string;
+  /**
+   * The reference period the stated value is bound to in the
+   * opening sentence (DR-P24 measure 2), when a confirming source
+   * states an edition — e.g. 令和8年10月分. The as-of date above
+   * remains the freshness record; it no longer poses as the
+   * statistic's point in time when the period itself is known.
+   */
+  periodLabel?: string;
   /** The sources that state the winning value (the only ones listed). */
   confirmingSources: RecoveryTemplateConfirmingSource[];
 }
@@ -394,10 +439,45 @@ function domainOfSource(source: RecoveryValueSourceInput): string {
   }
 }
 
+const EN_MONTH_NAMES_SHORT = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** The edition's label in the answer's language, for the opening sentence. */
+function periodLabelOf(edition: OriginOfficialEdition, language: "ja" | "en"): string {
+  if (language === "en") {
+    return edition.quarter !== undefined
+      ? `Q${edition.quarter} ${edition.year}`
+      : `${EN_MONTH_NAMES_SHORT[edition.month - 1]} ${edition.year}`;
+  }
+  return edition.label;
+}
+
+const RECOVERY_INDICATOR_TERM =
+  /(?:率|倍率|指数|金利|価格|値段|料金|人口|人数|世帯数|件数|割合|総額|賃金|物価)/;
+
+/**
+ * How many distinct indicators the question asks for (DR-P24
+ * measure 1): the conjunction segments of the question (split on
+ * と／、／・／および／並びに／それに) that carry an indicator term.
+ * A segment without a term (a region, a time word, a second
+ * deliverable like 発売日) is not an indicator slot, so
+ * 「東京都と大阪府の失業率」 and 「価格と発売日」 count one each,
+ * while 「有効求人倍率と完全失業率」 counts two. Japanese only —
+ * the measured defect class is Japanese statistics questions.
+ */
+export function countRequestedIndicatorSlots(question: string): number {
+  const segments = (question ?? "").normalize("NFKC").split(/(?:と|、|・|および|並びに|それに)/);
+  return segments.filter((segment) => RECOVERY_INDICATOR_TERM.test(segment)).length;
+}
+
 function buildTemplateText(input: {
   language: "ja" | "en";
   topic: string;
   asOfIso: string;
+  /** The reference period label (DR-P24 measure 2), when known. */
+  periodLabel?: string;
   value: string;
   domains: readonly string[];
   confirmingSources: readonly RecoveryTemplateConfirmingSource[];
@@ -411,7 +491,13 @@ function buildTemplateText(input: {
     return source.url ? `${headed}\n  ${source.url}` : headed;
   });
   if (input.language === "en") {
+    if (input.periodLabel) {
+      return `For ${input.topic}, the published value for ${input.periodLabel} is ${input.value} (sources: ${input.domains.join(", ")}). Please check the official announcement for the definitive information.\n\n## Sources\n${lines.join("\n")}`;
+    }
     return `For ${input.topic}, the information published as of ${input.asOfIso} gives ${input.value} (sources: ${input.domains.join(", ")}). Please check the official announcement for the definitive information.\n\n## Sources\n${lines.join("\n")}`;
+  }
+  if (input.periodLabel) {
+    return `${input.topic}について、${input.periodLabel}の公表値では${input.value}です（出典：${input.domains.join("、")}）。確定の情報は公式の発表でご確認ください。\n\n## 出典\n${lines.join("\n")}`;
   }
   return `${input.topic}について、${japaneseDateLabel(input.asOfIso)}の公表情報では${input.value}です（出典：${input.domains.join("、")}）。確定の情報は公式の発表でご確認ください。\n\n## 出典\n${lines.join("\n")}`;
 }
@@ -443,6 +529,14 @@ export function tryRecoveryTemplateFallback(
   if (mode === "off") return { ...base, reason: "mode-off" };
   if (!RECOVERY_TEMPLATE_TYPES.has(type)) {
     return { ...base, reason: "type-not-templated" };
+  }
+  // DR-P24 measure 1: a multi-indicator question never fires the
+  // single-value template — the stated value would silently stand
+  // for every indicator asked, unnamed. The question falls back
+  // to the ordinary path (synthesis, or the reconstruction's
+  // verbatim sentences, which carry their own bindings).
+  if (countRequestedIndicatorSlots(input.question) >= 2) {
+    return { ...base, reason: "multi-indicator-question" };
   }
   const sources = input.sources ?? input.candidates ?? [];
   const nowMs = input.nowMs ?? Date.now();
@@ -565,6 +659,26 @@ export function tryRecoveryTemplateFallback(
     return { ...base, reason: "no-official-support", voteStatus: vote.status };
   }
 
+  // DR-P24 measure 4: for the statistical scalar types, a winner
+  // whose period cannot be identified is not stated. Identified
+  // means the value carries its own temporal anchor — an edition
+  // read from its statements, or a date stated in a value's own
+  // sentence. A source page's publication / revision date alone
+  // (the production shape: an index page dated the day of the
+  // ask) is a property of the page, not of the statistic, and
+  // does not identify the period the value describes.
+  if (RECOVERY_TEMPLATE_OFFICIAL_SUPPORT_TYPES.has(type)) {
+    const winnerCandidates = candidates.filter(
+      (candidate) => groupKey(candidate.normalizedValue, candidate.unit) === winnerKey,
+    );
+    const periodIdentified = winnerCandidates.some(
+      (candidate) => candidate.editionSortKey !== undefined || candidate.statedDate !== undefined,
+    );
+    if (!periodIdentified) {
+      return { ...base, reason: "value-period-unidentified", voteStatus: vote.status };
+    }
+  }
+
   // Freshness window (design): the value's newest publication point
   // must exist and lie within 365 days before now — the template
   // states the value as the latest published one, which an undated
@@ -621,10 +735,22 @@ export function tryRecoveryTemplateFallback(
       };
     });
 
+  // DR-P24 measure 2: when a confirming source states an edition,
+  // the opening sentence binds the value to that reference period.
+  // The newest edition among the confirming sources is the
+  // value's period (the winner's group already excludes strictly
+  // older editions from eligibility).
+  const periodEdition = confirmingSources
+    .map((source) => parseOriginOfficialEdition(source.title))
+    .filter((edition): edition is OriginOfficialEdition => edition !== null)
+    .sort((a, b) => b.sortKey - a.sortKey)[0];
+  const periodLabel = periodEdition ? periodLabelOf(periodEdition, language) : undefined;
+
   const text = buildTemplateText({
     language,
     topic: templateTopic(input.question, language),
     asOfIso: asOf,
+    ...(periodLabel ? { periodLabel } : {}),
     value: winnerGroup.displayValue,
     domains: winnerGroup.domains,
     confirmingSources,
@@ -642,6 +768,7 @@ export function tryRecoveryTemplateFallback(
     ...(winnerGroup.unit ? { unit: winnerGroup.unit } : {}),
     domains: winnerGroup.domains,
     asOf,
+    ...(periodLabel ? { periodLabel } : {}),
     confirmingSources,
   };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RecoveryValueSourceInput } from "./groundedResearchValueExtraction.js";
 import {
+  countRequestedIndicatorSlots,
   resolveRecoveryTemplateFallbackMode,
   tryRecoveryTemplateFallback,
 } from "./groundedResearchTemplateFallback.js";
@@ -250,16 +251,22 @@ describe("tryRecoveryTemplateFallback", () => {
 
   it("prefers the source publication date over the sentence's stated date for the window", () => {
     const question = "日本の総人口の最新の推計値と、その基準日を教えてください。";
+    // DR-P24 measure 4: the titles carry the release's edition
+    // （令和8年11月1日現在 — the form the Statistics Bureau itself
+    // uses), which identifies the value's period; the window
+    // behaviour under test (publication date preferred) is
+    // unchanged. A pool whose only dating is the pages' revision
+    // timestamps no longer fires — see the DR-P24 describe below.
     const sources: RecoveryValueSourceInput[] = [
       {
-        title: "人口推計",
+        title: "人口推計（令和8年11月1日現在）",
         url: "https://stat.go.jp/a",
         excerpt: "総人口は1億2269万人でした。",
         domain: "stat.go.jp",
         revisionTimestamp: "2026-11-10T00:00:00.000Z",
       },
       {
-        title: "人口推計の報道",
+        title: "人口推計の報道（令和8年11月1日現在）",
         url: "https://news.example/b",
         excerpt: "日本の総人口は1億2269万人と報じられました。",
         domain: "news.example",
@@ -372,5 +379,104 @@ describe("official-support guard (F_GROUP_SOURCE_FIX_DESIGN §4)", () => {
     expect(result.fired).toBe(false);
     expect(result.reason).toBe("no-official-support");
     expect(result.text).toBeUndefined();
+  });
+});
+
+describe("DR-P24 binding discipline (2026-12-01)", () => {
+  it("counts indicator slots by conjunction segment", () => {
+    expect(countRequestedIndicatorSlots("今月の有効求人倍率と完全失業率を教えて")).toBe(2);
+    expect(countRequestedIndicatorSlots("最新の有効求人倍率を教えてください")).toBe(1);
+    expect(countRequestedIndicatorSlots("東京都と大阪府の失業率を教えて")).toBe(1);
+    expect(countRequestedIndicatorSlots("前月と今月の失業率を教えて")).toBe(1);
+    expect(countRequestedIndicatorSlots("ガソリン価格と灯油価格を教えて")).toBe(2);
+    expect(countRequestedIndicatorSlots("Vega X1の価格と発売日を教えてください")).toBe(1);
+  });
+
+  it("never fires on the production multi-indicator question, even with a confirmable value (measure 1)", () => {
+    // Production f13acc6c: the template stated the unemployment
+    // rate alone for a question that also asked the job-offer
+    // ratio. This pool WOULD confirm 2.4% (two domains, official
+    // support, stated dates) — the multi-indicator guard is the
+    // only thing that stops it, which is the point of the pin.
+    const sources: RecoveryValueSourceInput[] = [
+      source("stat.go.jp", "令和8年10月の完全失業率は2.4%でした。"),
+      source("news.example", "完全失業率は2.4%と公表されました（2026年10月31日）。"),
+      source("mhlw.go.jp", "令和8年10月の有効求人倍率は1.19倍でした。", "一般職業紹介状況（令和8年10月分）について"),
+    ];
+    const result = tryRecoveryTemplateFallback({
+      question: "今月の有効求人倍率と完全失業率を教えて",
+      sources,
+      mode: "enforce",
+      nowMs: Date.parse("2026-12-01T00:00:00.000Z"),
+    });
+    expect(result.fired).toBe(false);
+    expect(result.reason).toBe("multi-indicator-question");
+    expect(result.text).toBeUndefined();
+  });
+
+  it("binds the opening sentence to the reference period when a confirming source states an edition (measure 2)", () => {
+    const sources: RecoveryValueSourceInput[] = [
+      source(
+        "mhlw.go.jp",
+        "厚生労働省が2026年11月29日に公表した一般職業紹介状況では、全国の有効求人倍率は1.19倍でした。",
+        "一般職業紹介状況（令和8年10月分）について",
+      ),
+      source(
+        "news.example",
+        "2026年11月29日公表の統計では、有効求人倍率は1.19倍でした。",
+        "有効求人倍率は1.19倍（令和8年10月分）",
+      ),
+    ];
+    const result = tryRecoveryTemplateFallback({
+      question: "最新の有効求人倍率を教えてください。いつの分ですか？",
+      sources,
+      mode: "enforce",
+      nowMs: Date.parse("2026-12-01T00:00:00.000Z"),
+    });
+    expect(result.fired).toBe(true);
+    expect(result.value).toBe("1.19倍");
+    expect(result.periodLabel).toBe("令和8年10月分");
+    expect(result.text).toContain("令和8年10月分の公表値では1.19倍です");
+    expect(result.text).not.toContain("の公表情報では");
+  });
+
+  it("does not state a statistical value whose only dating is the pages' revision dates (measure 4)", () => {
+    // The production winner's shape, reduced: the value is
+    // confirmed by an official domain, but no statement of it
+    // carries an edition or a date of its own — only the pages'
+    // revision timestamps date it, and a page date is not the
+    // statistic's period.
+    const undated: RecoveryValueSourceInput[] = [
+      {
+        title: "労働力調査 基本集計",
+        url: "https://www.stat.go.jp/data/roudou/sokuhou/tsuki/index.html",
+        excerpt: "完全失業率は2.4%です。",
+        domain: "stat.go.jp",
+        revisionTimestamp: "2026-11-18T00:00:00.000Z",
+      },
+      {
+        title: "失業率ニュース",
+        url: "https://news.example/b",
+        excerpt: "完全失業率は2.4%です。",
+        domain: "news.example",
+        revisionTimestamp: "2026-11-18T00:00:00.000Z",
+      },
+    ];
+    const question = "最新の完全失業率を教えてください。いつの分ですか？";
+    const blocked = tryRecoveryTemplateFallback({ question, sources: undated, mode: "enforce", nowMs: NOW });
+    expect(blocked.voteStatus).toBe("confirmed");
+    expect(blocked.fired).toBe(false);
+    expect(blocked.reason).toBe("value-period-unidentified");
+    expect(blocked.text).toBeUndefined();
+
+    // The same pool with the value's own statement carrying its
+    // date fires as before: the anchor is the value's, not a page's.
+    const dated: RecoveryValueSourceInput[] = [
+      source("stat.go.jp", "2026年10月31日に公表された労働力調査では、完全失業率は2.4%でした。"),
+      source("news.example", "完全失業率は2.4%でした（2026年10月31日公表）。"),
+    ];
+    const fired = tryRecoveryTemplateFallback({ question, sources: dated, mode: "enforce", nowMs: NOW });
+    expect(fired.fired).toBe(true);
+    expect(fired.value).toBe("2.4%");
   });
 });

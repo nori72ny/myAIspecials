@@ -404,9 +404,14 @@ describe("tryGroundedResearchReconstruction", () => {
         title: "失業率の解説",
         url: "https://blog.example.com/unemployment",
         domain: "blog.example.com",
+        // DR-P24 measure 3: the pool names a target edition (the
+        // official source's 令和8年9月分), so quoted sentences must
+        // state that period to ride; the value sentences here name
+        // it, which keeps this test on its own subject — the cap
+        // ordering — rather than the period filter.
         excerpt: Array.from(
           { length: 5 },
-          (_, index) => `完全失業率は2.${index + 1}%でした。`,
+          (_, index) => `令和8年9月の完全失業率は2.${index + 1}%でした。`,
         ).join(""),
       }),
     ];
@@ -421,5 +426,58 @@ describe("tryGroundedResearchReconstruction", () => {
       expect(attempt.text).toContain(`完全失業率は2.${index}%でした`);
     }
     expect(attempt.text).not.toContain("印刷用PDF");
+  });
+});
+
+describe("DR-P24 period-matched excerpts (2026-12-01)", () => {
+  it("quotes only the target period's sentences for the production multi-indicator shape", () => {
+    // Production f13acc6c, reduced to its pool shape: the current
+    // MHLW release (令和8年10月分), a stale aggregator article
+    // whose sentence states 2025年12月, and a keyword listing page
+    // whose snippets state 2025年9月度 / 8月度. The old landing
+    // quoted the 2025 snippets under a current-value head; the
+    // vote must not fire (two indicators) and no 2025 value may
+    // be quoted.
+    const sources = [
+      source({
+        title: "一般職業紹介状況(令和8年10月分)について",
+        url: "https://www.mhlw.go.jp/stf/newpage_77601.html",
+        domain: "mhlw.go.jp",
+        authorityTier: "official",
+        excerpt: "令和8年10月の有効求人倍率は1.19倍でした。完全失業率は2.4%でした。",
+      }),
+      source({
+        title: "2025年12月の有効求人倍率は1.19倍で前月より0.01ポイント上昇、完全失業率は2.6％",
+        url: "https://hiraku.example/2025",
+        domain: "hiraku.example",
+        excerpt: "2025年12月の有効求人倍率は1.19倍（季節調整値）で前月より0.01ポイント上昇しました。",
+      }),
+      source({
+        title: "有効求人倍率に関するプレスリリース・ニュースリリース",
+        url: "https://prtimes.example/topics",
+        domain: "prtimes.example",
+        excerpt: "【調査レポート】2025年9月度の有効求人倍率は1.20倍、完全失業率は2.6%です。【調査レポート】2025年8月度の有効求人倍率は1.20倍、完全失業率は2.6%です。",
+      }),
+    ];
+    const attempt = tryGroundedResearchReconstruction({
+      question: "今月の有効求人倍率と完全失業率を教えて",
+      sources,
+      language: "ja",
+      nowMs: Date.parse("2026-12-01T00:00:00.000Z"),
+    });
+    expect(attempt.voteFired).toBe(false);
+    expect(attempt.voteReason).toBe("multi-indicator-question");
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("packet-sentences");
+    // The current period's own statements are quoted.
+    expect(attempt.text).toContain("令和8年10月の有効求人倍率は1.19倍でした");
+    expect(attempt.text).toContain("完全失業率は2.4%でした");
+    // No stale-period value is quoted. (The source LIST still
+    // names the aggregator by its own title — a bibliography entry
+    // is not a quoted value; the pin is on the quote sentences,
+    // whose distinctive surfaces are absent.)
+    expect(attempt.text).not.toContain("2.6%");
+    expect(attempt.text).not.toContain("1.20倍");
+    expect(attempt.text).not.toContain("（季節調整値）で前月より0.01ポイント上昇しました");
   });
 });
