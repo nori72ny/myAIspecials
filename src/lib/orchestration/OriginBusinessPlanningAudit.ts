@@ -1943,3 +1943,287 @@ export function applyOriginBusinessPlanningAuditGate(input: {
     return unchanged;
   }
 }
+
+// ---------------------------------------------------------------------------
+// General numeric consistency (DR-P20, 2026-12-01): the planning audit
+// above never runs on a plain calculation answer (its arming requires a
+// business-planning classification), and its checks are all internal to
+// the answer (formulas, sums, premise tables). The production incident
+// behind this section was a consumption-tax answer whose conclusion was
+// right (220万円) while its breakdown table was uniformly one digit
+// small (200,000 / 20,000 / 220,000円) — internally consistent, so no
+// internal check can see it. The two checks below anchor the answer to
+// the two external references a calculation answer always has: the
+// figures the request itself stated, and the answer's own conclusion
+// restating its table's total.
+//
+// - BASE_FIGURE_REQUEST_MISMATCH: when the request states exactly one
+//   yen figure and the answer's breakdown table carries a base row
+//   (税抜・本体・元金・定価), the row's value must equal the request's
+//   figure after unit conversion. This is decisive, not a suspicion:
+//   the request is the ground truth for its own base amount.
+// - TOTAL_PROSE_MISMATCH: a prose line that names the table total's
+//   label (e.g. 税込 for a 税込合計 row) and restates a yen figure with
+//   the total's own significant digits but a different value has
+//   restated the total at a different magnitude. Pairing by label and
+//   by significant digits keeps unrelated figures on the same line
+//   (the base amount next to the total) out of the comparison.
+//
+// Both checks are detection-only: which side is wrong is decidable
+// here (the request's figure and the recomputation agree against the
+// table), but no fixer is attached; arming (shadow logging first, on
+// calculation-shaped answers) is a separate routing decision.
+// ---------------------------------------------------------------------------
+
+export type OriginGeneralNumericViolationCode = "BASE_FIGURE_REQUEST_MISMATCH" | "TOTAL_PROSE_MISMATCH";
+
+export interface OriginGeneralNumericViolation {
+  code: OriginGeneralNumericViolationCode;
+  detail: Readonly<Record<string, string | number>>;
+}
+
+const TOTAL_ROW_LABEL = /(合計|総額|総計)/;
+const BASE_ROW_LABEL = /(税抜|本体|元金|定価)/;
+
+/** The significant digits of a yen value: 2,200,000 and 220,000 are both "22". */
+function significantDigits(value: number): string {
+  if (!Number.isFinite(value) || value === 0) return "0";
+  const digits = String(Math.round(Math.abs(value)));
+  return digits.replace(/0+$/, "") || "0";
+}
+
+function yenTokensIn(text: string): NumToken[] {
+  return tokenizeLine(text.replace(/\*/g, "")).filter((token) => token.dimension === "yen");
+}
+
+function lastYenTokenInRow(row: readonly string[]): NumToken | null {
+  for (let c = row.length - 1; c >= 0; c--) {
+    const tokens = yenTokensIn(row[c]);
+    if (tokens.length > 0) return tokens[tokens.length - 1];
+  }
+  return null;
+}
+
+export interface OriginGeneralNumericConsistencyResult {
+  violations: readonly OriginGeneralNumericViolation[];
+}
+
+export function checkOriginGeneralNumericConsistency(input: {
+  requestText: string;
+  answerText: string;
+}): OriginGeneralNumericConsistencyResult {
+  const violations: OriginGeneralNumericViolation[] = [];
+  const request = normalizeAuditText(input.requestText);
+  const answer = normalizeAuditText(input.answerText);
+  const answerLines = answer.split("\n");
+  const tables = parseTables(answerLines);
+  const tableLineIndexes = new Set<number>();
+  for (const table of tables) {
+    for (let i = table.startLine; i <= table.endLine; i++) tableLineIndexes.add(i);
+  }
+
+  // The request's yen figures: exactly one is an unambiguous base.
+  const requestYen = yenTokensIn(request.replace(/\n/g, " "));
+  const requestBase = requestYen.length === 1 ? requestYen[0].value : null;
+
+  for (const table of tables) {
+    let totalRow: { label: string; value: number } | null = null;
+    for (const row of table.rows) {
+      if (row.length < 2) continue;
+      const label = row[0];
+      const value = lastYenTokenInRow(row);
+      if (value === null) continue;
+      if (TOTAL_ROW_LABEL.test(label)) totalRow = { label, value: value.value };
+      if (requestBase !== null && BASE_ROW_LABEL.test(label) && !numbersAgree(requestBase, value.value)) {
+        violations.push({
+          code: "BASE_FIGURE_REQUEST_MISMATCH",
+          detail: { requestYen: requestBase, rowYen: value.value, rowLabel: label },
+        });
+      }
+    }
+    if (totalRow !== null) {
+      const keywords = [totalRow.label, totalRow.label.replace(/合計|総額|総計/g, "")].filter(
+        (keyword) => keyword.length > 0,
+      );
+      const totalDigits = significantDigits(totalRow.value);
+      answerLines.forEach((line, index) => {
+        if (tableLineIndexes.has(index)) return;
+        if (!keywords.some((keyword) => line.includes(keyword))) return;
+        for (const token of yenTokensIn(line)) {
+          if (significantDigits(token.value) === totalDigits && !numbersAgree(totalRow.value, token.value)) {
+            violations.push({
+              code: "TOTAL_PROSE_MISMATCH",
+              detail: { tableTotalYen: totalRow.value, proseYen: token.value, rowLabel: totalRow.label },
+            });
+          }
+        }
+      });
+    }
+  }
+
+  return { violations };
+}
+
+/**
+ * Shadow hook for the chat routers (DR-P20 arming, coordinator ruling
+ * 2026-12-01): runs the general numeric consistency checks on a
+ * finished answer and records firings in the server log. The entry
+ * condition is structural — the checks themselves only fire on an
+ * answer carrying a breakdown table with a base or total row — so no
+ * intent classification gates this hook, and it runs on every chat
+ * route. Log-only: the delivered answer is never read back or
+ * altered, the hook is isolated in a try/catch so it cannot affect
+ * delivery, and the log fields carry codes and numbers only — never
+ * answer text (the row label stays in the violation detail for
+ * offline measurement, out of the log line). Only firings are
+ * logged; a clean answer produces no line. The gate below enforces
+ * BASE_FIGURE_REQUEST_MISMATCH with a disclosure note (revised
+ * ruling, 2026-12-01); TOTAL_PROSE_MISMATCH stays a shadow-only
+ * signal regardless, and this hook remains the record for any
+ * delivery path the gate did not process.
+ */
+function emitOriginGeneralNumericShadowLog(
+  logger: (message: string, fields: Record<string, unknown>) => void,
+  requestId: string,
+  result: OriginGeneralNumericConsistencyResult,
+): void {
+  if (result.violations.length === 0) return;
+  logger("[origin-chat] general numeric consistency (shadow)", {
+    requestId,
+    violationCount: result.violations.length,
+    violationCodes: [...new Set(result.violations.map((violation) => violation.code))],
+    baseFigureMismatches: result.violations
+      .filter((violation) => violation.code === "BASE_FIGURE_REQUEST_MISMATCH")
+      .map((violation) => ({ requestYen: violation.detail.requestYen, rowYen: violation.detail.rowYen })),
+    totalProseMismatches: result.violations
+      .filter((violation) => violation.code === "TOTAL_PROSE_MISMATCH")
+      .map((violation) => ({ tableTotalYen: violation.detail.tableTotalYen, proseYen: violation.detail.proseYen })),
+  });
+}
+
+export function logOriginGeneralNumericConsistencyShadow(input: {
+  requestId: string;
+  requestText: string;
+  answerText: string;
+  logger?: (message: string, fields: Record<string, unknown>) => void;
+}): OriginGeneralNumericConsistencyResult | null {
+  const logger = input.logger ?? ((message, fields) => console.info(message, fields));
+  try {
+    const result = checkOriginGeneralNumericConsistency({
+      requestText: input.requestText,
+      answerText: input.answerText,
+    });
+    emitOriginGeneralNumericShadowLog(logger, input.requestId, result);
+    return result;
+  } catch (error) {
+    logger("[origin-chat] general numeric consistency (shadow) failed", {
+      requestId: input.requestId,
+      auditError: error instanceof Error ? error.name : "UnknownError",
+    });
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Enforcement for BASE_FIGURE_REQUEST_MISMATCH (DR-P20, coordinator
+// ruling revised 2026-12-01: the owner directed a thorough resolution,
+// so this code enforces from the start rather than after a shadow
+// phase). The anchor is the request's own amount — ground truth — and
+// the firing condition (exactly one yen figure in the request, a
+// labelled base row that disagrees) leaves structurally almost no
+// room for a false positive. The correction form is the planning
+// audit's disclosure note: the figures themselves are NOT rewritten
+// (recomputing the rest of the breakdown — the tax, the total — is
+// not deterministic from the base row alone), and the note states
+// concretely which row differs from the request's amount, by how
+// much. TOTAL_PROSE_MISMATCH never enforces: it stays the shadow
+// signal above.
+// ---------------------------------------------------------------------------
+
+function formatYenForNote(value: number): string {
+  return Math.round(value).toLocaleString("en-US");
+}
+
+function buildBaseFigureNote(
+  violations: readonly OriginGeneralNumericViolation[],
+  language: "ja" | "en",
+): string | null {
+  const base = violations.filter((violation) => violation.code === "BASE_FIGURE_REQUEST_MISMATCH");
+  if (base.length === 0) return null;
+  const header = language === "ja" ? "**自動チェックで気づいた点**" : "**Points found by an automatic check**";
+  const lines = base.map((violation) => {
+    const requestYen = Number(violation.detail.requestYen);
+    const rowYen = Number(violation.detail.rowYen);
+    const label = String(violation.detail.rowLabel ?? "");
+    const diff = Math.abs(requestYen - rowYen);
+    return language === "ja"
+      ? `- 表の「${label}」の金額は${formatYenForNote(rowYen)}円ですが、ご依頼の金額は${formatYenForNote(requestYen)}円で、${formatYenForNote(diff)}円異なっています。`
+      : `- The table's "${label}" row states ¥${formatYenForNote(rowYen)}, but the amount in your request is ¥${formatYenForNote(requestYen)} — a difference of ¥${formatYenForNote(diff)}.`;
+  });
+  return `\n\n---\n\n${header}\n${lines.join("\n")}`;
+}
+
+export interface OriginGeneralNumericGateOutcome {
+  /** The text to deliver: the original, plus the disclosure note
+   * when a base-figure mismatch was found. */
+  answerText: string;
+  result: OriginGeneralNumericConsistencyResult | null;
+  notedCodes: readonly OriginGeneralNumericViolationCode[];
+}
+
+/**
+ * Router-facing gate: runs the consistency checks, records every
+ * firing through the shadow log line, and appends the disclosure
+ * note for base-figure mismatches. Isolated in a try/catch — a
+ * checker failure delivers the original text, exactly as the shadow
+ * hook would have left it.
+ */
+export function applyOriginGeneralNumericConsistencyGate(input: {
+  requestId: string;
+  requestText: string;
+  answerText: string;
+  language?: "ja" | "en";
+  logger?: (message: string, fields: Record<string, unknown>) => void;
+}): OriginGeneralNumericGateOutcome {
+  const logger = input.logger ?? ((message, fields) => console.info(message, fields));
+  const unchanged: OriginGeneralNumericGateOutcome = { answerText: input.answerText, result: null, notedCodes: [] };
+  try {
+    const result = checkOriginGeneralNumericConsistency({
+      requestText: input.requestText,
+      answerText: input.answerText,
+    });
+    emitOriginGeneralNumericShadowLog(logger, input.requestId, result);
+    const note = buildBaseFigureNote(result.violations, input.language ?? "ja");
+    if (note === null) return { answerText: input.answerText, result, notedCodes: [] };
+    logger("[origin-chat] general numeric consistency (enforce)", {
+      requestId: input.requestId,
+      notedCodes: ["BASE_FIGURE_REQUEST_MISMATCH"],
+      baseFigureMismatchCount: result.violations.filter(
+        (violation) => violation.code === "BASE_FIGURE_REQUEST_MISMATCH",
+      ).length,
+    });
+    return { answerText: `${input.answerText}${note}`, result, notedCodes: ["BASE_FIGURE_REQUEST_MISMATCH"] };
+  } catch (error) {
+    logger("[origin-chat] general numeric consistency (gate) failed", {
+      requestId: input.requestId,
+      auditError: error instanceof Error ? error.name : "UnknownError",
+    });
+    return unchanged;
+  }
+}
+
+/**
+ * Streaming-router arming heuristic for the gate above: whether a
+ * request could produce the answer shape the base-figure check
+ * anchors — exactly one yen figure in the request (the check's own
+ * precondition) plus a rate or tax/calculation marker. This decides
+ * only whether the streamed answer is buffered so the gate can run
+ * before release; the check itself stays purely structural, and an
+ * unarmed answer is still gate-checked at completion (the note then
+ * rides a final delta, and TOTAL_PROSE is logged either way).
+ */
+export function originGeneralNumericGateMayArm(requestText: string): boolean {
+  const normalized = normalizeAuditText(requestText);
+  if (yenTokensIn(normalized.replace(/\n/g, " ")).length !== 1) return false;
+  return /%|消費税|税込|税抜|計算/.test(normalized);
+}

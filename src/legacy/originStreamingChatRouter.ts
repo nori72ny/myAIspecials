@@ -12,7 +12,10 @@ import { isOriginCapabilityQuestion } from "../lib/orchestration/OriginCapabilit
 import { originAnswerQualityInstruction, resolveOriginAnswerQualityPolicy } from "../lib/orchestration/OriginAnswerQualityPolicy.js";
 import {
   applyOriginBusinessPlanningAuditGate,
+  applyOriginGeneralNumericConsistencyGate,
   logOriginBusinessPlanningAuditShadow,
+  logOriginGeneralNumericConsistencyShadow,
+  originGeneralNumericGateMayArm,
   resolveOriginBusinessPlanningAuditMode,
   type OriginBusinessPlanningAuditGateOutcome,
 } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
@@ -470,6 +473,20 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         !deckRequested &&
         !deckRecordsPlan &&
         originDateWeekdayVerificationMayApply(lastUserMessage);
+      // General numeric consistency gate (DR-P20, enforce from the
+      // start by the coordinator's revised ruling 2026-12-01): a
+      // calculation answer whose breakdown table contradicts the
+      // request's own amount gets a concrete disclosure note before
+      // release. The arming heuristic only decides buffering — the
+      // request states exactly one yen figure and carries a rate or
+      // tax/calculation marker — while the check itself is purely
+      // structural (a table with a base or total row). Unarmed
+      // answers are still gate-checked at completion in the plain
+      // branch below, where the note rides a final delta.
+      const generalNumericGateArmed =
+        !deckRequested &&
+        !deckRecordsPlan &&
+        originGeneralNumericGateMayArm(lastUserMessage);
       // DR-P09 unverified-URL gate: a streamed answer cannot be
       // corrected after its deltas are emitted, so for the question
       // classes where a model-supplied link is plausible and
@@ -545,7 +562,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -687,6 +704,10 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // rendering and stay out of scope (null), exactly as they are for
       // the numeric audit gate.
       let publicationGateAnswerText: string | null = null;
+      // DR-P20: set when the general numeric consistency gate already
+      // ran in a delivery branch below, so the completion-time shadow
+      // hook does not log the same answer twice.
+      let generalNumericGateApplied = false;
       // The publication gate's shadow summary for the delivered text,
       // captured from the log-only hook below so the answer
       // verification targeting can tell whether the gate fired on
@@ -734,7 +755,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || latexNormalized) {
+      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -819,6 +840,25 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           gatedText = dateGateOutcome.answerText;
           flushBuffered = false;
         }
+        // General numeric consistency gate (DR-P20): runs on the
+        // text the earlier gates decided to deliver, before the
+        // publication gate sees it (the note carries no evidence
+        // claim). A base-figure note means the text is emitted once
+        // below, never flushed from the buffered deltas. Deck
+        // requests stay out of scope, as for every other gate here.
+        if (!deckRequested) {
+          const generalNumericGate = applyOriginGeneralNumericConsistencyGate({
+            requestId,
+            requestText: lastUserMessage,
+            answerText: gatedText,
+            language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+          });
+          generalNumericGateApplied = true;
+          if (generalNumericGate.answerText !== gatedText) {
+            gatedText = generalNumericGate.answerText;
+            flushBuffered = false;
+          }
+        }
         if (publicationGateArmed) {
           // Stage-2 enforcement runs on the exact text that would be
           // delivered: a firing gate replaces it with the tier-T4 hold
@@ -855,6 +895,22 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         // adoptedResult.text.
         if (detailExpansionSuffix) emitDelta(detailExpansionSuffix);
         publicationGateAnswerText = adoptedResult.text;
+        // General numeric consistency gate (DR-P20): the unarmed
+        // path — the answer streamed progressively, so a base-figure
+        // disclosure note is appended as a final delta, exactly like
+        // the detail expansion above, and the delivered-text record
+        // below sees the noted text.
+        const generalNumericGate = applyOriginGeneralNumericConsistencyGate({
+          requestId,
+          requestText: lastUserMessage,
+          answerText: adoptedResult.text,
+          language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+        });
+        generalNumericGateApplied = true;
+        if (generalNumericGate.answerText !== adoptedResult.text) {
+          emitDelta(generalNumericGate.answerText.slice(adoptedResult.text.length));
+          publicationGateAnswerText = generalNumericGate.answerText;
+        }
       }
       if (!downstreamStarted) {
         throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true);
@@ -986,6 +1042,19 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           questionText: lastUserMessage,
           env,
           now: new Date(now()),
+        });
+      }
+      // General numeric consistency, shadow record (DR-P20): the
+      // gate in the delivery branches above already logged every
+      // firing for the text it processed; this hook covers only
+      // deliveries no branch gate-checked (and re-checks nothing).
+      // TOTAL_PROSE_MISMATCH reaches the record through both paths
+      // and never alters delivery anywhere.
+      if (publicationGateAnswerText !== null && !deckRequested && !generalNumericGateApplied) {
+        logOriginGeneralNumericConsistencyShadow({
+          requestId,
+          requestText: lastUserMessage,
+          answerText: publicationGateAnswerText,
         });
       }
       // Answer verification (V-PR-3, shadow; design sections 3-5):
