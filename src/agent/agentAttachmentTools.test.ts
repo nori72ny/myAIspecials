@@ -168,7 +168,10 @@ describe('attachment_analyzer tool', () => {
   it('fails with AGENT_DATA_COVERAGE_INSUFFICIENT when the model drops a row', async () => {
     const { store, setDigest } = await storeWithFruits();
     const droppingExecutor: AgentModelExecutor = async ({ userText }) => {
-      const lines = userText.split('\n').filter((line) => line.length > 0 && !line.startsWith('【出典:')).slice(1, 3);
+      // Drops A-3 persistently — including when the completeness
+      // recovery (DR-G17) re-asks about A-3 alone — so the step
+      // still ends at the coverage gate.
+      const lines = userText.split('\n').filter((line) => line.length > 0 && !line.startsWith('【出典:') && !line.startsWith('A-3,')).slice(1);
       const rows = lines.map((line) => {
         const [id, item, amount] = line.split(',');
         return { id, item, amount };
@@ -187,7 +190,10 @@ describe('attachment_analyzer tool', () => {
   it('attaches the computed bundle on the diagnostic channel when coverage refuses it (K-17, PR-β)', async () => {
     const { store, setDigest } = await storeWithFruits();
     const droppingExecutor: AgentModelExecutor = async ({ userText }) => {
-      const lines = userText.split('\n').filter((line) => line.length > 0 && !line.startsWith('【出典:')).slice(1, 3);
+      // Drops A-3 persistently — including when the completeness
+      // recovery (DR-G17) re-asks about A-3 alone — so the step
+      // still ends at the coverage gate.
+      const lines = userText.split('\n').filter((line) => line.length > 0 && !line.startsWith('【出典:') && !line.startsWith('A-3,')).slice(1);
       const rows = lines.map((line) => {
         const [id, item, amount] = line.split(',');
         return { id, item, amount };
@@ -213,6 +219,69 @@ describe('attachment_analyzer tool', () => {
     };
     expect(bundle.kind).toBe('data-analysis');
     expect(bundle.rows?.map((row) => row.id)).toEqual(['A-1', 'A-2']);
+  });
+
+  it('recovers a row the full-chunk answer omitted by re-asking about that row alone (DR-G17)', async () => {
+    const { store, setDigest } = await storeWithFruits();
+    // Omits A-3 whenever the call shows the whole chunk (A-1 is
+    // present); answers faithfully when A-3 is asked about alone.
+    const omittingExecutor: AgentModelExecutor = async ({ userText }) => {
+      const lines = userText.split('\n').filter((line) => line.length > 0 && !line.startsWith('【出典:'));
+      const dataLines = lines.slice(1).filter((line) => !(userText.includes('A-1,') && line.startsWith('A-3,')));
+      const rows = dataLines.map((line) => {
+        const [id, item, amount] = line.split(',');
+        return { id, item, amount, category: Number(amount) >= 200 ? '高額' : '通常' };
+      });
+      return { ok: true, text: JSON.stringify({ rows }) };
+    };
+    const result = await toolRegistry.attachment_analyzer.execute(
+      analyzerParams(setDigest),
+      contextFor(store, omittingExecutor),
+    );
+    expect(result.ok).toBe(true);
+    const bundle = JSON.parse(result.artifact ?? '{}') as { rows?: Array<Record<string, string>> };
+    expect(bundle.rows?.map((row) => row.id)).toEqual(['A-1', 'A-2', 'A-3']);
+  });
+
+  it('recovers a chunk answered with no rows at all by splitting it (DR-G17, the production Basel shape)', async () => {
+    const { store, setDigest } = await storeWithFruits();
+    // Any call showing two or more rows is answered with an empty
+    // rows array — parseable, and until DR-G17 accepted silently;
+    // a single-row call is answered faithfully.
+    const emptyForMultiExecutor: AgentModelExecutor = async ({ userText }) => {
+      const lines = userText.split('\n').filter((line) => line.length > 0 && !line.startsWith('【出典:'));
+      const dataLines = lines.slice(1);
+      if (dataLines.length !== 1) return { ok: true, text: JSON.stringify({ rows: [] }) };
+      const [id, item, amount] = (dataLines[0] ?? '').split(',');
+      return { ok: true, text: JSON.stringify({ rows: [{ id, item, amount, category: Number(amount) >= 200 ? '高額' : '通常' }] }) };
+    };
+    const result = await toolRegistry.attachment_analyzer.execute(
+      analyzerParams(setDigest),
+      contextFor(store, emptyForMultiExecutor),
+    );
+    expect(result.ok).toBe(true);
+    const bundle = JSON.parse(result.artifact ?? '{}') as { rows?: Array<Record<string, string>> };
+    expect(bundle.rows?.map((row) => row.id)).toEqual(['A-1', 'A-2', 'A-3']);
+  });
+
+  it('still fails at the coverage gate when the recovery cannot recover the rows (DR-G17)', async () => {
+    const { store, setDigest } = await storeWithFruits();
+    let calls = 0;
+    const alwaysEmptyExecutor: AgentModelExecutor = async () => {
+      calls += 1;
+      return { ok: true, text: JSON.stringify({ rows: [] }) };
+    };
+    const result = await toolRegistry.attachment_analyzer.execute(
+      analyzerParams(setDigest),
+      contextFor(store, alwaysEmptyExecutor),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('AGENT_DATA_COVERAGE_INSUFFICIENT');
+    expect(result.message).toContain('対象3件中0件を処理');
+    // The recovery is bounded: the full chunk, its two halves and
+    // the two single-row quarters of the larger half — then the
+    // gate judges, exactly as before the recovery existed.
+    expect(calls).toBe(5);
   });
 
   it('allows exactly one repair retry, then fails AGENT_DATA_OUTPUT_INVALID naming the chunk and reason', async () => {
