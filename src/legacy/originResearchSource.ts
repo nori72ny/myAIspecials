@@ -697,12 +697,53 @@ async function searchWeb(intent: ResearchIntent, retrievedAt: string): Promise<O
   };
 }
 
+/**
+ * DR-P26 continuation (2026-12-02): the plain-text extract for a
+ * Wikipedia article page, or null when unavailable. The generic
+ * HTML scrape below takes the first ~900 chars of the page's
+ * <main> element — on Wikipedia that region is the titlebar and
+ * the interlanguage-links block ("N 個の言語版" + the language
+ * list + "リンクを編集"), followed by raw infobox template data;
+ * the article lead sits tens of thousands of characters later
+ * (reproduced on the live 夏目漱石 article: lead at ~40,818 of the
+ * cleaned text). A page-verified excerpt built from that scrape
+ * therefore contains only page chrome, and the synthesis —
+ * correctly reading what it was given — abstains (production
+ * 5ea9b6b7, DR-P08's question via the web-search path). The
+ * extracts API is the same source the entity-attribute expansion
+ * already trusts; its text starts with the lead.
+ */
+async function wikipediaExtractExcerpt(url: URL): Promise<string | null> {
+  if (!/(^|\.)wikipedia\.org$/i.test(url.hostname) || !url.pathname.startsWith("/wiki/")) return null;
+  const title = decodeURIComponent(url.pathname.slice("/wiki/".length));
+  if (!title) return null;
+  try {
+    const apiUrl = `${url.origin}/w/api.php?action=query&prop=extracts&explaintext=1&format=json&formatversion=2&titles=${encodeURIComponent(title)}`;
+    const payload = JSON.parse(await secureFetch(apiUrl)) as WikipediaExtractResponse;
+    const extract = payload.query?.pages?.[0]?.extract;
+    if (!extract) return null;
+    // Lead only: this function's excerpt is snippet-grade (the
+    // page-verified head of the page). Composing lead + attribute
+    // section is the entity expansion's job; taking the raw head
+    // here would leak un-composed section text (heading markers,
+    // peer sections) into the packet and defeat the expansion's
+    // no-gain guard.
+    const lead = extract.split(/^={2,}\s*.+?\s*={2,}\s*$/m)[0] ?? "";
+    const text = cleanExcerpt(lead);
+    return text.length >= 80 ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function retrieveResearchPages(sources: OriginResearchSource[]): Promise<OriginResearchSource[]> {
   return Promise.all(sources.map(async (source, index) => {
     if (index >= 4) return { ...source, evidenceLevel: "snippet" as const };
     try {
       const url = new URL(source.url);
       if (url.protocol !== "https:" || url.username || url.password) return { ...source, evidenceLevel: "snippet" as const };
+      const wikiText = await wikipediaExtractExcerpt(url);
+      if (wikiText) return { ...source, excerpt: wikiText, evidenceLevel: "page-verified" as const };
       const html = await secureFetch(url.href);
       const article = html.match(/<(article|main)\b[^>]*>([\s\S]*?)<\/\1\s*>/i)?.[2];
       if (!article) return { ...source, evidenceLevel: "snippet" as const };
@@ -815,8 +856,15 @@ async function expandEntityAttributePrimarySource(
 ): Promise<{ sources: OriginResearchSource[]; outcome: OriginEntityPrimaryExpansionOutcome | null }> {
   const entity = entityAttributeSubject(intent);
   if (!entity) return { sources, outcome: null };
+  // DR-P26 continuation (2026-12-02): the subject's own article is
+  // the primary source whichever ladder found it. On the
+  // web-search path the same page arrives typed "web-search"
+  // (Bing/DuckDuckGo), not "encyclopedia" — host + exact title
+  // establish the same identity the type did on the fallback path.
   const index = sources.findIndex(
-    (source) => source.sourceType === "encyclopedia" && normalizedSourceTitle(source.title) === entity.subject,
+    (source) =>
+      (source.sourceType === "encyclopedia" || /(^|\.)wikipedia\.org$/i.test(sourceHost(source))) &&
+      normalizedSourceTitle(source.title) === entity.subject,
   );
   if (index < 0) return { sources, outcome: { status: "no-exact-source", excerptCharsBefore: 0, excerptCharsAfter: 0 } };
   const source = sources[index]!;
@@ -851,7 +899,33 @@ export async function researchCurrentInformation(query: string, now = new Date()
   }
 
   const webResult = await searchWeb(intent, retrievedAt);
-  if (webResult.ok) return { ...webResult, sources: await retrieveResearchPages(webResult.sources) };
+  if (webResult.ok) {
+    // DR-P26 continuation (2026-12-02): the entity-attribute
+    // expansion used to run only on the Wikipedia fallback path,
+    // so a subject whose article the web search found first never
+    // got the thick primary excerpt the DR-P08 design requires —
+    // it kept the thin (and, for Wikipedia, chrome-headed) scraped
+    // excerpt and the synthesis abstained (production 5ea9b6b7).
+    // The expansion is gated and failure-safe; run it here too.
+    const paged = await retrieveResearchPages(webResult.sources);
+    const expansion = await expandEntityAttributePrimarySource(
+      paged,
+      intent,
+      WIKI_ORIGINS[languageForQuery(query)],
+    );
+    if (expansion.outcome) {
+      console.info("[origin-research] entity primary expansion", {
+        status: expansion.outcome.status,
+        excerptCharsBefore: expansion.outcome.excerptCharsBefore,
+        excerptCharsAfter: expansion.outcome.excerptCharsAfter,
+      });
+    }
+    return {
+      ...webResult,
+      sources: expansion.sources,
+      ...(expansion.outcome ? { entityPrimaryExpansion: expansion.outcome } : {}),
+    };
+  }
 
   if (intent.officialRequested || intent.requiredHostSuffixes.length > 0) return webResult;
 
