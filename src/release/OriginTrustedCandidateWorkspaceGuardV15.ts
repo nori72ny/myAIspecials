@@ -48,6 +48,13 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // dependency-only PR lockfile blob after review of the single-entry
     // lockfile delta.
     'da8e606138207c1543c5c46cb9e10337b196f014',
+    // 2026-12-01 cross-spawn 7.0.6 -> 7.1.2 via overrides pin (^7.0.7) for
+    // GHSA-ghv9-86vm-4v8m (Critical: command injection on Windows when
+    // spawning batch files; vulnerable range 7.0.0 - 7.0.6). The CI
+    // production dependency audit (npm audit --omit=dev) began failing on
+    // this advisory on 2026-12-01; exact dependency-only PR lockfile blob
+    // after review of the single-entry lockfile delta.
+    'cbb03d34fb562b60b2f677ff195807e35066adfc',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
