@@ -67,7 +67,9 @@ describe('SettingsModalLegacy focus trap', () => {
     const closeButton = screen.getByTestId('close-settings-button');
     // The コード実行 section (PR-D) sits after "About you", so its key
     // input is now the last focusable control before the closed
-    // technical-information <details>.
+    // technical-information <details>. The bottom exit row (lane-6,
+    // 2026-12-01) sits after the <details> but is pointer-only
+    // (tabIndex -1), so it never becomes the wrap target.
     const lastButton = screen.getByLabelText('実行キー');
     closeButton.focus();
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
@@ -271,5 +273,45 @@ describe('SettingsModalLegacy section contents', () => {
     const themeIndex = labels.indexOf('見た目のテーマ');
     fireEvent.click(Array.from(nav.querySelectorAll('button'))[themeIndex]);
     expect(scrollIntoView).toHaveBeenCalled();
+  });
+});
+
+describe('SettingsModalLegacy bottom exit row (lane-6, 2026-12-01)', () => {
+  it('offers back-to-top and close at the very bottom of the scroll region', async () => {
+    const onClose = vi.fn();
+    render(
+      <SettingsModalLegacy
+        isOpen
+        onClose={onClose}
+        settings={settings}
+        updateSettings={() => undefined}
+      />,
+    );
+    await screen.findByTestId('release-identity');
+
+    const scrollRegion = screen.getByTestId('settings-scroll-region');
+    const row = screen.getByTestId('settings-bottom-actions');
+    // The row lives inside the scroll region, after every section, so
+    // it is what a user reaches at the bottom of the scroll.
+    expect(scrollRegion.contains(row)).toBe(true);
+    const sections = scrollRegion.querySelectorAll('section, details');
+    const lastSection = sections[sections.length - 1];
+    expect(lastSection.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // The row is a pointer/touch affordance: both buttons stay out of
+    // the tab order so the focus trap's wrap order is unchanged.
+    expect(screen.getByTestId('settings-back-to-top').tabIndex).toBe(-1);
+    expect(screen.getByTestId('settings-close-bottom').tabIndex).toBe(-1);
+
+    const scrollTo = vi.fn();
+    (scrollRegion as unknown as { scrollTo: unknown }).scrollTo = scrollTo;
+    fireEvent.click(screen.getByTestId('settings-back-to-top'));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    // Back-to-top hands focus back to the sticky header's close
+    // button, so keyboard focus stays inside the trap at the top.
+    expect(document.activeElement).toBe(screen.getByTestId('close-settings-button'));
+
+    fireEvent.click(screen.getByTestId('settings-close-bottom'));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

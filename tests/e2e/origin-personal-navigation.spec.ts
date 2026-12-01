@@ -565,7 +565,9 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
     await expect(answer).toBeVisible();
     expect(page.url()).toBe(beforeUrl);
 
-    await page.getByRole('button', { name: '設定を閉じる', exact: true }).click();
+    // Two close affordances share the name 設定を閉じる (header × and
+    // the bottom exit row, Q19-02); address the header one by testid.
+    await page.getByTestId('close-settings-button').click();
     await expect(answer).toBeVisible();
     // 新しい会話もサイドバー側にあるため、ドロワーを開いて確認する。
     if ((await page.getByTestId('origin-sidebar').getAttribute('data-open')) !== 'true') {

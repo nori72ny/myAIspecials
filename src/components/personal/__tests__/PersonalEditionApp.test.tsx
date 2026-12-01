@@ -298,6 +298,16 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     const artifact = screen.getByRole('tab', { name: '成果物' });
     expect(tabs).toBeTruthy();
     expect(conversation.getAttribute('aria-selected')).toBe('true');
+    // The switch renders as a slim segmented pill in the approved
+    // chip spec (36px visual height, full radius, 13px text) while
+    // the buttons keep a 44px tap height for the release gate
+    // (lane-6 fix, 2026-12-01, Q19-03).
+    expect(conversation.className).toContain('h-11');
+    const pill = conversation.querySelector('span');
+    expect(pill).toBeTruthy();
+    expect(pill!.className).toContain('h-9');
+    expect(pill!.className).toContain('rounded-full');
+    expect(pill!.className).toContain('text-[13px]');
 
     fireEvent.click(artifact);
     expect(artifact.getAttribute('aria-selected')).toBe('true');

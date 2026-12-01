@@ -26,11 +26,13 @@ test.describe('ORIGIN Personal 2.0 accessibility', () => {
     const { opener, dialog } = await openSettings(page);
 
     const iconClose = page.getByTestId('close-settings-button');
-    // UI監査 #27：ダイアログ下部の重複「閉じる」ボタンは削除され、閉じる
-    // 手段は × ボタンに一本化された。× にはアクセス可能な名前
-    // （設定を閉じる / Close settings）がある。末尾のフォーカス可能要素は
-    // PR-D で「あなたについて」の後に入った「コード実行」セクションの
-    // 実行キー入力になる。
+    // UI監査 #27 でダイアログ下部の重複「閉じる」ボタンは一度削除され、
+    // 閉じる手段は × ボタンに一本化された。その後 Q19-02（2026-12-01、
+    // オーナー実機の行き止まり報告）で、下部の退出行がポインタ／タッチ
+    // 専用の冗長手段として復活した（tabIndex -1 でキーボード順序には
+    // 入らない）。× にはアクセス可能な名前（設定を閉じる / Close
+    // settings）がある。末尾のフォーカス可能要素は PR-D で「あなたに
+    // ついて」の後に入った「コード実行」セクションの実行キー入力のまま。
     await expect(iconClose).toHaveAccessibleName(/^(設定を閉じる|Close settings)$/);
     const lastControl = dialog.getByLabel(/^(実行キー|Execution key)$/);
 
@@ -44,6 +46,25 @@ test.describe('ORIGIN Personal 2.0 accessibility', () => {
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(opener).toBeFocused();
+  });
+
+  test('settings dialog bottom exit row scrolls back to top and closes (Q19-02)', async ({ page }) => {
+    await page.route('**/api/mcp/status', route => route.fulfill({ json: { configured: false, authenticated: false } }));
+    await page.goto('/');
+    const { dialog } = await openSettings(page);
+
+    const region = dialog.getByTestId('settings-scroll-region');
+    await region.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect.poll(() => region.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+    // Back-to-top returns the scroll to the very top.
+    await dialog.getByTestId('settings-back-to-top').click();
+    await expect.poll(() => region.evaluate((element) => element.scrollTop)).toBe(0);
+
+    // The bottom close button is a second, working way out.
+    await region.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await dialog.getByTestId('settings-close-bottom').click();
+    await expect(dialog).toBeHidden();
   });
 
   test('settings dialog has no serious automated WCAG violations', async ({ page }) => {
