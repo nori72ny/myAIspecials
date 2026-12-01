@@ -204,7 +204,10 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     await expect(settings).toBeVisible();
     await expect(settingsPanel).toHaveCSS('opacity', '1');
     await page.screenshot({ path: testInfo.outputPath('surface-settings-mobile-390.png'), fullPage: true });
-    await page.getByRole('button', { name: '設定を閉じる' }).click();
+    // The dialog now has two close affordances with the same accessible
+    // name (the sticky header's × and the bottom exit row, Q19-02), so
+    // the header button is addressed by testid.
+    await page.getByTestId('close-settings-button').click();
     await expect(settings).toBeHidden();
 
     await page.getByTestId('history-drawer-toggle').click();

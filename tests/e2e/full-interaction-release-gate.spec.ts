@@ -271,7 +271,9 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
       expect(settingsBox!.x).toBeGreaterThanOrEqual(-1);
       expect(settingsBox!.x + settingsBox!.width).toBeLessThanOrEqual(viewport.width + 1);
       await assertSurfaceContract(page, viewport.width);
-      await page.getByRole('button', { name: '設定を閉じる' }).click();
+      // Two close affordances share the name 設定を閉じる (header × and
+      // the bottom exit row, Q19-02); address the header one by testid.
+      await page.getByTestId('close-settings-button').click();
 
       await page.getByTestId('history-drawer-toggle').click();
       const history = page.getByTestId('history-drawer');

@@ -235,9 +235,24 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       </div>
     </header>
 
-    {workspace === 'chat' && latestArtifact && <div role="tablist" aria-label="モバイルChat表示" className="origin-surface-muted flex shrink-0 gap-2 border-b px-3 py-2 md:hidden">
-      <button type="button" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className={`min-h-11 flex-1 rounded-lg border px-4 text-sm font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button' : 'origin-secondary-button'}`}>会話</button>
-      <button type="button" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className={`min-h-11 flex-1 rounded-lg border px-4 text-sm font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button' : 'origin-secondary-button'}`}>成果物</button>
+    {/* Mobile conversation/artifact switch (lane-6 fix, 2026-12-01;
+        owner report Q19-03): the original bar (2026-09-17) was two
+        full-width 44px buttons in the pre-refinement button style,
+        left untouched while the shell around it was refined — it read
+        as a step backwards and permanently taxed vertical space
+        whenever an artifact existed. The switch now renders as a slim
+        segmented pill in the approved chip spec (36px visual height,
+        999px radius, 13px text, hairline border), centered under the
+        shell header. The buttons themselves keep a 44px tap height
+        (the release gate's minimum for form controls); only the
+        visible pill inside is 36px. Behaviour, conditions (chat +
+        artifact present + below the md breakpoint) and the tab
+        semantics are unchanged. */}
+    {workspace === 'chat' && latestArtifact && <div className="flex shrink-0 justify-center border-b px-3 py-1 md:hidden">
+      <div role="tablist" aria-label="モバイルChat表示" className="inline-flex">
+        <button type="button" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>会話</span></button>
+        <button type="button" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>成果物</span></button>
+      </div>
     </div>}
 
     <div className="min-h-0 flex-1 overflow-hidden">
