@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkOriginCodeAnswerClaims,
   computeOriginCodeDataEquivalence,
   parseOriginCodeSelfReport,
   verifyOriginCodeDataEquivalence,
@@ -474,5 +475,161 @@ describe("CB-9 format handling (the CB-8 run's actual fence shapes, 2026-12-01)"
     }));
     expect(parsed.status).toBe("malformed");
     if (parsed.status === "malformed") expect(parsed.detail).toContain("inputCount (string)");
+  });
+});
+
+describe("checkOriginCodeAnswerClaims (P1 / P2 tier 1 / P3, 2026-12-01)", () => {
+  const fence = (report: Record<string, unknown>) =>
+    "```self-report\n" + JSON.stringify(report) + "\n```";
+  const cleanReport = {
+    inputCount: 3,
+    outputCount: 3,
+    missingIds: [],
+    addedIds: [],
+    duplicateIds: [],
+    zeroDetailInputCount: 1,
+    zeroDetailAllRetained: true,
+    inputIds: ["1", "2", "3"],
+    outputIds: ["1", "2", "3"],
+  };
+
+  it("collects no codes for a clean answer", () => {
+    const answer = [
+      "置換したコードは、id が一意で price と qty が NULL でない前提で元のコードと同じ結果を返します。",
+      "```python",
+      "def order_totals(db):",
+      "    return db.execute('SELECT id FROM orders').fetchall()",
+      "```",
+      fence(cleanReport),
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(answer).violations).toEqual([]);
+  });
+
+  it("P3: flags an example with no zero-detail record and a one-record example", () => {
+    const noZero = { ...cleanReport, zeroDetailInputCount: 0 };
+    expect(checkOriginCodeAnswerClaims(fence(noZero)).violations).toContain("example-missing-zero-detail");
+    const thin = { ...cleanReport, inputCount: 1, outputCount: 1, inputIds: ["1"], outputIds: ["1"] };
+    expect(checkOriginCodeAnswerClaims(fence(thin)).violations).toContain("example-too-thin");
+  });
+
+  it("P1a: flags an unscoped sameness claim when the report records a difference", () => {
+    const differing = { ...cleanReport, missingIds: ["3"], outputCount: 2, outputIds: ["1", "2"] };
+    const answer = ["この実装は元のコードと同じ結果を返します。", fence(differing)].join("\n");
+    expect(checkOriginCodeAnswerClaims(answer).violations).toContain("claim-sameness-despite-difference");
+  });
+
+  it("P1a: a premise-scoped claim does not fire", () => {
+    const differing = { ...cleanReport, missingIds: ["3"], outputCount: 2, outputIds: ["1", "2"] };
+    const answer = [
+      "id が一意という前提のもとでは、元のコードと同じ結果を返します。",
+      fence(differing),
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(answer).violations).not.toContain("claim-sameness-despite-difference");
+  });
+
+  it("P1b: flags a release claim over a no-op finally, not over a real close", () => {
+    const bad = [
+      "finally でリソースを確実に解放します。",
+      "```python",
+      "try:",
+      "    cur.execute(q)",
+      "finally:",
+      "    pass",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(bad).violations).toContain("claim-release-without-code");
+    const good = [
+      "finally でリソースを確実に解放します。",
+      "```python",
+      "try:",
+      "    cur.execute(q)",
+      "finally:",
+      "    cur.close()",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(good).violations).not.toContain("claim-release-without-code");
+  });
+
+  it("P1c: flags a containment claim over a bare re-raise", () => {
+    const bad = [
+      "内部エラー情報が外部に漏れないようにします。",
+      "```python",
+      "try:",
+      "    run()",
+      "except Exception:",
+      "    raise",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(bad).violations).toContain("claim-containment-despite-reraise");
+    const good = [
+      "内部エラー情報が外部に漏れないようにします。",
+      "```python",
+      "try:",
+      "    run()",
+      "except Exception:",
+      "    return fallback",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(good).violations).not.toContain("claim-containment-despite-reraise");
+  });
+
+  it("P1b/P1c: trailing comments do not hide a no-op finally or a bare re-raise", () => {
+    const badFinally = [
+      "finally でリソースを確実に解放します。",
+      "```python",
+      "try:",
+      "    cur.execute(q)",
+      "finally:",
+      "    pass  # 後で実装する",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(badFinally).violations).toContain("claim-release-without-code");
+    const badRaise = [
+      "内部エラー情報が外部に漏れないようにします。",
+      "```python",
+      "try:",
+      "    run()",
+      "except Exception:",
+      "    raise  # 呼び出し側でハンドリングさせる",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(badRaise).violations).toContain("claim-containment-despite-reraise");
+    const wrapped = [
+      "内部エラー情報が外部に漏れないようにします。",
+      "```python",
+      "try:",
+      "    run()",
+      "except Exception as e:",
+      "    raise RuntimeError('failed') from e",
+      "```",
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(wrapped).violations).not.toContain("claim-containment-despite-reraise");
+  });
+
+  it("P2 tier 1: flags an INSERT example whose IDs match no reported input set", () => {
+    const answer = [
+      "```sql",
+      "INSERT INTO orders(id) VALUES (1),(2);",
+      "```",
+      fence({ ...cleanReport, inputIds: ["1", "3"], outputIds: ["1", "3"] }),
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(answer).violations).toContain("example-mismatch");
+  });
+
+  it("P2 tier 1: a matching INSERT example and unrelated snippets do not fire", () => {
+    const matching = [
+      "```sql",
+      "INSERT INTO orders(id) VALUES (1),(2),(3);",
+      "```",
+      fence(cleanReport),
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(matching).violations).not.toContain("example-mismatch");
+    const unrelated = [
+      "```sql",
+      "INSERT INTO audit_log(id) VALUES (7),(8);",
+      "```",
+      fence(cleanReport),
+    ].join("\n");
+    expect(checkOriginCodeAnswerClaims(unrelated).violations).not.toContain("example-mismatch");
   });
 });

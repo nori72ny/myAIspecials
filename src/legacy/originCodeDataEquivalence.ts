@@ -435,3 +435,184 @@ export function verifyOriginCodeDataEquivalence(
     selfReportInconsistentFields: [],
   };
 }
+
+/**
+ * Claim-versus-code checks (P1 / P2 tier 1 / P3, adopted
+ * 2026-12-01 from the external checklist cross-check; shadow
+ * operation: the codes are recorded for measurement and change
+ * no verdict above).
+ *
+ * The section-5 judgement compares data the measurement side
+ * extracted. These checks instead read the answer as presented —
+ * its prose claims, its code blocks, and its self-report — and
+ * flag the narrow, mechanically decidable inconsistencies the
+ * generation disciplines forbid:
+ *
+ * - "claim-sameness-despite-difference" (P1a): the self-report
+ *   itself records a difference (missing / added / duplicate
+ *   IDs, or differing counts) while the prose asserts sameness
+ *   in a sentence carrying no premise scoping.
+ * - "claim-release-without-code" (P1b): a `finally` body that
+ *   closes nothing (only `pass` / comments) while the prose
+ *   claims the resource is released or closed for certain.
+ * - "claim-containment-despite-reraise" (P1c): an `except` body
+ *   with a bare `raise` while the prose claims errors or
+ *   internal details do not leak out.
+ * - "example-mismatch" (P2 tier 1): the answer's INSERT-based
+ *   verification example uses an input ID set that no inserted
+ *   table matches against the self-report's inputIds, although
+ *   some inserted set overlaps them — the report and the check
+ *   are counting different examples. Only the INSERT form is
+ *   mechanically readable; other example forms are out of scope
+ *   for this check and never flagged.
+ * - "example-missing-zero-detail" (P3): a self-report is
+ *   present but its example contains no record with no detail
+ *   lines (zeroDetailInputCount is 0).
+ * - "example-too-thin" (P3): a self-report is present but its
+ *   example has at most one input record, too thin to trace an
+ *   equivalence claim over.
+ *
+ * Every check is applicability-gated: it fires only when the
+ * features it judges are actually present, so answers outside
+ * the shapes above collect no codes. The patterns are the
+ * strong forms observed in the measured corpus, deliberately
+ * narrower than the disciplines' full wording — a miss is
+ * acceptable in shadow; a false positive on a sound answer is
+ * not.
+ */
+export interface OriginCodeAnswerClaimCheckResult {
+  /** Stable violation codes; empty when no check fires. */
+  violations: readonly string[];
+}
+
+const FENCED_BLOCK = /```([^\s`]*)\r?\n([\s\S]*?)```/g;
+
+interface AnswerBlock {
+  info: string;
+  body: string;
+}
+
+function extractAnswerBlocks(answerText: string): AnswerBlock[] {
+  return [...answerText.matchAll(FENCED_BLOCK)].map((match) => ({
+    info: match[1],
+    body: match[2],
+  }));
+}
+
+function answerProse(answerText: string): string {
+  return answerText.replace(FENCED_BLOCK, " ");
+}
+
+const SAMENESS_CLAIM = /(同じ結果|同一の結果|結果は同じ|同じ値|等価)/;
+const SCOPING_MARKER = /(前提|一意|NULL|重複|の場合|限り)/;
+const RELEASE_CLAIM = /(確実に解放|解放します|解放される|必ず閉じ|確実に閉じ)/;
+const CONTAINMENT_CLAIM = /(漏れない|漏らさない|漏洩を防|外部に漏)/;
+
+/** True when some `finally:` body consists only of `pass`, comments, and blank lines. */
+function hasNoOpFinally(code: string): boolean {
+  const lines = code.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const header = lines[i].match(/^(\s*)finally\s*:/);
+    if (!header) continue;
+    const indent = header[1].length;
+    let sawStatement = false;
+    let closesSomething = false;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === "") continue;
+      const lineIndent = line.length - line.trimStart().length;
+      if (lineIndent <= indent) break;
+      sawStatement = true;
+      const statement = line.trim();
+      const bare = statement.replace(/\s+#.*$/, "");
+      if (bare !== "pass" && !statement.startsWith("#")) closesSomething = true;
+    }
+    if (sawStatement && !closesSomething) return true;
+  }
+  return false;
+}
+
+/** True when some `except` body contains a bare `raise` line (a re-raise as-is). */
+function hasBareReraise(code: string): boolean {
+  const lines = code.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const header = lines[i].match(/^(\s*)except\b[^:]*:/);
+    if (!header) continue;
+    const indent = header[1].length;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === "") continue;
+      const lineIndent = line.length - line.trimStart().length;
+      if (lineIndent <= indent) break;
+      if (/^raise\s*(#.*)?$/.test(line.trim())) return true;
+    }
+  }
+  return false;
+}
+
+const INSERT_VALUES = /INSERT\s+INTO\s+[`"']?(\w+)[`"']?\s*(?:\([^)]*\))?\s*VALUES\s*([^;]+)/gi;
+const VALUE_TUPLE = /\(\s*('[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|NULL)\s*(?:,|\))/gi;
+
+/** Candidate input-ID multisets: the first-column values of each INSERT's tuples, per table. */
+function insertCandidateIdSets(code: string): string[][] {
+  const byTable = new Map<string, string[]>();
+  for (const match of code.matchAll(INSERT_VALUES)) {
+    const table = match[1];
+    const ids = byTable.get(table) ?? [];
+    for (const tuple of match[2].matchAll(VALUE_TUPLE)) {
+      const raw = tuple[1];
+      if (raw.toUpperCase() === "NULL") continue;
+      ids.push(raw.replace(/^['"]|['"]$/g, ""));
+    }
+    byTable.set(table, ids);
+  }
+  return [...byTable.values()].filter((ids) => ids.length > 0);
+}
+
+export function checkOriginCodeAnswerClaims(answerText: string): OriginCodeAnswerClaimCheckResult {
+  const violations: string[] = [];
+  const blocks = extractAnswerBlocks(answerText);
+  const codeBlocks = blocks.filter((block) => block.info !== "self-report");
+  const prose = answerProse(answerText);
+  const parse = parseOriginCodeSelfReport(answerText);
+  const report = parse.status === "present" ? parse.report : null;
+
+  if (report !== null) {
+    // P3: the traced example's own coverage, read off the report.
+    if (report.zeroDetailInputCount === 0) violations.push("example-missing-zero-detail");
+    if (report.inputCount <= 1) violations.push("example-too-thin");
+
+    // P1a: the report records a difference the prose denies.
+    const reportShowsDifference =
+      report.missingIds.length > 0 ||
+      report.addedIds.length > 0 ||
+      report.duplicateIds.some((entry) => entry.countDifference !== 0) ||
+      report.inputCount !== report.outputCount;
+    if (reportShowsDifference) {
+      const sentences = prose.split(/[。\n]/);
+      const unscopedClaim = sentences.some(
+        (sentence) => SAMENESS_CLAIM.test(sentence) && !SCOPING_MARKER.test(sentence),
+      );
+      if (unscopedClaim) violations.push("claim-sameness-despite-difference");
+    }
+
+    // P2 tier 1: INSERT-based example versus the report's input IDs.
+    const candidates: string[][] = [];
+    for (const block of codeBlocks) candidates.push(...insertCandidateIdSets(block.body));
+    if (candidates.length > 0) {
+      const anyExact = candidates.some((ids) => sameIdMultiset(ids, report.inputIds));
+      const anyOverlap = candidates.some((ids) => ids.some((id) => report.inputIds.includes(id)));
+      if (!anyExact && anyOverlap) violations.push("example-mismatch");
+    }
+  }
+
+  // P1b / P1c: prose claims against the presented code's shape.
+  if (RELEASE_CLAIM.test(prose) && codeBlocks.some((block) => hasNoOpFinally(block.body))) {
+    violations.push("claim-release-without-code");
+  }
+  if (CONTAINMENT_CLAIM.test(prose) && codeBlocks.some((block) => hasBareReraise(block.body))) {
+    violations.push("claim-containment-despite-reraise");
+  }
+
+  return { violations };
+}
