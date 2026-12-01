@@ -144,4 +144,38 @@ describe('applyBusinessLineDepartmentCheck (B-2)', () => {
     expect(result).toBeNull();
     expect(rows[0]?.Business_Line).toBe('BL6');
   });
+
+  it('records the three basis grades per event, partitioning the checked rows (stage 2)', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        ['OR001', '营业部事件', '100', '2023-01-01', '证券营业部'].join('\t'),
+        ['OR002', '公司金融事件', '100', '2023-01-02', '公司金融部'].join('\t'),
+        ['OR003', '情報技術事件', '100', '2023-01-03', '信息技术部'].join('\t'),
+      ].join('\n') },
+      { name: 'business_line_mapping.tsv.txt', text: [
+        '## sheet: Sheet1',
+        ['BL_Code', 'BL_Name_EN', 'BL_Name_CN', 'Key_Departments'].join('\t'),
+        ['BL1', 'Corporate Banking', '公司金融', '投资银行部'].join('\t'),
+        ['BL8', 'Retail Brokerage', '零售经纪', '经纪业务部, 证券营业部'].join('\t'),
+      ].join('\n') },
+    ];
+    const rows = [row('OR001', 'BL8'), row('OR002', 'BL4'), row('OR003', 'BL5')];
+    const result = applyBusinessLineDepartmentCheck({ files, rows, keyField: 'Event_ID' });
+    expect(result?.eventBases).toEqual([
+      { key: 'OR001', department: '证券营业部', basis: 'table', assigned: 'BL8' },
+      { key: 'OR002', department: '公司金融部', basis: 'line-name', assigned: 'BL1' },
+      { key: 'OR003', department: '信息技术部', basis: 'judgment', assigned: 'BL5' },
+    ]);
+    // Self-consistency: the grades partition the checked rows,
+    // with distinct keys — the log's counts derive from this
+    // list, so they can never disagree with it.
+    const bases = result?.eventBases ?? [];
+    expect(new Set(bases.map((entry) => entry.key)).size).toBe(bases.length);
+    expect(['table', 'line-name', 'judgment'].reduce(
+      (sum, grade) => sum + bases.filter((entry) => entry.basis === grade).length, 0,
+    )).toBe(bases.length);
+    // The line-name event was still corrected onto its line.
+    expect(rows[1]?.Business_Line).toBe('BL1');
+  });
 });

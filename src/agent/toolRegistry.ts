@@ -474,6 +474,44 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
               && typeof (entry as { key?: unknown }).key === 'string'
               && typeof (entry as { department?: unknown }).department === 'string'
               && typeof (entry as { assigned?: unknown }).assigned === 'string'),
+          eventBases: (Array.isArray(businessLineCheckRaw.eventBases) ? businessLineCheckRaw.eventBases : [])
+            .filter((entry): entry is { key: string; department: string; basis: string; assigned: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { basis?: unknown }).basis === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'),
+        }
+      : undefined;
+    // Event-category check record (stage 2): rides the final
+    // rows bundle exactly when the set carried an
+    // event-description table. Shape-validated the same way —
+    // anything malformed is dropped, never rendered.
+    const eventCategoryCheckRaw = bundle.eventCategoryCheck && typeof bundle.eventCategoryCheck === 'object' && !Array.isArray(bundle.eventCategoryCheck)
+      ? (bundle.eventCategoryCheck as Record<string, unknown>)
+      : null;
+    const eventCategoryCheck = eventCategoryCheckRaw
+      ? {
+          corrections: (Array.isArray(eventCategoryCheckRaw.corrections) ? eventCategoryCheckRaw.corrections : [])
+            .filter((entry): entry is { key: string; from: string; to: string; rule: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { from?: unknown }).from === 'string'
+              && typeof (entry as { to?: unknown }).to === 'string'
+              && typeof (entry as { rule?: unknown }).rule === 'string'),
+          flagged: (Array.isArray(eventCategoryCheckRaw.flagged) ? eventCategoryCheckRaw.flagged : [])
+            .filter((entry): entry is { key: string; assigned: string; reason: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'
+              && typeof (entry as { reason?: unknown }).reason === 'string'),
+          entries: (Array.isArray(eventCategoryCheckRaw.entries) ? eventCategoryCheckRaw.entries : [])
+            .filter((entry): entry is { key: string; assigned: string; outcome: string; rule?: string; from?: string; reason: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'
+              && typeof (entry as { outcome?: unknown }).outcome === 'string'
+              && typeof (entry as { reason?: unknown }).reason === 'string'),
         }
       : undefined;
     content = renderExecutionLog({
@@ -495,6 +533,7 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
       ...(aggregatesRaw ? { aggregates: aggregatesRaw } : {}),
       ...(biaInputs ? { bia: computeBaselBia(biaInputs) } : {}),
       ...(businessLineCheck ? { businessLineCheck } : {}),
+      ...(eventCategoryCheck ? { eventCategoryCheck } : {}),
     });
   }
   if (!content.trim()) return fail('AGENT_DOCUMENT_JSON_INVALID');
