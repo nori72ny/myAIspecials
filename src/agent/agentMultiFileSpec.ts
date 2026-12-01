@@ -124,6 +124,16 @@ export type ExecutionLogInput = {
   aggregates?: Readonly<Record<string, { sum: number; count: number }>>;
   /** The BIA outcome, when the set carried a parameter table. */
   bia?: BaselBiaResult;
+  /** The final bundle's business-line check record (B-2), when
+   * the set carried a department mapping: the corrections the
+   * deterministic check applied and the events whose lines rest
+   * on the classifier's judgment without a mapping-table basis.
+   * The log discloses both, so a delivered report never presents
+   * a judgment-only line with table-grounded confidence. */
+  businessLineCheck?: {
+    corrections: readonly { key: string; department: string; from: string; to: string }[];
+    unmappedEvents: readonly { key: string; department: string; assigned: string }[];
+  };
 };
 
 /**
@@ -156,6 +166,18 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
     for (const [column, aggregate] of Object.entries(input.aggregates)) {
       lines.push(`- Input aggregate ${column}: sum ${aggregate.sum} over ${aggregate.count} value(s).`);
     }
+  }
+  if (input.businessLineCheck && input.businessLineCheck.corrections.length > 0) {
+    const corrections = input.businessLineCheck.corrections
+      .map((correction) => `${correction.key} (${correction.department}) ${correction.from} -> ${correction.to}`)
+      .join('; ');
+    lines.push(`- Business-line check: ${input.businessLineCheck.corrections.length} assignment(s) corrected to the set's department mapping: ${corrections}.`);
+  }
+  if (input.businessLineCheck && input.businessLineCheck.unmappedEvents.length > 0) {
+    const events = input.businessLineCheck.unmappedEvents
+      .map((event) => `${event.key} (${event.department}, assigned ${event.assigned})`)
+      .join('; ');
+    lines.push(`- Business lines without a mapping-table basis: the set's mapping table does not name the department of ${input.businessLineCheck.unmappedEvents.length} event(s): ${events}. Their Business_Line values are the classifier's judgment from the event text, not assignments from the mapping table.`);
   }
   if (input.bia) {
     const bia = input.bia;

@@ -87,5 +87,24 @@ describe('renderExecutionLog', () => {
     expect(log).toContain('events.tsv');
     expect(log).toContain('298500000');
     expect(log).toContain('execution_log.txt');
+    expect(log).not.toContain('Business lines without a mapping-table basis');
+    expect(log).not.toContain('Business-line check:');
+  });
+
+  it('discloses corrected assignments and lines that rest on judgment without a mapping basis', () => {
+    const log = renderExecutionLog({
+      files: [{ name: 'events.tsv', kind: 'table', rowCount: 60, charCount: 4918 }],
+      outputs: ['classified_events.csv', 'execution_log.txt'],
+      businessLineCheck: {
+        corrections: [{ key: 'OR001', department: '证券营业部', from: 'BL6', to: 'BL8' }],
+        unmappedEvents: [
+          { key: 'OR022', department: '运营管理部', assigned: 'BL1' },
+          { key: 'OR034', department: '运营管理部', assigned: 'BL1' },
+        ],
+      },
+    });
+    expect(log).toContain('Business-line check: 1 assignment(s) corrected to the set\'s department mapping: OR001 (证券营业部) BL6 -> BL8.');
+    expect(log).toContain('Business lines without a mapping-table basis: the set\'s mapping table does not name the department of 2 event(s): OR022 (运营管理部, assigned BL1); OR034 (运营管理部, assigned BL1).');
+    expect(log).toContain('classifier\'s judgment from the event text, not assignments from the mapping table');
   });
 });

@@ -91,6 +91,49 @@ describe('applyBusinessLineDepartmentCheck (B-2)', () => {
     expect(rows[0]?.Business_Line).toBe('BL5');
     expect(result?.corrections).toEqual([]);
     expect(result?.unmappedDepartments).toEqual(['信息技术部']);
+    expect(result?.unmappedEvents).toEqual([
+      { key: 'OR003', department: '信息技术部', assigned: 'BL5' },
+    ]);
+  });
+
+  it('maps a department named exactly after a line (BL_Name_CN + 部） on the table’s own basis', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        ['OR010', '企业提交虚假财务报表骗取贷款', '100', '2023-01-01', '公司金融部'].join('\t'),
+      ].join('\n') },
+      { name: 'business_line_mapping.tsv.txt', text: [
+        '## sheet: Sheet1',
+        ['BL_Code', 'BL_Name_EN', 'BL_Name_CN', 'Description', 'Key_Departments', 'Key_Keywords'].join('\t'),
+        ['BL1', 'Corporate Finance', '公司金融', 'M&A advisory and underwriting', '投资银行部, 企业融资部', 'corporate finance'].join('\t'),
+        ['BL8', 'Retail Brokerage', '零售经纪', 'Retail brokerage', '经纪业务部, 证券营业部', 'brokerage'].join('\t'),
+      ].join('\n') },
+    ];
+    const map = parseBusinessLineDepartmentMap(files);
+    expect(map?.get('公司金融部')).toBe('BL1');
+    const rows = [row('OR010', 'BL4')];
+    const result = applyBusinessLineDepartmentCheck({
+      files, rows, keyField: 'Event_ID',
+      requiredOutputColumns: ['Event_ID', 'Loss_Event_Category', 'Business_Line', 'Loss_Amount_CNY'],
+    });
+    expect(rows[0]?.Business_Line).toBe('BL1');
+    expect(result?.corrections).toEqual([
+      { key: 'OR010', department: '公司金融部', from: 'BL4', to: 'BL1' },
+    ]);
+    expect(result?.unmappedEvents).toEqual([]);
+  });
+
+  it('drops the line-name basis when Key_Departments assigns that department to another line', () => {
+    const files = [
+      { name: 'business_line_mapping.tsv.txt', text: [
+        ['BL_Code', 'BL_Name_CN', 'Key_Departments'].join('\t'),
+        ['BL1', '公司金融', '投资银行部'].join('\t'),
+        ['BL4', '商业银行', '公司金融部'].join('\t'),
+      ].join('\n') },
+    ];
+    const map = parseBusinessLineDepartmentMap(files);
+    expect(map?.has('公司金融部')).toBe(false);
+    expect(map?.get('投资银行部')).toBe('BL1');
   });
 
   it('is a no-op (null) for a set without the mapping tables', () => {
