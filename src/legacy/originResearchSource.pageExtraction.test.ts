@@ -130,7 +130,13 @@ describe("researchCurrentInformation web path (DR-P26 continuation)", () => {
     const result = await researchCurrentInformation("夏目漱石の経歴を教えて", new Date("2026-12-02T00:00:00.000Z"));
     expect(result.ok).toBe(true);
     expect(result.entityPrimaryExpansion?.status).toBe("expanded");
-    const soseki = result.sources.find((entry) => entry.url.includes("wikipedia.org"));
+    const soseki = result.sources.find((entry) => {
+      try {
+        return new URL(entry.url).hostname === "ja.wikipedia.org";
+      } catch {
+        return false;
+      }
+    });
     expect(soseki).toBeDefined();
     expect(soseki!.excerpt).toContain("朝日新聞社に入社した");
     expect(soseki!.excerpt).not.toContain("個の言語版");
