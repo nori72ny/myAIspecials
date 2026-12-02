@@ -5435,7 +5435,7 @@ export function computeAgentNarrativeCrossCheck(
       list.push(sentence);
       perFile.set(sentence.file, list);
     }
-    const normalize = (text: string): string => text.replace(/[\s，。；：、""''《》（）()√□]/g, '');
+    const normalize = (text: string): string => text.replace(/[\s，。；：、"'《》（）()√□]/g, '');
     if (perFile.size >= 2) {
       const normalized = [...perFile.values()].map((list) => list.map((sentence) => normalize(sentence.text)).join(''));
       if (new Set(normalized).size === 1) {

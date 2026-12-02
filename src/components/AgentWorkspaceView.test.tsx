@@ -641,8 +641,16 @@ describe('AgentWorkspaceView v3', () => {
       { title: 'ウェブで調べる', status: 'running' },
       { title: '文書を作る', status: 'queued' },
     ]);
+    // The shared summary is written by a useEffect on the live
+    // run view: the artifact heading can render in the same
+    // commit before that effect flushes, so wait for the
+    // snapshot itself instead of reading it synchronously
+    // (main CI run 46960414130 failed here with outcome still
+    // 'running' under full-suite load; isolated runs pass
+    // 10/10, so this is the effect-flush lag, not a missing
+    // completion report).
+    await waitFor(() => expect(getAgentActivitySnapshot()?.outcome).toBe('completed'), { timeout: 5000 });
     const finalSnapshot = getAgentActivitySnapshot();
-    expect(finalSnapshot?.outcome).toBe('completed');
     expect(finalSnapshot?.steps).toEqual([
       { title: 'ウェブで調べる', status: 'completed' },
       { title: '文書を作る', status: 'completed' },
