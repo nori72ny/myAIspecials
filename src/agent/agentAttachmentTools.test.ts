@@ -17,8 +17,11 @@ import {
   applyAgentDataValueSeeds,
   canonicalAgentDataAttribute,
   canonicalAgentDataFundingKey,
+  computeAgentDataComparabilityExclusions,
   computeAgentDataValueMismatches,
+  computeAgentRatioGroupSumAnomalies,
   extractAgentDataValueSeeds,
+  findingCorrectionLines,
   mergeAgentDataStructures,
   normalizeAgentDataLocation,
   normalizeAgentDataValueText,
@@ -2112,7 +2115,11 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     expect(bundle.content).toContain('- Severity: medium');
     expect(bundle.content).toContain('- Scope: inconsistency within a single document (announcement.txt)');
     expect(bundle.content).toContain('- Scope: inconsistency between documents (announcement.txt and buyer1_report.txt)');
-    expect(bundle.content).toContain('## Coverage and limitations');
+    // Stage 3 (2026-12-02): the closing section is the factual
+    // coverage disclosure, not the generic limitations text.
+    expect(bundle.content).toContain('## Coverage and scope');
+    expect(bundle.content).toContain('- Documents examined:');
+    expect(bundle.content).toContain('- Values compared:');
     // Stage 2 (2026-12-02): impact categories, the summary's
     // main types, the most significant finding, and the
     // further-investigation line.
@@ -2199,7 +2206,22 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     // The ratio finding carries the deterministic sum check.
     expect(bundle.content).toContain('- Corroboration: Sum check: the ratios stated together (same page, same basis) total 105% in announcement.txt and 100% in buyer1_report.txt.');
     expect(bundle.content).toContain('- Impact: ownership structure');
-    expect(bundle.content).toContain('- Main types: consideration: 1, ownership structure: 1, funding: 1');
+    // Stage 3 (2026-12-02): the group-sum anomaly is its own
+    // finding (the same fixture's announcement group totals
+    // 105%), the amount finding states its difference and the
+    // majority-supported correction candidate, and every
+    // finding carries its result class.
+    expect(bundle.content).toContain('total 105%, not 100%');
+    expect(bundle.content).toContain('- Main types: consideration: 1, ownership structure: 2, funding: 1');
+    expect(bundle.content).toContain('- Difference between the stated amounts: 9.00.');
+    expect(bundle.content).toContain('- Suggested correction: 146,660,332.00 (supported by 3 of the 4 recorded statements).');
+    expect(bundle.content).toContain('- Result class: confirmed inconsistency (anchored to the deterministic cross-check)');
+    expect(bundle.content).toContain('- Result classes: confirmed inconsistencies: 4; requiring confirmation: 0');
+    // Stage-3 cross-check (Gemini): the nature of each
+    // conflict — core transaction terms vs disclosure
+    // inconsistency — is stated per finding.
+    expect(bundle.content).toContain('- Nature: a conflict in the core transaction terms themselves (the consideration / share count), not a matter of how they are disclosed.');
+    expect(bundle.content).toContain('- Nature: an inconsistency between disclosure statements, not a conflict inside a single stated transaction term.');
   });
 
   it('enforce: the circuit breaker delivers the merged snapshot when the gate passes zero (adjudication 2026-11-29)', async () => {
@@ -4012,8 +4034,8 @@ describe('M&A gate follow-up: corrected anchor predicate, deterministic pickup, 
       : entry);
     expect(ratioSumCorroboration(split, candidate, 'announcement.txt', 'buyer1_report.txt', false))
       .toEqual([]);
-
   });
+
   it('statements distribution is rebuilt from the value table when the candidate carries only the pair (production 5ea9b6b7 shape)', () => {
     const bundle = {
       values: [
@@ -4559,5 +4581,110 @@ describe('page locations (F11)', () => {
     }), view, { auditMode: true });
     expect(parsed.ok).toBe(true);
     if (parsed.ok) expect(parsed.output.findings[0]?.location).toBe('Page 16');
+  });
+});
+
+describe('stage 3 (2026-12-02): semantic guard, group sums, correction candidates', () => {
+  const structure = { agreements: [], definitions: [] };
+  const value = (entry: Partial<AgentDataValue> & Pick<AgentDataValue, 'entity' | 'attribute' | 'value' | 'file' | 'location'>): AgentDataValue => entry;
+
+  it('A: excludes the stage-3 false positive — a pre-transaction single holding vs an unmarked combined figure', () => {
+    // The production Finding 2 shape: 36.15% is the FROM side
+    // of a stated reduction (its sentence says so); 32.12%
+    // carries no marker. Different timing/scope — not a pair.
+    const values = [
+      value({
+        entity: '物美集团', attribute: '持股比例', value: '36.15%', file: 'seller_report.txt', location: 'Page 19',
+        basis: '上市公司总股本', context: '上市公司持股比例由36.15%减少至26.15%的事项',
+      }),
+      value({
+        entity: '物美集团', attribute: '持股比例', value: '32.12%', file: 'seller_report.txt', location: 'Page 28',
+        basis: '上市公司总股本',
+      }),
+    ];
+    expect(computeAgentDataValueMismatches(values, structure)).toEqual([]);
+    const exclusions = computeAgentDataComparabilityExclusions(values, structure);
+    expect(exclusions).toHaveLength(1);
+    expect(exclusions[0]?.entity).toBe('物美集团');
+    expect(exclusions[0]?.dimensions).toContain('pre');
+  });
+
+  it('A: keeps a genuine ratio pair whose statements carry no asymmetric markers', () => {
+    const values = [
+      value({
+        entity: '聚源盛业', attribute: '比率・持分', value: '45%', file: 'announcement.txt', location: 'Page 4',
+        context: '聚源盛业投资（宁波）有限公司持有45%合伙份额；',
+      }),
+      value({
+        entity: '聚源盛业', attribute: '比率・持分', value: '40%', file: 'buyer1_report.txt', location: 'Page 5',
+        context: '聚源盛业投资（宁波）有限公司持有40%合伙份额；',
+      }),
+    ];
+    expect(computeAgentDataValueMismatches(values, structure)).toHaveLength(1);
+    expect(computeAgentDataComparabilityExclusions(values, structure)).toEqual([]);
+  });
+
+  it('A: an aggregate marker on one side only also excludes the pair', () => {
+    const values = [
+      value({
+        entity: '甲社', attribute: '持股比例', value: '30%', file: 'a.txt', location: 'Page 1',
+        context: '甲社与一致行动人合计持股30%。',
+      }),
+      value({
+        entity: '甲社', attribute: '持股比例', value: '25%', file: 'b.txt', location: 'Page 2',
+        context: '甲社持股25%。',
+      }),
+    ];
+    expect(computeAgentDataValueMismatches(values, structure)).toEqual([]);
+    expect(computeAgentDataComparabilityExclusions(values, structure)[0]?.dimensions).toContain('aggregate');
+  });
+
+  it('B: reports the in-table group whose shares total 105%, partitioned from a second group sharing the page', () => {
+    // The production announcement p.4 shape: two holder groups
+    // on one page — the 联芯美 group totals 105% there and
+    // 100% in buyer 1's report; the 京西 group totals 100% in
+    // both and must stay silent (no whole-page summing).
+    const values = [
+      value({ entity: '聚源盛业', attribute: '比率・持分', value: '45%', file: 'announcement.txt', location: 'Page 4' }),
+      value({ entity: '芯空间', attribute: '比率・持分', value: '33.33333%', file: 'announcement.txt', location: 'Page 4' }),
+      value({ entity: '芯齐', attribute: '比率・持分', value: '26.66667%', file: 'announcement.txt', location: 'Page 4' }),
+      value({ entity: '京西硅谷', attribute: '比率・持分', value: '77.612%', file: 'announcement.txt', location: 'Page 4' }),
+      value({ entity: '中胜华特', attribute: '比率・持分', value: '19.403%', file: 'announcement.txt', location: 'Page 4' }),
+      value({ entity: '慕弘投资', attribute: '比率・持分', value: '2.985%', file: 'announcement.txt', location: 'Page 4' }),
+      value({ entity: '聚源盛业', attribute: '比率・持分', value: '40%', file: 'buyer1_report.txt', location: 'Page 5' }),
+      value({ entity: '芯空间', attribute: '比率・持分', value: '33.33333%', file: 'buyer1_report.txt', location: 'Page 5' }),
+      value({ entity: '芯齐', attribute: '比率・持分', value: '26.66667%', file: 'buyer1_report.txt', location: 'Page 5' }),
+      value({ entity: '京西硅谷', attribute: '比率・持分', value: '77.612%', file: 'seller_report.txt', location: 'Page 5' }),
+      value({ entity: '中胜华特', attribute: '比率・持分', value: '19.403%', file: 'seller_report.txt', location: 'Page 5' }),
+      value({ entity: '慕弘投资', attribute: '比率・持分', value: '2.985%', file: 'seller_report.txt', location: 'Page 5' }),
+    ];
+    const anomalies = computeAgentRatioGroupSumAnomalies(values, structure);
+    expect(anomalies).toHaveLength(1);
+    expect(anomalies[0]?.file).toBe('announcement.txt');
+    expect(anomalies[0]?.total).toBeCloseTo(105, 5);
+    expect(anomalies[0]?.reference.total).toBeCloseTo(100, 5);
+    expect(anomalies[0]?.members.map((member) => member.value)).toEqual(['45%', '33.33333%', '26.66667%']);
+  });
+
+  it('C: recomputation (share count × unit price) supports the correction candidate', () => {
+    const values = [
+      value({ entity: '厦门联芯美', attribute: '金額', value: '146,660,323.00', file: 'announcement.txt', location: 'Page 2' }),
+      value({ entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'announcement.txt', location: 'Page 11' }),
+      value({ entity: '物美集团', attribute: '株数', value: '11,281,564', file: 'seller_report.txt', location: 'Page 11' }),
+      value({ entity: '物美集团', attribute: '转让价格', value: '13元/股', file: 'seller_report.txt', location: 'Page 11' }),
+    ];
+    const candidate = {
+      entity: '厦门联芯美',
+      attribute: '金額',
+      values: [
+        { value: '146,660,323.00', normalizedValue: '146660323', file: 'announcement.txt', location: 'Page 2' },
+        { value: '146,660,332.00', normalizedValue: '146660332', file: 'announcement.txt', location: 'Page 11' },
+      ],
+    };
+    const lines = findingCorrectionLines(values, candidate, false);
+    expect(lines.difference).toContain('9.00');
+    expect(lines.suggestedCorrection).toContain('146,660,332.00');
+    expect(lines.suggestedCorrection).toContain('recomputation');
+    expect(lines.suggestedCorrection).toContain('11,281,564.00 shares × 13.00 per share = 146,660,332.00');
   });
 });

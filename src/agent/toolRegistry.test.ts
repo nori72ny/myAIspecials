@@ -466,6 +466,51 @@ describe('document_generator multi-file roles (対策6)', () => {
     expect(artifact.content).toContain('classified_events.csv');
   });
 
+
+  it('renders the stage-2 classification basis into the execution log from the bundle records', async () => {
+    const withChecks = JSON.stringify({
+      kind: 'data-analysis',
+      content: 'Event_ID,Loss_Amount_CNY\nOR001,100',
+      outputKind: 'rows',
+      rows: [
+        { Loss_Amount_CNY: '100', Business_Line: 'BL2', Event_ID: 'OR001', Loss_Event_Category: 'EL1' },
+      ],
+      coverage: { totalChunks: 1, processedChunks: 1, keyCount: 1, discardedRows: 0 },
+      chunkRange: { offset: 0, count: 1 },
+      businessLineCheck: {
+        corrections: [],
+        unmappedDepartments: [],
+        unmappedEvents: [],
+        eventBases: [
+          { key: 'OR001', department: '公司金融部', basis: 'line-name', assigned: 'BL1' },
+        ],
+      },
+      eventCategoryCheck: {
+        corrections: [{ key: 'OR001', from: 'EL1', to: 'EL2', rule: 'external-fraud' }],
+        flagged: [],
+        entries: [
+          { key: 'OR001', assigned: 'EL2', outcome: 'corrected', rule: 'external-fraud', from: 'EL1', reason: 'External deception.' },
+        ],
+      },
+    });
+    const result = await executeToolWithPermission('document_generator', {
+      outputRole: 'execution-log',
+      outputFilename: 'execution_log.txt',
+      outputFileNames: ['classified_events.csv', 'execution_log.txt'],
+      logFiles: [{ name: 'events.tsv', kind: 'table', rowCount: 1, charCount: 500 }],
+      logRequiredColumns: COLUMNS,
+      dataGrounded: true,
+      content: withChecks,
+    }, approved);
+    expect(result.ok).toBe(true);
+    const artifact = JSON.parse(result.artifact ?? '{}') as { content?: string };
+    expect(artifact.content).toContain('Business-line basis: 0 assignment(s) rest on the mapping table');
+    expect(artifact.content).toContain('1 on a line-name interpretation');
+    expect(artifact.content).toContain('(1 checked event(s) in total)');
+    expect(artifact.content).toContain('Event-category check: 1 assignment(s) corrected by the deterministic signal rules (fraud actor / intent / primary cause): OR001 EL1 -> EL2 (external-fraud).');
+    expect(artifact.content).toContain('- OR001: BL BL1 — line-name interpretation (公司金融部); EL EL2 — corrected EL1 -> EL2 (external-fraud): External deception.');
+  });
+
   it('rejects an unknown role and a file name whose extension mismatches the role', async () => {
     const unknown = await executeToolWithPermission('document_generator', {
       outputRole: 'spreadsheet',

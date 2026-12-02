@@ -89,6 +89,9 @@ describe('renderExecutionLog', () => {
     expect(log).toContain('execution_log.txt');
     expect(log).not.toContain('Business lines without a mapping-table basis');
     expect(log).not.toContain('Business-line check:');
+    // Stage-3 cross-check: the negative year's treatment
+    // states its basis explicitly.
+    expect(log).toContain('- Basis for the non-positive year(s): 2023 (-456000000 CNY) enter(s) the positive sum as 0 and still count(s) in the 3-year denominator, following the Basic Indicator Approach rule stated in the case materials');
   });
 
   it('discloses corrected assignments and lines that rest on judgment without a mapping basis', () => {
@@ -134,11 +137,47 @@ describe('renderExecutionLog', () => {
     // The partition counts are counted from the printed list:
     // 1 table + 1 line-name + 1 judgment = 3 checked events.
     expect(log).toContain('Business-line basis: 1 assignment(s) rest on the mapping table\'s department entries, 1 on a line-name interpretation');
-    expect(log).toContain('and 1 on the classifier\'s judgment with no basis in the materials (3 checked event(s) in total)');
+    expect(log).toContain('0 on the activity stated in the event text itself, and 1 on the classifier\'s judgment with no basis in the materials (3 checked event(s) in total)');
     expect(log).toContain('Event-category check: 1 assignment(s) corrected by the deterministic signal rules (fraud actor / intent / primary cause): OR002 EL1 -> EL2 (external-fraud).');
     expect(log).toContain('Classification basis (per event):');
     expect(log).toContain('- OR001: BL BL8 — mapping table (证券营业部); EL EL1 — classifier\'s judgment (Internal authorship stated.)');
     expect(log).toContain('- OR002: BL BL1 — line-name interpretation (公司金融部); EL EL2 — corrected EL1 -> EL2 (external-fraud): External deception.');
     expect(log).toContain('- OR003: BL BL5 — classifier\'s judgment (信息技术部); EL EL7 — classifier\'s judgment (No markers.)');
+  });
+
+  it('discloses conflicts under the adopted policy, unapproved exceptions, and EL re-judgment candidates (stage 3 relay review)', () => {
+    const log = renderExecutionLog({
+      files: [{ name: 'events.tsv', kind: 'table', rowCount: 60, charCount: 4918 }],
+      outputs: ['classified_events.csv', 'execution_log.txt'],
+      businessLineCheck: {
+        corrections: [],
+        unmappedEvents: [],
+        conflicts: [
+          {
+            key: 'OR028', department: '证券营业部', assigned: 'BL8', assignedBasis: 'table',
+            activityLine: 'BL7', activityMarkers: ['资产组合'],
+            implied: 'under the adopted policy the stated activity governs, so BL7 is the policy-implied line; the value is left as classified for confirmation',
+          },
+        ],
+        exceptions: [
+          { key: 'OR005', department: '信息技术部', assigned: 'BL6', needed: 'which business lines the affected system or facility serves, and how the loss is allocated among them' },
+        ],
+      },
+      eventCategoryCheck: {
+        corrections: [],
+        flagged: [{ key: 'OR054', assigned: 'EL7', reason: 'Composite event; primary-cause evidence incomplete.', candidates: ['EL7', 'EL2'] }],
+        entries: [
+          {
+            key: 'OR054', assigned: 'EL7', outcome: 'flagged', rule: 'primary-cause-external',
+            reason: 'Composite event; primary-cause evidence incomplete.', candidates: ['EL7', 'EL2'],
+          },
+        ],
+      },
+    });
+    expect(log).toContain('classification policy adopted for this audit (a policy adopted by the reviewer, NOT a rule stated in the case materials)');
+    expect(log).toContain('OR028 (证券营业部, assigned BL8 on a table basis): the event text states BL7\'s activity (markers: 资产组合)');
+    expect(log).toContain('Unapproved exceptions — business-line assignments without a basis in the materials (not confirmed classifications): 1 event(s)');
+    expect(log).toContain('OR005 (信息技术部, assigned BL6): no mapping entry names the department and no activity in the event text ties the event to BL6. Needed: which business lines the affected system or facility serves');
+    expect(log).toContain('Candidates for re-judgment: EL7 / EL2.');
   });
 });

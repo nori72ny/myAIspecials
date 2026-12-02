@@ -138,6 +138,19 @@ export type ExecutionLogInput = {
      * counts in the log are derived from this list itself, so a
      * printed count always equals the printed list. */
     eventBases?: readonly { key: string; department: string; basis: string; assigned: string }[];
+    /** Occurrence-versus-impact review notes (stage 3), when
+     * the check recorded them. */
+    reviewNotes?: readonly { key: string; department: string; assigned: string; note: string }[];
+    /** Unapproved exceptions (stage 3 relay review): judgment
+     * assignments with no basis anywhere, each with the
+     * additional information that would settle it. */
+    exceptions?: readonly { key: string; department: string; assigned: string; needed: string }[];
+    /** Department/activity conflicts (stage 3 relay review),
+     * with the resolution the adopted policy implies. */
+    conflicts?: readonly {
+      key: string; department: string; assigned: string; assignedBasis: string;
+      activityLine: string; activityMarkers: readonly string[]; implied: string;
+    }[];
   };
   /** The final bundle's event-category check record (stage 2),
    * when the set carried an event-description table: the
@@ -146,8 +159,11 @@ export type ExecutionLogInput = {
    * checked event's EL basis entry. */
   eventCategoryCheck?: {
     corrections: readonly { key: string; from: string; to: string; rule: string }[];
-    flagged: readonly { key: string; assigned: string; reason: string }[];
-    entries: readonly { key: string; assigned: string; outcome: string; rule?: string; from?: string; reason: string }[];
+    flagged: readonly { key: string; assigned: string; reason: string; candidates?: readonly string[] }[];
+    entries: readonly {
+      key: string; assigned: string; outcome: string; rule?: string; from?: string; reason: string;
+      excerpt?: string; definition?: string; alternatives?: string; candidates?: readonly string[];
+    }[];
   };
 };
 
@@ -194,6 +210,12 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
       .join('; ');
     lines.push(`- Business lines without a mapping-table basis: the set's mapping table does not name the department of ${input.businessLineCheck.unmappedEvents.length} event(s): ${events}. Their Business_Line values are the classifier's judgment from the event text, not assignments from the mapping table.`);
   }
+  if (input.businessLineCheck?.reviewNotes && input.businessLineCheck.reviewNotes.length > 0) {
+    const notes = input.businessLineCheck.reviewNotes
+      .map((entry) => `${entry.key} (assigned ${entry.assigned}: ${entry.note})`)
+      .join('; ');
+    lines.push(`- Business-line review notes: ${input.businessLineCheck.reviewNotes.length} judgment-based assignment(s) require review: ${notes}.`);
+  }
   if (input.businessLineCheck?.eventBases && input.businessLineCheck.eventBases.length > 0) {
     // Basis partition (stage 2): the counts are counted FROM
     // the per-event list itself — the same list the
@@ -202,8 +224,30 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
     const bases = input.businessLineCheck.eventBases;
     const tableCount = bases.filter((entry) => entry.basis === 'table').length;
     const lineNameCount = bases.filter((entry) => entry.basis === 'line-name').length;
+    const activityCount = bases.filter((entry) => entry.basis === 'activity').length;
     const judgmentCount = bases.filter((entry) => entry.basis === 'judgment').length;
-    lines.push(`- Business-line basis: ${tableCount} assignment(s) rest on the mapping table's department entries, ${lineNameCount} on a line-name interpretation (the department is the line's own name plus the department suffix — an interpretation of the materials, not a literal table entry), and ${judgmentCount} on the classifier's judgment with no basis in the materials (${bases.length} checked event(s) in total).`);
+    lines.push(`- Business-line basis: ${tableCount} assignment(s) rest on the mapping table's department entries, ${lineNameCount} on a line-name interpretation (the department is the line's own name plus the department suffix — an interpretation of the materials, not a literal table entry), ${activityCount} on the activity stated in the event text itself, and ${judgmentCount} on the classifier's judgment with no basis in the materials (${bases.length} checked event(s) in total).`);
+  }
+  if (input.businessLineCheck?.conflicts && input.businessLineCheck.conflicts.length > 0) {
+    // Department/activity conflicts and the policy that
+    // resolves them (stage 3 relay review). The policy is
+    // ADOPTED BY THIS AUDIT — it is not a rule stated in the
+    // case materials, and the log says so.
+    lines.push('- Department/activity conflicts — classification policy adopted for this audit (a policy adopted by the reviewer, NOT a rule stated in the case materials): (1) where the event text identifies the concrete business activity, the activity governs over the department; (2) where the activity is ambiguous, the mapping table\'s department entry governs; (3) a shared function serving several lines is not forced into a single line — it remains an unapproved exception below until an allocation basis exists; (4) where neither the text nor the table resolves the assignment, the case is escalated in the exceptions list rather than silently fixed. The checker records each conflict with the resolution the policy implies; it does not change the values.');
+    for (const conflict of input.businessLineCheck.conflicts) {
+      lines.push(`  - ${conflict.key} (${conflict.department}, assigned ${conflict.assigned} on a ${conflict.assignedBasis} basis): the event text states ${conflict.activityLine}'s activity (markers: ${conflict.activityMarkers.join('/')}) and none of ${conflict.assigned}'s — ${conflict.implied}.`);
+    }
+  }
+  if (input.businessLineCheck?.exceptions && input.businessLineCheck.exceptions.length > 0) {
+    // Unapproved exceptions (stage 3 relay review): these
+    // assignments are NOT confirmed classifications. The CSV
+    // keeps the classifier's value, as the output
+    // specification fixes its columns; the distinction lives
+    // here, with what each case needs to be settled.
+    lines.push(`- Unapproved exceptions — business-line assignments without a basis in the materials (not confirmed classifications): ${input.businessLineCheck.exceptions.length} event(s). Each requires the stated additional information before the assignment can be approved:`);
+    for (const exception of input.businessLineCheck.exceptions) {
+      lines.push(`  - ${exception.key} (${exception.department}, assigned ${exception.assigned}): no mapping entry names the department and no activity in the event text ties the event to ${exception.assigned}. Needed: ${exception.needed}.`);
+    }
   }
   if (input.eventCategoryCheck && input.eventCategoryCheck.corrections.length > 0) {
     const corrections = input.eventCategoryCheck.corrections
@@ -224,6 +268,15 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
     lines.push(`- Alpha coefficient: ${bia.alphaCoefficient}.`);
     for (const [year, value] of Object.entries(bia.grossIncomeYears)) {
       lines.push(`- Gross income ${year}: ${value} CNY${value > 0 ? '' : ' (non-positive: contributes 0 to the numerator, still counts in the denominator)'}.`);
+    }
+    const nonPositiveYears = Object.entries(bia.grossIncomeYears).filter(([, value]) => value <= 0);
+    if (nonPositiveYears.length > 0) {
+      // The treatment's basis, stated explicitly (stage-3
+      // cross-check): a negative year is floored to zero in
+      // the sum and kept in the year count, per the rule the
+      // case materials themselves state — not by convention.
+      const years = nonPositiveYears.map(([year, value]) => `${year} (${value} CNY)`).join(', ');
+      lines.push(`- Basis for the non-positive year(s): ${years} enter(s) the positive sum as 0 and still count(s) in the ${bia.numberOfYears}-year denominator, following the Basic Indicator Approach rule stated in the case materials (each year's gross income is floored at zero; the average is taken over the full period).`);
     }
     lines.push(`- Positive gross income sum: ${bia.positiveGiSumCny} CNY over ${bia.numberOfYears} year(s).`);
     lines.push(`- Average annual gross income: ${bia.positiveGiSumCny} / ${bia.numberOfYears} = ${bia.averageAnnualGiCny} CNY.`);
@@ -251,17 +304,34 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
           ? 'mapping table'
           : bl.basis === 'line-name'
             ? 'line-name interpretation'
-            : "classifier's judgment";
+            : bl.basis === 'activity'
+              ? 'activity stated in the event text'
+              : "classifier's judgment";
         parts.push(`BL ${bl.assigned} — ${grade} (${bl.department})`);
       }
       const el = elByKey.get(key);
       if (el) {
+        // Stage-3 audit form: source text → the category's own
+        // definition → the judgment → why the neighbouring
+        // categories were not chosen. Entries recorded before
+        // the structured fields existed fall back to the
+        // compact one-line grade.
         const grade = el.outcome === 'corrected'
-          ? `corrected ${el.from ?? ''} -> ${el.assigned} (${el.rule ?? 'deterministic rule'}): ${el.reason}`
+          ? `corrected ${el.from ?? ''} -> ${el.assigned} (${el.rule ?? 'deterministic rule'})`
           : el.outcome === 'flagged'
-            ? `flagged for re-judgment, left as classified: ${el.reason}`
-            : `classifier's judgment (${el.reason})`;
-        parts.push(`EL ${el.assigned} — ${grade}`);
+            ? 'flagged for re-judgment, left as classified'
+            : "classifier's judgment";
+        const structured = el.excerpt || el.definition || el.alternatives
+          ? [
+              `EL ${el.assigned} — ${grade}.`,
+              ...(el.excerpt ? [`Source text: "${el.excerpt}"`] : []),
+              ...(el.definition ? [`Definition: ${el.definition}`] : []),
+              `Judgment: ${el.reason}`,
+              ...(el.alternatives ? [`Alternatives considered: ${el.alternatives}`] : []),
+              ...(el.candidates && el.candidates.length > 0 ? [`Candidates for re-judgment: ${el.candidates.join(' / ')}.`] : []),
+            ].join(' ')
+          : `EL ${el.assigned} — ${el.outcome === 'classifier' ? `${grade} (${el.reason})` : `${grade}: ${el.reason}`}${el.candidates && el.candidates.length > 0 ? ` Candidates for re-judgment: ${el.candidates.join(' / ')}.` : ''}`;
+        parts.push(structured);
       }
       lines.push(`- ${key}: ${parts.join('; ')}`);
     }

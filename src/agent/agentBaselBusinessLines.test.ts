@@ -94,6 +94,32 @@ describe('applyBusinessLineDepartmentCheck (B-2)', () => {
     expect(result?.unmappedEvents).toEqual([
       { key: 'OR003', department: '信息技术部', assigned: 'BL5' },
     ]);
+    // A bare system failure with no stated business impact
+    // draws no review note.
+    expect(result?.reviewNotes).toEqual([]);
+  });
+
+  it('flags the occurrence-versus-impact confusion for review (stage 3, OR039’s shape)', () => {
+    const files = [
+      {
+        name: 'operational_risk_events.tsv.txt',
+        text: [
+          ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+          ['OR039', '核心银行系统在夜间批量处理过程中遭遇存储阵列故障，导致次日全行网点无法正常办理业务长达6小时。', '15200000', '2022-04-18', '信息技术部'].join('\t'),
+        ].join('\n'),
+      },
+      { name: 'business_line_mapping.tsv.txt', text: MAPPING },
+    ];
+    const rows = [row('OR039', 'BL5')];
+    const result = applyBusinessLineDepartmentCheck({
+      files, rows, keyField: 'Event_ID',
+      requiredOutputColumns: ['Event_ID', 'Loss_Event_Category', 'Business_Line', 'Loss_Amount_CNY'],
+    });
+    // The value is NOT changed — the note requires review.
+    expect(rows[0]?.Business_Line).toBe('BL5');
+    expect(result?.reviewNotes).toHaveLength(1);
+    expect(result?.reviewNotes[0].key).toBe('OR039');
+    expect(result?.reviewNotes[0].note).toContain('not necessarily the business line that bears the loss');
   });
 
   it('maps a department named exactly after a line (BL_Name_CN + 部） on the table’s own basis', () => {
@@ -177,5 +203,60 @@ describe('applyBusinessLineDepartmentCheck (B-2)', () => {
     )).toBe(bases.length);
     // The line-name event was still corrected onto its line.
     expect(rows[1]?.Business_Line).toBe('BL1');
+  });
+});
+
+describe('stage 3 relay review: activity grounding, exceptions, conflicts', () => {
+  const FILES_S3 = [
+    { name: 'operational_risk_events.tsv.txt', text: [
+      ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+      ['OR013', '诈骗团伙冒充银行客服人员致电老年客户，以账户异常需要资金保全为由，诱骗客户将存款转入安全账户。', '100', '2023-01-01', '客户服务中心'].join('\t'),
+      ['OR005', 'IT运维人员在例行维护中私自复制客户数据库，并在暗网上以虚拟货币形式出售。', '100', '2023-01-02', '信息技术部'].join('\t'),
+      ['OR016', '某企业在申请贷款时提交了经会计师事务所审计的虚假财务报表，银行在贷后检查中发现其真实财务状况严重恶化。', '100', '2023-01-03', '公司金融部'].join('\t'),
+      ['OR028', '投资顾问在管理客户资产组合时，未按照约定的投资范围和比例进行配置，超比例配置了受限行业的股票资产。', '100', '2023-01-04', '证券营业部'].join('\t'),
+      ['OR045', '银行的核心网络设备在软件升级后出现兼容性问题，导致全国范围内的ATM取款和转账业务中断近4小时。', '100', '2023-01-05', '信息技术部'].join('\t'),
+    ].join('\n') },
+    { name: 'business_line_mapping.tsv.txt', text: [
+      '## sheet: Sheet1',
+      ['BL_Code', 'BL_Name_EN', 'BL_Name_CN', 'Description', 'Key_Departments', 'Key_Keywords'].join('\t'),
+      ['BL1', 'Corporate Finance', '公司金融', 'M&A advisory, underwriting, IPO, syndicated loans', '投资银行部, 企业融资部', 'corporate finance'].join('\t'),
+      ['BL3', 'Retail Banking', '零售银行', 'Personal banking', '零售银行部, 信用卡中心', 'retail'].join('\t'),
+      ['BL4', 'Commercial Banking', '商业银行', 'SME and corporate loans, trade finance', '商业银行部, 供应链金融部', 'commercial'].join('\t'),
+      ['BL5', 'Payment & Settlement', '支付和结算', 'Payments and settlement', '支付清算部, 国际结算部', 'payment'].join('\t'),
+      ['BL7', 'Asset Management', '资产管理', 'Portfolio and fund management', '资产管理部, 基金管理部', 'asset management'].join('\t'),
+      ['BL8', 'Retail Brokerage', '零售经纪', 'Brokerage execution', '经纪业务部, 证券营业部', 'brokerage'].join('\t'),
+    ].join('\n') },
+  ];
+  const runS3 = (rows: AgentDataRow[]) => applyBusinessLineDepartmentCheck({ files: FILES_S3, rows, keyField: 'Event_ID' });
+
+  it('grounds OR013 by its text activity (retail deposits) although the department is unmapped', () => {
+    const result = runS3([row('OR013', 'BL3')]);
+    expect(result?.eventBases).toEqual([
+      { key: 'OR013', department: '客户服务中心', basis: 'activity', assigned: 'BL3' },
+    ]);
+    expect(result?.exceptions).toEqual([]);
+    expect(result?.conflicts).toEqual([]);
+  });
+
+  it('lists OR005 as an unapproved exception with the information that would settle it', () => {
+    const result = runS3([row('OR005', 'BL6')]);
+    expect(result?.eventBases[0]?.basis).toBe('judgment');
+    expect(result?.exceptions).toHaveLength(1);
+    expect(result?.exceptions[0]?.key).toBe('OR005');
+    expect(result?.exceptions[0]?.needed).toContain('which business lines the affected system or facility serves');
+  });
+
+  it('records the department/activity conflicts (OR016 name vs lending, OR028 department vs portfolio management, OR045 judgment vs ATM) without changing values', () => {
+    const rows = [row('OR016', 'BL1'), row('OR028', 'BL8'), row('OR045', 'BL5')];
+    const result = runS3(rows);
+    expect(rows.map((item) => item.Business_Line)).toEqual(['BL1', 'BL8', 'BL5']);
+    const byKey = new Map((result?.conflicts ?? []).map((entry) => [entry.key, entry]));
+    expect(byKey.get('OR016')?.activityLine).toBe('BL4');
+    expect(byKey.get('OR016')?.assignedBasis).toBe('line-name');
+    expect(byKey.get('OR028')?.activityLine).toBe('BL7');
+    expect(byKey.get('OR028')?.assignedBasis).toBe('table');
+    expect(byKey.get('OR045')?.activityLine).toBe('BL3');
+    // OR045 is a conflict, not a no-basis exception.
+    expect(result?.exceptions).toEqual([]);
   });
 });

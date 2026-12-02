@@ -44,6 +44,7 @@
  */
 
 import type { AgentDataRow } from './agentAttachmentData.js';
+import { parseEventDescriptions } from './agentBaselEventCategories.js';
 
 export type AgentBusinessLineCorrection = {
   key: string;
@@ -60,16 +61,21 @@ export type AgentBusinessLineUnmappedEvent = {
   assigned: string;
 };
 
-/** The three grades of basis a business-line assignment can
- * rest on (external evaluation stage 2, 2026-12-02): the mapping
- * table names the event's department ('table'); the department
- * is the line's own name plus the department suffix, an
- * interpretation of the materials rather than a literal table
- * entry ('line-name'); or no basis in the materials at all, so
- * the value is the classifier's judgment ('judgment'). The
- * report discloses the grades separately — an interpretation
- * must never read as a literal table entry. */
-export type AgentBusinessLineBasis = 'table' | 'line-name' | 'judgment';
+/** The grades of basis a business-line assignment can rest
+ * on (external evaluation stage 2, extended stage 3): the
+ * mapping table names the event's department ('table'); the
+ * department is the line's own name plus the department
+ * suffix, an interpretation of the materials rather than a
+ * literal table entry ('line-name'); the event text itself
+ * states the assigned line's distinctive activity, although
+ * no department basis exists ('activity' — the stage-3 relay
+ * review's distinction: OR013/OR027 are grounded by their
+ * text even though their departments are unmapped); or no
+ * basis anywhere, so the value is the classifier's judgment
+ * ('judgment'). The report discloses the grades separately —
+ * an interpretation must never read as a literal table entry,
+ * and a judgment must never read as confirmed. */
+export type AgentBusinessLineBasis = 'table' | 'line-name' | 'activity' | 'judgment';
 
 export type AgentBusinessLineEventBasis = {
   key: string;
@@ -92,6 +98,57 @@ export type AgentBusinessLineCheck = {
    * source the report's basis counts are derived from, so a
    * printed count always equals the printed list. */
   eventBases: AgentBusinessLineEventBasis[];
+  /** Judgment-based assignments whose text signals the
+   * stage-3 confusion — a failure that OCCURRED in a
+   * shared-service department while the loss fell on a
+   * business the text names (branch operations bank-wide).
+   * The value is left as classified; the note requires review
+   * so the deliverable never presents the failure's location
+   * as the loss-bearing line without a flag. */
+  reviewNotes: AgentBusinessLineReviewNote[];
+  /** Assignments with no basis in the materials at all — no
+   * mapping entry, no line-name reading, and no activity in
+   * the text tying the event to the assigned line (stage 3
+   * relay review). These are UNAPPROVED exceptions, not
+   * confirmed classifications: each entry states the
+   * additional information that would settle the assignment. */
+  exceptions: AgentBusinessLineException[];
+  /** Department/activity conflicts (stage 3 relay review):
+   * the text states a DIFFERENT line's distinctive activity
+   * and none of the assigned line's. The adopted policy (a
+   * policy of this audit, not a rule in the materials) is
+   * recorded in the log with the resolution it implies; the
+   * checker does not change the value. */
+  conflicts: AgentBusinessLineConflict[];
+};
+
+export type AgentBusinessLineException = {
+  key: string;
+  department: string;
+  assigned: string;
+  /** The additional information that would settle the
+   * assignment, keyed to the department's kind. */
+  needed: string;
+};
+
+export type AgentBusinessLineConflict = {
+  key: string;
+  department: string;
+  assigned: string;
+  /** The grade the assigned value rests on. */
+  assignedBasis: AgentBusinessLineBasis;
+  /** The line whose distinctive activity the text states. */
+  activityLine: string;
+  activityMarkers: string[];
+  /** The resolution the adopted policy implies. */
+  implied: string;
+};
+
+export type AgentBusinessLineReviewNote = {
+  key: string;
+  department: string;
+  assigned: string;
+  note: string;
 };
 
 const UNMAPPED_DEPARTMENTS_MAX = 20;
@@ -253,6 +310,53 @@ function businessLineColumnOf(
  * event-department table, or no business-line column: every
  * other set's behavior is unchanged.
  */
+/** Distinctive activity markers per business line (stage 3
+ * relay review), drawn from the mapping table's own line
+ * descriptions and keywords and rendered in the event texts'
+ * terms: BL1 underwriting/IPO/syndication, BL2 market
+ * making/derivatives, BL3 personal deposits/cards/ATM, BL4
+ * SME/corporate lending and trade/supply-chain finance, BL5
+ * payment/clearing/remittance, BL6 custody/trust, BL7
+ * portfolio/fund/wealth management, BL8 brokerage execution.
+ * Generic words （交易/业务/转账） are deliberately excluded —
+ * they occur across lines and would manufacture conflicts. */
+const ACTIVITY_MARKERS_BY_LINE: Readonly<Record<string, readonly string[]>> = {
+  BL1: ['并购', '承销', '银团', '首次公开发行'],
+  BL2: ['做市', '衍生品', '自营交易', '外汇交易', '保证金交易'],
+  BL3: ['信用卡', '个人贷款', '存款', '房贷', 'ATM', '现金存取'],
+  BL4: ['供应链金融', '贸易融资', '中小企业', '企业贷款', '申请贷款', '流动资金'],
+  BL5: ['支付结算', '清算', '汇款', '跨境支付', '资金划拨', '资金转移', '国际结算'],
+  // BL6 custody is the client-asset compounds only: bare 托管
+  // also means infrastructure hosting (OR044's systems were
+  // "hosted on" a cloud platform — not the custody business).
+  BL6: ['资产托管', '托管资产', '托管服务', '托管业务', '信托', '证券借贷', '注册登记'],
+  BL7: ['资产组合', '投资组合', '资产管理', '基金管理', '财富管理', '养老金', '公募基金'],
+  BL8: ['经纪', '网上交易', '证券委托', '佣金'],
+};
+
+/** The business lines whose distinctive activity the event
+ * text states, with the markers found (line order). */
+export function scanBusinessLineActivity(description: string): { line: string; markers: string[] }[] {
+  const found: { line: string; markers: string[] }[] = [];
+  for (const [line, markers] of Object.entries(ACTIVITY_MARKERS_BY_LINE)) {
+    const present = markers.filter((marker) => description.includes(marker));
+    if (present.length > 0) found.push({ line, markers: present });
+  }
+  return found;
+}
+
+/** The additional information that would settle an unapproved
+ * exception, keyed to the department's kind (the relay
+ * review's per-kind list). */
+function exceptionNeededInfo(department: string): string {
+  if (/人力资源|人事/.test(department)) return 'which business line the affected employees / the post in question belong to';
+  if (/信息技术|信息科技|数据/.test(department)) return 'which business lines the affected system or facility serves, and how the loss is allocated among them';
+  if (/财务/.test(department)) return 'the loss-allocation policy for shared corporate functions — which business line bears a head-office function\'s loss';
+  if (/研究/.test(department)) return 'which business the research service is provided to or supports';
+  if (/运营/.test(department)) return 'which business the affected facility or process serves, and how the loss is allocated';
+  return 'a mapping-table entry naming the department, or materials tying the department\'s work to a specific business line';
+}
+
 export function applyBusinessLineDepartmentCheck(input: {
   files: readonly BaselTextFile[];
   rows: AgentDataRow[];
@@ -269,11 +373,17 @@ export function applyBusinessLineDepartmentCheck(input: {
   const unmappedDepartments: string[] = [];
   const unmappedEvents: AgentBusinessLineUnmappedEvent[] = [];
   const eventBases: AgentBusinessLineEventBasis[] = [];
+  const reviewNotes: AgentBusinessLineReviewNote[] = [];
+  const exceptions: AgentBusinessLineException[] = [];
+  const conflicts: AgentBusinessLineConflict[] = [];
+  const descriptions = parseEventDescriptions(input.files);
   for (const row of input.rows) {
     const key = (row[input.keyField] ?? '').trim();
     if (!key) continue;
     const department = departmentByEvent.get(key);
     if (!department) continue;
+    const description = descriptions?.get(key) ?? '';
+    const activity = scanBusinessLineActivity(description);
     const mapped = departmentMap.get(department);
     if (mapped === undefined) {
       const assigned = (row[column] ?? '').normalize('NFKC').trim();
@@ -283,7 +393,46 @@ export function applyBusinessLineDepartmentCheck(input: {
       if (unmappedEvents.length < UNMAPPED_EVENTS_MAX) {
         unmappedEvents.push({ key, department, assigned });
       }
-      eventBases.push({ key, department, basis: 'judgment', assigned });
+      const ownActivity = activity.find((entry) => entry.line === assigned);
+      const otherActivity = activity.find((entry) => entry.line !== assigned);
+      if (ownActivity) {
+        // The text itself states the assigned line's activity:
+        // grounded by the text although no department basis
+        // exists (OR013/OR027's shape).
+        eventBases.push({ key, department, basis: 'activity', assigned });
+      } else if (otherActivity) {
+        // The text states a different line's activity: a
+        // department/activity conflict with no department
+        // basis at all (OR045's shape).
+        eventBases.push({ key, department, basis: 'judgment', assigned });
+        conflicts.push({
+          key,
+          department,
+          assigned,
+          assignedBasis: 'judgment',
+          activityLine: otherActivity.line,
+          activityMarkers: otherActivity.markers,
+          implied: `under the adopted policy the stated activity governs, so ${otherActivity.line} is the policy-implied line; the event's full scope may span both, so the value is left as classified for confirmation`,
+        });
+      } else {
+        eventBases.push({ key, department, basis: 'judgment', assigned });
+        exceptions.push({ key, department, assigned, needed: exceptionNeededInfo(department) });
+      }
+      // Occurrence-versus-impact review note (stage 3): a
+      // system failure recorded under a shared-service
+      // department whose text states a bank-wide branch impact
+      // — the department where the failure occurred is not
+      // necessarily the business line that bears the loss.
+      const failureMarkers = ['系统', '故障', '中断', '瘫痪', '停机'].filter((marker) => description.includes(marker));
+      const impactMarkers = ['全行', '网点', '柜面'].filter((marker) => description.includes(marker));
+      if (failureMarkers.length > 0 && impactMarkers.length > 0) {
+        reviewNotes.push({
+          key,
+          department,
+          assigned,
+          note: `the failure occurred in ${department} (a shared-service department; markers: ${failureMarkers.join('/')}) while the recorded impact fell on branch operations bank-wide (markers: ${impactMarkers.join('/')}) — the department where a failure occurs is not necessarily the business line that bears the loss, so this judgment-based assignment requires review`,
+        });
+      }
       continue;
     }
     const current = (row[column] ?? '').normalize('NFKC').trim();
@@ -292,6 +441,23 @@ export function applyBusinessLineDepartmentCheck(input: {
       row[column] = mapped.line;
     }
     eventBases.push({ key, department, basis: mapped.basis, assigned: mapped.line });
+    // Department/activity conflict (OR016/OR028's shape): the
+    // department basis assigns one line while the text states
+    // a different line's distinctive activity and none of the
+    // assigned line's.
+    const ownActivity = activity.find((entry) => entry.line === mapped.line);
+    const otherActivity = activity.find((entry) => entry.line !== mapped.line);
+    if (!ownActivity && otherActivity) {
+      conflicts.push({
+        key,
+        department,
+        assigned: mapped.line,
+        assignedBasis: mapped.basis,
+        activityLine: otherActivity.line,
+        activityMarkers: otherActivity.markers,
+        implied: `under the adopted policy the stated activity governs, so ${otherActivity.line} is the policy-implied line; the value is left as classified for confirmation`,
+      });
+    }
   }
-  return { corrections, unmappedDepartments, unmappedEvents, eventBases };
+  return { corrections, unmappedDepartments, unmappedEvents, eventBases, reviewNotes, exceptions, conflicts };
 }
