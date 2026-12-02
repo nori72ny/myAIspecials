@@ -246,17 +246,65 @@ describe('stage 3 relay review: activity grounding, exceptions, conflicts', () =
     expect(result?.exceptions[0]?.needed).toContain('which business lines the affected system or facility serves');
   });
 
-  it('records the department/activity conflicts (OR016 name vs lending, OR028 department vs portfolio management, OR045 judgment vs ATM) without changing values', () => {
+  it('policy gate (B-2): corrects OR016/OR028 onto the stated activity and flags OR045 for confirmation', () => {
+    // The re-rerun evaluation (stage 3, B-2) found the package
+    // internally contradictory: the log stated the policy
+    // (activity governs over department) while the CSV kept the
+    // department-based values. The gate now reconciles the two
+    // mechanically — correcting exactly the unambiguous shape
+    // (one other line's activity stated, none of the assigned
+    // line's, value resting on a department basis) and flagging
+    // the rest. OR045's value rests on judgment with no
+    // department basis, and its full scope (ATM withdrawals and
+    // transfers on shared network equipment) may span BL3 and
+    // BL5, so it is flagged, not rewritten.
     const rows = [row('OR016', 'BL1'), row('OR028', 'BL8'), row('OR045', 'BL5')];
     const result = runS3(rows);
-    expect(rows.map((item) => item.Business_Line)).toEqual(['BL1', 'BL8', 'BL5']);
-    const byKey = new Map((result?.conflicts ?? []).map((entry) => [entry.key, entry]));
-    expect(byKey.get('OR016')?.activityLine).toBe('BL4');
-    expect(byKey.get('OR016')?.assignedBasis).toBe('line-name');
-    expect(byKey.get('OR028')?.activityLine).toBe('BL7');
-    expect(byKey.get('OR028')?.assignedBasis).toBe('table');
-    expect(byKey.get('OR045')?.activityLine).toBe('BL3');
+    expect(rows.map((item) => item.Business_Line)).toEqual(['BL4', 'BL7', 'BL5']);
+    expect(result?.policyCorrections).toEqual([
+      { key: 'OR016', department: '公司金融部', from: 'BL1', to: 'BL4' },
+      { key: 'OR028', department: '证券营业部', from: 'BL8', to: 'BL7' },
+    ]);
+    // The corrected events now rest on the stated activity.
+    expect(result?.eventBases).toEqual([
+      { key: 'OR016', department: '公司金融部', basis: 'activity', assigned: 'BL4' },
+      { key: 'OR028', department: '证券营业部', basis: 'activity', assigned: 'BL7' },
+      { key: 'OR045', department: '信息技术部', basis: 'judgment', assigned: 'BL5' },
+    ]);
+    // Only OR045 remains a conflict — a flag, not a correction.
+    expect(result?.conflicts).toHaveLength(1);
+    expect(result?.conflicts[0]?.key).toBe('OR045');
+    expect(result?.conflicts[0]?.activityLine).toBe('BL3');
+    expect(result?.conflicts[0]?.assignedBasis).toBe('judgment');
+    expect(result?.conflicts[0]?.implied).toContain('left as classified for confirmation');
     // OR045 is a conflict, not a no-basis exception.
     expect(result?.exceptions).toEqual([]);
+  });
+
+  it('policy gate: an ambiguous activity (several lines stated) leaves the table value standing', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        // Both a BL4 activity (申请贷款) and a BL7 activity
+        // （资产组合） are stated: the policy's rule (2) says
+        // the table governs, so the gate must not pick one.
+        ['OR090', '企业在申请贷款时提交了资产组合的虚假估值报告。', '100', '2023-01-06', '证券营业部'].join('\t'),
+      ].join('\n') },
+      { name: 'business_line_mapping.tsv.txt', text: [
+        '## sheet: Sheet1',
+        ['BL_Code', 'BL_Name_EN', 'BL_Name_CN', 'Description', 'Key_Departments', 'Key_Keywords'].join('\t'),
+        ['BL4', 'Commercial Banking', '商业银行', 'SME and corporate loans', '商业银行部', 'commercial'].join('\t'),
+        ['BL7', 'Asset Management', '资产管理', 'Portfolio management', '资产管理部', 'asset management'].join('\t'),
+        ['BL8', 'Retail Brokerage', '零售经纪', 'Brokerage execution', '经纪业务部, 证券营业部', 'brokerage'].join('\t'),
+      ].join('\n') },
+    ];
+    const rows = [row('OR090', 'BL8')];
+    const result = applyBusinessLineDepartmentCheck({ files, rows, keyField: 'Event_ID' });
+    expect(rows[0]?.Business_Line).toBe('BL8');
+    expect(result?.policyCorrections).toEqual([]);
+    expect(result?.conflicts).toEqual([]);
+    expect(result?.eventBases).toEqual([
+      { key: 'OR090', department: '证券营业部', basis: 'table', assigned: 'BL8' },
+    ]);
   });
 });

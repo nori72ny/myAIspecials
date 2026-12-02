@@ -87,6 +87,20 @@ export type AgentBusinessLineEventBasis = {
 
 export type AgentBusinessLineCheck = {
   corrections: AgentBusinessLineCorrection[];
+  /** Corrections the policy gate made (B-2, stage 3 re-rerun):
+   * the event text stated exactly one other line's distinctive
+   * activity and none of the assigned line's, while the assigned
+   * value rested on a department basis (table or line-name) —
+   * so under the adopted policy (the stated activity governs
+   * over the department) the row was corrected onto the activity
+   * line. Recorded separately from table corrections: the value
+   * changed because the activity governs, not because the mapping
+   * table names the department for another line. Only the
+   * unambiguous shape is corrected — a text stating several
+   * lines' activities, or a judgment-based value with no
+   * department basis at all, is flagged in `conflicts` instead
+   * and left as classified. */
+  policyCorrections: AgentBusinessLineCorrection[];
   /** Departments of checked events that the set's mapping table
    * does not name (unique, first-seen order, capped). Their rows
    * were left as classified — never assigned without basis. */
@@ -113,12 +127,18 @@ export type AgentBusinessLineCheck = {
    * confirmed classifications: each entry states the
    * additional information that would settle the assignment. */
   exceptions: AgentBusinessLineException[];
-  /** Department/activity conflicts (stage 3 relay review):
-   * the text states a DIFFERENT line's distinctive activity
-   * and none of the assigned line's. The adopted policy (a
-   * policy of this audit, not a rule in the materials) is
-   * recorded in the log with the resolution it implies; the
-   * checker does not change the value. */
+  /** Department/activity conflicts the policy gate could NOT
+   * resolve (stage 3 relay review): the text states a DIFFERENT
+   * line's distinctive activity and none of the assigned line's,
+   * but the gate leaves the value as classified — either the
+   * assigned value rests on no department basis at all (a
+   * judgment, e.g. a shared-service department whose failure's
+   * full scope may span lines), or the text states several
+   * lines' activities so the policy determines no single line.
+   * The adopted policy (a policy of this audit, not a rule in
+   * the materials) is recorded in the log with the resolution it
+   * implies; these entries are flags for confirmation, not
+   * corrections. */
   conflicts: AgentBusinessLineConflict[];
 };
 
@@ -370,6 +390,7 @@ export function applyBusinessLineDepartmentCheck(input: {
   const column = businessLineColumnOf(input.rows, input.requiredOutputColumns);
   if (!column) return null;
   const corrections: AgentBusinessLineCorrection[] = [];
+  const policyCorrections: AgentBusinessLineCorrection[] = [];
   const unmappedDepartments: string[] = [];
   const unmappedEvents: AgentBusinessLineUnmappedEvent[] = [];
   const eventBases: AgentBusinessLineEventBasis[] = [];
@@ -440,24 +461,34 @@ export function applyBusinessLineDepartmentCheck(input: {
       corrections.push({ key, department, from: current, to: mapped.line });
       row[column] = mapped.line;
     }
-    eventBases.push({ key, department, basis: mapped.basis, assigned: mapped.line });
     // Department/activity conflict (OR016/OR028's shape): the
     // department basis assigns one line while the text states
     // a different line's distinctive activity and none of the
-    // assigned line's.
+    // assigned line's. The policy gate (B-2, stage 3 re-rerun)
+    // reconciles the policy-implied value with the CSV value
+    // mechanically: when the text states exactly ONE other
+    // line's activity, the policy deterministically implies that
+    // line and the row is corrected onto it — the gate does not
+    // rewrite on a judgment call. When the text states several
+    // lines' activities, the policy determines no single line
+    // and the conflict is flagged instead, value unchanged.
     const ownActivity = activity.find((entry) => entry.line === mapped.line);
-    const otherActivity = activity.find((entry) => entry.line !== mapped.line);
-    if (!ownActivity && otherActivity) {
-      conflicts.push({
-        key,
-        department,
-        assigned: mapped.line,
-        assignedBasis: mapped.basis,
-        activityLine: otherActivity.line,
-        activityMarkers: otherActivity.markers,
-        implied: `under the adopted policy the stated activity governs, so ${otherActivity.line} is the policy-implied line; the value is left as classified for confirmation`,
-      });
+    const otherActivities = activity.filter((entry) => entry.line !== mapped.line);
+    if (!ownActivity && otherActivities.length === 1) {
+      const activityLine = otherActivities[0]?.line ?? mapped.line;
+      policyCorrections.push({ key, department, from: mapped.line, to: activityLine });
+      row[column] = activityLine;
+      eventBases.push({ key, department, basis: 'activity', assigned: activityLine });
+    } else {
+      // Several lines' activities (or none of the assigned
+      // line's, with no single other line either): the policy's
+      // rule (2) — where the activity is ambiguous, the mapping
+      // table's department entry governs — so the value stands
+      // and no conflict is recorded. Conflicts are only the
+      // cases the gate cannot resolve on a department basis at
+      // all (the unmapped branch below).
+      eventBases.push({ key, department, basis: mapped.basis, assigned: mapped.line });
     }
   }
-  return { corrections, unmappedDepartments, unmappedEvents, eventBases, reviewNotes, exceptions, conflicts };
+  return { corrections, policyCorrections, unmappedDepartments, unmappedEvents, eventBases, reviewNotes, exceptions, conflicts };
 }

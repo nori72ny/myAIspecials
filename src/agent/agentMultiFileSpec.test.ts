@@ -7,6 +7,7 @@ import {
 } from './agentMultiFileSpec.js';
 import { computeBaselBia } from './agentBaselBia.js';
 import { applyEventCategoryCheck } from './agentBaselEventCategories.js';
+import { applyBusinessLineDepartmentCheck } from './agentBaselBusinessLines.js';
 import type { AgentDataRow } from './agentAttachmentData.js';
 
 const BASEL_GOAL = [
@@ -154,11 +155,19 @@ describe('renderExecutionLog', () => {
       businessLineCheck: {
         corrections: [],
         unmappedEvents: [],
+        // The gate now corrects OR016/OR028 onto the stated
+        // activity; the rendered conflict is OR045, the case
+        // the gate leaves flagged (judgment basis, scope may
+        // span BL3 and BL5).
+        policyCorrections: [
+          { key: 'OR016', department: '公司金融部', from: 'BL1', to: 'BL4' },
+          { key: 'OR028', department: '证券营业部', from: 'BL8', to: 'BL7' },
+        ],
         conflicts: [
           {
-            key: 'OR028', department: '证券营业部', assigned: 'BL8', assignedBasis: 'table',
-            activityLine: 'BL7', activityMarkers: ['资产组合'],
-            implied: 'under the adopted policy the stated activity governs, so BL7 is the policy-implied line; the value is left as classified for confirmation',
+            key: 'OR045', department: '信息技术部', assigned: 'BL5', assignedBasis: 'judgment',
+            activityLine: 'BL3', activityMarkers: ['ATM'],
+            implied: 'under the adopted policy the stated activity governs, so BL3 is the policy-implied line; the event\'s full scope may span both, so the value is left as classified for confirmation',
           },
         ],
         exceptions: [
@@ -177,10 +186,55 @@ describe('renderExecutionLog', () => {
       },
     });
     expect(log).toContain('classification policy adopted for this audit (a policy adopted by the reviewer, NOT a rule stated in the case materials)');
-    expect(log).toContain('OR028 (证券营业部, assigned BL8 on a table basis): the event text states BL7\'s activity (markers: 资产组合)');
+    expect(log).toContain('Business-line policy gate (B-2): 2 assignment(s) corrected to the activity the event text states, which governs over the department under the adopted policy: OR016 (公司金融部) BL1 -> BL4; OR028 (证券营业部) BL8 -> BL7.');
+    expect(log).toContain('OR045 (信息技术部, assigned BL5 on a judgment basis): the event text states BL3\'s activity (markers: ATM)');
     expect(log).toContain('Unapproved exceptions — business-line assignments without a basis in the materials (not confirmed classifications): 1 event(s)');
     expect(log).toContain('OR005 (信息技术部, assigned BL6): no mapping entry names the department and no activity in the event text ties the event to BL6. Needed: which business lines the affected system or facility serves');
     expect(log).toContain('Candidates for re-judgment: EL7 / EL2.');
+  });
+
+  it('policy gate end to end (B-2): the checker corrects OR016/OR028 and the log shows the gate and the OR045 flag', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        ['OR016', '某企业在申请贷款时提交了经会计师事务所审计的虚假财务报表，银行在贷后检查中发现其真实财务状况严重恶化。', '4200000', '2023-07-22', '公司金融部'].join('\t'),
+        ['OR028', '投资顾问在管理客户资产组合时，未按照约定的投资范围和比例进行配置，超比例配置了受限行业的股票资产。', '1680000', '2023-01-10', '证券营业部'].join('\t'),
+        ['OR045', '银行的核心网络设备在软件升级后出现兼容性问题，导致全国范围内的ATM取款和转账业务中断近4小时。', '12500000', '2023-09-15', '信息技术部'].join('\t'),
+      ].join('\n') },
+      { name: 'business_line_mapping.tsv.txt', text: [
+        '## sheet: Sheet1',
+        ['BL_Code', 'BL_Name_EN', 'BL_Name_CN', 'Description', 'Key_Departments', 'Key_Keywords'].join('\t'),
+        ['BL1', 'Corporate Finance', '公司金融', 'M&A advisory, underwriting, IPO, syndicated loans', '投资银行部, 企业融资部', 'corporate finance'].join('\t'),
+        ['BL3', 'Retail Banking', '零售银行', 'Personal banking', '零售银行部, 信用卡中心', 'retail'].join('\t'),
+        ['BL4', 'Commercial Banking', '商业银行', 'SME and corporate loans, trade finance', '商业银行部, 供应链金融部', 'commercial'].join('\t'),
+        ['BL5', 'Payment & Settlement', '支付和结算', 'Payments and settlement', '支付清算部, 国际结算部', 'payment'].join('\t'),
+        ['BL7', 'Asset Management', '资产管理', 'Portfolio and fund management', '资产管理部, 基金管理部', 'asset management'].join('\t'),
+        ['BL8', 'Retail Brokerage', '零售经纪', 'Brokerage execution', '经纪业务部, 证券营业部', 'brokerage'].join('\t'),
+      ].join('\n') },
+    ];
+    const rows: AgentDataRow[] = [
+      { Event_ID: 'OR016', Loss_Event_Category: 'EL2', Business_Line: 'BL1', Loss_Amount_CNY: '4200000' },
+      { Event_ID: 'OR028', Loss_Event_Category: 'EL4', Business_Line: 'BL8', Loss_Amount_CNY: '1680000' },
+      { Event_ID: 'OR045', Loss_Event_Category: 'EL6', Business_Line: 'BL5', Loss_Amount_CNY: '12500000' },
+    ];
+    const check = applyBusinessLineDepartmentCheck({
+      files, rows, keyField: 'Event_ID', requiredOutputColumns: ['Event_ID', 'Loss_Event_Category', 'Business_Line', 'Loss_Amount_CNY'],
+    });
+    // The CSV values now agree with the adopted policy for the
+    // two unambiguous cases; OR045 is left for confirmation.
+    expect(rows.map((entry) => entry.Business_Line)).toEqual(['BL4', 'BL7', 'BL5']);
+    const log = renderExecutionLog({
+      files: [{ name: 'events.tsv', kind: 'table', rowCount: 3, charCount: 900 }],
+      outputs: ['classified_events.csv', 'execution_log.txt'],
+      businessLineCheck: check!,
+    });
+    expect(log).toContain('Business-line policy gate (B-2): 2 assignment(s) corrected to the activity the event text states');
+    expect(log).toContain('OR016 (公司金融部) BL1 -> BL4; OR028 (证券营业部) BL8 -> BL7');
+    expect(log).toContain('The policy-implied value and the CSV value now agree for these events.');
+    expect(log).toContain('OR045 (信息技术部, assigned BL5 on a judgment basis)');
+    // The basis counts follow the corrected assignments: the
+    // two corrected events rest on the stated activity now.
+    expect(log).toContain('2 on the activity stated in the event text itself, and 1 on the classifier\'s judgment');
   });
 
   it('renders the EL4/EL7 comparison and the EL1 primary-cause judgment into the delivered log (stage 3, 3-3)', () => {

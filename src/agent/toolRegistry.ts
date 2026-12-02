@@ -468,6 +468,13 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
               && typeof (entry as { department?: unknown }).department === 'string'
               && typeof (entry as { from?: unknown }).from === 'string'
               && typeof (entry as { to?: unknown }).to === 'string'),
+          policyCorrections: (Array.isArray(businessLineCheckRaw.policyCorrections) ? businessLineCheckRaw.policyCorrections : [])
+            .filter((entry): entry is { key: string; department: string; from: string; to: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { from?: unknown }).from === 'string'
+              && typeof (entry as { to?: unknown }).to === 'string'),
           unmappedEvents: (Array.isArray(businessLineCheckRaw.unmappedEvents) ? businessLineCheckRaw.unmappedEvents : [])
             .filter((entry): entry is { key: string; department: string; assigned: string } =>
               !!entry && typeof entry === 'object'
