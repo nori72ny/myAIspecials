@@ -2214,6 +2214,15 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     // majority-supported correction candidate, and every
     // finding carries its result class.
     expect(bundle.content).toContain('total 105%, not 100%');
+    // M&A-1: Finding 4's evidence lists BOTH sides' original
+    // ratios with their sum formulas — the buyer1 side is no
+    // longer a bare computed "100%".
+    // Members follow the anomaly's sorted entity set, so the
+    // formulas list 25% first — the order is deterministic,
+    // the values are the originals.
+    expect(bundle.content).toContain('The ratios as stated: announcement.txt (Page 4): 25% + 35% + 45% = 105%; buyer1_report.txt (Page 5): 25% + 35% + 40% = 100%.');
+    expect(bundle.content).toContain('`40%`: buyer1_report.txt (Page 5) (only statement)');
+    expect(bundle.content).toContain('`35%`: announcement.txt (Page 4), buyer1_report.txt (Page 5)');
     expect(bundle.content).toContain('- Main types: consideration: 1, ownership structure: 2, funding: 1');
     expect(bundle.content).toContain('- Difference between the stated amounts: 9.00.');
     expect(bundle.content).toContain('- Suggested correction: 146,660,332.00 (supported by 3 of the 4 recorded statements).');
@@ -4666,6 +4675,11 @@ describe('stage 3 (2026-12-02): semantic guard, group sums, correction candidate
     expect(anomalies[0]?.total).toBeCloseTo(105, 5);
     expect(anomalies[0]?.reference.total).toBeCloseTo(100, 5);
     expect(anomalies[0]?.members.map((member) => member.value)).toEqual(['45%', '33.33333%', '26.66667%']);
+    // M&A-1: the reference side's members ride the anomaly too —
+    // a computed 100% without its constituents is not evidence.
+    expect(anomalies[0]?.referenceMembers.map((member) => member.value)).toEqual(['40%', '33.33333%', '26.66667%']);
+    expect(anomalies[0]?.reference.file).toBe('buyer1_report.txt');
+    expect(anomalies[0]?.referenceMembers.map((member) => member.location)).toEqual(['Page 5', 'Page 5', 'Page 5']);
   });
 
   it('relay fix: scope-split ratio values are excluded and recorded, never paired', () => {

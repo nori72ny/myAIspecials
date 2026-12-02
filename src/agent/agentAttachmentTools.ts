@@ -4486,6 +4486,13 @@ export type AgentRatioGroupSumAnomaly = {
   total: number;
   reference: { file: string; location: string; total: number };
   members: { entity: string; value: string; location: string }[];
+  /** The reference side's own members (M&A-1, stage 3
+   * re-rerun): the ratios the reference total is computed
+   * from, in the same entity order as `members`. A computed
+   * total without its constituents is not audit evidence — the
+   * report must show both sides' original ratios, not only
+   * the totals. */
+  referenceMembers: { entity: string; value: string; location: string }[];
 };
 
 /**
@@ -4554,20 +4561,26 @@ export function computeAgentRatioGroupSumAnomalies(
       const claimKey = (entity: string) => `${entry.page.file}\u0001${entry.page.location}\u0001${entity}`;
       if (reference.some((entity) => claimed.has(claimKey(entity)))) continue;
       reference.forEach((entity) => claimed.add(claimKey(entity)));
+      const referencePage = inTolerance[0]?.page;
       anomalies.push({
         entities: reference,
         file: entry.page.file,
         location: entry.page.location,
         total: entry.total,
         reference: {
-          file: inTolerance[0]?.page.file ?? '',
-          location: inTolerance[0]?.page.location ?? '',
+          file: referencePage?.file ?? '',
+          location: referencePage?.location ?? '',
           total: inTolerance[0]?.total ?? 100,
         },
         members: reference.map((entity) => ({
           entity,
           value: entry.page.cells.get(entity)?.raw ?? '',
           location: entry.page.location,
+        })),
+        referenceMembers: reference.map((entity) => ({
+          entity,
+          value: referencePage?.cells.get(entity)?.raw ?? '',
+          location: referencePage?.location ?? '',
         })),
       });
     }
@@ -4800,13 +4813,23 @@ export function synthesizeDeterministicCandidatePickups(
   for (const anomaly of computeAgentRatioGroupSumAnomalies(bundle.values, bundle.structure)) {
     const totalText = `${formatAgentPercentSum(anomaly.total)}%`;
     const referenceText = `${formatAgentPercentSum(anomaly.reference.total)}%`;
+    // M&A-1 (stage 3 re-rerun): a computed total is not audit
+    // evidence on its own — the finding states both sides'
+    // original ratios verbatim with their sum formulas, so the
+    // reader can recompute 105% and 100% from the cited values
+    // instead of taking the totals on trust.
+    const sumFormula = (members: readonly { value: string }[], total: string): string =>
+      `${members.map((member) => member.value).join(' + ')} = ${total}`;
+    const formulaLine = japanese
+      ? `比率の内訳：${anomaly.file}（${anomaly.location}）：${sumFormula(anomaly.members, totalText)}；${anomaly.reference.file}（${anomaly.reference.location}）：${sumFormula(anomaly.referenceMembers, referenceText)}。`
+      : `The ratios as stated: ${anomaly.file} (${anomaly.location}): ${sumFormula(anomaly.members, totalText)}; ${anomaly.reference.file} (${anomaly.reference.location}): ${sumFormula(anomaly.referenceMembers, referenceText)}.`;
     findings.push({
       claim: japanese
         ? `${anomaly.file}（${anomaly.location}）で同じ全体の構成比率として記載された ${anomaly.entities.join('、')} の比率の合計が ${totalText} で、100% になっていません`
         : `The ratios stated together in ${anomaly.file} (${anomaly.location}) for ${anomaly.entities.join(', ')} total ${totalText}, not 100%`,
       explanation: japanese
-        ? `決定的な比率グループ合計チェックで検出されました。${anomaly.file}（${anomaly.location}）では同じ全体の構成比率が合計 ${totalText} になりますが、同じグループは ${anomaly.reference.file}（${anomaly.reference.location}）では合計 ${referenceText} です。同一の全体の構成比率は 100% にならなければなりません。`
-        : `Detected by the deterministic ratio group-sum check: in ${anomaly.file} (${anomaly.location}) the ratios of the same holder group, each a share of the same whole, total ${totalText}, while the same group totals ${referenceText} in ${anomaly.reference.file} (${anomaly.reference.location}). Shares of one whole must total 100%.`,
+        ? `決定的な比率グループ合計チェックで検出されました。${anomaly.file}（${anomaly.location}）では同じ全体の構成比率が合計 ${totalText} になりますが、同じグループは ${anomaly.reference.file}（${anomaly.reference.location}）では合計 ${referenceText} です。同一の全体の構成比率は 100% にならなければなりません。${formulaLine}`
+        : `Detected by the deterministic ratio group-sum check: in ${anomaly.file} (${anomaly.location}) the ratios of the same holder group, each a share of the same whole, total ${totalText}, while the same group totals ${referenceText} in ${anomaly.reference.file} (${anomaly.reference.location}). Shares of one whole must total 100%. ${formulaLine}`,
       evidence: totalText,
       file: anomaly.file,
       location: anomaly.location,
@@ -4815,9 +4838,14 @@ export function synthesizeDeterministicCandidatePickups(
       locationB: anomaly.reference.location,
       severity: 'high',
       attribute: '比率・持分',
-      statements: anomaly.members.map((member) => ({
-        value: member.value, file: anomaly.file, location: member.location,
-      })),
+      statements: [
+        ...anomaly.members.map((member) => ({
+          value: member.value, file: anomaly.file, location: member.location,
+        })),
+        ...anomaly.referenceMembers.map((member) => ({
+          value: member.value, file: anomaly.reference.file, location: member.location,
+        })),
+      ],
       origin: 'deterministic-candidate',
       classification: 'confirmed',
     });
