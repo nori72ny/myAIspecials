@@ -11,6 +11,7 @@ import {
   AGENT_ANALYZER_CHUNK_INTERVAL_MS,
   AGENT_AUDIT_ATTRIBUTE_VOCABULARY,
   agentDataCitationPairKey,
+  analyzerInstruction,
   agentGoalDirectedOutputLanguage,
   agentGoalUsesCjk,
   applyAgentDataPairGate,
@@ -20,6 +21,7 @@ import {
   computeAgentDataComparabilityExclusions,
   computeAgentDataValueMismatches,
   computeAgentRatioGroupSumAnomalies,
+  extractAgentDataFileSeedContext,
   extractAgentDataValueSeeds,
   findingCorrectionLines,
   mergeAgentDataStructures,
@@ -4664,6 +4666,213 @@ describe('stage 3 (2026-12-02): semantic guard, group sums, correction candidate
     expect(anomalies[0]?.total).toBeCloseTo(105, 5);
     expect(anomalies[0]?.reference.total).toBeCloseTo(100, 5);
     expect(anomalies[0]?.members.map((member) => member.value)).toEqual(['45%', '33.33333%', '26.66667%']);
+  });
+
+  it('relay fix: scope-split ratio values are excluded and recorded, never paired', () => {
+    // The stage-3 rerun shape: the seller's combined holding is
+    // 42.12% before the change and 32.12% after it — same entity,
+    // same attribute, same basis, but the scope the extraction
+    // recorded differs, so the two values were never stated on
+    // the same basis. They must not candidate, and the
+    // non-comparison must be recorded as an exclusion.
+    const values = [
+      value({
+        entity: '物美科技集团有限公司', attribute: '持股比例', value: '42.12%', file: 'seller_report.txt', location: 'Page 28',
+        basis: '上市公司已发行股份', scope: '交易前',
+      }),
+      value({
+        entity: '物美科技集团有限公司', attribute: '持股比例', value: '32.12%', file: 'seller_report.txt', location: 'Page 28',
+        basis: '上市公司已发行股份', scope: '交易后',
+      }),
+    ];
+    expect(computeAgentDataValueMismatches(values, structure)).toEqual([]);
+    const exclusions = computeAgentDataComparabilityExclusions(values, structure);
+    expect(exclusions).toHaveLength(1);
+    expect(exclusions[0]?.entity).toBe('物美科技集团有限公司');
+    expect(exclusions[0]?.dimensions).toEqual(['pre', 'post']);
+    expect(exclusions[0]?.values.map((entry) => entry.value).sort()).toEqual(['32.12%', '42.12%']);
+  });
+
+  it('relay fix: a scope-split pair whose values agree is the same figure stated twice, not an exclusion', () => {
+    const values = [
+      value({
+        entity: '物美集团', attribute: '持股比例', value: '3.95%', file: 'seller_report.txt', location: 'Page 11',
+        basis: '上市公司总股本', scope: '交易前',
+      }),
+      value({
+        entity: '物美集团', attribute: '持股比例', value: '3.95%', file: 'seller_report.txt', location: 'Page 11',
+        basis: '上市公司总股本', scope: '交易后',
+      }),
+    ];
+    expect(computeAgentDataValueMismatches(values, structure)).toEqual([]);
+    expect(computeAgentDataComparabilityExclusions(values, structure)).toEqual([]);
+  });
+
+  it('relay fix: the pre/post holding table seeds its total row under the discloser, with scope', () => {
+    // The production seller table: the 合计 row is the
+    // discloser group's combined holding, so its entity is the
+    // file's discloser and its values carry the table's scope.
+    const text = [
+      '信息披露义务人：物美科技集团有限公司',
+      '二、本次权益变动前后信息披露义务人及其一致行动人持有上市公司股份的情况',
+      '信息披露义务人及其一致行动人',
+      '本次权益变动前',
+      '本次权益变动后',
+      '持股数量',
+      '（股）',
+      '占上市公司',
+      '总股本比例',
+      '持股数量',
+      '（股）',
+      '占上市公司',
+      '总股本比例',
+      '物美集团',
+      '81,570,343',
+      '36.15%',
+      '59,007,215',
+      '26.15%',
+      '合计',
+      '95,039,194',
+      '42.12%',
+      '72,476,066',
+      '32.12%',
+    ].join('\n');
+    const seeds = extractAgentDataValueSeeds({ index: 0, fileName: 'seller_report.txt', text });
+    const hasSeed = (entity: string, attribute: string, seedValue: string, scope?: string): boolean => seeds.some((seed) =>
+      seed.entity === entity && seed.attribute === attribute && seed.value === seedValue && (seed.scope ?? undefined) === scope);
+    expect(hasSeed('物美科技集团有限公司', '比率・持分', '42.12%', '交易前')).toBe(true);
+    expect(hasSeed('物美科技集团有限公司', '比率・持分', '32.12%', '交易后')).toBe(true);
+    expect(hasSeed('物美科技集团有限公司', '株数', '95,039,194', '交易前')).toBe(true);
+    expect(hasSeed('物美科技集团有限公司', '株数', '72,476,066', '交易后')).toBe(true);
+    expect(hasSeed('物美集团', '比率・持分', '36.15%', '交易前')).toBe(true);
+    expect(seeds).toHaveLength(8);
+  });
+
+  it('relay fix: the disclosure-form block seeds the heading time as scope', () => {
+    // The production seller p.28 summary form: fragmented
+    // headings (`披露前` / `本次权益变动后`) above `持股比例：`
+    // labels, values on the following lines.
+    const text = [
+      '信息披露义务人：物美科技集团有限公司',
+      '信息披露义',
+      '务人披露前',
+      '拥有权益的',
+      '股份数量及',
+      '占上市公司',
+      '已发行股份',
+      '比例',
+      '股票种类：无限售条件流通股',
+      '持股数量：95,039,194',
+      '持股比例：',
+      '42.12%',
+      '本次权益变',
+      '动后，信息披',
+      '露义务人拥',
+      '有权益的股',
+      '份数量及变',
+      '动比例',
+      '股票种类：无限售条件流通股',
+      '持股数量：72,476,066',
+      '持股比例：',
+      '32.12%',
+    ].join('\n');
+    const seeds = extractAgentDataValueSeeds({ index: 0, fileName: 'seller_report.txt', text });
+    const hasSeed = (entity: string, attribute: string, seedValue: string, scope?: string): boolean => seeds.some((seed) =>
+      seed.entity === entity && seed.attribute === attribute && seed.value === seedValue && (seed.scope ?? undefined) === scope);
+    expect(hasSeed('物美科技集团有限公司', '比率・持分', '42.12%', '交易前')).toBe(true);
+    expect(hasSeed('物美科技集团有限公司', '比率・持分', '32.12%', '交易后')).toBe(true);
+    expect(hasSeed('物美科技集团有限公司', '株数', '95,039,194', '交易前')).toBe(true);
+    expect(hasSeed('物美科技集团有限公司', '株数', '72,476,066', '交易后')).toBe(true);
+    expect(seeds).toHaveLength(4);
+  });
+
+  it('relay fix: the total-row seeds fill the scope on the model rows, and the pair is then excluded', () => {
+    // End to end for the rerun pair: the model recorded the
+    // p.28 totals with no scope; the seeds (discloser entity,
+    // the table's scope) merge onto those rows; the scope-split
+    // exclusion then records the pair instead of a finding.
+    const modelRows = [
+      value({
+        entity: '物美科技集团有限公司', attribute: '持股比例', value: '42.12%', file: 'seller_report.txt', location: 'Page 28',
+        basis: '上市公司已发行股份',
+      }),
+      value({
+        entity: '物美科技集团有限公司', attribute: '持股比例', value: '32.12%', file: 'seller_report.txt', location: 'Page 28',
+        basis: '上市公司已发行股份',
+      }),
+    ];
+    const seeds = [
+      { entity: '物美科技集团有限公司', attribute: '比率・持分', value: '42.12%', file: 'seller_report.txt', location: 'Page 11', scope: '交易前' },
+      { entity: '物美科技集团有限公司', attribute: '比率・持分', value: '32.12%', file: 'seller_report.txt', location: 'Page 11', scope: '交易后' },
+    ];
+    const merged = applyAgentDataValueSeeds(modelRows, seeds, structure);
+    expect(merged).toHaveLength(2);
+    expect(merged.find((row) => row.value === '42.12%')?.scope).toBe('交易前');
+    expect(merged.find((row) => row.value === '32.12%')?.scope).toBe('交易后');
+    expect(computeAgentDataValueMismatches(merged, structure)).toEqual([]);
+    const exclusions = computeAgentDataComparabilityExclusions(merged, structure);
+    expect(exclusions).toHaveLength(1);
+    expect(exclusions[0]?.dimensions).toEqual(['pre', 'post']);
+  });
+
+  it('relay fix: the file-level seed context supplies the discloser to later chunks', () => {
+    // The production shape: the discloser line lives in the
+    // file's first chunk while the holding table sits in a later
+    // one, so a chunk-local read finds no discloser and the
+    // total row would go scopeless. The file context (computed
+    // from the file's chunks) fills it in.
+    const tableChunk = {
+      index: 3,
+      fileName: 'seller_report.txt',
+      text: [
+        '本次权益变动前后，信息披露义务人持有上市公司股份变动的情况如下：',
+        '信息披露义务人及其一致行动人',
+        '本次权益变动前',
+        '本次权益变动后',
+        '持股数量',
+        '（股）',
+        '占上市公司',
+        '总股本比例',
+        '持股数量',
+        '（股）',
+        '占上市公司',
+        '总股本比例',
+        '合计',
+        '95,039,194',
+        '42.12%',
+        '72,476,066',
+        '32.12%',
+      ].join('\n'),
+    };
+    const fileChunks = [
+      { index: 0, fileName: 'seller_report.txt', text: '信息披露义务人：物美科技集团有限公司\n银川新华百货商业集团股份有限公司简式权益变动报告书' },
+      tableChunk,
+    ];
+    const fileContext = extractAgentDataFileSeedContext(fileChunks, 'seller_report.txt');
+    expect(fileContext.discloser).toBe('物美科技集团有限公司');
+    const seeds = extractAgentDataValueSeeds(tableChunk, fileContext);
+    expect(seeds.some((seed) =>
+      seed.entity === '物美科技集团有限公司' && seed.attribute === '比率・持分' && seed.value === '42.12%' && seed.scope === '交易前')).toBe(true);
+    expect(seeds.some((seed) =>
+      seed.entity === '物美科技集团有限公司' && seed.attribute === '比率・持分' && seed.value === '32.12%' && seed.scope === '交易后')).toBe(true);
+    // Without the file context the same chunk seeds nothing for
+    // the total row (the chunk states no discloser of its own).
+    const chunkLocal = extractAgentDataValueSeeds(tableChunk);
+    expect(chunkLocal.some((seed) => seed.value === '42.12%')).toBe(false);
+  });
+
+  it('relay fix: the audit instruction tells the model to record a table heading time as scope', () => {
+    const instruction = analyzerInstruction(
+      'findings',
+      'Review four Chinese regulatory filings about the same share-transfer transaction.',
+      { files: [], chunks: [], totalChunks: 1, keyField: 'Event_ID', expectedKeys: [], numericColumns: [], aggregates: {} },
+      undefined,
+      true,
+    );
+    expect(instruction).toContain('scope');
+    expect(instruction).toContain('交易前');
+    expect(instruction).toContain('交易后');
+    expect(instruction).toContain('列見出し');
   });
 
   it('C: recomputation (share count × unit price) supports the correction candidate', () => {

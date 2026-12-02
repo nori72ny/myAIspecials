@@ -185,6 +185,25 @@ const VERIFICATION_FAILURE_MARKERS: readonly string[] = ['未及时', '未核验
 /** Unintentional operational-error markers: a slip in entry,
  * direction or processing, with no deception. */
 const OPERATIONAL_ERROR_MARKERS: readonly string[] = ['误将', '误操作', '操作失误', '录入错误', '输入错误', '误录', '错录', '误入'];
+/** System / configuration-error markers (stage 3, 3-3): a
+ * setting, parameter or threshold stated to be wrong. This
+ * family is deliberately SEPARATE from the operational-error
+ * markers above: it never corrects and never flags. Its role
+ * is comparative — a parameter-setting error is EL7
+ * (execution / process management) territory, so when the
+ * classifier has placed such an event in EL4 the audit record
+ * must show the EL4/EL7 comparison instead of reporting
+ * "operational error: none" (OR058: an AML monitoring
+ * threshold set wrong, classified EL4 with the EL7 reading
+ * never examined). */
+const CONFIGURATION_ERROR_MARKERS: readonly string[] = ['设置有误', '设置错误', '设定有误', '设定错误', '参数有误', '配置有误', '配置错误'];
+/** Client-data aspect markers (stage 3, 3-3): the event
+ * involves clients' data or privacy — an EL4 aspect (the duty
+ * owed to clients over their data). When the same text states
+ * an internal actor's unauthorized gain, the primary-cause
+ * judgment between the internal fraud (EL1) and this aspect
+ * must be recorded explicitly (OR005). */
+const CLIENT_DATA_MARKERS: readonly string[] = ['客户数据库', '客户数据', '客户信息', '个人信息', '隐私'];
 /** Client-duty (EL4) primary-cause markers (stage 3): the
  * set's own EL4 definition names fiduciary breach, conflict of
  * interest, unsuitable/improper recommendation and unfair
@@ -303,11 +322,14 @@ export function applyEventCategoryCheck(input: {
     const dutyWeak = markersFound(description, CLIENT_DUTY_WEAK_MARKERS);
     const misappropriation = markersFound(description, MISAPPROPRIATION_STRONG_MARKERS);
     const failures = markersFound(description, VERIFICATION_FAILURE_MARKERS);
+    const configErrors = markersFound(description, CONFIGURATION_ERROR_MARKERS);
+    const gains = markersFound(description, INTERNAL_GAIN_MARKERS);
+    const clientData = markersFound(description, CLIENT_DATA_MARKERS);
     // The stage-3 audit record: every entry carries the source
     // excerpt, the assigned category's own definition, and the
     // axis scan from which "why not the neighbouring
     // categories" is answered.
-    const scanAlternatives = `Axes scanned — deception: ${deception.length > 0 ? deception.join('/') : 'none'}; operational error: ${errors.length > 0 ? errors.join('/') : 'none'}; client-duty breach: ${dutyMarkers.length > 0 ? dutyMarkers.join('/') : 'none'}; bank-side verification failure: ${failures.length > 0 ? failures.join('/') : 'none'}.`;
+    const scanAlternatives = `Axes scanned — deception: ${deception.length > 0 ? deception.join('/') : 'none'}; operational error: ${errors.length > 0 ? errors.join('/') : 'none'}; system/configuration error: ${configErrors.length > 0 ? configErrors.join('/') : 'none'}; client-duty breach: ${dutyMarkers.length > 0 ? dutyMarkers.join('/') : 'none'}; bank-side verification failure: ${failures.length > 0 ? failures.join('/') : 'none'}.`;
     const record = (entry: AgentEventCategoryCheckEntry): void => {
       const definitionEntry = definitions?.get(entry.assigned);
       entries.push({
@@ -373,7 +395,40 @@ export function applyEventCategoryCheck(input: {
       continue;
     }
     if (deception.length === 0) {
-      if (assigned === 'EL4' && dutyWeak.length > 0) {
+      if (configErrors.length > 0 && (assigned === 'EL4' || assigned === 'EL7')) {
+        // EL4/EL7 comparison (stage 3, 3-3; OR058's shape): the
+        // concrete failure the text states is a system or
+        // parameter setting error — EL7 territory — while the
+        // EL4 reading rests on the duty the failed system
+        // serves. Neither side is deterministically decisive
+        // (no client-duty markers are stated, and a setting
+        // error inside a duty-bearing system is not a plain
+        // processing slip either), so the value stands and
+        // BOTH grounds are recorded; the old record reported
+        // "operational error: none" and never examined EL7.
+        const comparison = assigned === 'EL4'
+          ? `EL4/EL7 comparison — EL7 ground: the concrete failure stated in the text is a system/parameter setting error (markers: ${configErrors.join('/')}), an execution and process-management failure, which is EL7's territory. EL4 ground: no client-duty markers are stated in the text (the client-duty scan found none); the EL4 assignment rests on the classifier's reading of the duty the failed system serves (a monitoring/compliance obligation owed in the bank's business practices). The materials state the setting error directly and do not rank the duty aspect above the process error, so the value is not changed deterministically; both grounds are recorded for the reviewer.`
+          : `EL4/EL7 comparison — EL7 ground: the concrete failure stated in the text is a system/parameter setting error (markers: ${configErrors.join('/')}), an execution and process-management failure, consistent with EL7. EL4 considered: no client-duty markers are stated in the text, and no failure of a professional obligation toward clients is described; the duty the system serves does not displace the stated setting error as the primary cause.`;
+        record({
+          key, assigned, outcome: 'classifier',
+          reason: `System/configuration-error markers present (${configErrors.join('/')}); the EL4/EL7 comparison is recorded in the alternatives — no deterministic override.`,
+          alternatives: comparison,
+        });
+      } else if (assigned === 'EL1' && gains.length > 0 && clientData.length > 0) {
+        // Primary-cause judgment (stage 3, 3-3; OR005's
+        // shape): internal staff acting without authorization
+        // for personal gain exfiltrated client data. The EL4
+        // aspect (the duty owed to clients over their data) is
+        // real but is the OBJECT of the misappropriation, not
+        // a failure of a professional service owed to clients;
+        // the primary cause is the internal fraud. The old
+        // record stated neither side.
+        record({
+          key, assigned, outcome: 'classifier',
+          reason: `Primary-cause judgment: the loss event was authored by internal staff acting without authorization for personal gain (markers: ${gains.join('/')}), who exfiltrated client data (markers: ${clientData.join('/')}). The primary cause is the internal fraud (EL1); the judgment and the EL4 aspect are recorded in the alternatives.`,
+          alternatives: `EL4 considered: the act breaches the duty owed to clients over their data (${clientData.join('/')}), an EL4 aspect of the event. It does not displace EL1 as the primary cause: the breach arises from the staff's intentional misappropriation itself, not from a failure to meet a professional obligation in serving clients (no advice, sale, suitability or fiduciary-service failure is stated). Primary cause: EL1 (internal fraud); the client-data breach is its object and consequence.`,
+        });
+      } else if (assigned === 'EL4' && dutyWeak.length > 0) {
         record({ key, assigned, outcome: 'classifier', reason: `Client-duty aspect markers present (${dutyWeak.join('/')}); consistent with EL4; no deterministic inconsistency detected.` });
       } else {
         record({ key, assigned, outcome: 'classifier', reason: 'No deception or operational-error markers; no deterministic inconsistency detected.' });
@@ -403,7 +458,6 @@ export function applyEventCategoryCheck(input: {
     const externalNear = externalBefore.length > 0
       ? externalBefore
       : markersFound(windowAfter, EXTERNAL_ACTOR_MARKERS);
-    const gains = markersFound(description, INTERNAL_GAIN_MARKERS);
     const internalAuthored = internalBefore.length > 0 && externalBefore.length === 0;
     const externalAuthored = externalNear.length > 0 && internalBefore.length === 0;
     const internalFraud = internalAuthored || (internalBefore.length > 0 && gains.length > 0 && externalBefore.length === 0);
