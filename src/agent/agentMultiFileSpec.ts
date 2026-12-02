@@ -132,6 +132,10 @@ export type ExecutionLogInput = {
    * a judgment-only line with table-grounded confidence. */
   businessLineCheck?: {
     corrections: readonly { key: string; department: string; from: string; to: string }[];
+    /** Corrections the policy gate made (B-2): the stated
+     * activity unambiguously implied another line than the
+     * department basis assigned. */
+    policyCorrections?: readonly { key: string; department: string; from: string; to: string }[];
     unmappedEvents: readonly { key: string; department: string; assigned: string }[];
     /** Every checked event's basis grade ('table' / 'line-name'
      * / 'judgment'), when the check recorded it. The basis
@@ -204,6 +208,12 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
       .join('; ');
     lines.push(`- Business-line check: ${input.businessLineCheck.corrections.length} assignment(s) corrected to the set's department mapping: ${corrections}.`);
   }
+  if (input.businessLineCheck?.policyCorrections && input.businessLineCheck.policyCorrections.length > 0) {
+    const corrections = input.businessLineCheck.policyCorrections
+      .map((correction) => `${correction.key} (${correction.department}) ${correction.from} -> ${correction.to}`)
+      .join('; ');
+    lines.push(`- Business-line policy gate (B-2): ${input.businessLineCheck.policyCorrections.length} assignment(s) corrected to the activity the event text states, which governs over the department under the adopted policy: ${corrections}. The policy-implied value and the CSV value now agree for these events.`);
+  }
   if (input.businessLineCheck && input.businessLineCheck.unmappedEvents.length > 0) {
     const events = input.businessLineCheck.unmappedEvents
       .map((event) => `${event.key} (${event.department}, assigned ${event.assigned})`)
@@ -233,7 +243,7 @@ export function renderExecutionLog(input: ExecutionLogInput): string {
     // resolves them (stage 3 relay review). The policy is
     // ADOPTED BY THIS AUDIT — it is not a rule stated in the
     // case materials, and the log says so.
-    lines.push('- Department/activity conflicts — classification policy adopted for this audit (a policy adopted by the reviewer, NOT a rule stated in the case materials): (1) where the event text identifies the concrete business activity, the activity governs over the department; (2) where the activity is ambiguous, the mapping table\'s department entry governs; (3) a shared function serving several lines is not forced into a single line — it remains an unapproved exception below until an allocation basis exists; (4) where neither the text nor the table resolves the assignment, the case is escalated in the exceptions list rather than silently fixed. The checker records each conflict with the resolution the policy implies; it does not change the values.');
+    lines.push('- Department/activity conflicts — classification policy adopted for this audit (a policy adopted by the reviewer, NOT a rule stated in the case materials): (1) where the event text identifies the concrete business activity, the activity governs over the department; (2) where the activity is ambiguous, the mapping table\'s department entry governs; (3) a shared function serving several lines is not forced into a single line — it remains an unapproved exception below until an allocation basis exists; (4) where neither the text nor the table resolves the assignment, the case is escalated in the exceptions list rather than silently fixed. The policy gate corrects the value when the stated activity unambiguously implies another line; the conflicts below are the cases the gate could not resolve deterministically, each left as classified for confirmation with the resolution the policy implies.');
     for (const conflict of input.businessLineCheck.conflicts) {
       lines.push(`  - ${conflict.key} (${conflict.department}, assigned ${conflict.assigned} on a ${conflict.assignedBasis} basis): the event text states ${conflict.activityLine}'s activity (markers: ${conflict.activityMarkers.join('/')}) and none of ${conflict.assigned}'s — ${conflict.implied}.`);
     }
