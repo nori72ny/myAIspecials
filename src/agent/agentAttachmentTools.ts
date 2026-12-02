@@ -3863,17 +3863,32 @@ function formatAgentPercentSum(value: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
 }
 
+/** The page token of a recorded location ("Page 4" → "4"), or
+ * null when the location carries no page marker. */
+function agentValuePageToken(location: string): string | null {
+  const match = /(?:Page|ページ)\s*(\d+)/i.exec(location);
+  return match ? (match[1] ?? null) : null;
+}
+
 /**
- * The ratio sum check (external evaluation stage 2, 2026-12-02):
- * for a shareholding-ratio candidate, sum every ratio the value
- * table records on the same basis in each of the pair's two
- * files. A set of ratios of one whole must total 100%; when one
- * document's statements total 105% and the other's total 100%,
- * that arithmetic — computed from the table alone — corroborates
- * which side is internally inconsistent, and the report shows
- * it. Conservative by construction: it fires only when both
- * files state at least two ratios on the candidate's own basis
- * and the totals actually diverge (or miss 100%).
+ * The ratio sum check (external evaluation stage 2, 2026-12-02;
+ * page scoping added the same day after the first production
+ * run of the check summed ratios across DIFFERENT holder groups
+ * that share one basis label — a filing states several
+ * partnerships' ratios under the same "partnership share" label,
+ * and a whole-file sum mixed them into a meaningless 305%):
+ * for a shareholding-ratio candidate, sum the ratios stated
+ * TOGETHER with the candidate's own value — same file, same
+ * basis, same page. A set of ratios of one whole must total
+ * 100%; when one document's group totals 105% and the other's
+ * totals 100%, that arithmetic — computed from the table alone —
+ * corroborates which side is internally inconsistent.
+ * Conservative by construction: it fires only when both files'
+ * page groups hold at least two ratios AND the same number of
+ * members (a group split across pages, or a page mixing groups,
+ * breaks the equality and the check stays silent rather than
+ * printing a wrong total), and the totals actually diverge
+ * (or miss 100%).
  */
 export function ratioSumCorroboration(
   values: readonly AgentDataValue[],
@@ -3883,16 +3898,19 @@ export function ratioSumCorroboration(
   japanese: boolean,
 ): string[] {
   if (candidate.attribute !== '比率・持分' || !fileA || !fileB || fileA === fileB) return [];
-  const sumFor = (file: string): number | null => {
+  const sumFor = (file: string): { total: number; counted: number } | null => {
     const own = values.find(
       (entry) => entry.entity === candidate.entity && entry.attribute === candidate.attribute && entry.file === file,
     );
-    const basis = own?.basis;
+    if (!own) return null;
+    const page = agentValuePageToken(own.location);
+    if (page === null) return null;
     let total = 0;
     let counted = 0;
     for (const entry of values) {
       if (entry.attribute !== candidate.attribute || entry.file !== file) continue;
-      if ((entry.basis ?? undefined) !== (basis ?? undefined)) continue;
+      if ((entry.basis ?? undefined) !== (own.basis ?? undefined)) continue;
+      if (agentValuePageToken(entry.location) !== page) continue;
       const match = /([+-]?[\d,]+(?:\.\d+)?)\s*[%％]/.exec(entry.value);
       if (!match) continue;
       const parsed = Number((match[1] ?? '').replace(/,/g, ''));
@@ -3900,17 +3918,68 @@ export function ratioSumCorroboration(
       total += parsed;
       counted += 1;
     }
-    return counted >= 2 ? total : null;
+    return counted >= 2 ? { total, counted } : null;
   };
-  const sumA = sumFor(fileA);
-  const sumB = sumFor(fileB);
-  if (sumA === null || sumB === null) return [];
+  const groupA = sumFor(fileA);
+  const groupB = sumFor(fileB);
+  if (groupA === null || groupB === null) return [];
+  if (groupA.counted !== groupB.counted) return [];
+  const sumA = groupA.total;
+  const sumB = groupB.total;
   if (Math.abs(sumA - 100) <= 0.5 && Math.abs(sumB - 100) <= 0.5 && Math.abs(sumA - sumB) <= 0.5) return [];
   return [
     japanese
-      ? `合計チェック：同じ分母で記載された比率の合計は、${fileA} で ${formatAgentPercentSum(sumA)}%、${fileB} で ${formatAgentPercentSum(sumB)}% です。`
-      : `Sum check: the ratios stated on the same basis total ${formatAgentPercentSum(sumA)}% in ${fileA} and ${formatAgentPercentSum(sumB)}% in ${fileB}.`,
+      ? `合計チェック：引用した値と同じページに同じ分母で記載された比率の合計は、${fileA} で ${formatAgentPercentSum(sumA)}%、${fileB} で ${formatAgentPercentSum(sumB)}% です。`
+      : `Sum check: the ratios stated together (same page, same basis) total ${formatAgentPercentSum(sumA)}% in ${fileA} and ${formatAgentPercentSum(sumB)}% in ${fileB}.`,
   ];
+}
+
+/**
+ * The full statement list for a candidate (external evaluation
+ * stage 2 follow-up, 2026-12-02): the candidate object itself
+ * may carry only the pair it was formed from — the first
+ * production run of the stage-2 report showed the amount
+ * candidate holding just the announcement's two statements
+ * while the value TABLE recorded the same value in two further
+ * documents, and the distribution block that proves which value
+ * is isolated never rendered. The list is therefore rebuilt
+ * from the table: every entry for the candidate's entity (exact
+ * match, or containment after whitespace normalization, for the
+ * name variants filings use) and attribute, deduplicated and
+ * deterministically ordered. The candidate's own entries are
+ * the fallback when the table yields no more.
+ */
+export function candidateStatementList(
+  values: readonly AgentDataValue[],
+  candidate: AgentDataValueMismatch,
+): { value: string; file: string; location: string }[] {
+  const sameEntity = (entity: string): boolean => {
+    if (entity === candidate.entity) return true;
+    const a = entity.replace(/\s+/g, '');
+    const b = candidate.entity.replace(/\s+/g, '');
+    return a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a));
+  };
+  const seen = new Set<string>();
+  const fromTable: { value: string; file: string; location: string }[] = [];
+  for (const entry of values) {
+    if (entry.attribute !== candidate.attribute || !sameEntity(entry.entity)) continue;
+    const key = `${entry.value}|${entry.file}|${entry.location}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fromTable.push({ value: entry.value, file: entry.file, location: entry.location });
+  }
+  fromTable.sort((x, y) => (x.file === y.file
+    ? (x.location === y.location ? (x.value < y.value ? -1 : 1) : (x.location < y.location ? -1 : 1))
+    : (x.file < y.file ? -1 : 1)));
+  if (fromTable.length > 2) return fromTable.slice(0, 12);
+  const seenCandidate = new Set<string>();
+  const fromCandidate = candidate.values.flatMap((entry) => {
+    const key = `${entry.value}|${entry.file}|${entry.location}`;
+    if (seenCandidate.has(key)) return [];
+    seenCandidate.add(key);
+    return [{ value: entry.value, file: entry.file, location: entry.location }];
+  });
+  return fromCandidate.length > fromTable.length ? fromCandidate : fromTable;
 }
 
 /**
@@ -3948,13 +4017,7 @@ export function attachFindingReportContext(
       if (!group || !candidate) continue;
       if (!findingCoversCandidateGroup(finding, group)) continue;
       patch.attribute = candidate.attribute;
-      const seen = new Set<string>();
-      const statements = candidate.values.flatMap((entry) => {
-        const key = `${entry.value}|${entry.file}|${entry.location}`;
-        if (seen.has(key)) return [];
-        seen.add(key);
-        return [{ value: entry.value, file: entry.file, location: entry.location }];
-      });
+      const statements = candidateStatementList(bundle.values, candidate);
       if (statements.length > 2) patch.statements = statements;
       const corroboration = ratioSumCorroboration(
         bundle.values,
@@ -4037,13 +4100,7 @@ export function synthesizeDeterministicCandidatePickups(
     // value table by entity, file and value — never by value
     // alone, so another entity's sentence is never borrowed),
     // and the ratio sum check when the table supports it.
-    const seenStatements = new Set<string>();
-    const statements = candidate.values.flatMap((entry) => {
-      const key = `${entry.value}|${entry.file}|${entry.location}`;
-      if (seenStatements.has(key)) return [];
-      seenStatements.add(key);
-      return [{ value: entry.value, file: entry.file, location: entry.location }];
-    });
+    const statements = candidateStatementList(bundle.values, candidate);
     const contextFor = (entry: { file: string }, raw: string): string | undefined =>
       bundle.values.find(
         (value) => value.entity === candidate.entity && value.file === entry.file && value.value === raw,
