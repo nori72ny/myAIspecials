@@ -2197,7 +2197,7 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     expect(bundle.content).toContain('`146,660,332.00`: announcement.txt (Page 11), buyer2_report.txt (Page 3), seller_report.txt (Page 4)');
     expect(bundle.content).toContain('`146,660,323.00`: announcement.txt (Page 2) (only statement)');
     // The ratio finding carries the deterministic sum check.
-    expect(bundle.content).toContain('- Corroboration: Sum check: the ratios stated on the same basis total 105% in announcement.txt and 100% in buyer1_report.txt.');
+    expect(bundle.content).toContain('- Corroboration: Sum check: the ratios stated together (same page, same basis) total 105% in announcement.txt and 100% in buyer1_report.txt.');
     expect(bundle.content).toContain('- Impact: ownership structure');
     expect(bundle.content).toContain('- Main types: consideration: 1, ownership structure: 1, funding: 1');
   });
@@ -3987,12 +3987,67 @@ describe('M&A gate follow-up: corrected anchor predicate, deterministic pickup, 
       ],
     };
     expect(ratioSumCorroboration(values, candidate, 'announcement.txt', 'buyer1_report.txt', false))
-      .toEqual(['Sum check: the ratios stated on the same basis total 105% in announcement.txt and 100% in buyer1_report.txt.']);
+      .toEqual(['Sum check: the ratios stated together (same page, same basis) total 105% in announcement.txt and 100% in buyer1_report.txt.']);
     const balanced = values.map((entry) => entry.file === 'announcement.txt' && entry.value === '45%'
       ? { ...entry, value: '40%' }
       : entry);
     expect(ratioSumCorroboration(balanced, candidate, 'announcement.txt', 'buyer1_report.txt', false))
       .toEqual([]);
+    // A second holder group on ANOTHER page of the same file,
+    // under the same basis label, must not leak into the sum
+    // (the production 305% defect: 105 + 100 + company stakes).
+    const contaminated: AgentDataValue[] = [
+      ...values,
+      { entity: '丙', attribute: '比率・持分', value: '74%', file: 'announcement.txt', location: 'Page 5' },
+      { entity: '丁', attribute: '比率・持分', value: '25%', file: 'announcement.txt', location: 'Page 5' },
+      { entity: '戊', attribute: '比率・持分', value: '1%', file: 'announcement.txt', location: 'Page 5' },
+    ];
+    expect(ratioSumCorroboration(contaminated, candidate, 'announcement.txt', 'buyer1_report.txt', false))
+      .toEqual(['Sum check: the ratios stated together (same page, same basis) total 105% in announcement.txt and 100% in buyer1_report.txt.']);
+    // Unequal group membership (a group split across pages on
+    // one side) keeps the check silent rather than printing a
+    // partial total.
+    const split: AgentDataValue[] = values.map((entry) => entry.file === 'buyer1_report.txt' && entry.value === '25%'
+      ? { ...entry, location: 'Page 6' }
+      : entry);
+    expect(ratioSumCorroboration(split, candidate, 'announcement.txt', 'buyer1_report.txt', false))
+      .toEqual([]);
+
+  });
+  it('statements distribution is rebuilt from the value table when the candidate carries only the pair (production 5ea9b6b7 shape)', () => {
+    const bundle = {
+      values: [
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,323.00', file: 'announcement.txt', location: 'Page 2' },
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'announcement.txt', location: 'Page 11' },
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'buyer2_report.txt', location: 'Page 3' },
+        { entity: '厦门联芯美', attribute: '金額', value: '146,660,332.00', file: 'seller_report.txt', location: 'Page 4' },
+      ] as AgentDataValue[],
+      structure: { agreements: [], definitions: [] },
+      candidates: [
+        {
+          entity: '厦门联芯美',
+          attribute: '金額',
+          values: [
+            { value: '146,660,323.00', normalizedValue: '146660323', file: 'announcement.txt', location: 'Page 2' },
+            { value: '146,660,332.00', normalizedValue: '146660332', file: 'announcement.txt', location: 'Page 11' },
+          ],
+        },
+      ],
+    };
+    const empty = parseReconciliationOutput(JSON.stringify({ findings: [], dropped: [] }), 0, 1);
+    expect(empty.ok).toBe(true);
+    if (!empty.ok) return;
+    const pickup = synthesizeDeterministicCandidatePickups(
+      empty,
+      applyAgentDataPairGate(empty, bundle),
+      bundle,
+      false,
+    );
+    expect(pickup.pickedUpCount).toBe(1);
+    expect(pickup.findings[0]?.statements).toHaveLength(4);
+    expect(pickup.findings[0]?.statements).toContainEqual(
+      { value: '146,660,332.00', file: 'seller_report.txt', location: 'Page 4' },
+    );
   });
 
   it('案B: a kept original stating the candidate pair covers it; a partial quote of a wider group does not', () => {
