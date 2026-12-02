@@ -636,6 +636,23 @@ type AgentDataFinding = {
    * so the record can always tell machine-assembled findings
    * from model-written ones. Absent for model-derived findings. */
   origin?: 'deterministic-candidate';
+  /** The result classification (stage 3, adjudication D):
+   * 'confirmed' — the inconsistency is anchored to a
+   * deterministic candidate, a recomputation or a group-sum
+   * check; 'needs-confirmation' — a judged finding with no
+   * deterministic anchor. The third class (not comparable) is
+   * not a finding at all: it is disclosed in the coverage
+   * section from the bundle's comparability exclusions. */
+  classification?: 'confirmed' | 'needs-confirmation';
+  /** The correction candidate with its grounds (stage 3,
+   * adjudication C): the value supported by the majority of
+   * statements and/or by an independent recomputation from the
+   * table's own figures, as a finished sentence in the report's
+   * language. */
+  suggestedCorrection?: string;
+  /** The pair's arithmetic difference for amount findings
+   * (stage 3): a finished sentence in the report's language. */
+  difference?: string;
 };
 type AgentDataResource = { kind: string; name: string; namespace: string };
 type AgentDataRemediation = { action: string; priority?: string };
@@ -1085,24 +1102,62 @@ function agentDataValueGroupKey(
   };
 }
 
-/**
- * The deterministic cross-check (layer 1, C-1): group the value
- * table by (resolved entity, canonical attribute, scope, basis); a group holding two or
- * more distinct effective values is a mismatch candidate. The same
- * value cited from several places is one entry (first-seen) — a
- * candidate needs differing values, not differing citations.
- * Capped at AGENT_DATA_VALUE_MISMATCH_MAX groups.
- */
-export function computeAgentDataValueMismatches(
+/** The semantic comparability flags one recorded statement can
+ * carry (stage 3, 2026-12-02): whether its surrounding sentence
+ * marks it as an AGGREGATE figure (a total over a group acting
+ * in concert, not one holder's own stake), and whether it is
+ * the PRE- or POST-transaction side of a stated change. Read
+ * from the statement's own sentence context — the same slicing
+ * the report quotes — never from the bare value. */
+type AgentDataSemanticFlag = 'aggregate' | 'pre' | 'post';
+
+const AGENT_DATA_AGGREGATE_MARKERS: readonly string[] = ['一致行动人', '合计', '合計', '合算', '总计'];
+const AGENT_DATA_POST_MARKERS: readonly string[] = ['变动后', '交易后', '转让后', '权益变动后'];
+const AGENT_DATA_PRE_MARKERS: readonly string[] = ['变动前', '交易前', '转让前', '权益变动前'];
+/** Change verbs ("reduced from X to Y"): the value standing
+ * BEFORE the verb is the change's source (pre), the one after
+ * it is its result (post). Position decides — the marker alone
+ * says nothing about which side a value is. */
+const AGENT_DATA_CHANGE_MARKERS: readonly string[] = ['减少至', '增加至', '下降至', '降至', '升至'];
+
+function agentDataSemanticFlags(entry: AgentDataValue): ReadonlySet<AgentDataSemanticFlag> {
+  const flags = new Set<AgentDataSemanticFlag>();
+  const text = entry.context ?? '';
+  if (!text) return flags;
+  if (AGENT_DATA_AGGREGATE_MARKERS.some((marker) => text.includes(marker))) flags.add('aggregate');
+  if (AGENT_DATA_POST_MARKERS.some((marker) => text.includes(marker))) flags.add('post');
+  if (AGENT_DATA_PRE_MARKERS.some((marker) => text.includes(marker))) flags.add('pre');
+  const valueForms = [entry.value, entry.value.replace(/,/g, '')];
+  for (const marker of AGENT_DATA_CHANGE_MARKERS) {
+    const markerIndex = text.indexOf(marker);
+    if (markerIndex < 0) continue;
+    for (const form of valueForms) {
+      const valueIndex = form ? text.indexOf(form) : -1;
+      if (valueIndex < 0) continue;
+      flags.add(valueIndex < markerIndex ? 'pre' : 'post');
+      break;
+    }
+  }
+  return flags;
+}
+
+/** One value group of the cross-check, with the semantic flags
+ * each distinct value's statements carry (union over the
+ * group's entries for that value). */
+type AgentDataValueGroup = {
+  entity: string;
+  attribute: string;
+  canonicalAttribute: string;
+  basis: string;
+  byValue: Map<string, AgentDataValueMismatch['values'][number]>;
+  flagsByValue: Map<string, ReadonlySet<AgentDataSemanticFlag>>;
+};
+
+function groupAgentDataValues(
   values: readonly AgentDataValue[],
   structure: AgentDataStructure,
-): AgentDataValueMismatch[] {
-  const groups = new Map<string, {
-    entity: string;
-    attribute: string;
-    basis: string;
-    byValue: Map<string, AgentDataValueMismatch['values'][number]>;
-  }>();
+): AgentDataValueGroup[] {
+  const groups = new Map<string, AgentDataValueGroup>();
   for (const entry of values) {
     const { key, resolvedEntity: entity, canonicalAttribute, basis } = agentDataValueGroupKey(entry, structure);
     // The pairing contract (D2): grouping is by the canonical
@@ -1113,7 +1168,14 @@ export function computeAgentDataValueMismatches(
     if (!entity || !canonicalAttribute) continue;
     let group = groups.get(key);
     if (!group) {
-      group = { entity, attribute: entry.attribute.normalize('NFKC').trim(), basis, byValue: new Map() };
+      group = {
+        entity,
+        attribute: entry.attribute.normalize('NFKC').trim(),
+        canonicalAttribute,
+        basis,
+        byValue: new Map(),
+        flagsByValue: new Map(),
+      };
       groups.set(key, group);
     }
     const effective = effectiveAgentDataValue(entry, canonicalAttribute);
@@ -1125,10 +1187,103 @@ export function computeAgentDataValueMismatches(
         location: entry.location,
       });
     }
+    const flags = agentDataSemanticFlags(entry);
+    if (flags.size > 0) {
+      const existing = group.flagsByValue.get(effective);
+      group.flagsByValue.set(effective, existing ? new Set([...existing, ...flags]) : flags);
+    }
   }
+  return [...groups.values()];
+}
+
+/** The semantic comparability guard (stage 3, adjudication A):
+ * a ratio group whose distinct values disagree in aggregation
+ * scope or timing — one side's statements carry an aggregate /
+ * pre / post marker the other side's do not — compares figures
+ * that were never stated on the same basis, so the pair is not
+ * an inconsistency at all (the stage-3 false positive: one
+ * holder's pre-transaction 36.15% against the concert group's
+ * post-transaction total of 32.12%). Returns the asymmetric
+ * dimensions, or null when the group is comparable. Scoped to
+ * ratio groups, per the adjudication; other attributes keep
+ * the pre-stage-3 behavior exactly. */
+function agentDataGroupIncomparableDimensions(group: AgentDataValueGroup): AgentDataSemanticFlag[] | null {
+  if (group.canonicalAttribute !== '比率・持分' || group.byValue.size < 2) return null;
+  const dimensions: AgentDataSemanticFlag[] = [];
+  for (const dimension of ['aggregate', 'pre', 'post'] as const) {
+    let some = false;
+    let all = true;
+    for (const effective of group.byValue.keys()) {
+      const has = group.flagsByValue.get(effective)?.has(dimension) ?? false;
+      some = some || has;
+      all = all && has;
+    }
+    if (some && !all) dimensions.push(dimension);
+  }
+  return dimensions.length > 0 ? dimensions : null;
+}
+
+/** A ratio group the semantic guard excluded from candidacy:
+ * the values were recorded, compared, and set aside as not
+ * comparable — disclosed in the report's coverage section, so
+ * an exclusion is auditable rather than silent. */
+export type AgentDataComparabilityExclusion = {
+  entity: string;
+  attribute: string;
+  basis?: string;
+  values: { value: string; file: string; location: string }[];
+  /** The asymmetric semantic dimensions, named. */
+  dimensions: AgentDataSemanticFlag[];
+};
+
+export function computeAgentDataComparabilityExclusions(
+  values: readonly AgentDataValue[],
+  structure: AgentDataStructure,
+): AgentDataComparabilityExclusion[] {
+  const exclusions: AgentDataComparabilityExclusion[] = [];
+  for (const group of groupAgentDataValues(values, structure)) {
+    const dimensions = agentDataGroupIncomparableDimensions(group);
+    if (!dimensions) continue;
+    exclusions.push({
+      entity: group.entity,
+      attribute: group.attribute,
+      ...(group.basis ? { basis: group.basis } : {}),
+      values: [...group.byValue.values()].map((entry) => ({
+        value: entry.value, file: entry.file, location: entry.location,
+      })),
+      dimensions,
+    });
+  }
+  return exclusions;
+}
+
+/** How many comparable groups the value table forms (the
+ * coverage denominator of the report's scope section). */
+export function countAgentDataValueGroups(
+  values: readonly AgentDataValue[],
+  structure: AgentDataStructure,
+): number {
+  return groupAgentDataValues(values, structure).length;
+}
+
+/**
+ * The deterministic cross-check (layer 1, C-1): group the value
+ * table by (resolved entity, canonical attribute, scope, basis); a group holding two or
+ * more distinct effective values is a mismatch candidate. The same
+ * value cited from several places is one entry (first-seen) — a
+ * candidate needs differing values, not differing citations.
+ * Capped at AGENT_DATA_VALUE_MISMATCH_MAX groups. Ratio groups
+ * the semantic comparability guard marks as comparing different
+ * scopes or times never become candidates (stage 3).
+ */
+export function computeAgentDataValueMismatches(
+  values: readonly AgentDataValue[],
+  structure: AgentDataStructure,
+): AgentDataValueMismatch[] {
   const mismatches: AgentDataValueMismatch[] = [];
-  for (const group of groups.values()) {
+  for (const group of groupAgentDataValues(values, structure)) {
     if (group.byValue.size < 2) continue;
+    if (agentDataGroupIncomparableDimensions(group)) continue;
     mismatches.push({
       entity: group.entity,
       attribute: group.attribute,
@@ -1618,6 +1773,39 @@ export function parseAgentDataValueMismatches(raw: unknown): AgentDataValueMisma
   return mismatches;
 }
 
+export function parseAgentDataComparabilityExclusions(raw: unknown): AgentDataComparabilityExclusion[] {
+  if (!Array.isArray(raw)) return [];
+  const exclusions: AgentDataComparabilityExclusion[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const entity = trimmedAuditText(record.entity, 120);
+    const attribute = trimmedAuditText(record.attribute, 120);
+    if (!entity || !attribute || !Array.isArray(record.values)) continue;
+    const basis = trimmedAuditText(record.basis, 120);
+    const values: AgentDataComparabilityExclusion['values'] = [];
+    for (const rawValue of record.values) {
+      if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) continue;
+      const entry = rawValue as Record<string, unknown>;
+      const value = trimmedAuditText(entry.value, 200);
+      if (!value) continue;
+      values.push({
+        value,
+        file: trimmedAuditText(entry.file, 200),
+        location: trimmedAuditText(entry.location, 200),
+      });
+    }
+    const dimensions = (Array.isArray(record.dimensions) ? record.dimensions : [])
+      .filter((dimension): dimension is AgentDataSemanticFlag =>
+        dimension === 'aggregate' || dimension === 'pre' || dimension === 'post');
+    if (values.length >= 2 && dimensions.length > 0) {
+      exclusions.push({ entity, attribute, ...(basis ? { basis } : {}), values, dimensions });
+    }
+    if (exclusions.length >= AGENT_DATA_VALUE_MISMATCH_MAX) break;
+  }
+  return exclusions;
+}
+
 /**
  * Why a chunk response failed the per-chunk format validation
  * (Basel fix D, diagnosis
@@ -2054,6 +2242,11 @@ type PriorBundle = ChunkOutput & {
    * completed the set. The reconciliation step reads them from
    * here; analyzer continuations never do. */
   candidates?: AgentDataValueMismatch[];
+  /** The ratio groups the semantic comparability guard set
+   * aside as not comparable (stage 3): rides the bundle next to
+   * the candidates so the report's coverage section can
+   * disclose them. */
+  comparabilityExclusions?: AgentDataComparabilityExclusion[];
 };
 
 function parsePriorBundle(content: string, outputKind: AgentDataOutputKind, view: AgentAttachmentDataView): PriorBundle | null {
@@ -2147,6 +2340,9 @@ function parsePriorBundle(content: string, outputKind: AgentDataOutputKind, view
     prior.structure = parseAgentDataStructure(bundle.structure);
     if (Array.isArray(bundle.candidates)) {
       prior.candidates = parseAgentDataValueMismatches(bundle.candidates);
+    }
+    if (Array.isArray(bundle.comparabilityExclusions)) {
+      prior.comparabilityExclusions = parseAgentDataComparabilityExclusions(bundle.comparabilityExclusions);
     }
   } else {
     if (typeof bundle.content !== 'string') return null;
@@ -2252,6 +2448,24 @@ function renderFindingPair(finding: AgentDataFinding, index: number, japanese: b
   if (impact) {
     lines.push(japanese ? `- 影響の種類: ${impact.ja}` : `- Impact: ${impact.en}`);
   }
+  if (finding.attribute) {
+    // Nature of the conflict (stage-3 cross-check): the
+    // consideration and the share count ARE the transaction's
+    // operative terms, so a conflict there is a conflict in
+    // the terms themselves; ratios, funding sources, dates and
+    // names are statements ABOUT the transaction, so a
+    // conflict there is an inconsistency between disclosures.
+    const coreTerms = finding.attribute === '金額' || finding.attribute === '株数';
+    if (japanese) {
+      lines.push(coreTerms
+        ? '- 矛盾の性質: 主要な取引条件（対価・株数）そのものの矛盾です。開示の書き方の揺れではありません。'
+        : '- 矛盾の性質: 開示文書の記載同士の不整合（開示の揺れ）です。単一の取引条件そのものが内部で矛盾しているのではありません。');
+    } else {
+      lines.push(coreTerms
+        ? '- Nature: a conflict in the core transaction terms themselves (the consideration / share count), not a matter of how they are disclosed.'
+        : '- Nature: an inconsistency between disclosure statements, not a conflict inside a single stated transaction term.');
+    }
+  }
   lines.push(
     japanese ? `- 矛盾の説明: ${finding.explanation ?? ''}` : `- Why it is inconsistent: ${finding.explanation ?? ''}`,
   );
@@ -2305,6 +2519,25 @@ function renderFindingPair(finding: AgentDataFinding, index: number, japanese: b
   }
   for (const line of finding.corroboration ?? []) {
     lines.push(japanese ? `- 裏付け: ${line}` : `- Corroboration: ${line}`);
+  }
+  // Both correction fields carry finished sentences in the
+  // report's language (they name themselves), printed verbatim.
+  if (finding.difference) {
+    lines.push(`- ${finding.difference}`);
+  }
+  if (finding.suggestedCorrection) {
+    lines.push(`- ${finding.suggestedCorrection}`);
+  }
+  if (finding.classification) {
+    lines.push(
+      finding.classification === 'confirmed'
+        ? (japanese
+          ? '- 結果の分類: 確定した矛盾（決定的な照合・検算で裏付け済み）'
+          : '- Result class: confirmed inconsistency (anchored to the deterministic cross-check)')
+        : (japanese
+          ? '- 結果の分類: 要確認（決定的な裏付けのない所見）'
+          : '- Result class: requires confirmation (no deterministic anchor)'),
+    );
   }
   return lines.join('\n');
 }
@@ -2383,6 +2616,11 @@ function renderFindingsHeader(findings: readonly AgentDataFinding[], japanese: b
       }
       lines.push(`- 追加調査の要否: ${furtherInvestigation}`);
     }
+    const confirmedCount = findings.filter((finding) => finding.classification === 'confirmed').length;
+    const needsCount = findings.filter((finding) => finding.classification === 'needs-confirmation').length;
+    if (confirmedCount + needsCount > 0) {
+      lines.push(`- 結果の分類: 確定した矛盾 ${confirmedCount}件、要確認 ${needsCount}件`);
+    }
   } else {
     lines.push('# Consistency Audit Report', '', '## Summary');
     const distribution = [...severityCounts.entries()]
@@ -2400,6 +2638,11 @@ function renderFindingsHeader(findings: readonly AgentDataFinding[], japanese: b
         lines.push(`- Most significant: ${findings[0].claim}`);
       }
       lines.push(`- Further investigation: ${furtherInvestigation}`);
+    }
+    const confirmedCount = findings.filter((finding) => finding.classification === 'confirmed').length;
+    const needsCount = findings.filter((finding) => finding.classification === 'needs-confirmation').length;
+    if (confirmedCount + needsCount > 0) {
+      lines.push(`- Result classes: confirmed inconsistencies: ${confirmedCount}; requiring confirmation: ${needsCount}`);
     }
   }
   return lines.join('\n');
@@ -2419,6 +2662,48 @@ function renderFindingsFooter(japanese: boolean): string {
     ].join('\n');
 }
 
+/** The audit's coverage facts (stage 3, adjudication D): what
+ * was actually read and compared, counted from the bundle
+ * itself, plus the value groups set aside as not comparable.
+ * When the reconciler supplies them, the report's closing
+ * section states these facts instead of a generic scope
+ * declaration — coverage is proven, not asserted. */
+export type AgentAuditReportContext = {
+  documents: readonly string[];
+  valuesCompared: number;
+  groupsCompared: number;
+  exclusions: readonly AgentDataComparabilityExclusion[];
+};
+
+function renderCoverageSection(context: AgentAuditReportContext, japanese: boolean): string {
+  const dimensionLabel = (dimension: AgentDataSemanticFlag): string => japanese
+    ? ({ aggregate: '集計範囲（合算）', pre: '時点（取引前）', post: '時点（取引後）' } as const)[dimension]
+    : ({ aggregate: 'aggregation scope (combined total)', pre: 'timing (pre-transaction)', post: 'timing (post-transaction)' } as const)[dimension];
+  const lines: string[] = [];
+  if (japanese) {
+    lines.push('## 網羅性と範囲');
+    lines.push(`- 読んだ文書: ${context.documents.join(', ')}`);
+    lines.push(`- 比較した値: ${context.valuesCompared}件（${context.groupsCompared}グループに整理し、グループ内で照合）`);
+    lines.push(`- 比較不能として対象外にしたグループ: ${context.exclusions.length}件（矛盾ではありません。下記）`);
+    for (const exclusion of context.exclusions) {
+      const values = exclusion.values.map((entry) => `${entry.value}（${entry.file} ${entry.location}）`).join(' と ');
+      lines.push(`  - ${exclusion.entity}の${exclusion.attribute}: ${values} — ${exclusion.dimensions.map(dimensionLabel).join('・')}の標識が片側にだけあり、同じ条件の値同士ではないため比較不能`);
+    }
+    lines.push('- この監査は、文書から抽出された値（金額・株数・比率・日付・資金源泉・当事者名など、値テーブルに記録されたもの）同士の照合です。値として抽出されなかった文章だけの記載は照合していません。');
+  } else {
+    lines.push('## Coverage and scope');
+    lines.push(`- Documents examined: ${context.documents.join(', ')}`);
+    lines.push(`- Values compared: ${context.valuesCompared} recorded values, organized into ${context.groupsCompared} comparable groups and cross-checked within each group.`);
+    lines.push(`- Groups set aside as not comparable (not inconsistencies): ${context.exclusions.length}`);
+    for (const exclusion of context.exclusions) {
+      const values = exclusion.values.map((entry) => `${entry.value} (${entry.file}, ${entry.location})`).join(' vs ');
+      lines.push(`  - ${exclusion.entity} — ${exclusion.attribute}: ${values} — the ${exclusion.dimensions.map(dimensionLabel).join(' / ')} marker appears on one side only, so the values were not stated on the same basis and cannot disagree.`);
+    }
+    lines.push('- This audit cross-checks the values extracted from the documents (amounts, share counts, ratios, dates, funding sources and party names as recorded in the value table). Narrative statements that were not extracted as comparable values were not cross-checked.');
+  }
+  return lines.join('\n');
+}
+
 /**
  * Renders the findings bundle's text form. A finding carrying an
  * explanation renders in the layer-3 pair structure (design §2
@@ -2433,7 +2718,7 @@ function renderFindingsFooter(japanese: boolean): string {
  * before the extension, so a non-audit bundle's text is
  * byte-identical to the pre-measure rendering.
  */
-function renderFindings(findings: readonly AgentDataFinding[], goal = ''): string {
+function renderFindings(findings: readonly AgentDataFinding[], goal = '', reportContext?: AgentAuditReportContext): string {
   const japanese = agentGoalRendersJapaneseLabels(goal);
   const hasPairs = findings.some((finding) => Boolean(finding.explanation));
   if (!hasPairs) {
@@ -2469,9 +2754,24 @@ function renderFindings(findings: readonly AgentDataFinding[], goal = ''): strin
       const evidence = finding.evidence ? `「${finding.evidence}」` : '';
       return source || evidence ? `- ${finding.claim}（根拠: ${[source, evidence].filter(Boolean).join(' ')}）` : `- ${finding.claim}`;
     }),
-    renderFindingsFooter(japanese),
+    reportContext ? renderCoverageSection(reportContext, japanese) : renderFindingsFooter(japanese),
   ];
   return segments.join('\n\n');
+}
+
+/** The report context for a reconciler bundle, counted from
+ * the bundle itself. */
+function auditReportContextOf(bundle: AuditBundle): AgentAuditReportContext {
+  const documents = [...new Set([
+    ...bundle.values.map((entry) => entry.file),
+    ...bundle.candidates.flatMap((candidate) => candidate.values.map((entry) => entry.file)),
+  ].filter(Boolean))];
+  return {
+    documents,
+    valuesCompared: bundle.values.length,
+    groupsCompared: countAgentDataValueGroups(bundle.values, bundle.structure),
+    exclusions: bundle.comparabilityExclusions,
+  };
 }
 
 export type AgentDataCoverageFailure = Extract<AgentDataCoverageResult, { ok: false }>;
@@ -3063,6 +3363,7 @@ export async function executeAttachmentAnalyzer(
             ...(isFinalStep
               ? {
                   candidates: computeAgentDataValueMismatches(merged.values, merged.structure),
+                  comparabilityExclusions: computeAgentDataComparabilityExclusions(merged.values, merged.structure),
                   // The value table's recorded summary (対策1(d)):
                   // computed on the same final step as the
                   // candidates, from the same merged table.
@@ -3282,6 +3583,7 @@ type AuditBundle = {
   values: AgentDataValue[];
   structure: AgentDataStructure;
   candidates: AgentDataValueMismatch[];
+  comparabilityExclusions: AgentDataComparabilityExclusion[];
   /** Whether the source bundle carried the layer-1 sections at
    * all: the pass-through forms re-emit them only when present,
    * so a bundle without them keeps its shape. */
@@ -3309,6 +3611,7 @@ function parseAuditBundle(content: string, view: AgentAttachmentDataView): Audit
     values: prior.values,
     structure: prior.structure,
     candidates: prior.candidates ?? [],
+    comparabilityExclusions: prior.comparabilityExclusions ?? [],
     hasAuditSections: 'values' in raw || 'structure' in raw || 'candidates' in raw,
     ...(isPlain(raw.coverage) ? { coverage: raw.coverage } : {}),
     ...(isPlain(raw.chunkRange) ? { chunkRange: raw.chunkRange } : {}),
@@ -3856,6 +4159,100 @@ function findingCoversCandidateGroup(finding: AgentDataFinding, group: AgentData
  * unchanged: when synthesis still leaves the judged list empty,
  * the caller fails exactly as before.
  */
+/** Deterministic amount rendering for the correction lines:
+ * thousands separators and two decimals, locale-independent. */
+function formatAgentAmount(value: number): string {
+  const [integer, fraction] = Math.abs(value).toFixed(2).split('.');
+  const grouped = (integer ?? '0').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${value < 0 ? '-' : ''}${grouped}.${fraction ?? '00'}`;
+}
+
+/**
+ * The correction candidate for an amount candidate (stage 3,
+ * adjudication C): when the table's own figures decide which
+ * side of a disagreement is right, the report says so with its
+ * grounds instead of leaving both values symmetric. Two
+ * independent grounds, either sufficient: the statement
+ * distribution (one value is stated by the majority of the
+ * documents, the other stands alone) and recomputation (a
+ * share count and a per-share price recorded in the same table
+ * multiply to exactly one side's amount). The arithmetic
+ * difference between the pair is always stated for amounts.
+ * Nothing is suggested when neither ground decides — an
+ * undecided pair stays undecided, never dressed up.
+ */
+export function findingCorrectionLines(
+  values: readonly AgentDataValue[],
+  candidate: AgentDataValueMismatch,
+  japanese: boolean,
+): { suggestedCorrection?: string; difference?: string } {
+  if (candidate.attribute !== '金額' || candidate.values.length < 2) return {};
+  const amounts = candidate.values
+    .map((entry) => ({ raw: entry.value, num: Number(normalizeAgentDataTypedValue(entry.value) ?? '') }))
+    .filter((entry) => Number.isFinite(entry.num));
+  if (amounts.length < 2) return {};
+  const first = amounts[0];
+  const second = amounts[1];
+  if (!first || !second || first.num === second.num) return {};
+  const difference = japanese
+    ? `金額の差は ${formatAgentAmount(Math.abs(first.num - second.num))} 元です。`
+    : `Difference between the stated amounts: ${formatAgentAmount(Math.abs(first.num - second.num))}.`;
+  // Ground 1: the statement distribution.
+  const statements = candidateStatementList(values, candidate);
+  const counts = new Map<string, number>();
+  for (const statement of statements) counts.set(statement.value, (counts.get(statement.value) ?? 0) + 1);
+  let majority: { raw: string; count: number } | null = null;
+  for (const amount of amounts) {
+    const count = counts.get(amount.raw) ?? 0;
+    if (count >= 2 && (majority === null || count > majority.count)) majority = { raw: amount.raw, count };
+  }
+  if (majority && amounts.some((amount) => amount.raw !== majority?.raw && (counts.get(amount.raw) ?? 0) < (majority?.count ?? 0))) {
+    const total = statements.length;
+    return {
+      difference,
+      suggestedCorrection: japanese
+        ? `修正候補: ${majority.raw}（記録された記載 ${total} 件中 ${majority.count} 件がこの値を支持しています）`
+        : `Suggested correction: ${majority.raw} (supported by ${majority.count} of the ${total} recorded statements).`,
+    };
+  }
+  // Ground 2: recomputation from the table's own figures —
+  // a recorded share count times a recorded per-share price.
+  const shareCounts = values
+    .filter((entry) => canonicalAgentDataAttributeAndScope(entry.attribute).canonicalAttribute === '株数')
+    .map((entry) => Number(normalizeAgentDataTypedValue(entry.value) ?? ''))
+    .filter((num) => Number.isFinite(num) && num > 0);
+  const unitPrices: number[] = [];
+  for (const entry of values) {
+    const perShare = /([+-]?[\d,]+(?:\.\d+)?)\s*元\s*\/\s*股/.exec(entry.value);
+    if (perShare) {
+      const price = Number((perShare[1] ?? '').replace(/,/g, ''));
+      if (Number.isFinite(price) && price > 0) unitPrices.push(price);
+      continue;
+    }
+    if (/价格|単価|单价/.test(entry.attribute)) {
+      const price = Number(normalizeAgentDataTypedValue(entry.value) ?? '');
+      if (Number.isFinite(price) && price > 0) unitPrices.push(price);
+    }
+  }
+  for (const count of shareCounts) {
+    for (const price of unitPrices) {
+      const product = count * price;
+      const matches = amounts.filter((amount) => Math.abs(amount.num - product) <= 0.5);
+      if (matches.length === 1 && amounts.length > 1) {
+        const supported = matches[0];
+        if (!supported) continue;
+        return {
+          difference,
+          suggestedCorrection: japanese
+            ? `修正候補: ${supported.raw}（検算による裏付け: ${formatAgentAmount(count)} 株 × ${formatAgentAmount(price)} 元/株 = ${formatAgentAmount(product)} 元）`
+            : `Suggested correction: ${supported.raw} (supported by recomputation: ${formatAgentAmount(count)} shares × ${formatAgentAmount(price)} per share = ${formatAgentAmount(product)}).`,
+        };
+      }
+    }
+  }
+  return { difference };
+}
+
 /** Format a summed percentage deterministically: at most two
  * decimals, no trailing zeros, no exponent. */
 function formatAgentPercentSum(value: number): string {
@@ -3932,6 +4329,106 @@ export function ratioSumCorroboration(
       ? `合計チェック：引用した値と同じページに同じ分母で記載された比率の合計は、${fileA} で ${formatAgentPercentSum(sumA)}%、${fileB} で ${formatAgentPercentSum(sumB)}% です。`
       : `Sum check: the ratios stated together (same page, same basis) total ${formatAgentPercentSum(sumA)}% in ${fileA} and ${formatAgentPercentSum(sumB)}% in ${fileB}.`,
   ];
+}
+
+/** One ratio group whose stated shares of one whole do not
+ * total 100% (stage 3, adjudication B): the anomaly is the
+ * table's own arithmetic, independent of any pair disagreement
+ * inside it. */
+export type AgentRatioGroupSumAnomaly = {
+  entities: string[];
+  file: string;
+  location: string;
+  total: number;
+  reference: { file: string; location: string; total: number };
+  members: { entity: string; value: string; location: string }[];
+};
+
+/**
+ * The in-table ratio group-sum check (stage 3, adjudication
+ * B — a separate check from the stage-2 pair corroboration):
+ * group the table's ratio values by (file, page); a holder
+ * group is an entity set one page states together. The same
+ * set summed on two pages must agree, and shares of one whole
+ * must total 100%: when one page's total for the set sits
+ * within tolerance of 100% and another page's total for the
+ * SAME set falls outside it, the outside page's table is
+ * internally inconsistent — reported as its own finding. A
+ * page holding several groups is partitioned by the reference
+ * sets other pages state (largest first, each entity claimed
+ * once per page), so two groups sharing a page and a basis
+ * label are never summed together — the failure mode that
+ * produced the 305% misprint. Groups no second page states
+ * stay silent: a partial table cannot be told from a complete
+ * one deterministically.
+ */
+export function computeAgentRatioGroupSumAnomalies(
+  values: readonly AgentDataValue[],
+  structure: AgentDataStructure,
+): AgentRatioGroupSumAnomaly[] {
+  type Cell = { entity: string; raw: string; num: number };
+  const pages = new Map<string, { file: string; location: string; cells: Map<string, Cell> }>();
+  for (const entry of values) {
+    const { canonicalAttribute } = canonicalAgentDataAttributeAndScope(entry.attribute);
+    if (canonicalAttribute !== '比率・持分') continue;
+    const entity = resolveAgentDataEntity(entry.entity, structure);
+    if (!entity) continue;
+    const match = /([+-]?[\d,]+(?:\.\d+)?)\s*[%％]/.exec(entry.value);
+    if (!match) continue;
+    const num = Number((match[1] ?? '').replace(/,/g, ''));
+    if (!Number.isFinite(num)) continue;
+    const key = `${entry.file}\u0001${entry.location}`;
+    let page = pages.get(key);
+    if (!page) {
+      page = { file: entry.file, location: entry.location, cells: new Map() };
+      pages.set(key, page);
+    }
+    if (!page.cells.has(entity)) page.cells.set(entity, { entity, raw: entry.value, num });
+  }
+  const pageList = [...pages.values()];
+  const referenceSets = new Map<string, string[]>();
+  for (const page of pageList) {
+    if (page.cells.size < 2) continue;
+    const set = [...page.cells.keys()].sort();
+    referenceSets.set(set.join('\u0001'), set);
+  }
+  const anomalies: AgentRatioGroupSumAnomaly[] = [];
+  const claimed = new Set<string>();
+  const orderedReferences = [...referenceSets.values()].sort((a, b) => b.length - a.length);
+  for (const reference of orderedReferences) {
+    const sums = pageList
+      .filter((page) => reference.every((entity) => page.cells.has(entity)))
+      .map((page) => ({
+        page,
+        total: reference.reduce((acc, entity) => acc + (page.cells.get(entity)?.num ?? 0), 0),
+      }));
+    if (sums.length < 2) continue;
+    const inTolerance = sums.filter((entry) => Math.abs(entry.total - 100) <= 0.5);
+    if (inTolerance.length === 0) continue;
+    for (const entry of sums) {
+      if (Math.abs(entry.total - 100) <= 0.5) continue;
+      const claimKey = (entity: string) => `${entry.page.file}\u0001${entry.page.location}\u0001${entity}`;
+      if (reference.some((entity) => claimed.has(claimKey(entity)))) continue;
+      reference.forEach((entity) => claimed.add(claimKey(entity)));
+      anomalies.push({
+        entities: reference,
+        file: entry.page.file,
+        location: entry.page.location,
+        total: entry.total,
+        reference: {
+          file: inTolerance[0]?.page.file ?? '',
+          location: inTolerance[0]?.page.location ?? '',
+          total: inTolerance[0]?.total ?? 100,
+        },
+        members: reference.map((entity) => ({
+          entity,
+          value: entry.page.cells.get(entity)?.raw ?? '',
+          location: entry.page.location,
+        })),
+      });
+    }
+  }
+  return anomalies;
 }
 
 /**
@@ -4011,12 +4508,17 @@ export function attachFindingReportContext(
   return findings.map((finding) => {
     if (finding.origin === 'deterministic-candidate') return finding;
     const patch: Partial<AgentDataFinding> = {};
+    // Result classification (stage 3): a judged finding the
+    // deterministic candidates anchor is confirmed; one no
+    // candidate covers stays a finding requiring confirmation.
+    patch.classification = 'needs-confirmation';
     for (let index = 0; index < bundle.candidates.length; index += 1) {
       const group = candidateGroups[index];
       const candidate = bundle.candidates[index];
       if (!group || !candidate) continue;
       if (!findingCoversCandidateGroup(finding, group)) continue;
       patch.attribute = candidate.attribute;
+      patch.classification = 'confirmed';
       const statements = candidateStatementList(bundle.values, candidate);
       if (statements.length > 2) patch.statements = statements;
       const corroboration = ratioSumCorroboration(
@@ -4027,6 +4529,9 @@ export function attachFindingReportContext(
         japanese,
       );
       if (corroboration.length > 0) patch.corroboration = corroboration;
+      const correction = findingCorrectionLines(bundle.values, candidate, japanese);
+      if (correction.suggestedCorrection) patch.suggestedCorrection = correction.suggestedCorrection;
+      if (correction.difference) patch.difference = correction.difference;
       break;
     }
     if (!finding.context) {
@@ -4114,6 +4619,7 @@ export function synthesizeDeterministicCandidatePickups(
       secondEntry.file,
       japanese,
     );
+    const correction = findingCorrectionLines(bundle.values, candidate, japanese);
     const finding: AgentDataFinding = {
       claim: japanese
         ? `${candidate.entity}の${candidate.attribute}について、${firstValue.raw}と${secondValue.raw}という異なる値が示されています`
@@ -4133,12 +4639,46 @@ export function synthesizeDeterministicCandidatePickups(
       ...(contextB && contextB !== secondValue.raw ? { contextB } : {}),
       ...(statements.length > 2 ? { statements } : {}),
       ...(corroboration.length > 0 ? { corroboration } : {}),
+      ...(correction.suggestedCorrection ? { suggestedCorrection: correction.suggestedCorrection } : {}),
+      ...(correction.difference ? { difference: correction.difference } : {}),
       origin: 'deterministic-candidate',
+      classification: 'confirmed',
     };
     if (!findingAnchoredToGroup(finding, group)) return;
     findings.push(finding);
     pickedUpCount += 1;
   });
+  // Group-sum findings (stage 3, adjudication B): a holder
+  // group whose stated shares of one whole do not total 100%
+  // is an inconsistency of the table itself, independent of
+  // any pair candidate inside it — synthesized from the value
+  // table alone, on the same deterministic footing.
+  for (const anomaly of computeAgentRatioGroupSumAnomalies(bundle.values, bundle.structure)) {
+    const totalText = `${formatAgentPercentSum(anomaly.total)}%`;
+    const referenceText = `${formatAgentPercentSum(anomaly.reference.total)}%`;
+    findings.push({
+      claim: japanese
+        ? `${anomaly.file}（${anomaly.location}）で同じ全体の構成比率として記載された ${anomaly.entities.join('、')} の比率の合計が ${totalText} で、100% になっていません`
+        : `The ratios stated together in ${anomaly.file} (${anomaly.location}) for ${anomaly.entities.join(', ')} total ${totalText}, not 100%`,
+      explanation: japanese
+        ? `決定的な比率グループ合計チェックで検出されました。${anomaly.file}（${anomaly.location}）では同じ全体の構成比率が合計 ${totalText} になりますが、同じグループは ${anomaly.reference.file}（${anomaly.reference.location}）では合計 ${referenceText} です。同一の全体の構成比率は 100% にならなければなりません。`
+        : `Detected by the deterministic ratio group-sum check: in ${anomaly.file} (${anomaly.location}) the ratios of the same holder group, each a share of the same whole, total ${totalText}, while the same group totals ${referenceText} in ${anomaly.reference.file} (${anomaly.reference.location}). Shares of one whole must total 100%.`,
+      evidence: totalText,
+      file: anomaly.file,
+      location: anomaly.location,
+      evidenceB: referenceText,
+      fileB: anomaly.reference.file,
+      locationB: anomaly.reference.location,
+      severity: 'high',
+      attribute: '比率・持分',
+      statements: anomaly.members.map((member) => ({
+        value: member.value, file: anomaly.file, location: member.location,
+      })),
+      origin: 'deterministic-candidate',
+      classification: 'confirmed',
+    });
+    pickedUpCount += 1;
+  }
   return { findings, pickedUpCount };
 }
 
@@ -4221,7 +4761,12 @@ export async function executeAttachmentReconciler(
     outputKind: 'findings',
     findings: input.findings,
     ...(bundle.hasAuditSections
-      ? { values: bundle.values, structure: bundle.structure, candidates: bundle.candidates }
+      ? {
+          values: bundle.values,
+          structure: bundle.structure,
+          candidates: bundle.candidates,
+          comparabilityExclusions: bundle.comparabilityExclusions,
+        }
       : {}),
     ...(input.summary ? { reconciliation: input.summary } : {}),
     ...(input.reconciledFindings ? { reconciledFindings: input.reconciledFindings } : {}),
@@ -4233,7 +4778,7 @@ export async function executeAttachmentReconciler(
     tool,
     artifact: buildArtifact({
       findings: bundle.findings,
-      content: renderFindings(bundle.findings, goalInstruction),
+      content: renderFindings(bundle.findings, goalInstruction, auditReportContextOf(bundle)),
       ...(summary ? { summary } : {}),
     }),
     message: summary
@@ -4384,7 +4929,7 @@ export async function executeAttachmentReconciler(
       tool,
       artifact: buildArtifact({
         findings: bundle.findings,
-        content: renderFindings(bundle.findings, goalInstruction),
+        content: renderFindings(bundle.findings, goalInstruction, auditReportContextOf(bundle)),
         summary: breakerSummary,
         reconciledFindings: judgedFindings,
       }),
@@ -4398,7 +4943,7 @@ export async function executeAttachmentReconciler(
       tool,
       artifact: buildArtifact({
         findings: bundle.findings,
-        content: renderFindings(bundle.findings, goalInstruction),
+        content: renderFindings(bundle.findings, goalInstruction, auditReportContextOf(bundle)),
         summary,
         reconciledFindings: judgedFindings,
       }),
@@ -4411,7 +4956,7 @@ export async function executeAttachmentReconciler(
     tool,
     artifact: buildArtifact({
       findings: judgedWithContext,
-      content: renderFindings(judgedWithContext, goalInstruction),
+      content: renderFindings(judgedWithContext, goalInstruction, auditReportContextOf(bundle)),
       summary,
     }),
     message: `Attachment findings reconciled (candidates ${summary.candidateCount}, kept ${summary.keptCount}, dropped ${summary.droppedCount}, picked up ${summary.pickedUpCount}).`,

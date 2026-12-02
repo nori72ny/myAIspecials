@@ -481,6 +481,30 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
               && typeof (entry as { department?: unknown }).department === 'string'
               && typeof (entry as { basis?: unknown }).basis === 'string'
               && typeof (entry as { assigned?: unknown }).assigned === 'string'),
+          reviewNotes: (Array.isArray(businessLineCheckRaw.reviewNotes) ? businessLineCheckRaw.reviewNotes : [])
+            .filter((entry): entry is { key: string; department: string; assigned: string; note: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'
+              && typeof (entry as { note?: unknown }).note === 'string'),
+          exceptions: (Array.isArray(businessLineCheckRaw.exceptions) ? businessLineCheckRaw.exceptions : [])
+            .filter((entry): entry is { key: string; department: string; assigned: string; needed: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'
+              && typeof (entry as { needed?: unknown }).needed === 'string'),
+          conflicts: (Array.isArray(businessLineCheckRaw.conflicts) ? businessLineCheckRaw.conflicts : [])
+            .filter((entry): entry is { key: string; department: string; assigned: string; assignedBasis: string; activityLine: string; activityMarkers: string[]; implied: string } =>
+              !!entry && typeof entry === 'object'
+              && typeof (entry as { key?: unknown }).key === 'string'
+              && typeof (entry as { department?: unknown }).department === 'string'
+              && typeof (entry as { assigned?: unknown }).assigned === 'string'
+              && typeof (entry as { assignedBasis?: unknown }).assignedBasis === 'string'
+              && typeof (entry as { activityLine?: unknown }).activityLine === 'string'
+              && Array.isArray((entry as { activityMarkers?: unknown }).activityMarkers)
+              && typeof (entry as { implied?: unknown }).implied === 'string'),
         }
       : undefined;
     // Event-category check record (stage 2): rides the final
@@ -500,13 +524,13 @@ async function executeAgentRoleDocument(params: ToolParams): Promise<ToolResult>
               && typeof (entry as { to?: unknown }).to === 'string'
               && typeof (entry as { rule?: unknown }).rule === 'string'),
           flagged: (Array.isArray(eventCategoryCheckRaw.flagged) ? eventCategoryCheckRaw.flagged : [])
-            .filter((entry): entry is { key: string; assigned: string; reason: string } =>
+            .filter((entry): entry is { key: string; assigned: string; reason: string; candidates?: string[] } =>
               !!entry && typeof entry === 'object'
               && typeof (entry as { key?: unknown }).key === 'string'
               && typeof (entry as { assigned?: unknown }).assigned === 'string'
               && typeof (entry as { reason?: unknown }).reason === 'string'),
           entries: (Array.isArray(eventCategoryCheckRaw.entries) ? eventCategoryCheckRaw.entries : [])
-            .filter((entry): entry is { key: string; assigned: string; outcome: string; rule?: string; from?: string; reason: string } =>
+            .filter((entry): entry is { key: string; assigned: string; outcome: string; rule?: string; from?: string; reason: string; excerpt?: string; definition?: string; alternatives?: string; candidates?: string[] } =>
               !!entry && typeof entry === 'object'
               && typeof (entry as { key?: unknown }).key === 'string'
               && typeof (entry as { assigned?: unknown }).assigned === 'string'

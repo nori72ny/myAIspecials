@@ -16,12 +16,29 @@
  * - intent: a deception (falsified documents, fabricated
  *   statements) is fraud; an operational slip with no deception
  *   （误将/误操作/录入错误） is an execution error, EL7;
- * - the primary cause for composite events: when an external
- *   party's false document originates the loss and a bank-side
- *   verification failure lets it through, the primary cause is
- *   the originating deception (EL2) and the bank's failure is a
- *   contributing factor — stated in the recorded reason, so the
- *   judgment is auditable rather than silent.
+ * - the primary cause for composite events: an external
+ *   deception plus a bank-side verification failure settles
+ *   as EL2 ONLY when the primary-cause evidence is complete —
+ *   an external actor is deterministically identified as the
+ *   deception's author. When it is not (the false instrument
+ *   is named but its author is not, and the text states the
+ *   loss through the bank's failure to verify), the event is
+ *   flagged for re-judgment with both candidates (EL2/EL7)
+ *   and the grounds for each recorded — the stage-3 relay
+ *   review showed an automatic overwrite asserting a cause
+ *   ranking the materials never established (OR054).
+ * - the client-duty axis (stage 3): a breach of the
+ *   professional duty owed to clients (fiduciary breach,
+ *   conflict of interest, improper recommendation, selling
+ *   continued after the client's refusal) is EL4 as the
+ *   primary cause. When the same text ALSO states an
+ *   intentional falsification of records by staff — itself an
+ *   EL1 ground — the two readings genuinely compete and the
+ *   materials do not rank them: the event is a boundary case,
+ *   flagged with both grounds and both candidates recorded,
+ *   never silently flipped (OR026, per the relay review's
+ *   adjudication; OR028/OR033 carry no competing ground and
+ *   are corrected).
  *
  * The rules are deliberately narrow, in the B-2 style. A rule
  * corrects only when its signals are unambiguous in the text;
@@ -45,7 +62,9 @@ export type AgentEventCategoryRule =
   | 'external-fraud'
   | 'unintentional-error'
   | 'primary-cause-external'
-  | 'internal-fraud';
+  | 'internal-fraud'
+  | 'client-duty-breach'
+  | 'client-duty-boundary';
 
 export type AgentEventCategoryCheckEntry = {
   key: string;
@@ -56,6 +75,21 @@ export type AgentEventCategoryCheckEntry = {
   from?: string;
   /** The deterministic reason, naming the signals found. */
   reason: string;
+  /** The source description's opening (stage 3): the audit
+   * record quotes what the classification rests on, so a
+   * reader can trace the judgment to the original text. */
+  excerpt?: string;
+  /** The assigned category's own definition from the set's
+   * category table (stage 3), quoted next to the judgment. */
+  definition?: string;
+  /** Why the neighbouring categories were not chosen (stage
+   * 3), derived from the same marker scan: which axes were
+   * tested and what they found. */
+  alternatives?: string;
+  /** For a flagged event whose primary cause the materials
+   * do not settle: the candidate categories between which a
+   * human re-judgment must choose (stage 3 relay review). */
+  candidates?: string[];
 };
 
 export type AgentEventCategoryCheck = {
@@ -63,7 +97,7 @@ export type AgentEventCategoryCheck = {
    * source the report's counts are derived from. */
   entries: AgentEventCategoryCheckEntry[];
   corrections: { key: string; from: string; to: string; rule: AgentEventCategoryRule }[];
-  flagged: { key: string; assigned: string; reason: string }[];
+  flagged: { key: string; assigned: string; reason: string; candidates?: string[] }[];
 };
 
 type BaselTextFile = { name: string; text: string };
@@ -151,9 +185,83 @@ const VERIFICATION_FAILURE_MARKERS: readonly string[] = ['未及时', '未核验
 /** Unintentional operational-error markers: a slip in entry,
  * direction or processing, with no deception. */
 const OPERATIONAL_ERROR_MARKERS: readonly string[] = ['误将', '误操作', '操作失误', '录入错误', '输入错误', '误录', '错录', '误入'];
+/** Client-duty (EL4) primary-cause markers (stage 3): the
+ * set's own EL4 definition names fiduciary breach, conflict of
+ * interest, unsuitable/improper recommendation and unfair
+ * sales practice. These phrases state a breach of the duty
+ * owed to clients as the loss's cause; calibrated against the
+ * set, they occur only in client-duty events. Selling that
+ * continues after the client's explicit refusal is the same
+ * breach in pair form (refusal marker + selling marker). */
+const CLIENT_DUTY_STRONG_MARKERS: readonly string[] = [
+  '利益冲突', '不当推荐', '不当销售', '误导销售', '未按照约定', '未按约定', '超比例配置', '违反约定', '产品缺陷', '不当披露',
+];
+const CLIENT_REFUSAL_MARKERS: readonly string[] = ['客户明确拒绝', '客户拒绝', '明确拒绝'];
+const SELLING_MARKERS: readonly string[] = ['推销', '营销', '销售'];
+/** Weaker client-duty aspect markers: they support an EL4 the
+ * classifier already chose; alone they never flip a category. */
+const CLIENT_DUTY_WEAK_MARKERS: readonly string[] = ['误导性', '适当性', '隐私'];
+/** Misappropriation markers strong enough to rival a
+ * client-duty reading: when both families are present the
+ * primary cause is genuinely ambiguous and the event is
+ * flagged rather than flipped. */
+const MISAPPROPRIATION_STRONG_MARKERS: readonly string[] = ['挪用', '侵占', '盗取'];
+/** Record-falsification markers, named as the secondary
+ * factor when a client-duty breach is the primary cause
+ * (stage 3, OR026's shape: the falsified consent record
+ * serves the unfair sale; it is not the loss's cause). */
+const RECORD_FALSIFICATION_MARKERS: readonly string[] = ['篡改', '标注为同意', '伪造记录', '虚假记录'];
 
 function markersFound(text: string, markers: readonly string[]): string[] {
   return markers.filter((marker) => text.includes(marker));
+}
+
+/** Actor-attribution masking (stage 3 relay review): compound
+ * words that CONTAIN an actor marker without naming that actor
+ * — internal roles built on 客户 (客户经理 a relationship
+ * manager, 客户服务中心 a service centre) and referenced
+ * parties （核心企业 the core enterprise whose letter is being
+ * verified) — are replaced, length-preserving so marker
+ * positions stay valid, before the actor scan reads the text.
+ * Without this, OR054's relationship manager made an internal
+ * verification failure look like an external deception. */
+const ACTOR_MASK_REPLACEMENTS: readonly (readonly [string, string])[] = [
+  ['客户服务中心', '内部服务中心'],
+  ['客户服务部', '内部服务部'],
+  ['客户经理', '内部岗位'],
+  ['客户服务', '内部服务'],
+  ['核心企业', '核心单位'],
+  ['客户部', '内部部'],
+];
+
+function maskActorCompounds(text: string): string {
+  let masked = text;
+  for (const [from, to] of ACTOR_MASK_REPLACEMENTS) {
+    masked = masked.split(from).join(to);
+  }
+  return masked;
+}
+
+/** The set's category definitions (Category_Code → name and
+ * definition), from its own category table when present. */
+export function parseCategoryDefinitions(
+  files: readonly BaselTextFile[],
+): ReadonlyMap<string, { name: string; definition: string }> | null {
+  const table = parseDelimitedTable(files, ['Category_Code', 'Definition']);
+  if (!table) return null;
+  const codeIndex = table.header.indexOf('Category_Code');
+  const nameIndex = table.header.indexOf('Category_Name_EN');
+  const definitionIndex = table.header.indexOf('Definition');
+  const definitions = new Map<string, { name: string; definition: string }>();
+  for (const row of table.rows) {
+    const code = (row[codeIndex] ?? '').trim();
+    if (!code || definitions.has(code)) continue;
+    definitions.set(code, {
+      name: nameIndex >= 0 ? (row[nameIndex] ?? '').trim() : '',
+      definition: (row[definitionIndex] ?? '').trim(),
+    });
+  }
+  return definitions.size > 0 ? definitions : null;
 }
 
 /**
@@ -173,6 +281,7 @@ export function applyEventCategoryCheck(input: {
   if (!descriptions) return null;
   const column = eventCategoryColumnOf(input.rows, input.requiredOutputColumns);
   if (!column) return null;
+  const definitions = parseCategoryDefinitions(input.files);
   const entries: AgentEventCategoryCheckEntry[] = [];
   const corrections: AgentEventCategoryCheck['corrections'] = [];
   const flagged: AgentEventCategoryCheck['flagged'] = [];
@@ -184,10 +293,36 @@ export function applyEventCategoryCheck(input: {
     const assigned = (row[column] ?? '').normalize('NFKC').trim();
     const deception = markersFound(description, DECEPTION_MARKERS);
     const errors = markersFound(description, OPERATIONAL_ERROR_MARKERS);
-    const correct = (to: string, rule: AgentEventCategoryRule, reason: string): void => {
+    const dutyStrong = markersFound(description, CLIENT_DUTY_STRONG_MARKERS);
+    const refusalPair = markersFound(description, CLIENT_REFUSAL_MARKERS).length > 0
+      && markersFound(description, SELLING_MARKERS).length > 0;
+    const dutyMarkers = [
+      ...dutyStrong,
+      ...(refusalPair ? ['continued selling after the client\'s explicit refusal'] : []),
+    ];
+    const dutyWeak = markersFound(description, CLIENT_DUTY_WEAK_MARKERS);
+    const misappropriation = markersFound(description, MISAPPROPRIATION_STRONG_MARKERS);
+    const failures = markersFound(description, VERIFICATION_FAILURE_MARKERS);
+    // The stage-3 audit record: every entry carries the source
+    // excerpt, the assigned category's own definition, and the
+    // axis scan from which "why not the neighbouring
+    // categories" is answered.
+    const scanAlternatives = `Axes scanned — deception: ${deception.length > 0 ? deception.join('/') : 'none'}; operational error: ${errors.length > 0 ? errors.join('/') : 'none'}; client-duty breach: ${dutyMarkers.length > 0 ? dutyMarkers.join('/') : 'none'}; bank-side verification failure: ${failures.length > 0 ? failures.join('/') : 'none'}.`;
+    const record = (entry: AgentEventCategoryCheckEntry): void => {
+      const definitionEntry = definitions?.get(entry.assigned);
+      entries.push({
+        ...entry,
+        excerpt: description.slice(0, 90),
+        ...(definitionEntry
+          ? { definition: `${entry.assigned} ${definitionEntry.name} — ${definitionEntry.definition.slice(0, 220)}` }
+          : {}),
+        alternatives: entry.alternatives ?? scanAlternatives,
+      });
+    };
+    const correct = (to: string, rule: AgentEventCategoryRule, reason: string, alternatives?: string): void => {
       corrections.push({ key, from: assigned, to, rule });
       row[column] = to;
-      entries.push({ key, assigned: to, outcome: 'corrected', rule, from: assigned, reason });
+      record({ key, assigned: to, outcome: 'corrected', rule, from: assigned, reason, ...(alternatives ? { alternatives } : {}) });
     };
     // Axis 2 (intent) first: an operational slip with no
     // deception is an execution error, never a fraud — whoever
@@ -197,12 +332,52 @@ export function applyEventCategoryCheck(input: {
         correct('EL7', 'unintentional-error',
           `Unintentional operational error (markers: ${errors.join('/')}); no deception markers — an execution/process failure, not fraud.`);
       } else {
-        entries.push({ key, assigned, outcome: 'classifier', reason: 'Operational-error markers present; no deterministic inconsistency with the assigned category.' });
+        record({ key, assigned, outcome: 'classifier', reason: 'Operational-error markers present; no deterministic inconsistency with the assigned category.' });
+      }
+      continue;
+    }
+    // Client-duty axis (stage 3): a breach of the professional
+    // duty owed to clients — fiduciary breach, conflict of
+    // interest, improper recommendation, selling continued
+    // after the client's explicit refusal — is the PRIMARY
+    // cause when its markers state it, even when a secondary
+    // aspect (a record falsified to serve the sale) is also
+    // present. The stage-3 review's three misses all had this
+    // shape and had been pulled to EL1/EL7 by the secondary
+    // aspect or by a process reading.
+    if (dutyMarkers.length > 0) {
+      const falsification = markersFound(description, RECORD_FALSIFICATION_MARKERS);
+      if (falsification.length > 0) {
+        // Boundary case (stage 3 relay adjudication, OR026):
+        // the client-duty breach (EL4 ground) and the staff's
+        // intentional falsification of the record (EL1 ground)
+        // are both stated, and the materials do not rank them
+        // — the primary cause is a human judgment, so the
+        // value stands and the boundary is recorded with both
+        // grounds, whichever side it currently sits on.
+        const candidates = [...new Set([assigned, 'EL4', 'EL1'])];
+        const reason = `Boundary case between EL1 and EL4. EL4 ground: a breach of the duty owed to clients (markers: ${dutyMarkers.join('/')}). EL1 ground: an intentional falsification of records by staff (markers: ${falsification.join('/')}). The materials state both acts and do not establish which was the primary cause of the loss, so the category is not settled deterministically; left as classified and flagged for re-judgment.`;
+        flagged.push({ key, assigned, reason, candidates });
+        record({ key, assigned, outcome: 'flagged', rule: 'client-duty-boundary', reason, candidates });
+      } else if (misappropriation.length > 0) {
+        const reason = `Client-duty markers (${dutyMarkers.join('/')}) and misappropriation markers (${misappropriation.join('/')}) are both present; the primary cause cannot be attributed deterministically; left as classified and flagged for re-judgment.`;
+        flagged.push({ key, assigned, reason });
+        record({ key, assigned, outcome: 'flagged', reason });
+      } else if (assigned !== 'EL4') {
+        correct('EL4', 'client-duty-breach',
+          `Primary cause is a breach of the professional duty owed to clients (markers: ${dutyMarkers.join('/')}) — the set's EL4 covers fiduciary breach, conflict of interest, improper recommendation and unfair sales practice.`,
+          'EL1 was not retained: no internal-fraud authorship is stated as the loss\'s cause; EL7 was not retained: no operational-error markers — a deliberate breach of duty toward clients, not a processing slip.');
+      } else {
+        record({ key, assigned, outcome: 'classifier', reason: `Client-duty markers present (${dutyMarkers.join('/')}); consistent with EL4.` });
       }
       continue;
     }
     if (deception.length === 0) {
-      entries.push({ key, assigned, outcome: 'classifier', reason: 'No deception or operational-error markers; no deterministic inconsistency detected.' });
+      if (assigned === 'EL4' && dutyWeak.length > 0) {
+        record({ key, assigned, outcome: 'classifier', reason: `Client-duty aspect markers present (${dutyWeak.join('/')}); consistent with EL4; no deterministic inconsistency detected.` });
+      } else {
+        record({ key, assigned, outcome: 'classifier', reason: 'No deception or operational-error markers; no deterministic inconsistency detected.' });
+      }
       continue;
     }
     // Fraud-axis event: attribute the deception's actor by
@@ -217,28 +392,44 @@ export function applyEventCategoryCheck(input: {
     const firstDeceptionIndex = Math.min(
       ...deception.map((marker) => description.indexOf(marker)).filter((index) => index >= 0),
     );
-    const prefix = description.slice(0, firstDeceptionIndex);
-    const windowAfter = description.slice(firstDeceptionIndex, firstDeceptionIndex + 8);
+    // Actor attribution reads the masked text (internal-role
+    // and referenced-party compounds removed), so a 客户经理
+    // never counts as the external actor 客户.
+    const maskedDescription = maskActorCompounds(description);
+    const prefix = maskedDescription.slice(0, firstDeceptionIndex);
+    const windowAfter = maskedDescription.slice(firstDeceptionIndex, firstDeceptionIndex + 8);
     const externalBefore = markersFound(prefix, EXTERNAL_ACTOR_MARKERS);
     const internalBefore = markersFound(prefix, INTERNAL_ACTOR_MARKERS);
     const externalNear = externalBefore.length > 0
       ? externalBefore
       : markersFound(windowAfter, EXTERNAL_ACTOR_MARKERS);
     const gains = markersFound(description, INTERNAL_GAIN_MARKERS);
-    const failures = markersFound(description, VERIFICATION_FAILURE_MARKERS);
     const internalAuthored = internalBefore.length > 0 && externalBefore.length === 0;
     const externalAuthored = externalNear.length > 0 && internalBefore.length === 0;
     const internalFraud = internalAuthored || (internalBefore.length > 0 && gains.length > 0 && externalBefore.length === 0);
-    if (failures.length > 0 && externalBefore.length > 0 && !internalAuthored) {
-      // Composite event: the primary-cause rule. The external
-      // deception originates the loss; the bank's verification
-      // failure contributes. OR054's shape — and the reason
-      // records both halves so the judgment is auditable.
-      if (assigned !== 'EL2') {
-        correct('EL2', 'primary-cause-external',
-          `Primary cause is the external party's deception (markers: ${deception.join('/')}); the bank-side verification failure (${failures.join('/')}) is a contributing factor, not the primary cause.`);
+    if (failures.length > 0 && deception.length > 0) {
+      // Composite event (stage 3 relay adjudication): an
+      // external deception plus a bank-side verification
+      // failure. The primary cause settles deterministically
+      // ONLY when an external actor is identified as the
+      // deception's author; otherwise the materials state the
+      // loss through the verification failure and merely name
+      // a false instrument — who fabricated it, and whether
+      // the deception rather than the failure caused the loss,
+      // is not established, so both candidates are recorded
+      // and the value stands for human re-judgment (OR054).
+      if (externalAuthored) {
+        if (assigned !== 'EL2') {
+          correct('EL2', 'primary-cause-external',
+            `Primary cause is the external party's deception (markers: ${deception.join('/')}; actor markers: ${externalNear.join('/')}); the bank-side verification failure (${failures.join('/')}) is a contributing factor, not the primary cause.`);
+        } else {
+          record({ key, assigned, outcome: 'classifier', reason: 'External deception with a bank-side verification failure; the primary cause (external deception) is consistent with EL2.' });
+        }
       } else {
-        entries.push({ key, assigned, outcome: 'classifier', reason: 'External deception with a bank-side verification failure; the primary cause (external deception) is consistent with EL2.' });
+        const candidates = [...new Set([assigned, 'EL2', 'EL7'])];
+        const reason = `Composite event: a false instrument is named (deception markers: ${deception.join('/')}) and the text states the loss through a bank-side verification failure (markers: ${failures.join('/')}), but no external actor is identified as the deception's author — the primary-cause evidence is incomplete (who fabricated the instrument, and why the verification failure should not be the primary classification, are not established in the materials). Candidates: EL2 (external fraud, if the deception originated the loss) / EL7 (execution & delivery — the stated verification failure). Left as classified and flagged for re-judgment.`;
+        flagged.push({ key, assigned, reason, candidates });
+        record({ key, assigned, outcome: 'flagged', rule: 'primary-cause-external', reason, candidates });
       }
       continue;
     }
@@ -247,7 +438,7 @@ export function applyEventCategoryCheck(input: {
         correct('EL1', 'internal-fraud',
           `Deception authored by internal staff (actor markers before the deception: ${internalBefore.join('/')}); corrected to EL1 (internal fraud).`);
       } else {
-        entries.push({ key, assigned, outcome: 'classifier', reason: 'Internal authorship of the deception is stated in the text; no deterministic inconsistency with the assigned category.' });
+        record({ key, assigned, outcome: 'classifier', reason: 'Internal authorship of the deception is stated in the text; no deterministic inconsistency with the assigned category.' });
       }
       continue;
     }
@@ -256,7 +447,7 @@ export function applyEventCategoryCheck(input: {
         correct('EL2', 'external-fraud',
           `Deception by an external party (markers: ${deception.join('/')}; actor markers: ${externalNear.join('/')}); EL1 is fraud by internal staff and EL7 is process failure — neither fits an external fraud's primary cause.`);
       } else {
-        entries.push({ key, assigned, outcome: 'classifier', reason: 'External deception markers present; no deterministic inconsistency with the assigned category.' });
+        record({ key, assigned, outcome: 'classifier', reason: 'External deception markers present; no deterministic inconsistency with the assigned category.' });
       }
       continue;
     }
@@ -270,7 +461,7 @@ export function applyEventCategoryCheck(input: {
       assigned,
       reason: `Deception markers (${deception.join('/')}) present, but the fraud actor cannot be attributed deterministically (external actors before the deception: ${externalBefore.join('/') || 'none'}; internal actors before the deception: ${internalBefore.join('/') || 'none'}); left as classified and flagged for re-judgment.`,
     });
-    entries.push({
+    record({
       key,
       assigned,
       outcome: 'flagged',

@@ -54,16 +54,26 @@ describe('applyEventCategoryCheck (stage 2: fraud actor / intent / primary cause
     ]);
   });
 
-  it('corrects OR054 under the primary-cause rule and records the contributing failure', () => {
+  it('flags OR054 for re-judgment: the composite evidence is incomplete (stage 3 relay adjudication)', () => {
+    // The text names a false instrument and states the loss
+    // through the bank's failure to verify it, but identifies
+    // no external author — the only "customer" in the text is
+    // the bank's own relationship manager (客户经理) and the
+    // only "enterprise" is the referenced core enterprise
+    // （核心企业）, neither of which is the deception's author.
+    // The stage-2 automatic EL7 -> EL2 overwrite asserted a
+    // cause ranking the materials never established.
     const rows = [row('OR054', 'EL7')];
     const check = run(rows);
-    expect(rows[0].Loss_Event_Category).toBe('EL2');
-    expect(check?.corrections).toEqual([
-      { key: 'OR054', from: 'EL7', to: 'EL2', rule: 'primary-cause-external' },
-    ]);
+    expect(rows[0].Loss_Event_Category).toBe('EL7');
+    expect(check?.corrections).toEqual([]);
+    expect(check?.flagged).toHaveLength(1);
+    expect(check?.flagged[0]?.key).toBe('OR054');
+    expect(check?.flagged[0]?.candidates).toEqual(['EL7', 'EL2']);
     const entry = check?.entries.find((item) => item.key === 'OR054');
-    expect(entry?.reason).toContain('Primary cause');
-    expect(entry?.reason).toContain('contributing factor');
+    expect(entry?.outcome).toBe('flagged');
+    expect(entry?.rule).toBe('primary-cause-external');
+    expect(entry?.reason).toContain('primary-cause evidence is incomplete');
   });
 
   it('leaves OR014 (already EL2) and the internal-fraud events (EL1) untouched', () => {
@@ -126,13 +136,100 @@ describe('applyEventCategoryCheck (stage 2: fraud actor / intent / primary cause
     const check = run(rows);
     expect(check?.entries).toHaveLength(4);
     expect(new Set(check?.entries.map((entry) => entry.key)).size).toBe(4);
-    expect(check?.corrections).toHaveLength(3);
-    expect(check?.entries.filter((entry) => entry.outcome === 'corrected')).toHaveLength(3);
+    // OR016 + OR046 correct; OR054 is flagged, not corrected
+    // (stage 3 relay adjudication).
+    expect(check?.corrections).toHaveLength(2);
+    expect(check?.entries.filter((entry) => entry.outcome === 'corrected')).toHaveLength(2);
+    expect(check?.entries.filter((entry) => entry.outcome === 'flagged')).toHaveLength(1);
   });
 
   it('parseEventDescriptions reads the set’s suffixed description column', () => {
     const descriptions = parseEventDescriptions(FILES);
     expect(descriptions?.get('OR016')).toContain('虚假财务报表');
     expect(descriptions?.size).toBe(8);
+  });
+});
+
+describe('applyEventCategoryCheck (stage 3: client-duty primary cause + structured audit record)', () => {
+  // The production set's own texts for the three events the
+  // stage-3 review found misclassified, plus its category
+  // table (definitions quoted into the audit record).
+  const EVENTS_S3 = [
+    '## sheet: Sheet1',
+    ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+    ['OR026', '信用卡中心在客户明确拒绝的情况下，仍通过电话营销向其推销分期付款业务并将通话记录标注为同意办理。', '380000', '2022-09-18', '信用卡中心'].join('\t'),
+    ['OR028', '投资顾问在管理客户资产组合时，未按照约定的投资范围和比例进行配置，超比例配置了受限行业的股票资产。', '1680000', '2023-01-10', '证券营业部'].join('\t'),
+    ['OR033', '证券分析师发布的研究报告中包含了对其重仓持有的个股的不当推荐，被证券业协会认定为存在利益冲突的违规行为。', '1120000', '2023-11-05', '研究部'].join('\t'),
+    ['OR030', '基金销售团队在推销某债券型基金时夸大预期收益率，未提示该基金投资于低评级信用债的违约风险，投资者集体投诉。', '100', '2023-01-05', '基金管理部'].join('\t'),
+  ].join('\n');
+  const CATEGORIES = [
+    ['Category_Code', 'Category_Name_EN', 'Category_Name_CN', 'Definition', 'Key_Indicators'].join('\t'),
+    ['EL1', 'Internal Fraud', '内部欺诈', 'Intentional misappropriation of assets or intentional circumvention of company policies committed by internal staff.', 'falsified records'].join('\t'),
+    ['EL4', 'Clients, Products & Business Practices', '客户、产品和业务实践', 'Losses arising from failure to meet professional obligations to clients, or from the nature/design of products and services, including: suitability violations, misleading sales, fiduciary breach, conflict of interest, unfair sales practice.', 'conflict of interest, unfair sales practice'].join('\t'),
+    ['EL7', 'Execution, Delivery & Process Management', '执行、交割和流程管理', 'Failed transaction processing, errors in documentation, or mismanagement of counterparties.', 'data entry error'].join('\t'),
+  ].join('\n');
+  const FILES_S3 = [
+    { name: 'operational_risk_events.tsv.txt', text: EVENTS_S3 },
+    { name: 'loss_event_categories.tsv.txt', text: CATEGORIES },
+  ];
+  const runS3 = (rows: AgentDataRow[]) => applyEventCategoryCheck({
+    files: FILES_S3, rows, keyField: 'Event_ID', requiredOutputColumns: ['Loss_Event_Category'],
+  });
+
+  it('corrects OR028: a breach of the agreed investment scope is EL4, not EL7', () => {
+    const rows = [row('OR028', 'EL7')];
+    const check = runS3(rows);
+    expect(rows[0].Loss_Event_Category).toBe('EL4');
+    expect(check?.corrections).toEqual([
+      { key: 'OR028', from: 'EL7', to: 'EL4', rule: 'client-duty-breach' },
+    ]);
+  });
+
+  it('corrects OR033: a conflict-of-interest recommendation is EL4, not EL1', () => {
+    const rows = [row('OR033', 'EL1')];
+    const check = runS3(rows);
+    expect(rows[0].Loss_Event_Category).toBe('EL4');
+    expect(check?.corrections).toEqual([
+      { key: 'OR033', from: 'EL1', to: 'EL4', rule: 'client-duty-breach' },
+    ]);
+    const entry = check?.entries.find((item) => item.key === 'OR033');
+    expect(entry?.reason).toContain('利益冲突');
+  });
+
+  it('flags OR026 as a boundary case: EL4 selling ground and EL1 falsification ground compete', () => {
+    // Stage 3 relay adjudication: the continued selling after
+    // refusal (EL4) and the deliberate falsification of the
+    // consent record (EL1) are both stated and the materials
+    // do not rank them — the value stands, the boundary and
+    // both grounds are recorded. Regression-fixed as a flag,
+    // NOT as an EL4 correction (OR028/OR033 only).
+    const rows = [row('OR026', 'EL1')];
+    const check = runS3(rows);
+    expect(rows[0].Loss_Event_Category).toBe('EL1');
+    expect(check?.corrections).toEqual([]);
+    expect(check?.flagged).toHaveLength(1);
+    expect(check?.flagged[0]?.candidates).toEqual(['EL1', 'EL4']);
+    const entry = check?.entries.find((item) => item.key === 'OR026');
+    expect(entry?.outcome).toBe('flagged');
+    expect(entry?.rule).toBe('client-duty-boundary');
+    expect(entry?.reason).toContain('Boundary case between EL1 and EL4');
+    expect(entry?.reason).toContain('标注为同意');
+  });
+
+  it('carries the structured audit fields: source excerpt, the category definition, the axis scan', () => {
+    const rows = [row('OR028', 'EL7'), row('OR030', 'EL4')];
+    const check = runS3(rows);
+    const corrected = check?.entries.find((item) => item.key === 'OR028');
+    expect(corrected?.excerpt).toContain('投资顾问在管理客户资产组合时');
+    expect(corrected?.definition).toContain('EL4 Clients, Products & Business Practices');
+    expect(corrected?.definition).toContain('fiduciary breach');
+    expect(corrected?.alternatives).toContain('EL7 was not retained');
+    // An already-EL4 client-duty event is confirmed, not moved,
+    // and its record carries the generic axis scan.
+    expect(rows[1].Loss_Event_Category).toBe('EL4');
+    expect(check?.corrections).toHaveLength(1);
+    const confirmed = check?.entries.find((item) => item.key === 'OR030');
+    expect(confirmed?.outcome).toBe('classifier');
+    expect(confirmed?.alternatives).toContain('Axes scanned');
   });
 });
