@@ -216,6 +216,71 @@ describe('applyEventCategoryCheck (stage 3: client-duty primary cause + structur
     expect(entry?.reason).toContain('标注为同意');
   });
 
+  it('records the EL4/EL7 comparison for a parameter-setting error classified EL4, without overriding or flagging (stage 3, 3-3; OR058)', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        ['OR058', '反洗钱监测系统的阈值参数设置有误，导致多笔大额可疑交易未能及时触发预警，事后审计发现其中数笔交易涉及洗钱活动。', '100', '2023-01-06', '运营管理部'].join('\t'),
+      ].join('\n') },
+      { name: 'loss_event_categories.tsv.txt', text: CATEGORIES },
+    ];
+    const rows = [row('OR058', 'EL4')];
+    const check = applyEventCategoryCheck({
+      files, rows, keyField: 'Event_ID', requiredOutputColumns: ['Loss_Event_Category'],
+    });
+    // No deterministic override, no flag: the assignment and
+    // the flag state are untouched (stage-3 condition: on the
+    // production set, corrections remain OR028/OR033 only and
+    // flags OR026/OR054 only).
+    expect(rows[0].Loss_Event_Category).toBe('EL4');
+    expect(check?.corrections).toEqual([]);
+    expect(check?.flagged).toEqual([]);
+    const entry = check?.entries.find((item) => item.key === 'OR058');
+    expect(entry?.outcome).toBe('classifier');
+    // Both sides of the comparison are in the record — the
+    // old record reported "operational error: none" and never
+    // examined the EL7 reading.
+    expect(entry?.reason).toContain('System/configuration-error markers present (设置有误)');
+    expect(entry?.alternatives).toContain('EL4/EL7 comparison');
+    expect(entry?.alternatives).toContain('EL7 ground: the concrete failure stated in the text is a system/parameter setting error');
+    expect(entry?.alternatives).toContain('EL4 ground: no client-duty markers are stated in the text');
+    expect(entry?.alternatives).toContain('the value is not changed deterministically');
+    // The axis scan itself now names the configuration axis.
+    const other = applyEventCategoryCheck({
+      files, rows: [row('OR058', 'EL7')], keyField: 'Event_ID', requiredOutputColumns: ['Loss_Event_Category'],
+    });
+    const el7Entry = other?.entries.find((item) => item.key === 'OR058');
+    expect(el7Entry?.alternatives).toContain('EL4/EL7 comparison');
+    expect(el7Entry?.alternatives).toContain('consistent with EL7');
+  });
+
+  it('records the primary-cause judgment for staff exfiltrating client data classified EL1 (stage 3, 3-3; OR005)', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        ['OR005', 'IT运维人员在例行维护中私自复制客户数据库，并在暗网上以虚拟货币形式出售，造成客户信息泄露。', '100', '2023-01-07', '信息技术部'].join('\t'),
+      ].join('\n') },
+      { name: 'loss_event_categories.tsv.txt', text: CATEGORIES },
+    ];
+    const rows = [row('OR005', 'EL1')];
+    const check = applyEventCategoryCheck({
+      files, rows, keyField: 'Event_ID', requiredOutputColumns: ['Loss_Event_Category'],
+    });
+    expect(rows[0].Loss_Event_Category).toBe('EL1');
+    expect(check?.corrections).toEqual([]);
+    expect(check?.flagged).toEqual([]);
+    const entry = check?.entries.find((item) => item.key === 'OR005');
+    expect(entry?.outcome).toBe('classifier');
+    // The judgment is explicit: why EL1 is the primary cause
+    // and how the EL4 (client-data duty) aspect relates.
+    expect(entry?.reason).toContain('Primary-cause judgment');
+    expect(entry?.reason).toContain('私自');
+    expect(entry?.reason).toContain('客户数据库');
+    expect(entry?.alternatives).toContain('EL4 considered');
+    expect(entry?.alternatives).toContain('does not displace EL1 as the primary cause');
+    expect(entry?.alternatives).toContain('Primary cause: EL1 (internal fraud)');
+  });
+
   it('carries the structured audit fields: source excerpt, the category definition, the axis scan', () => {
     const rows = [row('OR028', 'EL7'), row('OR030', 'EL4')];
     const check = runS3(rows);

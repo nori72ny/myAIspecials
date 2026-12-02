@@ -418,7 +418,7 @@ export function agentDataValueEffectiveScope(entry: AgentDataValue): string | un
   return agentDataValueScopeFromQualifier(entry.attribute);
 }
 
-function analyzerInstruction(
+export function analyzerInstruction(
   outputKind: AgentDataOutputKind,
   goalInstruction: string,
   view: AgentAttachmentDataView,
@@ -509,7 +509,7 @@ function analyzerInstruction(
   // role word were present in the sources yet never reached the
   // value table, so the deterministic pairing never saw them.
   const auditShape = auditMode && outputKind === 'findings'
-    ? `監査: 各所見にexplanation（なぜ矛盾か）と対の2番目の引用evidenceB・fileB・locationBも付けること。加えて比較可能な値と文書構造を {"values":[{"entity":"主体","attribute":"属性","value":"原文の値","normalizedValue":"正規化値","file":"ファイル名","location":"場所","basis":"割合の分母・対象"}],"structure":{"agreements":[{"name":"合意名","parties":[{"name":"当事者","role":"役割"}]}],"definitions":[{"short":"略称","full":"正式名","file":"ファイル名","location":"場所"}]}} の形で返すこと。値テーブルの属性は統制語彙（${AGENT_AUDIT_ATTRIBUTE_VOCABULARY.join('／')}）から選ぶこと。比率・持分の値には、その割合の分母となる対象（何の総数に対する割合か。例：標的会社の総股本、子会社への持分ならその子会社）を対象の名称で basis に必ず併記し、金額の値には何の金額か（何を買う対価か等）を basis に併記すること。分母・対象が異なる値は、主体と属性が同じでも別の値として扱うこと。所見として挙げた食い違いのペアは、同じ主体・同じ属性ラベルで値テーブルにも必ず入れること。合伙份额・出資比率など主体の中での持分は、持分を持つ主体の名称をentityにして報告すること。チェックボックスで選択された開示（資金源泉の「√自有资金」など）も値として報告すること。entityは役割語（情報披露義務人など）でなく当事者の名称で書くこと。`
+    ? `監査: 各所見にexplanation（なぜ矛盾か）と対の2番目の引用evidenceB・fileB・locationBも付けること。加えて比較可能な値と文書構造を {"values":[{"entity":"主体","attribute":"属性","value":"原文の値","normalizedValue":"正規化値","file":"ファイル名","location":"場所","scope":"交易前／交易后","basis":"割合の分母・対象"}],"structure":{"agreements":[{"name":"合意名","parties":[{"name":"当事者","role":"役割"}]}],"definitions":[{"short":"略称","full":"正式名","file":"ファイル名","location":"場所"}]}} の形で返すこと。値テーブルの属性は統制語彙（${AGENT_AUDIT_ATTRIBUTE_VOCABULARY.join('／')}）から選ぶこと。比率・持分の値には、その割合の分母となる対象（何の総数に対する割合か。例：標的会社の総股本、子会社への持分ならその子会社）を対象の名称で basis に必ず併記し、金額の値には何の金額か（何を買う対価か等）を basis に併記すること。値が表の列見出しやラベルで時点を示す場合（本次权益变动前／后、交易前／后、披露前、期初／期末）は、その時点を scope に「交易前」または「交易后」で記録すること。時点が示されていなければ scope は付けないこと。分母・対象が異なる値は、主体と属性が同じでも別の値として扱うこと。所見として挙げた食い違いのペアは、同じ主体・同じ属性ラベルで値テーブルにも必ず入れること。合伙份额・出資比率など主体の中での持分は、持分を持つ主体の名称をentityにして報告すること。チェックボックスで選択された開示（資金源泉の「√自有资金」など）も値として報告すること。entityは役割語（情報披露義務人など）でなく当事者の名称で書くこと。`
     : '';
   const shape = baseShape + auditShape;
   const budget = AGENT_ATTACHMENT_INSTRUCTION_TOTAL_MAX_CHARS - head.length - shape.length - '依頼: '.length;
@@ -1254,6 +1254,61 @@ export function computeAgentDataComparabilityExclusions(
       dimensions,
     });
   }
+  // Scope-split ratio pairs (stage 3 relay fix, 2026-12-02): the
+  // same (entity, attribute, basis) holds distinct ratio values
+  // in different recorded scopes — one side 交易前, the other
+  // 交易后. The grouping already keeps them apart, so no
+  // candidate forms, but without this pass the non-comparison is
+  // silent: the pair is recorded here as excluded, with both
+  // time dimensions named, so the report's coverage section can
+  // disclose it like any other exclusion. Ratio groups only, per
+  // the adjudication; a pair whose values agree across scopes is
+  // the same figure stated twice, not an exclusion.
+  const alreadyExcluded = new Set(exclusions.map(
+    (exclusion) => `${exclusion.entity}\u0001${exclusion.attribute}\u0001${exclusion.basis ?? ''}`,
+  ));
+  const splitIdentities = new Map<string, {
+    entity: string; attribute: string; basis: string;
+    byScope: Map<string, Map<string, { value: string; file: string; location: string }>>;
+  }>();
+  for (const entry of values) {
+    const { resolvedEntity: entity, canonicalAttribute, basis } = agentDataValueGroupKey(entry, structure);
+    if (!entity || canonicalAttribute !== '比率・持分') continue;
+    const scope = agentDataValueEffectiveScope(entry);
+    if (!scope) continue;
+    const identityKey = `${entity}\u0001${canonicalAttribute}\u0001${basis}`;
+    let identity = splitIdentities.get(identityKey);
+    if (!identity) {
+      identity = { entity, attribute: entry.attribute.normalize('NFKC').trim(), basis, byScope: new Map() };
+      splitIdentities.set(identityKey, identity);
+    }
+    let scopeValues = identity.byScope.get(scope);
+    if (!scopeValues) {
+      scopeValues = new Map();
+      identity.byScope.set(scope, scopeValues);
+    }
+    const effective = effectiveAgentDataValue(entry, canonicalAttribute);
+    if (!scopeValues.has(effective)) {
+      scopeValues.set(effective, { value: entry.value, file: entry.file, location: entry.location });
+    }
+  }
+  for (const identity of splitIdentities.values()) {
+    if (identity.byScope.size < 2) continue;
+    const distinct = new Map<string, { value: string; file: string; location: string }>();
+    for (const scopeValues of identity.byScope.values()) {
+      for (const [effective, entry] of scopeValues) distinct.set(effective, entry);
+    }
+    if (distinct.size < 2) continue;
+    const dedupeKey = `${identity.entity}\u0001${identity.attribute}\u0001${identity.basis}`;
+    if (alreadyExcluded.has(dedupeKey)) continue;
+    exclusions.push({
+      entity: identity.entity,
+      attribute: identity.attribute,
+      ...(identity.basis ? { basis: identity.basis } : {}),
+      values: [...distinct.values()],
+      dimensions: ['pre', 'post'],
+    });
+  }
   return exclusions;
 }
 
@@ -1464,6 +1519,27 @@ function seedChunkContext(lines: readonly string[]): AgentDataSeedContext {
   return context;
 }
 
+/**
+ * The seed context of one file, read across its chunks (stage 3
+ * relay fix, 2026-12-02): the discloser line lives in the file's
+ * first chunk while the tables it names sit in later chunks, so a
+ * chunk-local read finds no discloser for the total rows and the
+ * disclosure-form blocks. The file-level context is the fallback
+ * the chunk-local read defers to — a chunk that states its own
+ * discloser keeps it.
+ */
+export function extractAgentDataFileSeedContext(
+  chunks: readonly AgentDataChunk[],
+  fileName: string,
+): AgentDataSeedContext {
+  const lines: string[] = [];
+  for (const chunk of chunks) {
+    if (chunk.fileName !== fileName) continue;
+    lines.push(...chunk.text.split('\n'));
+  }
+  return seedChunkContext(lines);
+}
+
 function seedLocation(chunk: AgentDataChunk, lineIndex: number): string {
   // F11 (base-factor audit 2026-11-29): when the chunk's file
   // is paged, the seed's location is the page the line falls
@@ -1511,9 +1587,10 @@ export function normalizeAgentDataLocation(location: string): string {
  * 交易前/交易后. A row whose four values do not match the shape
  * ends the table.
  */
-export function extractAgentDataValueSeeds(chunk: AgentDataChunk): AgentDataValue[] {
+export function extractAgentDataValueSeeds(chunk: AgentDataChunk, fileContext?: AgentDataSeedContext): AgentDataValue[] {
   const lines = chunk.text.split('\n');
   const context = seedChunkContext(lines);
+  if (!context.discloser && fileContext?.discloser) context.discloser = fileContext.discloser;
   const seeds: AgentDataValue[] = [];
   const push = (seed: AgentDataValue): void => {
     // The scope is part of the identity: a pre-transaction row
@@ -1567,8 +1644,19 @@ export function extractAgentDataValueSeeds(chunk: AgentDataChunk): AgentDataValu
         while (j < lines.length) {
           const subjectLine = lines[j].normalize('NFKC').trim();
           if (seedIsTableHeaderFragment(subjectLine)) { j += 1; continue; }
-          const subject = seedEntityName(subjectLine);
-          if (!subject || !seedIsPlausibleHolder(subject)) break;
+          // A total row (合计/总计/小计) is the discloser group's
+          // combined holding, not a holder of its own: its entity
+          // is the file's discloser, so the row's values carry the
+          // table's pre/post scope like every other row. Without
+          // this the total row is the one row of the table whose
+          // values reach the value table scopeless (stage 3 rerun:
+          // the seller's 42.12% / 32.12% totals paired as a false
+          // finding because no scope was recorded for them).
+          const isTotalRow = /^(合计|总计|小计)$/.test(subjectLine);
+          const subject = isTotalRow
+            ? context.discloser
+            : seedEntityName(subjectLine);
+          if (!subject || (!isTotalRow && !seedIsPlausibleHolder(subject))) break;
           const quad = [j + 1, j + 2, j + 3, j + 4]
             .map((index) => (index < lines.length ? lines[index].normalize('NFKC').trim() : ''));
           if (!seedIsCount(quad[0]) || !seedIsPercent(quad[1]) || !seedIsCount(quad[2]) || !seedIsPercent(quad[3])) break;
@@ -1582,6 +1670,52 @@ export function extractAgentDataValueSeeds(chunk: AgentDataChunk): AgentDataValu
         }
         if (advanced) { i = j; continue; }
       }
+    }
+
+    // (E) Disclosure-form holding blocks — a `持股数量/持股比例：`
+    // label whose time lives in the block's own heading, not in a
+    // table column (`信息披露义务人披露前…` / `本次权益变动后…`
+    // in the fragmented summary form, stage 3 rerun p.28): the
+    // heading is read back over the previous 12 lines (joined, so
+    // a heading split across lines still reads), the value is the
+    // lone number on the label line or the next non-empty line,
+    // and the entity is the file's discloser. Both time markers
+    // in range, or no discloser, emits nothing (fail closed).
+    const holdingLabel = /^持股(数量|比例)\s*[：:]\s*(.*)$/.exec(line);
+    if (holdingLabel) {
+      const lookback = lines.slice(Math.max(0, i - 12), i)
+        .map((candidate) => candidate.normalize('NFKC').trim()).join('');
+      const isPre = /披露前|本次权益变动前|权益变动前|交易前|期初/.test(lookback);
+      const isPost = /本次权益变动后|权益变动后|交易后|期末/.test(lookback);
+      const discloser = context.discloser;
+      if (discloser && isPre !== isPost) {
+        const kind = holdingLabel[1] === '数量' ? 'count' : 'percent';
+        const attribute = kind === 'count' ? '株数' : '比率・持分';
+        const sameLineValue = holdingLabel[2].trim();
+        let value: string | undefined;
+        if (sameLineValue && (kind === 'count' ? seedIsCount(sameLineValue) : seedIsPercent(sameLineValue))) {
+          value = sameLineValue;
+        } else if (!sameLineValue) {
+          for (let k = i + 1; k < lines.length && k <= i + 3; k += 1) {
+            const candidate = lines[k].normalize('NFKC').trim();
+            if (!candidate) continue;
+            if (kind === 'count' ? seedIsCount(candidate) : seedIsPercent(candidate)) value = candidate;
+            break;
+          }
+        }
+        if (value) {
+          push({
+            entity: discloser,
+            attribute,
+            value: kind === 'percent' && !value.endsWith('%') && !value.endsWith('％') ? `${value}%` : value,
+            file: chunk.fileName,
+            location: seedLocation(chunk, i),
+            scope: isPre ? '交易前' : '交易后',
+          });
+        }
+      }
+      i += 1;
+      continue;
     }
 
     // (A) Label/value table rows: label on this line, lone
@@ -3180,6 +3314,11 @@ export async function executeAttachmentAnalyzer(
     }
     return fail(`AGENT_DATA_BUDGET_TRUNCATED (chunk ${piece.index})${analyzerProviderFailureDetailParenthetical(outcome.failure)}${executionParenthetical()}`);
   };
+  // Per-file seed contexts for the step (stage 3 relay fix):
+  // the discloser line lives in a file's first chunk while the
+  // tables it names sit in later chunks; the context is computed
+  // once per file from the view's chunks and cached here.
+  const seedFileContexts = new Map<string, AgentDataSeedContext>();
   const mergeChunkOutput = (output: ChunkOutput, chunk: AgentDataChunk): void => {
     if (outputKind === 'rows' && primaryFileName !== undefined && chunk.fileName !== primaryFileName) {
       // Primary-table contract (Basel segment-2 fix, 案1): in a
@@ -3238,7 +3377,12 @@ export async function executeAttachmentAnalyzer(
       // subject says otherwise. Seeds never change the findings
       // or the rendered content, only the table the deterministic
       // candidate computation reads.
-      merged.values = applyAgentDataValueSeeds(merged.values, extractAgentDataValueSeeds(chunk), merged.structure);
+      let fileSeedContext = seedFileContexts.get(chunk.fileName);
+      if (!fileSeedContext) {
+        fileSeedContext = extractAgentDataFileSeedContext(view.chunks, chunk.fileName);
+        seedFileContexts.set(chunk.fileName, fileSeedContext);
+      }
+      merged.values = applyAgentDataValueSeeds(merged.values, extractAgentDataValueSeeds(chunk, fileSeedContext), merged.structure);
     }
   };
 

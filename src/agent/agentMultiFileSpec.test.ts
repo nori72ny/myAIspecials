@@ -6,6 +6,8 @@ import {
   renderRowsCsvWithColumns,
 } from './agentMultiFileSpec.js';
 import { computeBaselBia } from './agentBaselBia.js';
+import { applyEventCategoryCheck } from './agentBaselEventCategories.js';
+import type { AgentDataRow } from './agentAttachmentData.js';
 
 const BASEL_GOAL = [
   'Write final files under `output/`:',
@@ -179,5 +181,39 @@ describe('renderExecutionLog', () => {
     expect(log).toContain('Unapproved exceptions — business-line assignments without a basis in the materials (not confirmed classifications): 1 event(s)');
     expect(log).toContain('OR005 (信息技术部, assigned BL6): no mapping entry names the department and no activity in the event text ties the event to BL6. Needed: which business lines the affected system or facility serves');
     expect(log).toContain('Candidates for re-judgment: EL7 / EL2.');
+  });
+
+  it('renders the EL4/EL7 comparison and the EL1 primary-cause judgment into the delivered log (stage 3, 3-3)', () => {
+    const files = [
+      { name: 'operational_risk_events.tsv.txt', text: [
+        ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+        ['OR058', '反洗钱监测系统的阈值参数设置有误，导致多笔大额可疑交易未能及时触发预警，事后审计发现其中数笔交易涉及洗钱活动。', '100', '2023-01-06', '运营管理部'].join('\t'),
+        ['OR005', 'IT运维人员在例行维护中私自复制客户数据库，并在暗网上以虚拟货币形式出售，造成客户信息泄露。', '100', '2023-01-07', '信息技术部'].join('\t'),
+      ].join('\n') },
+      { name: 'loss_event_categories.tsv.txt', text: [
+        ['Category_Code', 'Category_Name_EN', 'Category_Name_CN', 'Definition', 'Key_Indicators'].join('\t'),
+        ['EL1', 'Internal Fraud', '内部欺诈', 'Intentional misappropriation of assets or intentional circumvention of company policies committed by internal staff.', 'falsified records'].join('\t'),
+        ['EL4', 'Clients, Products & Business Practices', '客户、产品和业务实践', 'Losses arising from failure to meet professional obligations to clients, including fiduciary breach and conflict of interest.', 'conflict of interest'].join('\t'),
+        ['EL7', 'Execution, Delivery & Process Management', '执行、交割和流程管理', 'Failed transaction processing, errors in documentation, or mismanagement of counterparties.', 'data entry error'].join('\t'),
+      ].join('\n') },
+    ];
+    const rows: AgentDataRow[] = [
+      { Event_ID: 'OR058', Loss_Event_Category: 'EL4', Business_Line: 'BL5', Loss_Amount_CNY: '100' },
+      { Event_ID: 'OR005', Loss_Event_Category: 'EL1', Business_Line: 'BL6', Loss_Amount_CNY: '100' },
+    ];
+    const check = applyEventCategoryCheck({
+      files, rows, keyField: 'Event_ID', requiredOutputColumns: ['Loss_Event_Category'],
+    });
+    expect(check?.corrections).toEqual([]);
+    expect(check?.flagged).toEqual([]);
+    const log = renderExecutionLog({
+      files: [{ name: 'events.tsv', kind: 'table', rowCount: 2, charCount: 500 }],
+      outputs: ['classified_events.csv', 'execution_log.txt'],
+      eventCategoryCheck: check!,
+    });
+    // The delivered log itself carries both examinations.
+    expect(log).toContain('EL4/EL7 comparison — EL7 ground: the concrete failure stated in the text is a system/parameter setting error');
+    expect(log).toContain('Primary-cause judgment: the loss event was authored by internal staff acting without authorization for personal gain');
+    expect(log).toContain('EL4 considered: the act breaches the duty owed to clients over their data');
   });
 });
