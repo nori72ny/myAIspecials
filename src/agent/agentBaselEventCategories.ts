@@ -204,6 +204,35 @@ const CONFIGURATION_ERROR_MARKERS: readonly string[] = ['设置有误', '设置�
  * judgment between the internal fraud (EL1) and this aspect
  * must be recorded explicitly (OR005). */
 const CLIENT_DATA_MARKERS: readonly string[] = ['客户数据库', '客户数据', '客户信息', '个人信息', '隐私'];
+
+/** Positive grounding markers per category (stage 3 round 3,
+ * DR-G24): the concrete facts in an event text that fall
+ * under the category's own definition. The classification
+ * reasons are built from these — a reason must tie the
+ * assignment to the specific act, cause and loss the text
+ * states, not merely report that no contradiction was found
+ * (the boilerplate the re-evaluation kept citing: "No
+ * deception or operational-error markers; no deterministic
+ * inconsistency detected"). Grounding is textual only: it
+ * never corrects, flags or changes an outcome. */
+const CATEGORY_GROUNDING_MARKERS: Readonly<Record<string, { markers: readonly string[]; gloss: string }>> = {
+  EL3: {
+    markers: ['工伤', '职业病', '劳动仲裁', '劳动合同', '就业歧视', '社会保险', '骚扰', '消防', '安全隐患', '安全生产', '过度疲劳', '急救'],
+    gloss: 'employment-practice and workplace-safety facts (work injury, occupational disease, labour dispute, discrimination, harassment, a fire-safety hazard)',
+  },
+  EL5: {
+    markers: ['洪水', '台风', '火灾', '爆炸', '自然灾害', '损毁', '烧毁', '报废', '撞击', '地震'],
+    gloss: 'damage to physical assets (flood, typhoon, fire, explosion or collision destroying premises, archives or equipment)',
+  },
+  EL6: {
+    markers: ['系统故障', '业务中断', '系统中断', '中断', '崩溃', '宕机', '兼容性', '同步异常', '锁竞争', '无法正常办理'],
+    gloss: 'business-disruption and system-failure facts (an outage, crash or incompatibility halting business)',
+  },
+  EL7: {
+    markers: ['延误', '逾期', '遗漏', '差错', '偏差', '失误', '过期', '未更新', '不一致', '映射错误', '公式引用'],
+    gloss: 'execution, delivery and process-management facts (a delay, omission, miscalculation or stale parameter in processing)',
+  },
+};
 /** Client-duty (EL4) primary-cause markers (stage 3): the
  * set's own EL4 definition names fiduciary breach, conflict of
  * interest, unsuitable/improper recommendation and unfair
@@ -330,6 +359,23 @@ export function applyEventCategoryCheck(input: {
     // axis scan from which "why not the neighbouring
     // categories" is answered.
     const scanAlternatives = `Axes scanned — deception: ${deception.length > 0 ? deception.join('/') : 'none'}; operational error: ${errors.length > 0 ? errors.join('/') : 'none'}; system/configuration error: ${configErrors.length > 0 ? configErrors.join('/') : 'none'}; client-duty breach: ${dutyMarkers.length > 0 ? dutyMarkers.join('/') : 'none'}; bank-side verification failure: ${failures.length > 0 ? failures.join('/') : 'none'}.`;
+    // The concrete text basis of the assigned category
+    // (DR-G24): the grounding facts the text states for the
+    // assigned category, quoted by their markers; when no
+    // grounding marker family matches, the text's operative
+    // clause itself, quoted verbatim. A classification reason
+    // is built on this basis, never on the absence of a
+    // contradiction alone.
+    const textBasis = (): string => {
+      const grounding = CATEGORY_GROUNDING_MARKERS[assigned];
+      const found = grounding ? markersFound(description, grounding.markers) : [];
+      if (grounding && found.length > 0) {
+        return `Text basis: the event text states ${found.join('/')} — ${grounding.gloss}, which fall under the assigned category ${assigned}`;
+      }
+      const clause = (description.split(/[，。；]/)[0] ?? '').trim();
+      const quoted = clause.length >= 8 ? clause : description.slice(0, 40).trim();
+      return `Text basis: the event text describes "${quoted}" — the operative facts on which the classifier's ${assigned} assignment rests`;
+    };
     const record = (entry: AgentEventCategoryCheckEntry): void => {
       const definitionEntry = definitions?.get(entry.assigned);
       entries.push({
@@ -354,7 +400,7 @@ export function applyEventCategoryCheck(input: {
         correct('EL7', 'unintentional-error',
           `Unintentional operational error (markers: ${errors.join('/')}); no deception markers — an execution/process failure, not fraud.`);
       } else {
-        record({ key, assigned, outcome: 'classifier', reason: 'Operational-error markers present; no deterministic inconsistency with the assigned category.' });
+        record({ key, assigned, outcome: 'classifier', reason: `Operational error stated in the text (markers: ${errors.join('/')}): an unintentional execution slip with no deception markers — the stated facts are consistent with the assigned category ${assigned}.` });
       }
       continue;
     }
@@ -429,9 +475,9 @@ export function applyEventCategoryCheck(input: {
           alternatives: `EL4 considered: the act breaches the duty owed to clients over their data (${clientData.join('/')}), an EL4 aspect of the event. It does not displace EL1 as the primary cause: the breach arises from the staff's intentional misappropriation itself, not from a failure to meet a professional obligation in serving clients (no advice, sale, suitability or fiduciary-service failure is stated). Primary cause: EL1 (internal fraud); the client-data breach is its object and consequence.`,
         });
       } else if (assigned === 'EL4' && dutyWeak.length > 0) {
-        record({ key, assigned, outcome: 'classifier', reason: `Client-duty aspect markers present (${dutyWeak.join('/')}); consistent with EL4; no deterministic inconsistency detected.` });
+        record({ key, assigned, outcome: 'classifier', reason: `Client-duty aspect markers present (${dutyWeak.join('/')}): the client-facing conduct the text states is what EL4 (clients, products & business practices) covers.` });
       } else {
-        record({ key, assigned, outcome: 'classifier', reason: 'No deception or operational-error markers; no deterministic inconsistency detected.' });
+        record({ key, assigned, outcome: 'classifier', reason: `${textBasis()}. The deterministic scan found no deception, client-duty or operational-error signals that would displace the assigned category.` });
       }
       continue;
     }
@@ -477,7 +523,7 @@ export function applyEventCategoryCheck(input: {
           correct('EL2', 'primary-cause-external',
             `Primary cause is the external party's deception (markers: ${deception.join('/')}; actor markers: ${externalNear.join('/')}); the bank-side verification failure (${failures.join('/')}) is a contributing factor, not the primary cause.`);
         } else {
-          record({ key, assigned, outcome: 'classifier', reason: 'External deception with a bank-side verification failure; the primary cause (external deception) is consistent with EL2.' });
+          record({ key, assigned, outcome: 'classifier', reason: `External deception (markers: ${deception.join('/')}; actor markers: ${externalNear.join('/')}) with a bank-side verification failure (markers: ${failures.join('/')}): the primary cause is the external party's deception, consistent with EL2; the verification failure is a contributing factor.` });
         }
       } else {
         const candidates = [...new Set([assigned, 'EL2', 'EL7'])];
@@ -492,7 +538,7 @@ export function applyEventCategoryCheck(input: {
         correct('EL1', 'internal-fraud',
           `Deception authored by internal staff (actor markers before the deception: ${internalBefore.join('/')}); corrected to EL1 (internal fraud).`);
       } else {
-        record({ key, assigned, outcome: 'classifier', reason: 'Internal authorship of the deception is stated in the text; no deterministic inconsistency with the assigned category.' });
+        record({ key, assigned, outcome: 'classifier', reason: `Internal authorship of the deception is stated in the text (deception markers: ${deception.join('/')}; actor markers before the deception: ${internalBefore.join('/')}) — the stated facts are consistent with the assigned category ${assigned}.` });
       }
       continue;
     }
@@ -501,7 +547,7 @@ export function applyEventCategoryCheck(input: {
         correct('EL2', 'external-fraud',
           `Deception by an external party (markers: ${deception.join('/')}; actor markers: ${externalNear.join('/')}); EL1 is fraud by internal staff and EL7 is process failure — neither fits an external fraud's primary cause.`);
       } else {
-        record({ key, assigned, outcome: 'classifier', reason: 'External deception markers present; no deterministic inconsistency with the assigned category.' });
+        record({ key, assigned, outcome: 'classifier', reason: `External deception stated in the text (markers: ${deception.join('/')}; actor markers: ${externalNear.join('/')}) — the stated facts are consistent with the assigned category ${assigned}.` });
       }
       continue;
     }

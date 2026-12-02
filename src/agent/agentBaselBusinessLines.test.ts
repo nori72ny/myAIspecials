@@ -215,6 +215,8 @@ describe('stage 3 relay review: activity grounding, exceptions, conflicts', () =
       ['OR016', '某企业在申请贷款时提交了经会计师事务所审计的虚假财务报表，银行在贷后检查中发现其真实财务状况严重恶化。', '100', '2023-01-03', '公司金融部'].join('\t'),
       ['OR028', '投资顾问在管理客户资产组合时，未按照约定的投资范围和比例进行配置，超比例配置了受限行业的股票资产。', '100', '2023-01-04', '证券营业部'].join('\t'),
       ['OR045', '银行的核心网络设备在软件升级后出现兼容性问题，导致全国范围内的ATM取款和转账业务中断近4小时。', '100', '2023-01-05', '信息技术部'].join('\t'),
+      ['OR091', '银行向某企业提供贸易融资服务并完成放款。', '100', '2023-01-07', '公司金融部'].join('\t'),
+      ['OR092', '某中小企业在申请贷款时获得流动资金支持。', '100', '2023-01-08', '公司金融部'].join('\t'),
     ].join('\n') },
     { name: 'business_line_mapping.tsv.txt', text: [
       '## sheet: Sheet1',
@@ -246,39 +248,73 @@ describe('stage 3 relay review: activity grounding, exceptions, conflicts', () =
     expect(result?.exceptions[0]?.needed).toContain('which business lines the affected system or facility serves');
   });
 
-  it('policy gate (B-2): corrects OR016/OR028 onto the stated activity and flags OR045 for confirmation', () => {
+  it('policy gate (B-2): corrects OR028 onto the stated activity; OR016 stays unresolved (indeterminate lending marker, DR-G22) and OR045 is flagged (DR-G23)', () => {
     // The re-rerun evaluation (stage 3, B-2) found the package
     // internally contradictory: the log stated the policy
     // (activity governs over department) while the CSV kept the
-    // department-based values. The gate now reconciles the two
-    // mechanically — correcting exactly the unambiguous shape
-    // (one other line's activity stated, none of the assigned
-    // line's, value resting on a department basis) and flagging
-    // the rest. OR045's value rests on judgment with no
-    // department basis, and its full scope (ATM withdrawals and
-    // transfers on shared network equipment) may span BL3 and
-    // BL5, so it is flagged, not rewritten.
+    // department-based values. The gate reconciles the two
+    // mechanically for the DETERMINATE shape (one other line's
+    // activity stated and determining that line on the facts
+    // given, none of the assigned line's, value resting on a
+    // department basis). Round 3 (DR-G22): OR016's only stated
+    // activity is 申请贷款 — generic lending vocabulary that
+    // falls within both BL1 (syndicated / large-corporate
+    // lending) and BL4 (SME lending), and the text states
+    // neither the borrower's size nor the loan's form, so BL4
+    // does NOT follow from the facts in the text: the gate no
+    // longer corrects it and records it as an unresolved
+    // conflict naming the candidates and the missing fact.
+    // OR028's 资产组合 is BL7's own definition with no
+    // competing line, so its correction stands. OR045's value
+    // rests on judgment with no department basis; its conflict
+    // records the stated activity (ATM), the candidates and
+    // the missing loss-attribution fact — without the earlier
+    // unsupported "the full scope may span both" claim (DR-G23).
     const rows = [row('OR016', 'BL1'), row('OR028', 'BL8'), row('OR045', 'BL5')];
     const result = runS3(rows);
-    expect(rows.map((item) => item.Business_Line)).toEqual(['BL4', 'BL7', 'BL5']);
+    expect(rows.map((item) => item.Business_Line)).toEqual(['BL1', 'BL7', 'BL5']);
     expect(result?.policyCorrections).toEqual([
-      { key: 'OR016', department: '公司金融部', from: 'BL1', to: 'BL4' },
       { key: 'OR028', department: '证券营业部', from: 'BL8', to: 'BL7' },
     ]);
-    // The corrected events now rest on the stated activity.
+    // OR016 keeps its department basis; OR028 now rests on the
+    // stated activity; OR045 remains a judgment.
     expect(result?.eventBases).toEqual([
-      { key: 'OR016', department: '公司金融部', basis: 'activity', assigned: 'BL4' },
+      { key: 'OR016', department: '公司金融部', basis: 'line-name', assigned: 'BL1' },
       { key: 'OR028', department: '证券营业部', basis: 'activity', assigned: 'BL7' },
       { key: 'OR045', department: '信息技术部', basis: 'judgment', assigned: 'BL5' },
     ]);
-    // Only OR045 remains a conflict — a flag, not a correction.
-    expect(result?.conflicts).toHaveLength(1);
-    expect(result?.conflicts[0]?.key).toBe('OR045');
-    expect(result?.conflicts[0]?.activityLine).toBe('BL3');
-    expect(result?.conflicts[0]?.assignedBasis).toBe('judgment');
-    expect(result?.conflicts[0]?.implied).toContain('left as classified for confirmation');
-    // OR045 is a conflict, not a no-basis exception.
+    // Two unresolved conflicts, in row order: OR016 (mapped,
+    // indeterminate marker) and OR045 (unmapped, judgment).
+    expect(result?.conflicts).toHaveLength(2);
+    expect(result?.conflicts[0]?.key).toBe('OR016');
+    expect(result?.conflicts[0]?.activityLine).toBe('BL4');
+    expect(result?.conflicts[0]?.assignedBasis).toBe('line-name');
+    expect(result?.conflicts[0]?.implied).toContain('does not determine the line on the facts given');
+    expect(result?.conflicts[0]?.implied).toContain('candidates: BL1 / BL4');
+    expect(result?.conflicts[0]?.implied).toContain('missing fact: the size of the borrowing enterprise');
+    expect(result?.conflicts[1]?.key).toBe('OR045');
+    expect(result?.conflicts[1]?.activityLine).toBe('BL3');
+    expect(result?.conflicts[1]?.assignedBasis).toBe('judgment');
+    expect(result?.conflicts[1]?.implied).toContain('recorded as unresolved (candidates: BL3 / BL5');
+    expect(result?.conflicts[1]?.implied).not.toContain('may span both');
+    // Conflicts are not no-basis exceptions.
     expect(result?.exceptions).toEqual([]);
+  });
+
+  it('policy gate: a determinate BL4 marker still corrects (trade finance; borrower size stated)', () => {
+    // The DR-G22 determinacy condition narrows the gate only
+    // where the deciding fact is missing: 贸易融资 is BL4's
+    // own business (not BL1's), and 中小企业 states the
+    // borrower's size in the text itself, so both shapes still
+    // correct deterministically onto BL4.
+    const rows = [row('OR091', 'BL1'), row('OR092', 'BL1')];
+    const result = runS3(rows);
+    expect(rows.map((item) => item.Business_Line)).toEqual(['BL4', 'BL4']);
+    expect(result?.policyCorrections).toEqual([
+      { key: 'OR091', department: '公司金融部', from: 'BL1', to: 'BL4' },
+      { key: 'OR092', department: '公司金融部', from: 'BL1', to: 'BL4' },
+    ]);
+    expect(result?.conflicts).toEqual([]);
   });
 
   it('policy gate: an ambiguous activity (several lines stated) leaves the table value standing', () => {

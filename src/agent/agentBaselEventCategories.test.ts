@@ -298,3 +298,55 @@ describe('applyEventCategoryCheck (stage 3: client-duty primary cause + structur
     expect(confirmed?.alternatives).toContain('Axes scanned');
   });
 });
+
+describe('classification reasons state the concrete text basis (stage 3 round 3, DR-G24 / 3-4)', () => {
+  // The round-2 re-evaluation found the per-event reasons were
+  // boilerplate ("No deception or operational-error markers;
+  // no deterministic inconsistency detected") — including for
+  // OR022, an EL3 workplace-safety event whose text states a
+  // blocked fire passage, a serious safety hazard, a
+  // correction order and a fine. Reasons are now built from
+  // the text basis: the grounding facts the text states for
+  // the assigned category (or the operative clause quoted).
+  // Outcomes are unchanged — this is wording only.
+  const EVENTS_R3 = [
+    '## sheet: Sheet1',
+    ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
+    ['OR022', '分支机构因消防通道被办公设备堵塞，在消防检查中被认定存在严重安全隐患并被责令整改和罚款。', '320000', '2023-03-25', '运营管理部'].join('\t'),
+    ['OR017', '一名前台柜员因长期在拥挤昏暗的办公环境下工作，发生腰椎间盘突出的职业病，向银行申请工伤赔偿并提起诉讼。', '100', '2023-01-01', '零售银行部'].join('\t'),
+    ['OR034', '某分行所在地区遭遇百年一遇的特大暴雨洪水灾害，洪水灌入地下金库和机房，造成大量纸质档案损毁和服务器报废。', '100', '2023-01-02', '运营管理部'].join('\t'),
+    ['OR045', '银行的核心网络设备在软件升级后出现兼容性问题，导致全国范围内的ATM取款和转账业务中断近4小时。', '100', '2023-01-03', '信息技术部'].join('\t'),
+    ['OR052', '基金会计在计算ETF基金的每日净值时，遗漏了一笔大额赎回申请的份额扣减，导致公布的IOPV存在重大偏差。', '100', '2023-01-04', '基金管理部'].join('\t'),
+  ].join('\n');
+  const runR3 = (rows: AgentDataRow[]) => applyEventCategoryCheck({
+    files: [{ name: 'operational_risk_events.tsv.txt', text: EVENTS_R3 }],
+    rows, keyField: 'Event_ID', requiredOutputColumns: ['Loss_Event_Category'],
+  });
+
+  it('OR022 (EL3): the reason cites the stated safety facts, not a boilerplate scan result', () => {
+    const check = runR3([row('OR022', 'EL3')]);
+    const entry = check?.entries.find((item) => item.key === 'OR022');
+    expect(entry?.outcome).toBe('classifier');
+    expect(entry?.reason).toContain('Text basis');
+    expect(entry?.reason).toContain('消防');
+    expect(entry?.reason).toContain('安全隐患');
+    expect(entry?.reason).toContain('EL3');
+  });
+
+  it('every fallback reason carries its category grounding (EL3/EL5/EL6/EL7) and no reason is the old boilerplate', () => {
+    const rows = [row('OR017', 'EL3'), row('OR034', 'EL5'), row('OR045', 'EL6'), row('OR052', 'EL7')];
+    const check = runR3(rows);
+    const byKey = new Map((check?.entries ?? []).map((entry) => [entry.key, entry]));
+    expect(byKey.get('OR017')?.reason).toContain('工伤');
+    expect(byKey.get('OR034')?.reason).toContain('洪水');
+    expect(byKey.get('OR045')?.reason).toContain('兼容性');
+    expect(byKey.get('OR052')?.reason).toContain('遗漏');
+    for (const entry of check?.entries ?? []) {
+      expect(entry.reason).not.toContain('no deterministic inconsistency detected');
+      expect(entry.reason).not.toContain('No deception or operational-error markers');
+      expect(entry.outcome).toBe('classifier');
+    }
+    expect(check?.corrections).toEqual([]);
+    expect(check?.flagged).toEqual([]);
+  });
+});

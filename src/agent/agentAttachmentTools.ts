@@ -632,10 +632,13 @@ type AgentDataFinding = {
   /** How this finding entered the list when no model wrote it:
    * 'deterministic-candidate' marks a finding the deterministic
    * candidate pickup (gate diagnosis 2026-11-26, 案B) synthesized
-   * from a layer-1 value-mismatch candidate after the pair gate,
-   * so the record can always tell machine-assembled findings
-   * from model-written ones. Absent for model-derived findings. */
-  origin?: 'deterministic-candidate';
+   * from a layer-1 value-mismatch candidate after the pair gate;
+   * 'deterministic-narrative' marks a finding the narrative
+   * cross-check (stage 3 round 3, DR-G25) synthesized from the
+   * documents' own sentences. The record can always tell
+   * machine-assembled findings from model-written ones. Absent
+   * for model-derived findings. */
+  origin?: 'deterministic-candidate' | 'deterministic-narrative';
   /** The result classification (stage 3, adjudication D):
    * 'confirmed' — the inconsistency is anchored to a
    * deterministic candidate, a recomputation or a group-sum
@@ -2436,8 +2439,8 @@ function parsePriorBundle(content: string, outputKind: AgentDataOutputKind, view
         // The deterministic-pickup mark (案B) survives the chain
         // like type/severity do, so a re-read bundle never loses
         // which findings were machine-assembled.
-        ...(finding.origin === 'deterministic-candidate'
-          ? { origin: 'deterministic-candidate' as const }
+        ...(finding.origin === 'deterministic-candidate' || finding.origin === 'deterministic-narrative'
+          ? { origin: finding.origin }
           : {}),
         // The report-context fields (2026-12-02) survive the
         // chain the same way: a continuation that dropped them
@@ -2796,17 +2799,66 @@ function renderFindingsFooter(japanese: boolean): string {
     ].join('\n');
 }
 
+/** The narrative topics the deterministic narrative
+ * cross-check compares across the documents (stage 3 round 3,
+ * DR-G25): the statement classes the round-2 re-evaluation
+ * named — parties, transaction purpose, funding, payment
+ * terms, rights and obligations, transaction timing. */
+export type AgentNarrativeTopicKey = 'parties' | 'purpose' | 'funding' | 'payment' | 'rights' | 'timing';
+
+/** One narrative topic's cross-check outcome. The four
+ * classes are kept distinct in the report, as the evaluation
+ * required: a substantiated inconsistency (also a finding,
+ * unless the value cross-check already reported it), a
+ * comparison that found the statements consistent, a topic
+ * whose statements could not be aligned deterministically
+ * (requiring further confirmation — never asserted
+ * consistent, never asserted inconsistent), and a topic that
+ * was not comparable at all (stated in fewer than two
+ * documents, or not stated). */
+export type AgentNarrativeTopicOutcome = {
+  topic: AgentNarrativeTopicKey;
+  outcome: 'inconsistent' | 'consistent' | 'needs-confirmation' | 'not-comparable';
+  detail: string;
+  detailJa: string;
+  files: readonly string[];
+};
+
+/** The machine-readable comparison coverage record (DR-G25):
+ * every value group the cross-check formed — its comparison
+ * key, its values with their sources, and its outcome — plus
+ * the narrative topics' outcomes, so a third party can
+ * re-run the comparison from the record alone. */
+export type AgentComparisonCoverageRecord = {
+  kind: 'comparison-coverage';
+  documents: readonly string[];
+  valueGroups: readonly {
+    entity: string;
+    attribute: string;
+    basis?: string;
+    values: readonly { value: string; file: string; location: string }[];
+    outcome: 'consistent' | 'inconsistent' | 'excluded';
+    reason?: string;
+  }[];
+  narrativeTopics: readonly { topic: AgentNarrativeTopicKey; outcome: AgentNarrativeTopicOutcome['outcome']; detail: string }[];
+};
+
 /** The audit's coverage facts (stage 3, adjudication D): what
  * was actually read and compared, counted from the bundle
  * itself, plus the value groups set aside as not comparable.
  * When the reconciler supplies them, the report's closing
  * section states these facts instead of a generic scope
- * declaration — coverage is proven, not asserted. */
+ * declaration — coverage is proven, not asserted. The
+ * narrative outcomes and the machine-readable coverage record
+ * (DR-G25) ride along when the reconciler ran the narrative
+ * cross-check (the enforce delivery). */
 export type AgentAuditReportContext = {
   documents: readonly string[];
   valuesCompared: number;
   groupsCompared: number;
   exclusions: readonly AgentDataComparabilityExclusion[];
+  narrativeOutcomes?: readonly AgentNarrativeTopicOutcome[];
+  comparisonRecord?: AgentComparisonCoverageRecord;
 };
 
 function renderCoverageSection(context: AgentAuditReportContext, japanese: boolean): string {
@@ -2823,7 +2875,12 @@ function renderCoverageSection(context: AgentAuditReportContext, japanese: boole
       const values = exclusion.values.map((entry) => `${entry.value}（${entry.file} ${entry.location}）`).join(' と ');
       lines.push(`  - ${exclusion.entity}の${exclusion.attribute}: ${values} — ${exclusion.dimensions.map(dimensionLabel).join('・')}の標識が片側にだけあり、同じ条件の値同士ではないため比較不能`);
     }
-    lines.push('- この監査は、文書から抽出された値（金額・株数・比率・日付・資金源泉・当事者名など、値テーブルに記録されたもの）同士の照合です。値として抽出されなかった文章だけの記載は照合していません。');
+    if (context.narrativeOutcomes && context.narrativeOutcomes.length > 0) {
+      lines.push(...renderNarrativeCoverageLines(context.narrativeOutcomes, true));
+      lines.push('- この監査の照合範囲は、(1) 文書から抽出された値（金額・株数・比率・日付・資金源泉・当事者名など、値テーブルに記録されたもの）のグループ内照合と、(2) 上記のトピックに関する文章の記載同士の照合です。文章のトピックのうち、事実を決定的に対応づけられなかったものは「追加確認が必要」として記録し、一致とも矛盾とも断定していません。リストに無いトピックの文章は照合していません。');
+    } else {
+      lines.push('- この監査は、文書から抽出された値（金額・株数・比率・日付・資金源泉・当事者名など、値テーブルに記録されたもの）同士の照合です。値として抽出されなかった文章だけの記載は照合していません。');
+    }
   } else {
     lines.push('## Coverage and scope');
     lines.push(`- Documents examined: ${context.documents.join(', ')}`);
@@ -2833,9 +2890,53 @@ function renderCoverageSection(context: AgentAuditReportContext, japanese: boole
       const values = exclusion.values.map((entry) => `${entry.value} (${entry.file}, ${entry.location})`).join(' vs ');
       lines.push(`  - ${exclusion.entity} — ${exclusion.attribute}: ${values} — the ${exclusion.dimensions.map(dimensionLabel).join(' / ')} marker appears on one side only, so the values were not stated on the same basis and cannot disagree.`);
     }
-    lines.push('- This audit cross-checks the values extracted from the documents (amounts, share counts, ratios, dates, funding sources and party names as recorded in the value table). Narrative statements that were not extracted as comparable values were not cross-checked.');
+    if (context.narrativeOutcomes && context.narrativeOutcomes.length > 0) {
+      lines.push(...renderNarrativeCoverageLines(context.narrativeOutcomes, false));
+      lines.push('- Scope of this audit: (1) the values extracted from the documents (amounts, share counts, ratios, dates, funding sources and party names as recorded in the value table), cross-checked within each group; and (2) narrative statements on the topics listed above, cross-checked across the documents. A narrative topic whose facts could not be aligned deterministically is recorded as requiring further confirmation — it is not asserted consistent and not asserted inconsistent. Narrative topics outside the list were not cross-checked.');
+    } else {
+      lines.push('- This audit cross-checks the values extracted from the documents (amounts, share counts, ratios, dates, funding sources and party names as recorded in the value table). Narrative statements that were not extracted as comparable values were not cross-checked.');
+    }
+  }
+  if (context.comparisonRecord) {
+    lines.push('');
+    lines.push(japanese ? '## 照合カバレッジ記録（機械可読）' : '## Comparison coverage record (machine-readable)');
+    lines.push('```json');
+    lines.push(JSON.stringify(context.comparisonRecord, null, 2));
+    lines.push('```');
   }
   return lines.join('\n');
+}
+
+/** The narrative cross-check's lines in the coverage section
+ * (DR-G25): the compared topics grouped by outcome class, so
+ * confirmed inconsistencies, consistent topics, topics
+ * requiring further confirmation and non-comparable topics
+ * are visibly distinct — the separation the re-evaluation
+ * required. */
+function renderNarrativeCoverageLines(outcomes: readonly AgentNarrativeTopicOutcome[], japanese: boolean): string[] {
+  const label = (topic: AgentNarrativeTopicKey): string => (NARRATIVE_TOPIC_LABELS[topic][japanese ? 'ja' : 'en']);
+  const lines: string[] = [];
+  lines.push(japanese
+    ? `- 文章の記載の横断照合（値として抽出されなかった記載）: ${outcomes.length}トピックを文書間で照合しました。`
+    : `- Narrative cross-check (statements not extracted as values): ${outcomes.length} topics compared across the documents.`);
+  for (const outcome of outcomes) {
+    if (outcome.outcome === 'inconsistent' || outcome.outcome === 'consistent') {
+      lines.push(`  - ${label(outcome.topic)}: ${japanese ? outcome.detailJa : outcome.detail}`);
+    }
+  }
+  const needsConfirmation = outcomes.filter((outcome) => outcome.outcome === 'needs-confirmation');
+  if (needsConfirmation.length > 0) {
+    lines.push(japanese
+      ? `  - 追加確認が必要（矛盾ではありません）: ${needsConfirmation.map((outcome) => `${label(outcome.topic)}（${outcome.detailJa}）`).join('、')}`
+      : `  - Requiring further confirmation (not inconsistencies): ${needsConfirmation.map((outcome) => `${label(outcome.topic)} (${outcome.detail})`).join('; ')}`);
+  }
+  const notComparable = outcomes.filter((outcome) => outcome.outcome === 'not-comparable');
+  if (notComparable.length > 0) {
+    lines.push(japanese
+      ? `  - 比較対象外: ${notComparable.map((outcome) => `${label(outcome.topic)}（${outcome.detailJa}）`).join('、')}`
+      : `  - Not comparable: ${notComparable.map((outcome) => `${label(outcome.topic)} (${outcome.detail})`).join('; ')}`);
+  }
+  return lines;
 }
 
 /**
@@ -4703,6 +4804,718 @@ export function attachFindingReportContext(
   });
 }
 
+const NARRATIVE_TOPIC_LABELS: Record<AgentNarrativeTopicKey, { en: string; ja: string; attribute: string }> = {
+  parties: { en: 'Parties and their roles', ja: '当事者と役割', attribute: '当事者' },
+  purpose: { en: 'Transaction purpose', ja: '取引目的', attribute: '取引目的' },
+  funding: { en: 'Funding sources', ja: '資金源泉', attribute: '資金源泉' },
+  payment: { en: 'Payment terms', ja: '支払条件', attribute: '支払条件' },
+  rights: { en: 'Rights and obligations', ja: '権利義務', attribute: '権利義務' },
+  timing: { en: 'Transaction timing', ja: '取引時期', attribute: '日付' },
+};
+
+type NarrativeSentence = { file: string; location: string; text: string };
+
+/** The set's texts split into page-tagged segments (the
+ * documents carry `=== Page N ===` markers, the same pages
+ * the value table's locations name). */
+function narrativePageSegments(text: string): { page: number; text: string }[] {
+  const segments: { page: number; text: string }[] = [];
+  let page = 1;
+  let buffer: string[] = [];
+  const flush = (): void => {
+    if (buffer.length > 0) {
+      segments.push({ page, text: buffer.join('') });
+      buffer = [];
+    }
+  };
+  for (const line of text.split('\n')) {
+    const pageMatch = /^===\s*Page\s+(\d+)\s*===$/.exec(line.trim());
+    if (pageMatch) {
+      flush();
+      page = Number(pageMatch[1]);
+      continue;
+    }
+    buffer.push(line.trim());
+  }
+  flush();
+  return segments;
+}
+
+/** The documents' sentences, each with the page it stands on.
+ * Lines within a page are joined before splitting (the source
+ * texts wrap mid-sentence), and a sentence shorter than a
+ * clause is not a statement. */
+function splitNarrativeSentences(files: readonly { name: string; text: string }[]): NarrativeSentence[] {
+  const sentences: NarrativeSentence[] = [];
+  for (const file of files) {
+    for (const segment of narrativePageSegments(file.text)) {
+      const parts = segment.text.split(/([。；！？])/);
+      for (let index = 0; index < parts.length; index += 2) {
+        const text = `${parts[index] ?? ''}${parts[index + 1] ?? ''}`.replace(/\s+/g, ' ').trim();
+        if (text.length >= 6) sentences.push({ file: file.name, location: `Page ${segment.page}`, text });
+      }
+    }
+  }
+  return sentences;
+}
+
+/** The options a document's checkbox lines mark as chosen
+ * (√): in these disclosure forms the checked option IS the
+ * statement (√自有资金 states the funding source), and the
+ * unchecked alternatives standing next to it must not be read
+ * as stated. */
+function narrativeCheckedOptions(files: readonly { name: string; text: string }[]): { file: string; location: string; option: string }[] {
+  const options: { file: string; location: string; option: string }[] = [];
+  for (const file of files) {
+    let page = 1;
+    for (const line of file.text.split('\n')) {
+      const pageMatch = /^===\s*Page\s+(\d+)\s*===$/.exec(line.trim());
+      if (pageMatch) {
+        page = Number(pageMatch[1]);
+        continue;
+      }
+      if (!line.includes('√')) continue;
+      for (const part of line.split('√').slice(1)) {
+        const option = (part.split('□')[0] ?? '').replace(/\s+/g, ' ').trim();
+        if (option.length >= 2 && option.length <= 20) {
+          options.push({ file: file.name, location: `Page ${page}`, option });
+        }
+      }
+    }
+  }
+  return options;
+}
+
+const FUNDING_TOKEN_PATTERNS: readonly { token: string; labelEn: string; labelJa: string; pattern: RegExp }[] = [
+  { token: 'own-funds', labelEn: 'own funds (自有资金)', labelJa: '自己資金（自有资金）', pattern: /自有资金/ },
+  { token: 'borrowing', labelEn: 'borrowing (借款)', labelJa: '借入（借款）', pattern: /借款|银行贷款/ },
+  { token: 'self-raised', labelEn: 'self-raised funds (自筹资金)', labelJa: '自ら調達した資金（自筹资金）', pattern: /自筹/ },
+  { token: 'raised', labelEn: 'raised funds (募集资金)', labelJa: '募集資金（募集资金）', pattern: /募集资金/ },
+];
+
+function fundingTokensOf(text: string): string[] {
+  return FUNDING_TOKEN_PATTERNS.filter((entry) => entry.pattern.test(text)).map((entry) => entry.token);
+}
+
+function fundingTokenLabel(token: string, japanese: boolean): string {
+  const entry = FUNDING_TOKEN_PATTERNS.find((candidate) => candidate.token === token);
+  return entry ? (japanese ? entry.labelJa : entry.labelEn) : token;
+}
+
+/**
+ * The deterministic narrative cross-check (stage 3 round 3,
+ * DR-G25): the value cross-check compares what the analyzer
+ * extracted as values; this pass compares what the documents
+ * STATE in prose, on the six topics the re-evaluation named.
+ * Per topic it extracts only facts a deterministic reading can
+ * align across documents — funding-source tokens, payment
+ * modes and clause-anchored deadlines, signing dates,
+ * transferor→transferee pairs — and renders one of four
+ * outcomes: inconsistent (the aligned facts conflict; a
+ * finding is synthesized from the two verbatim sentences),
+ * consistent (the aligned facts agree), needs-confirmation
+ * (the topic is stated in prose in several documents but no
+ * alignable fact settles it — recorded, never asserted either
+ * way), or not-comparable (stated in fewer than two
+ * documents). Prose-only topics (purpose, rights and
+ * obligations) can therefore never produce a finding: free
+ * prose that differs in wording is not proof of a conflict,
+ * and this pass does not fabricate one.
+ */
+export function computeAgentNarrativeCrossCheck(
+  files: readonly { name: string; text: string }[],
+  japanese: boolean,
+): { outcomes: AgentNarrativeTopicOutcome[]; findings: AgentDataFinding[] } {
+  const sentences = splitNarrativeSentences(files);
+  const checked = narrativeCheckedOptions(files);
+  const outcomes: AgentNarrativeTopicOutcome[] = [];
+  const findings: AgentDataFinding[] = [];
+  const citeText = (sentence: NarrativeSentence): string =>
+    (sentence.text.length > 160 ? `${sentence.text.slice(0, 160)}…` : sentence.text);
+  const makeFinding = (
+    topic: AgentNarrativeTopicKey,
+    a: NarrativeSentence,
+    b: NarrativeSentence,
+    claimEn: string,
+    claimJa: string,
+    explanationEn: string,
+    explanationJa: string,
+  ): void => {
+    findings.push({
+      claim: japanese ? claimJa : claimEn,
+      explanation: japanese ? explanationJa : explanationEn,
+      evidence: citeText(a),
+      file: a.file,
+      location: a.location,
+      evidenceB: citeText(b),
+      fileB: b.file,
+      locationB: b.location,
+      severity: 'medium',
+      attribute: NARRATIVE_TOPIC_LABELS[topic].attribute,
+      origin: 'deterministic-narrative',
+      classification: 'confirmed',
+    });
+  };
+  const notComparable = (topic: AgentNarrativeTopicKey, filesStated: string[], detail: string, detailJa: string): void => {
+    outcomes.push({ topic, outcome: 'not-comparable', files: filesStated, detail, detailJa });
+  };
+
+  // ---- Funding sources ----
+  {
+    // Funding is stated PER DISCLOSER: one buyer's borrowing
+    // and another buyer's own funds are both true at once, so
+    // statements are only ever compared when they share a
+    // subject — the same document (a document contradicting
+    // itself), or the same discloser named in the statement
+    // itself (a defined short name, 以下简称"X"). Statements
+    // that name no alignable subject are recorded as requiring
+    // confirmation when their compositions differ, never as an
+    // inconsistency: the value cross-check, which groups by
+    // discloser, is the layer that settles those.
+    const subjectNames = new Set<string>();
+    for (const file of files) {
+      for (const match of file.text.matchAll(/以下简称[“"]([^”"]+)[”"]/g)) {
+        if (match[1]) subjectNames.add(match[1]);
+      }
+    }
+    type FundingStatement = { file: string; tokens: Set<string>; cite: NarrativeSentence; subject: string | null };
+    const statements: FundingStatement[] = [];
+    const perFileTokens = new Map<string, Set<string>>();
+    const collect = (file: string, tokens: string[], citation: NarrativeSentence): void => {
+      if (tokens.length === 0) return;
+      const subject = [...subjectNames].find((name) => citation.text.includes(name)) ?? null;
+      statements.push({ file, tokens: new Set(tokens), cite: citation, subject });
+      let set = perFileTokens.get(file);
+      if (!set) {
+        set = new Set();
+        perFileTokens.set(file, set);
+      }
+      for (const token of tokens) set.add(token);
+    };
+    for (const sentence of sentences) {
+      if (!sentence.text.includes('资金来源') && !sentence.text.includes('资金的来源')) continue;
+      // A form block (√/□) is read through its checked options
+      // below; scanning the whole block would credit the file
+      // with the options it did NOT choose.
+      if (sentence.text.includes('√') || sentence.text.includes('□')) continue;
+      collect(sentence.file, fundingTokensOf(sentence.text), sentence);
+    }
+    for (const option of checked) {
+      collect(option.file, fundingTokensOf(option.option), { file: option.file, location: option.location, text: `√${option.option}` });
+    }
+    const filesWith = [...perFileTokens.keys()];
+    let settled = false;
+    // (a) A document contradicting itself: own funds only in
+    // one statement, borrowing in another.
+    for (const [file, tokens] of perFileTokens) {
+      if (!tokens.has('own-funds') || !tokens.has('borrowing')) continue;
+      const ownCite = statements.find((statement) => statement.file === file && statement.tokens.size === 1 && statement.tokens.has('own-funds'))?.cite
+        ?? statements.find((statement) => statement.file === file && statement.tokens.has('own-funds'))?.cite;
+      const borrowingCite = statements.find((statement) => statement.file === file && statement.tokens.has('borrowing'))?.cite;
+      if (ownCite && borrowingCite) {
+        outcomes.push({
+          topic: 'funding', outcome: 'inconsistent', files: filesWith,
+          detail: `inconsistent — ${file} states own funds only in one place and borrowing as a funding source in another`,
+          detailJa: `矛盾 — ${file} の中で、自己資金のみとする記載と借入を資金源泉とする記載が両立しません`,
+        });
+        makeFinding('funding', ownCite, borrowingCite,
+          `Inconsistent funding-source statements within ${file}: own funds only in one statement, borrowing in another`,
+          `資金源泉の記載が一致しません（${file} 内）：自己資金のみとする記載と、借入を資金源泉とする記載があります`,
+          `Detected by the deterministic narrative cross-check: ${file} (${ownCite.location}) states the funding source as own funds only, while the same document (${borrowingCite.location}) states that the funds come (in part) from borrowing. A funding source that is exclusively own funds cannot also come from borrowing.`,
+          `決定的な文章照合で検出されました。${file}（${ownCite.location}）は資金源泉を自己資金のみとしていますが、同じ文書（${borrowingCite.location}）は資金の一部が借入によるとしています。自己資金のみという記載と借入による調達は両立しません。`);
+        settled = true;
+        break;
+      }
+    }
+    // (b) Two documents, same named subject: own funds only
+    // versus borrowing.
+    if (!settled) {
+      const bySubject = new Map<string, FundingStatement[]>();
+      for (const statement of statements) {
+        if (!statement.subject) continue;
+        const list = bySubject.get(statement.subject) ?? [];
+        list.push(statement);
+        bySubject.set(statement.subject, list);
+      }
+      for (const [subject, list] of bySubject) {
+        const ownOnly = list.filter((statement) => statement.tokens.size === 1 && statement.tokens.has('own-funds'));
+        const borrowing = list.filter((statement) => statement.tokens.has('borrowing'));
+        const a = ownOnly.find((statement) => borrowing.some((other) => other.file !== statement.file));
+        const b = a ? borrowing.find((other) => other.file !== a.file) : undefined;
+        if (a && b) {
+          outcomes.push({
+            topic: 'funding', outcome: 'inconsistent', files: filesWith,
+            detail: `inconsistent — for ${subject}, ${a.file} states own funds only, while ${b.file} states borrowing as a funding source`,
+            detailJa: `矛盾 — ${subject} について、${a.file} は自己資金のみと記載し、${b.file} は資金源泉に借入を記載しています`,
+          });
+          makeFinding('funding', a.cite, b.cite,
+            `Inconsistent funding-source statements for ${subject}: ${a.file} states own funds only, while ${b.file} states borrowing`,
+            `資金源泉の記載が一致しません（${subject}）：${a.file} は自己資金のみとし、${b.file} は借入を資金源泉としています`,
+            `Detected by the deterministic narrative cross-check: for ${subject}, ${a.file} (${a.cite.location}) states the funding source as own funds only, while ${b.file} (${b.cite.location}) states that the funds come (in part) from borrowing. A funding source that is exclusively own funds cannot also come from borrowing.`,
+            `決定的な文章照合で検出されました。${subject} について、${a.file}（${a.cite.location}）は資金源泉を自己資金のみとしていますが、${b.file}（${b.cite.location}）は資金の一部が借入によるとしています。自己資金のみという記載と借入による調達は両立しません。`);
+          settled = true;
+          break;
+        }
+      }
+    }
+    if (!settled) {
+      if (filesWith.length < 2) {
+        notComparable('funding', filesWith,
+          `a funding source is stated as a comparable fact in ${filesWith.length} document(s) only, so there is nothing to cross-check`,
+          `資金源泉が比較可能な事実として記載されているのは${filesWith.length}文書のみで、照合する対象がありません`);
+      } else {
+        const signatures = new Set([...perFileTokens.values()].map((tokens) => [...tokens].sort().join('+')));
+        if (signatures.size === 1) {
+          const anyTokens = [...(perFileTokens.get(filesWith[0] ?? '') ?? [])];
+          outcomes.push({
+            topic: 'funding', outcome: 'consistent', files: filesWith,
+            detail: `consistent — every document states the same funding composition (${anyTokens.map((token) => fundingTokenLabel(token, false)).join(', ')})`,
+            detailJa: `一致 — 全ての文書が同じ資金構成（${anyTokens.map((token) => fundingTokenLabel(token, true)).join('、')}）を記載しています`,
+          });
+        } else {
+          outcomes.push({
+            topic: 'funding', outcome: 'needs-confirmation', files: filesWith,
+            detail: 'funding is stated per discloser and the compositions differ across the documents, but the statements do not name a common subject a deterministic reading can align, so whether they conflict cannot be settled at the narrative layer',
+            detailJa: '資金源泉は開示者ごとに記載され構成が文書間で異なりますが、決定的に対応づけられる共通の主体が記載に無く、文章の層では矛盾かどうかを確定できません',
+          });
+        }
+      }
+    }
+  }
+
+  // ---- Payment terms ----
+  {
+    const modeByFile = new Map<string, { modes: Set<string>; cite: NarrativeSentence }>();
+    const daysByFile = new Map<string, Map<string, { days: number; cite: NarrativeSentence }>>();
+    const filesWithPayment = new Set<string>();
+    const ANCHORS: readonly { key: string; pattern: RegExp; labelEn: string; labelJa: string }[] = [
+      { key: 'after-compliance-confirmation', pattern: /合规确认后/, labelEn: 'after the exchange compliance confirmation', labelJa: '取引所の合规確認後' },
+      { key: 'after-first-instalment', pattern: /首期付款后|收到首期|首期款项后/, labelEn: 'after the first instalment', labelJa: '首期付款後' },
+      { key: 'after-transfer', pattern: /完成过户|过户登记确认书/, labelEn: 'after the share transfer registration', labelJa: '株式の過戸登記後' },
+      { key: 'after-second-instalment', pattern: /二期款项|二期付款/, labelEn: 'after the second instalment', labelJa: '二期付款後' },
+    ];
+    const noteMode = (file: string, mode: string, citation: NarrativeSentence): void => {
+      let entry = modeByFile.get(file);
+      if (!entry) {
+        entry = { modes: new Set(), cite: citation };
+        modeByFile.set(file, entry);
+      }
+      entry.modes.add(mode);
+    };
+    for (const sentence of sentences) {
+      if (!/支付|付款/.test(sentence.text)) continue;
+      filesWithPayment.add(sentence.file);
+      if (sentence.text.includes('分期')) noteMode(sentence.file, 'installments', sentence);
+      if (sentence.text.includes('一次性')) noteMode(sentence.file, 'lump-sum', sentence);
+      const dayMatches = [...sentence.text.matchAll(/(\d+)\s*个工作日/g)];
+      if (dayMatches.length === 1) {
+        const anchor = ANCHORS.find((entry) => entry.pattern.test(sentence.text));
+        const days = Number(dayMatches[0]?.[1]);
+        if (anchor && Number.isFinite(days)) {
+          let perAnchor = daysByFile.get(sentence.file);
+          if (!perAnchor) {
+            perAnchor = new Map();
+            daysByFile.set(sentence.file, perAnchor);
+          }
+          if (!perAnchor.has(anchor.key)) perAnchor.set(anchor.key, { days, cite: sentence });
+        }
+      }
+    }
+    for (const option of checked) {
+      const citation: NarrativeSentence = { file: option.file, location: option.location, text: `√${option.option}` };
+      if (option.option.includes('分期')) noteMode(option.file, 'installments', citation);
+      if (option.option.includes('一次性')) noteMode(option.file, 'lump-sum', citation);
+      if (option.option.includes('分期') || option.option.includes('一次性')) filesWithPayment.add(option.file);
+    }
+    if (filesWithPayment.size < 2) {
+      notComparable('payment', [...filesWithPayment],
+        `payment terms are stated in ${filesWithPayment.size} document(s) only, so there is nothing to cross-check`,
+        `支払条件が記載されているのは${filesWithPayment.size}文書のみで、照合する対象がありません`);
+    } else {
+      let settled: AgentNarrativeTopicOutcome | null = null;
+      const instalmentOnly = [...modeByFile.entries()].filter(([, entry]) => entry.modes.size === 1 && entry.modes.has('installments'));
+      const lumpSumOnly = [...modeByFile.entries()].filter(([, entry]) => entry.modes.size === 1 && entry.modes.has('lump-sum'));
+      const modeA = instalmentOnly[0];
+      const modeB = lumpSumOnly[0];
+      if (modeA && modeB) {
+        const a = modeA[1].cite;
+        const b = modeB[1].cite;
+        settled = {
+          topic: 'payment', outcome: 'inconsistent', files: [...filesWithPayment],
+          detail: `inconsistent — ${modeA[0]} states payment in instalments, while ${modeB[0]} states a lump-sum payment`,
+          detailJa: `矛盾 — ${modeA[0]} は分期付款、${modeB[0]} は一次性付款と記載しています`,
+        };
+        makeFinding('payment', a, b,
+          `Inconsistent payment terms: ${a.file} states payment in instalments, while ${b.file} states a lump-sum payment`,
+          `支払条件の記載が一致しません：${a.file} は分期付款、${b.file} は一次性付款としています`,
+          `Detected by the deterministic narrative cross-check: ${a.file} (${a.location}) states the price is paid in instalments, while ${b.file} (${b.location}) states it is paid in one lump sum. The same price cannot be payable both ways.`,
+          `決定的な文章照合で検出されました。${a.file}（${a.location}）は分期付款、${b.file}（${b.location}）は一次性付款としており、同じ代金の支払方法が両立しません。`);
+      }
+      if (!settled) {
+        for (const anchor of ANCHORS) {
+          const stated = [...daysByFile.entries()]
+            .map(([file, perAnchor]) => ({ file, entry: perAnchor.get(anchor.key) }))
+            .filter((item) => item.entry !== undefined);
+          const first = stated[0];
+          const differing = stated.find((item) => item.entry && first?.entry && item.entry.days !== first.entry.days);
+          if (first?.entry && differing?.entry) {
+            const a = first.entry.cite;
+            const b = differing.entry.cite;
+            settled = {
+              topic: 'payment', outcome: 'inconsistent', files: [...filesWithPayment],
+              detail: `inconsistent — the deadline ${anchor.labelEn} is ${first.entry.days} working days in ${first.file} but ${differing.entry.days} working days in ${differing.file}`,
+              detailJa: `矛盾 — ${anchor.labelJa}の期限が ${first.file} では${first.entry.days}営業日、${differing.file} では${differing.entry.days}営業日です`,
+            };
+            makeFinding('payment', a, b,
+              `Inconsistent payment deadlines ${anchor.labelEn}: ${first.entry.days} working days in ${a.file} versus ${differing.entry.days} working days in ${b.file}`,
+              `支払期限の記載が一致しません（${anchor.labelJa}）：${a.file} は${first.entry.days}営業日、${b.file} は${differing.entry.days}営業日です`,
+              `Detected by the deterministic narrative cross-check: the deadline ${anchor.labelEn} is stated as ${first.entry.days} working days in ${a.file} (${a.location}) and as ${differing.entry.days} working days in ${b.file} (${b.location}).`,
+              `決定的な文章照合で検出されました。${anchor.labelJa}の期限は ${a.file}（${a.location}）で${first.entry.days}営業日、${b.file}（${b.location}）で${differing.entry.days}営業日とされています。`);
+            break;
+          }
+        }
+      }
+      if (!settled) {
+        // Consistent when at least one comparable fact is
+        // shared by two or more documents and agrees: a shared
+        // anchored deadline, or a payment mode stated the same
+        // way in two or more documents.
+        let sharedFact: string | null = null;
+        let sharedFactJa: string | null = null;
+        for (const anchor of ANCHORS) {
+          const stated = [...daysByFile.values()].map((perAnchor) => perAnchor.get(anchor.key)).filter((entry) => entry !== undefined);
+          if (stated.length >= 2 && new Set(stated.map((entry) => entry.days)).size === 1) {
+            sharedFact = `the deadline ${anchor.labelEn} is ${stated[0]?.days} working days in every document that states it`;
+            sharedFactJa = `${anchor.labelJa}の期限は、記載のある全ての文書で${stated[0]?.days}営業日です`;
+            break;
+          }
+        }
+        if (!sharedFact) {
+          const modeFiles = new Map<string, number>();
+          for (const entry of modeByFile.values()) {
+            for (const mode of entry.modes) modeFiles.set(mode, (modeFiles.get(mode) ?? 0) + 1);
+          }
+          if ([...modeFiles.values()].some((count) => count >= 2)) {
+            sharedFact = 'the payment mode is stated the same way in two or more documents';
+            sharedFactJa = '支払方法は2文書以上で同じ記載です';
+          }
+        }
+        if (sharedFact && sharedFactJa) {
+          settled = {
+            topic: 'payment', outcome: 'consistent', files: [...filesWithPayment],
+            detail: `consistent — ${sharedFact}, and no stated deadline or mode conflicts`,
+            detailJa: `一致 — ${sharedFactJa}。期限・支払方法に矛盾する記載はありません`,
+          };
+        }
+      }
+      outcomes.push(settled ?? {
+        topic: 'payment', outcome: 'needs-confirmation', files: [...filesWithPayment],
+        detail: 'payment is described in two or more documents, but no deadline or mode could be aligned deterministically across them',
+        detailJa: '支払については2文書以上に記載がありますが、期限・方法を決定的に対応づけることができませんでした',
+      });
+    }
+  }
+
+  // ---- Transaction timing (signing dates) ----
+  {
+    const dateByFile = new Map<string, { dates: Set<string>; cite: NarrativeSentence }>();
+    const filesWithSigning = new Set<string>();
+    for (const sentence of sentences) {
+      if (!/签署|签订/.test(sentence.text)) continue;
+      filesWithSigning.add(sentence.file);
+      for (const match of sentence.text.matchAll(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g)) {
+        const date = `${match[1]}-${(match[2] ?? '').padStart(2, '0')}-${(match[3] ?? '').padStart(2, '0')}`;
+        let entry = dateByFile.get(sentence.file);
+        if (!entry) {
+          entry = { dates: new Set(), cite: sentence };
+          dateByFile.set(sentence.file, entry);
+        }
+        entry.dates.add(date);
+      }
+    }
+    if (dateByFile.size >= 2) {
+      const allDates = new Set<string>();
+      for (const entry of dateByFile.values()) for (const date of entry.dates) allDates.add(date);
+      if (allDates.size === 1) {
+        const only = [...allDates][0] ?? '';
+        outcomes.push({
+          topic: 'timing', outcome: 'consistent', files: [...dateByFile.keys()],
+          detail: `consistent — every document states the same signing date (${only})`,
+          detailJa: `一致 — 全ての文書が同じ署名日（${only}）を記載しています`,
+        });
+      } else {
+        const entries = [...dateByFile.entries()];
+        const first = entries[0];
+        const differing = entries.find(([, entry]) => [...entry.dates].some((date) => !(first?.[1].dates.has(date) ?? true)));
+        const a = first?.[1].cite;
+        const b = differing?.[1].cite;
+        const dateA = first ? [...first[1].dates][0] : '';
+        const dateB = differing ? [...differing[1].dates].find((date) => !(first?.[1].dates.has(date) ?? true)) ?? '' : '';
+        outcomes.push({
+          topic: 'timing', outcome: 'inconsistent', files: [...dateByFile.keys()],
+          detail: `inconsistent — the signing date is ${dateA} in ${first?.[0]} but ${dateB} in ${differing?.[0]}`,
+          detailJa: `矛盾 — 署名日が ${first?.[0]} では${dateA}、${differing?.[0]} では${dateB}です`,
+        });
+        if (a && b) {
+          makeFinding('timing', a, b,
+            `Inconsistent signing dates: ${dateA} in ${a.file} versus ${dateB} in ${b.file}`,
+            `署名日の記載が一致しません：${a.file} は${dateA}、${b.file} は${dateB}です`,
+            `Detected by the deterministic narrative cross-check: the agreement's signing date is stated as ${dateA} in ${a.file} (${a.location}) and as ${dateB} in ${b.file} (${b.location}).`,
+            `決定的な文章照合で検出されました。協議の署名日は ${a.file}（${a.location}）で${dateA}、${b.file}（${b.location}）で${dateB}とされています。`);
+        }
+      }
+    } else if (filesWithSigning.size >= 2) {
+      outcomes.push({
+        topic: 'timing', outcome: 'needs-confirmation', files: [...filesWithSigning],
+        detail: 'signing is described in two or more documents, but a signing date could be extracted in fewer than two of them',
+        detailJa: '署名については2文書以上に記載がありますが、署名日を抽出できたのは2文書未満です',
+      });
+    } else {
+      notComparable('timing', [...filesWithSigning],
+        `a signing is described in ${filesWithSigning.size} document(s) only, so there is nothing to cross-check`,
+        `署名の記載があるのは${filesWithSigning.size}文書のみで、照合する対象がありません`);
+    }
+  }
+
+  // ---- Parties and their roles (transfer pairs) ----
+  {
+    // A transferor with two transferees is not a contradiction
+    // when the documents describe different transfers (one
+    // seller selling to two buyers under two agreements, each
+    // buyer's report naming only its own): pair sets are
+    // compared by coverage. A conflict requires two documents
+    // that BOTH state the transferor's full pair set (two or
+    // more transferees) and disagree on it; a partial
+    // description that fits inside another document's fuller
+    // set is consistent with it, and partial descriptions that
+    // cannot be aligned are recorded as requiring
+    // confirmation. The transferor capture is reduced to the
+    // name itself — the raw run of text before 将其持有的 can
+    // span a whole clause ("…简式权益变动报告书本次权益变动指
+    // 物美集团将其持有的…"), so the name is the segment after
+    // the last function marker, and an implausible length
+    // rejects the pair.
+    const pairByFile = new Map<string, Map<string, Set<string>>>();
+    const citeByPair = new Map<string, NarrativeSentence>();
+    const reduceTransferor = (raw: string): string | null => {
+      const segments = raw.split(/[指：:《》、说称]/);
+      const tail = (segments[segments.length - 1] ?? '').replace(/^(控股股东|空股股东|股东)/, '');
+      return tail.length >= 2 && tail.length <= 16 ? tail : null;
+    };
+    // The extraction runs over page segments, not sentences:
+    // a text that chains transfers ("…转让给杭州景祺；将其
+    // 持有的…转让给厦门联芯美") names the transferor once and
+    // chains the second clause after a semicolon, which the
+    // sentence split would sever. A clause without its own
+    // transferor inherits the last one named in the segment;
+    // the citation is the clause around the match.
+    for (const file of files) {
+      for (const segment of narrativePageSegments(file.text)) {
+        let lastFrom: string | null = null;
+        for (const match of segment.text.matchAll(/(?:([^，。；、\s]{2,24}?)将其持有的|将其持有的)[^。；]*?转让给([^，。；、\s]{2,24})/g)) {
+          const reduced = match[1] ? reduceTransferor(match[1]) : null;
+          if (reduced) lastFrom = reduced;
+          const from = reduced ?? lastFrom;
+          const to = match[2] ?? '';
+          if (!from || !to) continue;
+          const clauseStart = Math.max(
+            segment.text.lastIndexOf('。', match.index),
+            segment.text.lastIndexOf('；', match.index),
+            segment.text.lastIndexOf('！', match.index),
+            segment.text.lastIndexOf('？', match.index),
+          ) + 1;
+          const clauseEnds = ['。', '；', '！', '？']
+            .map((delimiter) => segment.text.indexOf(delimiter, match.index))
+            .filter((index) => index >= 0);
+          const clauseEnd = clauseEnds.length > 0 ? Math.min(...clauseEnds) + 1 : segment.text.length;
+          const citation: NarrativeSentence = {
+            file: file.name,
+            location: `Page ${segment.page}`,
+            text: segment.text.slice(clauseStart, clauseEnd).replace(/\s+/g, ' ').trim(),
+          };
+          let perFrom = pairByFile.get(file.name);
+          if (!perFrom) {
+            perFrom = new Map();
+            pairByFile.set(file.name, perFrom);
+          }
+          let tos = perFrom.get(from);
+          if (!tos) {
+            tos = new Set();
+            perFrom.set(from, tos);
+          }
+          tos.add(to);
+          citeByPair.set(`${file.name}${from}${to}`, citation);
+        }
+      }
+    }
+    const filesWithPairs = [...pairByFile.keys()];
+    if (filesWithPairs.length >= 2) {
+      let conflict: { from: string; aFile: string; aTo: string; bFile: string; bTo: string } | null = null;
+      let unaligned = false;
+      const froms = new Set<string>();
+      for (const perFrom of pairByFile.values()) for (const from of perFrom.keys()) froms.add(from);
+      for (const from of froms) {
+        const stated = filesWithPairs
+          .map((file) => ({ file, tos: pairByFile.get(file)?.get(from) }))
+          .filter((item) => item.tos !== undefined) as { file: string; tos: Set<string> }[];
+        if (stated.length < 2) continue;
+        const full = stated.filter((item) => item.tos.size >= 2);
+        if (full.length >= 2) {
+          const first = full[0];
+          const differing = full.find((item) => [...item.tos].sort().join('/') !== [...(first?.tos ?? [])].sort().join('/'));
+          if (first && differing) {
+            const aTo = [...first.tos][0] ?? '';
+            const bTo = [...differing.tos].find((to) => !first.tos.has(to)) ?? [...differing.tos][0] ?? '';
+            conflict = { from, aFile: first.file, aTo, bFile: differing.file, bTo };
+            break;
+          }
+          continue;
+        }
+        // No two full descriptions: consistent when every
+        // partial set fits inside the largest stated set.
+        const largest = stated.reduce((max, item) => (item.tos.size > max.tos.size ? item : max), stated[0] as { file: string; tos: Set<string> });
+        const fits = stated.every((item) => [...item.tos].every((to) => largest?.tos.has(to)));
+        if (!fits) unaligned = true;
+      }
+      if (conflict) {
+        const a = citeByPair.get(`${conflict.aFile}${conflict.from}${conflict.aTo}`);
+        const b = citeByPair.get(`${conflict.bFile}${conflict.from}${conflict.bTo}`);
+        outcomes.push({
+          topic: 'parties', outcome: 'inconsistent', files: filesWithPairs,
+          detail: `inconsistent — ${conflict.aFile} states ${conflict.from} transfers to ${conflict.aTo}, while ${conflict.bFile} states ${conflict.bTo}`,
+          detailJa: `矛盾 — ${conflict.aFile} は ${conflict.from} から ${conflict.aTo} への譲渡、${conflict.bFile} は ${conflict.bTo} への譲渡と記載しています`,
+        });
+        if (a && b) {
+          makeFinding('parties', a, b,
+            `Inconsistent transfer parties: ${a.file} states ${conflict.from} transfers shares to ${conflict.aTo}, while ${b.file} states ${conflict.bTo}`,
+            `譲渡の当事者の記載が一致しません：${a.file} は ${conflict.from} から ${conflict.aTo} へ、${b.file} は ${conflict.bTo} への譲渡としています`,
+            `Detected by the deterministic narrative cross-check: ${a.file} (${a.location}) states that ${conflict.from} transfers its shares to ${conflict.aTo}, while ${b.file} (${b.location}) states the transferee as ${conflict.bTo}. Both documents state the transferor's full set of transferees, and the sets disagree.`,
+            `決定的な文章照合で検出されました。${a.file}（${a.location}）は ${conflict.from} から ${conflict.aTo} への譲渡、${b.file}（${b.location}）は ${conflict.bTo} への譲渡としています。両文書とも譲渡人の譲受人全体を記載しており、その集合が一致しません。`);
+        }
+      } else if (unaligned) {
+        outcomes.push({
+          topic: 'parties', outcome: 'needs-confirmation', files: filesWithPairs,
+          detail: 'transfer pairs are stated in two or more documents but the partial descriptions cannot be aligned deterministically (no two documents state the same transferor\'s full transferee set)',
+          detailJa: '譲渡の対応は2文書以上に記載がありますが、部分的な記載同士を決定的に対応づけることができません（同じ譲渡人の譲受人全体を記載した文書が2つありません）',
+        });
+      } else {
+        outcomes.push({
+          topic: 'parties', outcome: 'consistent', files: filesWithPairs,
+          detail: 'consistent — every stated transferor→transferee pair agrees with the pairs stated in the other documents (partial descriptions fit inside the fuller ones)',
+          detailJa: '一致 — 譲渡人→譲受人の対応は文書間で一致しています（部分的な記載は全体の記載の中に収まります）',
+        });
+      }
+    } else if (filesWithPairs.length === 1) {
+      notComparable('parties', filesWithPairs,
+        'transfer pairs are stated in one document only, so there is nothing to cross-check',
+        '譲渡の対応が記載されているのは1文書のみで、照合する対象がありません');
+    } else {
+      const roleFiles = new Set(sentences.filter((sentence) => /转让方|受让方|信息披露义务人/.test(sentence.text)).map((sentence) => sentence.file));
+      if (roleFiles.size >= 2) {
+        outcomes.push({
+          topic: 'parties', outcome: 'needs-confirmation', files: [...roleFiles],
+          detail: 'party roles are described in two or more documents, but no transferor→transferee pair could be extracted deterministically',
+          detailJa: '当事者の役割は2文書以上に記載がありますが、譲渡人→譲受人の対応を決定的に抽出できませんでした',
+        });
+      } else {
+        notComparable('parties', [...roleFiles], 'no transfer pair is stated in any document', '譲渡の対応はどの文書にも記載されていません');
+      }
+    }
+  }
+
+  // ---- Prose-only topics: transaction purpose, rights and
+  // obligations. Differing prose is recorded as requiring
+  // further confirmation; only verbatim-identical statements
+  // count as consistent, and neither state is ever a finding.
+  const proseTopic = (topic: AgentNarrativeTopicKey, selector: RegExp, nameEn: string, nameJa: string): void => {
+    const perFile = new Map<string, NarrativeSentence[]>();
+    for (const sentence of sentences) {
+      if (!selector.test(sentence.text)) continue;
+      const list = perFile.get(sentence.file) ?? [];
+      list.push(sentence);
+      perFile.set(sentence.file, list);
+    }
+    const normalize = (text: string): string => text.replace(/[\s，。；：、""''《》（）()√□]/g, '');
+    if (perFile.size >= 2) {
+      const normalized = [...perFile.values()].map((list) => list.map((sentence) => normalize(sentence.text)).join(''));
+      if (new Set(normalized).size === 1) {
+        outcomes.push({
+          topic, outcome: 'consistent', files: [...perFile.keys()],
+          detail: `consistent — the ${nameEn} statements are identical across the documents`,
+          detailJa: `一致 — ${nameJa}の記載は文書間で同一です`,
+        });
+      } else {
+        outcomes.push({
+          topic, outcome: 'needs-confirmation', files: [...perFile.keys()],
+          detail: `the ${nameEn} is stated in prose in ${perFile.size} documents and the wording differs; whether the statements conflict cannot be settled by a deterministic reading`,
+          detailJa: `${nameJa}は${perFile.size}文書に文章で記載され文面が異なります。決定的な読みでは矛盾かどうかを確定できません`,
+        });
+      }
+    } else if (perFile.size === 1) {
+      notComparable(topic, [...perFile.keys()],
+        `the ${nameEn} is stated in one document only, so there is nothing to cross-check`,
+        `${nameJa}が記載されているのは1文書のみで、照合する対象がありません`);
+    } else {
+      notComparable(topic, [], `no ${nameEn} statement appears in any document`, `${nameJa}の記載はどの文書にもありません`);
+    }
+  };
+  proseTopic('purpose', /目的|旨在/, 'transaction purpose', '取引目的');
+  proseTopic('rights', /承诺|保证|义务|不得/, 'rights and obligations', '権利義務');
+
+  const order: AgentNarrativeTopicKey[] = ['parties', 'purpose', 'funding', 'payment', 'rights', 'timing'];
+  outcomes.sort((a, b) => order.indexOf(a.topic) - order.indexOf(b.topic));
+  return { outcomes, findings };
+}
+
+/** The machine-readable comparison coverage record (DR-G25),
+ * counted from the bundle itself: every value group with its
+ * comparison key (entity, attribute, basis), its values with
+ * sources, and its outcome — consistent, inconsistent, or
+ * excluded with the reason — plus the narrative topics'
+ * outcomes. */
+export function buildComparisonCoverageRecord(
+  bundle: {
+    values: readonly AgentDataValue[];
+    structure: AgentDataStructure;
+    comparabilityExclusions: readonly AgentDataComparabilityExclusion[];
+  },
+  narrativeOutcomes: readonly AgentNarrativeTopicOutcome[],
+): AgentComparisonCoverageRecord {
+  const keyOf = (entity: string, attribute: string, basis?: string): string => `${entity}${attribute}${basis ?? ''}`;
+  const exclusions = new Map(bundle.comparabilityExclusions.map((exclusion) => [
+    keyOf(exclusion.entity, exclusion.attribute, exclusion.basis),
+    exclusion,
+  ]));
+  const valueGroups = groupAgentDataValues(bundle.values, bundle.structure).map((group) => {
+    const exclusion = exclusions.get(keyOf(group.entity, group.attribute, group.basis || undefined));
+    const values = [...group.byValue.values()].map((entry) => ({
+      value: entry.value, file: entry.file, location: entry.location,
+    }));
+    const base = {
+      entity: group.entity,
+      attribute: group.attribute,
+      ...(group.basis ? { basis: group.basis } : {}),
+      values,
+    };
+    if (exclusion) {
+      return {
+        ...base,
+        outcome: 'excluded' as const,
+        reason: `the ${exclusion.dimensions.join(' / ')} marker appears on one side only, so the values were not stated on the same basis`,
+      };
+    }
+    return { ...base, outcome: group.byValue.size >= 2 ? 'inconsistent' as const : 'consistent' as const };
+  });
+  return {
+    kind: 'comparison-coverage',
+    documents: [...new Set(bundle.values.map((entry) => entry.file).filter(Boolean))],
+    valueGroups,
+    narrativeTopics: narrativeOutcomes.map((outcome) => ({
+      topic: outcome.topic, outcome: outcome.outcome, detail: outcome.detail,
+    })),
+  };
+}
+
 export function synthesizeDeterministicCandidatePickups(
   parsed: Extract<AgentReconciliationParseResult, { ok: true }>,
   gated: AgentDataPairGateResult,
@@ -4830,10 +5643,15 @@ export function synthesizeDeterministicCandidatePickups(
       explanation: japanese
         ? `決定的な比率グループ合計チェックで検出されました。${anomaly.file}（${anomaly.location}）では同じ全体の構成比率が合計 ${totalText} になりますが、同じグループは ${anomaly.reference.file}（${anomaly.reference.location}）では合計 ${referenceText} です。同一の全体の構成比率は 100% にならなければなりません。${formulaLine}`
         : `Detected by the deterministic ratio group-sum check: in ${anomaly.file} (${anomaly.location}) the ratios of the same holder group, each a share of the same whole, total ${totalText}, while the same group totals ${referenceText} in ${anomaly.reference.file} (${anomaly.reference.location}). Shares of one whole must total 100%. ${formulaLine}`,
-      evidence: totalText,
+      // M&A-2 (stage 3 round 3): the Evidence column itself
+      // carries the sum formula — every constituent ratio as
+      // stated, with the total — not the computed total alone,
+      // so a reader of the Evidence column alone can recompute
+      // both sides from the original ratios.
+      evidence: sumFormula(anomaly.members, totalText),
       file: anomaly.file,
       location: anomaly.location,
-      evidenceB: referenceText,
+      evidenceB: sumFormula(anomaly.referenceMembers, referenceText),
       fileB: anomaly.reference.file,
       locationB: anomaly.reference.location,
       severity: 'high',
@@ -4912,7 +5730,7 @@ export async function executeAttachmentReconciler(
   });
   const loaded = await loadBoundData(tool, params, context);
   if ('failure' in loaded) return loaded.failure;
-  const { view } = loaded.data;
+  const { view, files } = loaded.data;
   const goalInstruction = typeof params.instruction === 'string' ? params.instruction : '';
   if (typeof params.content !== 'string' || params.content.trim().length === 0) {
     // Without the last analyzer step's bundle there is nothing to
@@ -5123,12 +5941,63 @@ export async function executeAttachmentReconciler(
       ...(modelCallTimings.length > 0 ? { modelCallTimings: [...modelCallTimings] } : {}),
     };
   }
+  // The narrative cross-check (stage 3 round 3, DR-G25): the
+  // documents' prose statements on the six named topics are
+  // compared deterministically, substantiated inconsistencies
+  // join the delivered findings, and the coverage record —
+  // every compared group and topic, with its outcome — rides
+  // the report context. A narrative inconsistency the judged
+  // findings already report (same attribute, same document
+  // pair — the funding-source case, which the value
+  // cross-check also catches) is not published twice; the
+  // topic's outcome records that the value cross-check
+  // reported it too. Enforce delivery only, like the report
+  // context enrichment above: the shadow and breaker paths
+  // keep delivering the snapshots they document.
+  const narrative = bundle.hasAuditSections
+    ? computeAgentNarrativeCrossCheck(files, agentGoalRendersJapaneseLabels(goalInstruction))
+    : null;
+  const dedupedTopics = new Set<AgentNarrativeTopicKey>();
+  const narrativeFindings = narrative
+    ? narrative.findings.filter((finding) => {
+        const covered = judgedWithContext.some((existing) =>
+          existing.attribute === finding.attribute
+          && ((existing.file === finding.file && existing.fileB === finding.fileB)
+            || (existing.file === finding.fileB && existing.fileB === finding.file)));
+        if (covered) {
+          const topic = (Object.keys(NARRATIVE_TOPIC_LABELS) as AgentNarrativeTopicKey[])
+            .find((key) => NARRATIVE_TOPIC_LABELS[key].attribute === finding.attribute);
+          if (topic) dedupedTopics.add(topic);
+          return false;
+        }
+        return true;
+      })
+    : [];
+  const narrativeOutcomes = narrative
+    ? narrative.outcomes.map((outcome) => (dedupedTopics.has(outcome.topic)
+        ? {
+            ...outcome,
+            detail: `${outcome.detail}. The same inconsistency is also reported by the value cross-check above.`,
+            detailJa: `${outcome.detailJa} 同じ矛盾は、値の照合でも上記のとおり報告されています。`,
+          }
+        : outcome))
+    : null;
+  const deliveredFindings = [...judgedWithContext, ...narrativeFindings];
+  const reportContext: AgentAuditReportContext = {
+    ...auditReportContextOf(bundle),
+    ...(narrative && narrativeOutcomes
+      ? {
+          narrativeOutcomes,
+          comparisonRecord: buildComparisonCoverageRecord(bundle, narrativeOutcomes),
+        }
+      : {}),
+  };
   return {
     ok: true,
     tool,
     artifact: buildArtifact({
-      findings: judgedWithContext,
-      content: renderFindings(judgedWithContext, goalInstruction, auditReportContextOf(bundle)),
+      findings: deliveredFindings,
+      content: renderFindings(deliveredFindings, goalInstruction, reportContext),
       summary,
     }),
     message: `Attachment findings reconciled (candidates ${summary.candidateCount}, kept ${summary.keptCount}, dropped ${summary.droppedCount}, picked up ${summary.pickedUpCount}).`,

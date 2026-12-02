@@ -87,19 +87,23 @@ export type AgentBusinessLineEventBasis = {
 
 export type AgentBusinessLineCheck = {
   corrections: AgentBusinessLineCorrection[];
-  /** Corrections the policy gate made (B-2, stage 3 re-rerun):
-   * the event text stated exactly one other line's distinctive
-   * activity and none of the assigned line's, while the assigned
-   * value rested on a department basis (table or line-name) —
-   * so under the adopted policy (the stated activity governs
-   * over the department) the row was corrected onto the activity
+  /** Corrections the policy gate made (B-2, stage 3 re-rerun;
+   * determinacy condition added round 3, DR-G22): the event
+   * text stated exactly one other line's distinctive activity
+   * and none of the assigned line's, while the assigned value
+   * rested on a department basis (table or line-name) — so
+   * under the adopted policy (the stated activity governs over
+   * the department) the row was corrected onto the activity
    * line. Recorded separately from table corrections: the value
-   * changed because the activity governs, not because the mapping
-   * table names the department for another line. Only the
-   * unambiguous shape is corrected — a text stating several
-   * lines' activities, or a judgment-based value with no
-   * department basis at all, is flagged in `conflicts` instead
-   * and left as classified. */
+   * changed because the activity governs, not because the
+   * mapping table names the department for another line. Only
+   * the DETERMINATE shape is corrected: at least one stated
+   * marker of the activity line must determine that line on
+   * the facts in the text (see INDETERMINATE_ACTIVITY_MARKERS).
+   * A text stating several lines' activities, a judgment-based
+   * value with no department basis at all, or a single activity
+   * resting on indeterminate markers alone is flagged in
+   * `conflicts` instead and left as classified. */
   policyCorrections: AgentBusinessLineCorrection[];
   /** Departments of checked events that the set's mapping table
    * does not name (unique, first-seen order, capped). Their rows
@@ -128,17 +132,21 @@ export type AgentBusinessLineCheck = {
    * additional information that would settle the assignment. */
   exceptions: AgentBusinessLineException[];
   /** Department/activity conflicts the policy gate could NOT
-   * resolve (stage 3 relay review): the text states a DIFFERENT
-   * line's distinctive activity and none of the assigned line's,
-   * but the gate leaves the value as classified — either the
-   * assigned value rests on no department basis at all (a
-   * judgment, e.g. a shared-service department whose failure's
-   * full scope may span lines), or the text states several
-   * lines' activities so the policy determines no single line.
-   * The adopted policy (a policy of this audit, not a rule in
-   * the materials) is recorded in the log with the resolution it
-   * implies; these entries are flags for confirmation, not
-   * corrections. */
+   * resolve (stage 3 relay review, extended round 3): the text
+   * states a DIFFERENT line's distinctive activity and none of
+   * the assigned line's, but the gate leaves the value as
+   * classified — either the assigned value rests on no
+   * department basis at all (a judgment whose text names an
+   * affected activity but does not determine which line bears
+   * the loss), or the single stated activity does not determine
+   * its line on the facts given (DR-G22: the markers are in
+   * INDETERMINATE_ACTIVITY_MARKERS, so the deciding fact is
+   * missing from the text). Each entry names the candidate
+   * lines and the fact that would decide between them; these
+   * entries are flags for confirmation, not corrections. (A
+   * text stating several lines' activities is NOT a conflict:
+   * the adopted policy's rule (2) leaves the table value
+   * standing.) */
   conflicts: AgentBusinessLineConflict[];
 };
 
@@ -354,6 +362,29 @@ const ACTIVITY_MARKERS_BY_LINE: Readonly<Record<string, readonly string[]>> = {
   BL8: ['经纪', '网上交易', '证券委托', '佣金'],
 };
 
+/** Activity markers that do NOT determine their line on their
+ * own (stage 3 round 3, DR-G22): the marker's activity falls
+ * within two lines' definitions, and the fact that would
+ * decide between them — stated in `missingFact` — is a fact
+ * about the event the text may simply not give. A policy-gate
+ * correction onto a line is deterministic only when at least
+ * one stated marker of that line is NOT in this table (a
+ * marker can also state the deciding fact itself, as 中小企业
+ * states the borrower's size). When the single stated other
+ * activity rests on these markers alone, the gate does not
+ * correct; the case is recorded as an unresolved conflict
+ * naming the candidates and the missing fact. Generic lending
+ * vocabulary （申请贷款 / 企业贷款 / 流动资金） sits inside
+ * both BL4's definition (lending to small and mid-sized
+ * enterprises) and BL1's (large-corporate and syndicated
+ * lending), so a loan application alone never determines the
+ * line. */
+const INDETERMINATE_ACTIVITY_MARKERS: ReadonlyMap<string, { alsoWithin: string; missingFact: string }> = new Map([
+  ['申请贷款', { alsoWithin: 'BL1', missingFact: 'the size of the borrowing enterprise and the form of the loan (a syndicated or large-corporate facility falls under BL1; lending to a small or mid-sized enterprise falls under BL4)' }],
+  ['企业贷款', { alsoWithin: 'BL1', missingFact: 'the size of the borrowing enterprise and the form of the loan (a syndicated or large-corporate facility falls under BL1; lending to a small or mid-sized enterprise falls under BL4)' }],
+  ['流动资金', { alsoWithin: 'BL1', missingFact: 'the size of the borrowing enterprise and the form of the loan (a syndicated or large-corporate facility falls under BL1; lending to a small or mid-sized enterprise falls under BL4)' }],
+]);
+
 /** The business lines whose distinctive activity the event
  * text states, with the markers found (line order). */
 export function scanBusinessLineActivity(description: string): { line: string; markers: string[] }[] {
@@ -424,7 +455,17 @@ export function applyBusinessLineDepartmentCheck(input: {
       } else if (otherActivity) {
         // The text states a different line's activity: a
         // department/activity conflict with no department
-        // basis at all (OR045's shape).
+        // basis at all (OR045's shape). The gate does not
+        // correct here (round 3, DR-G23): there is no
+        // department-based value for the stated activity to
+        // govern over, and the activity the text names is the
+        // affected service — which line BEARS the loss is a
+        // further fact the text does not state. The conflict
+        // therefore records what is stated, what is missing,
+        // and the candidates, without asserting an unstated
+        // possibility (the earlier "the full scope may span
+        // both" wording claimed a possibility the source text
+        // nowhere supports).
         eventBases.push({ key, department, basis: 'judgment', assigned });
         conflicts.push({
           key,
@@ -433,7 +474,7 @@ export function applyBusinessLineDepartmentCheck(input: {
           assignedBasis: 'judgment',
           activityLine: otherActivity.line,
           activityMarkers: otherActivity.markers,
-          implied: `under the adopted policy the stated activity governs, so ${otherActivity.line} is the policy-implied line; the event's full scope may span both, so the value is left as classified for confirmation`,
+          implied: `no department basis exists for this value — it rests on judgment alone. The text states a ${otherActivity.line} activity (${otherActivity.markers.join('/')}) and no ${assigned} activity, but which line bears the loss is not determined by the text: the stated activity names the affected service, and the text does not state the line the loss is booked under. The value is left as classified and recorded as unresolved (candidates: ${otherActivity.line} / ${assigned}; missing fact: the business line the loss is booked under)`,
         });
       } else {
         eventBases.push({ key, department, basis: 'judgment', assigned });
@@ -467,26 +508,53 @@ export function applyBusinessLineDepartmentCheck(input: {
     // assigned line's. The policy gate (B-2, stage 3 re-rerun)
     // reconciles the policy-implied value with the CSV value
     // mechanically: when the text states exactly ONE other
-    // line's activity, the policy deterministically implies that
-    // line and the row is corrected onto it — the gate does not
-    // rewrite on a judgment call. When the text states several
-    // lines' activities, the policy determines no single line
-    // and the conflict is flagged instead, value unchanged.
+    // line's activity AND that activity determines the line on
+    // the facts stated, the policy deterministically implies
+    // that line and the row is corrected onto it — the gate
+    // does not rewrite on a judgment call. Determinacy (round
+    // 3, DR-G22): a correction target must follow from facts
+    // actually in the text; when the single stated activity
+    // rests only on markers that fall within two lines'
+    // definitions (INDETERMINATE_ACTIVITY_MARKERS — generic
+    // lending vocabulary is both BL1 and BL4 territory), the
+    // deciding fact is missing from the text, so the gate does
+    // NOT correct and records an unresolved conflict naming
+    // the candidates and the missing fact. When the text
+    // states several lines' activities, the policy determines
+    // no single line (rule (2): the table governs) and no
+    // conflict is recorded.
     const ownActivity = activity.find((entry) => entry.line === mapped.line);
     const otherActivities = activity.filter((entry) => entry.line !== mapped.line);
-    if (!ownActivity && otherActivities.length === 1) {
-      const activityLine = otherActivities[0]?.line ?? mapped.line;
+    const singleOther = !ownActivity && otherActivities.length === 1 ? otherActivities[0] : undefined;
+    const indeterminate = singleOther
+      ? singleOther.markers
+        .map((marker) => ({ marker, info: INDETERMINATE_ACTIVITY_MARKERS.get(marker) }))
+        .filter((entry) => entry.info !== undefined)
+      : [];
+    const determinative = singleOther
+      ? singleOther.markers.filter((marker) => !INDETERMINATE_ACTIVITY_MARKERS.has(marker))
+      : [];
+    if (singleOther && determinative.length > 0) {
+      const activityLine = singleOther.line;
       policyCorrections.push({ key, department, from: mapped.line, to: activityLine });
       row[column] = activityLine;
       eventBases.push({ key, department, basis: 'activity', assigned: activityLine });
+    } else if (singleOther && indeterminate.length > 0) {
+      const first = indeterminate[0];
+      const missingFact = first?.info?.missingFact ?? '';
+      const alsoWithin = first?.info?.alsoWithin ?? '';
+      conflicts.push({
+        key, department, assigned: mapped.line, assignedBasis: mapped.basis,
+        activityLine: singleOther.line, activityMarkers: singleOther.markers,
+        implied: `the stated activity does not determine the line on the facts given: ${indeterminate.map((entry) => entry.marker).join('/')} falls within both ${singleOther.line} and ${alsoWithin}, and the text does not state ${missingFact}. The assignment is left as classified and recorded as unresolved (candidates: ${mapped.line} / ${singleOther.line}; missing fact: ${missingFact})`,
+      });
+      eventBases.push({ key, department, basis: mapped.basis, assigned: mapped.line });
     } else {
       // Several lines' activities (or none of the assigned
       // line's, with no single other line either): the policy's
       // rule (2) — where the activity is ambiguous, the mapping
       // table's department entry governs — so the value stands
-      // and no conflict is recorded. Conflicts are only the
-      // cases the gate cannot resolve on a department basis at
-      // all (the unmapped branch below).
+      // and no conflict is recorded.
       eventBases.push({ key, department, basis: mapped.basis, assigned: mapped.line });
     }
   }
