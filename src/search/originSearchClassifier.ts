@@ -91,6 +91,13 @@ const FRESHNESS_MARKER =
 /(?:最新|現在|直近|最近|今日|今の|今(?![さ]|いち|や|回|後|のち|から|すぐ|まで|にも)|現時点|今年|いま(?![すしせさやひ]|にも)|アップデート|バージョンアップ|発売予定|リリース予定|登場予定|今後|これから)/;
 const CONCEPT_MARKER =
 /(?:とは|って何|の意味|意味を|定義|歴史|由来|仕組み|読み方|誰が作|いつ作られ|いつからある)/;
+// Physical attributes of a named entity (DR-P30, register §40):
+// quantities that change only by a rare official re-measurement,
+// never with the passage of time. Time-dependent attributes are
+// deliberately absent — 人口 (estimates), 価格・料金 (prices),
+// 気温 (weather), 件数・売上 (counts) belong to their own signals.
+const STABLE_PHYSICAL_ATTRIBUTE =
+/(?:標高|全長|長さ|面積|高さ|深さ|水深|重さ|直径|周長)/;
 
 function isTransformOnlyRequest(message: string): boolean {
 return /(?:この|以下|次の|上記).{0,24}(?:文章|文|資料|内容|テキスト|議事録).{0,40}(?:要約|短く|書き換え|翻訳|校正|修正)/s.test(message)
@@ -558,6 +565,24 @@ if (highRiskCategory === "incumbent_role") return done("fresh_general", "high-ri
 if (highRiskCategory === "named_entity_event") return done("stable", "high-risk-named-entity-event");
 if (hasConceptMarker &&!hasFreshnessMarker) return done("stable", "concept-definition");
 if (/(?:百科|ウィキペディア|wikipedia)/i.test(text)) return done("stable", "encyclopedia-request");
+// Stable physical attributes (DR-P30, register §40): a
+// current-value phrasing (現在の / 最新の) wrapped around a
+// physical attribute of a named entity — Everest's official
+// elevation, a river's length — is a stable fact wearing a
+// freshness marker's clothes: the value stands until a rare
+// official re-measurement, it does not age with time. Sending it
+// down fresh_general applied the strict freshness gate to
+// encyclopedia sources and refused it outright (production F4:
+// the Everest elevation, unchanged since 2020, abstained as
+// no-fresh-sources). The freshness discipline belongs to
+// time-dependent facts only, and every time-dependent category
+// is classified before this point — officeholders and product
+// prices/specs via the high-risk categories, markets, policy
+// statistics and weather via their signals — so what reaches
+// here with a physical attribute is the stable shape.
+if (hasFreshnessMarker && /(?:現在|最新)/.test(text) && STABLE_PHYSICAL_ATTRIBUTE.test(text)) {
+return done("stable", "stable-physical-attribute");
+}
 if (hasFreshnessMarker) return done("fresh_general", "freshness-marker");
 return done("no_search", "default");
 }

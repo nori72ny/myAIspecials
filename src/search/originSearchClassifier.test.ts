@@ -72,6 +72,29 @@ describe("classifyOriginSearchQuestion", () => {
     expect(classifyOriginSearchQuestion("Android の最新バージョンと、配信が始まった時期を教えてください").type).toBe("fresh_general");
   });
 
+  it("classifies a current-value ask for a stable physical attribute as stable, not fresh_general (DR-P30)", () => {
+    // Production F4: 「現在の公式標高」 — the 現在 names the
+    // currently valid value of a quantity that changes only by
+    // official re-measurement; the fresh_general gate refused it
+    // outright (no-fresh-sources) although the value stands
+    // since 2020. The stable type carries no freshness window.
+    const everest = classifyOriginSearchQuestion("エベレストの現在の公式標高を教えてください。");
+    expect(everest.type).toBe("stable");
+    expect(everest.rule).toBe("stable-physical-attribute");
+    expect(everest.freshness?.maxSourceAgeMs).toBeNull();
+    expect(classifyOriginSearchQuestion("現在の富士山の標高を教えてください").type).toBe("stable");
+    expect(classifyOriginSearchQuestion("最新の測定によるアマゾン川の全長を教えてください").type).toBe("stable");
+    // Time-dependent shapes keep their own routes: the officeholder
+    // (high-risk, before the attribute rule), the product price/spec,
+    // and a latest-information ask with no physical attribute.
+    expect(classifyOriginSearchQuestion("現在の日本の内閣総理大臣は誰ですか？").type).toBe("fresh_general");
+    expect(classifyOriginSearchQuestion("最新のiPhoneの価格と発売日を教えてください").type).toBe("price_spec");
+    expect(classifyOriginSearchQuestion("最新の研究成果を教えてください").type).toBe("fresh_general");
+    // A bare attribute ask without a current-value phrasing keeps
+    // its legacy classification exactly (no promotion).
+    expect(classifyOriginSearchQuestion("富士山の標高と、最後に噴火した年を教えてください。").type).toBe("no_search");
+  });
+
   // S-PR-1 vocabulary reinforcement: the policy signal gained the terms the
   // freshness triage found missing （金利・政策金利・利上げ・利下げ・物価・
   // CPI・人口・統計・平均寿命）, so policy statistics now classify as policy

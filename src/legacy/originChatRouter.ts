@@ -3,6 +3,7 @@ import { Router } from "express";
 import { rateLimit, type AugmentedRequest } from "express-rate-limit";
 import { createOriginAnswerEnvelope, type OriginAnswerEnvelope, type OriginAnswerEvidenceItem, type OriginAnswerRichOutput, type OriginAnswerVerificationStatus } from "../lib/orchestration/OriginAnswerEnvelope.js";
 import { extractProvidedOriginEvidence } from "../lib/orchestration/OriginAnswerEvidence.js";
+import { removeDanglingOriginCitationFragments } from "../lib/orchestration/OriginClaimCitation.js";
 import { enterAlterEgoMode, getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { DEFAULT_ORIGIN_CONTEXT_POLICY, minimizeOriginContext, type OriginContextPolicy } from "../lib/orchestration/OriginContextPolicy.js";
 import { buildOriginExecutionPlan, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_PROVIDER_ID, ORIGIN_GROQ_FREE_PROVIDER_ID, type OriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
@@ -2781,6 +2782,19 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         now: new Date(now()),
       });
       const answerText = dateGate.answerText;
+      // DR-P31 dangling-citation cleanup: the last deterministic
+      // repair before the publication gate. A citation opening
+      // that never completes (generation cut mid-citation, or the
+      // URL gate above removed the citation's only content) would
+      // otherwise be delivered as an empty source slot — the F5
+      // shape, 「…起きました。〔出典: 」 with no evidence at all.
+      // The fragment is removed; the claim stands on its own and
+      // no source is invented. Complete citations are untouched.
+      const citationCleanup = removeDanglingOriginCitationFragments(answerText);
+      if (citationCleanup.removedCount > 0) {
+        console.info("[origin-chat] dangling citation fragments removed", { requestId, removedCount: citationCleanup.removedCount });
+      }
+      const deliverableAnswerText = citationCleanup.text;
       // Publication gate (EXTERNAL_CONSULT_STALE_ADOPTION_2026-11-17
       // adoptions 1–2; enforcement connection N-5b): scan the final
       // direct answer — after the assertion gate, the numeric audit
@@ -2795,7 +2809,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // skips detection instead of delaying or breaking the answer.
       let publicationGate = applyOriginPublicationGate({
         requestId,
-        answerText,
+        answerText: deliverableAnswerText,
         query: lastUserMessage,
         language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
         env,
@@ -2947,9 +2961,12 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   env,
                   now: new Date(now()),
                 });
+                // DR-P31: the regenerated text gets the same
+                // dangling-citation cleanup as the original answer.
+                const retryCitationCleanup = removeDanglingOriginCitationFragments(retryDateGate.answerText);
                 const retryPublicationGate = applyOriginPublicationGate({
                   requestId,
-                  answerText: retryDateGate.answerText,
+                  answerText: retryCitationCleanup.text,
                   query: lastUserMessage,
                   language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
                   env,

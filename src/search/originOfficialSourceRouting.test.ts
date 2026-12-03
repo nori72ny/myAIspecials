@@ -2632,3 +2632,67 @@ describe("executeOriginSearchGrounding — Tavily resilience (direct-GET determi
       ]);
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* DR-P29 (register §39): the topic's own release page must win its  */
+/* domain's selection slot over same-domain search hits             */
+/* ------------------------------------------------------------------ */
+
+describe("executeOriginSearchGrounding — DR-P29 release-page selection priority", () => {
+  // The production S2 shape (spot measurement 2026-12-03, build
+  // 2182ec81): the unemployment value for 2026-10 was published on
+  // 2026-12-01, the release pages carry it, and the ordinary search
+  // returns two same-domain hits with no value — a publication
+  // SCHEDULE pdf on stat.go.jp (score 0.91) and a microdata guide
+  // on e-stat.go.jp. Before the fix, the schedule PDF took
+  // stat.go.jp's single selection slot (providerScore outranked
+  // the score-less release candidate, whose title is the topic's
+  // release name and reads no edition), the release page was
+  // dropped as a duplicate domain, and the request abstained with
+  // "the sources do not state the latest value".
+  const S2_NOW = Date.parse("2026-12-03T03:00:00.000Z");
+  const S2_RELEASE_TEXT = "労働力調査（基本集計） 2026年（令和8年）10月分結果 2026年12月1日公表 完全失業率（季節調整値）は2.4％でした。就業者数は6,900万人、完全失業者数は169万人でした。";
+  const S2_JUNK_RESULTS = [
+    {
+      title: "労働力調査 2026年公表予定日",
+      url: "https://www.stat.go.jp/data/roudou/pdf/kohyo26.pdf",
+      content: "労働力調査の2026年の公表予定日をお知らせします。基本集計の公表予定日は各月の末日頃です。集計区分や公表スケジュールの詳細は本資料をご覧ください。具体的な数値は本資料には含まれていません。",
+      score: 0.91,
+      published_date: "2026-02-13",
+    },
+    {
+      title: "オーダーメード集計 | 総務省 | 労働力調査",
+      url: "https://www.e-stat.go.jp/microdata/jisseki/order/30020020260005",
+      content: "労働力調査のマイクロデータを利用したオーダーメード集計の案内ページです。利用手続きや提供時期について説明しています。",
+      score: 0.87,
+      published_date: "2026-07-10",
+    },
+  ];
+
+  it("adopts the release page, not the same-domain schedule PDF, and grounds the published value", async () => {
+    const fetchImpl: OriginSearchFetch = async (url, init) => {
+      if (url.includes("api.tavily.com/search")) return jsonResponse({ results: S2_JUNK_RESULTS });
+      if (url.includes("api.tavily.com/extract")) {
+        const body = JSON.parse(init?.body ?? "{}") as { urls?: string[] };
+        const results = (body.urls ?? [])
+          .filter((target) => target.includes("/data/roudou/sokuhou/"))
+          .map((target) => ({ url: target, raw_content: S2_RELEASE_TEXT }));
+        return jsonResponse({ results, failed_results: [] });
+      }
+      const host = new URL(url).hostname;
+      if (host === "wikipedia.org" || host.endsWith(".wikipedia.org")) return jsonResponse({ pages: [] });
+      throw new Error(`unexpected URL: ${url}`);
+    };
+    const outcome = groundedOf(await executeOriginSearchGrounding(F06_QUESTION, makeDeps({
+      fetchImpl,
+      env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" },
+      now: () => S2_NOW,
+    })));
+    const release = outcome.sources.find((source) => source.url === "https://www.stat.go.jp/data/roudou/sokuhou/tsuki/index.html");
+    expect(release).toBeDefined();
+    expect(release?.excerpt).toContain("2.4");
+    // The schedule PDF lost the domain's slot to the release page.
+    expect(outcome.sources.some((source) => source.url.includes("kohyo26.pdf"))).toBe(false);
+    expect(outcome.candidateStats?.selectionDropReasonCounts.duplicateDomain).toBeGreaterThanOrEqual(1);
+  });
+});

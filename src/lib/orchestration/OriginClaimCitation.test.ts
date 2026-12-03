@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractExplicitOriginClaimCitations } from "./OriginClaimCitation";
+import { extractExplicitOriginClaimCitations, removeDanglingOriginCitationFragments } from "./OriginClaimCitation";
 
 describe("extractExplicitOriginClaimCitations", () => {
   it("links only an explicitly marked statement to its public HTTPS source", () => {
@@ -65,5 +65,46 @@ describe("extractExplicitOriginClaimCitations", () => {
     ).join("\n");
 
     expect(extractExplicitOriginClaimCitations(content)).toHaveLength(10);
+  });
+});
+
+describe("removeDanglingOriginCitationFragments (DR-P31)", () => {
+  it("removes the production F5 shape: an unclosed citation opening at the end of the answer", () => {
+    const result = removeDanglingOriginCitationFragments("明治維新は **1868年** に起きました。〔出典: ");
+    expect(result.text).toBe("明治維新は **1868年** に起きました。");
+    expect(result.removedCount).toBe(1);
+  });
+
+  it("removes an empty citation bracket (the unverified-URL strip's residue)", () => {
+    const result = removeDanglingOriginCitationFragments("明治維新は1868年に起きました。〔出典: 〕");
+    expect(result.text).toBe("明治維新は1868年に起きました。");
+    expect(result.removedCount).toBe(1);
+  });
+
+  it("removes an unclosed opening mid-answer and keeps the following lines", () => {
+    const result = removeDanglingOriginCitationFragments(
+      "一行目です。〔出典: [資料\n二行目です。",
+    );
+    expect(result.text).toBe("一行目です。\n二行目です。");
+    expect(result.removedCount).toBe(1);
+  });
+
+  it("never touches a complete citation", () => {
+    const complete = "公式資料では無料枠があります。〔出典: [料金資料](https://docs.example.com/pricing)〕";
+    const result = removeDanglingOriginCitationFragments(complete);
+    expect(result.text).toBe(complete);
+    expect(result.removedCount).toBe(0);
+  });
+
+  it("leaves citation-like text inside a complete fenced code block alone", () => {
+    const fenced = "例:\n```\nconst s = \"〔出典: \";\n```\n以上です。";
+    const result = removeDanglingOriginCitationFragments(fenced);
+    expect(result.text).toBe(fenced);
+    expect(result.removedCount).toBe(0);
+  });
+
+  it("returns plain text unchanged", () => {
+    const plain = "出典のない通常の回答です。";
+    expect(removeDanglingOriginCitationFragments(plain)).toEqual({ text: plain, removedCount: 0 });
   });
 });

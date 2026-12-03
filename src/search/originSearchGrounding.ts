@@ -833,6 +833,21 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
      * under which a single topic's top hit wins its domain's slot.
      */
     perArticleWikipedia?: boolean;
+    /**
+     * The planned topics' own release-page URLs (DR-P29, register
+     * §39): the deterministic pages the official routing itself
+     * fetched because they are where the topic's value is
+     * published. Read only under officialSubRanking. A release
+     * page is identified by URL identity, not by anything the page
+     * says — its candidate record carries the topic's release
+     * name as its title, so neither the edition key nor the
+     * provider score can speak for it, and without this key a
+     * same-domain search hit (a publication-schedule PDF, a
+     * portal page) took the domain's single slot and the value
+     * page was selected out of its own packet (the S2
+     * unemployment false abstention, production 2182ec81).
+     */
+    releasePageUrls?: ReadonlySet<string>;
   },
 ): { selected: T[]; observation: OriginSearchSelectionObservation } {
   const seenUrls = new Set<string>();
@@ -923,6 +938,13 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
   const officialSubRank = (source: T): number => {
     if (!options?.officialSubRanking || source.authorityTier !== "official") return 0;
     let rank = 0;
+    // DR-P29: the topic's own release page takes the top of the
+    // sub-ranking, above the edition bonus — it is the page the
+    // routing fetched precisely because the value is published
+    // there, so within its domain it outranks any search hit,
+    // and the one-per-domain rule then drops the search hits
+    // instead of the value page.
+    if (options?.releasePageUrls?.has(source.url.split("#")[0])) rank -= 8;
     const expectedEdition = options?.expectedEdition ?? null;
     if (expectedEdition) {
       const edition = parseOriginOfficialEdition(source.title)
@@ -1977,6 +1999,14 @@ export async function executeOriginSearchGrounding(
     if (!providersUsed.includes("tavily")) providersUsed.push("tavily");
   }
 
+  // DR-P29: the release-page candidates' URLs, for the selection's
+  // release-page priority — the directly fetched pages and the
+  // link-followed ones alike, since both are the topic's own
+  // publication pages by construction.
+  const releasePageUrlSet: ReadonlySet<string> = new Set(
+    [...releaseSources, ...followedSources].map((source) => source.url.split("#")[0]),
+  );
+
   let droppedByScreenCount = results.reduce((sum, result) => sum + (result.screenedOutCount ?? 0), 0);
   // Screen-drop tallies across routes (案1): summed over whichever
   // routes reported them; a cache-hit route reports nothing new, in
@@ -2120,6 +2150,7 @@ export async function executeOriginSearchGrounding(
       // expected edition keys the selection's edition sub-rank.
       expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
       perArticleWikipedia: coverageAssessed,
+      releasePageUrls: releasePageUrlSet,
     },
   );
   let selected = selection.selected;
@@ -2228,6 +2259,7 @@ export async function executeOriginSearchGrounding(
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: coverageAssessed,
+                  releasePageUrls: releasePageUrlSet,
                 },
               );
               selected = selection.selected;
@@ -2342,6 +2374,7 @@ export async function executeOriginSearchGrounding(
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: coverageAssessed,
+                  releasePageUrls: releasePageUrlSet,
                 },
               );
               selected = selection.selected;

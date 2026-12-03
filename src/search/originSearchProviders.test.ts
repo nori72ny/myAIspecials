@@ -393,6 +393,94 @@ describe("JMA weather route", () => {
         status: 500,
       });
     });
+
+    // DR-W01 (register §38): the 05:00 report's temps series carries
+    // a 00:00 slot for TODAY whose value is not the day's forecast
+    // minimum (real 2026-12-03 05:00 Tokyo payload, trimmed:
+    // defines [today 09:00, today 00:00, tomorrow 00:00, tomorrow
+    // 09:00], temps ["19","19","8","16"] — the measured production
+    // answer served the stale 19 as today's minimum). The stale
+    // slot is dropped; tomorrow's future 00:00 minimum stands.
+    const TOKYO_FORECAST_PAYLOAD_0500 = [
+      {
+        publishingOffice: "気象庁",
+        reportDatetime: "2026-12-03T05:00:00+09:00",
+        timeSeries: [
+          {
+            timeDefines: ["2026-12-03T05:00:00+09:00", "2026-12-04T00:00:00+09:00", "2026-12-05T00:00:00+09:00"],
+            areas: [
+              { area: { name: "東京地方", code: "130010" }, weatherCodes: ["101", "100", "100"], weathers: ["晴れ　時々　くもり", "晴れ", "晴れ"], winds: ["北の風", "北の風", "北の風"], waves: ["０．５メートル", "０．５メートル", "０．５メートル"] },
+            ],
+          },
+          {
+            timeDefines: ["2026-12-03T06:00:00+09:00", "2026-12-03T12:00:00+09:00", "2026-12-03T18:00:00+09:00", "2026-12-04T00:00:00+09:00"],
+            areas: [
+              { area: { name: "東京地方", code: "130010" }, pops: ["0", "0", "0", "0"] },
+            ],
+          },
+          {
+            timeDefines: ["2026-12-03T09:00:00+09:00", "2026-12-03T00:00:00+09:00", "2026-12-04T00:00:00+09:00", "2026-12-04T09:00:00+09:00"],
+            areas: [
+              { area: { name: "東京", code: "44132" }, temps: ["19", "19", "8", "16"] },
+            ],
+          },
+        ],
+      },
+      {
+        publishingOffice: "気象庁",
+        reportDatetime: "2026-12-03T05:00:00+09:00",
+        timeSeries: [
+          {
+            timeDefines: ["2026-12-04T00:00:00+09:00", "2026-12-05T00:00:00+09:00", "2026-12-06T00:00:00+09:00"],
+            areas: [
+              { area: { name: "東京地方", code: "130010" }, weatherCodes: ["100", "100", "101"], pops: ["0", "0", "10"], reliabilities: ["A", "A", ""] },
+            ],
+          },
+          {
+            timeDefines: ["2026-12-04T00:00:00+09:00", "2026-12-05T00:00:00+09:00", "2026-12-06T00:00:00+09:00"],
+            areas: [
+              { area: { name: "東京", code: "44132" }, tempsMin: ["", "7", "6"], tempsMinUpper: ["", "8", "7"], tempsMinLower: ["", "6", "5"], tempsMax: ["", "15", "14"], tempsMaxUpper: ["", "17", "16"], tempsMaxLower: ["", "13", "12"] },
+            ],
+          },
+        ],
+      },
+    ];
+
+    it("drops the 05:00 report's stale same-day 00:00 slot instead of serving it as today's minimum (DR-W01)", async () => {
+      const { fetchImpl } = routedFetch([
+        { match: "bosai/forecast/data/forecast/130000.json", respond: () => TOKYO_FORECAST_PAYLOAD_0500 },
+        { match: "overview_forecast", respond: () => TOKYO_OVERVIEW_PAYLOAD },
+      ]);
+      const area = resolveJmaArea(areaTable(), "東京");
+      if (!area) throw new Error("東京 must resolve");
+      const forecast = await fetchJmaWeather(area, { fetchImpl, nowMs: Date.parse("2026-12-03T00:00:00.000Z") });
+      // Today: the day's high stands; the stale 19 is NOT the minimum
+      // and the weekly element publishes no minimum for today either,
+      // so no minimum is presented (never invented).
+      expect(forecast.days[0]).toMatchObject({ date: "2026-12-03", maxC: 19, minC: null });
+      // Tomorrow: the future 00:00 slot is the real minimum.
+      expect(forecast.days[1]).toMatchObject({ date: "2026-12-04", maxC: 16, minC: 8 });
+      const text = composeOriginWeatherText(forecast);
+      expect(text).toContain("今日（12/3）");
+      expect(text).not.toContain("最低 19°C");
+    });
+
+    it("never presents a minimum above the maximum: the impossible minimum is dropped (DR-W01 guard)", async () => {
+      const brokenWeekly = structuredClone(TOKYO_FORECAST_PAYLOAD);
+      const weeklyTemps = (brokenWeekly[1] as { timeSeries: Array<{ areas: Array<{ tempsMin?: string[]; tempsMax?: string[] }> }> }).timeSeries[1]?.areas[0];
+      if (!weeklyTemps || !weeklyTemps.tempsMin || !weeklyTemps.tempsMax) throw new Error("fixture shape");
+      // 2026-11-29 weekly pair inverted: min 16 over max 7.
+      weeklyTemps.tempsMin[1] = "16";
+      weeklyTemps.tempsMax[1] = "7";
+      const { fetchImpl } = routedFetch([
+        { match: "bosai/forecast/data/forecast/130000.json", respond: () => brokenWeekly },
+        { match: "overview_forecast", respond: () => TOKYO_OVERVIEW_PAYLOAD },
+      ]);
+      const area = resolveJmaArea(areaTable(), "東京");
+      if (!area) throw new Error("東京 must resolve");
+      const forecast = await fetchJmaWeather(area, { fetchImpl, nowMs: NOW_JMA });
+      expect(forecast.days[2]).toMatchObject({ date: "2026-11-29", maxC: 7, minC: null });
+    });
   });
 });
 
@@ -551,6 +639,36 @@ describe("searchWikipediaSources", () => {
     expect(sources[0]?.providerScore).toBe(1);
     const bareCalls = calls.filter((call) => call.url.includes("/w/rest.php/v1/page/"));
     expect(bareCalls).toHaveLength(1);
+  });
+
+  it("does not screen out the asked-about article when a generic word fuses with the attribute term (DR-P30)", async () => {
+    // Production F4 shape: the query 「エベレストの現在の公式標高」
+    // yields the run 公式標高 — 公式 is a generic word, 標高 the
+    // topic word, but the run extractor cannot split them. Fused,
+    // the term matched nothing in the article (its lead says 標高,
+    // never 公式標高) and the screen dropped it 3/3. The generic
+    // prefix is stripped at term extraction, so the terms are
+    // エベレスト / 標高 and the article passes on its own words.
+    const { fetchImpl, calls } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [
+            { key: "エベレスト", title: "エベレスト", excerpt: "エベレストはヒマラヤ山脈にある世界最高峰の山である。標高は8,848.86メートルと発表された。" },
+            { key: "ゆるキャン△", title: "ゆるキャン△", excerpt: "ゆるキャン△は、あfろによる日本の漫画作品。女子高生が野外活動でキャンプを楽しむ物語。" },
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+    ]);
+    const outcome = await searchWikipediaSourcesObserved("エベレストの現在の公式標高", { fetchImpl });
+    expect(outcome.sources.map((source) => source.title)).toEqual(["エベレスト"]);
+    expect(outcome.screenedOutCount).toBe(1);
+    // The search itself is issued with the split terms.
+    expect(calls[0]?.url).toContain(encodeURIComponent("エベレスト 標高"));
   });
 
   // DR-P17 round 3 (2026-11-30): the REST search excerpt is a
