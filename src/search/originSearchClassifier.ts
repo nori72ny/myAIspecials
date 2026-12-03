@@ -129,7 +129,7 @@ const SUPERLATIVE_NAME_CATEGORY =
 const SUPERLATIVE_NAME_MARKER =
   /(?:日本一|日本で一番|日本で最も|世界一|世界で一番|世界で最も|国内最大|国内最長|最大の|最長の|最も(?:長い|高い|大きい|深い|広い|古い))/;
 const SUPERLATIVE_NAME_IDENTITY_ASK =
-  /(?:どこですか|何ですか|何という|名前は|名称は|何と呼ば)/;
+  /(?:どこですか|何ですか|何という|名前は|名称は|何と呼ば|名前を教え|名称を教え)/;
 
 /**
  * The feature category a superlative name question asks about
@@ -181,6 +181,17 @@ const TIME_FORECAST_ASK =
   /(?:予想|予測|見通し)(?:では|は|を|して)|どうなる(?:か|の|と)|(?:来年|次回|翌年|今後|将来).{0,24}(?:優勝|勝者|勝敗|結果)/;
 const TIME_DECIDED_FUTURE_MARKER = /(?:開催国|開催地|開催都市|会場|決定|決まって|日程)/;
 const TIME_RECORD_MARKER = /(?:過去最高|史上最高|歴代最高|過去最安|史上最安|過去最低|史上初)/;
+
+/**
+ * The settled-record marker a question carries, if any (§71:
+ * the freshness recovery's augment trigger reads it — a kept
+ * pool in which no candidate even mentions the record the
+ * question asks about does not hold the answer).
+ */
+export function originQuestionSettledMarker(message: string): string | null {
+  const match = TIME_RECORD_MARKER.exec(message);
+  return match ? match[0] : null;
+}
 const TIME_LATEST_EVENT_MARKER =
   /(?:直近の|前回の|最後の|最近の).{0,12}(?:選挙|総選挙|就任|開催|改選|大会|試合)/;
 const TIME_FUTURE_RELATIVE_MARKER = /(?:次回|来年|翌年|次の大会)/;

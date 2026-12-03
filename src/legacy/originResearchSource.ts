@@ -82,6 +82,8 @@ export interface OriginResearchGroundingCandidateStats {
   /** Relevance-screen drops across routes, with domain / tier tallies. */
   screenDropDomainCounts?: Readonly<Record<string, number>>;
   screenDropTierCounts?: Readonly<Record<string, number>>;
+  /** Titles of the candidates the relevance screen dropped (§74). */
+  screenDroppedTitles?: readonly { domain: string; title: string }[];
   /**
    * The freshness gate's per-candidate decisions with the basis date
    * each decision rested on (round-8 measure D,
@@ -159,6 +161,8 @@ export interface OriginResearchGroundingFreshnessDecision {
   basis: "provider-date" | "text-date" | "none";
   /** ISO date (YYYY-MM-DD) the decision rested on; null when dateless. */
   basisDate: string | null;
+  /** The candidate's title (§74 observation fix, 2026-12-04). */
+  title: string;
 }
 
 export interface OriginResearchGroundingOfficialRetry {

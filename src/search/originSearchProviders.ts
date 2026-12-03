@@ -1099,6 +1099,33 @@ function searchCandidateMatchesTopic(title: string, excerpt: string, topicTerms:
   return matched >= Math.min(2, topicTerms.length);
 }
 
+/**
+ * The minimum relevance bar for adopting a RESCUED candidate
+ * (§73(b), 2026-12-04 adjudication). The rescue set exists for
+ * candidates the screen dropped on a technicality; until now
+ * adoption re-checked nothing, so on a run where the screen
+ * dropped nearly everything, the first trusted-tier drops in
+ * provider order were adopted even when they were off-topic
+ * (production RM-3: two Chinese Wikipedia pages about 國民 for a
+ * Japanese pension question, while the on-topic pages sat
+ * unadopted). The bar is weaker than the screen — a topic term
+ * in the title, or the screen's own two-term text match — but it
+ * is a bar: a candidate meeting neither is not rescued.
+ */
+export function searchCandidatePassesRescueRelevance(
+  title: string,
+  excerpt: string,
+  query: string,
+): boolean {
+  const topicTerms = searchTopicTerms(query);
+  if (topicTerms.length === 0) return true;
+  const normalizedTitle = title.normalize("NFKC").toLowerCase();
+  if (topicTerms.some((term) => normalizedTitle.includes(term))) return true;
+  const haystack = `${title} ${excerpt}`.normalize("NFKC").toLowerCase();
+  const matched = topicTerms.filter((term) => haystack.includes(term)).length;
+  return matched >= Math.min(2, topicTerms.length);
+}
+
 interface WikipediaBareResponse {
   html_url?: string;
   latest?: { timestamp?: string };
@@ -1135,6 +1162,14 @@ export interface WikipediaSearchOutcome {
   screenedOutCount: number;
   screenedOutDomainCounts: Readonly<Record<string, number>>;
   screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>>;
+  /**
+   * Titles of the screened-out candidates (§74 observation fix,
+   * 2026-12-04): the tallies above say WHICH domains the screen
+   * dropped; two production diagnoses in a row needed to know
+   * WHAT was dropped (was the BOJ's decision statement itself
+   * screened out?). Bounded to the first 10 per route.
+   */
+  screenedOutTitles: readonly { domain: string; title: string }[];
   /**
    * The screen-annihilation rescue set (DR-P33, register §45): the
    * first screened-out pages, in the search engine's rank order,
@@ -1177,6 +1212,7 @@ export async function searchWikipediaSourcesObserved(
   const pages = Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [];
   const sources: OriginSearchSource[] = [];
   const rescuedCandidates: OriginSearchSource[] = [];
+  const screenedOutTitles: { domain: string; title: string }[] = [];
   let screenedOutCount = 0;
   const screenedOutDomainCounts: Record<string, number> = {};
   const screenedOutTierCounts: Record<OriginSourceAuthorityTier, number> = {
@@ -1197,6 +1233,7 @@ export async function searchWikipediaSourcesObserved(
     if (!searchCandidateMatchesTopic(title, excerpt, topicTerms)) {
       screenedOutCount += 1;
       const screenedDomain = `${language}.wikipedia.org`;
+      if (screenedOutTitles.length < 10) screenedOutTitles.push({ domain: screenedDomain, title });
       screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
       screenedOutTierCounts.specialist += 1;
       // DR-P33 rescue set: the first two screened-out pages, in
@@ -1306,7 +1343,7 @@ export async function searchWikipediaSourcesObserved(
       // Enrichment is best-effort; the search snippets remain the evidence.
     }
   }
-  return { sources, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, rescuedCandidates };
+  return { sources, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, screenedOutTitles, rescuedCandidates };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1365,6 +1402,8 @@ export interface TavilySearchOutcome {
    */
   screenedOutDomainCounts: Readonly<Record<string, number>>;
   screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>>;
+  /** Titles of the screened-out candidates (§74; see the Wikipedia outcome). */
+  screenedOutTitles: readonly { domain: string; title: string }[];
 }
 
 export async function searchTavilySources(
@@ -1423,6 +1462,7 @@ export async function searchTavilySources(
   const topicTerms = searchTopicTerms(query);
   const sources: OriginSearchSource[] = [];
   const rescuedCandidates: OriginSearchSource[] = [];
+  const screenedOutTitles: { domain: string; title: string }[] = [];
   let screenedOutCount = 0;
   const screenedOutDomainCounts: Record<string, number> = {};
   const screenedOutTierCounts: Record<OriginSourceAuthorityTier, number> = {
@@ -1454,6 +1494,7 @@ export async function searchTavilySources(
       screenedOutCount += 1;
       const screenedDomain = originDomainOf(url);
       if (screenedDomain) {
+        if (screenedOutTitles.length < 10) screenedOutTitles.push({ domain: screenedDomain, title });
         screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
         screenedOutTierCounts[classifyOriginDomainTier(screenedDomain)] += 1;
       }
@@ -1466,7 +1507,7 @@ export async function searchTavilySources(
     }
     sources.push(record);
   }
-  return { sources, creditsUsed: 1, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, rescuedCandidates };
+  return { sources, creditsUsed: 1, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, screenedOutTitles, rescuedCandidates };
 }
 
 export interface TavilyExtractOutcome {
