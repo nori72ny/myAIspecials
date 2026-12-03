@@ -734,14 +734,29 @@ export async function fetchJmaWeather(
     ?? points[area.class10Index]
     ?? points[0];
   const shortTermTempsByDate = new Map<string, { minC: number | null; maxC: number | null }>();
+  const reportMs = Date.parse(shortTerm.reportDatetime);
   (tempsSeries?.timeDefines ?? []).forEach((define, index) => {
     const value = parseJmaNumber(tempsPoint?.temps?.[index]);
     if (value === null) return;
     const date = jmaDatePart(define);
     const entry = shortTermTempsByDate.get(date) ?? { minC: null, maxC: null };
     // JMA publishes the day's low against the 00:00 define and the
-    // day's high against the 09:00 define.
-    if (define.slice(11, 13) === "00") entry.minC = value;
+    // day's high against the 09:00 define — with one exception the
+    // 17:00-shaped fixtures never showed (DR-W01, register §38):
+    // the 05:00 and 11:00 reports also carry a 00:00 slot for
+    // TODAY, and its value is not the day's forecast minimum (the
+    // real 2026-12-03 05:00 payload reads 19 for Tokyo — the same
+    // as the day's high — and 3 for Sapporo against a 2-degree
+    // high). A 00:00 define at or before the report time is that
+    // stale slot, so a minimum is adopted only from a FUTURE
+    // 00:00 define (tomorrow's, in every issue shape); the day
+    // then falls back to the weekly element, and a minimum the
+    // payload does not actually forecast is not presented. The
+    // 09:00 (high) slot is not filtered: at the 11:00 report it
+    // is in the past yet still states the day's current high.
+    if (define.slice(11, 13) === "00") {
+      if (!(Number.isFinite(reportMs) && Date.parse(define) <= reportMs)) entry.minC = value;
+    }
     else if (define.slice(11, 13) === "09") entry.maxC = value;
     shortTermTempsByDate.set(date, entry);
   });
@@ -784,13 +799,21 @@ export async function fetchJmaWeather(
       ? normalizeJmaWeatherText(areaWeather.weathers[shortIndex]!)
       : jmaWeatherCodeLabelJa(weatherCode);
     if (!weatherLabel) continue;
-    const temps = shortTermTempsByDate.get(date) ?? weeklyTempsByDate.get(date);
+    const shortTemps = shortTermTempsByDate.get(date);
+    const weeklyTemps = weeklyTempsByDate.get(date);
+    const maxC = shortTemps?.maxC ?? weeklyTemps?.maxC ?? null;
+    let minC = shortTemps?.minC ?? weeklyTemps?.minC ?? null;
+    // DR-W01 guard: a minimum above the maximum is an internal
+    // contradiction, and the minimum is the field with the
+    // stale-slot history, so it is the one dropped — the day is
+    // never presented with an impossible pair.
+    if (minC !== null && maxC !== null && minC > maxC) minC = null;
     days.push({
       date,
       weatherCode,
       weatherLabel,
-      maxC: temps?.maxC ?? null,
-      minC: temps?.minC ?? null,
+      maxC,
+      minC,
       precipitationProbabilityMaxPercent: popsByDate.get(date) ?? weeklyEntry?.pop ?? null,
     });
   }
@@ -1002,6 +1025,32 @@ const TOPIC_GENERIC_JAPANESE_TERMS: ReadonlySet<string> = new Set([
   "調査", "要約", "短く", "簡単", "詳しく", "最新情報", "複数", "ソース", "複数ソース",
 ]);
 
+/**
+ * A Japanese run can fuse a generic word with the content word
+ * that follows it: the run extractor has no word boundaries to
+ * split on, so 「公式標高」 arrives as ONE run although 公式 is in
+ * the generic set and only 標高 is a topic word. Left fused, the
+ * term matches almost nothing natural text contains (an
+ * encyclopedia lead says 標高, never the compound 公式標高), and
+ * the relevance screen drops the very article the question asks
+ * about (DR-P30, register §40: the Everest article, screened out
+ * 3/3 in production shape). Strip a known generic PREFIX when a
+ * content remainder of at least two characters survives; a run
+ * that is generic all the way down yields no term, exactly as a
+ * standalone generic word does today.
+ */
+function stripGenericJapanesePrefix(run: string): string | null {
+  let value = run;
+  for (;;) {
+    if (TOPIC_GENERIC_JAPANESE_TERMS.has(value)) return null;
+    const prefix = [...TOPIC_GENERIC_JAPANESE_TERMS]
+      .filter((term) => value.startsWith(term) && value.length - term.length >= 2)
+      .sort((a, b) => b.length - a.length)[0];
+    if (!prefix) return value;
+    value = value.slice(prefix.length);
+  }
+}
+
 function searchTopicTerms(query: string): string[] {
   const normalized = query.normalize("NFKC").toLowerCase();
   const terms: string[] = [];
@@ -1010,8 +1059,8 @@ function searchTopicTerms(query: string): string[] {
     if (!TOPIC_GENERIC_LATIN_TERMS.has(value) && !terms.includes(value)) terms.push(value);
   }
   for (const match of normalized.matchAll(/[ァ-ヶー一-龠]{2,}/g)) {
-    const value = match[0];
-    if (!TOPIC_GENERIC_JAPANESE_TERMS.has(value) && !terms.includes(value)) terms.push(value);
+    const value = stripGenericJapanesePrefix(match[0]);
+    if (value !== null && !terms.includes(value)) terms.push(value);
   }
   return terms.slice(0, 18);
 }
