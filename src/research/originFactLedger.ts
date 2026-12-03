@@ -19,9 +19,10 @@
  * packet sentence index in statementId.
  *
  * The remaining deliberate limits:
- * - timeAttribute is "unknown" for every record. The T1–T5
- *   classification is slice (b); the field exists from L0 so the
- *   shape does not change when it lands.
+ * - timeAttribute is stamped from the question's classification
+ *   when the caller supplies it (slice (b), register §64: the
+ *   classifier's T1–T5); callers that do not supply it keep
+ *   "unknown".
  * - verification is derived from the vote's groups only (a winner
  *   stated by two or more independent domains is "supported", a
  *   single-domain winner is "unverified", a losing group's value
@@ -86,6 +87,7 @@ export interface OriginFactLedgerObservation {
   byVerification: Readonly<Record<string, number>>;
   byStatus: Readonly<Record<string, number>>;
   byMeaning: Readonly<Record<string, number>>;
+  byTimeAttribute: Readonly<Record<string, number>>;
   /** Records carrying role "headline". */
   headlineRecordCount: number;
   /** Distinct sources that carry at least one headline record. */
@@ -136,6 +138,7 @@ function groupKeyOfValue(normalizedValue: string, unit: string | undefined): str
 export function buildOriginFactRecords(
   candidates: readonly RecoveryCandidateValue[],
   vote: RecoveryValueVote | null,
+  options?: { timeAttribute?: OriginFactTimeAttribute },
 ): OriginFactRecord[] {
   const winningKey = vote ? groupKeyOfValue(vote.normalizedValue, vote.unit) : null;
   const winningDomains = new Set(vote?.domains ?? []);
@@ -180,7 +183,7 @@ export function buildOriginFactRecords(
       informationStatus: candidate.statementStatus ?? "unknown",
       // Slice (b) classifies the time attribute; the field is
       // present from L0 so the shape does not change when it lands.
-      timeAttribute: "unknown",
+      timeAttribute: options?.timeAttribute ?? "unknown",
       role,
       meaning: candidate.statementMeaning ?? "unknown",
       sourceRole: candidate.sourceRole ?? "unknown",
@@ -215,6 +218,7 @@ export function summarizeOriginFactRecords(
     byVerification: tally(records, (record) => record.verification),
     byStatus: tally(records, (record) => record.informationStatus),
     byMeaning: tally(records, (record) => record.meaning),
+    byTimeAttribute: tally(records, (record) => record.timeAttribute),
     headlineRecordCount: headlineRecords.length,
     sourcesWithHeadline: new Set(headlineRecords.map((record) => record.sourceId)).size,
   };

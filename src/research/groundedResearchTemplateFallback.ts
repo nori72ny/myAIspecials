@@ -15,6 +15,10 @@ import {
 } from "./originFactLedger.js";
 import { ORIGIN_OFFICIAL_SOURCE_TOPICS } from "../search/originOfficialSourceRouting.js";
 import {
+  classifyOriginSearchQuestion,
+  classifyOriginTimeAttribute,
+} from "../search/originSearchClassifier.js";
+import {
   originSourcePeriodAnnotation,
   parseOriginOfficialEdition,
   type OriginOfficialEdition,
@@ -659,7 +663,13 @@ export function tryRecoveryTemplateFallback(
     (candidate) => candidate.statementStatus !== "forecast" && !candidate.isComponentValue,
   );
   const vote = voteRecoveryValues(candidates);
-  const records = buildOriginFactRecords(ledgerCandidates, vote);
+  const records = buildOriginFactRecords(ledgerCandidates, vote, {
+    timeAttribute: classifyOriginTimeAttribute(
+      input.question,
+      classifyOriginSearchQuestion(input.question).type,
+      nowMs,
+    ),
+  });
   base.factLedger = summarizeOriginFactRecords(records);
   if (!vote) return { ...base, reason: "no-candidates", voteStatus: "none" };
 

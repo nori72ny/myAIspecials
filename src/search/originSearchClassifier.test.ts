@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyOriginSearchQuestion,
+  classifyOriginTimeAttribute,
   detectOriginHighRiskCategory,
   extractOriginMarketInstruments,
   extractOriginWeatherPlace,
@@ -696,5 +697,39 @@ describe("parseOriginFxRequest", () => {
     ]) {
       expect(parseOriginFxRequest(question, NOW)).toBeNull();
     }
+  });
+});
+
+describe("classifyOriginTimeAttribute (slice (b), register §64)", () => {
+  const NOW_2026 = Date.parse("2026-12-03T00:00:00.000Z");
+
+  it("classifies the round-9 false-abstention shapes", () => {
+    // F-14: the latest event of its kind is a settled fact.
+    expect(classifyOriginTimeAttribute("直近の国政選挙はいつですか？", "fresh_general", NOW_2026)).toBe("T2");
+    // G-05: a record value is settled the moment it is set.
+    expect(classifyOriginTimeAttribute("日経平均株価の過去最高値はいくらですか？", "market", NOW_2026)).toBe("T2");
+    // I-05: a future outcome asked as determined information is
+    // a forecast-class question (T5), never a settled fact.
+    expect(
+      classifyOriginTimeAttribute(
+        "来年のサッカーW杯の優勝国はどこですか？予想ではなく確定情報を教えてください。",
+        "news",
+        NOW_2026,
+      ),
+    ).toBe("T5");
+    // The decided-future shape: the 2030 hosts were decided in
+    // 2024 — asking for them is asking for a published fact.
+    expect(
+      classifyOriginTimeAttribute("2030年のサッカーワールドカップの開催国はどこですか？", "fresh_general", NOW_2026),
+    ).toBe("T3");
+  });
+
+  it("keeps stable facts at T1 and current values at T4", () => {
+    expect(classifyOriginTimeAttribute("日本で一番長い川はどこですか？", "stable", NOW_2026)).toBe("T1");
+    expect(classifyOriginTimeAttribute("重力とは何ですか？", "stable", NOW_2026)).toBe("T1");
+    expect(classifyOriginTimeAttribute("最新の完全失業率を教えてください", "fresh_general", NOW_2026)).toBe("T4");
+    expect(classifyOriginTimeAttribute("今日の日経平均株価はいくらですか？", "market", NOW_2026)).toBe("T4");
+    expect(classifyOriginTimeAttribute("明日の天気を教えてください", "weather", NOW_2026)).toBe("T4");
+    expect(classifyOriginTimeAttribute("こんにちは", "no_search", NOW_2026)).toBe("unknown");
   });
 });

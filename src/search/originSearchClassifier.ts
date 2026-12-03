@@ -117,6 +117,115 @@ export function matchesOriginStablePhysicalAttributeQuestion(message: string): b
     && STABLE_PHYSICAL_ATTRIBUTE.test(text);
 }
 
+// Superlative name questions (DR-P42, register §57; slice (c),
+// register §65): the question asks for the NAME of the top-ranked
+// geographic feature — the shape the direct path answered with a
+// fabricated name in production (D-03: 「日本で一番長い川はどこ
+// ですか？」 → the nonexistent 信州川, with correct values around
+// it). The category noun (the feature kind) is what the name
+// verification keys on, so the predicate returns it.
+const SUPERLATIVE_NAME_CATEGORY =
+  /(川|山|湖|島|城|滝|橋|ダム|半島|岬|渓谷|砂漠|氷河)/;
+const SUPERLATIVE_NAME_MARKER =
+  /(?:日本一|日本で一番|日本で最も|世界一|世界で一番|世界で最も|国内最大|国内最長|最大の|最長の|最も(?:長い|高い|大きい|深い|広い|古い))/;
+const SUPERLATIVE_NAME_IDENTITY_ASK =
+  /(?:どこですか|何ですか|何という|名前は|名称は|何と呼ば)/;
+
+/**
+ * The feature category a superlative name question asks about
+ * (川 for 「日本で一番長い川はどこですか？」), or null when the
+ * question is not that shape. Asking for the feature's MEASURE
+ * (「…の長さは何kmですか」) is not an identity ask and returns
+ * null — that shape belongs to the value path.
+ */
+export function originSuperlativeNameCategory(message: string): string | null {
+  const text = (message ?? "").normalize("NFKC").trim();
+  if (!SUPERLATIVE_NAME_MARKER.test(text)) return null;
+  if (!SUPERLATIVE_NAME_IDENTITY_ASK.test(text)) return null;
+  const match = SUPERLATIVE_NAME_CATEGORY.exec(text);
+  return match ? match[1] : null;
+}
+
+export function matchesOriginSuperlativeNameQuestion(message: string): boolean {
+  return originSuperlativeNameCategory(message) !== null;
+}
+
+// ---------------------------------------------------------------------
+// Time attributes (register §64, slice (b); the fact ledger's
+// timeAttribute). The freshness gate's window measures distance
+// from today, which is the right discipline for VARIABLE facts
+// and the wrong one for facts whose "latest" is the newest event
+// of their kind: the most recent general election and a stock
+// index's all-time high are settled facts whose sources are
+// necessarily as old as the event itself (register §61,
+// mechanism 2 — F-14 / G-05 both died as no-fresh-sources).
+// The attribute classifies the QUESTION's temporal nature:
+//
+//   T1 stable facts (timeless; includes the stable physical
+//      attributes and the superlative-name shape)
+//   T2 historically settled facts (a past-pinned event, a
+//      record value, the latest event of a kind)
+//   T3 decided future facts (a future event whose deciding
+//      facts — host, venue, schedule — are already published)
+//   T4 variable facts (current values that move with time)
+//   T5 forecasts / genuinely undecided outcomes
+//
+// The freshness gate applies in full to T4 (and T5 never reaches
+// it as an answerable fact). For T1–T3 the grounding layer runs
+// a newest-of-kind recovery when the gate empties the pool.
+// ---------------------------------------------------------------------
+
+export type OriginTimeAttribute = "T1" | "T2" | "T3" | "T4" | "T5" | "unknown";
+
+const TIME_FORECAST_ASK =
+  /(?:予想|予測|見通し)(?:では|は|を|して)|どうなる(?:か|の|と)|(?:来年|次回|翌年|今後|将来).{0,24}(?:優勝|勝者|勝敗|結果)/;
+const TIME_DECIDED_FUTURE_MARKER = /(?:開催国|開催地|開催都市|会場|決定|決まって|日程)/;
+const TIME_RECORD_MARKER = /(?:過去最高|史上最高|歴代最高|過去最安|史上最安|過去最低|史上初)/;
+const TIME_LATEST_EVENT_MARKER =
+  /(?:直近の|前回の|最後の|最近の).{0,12}(?:選挙|総選挙|就任|開催|改選|大会|試合)/;
+const TIME_FUTURE_RELATIVE_MARKER = /(?:次回|来年|翌年|次の大会)/;
+
+export function classifyOriginTimeAttribute(
+  message: string,
+  questionType: OriginSearchQuestionType,
+  nowMs: number = Date.now(),
+): OriginTimeAttribute {
+  const text = (message ?? "").normalize("NFKC").trim();
+  if (questionType === "no_search") return "unknown";
+  if (TIME_FORECAST_ASK.test(text)) return "T5";
+  const currentYear = new Date(nowMs).getFullYear();
+  const years = [...text.matchAll(/(?:19|20)\d{2}年/g)].map((match) =>
+    Number(match[0].slice(0, 4)),
+  );
+  const hasFutureYear = years.some((year) => year > currentYear);
+  const hasPastYear = years.some((year) => year < currentYear);
+  // T3: a future event whose deciding facts are already the
+  // question (host / venue / decision / schedule), whether the
+  // future is named by year or by relative marker.
+  if (
+    (hasFutureYear || TIME_FUTURE_RELATIVE_MARKER.test(text))
+    && TIME_DECIDED_FUTURE_MARKER.test(text)
+    && /(?:どこ|何|いつ|決まって|決定)/.test(text)
+  ) return "T3";
+  // T2: record values and latest-of-kind events are settled the
+  // moment they happen; a past-pinned question on a non-variable
+  // type is settled too.
+  if (TIME_RECORD_MARKER.test(text) || TIME_LATEST_EVENT_MARKER.test(text)) return "T2";
+  if (
+    hasPastYear
+    && (questionType === "stable" || questionType === "fresh_general")
+  ) return "T2";
+  // T1: the classifier's stable family, plus the two shapes the
+  // register pinned to it (physical attributes, superlative
+  // names).
+  if (
+    questionType === "stable"
+    || matchesOriginStablePhysicalAttributeQuestion(text)
+    || matchesOriginSuperlativeNameQuestion(text)
+  ) return "T1";
+  return "T4";
+}
+
 function isTransformOnlyRequest(message: string): boolean {
 return /(?:この|以下|次の|上記).{0,24}(?:文章|文|資料|内容|テキスト|議事録).{0,40}(?:要約|短く|書き換え|翻訳|校正|修正)/s.test(message)
 || /\b(?:summari[sz]e|shorten|rewrite|translate|proofread)\b.{0,48}\b(?:this|following|provided|above)\b/is.test(message);
