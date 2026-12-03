@@ -624,6 +624,13 @@ type AgentDataFinding = {
    * the report shows which value is isolated and which is
    * corroborated by the other documents. */
   statements?: { value: string; file: string; location: string }[];
+  /** The constituent ratios of a group-sum finding, each with
+   * the program-sliced sentence it stands in when the value
+   * table recorded one (DR-G26). The renderer quotes them as
+   * Evidence bullets after the sum formulas, so the Evidence
+   * column alone proves every constituent ratio in its own
+   * words. Absent for every other finding kind. */
+  evidenceDetails?: { value: string; file: string; location: string; context?: string }[];
   /** Deterministic corroboration lines computed from the value
    * table at reconciliation (the ratio sum check). Finished
    * sentences in the report's language; the renderer prints
@@ -1196,7 +1203,119 @@ function groupAgentDataValues(
       group.flagsByValue.set(effective, existing ? new Set([...existing, ...flags]) : flags);
     }
   }
+  // DR-G26 (stage 3 rerun, 2026-12-03): the sum-derived aggregate
+  // scope. A table's total row is often recorded with no context
+  // sentence at all — the "合計" row label does not survive
+  // extraction — so the context markers above can never fire for
+  // it. What does survive is the arithmetic: the total is the
+  // exact sum of the member figures stated on the same page, in
+  // the same scope, under the same attribute. Such a value is an
+  // aggregate by construction, and it is flagged as one so the
+  // guard below can set it aside against its own members. The
+  // check is exact integer arithmetic over distinct entries (a
+  // member figure stated twice counts twice); ratios are out of
+  // scope here because their sums round (42.11% against a stated
+  // 42.12%), and a coincidental sum of unrelated figures is a
+  // missed finding, never a false one — the same failure mode
+  // the marker-based flag already has.
+  markAgentDataSumAggregates(values, structure, groups);
   return [...groups.values()];
+}
+
+/** The strict-integer reading of one effective value, or null
+ * when the value is not a plain integer (a ratio, a decimal, a
+ * unit-decorated figure). Share counts are integers; anything
+ * else is not a summand for the aggregate check. */
+function agentDataIntegerValue(effective: string): number | null {
+  const text = effective.replace(/,/g, '').trim();
+  if (!/^[+-]?\d+$/.test(text)) return null;
+  const num = Number(text);
+  return Number.isSafeInteger(num) ? num : null;
+}
+
+/** Whether `target` is the exact sum of a subset of at least two
+ * of `summands`. Bounded: full subset enumeration up to 10
+ * summands (2^10), sizes 2–4 beyond that — totals of more than
+ * four members in one table cell group are vanishingly rare,
+ * and the guard's failure mode on a miss is a missed finding. */
+function agentDataValueIsSumOfSubset(target: number, summands: readonly number[]): boolean {
+  if (summands.length < 2) return false;
+  if (summands.length <= 10) {
+    for (let mask = 0; mask < (1 << summands.length); mask += 1) {
+      let count = 0;
+      let sum = 0;
+      for (let index = 0; index < summands.length; index += 1) {
+        if ((mask >> index) & 1) { count += 1; sum += summands[index] ?? 0; }
+      }
+      if (count >= 2 && sum === target) return true;
+    }
+    return false;
+  }
+  for (let size = 2; size <= 4; size += 1) {
+    const pick = (start: number, chosen: number, sum: number): boolean => {
+      if (chosen === size) return sum === target;
+      for (let index = start; index < summands.length; index += 1) {
+        if (pick(index + 1, chosen + 1, sum + (summands[index] ?? 0))) return true;
+      }
+      return false;
+    };
+    if (pick(0, 0, 0)) return true;
+  }
+  return false;
+}
+
+function markAgentDataSumAggregates(
+  values: readonly AgentDataValue[],
+  structure: AgentDataStructure,
+  groups: Map<string, AgentDataValueGroup>,
+): void {
+  for (const entry of values) {
+    const { key, canonicalAttribute } = agentDataValueGroupKey(entry, structure);
+    if (canonicalAttribute !== '株数') continue;
+    const scope = agentDataValueEffectiveScope(entry);
+    if (!scope) continue;
+    const group = groups.get(key);
+    if (!group) continue;
+    const effective = effectiveAgentDataValue(entry, canonicalAttribute);
+    const target = agentDataIntegerValue(effective);
+    if (target === null) continue;
+    if (group.flagsByValue.get(effective)?.has('aggregate')) continue;
+    // One summand per (resolved entity, value): the extractor
+    // records the same holding under both 持股数量 and 株数
+    // spellings, so the same figure would otherwise count twice
+    // toward a sum.
+    const summands: number[] = [];
+    const seenSummands = new Set<string>();
+    for (const sibling of values) {
+      if (sibling === entry) continue;
+      const siblingKey = agentDataValueGroupKey(sibling, structure);
+      if (siblingKey.canonicalAttribute !== '株数') continue;
+      if (agentDataValueEffectiveScope(sibling) !== scope) continue;
+      if (sibling.file !== entry.file || sibling.location !== entry.location) continue;
+      // Eligibility turns on the RECORDED name, not the resolved
+      // one: the concert total is recorded under the discloser's
+      // full name while the discloser's own member holding is
+      // recorded under its short name — the two resolve to the
+      // same entity, yet the holding is a genuine summand of the
+      // total (the production p.11 shape; a resolved-entity
+      // exclusion drops exactly that member and the sum never
+      // forms). A sibling recorded under the SAME name as the
+      // candidate is the same statement, never a summand; the
+      // (resolved entity, value) dedup below keeps a holding
+      // recorded under both name spellings from counting twice.
+      if (sibling.entity === entry.entity) continue;
+      const siblingEffective = effectiveAgentDataValue(sibling, siblingKey.canonicalAttribute);
+      const siblingValue = agentDataIntegerValue(siblingEffective);
+      if (siblingValue === null) continue;
+      const summandKey = `${siblingKey.resolvedEntity}\u0001${siblingEffective}`;
+      if (seenSummands.has(summandKey)) continue;
+      seenSummands.add(summandKey);
+      summands.push(siblingValue);
+    }
+    if (!agentDataValueIsSumOfSubset(target, summands)) continue;
+    const existing = group.flagsByValue.get(effective);
+    group.flagsByValue.set(effective, existing ? new Set([...existing, 'aggregate']) : new Set(['aggregate' as const]));
+  }
 }
 
 /** The semantic comparability guard (stage 3, adjudication A):
@@ -1209,11 +1328,24 @@ function groupAgentDataValues(
  * post-transaction total of 32.12%). Returns the asymmetric
  * dimensions, or null when the group is comparable. Scoped to
  * ratio groups, per the adjudication; other attributes keep
- * the pre-stage-3 behavior exactly. */
+ * the pre-stage-3 behavior exactly. DR-G26 extends the scope
+ * by one dimension for share-count groups: a 株数 group is
+ * incomparable on the aggregate dimension alone — a total that
+ * is the exact sum of its members (DR-G26's sum-derived flag)
+ * against a member figure. Timing dimensions stay ratio-only:
+ * count groups are already split by recorded scope, and the
+ * aggregate dimension is the only asymmetry a count pair can
+ * carry that the scope split does not already resolve. */
 function agentDataGroupIncomparableDimensions(group: AgentDataValueGroup): AgentDataSemanticFlag[] | null {
-  if (group.canonicalAttribute !== '比率・持分' || group.byValue.size < 2) return null;
+  const dimensionsForAttribute: readonly AgentDataSemanticFlag[] =
+    group.canonicalAttribute === '比率・持分'
+      ? ['aggregate', 'pre', 'post']
+      : group.canonicalAttribute === '株数'
+        ? ['aggregate']
+        : [];
+  if (dimensionsForAttribute.length === 0 || group.byValue.size < 2) return null;
   const dimensions: AgentDataSemanticFlag[] = [];
-  for (const dimension of ['aggregate', 'pre', 'post'] as const) {
+  for (const dimension of dimensionsForAttribute) {
     let some = false;
     let all = true;
     for (const effective of group.byValue.keys()) {
@@ -2629,6 +2761,16 @@ function renderFindingPair(finding: AgentDataFinding, index: number, japanese: b
   lines.push(citation(finding.file, finding.location, finding.context ?? finding.evidence));
   if (finding.evidenceB) {
     lines.push(citation(finding.fileB ?? '', finding.locationB ?? '', finding.contextB ?? finding.evidenceB));
+  }
+  if (finding.evidenceDetails && finding.evidenceDetails.length > 0) {
+    // DR-G26 (Finding 6): the sum formula proves the total, not
+    // the ratios — each constituent ratio is quoted here in its
+    // own sentence, so the Evidence column alone proves all six.
+    // A detail with no sliced sentence falls back to its bare
+    // value, as the two formula bullets already do.
+    for (const detail of finding.evidenceDetails) {
+      lines.push(citation(detail.file, detail.location, detail.context ?? detail.value));
+    }
   }
   if (finding.statements && finding.statements.length > 2) {
     // The group's full distribution: which documents state
@@ -4430,6 +4572,7 @@ export function findingCorrectionLines(
   values: readonly AgentDataValue[],
   candidate: AgentDataValueMismatch,
   japanese: boolean,
+  structure?: AgentDataStructure,
 ): { suggestedCorrection?: string; difference?: string } {
   if (candidate.attribute !== '金額' || candidate.values.length < 2) return {};
   const amounts = candidate.values
@@ -4443,7 +4586,7 @@ export function findingCorrectionLines(
     ? `金額の差は ${formatAgentAmount(Math.abs(first.num - second.num))} 元です。`
     : `Difference between the stated amounts: ${formatAgentAmount(Math.abs(first.num - second.num))}.`;
   // Ground 1: the statement distribution.
-  const statements = candidateStatementList(values, candidate);
+  const statements = candidateStatementList(values, candidate, structure);
   const counts = new Map<string, number>();
   for (const statement of statements) counts.set(statement.value, (counts.get(statement.value) ?? 0) + 1);
   let majority: { raw: string; count: number } | null = null;
@@ -4586,14 +4729,18 @@ export type AgentRatioGroupSumAnomaly = {
   location: string;
   total: number;
   reference: { file: string; location: string; total: number };
-  members: { entity: string; value: string; location: string }[];
+  /** DR-G26: each member carries the program-sliced sentence
+   * its ratio stands in when the value table recorded one, so
+   * the finding's Evidence can quote every constituent ratio
+   * in its own words, not only the sum formula. */
+  members: { entity: string; value: string; location: string; context?: string }[];
   /** The reference side's own members (M&A-1, stage 3
    * re-rerun): the ratios the reference total is computed
    * from, in the same entity order as `members`. A computed
    * total without its constituents is not audit evidence — the
    * report must show both sides' original ratios, not only
    * the totals. */
-  referenceMembers: { entity: string; value: string; location: string }[];
+  referenceMembers: { entity: string; value: string; location: string; context?: string }[];
 };
 
 /**
@@ -4618,7 +4765,7 @@ export function computeAgentRatioGroupSumAnomalies(
   values: readonly AgentDataValue[],
   structure: AgentDataStructure,
 ): AgentRatioGroupSumAnomaly[] {
-  type Cell = { entity: string; raw: string; num: number };
+  type Cell = { entity: string; raw: string; num: number; context?: string };
   const pages = new Map<string, { file: string; location: string; cells: Map<string, Cell> }>();
   for (const entry of values) {
     const { canonicalAttribute } = canonicalAgentDataAttributeAndScope(entry.attribute);
@@ -4635,7 +4782,10 @@ export function computeAgentRatioGroupSumAnomalies(
       page = { file: entry.file, location: entry.location, cells: new Map() };
       pages.set(key, page);
     }
-    if (!page.cells.has(entity)) page.cells.set(entity, { entity, raw: entry.value, num });
+    // DR-G26: first-seen wins, as for the raw value — the
+    // program-sliced sentence the ratio stands in, so the
+    // finding can quote each constituent ratio's own sentence.
+    if (!page.cells.has(entity)) page.cells.set(entity, { entity, raw: entry.value, num, ...(entry.context ? { context: entry.context } : {}) });
   }
   const pageList = [...pages.values()];
   const referenceSets = new Map<string, string[]>();
@@ -4677,11 +4827,13 @@ export function computeAgentRatioGroupSumAnomalies(
           entity,
           value: entry.page.cells.get(entity)?.raw ?? '',
           location: entry.page.location,
+          ...(entry.page.cells.get(entity)?.context ? { context: entry.page.cells.get(entity)?.context } : {}),
         })),
         referenceMembers: reference.map((entity) => ({
           entity,
           value: referencePage?.cells.get(entity)?.raw ?? '',
           location: referencePage?.location ?? '',
+          ...(referencePage?.cells.get(entity)?.context ? { context: referencePage?.cells.get(entity)?.context } : {}),
         })),
       });
     }
@@ -4707,8 +4859,23 @@ export function computeAgentRatioGroupSumAnomalies(
 export function candidateStatementList(
   values: readonly AgentDataValue[],
   candidate: AgentDataValueMismatch,
+  structure?: AgentDataStructure,
 ): { value: string; file: string; location: string }[] {
   const sameEntity = (entity: string): boolean => {
+    if (structure) {
+      // DR-G26: the table's entity resolution (the short names
+      // filings use) is the same authority the grouping uses —
+      // a candidate whose entity is the full name must see the
+      // statements recorded under its short name, and vice
+      // versa. "物美集团" is a short name for "物美科技集团有限公司"
+      // but is not its substring, so the old containment check
+      // dropped the member statements and the renderer showed
+      // only the total's. The structure-less fallback keeps the
+      // previous behavior for callers with no structure.
+      const resolved = resolveAgentDataEntity(entity, structure);
+      const resolvedCandidate = resolveAgentDataEntity(candidate.entity, structure);
+      if (resolved && resolvedCandidate) return resolved === resolvedCandidate;
+    }
     if (entity === candidate.entity) return true;
     const a = entity.replace(/\s+/g, '');
     const b = candidate.entity.replace(/\s+/g, '');
@@ -4777,7 +4944,7 @@ export function attachFindingReportContext(
       if (!findingCoversCandidateGroup(finding, group)) continue;
       patch.attribute = candidate.attribute;
       patch.classification = 'confirmed';
-      const statements = candidateStatementList(bundle.values, candidate);
+      const statements = candidateStatementList(bundle.values, candidate, bundle.structure);
       if (statements.length > 2) patch.statements = statements;
       const corroboration = ratioSumCorroboration(
         bundle.values,
@@ -4787,7 +4954,7 @@ export function attachFindingReportContext(
         japanese,
       );
       if (corroboration.length > 0) patch.corroboration = corroboration;
-      const correction = findingCorrectionLines(bundle.values, candidate, japanese);
+      const correction = findingCorrectionLines(bundle.values, candidate, japanese, bundle.structure);
       if (correction.suggestedCorrection) patch.suggestedCorrection = correction.suggestedCorrection;
       if (correction.difference) patch.difference = correction.difference;
       break;
@@ -5575,10 +5742,14 @@ export function synthesizeDeterministicCandidatePickups(
     // value table by entity, file and value — never by value
     // alone, so another entity's sentence is never borrowed),
     // and the ratio sum check when the table supports it.
-    const statements = candidateStatementList(bundle.values, candidate);
+    const statements = candidateStatementList(bundle.values, candidate, bundle.structure);
     const contextFor = (entry: { file: string }, raw: string): string | undefined =>
       bundle.values.find(
-        (value) => value.entity === candidate.entity && value.file === entry.file && value.value === raw,
+        // DR-G26: the same resolution the grouping uses — a
+        // sentence recorded under the short name must be found
+        // for a candidate whose entity is the full name.
+        (value) => resolveAgentDataEntity(value.entity, bundle.structure) === resolveAgentDataEntity(candidate.entity, bundle.structure)
+          && value.file === entry.file && value.value === raw,
       )?.context;
     const contextA = contextFor(firstEntry, firstValue.raw);
     const contextB = contextFor(secondEntry, secondValue.raw);
@@ -5589,7 +5760,7 @@ export function synthesizeDeterministicCandidatePickups(
       secondEntry.file,
       japanese,
     );
-    const correction = findingCorrectionLines(bundle.values, candidate, japanese);
+    const correction = findingCorrectionLines(bundle.values, candidate, japanese, bundle.structure);
     const finding: AgentDataFinding = {
       claim: japanese
         ? `${candidate.entity}の${candidate.attribute}について、${firstValue.raw}と${secondValue.raw}という異なる値が示されています`
@@ -5654,6 +5825,18 @@ export function synthesizeDeterministicCandidatePickups(
       evidenceB: sumFormula(anomaly.referenceMembers, referenceText),
       fileB: anomaly.reference.file,
       locationB: anomaly.reference.location,
+      // DR-G26: every constituent ratio's own sentence, quoted
+      // as Evidence — the sum formula alone does not prove the
+      // ratios it sums. Deduplicated on (value, file, location,
+      // context): a ratio stated identically on both pages is
+      // quoted once, with its own page's sentence.
+      evidenceDetails: [...anomaly.members.map((member) => ({
+        value: member.value, file: anomaly.file, location: member.location,
+        ...(member.context ? { context: member.context } : {}),
+      })), ...anomaly.referenceMembers.map((member) => ({
+        value: member.value, file: anomaly.reference.file, location: member.location,
+        ...(member.context ? { context: member.context } : {}),
+      }))].filter((detail, index, list) => list.findIndex((other) => other.value === detail.value && other.file === detail.file && other.location === detail.location && other.context === detail.context) === index),
       severity: 'high',
       attribute: '比率・持分',
       statements: [

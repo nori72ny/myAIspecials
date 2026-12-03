@@ -19,6 +19,7 @@ import {
   canonicalAgentDataAttribute,
   canonicalAgentDataFundingKey,
   buildComparisonCoverageRecord,
+  candidateStatementList,
   computeAgentDataComparabilityExclusions,
   computeAgentDataValueMismatches,
   computeAgentNarrativeCrossCheck,
@@ -4916,6 +4917,122 @@ describe('stage 3 (2026-12-02): semantic guard, group sums, correction candidate
     expect(lines.suggestedCorrection).toContain('146,660,332.00');
     expect(lines.suggestedCorrection).toContain('recomputation');
     expect(lines.suggestedCorrection).toContain('11,281,564.00 shares × 13.00 per share = 146,660,332.00');
+  });
+});
+
+describe('stage 3 rerun (2026-12-03, DR-G26): sum-derived aggregate, statement resolution, group-sum evidence', () => {
+  const value = (entry: Partial<AgentDataValue> & Pick<AgentDataValue, 'entity' | 'attribute' | 'value' | 'file' | 'location'>): AgentDataValue => entry;
+  // The production seller p.11 table shape: three member holdings
+  // and a 合計 row recorded under the discloser (full name), with
+  // no sentence context on the total row. The short name is a
+  // definition, not a substring of the full name.
+  const structure = {
+    agreements: [],
+    definitions: [{ short: '物美集团', full: '物美科技集团有限公司', file: 'seller_report.txt', location: 'Page 1' }],
+  };
+  const p11 = (totalPre: string, totalPost: string): AgentDataValue[] => [
+    value({ entity: '物美集团', attribute: '株数', value: '81,570,343', file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易前', context: '物美集团持有81,570,343股。' }),
+    value({ entity: '物美津投', attribute: '株数', value: '8,922,900', file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易前' }),
+    value({ entity: '北京绿农', attribute: '株数', value: '4,545,951', file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易前' }),
+    value({ entity: '物美科技集团有限公司', attribute: '株数', value: totalPre, file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易前' }),
+    value({ entity: '物美集团', attribute: '株数', value: '59,007,215', file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易后', context: '物美集团持有59,007,215股。' }),
+    value({ entity: '物美津投', attribute: '株数', value: '8,922,900', file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易后' }),
+    value({ entity: '北京绿农', attribute: '株数', value: '4,545,951', file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易后' }),
+    value({ entity: '物美科技集团有限公司', attribute: '株数', value: totalPost, file: 'seller_report.txt', location: 'Page 11', basis: '上市公司总股本', scope: '交易后' }),
+  ];
+
+  it('A: a total that is the exact sum of its members is set aside as aggregate, never a finding', () => {
+    const values = p11('95,039,194', '72,476,066');
+    expect(computeAgentDataValueMismatches(values, structure)).toEqual([]);
+    const exclusions = computeAgentDataComparabilityExclusions(values, structure);
+    expect(exclusions).toHaveLength(2);
+    expect(exclusions.map((exclusion) => exclusion.dimensions)).toEqual([['aggregate'], ['aggregate']]);
+    expect(exclusions.map((exclusion) => exclusion.entity)).toEqual(['物美科技集团有限公司', '物美科技集团有限公司']);
+  });
+
+  it('A: the sum check is exact — one share off and the pair is a finding again', () => {
+    const values = p11('95,039,195', '72,476,066');
+    const mismatches = computeAgentDataValueMismatches(values, structure);
+    expect(mismatches).toHaveLength(1);
+    expect(mismatches[0]?.values.map((entry) => entry.value).sort()).toEqual(['81,570,343', '95,039,195']);
+    const exclusions = computeAgentDataComparabilityExclusions(values, structure);
+    expect(exclusions).toHaveLength(1);
+    expect(exclusions[0]?.dimensions).toEqual(['aggregate']);
+  });
+
+  it('A: the same figure recorded under two spellings of the attribute counts once toward a sum', () => {
+    // Member X holds 10, recorded under both 株数 and 数量; Y
+    // holds 5; the total is 20. Without per-(entity, value)
+    // dedup the total would read as 10 + 10 and be set aside —
+    // hiding a real inconsistency (the true total is 15).
+    const values = [
+      value({ entity: '甲社', attribute: '株数', value: '10', file: 'a.txt', location: 'Page 1', scope: '交易前' }),
+      value({ entity: '甲社', attribute: '数量', value: '10', file: 'a.txt', location: 'Page 1', scope: '交易前' }),
+      value({ entity: '乙社', attribute: '株数', value: '5', file: 'a.txt', location: 'Page 1', scope: '交易前' }),
+      value({ entity: '丙社', attribute: '株数', value: '20', file: 'a.txt', location: 'Page 1', scope: '交易前' }),
+    ];
+    expect(computeAgentDataValueMismatches(values, structure)).toHaveLength(0);
+    // The 20 is not a sum of distinct members, so no aggregate
+    // exclusion — but no candidate either: 20 sits under 丙社,
+    // a different entity from 甲社 and 乙社.
+    expect(computeAgentDataComparabilityExclusions(values, structure)).toEqual([]);
+  });
+
+  it('B: the statement list resolves short names through the structure — the member statements return', () => {
+    const values = p11('95,039,194', '72,476,066');
+    const candidate = {
+      entity: '物美科技集团有限公司',
+      attribute: '株数',
+      values: [
+        { value: '81,570,343', normalizedValue: '81570343', file: 'seller_report.txt', location: 'Page 11' },
+        { value: '95,039,194', normalizedValue: '95039194', file: 'seller_report.txt', location: 'Page 11' },
+      ],
+    };
+    const withStructure = candidateStatementList(values, candidate, structure);
+    expect(withStructure.map((entry) => entry.value).sort()).toEqual(['59,007,215', '72,476,066', '81,570,343', '95,039,194']);
+    // Without the structure the old containment check drops the
+    // short-name member statements and only the totals return.
+    const withoutStructure = candidateStatementList(values, candidate);
+    expect(withoutStructure.map((entry) => entry.value).sort()).toEqual(['72,476,066', '95,039,194']);
+  });
+
+  it('C: the group-sum anomaly carries each constituent ratio sentence, and the finding quotes all six', () => {
+    const values = [
+      value({ entity: '聚源盛业', attribute: '比率・持分', value: '45%', file: 'announcement.txt', location: 'Page 4', context: '聚源盛业投资（宁波）有限公司持有45%合伙份额；' }),
+      value({ entity: '芯空间', attribute: '比率・持分', value: '33.33333%', file: 'announcement.txt', location: 'Page 4', context: '芯空间持有33.33333%合伙份额；' }),
+      value({ entity: '芯齐', attribute: '比率・持分', value: '26.66667%', file: 'announcement.txt', location: 'Page 4', context: '芯齐持有26.66667%合伙份额；' }),
+      value({ entity: '聚源盛业', attribute: '比率・持分', value: '40%', file: 'buyer1_report.txt', location: 'Page 5', context: '聚源盛业投资（宁波）有限公司持有40%合伙份额；' }),
+      value({ entity: '芯空间', attribute: '比率・持分', value: '33.33333%', file: 'buyer1_report.txt', location: 'Page 5', context: '芯空间持有33.33333%合伙份额；' }),
+      value({ entity: '芯齐', attribute: '比率・持分', value: '26.66667%', file: 'buyer1_report.txt', location: 'Page 5', context: '芯齐持有26.66667%合伙份额；' }),
+    ];
+    const anomalies = computeAgentRatioGroupSumAnomalies(values, { agreements: [], definitions: [] });
+    expect(anomalies).toHaveLength(1);
+    expect(anomalies[0]?.members.map((member) => member.context)).toEqual([
+      '聚源盛业投资（宁波）有限公司持有45%合伙份额；',
+      '芯空间持有33.33333%合伙份额；',
+      '芯齐持有26.66667%合伙份额；',
+    ]);
+    expect(anomalies[0]?.referenceMembers.map((member) => member.context)).toEqual([
+      '聚源盛业投资（宁波）有限公司持有40%合伙份额；',
+      '芯空间持有33.33333%合伙份额；',
+      '芯齐持有26.66667%合伙份额；',
+    ]);
+    const empty = parseReconciliationOutput(JSON.stringify({ findings: [], dropped: [] }), 0, 1);
+    expect(empty.ok).toBe(true);
+    if (!empty.ok) return;
+    const bundle = { values, structure: { agreements: [], definitions: [] }, candidates: [] as never[] };
+    const pickup = synthesizeDeterministicCandidatePickups(empty, applyAgentDataPairGate(empty, bundle), bundle, false);
+    expect(pickup.pickedUpCount).toBe(1);
+    const finding = pickup.findings[0];
+    expect(finding?.evidenceDetails).toHaveLength(6);
+    expect(finding?.evidenceDetails?.map((detail) => detail.context)).toEqual([
+      '聚源盛业投资（宁波）有限公司持有45%合伙份额；',
+      '芯空间持有33.33333%合伙份额；',
+      '芯齐持有26.66667%合伙份额；',
+      '聚源盛业投资（宁波）有限公司持有40%合伙份额；',
+      '芯空间持有33.33333%合伙份额；',
+      '芯齐持有26.66667%合伙份额；',
+    ]);
   });
 });
 
