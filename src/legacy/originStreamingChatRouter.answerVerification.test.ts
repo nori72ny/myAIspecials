@@ -3,6 +3,7 @@ import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORIGIN_FREE_MODEL_CATALOG } from "../lib/orchestration/OriginFreeModelCatalog";
 import type { OriginAnswerVerificationResult } from "./originAnswerVerification";
+import type { OriginResearchExecutor } from "./originChatRouter";
 import { createOriginStreamingChatRouter } from "./originStreamingChatRouter";
 import type { OriginProviderExecutionResult } from "./originProviderClient";
 import type { OriginProviderStreamExecutor } from "./originProviderStreamClient";
@@ -86,6 +87,7 @@ function appWith(options: {
   verify?: VerifyStub;
   readDailyNeuronsUsed?: () => Promise<number | null>;
   now?: () => number;
+  research?: OriginResearchExecutor;
 }) {
   const app = express();
   app.use(express.json());
@@ -94,6 +96,7 @@ function appWith(options: {
     streamExecute: options.streamExecute,
     catalogNow,
     createRequestId: () => "origin-stream-answer-verification-test",
+    ...(options.research ? { research: options.research } : {}),
     ...(options.now ? { now: options.now } : {}),
     ...(options.verify
       ? {
@@ -309,6 +312,15 @@ describe("answer verification shadow wiring — streaming path (V-PR-3)", () => 
       streamExecute: streamOf(["衆議院は465名、参議院は245名です。"], cloudflareServed("衆議院は465名、参議院は245名です。")),
       env: { ...SHADOW_ENV, ORIGIN_PUBLICATION_GATE_MODE: "enforce" },
       verify,
+      // DR-T05: the §49 gate-hold research retry runs before the
+      // hold is delivered; pin it to a deterministic no-sources
+      // result so the hold — and the no-verification expectation —
+      // does not depend on the default executor's live searches.
+      research: (async () => ({
+        ok: false,
+        sources: [],
+        failure: { stage: "web-search", code: "NO_RESULTS" },
+      })) as unknown as OriginResearchExecutor,
     }))
       .post("/api/chat")
       .set("Accept", "text/event-stream")

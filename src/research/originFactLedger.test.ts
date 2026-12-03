@@ -16,7 +16,14 @@ function source(
   return { authorityTier: "general", ...partial };
 }
 
-describe("originFactLedger L0", () => {
+// Fact-record sourceIds are "src-<index>:<domain>"; compare the
+// domain part exactly instead of substring matching.
+function sourceDomain(sourceId: string): string {
+  const separator = sourceId.indexOf(":");
+  return separator >= 0 ? sourceId.slice(separator + 1) : sourceId;
+}
+
+describe("originFactLedger", () => {
   it("F-15 replay: the official release headline value is a headline record", () => {
     // Production shape (§58): the official ESRI release states the
     // published quarter-on-quarter change in its lead sentence, and
@@ -40,27 +47,43 @@ describe("originFactLedger L0", () => {
           "11月16日公表予定の7〜9月期の実質GDP（1次速報）は前期比+0.3%となる見込みです。",
       }),
     ];
-    const candidates = extractRecoveryValues(
-      sources,
-      "2026年7〜9月期の実質GDP（1次速報）の前期比は何%ですか",
+    // The ledger's extraction includes forecast statements; the
+    // vote's does not (the §58 fix in the status classifier).
+    const candidates = extractRecoveryValues(sources, "2026年7〜9月期の実質GDP（1次速報）の前期比は何%ですか", {
+      includeForecast: true,
+    });
+    const vote = voteRecoveryValues(
+      extractRecoveryValues(sources, "2026年7〜9月期の実質GDP（1次速報）の前期比は何%ですか"),
     );
-    const vote = voteRecoveryValues(candidates);
     const records = buildOriginFactRecords(candidates, vote);
     const summary = summarizeOriginFactRecords(records);
-    // L0's pass condition: the official release's headline value
-    // is taken with role "headline". (The extraction normalizes
-    // "▲0.0%" to "0"; the display form keeps the sign.)
+    // L1's pass condition: the official release's headline value
+    // is published + headline, and the forecast +0.3% is a
+    // forecast. (The extraction normalizes "▲0.0%" to "0"; the
+    // display form keeps the sign.)
     const headline = records.find((record) => record.value === "0");
     expect(headline).toBeDefined();
     expect(headline?.role).toBe("headline");
+    expect(headline?.informationStatus).toBe("published");
     expect(headline?.kind).toBe("scalar");
     expect(headline?.sourceId).toContain("esri.cao.go.jp");
-    // L0 does not filter the forecast: the +0.3% is recorded too
-    // (informationStatus "unknown"); classifying it is L1's work.
-    expect(records.some((record) => record.value === "0.3")).toBe(true);
-    expect(records.every((record) => record.informationStatus === "unknown")).toBe(true);
+    const forecast = records.find(
+      (record) => record.value === "0.3" && sourceDomain(record.sourceId) === "nikkei.com",
+    );
+    expect(forecast).toBeDefined();
+    expect(forecast?.informationStatus).toBe("forecast");
+    // The inventory contribution is a component of the release,
+    // stated in a published sentence — not the headline, and not
+    // a forecast.
+    const component = records.find(
+      (record) => record.value === "0.3" && sourceDomain(record.sourceId) === "esri.cao.go.jp",
+    );
+    expect(component).toBeDefined();
+    expect(component?.role).toBe("component");
+    expect(component?.informationStatus).toBe("published");
     expect(records.every((record) => record.timeAttribute === "unknown")).toBe(true);
     expect(summary.recordCount).toBe(records.length);
+    expect(summary.byStatus.forecast).toBeGreaterThan(0);
     expect(summary.headlineRecordCount).toBeGreaterThan(0);
     expect(summary.sourcesWithHeadline).toBeGreaterThan(0);
   });
@@ -91,19 +114,30 @@ describe("originFactLedger L0", () => {
     const vote = voteRecoveryValues(candidates);
     const records = buildOriginFactRecords(candidates, vote);
     const summary = summarizeOriginFactRecords(records);
+    // L1's pass condition: the decision statement's 1.25% is
+    // published, carries the decision meaning, and is its
+    // source's headline — distinguished from the background 1.0%
+    // in the same article. (The extraction normalizes "1.0%"
+    // to "1".)
     const decision = records.find((record) => record.value === "1.25");
     expect(decision).toBeDefined();
     expect(decision?.role).toBe("headline");
+    expect(decision?.informationStatus).toBe("published");
+    expect(decision?.meaning).toBe("decision");
     expect(decision?.sourceId).toContain("asahi.com");
-    // The background 1.0% is a separate record. (The extraction
-    // normalizes "1.0%" to "1".) Whether it is a headline record
-    // for its source is not decided here: separating the decision
-    // value from the background value in the same article is L1's
-    // pass condition (the meaning of the statement), not L0's.
-    const background = records.filter((record) => record.value === "1");
-    expect(background.length).toBeGreaterThan(0);
+    expect(decision?.sourceRole).toBe("major-report");
+    const background = records.find(
+      (record) => record.value === "1" && sourceDomain(record.sourceId) === "asahi.com",
+    );
+    expect(background).toBeDefined();
+    expect(background?.meaning).toBe("background");
+    expect(background?.role).toBe("component");
+    // The minutes PDF is an archive source (§54's role).
+    expect(records.some((record) => record.sourceRole === "minutes-archive")).toBe(true);
     expect(summary.recordCount).toBe(records.length);
     expect(summary.byKind.scalar).toBeGreaterThan(0);
+    expect(summary.byMeaning.decision).toBeGreaterThan(0);
+    expect(summary.byMeaning.background).toBeGreaterThan(0);
   });
 
   it("PV-1 replay: the earnings numbers are recorded (coverage is measured, not assumed)", () => {

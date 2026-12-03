@@ -11,6 +11,7 @@ import {
   buildOriginFactRecords,
   summarizeOriginFactRecords,
   type OriginFactLedgerObservation,
+  type OriginFactRecord,
 } from "./originFactLedger.js";
 import { ORIGIN_OFFICIAL_SOURCE_TOPICS } from "../search/originOfficialSourceRouting.js";
 import {
@@ -234,6 +235,86 @@ function hasOfficialTierOrDomain(candidate: RecoveryCandidateValue): boolean {
   return candidate.authorityTier === "official" || isOfficialRoutingDomain(candidate.domain);
 }
 
+/** The domain a fact record's sourceId ("src-<index>:<domain>") names. */
+function domainOfFactRecord(record: OriginFactRecord): string {
+  return record.sourceId.slice(record.sourceId.indexOf(":") + 1);
+}
+
+/** §4's official-domain judgment, read off a fact record (L2). */
+function recordHasOfficialDomain(record: OriginFactRecord): boolean {
+  return record.authorityTier === "official" || isOfficialRoutingDomain(domainOfFactRecord(record));
+}
+
+/**
+ * Fact-ledger L2: does the group carry an official source's
+ * HEADLINE fact? This replaces the §4 guard's looser backing
+ * test (any non-title candidate on an official domain), under
+ * which a value that merely OCCURRED in an official document —
+ * a component, a scale mark — backed its group (§58: the GDP
+ * release's inventory contribution "backed" the forecast's
+ * +0.3%). A headline record is the official source stating the
+ * value as its figure.
+ */
+function groupHasOfficialHeadlineRecord(
+  records: readonly OriginFactRecord[],
+  key: string,
+): boolean {
+  return records.some(
+    (record) =>
+      groupKey(record.value, record.unit) === key &&
+      record.role === "headline" &&
+      recordHasOfficialDomain(record),
+  );
+}
+
+/**
+ * Fact-ledger L2, the official-headline licence: when the vote
+ * settles nothing, a pool holding exactly ONE official headline
+ * statement (one source, one statement) of a published value
+ * still has a primary source for the figure — agreement across
+ * outlets is not the only form of support, and an official
+ * release stating its figure in its lead is one (§63's
+ * principle). The licence settles that statement's group; when
+ * the statement carries several values (a release's lead states
+ * the quarterly and the annualized rate together), the first
+ * stated value's group wins. The statement must not belong to a
+ * superseded edition.
+ */
+function officialHeadlineLicenceKey(
+  records: readonly OriginFactRecord[],
+  ledgerCandidates: readonly RecoveryCandidateValue[],
+): string | undefined {
+  const qualifying = records.filter(
+    (record) =>
+      record.role === "headline" &&
+      record.informationStatus === "published" &&
+      recordHasOfficialDomain(record),
+  );
+  if (qualifying.length === 0) return undefined;
+  const statements = new Set(qualifying.map((record) => record.statementId));
+  if (statements.size !== 1) return undefined;
+  const first = qualifying[0];
+  if (!first) return undefined;
+  const key = groupKey(first.value, first.unit);
+  const poolNewestEditionSortKey = ledgerCandidates.reduce<number | undefined>(
+    (max, candidate) =>
+      candidate.editionSortKey !== undefined &&
+      (max === undefined || candidate.editionSortKey > max)
+        ? candidate.editionSortKey
+        : max,
+    undefined,
+  );
+  const editionOk = ledgerCandidates.some(
+    (candidate) =>
+      groupKey(candidate.normalizedValue, candidate.unit) === key &&
+      candidate.inLeadSentence &&
+      (candidate.editionSortKey === undefined ||
+        poolNewestEditionSortKey === undefined ||
+        candidate.editionSortKey >= poolNewestEditionSortKey),
+  );
+  return editionOk ? key : undefined;
+}
+
 /** The fresh_general ceiling: a confirmed value older than this is not stated as current. */
 export const RECOVERY_TEMPLATE_MAX_VALUE_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 /** Small tolerance for publication timestamps marginally ahead of the clock. */
@@ -274,7 +355,15 @@ export interface RecoveryTemplateFallbackResult {
     | "value-stale";
   voteStatus?: "confirmed" | "contested" | "single" | "none";
   /** How the winning value was settled when the template fired. */
-  resolution?: "vote" | "freshness-arbitration";
+  resolution?: "vote" | "freshness-arbitration" | "official-headline";
+  /**
+   * Fact-ledger L2: the display values the ledger marks
+   * contested (stated, but not the settled value), carried for
+   * the answer side. The presented text does not use them yet —
+   * surfacing the disagreement in the answer is L4's staged
+   * fallback.
+   */
+  contestedValues?: readonly string[];
   /** The templated answer body (present only when fired). */
   text?: string;
   /** Display form of the stated value, unit included where the type has one. */
@@ -554,13 +643,24 @@ export function tryRecoveryTemplateFallback(
   const nowMs = input.nowMs ?? Date.now();
   const language = input.language ?? "ja";
 
-  const candidates = extractRecoveryValues(sources, input.question);
+  // Fact-ledger L2: the arbitration reads the ledger. The
+  // ledger's extraction is forecast-inclusive (a forecast
+  // statement is recorded as a forecast record instead of
+  // vanishing), and the vote is taken over the ledger's
+  // statements of the figure itself: a forecast statement and a
+  // component value (a part of a larger figure) do not vote —
+  // their agreement manufactured round 9's F-15 confirmation
+  // (an inventory contribution plus a forecast, out-polling the
+  // release's headline). The records are built from the same
+  // extraction and the vote, and the observation rides on the
+  // base so every return below carries it.
+  const ledgerCandidates = extractRecoveryValues(sources, input.question, { includeForecast: true });
+  const candidates = ledgerCandidates.filter(
+    (candidate) => candidate.statementStatus !== "forecast" && !candidate.isComponentValue,
+  );
   const vote = voteRecoveryValues(candidates);
-  // Fact-ledger L0 (shadow): the records are built from this
-  // attempt's own candidates and vote, and the observation rides
-  // on the base so every return below carries it. The answer path
-  // does not read it.
-  base.factLedger = summarizeOriginFactRecords(buildOriginFactRecords(candidates, vote));
+  const records = buildOriginFactRecords(ledgerCandidates, vote);
+  base.factLedger = summarizeOriginFactRecords(records);
   if (!vote) return { ...base, reason: "no-candidates", voteStatus: "none" };
 
   const stats = groupStatsOf(candidates);
@@ -650,10 +750,24 @@ export function tryRecoveryTemplateFallback(
       resolution = "freshness-arbitration";
     }
   } else {
-    return { ...base, reason: "not-confirmed", voteStatus: vote.status };
+    // No winner from the vote: the official-headline licence
+    // (L2) may still settle the pool before declining.
+    const licensedKey = officialHeadlineLicenceKey(records, ledgerCandidates);
+    if (licensedKey) {
+      winnerKey = licensedKey;
+      resolution = "official-headline";
+    } else {
+      return { ...base, reason: "not-confirmed", voteStatus: vote.status };
+    }
   }
   if (!winnerKey || !resolution) {
-    return { ...base, reason: "contested-without-freshness-winner", voteStatus: vote.status };
+    const licensedKey = officialHeadlineLicenceKey(records, ledgerCandidates);
+    if (licensedKey) {
+      winnerKey = licensedKey;
+      resolution = "official-headline";
+    } else {
+      return { ...base, reason: "contested-without-freshness-winner", voteStatus: vote.status };
+    }
   }
 
   const winnerStats = stats.get(winnerKey);
@@ -664,14 +778,20 @@ export function tryRecoveryTemplateFallback(
     return { ...base, reason: "not-confirmed", voteStatus: vote.status };
   }
 
-  // §4 official-support guard: for the statistical scalar types,
-  // a confirmed (or freshness-arbitrated) winner backed only by
-  // unofficial sources must not be stated directly — round 6's
-  // F-03/F-15 fatals were exactly this shape. The vote's outcome
-  // is untouched; only the template's licence to state it is.
+  // §4 official-support guard, in its fact-ledger L2 form: for
+  // the statistical scalar types, a confirmed (or arbitrated, or
+  // licensed) winner must be backed by an official source's
+  // HEADLINE fact — the official source stating the value as its
+  // figure. The earlier form (any non-title candidate on an
+  // official domain) let a value that merely occurred in an
+  // official document — a component, a scale mark — back its
+  // group (§58). Round 6's F-03/F-15 fatals were winners backed
+  // only by unofficial sources; this form is stricter in kind,
+  // not just in degree. The vote's outcome is untouched; only
+  // the template's licence to state it is.
   if (
     RECOVERY_TEMPLATE_OFFICIAL_SUPPORT_TYPES.has(type) &&
-    !winnerStats.officialSupport
+    !groupHasOfficialHeadlineRecord(records, winnerKey)
   ) {
     return { ...base, reason: "no-official-support", voteStatus: vote.status };
   }
@@ -773,12 +893,25 @@ export function tryRecoveryTemplateFallback(
     confirmingSources,
   });
 
+  const contestedValues = [
+    ...new Set(
+      records
+        .filter(
+          (record) =>
+            record.verification === "contested" &&
+            groupKey(record.value, record.unit) !== winnerKey,
+        )
+        .map((record) => record.displayValue),
+    ),
+  ];
   return {
     fired: true,
     mode,
     type,
     voteStatus: vote.status,
     resolution,
+    ...(base.factLedger ? { factLedger: base.factLedger } : {}),
+    ...(contestedValues.length > 0 ? { contestedValues } : {}),
     text,
     value: winnerGroup.displayValue,
     normalizedValue: winnerGroup.normalizedValue,

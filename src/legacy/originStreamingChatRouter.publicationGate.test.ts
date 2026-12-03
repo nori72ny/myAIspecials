@@ -2,6 +2,7 @@ import express from "express";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORIGIN_FREE_MODEL_CATALOG } from "../lib/orchestration/OriginFreeModelCatalog";
+import type { OriginResearchExecutor } from "./originChatRouter";
 import { createOriginStreamingChatRouter } from "./originStreamingChatRouter";
 import { type OriginProviderExecutionResult } from "./originProviderClient";
 import type { OriginProviderStreamExecutor } from "./originProviderStreamClient";
@@ -108,6 +109,19 @@ const STALE_CAPACITY_QUESTION = "国会の衆議院と参議院の議員定数�
 const CALCULATION_QUESTION = "税抜12,800円の商品を3個買うと、消費税10%込みでいくらになりますか？";
 const CALCULATION_ANSWER = "税込みで42,240円です。";
 
+// DR-T05: a gate hold now runs the §49 research retry before the
+// hold text is delivered. These tests assert the gate's own
+// behavior, so the retry's research is pinned to a deterministic
+// no-sources result — the router's default executor performs live
+// keyless searches, whose outcome (and source count) varies by
+// environment and made this file fail intermittently in CI. The
+// retry's adoption behavior is covered by the gateHoldRetry tests.
+const noSourcesResearch = (async () => ({
+  ok: false,
+  sources: [],
+  failure: { stage: "web-search", code: "NO_RESULTS" },
+})) as unknown as OriginResearchExecutor;
+
 function appWithEnv(streamExecute: OriginProviderStreamExecutor, env: NodeJS.ProcessEnv) {
   const app = express();
   app.use(express.json());
@@ -116,6 +130,7 @@ function appWithEnv(streamExecute: OriginProviderStreamExecutor, env: NodeJS.Pro
     streamExecute,
     catalogNow,
     createRequestId: () => "origin-stream-publication-gate-test",
+    research: noSourcesResearch,
   }));
   app.post("/api/chat", (_req, res) => res.status(418).json({ delegated: true }));
   return app;

@@ -11,13 +11,14 @@
  * vote arbitration through the ledger; L3: claim-to-fact
  * correspondence; L4: deterministic completion; L5: name facts).
  *
- * L0's deliberate limits, recorded so a later reader does not
- * mistake them for the design's end state:
- * - informationStatus is "unknown" for every record. The
- *   extraction already excludes forecast-only sentences, but the
- *   §58 hole (a forecast phrased with a fact marker, "公表予定の…
- *   となる見込み") still arrives as a candidate; classifying it
- *   is L1's work.
+ * L1 (2026-12-03) populated the statement attributes from the
+ * extraction: informationStatus (forecast / published / unknown,
+ * with the §58 scheduled-publication fix in the classifier),
+ * the statement's meaning (decision / background), the source's
+ * material role (§54), the lead-sentence role rule, and the
+ * packet sentence index in statementId.
+ *
+ * The remaining deliberate limits:
  * - timeAttribute is "unknown" for every record. The T1–T5
  *   classification is slice (b); the field exists from L0 so the
  *   shape does not change when it lands.
@@ -26,9 +27,6 @@
  *   single-domain winner is "unverified", a losing group's value
  *   is "contested"). That is agreement, not independent
  *   correspondence checking — L3 replaces it.
- * - statementId identifies the statement occurrence by a hash of
- *   its value and source, because the extraction does not carry
- *   the packet sentence index. L1 will carry the index.
  */
 import type {
   RecoveryAnswerType,
@@ -53,6 +51,10 @@ export type OriginFactKind = "scalar" | "entity-name" | "date" | "statement";
 
 export type OriginFactVerification = "supported" | "contested" | "unverified";
 
+export type OriginFactStatementMeaning = "decision" | "background" | "unknown";
+
+export type OriginFactSourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "unknown";
+
 export interface OriginFactRecord {
   factId: string;
   kind: OriginFactKind;
@@ -66,6 +68,12 @@ export interface OriginFactRecord {
   informationStatus: OriginFactInformationStatus;
   timeAttribute: OriginFactTimeAttribute;
   role: OriginFactRole;
+  /** What the statement does with the value (L1). */
+  meaning: OriginFactStatementMeaning;
+  /** The source's material role (§54, L1). */
+  sourceRole: OriginFactSourceRole;
+  /** The source's authority tier (L2: the arbitration reads it). */
+  authorityTier: RecoveryCandidateValue["authorityTier"];
   sourceId: string;
   statementId: string;
   verification: OriginFactVerification;
@@ -77,6 +85,7 @@ export interface OriginFactLedgerObservation {
   byRole: Readonly<Record<string, number>>;
   byVerification: Readonly<Record<string, number>>;
   byStatus: Readonly<Record<string, number>>;
+  byMeaning: Readonly<Record<string, number>>;
   /** Records carrying role "headline". */
   headlineRecordCount: number;
   /** Distinct sources that carry at least one headline record. */
@@ -118,11 +127,11 @@ function groupKeyOfValue(normalizedValue: string, unit: string | undefined): str
  * the vote's groups. Pure and deterministic: the same candidates
  * and vote always build the same records.
  *
- * Role rule (L0): a title-only occurrence is a "reference" (the
+ * Role rule (L1): a title-only occurrence is a "reference" (the
  * value is named in the title, not stated as the page's finding);
- * otherwise the highest packet-scored candidate of each source is
- * that source's "headline" (its lead statement); every other
- * candidate of the source is a "component".
+ * a value stated as a component of a larger figure is a
+ * "component"; a value in the source's lead excerpt sentence is
+ * that source's "headline"; every other value is a "component".
  */
 export function buildOriginFactRecords(
   candidates: readonly RecoveryCandidateValue[],
@@ -144,13 +153,6 @@ export function buildOriginFactRecords(
       !candidate.inTitleOnly ||
       !excerptKeys.has(`${candidate.sourceIndex}\u0000${groupKeyOfValue(candidate.normalizedValue, candidate.unit)}`),
   );
-  const maxScoreBySource = new Map<number, number>();
-  for (const candidate of deduped) {
-    const current = maxScoreBySource.get(candidate.sourceIndex);
-    if (current === undefined || candidate.packetScore > current) {
-      maxScoreBySource.set(candidate.sourceIndex, candidate.packetScore);
-    }
-  }
   return deduped.map((candidate) => {
     const key = groupKeyOfValue(candidate.normalizedValue, candidate.unit);
     const isWinner = winningKey !== null && key === winningKey;
@@ -161,9 +163,11 @@ export function buildOriginFactRecords(
         : "unverified";
     const role: OriginFactRole = candidate.inTitleOnly
       ? "reference"
-      : candidate.packetScore >= (maxScoreBySource.get(candidate.sourceIndex) ?? 0)
-        ? "headline"
-        : "component";
+      : candidate.isComponentValue
+        ? "component"
+        : candidate.inLeadSentence
+          ? "headline"
+          : "component";
     return {
       factId: `fact-${candidate.sourceIndex}-${shortHash(`${candidate.normalizedValue}\u0000${candidate.unit ?? ""}`)}`,
       kind: factKindOf(candidate.type),
@@ -173,12 +177,18 @@ export function buildOriginFactRecords(
       ...(candidate.editionLabel ?? candidate.statedDate
         ? { period: candidate.editionLabel ?? candidate.statedDate }
         : {}),
-      // L0: status and time attribute are not classified yet.
-      informationStatus: "unknown",
+      informationStatus: candidate.statementStatus ?? "unknown",
+      // Slice (b) classifies the time attribute; the field is
+      // present from L0 so the shape does not change when it lands.
       timeAttribute: "unknown",
       role,
+      meaning: candidate.statementMeaning ?? "unknown",
+      sourceRole: candidate.sourceRole ?? "unknown",
+      authorityTier: candidate.authorityTier,
       sourceId: `src-${candidate.sourceIndex}:${candidate.domain}`,
-      statementId: `stmt-${candidate.sourceIndex}-${shortHash(candidate.displayValue)}`,
+      statementId: candidate.packetSentenceIndex !== undefined
+        ? `stmt-${candidate.sourceIndex}-${candidate.packetSentenceIndex}`
+        : `stmt-${candidate.sourceIndex}-${shortHash(candidate.displayValue)}`,
       verification,
     };
   });
@@ -204,6 +214,7 @@ export function summarizeOriginFactRecords(
     byRole: tally(records, (record) => record.role),
     byVerification: tally(records, (record) => record.verification),
     byStatus: tally(records, (record) => record.informationStatus),
+    byMeaning: tally(records, (record) => record.meaning),
     headlineRecordCount: headlineRecords.length,
     sourcesWithHeadline: new Set(headlineRecords.map((record) => record.sourceId)).size,
   };
