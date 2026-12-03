@@ -1119,6 +1119,21 @@ export interface WikipediaSearchOutcome {
   screenedOutCount: number;
   screenedOutDomainCounts: Readonly<Record<string, number>>;
   screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>>;
+  /**
+   * The screen-annihilation rescue set (DR-P33, register §45): the
+   * first screened-out pages, in the search engine's rank order,
+   * retained as full source records (without the metadata fetch —
+   * a rescued record carries no publishedAt). The grounding layer
+   * adopts them ONLY when the post-screen pool across every route
+   * is empty, and only for question types without a freshness
+   * window — Wikipedia is a primary source for stable and policy
+   * facts, while for fresh questions its screen verdict stands
+   * (an off-topic encyclopedia completion must not soften a
+   * provider outage or a genuinely empty fresh pool).
+   * Pipeline-internal: they are never logged and never part of
+   * the tallies above.
+   */
+  rescuedCandidates: OriginSearchSource[];
 }
 
 export async function searchWikipediaSources(
@@ -1145,6 +1160,7 @@ export async function searchWikipediaSourcesObserved(
   const payload = await requestJson<WikipediaSearchResponse>("wikipedia", deps, searchUrl, { headers });
   const pages = Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [];
   const sources: OriginSearchSource[] = [];
+  const rescuedCandidates: OriginSearchSource[] = [];
   let screenedOutCount = 0;
   const screenedOutDomainCounts: Record<string, number> = {};
   const screenedOutTierCounts: Record<OriginSourceAuthorityTier, number> = {
@@ -1167,6 +1183,27 @@ export async function searchWikipediaSourcesObserved(
       const screenedDomain = `${language}.wikipedia.org`;
       screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
       screenedOutTierCounts.specialist += 1;
+      // DR-P33 rescue set: the first two screened-out pages, in
+      // rank order, kept as records the grounding may adopt when
+      // every route's post-screen pool is empty (see the outcome
+      // type). The canonical URL is constructed exactly as for a
+      // kept page (DR-P27); the metadata fetch is skipped, so a
+      // rescued record carries no publishedAt.
+      if (rescuedCandidates.length < 2) {
+        const rescuedUrl = `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
+        if (isSafeHttpsUrl(rescuedUrl)) {
+          rescuedCandidates.push({
+            title,
+            url: rescuedUrl,
+            excerpt: excerpt.slice(0, 1200),
+            providerId: "wikipedia",
+            domain: originDomainOf(rescuedUrl),
+            authorityTier: "specialist",
+            evidenceLevel: "snippet",
+            providerScore: (pages.length - index) / pages.length,
+          });
+        }
+      }
       continue;
     }
     // DR-P27: the source URL is always the canonical reading URL
@@ -1253,7 +1290,7 @@ export async function searchWikipediaSourcesObserved(
       // Enrichment is best-effort; the search snippets remain the evidence.
     }
   }
-  return { sources, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts };
+  return { sources, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, rescuedCandidates };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1282,9 +1319,27 @@ export interface TavilySearchOutcome {
   /**
    * Candidates that passed the basic shape checks but were dropped by
    * the relevance screen (see searchCandidateMatchesTopic). Count only —
-   * the dropped titles / excerpts are never retained.
+   * the tallies never retain the dropped titles / excerpts (the bounded
+   * rescue set below is a separate, pipeline-internal mechanism).
    */
   screenedOutCount: number;
+  /**
+   * The screen-annihilation rescue set (DR-P33, register §45): the
+   * first screened-out candidates from the trusted tiers
+   * (official / major-news / specialist), in the provider's
+   * result order, retained as full source records. The grounding
+   * layer adopts them ONLY when the post-screen pool across every
+   * route is empty; while anything passes the screen they are
+   * never used. The general tier is excluded from the set: the
+   * measured junk that made the screen necessary (I-1: a
+   * structured-data doc and a botnet article as a price
+   * question's top hits) lives there, while the production
+   * annihilations this rescue exists for dropped official IR
+   * pages, major-news earnings coverage and the pension
+   * service's own pages. Pipeline-internal: never logged, never
+   * part of the tallies.
+   */
+  rescuedCandidates: OriginSearchSource[];
   /**
    * Domain / tier tallies of the screened-out candidates (observation
    * completion, SEARCH_RELIABILITY_95_PLAN_2026-11-24 案1): which
@@ -1351,6 +1406,7 @@ export async function searchTavilySources(
   // caller sees zero sources and the grounding layer fails closed.
   const topicTerms = searchTopicTerms(query);
   const sources: OriginSearchSource[] = [];
+  const rescuedCandidates: OriginSearchSource[] = [];
   let screenedOutCount = 0;
   const screenedOutDomainCounts: Record<string, number> = {};
   const screenedOutTierCounts: Record<OriginSourceAuthorityTier, number> = {
@@ -1364,19 +1420,10 @@ export async function searchTavilySources(
     const title = stripHtml(result.title);
     if (!url || !title || !isSafeHttpsUrl(url)) continue;
     const excerpt = stripHtml(result.content).slice(0, 1500);
-    if (!searchCandidateMatchesTopic(title, excerpt, topicTerms)) {
-      screenedOutCount += 1;
-      const screenedDomain = originDomainOf(url);
-      if (screenedDomain) {
-        screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
-        screenedOutTierCounts[classifyOriginDomainTier(screenedDomain)] += 1;
-      }
-      continue;
-    }
     const publishedAt = typeof result.published_date === "string" && Number.isFinite(Date.parse(result.published_date))
       ? new Date(result.published_date).toISOString()
       : undefined;
-    sources.push({
+    const record: OriginSearchSource = {
       title,
       url,
       excerpt,
@@ -1386,9 +1433,24 @@ export async function searchTavilySources(
       authorityTier: classifyOriginDomainTier(originDomainOf(url)),
       evidenceLevel: "snippet",
       providerScore: typeof result.score === "number" ? result.score : undefined,
-    });
+    };
+    if (!searchCandidateMatchesTopic(title, excerpt, topicTerms)) {
+      screenedOutCount += 1;
+      const screenedDomain = originDomainOf(url);
+      if (screenedDomain) {
+        screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
+        screenedOutTierCounts[classifyOriginDomainTier(screenedDomain)] += 1;
+      }
+      // DR-P33 rescue set: the first two screened-out candidates
+      // from the trusted tiers, in the provider's result order
+      // (its relevance ranking). General-tier drops stay dropped
+      // outright — see the outcome type for the reasoning.
+      if (rescuedCandidates.length < 2 && record.authorityTier !== "general") rescuedCandidates.push(record);
+      continue;
+    }
+    sources.push(record);
   }
-  return { sources, creditsUsed: 1, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts };
+  return { sources, creditsUsed: 1, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, rescuedCandidates };
 }
 
 export interface TavilyExtractOutcome {

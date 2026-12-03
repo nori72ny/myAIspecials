@@ -178,6 +178,46 @@ describe("executeOriginSearchGrounding", () => {
     expect(deps.counter?.usage("tavily", NOW)).toBe(2);
   });
 
+  it("rescues the pool from the screen's top drops when every candidate is screened out (DR-P33)", async () => {
+    // Production e1b62af6 SP-EARN shape: every candidate the routes
+    // found was dropped by the relevance screen — the question's
+    // phrasing against the candidates' expository phrasing — the
+    // official pages included, and the request abstained as
+    // no-sources although the figures were published. The
+    // candidates below fail the screen the same way (no topic-term
+    // overlap with the Japanese question) and carry recent
+    // publication dates, so the freshness gate still judges them.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "Quarterly Earnings Presentation Material", url: "https://www.nikkei.com/article/example-earnings", content: "The automaker reported its quarterly earnings on November 5, beating the consensus forecast.", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "Consolidated Financial Results for the Second Quarter", url: "https://www.reuters.com/business/example-earnings", content: "Operating income for the second quarter reached a record level, the company announced on November 5.", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "Third Candidate With No Overlap", url: "https://example.com/third", content: "Entirely unrelated English text about quarterly reporting schedules.", score: 0.5, published_date: "2026-11-05T00:00:00.000Z" },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "トヨタ自動車の最新の決算数値を教えてください",
+      makeDeps({ fetchImpl }),
+    ));
+    expect(outcome.questionType).toBe("fresh_general");
+    expect(outcome.candidateStats?.droppedByScreenCount).toBeGreaterThan(0);
+    expect(outcome.candidateStats?.rescuedCandidateCount).toBe(2);
+    expect(outcome.sources.length).toBeGreaterThan(0);
+    expect(outcome.sources.map((source) => source.domain)).toContain("nikkei.com");
+    expect(outcome.sources.map((source) => source.domain)).not.toContain("example.com");
+  });
+
+  it("does not use the rescue set while any candidate passes the screen (DR-P33)", async () => {
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "トヨタ自動車の決算短信", url: "https://global.toyota/jp/ir/", content: "トヨタ自動車の最新の決算数値を公表しました。営業利益は過去最高です。", score: 0.7, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "Consolidated Financial Results", url: "https://example.com/offtopic", content: "English text with no overlap with the question terms at all.", score: 0.95, published_date: "2026-11-05T00:00:00.000Z" },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "トヨタ自動車の最新の決算数値を教えてください",
+      makeDeps({ fetchImpl }),
+    ));
+    expect(outcome.candidateStats?.rescuedCandidateCount).toBe(0);
+    expect(outcome.sources.map((source) => source.domain)).not.toContain("example.com");
+    expect(outcome.sources.map((source) => source.domain)).toContain("global.toyota");
+  });
+
   it("falls back (not-applicable) when the Tavily key is missing, so the legacy path can serve", async () => {
     const { fetchImpl, calls } = routedFetch([]);
     const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ env: {}, fetchImpl }));
@@ -1372,6 +1412,7 @@ describe("search packet relevance", () => {
       droppedByScreenCount: 2,
       droppedByFreshnessCount: 0,
       keptCount: 2,
+      rescuedCandidateCount: 0,
       selectedCount: 2,
       droppedBySelectionCount: 0,
       selectionDropReasonCounts: { missingIdentity: 0, duplicateUrl: 0, duplicateDomain: 0, overLimit: 0 },
@@ -1527,6 +1568,7 @@ describe("search packet relevance", () => {
         droppedByScreenCount: 0,
         droppedByFreshnessCount: 1,
         keptCount: 0,
+        rescuedCandidateCount: 0,
         selectedCount: 0,
         droppedBySelectionCount: 0,
         selectionDropReasonCounts: { missingIdentity: 0, duplicateUrl: 0, duplicateDomain: 0, overLimit: 0 },

@@ -13,6 +13,39 @@ const CITATION_MARKERS = [
 const CITATION_OPENINGS = ["〔出典:", "〔出典：", "〔Source:"] as const;
 const COMPLETE_CITATION_TAIL = /\]\([^)]*\)〕/;
 const EMPTY_CITATION_BRACKET = /〔(?:出典|Source)[:：]\s*〕/g;
+// DR-P36 (register §48): the 【出典: …】 bracket family. No stage
+// of this system ever emits it — the system's citation forms are
+// 〔出典: [label](url)〕 and [S#](url) — so on the direct path,
+// the only caller of the cleanup below, a 【出典 bracket is a
+// model-invented attribution by construction (production
+// e1b62af6 SP-F4: "【出典: 国際測量協会（IUGG）】" attached to a
+// value answered from memory, with empty evidence). It has no
+// complete-tail form and is always removed.
+const ALT_CITATION_OPENINGS = ["【出典:", "【出典："] as const;
+
+interface CitationOpeningMatch {
+  index: number;
+  closingBracket: string;
+  /** Whether a complete citation tail can validate this opening. */
+  tailForm: boolean;
+}
+
+function earliestCitationOpening(text: string, fromIndex: number): CitationOpeningMatch | null {
+  let best: CitationOpeningMatch | null = null;
+  for (const opening of CITATION_OPENINGS) {
+    const candidate = text.indexOf(opening, fromIndex);
+    if (candidate >= 0 && (best === null || candidate < best.index)) {
+      best = { index: candidate, closingBracket: "〕", tailForm: true };
+    }
+  }
+  for (const opening of ALT_CITATION_OPENINGS) {
+    const candidate = text.indexOf(opening, fromIndex);
+    if (candidate >= 0 && (best === null || candidate < best.index)) {
+      best = { index: candidate, closingBracket: "】", tailForm: false };
+    }
+  }
+  return best;
+}
 
 /**
  * Dangling citation fragments (DR-P31, register §41): a citation
@@ -29,6 +62,15 @@ const EMPTY_CITATION_BRACKET = /〔(?:出典|Source)[:：]\s*〕/g;
  * worse). Complete citations are never touched, and lines inside
  * complete fenced code blocks are left alone (an unclosed fence
  * is prose, the response policy's rule).
+ *
+ * DR-P36 extends the same discipline to the unverifiable closed
+ * forms on the direct path: a 〔出典 bracket whose remainder holds
+ * no complete citation tail (a label alone, left behind when the
+ * URL gate stripped its invented URL), and every 【出典 bracket
+ * (see ALT_CITATION_OPENINGS). The removal spans the bracket
+ * itself when its closing bracket is on the same line, and runs
+ * to the end of the line when it is not — the DR-P31 fragment
+ * shape. The claim text around the bracket is preserved.
  */
 export function removeDanglingOriginCitationFragments(
   content: string,
@@ -53,14 +95,28 @@ export function removeDanglingOriginCitationFragments(
       removedCount += 1;
       return "";
     });
-    let openingIndex = -1;
-    for (const opening of CITATION_OPENINGS) {
-      const candidate = text.indexOf(opening);
-      if (candidate >= 0 && (openingIndex < 0 || candidate < openingIndex)) openingIndex = candidate;
-    }
-    if (openingIndex >= 0 && !COMPLETE_CITATION_TAIL.test(text.slice(openingIndex))) {
+    let cursor = 0;
+    for (;;) {
+      const opening = earliestCitationOpening(text, cursor);
+      if (opening === null) break;
+      if (opening.tailForm) {
+        const tail = COMPLETE_CITATION_TAIL.exec(text.slice(opening.index));
+        if (tail) {
+          // A complete citation: skip past its closing bracket
+          // and keep scanning for further openings after it.
+          cursor = opening.index + (tail.index ?? 0) + tail[0].length;
+          continue;
+        }
+      }
+      const closingIndex = text.indexOf(opening.closingBracket, opening.index);
+      if (closingIndex >= 0) {
+        text = text.slice(0, opening.index) + text.slice(closingIndex + 1);
+        cursor = opening.index;
+      } else {
+        text = text.slice(0, opening.index).replace(/[ \t]+$/, "");
+        cursor = text.length;
+      }
       removedCount += 1;
-      text = text.slice(0, openingIndex).replace(/[ \t]+$/, "");
     }
     return text;
   });

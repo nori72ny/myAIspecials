@@ -178,6 +178,32 @@ describe("originChatResponsePolicy", () => {
     expect(requiresOriginGroundedResearch(message)).toBe(true);
   });
 
+  // DR-P36 (register §48): the stable-physical-attribute shape
+  // promotes from stable to grounded research. Production
+  // e1b62af6 SP-F4: after the DR-P30 classifier rule moved the
+  // Everest question from fresh_general to stable, the promotion
+  // stopped applying and the direct path answered from memory
+  // with an invented attribution. The grounded stable route
+  // (encyclopedia sources, no freshness window) is its home.
+  it.each([
+    ["エベレストの現在の公式標高を教えてください。"],
+    ["現在の富士山の標高を教えてください"],
+    ["最新の測定によるアマゾン川の全長を教えてください"],
+  ])("routes stable physical-attribute question to grounded research (DR-P36): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
+  // The promotion stays narrow: a bare attribute ask without a
+  // current-value phrasing keeps the direct path exactly as before.
+  it.each([
+    ["富士山の標高と、最後に噴火した年を教えてください。"],
+    ["明治維新は何年に起きましたか。"],
+  ])("keeps bare stable-fact question out of grounded research (DR-P36): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
   // The classifier delegation must not pull non-factual requests into the
   // research path: fresh_general alone (advice, personal scheduling) is not
   // enough without a signal type or a published-fact recency marker.

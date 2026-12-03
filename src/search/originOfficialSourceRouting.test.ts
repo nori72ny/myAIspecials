@@ -1154,6 +1154,101 @@ describe("selectOriginSearchSourcesWithObservation — edition recency (measure 
   });
 });
 
+describe("selectOriginSearchSourcesWithObservation — same-domain survivor recency (DR-P35)", () => {
+  const boj = (title: string, url: string, providerScore: number, publishedAt?: string): OriginSearchSource => ({
+    title,
+    url,
+    excerpt: "抜粋",
+    providerId: "tavily",
+    domain: "boj.or.jp",
+    authorityTier: "general",
+    evidenceLevel: "snippet",
+    providerScore,
+    ...(publishedAt ? { publishedAt } : {}),
+  });
+
+  it("the newest same-domain page survives, not the provider-score winner (production SP-BOJ shape)", () => {
+    // Production e1b62af6: boj.or.jp's June meeting-minutes PDF
+    // (higher provider score, published September) took the
+    // domain's slot over the October policy statement, and the
+    // answer presented the July meeting's rate as current.
+    const minutes = boj(
+      "金融政策決定会合議事要旨（6月15・16日）", "https://www.boj.or.jp/mopo/mpmsche_minu/minu_2026/g260616.pdf", 0.91, "2026-09-10T00:00:00.000Z",
+    );
+    const statement = boj(
+      "当面の金融政策運営について（10月30日）", "https://www.boj.or.jp/mopo/mpmdeci/mpr_2026/mpr2601030.pdf", 0.62, "2026-10-30T00:00:00.000Z",
+    );
+    const { selected, observation } = selectOriginSearchSourcesWithObservation([minutes, statement], 5);
+    expect(selected.map((source) => source.title)).toEqual([statement.title]);
+    expect(observation.droppedDuplicateDomainCount).toBe(1);
+  });
+
+  it("the DR-P29 release page keeps its slot against a newer same-domain hit (sub-rank decides before recency)", () => {
+    const releasePage: OriginSearchSource = {
+      title: "労働力調査（基本集計）",
+      url: "https://www.stat.go.jp/data/roudou/sokuhou/tsuki/index.html",
+      excerpt: "抜粋",
+      providerId: "tavily",
+      domain: "stat.go.jp",
+      authorityTier: "official",
+      evidenceLevel: "snippet",
+      providerScore: 0.4,
+      publishedAt: "2026-01-15T00:00:00.000Z",
+    };
+    const newerHit: OriginSearchSource = {
+      ...releasePage,
+      title: "統計局ホームページ",
+      url: "https://www.stat.go.jp/index.html",
+      providerScore: 0.95,
+      publishedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const { selected } = selectOriginSearchSourcesWithObservation([newerHit, releasePage], 5, {
+      officialSubRanking: true,
+      releasePageUrls: new Set([releasePage.url]),
+    });
+    expect(selected.map((source) => source.url)).toEqual([releasePage.url]);
+  });
+
+  it("with no readable dates, the sorted order still decides the survivor (unchanged behavior)", () => {
+    const high = boj("スコアの高いページ", "https://www.boj.or.jp/a", 0.91);
+    const low = boj("スコアの低いページ", "https://www.boj.or.jp/b", 0.62);
+    const { selected } = selectOriginSearchSourcesWithObservation([low, high], 5);
+    expect(selected.map((source) => source.title)).toEqual([high.title]);
+  });
+
+  it("sibling pages days apart keep the provider-score winner (no supersession inside one cycle)", () => {
+    const base = boj("iPhone 17 - Apple（日本）", "https://www.apple.com/jp/iphone-17/", 0.9, "2026-10-15T00:00:00.000Z");
+    const pro = boj("iPhone 17 Pro - Apple（日本）", "https://www.apple.com/jp/iphone-17-pro/", 0.85, "2026-10-16T00:00:00.000Z");
+    const appleBase = { ...base, domain: "apple.com", authorityTier: "official" as const };
+    const applePro = { ...pro, domain: "apple.com", authorityTier: "official" as const };
+    const { selected } = selectOriginSearchSourcesWithObservation([applePro, appleBase], 5);
+    expect(selected.map((source) => source.title)).toEqual([appleBase.title]);
+  });
+
+  it("Wikipedia revision recency never challenges the top hit (revision is not supersession)", () => {
+    const main: OriginSearchSource = {
+      title: "富士山",
+      url: "https://ja.wikipedia.org/wiki/富士山",
+      excerpt: "抜粋",
+      providerId: "wikipedia",
+      domain: "ja.wikipedia.org",
+      authorityTier: "specialist",
+      evidenceLevel: "snippet",
+      providerScore: 1,
+      publishedAt: "2026-01-15T00:00:00.000Z",
+    };
+    const sub: OriginSearchSource = {
+      ...main,
+      title: "富士山の登山",
+      url: "https://ja.wikipedia.org/wiki/富士山の登山",
+      providerScore: 1 / 3,
+      publishedAt: "2026-11-05T00:00:00.000Z",
+    };
+    const { selected } = selectOriginSearchSourcesWithObservation([sub, main], 5);
+    expect(selected.map((source) => source.title)).toEqual([main.title]);
+  });
+});
+
 /* ------------------------------------------------------------------ */
 /* Follow-up measure A: extract fires for statistical + official     */
 /* (ANSWER_SOURCES_ONLY_DIAGNOSIS_2026-11-26). The pools below are   */

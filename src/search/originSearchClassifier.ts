@@ -99,6 +99,24 @@ const CONCEPT_MARKER =
 const STABLE_PHYSICAL_ATTRIBUTE =
 /(?:標高|全長|長さ|面積|高さ|深さ|水深|重さ|直径|周長)/;
 
+/**
+ * The stable-physical-attribute shape as a standalone predicate
+ * (DR-P36, register §48): the same condition the classifier's
+ * "stable-physical-attribute" rule applies, exported so the
+ * response policy can promote exactly this shape from stable to
+ * the grounded path (see requiresOriginCurrentInformation). The
+ * classifier rule and this predicate share the constants above, so
+ * the two can never drift apart: a question this predicate matches
+ * is precisely one the classifier sends to stable by that rule
+ * (every time-dependent category is classified before it).
+ */
+export function matchesOriginStablePhysicalAttributeQuestion(message: string): boolean {
+  const text = (message ?? "").normalize("NFKC").trim();
+  return FRESHNESS_MARKER.test(text)
+    && /(?:現在|最新)/.test(text)
+    && STABLE_PHYSICAL_ATTRIBUTE.test(text);
+}
+
 function isTransformOnlyRequest(message: string): boolean {
 return /(?:この|以下|次の|上記).{0,24}(?:文章|文|資料|内容|テキスト|議事録).{0,40}(?:要約|短く|書き換え|翻訳|校正|修正)/s.test(message)
 || /\b(?:summari[sz]e|shorten|rewrite|translate|proofread)\b.{0,48}\b(?:this|following|provided|above)\b/is.test(message);
