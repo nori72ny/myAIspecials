@@ -90,6 +90,24 @@ export function isRefinementOfPreviousAnswer(body: OriginChatBody, messages: Ori
   return messages[messages.length - 2].role !== "user";
 }
 
+/**
+ * The conversation-shape half of isRefinementOfPreviousAnswer, without
+ * the explicit marker: the final message is the user's and the
+ * immediately preceding message is an assistant answer. DR-P37's
+ * gate-hold research retry must not fire for such a follow-up even
+ * when the marker is absent — an unmarked refinement pill (example /
+ * plan / summary) is a rewrite request, not a question research can
+ * answer, and the P1 leak regression pins research as never called
+ * for it (originChatRouterRefinement.test.ts). The marker check alone
+ * misses it, because the marker is a client-set flag the pills do
+ * not carry.
+ */
+export function isOriginFollowUpToPreviousAnswer(messages: OriginChatMessage[]): boolean {
+  if (messages.length < 2) return false;
+  if (messages[messages.length - 1].role !== "user") return false;
+  return messages[messages.length - 2].role !== "user";
+}
+
 export function detectSensitiveConversation(messages: OriginChatMessage[]): SensitiveInputKind[] {
   const kinds = new Set<SensitiveInputKind>();
   for (const message of messages) {

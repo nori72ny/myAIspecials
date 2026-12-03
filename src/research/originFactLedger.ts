@@ -1,0 +1,210 @@
+/**
+ * The fact ledger (register §62, plan FACT_LEDGER_PLAN_2026-12-03):
+ * the deterministic record of what the retrieved evidence actually
+ * states, built from the value extraction's candidates and the
+ * vote's groups — never from model output.
+ *
+ * L0 (this module's first stage) generates the records and observes
+ * them only: the builder is pure, the observation is counts and a
+ * breakdown, and nothing in the answer path reads the records yet.
+ * Later stages use them (L1: information status and role; L2:
+ * vote arbitration through the ledger; L3: claim-to-fact
+ * correspondence; L4: deterministic completion; L5: name facts).
+ *
+ * L0's deliberate limits, recorded so a later reader does not
+ * mistake them for the design's end state:
+ * - informationStatus is "unknown" for every record. The
+ *   extraction already excludes forecast-only sentences, but the
+ *   §58 hole (a forecast phrased with a fact marker, "公表予定の…
+ *   となる見込み") still arrives as a candidate; classifying it
+ *   is L1's work.
+ * - timeAttribute is "unknown" for every record. The T1–T5
+ *   classification is slice (b); the field exists from L0 so the
+ *   shape does not change when it lands.
+ * - verification is derived from the vote's groups only (a winner
+ *   stated by two or more independent domains is "supported", a
+ *   single-domain winner is "unverified", a losing group's value
+ *   is "contested"). That is agreement, not independent
+ *   correspondence checking — L3 replaces it.
+ * - statementId identifies the statement occurrence by a hash of
+ *   its value and source, because the extraction does not carry
+ *   the packet sentence index. L1 will carry the index.
+ */
+import type {
+  RecoveryAnswerType,
+  RecoveryCandidateValue,
+  RecoveryValueVote,
+} from "./groundedResearchValueExtraction.js";
+
+export type OriginFactInformationStatus =
+  | "forecast"
+  | "estimate"
+  | "preliminary"
+  | "published"
+  | "revised"
+  | "confirmed"
+  | "unknown";
+
+export type OriginFactTimeAttribute = "T1" | "T2" | "T3" | "T4" | "T5" | "unknown";
+
+export type OriginFactRole = "headline" | "component" | "reference" | "unknown";
+
+export type OriginFactKind = "scalar" | "entity-name" | "date" | "statement";
+
+export type OriginFactVerification = "supported" | "contested" | "unverified";
+
+export interface OriginFactRecord {
+  factId: string;
+  kind: OriginFactKind;
+  /** Canonical form used for cross-source agreement. */
+  value: string;
+  /** The value as written in the source. */
+  displayValue: string;
+  unit?: string;
+  /** The reference period the value belongs to (edition label or stated date). */
+  period?: string;
+  informationStatus: OriginFactInformationStatus;
+  timeAttribute: OriginFactTimeAttribute;
+  role: OriginFactRole;
+  sourceId: string;
+  statementId: string;
+  verification: OriginFactVerification;
+}
+
+export interface OriginFactLedgerObservation {
+  recordCount: number;
+  byKind: Readonly<Record<string, number>>;
+  byRole: Readonly<Record<string, number>>;
+  byVerification: Readonly<Record<string, number>>;
+  byStatus: Readonly<Record<string, number>>;
+  /** Records carrying role "headline". */
+  headlineRecordCount: number;
+  /** Distinct sources that carry at least one headline record. */
+  sourcesWithHeadline: number;
+}
+
+function factKindOf(type: RecoveryAnswerType): OriginFactKind {
+  switch (type) {
+    case "rate_percent":
+    case "price_money":
+    case "count_people":
+    case "count_seats":
+      return "scalar";
+    case "date":
+      return "date";
+    case "person_name":
+    case "team_name":
+      return "entity-name";
+    default:
+      return "statement";
+  }
+}
+
+/** Deterministic short hash (djb2, hex) for stable fact/statement ids. */
+function shortHash(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function groupKeyOfValue(normalizedValue: string, unit: string | undefined): string {
+  return `${normalizedValue}\u0000${unit ?? ""}`;
+}
+
+/**
+ * Build the ledger's records from the extraction's candidates and
+ * the vote's groups. Pure and deterministic: the same candidates
+ * and vote always build the same records.
+ *
+ * Role rule (L0): a title-only occurrence is a "reference" (the
+ * value is named in the title, not stated as the page's finding);
+ * otherwise the highest packet-scored candidate of each source is
+ * that source's "headline" (its lead statement); every other
+ * candidate of the source is a "component".
+ */
+export function buildOriginFactRecords(
+  candidates: readonly RecoveryCandidateValue[],
+  vote: RecoveryValueVote | null,
+): OriginFactRecord[] {
+  const winningKey = vote ? groupKeyOfValue(vote.normalizedValue, vote.unit) : null;
+  const winningDomains = new Set(vote?.domains ?? []);
+  // A title-only occurrence of a value the same source also states
+  // in its excerpt is the same statement named twice (the title
+  // names it, the excerpt states it): fold it into the excerpt
+  // occurrence so the ledger holds one record per statement.
+  const excerptKeys = new Set(
+    candidates
+      .filter((candidate) => !candidate.inTitleOnly)
+      .map((candidate) => `${candidate.sourceIndex}\u0000${groupKeyOfValue(candidate.normalizedValue, candidate.unit)}`),
+  );
+  const deduped = candidates.filter(
+    (candidate) =>
+      !candidate.inTitleOnly ||
+      !excerptKeys.has(`${candidate.sourceIndex}\u0000${groupKeyOfValue(candidate.normalizedValue, candidate.unit)}`),
+  );
+  const maxScoreBySource = new Map<number, number>();
+  for (const candidate of deduped) {
+    const current = maxScoreBySource.get(candidate.sourceIndex);
+    if (current === undefined || candidate.packetScore > current) {
+      maxScoreBySource.set(candidate.sourceIndex, candidate.packetScore);
+    }
+  }
+  return deduped.map((candidate) => {
+    const key = groupKeyOfValue(candidate.normalizedValue, candidate.unit);
+    const isWinner = winningKey !== null && key === winningKey;
+    const verification: OriginFactVerification = !isWinner
+      ? "contested"
+      : winningDomains.size >= 2
+        ? "supported"
+        : "unverified";
+    const role: OriginFactRole = candidate.inTitleOnly
+      ? "reference"
+      : candidate.packetScore >= (maxScoreBySource.get(candidate.sourceIndex) ?? 0)
+        ? "headline"
+        : "component";
+    return {
+      factId: `fact-${candidate.sourceIndex}-${shortHash(`${candidate.normalizedValue}\u0000${candidate.unit ?? ""}`)}`,
+      kind: factKindOf(candidate.type),
+      value: candidate.normalizedValue,
+      displayValue: candidate.displayValue,
+      ...(candidate.unit ? { unit: candidate.unit } : {}),
+      ...(candidate.editionLabel ?? candidate.statedDate
+        ? { period: candidate.editionLabel ?? candidate.statedDate }
+        : {}),
+      // L0: status and time attribute are not classified yet.
+      informationStatus: "unknown",
+      timeAttribute: "unknown",
+      role,
+      sourceId: `src-${candidate.sourceIndex}:${candidate.domain}`,
+      statementId: `stmt-${candidate.sourceIndex}-${shortHash(candidate.displayValue)}`,
+      verification,
+    };
+  });
+}
+
+function tally(records: readonly OriginFactRecord[], pick: (record: OriginFactRecord) => string): Readonly<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const record of records) {
+    const key = pick(record);
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/** The observation L0 records in routing: counts and a breakdown only. */
+export function summarizeOriginFactRecords(
+  records: readonly OriginFactRecord[],
+): OriginFactLedgerObservation {
+  const headlineRecords = records.filter((record) => record.role === "headline");
+  return {
+    recordCount: records.length,
+    byKind: tally(records, (record) => record.kind),
+    byRole: tally(records, (record) => record.role),
+    byVerification: tally(records, (record) => record.verification),
+    byStatus: tally(records, (record) => record.informationStatus),
+    headlineRecordCount: headlineRecords.length,
+    sourcesWithHeadline: new Set(headlineRecords.map((record) => record.sourceId)).size,
+  };
+}

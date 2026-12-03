@@ -20,7 +20,8 @@ import { logOriginNumericPresentationShadow } from "../lib/orchestration/OriginN
 import { logOriginNumericLedgerShadow } from "../lib/orchestration/OriginNumericLedgerCheck.js";
 import { logOriginPremiseExaminationShadow } from "../lib/orchestration/OriginPremiseExaminationCheck.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
-import { applyOriginPublicationGate, publicationGateFiringKinds } from "../lib/orchestration/OriginPublicationGate.js";
+import { applyOriginPublicationGate, publicationGateFiringKinds, type OriginPublicationGateOutcome } from "../lib/orchestration/OriginPublicationGate.js";
+import type { OriginCapability } from "../lib/orchestration/OriginCapabilityRouter.js";
 import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
 import { generateOriginSupervisorArtifactsV2, ORIGIN_SUPERVISOR_VERSION_V2 } from "../lib/orchestration/OriginSupervisorV2.js";
@@ -104,7 +105,7 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
-import { hasOriginWeatherLocation, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
+import { hasOriginWeatherLocation, isOriginFollowUpToPreviousAnswer, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
 import { originLocationFailureMessage } from "../location/originLocation.js";
 
@@ -311,6 +312,214 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
     landing: researchLandingForPartialAnswer(),
   };
 }
+/**
+ * The record of one gate-hold research retry (DR-P37): whether the
+ * retry ran, whether its answer was adopted, how many verified
+ * sources it rested on, and the outcome code when it was not
+ * adopted. Codes and counts only — never query or answer text.
+ */
+export interface OriginGateHoldResearchRetryRecord {
+  attempted: boolean;
+  adopted: boolean;
+  sourceCount: number;
+  outcome: "adopted" | "no-sources" | "research-failed" | "gate-held";
+  /**
+   * Failure code, present exactly when the retry did not adopt
+   * (coordinator adjudication 2026-12-03, §49 condition 4).
+   * Reconciled against the existing classifications, not invented:
+   * SOURCE_NOT_FOUND (no candidates at all) / SOURCE_NOT_RELEVANT
+   * (candidates existed but all were screened out), told apart by
+   * the grounding's own candidate tally; a failed research execution
+   * keeps the existing research failure code (NETWORK_FAILURE /
+   * RESEARCH_DEADLINE and the provider codes); RETRY_EXHAUSTED is
+   * the single retry spent and the retried answer held by the gate
+   * again, with the gate's firing kinds alongside as the detail.
+   * EVIDENCE_MISSING / CITATION_INVALID / QUESTION_DRIFT are
+   * defined by the adjudication but not emitted by this connection:
+   * the adopted text is the extractive grounded floor, whose claims
+   * are source excerpts by construction, so those three have no
+   * deterministic signal here (they belong to the synthesis-side
+   * observability, §50).
+   */
+  failureCode?: string;
+  /** The retried answer's gate firing kinds, when it held again. */
+  gateFiringKinds?: readonly string[];
+}
+
+/**
+ * DR-P37 (coordinator adjudication 2026-12-03): the connection
+ * between the publication gate's whole-answer hold and the grounded
+ * research route. A direct answer the gate holds for insufficient
+ * sources is not replaced by the abstain text immediately: the
+ * question is retried ONCE through the research route, under the
+ * same retrieval budget discipline as the research branch, and the
+ * grounded answer is adopted only when it rests on verified
+ * sources AND passes the same publication gate unchanged. The gate
+ * is never loosened by this connection — a research answer that
+ * also fires keeps the original hold, and so does a research
+ * attempt that finds no usable sources or fails outright. The
+ * adopted text is the research route's grounded answer (the same
+ * floor the research branch itself delivers when its synthesis
+ * stage does not adopt), with its sources cited in the body.
+ */
+export async function attemptOriginGateHoldResearchRetry(input: {
+  requestId: string;
+  query: string;
+  language: "ja" | "en";
+  env?: NodeJS.ProcessEnv;
+  research: OriginResearchExecutor;
+  taskCapability?: OriginCapability;
+  logger?: (message: string, fields: Record<string, unknown>) => void;
+}): Promise<{
+  record: OriginGateHoldResearchRetryRecord;
+  answerText?: string;
+  gate?: OriginPublicationGateOutcome;
+  limitations: readonly string[];
+}> {
+  const logger = input.logger ?? ((message, fields) => console.info(message, fields));
+  const retrievalOutcome = await raceOriginResearchRetrieval(
+    input.research(input.query),
+    ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS,
+  );
+  let researchResult: OriginResearchResult;
+  if (retrievalOutcome.kind === "timeout") {
+    researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "RESEARCH_DEADLINE" } };
+  } else if (retrievalOutcome.kind === "error") {
+    researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "NETWORK_FAILURE" } };
+  } else {
+    researchResult = retrievalOutcome.result;
+  }
+  const grounded = groundedResearchAnswer(input.query, researchResult);
+  if (grounded.sourceCount === 0) {
+    // §49 condition 4: the no-sources split is read off the
+    // grounding's own candidate tally — candidates existed but were
+    // all screened out (SOURCE_NOT_RELEVANT) vs none at all
+    // (SOURCE_NOT_FOUND). A failed execution keeps the existing
+    // research failure code instead of the adjudication's list.
+    const candidateTotal = researchResult.grounding?.candidateStats?.totalCount;
+    const record: OriginGateHoldResearchRetryRecord = {
+      attempted: true,
+      adopted: false,
+      sourceCount: 0,
+      outcome: researchResult.ok ? "no-sources" : "research-failed",
+      failureCode: researchResult.ok
+        ? candidateTotal !== undefined && candidateTotal > 0
+          ? "SOURCE_NOT_RELEVANT"
+          : "SOURCE_NOT_FOUND"
+        : researchResult.failure?.code ?? "RESEARCH_FAILED",
+    };
+    logger("[origin-chat] publication gate research retry", { requestId: input.requestId, ...record });
+    return { record, limitations: [] };
+  }
+  const gate = applyOriginPublicationGate({
+    requestId: input.requestId,
+    answerText: grounded.content,
+    query: input.query,
+    language: input.language,
+    env: input.env,
+    taskCapability: input.taskCapability,
+  });
+  if (gate.held) {
+    const record: OriginGateHoldResearchRetryRecord = {
+      attempted: true,
+      adopted: false,
+      sourceCount: grounded.sourceCount,
+      outcome: "gate-held",
+      failureCode: "RETRY_EXHAUSTED",
+      gateFiringKinds: gate.firingKinds,
+    };
+    logger("[origin-chat] publication gate research retry", {
+      requestId: input.requestId,
+      ...record,
+      retryPublicationGateFiringKinds: gate.firingKinds,
+    });
+    return { record, limitations: [] };
+  }
+  const record: OriginGateHoldResearchRetryRecord = {
+    attempted: true,
+    adopted: true,
+    sourceCount: grounded.sourceCount,
+    outcome: "adopted",
+  };
+  logger("[origin-chat] publication gate research retry", { requestId: input.requestId, ...record });
+  return { record, answerText: gate.answerText, gate, limitations: grounded.limitations };
+}
+
+/**
+ * Excerpt-landing reason codes (DR-P38, coordinator adjudication
+ * 2026-12-03, §50 proposal 2). When the research branch lands on
+ * excerpts instead of an integrated answer, the response carries
+ * WHY it landed there — the mechanism layer (synthesisFailureCode)
+ * already existed; this is the landing layer. Only codes with a
+ * deterministic signal in scope are emitted, in this precedence:
+ * ANSWER_MISSING (no sources, or an abstain landing), then
+ * CITATION_MISSING (sources exist but the delivered answer carries
+ * no evidence list), then CONFLICT_UNRESOLVED (the grounding
+ * recorded a conflict the landing did not arbitrate), then
+ * PERIOD_MISMATCH (the question names a period no kept excerpt
+ * states), then CONTEXT_MISSING (the kept excerpts are too thin to
+ * carry an answer), else EXCERPT_ONLY (the synthesis was not
+ * adopted and the excerpts were delivered as-is). UNIT_MISSING /
+ * SOURCE_ATTRIBUTION_ERROR / QUESTION_DRIFT are defined by the
+ * adjudication but have no deterministic signal in this pipeline
+ * and are not emitted in v1 — they are recorded here so a later
+ * detector can claim them without renaming the taxonomy. The
+ * classification is observation only: it never changes the text
+ * that is delivered.
+ */
+export type OriginExcerptLandingReason =
+  | "ANSWER_MISSING"
+  | "CITATION_MISSING"
+  | "CONFLICT_UNRESOLVED"
+  | "PERIOD_MISMATCH"
+  | "CONTEXT_MISSING"
+  | "EXCERPT_ONLY";
+
+const ORIGIN_EXCERPT_LANDING_CONTEXT_MIN_CHARS = 60;
+
+function originExcerptLandingPeriodTokens(question: string): { text: string; iso: string }[] {
+  const tokens: { text: string; iso: string }[] = [];
+  for (const match of question.matchAll(/(\d{4})年(\d{1,2})月/g)) {
+    const year = match[1];
+    const month = match[2].padStart(2, "0");
+    tokens.push({ text: `${year}年${match[2]}月`, iso: `${year}-${month}` });
+  }
+  if (tokens.length === 0) {
+    for (const match of question.matchAll(/(\d{4})年/g)) {
+      tokens.push({ text: `${match[1]}年`, iso: match[1] });
+    }
+  }
+  return tokens;
+}
+
+export function computeOriginExcerptLandingReason(input: {
+  question: string;
+  sourceCount: number;
+  evidenceCount: number;
+  conflictCount: number;
+  excerpts: readonly string[];
+  landingOutcome: string;
+}): OriginExcerptLandingReason {
+  if (input.sourceCount === 0 || input.landingOutcome === "ABSTAIN") return "ANSWER_MISSING";
+  if (input.evidenceCount === 0) return "CITATION_MISSING";
+  if (input.conflictCount > 0) return "CONFLICT_UNRESOLVED";
+  const periodTokens = originExcerptLandingPeriodTokens(input.question);
+  if (periodTokens.length > 0) {
+    const stated = input.excerpts.some((excerpt) =>
+      periodTokens.some(
+        (token) =>
+          excerpt.includes(token.text) ||
+          excerpt.includes(token.iso) ||
+          excerpt.includes(token.iso.replace("-", "/")),
+      ),
+    );
+    if (!stated) return "PERIOD_MISMATCH";
+  }
+  const excerptChars = input.excerpts.reduce((total, excerpt) => total + excerpt.trim().length, 0);
+  if (excerptChars < ORIGIN_EXCERPT_LANDING_CONTEXT_MIN_CHARS) return "CONTEXT_MISSING";
+  return "EXCERPT_ONLY";
+}
+
 /**
  * The client-readable grounding observation (follow-up measure 4,
  * ANSWER_FOLLOWUP_DIAGNOSIS_2026-11-26). Round-8 measure D recorded
@@ -981,6 +1190,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           ...(attempt.voteStatus ? { recoveryVoteStatus: attempt.voteStatus } : {}),
           ...(attempt.reason ? { recoveryTemplateReason: attempt.reason } : {}),
           ...(attempt.resolution ? { recoveryTemplateResolution: attempt.resolution } : {}),
+          ...(attempt.factLedger ? { factLedger: attempt.factLedger } : {}),
           recoveryTemplateDomainCount: attempt.domains.length,
           // The confirmed value is a number/code for the scalar
           // types (the same discipline as PR-3's shadow log); team
@@ -2195,7 +2405,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // precedence), the publication gate still applies, and when
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
-      let researchReconstruction: { content: string; via: "value-vote" | "packet-sentences" } | null = null;
+      let researchReconstruction: { content: string; via: "value-vote" | "packet-sentences"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
       if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,
@@ -2211,6 +2421,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           reconstructionVoteFired: reconstructionAttempt.voteFired,
           reconstructionVoteType: reconstructionAttempt.voteType,
           ...(reconstructionAttempt.voteReason ? { reconstructionVoteReason: reconstructionAttempt.voteReason } : {}),
+          ...(reconstructionAttempt.factLedger ? { factLedger: reconstructionAttempt.factLedger } : {}),
           synthesisStatus,
           ...(synthesisFailureCode ? { synthesisFailureCode } : {}),
           researchTier: grounded.landing.tier,
@@ -2229,7 +2440,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               publicationGateFiringKinds: reconstructionGate.firingKinds,
             });
           } else {
-            researchReconstruction = { content: reconstructionAttempt.text, via: reconstructionAttempt.via };
+            researchReconstruction = {
+              content: reconstructionAttempt.text,
+              via: reconstructionAttempt.via,
+              ...(reconstructionAttempt.factLedger ? { factLedger: reconstructionAttempt.factLedger } : {}),
+            };
           }
         }
       }
@@ -2494,6 +2709,18 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           ...(researchResult.grounding ? { searchGrounding: researchResult.grounding, groundingObservation: groundingObservationForResponse(researchResult, grounded.sources) } : {}),
           synthesisStatus,
           ...(synthesisFailureCode ? { synthesisFailureCode } : {}),
+          // DR-P38 (§50 proposal 2): why this research answer landed
+          // on excerpts instead of an integrated answer. The
+          // mechanism code above names what failed; this names the
+          // landing the user actually received.
+          excerptLandingReason: computeOriginExcerptLandingReason({
+            question: lastUserMessage,
+            sourceCount: grounded.sourceCount,
+            evidenceCount: responseEvidence.length,
+            conflictCount: grounded.conflicts,
+            excerpts: grounded.sources.map((source) => source.excerpt),
+            landingOutcome: landing.outcome,
+          }),
           // Round-3 measure D: the discarded synthesis's salvage and
           // feedback-retry attribution, so a sources-only landing is
           // attributable from the response itself (the failure code
@@ -2530,6 +2757,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           ...(recoveryConditional?.kind === "undetermined" ? { recoveryUndetermined: true } : {}),
           ...(recoveryProcedureConditional ? { recoveryProcedureConditional: true } : {}),
           ...(researchReconstruction ? { researchReconstruction: researchReconstruction.via } : {}),
+          // Fact-ledger L0 (shadow): counts and breakdown only.
+          // The reconstruction site and the template site are
+          // mutually exclusive, so at most one carries it.
+          ...(researchReconstruction?.factLedger ? { factLedger: researchReconstruction.factLedger } : {}),
+          ...(recoveryTemplate?.attempt.factLedger ? { factLedger: recoveryTemplate.attempt.factLedger } : {}),
           ...(synthesisProviderRetrySkipDetail ? { synthesisProviderRetrySkipDetail } : {}),
           ...(synthesisProviderRetryFailed ? { synthesisProviderRetryFailed: true } : {}),
           // Round-5 measure 5-2a: the provider attempts behind a
@@ -2821,6 +3053,37 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // below may replace the delivered text (and its publication
       // gate outcome) with a re-verified regenerated answer.
       let deliverableText = publicationGate.answerText;
+      // DR-P37 (coordinator adjudication 2026-12-03): a whole-answer
+      // publication-gate hold on the direct path is retried once
+      // through the grounded research route before the abstain text
+      // is delivered (see attemptOriginGateHoldResearchRetry). The
+      // gate is not loosened: the research answer is adopted only
+      // when it rests on verified sources and passes the same gate,
+      // and every other outcome keeps the hold text exactly. A
+      // refinement of the previous answer is not retried — it is a
+      // rewrite request, not a question research can answer. The
+      // same holds for an unmarked follow-up to a previous answer
+      // (isOriginFollowUpToPreviousAnswer): the marker check alone
+      // misses the refinement pills, which the P1 leak regression
+      // pins as never calling research.
+      let gateHoldResearchRetry: OriginGateHoldResearchRetryRecord | null = null;
+      let gateHoldRetryLimitations: readonly string[] = [];
+      if (publicationGate.held && !refinementOfPreviousAnswer && !isOriginFollowUpToPreviousAnswer(messages)) {
+        const retryOutcome = await attemptOriginGateHoldResearchRetry({
+          requestId,
+          query: researchQuery,
+          language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+          env,
+          research,
+          taskCapability: planningResult.plan.capabilityDecision.capability,
+        });
+        gateHoldResearchRetry = retryOutcome.record;
+        if (retryOutcome.record.adopted && retryOutcome.answerText !== undefined && retryOutcome.gate) {
+          deliverableText = retryOutcome.answerText;
+          publicationGate = retryOutcome.gate;
+          gateHoldRetryLimitations = retryOutcome.limitations;
+        }
+      }
       // Answer verification (V-PR-2, shadow; design sections 3-5):
       // after every deterministic gate has settled the text, the OTHER
       // production route cross-checks the answer. Shadow never changes
@@ -3041,7 +3304,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // When the publication gate held the answer, the delivered text
       // is the complete hold text, not a truncated answer — the
       // incompleteness note below would be wrong for it.
-      if (result.truncated === true && !publicationGate.held) {
+      if (result.truncated === true && !publicationGate.held && !gateHoldResearchRetry?.adopted) {
         limitations.push(answerLanguage === "ja"
           ? "この回答は長さの上限に達したため、途中で終わっています（未完です）。続きが必要な場合は「続き」と送ってください。"
           : "This answer reached the length limit and ends partway through (it is incomplete). Send \"continue\" if you need the rest.");
@@ -3071,8 +3334,12 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       });
       const evidence = extractProvidedOriginEvidence(deliverableText); const sourceEvidenceExpected = planningResult.plan.taskType === "research";
       if (evidence.length > 0) { limitations.push("表示した出典はAIが提示したもので、ORIGINによる内容確認はまだ実施していません。"); if (evidence.some((item) => item.claim === undefined)) limitations.push("一部の出典は、回答内のどの主張に対応するか明示されていません。"); nextActions.push("重要な判断の前に、出典リンクの内容と更新日を確認してください。"); } else if (sourceEvidenceExpected) { limitations.push("調査・最新情報に関する依頼ですが、回答内に確認可能なHTTPS出典が提示されていません。"); nextActions.push("一次情報の出典を確認してから判断してください。"); }
+      // DR-P37: an adopted gate-hold research retry carries the
+      // grounded answer's own stated limitations (what the answer
+      // does and does not establish) into the envelope.
+      if (gateHoldResearchRetry?.adopted) { for (const limitation of gateHoldRetryLimitations) limitations.push(limitation); }
       console.info("[origin-chat] provider request completed", { requestId, durationMs: Math.max(0, now() - startedAt), servedModel: result.routingEvidence.servedModel, fallbackUsed: result.routingEvidence.fallbackUsed, routeAttempts: (result.attempts ?? []).map((attempt) => ({ providerId: attempt.providerId, outcome: attempt.outcome, ...(attempt.durationMs !== undefined ? { durationMs: attempt.durationMs } : {}) })), modelId: planningResult.plan.modelId, costEvidenceStatus: "NOT_MEASURED", truncated: result.truncated === true });
-      return res.json({ content: deliverableText, answer: answerEnvelope(deliverableText, /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en", verificationStatus, verificationReason, evidence, limitations, nextActions), routing: { model: planningResult.plan.providerLabel, reason: planningResult.plan.reason, score: null, timeMs: Math.max(0, now() - startedAt), cost: result.actualCostUsd, providerId: planningResult.plan.providerId, modelId: planningResult.plan.modelId, taskType: planningResult.plan.taskType, actualCostUsd: result.actualCostUsd, costEvidenceStatus: "NOT_MEASURED", estimatedCostUsd: planningResult.plan.estimatedCostUsd, freeOnly: true, traceId: requestId, verificationStatus, verificationReason, reviewRequired: reviewDecision.required, reviewReasons: reviewDecision.reasons, answerMode: answerQualityPolicy.answerMode, verificationLevel: answerQualityPolicy.verificationLevel, modelEvidence: planningResult.plan.modelEvidence, providerDataPolicy: result.providerDataPolicy, providerRouting: result.routingEvidence, context: { policyVersion: contextResult.window.policyVersion, includedMessageCount: contextResult.window.includedMessageCount, includedCharacterCount: contextResult.window.includedCharacterCount, omittedMessageCount: contextResult.window.omittedMessageCount, omittedCharacterCount: contextResult.window.omittedCharacterCount }, usage: result.usage, providerAttempts: providerAttemptCount(result), ...(result.attempts ? { providerRouteAttempts: result.attempts } : {}), providerTransportRequests: result.transportRequestCount, ...(result.truncated === true ? { answerTruncated: true } : {}), ...(publicationGate.landing?.abstainReason ? { publicationGateMode: publicationGate.mode, publicationGateAction: "held", researchTier: publicationGate.landing.tier, researchOutcome: publicationGate.landing.outcome, researchAbstainReason: publicationGate.landing.abstainReason } : {}), ...(directAnswerVerification ? { answerVerification: directAnswerVerification } : {}), ...(directCodeEquivalenceVerification ? { codeEquivalenceVerification: directCodeEquivalenceVerification } : {}) } });
+      return res.json({ content: deliverableText, answer: answerEnvelope(deliverableText, /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en", verificationStatus, verificationReason, evidence, limitations, nextActions), routing: { model: planningResult.plan.providerLabel, reason: planningResult.plan.reason, score: null, timeMs: Math.max(0, now() - startedAt), cost: result.actualCostUsd, providerId: planningResult.plan.providerId, modelId: planningResult.plan.modelId, taskType: planningResult.plan.taskType, actualCostUsd: result.actualCostUsd, costEvidenceStatus: "NOT_MEASURED", estimatedCostUsd: planningResult.plan.estimatedCostUsd, freeOnly: true, traceId: requestId, verificationStatus, verificationReason, reviewRequired: reviewDecision.required, reviewReasons: reviewDecision.reasons, answerMode: answerQualityPolicy.answerMode, verificationLevel: answerQualityPolicy.verificationLevel, modelEvidence: planningResult.plan.modelEvidence, providerDataPolicy: result.providerDataPolicy, providerRouting: result.routingEvidence, context: { policyVersion: contextResult.window.policyVersion, includedMessageCount: contextResult.window.includedMessageCount, includedCharacterCount: contextResult.window.includedCharacterCount, omittedMessageCount: contextResult.window.omittedMessageCount, omittedCharacterCount: contextResult.window.omittedCharacterCount }, usage: result.usage, providerAttempts: providerAttemptCount(result), ...(result.attempts ? { providerRouteAttempts: result.attempts } : {}), providerTransportRequests: result.transportRequestCount, ...(result.truncated === true ? { answerTruncated: true } : {}), ...(publicationGate.landing?.abstainReason ? { publicationGateMode: publicationGate.mode, publicationGateAction: "held", researchTier: publicationGate.landing.tier, researchOutcome: publicationGate.landing.outcome, researchAbstainReason: publicationGate.landing.abstainReason } : {}), ...(gateHoldResearchRetry ? { publicationGateResearchRetry: gateHoldResearchRetry } : {}), ...(directAnswerVerification ? { answerVerification: directAnswerVerification } : {}), ...(directCodeEquivalenceVerification ? { codeEquivalenceVerification: directCodeEquivalenceVerification } : {}) } });
     } catch (error) {
       if (error instanceof OriginProviderError) {
         const failureDiagnostic = buildOriginProviderFailureDiagnostic(error);

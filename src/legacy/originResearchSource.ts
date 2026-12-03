@@ -112,6 +112,17 @@ export interface OriginResearchGroundingCandidateStats {
    * whenever the search layer produced the candidate stats.
    */
   tavilyRateLimitCount?: number;
+  /**
+   * Candidates adopted from the routes' rescue sets (DR-P33,
+   * register §45): 0 when the rescue did not fire. Present
+   * whenever the search layer produced the candidate stats. Added
+   * in §45 step 3 (2026-12-03) because the field existed in the
+   * grounding stats but this projection never carried it, so
+   * production PV-1's response showed no rescue count at all —
+   * the firing of the §45(b) extension (rescue for a non-empty,
+   * official-less pool) is confirmed in production through it.
+   */
+  rescuedCandidateCount?: number;
 }
 
 export interface OriginResearchGroundingFreshnessDecision {

@@ -624,8 +624,14 @@ describe("extractStatedPublicationMs (round-8 measure C)", () => {
     expect(extractStatedPublicationMs("published 2026-10-30", NOW)).toBe(Date.UTC(2026, 9, 30));
   });
 
-  it("ignores reference periods (no day) and future dates, and picks the newest date", () => {
-    expect(extractStatedPublicationMs("2026年9月分の結果です", NOW)).toBeNull();
+  it("ignores future dates, and picks the newest date; a month-only reference is a stated date at its start", () => {
+    // Step 1 of the §45(a)/§47(a) date-coverage widening: a
+    // month-only reference ("2026年9月分") is a stated date at the
+    // month's start — the old design returned null for it, which
+    // left release/edition texts undated. A full date in the same
+    // text still wins (newest-wins).
+    expect(extractStatedPublicationMs("2026年9月分の結果です", NOW)).toBe(Date.UTC(2026, 8, 1));
+    expect(extractStatedPublicationMs("令和8年10月の決定です", NOW)).toBe(Date.UTC(2026, 9, 1));
     expect(extractStatedPublicationMs("2027年1月1日に公表予定", NOW)).toBeNull();
     expect(extractStatedPublicationMs("前回は2026年9月30日、今回は2026年10月30日公表", NOW))
       .toBe(Date.UTC(2026, 9, 30));
@@ -730,6 +736,67 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
       [soumu], requirement, "fresh_general", NOW, { officialUndatedExempt: true },
     );
     expect(without.kept[0]?.dateVerified).toBe(false);
+  });
+
+  it("PV-1 replay (production cf918d47): major-news candidates are verified on their stated dates, so the fresh_general wipe no longer empties the pool", () => {
+    // The production candidate set's domains and tiers, from the
+    // response metadata (PV-1.raw.txt: totalCount 9, screenDrop 4,
+    // freshness 9 dropped-undated, basis "none" for all). Excerpts
+    // are representative — the production response does not record
+    // them — and each dated excerpt states the earnings
+    // announcement date (2026-11-05, the actual publication).
+    const requirement = ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS.fresh_general;
+    const dated = (domain: string, url: string) => makeSource({
+      title: "トヨタ自動車の決算",
+      url,
+      domain,
+      authorityTier: "major-news",
+      excerpt: "トヨタ自動車は2026年11月5日、2026年3月期第2四半期の決算を発表しました。",
+    });
+    const undated = (domain: string, url: string) => makeSource({
+      title: "トヨタ 決算",
+      url,
+      domain,
+      authorityTier: "general",
+      excerpt: "決算の解説記事です。",
+    });
+    const candidates = [
+      undated("crex-data.com", "https://crex-data.com/x"),
+      dated("nikkei.com", "https://www.nikkei.com/x"),
+      dated("asahi.com", "https://www.asahi.com/x"),
+      undated("minkabu.jp", "https://minkabu.jp/x"),
+      // global.toyota states the same date, but as a general-tier
+      // source the stated-date fallback does not apply to it — the
+      // tier rule. Its official recognition is step 3 (the
+      // deterministic official-domain determination).
+      makeSource({
+        title: "決算短信",
+        url: "https://global.toyota/x",
+        domain: "global.toyota",
+        authorityTier: "general",
+        excerpt: "2026年11月5日に決算短信を公表しました。",
+      }),
+      undated("nagoyatv.com", "https://nagoyatv.com/x"),
+      undated("finance.yahoo.co.jp", "https://finance.yahoo.co.jp/x"),
+      undated("youtube.com", "https://youtube.com/x"),
+      undated("note.com", "https://note.com/x"),
+    ];
+    const { kept, stats, decisions } = evaluateOriginSourceFreshness(
+      candidates, requirement, "fresh_general", NOW, { officialStatedDate: true },
+    );
+    expect(stats.verifiedFreshCount).toBe(2);
+    expect(kept).toHaveLength(9);
+    expect(
+      decisions
+        .filter((decision) => decision.outcome === "kept-verified" && decision.basis === "text-date")
+        .map((decision) => decision.domain),
+    ).toEqual(["nikkei.com", "asahi.com"]);
+    expect(decisions.find((decision) => decision.domain === "global.toyota")?.outcome).toBe("kept-undated");
+    // Without the option the production wipe reproduces exactly:
+    // no verified anchor, so the fresh_general wipe empties the pool.
+    const without = evaluateOriginSourceFreshness(candidates, requirement, "fresh_general", NOW);
+    expect(without.kept).toHaveLength(0);
+    expect(without.stats.droppedUndatedCount).toBe(9);
   });
 });
 
@@ -1214,6 +1281,31 @@ describe("selectOriginSearchSourcesWithObservation — same-domain survivor rece
     const low = boj("スコアの低いページ", "https://www.boj.or.jp/b", 0.62);
     const { selected } = selectOriginSearchSourcesWithObservation([low, high], 5);
     expect(selected.map((source) => source.title)).toEqual([high.title]);
+  });
+
+  it("PV-2 replay (production cf918d47): text-stated dates let the statement supersede the minutes when no provider dates exist", () => {
+    // Production PV-2: all six boj.or.jp candidates were undated in
+    // provider metadata, so every recency key tied at 0 and the
+    // challenge could never fire. The statement's own text states
+    // its meeting date; the minutes' text states June. Excerpts are
+    // representative — the production response does not record them.
+    const minutes = {
+      ...boj("金融政策決定会合議事要旨（6月15・16日）", "https://www.boj.or.jp/mopo/mpmsche_minu/minu_2026/g260616.pdf", 0.91),
+      excerpt: "2026年6月15・16日に開催した金融政策決定会合の議事要旨です。",
+    };
+    const statement = {
+      ...boj("当面の金融政策運営について（10月30日）", "https://www.boj.or.jp/mopo/mpmdeci/mpr_2026/mpr2601030.pdf", 0.62),
+      excerpt: "日本銀行は2026年10月30日、政策金利を1.25%程度に引き上げることを決定しました。",
+    };
+    const { selected, observation } = selectOriginSearchSourcesWithObservation(
+      [minutes, statement], 5, { statedDateRecency: true, retrievedAtMs: NOW },
+    );
+    expect(selected.map((source) => source.title)).toEqual([statement.title]);
+    expect(observation.droppedDuplicateDomainCount).toBe(1);
+    // Without the option the production shape reproduces: both tie
+    // at 0 and the provider-score winner (the minutes) survives.
+    const without = selectOriginSearchSourcesWithObservation([minutes, statement], 5);
+    expect(without.selected.map((source) => source.title)).toEqual([minutes.title]);
   });
 
   it("sibling pages days apart keep the provider-score winner (no supersession inside one cycle)", () => {
