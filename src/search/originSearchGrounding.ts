@@ -570,6 +570,19 @@ export function extractStatedPublicationMs(text: string, retrievedAtMs: number):
   for (const match of normalized.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)) {
     consider(Number(match[1]), Number(match[2]), Number(match[3]));
   }
+  // Month precision (step 1 of the §45(a)/§47(a) date-coverage
+  // widening, 2026-12-03): a release or edition text often states
+  // only the month ("2026年10月の決定", "2026年9月分"). A month
+  // is a stated date at its start — the freshness window still
+  // applies, so a month-old statement is judged by the same age
+  // rule as a full date. Full dates above always win over the
+  // month's start, because newest-wins.
+  for (const match of normalized.matchAll(/(\d{4})年(\d{1,2})月/g)) {
+    consider(Number(match[1]), Number(match[2]), 1);
+  }
+  for (const match of normalized.matchAll(/令和(元|\d{1,2})年(\d{1,2})月/g)) {
+    consider(2018 + (match[1] === "元" ? 1 : Number(match[1])), Number(match[2]), 1);
+  }
   return newest;
 }
 
@@ -687,7 +700,22 @@ export function evaluateOriginSourceFreshness(
     // own text states is the basis instead — a release page's
     // stated date is the release's date, whatever the page-level
     // timestamp says. Official tier only; the window is unchanged.
-    if (options?.officialStatedDate && source.authorityTier === "official") {
+    //
+    // Step 1 of the §45(a) date-coverage widening (2026-12-03):
+    // the same reading now applies to major-news and specialist
+    // sources too. An editorial page's excerpt states its own
+    // publication date in the overwhelming majority of cases, and
+    // the production PV-1 wipe (all 9 candidates undated, nikkei
+    // and asahi among them) was exactly this fallback not running
+    // for them. The window is unchanged — the basis changes, not
+    // the age rule. General tier stays provider-date-only: a blog
+    // or video excerpt's stray date is not a publication date.
+    if (
+      options?.officialStatedDate
+      && (source.authorityTier === "official"
+        || source.authorityTier === "major-news"
+        || source.authorityTier === "specialist")
+    ) {
       const statedMs = extractStatedPublicationMs(`${source.title} ${source.excerpt}`, retrievedAtMs);
       if (statedMs !== null) {
         const statedAgeMs = retrievedAtMs - statedMs;
@@ -827,6 +855,21 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
   limit = MAX_SELECTED_SOURCES,
   options?: {
     editionDateFallback?: boolean;
+    /**
+     * Step 1 of the §47(a) recency widening (2026-12-03): when a
+     * source carries no provider date and no edition in its title,
+     * the publication date its own text states (title + excerpt)
+     * is the recency key, read by the same stated-date reader the
+     * freshness gate trusts. Gated on the official routing switch
+     * like the edition fallback. This is what makes the
+     * supersession challenge work among text-dated candidates:
+     * production PV-2's boj.or.jp candidates were all undated in
+     * provider metadata, so every recency key tied at 0 and the
+     * challenge could never fire. retrievedAtMs is the request's
+     * clock, for the stated-date reader's future tolerance.
+     */
+    statedDateRecency?: boolean;
+    retrievedAtMs?: number;
     officialSubRanking?: boolean;
     /**
      * The edition the matched topic's publication schedule says
@@ -893,6 +936,19 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     if (options?.editionDateFallback) {
       const edition = parseOriginOfficialEdition(source.title);
       if (edition) return Date.UTC(edition.year, edition.month - 1, 1);
+    }
+    // §47(a): the stated date in the source's own text is the
+    // last recency fallback. A BOJ statement's excerpt states its
+    // meeting date even when Tavily returns no publishedAt; without
+    // this, statement and minutes tie at 0 and provider score
+    // decides the domain's slot. Gated on the same switch as the
+    // edition fallback; the clock comes from the caller.
+    if (options?.statedDateRecency && options?.retrievedAtMs !== undefined) {
+      const statedMs = extractStatedPublicationMs(
+        `${source.title}\n${source.excerpt}`,
+        options.retrievedAtMs,
+      );
+      if (statedMs !== null) return statedMs;
     }
     return 0;
   };
@@ -2123,14 +2179,29 @@ export async function executeOriginSearchGrounding(
   // route's set is adopted only for question types without a
   // freshness window, where the encyclopedia is a primary source
   // rather than a supplement.
+  //
+  // Step 3 of the §45(b) extension (2026-12-03): the rescue also
+  // fires when the pool is non-empty but holds no official source
+  // and the rescue sets hold one (production PV-4: the pool was
+  // three general bank columns, while nenkin.go.jp — the official
+  // publisher — sat screen-dropped). In that case the official
+  // rescued candidates are APPENDED to the pool, not substituted
+  // for it, and only official-tier rescues are appended — a
+  // general pool with no official in the rescue sets is untouched.
+  // The rescued officials face the same freshness gate, selection
+  // and extraction as every other candidate, and the adoption is
+  // recorded in rescuedCandidateCount (which the response
+  // metadata now carries, see the projection below).
   let rescuedCandidateCount = 0;
-  if (candidates.length === 0) {
+  const poolHasOfficial = candidates.some((source) => source.authorityTier === "official");
+  if (candidates.length === 0 || !poolHasOfficial) {
     const rescued = results
       .flatMap((result) => result.rescuedCandidates ?? [])
       .filter((source) => source.providerId !== "wikipedia" || requirement.maxSourceAgeMs === null)
+      .filter((source) => candidates.length === 0 || source.authorityTier === "official")
       .slice(0, 4);
     if (rescued.length > 0) {
-      candidates = rescued;
+      candidates = candidates.length === 0 ? rescued : [...candidates, ...rescued];
       rescuedCandidateCount = rescued.length;
       for (const source of rescued) {
         if (!providersUsed.includes(source.providerId)) providersUsed.push(source.providerId);
@@ -2259,6 +2330,8 @@ export async function executeOriginSearchGrounding(
     MAX_SELECTED_SOURCES,
     {
       editionDateFallback: officialRoutingEnabled,
+      statedDateRecency: officialRoutingEnabled,
+      retrievedAtMs: startedAtMs,
       officialSubRanking: officialRoutingEnabled,
       // Round-4 measures 3-6 + 4-2: the primary planned topic's
       // expected edition keys the selection's edition sub-rank.
@@ -2370,6 +2443,8 @@ export async function executeOriginSearchGrounding(
                 MAX_SELECTED_SOURCES,
                 {
                   editionDateFallback: officialRoutingEnabled,
+                  statedDateRecency: officialRoutingEnabled,
+                  retrievedAtMs: startedAtMs,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: coverageAssessed,
@@ -2485,6 +2560,8 @@ export async function executeOriginSearchGrounding(
                 MAX_SELECTED_SOURCES,
                 {
                   editionDateFallback: officialRoutingEnabled,
+                  statedDateRecency: officialRoutingEnabled,
+                  retrievedAtMs: startedAtMs,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: coverageAssessed,
@@ -2853,6 +2930,16 @@ function groundingMetadataFromOutcome(
             // Tavily 429 count, so the exhaustion approach is
             // attributable from the research record.
             tavilyRateLimitCount: candidateStats.tavilyRateLimitCount,
+            // §45 step 3 (2026-12-03): the rescue adoption count.
+            // The grounding stats have carried it since DR-P33, but
+            // this projection copied the stats field by field and
+            // missed it, so production PV-1's response showed no
+            // rescuedCandidateCount at all. With the §45(b)
+            // extension the rescue fires for non-empty pools too,
+            // and this field is how the firing is confirmed in
+            // production. Always present (0 when the rescue did
+            // not fire), never omitted.
+            rescuedCandidateCount: candidateStats.rescuedCandidateCount,
           },
         }
       : {}),

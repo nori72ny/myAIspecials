@@ -91,6 +91,8 @@ export interface GroundedResearchReconstructionAttempt {
   voteFired: boolean;
   voteType: RecoveryTemplateFallbackResult["type"];
   voteReason?: string;
+  /** Fact-ledger L0 observation, passed through from the vote (shadow). */
+  factLedger?: RecoveryTemplateFallbackResult["factLedger"];
 }
 
 /**
@@ -281,6 +283,7 @@ export function tryGroundedResearchReconstruction(input: {
     voteFired: vote.fired,
     voteType: vote.type,
     ...(vote.reason ? { voteReason: vote.reason } : {}),
+    ...(vote.factLedger ? { factLedger: vote.factLedger } : {}),
   };
   if (!vote.fired && selected.length === 0) return base;
   if (sources.length === 0) return base;

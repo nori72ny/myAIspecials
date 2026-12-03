@@ -218,6 +218,53 @@ describe("executeOriginSearchGrounding", () => {
     expect(outcome.sources.map((source) => source.domain)).toContain("global.toyota");
   });
 
+  it("PV-4 replay (production cf918d47, §45(b)): an official rescue is appended to a non-empty pool that holds no official", async () => {
+    // Production PV-4: the pool was three general bank columns,
+    // while nenkin.go.jp — the official publisher — sat
+    // screen-dropped, and the rescue never fired because the pool
+    // was not empty. The bank excerpts pass the screen on the
+    // question's terms; the pension-service page's English excerpt
+    // does not, so it lands in the rescue set (official tier).
+    // Dates are recent (the production candidates were undated;
+    // the rescue mechanism is what this fixture pins).
+    // The bank columns must pass the relevance screen the way the
+    // production pool did: the screen's topic terms for this
+    // question are the kanji runs "国民年金" and "原則何歳", so
+    // each column's text states the question's own phrasing
+    // ("原則何歳から") — a page that only ever said "原則65歳"
+    // would not match the second term and would screen out.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "国民年金の受給開始年齢", url: "https://www.bank-a.example.com/pension", content: "国民年金は原則何歳から受け取れるのか。原則65歳から受け取れます。繰上げは60歳から、繰下げは75歳まで可能です。", score: 0.9, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "国民年金の繰上げ・繰下げ受給", url: "https://www.bank-b.example.com/pension", content: "国民年金は原則何歳から受け取れるのか。受給開始は原則65歳です。早めると月0.4%減額、遅らせると月0.7%増額されます。", score: 0.85, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "国民年金はいつからもらえる？", url: "https://www.bank-c.example.com/pension", content: "国民年金は原則何歳から受け取れるのか。受給開始年齢は原則65歳です。繰上げ受給と繰下げ受給の仕組みを解説します。", score: 0.8, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "National Pension System", url: "https://www.nenkin.go.jp/service/jukyu/", content: "Old-age basic pension benefits and the rules for early or deferred receipt.", score: 0.95, published_date: "2026-11-05T00:00:00.000Z" },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？",
+      makeDeps({ fetchImpl }),
+    ));
+    expect(outcome.candidateStats?.rescuedCandidateCount).toBe(1);
+    expect(outcome.sources.map((source) => source.domain)).toContain("nenkin.go.jp");
+    expect(outcome.sources.map((source) => source.domain)).toContain("bank-a.example.com");
+  });
+
+  it("does not append a rescue when the pool already holds an official (§45(b) bound)", async () => {
+    // The official page must pass the screen (same topic-term
+    // note as the PV-4 test above): its text states the question's
+    // phrasing, so the pool already holds an official and the
+    // rescue must not fire.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "国民年金の受給開始年齢", url: "https://www.nenkin.go.jp/service/jukyu/", content: "国民年金は原則何歳から受け取れるのか。原則65歳から受け取れます。繰上げは60歳から、繰下げは75歳まで可能です。", score: 0.9, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "National Pension System", url: "https://example.com/pension-en", content: "Old-age basic pension benefits and the rules for early or deferred receipt.", score: 0.95, published_date: "2026-11-05T00:00:00.000Z" },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？",
+      makeDeps({ fetchImpl }),
+    ));
+    expect(outcome.candidateStats?.rescuedCandidateCount).toBe(0);
+    expect(outcome.sources.map((source) => source.domain)).not.toContain("example.com");
+  });
+
   it("falls back (not-applicable) when the Tavily key is missing, so the legacy path can serve", async () => {
     const { fetchImpl, calls } = routedFetch([]);
     const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ env: {}, fetchImpl }));
@@ -573,6 +620,30 @@ describe("originSearchGroundingToResearchResult", () => {
     expect(result.grounding?.candidateStats?.droppedByFreshnessCount).toBe(0);
     expect(result.grounding?.candidateStats?.tierCounts.official).toBe(1);
     expect(Object.values(result.grounding?.candidateStats?.domainCounts ?? {})).toEqual([1]);
+  });
+
+  it("carries the rescue adoption count into the grounding metadata (§45 step 3)", async () => {
+    // The grounding stats have carried rescuedCandidateCount since
+    // DR-P33, but the metadata projection copied the stats field by
+    // field and missed it, so production PV-1's response showed no
+    // rescue count at all. A rescued request must be distinguishable
+    // in the response metadata, including when the rescue did not fire.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "Quarterly Earnings Presentation Material", url: "https://www.nikkei.com/article/example-earnings", content: "The automaker reported its quarterly earnings on November 5, beating the consensus forecast.", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "Consolidated Financial Results for the Second Quarter", url: "https://www.reuters.com/business/example-earnings", content: "Operating income for the second quarter reached a record level, the company announced on November 5.", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "トヨタ自動車の最新の決算数値を教えてください",
+      makeDeps({ fetchImpl }),
+    ));
+    const result = originSearchGroundingToResearchResult(outcome);
+    expect(result.grounding?.candidateStats?.rescuedCandidateCount).toBe(2);
+    // And the no-rescue case carries an explicit 0, not an omission.
+    const { fetchImpl: plainFetch } = routedFetch(tavilyRoute([
+      { title: "iPhone 17 - Apple（日本）", url: "https://www.apple.com/jp/iphone-17/", content: "価格は128,800円。", score: 0.9, published_date: "2026-10-15T00:00:00.000Z" },
+    ]));
+    const plain = groundedOf(await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl: plainFetch })));
+    expect(originSearchGroundingToResearchResult(plain).grounding?.candidateStats?.rescuedCandidateCount).toBe(0);
   });
 });
 

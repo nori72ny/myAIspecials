@@ -49,6 +49,9 @@ import {
   RECOVERY_REFUSAL_RETRY_INSTRUCTION,
 } from "../research/groundedResearchRefusalValidation.js";
 import { executeOriginProviderStreamWithFailover } from "./originProviderFailover.js";
+import { createDefaultOriginResearchExecutor, type OriginSearchGroundingDeps } from "../search/originSearchGrounding.js";
+import { researchCurrentInformation } from "./originResearchSource.js";
+import { attemptOriginGateHoldResearchRetry, type OriginGateHoldResearchRetryRecord, type OriginResearchExecutor } from "./originChatRouter.js";
 import {
   classifyDirectAnswerVerificationTarget,
   resolveOriginAnswerVerificationEffectiveMode,
@@ -90,6 +93,7 @@ import {
 import type { ProposalDeckAnswerShape } from "../artifacts/proposalDeckFailureShapeV1.js";
 import type { OriginSupervisorArtifactPayloadV2 } from "../lib/orchestration/OriginSupervisorV2.js";
 import {
+  isOriginFollowUpToPreviousAnswer,
   isOriginWeatherRequest,
   isRefinementOfPreviousAnswer,
   originClientPolicy,
@@ -111,6 +115,11 @@ import { detectOriginEntityAttributeQuestion, resolveOriginEntityGateMode } from
 export interface OriginStreamingChatRouterOptions {
   env?: NodeJS.ProcessEnv;
   streamExecute?: OriginProviderStreamExecutor;
+  /** Research executor for the publication-gate hold retry
+   * (DR-P37); defaults to the same grounded research executor the
+   * non-streaming router builds. */
+  research?: OriginResearchExecutor;
+  searchGrounding?: OriginSearchGroundingDeps;
   answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader };
   codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute };
   now?: () => number;
@@ -158,6 +167,8 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
   const contextPolicy = options.contextPolicy ?? DEFAULT_ORIGIN_CONTEXT_POLICY;
   const createRequestId = options.createRequestId ?? (() => `origin-stream-${now()}-${randomUUID()}`);
   const streamExecute = options.streamExecute ?? ((request, handlers) => executeOriginProviderStreamWithFailover(request, handlers, env));
+  const searchGroundingDeps: OriginSearchGroundingDeps = { env, ...(options.searchGrounding ?? {}) };
+  const research = options.research ?? createDefaultOriginResearchExecutor(searchGroundingDeps, (query: string) => researchCurrentInformation(query));
 
   router.post("/api/chat", async (req, res, next: NextFunction) => {
     if (!wantsUpstreamStreaming(req)) return next();
@@ -701,6 +712,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       let urlGateRemovedCount = 0;
       let auditGateOutcome: OriginBusinessPlanningAuditGateOutcome | null = null;
       let publicationGateOutcome: OriginPublicationGateOutcome | null = null;
+      let gateHoldResearchRetry: OriginGateHoldResearchRetryRecord | null = null;
       let dateGateOutcome: OriginDateWeekdayVerificationOutcome | null = null;
       // Publication gate, stage 1 shadow (EXTERNAL_CONSULT_STALE_ADOPTION
       // _2026-11-17 adoptions 1–2): the exact text this branch delivers
@@ -885,7 +897,32 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             env,
           });
           publicationGateAnswerText = publicationGateOutcome.answerText;
-          if (publicationGateOutcome.held) {
+          if (publicationGateOutcome.held && !refinementOfPreviousAnswer && !isOriginFollowUpToPreviousAnswer(messages) && !deckRequested) {
+            // DR-P37 (coordinator adjudication 2026-12-03): before
+            // the hold text is emitted, retry the question once
+            // through the grounded research route; the research
+            // answer replaces the hold only when it rests on
+            // verified sources and passes the same publication
+            // gate. Every other outcome emits the hold text exactly
+            // as before. Nothing has been emitted yet on this
+            // buffered path, so the substitution is invisible to
+            // the stream's ordering.
+            const retryOutcome = await attemptOriginGateHoldResearchRetry({
+              requestId,
+              query: lastUserMessage,
+              language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
+              env,
+              research,
+            });
+            gateHoldResearchRetry = retryOutcome.record;
+            if (retryOutcome.record.adopted && retryOutcome.answerText !== undefined && retryOutcome.gate) {
+              publicationGateOutcome = retryOutcome.gate;
+              publicationGateAnswerText = retryOutcome.answerText;
+              emitDelta(retryOutcome.answerText);
+            } else {
+              emitDelta(publicationGateOutcome.answerText);
+            }
+          } else if (publicationGateOutcome.held) {
             emitDelta(publicationGateOutcome.answerText);
           } else if (flushBuffered) {
             for (const buffered of bufferedDeltas) emitDelta(buffered);
@@ -1211,6 +1248,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         ...(answerVerification ? { answerVerification } : {}),
         ...(codeEquivalenceVerification ? { codeEquivalenceVerification } : {}),
         ...(publicationGateOutcome ? { publicationGateMode: publicationGateOutcome.mode, publicationGateHeld: publicationGateOutcome.held, ...(publicationGateOutcome.landing ? { researchTier: publicationGateOutcome.landing.tier, researchOutcome: publicationGateOutcome.landing.outcome, researchAbstainReason: publicationGateOutcome.landing.abstainReason } : {}) } : {}),
+        ...(gateHoldResearchRetry ? { publicationGateResearchRetry: gateHoldResearchRetry } : {}),
         proposalDeck: deckRequested ? (deckRecordsMetrics ? deckRecordsMetrics.finalForm : deckArtifact ? "created" : "failed") : "not-requested",
         ...(deckFailureCode ? { proposalDeckFailureCode: deckFailureCode } : {}),
         ...(deckViolationCodes ? { proposalDeckViolationCodes: deckViolationCodes } : {}),
@@ -1229,7 +1267,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         servedModel: adoptedResult.routingEvidence.servedModel,
         costEvidenceStatus: "NOT_MEASURED",
         fallbackUsed: adoptedResult.routingEvidence.fallbackUsed,
-        ...(adoptedResult.truncated === true && deckContinuationOutcome !== "recovered" && !assertionGateReplaced && publicationGateOutcome?.held !== true ? { truncated: true } : {}),
+        ...(adoptedResult.truncated === true && deckContinuationOutcome !== "recovered" && !assertionGateReplaced && publicationGateOutcome?.held !== true && gateHoldResearchRetry?.adopted !== true ? { truncated: true } : {}),
         ...(deckArtifact ? { artifacts: [deckArtifact] } : {}),
         ...(answerVerification ? { answerVerification } : {}),
         ...(codeEquivalenceVerification ? { codeEquivalenceVerification } : {}),

@@ -7,6 +7,11 @@ import {
   type RecoveryCandidateValue,
   type RecoveryValueSourceInput,
 } from "./groundedResearchValueExtraction.js";
+import {
+  buildOriginFactRecords,
+  summarizeOriginFactRecords,
+  type OriginFactLedgerObservation,
+} from "./originFactLedger.js";
 import { ORIGIN_OFFICIAL_SOURCE_TOPICS } from "../search/originOfficialSourceRouting.js";
 import {
   originSourcePeriodAnnotation,
@@ -290,6 +295,13 @@ export interface RecoveryTemplateFallbackResult {
   periodLabel?: string;
   /** The sources that state the winning value (the only ones listed). */
   confirmingSources: RecoveryTemplateConfirmingSource[];
+  /**
+   * Fact-ledger L0 observation (shadow): the counts and breakdown
+   * of the fact records built from this attempt's candidates and
+   * vote. Present whenever the vote ran; the records themselves
+   * are not carried here. Nothing in the answer path reads it.
+   */
+  factLedger?: OriginFactLedgerObservation;
 }
 
 export interface RecoveryTemplateFallbackInput {
@@ -544,6 +556,11 @@ export function tryRecoveryTemplateFallback(
 
   const candidates = extractRecoveryValues(sources, input.question);
   const vote = voteRecoveryValues(candidates);
+  // Fact-ledger L0 (shadow): the records are built from this
+  // attempt's own candidates and vote, and the observation rides
+  // on the base so every return below carries it. The answer path
+  // does not read it.
+  base.factLedger = summarizeOriginFactRecords(buildOriginFactRecords(candidates, vote));
   if (!vote) return { ...base, reason: "no-candidates", voteStatus: "none" };
 
   const stats = groupStatsOf(candidates);

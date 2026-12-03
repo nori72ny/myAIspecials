@@ -957,6 +957,20 @@ describe("classifyOriginDomainTier", () => {
     expect(classifyOriginDomainTier("fakego.jp")).toBe("general");
     expect(classifyOriginDomainTier("go.jp.evil.com")).toBe("general");
   });
+
+  it("treats public institutions and listed companies' own domains as official (§45(c))", () => {
+    // Production evidence: boj.or.jp was "general" in PV-2 (the
+    // Bank of Japan's own policy statements) and global.toyota
+    // was "general" in PV-1 (Toyota's own IR pages), so neither
+    // received the official tier's fallback, rescue, or sub-rank.
+    expect(classifyOriginDomainTier("boj.or.jp")).toBe("official");
+    expect(classifyOriginDomainTier("www.boj.or.jp")).toBe("official");
+    expect(classifyOriginDomainTier("global.toyota")).toBe("official");
+    expect(classifyOriginDomainTier("www.global.toyota")).toBe("official");
+    // Bare domain only: an unrelated subdomain does not inherit it.
+    expect(classifyOriginDomainTier("mopo.boj.or.jp")).toBe("general");
+    expect(classifyOriginDomainTier("notboj.or.jp")).toBe("general");
+  });
 });
 
 describe("searchTavilySources", () => {

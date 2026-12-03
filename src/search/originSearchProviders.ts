@@ -130,6 +130,21 @@ const OFFICIAL_DOMAINS: ReadonlySet<string> = new Set([
   "github.com", "samsung.com", "sony.com", "nintendo.co.jp", "mozilla.org",
 ]);
 /**
+ * Public institutions and listed companies whose own domain IS the
+ * official surface, but which sit outside the government suffixes
+ * (step 3 of the §45(c) official-domain determination, 2026-12-03).
+ * Evidence is production: global.toyota was classified "general" in
+ * PV-1 (its IR pages are the publisher of Toyota's earnings), and
+ * boj.or.jp was classified "general" in PV-2 (the Bank of Japan's
+ * own policy statements), so neither received the official tier's
+ * stated-date fallback, rescue eligibility, or selection sub-rank.
+ * Bare domain only, like OFFICIAL_DOMAINS: a subdomain that is not
+ * the institution's own surface does not inherit the tier.
+ */
+const OFFICIAL_INSTITUTION_DOMAINS: ReadonlySet<string> = new Set([
+  "boj.or.jp", "global.toyota",
+]);
+/**
  * Vendor domains are official only on their product surfaces (recon
  * 2026-11-15, C3 / I-2): the bare host, plus subdomains whose first label
  * names a sales / product / support surface (store.google.com,
@@ -149,6 +164,7 @@ const OFFICIAL_VENDOR_SUBDOMAIN_LABELS: ReadonlySet<string> = new Set([
 
 function isOfficialDomain(domain: string): boolean {
   if (OFFICIAL_DOMAINS.has(domain)) return true;
+  if (OFFICIAL_INSTITUTION_DOMAINS.has(domain)) return true;
   const firstDot = domain.indexOf(".");
   if (firstDot <= 0) return false;
   const label = domain.slice(0, firstDot);
