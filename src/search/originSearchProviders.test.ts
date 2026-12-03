@@ -1123,6 +1123,49 @@ describe("searchTavilySources", () => {
     expect(outcome.screenedOutCount).toBe(2);
   });
 
+  it("retains the top trusted-tier screened-out candidates as the DR-P33 rescue set, skipping general-tier drops", async () => {
+    const { fetchImpl } = routedFetch([
+      {
+        match: "api.tavily.com/search",
+        respond: () => ({
+          results: [
+            { title: "Example Domain", url: "https://example.com/offtopic", content: "English text with no overlap with the query terms.", score: 0.95 },
+            { title: "iPhone 17 Pro - Apple", url: "https://www.apple.com/jp/iphone-17-pro/", content: "iPhone 17 Pro の新しいデザインと性能を紹介します。", score: 0.9 },
+            { title: "半導体市況の見通し", url: "https://www.nikkei.com/article/example-chips", content: "半導体市況の見通しについて解説します。", score: 0.85 },
+          ],
+        }),
+      },
+    ]);
+    const outcome = await searchTavilySources("Google Pixel 10の価格", {
+      fetchImpl,
+      apiKey: "tvly-test-key",
+      topic: "general",
+      timeRange: "month",
+    });
+    expect(outcome.sources).toEqual([]);
+    expect(outcome.screenedOutCount).toBe(3);
+    expect(outcome.rescuedCandidates).toHaveLength(2);
+    expect(outcome.rescuedCandidates[0]?.domain).toBe("apple.com");
+    expect(outcome.rescuedCandidates[1]?.domain).toBe("nikkei.com");
+  });
+
+  it("retains no rescue set from general-tier drops — the I-1 junk stays dropped outright (DR-P33)", async () => {
+    const { fetchImpl } = routedFetch([
+      {
+        match: "api.tavily.com/search",
+        respond: () => ({ results: [...PIXEL_OFF_TOPIC_RESULTS, ...PIXEL_ON_TOPIC_RESULTS] }),
+      },
+    ]);
+    const outcome = await searchTavilySources("Google Pixel 10の価格", {
+      fetchImpl,
+      apiKey: "tvly-test-key",
+      topic: "general",
+      timeRange: "month",
+    });
+    expect(outcome.sources).toHaveLength(2);
+    expect(outcome.rescuedCandidates).toEqual([]);
+  });
+
   it("does not screen when no topic term can be extracted from the query (I-1)", async () => {
     const { fetchImpl } = routedFetch([
       {

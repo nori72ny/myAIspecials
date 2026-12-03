@@ -107,4 +107,32 @@ describe("removeDanglingOriginCitationFragments (DR-P31)", () => {
     const plain = "出典のない通常の回答です。";
     expect(removeDanglingOriginCitationFragments(plain)).toEqual({ text: plain, removedCount: 0 });
   });
+
+  it("removes the production SP-F4 shape: an invented 【出典: 】 attribution (DR-P36)", () => {
+    const result = removeDanglingOriginCitationFragments(
+      "- **8,848.86 m**（2023年時点で国際的に認められた最新測定値）【出典: 国際測量協会（IUGG）】",
+    );
+    expect(result.text).toBe("- **8,848.86 m**（2023年時点で国際的に認められた最新測定値）");
+    expect(result.removedCount).toBe(1);
+  });
+
+  it("removes a 【出典: 】 bracket mid-line and keeps the text after it (DR-P36)", () => {
+    const result = removeDanglingOriginCitationFragments("値は 8,848.86 m です【出典: IUGG】。補足です。");
+    expect(result.text).toBe("値は 8,848.86 m です。補足です。");
+    expect(result.removedCount).toBe(1);
+  });
+
+  it("removes a label-only 〔出典: label〕 bracket (no citation tail) mid-line (DR-P36)", () => {
+    const result = removeDanglingOriginCitationFragments("値は 1868 です〔出典: ある資料〕。次の文です。");
+    expect(result.text).toBe("値は 1868 です。次の文です。");
+    expect(result.removedCount).toBe(1);
+  });
+
+  it("keeps a complete citation and still removes a dangling one after it on the same line (DR-P36)", () => {
+    const result = removeDanglingOriginCitationFragments(
+      "A〔出典: [資料](https://a.example)〕B〔出典: ",
+    );
+    expect(result.text).toBe("A〔出典: [資料](https://a.example)〕B");
+    expect(result.removedCount).toBe(1);
+  });
 });

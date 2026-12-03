@@ -15,7 +15,7 @@ import {
   originJstCivilDate,
   originWeekdayOfCivilDate,
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
-import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation } from "../search/originSearchClassifier.js";
+import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation, matchesOriginStablePhysicalAttributeQuestion } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
 import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
@@ -793,6 +793,19 @@ export function requiresOriginCurrentInformation(message: string): boolean {
   if (searchClassification.type === "stable") {
     const highRiskCategory = detectOriginHighRiskCategory(message);
     if (highRiskCategory === "incumbent_role" || highRiskCategory === "named_entity_event") return true;
+    // DR-P36 (register §48): the stable-physical-attribute shape
+    // (a named entity's elevation / length / area asked as its
+    // current value) joins the promotion. The classifier's
+    // DR-P30 rule took these questions OUT of fresh_general —
+    // where they were promoted and then refused by the freshness
+    // gate — but left them in stable, which is not promoted, so
+    // they landed on the direct path and were answered from model
+    // memory with invented attributions (production e1b62af6,
+    // SP-F4: the Everest elevation served with a fabricated
+    // "IUGG" source). The grounded stable route (encyclopedia
+    // sources, no freshness window) is their honest home, exactly
+    // as it already is for the two high-risk categories above.
+    if (matchesOriginStablePhysicalAttributeQuestion(message)) return true;
   }
 
   // The bare price branch requires a question / confirmation marker

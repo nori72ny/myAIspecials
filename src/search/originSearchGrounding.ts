@@ -327,6 +327,13 @@ export interface OriginSearchCandidateStats {
    * before pools start coming back empty.
    */
   tavilyRateLimitCount: number;
+  /**
+   * Candidates adopted from the routes' screen-annihilation
+   * rescue sets (DR-P33): nonzero only when the post-screen pool
+   * was empty and the rescue supplied the pool, so a rescued
+   * request is distinguishable from an ordinarily grounded one.
+   */
+  rescuedCandidateCount: number;
 }
 
 interface CandidateStatsInputs {
@@ -353,6 +360,8 @@ interface CandidateStatsInputs {
   coverageRetry?: OriginSearchCoverageRetryObservation;
   /** Tavily HTTP 429 responses this request met (対策4 observation). */
   tavilyRateLimitCount: number;
+  /** Candidates adopted from the rescue sets (DR-P33); 0 when no rescue ran. */
+  rescuedCandidateCount?: number;
 }
 
 /** Sum two freshness-gate results (the measure-B retry gates its own
@@ -435,6 +444,7 @@ function summarizeCandidateStats(inputs: CandidateStatsInputs): OriginSearchCand
     ...(inputs.officialRetry ? { officialRetry: inputs.officialRetry } : {}),
     ...(inputs.coverageRetry ? { coverageRetry: inputs.coverageRetry } : {}),
     tavilyRateLimitCount: inputs.tavilyRateLimitCount,
+    rescuedCandidateCount: inputs.rescuedCandidateCount ?? 0,
   };
 }
 
@@ -965,7 +975,6 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     if (scoreDiff !== 0) return scoreDiff;
     return recencyMs(b) - recencyMs(a);
   });
-  const seenDomains = new Set<string>();
   const selected: T[] = [];
   let droppedDuplicateDomainCount = 0;
   let droppedOverLimitCount = 0;
@@ -992,14 +1001,69 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     }
     return source.domain;
   };
+  // DR-P35 (register §47): within one diversity key, the survivor
+  // is not automatically the sort's first member. The sort keys
+  // (tier, official sub-rank, provider score) cannot say WHICH of
+  // a domain's pages states the current value, and for a
+  // current-value question a materially newer same-domain
+  // publication is the one that can carry it: production SP-BOJ
+  // (e1b62af6) kept boj.or.jp's June meeting-minutes PDF over the
+  // October policy statement, because the PDF sorted first on
+  // provider score while every recency key sat unused below it.
+  // The challenge is deliberately bounded, because "newer" is not
+  // always "superseding":
+  //  - the official sub-rank still decides first, so the DR-P29
+  //    release page (−8) keeps its slot against any newer
+  //    same-domain hit;
+  //  - Wikipedia candidates never challenge and are never
+  //    challenged on recency: their publishedAt is a revision
+  //    timestamp, and a recently edited sub-article does not
+  //    supersede the main article (the pinned rule — selection
+  //    keeps the search engine's top hit of the domain, not the
+  //    most recently revised page);
+  //  - the recency gap must be at least SUPERSESSION_WINDOW_MS:
+  //    publications days apart on one domain are sibling pages of
+  //    the same cycle (iPhone 17 and 17 Pro, a day apart), where
+  //    the provider's relevance order is the better judge; a gap
+  //    of four weeks or more is a successive edition or statement,
+  //    where the older one is superseded by construction.
+  // Where no date is readable at all the recency keys tie and the
+  // sorted order decides, exactly as before. The drop accounting
+  // is unchanged: a group of N still contributes N−1
+  // duplicate-domain drops and one selection.
+  const SUPERSESSION_WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
+  const survivorIndexByKey = new Map<string, number>();
   for (let index = 0; index < sorted.length; index += 1) {
     const source = sorted[index];
     const key = diversityKey(source);
-    if (key && seenDomains.has(key)) {
+    if (!key) continue;
+    const current = survivorIndexByKey.get(key);
+    if (current === undefined) {
+      survivorIndexByKey.set(key, index);
+      continue;
+    }
+    const currentSource = sorted[current] as T;
+    const subRankDiff = officialSubRank(source) - officialSubRank(currentSource);
+    if (subRankDiff < 0) {
+      survivorIndexByKey.set(key, index);
+      continue;
+    }
+    if (
+      subRankDiff === 0
+      && source.providerId !== "wikipedia"
+      && currentSource.providerId !== "wikipedia"
+      && recencyMs(source) - recencyMs(currentSource) >= SUPERSESSION_WINDOW_MS
+    ) {
+      survivorIndexByKey.set(key, index);
+    }
+  }
+  for (let index = 0; index < sorted.length; index += 1) {
+    const source = sorted[index];
+    const key = diversityKey(source);
+    if (key && survivorIndexByKey.get(key) !== index) {
       droppedDuplicateDomainCount += 1;
       continue;
     }
-    if (key) seenDomains.add(key);
     selected.push(source);
     if (selected.length >= limit) {
       droppedOverLimitCount = sorted.length - index - 1;
@@ -1099,6 +1163,13 @@ interface RouteResult {
    */
   screenedOutDomainCounts?: Readonly<Record<string, number>>;
   screenedOutTierCounts?: Readonly<Record<OriginSourceAuthorityTier, number>>;
+  /**
+   * The route's screen-annihilation rescue set (DR-P33): the
+   * provider's top screened-out candidates, adopted by the
+   * orchestrator only when the post-screen pool across every
+   * route is empty. Absent on a cache hit, like the tallies.
+   */
+  rescuedCandidates?: OriginSearchSource[];
 }
 
 /**
@@ -1165,6 +1236,7 @@ async function runTavilyRoute(
   let screenedOutCount = 0;
   let screenedOutDomainCounts: Readonly<Record<string, number>> | undefined;
   let screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>> | undefined;
+  let rescuedCandidates: OriginSearchSource[] | undefined;
   const result = await cachedCandidates(
     deps,
     cacheKey,
@@ -1182,6 +1254,7 @@ async function runTavilyRoute(
       screenedOutCount = outcome.screenedOutCount;
       screenedOutDomainCounts = outcome.screenedOutDomainCounts;
       screenedOutTierCounts = outcome.screenedOutTierCounts;
+      rescuedCandidates = outcome.rescuedCandidates;
       return outcome.sources;
     },
     cacheableCandidateSet,
@@ -1192,6 +1265,7 @@ async function runTavilyRoute(
     screenedOutCount,
     ...(screenedOutDomainCounts ? { screenedOutDomainCounts } : {}),
     ...(screenedOutTierCounts ? { screenedOutTierCounts } : {}),
+    ...(rescuedCandidates && rescuedCandidates.length > 0 ? { rescuedCandidates } : {}),
   };
 }
 
@@ -1449,6 +1523,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
   let screenedOutCount = 0;
   let screenedOutDomainCounts: Readonly<Record<string, number>> | undefined;
   let screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>> | undefined;
+  let rescuedCandidates: OriginSearchSource[] | undefined;
   const result = await cachedCandidates(
     deps,
     `cand:wikipedia:${query.toLowerCase()}`,
@@ -1458,6 +1533,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
       screenedOutCount = outcome.screenedOutCount;
       screenedOutDomainCounts = outcome.screenedOutDomainCounts;
       screenedOutTierCounts = outcome.screenedOutTierCounts;
+      rescuedCandidates = outcome.rescuedCandidates;
       return outcome.sources;
     },
     cacheableCandidateSet,
@@ -1467,6 +1543,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
     screenedOutCount,
     ...(screenedOutDomainCounts ? { screenedOutDomainCounts } : {}),
     ...(screenedOutTierCounts ? { screenedOutTierCounts } : {}),
+    ...(rescuedCandidates && rescuedCandidates.length > 0 ? { rescuedCandidates } : {}),
   };
 }
 
@@ -2026,6 +2103,41 @@ export async function executeOriginSearchGrounding(
     }
   }
 
+  // DR-P33 (register §45): the screen-annihilation rescue. When
+  // every route's relevance screen dropped every candidate it
+  // found — the screen comparing the question's phrasing against
+  // the candidates' expository phrasing and matching nothing, the
+  // PR #1589 / DR-P30 failure family at pool scale (production
+  // e1b62af6: Toyota's earnings and the national-pension age both
+  // abstained as no-sources with the official pages among the
+  // dropped) — the empty pool is the screen's failure, not the
+  // web's. The routes' rescue sets (each provider's top
+  // screened-out candidates from the trusted tiers, in its own
+  // relevance order) then supply the pool, bounded across routes,
+  // and every downstream stage — the freshness gate, selection,
+  // extraction — applies to them unchanged. While any candidate
+  // passes any screen the rescue never runs, so ordinary
+  // requests are untouched. Two bounds keep the rescue from
+  // softening failures it does not address: the providers retain
+  // no general-tier drops (the I-1 junk tier), and the Wikipedia
+  // route's set is adopted only for question types without a
+  // freshness window, where the encyclopedia is a primary source
+  // rather than a supplement.
+  let rescuedCandidateCount = 0;
+  if (candidates.length === 0) {
+    const rescued = results
+      .flatMap((result) => result.rescuedCandidates ?? [])
+      .filter((source) => source.providerId !== "wikipedia" || requirement.maxSourceAgeMs === null)
+      .slice(0, 4);
+    if (rescued.length > 0) {
+      candidates = rescued;
+      rescuedCandidateCount = rescued.length;
+      for (const source of rescued) {
+        if (!providersUsed.includes(source.providerId)) providersUsed.push(source.providerId);
+      }
+    }
+  }
+
   if (candidates.length === 0) {
     const allErrored = results.every((result) => result.errored);
     // Tavily-resilience (round-8 diagnosis 対策2): when every
@@ -2059,6 +2171,7 @@ export async function executeOriginSearchGrounding(
         keptCount: 0,
         selection: null,
         tavilyRateLimitCount,
+        rescuedCandidateCount,
       }),
       queriesIssued,
     };
@@ -2121,6 +2234,7 @@ export async function executeOriginSearchGrounding(
         keptCount: 0,
         selection: null,
         tavilyRateLimitCount,
+        rescuedCandidateCount,
       }),
       queriesIssued,
       // PR-4: every candidate here reached the freshness gate and was
@@ -2498,6 +2612,7 @@ export async function executeOriginSearchGrounding(
       ...(officialRetry ? { officialRetry } : {}),
       ...(coverageRetry ? { coverageRetry } : {}),
       tavilyRateLimitCount,
+      rescuedCandidateCount,
     }),
     queriesIssued,
   };
