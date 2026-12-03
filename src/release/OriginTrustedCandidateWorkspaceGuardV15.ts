@@ -62,6 +62,13 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // this advisory on 2026-12-02; exact dependency-only PR lockfile blob
     // after review of the single-entry lockfile delta.
     'a6c38fe8c49f1e83f84cb4f7fc579e2a8bc0857a',
+    // 2026-12-04 dompurify 3.4.17 -> 3.4.18 (direct dependency) for
+    // GHSA-qm7q-q8h9-jg8q (Moderate: SAFE_FOR_TEMPLATES bypass when
+    // sanitized output is reparsed; vulnerable range <3.4.18). The CI
+    // production dependency audit (npm audit --omit=dev) began failing
+    // on this advisory on 2026-12-04 (PR #1686); exact dependency-only
+    // PR lockfile blob after review of the single-entry lockfile delta.
+    'a02ba288e6db4a9f048990eea70496204d51d335',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
