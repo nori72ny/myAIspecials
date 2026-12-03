@@ -230,6 +230,167 @@ export interface OriginSearchStageObservation {
   freshnessRecovered: number;
   kept: number;
   selected: number;
+  /** Per-candidate stage passage (measure B, §76). Capped; the total is alongside. */
+  candidateRecords?: readonly OriginCandidateStageRecord[];
+  candidateRecordsTotal?: number;
+}
+
+/**
+ * One candidate's passage through the pipeline, by stage
+ * (additional measure B, register §76): the stage counts say how
+ * many fell where; this record says WHICH candidate fell where,
+ * and why. The candidate id is a deterministic hash of its URL —
+ * stable within a run for cross-referencing the candidate stats
+ * and the freshness decisions, without carrying URLs or excerpts
+ * in the observation. Capped (see buildCandidateStageRecords):
+ * the most decision-relevant candidates are kept first.
+ */
+export interface OriginCandidateStageRecord {
+  candidateId: string;
+  domain: string;
+  title: string;
+  tier: OriginSourceAuthorityTier | "unknown";
+  screen: "passed" | "dropped";
+  rescue: "adopted" | "offered-not-adopted" | "not-offered" | "not-applicable";
+  /** The freshness gate's outcome for this candidate, or null when it never reached the gate. */
+  freshness: string | null;
+  freshnessBasis: string | null;
+  /** Set when a freshness-dropped candidate was re-admitted by the §71 recovery. */
+  freshnessRecovered: boolean;
+  selection: "selected" | "duplicate-domain" | "over-limit" | "not-selected" | null;
+}
+
+const CANDIDATE_STAGE_RECORD_CAP = 24;
+
+function candidateIdOf(url: string): string {
+  let hash = 5381;
+  for (let index = 0; index < url.length; index += 1) {
+    hash = ((hash << 5) + hash + url.charCodeAt(index)) | 0;
+  }
+  return `cand-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function buildCandidateStageRecords(input: {
+  results: readonly RouteResult[];
+  candidates: readonly OriginSearchSource[];
+  freshnessDecisions: readonly OriginSourceFreshnessDecision[];
+  kept: readonly OriginSearchSource[];
+  selected: readonly OriginSearchSource[];
+}): { records: OriginCandidateStageRecord[]; total: number } {
+  interface Entry {
+    url: string;
+    domain: string;
+    title: string;
+    tier: OriginSourceAuthorityTier | "unknown";
+    screen: "passed" | "dropped";
+    rescueOffered: boolean;
+    inPool: boolean;
+  }
+  const entries = new Map<string, Entry>();
+  const rescuedUrls = new Set<string>();
+  for (const result of input.results) {
+    for (const source of result.sources ?? []) {
+      if (!entries.has(source.url)) {
+        entries.set(source.url, {
+          url: source.url, domain: source.domain, title: source.title,
+          tier: source.authorityTier, screen: "passed", rescueOffered: false, inPool: false,
+        });
+      }
+    }
+    for (const rescued of result.rescuedCandidates ?? []) {
+      rescuedUrls.add(rescued.url);
+      const existing = entries.get(rescued.url);
+      if (existing) {
+        existing.screen = "dropped";
+        existing.rescueOffered = true;
+      } else {
+        entries.set(rescued.url, {
+          url: rescued.url, domain: rescued.domain, title: rescued.title,
+          tier: rescued.authorityTier, screen: "dropped", rescueOffered: true, inPool: false,
+        });
+      }
+    }
+    for (const dropped of result.screenedOutTitles ?? []) {
+      if (!entries.has(dropped.url)) {
+        entries.set(dropped.url, {
+          url: dropped.url, domain: dropped.domain, title: dropped.title,
+          tier: dropped.domain.endsWith("wikipedia.org") ? "specialist" : "unknown",
+          screen: "dropped", rescueOffered: false, inPool: false,
+        });
+      }
+    }
+  }
+  for (const candidate of input.candidates) {
+    const existing = entries.get(candidate.url);
+    if (existing) {
+      existing.inPool = true;
+    } else {
+      entries.set(candidate.url, {
+        url: candidate.url, domain: candidate.domain, title: candidate.title,
+        tier: candidate.authorityTier,
+        screen: rescuedUrls.has(candidate.url) ? "dropped" : "passed",
+        rescueOffered: rescuedUrls.has(candidate.url), inPool: true,
+      });
+    }
+  }
+
+  const decisionQueues = new Map<string, OriginSourceFreshnessDecision[]>();
+  for (const decision of input.freshnessDecisions) {
+    const key = `${decision.domain}${decision.title}`;
+    const queue = decisionQueues.get(key) ?? [];
+    queue.push(decision);
+    decisionQueues.set(key, queue);
+  }
+  const keptUrls = new Set(input.kept.map((candidate) => candidate.url));
+  const selectedUrls = new Set(input.selected.map((candidate) => candidate.url));
+  const selectedDomains = new Set(input.selected.map((candidate) => candidate.domain));
+
+  const records: OriginCandidateStageRecord[] = [];
+  for (const entry of entries.values()) {
+    const queue = decisionQueues.get(`${entry.domain}${entry.title}`);
+    const decision = queue && queue.length > 0 ? queue.shift() : undefined;
+    const recovered = Boolean(
+      decision && decision.outcome.startsWith("dropped") && keptUrls.has(entry.url),
+    );
+    let selection: OriginCandidateStageRecord["selection"] = null;
+    if (selectedUrls.has(entry.url)) {
+      selection = "selected";
+    } else if (keptUrls.has(entry.url)) {
+      selection = selectedDomains.has(entry.domain)
+        ? "duplicate-domain"
+        : input.selected.length >= MAX_SELECTED_SOURCES
+          ? "over-limit"
+          : "not-selected";
+    }
+    records.push({
+      candidateId: candidateIdOf(entry.url),
+      domain: entry.domain,
+      title: entry.title,
+      tier: entry.tier,
+      screen: entry.screen,
+      rescue: entry.screen === "passed"
+        ? "not-applicable"
+        : entry.inPool && entry.rescueOffered
+          ? "adopted"
+          : entry.rescueOffered
+            ? "offered-not-adopted"
+            : "not-offered",
+      freshness: decision ? decision.outcome : null,
+      freshnessBasis: decision ? decision.basis : null,
+      freshnessRecovered: recovered,
+      selection,
+    });
+  }
+
+  const rank = (record: OriginCandidateStageRecord): number => {
+    if (record.selection === "selected") return 0;
+    if (record.selection !== null) return 1;
+    if (record.freshness !== null) return 2;
+    if (record.rescue === "offered-not-adopted") return 3;
+    return 4;
+  };
+  const sorted = [...records].sort((a, b) => rank(a) - rank(b));
+  return { records: sorted.slice(0, CANDIDATE_STAGE_RECORD_CAP), total: records.length };
 }
 
 /**
@@ -1326,7 +1487,7 @@ interface RouteResult {
   screenedOutDomainCounts?: Readonly<Record<string, number>>;
   screenedOutTierCounts?: Readonly<Record<OriginSourceAuthorityTier, number>>;
   /** Titles of the screen drops (§74 observation fix). Same cache-hit absence. */
-  screenedOutTitles?: readonly { domain: string; title: string }[];
+  screenedOutTitles?: readonly { domain: string; title: string; url: string }[];
   /**
    * The route's screen-annihilation rescue set (DR-P33): the
    * provider's top screened-out candidates, adopted by the
@@ -1400,7 +1561,7 @@ async function runTavilyRoute(
   let screenedOutCount = 0;
   let screenedOutDomainCounts: Readonly<Record<string, number>> | undefined;
   let screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>> | undefined;
-  let screenedOutTitles: readonly { domain: string; title: string }[] | undefined;
+  let screenedOutTitles: readonly { domain: string; title: string; url: string }[] | undefined;
   let rescuedCandidates: OriginSearchSource[] | undefined;
   const result = await cachedCandidates(
     deps,
@@ -1690,7 +1851,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
   let screenedOutCount = 0;
   let screenedOutDomainCounts: Readonly<Record<string, number>> | undefined;
   let screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>> | undefined;
-  let screenedOutTitles: readonly { domain: string; title: string }[] | undefined;
+  let screenedOutTitles: readonly { domain: string; title: string; url: string }[] | undefined;
   let rescuedCandidates: OriginSearchSource[] | undefined;
   const result = await cachedCandidates(
     deps,
@@ -2257,7 +2418,8 @@ export async function executeOriginSearchGrounding(
   let droppedByScreenCount = results.reduce((sum, result) => sum + (result.screenedOutCount ?? 0), 0);
   const screenDroppedTitles = results
     .flatMap((result) => result.screenedOutTitles ?? [])
-    .slice(0, 20);
+    .slice(0, 20)
+    .map((entry) => ({ domain: entry.domain, title: entry.title }));
   // Screen-drop tallies across routes (案1): summed over whichever
   // routes reported them; a cache-hit route reports nothing new, in
   // step with the count above.
@@ -2375,6 +2537,12 @@ export async function executeOriginSearchGrounding(
     // search whose routes answered and found nothing usable.
     const tavilyAllErrored = tavilyRouteIndexes.length > 0
       && tavilyRouteIndexes.every((index) => results[index]?.errored);
+    const candidateStage = buildCandidateStageRecords({
+      results, candidates, freshnessDecisions: [], kept: [], selected: [],
+    });
+    const candidateStageFields = {
+      candidateRecords: candidateStage.records, candidateRecordsTotal: candidateStage.total,
+    };
     return {
       kind: "unavailable",
       questionType,
@@ -2405,6 +2573,7 @@ export async function executeOriginSearchGrounding(
         freshnessRecovered: 0,
         kept: 0,
         selected: 0,
+        ...candidateStageFields,
       },
     };
   }
@@ -2524,6 +2693,12 @@ export async function executeOriginSearchGrounding(
     // honest.
     const tavilyAllErrored = tavilyRouteIndexes.length > 0
       && tavilyRouteIndexes.every((index) => results[index]?.errored);
+    const candidateStage = buildCandidateStageRecords({
+      results, candidates, freshnessDecisions, kept: [], selected: [],
+    });
+    const candidateStageFields = {
+      candidateRecords: candidateStage.records, candidateRecordsTotal: candidateStage.total,
+    };
     return {
       kind: "unavailable",
       questionType,
@@ -2554,6 +2729,7 @@ export async function executeOriginSearchGrounding(
         freshnessRecovered: freshnessRecoveryCount,
         kept: 0,
         selected: 0,
+        ...candidateStageFields,
       },
       // PR-4: every candidate here reached the freshness gate and was
       // dropped by it; carry the first five for the template fallback.
@@ -2918,6 +3094,12 @@ export async function executeOriginSearchGrounding(
     });
   }
 
+  const candidateStage = buildCandidateStageRecords({
+    results, candidates, freshnessDecisions, kept, selected,
+  });
+  const candidateStageFields = {
+    candidateRecords: candidateStage.records, candidateRecordsTotal: candidateStage.total,
+  };
   return {
     kind: "grounded",
     questionType,
@@ -2954,6 +3136,7 @@ export async function executeOriginSearchGrounding(
       freshnessRecovered: freshnessRecoveryCount,
       kept: kept.length,
       selected: selected.length,
+      ...candidateStageFields,
     },
   };
 }

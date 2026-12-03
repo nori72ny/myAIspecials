@@ -91,6 +91,8 @@ import { executeGroundedResearchRecordsSynthesis, isGroundedResearchRecordsEnabl
 import { logRecoveryValueVoteShadow, resolveRecoveryValueVoteMode } from "../research/groundedResearchValueExtraction.js";
 import { verifyOriginAnswerClaimsAgainstFacts } from "../research/originFactClaimVerification.js";
 import { verifyOriginAnswerNames } from "../research/originFactNameVerification.js";
+import { arbitrateOriginLedgerForAnswer } from "../research/originFactLedgerArbitration.js";
+import type { OriginSearchQuestionType } from "../search/originSearchClassifier.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { tryGroundedResearchReconstruction } from "../research/groundedResearchReconstruction.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
@@ -752,6 +754,9 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               const nameVerification = phaseRouting && phaseRouting.nameVerification && typeof phaseRouting.nameVerification === "object"
                 ? phaseRouting.nameVerification
                 : null;
+              const ledgerArbitration = phaseRouting && phaseRouting.ledgerArbitration && typeof phaseRouting.ledgerArbitration === "object"
+                ? phaseRouting.ledgerArbitration
+                : null;
               writePhasedEvent({
                 type: "outcome",
                 ...(researchTier !== null ? { researchTier } : {}),
@@ -760,6 +765,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                 ...(factLedgerObservation !== null ? { factLedger: factLedgerObservation } : {}),
                 ...(claimVerification !== null ? { claimVerification } : {}),
                 ...(nameVerification !== null ? { nameVerification } : {}),
+                ...(ledgerArbitration !== null ? { ledgerArbitration } : {}),
               });
             }
             const chunks = phaseContent.match(/.{1,48}(?:\s|$)|.{1,48}/gs) ?? [phaseContent];
@@ -2099,6 +2105,32 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   findingKinds: nameVerification.findings.map((finding) => finding.kind),
                 });
               }
+              // Fact-ledger arbitration on the T0 path (shadow;
+              // additional measure A, register §75): the ledger's
+              // L2 rules consulted for the adopted synthesis, so a
+              // value conflict the answer presents is attributable
+              // against what the ledger would have decided. The
+              // delivered text is never changed by it, and the
+              // consultation imposes no source requirement.
+              const ledgerArbitration = arbitrateOriginLedgerForAnswer({
+                answerText: adoption.text,
+                sources: grounded.sources,
+                question: lastUserMessage,
+                // The legacy metadata widens questionType to string;
+                // by construction it is the grounding's own
+                // classification (an OriginSearchQuestionType).
+                questionType: (researchResult.grounding?.questionType ?? "no_search") as OriginSearchQuestionType,
+              });
+              console.info("[origin-chat] fact ledger arbitration (shadow)", {
+                requestId,
+                ledgerArbitrationApplicable: ledgerArbitration.applicable,
+                ledgerArbitrationReferenced: ledgerArbitration.referenced,
+                ledgerArbitrationOutcome: ledgerArbitration.outcome,
+                ledgerArbitrationBasis: ledgerArbitration.basis,
+                ledgerArbitrationConflict: ledgerArbitration.conflictDetected,
+                ledgerArbitrationPreferredValue: ledgerArbitration.preferredValue,
+                ledgerArbitrationAnswerAgrees: ledgerArbitration.answerAgreesWithPreferred,
+              });
               const verificationReason = grounded.language === "en"
                 ? "Citation structure was checked against the retrieved source information; factual truth and publisher authority were not independently verified."
                 : "取得した出典情報との引用構造の一致を確認しました。主張の真偽や媒体の権威性を独立検証したものではありません。";
@@ -2304,6 +2336,19 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                         },
                       }
                     : {}),
+                  ledgerArbitration: {
+                    applicable: ledgerArbitration.applicable,
+                    applicationReason: ledgerArbitration.applicationReason,
+                    referenced: ledgerArbitration.referenced,
+                    recordCount: ledgerArbitration.recordCount,
+                    conflictDetected: ledgerArbitration.conflictDetected,
+                    outcome: ledgerArbitration.outcome,
+                    basis: ledgerArbitration.basis,
+                    preferredValue: ledgerArbitration.preferredValue,
+                    preferredUnit: ledgerArbitration.preferredUnit,
+                    answerValues: ledgerArbitration.answerValues,
+                    answerAgreesWithPreferred: ledgerArbitration.answerAgreesWithPreferred,
+                  },
                   researchTier: "T0",
                   researchOutcome: "ANSWERED",
                   synthesisSourceCount: adoption.usedSourceIds.length,

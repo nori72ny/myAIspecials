@@ -1169,7 +1169,7 @@ export interface WikipediaSearchOutcome {
    * WHAT was dropped (was the BOJ's decision statement itself
    * screened out?). Bounded to the first 10 per route.
    */
-  screenedOutTitles: readonly { domain: string; title: string }[];
+  screenedOutTitles: readonly { domain: string; title: string; url: string }[];
   /**
    * The screen-annihilation rescue set (DR-P33, register §45): the
    * first screened-out pages, in the search engine's rank order,
@@ -1212,7 +1212,7 @@ export async function searchWikipediaSourcesObserved(
   const pages = Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [];
   const sources: OriginSearchSource[] = [];
   const rescuedCandidates: OriginSearchSource[] = [];
-  const screenedOutTitles: { domain: string; title: string }[] = [];
+  const screenedOutTitles: { domain: string; title: string; url: string }[] = [];
   let screenedOutCount = 0;
   const screenedOutDomainCounts: Record<string, number> = {};
   const screenedOutTierCounts: Record<OriginSourceAuthorityTier, number> = {
@@ -1233,7 +1233,7 @@ export async function searchWikipediaSourcesObserved(
     if (!searchCandidateMatchesTopic(title, excerpt, topicTerms)) {
       screenedOutCount += 1;
       const screenedDomain = `${language}.wikipedia.org`;
-      if (screenedOutTitles.length < 10) screenedOutTitles.push({ domain: screenedDomain, title });
+      if (screenedOutTitles.length < 10) screenedOutTitles.push({ domain: screenedDomain, title, url: `${origin}/wiki/${encodeURIComponent(key).replace(/%2F/g, "/")}` });
       screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
       screenedOutTierCounts.specialist += 1;
       // DR-P33 rescue set: the first two screened-out pages, in
@@ -1403,7 +1403,7 @@ export interface TavilySearchOutcome {
   screenedOutDomainCounts: Readonly<Record<string, number>>;
   screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>>;
   /** Titles of the screened-out candidates (§74; see the Wikipedia outcome). */
-  screenedOutTitles: readonly { domain: string; title: string }[];
+  screenedOutTitles: readonly { domain: string; title: string; url: string }[];
 }
 
 export async function searchTavilySources(
@@ -1462,7 +1462,7 @@ export async function searchTavilySources(
   const topicTerms = searchTopicTerms(query);
   const sources: OriginSearchSource[] = [];
   const rescuedCandidates: OriginSearchSource[] = [];
-  const screenedOutTitles: { domain: string; title: string }[] = [];
+  const screenedOutTitles: { domain: string; title: string; url: string }[] = [];
   let screenedOutCount = 0;
   const screenedOutDomainCounts: Record<string, number> = {};
   const screenedOutTierCounts: Record<OriginSourceAuthorityTier, number> = {
@@ -1494,7 +1494,7 @@ export async function searchTavilySources(
       screenedOutCount += 1;
       const screenedDomain = originDomainOf(url);
       if (screenedDomain) {
-        if (screenedOutTitles.length < 10) screenedOutTitles.push({ domain: screenedDomain, title });
+        if (screenedOutTitles.length < 10) screenedOutTitles.push({ domain: screenedDomain, title, url });
         screenedOutDomainCounts[screenedDomain] = (screenedOutDomainCounts[screenedDomain] ?? 0) + 1;
         screenedOutTierCounts[classifyOriginDomainTier(screenedDomain)] += 1;
       }

@@ -118,7 +118,8 @@ export function matchesOriginStablePhysicalAttributeQuestion(message: string): b
 }
 
 // Superlative name questions (DR-P42, register §57; slice (c),
-// register §65): the question asks for the NAME of the top-ranked
+// register §65; systematic phrasing coverage §72(b), 2026-12-04):
+// the question asks for the NAME of the top-ranked
 // geographic feature — the shape the direct path answered with a
 // fabricated name in production (D-03: 「日本で一番長い川はどこ
 // ですか？」 → the nonexistent 信州川, with correct values around
@@ -129,7 +130,7 @@ const SUPERLATIVE_NAME_CATEGORY =
 const SUPERLATIVE_NAME_MARKER =
   /(?:日本一|日本で一番|日本で最も|世界一|世界で一番|世界で最も|国内最大|国内最長|最大の|最長の|最も(?:長い|高い|大きい|深い|広い|古い))/;
 const SUPERLATIVE_NAME_IDENTITY_ASK =
-  /(?:どこですか|何ですか|何という|名前は|名称は|何と呼ば|名前を教え|名称を教え)/;
+  /(?:どこですか|何ですか|なんですか|何という|なんという|名前は|名称は|何と呼ば|なんと呼ば|名前を教え|名称を教え|名前を聞かせ|名前が知りたい|名前を知りたい|その名は|名前はなに|名称はなに)/;
 
 /**
  * The feature category a superlative name question asks about

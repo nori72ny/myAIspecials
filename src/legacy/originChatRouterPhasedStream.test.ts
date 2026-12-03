@@ -217,6 +217,9 @@ describe("createOriginChatRouter phased streaming (origin-phased-sse-v1)", () =>
     // and the L3 shadow claim verification rides the outcome event
     // (streaming parity, 2026-12-03): both cited values are backed
     // by their sources, so the verdict is a pass over 2 claims.
+    // The ledger arbitration observation (§75) rides alongside it:
+    // this fixture's question takes no research route, so the
+    // arbitration reports not-applicable.
     expect(events.find((event) => event.type === "outcome")).toEqual({
       type: "outcome",
       researchTier: "T0",
@@ -227,6 +230,19 @@ describe("createOriginChatRouter phased streaming (origin-phased-sse-v1)", () =>
         supportedCount: 2,
         componentBackedCount: 0,
         findingKinds: [],
+      },
+      ledgerArbitration: {
+        applicable: false,
+        applicationReason: "no-research-route",
+        referenced: false,
+        recordCount: 0,
+        conflictDetected: false,
+        outcome: "not-applicable",
+        basis: "none",
+        preferredValue: null,
+        preferredUnit: null,
+        answerValues: [],
+        answerAgreesWithPreferred: null,
       },
     });
     expect(deltaText(events)).toBe(synthesisText);
