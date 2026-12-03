@@ -16,6 +16,13 @@ function source(
   return { authorityTier: "general", ...partial };
 }
 
+// Fact-record sourceIds are "src-<index>:<domain>"; compare the
+// domain part exactly instead of substring matching.
+function sourceDomain(sourceId: string): string {
+  const separator = sourceId.indexOf(":");
+  return separator >= 0 ? sourceId.slice(separator + 1) : sourceId;
+}
+
 describe("originFactLedger", () => {
   it("F-15 replay: the official release headline value is a headline record", () => {
     // Production shape (§58): the official ESRI release states the
@@ -61,7 +68,7 @@ describe("originFactLedger", () => {
     expect(headline?.kind).toBe("scalar");
     expect(headline?.sourceId).toContain("esri.cao.go.jp");
     const forecast = records.find(
-      (record) => record.value === "0.3" && record.sourceId.includes("nikkei.com"),
+      (record) => record.value === "0.3" && sourceDomain(record.sourceId) === "nikkei.com",
     );
     expect(forecast).toBeDefined();
     expect(forecast?.informationStatus).toBe("forecast");
@@ -69,7 +76,7 @@ describe("originFactLedger", () => {
     // stated in a published sentence — not the headline, and not
     // a forecast.
     const component = records.find(
-      (record) => record.value === "0.3" && record.sourceId.includes("esri.cao.go.jp"),
+      (record) => record.value === "0.3" && sourceDomain(record.sourceId) === "esri.cao.go.jp",
     );
     expect(component).toBeDefined();
     expect(component?.role).toBe("component");
@@ -120,7 +127,7 @@ describe("originFactLedger", () => {
     expect(decision?.sourceId).toContain("asahi.com");
     expect(decision?.sourceRole).toBe("major-report");
     const background = records.find(
-      (record) => record.value === "1" && record.sourceId.includes("asahi.com"),
+      (record) => record.value === "1" && sourceDomain(record.sourceId) === "asahi.com",
     );
     expect(background).toBeDefined();
     expect(background?.meaning).toBe("background");
