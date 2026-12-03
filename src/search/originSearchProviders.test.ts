@@ -351,8 +351,16 @@ describe("JMA weather route", () => {
       expect(text).toContain("今日（11/27）: 晴れ 夜 くもり 所により 夜遅く 雨、降水確率 最大20%");
       expect(text).toContain("明日（11/28）: 雨 昼前 から くもり、最高 20°C / 最低 10°C、降水確率 最大90%");
       expect(text).toContain("概況:");
-      expect(text).toContain("出典: 気象庁（https://www.jma.go.jp/bosai/forecast/）");
+      expect(text).toContain("出典: [気象庁](https://www.jma.go.jp/bosai/forecast/)");
       expect(text).not.toContain("Open-Meteo");
+      // DR-W03: the source line must not carry a bare URL inside
+      // parentheses — the display layer shortens a bare-URL link
+      // label to the hostname, which made the line read as an
+      // unfinished fragment in the rendered answer.
+      const sourceLine = text.split("\n").find((line) => line.startsWith("出典:"));
+      expect(sourceLine).toBeDefined();
+      expect(sourceLine).not.toMatch(/（https?:\/\//);
+      expect(sourceLine).toContain("の気象データ。取得日時:");
     });
 
     it("still serves the forecast when the overview fetch fails", async () => {
@@ -1380,7 +1388,7 @@ describe("composeOriginMarketText", () => {
     expect(text).toContain("日経平均株価: 57,434.77円");
     expect(text).toContain("2026-11-06 15:30:00 時点の値");
     expect(text).toContain("遅延");
-    expect(text).toContain("出典: Stooq（https://stooq.com/）");
+    expect(text).toContain("出典: [Stooq](https://stooq.com/)");
   });
 });
 
@@ -1498,7 +1506,7 @@ describe("composeOriginFxText", () => {
     expect(text).toContain("ドル円（USD/JPY）: 1ドル = 156.78円（2026年11月27日のレート）");
     expect(text).toContain("欧州中央銀行（ECB）などの公式な参考レート");
     expect(text).toContain("実勢レート");
-    expect(text).toContain("出典: Frankfurter（https://frankfurter.dev/）");
+    expect(text).toContain("出典: [Frankfurter](https://frankfurter.dev/)");
     expect(text).not.toContain("= 15,678");
   });
 

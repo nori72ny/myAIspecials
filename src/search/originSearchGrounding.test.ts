@@ -809,7 +809,7 @@ describe("FX grounding route (Frankfurter)", () => {
     expect(outcome.providersUsed).toEqual(["frankfurter"]);
     expect(outcome.sources).toHaveLength(1);
     expect(outcome.sources[0]?.excerpt).toContain("1ドル = 156.78円（2026年11月27日のレート）");
-    expect(outcome.sources[0]?.excerpt).toContain("出典: Frankfurter（https://frankfurter.dev/）");
+    expect(outcome.sources[0]?.excerpt).toContain("出典: [Frankfurter](https://frankfurter.dev/)");
     expect(outcome.sources[0]?.url).toBe("https://frankfurter.dev/");
     expect(outcome.sources[0]?.publishedAt).toBe("2026-11-27T00:00:00Z");
     // Only the currency codes were sent — never the raw question.

@@ -896,7 +896,13 @@ export function composeOriginWeatherText(forecast: OriginWeatherForecast): strin
         .join("、");
     }),
     ...(forecast.overviewText ? [`概況: ${forecast.overviewText}`] : []),
-    `出典: 気象庁（https://www.jma.go.jp/bosai/forecast/）の気象データ。取得日時: ${formatTokyoDateTime(forecast.retrievedAt)}`,
+    // DR-W03: the source is a labeled link, not a bare URL inside
+    // parentheses — the display layer shortens a bare-URL link
+    // label to the bare hostname, which left this line reading as
+    // an unfinished fragment in the rendered answer. The labeled
+    // form reads complete in every rendering (and keeps its label
+    // even when a URL gate drops the link target).
+    `出典: [気象庁](https://www.jma.go.jp/bosai/forecast/)の気象データ。取得日時: ${formatTokyoDateTime(forecast.retrievedAt)}`,
   ];
   return lines.join("\n");
 }
@@ -1535,7 +1541,9 @@ export function composeOriginMarketText(quotes: readonly OriginMarketQuote[], re
       return `${quote.labelJa}: ${formatMarketValue(quote.close)}${quote.unit}（${quote.date} ${quote.time} 時点の値、始値 ${formatMarketValue(quote.open)}${quote.unit} / 高値 ${formatMarketValue(quote.high)}${quote.unit} / 安値 ${formatMarketValue(quote.low)}${quote.unit}、始値比 ${changeText}）`;
     }),
     "注記: Stooq の相場データは遅延配信です。表示した日時は Stooq が返したデータ自体の日時（タイムゾーンは提供元表記のまま）で、リアルタイム値ではありません。市場が開いている時間帯は最新の遅延値、休場時は直近の終値です。",
-    `出典: Stooq（https://stooq.com/）の相場データ。取得日時: ${formatTokyoDateTime(retrievedAtIso)}`,
+    // DR-W03: labeled link, not a bare URL in parentheses (see
+    // the weather composer's note).
+    `出典: [Stooq](https://stooq.com/)の相場データ。取得日時: ${formatTokyoDateTime(retrievedAtIso)}`,
   ];
   return lines.join("\n");
 }
@@ -1707,7 +1715,9 @@ export function composeOriginFxText(
   }
   lines.push(
     "注記: Frankfurter のレートは、欧州中央銀行（ECB）などの公式な参考レートをもとにした1日単位の値で、銀行や両替所の実勢レート（手数料・スプレッドを含む）とは異なります。休日を指定した場合は直近の営業日のレートです。",
-    `出典: Frankfurter（https://frankfurter.dev/）の為替レート（欧州中央銀行などの公式レートに基づく）。取得日時: ${formatTokyoDateTime(rate.retrievedAt)}`,
+    // DR-W03: labeled link, not a bare URL in parentheses (see
+    // the weather composer's note).
+    `出典: [Frankfurter](https://frankfurter.dev/)の為替レート（欧州中央銀行などの公式レートに基づく）。取得日時: ${formatTokyoDateTime(rate.retrievedAt)}`,
   );
   return lines.join("\n");
 }
