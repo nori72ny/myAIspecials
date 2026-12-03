@@ -291,4 +291,75 @@ describe("publication gate hold research retry (DR-P37, non-streaming router)", 
     expect(response.body.routing.publicationGateAction).toBe("held");
     expect(response.body.routing.publicationGateResearchRetry).toBeUndefined();
   });
+
+  it("§70(b): a law-name candidate quoted verbatim from a retained excerpt is backed and the retry adopts", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    // 議員立法 is not a statute and is unlisted, so the bare list
+    // check would flag it; in the extractive floor it is a verbatim
+    // quote from the retained source, which cannot be a fabrication.
+    const sources: OriginResearchSource[] = [
+      {
+        title: "国会議員の定数について",
+        url: "https://example.com/diet-seats",
+        excerpt: "議員立法による見直しを経て、衆議院は465人、参議院は248人となりました。",
+        sourceType: "web-search",
+        domain: "example.com",
+        rank: 1,
+        evidenceLevel: "page-verified",
+        retrievedAt: "2026-12-01T00:00:00.000Z",
+        freshness: "recent",
+      },
+    ];
+    const research = researchReturning({ ok: true, sources });
+    const response = await request(createApp(executorWith(STALE_CAPACITY_ANSWER), research))
+      .post("/api/chat")
+      .send({ messages: [{ role: "user", content: STALE_CAPACITY_QUESTION }] });
+
+    expect(response.status).toBe(200);
+    // Adoption is the §70(b) assertion: before the backing, the
+    // law-name candidate in the quoted excerpt held the retry
+    // (the RM-7 production shape). The gate-level tests pin the
+    // backing itself; here the connection must adopt. (The
+    // delivered floor's quote sentence is separately subject to
+    // the gate's sentence-level partial hold for its capacity
+    // claim, so the candidate string itself is not asserted in the
+    // delivered body.)
+    expect(response.body.routing.publicationGateResearchRetry).toMatchObject({
+      attempted: true,
+      adopted: true,
+    });
+    expect(response.body.routing.publicationGateResearchRetry.failureCode).toBeUndefined();
+  });
+
+  it("§70(a): a candidate carried only by a source title still holds, and the record names it", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    // The fabricated name appears in the floor only through the
+    // source card's title — not in any retained excerpt — so the
+    // backing does not apply; the hold stands and, per §70(a), the
+    // retry record now names the firing candidate.
+    const sources: OriginResearchSource[] = [
+      {
+        title: "議員定数法の概要",
+        url: "https://example.com/diet-seats-outline",
+        excerpt:
+          "国会議員の定数は、法律によって定められています。衆議院と参議院の両院で構成される国会は、国の最高機関です。我が国の立法府は、国会です。",
+        sourceType: "web-search",
+        domain: "example.com",
+        rank: 1,
+        evidenceLevel: "page-verified",
+        retrievedAt: "2026-12-01T00:00:00.000Z",
+        freshness: "recent",
+      },
+    ];
+    const research = researchReturning({ ok: true, sources });
+    const response = await request(createApp(executorWith(STALE_CAPACITY_ANSWER), research))
+      .post("/api/chat")
+      .send({ messages: [{ role: "user", content: STALE_CAPACITY_QUESTION }] });
+
+    expect(response.status).toBe(200);
+    const record = response.body.routing.publicationGateResearchRetry;
+    expect(record).toMatchObject({ attempted: true, adopted: false, failureCode: "RETRY_EXHAUSTED" });
+    expect(record.gateFiringKinds).toContain("law-name");
+    expect(record.gateUnverifiedLawCandidates).toContain("議員定数法");
+  });
 });

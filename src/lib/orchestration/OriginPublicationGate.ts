@@ -139,6 +139,24 @@ export interface OriginPublicationLawCheck {
   verifiedCount: number;
   /** Candidates the list could not confirm. NOT a nonexistence verdict. */
   unverifiedCount: number;
+  /**
+   * The unverified candidates themselves (bounded: at most 8, each
+   * the matched span text). Recorded under the §70 adjudication
+   * (2026-12-03): a law-name hold whose trigger string is nowhere
+   * recorded cannot be diagnosed after the fact — the RM-7 retry
+   * was held and the firing candidate was unrecoverable. Candidate
+   * names are short spans of the answer text, not the answer.
+   */
+  unverifiedCandidates: readonly string[];
+  /**
+   * Candidates confirmed not by the list but because they appear
+   * verbatim in caller-supplied source texts (§70(b)): the
+   * gate-hold research retry's floor is extractive, so a string
+   * present in the retained sources' excerpts cannot be a
+   * fabrication. Only the retry path supplies source texts; the
+   * ordinary path leaves this at 0 and is unchanged.
+   */
+  sourceBackedCount: number;
 }
 
 export interface OriginPublicationLawEnforcementCheck {
@@ -364,11 +382,13 @@ interface LawScan {
   lawCheck: OriginPublicationLawCheck;
 }
 
-function scanLawNames(text: string): LawScan {
+function scanLawNames(text: string, sourceTexts?: readonly string[]): LawScan {
   const hits: OriginPublicationClaimHit[] = [];
   const unverifiedHits: OriginPublicationClaimHit[] = [];
+  const unverifiedCandidates: string[] = [];
   let verifiedCount = 0;
   let unverifiedCount = 0;
+  let sourceBackedCount = 0;
   for (const match of text.matchAll(LAW_NAME_CANDIDATE_PATTERN)) {
     if (match.index === undefined) continue;
     let candidate = match[0];
@@ -398,15 +418,23 @@ function scanLawNames(text: string): LawScan {
       isVerifiedLawNameByExtension(text, index, index + candidate.length)
     ) {
       verifiedCount += 1;
+    } else if (sourceTexts !== undefined && sourceTexts.some((sourceText) => sourceText.includes(candidate))) {
+      // §70(b): verbatim in a retained source's excerpt — backed,
+      // not a fabrication. Only reachable when the caller supplies
+      // source texts (the gate-hold research retry).
+      sourceBackedCount += 1;
     } else {
       unverifiedCount += 1;
       unverifiedHits.push({ kind: "law-name", index, length: candidate.length });
+      if (unverifiedCandidates.length < 8 && !unverifiedCandidates.includes(candidate)) {
+        unverifiedCandidates.push(candidate);
+      }
     }
   }
   return {
     hits,
     unverifiedHits,
-    lawCheck: { candidateCount: hits.length, verifiedCount, unverifiedCount },
+    lawCheck: { candidateCount: hits.length, verifiedCount, unverifiedCount, unverifiedCandidates, sourceBackedCount },
   };
 }
 
@@ -647,10 +675,10 @@ interface OriginPublicationGateScan {
 
 function detectOriginPublicationClaimsInternal(
   text: string,
-  options?: { nowMs?: number },
+  options?: { nowMs?: number; lawNameSourceTexts?: readonly string[] },
 ): OriginPublicationGateScan {
   const scanned = text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text;
-  const lawScan = scanLawNames(scanned);
+  const lawScan = scanLawNames(scanned, options?.lawNameSourceTexts);
   const hits: OriginPublicationClaimHit[] = [...lawScan.hits];
   const counts: Record<OriginPublicationClaimKind, number> = {
     "law-name": lawScan.hits.length,
@@ -722,9 +750,11 @@ export function detectOriginPublicationClaims(
   return detectOriginPublicationClaimsInternal(text, options).summary;
 }
 
-/** Flat scalar log fields for a gate summary (kinds and counts only —
- * never answer text), shared by the shadow logger and the stage-2
- * gate so both modes report the same measurement surface. */
+/** Flat log fields for a gate summary (kinds and counts; the sole
+ * text content is the unverified law-name candidates, recorded
+ * under the §70 adjudication so a law-name hold is diagnosable),
+ * shared by the shadow logger and the stage-2 gate so both modes
+ * report the same measurement surface. */
 function publicationGateLogFields(summary: OriginPublicationGateSummary): Record<string, unknown> {
   return {
     publicationGateLawNameCount: summary.counts["law-name"],
@@ -739,6 +769,8 @@ function publicationGateLogFields(summary: OriginPublicationGateSummary): Record
     lawNameCandidateCount: summary.lawCheck.candidateCount,
     lawNameVerifiedCount: summary.lawCheck.verifiedCount,
     lawNameUnverifiedCount: summary.lawCheck.unverifiedCount,
+    lawNameUnverifiedCandidates: summary.lawCheck.unverifiedCandidates,
+    lawNameSourceBackedCount: summary.lawCheck.sourceBackedCount,
     publicationGateLawEnforcementPastDateCount: summary.lawEnforcement.pastDateCount,
     publicationGateLawEnforcementSuppressibleCount: summary.lawEnforcement.suppressibleCount,
   };
@@ -1062,6 +1094,15 @@ export function applyOriginPublicationGate(input: {
   /** Pins the PR-G4 past-date evaluation in tests and offline
    * measurement; production callers omit it. */
   nowMs?: number;
+  /**
+   * Source texts for the §70(b) law-name backing: a statute-name
+   * candidate appearing verbatim in one of these texts counts as
+   * backed rather than unverified. Supplied ONLY by the gate-hold
+   * research retry, whose answer is extractive (built from these
+   * sources' excerpts); ordinary callers omit it and the list
+   * check applies unchanged.
+   */
+  lawNameSourceTexts?: readonly string[];
   logger?: (message: string, fields: Record<string, unknown>) => void;
   /**
    * The local plan's capability for this request (DR-P21). The
@@ -1091,7 +1132,10 @@ export function applyOriginPublicationGate(input: {
   };
   const logger = input.logger ?? ((message, fields) => console.info(message, fields));
   try {
-    const scan = detectOriginPublicationClaimsInternal(input.answerText, { nowMs: input.nowMs });
+    const scan = detectOriginPublicationClaimsInternal(input.answerText, {
+      nowMs: input.nowMs,
+      lawNameSourceTexts: input.lawNameSourceTexts,
+    });
     const summary = scan.summary;
     const lawEnforcementMode = resolveOriginPublicationGateLawEnforcementMode(input.env);
     const lawEnforcementSuppressed = publicationGateLawEnforcementSuppressed(summary);

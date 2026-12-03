@@ -4,6 +4,7 @@ import {
   classifyRecoveryStatementMeaning,
   classifyRecoveryStatementStatus,
   extractAndVoteRecoveryValues,
+  extractRecoveryStatementScope,
   extractRecoveryValues,
   logRecoveryValueVoteShadow,
   resolveRecoveryValueVoteMode,
@@ -43,6 +44,35 @@ describe("classifyRecoveryAnswerType", () => {
     expect(
       classifyRecoveryAnswerType("交通事故の損害賠償請求権の時効は何年ですか？"),
     ).not.toBe("date");
+  });
+
+  it("classifies age questions as the age type (§68 follow-up, 2026-12-03)", () => {
+    expect(
+      classifyRecoveryAnswerType("国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？"),
+    ).toBe("age");
+    expect(classifyRecoveryAnswerType("公務員の定年は何歳ですか？")).toBe("age");
+    expect(classifyRecoveryAnswerType("受給開始年齢を教えてください")).toBe("age");
+  });
+
+  it("extracts age values with their scope from the RM-3 pension page shape", () => {
+    const sources: RecoveryValueSourceInput[] = [
+      {
+        title: "老齢基礎年金の受給要件・支給開始時期・年金額",
+        url: "https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html",
+        domain: "nenkin.go.jp",
+        authorityTier: "official",
+        excerpt:
+          "60歳から65歳までの間に繰上げて減額された年金を受け取る『繰上げ受給』や、66歳から75歳までの間に繰下げて増額された年金を受け取る『繰下げ受給』を選択することができます。昭和27年4月1日以前生まれの方、または平成29年3月31日以前に権利が発生している方は、繰下げの上限年齢が70歳までとなります。",
+      },
+    ];
+    const values = extractRecoveryValues(sources, "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？");
+    const byValue = new Map(values.map((value) => [value.normalizedValue, value]));
+    expect([...byValue.keys()].sort()).toEqual(["60", "65", "66", "70", "75"]);
+    // The general rule (75) is unscoped; the footnote's exception
+    // (70) carries its cohort scope into the record layer.
+    expect(byValue.get("75")?.statementScope).toBeUndefined();
+    expect(byValue.get("70")?.statementScope).toBe("昭和27年4月1日以前生まれの方");
+    expect(byValue.get("70")?.unit).toBe("歳");
   });
 });
 
@@ -481,6 +511,34 @@ describe("classifyRecoveryStatementStatus (fact-ledger L1)", () => {
 
   it("a bare statement with no marker is unknown", () => {
     expect(classifyRecoveryStatementStatus("政策金利は1.25%です")).toBe("unknown");
+  });
+
+  it("a statement reporting a revised figure is revised (§69), unless it is a forecast of one", () => {
+    expect(classifyRecoveryStatementStatus("内閣府が公表した改定値では、実質GDPは前期比-0.02%となりました")).toBe("revised");
+    expect(classifyRecoveryStatementStatus("2次速報では前期比0.1%増に上方修正された")).toBe("revised");
+    expect(classifyRecoveryStatementStatus("改定値は前期比+0.3%となる見込みです")).toBe("forecast");
+    // A bare 改定 in an institutional context is not a release stage.
+    expect(classifyRecoveryStatementStatus("制度改定により手続きが変わりました")).not.toBe("revised");
+  });
+
+  it("extracts the applicability scope stated with a value (§68(b))", () => {
+    expect(
+      extractRecoveryStatementScope("昭和27年4月1日以前生まれの方、または平成29年3月31日以前に権利が発生している方は、繰下げの上限年齢が70歳までとなります"),
+    ).toBe("昭和27年4月1日以前生まれの方");
+    expect(extractRecoveryStatementScope("完全失業率は2.4%でした")).toBeUndefined();
+    // The scope rides the candidate through the packet extraction.
+    const sources: RecoveryValueSourceInput[] = [
+      {
+        title: "老齢基礎年金の額",
+        url: "https://example.com/pension",
+        domain: "example.com",
+        authorityTier: "official",
+        excerpt: "昭和27年4月1日以前生まれの方は、老齢基礎年金の額が月額68,000円となります。",
+      },
+    ];
+    const values = extractRecoveryValues(sources, "老齢基礎年金の満額はいくらですか");
+    expect(values).toHaveLength(1);
+    expect(values[0]?.statementScope).toBe("昭和27年4月1日以前生まれの方");
   });
 
   it("the §58 forecast sentence yields no vote-path candidate but a forecast ledger candidate", () => {

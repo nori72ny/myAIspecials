@@ -108,6 +108,7 @@ export type RecoveryAnswerType =
   | "price_money"
   | "count_people"
   | "count_seats"
+  | "age"
   | "date"
   | "person_name"
   | "team_name"
@@ -183,6 +184,33 @@ export interface RecoveryCandidateValue {
   isComponentValue?: boolean;
   packetSentenceIndex?: number;
   sourceRole?: RecoverySourceRole;
+  /**
+   * The applicability scope stated in the value's own sentence
+   * (§68(b), 2026-12-03): a qualifier that limits WHO or WHEN the
+   * value applies to (a birth-cohort footnote, a case restriction).
+   * The RM-3 mechanism: a pension page's footnote caps the
+   * deferral age at 70 ONLY for a stated cohort, and the synthesis
+   * presented 70 as the general rule — the value was real, its
+   * scope was dropped. Captured deterministically from the
+   * sentence; absent when the sentence states no qualifier.
+   */
+  statementScope?: string;
+}
+
+/**
+ * Scope qualifiers (§68(b)): phrases that limit a value's
+ * applicability, stated in the same sentence as the value. The
+ * capture is the qualifier clause itself (bounded), so a record
+ * can carry it and a claim can be checked for restating it.
+ */
+const STATEMENT_SCOPE_PATTERN =
+  /([^、。；;]{0,28}?(?:以前生まれの方|以前生まれ|以前に[^、。]{0,16}方|の場合|に限り|に限る|を対象とする|を対象とした))/;
+
+export function extractRecoveryStatementScope(sentence: string): string | undefined {
+  const match = STATEMENT_SCOPE_PATTERN.exec(sentence);
+  if (!match) return undefined;
+  const scope = match[1].trim();
+  return scope.length > 0 ? scope : undefined;
 }
 
 export interface RecoveryValueVoteGroup {
@@ -255,6 +283,14 @@ export function classifyRecoveryAnswerType(question: string): RecoveryAnswerType
   if (/率|倍率|金利|パーセント|％|%/.test(q)) return "rate_percent";
   if (/議席|定数/.test(q)) return "count_seats";
   if (/人口|人数|何人/.test(q)) return "count_people";
+  // Age (coordinator adjudication 2026-12-03, the §68 follow-up):
+  // pension / insurance / statute questions turn on age
+  // conditions, and until now they classified as "other" — no
+  // values extracted, so neither the vote nor the L3 checks (in
+  // particular the §68(b) scope check) could see an age claim at
+  // all. The RM-3 instance itself (a cohort-scoped 70歳 presented
+  // as the general rule) was invisible for exactly this reason.
+  if (/何歳|何才|年齢|定年/.test(q)) return "age";
   if (/優勝校|優勝チーム|優勝(した|は|チーム|校)/.test(q)) return "team_name";
   if (/誰|氏名|総理大臣|知事|大統領|首相/.test(q)) return "person_name";
   if (/いつ|何年何月|何月何日|何日に|日付/.test(q)) return "date";
@@ -349,13 +385,28 @@ const FACT_MARKERS = /決定|公表|速報|結果|引き上げた|引き下げ�
 const SCHEDULED_PUBLICATION_PATTERN = /公表予定|発表予定|公表される予定|発表される予定|公表の予定|発表の予定/;
 const SCHEDULED_PUBLICATION_PATTERN_GLOBAL = new RegExp(SCHEDULED_PUBLICATION_PATTERN.source, "g");
 
-export type RecoveryStatementStatus = "forecast" | "published" | "unknown";
+export type RecoveryStatementStatus = "forecast" | "revised" | "published" | "unknown";
+
+/**
+ * Markers that the statement reports a REVISED figure (§69,
+ * 2026-12-03): the value supersedes an earlier release of the
+ * same statistic. The ledger's status type always carried
+ * "revised"; L1 never assigned it, so a revised figure was
+ * indistinguishable from the first release — the RM-5 mechanism,
+ * where a revision article's value was presented as the 1次速報.
+ * The markers are the release-stage words themselves; a bare
+ * 改定 (which also appears in institutional contexts, e.g.
+ * 制度改定) is deliberately not one.
+ */
+const REVISED_MARKERS = /改定値|修正値|２次速報|2次速報|二次速報|確報値|改定後|上方修正|下方修正/;
 
 /**
  * The information status of one statement (fact-ledger L1): a
  * sentence carrying a forecast marker is a forecast unless it
  * also states the fact itself (a fact marker outside any
- * scheduled-publication phrase); a sentence with a fact marker
+ * scheduled-publication phrase); a sentence reporting a revised
+ * figure is revised (a forecast of a revision stays forecast —
+ * the forecast test runs first); a sentence with a fact marker
  * and no forecast marker is published; anything else is unknown.
  */
 export function classifyRecoveryStatementStatus(sentence: string): RecoveryStatementStatus {
@@ -364,6 +415,7 @@ export function classifyRecoveryStatementStatus(sentence: string): RecoveryState
   const withoutScheduled = sentence.replace(SCHEDULED_PUBLICATION_PATTERN_GLOBAL, "");
   const hasFact = FACT_MARKERS.test(withoutScheduled);
   if (hasForecast && (scheduled || !hasFact)) return "forecast";
+  if (REVISED_MARKERS.test(sentence)) return "revised";
   if (hasFact) return "published";
   return "unknown";
 }
@@ -539,6 +591,30 @@ function extractPriceCandidates(sentence: string): RawCandidate[] {
 }
 
 const QUESTION_ASKS_CHANGE = /増減|変化|増えた|減った|増加|減少/;
+/**
+ * Age values (〜歳), the age type added under the 2026-12-03
+ * adjudication. Mirrors the rate extractor's forecast discipline:
+ * an age stated only as a forecast/assumption is not a fact
+ * unless the caller asked for forecast-inclusive extraction.
+ * The plausibility bound (0–130) keeps era years and counts that
+ * happen to precede 歳 in non-age constructions out of the type.
+ */
+function extractAgeCandidates(sentence: string, includeForecast = false): RawCandidate[] {
+  if (!includeForecast && isForecastOnly(sentence)) return [];
+  const out: RawCandidate[] = [];
+  for (const num of findJpNumbers(sentence)) {
+    const offset = unitOffsetAfter(sentence, num.end, "歳");
+    if (offset < 0) continue;
+    if (num.value < 0 || num.value > 130) continue;
+    out.push({
+      displayValue: `${num.text}歳`,
+      normalizedValue: canonicalNumber(num.value),
+      unit: "歳",
+    });
+  }
+  return out;
+}
+
 function extractCountCandidates(
   sentence: string,
   question: string,
@@ -708,6 +784,8 @@ function extractRawCandidates(
       return extractCountCandidates(sentence, question, "人");
     case "count_seats":
       return extractCountCandidates(sentence, question, "議席");
+    case "age":
+      return extractAgeCandidates(sentence, includeForecast);
     case "date":
       return extractDateCandidates(sentence);
     case "version":
@@ -834,6 +912,9 @@ export function extractRecoveryCandidateValues(
         packetScore: sentence.score,
         statementStatus: classifyRecoveryStatementStatus(normalizedSentence),
         statementMeaning: classifyRecoveryStatementMeaning(normalizedSentence),
+        ...(extractRecoveryStatementScope(normalizedSentence)
+          ? { statementScope: extractRecoveryStatementScope(normalizedSentence) }
+          : {}),
         inLeadSentence: false,
         isComponentValue: COMPONENT_MARKERS.test(normalizedSentence),
         packetSentenceIndex: sentenceIndex,

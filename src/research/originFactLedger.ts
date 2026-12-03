@@ -75,6 +75,13 @@ export interface OriginFactRecord {
   sourceRole: OriginFactSourceRole;
   /** The source's authority tier (L2: the arbitration reads it). */
   authorityTier: RecoveryCandidateValue["authorityTier"];
+  /**
+   * The applicability scope the source's statement attaches to
+   * this value (§68(b)): present when the stating sentence limits
+   * the value to a cohort or case. A claim presenting the value
+   * without the scope is the RM-3 shape.
+   */
+  scope?: string;
   sourceId: string;
   statementId: string;
   verification: OriginFactVerification;
@@ -92,6 +99,8 @@ export interface OriginFactLedgerObservation {
   headlineRecordCount: number;
   /** Distinct sources that carry at least one headline record. */
   sourcesWithHeadline: number;
+  /** Records whose value carries an applicability scope (§68(b)). */
+  scopedRecordCount: number;
 }
 
 function factKindOf(type: RecoveryAnswerType): OriginFactKind {
@@ -100,6 +109,7 @@ function factKindOf(type: RecoveryAnswerType): OriginFactKind {
     case "price_money":
     case "count_people":
     case "count_seats":
+    case "age":
       return "scalar";
     case "date":
       return "date";
@@ -188,6 +198,7 @@ export function buildOriginFactRecords(
       meaning: candidate.statementMeaning ?? "unknown",
       sourceRole: candidate.sourceRole ?? "unknown",
       authorityTier: candidate.authorityTier,
+      ...(candidate.statementScope ? { scope: candidate.statementScope } : {}),
       sourceId: `src-${candidate.sourceIndex}:${candidate.domain}`,
       statementId: candidate.packetSentenceIndex !== undefined
         ? `stmt-${candidate.sourceIndex}-${candidate.packetSentenceIndex}`
@@ -221,5 +232,6 @@ export function summarizeOriginFactRecords(
     byTimeAttribute: tally(records, (record) => record.timeAttribute),
     headlineRecordCount: headlineRecords.length,
     sourcesWithHeadline: new Set(headlineRecords.map((record) => record.sourceId)).size,
+    scopedRecordCount: records.filter((record) => record.scope !== undefined).length,
   };
 }

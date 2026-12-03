@@ -137,3 +137,135 @@ describe("verifyOriginAnswerClaimsAgainstFacts (fact-ledger L3)", () => {
     expect(report.verdict).toBe("pass");
   });
 });
+
+describe("§68/§69 kinds (RM-3 / RM-5 shapes)", () => {
+  const GDP_QUESTION = "2026年7〜9月期の実質GDP（1次速報）の前期比は何%ですか";
+  const revisedGdpSource = (): RecoveryValueSourceInput => ({
+    title: "7〜9月GDP改定値、前期比0.02%減",
+    url: "https://www.nikkei.com/article/revised",
+    domain: "nikkei.com",
+    authorityTier: "major-news",
+    excerpt: "内閣府が公表した改定値では、実質GDPは前期比-0.02%となりました。",
+  });
+
+  it("§69: a revised figure presented as the 1次速報 is a status-label mismatch", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "2026年7〜9月期の実質GDP（1次速報）の前期比は-0.02%です。[S1](https://www.nikkei.com/article/revised)",
+      sources: [revisedGdpSource()],
+      question: GDP_QUESTION,
+    });
+    expect(report.verdict).toBe("fail");
+    expect(report.findings.map((finding) => finding.kind)).toContain("status-label-mismatch");
+  });
+
+  it("§69: the same figure labeled as the revised value passes", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "2026年7〜9月期の実質GDPの改定値では、前期比は-0.02%となりました。[S1](https://www.nikkei.com/article/revised)",
+      sources: [revisedGdpSource()],
+      question: GDP_QUESTION,
+    });
+    expect(report.findings.map((finding) => finding.kind)).not.toContain("status-label-mismatch");
+    expect(report.supportedCount).toBe(1);
+  });
+
+  const pensionAmountSource = (): RecoveryValueSourceInput => ({
+    title: "老齢基礎年金の受給要件・支給開始時期・年金額",
+    url: "https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html",
+    domain: "nenkin.go.jp",
+    authorityTier: "official",
+    excerpt: "昭和27年4月1日以前生まれの方は、老齢基礎年金の額が月額68,000円となります。",
+  });
+
+  it("§68(b): a cohort-scoped value presented as the general rule drops its scope", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "老齢基礎年金の満額は月額68,000円です。[S1](https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html)",
+      sources: [pensionAmountSource()],
+      question: "老齢基礎年金の満額はいくらですか",
+    });
+    expect(report.verdict).toBe("fail");
+    expect(report.findings.map((finding) => finding.kind)).toContain("scope-dropped");
+  });
+
+  it("§68(b): a claim restating the scope is supported", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "昭和27年4月1日以前生まれの方の老齢基礎年金は、月額68,000円です。[S1](https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html)",
+      sources: [pensionAmountSource()],
+      question: "老齢基礎年金の満額はいくらですか",
+    });
+    expect(report.findings.map((finding) => finding.kind)).not.toContain("scope-dropped");
+    expect(report.supportedCount).toBe(1);
+  });
+
+  const pensionChoiceSource = (): RecoveryValueSourceInput => ({
+    title: "老齢基礎年金の受給要件・支給開始時期・年金額",
+    url: "https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html",
+    domain: "nenkin.go.jp",
+    authorityTier: "official",
+    excerpt:
+      "60歳から65歳までの間に繰上げて減額された年金を受け取る『繰上げ受給』や、66歳から75歳までの間に繰下げて増額された年金を受け取る『繰下げ受給』を選択することができます。",
+  });
+
+  it("§68(a): a denial the cited source itself affirms against collides", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "年金の受給開始を早めることはできません。[S1](https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html)",
+      sources: [pensionChoiceSource()],
+      question: "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？",
+    });
+    expect(report.verdict).toBe("fail");
+    const finding = report.findings.find((entry) => entry.kind === "denial-collides-with-source");
+    expect(finding).toBeDefined();
+    expect(finding?.value).toBe("年金");
+  });
+
+  it("§68(a): a denial on a topic the source does not affirm passes", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "この制度では、海外への送金はできません。[S1](https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html)",
+      sources: [pensionChoiceSource()],
+      question: "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？",
+    });
+    expect(report.findings.map((finding) => finding.kind)).not.toContain("denial-collides-with-source");
+    expect(report.verdict).toBe("pass");
+  });
+
+  // The RM-3 instance itself, reachable once the age type exists
+  // (2026-12-03 adjudication): the footnote's cohort-scoped 70歳
+  // presented as the general deferral cap.
+  const pensionFullSource = (): RecoveryValueSourceInput => ({
+    title: "老齢基礎年金の受給要件・支給開始時期・年金額",
+    url: "https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html",
+    domain: "nenkin.go.jp",
+    authorityTier: "official",
+    excerpt:
+      "60歳から65歳までの間に繰上げて減額された年金を受け取る『繰上げ受給』や、66歳から75歳までの間に繰下げて増額された年金を受け取る『繰下げ受給』を選択することができます。昭和27年4月1日以前生まれの方、または平成29年3月31日以前に権利が発生している方は、繰下げの上限年齢が70歳までとなります。",
+  });
+  const PENSION_QUESTION = "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？";
+
+  it("§68(b) RM-3 replay: the cohort-scoped cap presented as the general rule drops its scope", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "繰下げ受給の上限は70歳です。[S1](https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html)",
+      sources: [pensionFullSource()],
+      question: PENSION_QUESTION,
+    });
+    expect(report.verdict).toBe("fail");
+    const finding = report.findings.find((entry) => entry.kind === "scope-dropped");
+    expect(finding?.value).toBe("70");
+  });
+
+  it("§68(b) RM-3 replay: the general cap (75歳, unscoped) is supported", () => {
+    const report = verifyOriginAnswerClaimsAgainstFacts({
+      answerText:
+        "繰下げ受給の上限は75歳です。[S1](https://www.nenkin.go.jp/service/jukyu/rourei/seikyu/20150401-02.html)",
+      sources: [pensionFullSource()],
+      question: PENSION_QUESTION,
+    });
+    expect(report.findings.map((finding) => finding.kind)).not.toContain("scope-dropped");
+    expect(report.supportedCount).toBeGreaterThanOrEqual(1);
+  });
+});

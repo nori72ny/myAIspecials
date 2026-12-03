@@ -63,7 +63,12 @@ describe("publication gate shadow mode (non-streaming router)", () => {
     expect(fields.publicationGateLawEnforcementCount).toBe(1);
     expect(fields.publicationGateAmountFeeCount).toBe(1);
     expect(fields.lawNameUnverifiedCount).toBe(1);
-    expect(JSON.stringify(fields)).not.toContain("デジタル資産保護法");
+    // §70(a) (2026-12-03): the firing candidate's name is recorded
+    // in the log fields (a hold whose trigger is nowhere recorded
+    // cannot be diagnosed); the rest of the answer text is not.
+    expect(fields.lawNameUnverifiedCandidates).toEqual(["デジタル資産保護法"]);
+    expect(JSON.stringify(fields)).not.toContain("16,000円");
+    expect(JSON.stringify(fields)).not.toContain("施行されました");
   });
 });
 

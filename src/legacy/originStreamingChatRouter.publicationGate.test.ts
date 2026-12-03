@@ -76,9 +76,12 @@ describe("publication gate shadow mode (streaming router)", () => {
     expect(fields.lawNameCandidateCount).toBe(1);
     expect(fields.lawNameVerifiedCount).toBe(0);
     expect(fields.lawNameUnverifiedCount).toBe(1);
-    // No answer text anywhere in the logged fields.
-    expect(JSON.stringify(fields)).not.toContain("デジタル資産保護法");
+    // §70(a) (2026-12-03): the firing candidate's name is recorded
+    // in the log fields (a hold whose trigger is nowhere recorded
+    // cannot be diagnosed); the rest of the answer text is not.
+    expect(fields.lawNameUnverifiedCandidates).toEqual(["デジタル資産保護法"]);
     expect(JSON.stringify(fields)).not.toContain("16,000円");
+    expect(JSON.stringify(fields)).not.toContain("施行されました");
   });
 
   it("logs a zero summary for a claim-free direct answer", async () => {
