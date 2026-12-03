@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyRecoveryAnswerType,
+  classifyRecoveryStatementMeaning,
+  classifyRecoveryStatementStatus,
   extractAndVoteRecoveryValues,
   extractRecoveryValues,
   logRecoveryValueVoteShadow,
@@ -441,5 +443,78 @@ describe("S-3: triangle-sign rates in the ESRI GDP release shape (round 7)", () 
     const values = candidates.map((c) => c.normalizedValue);
     expect(values).toContain("0.2");
     expect(values).not.toContain("-0.5");
+  });
+
+  it("excludes the hedged change construction's left side (1.0%程度から1.25%程度に)", () => {
+    const candidates = extractRecoveryValues(
+      [
+        {
+          title: "政策金利",
+          url: "https://example.com/z",
+          domain: "example.com",
+          excerpt: "日本銀行は政策金利を1.0%程度から1.25%程度に引き上げると決めた。",
+        },
+      ],
+      "日銀の政策金利は今いくつですか？",
+    );
+    const values = candidates.map((c) => c.normalizedValue);
+    expect(values).toContain("1.25");
+    expect(values).not.toContain("1");
+  });
+});
+
+describe("classifyRecoveryStatementStatus (fact-ledger L1)", () => {
+  it("a forecast phrased with a scheduled publication is a forecast (§58)", () => {
+    expect(
+      classifyRecoveryStatementStatus("11月16日公表予定の7〜9月期の実質GDP（1次速報）は前期比+0.3%となる見込みです"),
+    ).toBe("forecast");
+    expect(
+      classifyRecoveryStatementStatus("来週発表予定の指標は改善が見込まれる"),
+    ).toBe("forecast");
+  });
+
+  it("a published statement is published, including one that was once scheduled", () => {
+    expect(classifyRecoveryStatementStatus("実質GDPは前期比▲0.0%となった")).toBe("published");
+    expect(classifyRecoveryStatementStatus("公表された速報値は前期比0.2%増だった")).toBe("published");
+    expect(classifyRecoveryStatementStatus("公表予定だった速報値は前期比0.2%増となった")).toBe("published");
+  });
+
+  it("a bare statement with no marker is unknown", () => {
+    expect(classifyRecoveryStatementStatus("政策金利は1.25%です")).toBe("unknown");
+  });
+
+  it("the §58 forecast sentence yields no vote-path candidate but a forecast ledger candidate", () => {
+    const sources: RecoveryValueSourceInput[] = [
+      {
+        title: "GDP速報の見通し",
+        url: "https://example.com/f",
+        domain: "example.com",
+        authorityTier: "major-news",
+        excerpt: "11月16日公表予定の7〜9月期の実質GDP（1次速報）は前期比+0.3%となる見込みです。",
+      },
+    ];
+    const question = "実質GDPの前期比は何%ですか";
+    expect(extractRecoveryValues(sources, question)).toHaveLength(0);
+    const withForecast = extractRecoveryValues(sources, question, { includeForecast: true });
+    expect(withForecast).toHaveLength(1);
+    expect(withForecast[0]?.statementStatus).toBe("forecast");
+  });
+});
+
+describe("classifyRecoveryStatementMeaning (fact-ledger L1)", () => {
+  it("a decision sentence is a decision", () => {
+    expect(
+      classifyRecoveryStatementMeaning("日本銀行は18日の金融政策決定会合で、政策金利を1.25%程度に引き上げると決めた"),
+    ).toBe("decision");
+  });
+
+  it("a restated earlier value with a retrospective reference is background", () => {
+    expect(
+      classifyRecoveryStatementMeaning("政策金利は6月会合での利上げで約31年ぶりの1.0%程度になった"),
+    ).toBe("background");
+  });
+
+  it("a release's own lead sentence is not background", () => {
+    expect(classifyRecoveryStatementMeaning("実質GDPは前期比▲0.0%、年率▲0.1%となった")).toBe("unknown");
   });
 });

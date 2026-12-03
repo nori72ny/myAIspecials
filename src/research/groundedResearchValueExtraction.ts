@@ -166,6 +166,23 @@ export interface RecoveryCandidateValue {
   inTitleOnly: boolean;
   /** The packet sentence's rule score (PR-2). */
   packetScore: number;
+  /**
+   * Fact-ledger L1 attributes, set by the packet extraction (hand-
+   * built candidates in tests may omit them; readers treat an
+   * omission as unknown / not-lead / not-component):
+   * the statement's information status, its meaning (decision /
+   * background), whether its sentence is the source's lead
+   * value statement (the first excerpt sentence that yields a
+   * candidate), whether the value is stated as a component of
+   * a larger figure, the packet sentence's index, and the
+   * source's material role (§54).
+   */
+  statementStatus?: RecoveryStatementStatus;
+  statementMeaning?: RecoveryStatementMeaning;
+  inLeadSentence?: boolean;
+  isComponentValue?: boolean;
+  packetSentenceIndex?: number;
+  sourceRole?: RecoverySourceRole;
 }
 
 export interface RecoveryValueVoteGroup {
@@ -320,9 +337,85 @@ function findJpNumbers(sentence: string): JpNumberMatch[] {
 const FORECAST_MARKERS = /予測|予想|見通し|見込|想定|仮定|シナリオ|展望/;
 const FACT_MARKERS = /決定|公表|速報|結果|引き上げた|引き下げた|となった|でした|成立/;
 
+/**
+ * A scheduled-publication phrase ("公表予定" / "発表予定" and
+ * their variants) names a FUTURE publication, yet it contains
+ * 公表 — a fact marker — so a forecast phrased with it ("11月16日
+ * 公表予定の…1次速報は前期比+0.3%となる見込み") read as a stated
+ * fact and its value entered the vote as published (register §58,
+ * the F-15 mechanism). Fact-ledger L1: the scheduled phrases are
+ * stripped before the fact test, so they can never satisfy it.
+ */
+const SCHEDULED_PUBLICATION_PATTERN = /公表予定|発表予定|公表される予定|発表される予定|公表の予定|発表の予定/;
+const SCHEDULED_PUBLICATION_PATTERN_GLOBAL = new RegExp(SCHEDULED_PUBLICATION_PATTERN.source, "g");
+
+export type RecoveryStatementStatus = "forecast" | "published" | "unknown";
+
+/**
+ * The information status of one statement (fact-ledger L1): a
+ * sentence carrying a forecast marker is a forecast unless it
+ * also states the fact itself (a fact marker outside any
+ * scheduled-publication phrase); a sentence with a fact marker
+ * and no forecast marker is published; anything else is unknown.
+ */
+export function classifyRecoveryStatementStatus(sentence: string): RecoveryStatementStatus {
+  const hasForecast = FORECAST_MARKERS.test(sentence);
+  const scheduled = SCHEDULED_PUBLICATION_PATTERN.test(sentence);
+  const withoutScheduled = sentence.replace(SCHEDULED_PUBLICATION_PATTERN_GLOBAL, "");
+  const hasFact = FACT_MARKERS.test(withoutScheduled);
+  if (hasForecast && (scheduled || !hasFact)) return "forecast";
+  if (hasFact) return "published";
+  return "unknown";
+}
+
 /** A rate stated as a forecast/assumption, with no fact marker, is not a fact. */
 function isForecastOnly(sentence: string): boolean {
-  return FORECAST_MARKERS.test(sentence) && !FACT_MARKERS.test(sentence);
+  return classifyRecoveryStatementStatus(sentence) === "forecast";
+}
+
+const DECISION_MARKERS = /決めた|決定した|決定する|決議した|決定しました/;
+const BACKGROUND_FORM = /となった|になった|であった|だった/;
+const RETROSPECTIVE_REFERENCE = /会合|当時|前回|昨年|先月/;
+
+export type RecoveryStatementMeaning = "decision" | "background" | "unknown";
+
+/**
+ * What a statement DOES with its value (fact-ledger L1): a
+ * decision sentence enacts the value; a background sentence
+ * restates an earlier value as context for a later one (the PV-2
+ * mechanism — the June meeting's 1.0% restated inside the article
+ * reporting December's decision to 1.25%). Deterministic and
+ * conservative: a decision marker wins first; background requires
+ * a past-tense form AND an explicit retrospective reference, so a
+ * release's own lead sentence ("…となった", naming no earlier
+ * event) stays unknown rather than posing as background.
+ */
+export function classifyRecoveryStatementMeaning(sentence: string): RecoveryStatementMeaning {
+  if (DECISION_MARKERS.test(sentence)) return "decision";
+  if (BACKGROUND_FORM.test(sentence) && RETROSPECTIVE_REFERENCE.test(sentence)) return "background";
+  return "unknown";
+}
+
+/** A value presented as a part of a larger figure, not the figure itself. */
+const COMPONENT_MARKERS = /寄与度|内訳|構成要素|目盛り/;
+
+export type RecoverySourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "unknown";
+
+/**
+ * The material role of a source (register §54: the selection
+ * priority is decision release > briefing / press conference >
+ * major report > minutes and archives). Deterministic, from the
+ * title's form and the domain tier; "unknown" when neither speaks.
+ */
+export function classifyRecoverySourceRole(
+  title: string,
+  authorityTier: OriginSourceAuthorityTier,
+): RecoverySourceRole {
+  if (/議事要旨|議事録|会議録/.test(title)) return "minutes-archive";
+  if (/会見|記者会見|説明資料/.test(title)) return "briefing";
+  if (authorityTier === "official" && /決定|公表|声明|速報/.test(title)) return "decision-release";
+  if (authorityTier === "major-news") return "major-report";
+  return "unknown";
 }
 
 interface RawCandidate {
@@ -371,8 +464,8 @@ function newestEditionInText(text: string): OriginOfficialEdition | null {
   return best;
 }
 
-function extractRateCandidates(sentence: string): RawCandidate[] {
-  if (isForecastOnly(sentence)) return [];
+function extractRateCandidates(sentence: string, includeForecast = false): RawCandidate[] {
+  if (!includeForecast && isForecastOnly(sentence)) return [];
   // Japanese official statistics write a negative rate with the
   // triangle sign directly before the number (▲0.0%, △0.1%), the
   // ESRI GDP release being the canonical case. Until round 7
@@ -395,12 +488,16 @@ function extractRateCandidates(sentence: string): RawCandidate[] {
     // counting it as a statement of the current rate is what made
     // round 5's stale 1.0% out-poll the current 1.25% (F-03). It is
     // excluded whenever a successor value follows in the sentence.
+    // Fact-ledger L1: the window also admits the hedged form
+    // ("1.0%程度から1.25%程度に引き上げ"), where 程度 sits between
+    // the value and から — the same construction, previously read
+    // as a current-value statement of the old rate.
     if (index < matches.length - 1) {
       const after = sentence.slice(
         (match.index ?? 0) + match[0].length,
-        (match.index ?? 0) + match[0].length + 2,
+        (match.index ?? 0) + match[0].length + 6,
       );
-      if (/^\s*(から|→)/.test(after)) return;
+      if (/^\s*(?:程度|前後)?\s*(?:から|→)/.test(after)) return;
     }
     const parsed = Number(match[2].replace(/,/g, ""));
     if (!Number.isFinite(parsed)) return;
@@ -600,10 +697,11 @@ function extractRawCandidates(
   type: RecoveryAnswerType,
   sentence: string,
   question: string,
+  includeForecast = false,
 ): RawCandidate[] {
   switch (type) {
     case "rate_percent":
-      return extractRateCandidates(sentence);
+      return extractRateCandidates(sentence, includeForecast);
     case "price_money":
       return extractPriceCandidates(sentence);
     case "count_people":
@@ -631,6 +729,7 @@ interface SourceMeta {
   domain: string;
   authorityTier: OriginSourceAuthorityTier;
   publishedAt?: string;
+  role: RecoverySourceRole;
 }
 
 function domainOfSource(source: RecoveryValueSourceInput): string {
@@ -644,10 +743,12 @@ function domainOfSource(source: RecoveryValueSourceInput): string {
 
 function metaOfSource(source: RecoveryValueSourceInput): SourceMeta {
   const domain = domainOfSource(source);
+  const authorityTier = source.authorityTier ?? classifyOriginDomainTier(domain);
   return {
     domain,
-    authorityTier: source.authorityTier ?? classifyOriginDomainTier(domain),
+    authorityTier,
     publishedAt: source.publishedAt ?? source.revisionTimestamp,
+    role: classifyRecoverySourceRole(source.title ?? "", authorityTier),
   };
 }
 
@@ -667,6 +768,7 @@ export function extractRecoveryCandidateValues(
   question: string,
   packet: RecoveryEvidencePacket,
   sources?: readonly RecoveryValueSourceInput[],
+  options?: { includeForecast?: boolean },
 ): RecoveryCandidateValue[] {
   const type = classifyRecoveryAnswerType(question);
   if (
@@ -707,14 +809,14 @@ export function extractRecoveryCandidateValues(
     }
   }
   const candidates: RecoveryCandidateValue[] = [];
-  for (const sentence of packet.sentences) {
+  packet.sentences.forEach((sentence, sentenceIndex) => {
     const meta = metas[sentence.sourceIndex];
     const normalizedSentence = normalizeSurface(sentence.text);
     const statedDate = latestStatedDate(normalizedSentence);
     const edition =
       parseOriginOfficialEdition(normalizedSentence) ??
       sourceEditions.get(sentence.sourceIndex);
-    for (const raw of extractRawCandidates(type, normalizedSentence, question)) {
+    for (const raw of extractRawCandidates(type, normalizedSentence, question, options?.includeForecast ?? false)) {
       candidates.push({
         type,
         displayValue: raw.displayValue,
@@ -730,8 +832,38 @@ export function extractRecoveryCandidateValues(
           : {}),
         inTitleOnly: sentence.origin === "title",
         packetScore: sentence.score,
+        statementStatus: classifyRecoveryStatementStatus(normalizedSentence),
+        statementMeaning: classifyRecoveryStatementMeaning(normalizedSentence),
+        inLeadSentence: false,
+        isComponentValue: COMPONENT_MARKERS.test(normalizedSentence),
+        packetSentenceIndex: sentenceIndex,
+        ...(meta ? { sourceRole: meta.role } : {}),
       });
     }
+  });
+  // The lead VALUE statement of each source (fact-ledger L1,
+  // refined in L2): the first excerpt sentence that yields a
+  // candidate. A release page's first sentence is often its
+  // heading — the edition label, carrying no value — and the
+  // figure is stated in the sentence after it; counting the
+  // heading as the lead would demote the release's own figure
+  // to a component (the round-7 B3 shape). What the lead rule
+  // exists to separate is a source's first statement of the
+  // figure from its later restatements (the PV-2 background
+  // sentence), and that separation is unchanged.
+  const leadValueSentenceBySource = new Map<number, number>();
+  for (const candidate of candidates) {
+    if (candidate.inTitleOnly || candidate.packetSentenceIndex === undefined) continue;
+    const current = leadValueSentenceBySource.get(candidate.sourceIndex);
+    if (current === undefined || candidate.packetSentenceIndex < current) {
+      leadValueSentenceBySource.set(candidate.sourceIndex, candidate.packetSentenceIndex);
+    }
+  }
+  for (const candidate of candidates) {
+    candidate.inLeadSentence =
+      !candidate.inTitleOnly &&
+      candidate.packetSentenceIndex !== undefined &&
+      leadValueSentenceBySource.get(candidate.sourceIndex) === candidate.packetSentenceIndex;
   }
   return candidates;
 }
@@ -1025,6 +1157,7 @@ function toPacketSources(
 export function extractRecoveryValues(
   sources: readonly RecoveryValueSourceInput[],
   question: string,
+  options?: { includeForecast?: boolean },
 ): RecoveryCandidateValue[] {
   const packetSources = toPacketSources(sources);
   const candidates: RecoveryCandidateValue[] = [];
@@ -1038,7 +1171,7 @@ export function extractRecoveryValues(
     const remapped: RecoveryEvidencePacket = {
       sentences: packet.sentences.map((sentence) => ({ ...sentence, sourceIndex })),
     };
-    candidates.push(...extractRecoveryCandidateValues(question, remapped, sources));
+    candidates.push(...extractRecoveryCandidateValues(question, remapped, sources, options));
   });
   return candidates;
 }

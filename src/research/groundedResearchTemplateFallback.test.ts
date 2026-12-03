@@ -480,3 +480,68 @@ describe("DR-P24 binding discipline (2026-12-01)", () => {
     expect(fired.value).toBe("2.4%");
   });
 });
+
+describe("fact-ledger L2 arbitration", () => {
+  const GDP_QUESTION = "2026年7〜9月期の実質GDP（1次速報）の前期比は何%ですか";
+  const esriSource = (): RecoveryValueSourceInput => ({
+    title: "四半期別GDP速報（2026年7〜9月期・1次速報）",
+    url: "https://www.esri.cao.go.jp/jp/sna/data/gaiyou/gaiyou_top.html",
+    domain: "esri.cao.go.jp",
+    authorityTier: "official",
+    excerpt:
+      "実質GDPは前期比▲0.0%、年率▲0.1%となった。民間在庫変動の寄与度は0.3%ポイントとなった。",
+  });
+
+  it("F-15 replay: the official headline settles the pool; the forecast is distinguished, not stated", () => {
+    const sources: RecoveryValueSourceInput[] = [
+      esriSource(),
+      {
+        title: "GDP速報、市場予想はプラス成長",
+        url: "https://www.nikkei.com/article/example",
+        domain: "nikkei.com",
+        authorityTier: "major-news",
+        excerpt:
+          "11月16日公表予定の7〜9月期の実質GDP（1次速報）は前期比+0.3%となる見込みです。",
+      },
+    ];
+    const result = tryRecoveryTemplateFallback({
+      question: GDP_QUESTION,
+      sources,
+      mode: "enforce",
+      nowMs: NOW,
+    });
+    // L2's pass condition: the release's headline value is
+    // presented (the annualized figure rides in the same stated
+    // sentence), and the forecast +0.3% is not the stated value —
+    // it is carried as a contested value instead.
+    expect(result.fired).toBe(true);
+    expect(result.resolution).toBe("official-headline");
+    expect(result.value).toBe("-0.0%");
+    expect(result.text).toContain("-0.0%");
+    expect(result.text).not.toContain("+0.3%");
+    expect(result.contestedValues).toContain("0.3%");
+    expect(result.factLedger?.byStatus.forecast).toBeGreaterThan(0);
+  });
+
+  it("a component occurrence in an official document no longer backs a confirmed winner", () => {
+    // Two outlets state +0.3% as the figure (the vote confirms
+    // it); the official release states +0.3% only as a component
+    // and ▲0.0% as its headline. The old guard counted the
+    // official component as backing; the L2 guard requires an
+    // official HEADLINE fact for the winner's group.
+    const sources: RecoveryValueSourceInput[] = [
+      esriSource(),
+      source("news-a.example", "実質GDPは前期比+0.3%となった。"),
+      source("news-b.example", "実質GDPの前期比は+0.3%でした。"),
+    ];
+    const result = tryRecoveryTemplateFallback({
+      question: GDP_QUESTION,
+      sources,
+      mode: "enforce",
+      nowMs: NOW,
+    });
+    expect(result.voteStatus).toBe("confirmed");
+    expect(result.fired).toBe(false);
+    expect(result.reason).toBe("no-official-support");
+  });
+});
