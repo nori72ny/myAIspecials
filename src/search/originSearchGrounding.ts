@@ -314,7 +314,7 @@ function buildCandidateStageRecords(input: {
       if (!entries.has(dropped.url)) {
         entries.set(dropped.url, {
           url: dropped.url, domain: dropped.domain, title: dropped.title,
-          tier: dropped.domain.endsWith("wikipedia.org") ? "specialist" : "unknown",
+          tier: dropped.domain === "wikipedia.org" || dropped.domain.endsWith(".wikipedia.org") ? "specialist" : "unknown",
           screen: "dropped", rescueOffered: false, inPool: false,
         });
       }
