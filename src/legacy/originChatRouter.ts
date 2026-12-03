@@ -346,6 +346,14 @@ export interface OriginGateHoldResearchRetryRecord {
   failureCode?: string;
   /** The retried answer's gate firing kinds, when it held again. */
   gateFiringKinds?: readonly string[];
+  /**
+   * The unverified law-name candidates that fired, when the retry
+   * held on law-name (§70(a), 2026-12-03): the RM-7 production
+   * retry was held and the firing string was recorded nowhere, so
+   * the trigger was unrecoverable. Names are spans of the retried
+   * (extractive) answer text.
+   */
+  gateUnverifiedLawCandidates?: readonly string[];
 }
 
 /**
@@ -356,10 +364,15 @@ export interface OriginGateHoldResearchRetryRecord {
  * question is retried ONCE through the research route, under the
  * same retrieval budget discipline as the research branch, and the
  * grounded answer is adopted only when it rests on verified
- * sources AND passes the same publication gate unchanged. The gate
- * is never loosened by this connection — a research answer that
- * also fires keeps the original hold, and so does a research
- * attempt that finds no usable sources or fails outright. The
+ * sources AND passes the same publication gate. The gate is never
+ * loosened by this connection — a research answer that also fires
+ * keeps the original hold, and so does a research attempt that
+ * finds no usable sources or fails outright. One adjudicated
+ * refinement (§70(b), 2026-12-03): because the retried answer is
+ * extractive, the gate's law-name check treats a candidate that
+ * appears verbatim in a retained source's excerpt as backed (it
+ * cannot be a fabrication); every other kind and the ordinary
+ * path's list check are unchanged. The
  * adopted text is the research route's grounded answer (the same
  * floor the research branch itself delivers when its synthesis
  * stage does not adopt), with its sources cited in the body.
@@ -420,8 +433,15 @@ export async function attemptOriginGateHoldResearchRetry(input: {
     language: input.language,
     env: input.env,
     taskCapability: input.taskCapability,
+    // §70(b) (2026-12-03): the retried answer is the extractive
+    // grounded floor — its text is quoted from these sources, so a
+    // statute-name candidate appearing verbatim in a retained
+    // source's excerpt is backed, not fabricated. The ordinary
+    // (model-written) path passes no source texts and is unchanged.
+    lawNameSourceTexts: grounded.sources.map((source) => source.excerpt),
   });
   if (gate.held) {
+    const unverifiedLawCandidates = gate.summary?.lawCheck.unverifiedCandidates ?? [];
     const record: OriginGateHoldResearchRetryRecord = {
       attempted: true,
       adopted: false,
@@ -429,6 +449,9 @@ export async function attemptOriginGateHoldResearchRetry(input: {
       outcome: "gate-held",
       failureCode: "RETRY_EXHAUSTED",
       gateFiringKinds: gate.firingKinds,
+      ...(unverifiedLawCandidates.length > 0
+        ? { gateUnverifiedLawCandidates: unverifiedLawCandidates }
+        : {}),
     };
     logger("[origin-chat] publication gate research retry", {
       requestId: input.requestId,

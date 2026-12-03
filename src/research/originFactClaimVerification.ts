@@ -30,6 +30,15 @@ import { buildOriginFactRecords, type OriginFactRecord } from "./originFactLedge
  *   (§55's generalized rule: an answer whose evidence text is
  *   empty does not pass as a sourced answer).
  *
+ * Three further kinds were added under the 2026-12-03
+ * adjudications for §68/§69 (the production re-measurement
+ * findings RM-3/RM-5): "status-label-mismatch" (the claim's
+ * release-stage label contradicts the cited records' stage),
+ * "scope-dropped" (a uniformly scoped backing presented without
+ * its scope), and "denial-collides-with-source" (a cited denial
+ * that the cited source itself affirms against). All remain
+ * shadow: recorded, never enforced here.
+ *
  * A value backed only by component records (stated as a part of
  * a larger figure) counts as supported but is tallied separately
  * (componentBackedCount) — observation, not a failure, in this
@@ -48,7 +57,32 @@ import { buildOriginFactRecords, type OriginFactRecord } from "./originFactLedge
 export type OriginClaimVerificationFindingKind =
   | "unsupported"
   | "forecast-as-published"
-  | "evidence-empty";
+  | "evidence-empty"
+  /**
+   * §69 (2026-12-03): the claim labels its value with a release
+   * stage (1次速報 / 改定値) that the cited sources' records
+   * uniformly contradict — the RM-5 shape, where a revision
+   * article's figure was presented as the first release. The
+   * value itself is supported; its stage label is not.
+   */
+  | "status-label-mismatch"
+  /**
+   * §68(b) (2026-12-03): every record backing the claim carries
+   * an applicability scope, and the claim presents the value
+   * without restating it — the RM-3 shape (a cohort-limited
+   * footnote value presented as the general rule).
+   */
+  | "scope-dropped"
+  /**
+   * §68(a) (2026-12-03): the claim denies a capability or
+   * existence (〜ことはできません / 存在しません) while a cited
+   * source AFFIRMS the same topic (a shared kanji stem in a
+   * sentence carrying an affirmation pattern). The RM-3 shape:
+   * the answer said early receipt was impossible, citing the
+   * page that says it can be chosen. The finding's `value`
+   * carries the shared topic stem, not a numeric value.
+   */
+  | "denial-collides-with-source";
 
 export interface OriginClaimVerificationFinding {
   kind: OriginClaimVerificationFindingKind;
@@ -82,6 +116,40 @@ function sourceHasEvidenceText(source: RecoveryValueSourceInput): boolean {
     (source.excerpt ?? source.body ?? "").trim() !== "" ||
     (source.title ?? "").trim() !== ""
   );
+}
+
+/**
+ * The release stage a claim sentence asserts for its value (§69):
+ * "preliminary" for a first-release label (1次速報／速報値),
+ * "revised" for a revision label (改定値／2次速報／確報値).
+ * Null when the sentence asserts no stage.
+ */
+function releaseStageOfClaim(text: string): "preliminary" | "revised" | null {
+  if (/改定値|修正値|２次速報|2次速報|二次速報|確報値/.test(text)) return "revised";
+  if (/1次速報|一次速報|速報値/.test(text)) return "preliminary";
+  return null;
+}
+
+/**
+ * Whether a claim restates a record's scope (§68(b)): the claim
+ * carries the scope when it contains the scope text itself, or
+ * the scope's leading date (the cohort boundary is the part a
+ * restatement cannot omit and stay accurate).
+ */
+function claimRestatesScope(claimText: string, scope: string): boolean {
+  if (claimText.includes(scope)) return true;
+  const dateToken = /[^\s、。]{0,6}\d{1,4}年\d{1,2}月\d{1,2}日/.exec(scope)?.[0];
+  return dateToken !== undefined && claimText.includes(dateToken);
+}
+
+/** Capability/existence denials (§68(a)). */
+const DENIAL_PATTERN = /ことはできません|できません|存在しません|存在しない|認められていません|不可能です/;
+/** Affirmations of an option or existence in a source sentence. */
+const AFFIRMATION_PATTERN = /することができます|することが可能|可能です|できます|認められています|受給できます/;
+
+/** Kanji topic stems (2+ characters) of a sentence. */
+function kanjiStemsOf(text: string): string[] {
+  return [...new Set(text.match(/[一-龯]{2,}/g) ?? [])];
 }
 
 /**
@@ -180,10 +248,77 @@ export function verifyOriginAnswerClaimsAgainstFacts(input: {
         });
         continue;
       }
+      // §69: the release-stage label the claim itself asserts vs
+      // the stage the backing records uniformly carry.
+      const claimStage = releaseStageOfClaim(unit.text);
+      if (
+        claimStage !== null &&
+        backing.every((record) => record.informationStatus !== "unknown") &&
+        backing.every(
+          (record) =>
+            (claimStage === "preliminary" && record.informationStatus === "revised") ||
+            (claimStage === "revised" && record.informationStatus === "published"),
+        )
+      ) {
+        findings.push({
+          kind: "status-label-mismatch",
+          value: claim.normalizedValue,
+          ...(claim.unit ? { unit: claim.unit } : {}),
+          citedSourceIndexes: unit.citedSourceIndexes,
+        });
+        continue;
+      }
+      // §68(b): the backing is uniformly scoped and the claim
+      // restates none of the scopes — the value is presented as
+      // the general rule while its sources limit it.
+      const scopes = backing.map((record) => record.scope).filter((scope) => scope !== undefined);
+      if (
+        scopes.length === backing.length &&
+        scopes.length > 0 &&
+        !scopes.some((scope) => claimRestatesScope(unit.text, scope))
+      ) {
+        findings.push({
+          kind: "scope-dropped",
+          value: claim.normalizedValue,
+          ...(claim.unit ? { unit: claim.unit } : {}),
+          citedSourceIndexes: unit.citedSourceIndexes,
+        });
+        continue;
+      }
       supportedCount += 1;
       if (backing.every((record) => record.role === "component")) {
         componentBackedCount += 1;
       }
+    }
+  }
+
+  // §68(a): denial-vs-affirmation pass. Independent of the value
+  // claims above — a denial is a non-scalar claim, so it never
+  // enters the value loop. A unit is flagged when it denies a
+  // capability/existence AND one of its cited sources affirms a
+  // sentence sharing a kanji topic stem with the denial.
+  for (const unit of claimUnitsOf(input.answerText)) {
+    if (unit.citedSourceIndexes.length === 0) continue;
+    if (!DENIAL_PATTERN.test(unit.text)) continue;
+    const stems = kanjiStemsOf(unit.text);
+    if (stems.length === 0) continue;
+    let collidedStem: string | undefined;
+    for (const sourceIndex of unit.citedSourceIndexes) {
+      const source = input.sources[sourceIndex];
+      const text = source?.excerpt ?? source?.body ?? "";
+      for (const sentence of text.split(/(?<=。)/)) {
+        if (!AFFIRMATION_PATTERN.test(sentence)) continue;
+        collidedStem = stems.find((stem) => sentence.includes(stem));
+        if (collidedStem) break;
+      }
+      if (collidedStem) break;
+    }
+    if (collidedStem) {
+      findings.push({
+        kind: "denial-collides-with-source",
+        value: collidedStem,
+        citedSourceIndexes: unit.citedSourceIndexes,
+      });
     }
   }
 

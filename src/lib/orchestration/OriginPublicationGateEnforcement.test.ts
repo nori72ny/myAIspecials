@@ -266,3 +266,42 @@ describe("applyOriginPublicationGate — coding tasks are never held (DR-P21)", 
     }
   });
 });
+
+describe("§70 law-name source backing (gate-hold research retry)", () => {
+  // 議員立法 is not a statute and is not in the bundled list: as a
+  // bare candidate it is unverified. In an extractive retry answer
+  // the same string quoted from a retained source's excerpt cannot
+  // be a fabrication, so the retry's gate pass treats it as backed.
+  const text = "議員立法による見直しの経緯も紹介されています。衆議院の定数は465人です。";
+
+  it("without source texts the candidate is unverified and recorded by name", () => {
+    const outcome = applyOriginPublicationGate({
+      requestId: "test-70-plain",
+      answerText: text,
+      query: "国会の衆議院と参議院の議員定数はそれぞれ何人ですか？",
+      language: "ja",
+      env: ENFORCE_ENV,
+      logger: () => {},
+    });
+    expect(outcome.summary?.lawCheck.unverifiedCount).toBe(1);
+    expect(outcome.summary?.lawCheck.unverifiedCandidates).toEqual(["議員立法"]);
+    expect(outcome.summary?.lawCheck.sourceBackedCount).toBe(0);
+    expect(outcome.firingKinds).toContain("law-name");
+  });
+
+  it("a candidate verbatim in a supplied source excerpt is backed, not unverified", () => {
+    const outcome = applyOriginPublicationGate({
+      requestId: "test-70-backed",
+      answerText: text,
+      query: "国会の衆議院と参議院の議員定数はそれぞれ何人ですか？",
+      language: "ja",
+      env: ENFORCE_ENV,
+      lawNameSourceTexts: ["この間の議員立法による見直しの経緯をまとめた資料。"],
+      logger: () => {},
+    });
+    expect(outcome.summary?.lawCheck.unverifiedCount).toBe(0);
+    expect(outcome.summary?.lawCheck.unverifiedCandidates).toEqual([]);
+    expect(outcome.summary?.lawCheck.sourceBackedCount).toBe(1);
+    expect(outcome.firingKinds).not.toContain("law-name");
+  });
+});

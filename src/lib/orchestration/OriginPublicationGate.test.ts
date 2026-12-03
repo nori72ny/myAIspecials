@@ -110,7 +110,7 @@ describe("detectOriginPublicationClaims — claim shapes", () => {
   it("handles empty and claim-free text", () => {
     const empty = detectOriginPublicationClaims("");
     expect(empty.totalCount).toBe(0);
-    expect(empty.lawCheck).toEqual({ candidateCount: 0, verifiedCount: 0, unverifiedCount: 0 });
+    expect(empty.lawCheck).toEqual({ candidateCount: 0, verifiedCount: 0, unverifiedCount: 0, unverifiedCandidates: [], sourceBackedCount: 0 });
     expect(detectOriginPublicationClaims("今日は良い天気ですね。散歩に行きましょう。").totalCount).toBe(0);
   });
 });
@@ -119,7 +119,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
   it("verifies real statute names", () => {
     for (const name of ["労働基準法", "公職選挙法", "旅券法", "民法", "刑法", "商法", "日本国憲法", "道路交通法", "借地借家法"]) {
       const summary = detectOriginPublicationClaims(`${name}では次のように定められています。`);
-      expect(summary.lawCheck, name).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0 });
+      expect(summary.lawCheck, name).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0, unverifiedCandidates: [], sourceBackedCount: 0 });
     }
   });
 
@@ -149,7 +149,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
     const summary = detectOriginPublicationClaims("デジタル資産保護法は、2021年4月1日から施行された日本の法令です。");
     expect(summary.counts["law-name"]).toBe(1);
     expect(summary.counts["law-enforcement"]).toBe(1);
-    expect(summary.lawCheck).toEqual({ candidateCount: 1, verifiedCount: 0, unverifiedCount: 1 });
+    expect(summary.lawCheck).toEqual({ candidateCount: 1, verifiedCount: 0, unverifiedCount: 1, unverifiedCandidates: ["デジタル資産保護法"], sourceBackedCount: 0 });
   });
 
   it("verifies a hiragana-containing official name via the extended match (Q-12 shape, PR-G2)", () => {
@@ -166,13 +166,15 @@ describe("statute-name check against the bundled e-Gov list", () => {
       candidateCount: 1,
       verifiedCount: 1,
       unverifiedCount: 0,
+      unverifiedCandidates: [],
+      sourceBackedCount: 0,
     });
     // A draft-shaped answer naming the statute in full verifies too
     // (its enforcement-date claim is a separate kind, handled by G4).
     const draft = detectOriginPublicationClaims(
       "空家等対策の推進に関する特別措置法は、2015年2月26日に施行され、同年5月26日に全面施行されました。",
     );
-    expect(draft.lawCheck).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0 });
+    expect(draft.lawCheck).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0, unverifiedCandidates: [], sourceBackedCount: 0 });
     // The same mechanism covers other 〜に関する特別措置法 names, and
     // a clause boundary (、) before the name does not block it.
     for (const text of [
@@ -180,7 +182,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
       "根拠となるのは、空家等対策の推進に関する特別措置法です。",
     ]) {
       const summary = detectOriginPublicationClaims(text);
-      expect(summary.lawCheck, text).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0 });
+      expect(summary.lawCheck, text).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0, unverifiedCandidates: [], sourceBackedCount: 0 });
     }
   });
 
@@ -194,7 +196,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
       "架空推進に関する特別措置法では、次のように定められています。",
     ]) {
       const summary = detectOriginPublicationClaims(text);
-      expect(summary.lawCheck, text).toEqual({ candidateCount: 1, verifiedCount: 0, unverifiedCount: 1 });
+      expect(summary.lawCheck, text).toEqual({ candidateCount: 1, verifiedCount: 0, unverifiedCount: 1, unverifiedCandidates: ["特別措置法"], sourceBackedCount: 0 });
     }
   });
 
@@ -204,7 +206,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
     const summary = detectOriginPublicationClaims(
       "空家等対策の推進に関する特別措置法があります。特別措置法では、次のように定められています。",
     );
-    expect(summary.lawCheck).toEqual({ candidateCount: 2, verifiedCount: 1, unverifiedCount: 1 });
+    expect(summary.lawCheck).toEqual({ candidateCount: 2, verifiedCount: 1, unverifiedCount: 1, unverifiedCandidates: ["特別措置法"], sourceBackedCount: 0 });
   });
 
   it("does not treat non-law 法 words as statute candidates", () => {
@@ -225,7 +227,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
 
   it("finds the statute name at the correct boundary after particles", () => {
     const summary = detectOriginPublicationClaims("2019年の公職選挙法改正により設定されました。");
-    expect(summary.lawCheck).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0 });
+    expect(summary.lawCheck).toEqual({ candidateCount: 1, verifiedCount: 1, unverifiedCount: 0, unverifiedCandidates: [], sourceBackedCount: 0 });
   });
 
   it("bundles a substantial current-law list with provenance", () => {
@@ -236,7 +238,7 @@ describe("statute-name check against the bundled e-Gov list", () => {
 });
 
 describe("logOriginPublicationGateShadow", () => {
-  it("logs kinds and counts only — never the answer text", () => {
+  it("logs kinds and counts — never the answer text, except the unverified law-name candidates (§70)", () => {
     const logger = vi.fn();
     const sentinel = "秘密のセンチネル文字列";
     const summary = logOriginPublicationGateShadow({
@@ -254,7 +256,12 @@ describe("logOriginPublicationGateShadow", () => {
     expect(fields.publicationGateStatutoryCapacityCount).toBe(1);
     expect(fields.lawNameUnverifiedCount).toBe(1);
     expect(JSON.stringify(fields)).not.toContain(sentinel);
-    expect(JSON.stringify(fields)).not.toContain("デジタル資産保護法");
+    // §70(a) (2026-12-03): the firing candidate's name IS recorded —
+    // a law-name hold whose trigger is nowhere recorded cannot be
+    // diagnosed (the RM-7 lesson). Only the candidate span is
+    // logged, never the surrounding answer text.
+    expect(fields.lawNameUnverifiedCandidates).toEqual(["デジタル資産保護法"]);
+    expect(fields.lawNameSourceBackedCount).toBe(0);
   });
 
   it("logs a zero summary for a claim-free answer", () => {
