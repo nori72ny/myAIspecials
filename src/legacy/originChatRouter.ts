@@ -89,6 +89,8 @@ import { buildOriginCodeEquivalenceCorrectionMessage, classifyOriginCodeEquivale
 import { planOriginPremiseGuard, resolveOriginIntentPremiseGuardEffectiveMode, runOriginIntentPremiseGuardShadow } from "./originIntentPremiseGuard.js";
 import { executeGroundedResearchRecordsSynthesis, isGroundedResearchRecordsEnabled } from "../research/groundedResearchRecordsV13.js";
 import { logRecoveryValueVoteShadow, resolveRecoveryValueVoteMode } from "../research/groundedResearchValueExtraction.js";
+import { verifyOriginAnswerClaimsAgainstFacts } from "../research/originFactClaimVerification.js";
+import { verifyOriginAnswerNames } from "../research/originFactNameVerification.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { tryGroundedResearchReconstruction } from "../research/groundedResearchReconstruction.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
@@ -559,6 +561,9 @@ function groundingObservationForResponse(
     ...(grounding.candidateStats?.freshnessDecisions
       ? { freshnessDecisions: grounding.candidateStats.freshnessDecisions }
       : {}),
+    ...(grounding.stageObservation
+      ? { stages: grounding.stageObservation }
+      : {}),
     ...(grounding.candidateStats?.officialRetry
       ? { officialRetry: grounding.candidateStats.officialRetry }
       : {}),
@@ -707,11 +712,31 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               const groundingObservation = phaseRouting && phaseRouting.groundingObservation && typeof phaseRouting.groundingObservation === "object"
                 ? phaseRouting.groundingObservation
                 : null;
+              // Fact-ledger observations (L0/L3/L5 streaming parity,
+              // 2026-12-03): the JSON payload's routing carries the
+              // ledger observation and the two shadow verifications,
+              // but this converter previously picked only the tier /
+              // outcome / grounding fields, so a streamed research
+              // answer was less attributable than the same answer
+              // over JSON. They ride the outcome event under the
+              // same condition (a research landing), metadata only.
+              const factLedgerObservation = phaseRouting && phaseRouting.factLedger && typeof phaseRouting.factLedger === "object"
+                ? phaseRouting.factLedger
+                : null;
+              const claimVerification = phaseRouting && phaseRouting.claimVerification && typeof phaseRouting.claimVerification === "object"
+                ? phaseRouting.claimVerification
+                : null;
+              const nameVerification = phaseRouting && phaseRouting.nameVerification && typeof phaseRouting.nameVerification === "object"
+                ? phaseRouting.nameVerification
+                : null;
               writePhasedEvent({
                 type: "outcome",
                 ...(researchTier !== null ? { researchTier } : {}),
                 ...(researchOutcome !== null ? { researchOutcome } : {}),
                 ...(groundingObservation !== null ? { grounding: groundingObservation } : {}),
+                ...(factLedgerObservation !== null ? { factLedger: factLedgerObservation } : {}),
+                ...(claimVerification !== null ? { claimVerification } : {}),
+                ...(nameVerification !== null ? { nameVerification } : {}),
               });
             }
             const chunks = phaseContent.match(/.{1,48}(?:\s|$)|.{1,48}/gs) ?? [phaseContent];
@@ -2013,6 +2038,44 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               ];
             }
             if (adoption.adopted === true) {
+              // Fact-ledger L3 (shadow): the deterministic claim →
+              // fact correspondence check, independent of the
+              // citation-structure gate that adopted the text
+              // (§55's separation). Counts and finding kinds only —
+              // no answer text — and the delivered text is never
+              // changed by it in this stage.
+              const claimVerification = verifyOriginAnswerClaimsAgainstFacts({
+                answerText: adoption.text,
+                sources: grounded.sources,
+                question: lastUserMessage,
+              });
+              console.info("[origin-chat] fact claim verification (shadow)", {
+                requestId,
+                claimVerificationVerdict: claimVerification.verdict,
+                claimsChecked: claimVerification.claimsChecked,
+                supportedCount: claimVerification.supportedCount,
+                componentBackedCount: claimVerification.componentBackedCount,
+                findingKinds: claimVerification.findings.map((finding) => finding.kind),
+              });
+              // Fact-ledger L5 (shadow): the name verification for
+              // the superlative-name question shape (D-03). Only
+              // computed when the question is that shape; the
+              // confirmed names are source-derived (public facts),
+              // the asserted names stay out of the log.
+              const nameVerification = verifyOriginAnswerNames({
+                answerText: adoption.text,
+                sources: grounded.sources,
+                question: lastUserMessage,
+              });
+              if (nameVerification.category !== null) {
+                console.info("[origin-chat] fact name verification (shadow)", {
+                  requestId,
+                  nameVerificationVerdict: nameVerification.verdict,
+                  nameCategory: nameVerification.category,
+                  confirmedNames: nameVerification.confirmedNames,
+                  findingKinds: nameVerification.findings.map((finding) => finding.kind),
+                });
+              }
               const verificationReason = grounded.language === "en"
                 ? "Citation structure was checked against the retrieved source information; factual truth and publisher authority were not independently verified."
                 : "取得した出典情報との引用構造の一致を確認しました。主張の真偽や媒体の権威性を独立検証したものではありません。";
@@ -2201,6 +2264,23 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   conflictCount: grounded.conflicts,
                   ...(researchResult.grounding ? { searchGrounding: researchResult.grounding, groundingObservation: groundingObservationForResponse(researchResult, grounded.sources) } : {}),
                   synthesisStatus: "citation-validated",
+                  claimVerification: {
+                    verdict: claimVerification.verdict,
+                    claimsChecked: claimVerification.claimsChecked,
+                    supportedCount: claimVerification.supportedCount,
+                    componentBackedCount: claimVerification.componentBackedCount,
+                    findingKinds: claimVerification.findings.map((finding) => finding.kind),
+                  },
+                  ...(nameVerification.category !== null
+                    ? {
+                        nameVerification: {
+                          verdict: nameVerification.verdict,
+                          category: nameVerification.category,
+                          confirmedNames: nameVerification.confirmedNames,
+                          findingKinds: nameVerification.findings.map((finding) => finding.kind),
+                        },
+                      }
+                    : {}),
                   researchTier: "T0",
                   researchOutcome: "ANSWERED",
                   synthesisSourceCount: adoption.usedSourceIds.length,
@@ -2405,7 +2485,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // precedence), the publication gate still applies, and when
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
-      let researchReconstruction: { content: string; via: "value-vote" | "packet-sentences"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
+      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
       if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,

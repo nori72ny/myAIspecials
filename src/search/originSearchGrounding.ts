@@ -19,6 +19,7 @@ import type {
 } from "../legacy/originResearchSource.js";
 import {
   classifyOriginSearchQuestion,
+  classifyOriginTimeAttribute,
   extractOriginMarketInstruments,
   extractOriginWeatherPlace,
   minimizeOriginSearchQuery,
@@ -26,6 +27,7 @@ import {
   parseOriginFxRequest,
   type OriginSearchFreshnessRequirement,
   type OriginSearchQuestionType,
+  type OriginTimeAttribute,
 } from "./originSearchClassifier.js";
 import {
   defaultOriginSearchCache,
@@ -181,6 +183,45 @@ export interface OriginSourceFreshnessDecision {
 }
 
 /**
+ * One provider's passage through the search pipeline, recorded
+ * per stage (stage observation, coordinator ruling 2026-12-03):
+ * whether it was CALLED, whether it RESPONDED without error, how
+ * many of its candidates CONTRIBUTED to the gate-reaching pool,
+ * and how many were RETAINED in the final selection. The four
+ * are separate facts — the production PV-1 record collapsed them
+ * into the derived providersUsed list, whose value the observed
+ * candidate composition could not have produced, and the
+ * diagnosis spent its effort on that ambiguity.
+ */
+export interface OriginSearchProviderStageRecord {
+  provider: OriginSearchProviderId;
+  called: boolean;
+  responded: boolean;
+  contributed: number;
+  retained: number;
+}
+
+/**
+ * The pipeline's stage record for one request: classification,
+ * the per-provider stage records, and the pool's passage through
+ * screen / rescue / freshness gate / recovery / selection, as
+ * counts. Present on generic-pipeline outcomes (grounded and
+ * unavailable alike), so a refusal carries the same attribution
+ * as a success.
+ */
+export interface OriginSearchStageObservation {
+  questionType: OriginSearchQuestionType;
+  timeAttribute: OriginTimeAttribute;
+  providers: readonly OriginSearchProviderStageRecord[];
+  screenDropped: number;
+  rescueAdopted: number;
+  freshnessDropped: number;
+  freshnessRecovered: number;
+  kept: number;
+  selected: number;
+}
+
+/**
  * The material-insufficiency retry's observation (round-8 measure
  * B). Present only when the adopted pool of a statistical question
  * was judged insufficient; `fired` is false when the retry could
@@ -275,6 +316,16 @@ export interface OriginSearchCandidateStats {
    */
   keptCount: number;
   /**
+   * Candidates re-admitted by the slice-(b) time-attribute
+   * recovery (register §64): the gate emptied the pool, the
+   * question's time attribute was a settled one (T1–T3), and the
+   * pool was re-admitted newest-first. keptCount includes them,
+   * so when this is present the gate arithmetic reads
+   * totalCount = keptCount + droppedByFreshnessCount −
+   * freshnessRecoveryCount. Absent when no recovery ran.
+   */
+  freshnessRecoveryCount?: number;
+  /**
    * Candidates adopted into the evidence packet by source selection.
    * keptCount = selectedCount + droppedBySelectionCount.
    */
@@ -362,6 +413,8 @@ interface CandidateStatsInputs {
   tavilyRateLimitCount: number;
   /** Candidates adopted from the rescue sets (DR-P33); 0 when no rescue ran. */
   rescuedCandidateCount?: number;
+  /** Candidates re-admitted by the slice-(b) time-attribute recovery (§64). */
+  freshnessRecoveryCount?: number;
 }
 
 /** Sum two freshness-gate results (the measure-B retry gates its own
@@ -445,6 +498,7 @@ function summarizeCandidateStats(inputs: CandidateStatsInputs): OriginSearchCand
     ...(inputs.coverageRetry ? { coverageRetry: inputs.coverageRetry } : {}),
     tavilyRateLimitCount: inputs.tavilyRateLimitCount,
     rescuedCandidateCount: inputs.rescuedCandidateCount ?? 0,
+    ...(inputs.freshnessRecoveryCount ? { freshnessRecoveryCount: inputs.freshnessRecoveryCount } : {}),
   };
 }
 
@@ -460,6 +514,8 @@ export type OriginSearchGroundingOutcome =
       candidateStats?: OriginSearchCandidateStats;
       /** Searches this request issued, in order (round-8 measure D). */
       queriesIssued?: readonly OriginSearchIssuedQuery[];
+      /** The pipeline's stage record (see OriginSearchStageObservation). */
+      stageObservation?: OriginSearchStageObservation;
     }
   | {
       kind: "unavailable";
@@ -469,6 +525,8 @@ export type OriginSearchGroundingOutcome =
       candidateStats?: OriginSearchCandidateStats;
       /** Searches this request issued, in order (round-8 measure D). */
       queriesIssued?: readonly OriginSearchIssuedQuery[];
+      /** The pipeline's stage record (see OriginSearchStageObservation). */
+      stageObservation?: OriginSearchStageObservation;
       /**
        * Recovery build Stage 1, PR-4: when the freshness gate dropped
        * every candidate (reason "no-fresh-sources"), up to five of the
@@ -2193,6 +2251,31 @@ export async function executeOriginSearchGrounding(
   // recorded in rescuedCandidateCount (which the response
   // metadata now carries, see the projection below).
   let rescuedCandidateCount = 0;
+  let freshnessRecoveryCount = 0;
+  // Stage observation (coordinator ruling 2026-12-03): each
+  // provider's passage is recorded from the primary records —
+  // the issued queries (called), the route results (responded),
+  // and the candidates' own provider ids (contributed /
+  // retained) — never from the derived providersUsed list.
+  const providerStageRecords = (
+    retainedPool: readonly OriginSearchSource[] | null,
+  ): OriginSearchProviderStageRecord[] => {
+    const providerIds = [...new Set([
+      ...routeProviders,
+      ...queriesIssued.map((issued) => issued.provider),
+    ])];
+    return providerIds.map((provider) => ({
+      provider,
+      called: true,
+      responded: routeProviders.some(
+        (routeProvider, index) => routeProvider === provider && results[index] !== undefined && !results[index].errored,
+      ),
+      contributed: candidates.filter((source) => source.providerId === provider).length,
+      retained: retainedPool
+        ? retainedPool.filter((source) => source.providerId === provider).length
+        : 0,
+    }));
+  };
   const poolHasOfficial = candidates.some((source) => source.authorityTier === "official");
   if (candidates.length === 0 || !poolHasOfficial) {
     const rescued = results
@@ -2245,6 +2328,17 @@ export async function executeOriginSearchGrounding(
         rescuedCandidateCount,
       }),
       queriesIssued,
+      stageObservation: {
+        questionType,
+        timeAttribute: classifyOriginTimeAttribute(message, questionType, startedAtMs),
+        providers: providerStageRecords(null),
+        screenDropped: droppedByScreenCount,
+        rescueAdopted: rescuedCandidateCount,
+        freshnessDropped: 0,
+        freshnessRecovered: 0,
+        kept: 0,
+        selected: 0,
+      },
     };
   }
 
@@ -2267,6 +2361,42 @@ export async function executeOriginSearchGrounding(
   let stats = initialGate.stats;
   let dropTallies = initialGate.dropTallies;
   let freshnessDecisions = initialGate.decisions;
+  if (kept.length === 0) {
+    // Slice (b) (register §64; §61 mechanism 2): the gate's
+    // window measures distance from today, which misjudges
+    // questions whose "latest" is the newest event of their kind
+    // — the most recent election (F-14) and an index's all-time
+    // high (G-05) are settled facts whose sources are as old as
+    // the event itself, and both died here as no-fresh-sources.
+    // For the settled time attributes (T1 stable / T2 historical
+    // / T3 decided-future) the pool is re-admitted newest-first
+    // instead of emptied: the window lifts, the selection stage
+    // still applies, and the recovery is recorded in the
+    // candidate stats. Variable facts (T4) keep the gate as-is.
+    const timeAttribute = classifyOriginTimeAttribute(message, questionType, startedAtMs);
+    if (timeAttribute === "T1" || timeAttribute === "T2" || timeAttribute === "T3") {
+      const recencyOf = (candidate: OriginSearchSource): number => {
+        if (candidate.publishedAt) {
+          const parsed = Date.parse(candidate.publishedAt);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        const stated = extractStatedPublicationMs(
+          `${candidate.title}\n${candidate.excerpt}`,
+          startedAtMs,
+        );
+        if (stated !== null) return stated;
+        const edition = parseOriginOfficialEdition(candidate.title ?? "");
+        return edition ? Date.UTC(Math.floor(edition.sortKey / 100), (edition.sortKey % 100) - 1, 1) : 0;
+      };
+      const recovered = [...candidates]
+        .sort((a, b) => recencyOf(b) - recencyOf(a))
+        .map((candidate): OriginGroundedSource => ({ ...candidate, dateVerified: false }));
+      if (recovered.length > 0) {
+        kept = recovered;
+        freshnessRecoveryCount = recovered.length;
+      }
+    }
+  }
   if (kept.length === 0) {
     // DR-P19 attribution (2026-12-01): when every Tavily route this
     // request ran errored, the pool the gate just emptied is only
@@ -2308,6 +2438,17 @@ export async function executeOriginSearchGrounding(
         rescuedCandidateCount,
       }),
       queriesIssued,
+      stageObservation: {
+        questionType,
+        timeAttribute: classifyOriginTimeAttribute(message, questionType, startedAtMs),
+        providers: providerStageRecords(null),
+        screenDropped: droppedByScreenCount,
+        rescueAdopted: rescuedCandidateCount,
+        freshnessDropped: stats.droppedStaleCount + stats.droppedUndatedCount,
+        freshnessRecovered: freshnessRecoveryCount,
+        kept: 0,
+        selected: 0,
+      },
       // PR-4: every candidate here reached the freshness gate and was
       // dropped by it; carry the first five for the template fallback.
       ...(tavilyAllErrored ? {} : { droppedSources: candidates.slice(0, 5) }),
@@ -2690,8 +2831,20 @@ export async function executeOriginSearchGrounding(
       ...(coverageRetry ? { coverageRetry } : {}),
       tavilyRateLimitCount,
       rescuedCandidateCount,
+      freshnessRecoveryCount,
     }),
     queriesIssued,
+    stageObservation: {
+      questionType,
+      timeAttribute: classifyOriginTimeAttribute(message, questionType, startedAtMs),
+      providers: providerStageRecords(selected),
+      screenDropped: droppedByScreenCount,
+      rescueAdopted: rescuedCandidateCount,
+      freshnessDropped: stats.droppedStaleCount + stats.droppedUndatedCount,
+      freshnessRecovered: freshnessRecoveryCount,
+      kept: kept.length,
+      selected: selected.length,
+    },
   };
 }
 
@@ -2869,6 +3022,7 @@ function groundingMetadataFromOutcome(
   candidateStats: OriginSearchCandidateStats | undefined,
   queriesIssued?: readonly OriginSearchIssuedQuery[],
   extractedDomains?: readonly string[],
+  stageObservation?: OriginSearchStageObservation,
 ): OriginResearchGroundingMetadata {
   return {
     questionType,
@@ -2885,6 +3039,11 @@ function groundingMetadataFromOutcome(
     ...(extractedDomains && extractedDomains.length > 0
       ? { extractedDomains }
       : {}),
+    // Stage observation (2026-12-03): the per-provider stage
+    // records and the pool's stage counts, projected whole — the
+    // PV-1 lesson was a projection that copied fields one by one
+    // and silently dropped the one that mattered.
+    ...(stageObservation ? { stageObservation } : {}),
     // Round-8 measure D: the searches this request issued (routes
     // and minimized query texts), so the research record can tell
     // "the official query never fired" from "it fired and lost".
@@ -2940,6 +3099,7 @@ function groundingMetadataFromOutcome(
             // production. Always present (0 when the rescue did
             // not fire), never omitted.
             rescuedCandidateCount: candidateStats.rescuedCandidateCount,
+            freshnessRecoveryCount: candidateStats.freshnessRecoveryCount,
           },
         }
       : {}),
@@ -2984,6 +3144,7 @@ export function originSearchGroundingToResearchResult(
       outcome.sources
         .filter((source) => source.evidenceLevel === "extracted")
         .map((source) => source.domain),
+      outcome.stageObservation,
     ),
   };
 }
@@ -3023,6 +3184,8 @@ export function createDefaultOriginResearchExecutor(
           outcome.freshness,
           outcome.candidateStats,
           outcome.queriesIssued,
+          undefined,
+          outcome.stageObservation,
         ),
         // PR-4: the freshness-dropped candidates travel in their own
         // field (never in `sources`, which is the citable set), in

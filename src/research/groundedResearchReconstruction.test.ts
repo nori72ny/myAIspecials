@@ -481,3 +481,88 @@ describe("DR-P24 period-matched excerpts (2026-12-01)", () => {
     expect(attempt.text).not.toContain("（季節調整値）で前月より0.01ポイント上昇しました");
   });
 });
+
+describe("fact-ledger L4: the ledger-partial stage", () => {
+  const UNEMPLOYMENT_QUESTION = "最新の完全失業率を教えてください";
+
+  it("presents the confirmed range when one official value is stated on two pages of the same release", () => {
+    // The vote cannot confirm a single-domain group, and the
+    // official-headline licence needs exactly one statement —
+    // the same release stating its figure on two of its pages
+    // blocks both. The partial stage presents the confirmed
+    // fact, quoted from its own statement.
+    const sources: OriginResearchSource[] = [
+      source({
+        title: "労働力調査 基本集計",
+        url: "https://www.stat.go.jp/data/roudou/sokuhou/tsuki.html",
+        domain: "stat.go.jp",
+        excerpt: "2026年9月分の完全失業率（季節調整値）は2.4%でした。",
+      }),
+      source({
+        title: "労働力調査 結果の概要",
+        url: "https://www.stat.go.jp/data/roudou/gaiyou.html",
+        domain: "stat.go.jp",
+        excerpt: "2026年9月分の完全失業率（季節調整値）は2.4%でした。就業者数は6,852万人でした。",
+      }),
+    ];
+    const attempt = tryGroundedResearchReconstruction({
+      question: UNEMPLOYMENT_QUESTION,
+      sources,
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.voteFired).toBe(false);
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("ledger-partial");
+    expect(attempt.text).toContain("確認できた範囲でお伝えします");
+    expect(attempt.text).toContain("2026年9月分の完全失業率（季節調整値）は2.4%でした");
+  });
+
+  it("states the disagreement when two official sources confirm different values", () => {
+    const sources: OriginResearchSource[] = [
+      source({
+        title: "労働力調査 基本集計",
+        url: "https://www.stat.go.jp/data/roudou/sokuhou/tsuki.html",
+        domain: "stat.go.jp",
+        excerpt: "2026年9月分の完全失業率（季節調整値）は2.4%でした。",
+      }),
+      source({
+        title: "労働力調査 結果の概要",
+        url: "https://www.jil.go.jp/kokunai/statistics/roudou.html",
+        domain: "jil.go.jp",
+        excerpt: "2026年8月分の完全失業率（季節調整値）は2.5%でした。",
+      }),
+    ];
+    const attempt = tryGroundedResearchReconstruction({
+      question: UNEMPLOYMENT_QUESTION,
+      sources,
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.voteFired).toBe(false);
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("ledger-partial");
+    expect(attempt.text).toContain("確定できませんでした");
+    expect(attempt.text).toContain("2.4%でした");
+    expect(attempt.text).toContain("2.5%でした");
+  });
+
+  it("falls through to the packet sentences when no fact is confirmed", () => {
+    const sources: OriginResearchSource[] = [
+      source({
+        title: "失業率ブログ",
+        url: "https://blog.example/unemployment",
+        domain: "blog.example",
+        excerpt: "2026年9月分の完全失業率は2.4%でした。",
+      }),
+    ];
+    const attempt = tryGroundedResearchReconstruction({
+      question: UNEMPLOYMENT_QUESTION,
+      sources,
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("packet-sentences");
+  });
+});

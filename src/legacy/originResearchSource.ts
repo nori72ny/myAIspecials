@@ -123,6 +123,33 @@ export interface OriginResearchGroundingCandidateStats {
    * official-less pool) is confirmed in production through it.
    */
   rescuedCandidateCount?: number;
+  /** Candidates re-admitted by the slice-(b) time-attribute recovery (§64). */
+  freshnessRecoveryCount?: number;
+}
+
+/**
+ * The search pipeline's stage record, projected into the response
+ * metadata (stage observation, 2026-12-03): per provider —
+ * called / responded / contributed / retained as separate facts —
+ * and the pool's passage through the stages as counts. Structural
+ * mirror of the grounding layer's OriginSearchStageObservation.
+ */
+export interface OriginResearchStageObservation {
+  questionType: string;
+  timeAttribute: string;
+  providers: readonly {
+    provider: string;
+    called: boolean;
+    responded: boolean;
+    contributed: number;
+    retained: number;
+  }[];
+  screenDropped: number;
+  rescueAdopted: number;
+  freshnessDropped: number;
+  freshnessRecovered: number;
+  kept: number;
+  selected: number;
 }
 
 export interface OriginResearchGroundingFreshnessDecision {
@@ -184,6 +211,11 @@ export interface OriginResearchGroundingMetadata {
    * candidate set to observe) and on legacy-path results.
    */
   candidateStats?: OriginResearchGroundingCandidateStats;
+  /**
+   * The pipeline's stage record. Present on generic-pipeline
+   * outcomes; absent on the dedicated routes and legacy paths.
+   */
+  stageObservation?: OriginResearchStageObservation;
   /**
    * The searches this request issued, in order (round-8 measure D).
    * Present on generic-pipeline outcomes; absent on the dedicated

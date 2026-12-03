@@ -37,7 +37,13 @@ function createApp(
 type PhasedEvent =
   | { type: "phase"; phase: string }
   | { type: "sources"; sources: Array<{ title: string; domain: string }> }
-  | { type: "outcome"; researchTier?: string; researchOutcome?: string }
+  | {
+      type: "outcome";
+      researchTier?: string;
+      researchOutcome?: string;
+      factLedger?: { recordCount: number };
+      claimVerification?: { verdict: string; claimsChecked: number; supportedCount: number };
+    }
   | { type: "delta"; text: string }
   | { type: "complete" }
   | { type: "error"; code?: string };
@@ -207,11 +213,93 @@ describe("createOriginChatRouter phased streaming (origin-phased-sse-v1)", () =>
     const { events, doneSeen } = parsePhasedStream(response.text);
     expect(doneSeen).toBe(true);
     expect(events.map((event) => event.type).slice(0, 3)).toEqual(["phase", "sources", "phase"]);
-    // An adopted synthesis answer reports the T0/ANSWERED landing.
-    expect(events.find((event) => event.type === "outcome")).toEqual({ type: "outcome", researchTier: "T0", researchOutcome: "ANSWERED" });
+    // An adopted synthesis answer reports the T0/ANSWERED landing,
+    // and the L3 shadow claim verification rides the outcome event
+    // (streaming parity, 2026-12-03): both cited values are backed
+    // by their sources, so the verdict is a pass over 2 claims.
+    expect(events.find((event) => event.type === "outcome")).toEqual({
+      type: "outcome",
+      researchTier: "T0",
+      researchOutcome: "ANSWERED",
+      claimVerification: {
+        verdict: "pass",
+        claimsChecked: 2,
+        supportedCount: 2,
+        componentBackedCount: 0,
+        findingKinds: [],
+      },
+    });
     expect(deltaText(events)).toBe(synthesisText);
     expect(synthesisMock).toHaveBeenCalledTimes(1);
     expect(executeMock).not.toHaveBeenCalled();
+  });
+
+  it("carries the fact-ledger observation on the outcome event (L0 streaming parity)", async () => {
+    // The F-15 replay at the router level: the official headline
+    // settles the pool through the reconstruction path, whose
+    // routing carries the ledger observation. The JSON response
+    // and the phased stream must carry the same observation.
+    const gdpResearch = {
+      ok: true,
+      searchProvider: "Tavily",
+      sources: [
+        {
+          title: "四半期別GDP速報（2026年7〜9月期・1次速報）",
+          url: "https://www.esri.cao.go.jp/jp/sna/data/gaiyou/gaiyou_top.html",
+          excerpt: "実質GDPは前期比▲0.0%、年率▲0.1%となった。民間在庫変動の寄与度は0.3%ポイントとなった。",
+          sourceType: "web-search",
+          domain: "esri.cao.go.jp",
+          authorityTier: "official",
+          rank: 1,
+          evidenceLevel: "page-verified",
+          retrievedAt: "2026-11-19T03:00:00.000Z",
+          freshness: "recent",
+        },
+        {
+          title: "GDP速報、市場予想はプラス成長",
+          url: "https://www.nikkei.com/article/example",
+          excerpt: "11月16日公表予定の7〜9月期の実質GDP（1次速報）は前期比+0.3%となる見込みです。",
+          sourceType: "web-search",
+          domain: "nikkei.com",
+          authorityTier: "major-news",
+          rank: 2,
+          evidenceLevel: "page-verified",
+          retrievedAt: "2026-11-19T03:00:00.000Z",
+          freshness: "recent",
+        },
+      ],
+    } as unknown as Awaited<ReturnType<OriginResearchExecutor>>;
+    const researchMock = vi.fn().mockResolvedValue(gdpResearch) as unknown as OriginResearchExecutor;
+    const app = express();
+    app.use(express.json());
+    app.use(createOriginChatRouter({
+      env: { OPENROUTER_API_KEY: "synthetic-test-key" },
+      execute,
+      research: researchMock,
+      researchSynthesis: null,
+      now: () => Date.parse("2026-11-19T03:00:00.000Z"),
+      catalogNow: () => verifiedCatalogTime,
+      createRequestId: () => "origin-test-trace",
+    }));
+    const question = "2026年7〜9月期の実質GDP（1次速報）の前期比は何%ですか";
+
+    const json = await request(app)
+      .post("/api/chat")
+      .send({ messages: [{ role: "user", content: question }] });
+    expect(json.status).toBe(200);
+    expect(json.body.routing.factLedger).toBeDefined();
+    expect(json.body.routing.factLedger.recordCount).toBeGreaterThan(0);
+
+    const streamed = await request(app)
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: question }] });
+    expect(streamed.status).toBe(200);
+    const { events } = parsePhasedStream(streamed.text);
+    const outcome = events.find((event) => event.type === "outcome") as
+      | { factLedger?: unknown }
+      | undefined;
+    expect(outcome?.factLedger).toEqual(json.body.routing.factLedger);
   });
 
   it("omits the sources event when no citable source was retrieved", async () => {

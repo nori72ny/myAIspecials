@@ -16,11 +16,9 @@ function source(
   return { authorityTier: "general", ...partial };
 }
 
-// Fact-record sourceIds are "src-<index>:<domain>"; compare the
-// domain part exactly instead of substring matching.
+/** The domain part of a fact record's sourceId ("src-<index>:<domain>"). */
 function sourceDomain(sourceId: string): string {
-  const separator = sourceId.indexOf(":");
-  return separator >= 0 ? sourceId.slice(separator + 1) : sourceId;
+  return sourceId.slice(sourceId.indexOf(":") + 1);
 }
 
 describe("originFactLedger", () => {

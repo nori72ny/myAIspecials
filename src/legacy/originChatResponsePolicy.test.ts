@@ -204,6 +204,28 @@ describe("originChatResponsePolicy", () => {
     expect(requiresOriginGroundedResearch(message)).toBe(false);
   });
 
+  // DR-P42 / fact-ledger L5 (register §57, §65): a superlative
+  // name question promotes to grounded research — production
+  // D-03 answered it from memory with a river that does not
+  // exist (信州川). Asking for the feature's MEASURE instead
+  // keeps the value path (no identity ask, no promotion here).
+  it.each([
+    ["日本で一番長い川はどこですか？"],
+    ["日本一高い山はどこですか？"],
+    ["世界で一番深い湖の名前は？"],
+  ])("routes superlative name question to grounded research (DR-P42/L5): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
+  it.each([
+    ["日本で一番長い川の長さは何kmですか？"],
+    ["信濃川の長さは何kmですか？"],
+  ])("keeps measure questions out of the name promotion (DR-P42/L5): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
   // The classifier delegation must not pull non-factual requests into the
   // research path: fresh_general alone (advice, personal scheduling) is not
   // enough without a signal type or a published-fact recency marker.

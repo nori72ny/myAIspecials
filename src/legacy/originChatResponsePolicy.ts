@@ -15,7 +15,7 @@ import {
   originJstCivilDate,
   originWeekdayOfCivilDate,
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
-import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation, matchesOriginStablePhysicalAttributeQuestion } from "../search/originSearchClassifier.js";
+import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation, matchesOriginStablePhysicalAttributeQuestion, matchesOriginSuperlativeNameQuestion } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
 import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
@@ -778,6 +778,15 @@ export function requiresOriginCurrentInformation(message: string): boolean {
     searchClassification.type === "fresh_general"
     && !isNonFactualFreshGeneralRequest(message)
   ) return true;
+  // DR-P42 / fact-ledger L5 (register §57, §65): a superlative
+  // name question (「日本で一番長い川はどこですか？」) asks for a
+  // proper noun the model can fabricate while every surrounding
+  // value stays correct — production D-03 invented the river
+  // 信州川 outright. The name must come from sources, so the
+  // shape promotes to the grounded path regardless of its
+  // (stable / no_search) classification, where the name
+  // verification (originFactNameVerification) can check it.
+  if (matchesOriginSuperlativeNameQuestion(message)) return true;
   // Stable facts pinned by the high-risk detector (routing calibration,
   // 2026-11-16 measurement G-02 / I-03): the classifier deliberately
   // keeps past-pinned questions `stable` (the S-PR-1 G-01 fix — a

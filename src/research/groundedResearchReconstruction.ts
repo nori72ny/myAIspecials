@@ -58,9 +58,15 @@ import {
   packetSentenceIsFileDescription,
 } from "./groundedResearchEvidencePacket.js";
 import {
+  countRequestedIndicatorSlots,
   tryRecoveryTemplateFallback,
   type RecoveryTemplateFallbackResult,
 } from "./groundedResearchTemplateFallback.js";
+import { extractRecoveryValues } from "./groundedResearchValueExtraction.js";
+import {
+  buildOriginFactRecords,
+  type OriginFactRecord,
+} from "./originFactLedger.js";
 import { prepareGroundedResearchVerbatimSentence } from "./groundedResearchV11.js";
 import {
   originQuotedValuePeriodAnnotation,
@@ -77,7 +83,7 @@ export const GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES = 5;
  */
 export const GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS = 240;
 
-export type GroundedResearchReconstructionVia = "value-vote" | "packet-sentences";
+export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences";
 
 export interface GroundedResearchReconstructionAttempt {
   established: boolean;
@@ -166,6 +172,210 @@ function buildReconstructionSourceList(
     return `${annotation ? `${head} ${annotation}` : head}\n  ${source.url}`;
   });
   return `${language === "en" ? "## Sources" : "## 出典"}\n${lines.join("\n")}`;
+}
+
+/**
+ * Fact-ledger L4 (slice (a)): the partial-answer stage of the
+ * fallback ladder, between the template reconstruction and the
+ * raw packet sentences. When the vote cannot settle the pool,
+ * the answer is assembled from CONFIRMED facts only — a value
+ * stated as a headline, published fact by an official source, or
+ * as a headline by two or more independent domains — and what
+ * could not be confirmed is said so, in words, instead of being
+ * dumped as raw excerpts. Two forms:
+ *
+ * - one confirmed value: it is presented, quoted from its own
+ *   statement, with the unconfirmed values named as unconfirmed.
+ *   The statement must state its own period (or its source's
+ *   title an edition): a fact whose period cannot be read is not
+ *   presented as the answer's confirmed range.
+ * - several confirmed values that disagree: the disagreement
+ *   itself is the finding — each value is quoted from its own
+ *   statement and the text says the pool does not settle it.
+ *
+ * Returns null when no fact is confirmed; the caller then falls
+ * to the packet sentences exactly as before.
+ */
+function buildLedgerPartialAnswer(input: {
+  question: string;
+  sources: readonly OriginResearchSource[];
+  language: "ja" | "en";
+}): { text: string; sentenceCount: number } | null {
+  const { question, sources, language } = input;
+  // A multi-indicator question is not one fact's question: the
+  // vote declines it by design (multi-indicator-question) and
+  // the packet sentences carry all of its indicators. The
+  // partial stage, which settles a single value, must not
+  // pre-empt that landing.
+  if (countRequestedIndicatorSlots(question) > 1) return null;
+  const records = buildOriginFactRecords(
+    extractRecoveryValues(sources, question, { includeForecast: true }),
+    null,
+  );
+  // A record's statementId indexes the packet the extractor built
+  // PER SOURCE (one packet per source), not a combined packet —
+  // the statement text is recovered from that same per-source
+  // packet, cached here per source.
+  const packetBySource = new Map<number, ReturnType<typeof buildGroundedResearchEvidencePacket>>();
+  const statementTextOf = (record: OriginFactRecord): string | null => {
+    const match = /^stmt-(\d+)-(\d+)$/.exec(record.statementId);
+    if (!match) return null;
+    const sourceIndex = Number(match[1]);
+    const source = sources[sourceIndex];
+    if (!source) return null;
+    let packet = packetBySource.get(sourceIndex);
+    if (!packet) {
+      packet = buildGroundedResearchEvidencePacket([source], question);
+      packetBySource.set(sourceIndex, packet);
+    }
+    const sentence = packet.sentences[Number(match[2])];
+    return sentence ? sentence.text : null;
+  };
+  // The pool's edition discipline (DR-P24 measure 3, the same
+  // rule the packet sentences ride under): when any source's
+  // title names an edition, a fact rides only when its own
+  // period — read from its statement first, then its source's
+  // title — matches the pool's latest edition. Without it, a
+  // superseded edition's value would be presented as the
+  // confirmed range next to the current release.
+  const sourceEditions = sources.map((source) => {
+    const edition = parseOriginOfficialEdition(source.title ?? "");
+    return edition ? edition.sortKey : null;
+  });
+  const latestEdition = sourceEditions.reduce<number | null>(
+    (latest, sortKey) => (sortKey !== null && (latest === null || sortKey > latest) ? sortKey : latest),
+    null,
+  );
+  const periodOf = (record: OriginFactRecord): number | null => {
+    const statementText = statementTextOf(record);
+    if (statementText) {
+      const period = statedPeriodSortKeyOf(statementText);
+      if (period !== null) return period;
+    }
+    const match = /^stmt-(\d+)-/.exec(record.statementId);
+    return match ? sourceEditions[Number(match[1])] : null;
+  };
+  const headlinePublished = records.filter((record) => {
+    if (record.role !== "headline" || record.informationStatus !== "published") return false;
+    if (latestEdition === null) return true;
+    return periodOf(record) === latestEdition;
+  });
+  if (headlinePublished.length === 0) return null;
+
+  interface ConfirmedGroup {
+    key: string;
+    displayValue: string;
+    records: OriginFactRecord[];
+    domains: Set<string>;
+    official: boolean;
+  }
+  const groups = new Map<string, ConfirmedGroup>();
+  for (const record of headlinePublished) {
+    const key = `${record.value}\u0000${record.unit ?? ""}`;
+    const domain = record.sourceId.slice(record.sourceId.indexOf(":") + 1);
+    const group = groups.get(key) ?? {
+      key,
+      displayValue: record.displayValue,
+      records: [],
+      domains: new Set<string>(),
+      official: false,
+    };
+    group.records.push(record);
+    group.domains.add(domain);
+    if (record.authorityTier === "official") group.official = true;
+    groups.set(key, group);
+  }
+  const confirmed = [...groups.values()].filter(
+    (group) => group.official || group.domains.size >= 2,
+  );
+  if (confirmed.length === 0) return null;
+
+  const quoteOf = (record: OriginFactRecord): { line: string; record: OriginFactRecord } | null => {
+    const match = /^stmt-(\d+)-(\d+)$/.exec(record.statementId);
+    if (!match) return null;
+    const sourceIndex = Number(match[1]);
+    const statementText = statementTextOf(record);
+    if (!statementText) return null;
+    const prepared = prepareGroundedResearchVerbatimSentence(statementText);
+    if (!prepared || prepared.length > GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS) return null;
+    const source = sources[sourceIndex];
+    if (!source) return null;
+    const citation = `[S${sourceIndex + 1}](${source.url})`;
+    return {
+      line: language === "en" ? `"${prepared}" ${citation}` : `「${prepared}」 ${citation}`,
+      record,
+    };
+  };
+  const sourceIndexOf = (record: OriginFactRecord): number =>
+    Number(record.sourceId.slice(4, record.sourceId.indexOf(":")));
+  const bestQuoteOf = (group: ConfirmedGroup) => {
+    const ordered = [...group.records].sort(
+      (a, b) =>
+        Number(b.authorityTier === "official") - Number(a.authorityTier === "official")
+        || sourceIndexOf(a) - sourceIndexOf(b),
+    );
+    for (const record of ordered) {
+      const quote = quoteOf(record);
+      if (quote) return quote;
+    }
+    return null;
+  };
+
+  const blocks: string[] = [];
+  if (confirmed.length === 1) {
+    const group = confirmed[0];
+    const quote = bestQuoteOf(group);
+    if (!quote) return null;
+    // The confirmed fact must carry a readable period: its own
+    // (quoted) statement states one, or its source's title names
+    // an edition.
+    const statementPeriod = (() => {
+      const match = /^stmt-(\d+)-(\d+)$/.exec(quote.record.statementId);
+      if (!match) return null;
+      const statementText = statementTextOf(quote.record);
+      if (statementText) {
+        const period = statedPeriodSortKeyOf(statementText);
+        if (period !== null) return period;
+      }
+      const source = sources[Number(match[1])];
+      const edition = source ? parseOriginOfficialEdition(source.title ?? "") : null;
+      return edition ? edition.sortKey : null;
+    })();
+    if (statementPeriod === null) return null;
+    blocks.push(language === "en"
+      ? "Here is the range that could be confirmed from the retrieved sources:"
+      : "取得した出典から確認できた範囲でお伝えします。");
+    blocks.push(quote.line);
+    const unconfirmedValues = [
+      ...new Set(
+        records
+          .filter((record) => `${record.value}\u0000${record.unit ?? ""}` !== group.key)
+          .map((record) => record.displayValue),
+      ),
+    ];
+    if (unconfirmedValues.length > 0) {
+      blocks.push(language === "en"
+        ? `(Other values (${unconfirmedValues.join(", ")}) also appear in the sources, but they could not be confirmed, so they are not stated as the answer.)`
+        : `（このほかに ${unconfirmedValues.join("、")} という記述もありましたが、裏付けが取れなかったため、答えとしては確定できませんでした。）`);
+    }
+    blocks.push(buildReconstructionSourceList(sources, language));
+    return { text: blocks.join("\n\n"), sentenceCount: 1 };
+  }
+
+  // Confirmed values that disagree: the disagreement is the
+  // finding, stated as such — never a silent pick.
+  const quotes: string[] = [];
+  for (const group of confirmed.slice(0, 3)) {
+    const quote = bestQuoteOf(group);
+    if (quote) quotes.push(quote.line);
+  }
+  if (quotes.length < 2) return null;
+  blocks.push(language === "en"
+    ? "The retrieved sources state different values, so the value could not be settled. The confirmed statements are:"
+    : "取得した出典によって値が分かれており、確定できませんでした。確認できた記述は次のとおりです。");
+  blocks.push(quotes.join("\n"));
+  blocks.push(buildReconstructionSourceList(sources, language));
+  return { text: blocks.join("\n\n"), sentenceCount: quotes.length };
 }
 
 /**
@@ -285,6 +495,23 @@ export function tryGroundedResearchReconstruction(input: {
     ...(vote.reason ? { voteReason: vote.reason } : {}),
     ...(vote.factLedger ? { factLedger: vote.factLedger } : {}),
   };
+  // Fact-ledger L4: the partial-answer stage sits between the
+  // vote and the raw packet sentences — when the vote cannot
+  // settle the pool but the ledger holds confirmed facts, the
+  // landing is the confirmed range (or the stated disagreement),
+  // not an undifferentiated excerpt dump.
+  if (!vote.fired && sources.length > 0) {
+    const partial = buildLedgerPartialAnswer({ question, sources, language });
+    if (partial) {
+      return {
+        ...base,
+        established: true,
+        via: "ledger-partial",
+        text: partial.text,
+        sentenceCount: partial.sentenceCount,
+      };
+    }
+  }
   if (!vote.fired && selected.length === 0) return base;
   if (sources.length === 0) return base;
 

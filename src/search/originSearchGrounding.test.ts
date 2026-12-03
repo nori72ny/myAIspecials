@@ -398,6 +398,63 @@ describe("executeOriginSearchGrounding", () => {
     expect(accepted.freshnessVerified).toBe(true);
   });
 
+  it("recovers a settled fact (T2) whose sources are necessarily old (slice (b), §64)", async () => {
+    // G-05's shape: the all-time high was set in 2024 (and before
+    // that in 1989) — every honest source is far outside the
+    // market window, so the gate empties the pool. The question's
+    // time attribute is T2 (a record value), so the newest-of-
+    // kind recovery re-admits the pool instead of abstaining.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      {
+        title: "日経平均株価 過去最高値を更新",
+        url: "https://www.nikkei.com/article/record-high",
+        content: "日経平均株価は2024年2月22日に過去最高値の39,098円を記録しました。これは十分な長さの抜粋テキストです。".repeat(4),
+        score: 0.9,
+        published_date: "2024-02-22T00:00:00.000Z",
+      },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "日経平均株価の過去最高値はいくらですか？",
+      makeDeps({ fetchImpl }),
+    ));
+    expect(outcome.sources.length).toBeGreaterThan(0);
+    expect(outcome.candidateStats?.freshnessRecoveryCount).toBe(1);
+    expect(outcome.freshnessVerified).toBe(false);
+    // Stage observation: the recovery is a stage fact, and the
+    // provider's passage is recorded per stage.
+    expect(outcome.stageObservation?.timeAttribute).toBe("T2");
+    expect(outcome.stageObservation?.freshnessRecovered).toBe(1);
+    expect(outcome.stageObservation?.freshnessDropped).toBe(1);
+    const tavilyStage = outcome.stageObservation?.providers.find((record) => record.provider === "tavily");
+    expect(tavilyStage).toEqual(expect.objectContaining({
+      called: true,
+      responded: true,
+      contributed: 1,
+      retained: 1,
+    }));
+  });
+
+  it("records the stage passage on a freshness wipe (stage observation)", async () => {
+    // PV-1's shape: the providers answered and contributed, and
+    // the freshness gate dropped everything — the stage record
+    // must say exactly that, per provider, on the refusal itself.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "ChatGPT 最新モデル紹介", url: "https://example.com/model", content: LONG_EXCERPT, score: 0.7 },
+    ]));
+    const outcome = await executeOriginSearchGrounding(FRESH_QUESTION, makeDeps({ fetchImpl }));
+    expect(outcome.kind).toBe("unavailable");
+    if (outcome.kind !== "unavailable") return;
+    expect(outcome.stageObservation?.timeAttribute).toBe("T4");
+    expect(outcome.stageObservation?.freshnessDropped).toBeGreaterThan(0);
+    expect(outcome.stageObservation?.freshnessRecovered).toBe(0);
+    expect(outcome.stageObservation?.kept).toBe(0);
+    const tavilyStage = outcome.stageObservation?.providers.find((record) => record.provider === "tavily");
+    expect(tavilyStage?.called).toBe(true);
+    expect(tavilyStage?.responded).toBe(true);
+    expect(tavilyStage?.contributed).toBeGreaterThan(0);
+    expect(tavilyStage?.retained).toBe(0);
+  });
+
   it("attributes a gate-emptied pool to the provider when every Tavily route errored (DR-P19, the B2 shape)", async () => {
     // Production shape, 2026-12-01 (B2, real GDP): every Tavily
     // route — ordinary and official — met a provider error, and the
@@ -603,6 +660,21 @@ describe("originSearchGroundingToResearchResult", () => {
     expect(result.sources[0]?.evidenceLevel).toBe("page-verified");
     expect(result.grounding?.questionType).toBe("price_spec");
     expect(result.grounding?.freshnessVerified).toBe(true);
+    // Stage observation: the projection carries the stage record
+    // whole (the PV-1 lesson — a field-by-field projection is how
+    // observations get silently dropped).
+    expect(result.grounding?.stageObservation?.questionType).toBe("price_spec");
+    const tavilyStage = result.grounding?.stageObservation?.providers.find(
+      (record) => record.provider === "tavily",
+    );
+    expect(tavilyStage).toEqual(expect.objectContaining({
+      called: true,
+      responded: true,
+      contributed: 1,
+      retained: 1,
+    }));
+    expect(result.grounding?.stageObservation?.kept).toBe(1);
+    expect(result.grounding?.stageObservation?.selected).toBe(1);
   });
 
   it("carries the pre-gate candidate observation into the grounding metadata", async () => {
