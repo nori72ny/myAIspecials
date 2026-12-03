@@ -155,19 +155,19 @@ describe('renderExecutionLog', () => {
       businessLineCheck: {
         corrections: [],
         unmappedEvents: [],
-        // The gate now corrects OR016/OR028 onto the stated
-        // activity; the rendered conflict is OR045, the case
-        // the gate leaves flagged (judgment basis, scope may
-        // span BL3 and BL5).
+        // The gate corrects OR028 onto the stated activity
+        // (round 3: OR016 no longer corrects — its lending
+        // marker is indeterminate, DR-G22); the rendered
+        // conflict is OR045, the case the gate leaves flagged
+        // as unresolved (judgment basis, DR-G23).
         policyCorrections: [
-          { key: 'OR016', department: '公司金融部', from: 'BL1', to: 'BL4' },
           { key: 'OR028', department: '证券营业部', from: 'BL8', to: 'BL7' },
         ],
         conflicts: [
           {
             key: 'OR045', department: '信息技术部', assigned: 'BL5', assignedBasis: 'judgment',
             activityLine: 'BL3', activityMarkers: ['ATM'],
-            implied: 'under the adopted policy the stated activity governs, so BL3 is the policy-implied line; the event\'s full scope may span both, so the value is left as classified for confirmation',
+            implied: 'no department basis exists for this value — it rests on judgment alone. The text states a BL3 activity (ATM) and no BL5 activity, but which line bears the loss is not determined by the text: the stated activity names the affected service, and the text does not state the line the loss is booked under. The value is left as classified and recorded as unresolved (candidates: BL3 / BL5; missing fact: the business line the loss is booked under)',
           },
         ],
         exceptions: [
@@ -186,14 +186,14 @@ describe('renderExecutionLog', () => {
       },
     });
     expect(log).toContain('classification policy adopted for this audit (a policy adopted by the reviewer, NOT a rule stated in the case materials)');
-    expect(log).toContain('Business-line policy gate (B-2): 2 assignment(s) corrected to the activity the event text states, which governs over the department under the adopted policy: OR016 (公司金融部) BL1 -> BL4; OR028 (证券营业部) BL8 -> BL7.');
+    expect(log).toContain('Business-line policy gate (B-2): 1 assignment(s) corrected to the activity the event text states, which governs over the department under the adopted policy: OR028 (证券营业部) BL8 -> BL7.');
     expect(log).toContain('OR045 (信息技术部, assigned BL5 on a judgment basis): the event text states BL3\'s activity (markers: ATM)');
     expect(log).toContain('Unapproved exceptions — business-line assignments without a basis in the materials (not confirmed classifications): 1 event(s)');
     expect(log).toContain('OR005 (信息技术部, assigned BL6): no mapping entry names the department and no activity in the event text ties the event to BL6. Needed: which business lines the affected system or facility serves');
     expect(log).toContain('Candidates for re-judgment: EL7 / EL2.');
   });
 
-  it('policy gate end to end (B-2): the checker corrects OR016/OR028 and the log shows the gate and the OR045 flag', () => {
+  it('policy gate end to end (B-2): the checker corrects OR028, leaves OR016 unresolved (DR-G22) and flags OR045 (DR-G23)', () => {
     const files = [
       { name: 'operational_risk_events.tsv.txt', text: [
         ['Event_ID', 'Event_Description_CN', 'Loss_Amount_CNY', 'Event_Date', 'Involved_Department'].join('\t'),
@@ -220,21 +220,29 @@ describe('renderExecutionLog', () => {
     const check = applyBusinessLineDepartmentCheck({
       files, rows, keyField: 'Event_ID', requiredOutputColumns: ['Event_ID', 'Loss_Event_Category', 'Business_Line', 'Loss_Amount_CNY'],
     });
-    // The CSV values now agree with the adopted policy for the
-    // two unambiguous cases; OR045 is left for confirmation.
-    expect(rows.map((entry) => entry.Business_Line)).toEqual(['BL4', 'BL7', 'BL5']);
+    // The CSV value agrees with the adopted policy for the one
+    // determinate case (OR028); OR016's lending marker does not
+    // determine BL4 on the facts stated (DR-G22), so its value
+    // stands and the case is recorded as an unresolved
+    // conflict; OR045 is likewise left unresolved (DR-G23).
+    expect(rows.map((entry) => entry.Business_Line)).toEqual(['BL1', 'BL7', 'BL5']);
     const log = renderExecutionLog({
       files: [{ name: 'events.tsv', kind: 'table', rowCount: 3, charCount: 900 }],
       outputs: ['classified_events.csv', 'execution_log.txt'],
       businessLineCheck: check!,
     });
-    expect(log).toContain('Business-line policy gate (B-2): 2 assignment(s) corrected to the activity the event text states');
-    expect(log).toContain('OR016 (公司金融部) BL1 -> BL4; OR028 (证券营业部) BL8 -> BL7');
+    expect(log).toContain('Business-line policy gate (B-2): 1 assignment(s) corrected to the activity the event text states');
+    expect(log).toContain('OR028 (证券营业部) BL8 -> BL7');
     expect(log).toContain('The policy-implied value and the CSV value now agree for these events.');
     expect(log).toContain('OR045 (信息技术部, assigned BL5 on a judgment basis)');
-    // The basis counts follow the corrected assignments: the
-    // two corrected events rest on the stated activity now.
-    expect(log).toContain('2 on the activity stated in the event text itself, and 1 on the classifier\'s judgment');
+    expect(log).toContain('OR016 (公司金融部, assigned BL1 on a line-name basis)');
+    expect(log).toContain('candidates: BL1 / BL4');
+    expect(log).toContain('candidates: BL3 / BL5');
+    expect(log).not.toContain('may span both');
+    // The basis counts follow the assignments as they stand:
+    // one line-name, one activity (the corrected OR028), one
+    // judgment.
+    expect(log).toContain('1 on the activity stated in the event text itself, and 1 on the classifier\'s judgment');
   });
 
   it('renders the EL4/EL7 comparison and the EL1 primary-cause judgment into the delivered log (stage 3, 3-3)', () => {

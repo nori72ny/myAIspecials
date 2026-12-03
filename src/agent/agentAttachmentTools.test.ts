@@ -18,8 +18,10 @@ import {
   applyAgentDataValueSeeds,
   canonicalAgentDataAttribute,
   canonicalAgentDataFundingKey,
+  buildComparisonCoverageRecord,
   computeAgentDataComparabilityExclusions,
   computeAgentDataValueMismatches,
+  computeAgentNarrativeCrossCheck,
   computeAgentRatioGroupSumAnomalies,
   extractAgentDataFileSeedContext,
   extractAgentDataValueSeeds,
@@ -2221,6 +2223,11 @@ describe('misreading countermeasure layer 2: attachment_reconciler tool', () => 
     // formulas list 25% first — the order is deterministic,
     // the values are the originals.
     expect(bundle.content).toContain('The ratios as stated: announcement.txt (Page 4): 25% + 35% + 45% = 105%; buyer1_report.txt (Page 5): 25% + 35% + 40% = 100%.');
+    // M&A-2 (round 3): the Evidence column itself carries both
+    // sum formulas, so the original ratios are visible there
+    // without turning to the Why text.
+    expect(bundle.content).toContain('- `announcement.txt, Page 4`: `25% + 35% + 45% = 105%`');
+    expect(bundle.content).toContain('- `buyer1_report.txt, Page 5`: `25% + 35% + 40% = 100%`');
     expect(bundle.content).toContain('`40%`: buyer1_report.txt (Page 5) (only statement)');
     expect(bundle.content).toContain('`35%`: announcement.txt (Page 4), buyer1_report.txt (Page 5)');
     expect(bundle.content).toContain('- Main types: consideration: 1, ownership structure: 2, funding: 1');
@@ -4909,5 +4916,149 @@ describe('stage 3 (2026-12-02): semantic guard, group sums, correction candidate
     expect(lines.suggestedCorrection).toContain('146,660,332.00');
     expect(lines.suggestedCorrection).toContain('recomputation');
     expect(lines.suggestedCorrection).toContain('11,281,564.00 shares × 13.00 per share = 146,660,332.00');
+  });
+});
+
+describe('narrative cross-check (stage 3 round 3, DR-G25)', () => {
+  const doc = (name: string, body: string): { name: string; text: string } => ({
+    name,
+    text: `=== Page 1 ===\n${body}`,
+  });
+  const outcomeOf = (result: ReturnType<typeof computeAgentNarrativeCrossCheck>, topic: string) =>
+    result.outcomes.find((outcome) => outcome.topic === topic);
+
+  it('funding: own funds only versus borrowing for the same named subject is an inconsistency with a synthesized finding', () => {
+    const result = computeAgentNarrativeCrossCheck([
+      doc('announcement.txt', '杭州景祺电子信息合伙企业（有限合伙）（以下简称"杭州景祺"）。杭州景祺本次权益变动的资金来源为自有资金。'),
+      doc('buyer1_report.txt', '杭州景祺本次权益变动资金来源部分来源于信息披露义务人向银行的借款。'),
+    ], false);
+    expect(outcomeOf(result, 'funding')?.outcome).toBe('inconsistent');
+    const finding = result.findings.find((item) => item.attribute === '資金源泉');
+    expect(finding?.origin).toBe('deterministic-narrative');
+    expect(finding?.classification).toBe('confirmed');
+    expect(finding?.evidence).toContain('自有资金');
+    expect(finding?.evidenceB).toContain('借款');
+  });
+
+  it('funding: a checked checkbox option counts as the statement; the unchecked alternative does not', () => {
+    // If the unchecked □借款 were credited to the announcement,
+    // the document would contradict itself (own funds AND
+    // borrowing) and produce a finding. Correctly read, the
+    // two documents state different compositions with no
+    // alignable subject: requiring confirmation, no finding.
+    const result = computeAgentNarrativeCrossCheck([
+      doc('announcement.txt', '资金来源\n√自有资金\n□自筹资金\n□涉及金融机构或其他主体借款，借款期限：'),
+      doc('buyer1_report.txt', '本次权益变动资金来源部分来源于信息披露义务人向银行的借款。'),
+    ], false);
+    expect(outcomeOf(result, 'funding')?.outcome).toBe('needs-confirmation');
+    expect(result.findings).toEqual([]);
+  });
+
+  it('funding: different disclosers compositions are not an inconsistency (per-discloser statements)', () => {
+    // Buyer 1 borrowed and buyer 2 used its own funds: both
+    // statements are about different disclosers, so the
+    // narrative layer must not call them inconsistent.
+    const result = computeAgentNarrativeCrossCheck([
+      doc('buyer1_report.txt', '本次权益变动资金来源部分来源于信息披露义务人向银行的借款。'),
+      doc('buyer2_report.txt', '本次权益变动资金来源系信息披露义务人自有资金。'),
+    ], false);
+    expect(outcomeOf(result, 'funding')?.outcome).toBe('needs-confirmation');
+    expect(result.findings).toEqual([]);
+  });
+
+  it('funding: the same composition in both documents is consistent', () => {
+    const result = computeAgentNarrativeCrossCheck([
+      doc('a.txt', '本次权益变动的资金来源为自有资金。'),
+      doc('b.txt', '本次交易的资金来源为自有资金。'),
+    ], false);
+    expect(outcomeOf(result, 'funding')?.outcome).toBe('consistent');
+    expect(result.findings).toEqual([]);
+  });
+
+  it('payment: identical clause-anchored deadlines are consistent; a differing deadline is a finding', () => {
+    const clause = (days: number): string => `在取得交易所出具的本次股份转让合规确认后${days} 个工作日内，乙方向甲方支付首期款项。`;
+    const consistent = computeAgentNarrativeCrossCheck([doc('a.txt', clause(5)), doc('b.txt', clause(5))], false);
+    expect(outcomeOf(consistent, 'payment')?.outcome).toBe('consistent');
+    const inconsistent = computeAgentNarrativeCrossCheck([doc('a.txt', clause(5)), doc('b.txt', clause(3))], false);
+    expect(outcomeOf(inconsistent, 'payment')?.outcome).toBe('inconsistent');
+    expect(inconsistent.findings.some((item) => item.attribute === '支払条件')).toBe(true);
+  });
+
+  it('payment: instalments versus a lump sum is a finding (checked option counts)', () => {
+    const result = computeAgentNarrativeCrossCheck([
+      doc('a.txt', '价款支付方式\n√分期付款'),
+      doc('b.txt', '乙方应当一次性付款至甲方账户。'),
+    ], false);
+    expect(outcomeOf(result, 'payment')?.outcome).toBe('inconsistent');
+    expect(result.findings.some((item) => item.attribute === '支払条件')).toBe(true);
+  });
+
+  it('timing: the same signing date is consistent; different dates are a finding', () => {
+    const signing = (date: string): string => `转让方与受让方于${date}签署了《股份转让协议》。`;
+    const consistent = computeAgentNarrativeCrossCheck([doc('a.txt', signing('2026 年1 月13 日')), doc('b.txt', signing('2026 年1 月13 日'))], false);
+    expect(outcomeOf(consistent, 'timing')?.outcome).toBe('consistent');
+    const inconsistent = computeAgentNarrativeCrossCheck([doc('a.txt', signing('2026 年1 月13 日')), doc('b.txt', signing('2026 年2 月1 日'))], false);
+    expect(outcomeOf(inconsistent, 'timing')?.outcome).toBe('inconsistent');
+    expect(inconsistent.findings.some((item) => item.attribute === '日付')).toBe(true);
+  });
+
+  it('parties: agreeing transfer pairs are consistent; a single-document topic is not comparable', () => {
+    const pair = '物美科技将其持有的无限售股份11,281,564 股协议转让给杭州景祺。';
+    const result = computeAgentNarrativeCrossCheck([doc('a.txt', pair), doc('b.txt', pair)], false);
+    expect(outcomeOf(result, 'parties')?.outcome).toBe('consistent');
+    const single = computeAgentNarrativeCrossCheck([doc('a.txt', pair), doc('b.txt', '本次交易已经完成。')], false);
+    expect(outcomeOf(single, 'parties')?.outcome).toBe('not-comparable');
+  });
+
+  it('parties: partial descriptions of different transfers do not conflict; two full sets that disagree do', () => {
+    // One seller, two buyers, two agreements: the announcement
+    // states both transfers, each buyer's report only its own.
+    // The partial descriptions fit inside the full set.
+    const both = '物美科技将其持有的股份协议转让给杭州景祺。物美科技将其持有的股份协议转让给厦门联芯美。';
+    const partial = computeAgentNarrativeCrossCheck([
+      doc('announcement.txt', both),
+      doc('buyer1_report.txt', '物美科技将其持有的股份协议转让给杭州景祺。'),
+      doc('buyer2_report.txt', '物美科技将其持有的股份协议转让给厦门联芯美。'),
+    ], false);
+    expect(outcomeOf(partial, 'parties')?.outcome).toBe('consistent');
+    expect(partial.findings).toEqual([]);
+    // Two documents that each state the full set and disagree.
+    const conflict = computeAgentNarrativeCrossCheck([
+      doc('a.txt', both),
+      doc('b.txt', '物美科技将其持有的股份协议转让给杭州景祺。物美科技将其持有的股份协议转让给厦门天琦。'),
+    ], false);
+    expect(outcomeOf(conflict, 'parties')?.outcome).toBe('inconsistent');
+    expect(conflict.findings.some((item) => item.attribute === '当事者')).toBe(true);
+  });
+
+  it('purpose and rights: differing prose is recorded as requiring confirmation, never as a finding', () => {
+    const result = computeAgentNarrativeCrossCheck([
+      doc('a.txt', '本次交易的目的是优化公司股权结构。信息披露义务人承诺不减持。'),
+      doc('b.txt', '本次交易旨在引入战略投资者。信息披露义务人保证信息真实。'),
+    ], false);
+    expect(outcomeOf(result, 'purpose')?.outcome).toBe('needs-confirmation');
+    expect(outcomeOf(result, 'rights')?.outcome).toBe('needs-confirmation');
+    expect(result.findings).toEqual([]);
+  });
+
+  it('coverage record: every value group carries its key, values and outcome, plus the narrative topics', () => {
+    const values: AgentDataValue[] = [
+      { entity: '甲', attribute: '金額', value: '100', file: 'a.txt', location: 'Page 1' },
+      { entity: '甲', attribute: '金額', value: '100', file: 'b.txt', location: 'Page 2' },
+      { entity: '乙', attribute: '金額', value: '50', file: 'a.txt', location: 'Page 1' },
+      { entity: '乙', attribute: '金額', value: '60', file: 'b.txt', location: 'Page 1' },
+    ];
+    const structure = { agreements: [], definitions: [] };
+    const record = buildComparisonCoverageRecord(
+      { values, structure, comparabilityExclusions: [] },
+      [{ topic: 'funding', outcome: 'consistent', detail: 'consistent', detailJa: '一致', files: ['a.txt', 'b.txt'] }],
+    );
+    expect(record.kind).toBe('comparison-coverage');
+    expect(record.valueGroups).toHaveLength(2);
+    expect(record.valueGroups.find((group) => group.entity === '甲')?.outcome).toBe('consistent');
+    expect(record.valueGroups.find((group) => group.entity === '乙')?.outcome).toBe('inconsistent');
+    expect(record.narrativeTopics).toEqual([{ topic: 'funding', outcome: 'consistent', detail: 'consistent' }]);
+    // The record is machine-readable by construction.
+    expect(() => JSON.parse(JSON.stringify(record))).not.toThrow();
   });
 });
