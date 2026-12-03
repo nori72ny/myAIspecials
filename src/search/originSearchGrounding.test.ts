@@ -184,12 +184,17 @@ describe("executeOriginSearchGrounding", () => {
     // phrasing against the candidates' expository phrasing — the
     // official pages included, and the request abstained as
     // no-sources although the figures were published. The
-    // candidates below fail the screen the same way (no topic-term
-    // overlap with the Japanese question) and carry recent
-    // publication dates, so the freshness gate still judges them.
+    // candidates below fail the screen the same way the
+    // production pages did (the screen wants a topic term in the
+    // TITLE plus two in the text; these titles carry none) and
+    // carry recent publication dates, so the freshness gate
+    // still judges them. Since §73(b) a rescue must ALSO clear
+    // the weaker relevance bar (two topic terms in title+text):
+    // the two earnings pages do (their texts state the question's
+    // terms), the unrelated third page does not and stays out.
     const { fetchImpl } = routedFetch(tavilyRoute([
-      { title: "Quarterly Earnings Presentation Material", url: "https://www.nikkei.com/article/example-earnings", content: "The automaker reported its quarterly earnings on November 5, beating the consensus forecast.", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
-      { title: "Consolidated Financial Results for the Second Quarter", url: "https://www.reuters.com/business/example-earnings", content: "Operating income for the second quarter reached a record level, the company announced on November 5.", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "四半期決算の発表資料", url: "https://www.nikkei.com/article/example-earnings", content: "トヨタ自動車は決算数値を発表しました。営業利益は過去最高を更新しています。", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "決算短信の要約資料", url: "https://www.reuters.com/business/example-earnings", content: "トヨタ自動車の決算数値が公表されました。第2四半期の営業利益は過去最高です。", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
       { title: "Third Candidate With No Overlap", url: "https://example.com/third", content: "Entirely unrelated English text about quarterly reporting schedules.", score: 0.5, published_date: "2026-11-05T00:00:00.000Z" },
     ]));
     const outcome = groundedOf(await executeOriginSearchGrounding(
@@ -223,8 +228,11 @@ describe("executeOriginSearchGrounding", () => {
     // while nenkin.go.jp — the official publisher — sat
     // screen-dropped, and the rescue never fired because the pool
     // was not empty. The bank excerpts pass the screen on the
-    // question's terms; the pension-service page's English excerpt
-    // does not, so it lands in the rescue set (official tier).
+    // question's terms; the pension-service page does not (its
+    // title carries one topic term but its text carries neither,
+    // so the screen's two-term rule drops it) and lands in the
+    // rescue set (official tier), where §73(b)'s bar — a topic
+    // term in the title — lets it through.
     // Dates are recent (the production candidates were undated;
     // the rescue mechanism is what this fixture pins).
     // The bank columns must pass the relevance screen the way the
@@ -237,7 +245,7 @@ describe("executeOriginSearchGrounding", () => {
       { title: "国民年金の受給開始年齢", url: "https://www.bank-a.example.com/pension", content: "国民年金は原則何歳から受け取れるのか。原則65歳から受け取れます。繰上げは60歳から、繰下げは75歳まで可能です。", score: 0.9, published_date: "2026-11-05T00:00:00.000Z" },
       { title: "国民年金の繰上げ・繰下げ受給", url: "https://www.bank-b.example.com/pension", content: "国民年金は原則何歳から受け取れるのか。受給開始は原則65歳です。早めると月0.4%減額、遅らせると月0.7%増額されます。", score: 0.85, published_date: "2026-11-05T00:00:00.000Z" },
       { title: "国民年金はいつからもらえる？", url: "https://www.bank-c.example.com/pension", content: "国民年金は原則何歳から受け取れるのか。受給開始年齢は原則65歳です。繰上げ受給と繰下げ受給の仕組みを解説します。", score: 0.8, published_date: "2026-11-05T00:00:00.000Z" },
-      { title: "National Pension System", url: "https://www.nenkin.go.jp/service/jukyu/", content: "Old-age basic pension benefits and the rules for early or deferred receipt.", score: 0.95, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "国民年金制度のご案内", url: "https://www.nenkin.go.jp/service/jukyu/", content: "老齢基礎年金の受給要件、支給開始の時期、年金額の計算方法についてご案内します。", score: 0.95, published_date: "2026-11-05T00:00:00.000Z" },
     ]));
     const outcome = groundedOf(await executeOriginSearchGrounding(
       "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？",
@@ -432,6 +440,96 @@ describe("executeOriginSearchGrounding", () => {
       contributed: 1,
       retained: 1,
     }));
+  });
+
+  it("augments a kept-but-answerless pool from the dropped side (§71, RM-6 replay)", async () => {
+    // Production RM-6 (0630504a): the all-time-high question kept
+    // exactly one candidate — a same-day closing-price article
+    // that does not state the record — while every candidate
+    // stating the high sat screen-dropped, so the wipe-only
+    // recovery never evaluated and the answer used the closing
+    // price. The §71 widening: the recovery also fires when no
+    // kept candidate mentions the question's settled marker, and
+    // its pool reaches the gate-dropped / rescued side.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      {
+        title: "日経平均株価 終値は4万1234円 時事通信",
+        url: "https://www.jiji.com/jc/article?k=rm6",
+        content: "日経平均株価の終値は4万1234円でした。東京株式市場は続伸しました。本日の出来高は概算で18億株です。",
+        score: 0.9,
+        published_date: "2026-11-06T00:00:00.000Z",
+      },
+      {
+        title: "日経平均株価の歴史",
+        url: "https://www.nikkei.com/article/history-of-nikkei-average",
+        content: "日経平均株価は1989年12月29日に38,915円の史上最高値をつけました。その後はバブル崩壊で下落しました。",
+        score: 0.8,
+      },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "日経平均株価の過去最高値はいくらですか？",
+      makeDeps({ fetchImpl }),
+    ));
+    expect(outcome.stageObservation?.timeAttribute).toBe("T2");
+    expect(outcome.candidateStats?.freshnessRecoveryCount).toBeGreaterThan(0);
+    expect(outcome.sources.map((source) => source.domain)).toContain("nikkei.com");
+    expect(outcome.sources.map((source) => source.domain)).toContain("jiji.com");
+  });
+
+  it("rejects off-topic rescue candidates at the relevance bar (§73(b), RM-3 replay)", async () => {
+    // Production RM-3 (0630504a): the screen dropped nearly
+    // everything, and the rescue adopted the first two trusted
+    // drops in provider order — traditional-Chinese pages about
+    // 國民 that share no topic term with the Japanese pension
+    // question (NFKC does not fold 國 to 国). Since §73(b) a
+    // rescue adoption must first clear the relevance bar; these
+    // clear neither branch, so nothing is adopted.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      { title: "國民年金的領取年齡與制度說明", url: "https://www.reuters.com/world/example-zh-1", content: "台灣的國民年金制度說明，包括領取年齡、保險費率與給付項目等完整資訊。", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "國民大會堂的歷史沿革", url: "https://www.reuters.com/world/example-zh-2", content: "國民大會堂建於二十世紀初，歷經多次修繕，是當地重要的歷史建築與集會場所。", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
+    ]));
+    const outcome = await executeOriginSearchGrounding(
+      "国民年金は原則何歳から受け取れますか？早めたり遅らせたりはできますか？",
+      makeDeps({ fetchImpl }),
+    );
+    expect(outcome.kind).toBe("unavailable");
+    if (outcome.kind === "unavailable") {
+      expect(outcome.candidateStats?.rescuedCandidateCount).toBe(0);
+    }
+  });
+
+  it("derives dates for general-tier candidates from their stated dates (§73(a), RM-1 replay)", async () => {
+    // Production RM-1 (0630504a): the retrieved set was nine
+    // general-tier regional newspapers, ALL undated (basis
+    // none) — the stated-date fallback stopped at the specialist
+    // tier, so no date could be derived and the fresh_general
+    // wipe emptied the pool. Since §73(a) the fallback covers
+    // every tier, so a regional paper whose text states the
+    // announcement date is verified on it.
+    const regional = (name: string, domain: string) => ({
+      title: `トヨタ自動車の決算を発表 ${name}`,
+      url: `https://www.${domain}/news/toyota-earnings`,
+      content: "トヨタ自動車は2026年11月5日、2026年3月期第2四半期の決算を発表しました。売上高は15兆円、営業利益は2兆円でした。",
+      score: 0.7,
+    });
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      regional("地方紙A", "regional-a.example.co.jp"),
+      regional("地方紙B", "regional-b.example.co.jp"),
+      regional("地方紙C", "regional-c.example.co.jp"),
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "トヨタ自動車の最新の決算について教えてください。売上高と営業利益を教えてください。",
+      makeDeps({
+        fetchImpl,
+        env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" },
+      }),
+    ));
+    expect(outcome.sources.length).toBeGreaterThan(0);
+    expect(
+      outcome.candidateStats?.freshnessDecisions.some(
+        (decision) => decision.basis === "text-date" && decision.outcome === "kept-verified",
+      ),
+    ).toBe(true);
   });
 
   it("records the stage passage on a freshness wipe (stage observation)", async () => {
@@ -701,8 +799,8 @@ describe("originSearchGroundingToResearchResult", () => {
     // rescue count at all. A rescued request must be distinguishable
     // in the response metadata, including when the rescue did not fire.
     const { fetchImpl } = routedFetch(tavilyRoute([
-      { title: "Quarterly Earnings Presentation Material", url: "https://www.nikkei.com/article/example-earnings", content: "The automaker reported its quarterly earnings on November 5, beating the consensus forecast.", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
-      { title: "Consolidated Financial Results for the Second Quarter", url: "https://www.reuters.com/business/example-earnings", content: "Operating income for the second quarter reached a record level, the company announced on November 5.", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "四半期決算の発表資料", url: "https://www.nikkei.com/article/example-earnings", content: "トヨタ自動車は決算数値を発表しました。営業利益は過去最高を更新しています。", score: 0.91, published_date: "2026-11-05T00:00:00.000Z" },
+      { title: "決算短信の要約資料", url: "https://www.reuters.com/business/example-earnings", content: "トヨタ自動車の決算数値が公表されました。第2四半期の営業利益は過去最高です。", score: 0.84, published_date: "2026-11-05T00:00:00.000Z" },
     ]));
     const outcome = groundedOf(await executeOriginSearchGrounding(
       "トヨタ自動車の最新の決算数値を教えてください",
@@ -791,16 +889,19 @@ describe("createDefaultOriginResearchExecutor", () => {
     expect(result.ok).toBe(false);
     expect(result.groundingFailure).toBe("no-fresh-sources");
     // The one candidate reached the freshness gate and was dropped
-    // there as stale: the metadata says which stage dropped it, with
-    // counts and tallies only — no title, excerpt, or URL.
+    // there as stale: the metadata says which stage dropped it.
+    // Since §74 the per-candidate decision record also carries
+    // the candidate's TITLE (the PV-2 hole: without titles a
+    // dropped official decision document could not be told from
+    // an index page) — excerpts and URLs are still never carried.
     expect(result.grounding?.questionType).toBe("news");
     expect(result.grounding?.providersUsed).toEqual([]);
     expect(result.grounding?.droppedStaleSourceCount).toBe(1);
     expect(result.grounding?.candidateStats?.totalCount).toBe(1);
     expect(result.grounding?.candidateStats?.droppedByScreenCount).toBe(0);
     expect(result.grounding?.candidateStats?.droppedByFreshnessCount).toBe(1);
+    expect(result.grounding?.candidateStats?.freshnessDecisions?.[0]?.title).toBe("古いニュース");
     expect(JSON.stringify(result.grounding)).not.toContain("https://");
-    expect(JSON.stringify(result.grounding)).not.toContain("古いニュース");
     expect(legacy).not.toHaveBeenCalled();
   });
 
@@ -1416,6 +1517,35 @@ describe("selectOriginSearchSourcesWithObservation (案1: selection disposition)
       droppedOverLimitCount: 1,
     });
   });
+
+  it("prefers the decision document over the index page for the same official domain (§74, RM-2 replay)", () => {
+    // Production RM-2 (0630504a): eight boj.or.jp candidates, the
+    // per-domain cap let six through and the ONE selected was the
+    // meeting-schedule index page — selection never looked at
+    // what kind of document a candidate is. With role ranking
+    // the decision release takes the domain's slot instead.
+    // (「金融政策決定会合の日程」 must classify as an index page,
+    // not a decision release, despite containing 決定.)
+    const bojIndex = candidate({
+      title: "金融政策決定会合の日程",
+      url: "https://www.boj.or.jp/about/calendar/index.htm",
+      domain: "boj.or.jp",
+      authorityTier: "official",
+    });
+    const bojDecision = candidate({
+      title: "金融政策の決定について",
+      url: "https://www.boj.or.jp/mopo/mpmdeci/mpr_2026/k261219a.pdf",
+      domain: "boj.or.jp",
+      authorityTier: "official",
+    });
+    const without = selectOriginSearchSourcesWithObservation([bojIndex, bojDecision]);
+    expect(without.selected.map((source) => source.url)).toContain(bojIndex.url);
+    const withRanking = selectOriginSearchSourcesWithObservation(
+      [bojIndex, bojDecision], 5, { sourceRoleRanking: true },
+    );
+    expect(withRanking.selected.map((source) => source.url)).toContain(bojDecision.url);
+    expect(withRanking.selected.map((source) => source.url)).not.toContain(bojIndex.url);
+  });
 });
 
 describe("evaluateOriginSourceFreshness drop tallies (案1)", () => {
@@ -1568,8 +1698,12 @@ describe("search packet relevance", () => {
       screenDropDomainCounts: { "developers.google.com": 1, "cloud.google.com": 1 },
       screenDropTierCounts: { official: 0, "major-news": 0, specialist: 0, general: 2 },
       freshnessDecisions: [
-        { domain: "store.google.com", tier: "official", outcome: "kept-verified", basis: "provider-date", basisDate: "2026-11-01" },
-        { domain: "kakaku.com", tier: "general", outcome: "kept-verified", basis: "provider-date", basisDate: "2026-11-03" },
+        { domain: "store.google.com", tier: "official", outcome: "kept-verified", basis: "provider-date", basisDate: "2026-11-01", title: "Google Pixel 10 - Google ストア" },
+        { domain: "kakaku.com", tier: "general", outcome: "kept-verified", basis: "provider-date", basisDate: "2026-11-03", title: "Google Pixel 10 の価格・スペック比較" },
+      ],
+      screenDroppedTitles: [
+        { domain: "developers.google.com", title: "構造化データのマークアップについて | Google 検索セントラル" },
+        { domain: "cloud.google.com", title: "Google Cloud が XCPE ボットネットの拡散を観測" },
       ],
       tavilyRateLimitCount: 0,
     });
@@ -1724,8 +1858,9 @@ describe("search packet relevance", () => {
         screenDropDomainCounts: {},
         screenDropTierCounts: { official: 0, "major-news": 0, specialist: 0, general: 0 },
         freshnessDecisions: [
-          { domain: "www3.nhk.or.jp", tier: "major-news", outcome: "dropped-stale", basis: "provider-date", basisDate: "2026-10-01" },
+          { domain: "www3.nhk.or.jp", tier: "major-news", outcome: "dropped-stale", basis: "provider-date", basisDate: "2026-10-01", title: "古いニュース" },
         ],
+        screenDroppedTitles: [],
         tavilyRateLimitCount: 0,
       });
     }

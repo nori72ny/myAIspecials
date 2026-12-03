@@ -659,7 +659,7 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
     expect(withOption.kept).toHaveLength(1);
     expect(withOption.kept[0]?.dateVerified).toBe(true);
     expect(withOption.decisions).toEqual([
-      { domain: "enecho.meti.go.jp", tier: "official", outcome: "kept-verified", basis: "text-date", basisDate: "2026-11-17" },
+      { domain: "enecho.meti.go.jp", tier: "official", outcome: "kept-verified", basis: "text-date", basisDate: "2026-11-17", title: "石油製品価格調査 結果 資源エネルギー庁" },
     ]);
     // Without the option the same source falls to the page-age window.
     const without = evaluateOriginSourceFreshness([enecho], priceRequirement, "price_spec", NOW);
@@ -667,7 +667,13 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
     expect(without.stats.droppedStaleCount).toBe(1);
   });
 
-  it("an UNOFFICIAL source is judged by its provider date exactly as before (not relaxed)", () => {
+  it("a general source is judged on the date its text states too (§73(a): the tier restriction is lifted)", () => {
+    // Until §73(a) the stated-date fallback stopped at the
+    // specialist tier and this blog was judged by its stale
+    // provider date alone. Production RM-1 retrieved ONLY
+    // general-tier regional newspapers, all undated — a tier
+    // the domain list cannot classify had no date-derivation
+    // path at all — so the fallback now covers every tier.
     const blog = makeSource({
       title: "ガソリン価格の解説ブログ",
       url: "https://blog.example.com/gas",
@@ -676,12 +682,12 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
       publishedAt: "2025-06-01T00:00:00.000Z",
       excerpt: "ガソリン価格は170.0円/Lでした（令和8年11月17日公表分）。",
     });
-    const { kept, stats, decisions } = evaluateOriginSourceFreshness(
+    const { kept, decisions } = evaluateOriginSourceFreshness(
       [blog], priceRequirement, "price_spec", NOW, { officialStatedDate: true },
     );
-    expect(kept).toHaveLength(0);
-    expect(stats.droppedStaleCount).toBe(1);
-    expect(decisions[0]?.basis).toBe("provider-date");
+    expect(kept).toHaveLength(1);
+    expect(decisions[0]?.basis).toBe("text-date");
+    expect(decisions[0]?.basisDate).toBe("2026-11-17");
   });
 
   it("an official source whose stated date is also outside the window is dropped as stale (basis: text-date)", () => {
@@ -697,7 +703,7 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
     );
     expect(kept).toHaveLength(0);
     expect(decisions).toEqual([
-      { domain: "enecho.meti.go.jp", tier: "official", outcome: "dropped-stale", basis: "text-date", basisDate: "2025-11-17" },
+      { domain: "enecho.meti.go.jp", tier: "official", outcome: "dropped-stale", basis: "text-date", basisDate: "2025-11-17", title: "石油製品価格調査 結果 資源エネルギー庁" },
     ]);
   });
 
@@ -726,8 +732,8 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
     const blogKept = kept.find((source) => source.domain === "blog.example.com");
     expect(blogKept?.dateVerified).toBe(false);
     expect(decisions).toEqual([
-      { domain: "soumu.go.jp", tier: "official", outcome: "kept-verified", basis: "text-date", basisDate: "2026-02-08" },
-      { domain: "blog.example.com", tier: "general", outcome: "kept-undated", basis: "none", basisDate: null },
+      { domain: "soumu.go.jp", tier: "official", outcome: "kept-verified", basis: "text-date", basisDate: "2026-02-08", title: "衆議院議員総選挙の結果 総務省" },
+      { domain: "blog.example.com", tier: "general", outcome: "kept-undated", basis: "none", basisDate: null, title: "選挙結果の感想ブログ" },
     ]);
     // Without the stated-date option the same official page is only
     // ever "official, undated" — the event date in its text is not
@@ -765,10 +771,10 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
       dated("nikkei.com", "https://www.nikkei.com/x"),
       dated("asahi.com", "https://www.asahi.com/x"),
       undated("minkabu.jp", "https://minkabu.jp/x"),
-      // global.toyota states the same date, but as a general-tier
-      // source the stated-date fallback does not apply to it — the
-      // tier rule. Its official recognition is step 3 (the
-      // deterministic official-domain determination).
+      // global.toyota states the same date. At step-1 time the
+      // stated-date fallback did not apply to the general tier;
+      // since §73(a) it does (its official recognition is step
+      // 3's deterministic official-domain determination).
       makeSource({
         title: "決算短信",
         url: "https://global.toyota/x",
@@ -784,14 +790,14 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
     const { kept, stats, decisions } = evaluateOriginSourceFreshness(
       candidates, requirement, "fresh_general", NOW, { officialStatedDate: true },
     );
-    expect(stats.verifiedFreshCount).toBe(2);
+    expect(stats.verifiedFreshCount).toBe(3);
     expect(kept).toHaveLength(9);
     expect(
       decisions
         .filter((decision) => decision.outcome === "kept-verified" && decision.basis === "text-date")
         .map((decision) => decision.domain),
-    ).toEqual(["nikkei.com", "asahi.com"]);
-    expect(decisions.find((decision) => decision.domain === "global.toyota")?.outcome).toBe("kept-undated");
+    ).toEqual(["nikkei.com", "asahi.com", "global.toyota"]);
+    expect(decisions.find((decision) => decision.domain === "global.toyota")?.outcome).toBe("kept-verified");
     // Without the option the production wipe reproduces exactly:
     // no verified anchor, so the fresh_general wipe empties the pool.
     const without = evaluateOriginSourceFreshness(candidates, requirement, "fresh_general", NOW);
@@ -914,6 +920,7 @@ describe("executeOriginSearchGrounding — round-8 measures A + B + D", () => {
       .find((decision) => decision.domain === "stat.go.jp");
     expect(releaseDecision).toEqual({
       domain: "stat.go.jp", tier: "official", outcome: "kept-verified", basis: "text-date", basisDate: "2026-10-30",
+      title: "労働力調査（基本集計）2026年9月分 結果の概要 総務省統計局",
     });
     // …and the same record reaches the research result's metadata.
     const result = originSearchGroundingToResearchResult(outcome);
@@ -1949,7 +1956,11 @@ describe("executeOriginSearchGrounding — round-3 measure 2-3 (B2: the summary'
     expect(extractCalls).toHaveLength(1);
     const extractBody = JSON.parse(extractCalls[0]?.init?.body ?? "{}") as { urls?: string[] };
     expect(extractBody.urls).toContain(GDP_SUMMARY_PDF_RESULT.url);
-    expect(extractBody.urls).not.toContain(ESTAT_PORTAL_RESULT.url);
+    // §74: the CAO schedule page (公表日程) is role-demoted as an
+    // index page, so it no longer takes an extract slot; the
+    // e-Stat portal fills the freed slot instead. The summary's
+    // guaranteed slot is unchanged.
+    expect(extractBody.urls).not.toContain(CAO_SCHEDULE_RESULT.url);
     expect(extractBody.urls).not.toContain(GDP_TABLE_RESULT.url);
 
     const summary = outcome.sources.find((source) => source.url === GDP_SUMMARY_PDF_RESULT.url);

@@ -24,11 +24,13 @@ import {
   extractOriginWeatherPlace,
   minimizeOriginSearchQuery,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
+  originQuestionSettledMarker,
   parseOriginFxRequest,
   type OriginSearchFreshnessRequirement,
   type OriginSearchQuestionType,
   type OriginTimeAttribute,
 } from "./originSearchClassifier.js";
+import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
 import {
   defaultOriginSearchCache,
   ORIGIN_SEARCH_CACHE_TTL_MS,
@@ -59,6 +61,7 @@ import {
   originDomainOf,
   OriginSearchProviderError,
   ORIGIN_TIER_WEIGHT,
+  searchCandidatePassesRescueRelevance,
   searchGdeltHeadlines,
   searchTavilySources,
   searchWikipediaSourcesObserved,
@@ -180,6 +183,14 @@ export interface OriginSourceFreshnessDecision {
   basis: "provider-date" | "text-date" | "none";
   /** ISO date (YYYY-MM-DD) the decision rested on; null when dateless. */
   basisDate: string | null;
+  /**
+   * The candidate's title (§74 observation fix, 2026-12-04):
+   * until now the record held only the domain, so whether the
+   * BOJ's decision statement itself was among the candidates —
+   * the question two production diagnoses in a row turned on —
+   * was unanswerable from the response record.
+   */
+  title: string;
 }
 
 /**
@@ -347,6 +358,8 @@ export interface OriginSearchCandidateStats {
    * like the screen count above — a cached route reports nothing new.
    */
   screenDropDomainCounts: Readonly<Record<string, number>>;
+  /** Titles of the candidates the relevance screen dropped (§74). */
+  screenDroppedTitles?: readonly { domain: string; title: string }[];
   screenDropTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>>;
   /**
    * The freshness gate's per-candidate decisions, with the basis
@@ -391,6 +404,7 @@ interface CandidateStatsInputs {
   /** Candidates that reached the freshness gate (post relevance screen). */
   candidates: readonly OriginSearchSource[];
   droppedByScreenCount: number;
+  screenDroppedTitles: readonly { domain: string; title: string }[];
   screenDropDomainCounts: Readonly<Record<string, number>>;
   screenDropTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>>;
   freshness: OriginSearchGroundingFreshnessStats;
@@ -493,6 +507,7 @@ function summarizeCandidateStats(inputs: CandidateStatsInputs): OriginSearchCand
     freshnessDropTallies: inputs.freshnessDropTallies,
     screenDropDomainCounts: inputs.screenDropDomainCounts,
     screenDropTierCounts: inputs.screenDropTierCounts,
+    screenDroppedTitles: inputs.screenDroppedTitles,
     freshnessDecisions: inputs.freshnessDecisions,
     ...(inputs.officialRetry ? { officialRetry: inputs.officialRetry } : {}),
     ...(inputs.coverageRetry ? { coverageRetry: inputs.coverageRetry } : {}),
@@ -734,6 +749,7 @@ export function evaluateOriginSourceFreshness(
       outcome,
       basis,
       basisDate: basisMs !== null && Number.isFinite(basisMs) ? isoDatePartOfMs(basisMs) : null,
+      title: source.title,
     };
   };
   const kept: OriginGroundedSource[] = [];
@@ -766,14 +782,19 @@ export function evaluateOriginSourceFreshness(
     // the production PV-1 wipe (all 9 candidates undated, nikkei
     // and asahi among them) was exactly this fallback not running
     // for them. The window is unchanged — the basis changes, not
-    // the age rule. General tier stays provider-date-only: a blog
-    // or video excerpt's stray date is not a publication date.
-    if (
-      options?.officialStatedDate
-      && (source.authorityTier === "official"
-        || source.authorityTier === "major-news"
-        || source.authorityTier === "specialist")
-    ) {
+    // the age rule.
+    //
+    // §73(a) (2026-12-04 adjudication): the fallback now covers
+    // the general tier as well. The second production measurement
+    // (RM-1) retrieved ONLY general-tier regional newspapers —
+    // editorial content the domain list does not know — all
+    // undated, and the pool wiped again: a tier the list cannot
+    // classify had no date-derivation path at all. The residual
+    // risk (a stray non-publication date in a general excerpt
+    // reading as fresh) is bounded by the unchanged window and
+    // the future-tolerance guard, and is measured in production
+    // before any enforcement depends on it.
+    if (options?.officialStatedDate) {
       const statedMs = extractStatedPublicationMs(`${source.title} ${source.excerpt}`, retrievedAtMs);
       if (statedMs !== null) {
         const statedAgeMs = retrievedAtMs - statedMs;
@@ -959,6 +980,20 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
      * unemployment false abstention, production 2182ec81).
      */
     releasePageUrls?: ReadonlySet<string>;
+    /**
+     * §74 / §54 (2026-12-04 adjudication): rank by the source's
+     * ROLE for value questions — a decision/publication document
+     * above commentary, commentary above the minutes archive,
+     * and an index/schedule page last. Production RM-2 selected
+     * the BOJ's meeting-schedule index as the domain's sole
+     * representative while the decision documents fell to the
+     * per-domain cap: the sort could not tell a document that
+     * STATES the value from a page that merely points at
+     * documents. Because the diversity walk consumes this order,
+     * the role key also decides which same-domain page survives
+     * the cap. Gated like the other routing refinements.
+     */
+    sourceRoleRanking?: boolean;
   },
 ): { selected: T[]; observation: OriginSearchSelectionObservation } {
   const seenUrls = new Set<string>();
@@ -1080,11 +1115,24 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     if (isDataTablePage(source)) rank += 1;
     return rank;
   };
+  const sourceRoleRank = (source: T): number => {
+    if (!options?.sourceRoleRanking) return 0;
+    switch (classifyRecoverySourceRole(source.title ?? "", source.authorityTier)) {
+      case "decision-release": return 0;
+      case "briefing": return 1;
+      case "major-report": return 2;
+      case "unknown": return 3;
+      case "minutes-archive": return 4;
+      case "index-page": return 6;
+    }
+  };
   const sorted = [...unique].sort((a, b) => {
     const tierDiff = ORIGIN_TIER_WEIGHT[b.authorityTier] - ORIGIN_TIER_WEIGHT[a.authorityTier];
     if (tierDiff !== 0) return tierDiff;
     const subRankDiff = officialSubRank(a) - officialSubRank(b);
     if (subRankDiff !== 0) return subRankDiff;
+    const roleDiff = sourceRoleRank(a) - sourceRoleRank(b);
+    if (roleDiff !== 0) return roleDiff;
     const scoreDiff = (b.providerScore ?? 0) - (a.providerScore ?? 0);
     if (scoreDiff !== 0) return scoreDiff;
     return recencyMs(b) - recencyMs(a);
@@ -1277,6 +1325,8 @@ interface RouteResult {
    */
   screenedOutDomainCounts?: Readonly<Record<string, number>>;
   screenedOutTierCounts?: Readonly<Record<OriginSourceAuthorityTier, number>>;
+  /** Titles of the screen drops (§74 observation fix). Same cache-hit absence. */
+  screenedOutTitles?: readonly { domain: string; title: string }[];
   /**
    * The route's screen-annihilation rescue set (DR-P33): the
    * provider's top screened-out candidates, adopted by the
@@ -1350,6 +1400,7 @@ async function runTavilyRoute(
   let screenedOutCount = 0;
   let screenedOutDomainCounts: Readonly<Record<string, number>> | undefined;
   let screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>> | undefined;
+  let screenedOutTitles: readonly { domain: string; title: string }[] | undefined;
   let rescuedCandidates: OriginSearchSource[] | undefined;
   const result = await cachedCandidates(
     deps,
@@ -1368,6 +1419,7 @@ async function runTavilyRoute(
       screenedOutCount = outcome.screenedOutCount;
       screenedOutDomainCounts = outcome.screenedOutDomainCounts;
       screenedOutTierCounts = outcome.screenedOutTierCounts;
+      screenedOutTitles = outcome.screenedOutTitles;
       rescuedCandidates = outcome.rescuedCandidates;
       return outcome.sources;
     },
@@ -1379,6 +1431,7 @@ async function runTavilyRoute(
     screenedOutCount,
     ...(screenedOutDomainCounts ? { screenedOutDomainCounts } : {}),
     ...(screenedOutTierCounts ? { screenedOutTierCounts } : {}),
+    ...(screenedOutTitles ? { screenedOutTitles } : {}),
     ...(rescuedCandidates && rescuedCandidates.length > 0 ? { rescuedCandidates } : {}),
   };
 }
@@ -1637,6 +1690,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
   let screenedOutCount = 0;
   let screenedOutDomainCounts: Readonly<Record<string, number>> | undefined;
   let screenedOutTierCounts: Readonly<Record<OriginSourceAuthorityTier, number>> | undefined;
+  let screenedOutTitles: readonly { domain: string; title: string }[] | undefined;
   let rescuedCandidates: OriginSearchSource[] | undefined;
   const result = await cachedCandidates(
     deps,
@@ -1647,6 +1701,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
       screenedOutCount = outcome.screenedOutCount;
       screenedOutDomainCounts = outcome.screenedOutDomainCounts;
       screenedOutTierCounts = outcome.screenedOutTierCounts;
+      screenedOutTitles = outcome.screenedOutTitles;
       rescuedCandidates = outcome.rescuedCandidates;
       return outcome.sources;
     },
@@ -1657,6 +1712,7 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
     screenedOutCount,
     ...(screenedOutDomainCounts ? { screenedOutDomainCounts } : {}),
     ...(screenedOutTierCounts ? { screenedOutTierCounts } : {}),
+    ...(screenedOutTitles ? { screenedOutTitles } : {}),
     ...(rescuedCandidates && rescuedCandidates.length > 0 ? { rescuedCandidates } : {}),
   };
 }
@@ -2199,6 +2255,9 @@ export async function executeOriginSearchGrounding(
   );
 
   let droppedByScreenCount = results.reduce((sum, result) => sum + (result.screenedOutCount ?? 0), 0);
+  const screenDroppedTitles = results
+    .flatMap((result) => result.screenedOutTitles ?? [])
+    .slice(0, 20);
   // Screen-drop tallies across routes (案1): summed over whichever
   // routes reported them; a cache-hit route reports nothing new, in
   // step with the count above.
@@ -2278,8 +2337,15 @@ export async function executeOriginSearchGrounding(
   };
   const poolHasOfficial = candidates.some((source) => source.authorityTier === "official");
   if (candidates.length === 0 || !poolHasOfficial) {
+    // §73(b): adoption re-checks a minimum relevance bar first —
+    // a rescued candidate whose title and text share nothing with
+    // the question's topic terms is not adopted, however trusted
+    // its tier (production RM-3 adopted two off-topic Chinese
+    // Wikipedia pages on provider order alone).
+    const rescueQuery = queriesIssued.find((issued) => issued.kind === "ordinary")?.query ?? message;
     const rescued = results
       .flatMap((result) => result.rescuedCandidates ?? [])
+      .filter((source) => searchCandidatePassesRescueRelevance(source.title, source.excerpt, rescueQuery))
       .filter((source) => source.providerId !== "wikipedia" || requirement.maxSourceAgeMs === null)
       .filter((source) => candidates.length === 0 || source.authorityTier === "official")
       .slice(0, 4);
@@ -2317,6 +2383,7 @@ export async function executeOriginSearchGrounding(
       candidateStats: summarizeCandidateStats({
         candidates,
         droppedByScreenCount,
+        screenDroppedTitles,
         screenDropDomainCounts,
         screenDropTierCounts,
         freshness: emptyStats,
@@ -2361,7 +2428,7 @@ export async function executeOriginSearchGrounding(
   let stats = initialGate.stats;
   let dropTallies = initialGate.dropTallies;
   let freshnessDecisions = initialGate.decisions;
-  if (kept.length === 0) {
+  {
     // Slice (b) (register §64; §61 mechanism 2): the gate's
     // window measures distance from today, which misjudges
     // questions whose "latest" is the newest event of their kind
@@ -2373,27 +2440,65 @@ export async function executeOriginSearchGrounding(
     // instead of emptied: the window lifts, the selection stage
     // still applies, and the recovery is recorded in the
     // candidate stats. Variable facts (T4) keep the gate as-is.
+    //
+    // §71 widening (2026-12-04 adjudication; production RM-6):
+    // the wipe-only trigger missed the shape where a fresh but
+    // answer-less candidate survives (a same-day closing-price
+    // article for an all-time-high question), and the recovery
+    // pool never reached the screen-dropped side where the
+    // record-stating candidates sat. Two changes: (a) the
+    // recovery also evaluates when the kept pool holds no
+    // candidate mentioning the settled-record marker the
+    // question carries; (b) the pool includes the rescued sets
+    // (screen-dropped, trusted tiers only — the trust condition
+    // is unchanged), relevance-barred as in §73(b), deduped by
+    // URL. In the augment case only rescued candidates are
+    // added, capped, after the kept pool.
     const timeAttribute = classifyOriginTimeAttribute(message, questionType, startedAtMs);
     if (timeAttribute === "T1" || timeAttribute === "T2" || timeAttribute === "T3") {
-      const recencyOf = (candidate: OriginSearchSource): number => {
-        if (candidate.publishedAt) {
-          const parsed = Date.parse(candidate.publishedAt);
-          if (Number.isFinite(parsed)) return parsed;
+      const settledMarker = originQuestionSettledMarker(message);
+      const keptHasMarker = settledMarker === null
+        || kept.some((candidate) => `${candidate.title} ${candidate.excerpt}`.includes(settledMarker));
+      if (kept.length === 0 || !keptHasMarker) {
+        const recencyOf = (candidate: OriginSearchSource): number => {
+          if (candidate.publishedAt) {
+            const parsed = Date.parse(candidate.publishedAt);
+            if (Number.isFinite(parsed)) return parsed;
+          }
+          const stated = extractStatedPublicationMs(
+            `${candidate.title}\n${candidate.excerpt}`,
+            startedAtMs,
+          );
+          if (stated !== null) return stated;
+          const edition = parseOriginOfficialEdition(candidate.title ?? "");
+          return edition ? Date.UTC(Math.floor(edition.sortKey / 100), (edition.sortKey % 100) - 1, 1) : 0;
+        };
+        const knownUrls = new Set(candidates.map((candidate) => candidate.url));
+        const rescueQuery = queriesIssued.find((issued) => issued.kind === "ordinary")?.query ?? message;
+        const rescuedForRecovery = results
+          .flatMap((result) => result.rescuedCandidates ?? [])
+          .filter((source) => !knownUrls.has(source.url))
+          .filter((source) => searchCandidatePassesRescueRelevance(source.title, source.excerpt, rescueQuery));
+        // The augment pool also includes the candidates the
+        // freshness gate itself just dropped: a §45-adopted rescue
+        // enters `candidates`, so after the gate it sits on the
+        // dropped side, not in the routes' rescue sets — a pool
+        // built from the rescue sets alone would never reach it
+        // (found while building the RM-6 fixture).
+        const keptUrls = new Set(kept.map((candidate) => candidate.url));
+        const gateDropped = candidates.filter((candidate) => !keptUrls.has(candidate.url));
+        const recoveryPool = kept.length === 0
+          ? [...candidates, ...rescuedForRecovery]
+          : [...gateDropped, ...rescuedForRecovery]
+              .sort((a, b) => recencyOf(b) - recencyOf(a))
+              .slice(0, 4);
+        const recovered = [...recoveryPool]
+          .sort((a, b) => recencyOf(b) - recencyOf(a))
+          .map((candidate): OriginGroundedSource => ({ ...candidate, dateVerified: false }));
+        if (recovered.length > 0) {
+          kept = kept.length === 0 ? recovered : [...kept, ...recovered];
+          freshnessRecoveryCount = recovered.length;
         }
-        const stated = extractStatedPublicationMs(
-          `${candidate.title}\n${candidate.excerpt}`,
-          startedAtMs,
-        );
-        if (stated !== null) return stated;
-        const edition = parseOriginOfficialEdition(candidate.title ?? "");
-        return edition ? Date.UTC(Math.floor(edition.sortKey / 100), (edition.sortKey % 100) - 1, 1) : 0;
-      };
-      const recovered = [...candidates]
-        .sort((a, b) => recencyOf(b) - recencyOf(a))
-        .map((candidate): OriginGroundedSource => ({ ...candidate, dateVerified: false }));
-      if (recovered.length > 0) {
-        kept = recovered;
-        freshnessRecoveryCount = recovered.length;
       }
     }
   }
@@ -2427,6 +2532,7 @@ export async function executeOriginSearchGrounding(
       candidateStats: summarizeCandidateStats({
         candidates,
         droppedByScreenCount,
+        screenDroppedTitles,
         screenDropDomainCounts,
         screenDropTierCounts,
         freshness: stats,
@@ -2472,6 +2578,7 @@ export async function executeOriginSearchGrounding(
     {
       editionDateFallback: officialRoutingEnabled,
       statedDateRecency: officialRoutingEnabled,
+      sourceRoleRanking: officialRoutingEnabled,
       retrievedAtMs: startedAtMs,
       officialSubRanking: officialRoutingEnabled,
       // Round-4 measures 3-6 + 4-2: the primary planned topic's
@@ -2585,6 +2692,7 @@ export async function executeOriginSearchGrounding(
                 {
                   editionDateFallback: officialRoutingEnabled,
                   statedDateRecency: officialRoutingEnabled,
+      sourceRoleRanking: officialRoutingEnabled,
                   retrievedAtMs: startedAtMs,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
@@ -2702,6 +2810,7 @@ export async function executeOriginSearchGrounding(
                 {
                   editionDateFallback: officialRoutingEnabled,
                   statedDateRecency: officialRoutingEnabled,
+      sourceRoleRanking: officialRoutingEnabled,
                   retrievedAtMs: startedAtMs,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
@@ -2820,6 +2929,7 @@ export async function executeOriginSearchGrounding(
     candidateStats: summarizeCandidateStats({
       candidates,
       droppedByScreenCount,
+      screenDroppedTitles,
       screenDropDomainCounts,
       screenDropTierCounts,
       freshness: stats,
@@ -3076,6 +3186,9 @@ function groundingMetadataFromOutcome(
             freshnessDropTallies: candidateStats.freshnessDropTallies,
             screenDropDomainCounts: candidateStats.screenDropDomainCounts,
             screenDropTierCounts: candidateStats.screenDropTierCounts,
+            ...(candidateStats.screenDroppedTitles
+              ? { screenDroppedTitles: candidateStats.screenDroppedTitles }
+              : {}),
             // Round-8 measure D: per-candidate gate decisions with
             // their basis dates, and the measure-B retry record.
             freshnessDecisions: candidateStats.freshnessDecisions,

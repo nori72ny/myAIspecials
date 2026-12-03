@@ -213,6 +213,9 @@ describe("originChatResponsePolicy", () => {
     ["日本で一番長い川はどこですか？"],
     ["日本一高い山はどこですか？"],
     ["世界で一番深い湖の名前は？"],
+    // §72(b): the SH-05 production phrasing — the name-ask
+    // pattern had no 「教えて」 form, so this stayed direct.
+    ["世界で一番深い湖の名前を教えてください。"],
   ])("routes superlative name question to grounded research (DR-P42/L5): %s", (message) => {
     expect(requiresOriginCurrentInformation(message)).toBe(true);
     expect(requiresOriginGroundedResearch(message)).toBe(true);

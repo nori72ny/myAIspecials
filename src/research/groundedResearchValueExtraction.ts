@@ -451,7 +451,7 @@ export function classifyRecoveryStatementMeaning(sentence: string): RecoveryStat
 /** A value presented as a part of a larger figure, not the figure itself. */
 const COMPONENT_MARKERS = /寄与度|内訳|構成要素|目盛り/;
 
-export type RecoverySourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "unknown";
+export type RecoverySourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "index-page" | "unknown";
 
 /**
  * The material role of a source (register §54: the selection
@@ -463,6 +463,12 @@ export function classifyRecoverySourceRole(
   title: string,
   authorityTier: OriginSourceAuthorityTier,
 ): RecoverySourceRole {
+  // Index/schedule pages first (§74): a schedule page's title
+  // contains the decision words it indexes ("金融政策決定会合の
+  // 日程" contains 決定会合), and production RM-2 selected
+  // exactly such a page as the BOJ's sole representative while
+  // the decision documents fell to the per-domain cap.
+  if (/日程|スケジュール|予定表|索引|インデックス/.test(title)) return "index-page";
   if (/議事要旨|議事録|会議録/.test(title)) return "minutes-archive";
   if (/会見|記者会見|説明資料/.test(title)) return "briefing";
   if (authorityTier === "official" && /決定|公表|声明|速報/.test(title)) return "decision-release";

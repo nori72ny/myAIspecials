@@ -54,7 +54,7 @@ export type OriginFactVerification = "supported" | "contested" | "unverified";
 
 export type OriginFactStatementMeaning = "decision" | "background" | "unknown";
 
-export type OriginFactSourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "unknown";
+export type OriginFactSourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "index-page" | "unknown";
 
 export interface OriginFactRecord {
   factId: string;
