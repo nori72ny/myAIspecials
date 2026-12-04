@@ -7,6 +7,7 @@ import {
   extractOriginWeatherPlace,
   isOriginSuppliedValueCalculation,
   minimizeOriginSearchQuery,
+  originSuperlativeNameCategory,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
   parseOriginFxRequest,
 } from "./originSearchClassifier";
@@ -731,5 +732,44 @@ describe("classifyOriginTimeAttribute (slice (b), register §64)", () => {
     expect(classifyOriginTimeAttribute("今日の日経平均株価はいくらですか？", "market", NOW_2026)).toBe("T4");
     expect(classifyOriginTimeAttribute("明日の天気を教えてください", "weather", NOW_2026)).toBe("T4");
     expect(classifyOriginTimeAttribute("こんにちは", "no_search", NOW_2026)).toBe("unknown");
+  });
+});
+
+describe("originSuperlativeNameCategory — systematic phrasing coverage (§72(b))", () => {
+  // The adjudication's condition for the name-pattern fix was
+  // SYSTEMATIC coverage of the ask forms, not the single
+  // production phrasing. Each row is a plausible way a user asks
+  // for the name; the predicate must return the category for
+  // every one. Measure asks and non-geographic superlatives stay
+  // null.
+  it.each([
+    ["日本で一番長い川はどこですか？", "川"],
+    ["日本で一番長い川の名前は何ですか？", "川"],
+    ["日本で一番長い川の名前はなんですか？", "川"],
+    ["世界で一番深い湖の名前を教えてください。", "湖"],
+    ["世界で一番深い湖の名称を教えてください", "湖"],
+    ["世界で一番高い山は何という名前ですか？", "山"],
+    ["世界で一番高い山はなんという名前ですか？", "山"],
+    ["日本で一番古い城は何と呼ばれていますか？", "城"],
+    ["日本で一番古い城はなんと呼ばれていますか？", "城"],
+    ["世界で一番長い橋の名前を聞かせてください", "橋"],
+    ["日本で一番大きい島の名前が知りたいです", "島"],
+    ["日本で一番大きい島の名前を知りたい", "島"],
+    ["世界で一番深い湖、その名は？", "湖"],
+    ["日本で一番高い山の名前はなに？", "山"],
+    ["国内最大の湖の名前を教えてください", "湖"],
+    ["日本で最も古い城の名称は？", "城"],
+  ])("returns the category for: %s", (message, category) => {
+    expect(originSuperlativeNameCategory(message)).toBe(category);
+  });
+
+  it.each([
+    ["日本で一番長い川の長さは何kmですか？"],
+    ["世界で一番高い山の標高は何mですか？"],
+    ["日本で一番長い川はどこにありますか？"],
+    ["一番人気のラーメン屋の名前を教えてください"],
+    ["日本で一番売れている車の名前を教えてください"],
+  ])("stays null for: %s", (message) => {
+    expect(originSuperlativeNameCategory(message)).toBeNull();
   });
 });

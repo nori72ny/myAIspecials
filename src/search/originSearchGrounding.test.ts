@@ -476,6 +476,51 @@ describe("executeOriginSearchGrounding", () => {
     expect(outcome.sources.map((source) => source.domain)).toContain("jiji.com");
   });
 
+  it("records each candidate's stage passage by id (§76, measure B)", async () => {
+    // Measure B: the stage counts say how many fell where; the
+    // per-candidate records say WHICH candidate fell where. The
+    // RM-6 shape exercises four fates at once: a kept-and-selected
+    // article, and a screen-dropped page that is rescue-adopted,
+    // freshness-dropped and finally recovered.
+    const { fetchImpl } = routedFetch(tavilyRoute([
+      {
+        title: "日経平均株価 終値は4万1234円 時事通信",
+        url: "https://www.jiji.com/jc/article?k=rm6",
+        content: "日経平均株価の終値は4万1234円でした。東京株式市場は続伸しました。本日の出来高は概算で18億株です。",
+        score: 0.9,
+        published_date: "2026-11-06T00:00:00.000Z",
+      },
+      {
+        title: "日経平均株価の歴史",
+        url: "https://www.nikkei.com/article/history-of-nikkei-average",
+        content: "日経平均株価は1989年12月29日に38,915円の史上最高値をつけました。その後はバブル崩壊で下落しました。",
+        score: 0.8,
+      },
+    ]));
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "日経平均株価の過去最高値はいくらですか？",
+      makeDeps({ fetchImpl }),
+    ));
+    const records = outcome.stageObservation?.candidateRecords ?? [];
+    expect(outcome.stageObservation?.candidateRecordsTotal).toBeGreaterThanOrEqual(2);
+    const jiji = records.find((record) => record.domain === "jiji.com");
+    expect(jiji).toEqual(expect.objectContaining({
+      screen: "dropped",
+      rescue: "adopted",
+      freshness: "dropped-stale",
+      freshnessRecovered: true,
+      selection: "selected",
+    }));
+    expect(jiji?.candidateId).toMatch(/^cand-[0-9a-f]{8}$/);
+    const history = records.find((record) => record.domain === "nikkei.com");
+    expect(history).toEqual(expect.objectContaining({
+      screen: "dropped",
+      rescue: "adopted",
+      freshnessRecovered: true,
+      selection: "selected",
+    }));
+  });
+
   it("rejects off-topic rescue candidates at the relevance bar (§73(b), RM-3 replay)", async () => {
     // Production RM-3 (0630504a): the screen dropped nearly
     // everything, and the rescue adopted the first two trusted
