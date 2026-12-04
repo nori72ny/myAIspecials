@@ -1706,6 +1706,12 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   // window and therefore passes the event.source check — cannot
   // forge a clean load or a runtime error.
   const sandboxChannelToken = useRef<string | null>(null);
+  // DR-I02 (§92 follow-up): the iframe element last
+  // initialized with INIT. The load event fires twice per
+  // document (shell, then the written document); INIT and the
+  // token reset belong to the first firing only (see the
+  // iframe onLoad below).
+  const sandboxInitFrame = useRef<HTMLIFrameElement | null>(null);
   const setLastKnownGood = (snapshot: ArtifactBlock | null) => { if (snapshot === null || cleanLoadConfirmed.current) setLastKnownGoodState(snapshot); };
   useEffect(() => { const updateFullscreen = () => { const active = document.fullscreenElement === workspaceRef.current; setIsFullscreen(active); if (!active) setIsPresentation(false); }; document.addEventListener('fullscreenchange', updateFullscreen); return () => document.removeEventListener('fullscreenchange', updateFullscreen); }, []);
   useEffect(() => { cleanLoadConfirmed.current = false; setActiveTab(artifactPrefersPreview(artifact) ? 'preview' : 'code'); setCopied(false); setShared(false); setIsPresentation(false); setPresentationSlideIndex(0); setPreviewViewport('fluid'); setIsDirectEditing(false); setSandboxError(null); setLastKnownGood(null); setIsExportMenuOpen(false); setIsDetailsMenuOpen(false); }, [artifact?.id]);
@@ -1925,7 +1931,25 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     ? <div className="flex h-full min-h-0 flex-col gap-3"><label htmlFor="artifact-code-editor" className="text-sm font-semibold">{language === 'ja' ? '成果物のコードを直接編集' : 'Edit artifact source'}</label><textarea ref={codeEditorRef} id="artifact-code-editor" data-testid="artifact-code-editor" aria-label={language === 'ja' ? '成果物のコードを直接編集' : 'Edit artifact source'} aria-invalid={!syntaxResult.valid} aria-describedby="artifact-code-syntax-status" value={workingContent} onChange={updateCodeEditor} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); commitCodeRevision(); } }} spellCheck={false} className="origin-surface min-h-48 flex-1 resize-none rounded-2xl border border-[var(--border-default)] p-3 font-mono text-[13px] leading-6 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]" /><div id="artifact-code-syntax-status" data-testid="artifact-code-syntax-status" role={syntaxResult.valid ? 'status' : 'alert'} className={`text-sm ${syntaxResult.valid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>{syntaxResult.valid ? language === 'ja' ? '✓ 構文は問題ありません。閉じタグは自動で補われます。' : '✓ Syntax looks fine. Closing tags are filled in automatically.' : language === 'ja' ? `${syntaxResult.issue.line}行 ${syntaxResult.issue.column}列: ${syntaxResult.issue.message}` : `Line ${syntaxResult.issue.line}, column ${syntaxResult.issue.column}: ${syntaxResult.issue.message}`}</div><button type="button" data-testid="artifact-code-apply" disabled={!syntaxResult.valid} onClick={commitCodeRevision} className="origin-primary-button min-h-11 min-w-11 px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">{language === 'ja' ? '確認して編集を完了' : 'Validate and finish editing'}</button></div>
     : <pre className="m-0 whitespace-pre-wrap break-all font-mono text-[13px] leading-6">{workingContent}</pre>;
   const previewFrame = activeTab === 'preview' && isSandboxRenderable
-    ? <div data-testid="responsive-preview-stage" className="flex h-full min-w-full items-start justify-center overflow-auto"><iframe ref={previewRef} title={t.previewTitle} aria-label={t.previewTitle} key={sandboxSrcDoc} src="/origin-artifact-sandbox.html" data-origin-srcdoc={sandboxSrcDoc} sandbox={ORIGIN_ARTIFACT_SANDBOX_PERMISSIONS} referrerPolicy="no-referrer" onLoad={(event) => { event.currentTarget.setAttribute('data-origin-loaded', 'true'); sandboxChannelToken.current = null; event.currentTarget.contentWindow?.postMessage({ source: 'ORIGIN_SANDBOX_INIT', html: sandboxSrcDoc }, '*'); postArtifactTheme(); if (isPresentation) postPresentationCommand('presentation-start'); }} style={{ width: previewWidth }} className="origin-surface h-full shrink-0 rounded-2xl transition-[width] duration-200 ease-out motion-reduce:transition-none" /></div>
+    ? <div data-testid="responsive-preview-stage" className="flex h-full min-w-full items-start justify-center overflow-auto"><iframe ref={previewRef} title={t.previewTitle} aria-label={t.previewTitle} key={sandboxSrcDoc} src="/origin-artifact-sandbox.html" data-origin-srcdoc={sandboxSrcDoc} sandbox={ORIGIN_ARTIFACT_SANDBOX_PERMISSIONS} referrerPolicy="no-referrer" onLoad={(event) => {
+      event.currentTarget.setAttribute('data-origin-loaded', 'true');
+      // DR-I02 (§92 follow-up): the iframe's load event fires
+      // TWICE per document — once for the shell, once for the
+      // document written into it by INIT. Only the first load
+      // (a new iframe element) may clear the channel token and
+      // post INIT: the second firing arrives after the bridge
+      // has registered, so clearing there wiped the token and
+      // every legitimate ready was rejected — the clean-load
+      // confirmation never landed and last-known-good restore
+      // stayed disabled in a real browser (the unit tests
+      // dispatch ready by hand, so they never saw it).
+      if (sandboxInitFrame.current !== event.currentTarget) {
+        sandboxInitFrame.current = event.currentTarget;
+        sandboxChannelToken.current = null;
+        event.currentTarget.contentWindow?.postMessage({ source: 'ORIGIN_SANDBOX_INIT', html: sandboxSrcDoc }, '*');
+      }
+      postArtifactTheme(); if (isPresentation) postPresentationCommand('presentation-start');
+    }} style={{ width: previewWidth }} className="origin-surface h-full shrink-0 rounded-2xl transition-[width] duration-200 ease-out motion-reduce:transition-none" /></div>
     : activeTab === 'preview' && isMarkdownRenderable
       ? <div data-testid="artifact-markdown-preview" className="origin-surface h-full overflow-auto rounded-2xl p-4 sm:p-6"><OriginAnswerMarkdown content={workingContent} language={language} /></div>
       : codePanel;

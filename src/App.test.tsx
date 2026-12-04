@@ -931,6 +931,29 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect((screen.getByTitle('プレビュー') as HTMLIFrameElement).getAttribute('data-origin-srcdoc')!).toContain('Ready');
   });
 
+  it('keeps the channel token across the iframe second load event so a real ready still confirms a clean load (DR-I02, §92 follow-up)', () => {
+    // A real browser fires the iframe load event twice per
+    // document (the shell, then the document written into it
+    // by INIT) — and the bridge registers BETWEEN the two
+    // firings, at document-write parse time. Only the first
+    // firing may reset the channel token: the second used to
+    // wipe the token the bridge had just registered, so every
+    // legitimate ready was rejected, no clean load was ever
+    // confirmed, and last-known-good restore stayed disabled
+    // in production. The hand-dispatched ready above never saw
+    // that, so this test replays the interleaved order: load,
+    // register, second load, ready.
+    render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
+    const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
+    fireEvent(frame, new Event('load'));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'register', token: 'channel-token-9' } })));
+    fireEvent(frame, new Event('load'));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'ready', token: 'channel-token-9', timestamp: Date.now() } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', token: 'channel-token-9', message: 'broken widget' } })));
+    expect(screen.getByTestId('sandbox-runtime-boundary').textContent).toContain('プレビューでエラーが起きました。');
+    expect(screen.getByTestId('restore-last-known-good')).toHaveProperty('disabled', false);
+  });
+
   it('provides complete, isolated Storage semantics for artifact-authored scripts running in the sandbox (DR-I02)', () => {
     // DR-I02 (§92): the artifact's script is no longer removed —
     // it runs in the sandbox and its storage access lands on
