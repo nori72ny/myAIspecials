@@ -488,10 +488,22 @@ interface RawCandidate {
  * the value's own date, not the source's: a September article and a
  * June article both "state" 1.0%, but only the September-dated
  * sentence states it as September's value.
+ *
+ * A month expression immediately followed by 期 or 決算 is a
+ * fiscal-period label ("2026年3月期" = the fiscal year ending
+ * March 2026), not a stated month: reading it as the value's date
+ * stamps a full-year figure with the period's closing month
+ * (register §86, the RM-1 mechanism — the same artifact as the
+ * publication-date reader in originSearchGrounding). The day
+ * form is unaffected: a period label never carries a day.
  */
 function latestStatedDate(sentence: string): string | undefined {
   let best: string | undefined;
   for (const match of sentence.matchAll(/(\d{4})年(\d{1,2})月(?:(\d{1,2})日)?/g)) {
+    if (!match[3]) {
+      const rest = sentence.slice((match.index ?? 0) + match[0].length);
+      if (rest.startsWith("期") || rest.startsWith("決算")) continue;
+    }
     const iso = `${match[1]}-${match[2].padStart(2, "0")}-${(match[3] ?? "1").padStart(2, "0")}`;
     if (!best || iso > best) best = iso;
   }
@@ -627,10 +639,39 @@ function extractCountCandidates(
   unit: "人" | "議席",
 ): RawCandidate[] {
   const asksChange = QUESTION_ASKS_CHANGE.test(question);
+  // DR-P65 (register §85): seat counts are stated with either
+  // surface unit — 465議席 in formal summaries, 465人 in most
+  // prose (and the question itself asks 何人). Accepting only
+  // 議席 left the seats extraction blind to the natural sources,
+  // so the value vote found no candidates even when two kept
+  // sources stated both counts (production RM-7). Both surfaces
+  // normalize to the canonical unit so the same count stated
+  // either way agrees across sources; the display form keeps the
+  // surface the source itself used.
+  const surfaceUnits: readonly string[] = unit === "議席" ? ["議席", "人"] : [unit];
+  // DR-P75 (register §93): the 人 surface is not seat-specific —
+  // attendance, current membership and faction counts all use
+  // it, and repeated across domains they could be voted as seat
+  // counts (PR #1689 review). A 人-form candidate for the seats
+  // type therefore requires a seat-specific assertion in the
+  // same sentence (定数 or 議席 — the anchors every legitimate
+  // 人-form seat statement carries); the 議席 surface is
+  // seat-specific by itself and needs nothing more.
+  const sentenceStatesSeats = unit !== "議席" || /定数|議席/.test(sentence);
   const out: RawCandidate[] = [];
   for (const num of findJpNumbers(sentence)) {
-    const offset = unitOffsetAfter(sentence, num.end, unit);
-    if (offset < 0) continue;
+    let surfaceUnit: string | null = null;
+    let offset = -1;
+    for (const candidateUnit of surfaceUnits) {
+      const candidateOffset = unitOffsetAfter(sentence, num.end, candidateUnit);
+      if (candidateOffset >= 0) {
+        surfaceUnit = candidateUnit;
+        offset = candidateOffset;
+        break;
+      }
+    }
+    if (surfaceUnit === null) continue;
+    if (surfaceUnit === "人" && unit === "議席" && !sentenceStatesSeats) continue;
     if (!asksChange) {
       // A count stated as a change (▲53万人 / 53万人減 / 53万人
       // （0.43％）減少) is a delta, not the level the question asks
@@ -638,7 +679,7 @@ function extractCountCandidates(
       // the unit, behind a parenthesized rate; only filler characters
       // (brackets, digits, %, punctuation) may intervene.
       const before = sentence.slice(Math.max(0, num.start - 2), num.start);
-      const unitEnd = num.end + offset + unit.length;
+      const unitEnd = num.end + offset + surfaceUnit.length;
       const afterUnit = sentence.slice(unitEnd, unitEnd + 14);
       if (
         /[▲△]/.test(before) ||
@@ -648,7 +689,7 @@ function extractCountCandidates(
       }
     }
     out.push({
-      displayValue: `${num.text}${unit}`,
+      displayValue: `${num.text}${surfaceUnit}`,
       normalizedValue: canonicalNumber(num.value),
       unit,
     });

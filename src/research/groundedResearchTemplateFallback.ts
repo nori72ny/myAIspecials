@@ -573,7 +573,16 @@ const RECOVERY_INDICATOR_TERM =
  * the measured defect class is Japanese statistics questions.
  */
 export function countRequestedIndicatorSlots(question: string): number {
-  const segments = (question ?? "").normalize("NFKC").split(/(?:と|、|・|および|並びに|それに)/);
+  const normalized = (question ?? "").normalize("NFKC");
+  // DR-P74 (register §93): a both-houses seat-count question
+  // asks for TWO values, but its indicator word （定数） appears
+  // once, after the conjunction — the segment count below sees
+  // a single slot, so the single-value vote fired for whichever
+  // house happened to have two-domain backing, the pair slot
+  // never ran, and the other house went unanswered (PR #1689
+  // review). The pair shape counts as two slots.
+  if (/衆議院/.test(normalized) && /参議院/.test(normalized) && /定数|議席/.test(normalized)) return 2;
+  const segments = normalized.split(/(?:と|、|・|および|並びに|それに)/);
   return segments.filter((segment) => RECOVERY_INDICATOR_TERM.test(segment)).length;
 }
 

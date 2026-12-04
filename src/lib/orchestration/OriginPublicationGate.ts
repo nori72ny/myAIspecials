@@ -176,6 +176,14 @@ export interface OriginPublicationGateSummary {
   totalCount: number;
   lawCheck: OriginPublicationLawCheck;
   lawEnforcement: OriginPublicationLawEnforcementCheck;
+  /**
+   * DR-P65 (register §85): how many statutory-capacity hits are
+   * backed — at least two distinct supplied source texts (the
+   * gate-hold research retry's retained excerpts) state the
+   * same body-and-number pairing. Zero whenever no source
+   * texts were supplied — the ordinary paths are unchanged.
+   */
+  statutoryCapacity: { backedCount: number };
 }
 
 /** Answers are far below this; the cap only bounds pathological inputs. */
@@ -509,6 +517,38 @@ const STATUTORY_CAPACITY_PATTERNS: readonly RegExp[] = [
   /(?:衆議院|参議院|国会|都議会|県議会|市議会|町議会|村議会|区議会|議会|委員会)[^\n。]{0,20}?\d[\d,]*\s*(?:名|人|議席)/g,
 ];
 
+/** The body names of the second capacity pattern, longest first. */
+const CAPACITY_BODY_NAMES: readonly string[] = [
+  "衆議院", "参議院", "都議会", "県議会", "市議会", "町議会", "村議会", "区議会", "委員会", "国会", "議会",
+];
+
+/**
+ * DR-P65 (register §85): the assertion a capacity span makes,
+ * as the number it states and the body it attaches to. The
+ * body is the body name ending closest to the number (ties go
+ * to the longer name, so 都議会 is not read as 議会); null when
+ * the span names no body (a bare 定数-family statement). Null
+ * when the span carries no digits — the patterns guarantee
+ * one, so this is only a guard.
+ */
+function capacityAssertionOf(spanText: string): { digits: string; body: string | null } | null {
+  const digitsMatch = spanText.match(/\d[\d,]*/);
+  if (digitsMatch === null) return null;
+  const digits = digitsMatch[0].replace(/,/g, "");
+  let body: string | null = null;
+  let bodyEnd = -1;
+  for (const candidate of CAPACITY_BODY_NAMES) {
+    const index = spanText.lastIndexOf(candidate);
+    if (index < 0) continue;
+    const end = index + candidate.length;
+    if (end > bodyEnd || (end === bodyEnd && body !== null && candidate.length > body.length)) {
+      body = candidate;
+      bodyEnd = end;
+    }
+  }
+  return { digits, body };
+}
+
 /** Age-condition assertions: 満N歳, N歳以上／未満／以下, N歳から. */
 const AGE_CONDITION_PATTERNS: readonly RegExp[] = [
   /満\s*\d{1,3}\s*歳/g,
@@ -675,7 +715,7 @@ interface OriginPublicationGateScan {
 
 function detectOriginPublicationClaimsInternal(
   text: string,
-  options?: { nowMs?: number; lawNameSourceTexts?: readonly string[] },
+  options?: { nowMs?: number; lawNameSourceTexts?: readonly string[]; capacitySourceTexts?: readonly string[] },
 ): OriginPublicationGateScan {
   const scanned = text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text;
   const lawScan = scanLawNames(scanned, options?.lawNameSourceTexts);
@@ -692,12 +732,63 @@ function detectOriginPublicationClaimsInternal(
   };
   let amountFeeSpans: Span[] = [];
   let lawEnforcementSpans: Span[] = [];
+  let statutoryCapacitySpans: Span[] = [];
   for (const [kind, patterns] of KIND_PATTERNS) {
     const spans = mergeSpans(patterns.flatMap((pattern) => collectSpans(scanned, pattern)));
     counts[kind] = spans.length;
     if (kind === "amount-fee") amountFeeSpans = spans;
     if (kind === "law-enforcement") lawEnforcementSpans = spans;
+    if (kind === "statutory-capacity") statutoryCapacitySpans = spans;
     for (const span of spans) hits.push({ kind, index: span.index, length: span.length });
+  }
+  // DR-P65 (register §85): the §70(b) backing, extended to
+  // statutory-capacity hits — with two strengthenings the
+  // law-name channel does not need. A statute name is backed
+  // by a single verbatim appearance (existence is binary, and
+  // the bundled list is the primary check), but a capacity
+  // span carries a NUMBER attached to a body: one stale source
+  // quoting an old figure must not publish it, and a figure
+  // corroborated for one body must not back the same figure
+  // asserted of another. A capacity span therefore counts as
+  // backed only when at least TWO distinct retained sources
+  // state the same body-and-number pairing under these same
+  // patterns (a body named on both sides must match; a side
+  // naming no body is neutral) — the multi-source agreement
+  // standard the deterministic layers themselves require
+  // before they state a value. The pairing form, rather than
+  // the raw span, is compared because candidate texts carry
+  // scaffolding (evidence labels) that makes pattern matches
+  // span label-and-quote boundaries no source contains
+  // verbatim. Only reachable when the caller supplies source
+  // texts (the gate-hold research retry); ordinary callers
+  // omit them and every hit keeps firing.
+  let statutoryCapacityBackedCount = 0;
+  if (options?.capacitySourceTexts !== undefined) {
+    const sourceAssertions = options.capacitySourceTexts.map((sourceText) =>
+      // Merged like the answer side, so one statement yields one
+      // assertion — its maximal span, which carries the body the
+      // statement names. Unmerged, the same statement would also
+      // yield a body-less sub-span (議員の定数は…) whose neutral
+      // body would wave through a swapped-body assertion.
+      mergeSpans(
+        collectSpans(sourceText, STATUTORY_CAPACITY_PATTERNS[0]).concat(
+          collectSpans(sourceText, STATUTORY_CAPACITY_PATTERNS[1]),
+        ),
+      ).map((sourceSpan) => capacityAssertionOf(sourceText.slice(sourceSpan.index, sourceSpan.index + sourceSpan.length))),
+    );
+    for (const span of statutoryCapacitySpans) {
+      const assertion = capacityAssertionOf(scanned.slice(span.index, span.index + span.length));
+      if (assertion === null) continue;
+      let supportingSources = 0;
+      for (const assertions of sourceAssertions) {
+        if (assertions.some((candidate) => candidate !== null
+          && candidate.digits === assertion.digits
+          && (candidate.body === null || assertion.body === null || candidate.body === assertion.body))) {
+          supportingSources += 1;
+        }
+      }
+      if (supportingSources >= 2) statutoryCapacityBackedCount += 1;
+    }
   }
   const officialPriceSpans = detectOfficialPriceSpans(scanned, amountFeeSpans);
   counts["official-price"] = officialPriceSpans.length;
@@ -738,6 +829,7 @@ function detectOriginPublicationClaimsInternal(
       totalCount: hits.length,
       lawCheck: lawScan.lawCheck,
       lawEnforcement: { pastDateCount, suppressibleCount },
+      statutoryCapacity: { backedCount: statutoryCapacityBackedCount },
     },
     unverifiedLawHits: lawScan.unverifiedHits,
   };
@@ -760,6 +852,7 @@ function publicationGateLogFields(summary: OriginPublicationGateSummary): Record
     publicationGateLawNameCount: summary.counts["law-name"],
     publicationGateLawEnforcementCount: summary.counts["law-enforcement"],
     publicationGateStatutoryCapacityCount: summary.counts["statutory-capacity"],
+    publicationGateStatutoryCapacityBackedCount: summary.statutoryCapacity.backedCount,
     publicationGateAgeConditionCount: summary.counts["age-condition"],
     publicationGateAmountFeeCount: summary.counts["amount-fee"],
     publicationGateOfficialPriceCount: summary.counts["official-price"],
@@ -959,9 +1052,21 @@ function computeGateFiringKinds(
     lawEnforcementMode === "enforce" && publicationGateLawEnforcementSuppressed(summary)
       ? baseFiringKinds.filter((kind) => kind !== "law-enforcement")
       : baseFiringKinds;
+  // DR-P65 (register §85): a statutory-capacity kind whose hits
+  // are ALL backed by the supplied source texts does
+  // not fire. The backing is only ever computed when a caller
+  // supplies the texts (the gate-hold research retry, §70(b)'s
+  // channel), so no sub-switch is needed: without source texts
+  // backedCount is 0 and the kind fires exactly as before. A
+  // single unbacked hit keeps the kind firing.
+  const withoutBackedCapacity =
+    summary.counts["statutory-capacity"] > 0
+    && summary.statutoryCapacity.backedCount === summary.counts["statutory-capacity"]
+      ? withoutSuppressedLawEnforcement.filter((kind) => kind !== "statutory-capacity")
+      : withoutSuppressedLawEnforcement;
   return priceMode === "enforce" && summary.counts["official-price"] > 0
-    ? [...withoutSuppressedLawEnforcement, "official-price"]
-    : withoutSuppressedLawEnforcement;
+    ? [...withoutBackedCapacity, "official-price"]
+    : withoutBackedCapacity;
 }
 
 const SENTENCE_TERMINATOR_CHARS = new Set(["。", "．", "！", "？", "!", "?"]);
@@ -1054,6 +1159,7 @@ function attemptGatePartialHold(input: {
   lawEnforcementMode: OriginPublicationGateLawEnforcementMode;
   priceMode: OriginPublicationGatePriceMode;
   nowMs?: number;
+  capacitySourceTexts?: readonly string[];
 }): { text: string; removedSentences: number } | null {
   if (input.answerText.length > MAX_SCAN_CHARS) return null;
   const firing = new Set(input.firingKinds);
@@ -1069,7 +1175,10 @@ function attemptGatePartialHold(input: {
   if (firing.has("law-name")) return null;
   const stripped = stripSpannedSentences(input.answerText, spans);
   if (!stripped || stripped.removedSentences !== 1) return null;
-  const rescan = detectOriginPublicationClaimsInternal(stripped.text, { nowMs: input.nowMs });
+  const rescan = detectOriginPublicationClaimsInternal(stripped.text, {
+    nowMs: input.nowMs,
+    capacitySourceTexts: input.capacitySourceTexts,
+  });
   if (computeGateFiringKinds(rescan.summary, input.lawEnforcementMode, input.priceMode).length > 0) return null;
   if (countSubstantiveSentences(stripped.text) < 3) return null;
   return stripped;
@@ -1103,6 +1212,17 @@ export function applyOriginPublicationGate(input: {
    * check applies unchanged.
    */
   lawNameSourceTexts?: readonly string[];
+  /**
+   * Source texts for the DR-P65 (register §85) statutory-capacity
+   * backing: a capacity span counts as backed when at least two
+   * of these texts state the same body-and-number pairing, and
+   * the kind does not fire when every capacity hit is backed.
+   * Supplied ONLY by the gate-hold research retry, whose
+   * candidate texts are extractive or deterministically rendered
+   * from these sources' excerpts; ordinary callers omit it and
+   * every capacity hit keeps firing.
+   */
+  capacitySourceTexts?: readonly string[];
   logger?: (message: string, fields: Record<string, unknown>) => void;
   /**
    * The local plan's capability for this request (DR-P21). The
@@ -1135,6 +1255,7 @@ export function applyOriginPublicationGate(input: {
     const scan = detectOriginPublicationClaimsInternal(input.answerText, {
       nowMs: input.nowMs,
       lawNameSourceTexts: input.lawNameSourceTexts,
+      capacitySourceTexts: input.capacitySourceTexts,
     });
     const summary = scan.summary;
     const lawEnforcementMode = resolveOriginPublicationGateLawEnforcementMode(input.env);
@@ -1179,6 +1300,7 @@ export function applyOriginPublicationGate(input: {
         lawEnforcementMode,
         priceMode,
         nowMs: input.nowMs,
+        capacitySourceTexts: input.capacitySourceTexts,
       });
       if (partial) {
         held = false;

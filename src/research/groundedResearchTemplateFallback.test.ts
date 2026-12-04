@@ -385,6 +385,11 @@ describe("official-support guard (F_GROUP_SOURCE_FIX_DESIGN §4)", () => {
 describe("DR-P24 binding discipline (2026-12-01)", () => {
   it("counts indicator slots by conjunction segment", () => {
     expect(countRequestedIndicatorSlots("今月の有効求人倍率と完全失業率を教えて")).toBe(2);
+    // DR-P74 (§93): a both-houses seat-count question asks for
+    // two values, but 定数 appears once, after the conjunction,
+    // so the segment count saw one slot and the single-value
+    // vote fired for whichever house had backing.
+    expect(countRequestedIndicatorSlots("衆議院と参議院の議員定数はそれぞれ何人ですか")).toBe(2);
     expect(countRequestedIndicatorSlots("最新の有効求人倍率を教えてください")).toBe(1);
     expect(countRequestedIndicatorSlots("東京都と大阪府の失業率を教えて")).toBe(1);
     expect(countRequestedIndicatorSlots("前月と今月の失業率を教えて")).toBe(1);

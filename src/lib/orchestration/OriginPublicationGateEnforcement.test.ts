@@ -305,3 +305,73 @@ describe("§70 law-name source backing (gate-hold research retry)", () => {
     expect(outcome.firingKinds).not.toContain("law-name");
   });
 });
+
+describe("DR-P65 (§85) statutory-capacity source backing (gate-hold research retry)", () => {
+  // The retry's deterministic candidates state the Diet seats the
+  // kept sources jointly state. The gate's capacity kind fires on
+  // any hit, so without a backing channel those verified texts
+  // could never be delivered (production 76b731b0, RM-7 x10). The
+  // backing is deliberately stricter than §70(b)'s law-name one:
+  // a span carries a number attached to a body, so it is backed
+  // only when at least two distinct supplied sources state the
+  // same body-and-number pairing.
+  const answer = "2026年12月4日時点で、衆議院議員の定数は465人、参議院議員の定数は248人です。";
+  const statingExcerptA = "国会は衆議院と参議院の両院で構成される。衆議院議員の定数は465人、参議院議員の定数は248人である。";
+  const statingExcerptB = "衆議院議員の定数は465人です。参議院議員の定数は248人です。";
+  const query = "国会の衆議院と参議院の議員定数はそれぞれ何人ですか？";
+
+  function applyWith(capacitySourceTexts?: readonly string[], text: string = answer) {
+    return applyOriginPublicationGate({
+      requestId: "test-p65-capacity",
+      answerText: text,
+      query,
+      language: "ja",
+      env: ENFORCE_ENV,
+      ...(capacitySourceTexts !== undefined ? { capacitySourceTexts } : {}),
+      logger: () => {},
+    });
+  }
+
+  it("without source texts every capacity hit fires, exactly as before", () => {
+    const outcome = applyWith(undefined);
+    expect(outcome.held).toBe(true);
+    expect(outcome.firingKinds).toContain("statutory-capacity");
+    expect(outcome.summary?.statutoryCapacity.backedCount).toBe(0);
+  });
+
+  it("two sources stating the same pairings back every hit and the answer is delivered", () => {
+    const outcome = applyWith([statingExcerptA, statingExcerptB]);
+    expect(outcome.held).toBe(false);
+    expect(outcome.firingKinds).not.toContain("statutory-capacity");
+    expect(outcome.summary?.counts["statutory-capacity"]).toBeGreaterThan(0);
+    expect(outcome.summary?.statutoryCapacity.backedCount).toBe(
+      outcome.summary?.counts["statutory-capacity"],
+    );
+    expect(outcome.answerText).toBe(answer);
+  });
+
+  it("a single stating source backs nothing — a quoted stale figure still holds", () => {
+    const outcome = applyWith([statingExcerptA]);
+    expect(outcome.held).toBe(true);
+    expect(outcome.firingKinds).toContain("statutory-capacity");
+    expect(outcome.summary?.statutoryCapacity.backedCount).toBe(0);
+  });
+
+  it("a number no source states is not backed even with two sources supplied", () => {
+    const outcome = applyWith(
+      [statingExcerptA, statingExcerptB],
+      "2026年12月4日時点で、衆議院議員の定数は470人、参議院議員の定数は248人です。",
+    );
+    expect(outcome.held).toBe(true);
+    expect(outcome.firingKinds).toContain("statutory-capacity");
+  });
+
+  it("a figure corroborated for one body does not back the same figure asserted of the other", () => {
+    const outcome = applyWith(
+      [statingExcerptA, statingExcerptB],
+      "2026年12月4日時点で、衆議院議員の定数は248人、参議院議員の定数は465人です。",
+    );
+    expect(outcome.held).toBe(true);
+    expect(outcome.firingKinds).toContain("statutory-capacity");
+  });
+});

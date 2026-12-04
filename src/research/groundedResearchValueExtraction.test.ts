@@ -76,6 +76,27 @@ describe("classifyRecoveryAnswerType", () => {
   });
 });
 
+describe("count_seats extraction (DR-P65, §85 / DR-P75, §93)", () => {
+  const QUESTION = "衆議院議員と参議院議員の定数はそれぞれ何人ですか。";
+
+  it("requires a seat-specific assertion for the 人 surface", () => {
+    // PR #1689 review: the 人 surface was accepted with no
+    // seat anchor nearby, so attendance counts repeated across
+    // domains could be voted as seat counts. The 人-form seat
+    // statements stay supported — with 定数/議席 in the sentence.
+    const attendance = extractRecoveryValues([
+      { title: "本会議の様子", url: "https://a.example.jp/1", domain: "a.example.jp", excerpt: "参議院の本会議には240人の議員が出席した。衆議院の本会議には450人の議員が出席した。" },
+      { title: "国会中継", url: "https://b.example.jp/2", domain: "b.example.jp", excerpt: "参議院の本会議には240人の議員が出席した。衆議院の本会議には450人の議員が出席した。" },
+    ], QUESTION);
+    expect(attendance.map((value) => value.normalizedValue)).not.toContain("240");
+    expect(attendance.map((value) => value.normalizedValue)).not.toContain("450");
+    const stated = extractRecoveryValues([
+      { title: "定数", url: "https://c.example.jp/3", domain: "c.example.jp", excerpt: "衆議院議員の定数は465人、参議院議員の定数は248人である。" },
+    ], QUESTION);
+    expect(stated.map((value) => value.normalizedValue).sort()).toEqual(["248", "465"]);
+  });
+});
+
 describe("voteRecoveryValues boundaries", () => {
   it("does not confirm a value stated by a single domain", () => {
     const vote = voteRecoveryValues([
@@ -574,5 +595,54 @@ describe("classifyRecoveryStatementMeaning (fact-ledger L1)", () => {
 
   it("a release's own lead sentence is not background", () => {
     expect(classifyRecoveryStatementMeaning("実質GDPは前期比▲0.0%、年率▲0.1%となった")).toBe("unknown");
+  });
+});
+
+describe("period-label dates (§86)", () => {
+  it("a fiscal-period label does not become a value's stated date (§86)", () => {
+    const candidates = extractRecoveryValues(
+      [
+        {
+          title: "トヨタ決算",
+          url: "https://example.com/x",
+          domain: "example.com",
+          excerpt: "トヨタ自動車の2026年3月期の連結売上高は50兆6,849億円となった。",
+        },
+      ],
+      "トヨタ自動車の連結売上高はいくらですか？",
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.statedDate === undefined)).toBe(true);
+  });
+
+  it("a real stated date in the same sentence still binds (§86 control)", () => {
+    const candidates = extractRecoveryValues(
+      [
+        {
+          title: "トヨタ決算",
+          url: "https://example.com/x",
+          domain: "example.com",
+          excerpt: "2026年5月8日に発表された2026年3月期の連結売上高は50兆6,849億円となった。",
+        },
+      ],
+      "トヨタ自動車の連結売上高はいくらですか？",
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.some((c) => c.statedDate === "2026-05-08")).toBe(true);
+  });
+
+  it("RM-1 representability (§86): a revised forecast never classifies as published; an actual does", () => {
+    // The production RM-1 confusion (forecast revision stated
+    // inside an actuals frame) is only preventable if the
+    // ledger's status keeps the two apart. These pin that the
+    // distinction exists at extraction: the revision of a
+    // forecast is forecast/revised, never published.
+    expect(
+      classifyRecoveryStatementStatus("営業利益は従来予想の3兆4,000億円から3兆9,000億円へ上方修正された"),
+    ).toBe("forecast");
+    expect(classifyRecoveryStatementStatus("営業利益3.9兆円へ上方修正")).toBe("revised");
+    expect(
+      classifyRecoveryStatementStatus("2026年3月期の連結営業利益は3兆7,662億円となった"),
+    ).toBe("published");
   });
 });

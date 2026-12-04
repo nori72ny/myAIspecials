@@ -637,6 +637,96 @@ describe("extractStatedPublicationMs (round-8 measure C)", () => {
       .toBe(Date.UTC(2026, 9, 30));
     expect(extractStatedPublicationMs("日付の無いページ", NOW)).toBeNull();
   });
+
+  it("a fiscal-period label (YYYY年M月期／決算) is not a publication month (§86)", () => {
+    // Production RM-1 run 1 (76b731b0): full-year earnings
+    // articles whose only date-like text was the period label
+    // 2026年3月期 were stamped 2026-03-01 and passed as
+    // verified-fresh, while the same wire story elsewhere
+    // stated its real publication date (2026-05-08). A period
+    // label names when the period closed, not when the page
+    // was published.
+    expect(extractStatedPublicationMs("トヨタの2026年3月期の連結決算です", NOW)).toBeNull();
+    expect(extractStatedPublicationMs("2026年3月決算の内容です", NOW)).toBeNull();
+    expect(extractStatedPublicationMs("令和8年3月期の決算です", NOW)).toBeNull();
+    // A real stated date in the same text still wins.
+    expect(extractStatedPublicationMs("トヨタは2026年3月期の連結決算を2026年5月8日に発表した", NOW))
+      .toBe(Date.UTC(2026, 4, 8));
+    // A reference month (分) is not a period label and still counts.
+    expect(extractStatedPublicationMs("2026年3月分の統計です", NOW)).toBe(Date.UTC(2026, 2, 1));
+  });
+});
+
+describe("evaluateOriginSourceFreshness — stated date capped by provider date (DR-P69, §89)", () => {
+  const newsRequirement = ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS.news;
+
+  it("a non-official column whose text discusses a future scenario date is not kept on that date (RM-2 S4 shape)", () => {
+    // Production 76b731b0, RM-2: the Nomura column (provider date
+    // in July) discusses the December meeting as the next-hike
+    // scenario; newest-wins read the scenario's month as the
+    // publication date (2026-12-01) and the stale column was kept
+    // as verified-fresh. With the cap, the provider date rules.
+    const column = makeSource({
+      title: "日銀、予想通り利上げを決定 次の利上げはシナリオに 野村證券",
+      url: "https://www.nomura.co.jp/wealthstyle/article/example-p69",
+      domain: "nomura.co.jp",
+      authorityTier: "general",
+      publishedAt: "2026-07-31T00:00:00.000Z",
+      excerpt: "日銀は利上げを決定した。次の利上げは2026年11月18日の会合がメインシナリオです。",
+    });
+    const { kept, decisions } = evaluateOriginSourceFreshness(
+      [column], newsRequirement, "news", NOW, { officialStatedDate: true },
+    );
+    expect(kept).toHaveLength(0);
+    expect(decisions[0]).toMatchObject({ outcome: "dropped-stale", basis: "provider-date", basisDate: "2026-07-31" });
+  });
+
+  it("the cap applies to major-news as well", () => {
+    const article = makeSource({
+      title: "利上げ決定を報じる記事",
+      url: "https://www.nikkei.com/article/example-p69",
+      domain: "nikkei.com",
+      authorityTier: "major-news",
+      publishedAt: "2026-07-31T00:00:00.000Z",
+      excerpt: "日銀は利上げを決定した。次の利上げは2026年11月18日の会合がメインシナリオです。",
+    });
+    const { kept, decisions } = evaluateOriginSourceFreshness(
+      [article], newsRequirement, "news", NOW, { officialStatedDate: true },
+    );
+    expect(kept).toHaveLength(0);
+    expect(decisions[0]?.basis).toBe("provider-date");
+  });
+
+  it("an official release page keeps the measure-C reading (stated date newer than the provider date)", () => {
+    const release = makeSource({
+      title: "四半期別GDP速報 内閣府",
+      url: "https://www.esri.cao.go.jp/jp/sna/data/example-p69.html",
+      domain: "esri.cao.go.jp",
+      authorityTier: "official",
+      publishedAt: "2025-06-01T00:00:00.000Z",
+      excerpt: "四半期別GDP速報（1次速報値）を公表しました（2026年11月17日公表分）。",
+    });
+    const { kept, decisions } = evaluateOriginSourceFreshness(
+      [release], newsRequirement, "news", NOW, { officialStatedDate: true },
+    );
+    expect(kept).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ outcome: "kept-verified", basis: "text-date", basisDate: "2026-11-17" });
+  });
+
+  it("a non-official source WITHOUT a provider date keeps the current text-date rule", () => {
+    const undated = makeSource({
+      title: "利上げ決定を報じる記事",
+      url: "https://www.asahi.com/articles/example-p69",
+      domain: "asahi.com",
+      authorityTier: "major-news",
+      excerpt: "日本銀行は2026年11月18日に、政策金利の引き上げを決定しました。",
+    });
+    const { kept, decisions } = evaluateOriginSourceFreshness(
+      [undated], newsRequirement, "news", NOW, { officialStatedDate: true },
+    );
+    expect(kept).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ outcome: "kept-verified", basis: "text-date" });
+  });
 });
 
 describe("evaluateOriginSourceFreshness — stated publication date (round-8 measure C)", () => {
@@ -669,17 +759,21 @@ describe("evaluateOriginSourceFreshness — stated publication date (round-8 mea
 
   it("a general source is judged on the date its text states too (§73(a): the tier restriction is lifted)", () => {
     // Until §73(a) the stated-date fallback stopped at the
-    // specialist tier and this blog was judged by its stale
-    // provider date alone. Production RM-1 retrieved ONLY
+    // specialist tier. Production RM-1 retrieved ONLY
     // general-tier regional newspapers, all undated — a tier
     // the domain list cannot classify had no date-derivation
     // path at all — so the fallback now covers every tier.
+    // The fixture's provider date is ABSENT, matching the
+    // production shape: under the §89 ruling (DR-P69), a
+    // non-official source WITH a provider date no longer
+    // adopts a newer stated date, so the stale-provider-date
+    // variant of this shape is decided by the provider date
+    // (see the DR-P69 describe above).
     const blog = makeSource({
       title: "ガソリン価格の解説ブログ",
       url: "https://blog.example.com/gas",
       domain: "blog.example.com",
       authorityTier: "general",
-      publishedAt: "2025-06-01T00:00:00.000Z",
       excerpt: "ガソリン価格は170.0円/Lでした（令和8年11月17日公表分）。",
     });
     const { kept, decisions } = evaluateOriginSourceFreshness(

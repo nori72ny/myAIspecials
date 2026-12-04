@@ -342,6 +342,132 @@ describe("tryResearchDirectAnswer — other registered fact types", () => {
   });
 });
 
+describe("tryResearchDirectAnswer — the Diet seats entry (DR-P65, register §85)", () => {
+  const SEATS_QUERY = "国会の衆議院と参議院の議員定数はそれぞれ何人ですか？";
+
+  function seatsSources(): OriginResearchSource[] {
+    return [
+      makeSource({
+        title: "国会 (日本) - Wikipedia",
+        url: "https://ja.m.wikipedia.org/wiki/diet",
+        domain: "ja.m.wikipedia.org",
+        excerpt: "国会は衆議院と参議院の両院で構成される。衆議院議員の定数は465人、参議院議員の定数は248人である。",
+      }),
+      makeSource({
+        title: "衆議院議員の定数について",
+        url: "https://www.shugiin.example.go.jp/seats",
+        domain: "shugiin.example.go.jp",
+        excerpt: "衆議院議員の定数は465議席です。参議院議員の定数は248議席です。",
+      }),
+    ];
+  }
+
+  it("fires on the RM-7 question when two sources state both counts (surface units may differ)", () => {
+    const attempt = tryResearchDirectAnswer({
+      question: SEATS_QUERY,
+      sources: seatsSources(),
+      language: "ja",
+      mode: "enforce",
+    });
+    expect(attempt.fired).toBe(true);
+    expect(attempt.entryId).toBe("diet-seats-jp");
+    expect(attempt.agreementSourceCount).toBe(2);
+    expect(attempt.fields).toHaveLength(2);
+    expect(attempt.fields[0]).toMatchObject({ fieldId: "lower", value: "465", conflictDetected: false });
+    expect(attempt.fields[1]).toMatchObject({ fieldId: "upper", value: "248", conflictDetected: false });
+    expect(attempt.text).toContain("衆議院議員の定数は465人、参議院議員の定数は248人です。");
+  });
+
+  it("does not adopt a period-bound historical pair as the current answer (DR-P72, §93)", () => {
+    // PR #1689 review: the entry's exclusions inspect the
+    // QUESTION only. Two excerpts stating a past, period-bound
+    // pair (1994: 511 / 252) in 定数-anchored sentences agree
+    // with each other, so the pair was adoptable as the CURRENT
+    // answer. Period-bound statements must be rejected on the
+    // excerpt side too.
+    const sources = [
+      makeSource({
+        title: "国会の歴史",
+        url: "https://example.jp/history1",
+        domain: "example.jp",
+        excerpt: "1994年には、衆議院議員の定数は511人、参議院議員の定数は252人だった。選挙制度改革で見直された。",
+      }),
+      makeSource({
+        title: "定数の変遷",
+        url: "https://example2.jp/history2",
+        domain: "example2.jp",
+        excerpt: "当時の衆議院議員の定数は511人で、参議院議員の定数は252人であった。",
+      }),
+    ];
+    const attempt = tryResearchDirectAnswer({ question: SEATS_QUERY, sources, language: "ja", mode: "enforce" });
+    expect(attempt.fired).toBe(false);
+  });
+
+  it("does not match the current-membership question shape (DR-P76, §93)", () => {
+    // PR #1689 review: 「議員はそれぞれ何人いますか」 asks how
+    // many members there ARE (vacancies make that differ from
+    // the statutory counts), but the entry matched on 何人
+    // alone and answered with the seat counts. The slot now
+    // requires the question to name the seat count itself.
+    expect(matchGroundedResearchFactSlotEntry("衆議院と参議院の議員はそれぞれ何人いますか")).toBeNull();
+    expect(matchGroundedResearchFactSlotEntry(SEATS_QUERY)?.id).toBe("diet-seats-jp");
+    expect(matchGroundedResearchFactSlotEntry("衆議院と参議院の議席数は何人ですか")?.id).toBe("diet-seats-jp");
+  });
+
+  it("does not fire when only one source states the counts", () => {
+    const attempt = tryResearchDirectAnswer({
+      question: SEATS_QUERY,
+      sources: seatsSources().slice(0, 1),
+      language: "ja",
+      mode: "enforce",
+    });
+    expect(attempt.fired).toBe(false);
+    expect(attempt.entryId).toBe("diet-seats-jp");
+  });
+
+  it("does not fire when a source states a different count for one house", () => {
+    const sources = seatsSources();
+    sources[1] = makeSource({
+      title: "衆議院議員の定数について",
+      url: "https://www.shugiin.example.go.jp/seats",
+      domain: "shugiin.example.go.jp",
+      excerpt: "衆議院議員の定数は465人です。参議院議員の定数は242人です。",
+    });
+    const attempt = tryResearchDirectAnswer({ question: SEATS_QUERY, sources, language: "ja", mode: "enforce" });
+    expect(attempt.fired).toBe(false);
+  });
+
+  it("does not fire on breakdown-only excerpts (constituency / proportional counts carry no 定数 anchor)", () => {
+    const sources = [
+      makeSource({
+        title: "議席の内訳",
+        url: "https://example.jp/breakdown1",
+        domain: "example.jp",
+        excerpt: "衆議院の内訳は小選挙区289人、比例代表176人です。参議院は選挙区148人、比例代表100人です。",
+      }),
+      makeSource({
+        title: "議席配分まとめ",
+        url: "https://example2.jp/breakdown2",
+        domain: "example2.jp",
+        excerpt: "衆議院は小選挙区289人と比例代表176人で構成されます。参議院は選挙区148人、比例代表100人です。",
+      }),
+    ];
+    const attempt = tryResearchDirectAnswer({ question: SEATS_QUERY, sources, language: "ja", mode: "enforce" });
+    expect(attempt.fired).toBe(false);
+  });
+
+  it("does not match the entry for a historical question (the year exclusion)", () => {
+    const attempt = tryResearchDirectAnswer({
+      question: "2010年の国会の衆議院と参議院の議員定数はそれぞれ何人ですか？",
+      sources: seatsSources(),
+      language: "ja",
+      mode: "enforce",
+    });
+    expect(attempt.fired).toBe(false);
+    expect(attempt.entryId).toBeNull();
+  });
+});
+
 describe("evaluateGroundedResearchFactSlotStatedValues — the shared derivation", () => {
   it("derives the Q2 candidate from stated answers, with quotes and agreement", () => {
     const entry = matchGroundedResearchFactSlotEntry(PM_QUERY)!;

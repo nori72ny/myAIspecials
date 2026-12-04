@@ -225,6 +225,69 @@ describe("publication gate hold research retry (DR-P37, non-streaming router)", 
     });
   });
 
+  it("DR-P65 (§85): adopts the deterministic direct answer when the kept sources jointly state the seats", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    // The RM-7 production shape at the composition layer: the
+    // gate held the direct answer, the retry adopted four
+    // sources, and the delivered body was the enumeration floor
+    // because the retry never tried the deterministic layers the
+    // research branch itself uses. Two of the kept sources state
+    // both seat counts, so the fact-slot layer establishes the
+    // answer and the gate's multi-source backing lets it through.
+    const sources: OriginResearchSource[] = [
+      {
+        title: "国会 (日本) - Wikipedia",
+        url: "https://ja.m.wikipedia.org/wiki/%E5%9B%BD%E4%BC%9A_(%E6%97%A5%E6%9C%AC)",
+        excerpt: "国会は衆議院と参議院の両院で構成される。衆議院議員の定数は465人、参議院議員の定数は248人である。",
+        sourceType: "web-search",
+        domain: "ja.m.wikipedia.org",
+        rank: 1,
+        evidenceLevel: "page-verified",
+        retrievedAt: "2026-12-04T00:00:00.000Z",
+        freshness: "recent",
+      },
+      {
+        title: "衆議院議員の定数について",
+        url: "https://www.shugiin.go.jp/example/seats",
+        excerpt: "衆議院議員の定数は465人です。参議院議員の定数は248人です。",
+        sourceType: "web-search",
+        domain: "shugiin.go.jp",
+        rank: 2,
+        evidenceLevel: "page-verified",
+        retrievedAt: "2026-12-04T00:00:00.000Z",
+        freshness: "recent",
+      },
+      {
+        title: "衆議院トップページ",
+        url: "https://www.shugiin.go.jp/internet/index.nsf/html/index.htm",
+        excerpt: "各種手続 請願・陳情書・意見書の手続 本会議、委員会等の傍聴案内",
+        sourceType: "web-search",
+        domain: "shugiin.go.jp",
+        rank: 3,
+        evidenceLevel: "page-verified",
+        retrievedAt: "2026-12-04T00:00:00.000Z",
+        freshness: "recent",
+      },
+    ];
+    const research = researchReturning({ ok: true, sources });
+    const response = await request(createApp(executorWith(STALE_CAPACITY_ANSWER), research))
+      .post("/api/chat")
+      .send({ messages: [{ role: "user", content: STALE_CAPACITY_QUESTION }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.routing.publicationGateResearchRetry).toMatchObject({
+      attempted: true,
+      adopted: true,
+      sourceCount: 3,
+      outcome: "adopted",
+    });
+    // The delivered body states the confirmed seat counts; it is
+    // not the enumeration floor.
+    expect(response.body.content).toContain("465人");
+    expect(response.body.content).toContain("248人");
+    expect(response.body.content).not.toContain("要約した回答を作成できなかったため");
+  });
+
   it("does not retry in shadow mode (the gate never holds there)", async () => {
     vi.spyOn(console, "info").mockImplementation(() => {});
     const research = researchReturning({ ok: true, sources: LICENSE_SOURCES });
