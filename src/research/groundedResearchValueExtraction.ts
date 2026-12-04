@@ -649,6 +649,15 @@ function extractCountCandidates(
   // either way agrees across sources; the display form keeps the
   // surface the source itself used.
   const surfaceUnits: readonly string[] = unit === "議席" ? ["議席", "人"] : [unit];
+  // DR-P75 (register §93): the 人 surface is not seat-specific —
+  // attendance, current membership and faction counts all use
+  // it, and repeated across domains they could be voted as seat
+  // counts (PR #1689 review). A 人-form candidate for the seats
+  // type therefore requires a seat-specific assertion in the
+  // same sentence (定数 or 議席 — the anchors every legitimate
+  // 人-form seat statement carries); the 議席 surface is
+  // seat-specific by itself and needs nothing more.
+  const sentenceStatesSeats = unit !== "議席" || /定数|議席/.test(sentence);
   const out: RawCandidate[] = [];
   for (const num of findJpNumbers(sentence)) {
     let surfaceUnit: string | null = null;
@@ -662,6 +671,7 @@ function extractCountCandidates(
       }
     }
     if (surfaceUnit === null) continue;
+    if (surfaceUnit === "人" && unit === "議席" && !sentenceStatesSeats) continue;
     if (!asksChange) {
       // A count stated as a change (▲53万人 / 53万人減 / 53万人
       // （0.43％）減少) is a delta, not the level the question asks

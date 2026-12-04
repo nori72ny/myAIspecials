@@ -76,6 +76,27 @@ describe("classifyRecoveryAnswerType", () => {
   });
 });
 
+describe("count_seats extraction (DR-P65, §85 / DR-P75, §93)", () => {
+  const QUESTION = "衆議院議員と参議院議員の定数はそれぞれ何人ですか。";
+
+  it("requires a seat-specific assertion for the 人 surface", () => {
+    // PR #1689 review: the 人 surface was accepted with no
+    // seat anchor nearby, so attendance counts repeated across
+    // domains could be voted as seat counts. The 人-form seat
+    // statements stay supported — with 定数/議席 in the sentence.
+    const attendance = extractRecoveryValues([
+      { title: "本会議の様子", url: "https://a.example.jp/1", domain: "a.example.jp", excerpt: "参議院の本会議には240人の議員が出席した。衆議院の本会議には450人の議員が出席した。" },
+      { title: "国会中継", url: "https://b.example.jp/2", domain: "b.example.jp", excerpt: "参議院の本会議には240人の議員が出席した。衆議院の本会議には450人の議員が出席した。" },
+    ], QUESTION);
+    expect(attendance.map((value) => value.normalizedValue)).not.toContain("240");
+    expect(attendance.map((value) => value.normalizedValue)).not.toContain("450");
+    const stated = extractRecoveryValues([
+      { title: "定数", url: "https://c.example.jp/3", domain: "c.example.jp", excerpt: "衆議院議員の定数は465人、参議院議員の定数は248人である。" },
+    ], QUESTION);
+    expect(stated.map((value) => value.normalizedValue).sort()).toEqual(["248", "465"]);
+  });
+});
+
 describe("voteRecoveryValues boundaries", () => {
   it("does not confirm a value stated by a single domain", () => {
     const vote = voteRecoveryValues([

@@ -1055,6 +1055,25 @@ describe("searchTavilySources", () => {
     )).toBe(false);
   });
 
+  it("does not let a suffix inside a matched primary term complete the rescue bar twice (DR-P73, §93)", () => {
+    // PR #1689 review: the excerpt names 国民年金 once and
+    // nothing else of the query — the primary match (1) plus
+    // its own trailing 年金 counted as the suffix match (2),
+    // clearing the two-term bar on a single concept.
+    expect(searchCandidatePassesRescueRelevance(
+      "手続きの案内",
+      "国民年金について説明します。",
+      "国民年金の受給要件を教えてください",
+    )).toBe(false);
+    // A suffix occurrence OUTSIDE the primary still completes
+    // the bar (the head noun standing on its own).
+    expect(searchCandidatePassesRescueRelevance(
+      "手続きの案内",
+      "国民年金について説明します。年金の手続きは窓口で受け付けています。",
+      "国民年金の受給要件を教えてください",
+    )).toBe(true);
+  });
+
   it("keeps the index series page for the RM-6 question shape (DR-P64, §84)", async () => {
     // Production 76b731b0, RM-6 x10: the screen dropped all
     // 9-10 candidates — 過去最高値 fused the qualifier 過去 with

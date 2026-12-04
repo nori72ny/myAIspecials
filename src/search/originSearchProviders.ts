@@ -1174,8 +1174,21 @@ export function searchCandidatePassesRescueRelevance(
   // match only the suffix (國 does not fold to 国, so no primary
   // term appears) and stay rejected.
   if (matched === 0) return false;
-  const suffixMatched = searchTopicSuffixTerms(query)
-    .filter((term) => haystack.includes(term)).length;
+  // DR-P73 (register §93): the suffix evidence is counted
+  // OUTSIDE the primary matches. A primary term contains its
+  // own suffix （国民年金 contains 年金）, so counting the suffix
+  // over the raw haystack let a single primary match satisfy
+  // the two-term bar by itself (PR #1689 review). Mask every
+  // primary term's occurrences first; a suffix that also stands
+  // on its own (the pension page's 基礎年金) still counts.
+  const suffixTerms = searchTopicSuffixTerms(query);
+  if (suffixTerms.length === 0) return false;
+  let maskedHaystack = haystack;
+  for (const term of topicTerms) {
+    maskedHaystack = maskedHaystack.split(term).join("　".repeat(term.length));
+  }
+  const suffixMatched = suffixTerms
+    .filter((term) => maskedHaystack.includes(term)).length;
   return matched + suffixMatched >= Math.min(2, topicTerms.length);
 }
 

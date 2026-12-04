@@ -100,6 +100,17 @@ export interface GroundedResearchFactSlotFieldDefinition {
    * weighing (verbatim agreement and the shape check still apply).
    */
   statedAnswerPatterns?: readonly RegExp[];
+  /**
+   * Sentence-level vetoes for stated-answer extraction (DR-P72,
+   * register §93): a stated-answer match whose SENTENCE matches
+   * any of these is not a statement of the field's current fact
+   * (e.g. a period-bound historical seat count) and is skipped.
+   * The entry's `exclusions` inspect the question only; without
+   * this, two excerpts stating the same past value agree with
+   * each other and the pair is adopted as the current answer.
+   * Authored WITHOUT the global flag (used with .test()).
+   */
+  statedAnswerSentenceExclusions?: readonly RegExp[];
   /** Named stated-answer extractor (see the type above). */
   statedAnswerExtractor?: GroundedResearchFactSlotStatedAnswerExtractor;
   /**
@@ -451,6 +462,19 @@ const PRODUCT_PRICE_ENTRY: GroundedResearchFactSlotEntry = {
 // colon form) and capture the digits only, so 465人 and 465議席
 // compare equal; attendance, faction and election-result counts
 // never carry the 定数 anchor and stay out.
+/**
+ * DR-P72 (register §93): sentences that bind a seat count to a
+ * past period. The entry's question-side exclusions cannot see
+ * these; without the excerpt-side veto, two sources stating the
+ * same historical pair (e.g. 1994: 511 / 252) agree with each
+ * other and are adopted as the current counts.
+ */
+const DIET_SEATS_HISTORICAL_SENTENCE_EXCLUSIONS: readonly RegExp[] = [
+  /当時|かつて|以前|改正前|旧定数|変更前|見直し前|歴代/,
+  /(?:\d{4}年|(?:平成|昭和|令和)\d+年)には/,
+  /\d{4}\s*年[^。]{0,60}?(?:だった|であった)/,
+];
+
 const DIET_SEATS_ENTRY: GroundedResearchFactSlotEntry = {
   id: "diet-seats-jp",
   fields: [
@@ -468,6 +492,7 @@ const DIET_SEATS_ENTRY: GroundedResearchFactSlotEntry = {
         /定数[^。]{0,40}?衆議院(?:議員)?[^。]{0,12}?(\d[\d,]*)\s*(?:人|議席|名)/g,
         /衆議院[:：]\s*(\d[\d,]*)/g,
       ],
+      statedAnswerSentenceExclusions: DIET_SEATS_HISTORICAL_SENTENCE_EXCLUSIONS,
     },
     {
       id: "upper",
@@ -483,12 +508,18 @@ const DIET_SEATS_ENTRY: GroundedResearchFactSlotEntry = {
         /定数[^。]{0,40}?参議院(?:議員)?[^。]{0,12}?(\d[\d,]*)\s*(?:人|議席|名)/g,
         /参議院[:：]\s*(\d[\d,]*)/g,
       ],
+      statedAnswerSentenceExclusions: DIET_SEATS_HISTORICAL_SENTENCE_EXCLUSIONS,
     },
   ],
   patterns: [
     /衆議院/,
     /参議院/,
-    /定数|議席|何人|何名|何席/,
+    // DR-P76 (register §93): the question must name the seat
+    // count itself. 何人 alone also matches current-membership
+    // questions (「議員はそれぞれ何人いますか」), whose answer
+    // differs from the statutory counts whenever seats are
+    // vacant — the slot must not answer those with 定数.
+    /定数|議席/,
   ],
   exclusions: [
     // Historical or pre-revision counts.
@@ -604,10 +635,27 @@ export function extractGroundedResearchFactSlotStatedPatternValues(
   field: GroundedResearchFactSlotFieldDefinition,
 ): string[] {
   const values = new Set<string>();
+  const sentenceExclusions = field.statedAnswerSentenceExclusions ?? [];
   for (const pattern of field.statedAnswerPatterns ?? []) {
     for (const match of text.matchAll(pattern)) {
       const value = match[1]?.trim();
-      if (value !== undefined && value.length > 0) values.add(value);
+      if (value === undefined || value.length === 0) continue;
+      if (sentenceExclusions.length > 0 && match.index !== undefined) {
+        // The sentence carrying this match: from the previous
+        // sentence terminator to the next one. A period-bound
+        // statement (DR-P72) is vetoed here, on the excerpt side.
+        const start = Math.max(
+          text.lastIndexOf("。", match.index),
+          text.lastIndexOf("！", match.index),
+          text.lastIndexOf("？", match.index),
+          text.lastIndexOf("\n", match.index),
+        ) + 1;
+        const rest = text.slice(match.index);
+        const endOffset = rest.search(/[。！？\n]/);
+        const sentence = text.slice(start, endOffset < 0 ? text.length : match.index + endOffset);
+        if (sentenceExclusions.some((exclusion) => exclusion.test(sentence))) continue;
+      }
+      values.add(value);
     }
   }
   return [...values];
