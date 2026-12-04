@@ -98,6 +98,27 @@ export interface GroundedResearchRecordsRetryRouteDeps {
   fetchImpl?: OriginFetch;
   /** Evidence-freshness clock handed to the route-plan builders and executors. */
   nowMs?: number;
+  /**
+   * Absolute epoch ms by which the retry's route execution must
+   * finish (2026-12-05, §94): the research deadline the caller
+   * manages — the chat router passes grounded start + 35s, the
+   * research router passes handler start + its 50s retry gate.
+   * The window is evaluated at EXECUTION time, not at executor
+   * creation: the retry runs after the initial synthesis, so the
+   * remaining time then is what matters. Unset means no deadline
+   * is known and the retry runs exactly as before (unbounded
+   * except for the route executors' own caps).
+   */
+  deadlineAtMs?: number;
+  /**
+   * Clock the deadline window is measured against. The deadline
+   * is an absolute timestamp in the CALLER's clock domain (the
+   * routers' grounded/catalog clock, which tests may fake), so
+   * the window must read the same clock — comparing a faked
+   * deadline against real Date.now() would see an already-past
+   * deadline and skip every retry. Defaults to real time.
+   */
+  now?: () => number;
   cloudflareCatalog?: readonly OriginCloudflareFreeModelEvidence[];
   groqCatalog?: readonly OriginGroqFreeModelEvidence[];
   /** Test seams, mirroring OriginProviderFailoverOptions. */
@@ -123,7 +144,19 @@ export type GroundedResearchRecordsRetrySkipDetail =
   | "cloudflare-not-credentialed"
   | "groq-not-configured"
   | `cloudflare-plan-failed:${OriginExecutionPlanFailureCode}`
-  | `groq-plan-failed:${OriginExecutionPlanFailureCode}`;
+  | `groq-plan-failed:${OriginExecutionPlanFailureCode}`
+  /**
+   * 2026-12-05, §94: the deadline window was already exhausted
+   * when the retry would have executed — no time is left for
+   * another route inside the research deadline.
+   */
+  | "time-budget"
+  /**
+   * 2026-12-05, §94: the first result itself took the whole
+   * route timeout (52s) to arrive, so the research deadline is
+   * already blown and another route cannot fit either.
+   */
+  | "first-result-too-slow";
 
 /**
  * The detailed no-next-route outcome: instead of a bare null, the
@@ -141,6 +174,119 @@ type GroundedResearchRecordsRetryDerivation =
   | { kind: "skipped"; skipDetail: GroundedResearchRecordsRetrySkipDetail };
 
 /**
+ * Window for one records-retry route execution (2026-12-05, §94
+ * DR-P77/P2): the 2026-12-05 ×10 re-measurement showed a retry
+ * stage Cloudflare attempt running to the 52s route timeout with
+ * no total-budget window at all — the route executors keep their
+ * own caps, and the records helper's time gate only decides
+ * WHETHER the retry fires, never how long it may run — so a
+ * retry could consume 52s against a 35s research deadline. The
+ * window is derived from the caller's deadline the same way the
+ * router derives its synthesis window: the retry cap first, then
+ * remaining − reserve. The cap mirrors
+ * ORIGIN_RESEARCH_RETRY_BUDGET_MS (8s) and the reserve mirrors
+ * ORIGIN_RESEARCH_RESERVE_MS (5s); both live in the chat router
+ * and are repeated here because this module must not import the
+ * router (circular). Null when no deadline was passed: the retry
+ * runs exactly as before.
+ */
+const GROUNDED_RESEARCH_RECORDS_RETRY_WINDOW_CAP_MS = 8_000;
+const GROUNDED_RESEARCH_RECORDS_RETRY_WINDOW_RESERVE_MS = 5_000;
+
+function retryRouteWindowMs(deps: GroundedResearchRecordsRetryRouteDeps): number | null {
+  if (deps.deadlineAtMs === undefined) return null;
+  const nowMs = deps.now?.() ?? Date.now();
+  return Math.min(
+    GROUNDED_RESEARCH_RECORDS_RETRY_WINDOW_CAP_MS,
+    deps.deadlineAtMs - nowMs - GROUNDED_RESEARCH_RECORDS_RETRY_WINDOW_RESERVE_MS,
+  );
+}
+
+function retryRouteTimeoutError(transportRequestCount: number): OriginProviderError {
+  return new OriginProviderError("PROVIDER_TIMEOUT", "無料AIがタイムアウトしました。", 504, true, undefined, {
+    transportFailure: "timeout",
+    transportRequestCount,
+  });
+}
+
+/**
+ * The dispatcher's bounded-fetch shape, mirrored locally (see
+ * createAttemptBoundedFetch in originProviderFailover.ts): every
+ * call is counted and carries the attempt's abort signal merged
+ * with any signal the executor set itself, so the window cut also
+ * stops the underlying request instead of leaving it to run to
+ * the route executor's own 52s cap in the background.
+ */
+function mergeRetryAbortSignals(a: AbortSignal, b: AbortSignal): AbortSignal {
+  if (a.aborted) return a;
+  if (b.aborted) return b;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  a.addEventListener("abort", onAbort, { once: true });
+  b.addEventListener("abort", onAbort, { once: true });
+  return controller.signal;
+}
+
+function createRetryBoundedFetch(
+  fetchImpl: OriginFetch,
+  routeController: AbortController,
+  transport: { count: number },
+): OriginFetch {
+  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (routeController.signal.aborted) {
+      return Promise.reject(routeController.signal.reason ?? new Error("AbortError"));
+    }
+    transport.count += 1;
+    const signal = init?.signal
+      ? mergeRetryAbortSignals(init.signal, routeController.signal)
+      : routeController.signal;
+    return fetchImpl(input, { ...init, signal });
+  };
+}
+
+/**
+ * Runs one retry-route execution inside its deadline window (or
+ * unbounded when no deadline was passed). The shape mirrors the
+ * dispatcher's bounded runners: the executor is raced against
+ * the window, and a window win aborts the attempt's fetches and
+ * surfaces as a PROVIDER_TIMEOUT availability error, which the
+ * callers contain in their retry layer exactly like any other
+ * execution failure. The abandoned promise's late settlement is
+ * always handled, never unhandled.
+ */
+async function runRetryRouteWithinWindow<T>(
+  windowMs: number | null,
+  fetchImpl: OriginFetch,
+  run: (fetch: OriginFetch) => Promise<T>,
+): Promise<T> {
+  if (windowMs === null) return run(fetchImpl);
+  const routeController = new AbortController();
+  const transport = { count: 0 };
+  const boundedFetch = createRetryBoundedFetch(fetchImpl, routeController, transport);
+  const routePromise = run(boundedFetch);
+  routePromise.catch(() => undefined);
+  const settled: Promise<
+    | { kind: "result"; result: T }
+    | { kind: "error"; error: unknown }
+  > = routePromise.then(
+    (result) => ({ kind: "result" as const, result }),
+    (error) => ({ kind: "error" as const, error }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<"budget">((resolve) => {
+    timer = setTimeout(() => resolve("budget"), Math.max(1, windowMs));
+  });
+  const winner = await Promise.race([settled, budget]);
+  if (winner === "budget") {
+    routeController.abort();
+    throw retryRouteTimeoutError(transport.count);
+  }
+  if (timer) clearTimeout(timer);
+  if (winner.kind === "error") throw winner.error;
+  return winner.result;
+}
+
+/**
  * Execute the same request directly on one failover route (2 =
  * Cloudflare, 3 = Groq): derive that route's plan from the request's
  * plan and run the route's own executor, mirroring the dispatcher's
@@ -151,12 +297,23 @@ type GroundedResearchRecordsRetryDerivation =
  * route past the serving route) and by the synthesis provider-
  * failure retry (which picks the first route the failed dispatch
  * did not already execute).
+ *
+ * 2026-12-05, §94: the execution runs inside the deadline window
+ * (above) when the caller passed one. When the window is already
+ * exhausted the retry does not execute at all and returns the
+ * "time-budget" skip instead of spending an execution the deadline
+ * cannot contain.
  */
 async function executeGroundedResearchRetryRoute(
   deps: GroundedResearchRecordsRetryRouteDeps,
   request: OriginProviderExecutionRequest,
   route: 2 | 3,
 ): Promise<GroundedResearchRecordsRetryDerivation> {
+  const windowMs = retryRouteWindowMs(deps);
+  if (windowMs !== null && windowMs <= 0) {
+    return { kind: "skipped", skipDetail: "time-budget" };
+  }
+  const fetchImpl = deps.fetchImpl ?? fetch;
   if (route === 2) {
     if (!isOriginCloudflareFailoverEnabled(deps.env)) {
       return { kind: "skipped", skipDetail: "cloudflare-not-enabled" };
@@ -170,12 +327,12 @@ async function executeGroundedResearchRetryRoute(
     );
     if (planResult.ok === false) return { kind: "skipped", skipDetail: `cloudflare-plan-failed:${planResult.code}` };
     const execute = deps.cloudflareExecute ?? executeOriginCloudflareProvider;
-    const result = await execute(
+    const result = await runRetryRouteWithinWindow(windowMs, fetchImpl, (boundedFetch) => execute(
       { plan: planResult.plan, messages: request.messages, systemInstruction: request.systemInstruction, synthesisSourceCount: request.synthesisSourceCount },
       deps.env,
-      deps.fetchImpl ?? fetch,
+      boundedFetch,
       { catalog: deps.cloudflareCatalog, nowMs: deps.nowMs },
-    );
+    ));
     return { kind: "executed", result };
   }
   if (!isOriginGroqRouteConfigured(deps.env)) {
@@ -187,7 +344,7 @@ async function executeGroundedResearchRetryRoute(
   );
   if (planResult.ok === false) return { kind: "skipped", skipDetail: `groq-plan-failed:${planResult.code}` };
   const execute = deps.groqExecute ?? executeOriginGroqProvider;
-  const result = await execute(
+  const result = await runRetryRouteWithinWindow(windowMs, fetchImpl, (boundedFetch) => execute(
     {
       plan: planResult.plan,
       messages: request.messages,
@@ -196,9 +353,9 @@ async function executeGroundedResearchRetryRoute(
       synthesisSourceCount: request.synthesisSourceCount,
     },
     deps.env,
-    deps.fetchImpl ?? fetch,
+    boundedFetch,
     { catalog: deps.groqCatalog, nowMs: deps.nowMs },
-  );
+  ));
   return { kind: "executed", result };
 }
 
@@ -217,6 +374,24 @@ async function deriveGroundedResearchRecordsRetryExecution(
   const route = identifyGroundedResearchServingRoute(firstResult);
   if (route === null) return { kind: "skipped", skipDetail: "route-unidentifiable" };
   if (route === 3) return { kind: "skipped", skipDetail: "final-route" };
+  // 2026-12-05, §94: a first result whose serving attempt itself
+  // took the whole route timeout (52s) to arrive is not retried.
+  // The research deadline (35s) is already blown by such a wait —
+  // the RM-2 ×10 runs showed a slow invalid response only burning
+  // another 52s on the retry — so no other route can fit either.
+  // The serving attempt is the last succeeded attempt in the
+  // composite record; a bare result without attempts carries no
+  // duration, so the guard cannot apply and the retry proceeds
+  // exactly as before.
+  const attempts = firstResult.attempts ?? [];
+  for (let index = attempts.length - 1; index >= 0; index -= 1) {
+    const attempt = attempts[index];
+    if (attempt.outcome !== "succeeded") continue;
+    if (attempt.durationMs !== undefined && attempt.durationMs >= ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS) {
+      return { kind: "skipped", skipDetail: "first-result-too-slow" };
+    }
+    break;
+  }
   return executeGroundedResearchRetryRoute(deps, request, route === 1 ? 2 : 3);
 }
 
