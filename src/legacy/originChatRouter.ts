@@ -71,6 +71,7 @@ import {
   type OriginEntityResolution,
 } from "../search/originEntityGate.js";
 import { buildGroundedResearchPartialAnswer, buildGroundedResearchReport } from "../research/groundedResearchV11.js";
+import { tryGroundedResearchReconstruction } from "../research/groundedResearchReconstruction.js";
 import { tryDeterministicCalculationFallback } from "../research/groundedDeterministicCalculation.js";
 import {
   buildGroundedResearchAbstainAnswer,
@@ -94,7 +95,6 @@ import { verifyOriginAnswerNames } from "../research/originFactNameVerification.
 import { arbitrateOriginLedgerForAnswer } from "../research/originFactLedgerArbitration.js";
 import type { OriginSearchQuestionType } from "../search/originSearchClassifier.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
-import { tryGroundedResearchReconstruction } from "../research/groundedResearchReconstruction.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
   analyzeRefusalLikeOutput,
@@ -378,6 +378,11 @@ export interface OriginGateHoldResearchRetryRecord {
  * adopted text is the research route's grounded answer (the same
  * floor the research branch itself delivers when its synthesis
  * stage does not adopt), with its sources cited in the body.
+ * DR-P65 (§85) adds one candidate ahead of the floor: when the
+ * deterministic value vote establishes a confirmed scalar from
+ * the same kept sources, its text is gated and adopted first —
+ * the composition the research branch's own T3 landing tries,
+ * which the retry previously skipped entirely.
  */
 export async function attemptOriginGateHoldResearchRetry(input: {
   requestId: string;
@@ -407,6 +412,51 @@ export async function attemptOriginGateHoldResearchRetry(input: {
     researchResult = retrievalOutcome.result;
   }
   const grounded = groundedResearchAnswer(input.query, researchResult);
+  // DR-P65 (register §85): the retry's composition was the
+  // extractive floor alone — it never attempted the deterministic
+  // reconstruction the research branch itself tries at its T3
+  // landing, so a question whose kept sources jointly state a
+  // confirmed scalar still landed on the "could not summarize"
+  // enumeration (production 76b731b0, RM-7 x10: four sources
+  // adopted, 465 / 248 never presented, 10/10). When the value
+  // vote establishes an answer from the same kept sources, that
+  // text is the retry's candidate and goes through the same gate
+  // below; the sentence-packet form is not adopted here — the
+  // retry's contract is a verified answer replacing a hold, and
+  // a quote packet is a reading list, which stays the research
+  // branch's own landing. When the vote does not establish, or
+  // the gate holds the vote text, the floor flow below is
+  // unchanged.
+  const reconstruction = grounded.sourceCount > 0
+    ? tryGroundedResearchReconstruction({
+        question: input.query,
+        sources: grounded.sources,
+        language: input.language,
+      })
+    : null;
+  const voteText = reconstruction?.established && reconstruction.via === "value-vote"
+    ? reconstruction.text ?? null
+    : null;
+  // DR-P65 (register §85), second candidate: the deterministic
+  // fact-slot layer (P3-1), computed here in enforce form over
+  // the same kept sources. Pair facts (the Diet seats of RM-7)
+  // are exactly its shape — per-field stated agreement across
+  // sources — and the retry previously never consulted it, so a
+  // pair the sources jointly state could not be delivered even
+  // when it was retrieved. The layer's own gate judgement is not
+  // reused: the candidate goes through the retry's gate below,
+  // with the §70(b) source backing, exactly like the vote text.
+  const directAttempt = grounded.sourceCount > 0
+    ? tryResearchDirectAnswer({
+        question: input.query,
+        sources: grounded.sources,
+        language: input.language,
+        mode: "enforce",
+        env: input.env,
+        requestId: input.requestId,
+      })
+    : null;
+  const directText = directAttempt?.fired ? directAttempt.text ?? null : null;
   if (grounded.sourceCount === 0) {
     // §49 condition 4: the no-sources split is read off the
     // grounding's own candidate tally — candidates existed but were
@@ -428,9 +478,9 @@ export async function attemptOriginGateHoldResearchRetry(input: {
     logger("[origin-chat] publication gate research retry", { requestId: input.requestId, ...record });
     return { record, limitations: [] };
   }
-  const gate = applyOriginPublicationGate({
+  const gateFor = (answerText: string) => applyOriginPublicationGate({
     requestId: input.requestId,
-    answerText: grounded.content,
+    answerText,
     query: input.query,
     language: input.language,
     env: input.env,
@@ -441,7 +491,30 @@ export async function attemptOriginGateHoldResearchRetry(input: {
     // source's excerpt is backed, not fabricated. The ordinary
     // (model-written) path passes no source texts and is unchanged.
     lawNameSourceTexts: grounded.sources.map((source) => source.excerpt),
+    // DR-P65 (register §85): the same backing for statutory-
+    // capacity spans, strengthened to the multi-source standard:
+    // a capacity span counts as backed only when at least two
+    // distinct retained excerpts state the same body-and-number
+    // pairing, so a single stale source cannot publish its
+    // figure by being quoted. The ordinary path passes no
+    // source texts and is unchanged.
+    capacitySourceTexts: grounded.sources.map((source) => source.excerpt),
   });
+  // DR-P65: the deterministic candidates are gated first, in
+  // order; the first one the gate passes is adopted. When every
+  // candidate is held (or none established), the floor text is
+  // gated and judged exactly as before, so the record's firing
+  // kinds always describe the last text judged.
+  let gate: ReturnType<typeof applyOriginPublicationGate> | null = null;
+  for (const candidateText of [voteText, directText]) {
+    if (candidateText === null) continue;
+    const candidateGate = gateFor(candidateText);
+    if (!candidateGate.held) {
+      gate = candidateGate;
+      break;
+    }
+  }
+  if (gate === null) gate = gateFor(grounded.content);
   if (gate.held) {
     const unverifiedLawCandidates = gate.summary?.lawCheck.unverifiedCandidates ?? [];
     const record: OriginGateHoldResearchRetryRecord = {

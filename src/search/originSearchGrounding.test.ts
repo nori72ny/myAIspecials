@@ -479,9 +479,12 @@ describe("executeOriginSearchGrounding", () => {
   it("records each candidate's stage passage by id (§76, measure B)", async () => {
     // Measure B: the stage counts say how many fell where; the
     // per-candidate records say WHICH candidate fell where. The
-    // RM-6 shape exercises four fates at once: a kept-and-selected
-    // article, and a screen-dropped page that is rescue-adopted,
-    // freshness-dropped and finally recovered.
+    // RM-6 shape exercises the fates at once: a screen-passed
+    // page that is freshness-dropped and recovered, and a
+    // screen-dropped page that is rescue-adopted by the §71
+    // recovery pool and selected without a freshness decision
+    // (the DR-P64 route distribution; originally both pages
+    // travelled the rescue → gate → recovery path together).
     const { fetchImpl } = routedFetch(tavilyRoute([
       {
         title: "日経平均株価 終値は4万1234円 時事通信",
@@ -504,18 +507,32 @@ describe("executeOriginSearchGrounding", () => {
     const records = outcome.stageObservation?.candidateRecords ?? [];
     expect(outcome.stageObservation?.candidateRecordsTotal).toBeGreaterThanOrEqual(2);
     const jiji = records.find((record) => record.domain === "jiji.com");
+    // DR-P64 (§84) route change: the companion history page now
+    // passes the screen directly (see below), so the pool is
+    // not empty and this page is not adopted before the gate;
+    // the §71 recovery pool's rescue side re-admits it into
+    // kept instead. That route never passes the freshness
+    // gate, so no freshness decision exists for it — the
+    // record says exactly that (freshness null, not recovered),
+    // while its rescue adoption and selection are recorded.
     expect(jiji).toEqual(expect.objectContaining({
       screen: "dropped",
       rescue: "adopted",
-      freshness: "dropped-stale",
-      freshnessRecovered: true,
+      freshness: null,
+      freshnessRecovered: false,
       selection: "selected",
     }));
     expect(jiji?.candidateId).toMatch(/^cand-[0-9a-f]{8}$/);
     const history = records.find((record) => record.domain === "nikkei.com");
+    // DR-P64 (§84) route change: this page used to arrive via
+    // the rescue because the fused term 過去最高値 matched
+    // nothing it states; with 過去 stripped as a qualifier, its
+    // own 最高値 statement passes the screen directly, so its
+    // record shows the direct route. The jiji record above
+    // still exercises the dropped → rescued → recovered path.
     expect(history).toEqual(expect.objectContaining({
-      screen: "dropped",
-      rescue: "adopted",
+      screen: "passed",
+      rescue: "not-applicable",
       freshnessRecovered: true,
       selection: "selected",
     }));

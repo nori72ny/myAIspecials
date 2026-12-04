@@ -576,3 +576,52 @@ describe("classifyRecoveryStatementMeaning (fact-ledger L1)", () => {
     expect(classifyRecoveryStatementMeaning("実質GDPは前期比▲0.0%、年率▲0.1%となった")).toBe("unknown");
   });
 });
+
+describe("period-label dates (§86)", () => {
+  it("a fiscal-period label does not become a value's stated date (§86)", () => {
+    const candidates = extractRecoveryValues(
+      [
+        {
+          title: "トヨタ決算",
+          url: "https://example.com/x",
+          domain: "example.com",
+          excerpt: "トヨタ自動車の2026年3月期の連結売上高は50兆6,849億円となった。",
+        },
+      ],
+      "トヨタ自動車の連結売上高はいくらですか？",
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.statedDate === undefined)).toBe(true);
+  });
+
+  it("a real stated date in the same sentence still binds (§86 control)", () => {
+    const candidates = extractRecoveryValues(
+      [
+        {
+          title: "トヨタ決算",
+          url: "https://example.com/x",
+          domain: "example.com",
+          excerpt: "2026年5月8日に発表された2026年3月期の連結売上高は50兆6,849億円となった。",
+        },
+      ],
+      "トヨタ自動車の連結売上高はいくらですか？",
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.some((c) => c.statedDate === "2026-05-08")).toBe(true);
+  });
+
+  it("RM-1 representability (§86): a revised forecast never classifies as published; an actual does", () => {
+    // The production RM-1 confusion (forecast revision stated
+    // inside an actuals frame) is only preventable if the
+    // ledger's status keeps the two apart. These pin that the
+    // distinction exists at extraction: the revision of a
+    // forecast is forecast/revised, never published.
+    expect(
+      classifyRecoveryStatementStatus("営業利益は従来予想の3兆4,000億円から3兆9,000億円へ上方修正された"),
+    ).toBe("forecast");
+    expect(classifyRecoveryStatementStatus("営業利益3.9兆円へ上方修正")).toBe("revised");
+    expect(
+      classifyRecoveryStatementStatus("2026年3月期の連結営業利益は3兆7,662億円となった"),
+    ).toBe("published");
+  });
+});

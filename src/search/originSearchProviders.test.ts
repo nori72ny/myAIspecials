@@ -21,6 +21,7 @@ import {
   OriginSearchProviderError,
   parseGdeltSeenDate,
   parseStooqQuotesCsv,
+  searchCandidatePassesRescueRelevance,
   searchGdeltHeadlines,
   searchTavilySources,
   searchWikipediaSources,
@@ -974,6 +975,125 @@ describe("classifyOriginDomainTier", () => {
 });
 
 describe("searchTavilySources", () => {
+  it("keeps the pension service's own page for the RM-3 question shape (DR-P64, §84)", async () => {
+    // Production 76b731b0, RM-3 x10: the screen dropped all 13
+    // candidates, including nenkin.go.jp's own page, and the
+    // rescue bar dropped it too, so the run abstained 10/10 with
+    // the on-topic official page in hand. Two fusions caused it:
+    // 原則何歳 (the qualifier 原則 fused with 何歳, so natural
+    // text stating 何歳 matched nothing) and the head noun 年金
+    // never standing as a term (the official page is titled
+    // 老齢基礎年金…, which contains 年金 but not 国民年金).
+    // The fix keeps the screen strict — the official page still
+    // screens out at this layer, because its title carries no
+    // primary term — and repairs the two fusions where they
+    // belong: 原則 joins the generic prefixes (so 何歳 is a
+    // primary term and the freee page now passes the screen on
+    // its own terms), and the rescue bar's text match may be
+    // completed by the head-noun suffix once a primary term has
+    // matched (so the official page, whose text names 国民年金
+    // and whose title carries 年金, is rescuable).
+    const { fetchImpl } = routedFetch([
+      {
+        match: "api.tavily.com/search",
+        respond: () => ({
+          results: [
+            {
+              title: "老齢基礎年金の受給要件・支給開始時期・年金額｜日本年金機構",
+              url: "https://www.nenkin.go.jp/service/jukyu/rourei/example.html",
+              content: "老齢基礎年金は、国民年金の被保険者期間が10年以上ある方が、原則として65歳から受け取ることができます。受給開始時期は60歳から75歳まで選べます。",
+              score: 0.9,
+            },
+            {
+              title: "国民年金の支払いはいつまで？厚生年金の支払い期間についても解説",
+              url: "https://freee.co.jp/kb/example",
+              content: "国民年金の保険料の支払いは60歳までです。受給は原則65歳からで、何歳から受け取るかで受給額が変わります。",
+              score: 0.8,
+            },
+            {
+              title: "国民民主党 (日本 2020)",
+              url: "https://example.com/party",
+              content: "国民民主党は日本の政党である。代表は玉木雄一郎。",
+              score: 0.7,
+            },
+          ],
+        }),
+      },
+    ]);
+    const question = "国民年金は原則何歳から受け取れ 早めたり遅らせたりはでき";
+    const outcome = await searchTavilySources(question, {
+      fetchImpl,
+      apiKey: "tvly-test-key",
+      topic: "general",
+      timeRange: "year",
+    });
+    expect(outcome.sources.map((source) => source.domain)).toEqual(["freee.co.jp"]);
+    expect(outcome.screenedOutCount).toBe(2);
+    // The rescue bar is where the official page is recovered:
+    // its text matches the primary 国民年金 and the suffix 年金
+    // completes the two-term match.
+    expect(searchCandidatePassesRescueRelevance(
+      "老齢基礎年金の受給要件・支給開始時期・年金額｜日本年金機構",
+      "老齢基礎年金は、国民年金の被保険者期間が10年以上ある方が、原則として65歳から受け取ることができます。受給開始時期は60歳から75歳まで選べます。",
+      question,
+    )).toBe(true);
+    // The party page matches no primary term and no suffix: the
+    // bar still rejects it.
+    expect(searchCandidatePassesRescueRelevance(
+      "国民民主党 (日本 2020)",
+      "国民民主党は日本の政党である。代表は玉木雄一郎。",
+      question,
+    )).toBe(false);
+    // The §73(b) production shape stays rejected: the
+    // traditional-Chinese pages share the suffix 年金 but no
+    // primary term (國 does not fold to 国), and a suffix may
+    // never start a match.
+    expect(searchCandidatePassesRescueRelevance(
+      "國民年金的領取年齡與制度說明",
+      "台灣的國民年金制度說明，包括領取年齡、保險費率與給付項目等完整資訊。",
+      question,
+    )).toBe(false);
+  });
+
+  it("keeps the index series page for the RM-6 question shape (DR-P64, §84)", async () => {
+    // Production 76b731b0, RM-6 x10: the screen dropped all
+    // 9-10 candidates — 過去最高値 fused the qualifier 過去 with
+    // 最高値, so pages stating 最高値 matched nothing. With 過去
+    // stripped as the qualifier it is, the series page passes on
+    // the primary terms alone (title hit 日経平均株価, text
+    // match 最高値); the single-stock page names neither primary
+    // term in its title and still drops.
+    const { fetchImpl } = routedFetch([
+      {
+        match: "api.tavily.com/search",
+        respond: () => ({
+          results: [
+            {
+              title: "日経平均株価：時系列・推移 - Yahoo!ファイナンス",
+              url: "https://finance.yahoo.co.jp/quote/%5EN225/history",
+              content: "日経平均株価の時系列データ。最高値は2026年に記録した水準で、株価の推移を確認できます。",
+              score: 0.9,
+            },
+            {
+              title: "【住友商事】[8053] 過去10年間の株価推移 | 日経電子版",
+              url: "https://www.nikkei.com/markets/kaigai/example",
+              content: "住友商事の株価推移を掲載。年初来の値動きと出来高の推移です。",
+              score: 0.8,
+            },
+          ],
+        }),
+      },
+    ]);
+    const outcome = await searchTavilySources("日経平均株価の過去最高値はいくら", {
+      fetchImpl,
+      apiKey: "tvly-test-key",
+      topic: "news",
+      timeRange: "month",
+    });
+    expect(outcome.sources.map((source) => source.domain)).toEqual(["finance.yahoo.co.jp"]);
+    expect(outcome.screenedOutCount).toBe(1);
+  });
+
   it("sends a basic search with topic/time_range and the key only in the Authorization header", async () => {
     const { fetchImpl, calls } = routedFetch([
       {

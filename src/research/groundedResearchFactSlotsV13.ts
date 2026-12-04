@@ -48,7 +48,8 @@ export type GroundedResearchFactSlotFieldShape =
   | "yen-amount"
   | "salt-target"
   | "vaccine-name"
-  | "start-timing";
+  | "start-timing"
+  | "seat-count";
 
 /**
  * Named stated-answer extractors whose implementation needs the
@@ -440,6 +441,78 @@ const PRODUCT_PRICE_ENTRY: GroundedResearchFactSlotEntry = {
   },
 };
 
+// (g) Diet seats (DR-P65, register §85). A pair fact like the
+// NISA limits: the two houses' seat counts are only adoptable
+// together. Production RM-7 (76b731b0, x10) never presented
+// either count: the question sits on the direct path, the gate
+// retry adopted portal pages, and no registered slot could state
+// the pair the value-stating sources confirm. The stated-answer
+// patterns anchor on 定数 within the sentence (or the infobox
+// colon form) and capture the digits only, so 465人 and 465議席
+// compare equal; attendance, faction and election-result counts
+// never carry the 定数 anchor and stay out.
+const DIET_SEATS_ENTRY: GroundedResearchFactSlotEntry = {
+  id: "diet-seats-jp",
+  fields: [
+    {
+      id: "lower",
+      label: { ja: "衆議院議員定数", en: "House of Representatives seats" },
+      shapeDescription: {
+        ja: "衆議院議員の定数の数字のみ（例: 465）",
+        en: "the number of House of Representatives seats only (e.g. 465)",
+      },
+      shape: "seat-count",
+      quotePattern: /衆議院/,
+      statedAnswerPatterns: [
+        /衆議院(?:議員)?の?定数(?:は|が|：|:)?\s*(\d[\d,]*)\s*(?:人|議席|名)/g,
+        /定数[^。]{0,40}?衆議院(?:議員)?[^。]{0,12}?(\d[\d,]*)\s*(?:人|議席|名)/g,
+        /衆議院[:：]\s*(\d[\d,]*)/g,
+      ],
+    },
+    {
+      id: "upper",
+      label: { ja: "参議院議員定数", en: "House of Councillors seats" },
+      shapeDescription: {
+        ja: "参議院議員の定数の数字のみ（例: 248）",
+        en: "the number of House of Councillors seats only (e.g. 248)",
+      },
+      shape: "seat-count",
+      quotePattern: /参議院/,
+      statedAnswerPatterns: [
+        /参議院(?:議員)?の?定数(?:は|が|：|:)?\s*(\d[\d,]*)\s*(?:人|議席|名)/g,
+        /定数[^。]{0,40}?参議院(?:議員)?[^。]{0,12}?(\d[\d,]*)\s*(?:人|議席|名)/g,
+        /参議院[:：]\s*(\d[\d,]*)/g,
+      ],
+    },
+  ],
+  patterns: [
+    /衆議院/,
+    /参議院/,
+    /定数|議席|何人|何名|何席/,
+  ],
+  exclusions: [
+    // Historical or pre-revision counts.
+    /改正前|旧定数|以前の定数|当時|かつて|歴代|\d{4}\s*年|変更前|見直し前/,
+    // Current membership, vacancies, factions, attendance,
+    // election results — counts of people, not the seat counts.
+    /欠員|現員|在籍|会派|院内勢力|出席|当選|得票|獲得議席|選挙結果/,
+    // The breakdown (constituency / proportional seats) is a
+    // different fact pair.
+    /内訳|選挙区|比例代表|小選挙区/,
+    // Another country's legislature.
+    /アメリカ|米国|イギリス|英国|フランス|ドイツ|韓国|中国|上院|下院/,
+  ],
+  roleLabel: { ja: "", en: "" },
+  templates: {
+    ja: "{date}時点で、衆議院議員の定数は{lower}人、参議院議員の定数は{upper}人です。",
+    en: "As of {date}, the House of Representatives has {lower} seats and the House of Councillors has {upper} seats.",
+  },
+  factDescription: {
+    ja: "衆議院議員の定数と参議院議員の定数",
+    en: "the number of seats in the House of Representatives and the House of Councillors",
+  },
+};
+
 /** The registered slot type entries, in match order (§9.1). */
 export const GROUNDED_RESEARCH_FACT_SLOT_ENTRIES: readonly GroundedResearchFactSlotEntry[] = [
   INCUMBENT_PRIME_MINISTER_ENTRY,
@@ -448,6 +521,7 @@ export const GROUNDED_RESEARCH_FACT_SLOT_ENTRIES: readonly GroundedResearchFactS
   SALT_INTAKE_TARGET_ENTRY,
   VACCINATION_START_ENTRY,
   PRODUCT_PRICE_ENTRY,
+  DIET_SEATS_ENTRY,
 ];
 
 /**
@@ -508,6 +582,12 @@ export function checkGroundedResearchFactSlotFieldShape(
     case "start-timing":
       return normalized.length <= 30
         && /(?:生後\s*)?\d+\s*(?:か月|ヶ月|カ月|ヵ月|歳|週|日)|出生時|出生直後|生後すぐ/.test(normalized);
+    case "seat-count":
+      // The stated-answer patterns capture the digits only (the
+      // unit — 人 / 議席 / 名 — is part of the pattern, so the
+      // same count stated either way compares equal; the
+      // template renders the unit).
+      return /^\d[\d,]*$/.test(normalized);
   }
 }
 

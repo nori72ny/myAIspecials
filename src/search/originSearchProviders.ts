@@ -1045,6 +1045,15 @@ const TOPIC_GENERIC_LATIN_TERMS: ReadonlySet<string> = new Set([
 const TOPIC_GENERIC_JAPANESE_TERMS: ReadonlySet<string> = new Set([
   "公式", "ヘルプ", "サポート", "出典", "情報", "公開情報", "最新", "現在", "説明", "方法", "確認",
   "調査", "要約", "短く", "簡単", "詳しく", "最新情報", "複数", "ソース", "複数ソース",
+  // DR-P64 (register §84): phrasing qualifiers that fuse with the
+  // content word that follows them in a question's run, the same
+  // failure family as 公式標高 (DR-P30). 原則何歳 ("in principle,
+  // from what age") and 過去最高値 ("all-time high") name the
+  // content words 何歳 / 最高値; fused, they matched nothing in
+  // natural titles and the screen annihilated both pools
+  // (production 76b731b0, RM-3 / RM-6 x10: every candidate
+  // dropped, 10/10 abstentions).
+  "原則", "過去",
 ]);
 
 /**
@@ -1080,11 +1089,43 @@ function searchTopicTerms(query: string): string[] {
     const value = match[0].replace(/^www\./, "");
     if (!TOPIC_GENERIC_LATIN_TERMS.has(value) && !terms.includes(value)) terms.push(value);
   }
+  const japaneseTerms: string[] = [];
   for (const match of normalized.matchAll(/[ァ-ヶー一-龠]{2,}/g)) {
     const value = stripGenericJapanesePrefix(match[0]);
-    if (value !== null && !terms.includes(value)) terms.push(value);
+    if (value !== null && !japaneseTerms.includes(value)) japaneseTerms.push(value);
   }
+  terms.push(...japaneseTerms);
   return terms.slice(0, 18);
+}
+
+/**
+ * DR-P64 (register §84): head-noun suffix terms, computed for
+ * the rescue relevance bar ONLY. A Japanese compound names its
+ * topic by its head noun, which sits at the END (国民年金 →
+ * 年金, 日経平均株価 → 株価), and the pension service's own
+ * page is titled 老齢基礎年金の受給要件… — it contains 年金 but
+ * not 国民年金, so under the primary terms alone it clears
+ * neither the screen nor the rescue bar, and production RM-3
+ * abstained 10/10 with the on-topic official page in hand.
+ * The suffixes are deliberately NOT topic terms: 年金 and 株価
+ * are common words that appear on off-topic pages too (the
+ * §73(b) production shape — traditional-Chinese pages about
+ * 國民年金 — share the suffix 年金 while sharing no primary
+ * term), so letting them satisfy the screen's title hit or the
+ * bar's title branch would reopen the exact false-positive
+ * class §73(b) closed. Their sole role is the bar's text-match
+ * branch, where they may only COMPLETE a match a primary term
+ * already started (see searchCandidatePassesRescueRelevance).
+ */
+function searchTopicSuffixTerms(query: string): string[] {
+  const primaries = searchTopicTerms(query);
+  const suffixes: string[] = [];
+  for (const term of primaries) {
+    if (term.length < 4 || !/[一-龠]/.test(term)) continue;
+    const suffix = term.slice(-2);
+    if (!primaries.includes(suffix) && !suffixes.includes(suffix)) suffixes.push(suffix);
+  }
+  return suffixes;
 }
 
 function searchCandidateMatchesTopic(title: string, excerpt: string, topicTerms: readonly string[]): boolean {
@@ -1123,7 +1164,19 @@ export function searchCandidatePassesRescueRelevance(
   if (topicTerms.some((term) => normalizedTitle.includes(term))) return true;
   const haystack = `${title} ${excerpt}`.normalize("NFKC").toLowerCase();
   const matched = topicTerms.filter((term) => haystack.includes(term)).length;
-  return matched >= Math.min(2, topicTerms.length);
+  if (matched >= Math.min(2, topicTerms.length)) return true;
+  // DR-P64 (register §84): the head-noun suffixes may complete
+  // the text match, but never start one — at least one primary
+  // term must match first. The pension service's own page
+  // (title 老齢基礎年金の受給要件…, text naming 国民年金 once)
+  // matches the primary 国民年金 in its text and the suffix
+  // 年金 in its title, and is rescued; the §73(b) Chinese pages
+  // match only the suffix (國 does not fold to 国, so no primary
+  // term appears) and stay rejected.
+  if (matched === 0) return false;
+  const suffixMatched = searchTopicSuffixTerms(query)
+    .filter((term) => haystack.includes(term)).length;
+  return matched + suffixMatched >= Math.min(2, topicTerms.length);
 }
 
 interface WikipediaBareResponse {

@@ -370,7 +370,17 @@ function buildCandidateStageRecords(input: {
       screen: entry.screen,
       rescue: entry.screen === "passed"
         ? "not-applicable"
-        : entry.inPool && entry.rescueOffered
+        // Adopted by either rescue route: into the gate's
+        // candidate pool (DR-P33 / §45(b)), or — for a candidate
+        // the gate never saw — into kept by the §71 recovery
+        // pool's rescue side. The second route became reachable
+        // for this record's fixture when DR-P64 (§84) let the
+        // companion candidate pass the screen directly: the pool
+        // was no longer empty, so no pre-gate adoption happened,
+        // yet the candidate was adopted and selected; recording
+        // "offered-not-adopted" for it stated the opposite of
+        // what occurred.
+        : entry.rescueOffered && (entry.inPool || keptUrls.has(entry.url))
           ? "adopted"
           : entry.rescueOffered
             ? "offered-not-adopted"
@@ -811,10 +821,22 @@ export function extractStatedPublicationMs(text: string, retrievedAtMs: number):
   // applies, so a month-old statement is judged by the same age
   // rule as a full date. Full dates above always win over the
   // month's start, because newest-wins.
-  for (const match of normalized.matchAll(/(\d{4})年(\d{1,2})月/g)) {
+  //
+  // A month immediately followed by 期 or 決算 is a fiscal-period
+  // label, not a stated month ("2026年3月期" = the fiscal year
+  // ending March 2026, whose results are published in May):
+  // reading its prefix as a March publication date misdated a
+  // full-year earnings article by two months and let it pass as
+  // verified-fresh (register §86, production RM-1 run 1 — the
+  // same wire story was dated 2026-05-08 where the text stated
+  // a real date, and 2026-03-01 where only the period label
+  // matched). The lookahead excludes exactly the period form;
+  // "2026年9月分" (a statistic's reference month) still counts,
+  // as the header comment documents.
+  for (const match of normalized.matchAll(/(\d{4})年(\d{1,2})月(?!期|決算)/g)) {
     consider(Number(match[1]), Number(match[2]), 1);
   }
-  for (const match of normalized.matchAll(/令和(元|\d{1,2})年(\d{1,2})月/g)) {
+  for (const match of normalized.matchAll(/令和(元|\d{1,2})年(\d{1,2})月(?!期|決算)/g)) {
     consider(2018 + (match[1] === "元" ? 1 : Number(match[1])), Number(match[2]), 1);
   }
   return newest;
@@ -957,7 +979,22 @@ export function evaluateOriginSourceFreshness(
     // before any enforcement depends on it.
     if (options?.officialStatedDate) {
       const statedMs = extractStatedPublicationMs(`${source.title} ${source.excerpt}`, retrievedAtMs);
-      if (statedMs !== null) {
+      // DR-P69 (§89, coordinator ruling 2026-12-04, option (i)):
+      // for a NON-official source WITH a provider date, a stated
+      // date newer than the provider date is not adopted — the
+      // text of a July column can discuss a December meeting as a
+      // future scenario, but the column's publication cannot
+      // postdate its publication. The decision falls through to
+      // the provider date below. The official tier is exempt
+      // (measure C's release pages legitimately state a release
+      // date newer than the provider's first-seen timestamp),
+      // and sources without a provider date keep the current
+      // rule unchanged.
+      const statedExceedsProvider = statedMs !== null
+        && source.authorityTier !== "official"
+        && Number.isFinite(publishedMs)
+        && statedMs > publishedMs;
+      if (statedMs !== null && !statedExceedsProvider) {
         const statedAgeMs = retrievedAtMs - statedMs;
         if (requirement.maxSourceAgeMs === null || statedAgeMs <= requirement.maxSourceAgeMs) {
           stats.verifiedFreshCount += 1;
