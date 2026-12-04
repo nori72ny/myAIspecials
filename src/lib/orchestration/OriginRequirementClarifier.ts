@@ -103,7 +103,7 @@ export function originRequirementClarificationInstruction(intent: OriginRequestI
   return [
     "Requirement clarification mode (adaptive; planning guidance only):",
     `- High-impact dimensions to consider for this request: ${dimensions.join(", ")}`,
-    "- These dimensions are prompts for judgment, not a mandatory questionnaire. For creation requests, produce a usable Version 1 first with low-risk defaults; ask only about unknowns that materially change the next revision.",
+    "- These dimensions guide judgment, not a mandatory questionnaire. Deliver a usable finished result with low-risk defaults; ask only about unknowns that materially change its next revision.",
     "- Inspect the full provided conversation before asking. Treat prior user answers, supplied files/data, and explicit constraints as already-known requirements.",
     "- Never spend the first turn on questions alone for a creation request. After the first draft, ask at most one or two focused questions, ordered by impact. Prefer concrete choices or examples when that reduces user effort.",
     "- Never ask the same requirement twice after the user has answered it. Carry accepted requirements forward into later turns and into the final deliverable.",

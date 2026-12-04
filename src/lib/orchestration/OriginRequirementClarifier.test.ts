@@ -83,5 +83,7 @@ describe("OriginRequirementClarifier", () => {
     expect(instruction).toContain("permissions-integrations");
     expect(instruction).toContain("verification");
     expect(instruction).toContain("not a mandatory questionnaire");
+    expect(instruction).toContain("Deliver a usable finished result with low-risk defaults");
+    expect(instruction).not.toContain("Version 1");
   });
 });
