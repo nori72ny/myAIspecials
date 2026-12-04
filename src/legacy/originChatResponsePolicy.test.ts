@@ -513,8 +513,9 @@ describe("originGroqRouteSystemInstruction (route-3 compact instruction)", () =>
   it("preserves the non-negotiable core of the full instruction", () => {
     for (const phrase of [
       "Reply in the language used by the user",
-      "Version 1",
-      "at most one or two high-impact refinement questions",
+      "finished result first",
+      "no version/draft labels or assumption tables",
+      "never question-only",
       "Treat explicit output-shape constraints as hard requirements",
       "Do not invent current or future facts",
       "Separate confirmed facts from assumptions, inferences, and recommendations",
@@ -849,7 +850,7 @@ describe("answer-quality follow-ups (PKG-9 batch 1: safety standards and form/le
     for (const phrase of [
       "that specification takes top priority",
       "no multiple versions or patterns, no premise statement or background explanation, and no follow-up refinement questions",
-      "This overrides the Version-1 refinement questions and the opening context phrase",
+      "This overrides the refinement questions and the opening context phrase",
       "default to presenting a single version rather than several patterns",
     ]) expect(instruction).toContain(phrase);
   });
@@ -937,7 +938,7 @@ describe("intent awareness (request-context adaptation)", () => {
       "offer two or three concrete choices when that helps",
       "return only that question",
       "do not attach an answer built on a guessed context",
-      "Creation requests keep the Version-1-first rule",
+      "Creation requests keep the deliverable-first rule",
       "at most once, never in two consecutive answers",
       "never repeat a fork the user has already answered, moved past, or delegated",
       "the opening assumption is preferred over a question",
@@ -1521,10 +1522,10 @@ describe("originCloudflareRouteSystemInstruction (route-2 compressed instruction
   // Additional restatements that only exist in the creation/deliverable
   // assembly (creation rulebook and requirement-discovery section).
   const REDUNDANT_LINES_CREATION = [
-    "- Treat requirement discovery as part of the work, not as friction, but it must not delay a useful first result. For custom creations, produce a working Version 1 first using low-risk defaults, mark assumptions and sample data, then request only one or two refinements. Do not make a question-only first turn.",
+    "- Treat requirement discovery as part of the work, not as friction, but it must not delay a useful first result. For custom creations, produce a usable finished result first using low-risk defaults, state assumptions and sample data only briefly where they apply, then request only one or two refinements. Do not make a question-only first turn.",
     "- Never spend the first turn on questions alone for a creation request. After the first draft, ask at most one or two focused questions, ordered by impact. Prefer concrete choices or examples when that reduces user effort.",
     "- Never ask the same requirement twice after the user has answered it. Carry accepted requirements forward into later turns and into the final deliverable.",
-    "- These dimensions are prompts for judgment, not a mandatory questionnaire. For creation requests, produce a usable Version 1 first with low-risk defaults; ask only about unknowns that materially change the next revision.",
+    "- These dimensions guide judgment, not a mandatory questionnaire. Deliver a usable finished result with low-risk defaults; ask only about unknowns that materially change its next revision.",
     "- Use clarification to improve the existing draft. Continue only while material uncertainty remains; do not delay an initial usable result while waiting for complete requirements.",
   ];
   // Restatement that only exists in the plain conversational assembly
@@ -1822,5 +1823,86 @@ describe("originCloudflareRouteSystemInstruction (route-2 compressed instruction
     const compact = originGroqRouteSystemInstruction();
     expect(originCloudflareRouteSystemInstruction(compact)).toBe(compact);
     expect(originCloudflareRouteSystemInstruction("")).toBe("");
+  });
+});
+
+describe("calculator creation guidance (2026-12-04 completion fix)", () => {
+  // The 2026-12-01 production calculator shipped labeled-assumption
+  // Version 1 framing, string-matched zero-division checks and
+  // Function-based evaluation. The draft-first discipline behind it is
+  // replaced on every route by deliverable-first wording plus the
+  // universal interactive-tool rules, which are appended after the
+  // creation gate so they also reach requests (like a calculator ask)
+  // that classify as plain conversation with no capabilities.
+  const FORBIDDEN_CREATION_FRAMING = [
+    "Version 1",
+    "Version-1",
+    "labeled-assumption",
+    "clearly label assumptions",
+  ];
+
+  it("keeps version/draft framing out of every route's assembled instruction", () => {
+    const calculatorIntent = classifyOriginRequestIntent("簡易電卓を作ってください。", "review");
+    const assemblies = [
+      originChatSystemInstruction(),
+      originChatSystemInstruction(calculatorIntent),
+      originCloudflareRouteSystemInstruction(originChatSystemInstruction()),
+      originCloudflareRouteSystemInstruction(originChatSystemInstruction(calculatorIntent)),
+      originGroqRouteSystemInstruction(),
+      originGroqRouteSystemInstruction(undefined, {
+        alterEgo: true,
+        alterEgoPersona: "standard",
+      }),
+    ];
+    for (const assembly of assemblies) {
+      for (const phrase of FORBIDDEN_CREATION_FRAMING) {
+        expect(assembly).not.toContain(phrase);
+      }
+    }
+  });
+
+  it("carries the universal interactive-tool rules even when the calculator request classifies as conversation", () => {
+    const intent = classifyOriginRequestIntent("簡易電卓を作ってください。", "review");
+    expect(intent.interactionMode).toBe("conversation");
+    expect(intent.requiredCapabilities).toEqual([]);
+    const instruction = originChatSystemInstruction(intent);
+    for (const phrase of [
+      "For interactive tools, use their familiar standard controls",
+      "button keypad",
+      "single self-contained HTML file",
+      "44px+ touch targets",
+      "never use eval or Function",
+      "evaluated divisor",
+      "Number.isFinite",
+      "12.5*3-4/2 = 35.5",
+      "1 km = 1000 m",
+    ]) {
+      expect(instruction).toContain(phrase);
+    }
+    // The route-2 compression keeps the universal rules as well.
+    const route2 = originCloudflareRouteSystemInstruction(instruction);
+    expect(route2).toContain("For interactive tools, use their familiar standard controls");
+    expect(route2).toContain("evaluated divisor");
+    expect(route2).toContain("Number.isFinite");
+  });
+
+  it("carries the condensed calculator rules on the Groq route within its character budgets", () => {
+    const compact = originGroqRouteSystemInstruction();
+    expect(compact).toContain("Calculators: one self-contained file");
+    expect(compact).toContain("deterministic parser (never eval/Function)");
+    expect(compact).toContain("zero division on the evaluated divisor");
+    expect(compact).toContain("finished result first");
+    expect(compact.length).toBeLessThanOrEqual(9_350);
+    const standard = originGroqRouteSystemInstruction(undefined, {
+      alterEgo: true,
+      alterEgoPersona: "standard",
+    });
+    expect(standard.length).toBeLessThanOrEqual(9_850);
+  });
+
+  it("keeps the not-executed disclosure for presented code", () => {
+    expect(originChatSystemInstruction()).toContain(
+      "「このコードは実行して確認していません。」",
+    );
   });
 });
