@@ -151,6 +151,101 @@ export function matchesOriginSuperlativeNameQuestion(message: string): boolean {
   return originSuperlativeNameCategory(message) !== null;
 }
 
+/**
+ * Retrieval phrasings for a superlative name question (DR-P81,
+ * register §98): three search queries — the question's own
+ * superlative phrase exactly as written, then the two spaced
+ * phrasings 「最も＋形容詞の完全形」 and 「一番＋形容詞の完全形」,
+ * each as [scope, phrase, category noun].
+ *
+ * Why three: the topic-term extractor truncates the adjective at
+ * the hiragana boundary (「一番深い」 arrives as the run 一番深）,
+ * and no single restored phrasing wins across questions in the
+ * real Wikipedia ranking — measured 2026-12-05 against the live
+ * REST search, 「世界 最も深い 湖」 surfaces バイカル湖 (3rd)
+ * while 「世界 一番深い 湖」 does not, 「日本 一番長い 川」
+ * surfaces 信濃川 (1st) while 「日本 最も長い 川」 does not, and
+ * the unspaced phrase 「日本で一番長い川」 is the only form whose
+ * snippet for 信濃川 quotes the lead sentence that states the
+ * fact (the spaced forms return a tributary-list snippet that
+ * the relevance screen cannot pass). The Wikipedia route runs
+ * all three for this shape only and interleaves the rankings,
+ * so the answer article enters the candidate pool with a usable
+ * snippet whichever phrasing the ranking prefers. Any other
+ * question — including a superlative question that asks for a
+ * MEASURE (「…の長さは何kmですか」, not an identity ask) —
+ * returns [] and keeps the single-query path.
+ */
+const SUPERLATIVE_RETRIEVAL_SCOPE =
+  /(?:世界|日本|国内|アジア|欧州|ヨーロッパ|北米|南米|アフリカ|オセアニア)/g;
+const SUPERLATIVE_RETRIEVAL_EXTREME = /(最大|最長)の/;
+const SUPERLATIVE_RETRIEVAL_ABBREVIATED = /(世界|日本)一(?!番)/;
+
+export function originSuperlativeRetrievalQueries(message: string): string[] {
+  const category = originSuperlativeNameCategory(message);
+  if (!category) return [];
+  const text = (message ?? "").normalize("NFKC").trim();
+
+  // Locate the superlative adverb. The abbreviated 一 form
+  // (世界一・日本一) carries its scope inside the match.
+  let adverbStart = -1;
+  let adverbEnd = -1;
+  let abbreviatedScope: string | null = null;
+  let extreme: string | null = null;
+  const extremeMatch = SUPERLATIVE_RETRIEVAL_EXTREME.exec(text);
+  const ichibanIndex = text.indexOf("一番");
+  const mottomoIndex = text.indexOf("最も");
+  if (extremeMatch) {
+    extreme = extremeMatch[1];
+    adverbStart = extremeMatch.index;
+    adverbEnd = extremeMatch.index + extremeMatch[0].length;
+  } else if (ichibanIndex >= 0 && (mottomoIndex < 0 || ichibanIndex < mottomoIndex)) {
+    adverbStart = ichibanIndex;
+    adverbEnd = ichibanIndex + "一番".length;
+  } else if (mottomoIndex >= 0) {
+    adverbStart = mottomoIndex;
+    adverbEnd = mottomoIndex + "最も".length;
+  } else {
+    const abbreviated = SUPERLATIVE_RETRIEVAL_ABBREVIATED.exec(text);
+    if (!abbreviated) return [];
+    abbreviatedScope = abbreviated[1];
+    adverbStart = abbreviated.index;
+    adverbEnd = abbreviated.index + abbreviated[0].length;
+  }
+  if (adverbEnd < 0) return [];
+
+  // The head noun is the first category noun at or after the
+  // adverb; the modifier is the adjective phrase in between.
+  const rest = text.slice(adverbEnd);
+  const headMatch = SUPERLATIVE_NAME_CATEGORY.exec(rest);
+  if (!headMatch || headMatch[1] !== category) return [];
+  const scope =
+    abbreviatedScope ??
+    [...text.slice(0, adverbEnd).matchAll(SUPERLATIVE_RETRIEVAL_SCOPE)].pop()?.[0] ??
+    "";
+  const joinQuery = (phrase: string): string =>
+    [scope, phrase, category].filter((part) => part.length > 0).join(" ");
+  // The question's own phrase, exactly as written, from the scope
+  // (or the adverb when there is no scope) through the head noun.
+  // Merged first: its snippets quote the lead sentences that state
+  // the superlative fact, which is what the screen can pass.
+  const phraseStart = scope ? text.lastIndexOf(scope, adverbStart) : adverbStart;
+  const ownPhrase = text.slice(phraseStart, adverbEnd + headMatch.index + category.length);
+
+  if (extreme) {
+    const restored = extreme === "最大" ? "最も大きい" : "最も長い";
+    return [ownPhrase, joinQuery(restored), joinQuery(`${extreme}の`)];
+  }
+  const modifier = rest
+    .slice(0, headMatch.index)
+    .replace(/^[でのにはと、,\s]+/, "")
+    .replace(/の$/, "");
+  if (modifier.length === 0 || modifier.length > 16) return [];
+  if (!/(?:い|な)$/.test(modifier)) return [];
+  const fullForm = modifier.replace(/(大き|小さ)な$/, "$1い");
+  return [ownPhrase, joinQuery(`最も${fullForm}`), joinQuery(`一番${fullForm}`)];
+}
+
 // ---------------------------------------------------------------------
 // Time attributes (register §64, slice (b); the fact ledger's
 // timeAttribute). The freshness gate's window measures distance

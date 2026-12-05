@@ -10,7 +10,7 @@
  * a URL, a log line, or a returned value.
  */
 import type { OriginSearchProviderId } from "./originSearchProviderCatalog.js";
-import { originSuperlativeNameCategory } from "./originSearchClassifier.js";
+import { originSuperlativeNameCategory, originSuperlativeRetrievalQueries } from "./originSearchClassifier.js";
 
 export interface OriginSearchFetchResponse {
   ok: boolean;
@@ -1278,6 +1278,30 @@ export async function searchWikipediaSources(
   return outcome.sources;
 }
 
+type WikipediaSearchPage = NonNullable<WikipediaSearchResponse["pages"]>[number];
+
+/**
+ * Interleave ranked page lists rank-by-rank, keeping each list's
+ * own order and dropping later duplicates of a title (DR-P81,
+ * register §98: the superlative multi-phrasing merge — the answer
+ * article may sit at rank 3 of one phrasing and nowhere in the
+ * others, so no ranking may be truncated before the merge).
+ */
+function mergeRankedPages(lists: readonly (readonly WikipediaSearchPage[])[]): WikipediaSearchPage[] {
+  const seen = new Set<string>();
+  const merged: WikipediaSearchPage[] = [];
+  const depth = Math.max(0, ...lists.map((list) => list.length));
+  for (let rank = 0; rank < depth; rank += 1) {
+    for (const list of lists) {
+      const page = list[rank];
+      if (!page || typeof page.title !== "string" || seen.has(page.title)) continue;
+      seen.add(page.title);
+      merged.push(page);
+    }
+  }
+  return merged;
+}
+
 export async function searchWikipediaSourcesObserved(
   query: string,
   deps: OriginSearchProviderDeps & { language?: "ja" | "en" } = {},
@@ -1290,9 +1314,43 @@ export async function searchWikipediaSourcesObserved(
   // above): the raw, goal-shaped query ranks unrelated articles first.
   // When no topic term can be extracted the query is sent unchanged.
   const searchQuery = topicTerms.length > 0 ? topicTerms.join(" ") : query;
-  const searchUrl = `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(searchQuery)}&limit=3`;
-  const payload = await requestJson<WikipediaSearchResponse>("wikipedia", deps, searchUrl, { headers });
-  const pages = Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [];
+  // DR-P81 (register §98): a superlative name question is searched
+  // with the question's own superlative phrase plus BOTH natural
+  // phrasings of the superlative (see
+  // originSuperlativeRetrievalQueries) and the rankings are
+  // interleaved, because no single phrasing surfaces the answer
+  // article — with a snippet the screen can pass — across
+  // questions in the real ranking. A failed phrasing continues
+  // with the others; all failing throws, exactly as the single
+  // search did. Every other question keeps the single search above.
+  const variants = language === "ja" ? originSuperlativeRetrievalQueries(query) : [];
+  let pages: WikipediaSearchPage[];
+  if (variants.length >= 2) {
+    const settled = await Promise.allSettled(
+      variants.map((variant) =>
+        requestJson<WikipediaSearchResponse>(
+          "wikipedia",
+          deps,
+          `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(variant)}&limit=3`,
+          { headers },
+        ),
+      ),
+    );
+    const payloads = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+    if (payloads.length === 0) {
+      const first = settled[0];
+      throw first.status === "rejected" ? first.reason : new Error("wikipedia search failed");
+    }
+    pages = mergeRankedPages(payloads.map((payload) => (Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [])));
+  } else {
+    const payload = await requestJson<WikipediaSearchResponse>(
+      "wikipedia",
+      deps,
+      `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(searchQuery)}&limit=3`,
+      { headers },
+    );
+    pages = Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [];
+  }
   const sources: OriginSearchSource[] = [];
   const rescuedCandidates: OriginSearchSource[] = [];
   const screenedOutTitles: { domain: string; title: string; url: string }[] = [];
