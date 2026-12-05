@@ -10,6 +10,7 @@ import {
   buildGroundedResearchSynthesisPrompt,
   diagnoseGroundedResearchSynthesisUnits,
   executeGroundedResearchSynthesisWithRetry,
+  GROUNDED_RESEARCH_SYNTHESIS_RETRY_TIME_GATE_MS,
   isGroundedResearchSynthesisRetryEnabled,
   type QuoteFirstAdoptionContext,
 } from "../research/groundedResearchSynthesisV12.js";
@@ -496,7 +497,7 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
             // (handlerStartedAt / catalogNow). The detailed executor
             // (R-PR-8d) names the derivation stage when no next route
             // exists, recorded as retrySkipDetail.
-            executeRetry: createGroundedResearchRecordsRetryExecutorWithDetail({ env, nowMs: catalogNow() }),
+            executeRetry: createGroundedResearchRecordsRetryExecutorWithDetail({ env, nowMs: catalogNow(), deadlineAtMs: handlerStartedAt + GROUNDED_RESEARCH_SYNTHESIS_RETRY_TIME_GATE_MS, now: catalogNow }),
             startedAtMs: handlerStartedAt,
             now: catalogNow,
           });
@@ -653,7 +654,7 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
           // the executor's candidates are routes 2 and 3.
           const synthesisProviderRetryExecutor: GroundedResearchSynthesisProviderRetryExecutor =
             options.researchSynthesisProviderRetry
-            ?? createGroundedResearchSynthesisProviderRetryExecutor({ env, nowMs: catalogNow() });
+            ?? createGroundedResearchSynthesisProviderRetryExecutor({ env, nowMs: catalogNow(), deadlineAtMs: handlerStartedAt + GROUNDED_RESEARCH_SYNTHESIS_RETRY_TIME_GATE_MS, now: catalogNow });
           let initialSynthesisResult: OriginProviderExecutionResult;
           try {
             initialSynthesisResult = await researchSynthesis(synthesisRequest);

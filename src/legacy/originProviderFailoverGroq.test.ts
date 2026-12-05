@@ -15,6 +15,7 @@ import {
   ORIGIN_GROQ_FIRST_ENV,
   ORIGIN_GROQ_ROUTE_RESERVE_MS,
   ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS,
+  ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS,
   resetOriginProviderFailoverCircuitForTests,
 } from "./originProviderFailover";
 
@@ -516,6 +517,14 @@ describe("synthesis attempt budget and order (research-latency design, 2026-11-3
     expect(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS).toBeLessThan(ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS);
   });
 
+  it("pins the synthesis Cloudflare fallback budget at 20s, above the 12s slice and below the 52s route cap", () => {
+    expect(ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS).toBe(20_000);
+    expect(ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS)
+      .toBeGreaterThan(ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS);
+    expect(ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS)
+      .toBeLessThan(ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS);
+  });
+
   it("runs Groq first for synthesis and never touches Cloudflare when Groq answers", async () => {
     const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
     const groqExecute = groqOk();
@@ -555,6 +564,100 @@ describe("synthesis attempt budget and order (research-latency design, 2026-11-3
     expect(elapsedMs).toBeGreaterThanOrEqual(250);
     expect(elapsedMs).toBeLessThan(2_000);
     expect(result.attempts?.some((attempt) => attempt.outcome === "availability-error" && attempt.errorCode === "PROVIDER_TIMEOUT")).toBe(true);
+  });
+
+  it("widens the Cloudflare slice and total window once Groq 429s, so a slow Cloudflare answer lands", async () => {
+    // 2026-12-05, §94: Groq rate-limited for the whole window while
+    // Cloudflare needed more than the 12s slice. The slow Cloudflare
+    // answer below resolves at 500ms — past the 100ms normal slice,
+    // inside the 800ms fallback slice and the 900ms fallback window.
+    const cloudflareExecute = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return cloudflareSuccessResult();
+    });
+    const groqExecute = vi.fn(async () => { throw rateLimitedError(1); });
+    const primaryExecute = primaryRateLimited();
+    const startedAt = Date.now();
+    const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
+      totalBudgetMs: 3_000, groqAttemptBudgetMs: 300, cloudflareAttemptBudgetMs: 100,
+      cloudflareFallbackAttemptBudgetMs: 800, fallbackTotalBudgetMs: 900,
+    });
+    const elapsedMs = Date.now() - startedAt;
+    expect(result.text).toBe("第2経路の回答です。");
+    expect(groqExecute).toHaveBeenCalledTimes(1);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(1);
+    expect(elapsedMs).toBeGreaterThanOrEqual(450);
+    expect(elapsedMs).toBeLessThan(2_000);
+    // The Cloudflare attempt itself ran ~500ms: proof the extended
+    // slice was in effect, not the 100ms normal slice.
+    const cloudflareAttempt = result.attempts?.find((attempt) => attempt.providerId === "cloudflare-workers-ai-free");
+    expect(cloudflareAttempt?.outcome).toBe("succeeded");
+    expect(cloudflareAttempt?.durationMs).toBeGreaterThanOrEqual(400);
+  });
+
+  it("without fallback options the same slow Cloudflare answer times out at the normal slice", async () => {
+    const cloudflareExecute = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return cloudflareSuccessResult();
+    });
+    const groqExecute = vi.fn(async () => { throw rateLimitedError(1); });
+    const primaryExecute = primaryRateLimited();
+    const startedAt = Date.now();
+    const error = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
+      totalBudgetMs: 3_000, groqAttemptBudgetMs: 300, cloudflareAttemptBudgetMs: 100,
+    }).catch((caught: unknown) => caught);
+    const elapsedMs = Date.now() - startedAt;
+    expect(error).toBeInstanceOf(OriginProviderError);
+    expect((error as OriginProviderError).code).toBe("PROVIDER_TIMEOUT");
+    // Cut at the 100ms slice, long before the 500ms answer.
+    expect(elapsedMs).toBeLessThan(400);
+    // The failure diagnostic still names both tried routes, so the
+    // next measurement can attribute it without server logs.
+    const diagnostic = buildOriginProviderFailureDiagnostic(error as OriginProviderError);
+    expect(diagnostic.failoverAttempts.map((attempt) => attempt.providerId)).toEqual([
+      "openrouter-free", "groq-free", "cloudflare-workers-ai-free",
+    ]);
+    expect(diagnostic.failoverAttempts[1]?.errorCode).toBe("PROVIDER_RATE_LIMITED");
+    expect(diagnostic.failoverAttempts[2]?.errorCode).toBe("PROVIDER_TIMEOUT");
+  });
+
+  it("never shrinks a wider window: the fallback total only extends, it never cuts", async () => {
+    // Window 3000ms, fallback window 900ms (smaller), fallback slice
+    // equal to the normal slice (2500ms). A Cloudflare answer at
+    // 1500ms lands only if the window stays 3000ms: shrinking it to
+    // 900ms would cut the slice to 900ms and time out instead.
+    const cloudflareExecute = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return cloudflareSuccessResult();
+    });
+    const groqExecute = vi.fn(async () => { throw rateLimitedError(1); });
+    const primaryExecute = primaryRateLimited();
+    const startedAt = Date.now();
+    const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
+      totalBudgetMs: 3_000, groqAttemptBudgetMs: 300, cloudflareAttemptBudgetMs: 2_500,
+      cloudflareFallbackAttemptBudgetMs: 2_500, fallbackTotalBudgetMs: 900,
+    });
+    const elapsedMs = Date.now() - startedAt;
+    expect(result.text).toBe("第2経路の回答です。");
+    expect(elapsedMs).toBeGreaterThanOrEqual(1_400);
+    expect(elapsedMs).toBeLessThan(2_500);
+  });
+
+  it("never consumes the fallback when Groq answers: Cloudflare stays untouched", async () => {
+    const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
+    const groqExecute = groqOk();
+    const primaryExecute = primaryRateLimited();
+    const result = await executeOriginSynthesisWithFailover(request, bothEnv, fetch, {
+      nowMs: NOW_MS, primaryExecute, cloudflareExecute, groqExecute,
+      totalBudgetMs: 3_000, groqAttemptBudgetMs: 300, cloudflareAttemptBudgetMs: 100,
+      cloudflareFallbackAttemptBudgetMs: 800, fallbackTotalBudgetMs: 900,
+    });
+    expect(result.text).toBe("第3経路の回答です。");
+    expect(groqExecute).toHaveBeenCalledTimes(1);
+    expect(cloudflareExecute).not.toHaveBeenCalled();
   });
 
   it("groqOnly: a failed Groq attempt ends the dispatch without touching Cloudflare", async () => {

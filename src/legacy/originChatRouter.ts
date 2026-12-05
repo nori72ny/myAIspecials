@@ -132,6 +132,21 @@ export type OriginResearchSynthesisExecutor = (request: OriginProviderExecutionR
 export const ORIGIN_RESEARCH_DEADLINE_MS = 35_000;
 export const ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS = 8_000;
 export const ORIGIN_RESEARCH_SYNTHESIS_BUDGET_MS = 12_000;
+/**
+ * Fallback total window for one synthesis dispatch once Groq has
+ * proven unavailable (2026-12-05, §94 DR-P77): the 2026-12-05 ×10
+ * re-measurement showed Groq rate-limited for the whole window
+ * while Cloudflare needed more than the 12s slice, so the
+ * synthesis total window widens from 12s to 25s — but ONLY on
+ * that fall-through. The executor caps it by remaining − reserve
+ * exactly like the 12s window, so the dispatch can end no later
+ * than 30s into the research window (retrieval 8s + 25s window
+ * is 33s worst case, inside the 35s deadline with the 5s reserve
+ * kept). A Groq success never consumes the extra time: the
+ * dispatch returns as soon as Groq answers, so the widened
+ * window only ever extends a wait that already failed fast.
+ */
+export const ORIGIN_RESEARCH_SYNTHESIS_FALLBACK_BUDGET_MS = 25_000;
 export const ORIGIN_RESEARCH_RETRY_BUDGET_MS = 8_000;
 export const ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS = 10_000;
 export const ORIGIN_RESEARCH_RESERVE_MS = 5_000;
@@ -1619,6 +1634,12 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             startedAtMs: now(),
             totalBudgetMs: Math.max(1, Math.min(ORIGIN_RESEARCH_SYNTHESIS_BUDGET_MS, researchRemainingMs() - ORIGIN_RESEARCH_RESERVE_MS)),
           },
+          // 2026-12-05, §94: the fallback total window (25s) the
+          // failover applies ONLY once Groq has proven unavailable
+          // for this dispatch, capped by remaining − reserve exactly
+          // like the 12s window so the dispatch stays inside the
+          // 35s research deadline. A Groq success never consumes it.
+          fallbackTotalBudgetMs: Math.max(1, Math.min(ORIGIN_RESEARCH_SYNTHESIS_FALLBACK_BUDGET_MS, researchRemainingMs() - ORIGIN_RESEARCH_RESERVE_MS)),
           ...failoverOptions,
         });
       const synthesisRetryExecutor: OriginResearchSynthesisExecutor = (request, failoverOptions) =>
@@ -1669,7 +1690,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                 // clock pair (groundedStartedAt / now). The detailed
                 // executor (R-PR-8d) names the derivation stage when
                 // no next route exists, recorded as retrySkipDetail.
-                executeRetry: researchRemainingMs() >= ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS ? createGroundedResearchRecordsRetryExecutorWithDetail({ env, nowMs: catalogNow() }) : undefined,
+                executeRetry: researchRemainingMs() >= ORIGIN_RESEARCH_RETRY_MIN_REMAINING_MS ? createGroundedResearchRecordsRetryExecutorWithDetail({ env, nowMs: catalogNow(), deadlineAtMs: groundedStartedAt + ORIGIN_RESEARCH_DEADLINE_MS, now }) : undefined,
                 startedAtMs: groundedStartedAt,
                 now,
               });
@@ -1943,7 +1964,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             // before this layer existed.
             const synthesisProviderRetryExecutor: GroundedResearchSynthesisProviderRetryExecutor =
               options.researchSynthesisProviderRetry
-              ?? createGroundedResearchSynthesisProviderRetryExecutor({ env, nowMs: catalogNow() });
+              ?? createGroundedResearchSynthesisProviderRetryExecutor({ env, nowMs: catalogNow(), deadlineAtMs: groundedStartedAt + ORIGIN_RESEARCH_DEADLINE_MS, now });
             let initialSynthesisResult: OriginProviderExecutionResult;
             try {
               initialSynthesisResult = await synthesisAttemptExecutor(synthesisRequest);

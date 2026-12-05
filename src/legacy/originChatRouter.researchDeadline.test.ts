@@ -5,7 +5,10 @@ import { DEFAULT_ORIGIN_FREE_MODEL_CATALOG } from "../lib/orchestration/OriginFr
 import {
   createOriginChatRouter,
   raceOriginResearchRetrieval,
+  ORIGIN_RESEARCH_DEADLINE_MS,
   ORIGIN_RESEARCH_DEADLINE_NOTE_JA,
+  ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS,
+  ORIGIN_RESEARCH_SYNTHESIS_FALLBACK_BUDGET_MS,
   type OriginChatExecutor,
   type OriginResearchExecutor,
   type OriginResearchSynthesisExecutor,
@@ -154,9 +157,18 @@ describe("research deadline allocation (chat router)", () => {
     expect(response.body.content).toContain("高市早苗");
     expect(response.body.content.startsWith(ORIGIN_RESEARCH_DEADLINE_NOTE_JA)).toBe(false);
     expect(seenOptions).toHaveLength(1);
-    const options = seenOptions[0] as { totalBudgetWindow?: { totalBudgetMs: number }; groqOnly?: boolean };
+    const options = seenOptions[0] as { totalBudgetWindow?: { totalBudgetMs: number }; fallbackTotalBudgetMs?: number; groqOnly?: boolean };
     expect(options.totalBudgetWindow?.totalBudgetMs).toBe(12_000);
     expect(options.groqOnly).toBeUndefined();
+    // 2026-12-05, §94: the synthesis executor also carries the
+    // fallback total window the failover applies ONLY once Groq has
+    // proven unavailable — 25s, still inside the 35s deadline
+    // (retrieval 8s + 25s is 33s, with the 5s reserve kept by the
+    // remaining − reserve cap).
+    expect(ORIGIN_RESEARCH_SYNTHESIS_FALLBACK_BUDGET_MS).toBe(25_000);
+    expect(options.fallbackTotalBudgetMs).toBe(25_000);
+    expect(ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS + ORIGIN_RESEARCH_SYNTHESIS_FALLBACK_BUDGET_MS)
+      .toBeLessThanOrEqual(ORIGIN_RESEARCH_DEADLINE_MS);
   });
 
   it("runs the validation retry Groq-only inside an 8s window", async () => {

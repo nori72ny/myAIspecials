@@ -377,6 +377,27 @@ export const ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS = 25_000;
  * was input size (measure 6-1b) and this headroom can shrink back.
  */
 export const ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS = 12_000;
+/**
+ * Cloudflare slice for a synthesis dispatch once Groq has proven
+ * unavailable (2026-12-05, §94 DR-P77): the 2026-12-05 ×10
+ * re-measurement showed Groq rate-limited for the whole window
+ * while Cloudflare gemma-4-26b needed more than the 12s slice on
+ * its slow phase (about 2–6s when fast, over 12s when slow), so
+ * 44/70 syntheses failed on PROVIDER_TIMEOUT. When Groq did not
+ * serve, the Cloudflare route — now the serving route — gets 20s
+ * instead of 12s. The bound stays inside every enclosing limit:
+ * 20s is below the 52s route/client caps and below the research
+ * stage's 35s deadline (the fallback total window below is 25s,
+ * and the router caps it by remaining − reserve, so the dispatch
+ * can end no later than 30s into the research window). The raise
+ * applies ONLY when Groq did not serve (availability error or
+ * pre-execution skip) — a Groq success never consumes it, and a
+ * dispatch without the fallback options keeps the 12s slice
+ * exactly. Revisit once the slow-phase duration distribution is
+ * measured: if Cloudflare successes sit well below 20s, the
+ * headroom can shrink back.
+ */
+export const ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS = 20_000;
 /** Consecutive counted availability failures of the second route that open its circuit breaker. */
 export const ORIGIN_CLOUDFLARE_CIRCUIT_FAILURE_THRESHOLD = 2;
 /** How long the second route is skipped after its circuit breaker opens. */
@@ -460,6 +481,27 @@ export interface OriginProviderFailoverOptions {
    * the same budget. Callers outside this module must not set it.
    */
   totalBudgetWindow?: OriginChatTotalBudgetWindow;
+  /**
+   * Cloudflare slice once Groq has proven unavailable for this
+   * dispatch (2026-12-05, §94): the synthesis entry sets it to
+   * ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS.
+   * It replaces cloudflareAttemptBudgetMs ONLY on the Groq-first
+   * fall-through to Cloudflare (groqUnavailableFallbackOptions);
+   * every other dispatch reads the standing slice. Unset means no
+   * fallback slice exists and the dispatch runs exactly as before.
+   */
+  cloudflareFallbackAttemptBudgetMs?: number;
+  /**
+   * Extended total budget (measured from the same window start)
+   * once Groq has proven unavailable for this dispatch (2026-12-05,
+   * §94). Set by a caller that manages a tight enclosing deadline
+   * (the chat router's synthesis executor: 25s, already capped by
+   * remaining − reserve inside the 35s research deadline). The
+   * extension only ever widens a smaller window — it never shrinks
+   * one — and without a window there is nothing to extend. Unset
+   * means the window stays as the caller opened it.
+   */
+  fallbackTotalBudgetMs?: number;
 }
 
 /** A running total-budget window, measured in real elapsed time. */
@@ -894,6 +936,41 @@ function groqSliceMs(request: OriginProviderExecutionRequest, options: OriginPro
   if (!groqFirstOrderApplies(request, env, options)) return remainingMs;
   const attemptBudgetMs = Math.max(1, options.groqAttemptBudgetMs ?? ORIGIN_GROQ_ATTEMPT_BUDGET_MS);
   return Math.min(remainingMs, attemptBudgetMs);
+}
+
+/**
+ * Options for the Cloudflare fall-through once Groq has proven
+ * unavailable for this dispatch (2026-12-05, §94): the Groq-first
+ * phase calls this when the Groq attempt ended in an availability
+ * error or a pre-execution skip — the two shapes that mean "Groq
+ * did not serve, Cloudflare is now the serving route". The
+ * Cloudflare slice becomes the fallback slice and the total window
+ * widens to the fallback total, both measured from the same window
+ * start the caller opened. The extension is conditional in both
+ * dimensions: without fallback options the dispatch runs exactly
+ * as before; without a window there is no total budget to extend;
+ * and the fallback total only ever widens a smaller window, never
+ * shrinks one — so a caller that already opened a wider window
+ * (the research API's 45s) keeps it and only the slice changes.
+ * The caller's options object is never mutated: the extended
+ * window is a fresh object, so a later dispatch reusing the same
+ * options still opens from the original window.
+ */
+function groqUnavailableFallbackOptions(options: OriginProviderFailoverOptions): OriginProviderFailoverOptions {
+  const fallbackSliceMs = options.cloudflareFallbackAttemptBudgetMs;
+  const fallbackWindowMs = options.fallbackTotalBudgetMs;
+  if (fallbackSliceMs === undefined && fallbackWindowMs === undefined) return options;
+  const window = options.totalBudgetWindow;
+  if (!window) return options;
+  const extendedWindowMs = fallbackWindowMs !== undefined
+    ? Math.max(window.totalBudgetMs, fallbackWindowMs)
+    : window.totalBudgetMs;
+  if (extendedWindowMs === window.totalBudgetMs && fallbackSliceMs === undefined) return options;
+  return {
+    ...options,
+    ...(fallbackSliceMs !== undefined ? { cloudflareAttemptBudgetMs: fallbackSliceMs } : {}),
+    totalBudgetWindow: { startedAtMs: window.startedAtMs, totalBudgetMs: extendedWindowMs },
+  };
 }
 
 /**
@@ -1387,7 +1464,7 @@ async function failOverFromGroqRoute(
       if (options.groqOnly === true) {
         throw withFailoverAttempts(skippedFallbackError(), [primaryAttempt, skipped]);
       }
-      return attemptCloudflareRoute(request, env, fetchImpl, options, [primaryAttempt, skipped], skippedFallbackError());
+      return attemptCloudflareRoute(request, env, fetchImpl, groqUnavailableFallbackOptions(options), [primaryAttempt, skipped], skippedFallbackError());
     }
     if (error instanceof OriginProviderError) {
       const failed = groqAttemptEvidence(
@@ -1395,7 +1472,7 @@ async function failOverFromGroqRoute(
         { errorCode: error.code, ...upstreamAttemptFields(error), transportRequestCount: error.diagnostic?.transportRequestCount, durationMs: Date.now() - groqStartedAtMs },
       );
       if (failoverSwitchApplies(request, error) && options.groqOnly !== true) {
-        return attemptCloudflareRoute(request, env, fetchImpl, options, [primaryAttempt, failed], error);
+        return attemptCloudflareRoute(request, env, fetchImpl, groqUnavailableFallbackOptions(options), [primaryAttempt, failed], error);
       }
       throw withFailoverAttempts(error, [primaryAttempt, failed]);
     }
@@ -2100,6 +2177,21 @@ export async function executeOriginSynthesisWithFailover(
 ): Promise<OriginProviderExecutionResult> {
   return executeOriginProviderWithFailover(providerRequest, env, fetchImpl, {
     cloudflareAttemptBudgetMs: ORIGIN_SYNTHESIS_CLOUDFLARE_ATTEMPT_BUDGET_MS,
+    // 2026-12-05, §94: once Groq has proven unavailable for this
+    // dispatch, the Cloudflare fall-through gets the fallback slice
+    // (20s) instead of the 12s slice. The fallback total window is
+    // the deadline-managing caller's job (the chat router passes
+    // it); without one the window stays as opened and only the
+    // slice changes. The fallback slice default applies ONLY when
+    // the caller leaves the Cloudflare slice at the synthesis
+    // default: a caller that sets its own slice (tests shrinking
+    // the budget, for example) governs both the normal and the
+    // fall-through slice, so the entry's "caller options win"
+    // promise keeps holding. An explicitly passed fallback slice
+    // still wins through the spread below.
+    ...(options.cloudflareAttemptBudgetMs === undefined
+      ? { cloudflareFallbackAttemptBudgetMs: ORIGIN_SYNTHESIS_CLOUDFLARE_FALLBACK_ATTEMPT_BUDGET_MS }
+      : {}),
     // Research-latency design (2026-11-30 §3): synthesis runs Groq
     // first — the measured-stable route — with Cloudflare second.
     // Caller options still win (tests and the deadline windows).

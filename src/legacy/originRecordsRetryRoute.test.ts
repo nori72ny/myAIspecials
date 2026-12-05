@@ -613,3 +613,124 @@ describe("createGroundedResearchSynthesisProviderRetryExecutor (K-06 plan A)", (
     });
   });
 });
+
+describe("records retry deadline window (2026-12-05, §94)", () => {
+  const BOTH_ENV: NodeJS.ProcessEnv = { ...CF_ENV, ...GROQ_ENV };
+
+  function slowRoute1Result(durationMs: number): OriginProviderExecutionResult {
+    const result = route1Result();
+    return {
+      ...result,
+      attempts: [{
+        providerId: "openrouter-free",
+        modelId: PRIMARY_MODEL,
+        outcome: "succeeded",
+        transportRequestCount: 1,
+        durationMs,
+      }],
+    };
+  }
+
+  it("executes normally when the deadline leaves a full window", async () => {
+    const cfResult = bareResult("Cloudflare", 2, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_MODEL, "verified-free-failover");
+    const cloudflareExecute = vi.fn(async () => cfResult);
+    const executeRetry = createGroundedResearchRecordsRetryExecutorWithDetail({
+      env: BOTH_ENV,
+      nowMs: CF_NOW_MS,
+      deadlineAtMs: Date.now() + 60_000,
+      cloudflareExecute: cloudflareExecute as never,
+    });
+    const outcome = await executeRetry(REQUEST, route1Result());
+    expect(outcome).toBe(cfResult);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips with time-budget and never executes when the deadline is already past", async () => {
+    const cloudflareExecute = vi.fn(async () => bareResult("Cloudflare", 2, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_MODEL, "verified-free-failover"));
+    const executeRetry = createGroundedResearchRecordsRetryExecutorWithDetail({
+      env: BOTH_ENV,
+      nowMs: CF_NOW_MS,
+      deadlineAtMs: Date.now() - 1_000,
+      cloudflareExecute: cloudflareExecute as never,
+    });
+    const outcome = await executeRetry(REQUEST, route1Result());
+    expect(outcome).toEqual({ skipDetail: "time-budget" });
+    expect(cloudflareExecute).not.toHaveBeenCalled();
+  });
+
+  it("cuts a hanging route execution at the deadline window instead of the 52s route cap", async () => {
+    const cloudflareExecute = vi.fn(async () => new Promise<OriginProviderExecutionResult>(() => undefined));
+    const executeRetry = createGroundedResearchRecordsRetryExecutorWithDetail({
+      env: BOTH_ENV,
+      nowMs: CF_NOW_MS,
+      // Remaining 5,300ms minus the 5s reserve leaves a 300ms window.
+      deadlineAtMs: Date.now() + 5_300,
+      cloudflareExecute: cloudflareExecute as never,
+    });
+    const startedAt = Date.now();
+    const error = await executeRetry(REQUEST, route1Result()).catch((caught: unknown) => caught);
+    const elapsedMs = Date.now() - startedAt;
+    expect(error).toBeInstanceOf(OriginProviderError);
+    expect((error as OriginProviderError).code).toBe("PROVIDER_TIMEOUT");
+    // Cut at the ~300ms window: far below the 52s the route executor
+    // would otherwise wait, and above an instant failure.
+    expect(elapsedMs).toBeGreaterThanOrEqual(250);
+    expect(elapsedMs).toBeLessThan(1_500);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a first result whose serving attempt took the whole route timeout", async () => {
+    const cloudflareExecute = vi.fn(async () => bareResult("Cloudflare", 2, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_MODEL, "verified-free-failover"));
+    const executeRetry = createGroundedResearchRecordsRetryExecutorWithDetail({
+      env: BOTH_ENV,
+      nowMs: CF_NOW_MS,
+      deadlineAtMs: Date.now() + 60_000,
+      cloudflareExecute: cloudflareExecute as never,
+    });
+    // RM-2's shape: a 52s wait for an invalid response. The research
+    // deadline is already blown, so another route cannot fit either.
+    const outcome = await executeRetry(REQUEST, slowRoute1Result(52_500));
+    expect(outcome).toEqual({ skipDetail: "first-result-too-slow" });
+    expect(cloudflareExecute).not.toHaveBeenCalled();
+  });
+
+  it("still retries a first result just under the route timeout, and one without attempts", async () => {
+    const cfResult = bareResult("Cloudflare", 2, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_MODEL, "verified-free-failover");
+    const cloudflareExecute = vi.fn(async () => cfResult);
+    const executeRetry = createGroundedResearchRecordsRetryExecutorWithDetail({
+      env: BOTH_ENV,
+      nowMs: CF_NOW_MS,
+      deadlineAtMs: Date.now() + 60_000,
+      cloudflareExecute: cloudflareExecute as never,
+    });
+    expect(await executeRetry(REQUEST, slowRoute1Result(51_999))).toBe(cfResult);
+    expect(await executeRetry(REQUEST, bareResult("OpenRouter", 1, PRIMARY_MODEL, "adaptive-primary"))).toBe(cfResult);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(2);
+  });
+
+  it("the text-path provider retry is cut at the same deadline window and reports the failure, not a throw", async () => {
+    const cloudflareExecute = vi.fn(async () => new Promise<OriginProviderExecutionResult>(() => undefined));
+    const retry = createGroundedResearchSynthesisProviderRetryExecutor({
+      env: CF_ENV,
+      nowMs: CF_NOW_MS,
+      deadlineAtMs: Date.now() + 5_300,
+      cloudflareExecute: cloudflareExecute as never,
+    });
+    const rateLimited = new OriginProviderError("PROVIDER_RATE_LIMITED", "internal", 429, true, undefined, {
+      failoverAttempts: [{
+        providerId: "openrouter-free",
+        modelId: "m",
+        outcome: "availability-error",
+        errorCode: "PROVIDER_RATE_LIMITED" as const,
+        transportRequestCount: 1,
+      }],
+    });
+    const startedAt = Date.now();
+    const outcome = await retry(REQUEST, rateLimited, 1_000);
+    const elapsedMs = Date.now() - startedAt;
+    expect(outcome).toEqual({ kind: "failed", route: 2, errorCode: "PROVIDER_TIMEOUT" });
+    expect(elapsedMs).toBeGreaterThanOrEqual(250);
+    expect(elapsedMs).toBeLessThan(1_500);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(1);
+  });
+});
