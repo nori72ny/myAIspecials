@@ -343,7 +343,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(workspace).toBeHidden();
   });
 
-  test('disables authored scripts while keeping opaque-origin Storage isolated and network silent', async ({ page }) => {
+  test('runs authored scripts against isolated Storage while keeping opaque-origin Storage isolated and network silent', async ({ page }) => {
     const outbound: string[] = [];
     page.on('request', (request) => { if (request.url().includes('origin-egress.invalid')) outbound.push(request.url()); });
     await page.route('**/api/chat', async (route) => route.fulfill({
@@ -360,7 +360,13 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     const preview = page.getByTestId('artifact-workspace').getByTitle('プレビュー');
     await expect(preview).toHaveAttribute('sandbox', 'allow-scripts');
     const sandbox = preview.contentFrame();
-    await expect(sandbox.locator('#storage-result')).toHaveText('Waiting');
+    // DR-I02 (§92 follow-up): the authored script RUNS now —
+    // the preview executes the artifact inside the sandbox — so
+    // #storage-result reads back what the script stored. What
+    // must still hold is the isolation: the script's storage
+    // lands on the polyfill (never the parent's), the parent
+    // secret is invisible, and nothing leaves the frame.
+    await expect(sandbox.locator('#storage-result')).toHaveText('done');
     expect(await sandbox.locator('body').evaluate(() => ({
       habit: (localStorage.setItem('habit', 'test-only'), localStorage.getItem('habit')),
       session: (sessionStorage.setItem('session', 'test-isolated'), sessionStorage.getItem('session')),
@@ -368,7 +374,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
       key: localStorage.key(0),
       length: localStorage.length,
       authoredScriptRan: document.getElementById('storage-result')?.textContent !== 'Waiting',
-    }))).toEqual({ habit: 'test-only', session: 'test-isolated', parentSecret: null, key: 'habit', length: 1, authoredScriptRan: false });
+    }))).toEqual({ habit: 'test-only', session: 'test-isolated', parentSecret: null, key: 'habit', length: 1, authoredScriptRan: true });
     expect(await page.evaluate(() => localStorage.getItem('origin-parent-secret'))).toBe('parent-only');
     expect(outbound).toEqual([]);
   });
@@ -531,9 +537,32 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(preview).toHaveAttribute('data-origin-loaded', 'true');
     const sandbox = preview.contentFrame();
     await expect(sandbox.locator('body')).toBeVisible();
-    await page.waitForTimeout(180);
-    await sandbox.locator('body').evaluate(() => parent.postMessage({ source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'ready', timestamp: Date.now() }, '*'));
-    await sandbox.locator('body').evaluate(() => parent.postMessage({ source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', message: 'unstable preview', timestamp: Date.now() }, '*'));
+    // DR-I02 (§92 follow-up): the error must be a GENUINE runtime
+    // error, not a forged boundary message. The old version of
+    // this test posted ORIGIN_SANDBOX_BOUNDARY ready/runtime-error
+    // straight from the frame — exactly the forgery the channel
+    // token now rejects — so the boundary never appeared. Here
+    // the artifact itself throws, the bridge reports it with
+    // its registered token, and the boundary must show.
+    // The code editor only exists in direct-editing mode, so
+    // enter it first (the same entry as the direct-editing
+    // tests), then open the code view and replace the artifact
+    // with a throwing script.
+    await page.getByTestId('artifact-action-edit').click();
+    await expect(page.getByTestId('artifact-action-edit')).toHaveAttribute('aria-pressed', 'true');
+    // Entering edit mode remounts the preview (the srcDoc gains
+    // the direct-touch markup), so wait for THAT document's
+    // clean-load confirmation — the bridge reports ready 120ms
+    // after the frame's load event — before replacing the
+    // content: otherwise the remount that carries the throwing
+    // script replaces the frame before any ready arrives, no
+    // last-known-good revision exists, and the restore control
+    // stays disabled.
+    await page.waitForTimeout(600);
+    await page.getByRole('button', { name: 'コードを表示' }).click();
+    const editor = page.getByTestId('artifact-code-editor');
+    await editor.fill('<main>Last known good UI</main><script>throw new Error("unstable preview")</script>');
+    await page.getByTestId('artifact-code-apply').click();
     const boundary = page.getByTestId('sandbox-runtime-boundary');
     await expect(boundary).toBeVisible({ timeout: 15_000 });
     await expect(boundary).toContainText('プレビューでエラーが起きました。');
@@ -687,6 +716,13 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(workspace).toBeVisible({ timeout: 15_000 });
     const preview = workspace.getByTitle('プレビュー');
     const sandbox = preview.contentFrame();
+    // DR-I02 (§92 follow-up): a Direct Touch commit is only
+    // legitimate while direct-editing mode is active — the old
+    // version of this test posted the commit straight from the
+    // frame without entering edit mode, which is exactly the
+    // forgery the mode gate now rejects. Enter edit mode first.
+    await page.getByTestId('artifact-action-edit').click();
+    await expect(page.getByTestId('artifact-action-edit')).toHaveAttribute('aria-pressed', 'true');
     await sandbox.locator('body').evaluate(() => parent.postMessage({ source: 'ORIGIN_DIRECT_TOUCH', type: 'commit', edits: [{ index: 0, text: 'Updated visual text' }], timestamp: Date.now() }, '*'));
     await expect(page.getByText('更新あり', { exact: true })).toBeVisible();
     await page.getByTestId('artifact-action-details').click();
