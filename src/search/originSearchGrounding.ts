@@ -25,6 +25,7 @@ import {
   minimizeOriginSearchQuery,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
   originQuestionSettledMarker,
+  originSuperlativeNameCategory,
   parseOriginFxRequest,
   type OriginSearchFreshnessRequirement,
   type OriginSearchQuestionType,
@@ -2785,6 +2786,18 @@ export async function executeOriginSearchGrounding(
     && coverageEntities.length >= 2
     && coverageAttributes.length >= 1;
 
+  // DR-P83 (register §100): a superlative name question's Wikipedia
+  // pool is a merged ranking of several category articles (DR-P81
+  // v2), and the answer's article is rarely the pool's first entry —
+  // the one-per-domain rule selected a different lake (Titicaca,
+  // the highest) for the deepest-lake question and dropped Baikal
+  // as a duplicate domain, so the grounded packet could not state
+  // the answer. For this shape only, selection keeps the
+  // per-article diversity the DR-P17 comparison shape already uses,
+  // so the downstream synthesis and name verification see the
+  // article whose text states the superlative.
+  const perArticleSelection = coverageAssessed || originSuperlativeNameCategory(message) !== null;
+
   let selection = selectOriginSearchSourcesWithObservation(
     kept,
     MAX_SELECTED_SOURCES,
@@ -2797,7 +2810,7 @@ export async function executeOriginSearchGrounding(
       // Round-4 measures 3-6 + 4-2: the primary planned topic's
       // expected edition keys the selection's edition sub-rank.
       expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
-      perArticleWikipedia: coverageAssessed,
+      perArticleWikipedia: perArticleSelection,
       releasePageUrls: releasePageUrlSet,
     },
   );
@@ -2909,7 +2922,7 @@ export async function executeOriginSearchGrounding(
                   retrievedAtMs: startedAtMs,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
-                  perArticleWikipedia: coverageAssessed,
+                  perArticleWikipedia: perArticleSelection,
                   releasePageUrls: releasePageUrlSet,
                 },
               );
@@ -3027,7 +3040,7 @@ export async function executeOriginSearchGrounding(
                   retrievedAtMs: startedAtMs,
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
-                  perArticleWikipedia: coverageAssessed,
+                  perArticleWikipedia: perArticleSelection,
                   releasePageUrls: releasePageUrlSet,
                 },
               );

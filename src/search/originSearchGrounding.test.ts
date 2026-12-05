@@ -2097,3 +2097,67 @@ describe("Tavily resilience — failure attribution and 429 observation", () => 
     expect(result.grounding?.candidateStats?.tavilyRateLimitCount).toBe(1);
   });
 });
+
+describe("executeOriginSearchGrounding superlative name questions (DR-P83)", () => {
+  function wikiVariantRoutes() {
+    return [
+      {
+        match: "wikipedia.org",
+        respond: (call: RecordedCall) => {
+          const url = new URL(call.url);
+          if (url.pathname.endsWith("/w/rest.php/v1/search/page")) {
+            const q = url.searchParams.get("q") ?? "";
+            if (q === "世界で一番深い湖") {
+              return {
+                pages: [
+                  { key: "チチカカ湖", title: "チチカカ湖", excerpt: "チチカカ湖は、南アメリカ大陸のアンデス山脈にある淡水湖で、世界で最も高い場所にある航行可能な湖として知られる。", description: "アンデス山脈の湖" },
+                ],
+              };
+            }
+            if (q === "世界 最も深い 湖") {
+              return {
+                pages: [
+                  { key: "湖沼", title: "湖沼", excerpt: "湖沼（こしょう）は、湖と沼の総称である。", description: "湖と沼の総称" },
+                  { key: "バイカル湖", title: "バイカル湖", excerpt: "バイカル湖は、シベリア南部にある淡水湖で、世界で最も深い湖である。最大水深は1,642メートル。", description: "シベリア南部の湖" },
+                ],
+              };
+            }
+            if (q === "日本で一番長い川") {
+              return {
+                pages: [
+                  { key: "信濃川", title: "信濃川", excerpt: "信濃川は、新潟県と長野県を流れる一級河川で、日本で一番長い川である。", description: "日本最長の河川" },
+                ],
+              };
+            }
+            if (q === "日本 最も長い 川") {
+              return {
+                pages: [
+                  { key: "信濃川", title: "信濃川", excerpt: "信濃川は、新潟県と長野県を流れる一級河川で、日本で一番長い川である。", description: "日本最長の河川" },
+                ],
+              };
+            }
+            return { pages: [] };
+          }
+          if (url.pathname.includes("/w/rest.php/v1/page/")) {
+            return { latest: { timestamp: "2026-11-01T00:00:00Z" }, html_url: "https://ja.wikipedia.org/wiki/x" };
+          }
+          throw new Error(`unexpected wiki URL: ${call.url}`);
+        },
+      },
+    ];
+  }
+
+  it("grounds the deepest-lake question via the Wikipedia rung", async () => {
+    const { fetchImpl } = routedFetch(wikiVariantRoutes());
+    const outcome = await executeOriginSearchGrounding("世界で一番深い湖は何ですか", makeDeps({ fetchImpl, env: {} }));
+    const grounded = groundedOf(outcome);
+    expect(grounded.sources.map((source) => source.title)).toContain("バイカル湖");
+  });
+
+  it("grounds the longest-river question via the Wikipedia rung", async () => {
+    const { fetchImpl } = routedFetch(wikiVariantRoutes());
+    const outcome = await executeOriginSearchGrounding("日本で一番長い川は何ですか", makeDeps({ fetchImpl, env: {} }));
+    const grounded = groundedOf(outcome);
+    expect(grounded.sources.map((source) => source.title)).toContain("信濃川");
+  });
+});

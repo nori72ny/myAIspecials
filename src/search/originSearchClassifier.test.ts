@@ -807,3 +807,25 @@ describe("originSuperlativeRetrievalQueries — retrieval phrasings (DR-P81, §9
     expect(originSuperlativeRetrievalQueries(message)).toEqual([]);
   });
 });
+
+describe("classifyOriginSearchQuestion superlative name questions (DR-P83)", () => {
+  it("classifies superlative name questions as stable with the raw query", () => {
+    const lake = classifyOriginSearchQuestion("世界で一番深い湖は何ですか");
+    expect(lake.type).toBe("stable");
+    expect(lake.rule).toBe("superlative-name");
+    expect(lake.query).toBe("世界で一番深い湖は何ですか");
+    expect(classifyOriginSearchQuestion("日本で一番長い川はどこですか").type).toBe("stable");
+    expect(classifyOriginSearchQuestion("世界で一番深い湖の名前を教えてください。").type).toBe("stable");
+    expect(classifyOriginSearchQuestion("日本で一番高い山の名前を教えてください").type).toBe("stable");
+  });
+
+  it("keeps superlative measure questions on the default path", () => {
+    expect(classifyOriginSearchQuestion("日本で一番長い川の長さは何kmですか").type).toBe("no_search");
+    expect(classifyOriginSearchQuestion("日本で一番深い湖の水深は何メートルですか").type).toBe("no_search");
+  });
+
+  it("keeps plain stable-fact questions on the default path", () => {
+    expect(classifyOriginSearchQuestion("富士山の高さは？").type).toBe("no_search");
+    expect(classifyOriginSearchQuestion("日本の首都はどこですか？").type).toBe("no_search");
+  });
+});

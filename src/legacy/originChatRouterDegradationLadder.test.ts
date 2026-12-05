@@ -180,6 +180,17 @@ describe("N-1 abstain reason mapping and landing helpers", () => {
     expect(researchAbstainReasonForResearchResult({})).toBe("no-sources");
   });
 
+  it("maps a completed-but-irrelevant search to no-sources, not a provider error (DR-P83)", () => {
+    expect(researchAbstainReasonForResearchResult({ failure: { stage: "encyclopedia-search", code: "IRRELEVANT_RESULTS" } })).toBe("no-sources");
+    expect(researchAbstainReasonForResearchResult({ failure: { stage: "web-search", code: "IRRELEVANT_RESULTS" } })).toBe("no-sources");
+    expect(researchAbstainReasonForResearchResult({ failure: { stage: "web-search", code: "NO_RESULTS" } })).toBe("provider-error");
+  });
+
+  it("maps a completed search whose sources missed the constraint to no-sources (DR-P83)", () => {
+    expect(researchAbstainReasonForResearchResult({ failure: { stage: "web-search", code: "SOURCE_CONSTRAINT_UNMET" } })).toBe("no-sources");
+    expect(researchAbstainReasonForResearchResult({ failure: { stage: "encyclopedia-search", code: "SOURCE_CONSTRAINT_UNMET" } })).toBe("no-sources");
+  });
+
   it("fixes the landing of each tier", () => {
     expect(researchLandingForAdopted(false)).toEqual({ tier: "T0", outcome: "ANSWERED" });
     expect(researchLandingForAdopted(true)).toEqual({ tier: "T0", outcome: "PARTIAL" });
