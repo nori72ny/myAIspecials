@@ -10,6 +10,7 @@
  * a URL, a log line, or a returned value.
  */
 import type { OriginSearchProviderId } from "./originSearchProviderCatalog.js";
+import { originSuperlativeNameCategory } from "./originSearchClassifier.js";
 
 export interface OriginSearchFetchResponse {
   ok: boolean;
@@ -1095,6 +1096,22 @@ function searchTopicTerms(query: string): string[] {
     if (value !== null && !japaneseTerms.includes(value)) japaneseTerms.push(value);
   }
   terms.push(...japaneseTerms);
+  // DR-P81 (register §98): a superlative name question's category
+  // noun is the one topic word the answer article's title carries,
+  // and the run extractor drops it: it is a single kanji (湖 in
+  // 「世界で一番深い湖の名前を教えてください」), below the runs'
+  // two-character floor, while the fused qualifier run 一番深
+  // never occurs in natural text （最も深い is the natural
+  // phrasing). Without it the retrieval query is 「世界 一番深
+  // 名前」, the screen drops バイカル湖 on the title branch, and
+  // the name-verification layer never sees the source — the
+  // question abstains 10/10 in production. The classifier already
+  // knows the category (§72); plumbing it in here is what lets
+  // the retrieval query, the screen and the rescue bar all see
+  // the word the answer's title is built on. Appended last so it
+  // never displaces the question's own words.
+  const category = originSuperlativeNameCategory(query);
+  if (category && !terms.includes(category)) terms.push(category);
   return terms.slice(0, 18);
 }
 

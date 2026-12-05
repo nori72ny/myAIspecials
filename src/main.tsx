@@ -259,6 +259,42 @@ export function withStartupArchivedSession(sessions: readonly ConversationSessio
   return [archived, ...sessions].slice(0, 24);
 }
 
+/**
+ * A finished conversation, as a session snapshot (the manual
+ * archive path: 「新規対話を開始」). The snapshot is built by
+ * the caller so the list updater stays pure.
+ */
+export function archivedSessionFromMessages(source: readonly ConversationMessage[]): ConversationSession | null {
+  if (!source.length) return null;
+  return {
+    id: `session-${Date.now()}`,
+    title: historySessionTitle(source),
+    createdAt: Date.now(),
+    messages: persistableConversationMessages(source),
+  };
+}
+
+/**
+ * A finished conversation joins the session list. Dedupe is by
+ * identity — the same conversation archived twice (first message
+ * id + message count, the same measure the startup archival
+ * uses) — never by title. Distinct conversations that happen to
+ * ask the same first question (a patrol re-running its probe
+ * questions, a re-asked question) are separate history entries,
+ * and the drawer already disambiguates same titles by time
+ * (historySessionTimeLabel). The previous title filter deleted
+ * every earlier same-titled session on each archive (DR-P82,
+ * register §99): five test conversations sharing a first
+ * question collapsed to one, and re-asking a question silently
+ * replaced its earlier entry.
+ */
+export function withArchivedSession(sessions: readonly ConversationSession[], snapshot: ConversationSession): ConversationSession[] {
+  const firstId = snapshot.messages[0]?.id;
+  const alreadyArchived = sessions.some((session) => session.messages[0]?.id === firstId && session.messages.length === snapshot.messages.length);
+  if (alreadyArchived) return [...sessions];
+  return [snapshot, ...sessions].slice(0, 24);
+}
+
 // 暗号化が非同期になったため、ジャーナル書き込みは直列化する。古い内容が
 // 新しい内容より後に書き込まれて巻き戻ることを防ぐ。
 let journalWriteChain: Promise<void> = Promise.resolve();
@@ -328,7 +364,7 @@ function PersonalReleaseRoot() {
         if (!dirtyDuringHydration.current.artifacts) setArtifacts(parseStoredArtifacts(result.snapshot.artifacts)); } setStorageReadFailed(result.readFailed === true); setStorageHealth(result.writeResult && result.writeResult !== 'saved' ? result.writeResult : 'ready'); setIsHydrated(true); })(); }); return () => { active = false; cancelIdle(); }; }, []);
   useEffect(() => { if (!isHydrated || storageReadFailed) return; const snapshot = snapshotFromState(messages, sessions, artifacts); const timer = window.setTimeout(() => { void originIndexedDbAdapter.save(snapshot).then((result) => setStorageHealth(result === 'saved' ? 'ready' : result)); }, 180); return () => window.clearTimeout(timer); }, [artifacts, isHydrated, messages, sessions, storageReadFailed]);
 
-  const archiveSession = (source: readonly ConversationMessage[]) => { if (!source.length) return; dirtyDuringHydration.current.sessions = true; const snapshot: ConversationSession = { id: `session-${Date.now()}`, title: historySessionTitle(source), createdAt: Date.now(), messages: persistableConversationMessages(source) }; setSessions((current) => [snapshot, ...current.filter((session) => session.title !== snapshot.title)].slice(0, 24)); };
+  const archiveSession = (source: readonly ConversationMessage[]) => { const snapshot = archivedSessionFromMessages(source); if (!snapshot) return; dirtyDuringHydration.current.sessions = true; setSessions((current) => withArchivedSession(current, snapshot)); };
   const exportHistory = () => { const payload = JSON.stringify({ version: HISTORY_EXPORT_VERSION, exportedAt: new Date().toISOString(), messages: persistableConversationMessages(messages) }, null, 2); const anchor = document.createElement('a'); const url = URL.createObjectURL(new Blob([payload], { type: 'application/json;charset=utf-8' })); anchor.href = url; anchor.download = `origin-personal-history-${new Date().toISOString().slice(0, 10)}.json`; anchor.click(); URL.revokeObjectURL(url); };
   const importHistory = async (file: File) => { if (file.size > 1_500_000) throw new Error(t.historyImportFailed); try { dirtyDuringHydration.current.messages = true; setMessages(parseImportedHistory(JSON.parse(await file.text()))); } catch { throw new Error(t.historyImportFailed); } };
   const resetConversation = () => { archiveSession(messages); dirtyDuringHydration.current.messages = true; setMessages([]); setResetSignal((value) => value + 1); };
