@@ -10,7 +10,7 @@ import {
   type OriginSearchGroundingDeps,
   type OriginSearchGroundingOutcome,
 } from "./originSearchGrounding";
-import { OriginSearchUsageCounter } from "./originSearchProviderCatalog";
+import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter } from "./originSearchProviderCatalog";
 import { OriginSearchTtlCache } from "./originSearchCache";
 import {
   assessOfficialMaterialInsufficiency,
@@ -33,6 +33,15 @@ import {
 } from "./originSearchProviders";
 
 const NOW = Date.parse("2026-11-19T03:00:00.000Z");
+// Behaviour tests anchor to the 2026-11-07 evidence window (see
+// originSearchGrounding.test.ts): the shared gdelt/wikipedia/tavily
+// entries are pinned to that window so fixture dates stay meaningful
+// across evidence refreshes.
+const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+  entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
+    ? { ...entry, verifiedAt: "2026-11-07T00:00:00.000Z", reviewAfter: "2026-12-07T00:00:00.000Z" }
+    : entry);
+
 const LONG_EXCERPT = "これは十分な長さの抜粋テキストです。完全失業率について説明します。".repeat(30);
 
 /* ------------------------------------------------------------------ */
@@ -407,6 +416,7 @@ function makeDeps(overrides: Partial<OriginSearchGroundingDeps> = {}): OriginSea
     now: () => NOW,
     counter: new OriginSearchUsageCounter(),
     cache: new OriginSearchTtlCache(),
+    catalog: TEST_CATALOG,
     ...overrides,
   };
 }

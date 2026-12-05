@@ -2,7 +2,7 @@ import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORIGIN_FREE_MODEL_CATALOG } from "../lib/orchestration/OriginFreeModelCatalog";
-import { OriginSearchUsageCounter } from "../search/originSearchProviderCatalog";
+import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter } from "../search/originSearchProviderCatalog";
 import { OriginSearchTtlCache } from "../search/originSearchCache";
 import { buildGroundedResearchAbstainAnswer } from "../research/groundedResearchOutcome";
 import type { OriginSearchFetch } from "../search/originSearchProviders";
@@ -11,6 +11,15 @@ import { createOriginChatRouter, type OriginChatExecutor } from "./originChatRou
 const verifiedEvidence = DEFAULT_ORIGIN_FREE_MODEL_CATALOG[0];
 const verifiedCatalogTime = Date.parse(verifiedEvidence.verifiedAt) + 1;
 const SEARCH_NOW = Date.parse("2026-11-07T12:00:00.000Z");
+// Behaviour tests anchor to the 2026-11-07 evidence window (see
+// originSearchGrounding.test.ts): the shared gdelt/wikipedia/tavily
+// entries are pinned to that window so fixture dates stay meaningful
+// across evidence refreshes.
+const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+  entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
+    ? { ...entry, verifiedAt: "2026-11-07T00:00:00.000Z", reviewAfter: "2026-12-07T00:00:00.000Z" }
+    : entry);
+
 
 const defaultExecutionResult = {
   text: "安全な確認結果です。",
@@ -128,6 +137,7 @@ function createSearchApp(options: {
       now: () => options.searchNow ?? SEARCH_NOW,
       counter: new OriginSearchUsageCounter(),
       cache: new OriginSearchTtlCache(),
+      catalog: TEST_CATALOG,
     },
   }));
   return app;

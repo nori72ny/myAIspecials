@@ -5,12 +5,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { researchMock } = vi.hoisted(() => ({ researchMock: vi.fn() }));
 vi.mock("./originResearchSource.js", () => ({ researchCurrentInformation: researchMock }));
 
-import { OriginSearchUsageCounter } from "../search/originSearchProviderCatalog";
+import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter } from "../search/originSearchProviderCatalog";
 import { OriginSearchTtlCache } from "../search/originSearchCache";
 import type { OriginSearchFetch } from "../search/originSearchProviders";
 import { createOriginResearchRouter } from "./originResearchRouter.js";
 
 const SEARCH_NOW = Date.parse("2026-11-07T12:00:00.000Z");
+// Behaviour tests anchor to the 2026-11-07 evidence window (see
+// originSearchGrounding.test.ts): the shared gdelt/wikipedia/tavily
+// entries are pinned to that window so fixture dates stay meaningful
+// across evidence refreshes.
+const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+  entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
+    ? { ...entry, verifiedAt: "2026-11-07T00:00:00.000Z", reviewAfter: "2026-12-07T00:00:00.000Z" }
+    : entry);
+
 
 function jsonResponse(payload: unknown, status = 200) {
   return {
@@ -53,6 +62,7 @@ function createApp(fetchImpl: OriginSearchFetch) {
       now: () => SEARCH_NOW,
       counter: new OriginSearchUsageCounter(),
       cache: new OriginSearchTtlCache(),
+      catalog: TEST_CATALOG,
     },
   }));
   return app;

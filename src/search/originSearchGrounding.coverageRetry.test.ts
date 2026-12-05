@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OriginSearchUsageCounter } from "./originSearchProviderCatalog";
+import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter } from "./originSearchProviderCatalog";
 import { OriginSearchTtlCache } from "./originSearchCache";
 import {
   executeOriginSearchGrounding,
@@ -21,6 +21,15 @@ import type { OriginSearchFetch } from "./originSearchProviders";
 // query's only surviving candidate is the metro article, while each
 // per-entity query reaches the city's own article.
 const NOW = Date.parse("2026-11-30T12:00:00.000Z");
+// Behaviour tests anchor to the 2026-11-07 evidence window (see
+// originSearchGrounding.test.ts): the shared gdelt/wikipedia/tavily
+// entries are pinned to that window so fixture dates stay meaningful
+// across evidence refreshes.
+const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+  entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
+    ? { ...entry, verifiedAt: "2026-11-07T00:00:00.000Z", reviewAfter: "2026-12-07T00:00:00.000Z" }
+    : entry);
+
 const QUESTION = "日本の三大都市（東京・大阪・名古屋）の人口と面積を表で比較してください";
 
 function jsonResponse(payload: unknown, status = 200) {
@@ -76,6 +85,7 @@ function makeDeps(fetchImpl: OriginSearchFetch): OriginSearchGroundingDeps {
     now: () => NOW,
     counter: new OriginSearchUsageCounter(),
     cache: new OriginSearchTtlCache(),
+    catalog: TEST_CATALOG,
     fetchImpl,
   };
 }
