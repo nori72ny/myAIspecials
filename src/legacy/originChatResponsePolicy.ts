@@ -1636,8 +1636,8 @@ function withoutOriginCreationGuidance(baseInstruction: string): string {
 }
 
 /**
- * Universal interactive-tool rules (calculator completion fix,
- * 2026-12-04). A request like 「簡易電卓を作ってください。」 classifies
+ * Universal interactive-tool rules (calculator completion discipline,
+ * 2026-12-05). A request like 「簡易電卓を作ってください。」 classifies
  * as conversation with no creation capability, so the creation gate
  * above strips the whole creation rulebook from its instruction —
  * including every standard-form and correctness rule a generated tool
@@ -1648,20 +1648,26 @@ function withoutOriginCreationGuidance(baseInstruction: string): string {
  * request shape. They state no creation-gated anchor text, so neither
  * the gate nor the route-2 restatement filter can remove them.
  *
- * The numeric limits are the coordinator's conservative ruling for a
- * simple calculator deliverable: at most 100 input characters, at
- * most 20 levels of parenthesis nesting, and intermediate/final
- * values within 1e15 (inside the range where double-precision
- * integers stay exact, 2^53 ≈ 9.007e15). Display precision is at most
- * 10 significant digits — the conventional simple-calculator display
- * width — so a repeating or irrational result is never presented as
- * exact.
+ * The numeric semantics encode the certified completion discipline
+ * for interactive artifacts (canon:
+ * ARTIFACT_COMPLETION_DISCIPLINE_FINAL_2026-12-05, proven by the
+ * certified calculator): values stay exact internally (BigInt-based
+ * exact decimal/rational arithmetic); the safe-integer range
+ * (Number.MIN_SAFE_INTEGER to Number.MAX_SAFE_INTEGER) is the
+ * exactness boundary — full digits inside it, clearly approximate
+ * exponential notation beyond it; and non-terminating results round
+ * to at most 15 significant digits for display only, never feeding
+ * back into calculations, so continuation after = uses the exact
+ * internal value and inverse checks hold (1/3 * 3 = 1,
+ * 0.1 + 0.2 = 0.3). Input stays capped at 100 characters and 20
+ * levels of parenthesis nesting.
  */
 const ORIGIN_UNIVERSAL_INTERACTIVE_TOOL_RULES = [
-  "- For interactive tools, use their familiar standard controls and complete working behavior, not bare text forms or demos. Calculators need a display and a button keypad; timers need start, pause, and reset; converters need clear units and accurate reverse conversion; ledgers need editable records and totals; quizzes need answer feedback; notes need editing and deletion.",
-  "- Absent a user-specified format, calculator deliverables must be a single self-contained HTML file with inline CSS/JS. Include a readable display that distinguishes the expression being entered from the result, a button keypad (digits, decimal point, +, -, *, /, parentheses, =, AC, backspace), 44px+ touch targets, keyboard input (digits and operators, Enter for =, Escape for AC, Backspace for delete), a responsive layout, empty and error states, and consistent state behavior: after =, the display shows the result, a digit starts a new calculation, and an operator continues from the result; after an error, a digit or AC clears it.",
-  "- Calculation correctness is mandatory: parse arithmetic deterministically (for example, recursive descent); never use eval or Function. Support +, -, *, /, decimals, parentheses, and unary +/-, with normal precedence. Judge division by zero on the evaluated divisor — including -0 and subexpressions that evaluate to zero — never on the input text. Reject malformed or unsupported input, input longer than 100 characters, parenthesis nesting deeper than 20, and any intermediate or final value beyond 1e15 in absolute value. Check every result with Number.isFinite before display; never present Infinity or NaN as a result. Display results rounded to at most 10 significant digits with trailing zeros trimmed, never claiming more precision than the value has (0.1 + 0.2 displays as 0.3; 1/3 displays as 0.3333333333).",
-  "- Verify generated calculator logic against fixed cases before presenting it: 12.5*3-4/2 = 35.5; 10/2 = 5; 10/(2+3) = 2; 1+2*3 = 7; and 1/0, 1/(0), 1/(1-1), 1/-0, and 0/0 must all be errors. Any percentage, tax, or unit-conversion controls must use mathematically consistent formulas with the rate or unit stated explicitly (200 at 15% is 30; 1 km = 1000 m, and the reverse conversion must agree).",
+  "- For interactive tools, use their familiar standard controls, not bare text forms or demos. Calculators need a display and a button keypad; timers, start/pause/reset; converters, clear units and exact reverse conversion; ledgers, editable records and totals; quizzes, answer feedback; notes, editing and deletion.",
+  "- Absent a user-specified format, calculator deliverables are a single self-contained HTML file with inline CSS/JS and a viewport meta tag. Include a display that separates expression from result, a button keypad (digits, operators, parentheses, =, AC, backspace), 44px+ touch targets, keyboard input (Enter for =, Escape for AC, Backspace for delete), and distinct empty, editing, evaluated, and error states. Keep all text at WCAG AA contrast (4.5:1) in every state — placeholders and hover/pressed included — and announce state changes via aria-live. Never truncate display strings: keep the tail of long expressions visible; fit result/error text by measuring rendered width and shrinking the font (never a fixed size table), so the longest producible string fits at 320px, 360px, and 390px.",
+  "- Calculation correctness: parse arithmetic deterministically (for example, recursive descent); never use eval or Function. Support +, -, *, /, decimals, parentheses, unary +/- with normal precedence, consecutive-operator unary minus (2--3, 2*-3), and harmless repeated = presses. Judge division by zero on the evaluated divisor, never the input text (-0 and subexpressions evaluating to zero count). Reject malformed or unsupported input, input over 100 characters, and parenthesis nesting deeper than 20. Keep values exact internally (exact decimal or rational arithmetic, e.g. BigInt) and never reuse display-rounded strings in calculations. After =, an operator continues from the exact internal value, a digit starts fresh; after an error, valid input starts fresh, invalid input is ignored entirely. Integers within the safe-integer range (±Number.MAX_SAFE_INTEGER) display in full; beyond it, exponential notation that reads as approximate, never as exact. Round non-terminating results to at most 15 significant digits, trailing zeros trimmed, never presenting unreliable trailing digits as exact, so inverse checks hold. Check results with Number.isFinite before display; never present Infinity or NaN.",
+  "- Verify generated calculator logic on fixed cases before presenting it: 12.5*3-4/2 = 35.5; 10/2 = 5; 10/(2+3) = 2; 1+2*3 = 7; 0.1+0.2 = 0.3; 1/3*3 = 1; 9007199254740991 stays exact; beyond the safe-integer range, exponential notation; negative-result continuation works (3-5 = -2, then +10 = 8); and 1/0, 1/(0), 1/(1-1), 1/-0, and 0/0 must all be errors. Percentage, tax, and unit-conversion controls must use consistent formulas with the rate/unit stated explicitly (200 at 15% is 30; 1 km = 1000 m, reverse conversion agreeing).",
+  "- When presenting a generated tool, report separately: (1) execution status and environment — chat-generated code is not run; say so plainly rather than implying verification; (2) unimplemented features — any standard-form requirement left out, or explicitly none; (3) known limitations, including the precision range and the display-rounding rule. Never present the tool as finished while a mandatory standard-form requirement is missing.",
 ].join("\n");
 
 /**
