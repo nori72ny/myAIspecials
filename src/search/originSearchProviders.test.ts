@@ -680,6 +680,64 @@ describe("searchWikipediaSources", () => {
     expect(calls[0]?.url).toContain(encodeURIComponent("エベレスト 標高"));
   });
 
+  it("keeps the answer article for a superlative name question whose category noun is a single kanji (DR-P81, §98)", async () => {
+    // Production ecc2072a, daily patrol 2026-12-05: 「世界で一番
+    // 深い湖の名前を教えてください。」 abstained, showing
+    // unrelated sources （異世界食堂). The topic terms were
+    // 世界 / 一番深 / 名前 — the run extractor drops the single
+    // kanji 湖, and the fused qualifier run 一番深 never occurs
+    // in natural text （最も深い is the phrasing), so the
+    // retrieval query missed the word the answer's title is
+    // built on and the screen dropped バイカル湖 on the title
+    // branch. The §72 category noun is now a topic term, so the
+    // search is issued with 湖 and the article passes on 湖 +
+    // 世界 in its lead.
+    const { fetchImpl, calls } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [
+            { key: "バイカル湖", title: "バイカル湖", excerpt: "バイカル湖は、ロシアのシベリア南部にある湖で、世界で最も深い湖である。" },
+            { key: "異世界食堂", title: "異世界食堂", excerpt: "異世界食堂は、異世界の人々が集う食堂を描いた作品。世界観が人気を集めた。" },
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+    ]);
+    const outcome = await searchWikipediaSourcesObserved("世界で一番深い湖の名前を教えてください。", { fetchImpl });
+    expect(outcome.sources.map((source) => source.title)).toEqual(["バイカル湖"]);
+    expect(outcome.screenedOutCount).toBe(1);
+    expect(calls[0]?.url).toContain(encodeURIComponent("世界 一番深 名前 湖"));
+  });
+
+  it("keeps the answer article for the sibling river shape (DR-P81, §98)", async () => {
+    // Same mechanism, different category: 「日本で一番長い川は
+    // どこですか」 yields 日本 / 一番長, and the title 信濃川
+    // carries neither — only the category noun 川 lets the
+    // screen see it.
+    const { fetchImpl } = routedFetch([
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({
+          pages: [
+            { key: "信濃川", title: "信濃川", excerpt: "信濃川は、日本で一番長い川である。全長は367キロメートル。" },
+            { key: "川の流れのように", title: "川の流れのように", excerpt: "川の流れのように、は美空ひばりの楽曲である。" },
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+    ]);
+    const outcome = await searchWikipediaSourcesObserved("日本で一番長い川はどこですか", { fetchImpl });
+    expect(outcome.sources.map((source) => source.title)).toEqual(["信濃川"]);
+    expect(outcome.screenedOutCount).toBe(1);
+  });
+
   // DR-P17 round 3 (2026-11-30): the REST search excerpt is a
   // ~160-char snippet window — too thin to carry the values a data /
   // comparison question asks for, and the Tavily-only extract stage
@@ -1053,6 +1111,41 @@ describe("searchTavilySources", () => {
       "台灣的國民年金制度說明，包括領取年齡、保險費率與給付項目等完整資訊。",
       question,
     )).toBe(false);
+  });
+
+  it("keeps the answer article for a superlative name question on the Tavily screen (DR-P81, §98)", async () => {
+    // Same topic-term mechanism as the Wikipedia route: the
+    // Tavily screen uses the same predicate, so without the
+    // category noun the Baikal page is screened out here too.
+    const { fetchImpl } = routedFetch([
+      {
+        match: "api.tavily.com/search",
+        respond: () => ({
+          results: [
+            {
+              title: "バイカル湖 - Wikipedia",
+              url: "https://ja.wikipedia.org/wiki/バイカル湖",
+              content: "バイカル湖は、ロシアのシベリア南部にある湖で、世界で最も深い湖である。",
+              score: 0.9,
+            },
+            {
+              title: "異世界食堂 - Wikipedia",
+              url: "https://ja.wikipedia.org/wiki/異世界食堂",
+              content: "異世界食堂は、異世界の人々が集う食堂を描いた作品。世界観が人気を集めた。",
+              score: 0.8,
+            },
+          ],
+        }),
+      },
+    ]);
+    const outcome = await searchTavilySources("世界で一番深い湖の名前を教えてください。", {
+      fetchImpl,
+      apiKey: "synthetic-test-key",
+      topic: "general",
+      timeRange: "year",
+    });
+    expect(outcome.sources.map((source) => source.title)).toEqual(["バイカル湖 - Wikipedia"]);
+    expect(outcome.screenedOutCount).toBe(1);
   });
 
   it("does not let a suffix inside a matched primary term complete the rescue bar twice (DR-P73, §93)", () => {

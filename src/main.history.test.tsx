@@ -7,8 +7,8 @@ vi.mock('react-dom/client', () => ({
 vi.mock('./pwa/registerServiceWorker', () => ({ registerOriginServiceWorker: vi.fn() }));
 vi.mock('./services/activeContextChatBridge', () => ({ installActiveContextChatBridge: vi.fn() }));
 
-import { parseImportedHistory, persistableConversationMessages } from './main';
-import type { ConversationMessage } from './App';
+import { archivedSessionFromMessages, parseImportedHistory, persistableConversationMessages, withArchivedSession } from './main';
+import type { ConversationMessage, ConversationSession } from './App';
 
 type PersistedImage = NonNullable<ConversationMessage['image']>;
 const validImage = (providerId: PersistedImage['providerId']): PersistedImage => ({
@@ -161,6 +161,39 @@ describe('message request kind (requestKind) history round-trip (K-04)', () => {
     ] });
     expect(imported[0]?.requestKind).toBeUndefined();
     expect(imported[1]?.requestKind).toBeUndefined();
+  });
+});
+
+describe('session archive keeps distinct conversations that share a title (DR-P82, §99)', () => {
+  const conversation = (firstId: string, firstText: string): ConversationMessage[] => [
+    { id: firstId, role: 'user', content: firstText },
+    { id: `${firstId}-a`, role: 'assistant', content: '回答です。' },
+  ];
+
+  it('keeps both entries when two distinct conversations ask the same first question', () => {
+    const first = archivedSessionFromMessages(conversation('u-1', '世界で一番深い湖の名前を教えてください。'));
+    const second = archivedSessionFromMessages(conversation('u-2', '世界で一番深い湖の名前を教えてください。'));
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first?.title).toBe(second?.title);
+    let sessions: ConversationSession[] = [];
+    sessions = withArchivedSession(sessions, first!);
+    sessions = withArchivedSession(sessions, second!);
+    expect(sessions).toHaveLength(2);
+    expect(sessions.map((session) => session.messages[0]?.id)).toEqual(['u-2', 'u-1']);
+  });
+
+  it('does not duplicate the same conversation archived twice', () => {
+    const snapshot = archivedSessionFromMessages(conversation('u-1', '富士山の高さは？'));
+    expect(snapshot).not.toBeNull();
+    let sessions: ConversationSession[] = [];
+    sessions = withArchivedSession(sessions, snapshot!);
+    sessions = withArchivedSession(sessions, snapshot!);
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('returns an empty source unchanged', () => {
+    expect(archivedSessionFromMessages([])).toBeNull();
   });
 });
 
