@@ -95,7 +95,14 @@ function ddgHtml(entries: Array<{ url: string; title: string; snippet: string }>
     .join("\n");
 }
 
-function mockWeb(html: string | null, wikiPages: unknown[]) {
+function bingRss(entries: Array<{ url: string; title: string; description: string }>): string {
+  const items = entries
+    .map((entry) => `<item><title>${entry.title}</title><link>${entry.url}</link><description>${entry.description}</description></item>`)
+    .join("");
+  return `<?xml version='1.0'?><rss><channel><title>results</title>${items}</channel></rss>`;
+}
+
+function mockWeb(html: string | null, wikiPages: unknown[], bingXml?: string) {
   secureFetch.mockImplementation(async (url: string) => {
     const target = String(url);
     const parsedTarget = new URL(target);
@@ -106,7 +113,7 @@ function mockWeb(html: string | null, wikiPages: unknown[]) {
       return html;
     }
     if (hostIs("bing.com") && parsedTarget.pathname.startsWith("/search")) {
-      return "<?xml version='1.0'?><rss><channel><title>results</title></channel></rss>";
+      return bingXml ?? "<?xml version='1.0'?><rss><channel><title>results</title></channel></rss>";
     }
     if (parsedTarget.pathname.endsWith("/w/rest.php/v1/search/page")) {
       return JSON.stringify({ pages: wikiPages });
@@ -161,7 +168,7 @@ describe("legacy research aspect questions (DR-P83 general)", () => {
     secureFetch.mockReset();
   });
 
-  it("keeps the vendor comparison page for the welfare comparison question via the web stage", async () => {
+  it("keeps the vendor comparison pages for the welfare comparison question via the merged web rungs", async () => {
     mockWeb(
       ddgHtml([
         {
@@ -176,13 +183,104 @@ describe("legacy research aspect questions (DR-P83 general)", () => {
         },
       ]),
       WELFARE_WIKI_PAGES,
+      bingRss([
+        {
+          url: "https://example-reloclub.jp/",
+          title: "福利厚生サービス【公式】リロクラブ｜料金プランのご案内",
+          description: "福利厚生のことならリロクラブ。12万以上の福利厚生コンテンツが利用可能。料金プランとサービスの特徴を紹介します。",
+        },
+      ]),
     );
     const result = await researchCurrentInformation("福利厚生サービス主要3社の料金と特徴の比較表");
     expect(result.ok).toBe(true);
-    expect(result.searchProvider).toBe("DuckDuckGo");
     const titles = result.sources.map((source) => source.title);
     expect(titles).toContain("福利厚生サービス比較ガイド｜主要3社の料金と特徴");
+    // The Bing rung was consulted even though DuckDuckGo returned a
+    // hit (F3 merging): the official vendor page is in the kept set.
+    expect(titles).toContain("福利厚生サービス【公式】リロクラブ｜料金プランのご案内");
     expect(titles).not.toContain("自動車保険の料金比較");
+  });
+
+  it("drops the parts-only company article from the production failure (P1/F1/F2)", async () => {
+    // The real production shape: the 名古屋鉄道 search excerpt
+    // contains the decomposition parts サービス and 主要 (駅サービス
+    // センター・主要駅) and NO original subject term. Under the
+    // (a-general) screen without F1/F2 this passed the core rule
+    // with two part matches and became the only kept source.
+    mockWeb(
+      ddgHtml([
+        {
+          url: "https://ja.wikipedia.org/wiki/名古屋鉄道",
+          title: "名古屋鉄道",
+          snippet: "主要駅や駅サービスセンター、駅構内売店、名鉄観光主要支店および名古屋鉄道ショッピングサイト「M‐M＠LL（エム‐モール）」などで販売していた。2019年改正時など、近年の改正では名鉄時刻表が販売されなくなっていたが、2021年10月のダイヤ改正で復活した。",
+        },
+      ]),
+      WELFARE_WIKI_PAGES,
+    );
+    const result = await researchCurrentInformation("福利厚生サービス主要3社の料金と特徴の比較表");
+    expect(result.ok).toBe(false);
+    expect(result.failure?.code).toBe("IRRELEVANT_RESULTS");
+    expect(result.sources.map((source) => source.title)).not.toContain("名古屋鉄道");
+  });
+
+  it("applies the higher title bar both ways (F2)", async () => {
+    mockWeb(
+      ddgHtml([
+        {
+          // Title matches no intent term; excerpt has subject
+          // evidence (the head part 福利厚生) but only two subject
+          // matches in total — enough for the core rule, below the
+          // F2 title bar (three subject matches): dropped by F2
+          // alone (verified by mutation).
+          url: "https://example-rail.jp/approach",
+          title: "鉄道事業者の取り組み",
+          snippet: "福利厚生の主要な制度について、他社との違いを説明します。",
+        },
+        {
+          // Title matches no intent term; excerpt carries the
+          // fused subject run itself plus its parts and one aspect
+          // (four subject matches with subject evidence): clears
+          // the F2 bar, kept.
+          url: "https://example-report.jp/industry",
+          title: "業界動向レポート",
+          snippet: "福利厚生サービス主要各社の動向を、料金の観点で整理します。",
+        },
+      ]),
+      WELFARE_WIKI_PAGES,
+      bingRss([
+        {
+          url: "https://example-reloclub.jp/",
+          title: "福利厚生サービス【公式】リロクラブ｜料金プランのご案内",
+          description: "福利厚生のことならリロクラブ。料金プランとサービスの特徴を紹介します。",
+        },
+      ]),
+    );
+    const result = await researchCurrentInformation("福利厚生サービス主要3社の料金と特徴の比較表");
+    expect(result.ok).toBe(true);
+    const titles = result.sources.map((source) => source.title);
+    expect(titles).not.toContain("鉄道事業者の取り組み");
+    expect(titles).toContain("業界動向レポート");
+  });
+
+  it("treats a comparison set without aspect coverage as irrelevant (F4)", async () => {
+    mockWeb(
+      ddgHtml([
+        {
+          url: "https://example-guide.jp/welfare",
+          title: "福利厚生サービスのご案内",
+          snippet: "福利厚生サービスの仕組みと導入の流れを案内します。",
+        },
+        {
+          url: "https://example-intro.jp/welfare",
+          title: "福利厚生サービス入門",
+          snippet: "福利厚生サービスの基本を案内します。",
+        },
+      ]),
+      WELFARE_WIKI_PAGES,
+    );
+    const result = await researchCurrentInformation("福利厚生サービス主要3社の料金と特徴の比較表");
+    expect(result.ok).toBe(false);
+    expect(result.failure?.code).toBe("IRRELEVANT_RESULTS");
   });
 
   it("does not let a decomposition part anchor relevance on its own", async () => {

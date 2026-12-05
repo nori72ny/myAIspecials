@@ -291,6 +291,19 @@ type ResearchIntent = {
    * serve as the aspect anchor's subject on their own.
    */
   decomposedParts: ReadonlySet<string>;
+  /**
+   * The FIRST boundary segment of each decomposed fused term
+   * (福利厚生サービス主要 → 福利厚生). The head segment carries the
+   * term's subject identity — the field or entity the run names —
+   * while the later segments （サービス・主要) are generic
+   * modifiers. A head match is therefore subject evidence in a
+   * way a trailing part is not (DR-P83 F1/F2).
+   */
+  decomposedHeadParts: ReadonlySet<string>;
+  /** The question names an aspect (料金・特徴・比較…): the web ladder merges all rungs before screening (DR-P83 F3). */
+  aspectRequested: boolean;
+  /** The question asks for a comparison (比較・違い): needs two domains and aspect coverage in the kept set (DR-P83 F3/F4). */
+  comparisonRequested: boolean;
   multiSourceRequested: boolean;
   freshnessRequested: boolean;
   minimumDistinctDomains: number;
@@ -585,8 +598,11 @@ function researchIntent(query: string): ResearchIntent {
   const terms = meaningfulQueryTerms(normalized);
   terms.push(...superlativeLegacyTerms(normalized, terms));
   const decomposedParts = new Set<string>();
+  const decomposedHeadParts = new Set<string>();
   for (const term of [...terms]) {
-    for (const part of decomposedTermParts(term)) {
+    const parts = decomposedTermParts(term);
+    if (parts.length >= 2 && parts[0]) decomposedHeadParts.add(parts[0]);
+    for (const part of parts) {
       if (!terms.includes(part)) {
         terms.push(part);
         decomposedParts.add(part);
@@ -598,15 +614,20 @@ function researchIntent(query: string): ResearchIntent {
     : normalized;
   const multiSourceRequested = /複数(?:の)?(?:ソース|出典)|複数[^\n]{0,12}(?:ソース|出典)|multiple\s+(?:independent\s+)?sources|compare\s+sources/i.test(normalized);
   const freshnessRequested = /(?:最新|直近|今日|今週|recent|latest|current|today|this\s+week)/i.test(normalized);
+  const aspectRequested = terms.some((term) => LEGACY_COMPARISON_ASPECT_TERMS.has(term));
+  const comparisonRequested = /比較|違い/.test(normalized);
   return {
     officialRequested,
     requiredHostSuffixes,
     searchQuery: `${compactMixedQuery}${siteConstraint}`.slice(0, 1400),
     terms,
     decomposedParts,
+    decomposedHeadParts,
+    aspectRequested,
+    comparisonRequested,
     multiSourceRequested,
     freshnessRequested,
-    minimumDistinctDomains: multiSourceRequested && requiredHostSuffixes.length === 0 ? 2 : 1,
+    minimumDistinctDomains: (multiSourceRequested || comparisonRequested) && requiredHostSuffixes.length === 0 ? 2 : 1,
   };
 }
 
@@ -640,6 +661,19 @@ function alternateMultiSourceQuery(intent: ResearchIntent): string | null {
  */
 const LEGACY_ASPECT_TERMS: ReadonlySet<string> = new Set([
   ...ORIGIN_ENTITY_ATTRIBUTE_NOUNS,
+  "料金", "価格", "費用", "相場", "特徴", "比較", "比較表", "違い",
+]);
+
+/**
+ * The comparison / price / feature vocabulary alone (DR-P83 F3/F4
+ * gate). The entity-attribute nouns （経歴・沿革・プロフィール…)
+ * are aspects for the relevance PARTITION, but they must not
+ * switch the web ladder into merged-rungs mode or arm the
+ * comparison coverage rule: entity-attribute questions have their
+ * own established ladder behaviour (DR-P08 family), and the
+ * production failure F3/F4 address is the comparison shape.
+ */
+const LEGACY_COMPARISON_ASPECT_TERMS: ReadonlySet<string> = new Set([
   "料金", "価格", "費用", "相場", "特徴", "比較", "比較表", "違い",
 ]);
 
@@ -697,31 +731,73 @@ function sourceMatchesIntent(source: OriginResearchSource, intent: ResearchInten
     return true;
   }
 
-  const matched = requiredTerms.filter((term) =>
-    termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
+  const matchesTerm = (term: string) =>
+    termMatchesResearchHaystack(term, haystack, compactLatinHaystack);
+  const matchedSubjects = subjectTerms.filter(matchesTerm);
+  // Subject evidence comes in three strengths. A matched ORIGINAL
+  // term (the question's own words, fused runs included) is the
+  // strongest. A matched HEAD part — the first boundary segment of
+  // a fused run （福利厚生 of 福利厚生サービス主要) — names the
+  // run's subject and counts as subject evidence too: for fused
+  // questions the literal run appears in no source, so the head is
+  // the only form in which the subject itself can ever match. The
+  // remaining parts （サービス・主要) are generic modifiers: they
+  // may support a match, they may not constitute one.
+  const matchedOriginalSubjects = matchedSubjects.filter(
+    (term) => !intent.decomposedParts.has(term),
+  );
+  const matchedHeadParts = matchedSubjects.filter(
+    (term) => intent.decomposedHeadParts.has(term),
   ).length;
+  const hasSubjectEvidence = matchedOriginalSubjects.length >= 1 || matchedHeadParts >= 1;
+  const matchedAspects = aspectTerms.filter(matchesTerm);
+
+  // DR-P83 F2 (register §100, production re-diagnosis): a source
+  // whose TITLE matches no intent term at all faces a higher bar —
+  // real subject evidence (an original term, or the head part with
+  // at least three subject matches in total; two original terms
+  // also clear it) plus one aspect match. The production failure
+  // was a railway company's article (title 「名古屋鉄道」, no
+  // intent term) kept on excerpt co-occurrence alone, while every
+  // comparison-carrying page has the field's words in its title.
+  // The entity's own article is unaffected: its title IS a subject
+  // term (and the exact-title rescue above runs first anyway).
+  if (subjectTerms.length > 0) {
+    const titleHaystack = source.title.normalize("NFKC").toLowerCase();
+    const titleCompactLatin = titleHaystack.replace(/[^a-z0-9]/g, "");
+    const titleMatchesAny = topicTerms.some((term) =>
+      termMatchesResearchHaystack(term, titleHaystack, titleCompactLatin)
+    );
+    if (!titleMatchesAny) {
+      return (matchedOriginalSubjects.length >= 2
+        || (hasSubjectEvidence && matchedSubjects.length >= 3))
+        && matchedAspects.length >= 1;
+    }
+  }
+
+  const matched = requiredTerms.filter(matchesTerm).length;
   const requiredMatches = Math.min(2, requiredTerms.length);
-  if (matched >= requiredMatches) return true;
+  if (matched >= requiredMatches) {
+    // DR-P83 F1 (register §100): the two matches must include real
+    // subject evidence — an original term or a head part.
+    // Trailing parts alone (サービス＋主要 in a railway article's
+    // excerpt) satisfied the two-match rule in production and
+    // kept an unrelated article as the only source.
+    if (subjectTerms.length === 0 || hasSubjectEvidence) return true;
+  }
   // DR-P83 (register §100): the aspect-anchor form of the same
   // rule — one SUBJECT match plus one ASPECT match is also
   // relevance: the source is about the asked topic and mentions
   // the asked aspect, but its lead does not repeat two subject
   // words (a vendor-comparison page for the welfare question
-  // matches 福利厚生 and 料金, while its second subject word
-  // サービス主要 is a fused run no page contains). The anchor must
-  // be an original subject term — a decomposition part (サービス・
-  // 主要) is too generic to anchor on its own — so a page that
-  // merely shares an aspect word (another field's 料金表) still
-  // fails, exactly as before.
+  // matches 福利厚生 and 料金, while its second subject word is a
+  // fused run no page contains). The anchor must be subject
+  // evidence — an original term or a head part; a trailing part
+  // (サービス・主要) is too generic to anchor on its own — so a
+  // page that merely shares an aspect word (another field's
+  // 料金表) still fails, exactly as before.
   if (subjectTerms.length === 0 || aspectTerms.length === 0) return false;
-  const anchorTerms = subjectTerms.filter((term) => !intent.decomposedParts.has(term));
-  const matchedAnchors = anchorTerms.filter((term) =>
-    termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
-  ).length;
-  const matchedAspects = aspectTerms.filter((term) =>
-    termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
-  ).length;
-  return matchedAnchors >= 1 && matchedAspects >= 1;
+  return hasSubjectEvidence && matchedAspects.length >= 1;
 }
 
 function sourceAuthorityFor(source: OriginResearchSource, intent: ResearchIntent): NonNullable<OriginResearchSource["sourceAuthority"]> {
@@ -786,6 +862,16 @@ async function searchWeb(intent: ResearchIntent, retrievedAt: string): Promise<O
   let receivedSearchResponse = false;
   let sources: OriginResearchSource[] = [];
   let provider: "DuckDuckGo" | "Bing" = "DuckDuckGo";
+  // DR-P83 F3 (register §100): for aspect / comparison shapes the
+  // ladder must not settle on the first rung. In production a
+  // single borderline DuckDuckGo hit (a company article) closed
+  // the search before Bing — the rung that actually returns
+  // comparison-carrying pages — was ever asked. Aspect shapes
+  // therefore merge every rung's results and screen the union;
+  // every other shape keeps the first-hit ladder exactly as
+  // before. The extra fetches are single bounded requests inside
+  // the caller's research deadline, and failures stay fail-closed.
+  const mergeAllRungs = intent.aspectRequested;
 
   for (const endpoint of duckEndpoints) {
     try {
@@ -793,7 +879,7 @@ async function searchWeb(intent: ResearchIntent, retrievedAt: string): Promise<O
       receivedSearchResponse = true;
       const parsed = filterRelevantSources(parseDuckDuckGoResults(html, retrievedAt, 6), intent);
       sources = mergeSources(sources, parsed);
-      if (distinctDomainCount(sources) >= intent.minimumDistinctDomains) {
+      if (!mergeAllRungs && distinctDomainCount(sources) >= intent.minimumDistinctDomains) {
         return { ok: true, sources, searchProvider: "DuckDuckGo" };
       }
     } catch (error) {
@@ -1030,6 +1116,24 @@ async function expandEntityAttributePrimarySource(
   }
 }
 
+/**
+ * DR-P83 F4 (register §100): for a comparison question, a kept set
+ * in which NO source mentions any aspect term (料金・特徴・比較…)
+ * cannot answer the question — it is the production failure shape
+ * (one unrelated company article, "grounded"). Such a set is not
+ * evidence; the search is treated as having found nothing
+ * relevant instead.
+ */
+function keptSetHasAspectCoverage(sources: readonly OriginResearchSource[], intent: ResearchIntent): boolean {
+  const aspectTerms = intent.terms.filter((term) => LEGACY_ASPECT_TERMS.has(term));
+  if (aspectTerms.length === 0) return true;
+  return sources.some((source) => {
+    const haystack = `${source.title} ${source.excerpt}`.normalize("NFKC").toLowerCase();
+    const compactLatinHaystack = haystack.replace(/[^a-z0-9]/g, "");
+    return aspectTerms.some((term) => termMatchesResearchHaystack(term, haystack, compactLatinHaystack));
+  });
+}
+
 export async function researchCurrentInformation(query: string, now = new Date()): Promise<OriginResearchResult> {
   const retrievedAt = now.toISOString();
   const intent = researchIntent(query);
@@ -1044,7 +1148,14 @@ export async function researchCurrentInformation(query: string, now = new Date()
   }
 
   const webResult = await searchWeb(intent, retrievedAt);
-  if (webResult.ok) {
+  // DR-P83 F4: a comparison question whose web set carries no
+  // aspect coverage is not a usable result, and its sources do
+  // not join the combined pool either (they are the junk this
+  // rule exists to keep out).
+  const webSourcesUsable = !intent.comparisonRequested
+    || webResult.sources.length === 0
+    || keptSetHasAspectCoverage(webResult.sources, intent);
+  if (webResult.ok && webSourcesUsable) {
     // DR-P26 continuation (2026-12-02): the entity-attribute
     // expansion used to run only on the Wikipedia fallback path,
     // so a subject whose article the web search found first never
@@ -1131,8 +1242,10 @@ export async function researchCurrentInformation(query: string, now = new Date()
         }
       }
     }
-    const combined = mergeSources(webResult.sources, relevant);
-    if (combined.length > 0 && distinctDomainCount(combined) >= intent.minimumDistinctDomains) {
+    const combined = mergeSources(webSourcesUsable ? webResult.sources : [], relevant);
+    const comparisonCoverageMissing = intent.comparisonRequested && combined.length > 0
+      && !keptSetHasAspectCoverage(combined, intent);
+    if (combined.length > 0 && distinctDomainCount(combined) >= intent.minimumDistinctDomains && !comparisonCoverageMissing) {
       const paged = await retrieveResearchPages(combined);
       const expansion = await expandEntityAttributePrimarySource(paged, intent, origin);
       if (expansion.outcome) {
@@ -1158,7 +1271,11 @@ export async function researchCurrentInformation(query: string, now = new Date()
       sources: combined,
       failure: {
         stage: "encyclopedia-search",
-        code: combined.length > 0 ? "SOURCE_CONSTRAINT_UNMET" : sources.length === 0 ? "NO_RESULTS" : "IRRELEVANT_RESULTS",
+        // DR-P83 F4: a comparison set without aspect coverage is
+        // an irrelevant result, not a constraint miss.
+        code: comparisonCoverageMissing
+          ? "IRRELEVANT_RESULTS"
+          : combined.length > 0 ? "SOURCE_CONSTRAINT_UNMET" : sources.length === 0 ? "NO_RESULTS" : "IRRELEVANT_RESULTS",
       },
       fallback: webResult.failure,
       searchProvider: "Wikipedia",
