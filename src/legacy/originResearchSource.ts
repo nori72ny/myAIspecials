@@ -588,6 +588,35 @@ function decomposedTermParts(term: string): string[] {
   return parts.filter((part) => part.length >= 2 && part !== term && !GENERIC_JAPANESE_TERMS.has(part));
 }
 
+/**
+ * DR-P83 G1/G2 (register §100, production re-diagnosis
+ * 2026-12-06): the term list expanded for SEARCH QUERY
+ * construction. A fused mixed-script run （福利厚生サービス主要）
+ * is not a word, and from a non-Japanese egress the web engines'
+ * segmentation of a query containing it collapses — Bing
+ * answered the production-form query with unrelated English
+ * pages (a university water-training site; a coral field guide),
+ * so the web stage kept zero sources and the completed search
+ * ended IRRELEVANT. The same words as separate parts return the
+ * on-topic Japanese results. Query construction therefore emits
+ * a decomposable term's PARTS in its place; the screen's term
+ * set is untouched (the parts are already intent terms, and the
+ * fused run remains available for substring matching). Pure
+ * single-script terms — proper nouns included （夏目漱石・
+ * 東京スカイツリー) — never decompose and pass through whole.
+ */
+function queryExpansionTerms(terms: readonly string[]): string[] {
+  const expanded: string[] = [];
+  for (const term of terms) {
+    const parts = decomposedTermParts(term);
+    const pieces = parts.length >= 2 ? parts : [term];
+    for (const piece of pieces) {
+      if (!expanded.includes(piece)) expanded.push(piece);
+    }
+  }
+  return expanded;
+}
+
 function researchIntent(query: string): ResearchIntent {
   const normalized = query.normalize("NFKC").trim();
   const officialRequested = /(?:公式|official|一次情報|primary\s+source)/i.test(normalized);
@@ -609,8 +638,9 @@ function researchIntent(query: string): ResearchIntent {
       }
     }
   }
-  const compactMixedQuery = terms.length >= 2
-    ? terms.slice(0, 8).map(searchTermFor).join(" ")
+  const expandedQueryTerms = queryExpansionTerms(terms);
+  const compactMixedQuery = expandedQueryTerms.length >= 2
+    ? expandedQueryTerms.slice(0, 8).map(searchTermFor).join(" ")
     : normalized;
   const multiSourceRequested = /複数(?:の)?(?:ソース|出典)|複数[^\n]{0,12}(?:ソース|出典)|multiple\s+(?:independent\s+)?sources|compare\s+sources/i.test(normalized);
   const freshnessRequested = /(?:最新|直近|今日|今週|recent|latest|current|today|this\s+week)/i.test(normalized);
@@ -638,7 +668,7 @@ function alternateMultiSourceQuery(intent: ResearchIntent): string | null {
     || intent.terms.length < 2
   ) return null;
 
-  const normalizedTerms = intent.terms.slice(0, 6).map(searchTermFor);
+  const normalizedTerms = queryExpansionTerms(intent.terms).slice(0, 6).map(searchTermFor);
   const phrase = normalizedTerms.join(" ").trim();
   if (!phrase) return null;
 
@@ -1231,7 +1261,12 @@ export async function researchCurrentInformation(query: string, now = new Date()
       // Retry once with the primary subject term, which ranks the
       // subject's article first; the same relevance filter still
       // validates whatever comes back.
-      const subject = intent.terms[0];
+      // DR-P83 G3 (register §100): when the primary term is a
+      // fused run, prefer its HEAD part （福利厚生 for 福利厚生
+      // サービス主要） — the head is the subject the article is
+      // actually titled by, and the fused run is not a word an
+      // encyclopedia search can rank.
+      const subject = [...intent.decomposedHeadParts][0] ?? intent.terms[0];
       if (subject && subject !== query) {
         const retrySources = await fetchWikipediaSources(subject).catch(
           () => [] as OriginResearchSource[],
