@@ -306,3 +306,98 @@ describe("legacy research aspect questions (DR-P83 general)", () => {
     expect(result.failure?.code).toBe("IRRELEVANT_RESULTS");
   });
 });
+
+describe("legacy research query construction (DR-P83 G1/G2/G3)", () => {
+  /** Mocks every fetch with empty results and records the requested URLs. */
+  function mockCapture(urls: string[]) {
+    secureFetch.mockImplementation(async (url: string) => {
+      const target = String(url);
+      urls.push(target);
+      const parsedTarget = new URL(target);
+      const hostIs = (domain: string) =>
+        parsedTarget.hostname === domain || parsedTarget.hostname.endsWith(`.${domain}`);
+      if (hostIs("duckduckgo.com")) return "";
+      if (hostIs("bing.com")) return "<?xml version='1.0'?><rss><channel></channel></rss>";
+      if (parsedTarget.pathname.startsWith("/w/rest.php/v1/search/page")) {
+        return JSON.stringify({ pages: [] });
+      }
+      throw new Error(`unexpected fetch in query-shape test: ${target}`);
+    });
+  }
+
+  /** The q parameters of the WEB engines' requests only (the Wikipedia stage's raw-question search is out of G1's scope). */
+  function searchQueriesOf(urls: string[]): string[] {
+    return urls
+      .filter((target) => {
+        const host = new URL(target).hostname;
+        return host === "bing.com" || host.endsWith(".bing.com")
+          || host === "duckduckgo.com" || host.endsWith(".duckduckgo.com");
+      })
+      .map((target) => new URL(target).searchParams.get("q"))
+      .filter((q): q is string => typeof q === "string" && q.length > 0);
+  }
+
+  it("builds the web query from natural words, never the fused run (G1)", async () => {
+    const urls: string[] = [];
+    mockCapture(urls);
+    await researchCurrentInformation("福利厚生サービス主要3社の料金と特徴の比較表を作ってください");
+    const queries = searchQueriesOf(urls);
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) {
+      expect(q).not.toContain("福利厚生サービス主要");
+    }
+    const webQuery = queries[0]!;
+    expect(webQuery.split(" ")).toEqual(
+      expect.arrayContaining(["福利厚生", "サービス", "主要", "料金", "特徴", "比較表"]),
+    );
+  });
+
+  it("keeps a pure-kanji proper noun whole in the query", async () => {
+    const urls: string[] = [];
+    mockCapture(urls);
+    await researchCurrentInformation("夏目漱石の経歴を教えてください");
+    const webQuery = searchQueriesOf(urls)[0]!;
+    expect(webQuery.split(" ")).toContain("夏目漱石");
+  });
+
+  it("keeps the single-script superlative run whole in the query", async () => {
+    const urls: string[] = [];
+    mockCapture(urls);
+    await researchCurrentInformation("世界で一番深い湖は何ですか");
+    const webQuery = searchQueriesOf(urls)[0]!;
+    expect(webQuery.split(" ")).toContain("一番深");
+    expect(webQuery.split(" ")).toContain("湖");
+  });
+
+  it("retries the Wikipedia search with the head part, not the fused run (G3)", async () => {
+    secureFetch.mockImplementation(async (url: string) => {
+      const target = String(url);
+      const parsedTarget = new URL(target);
+      const hostIs = (domain: string) =>
+        parsedTarget.hostname === domain || parsedTarget.hostname.endsWith(`.${domain}`);
+      if (hostIs("duckduckgo.com")) return "";
+      if (hostIs("bing.com")) return "<?xml version='1.0'?><rss><channel></channel></rss>";
+      if (parsedTarget.pathname.startsWith("/w/rest.php/v1/search/page")) {
+        const q = parsedTarget.searchParams.get("q");
+        if (q === "デイサービス") {
+          return JSON.stringify({
+            pages: [{
+              key: "デイサービス",
+              title: "デイサービス",
+              excerpt: "デイサービスは、介護保険法に基づく通所介護であり、事業所で入浴や食事、機能訓練などのサービスを提供する。",
+              description: "介護保険の通所介護",
+            }],
+          });
+        }
+        return JSON.stringify({ pages: [] });
+      }
+      if (parsedTarget.pathname.includes("/w/rest.php/v1/page/")) {
+        return JSON.stringify({ latest: { timestamp: "2026-01-01T00:00:00Z" } });
+      }
+      throw new Error(`unexpected fetch in G3 test: ${target}`);
+    });
+    const result = await researchCurrentInformation("デイサービス事業の概要を教えてください");
+    expect(result.ok).toBe(true);
+    expect(result.sources.map((source) => source.title)).toContain("デイサービス");
+  });
+});
