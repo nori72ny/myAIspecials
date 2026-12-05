@@ -689,9 +689,10 @@ describe("searchWikipediaSources", () => {
     // in natural text （最も深い is the phrasing), so the
     // retrieval query missed the word the answer's title is
     // built on and the screen dropped バイカル湖 on the title
-    // branch. The §72 category noun is now a topic term, so the
-    // search is issued with 湖 and the article passes on 湖 +
-    // 世界 in its lead.
+    // branch. The §72 category noun is now a topic term (the
+    // screen still keys on it), and the search itself is issued
+    // as the two natural phrasings of the superlative — the
+    // dual-query half of DR-P81 below.
     const { fetchImpl, calls } = routedFetch([
       {
         match: "/w/rest.php/v1/search/page",
@@ -710,7 +711,12 @@ describe("searchWikipediaSources", () => {
     const outcome = await searchWikipediaSourcesObserved("世界で一番深い湖の名前を教えてください。", { fetchImpl });
     expect(outcome.sources.map((source) => source.title)).toEqual(["バイカル湖"]);
     expect(outcome.screenedOutCount).toBe(1);
-    expect(calls[0]?.url).toContain(encodeURIComponent("世界 一番深 名前 湖"));
+    const searchCalls = calls.filter((call) => call.url.includes("/w/rest.php/v1/search/page"));
+    expect(searchCalls.map((call) => call.url)).toEqual([
+      expect.stringContaining(encodeURIComponent("世界で一番深い湖")),
+      expect.stringContaining(encodeURIComponent("世界 最も深い 湖")),
+      expect.stringContaining(encodeURIComponent("世界 一番深い 湖")),
+    ]);
   });
 
   it("keeps the answer article for the sibling river shape (DR-P81, §98)", async () => {
@@ -736,6 +742,54 @@ describe("searchWikipediaSources", () => {
     const outcome = await searchWikipediaSourcesObserved("日本で一番長い川はどこですか", { fetchImpl });
     expect(outcome.sources.map((source) => source.title)).toEqual(["信濃川"]);
     expect(outcome.screenedOutCount).toBe(1);
+  });
+
+  it("merges the superlative phrasings so the answer enters from the phrasing that ranks it (DR-P81, §98)", async () => {
+    // The real ranking (measured 2026-12-05) puts バイカル湖
+    // third for 「世界 最も深い 湖」 and nowhere in the top ranks
+    // for the other phrasings; the river is the mirror image, won
+    // by its own unspaced phrase. No phrasing may be dropped: the
+    // route issues all three and interleaves the rankings before
+    // the screen.
+    const { fetchImpl, calls } = routedFetch([
+      {
+        match: encodeURIComponent("世界で一番深い湖"),
+        respond: () => ({
+          pages: [
+            { key: "チチカカ湖", title: "チチカカ湖", excerpt: "チチカカ湖は、ペルーとボリビアにまたがる湖である。" },
+            { key: "世界一の一覧", title: "世界一の一覧", excerpt: "世界一の一覧は、世界で最も深い湖など、世界一の事物をまとめた一覧である。" },
+            { key: "摩周湖", title: "摩周湖", excerpt: "摩周湖は、北海道にある湖である。" },
+          ],
+        }),
+      },
+      {
+        match: encodeURIComponent("世界 一番深い 湖"),
+        respond: () => ({
+          pages: [
+            { key: "チチカカ湖", title: "チチカカ湖", excerpt: "チチカカ湖は、ペルーとボリビアにまたがる湖である。" },
+            { key: "ワシントン州", title: "ワシントン州", excerpt: "ワシントン州は、アメリカ合衆国の州である。" },
+          ],
+        }),
+      },
+      {
+        match: encodeURIComponent("世界 最も深い 湖"),
+        respond: () => ({
+          pages: [
+            { key: "湖沼", title: "湖沼", excerpt: "湖沼は、湖と沼の総称で、世界各地に分布する。" },
+            { key: "五大湖", title: "五大湖", excerpt: "五大湖は、北アメリカ大陸にある5つの湖の総称である。" },
+            { key: "バイカル湖", title: "バイカル湖", excerpt: "バイカル湖は、ロシアのシベリア南部にある湖で、世界で最も深い湖である。" },
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+    ]);
+    const outcome = await searchWikipediaSourcesObserved("世界で一番深い湖の名前を教えてください。", { fetchImpl });
+    expect(outcome.sources.map((source) => source.title)).toContain("バイカル湖");
+    const searchCalls = calls.filter((call) => call.url.includes("/w/rest.php/v1/search/page"));
+    expect(searchCalls).toHaveLength(3);
   });
 
   // DR-P17 round 3 (2026-11-30): the REST search excerpt is a

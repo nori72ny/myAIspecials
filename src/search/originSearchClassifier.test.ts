@@ -8,6 +8,7 @@ import {
   isOriginSuppliedValueCalculation,
   minimizeOriginSearchQuery,
   originSuperlativeNameCategory,
+  originSuperlativeRetrievalQueries,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
   parseOriginFxRequest,
 } from "./originSearchClassifier";
@@ -771,5 +772,38 @@ describe("originSuperlativeNameCategory — systematic phrasing coverage (§72(b
     ["日本で一番売れている車の名前を教えてください"],
   ])("stays null for: %s", (message) => {
     expect(originSuperlativeNameCategory(message)).toBeNull();
+  });
+});
+
+describe("originSuperlativeRetrievalQueries — retrieval phrasings (DR-P81, §98)", () => {
+  // The question's own phrase plus the two spaced phrasings of
+  // the superlative. Measured against the live Wikipedia ranking
+  // (2026-12-05): the lake is won by the 最も phrasing, the river
+  // by the 一番 phrasing and its own unspaced phrase, so all
+  // three are issued and the route interleaves the rankings.
+  it.each([
+    ["世界で一番深い湖の名前を教えてください。", ["世界で一番深い湖", "世界 最も深い 湖", "世界 一番深い 湖"]],
+    ["日本で一番長い川はどこですか？", ["日本で一番長い川", "日本 最も長い 川", "日本 一番長い 川"]],
+    ["日本で一番高い山の名前を教えてください", ["日本で一番高い山", "日本 最も高い 山", "日本 一番高い 山"]],
+    ["世界一深い湖の名前は？", ["世界一深い湖", "世界 最も深い 湖", "世界 一番深い 湖"]],
+    ["日本で最大の湖の名前を教えてください", ["日本で最大の湖", "日本 最も大きい 湖", "日本 最大の 湖"]],
+    ["世界で最長の川はどこですか？", ["世界で最長の川", "世界 最も長い 川", "世界 最長の 川"]],
+    ["世界で一番大きな湖の名前を教えてください", ["世界で一番大きな湖", "世界 最も大きい 湖", "世界 一番大きい 湖"]],
+    ["世界で一番流域面積が広い川はどこですか？", ["世界で一番流域面積が広い川", "世界 最も流域面積が広い 川", "世界 一番流域面積が広い 川"]],
+    ["日本で最も深い湖の名前を教えてください", ["日本で最も深い湖", "日本 最も深い 湖", "日本 一番深い 湖"]],
+  ])("returns the phrasings for: %s", (message, queries) => {
+    expect(originSuperlativeRetrievalQueries(message)).toEqual(queries);
+  });
+
+  it.each([
+    // A measure ask is not a name question (§72(b) negative shape).
+    ["日本で一番長い川の長さは何kmですか？"],
+    ["世界で一番高い山の標高は何mですか？"],
+    // No superlative-name shape at all.
+    ["夏目漱石は誰ですか"],
+    ["バイカル湖の水深はどのくらいですか"],
+    ["エベレストの現在の公式標高を教えてください"],
+  ])("returns [] for: %s", (message) => {
+    expect(originSuperlativeRetrievalQueries(message)).toEqual([]);
   });
 });
