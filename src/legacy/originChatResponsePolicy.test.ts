@@ -1833,7 +1833,11 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
   // replaced on every route by deliverable-first wording plus the
   // universal interactive-tool rules, which are appended after the
   // creation gate so they also reach requests (like a calculator ask)
-  // that classify as plain conversation with no capabilities.
+  // that classify as plain conversation with no capabilities. The
+  // rules' numeric semantics were replaced on 2026-12-05 by the
+  // certified completion discipline (safe-integer exactness boundary,
+  // exact internal values, 15-significant-digit display rounding),
+  // superseding the earlier 1e15-rejection / 10-digit-display ruling.
   const FORBIDDEN_CREATION_FRAMING = [
     "Version 1",
     "Version-1",
@@ -1876,14 +1880,38 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
       "Number.isFinite",
       "12.5*3-4/2 = 35.5",
       "1 km = 1000 m",
+      // Certified completion discipline (canon, 2026-12-05): exact
+      // internal values bounded by the safe-integer range, display
+      // rounding to 15 significant digits, WCAG AA contrast, and the
+      // three-part completion report.
+      "safe-integer range",
+      "Number.MAX_SAFE_INTEGER",
+      "15 significant digits",
+      "never reuse display-rounded strings in calculations",
+      "WCAG AA contrast (4.5:1)",
+      "aria-live",
+      "0.1+0.2 = 0.3",
+      "1/3*3 = 1",
+      "9007199254740991 stays exact",
+      "(1) execution status and environment",
+      "(2) unimplemented features",
+      "(3) known limitations",
     ]) {
       expect(instruction).toContain(phrase);
+    }
+    // The pre-canon numeric ruling (reject beyond 1e15, display at
+    // most 10 significant digits) must not survive anywhere in the
+    // assembled instruction.
+    for (const phrase of ["1e15", "at most 10 significant", "0.3333333333"]) {
+      expect(instruction).not.toContain(phrase);
     }
     // The route-2 compression keeps the universal rules as well.
     const route2 = originCloudflareRouteSystemInstruction(instruction);
     expect(route2).toContain("For interactive tools, use their familiar standard controls");
     expect(route2).toContain("evaluated divisor");
     expect(route2).toContain("Number.isFinite");
+    expect(route2).toContain("safe-integer range");
+    expect(route2).toContain("(3) known limitations");
   });
 
   it("carries the condensed calculator rules on the Groq route within its character budgets", () => {
