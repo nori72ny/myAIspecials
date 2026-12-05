@@ -36,9 +36,9 @@ export interface OriginSearchProviderEvidence {
   reviewAfter: string;
 }
 
-const SEARCH_EVIDENCE_VERIFIED_AT = "2026-11-07T00:00:00.000Z";
-/** Re-verification deadline: 30 days after the 2026-11-07 primary-source check. */
-const SEARCH_EVIDENCE_REVIEW_AFTER = "2026-12-07T00:00:00.000Z";
+const SEARCH_EVIDENCE_VERIFIED_AT = "2026-12-05T04:54:01.000Z";
+/** Re-verification deadline: 30 days after the 2026-12-05 primary-source re-check (SEARCH_EVIDENCE_REFRESH_2026-12-05). */
+const SEARCH_EVIDENCE_REVIEW_AFTER = "2027-01-04T04:54:01.000Z";
 
 export const DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG: readonly OriginSearchProviderEvidence[] = [
   {
@@ -56,7 +56,7 @@ export const DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG: readonly OriginSearchProvid
     providerId: "gdelt",
     termsUrl: "https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/",
     freeCap: null,
-    freeCapNote: "Free public data API without a key; no numeric cap is published. Formal terms/attribution requirements were not fully confirmed in the 2026-11-07 survey and must be re-checked by reviewAfter.",
+    freeCapNote: "Free public API without a key or registration (GDELT DOC 2.0 API, documented with direct URL access); no billing path exists and no numeric monthly cap is published. The API enforces a per-IP rate limit of one request every 5 seconds (measured from its own HTTP 429 response text on 2026-12-04); shared cloud egress IPs routinely saturate that limit, so this route can return rate-limit errors in production even at low own usage. Re-verified 2026-12-05.",
     paymentMethodRequired: false,
     requiresApiKey: false,
     monthlySelfCapUnits: null,
@@ -67,7 +67,7 @@ export const DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG: readonly OriginSearchProvid
     providerId: "wikipedia",
     termsUrl: "https://foundation.wikimedia.org/wiki/Terms_of_Use",
     freeCap: null,
-    freeCapNote: "Read APIs are free without a key; content is CC BY-SA with attribution and an identifying User-Agent is required by the API usage policy. Verified 2026-11-07.",
+    freeCapNote: "Read APIs are free without a key (Wikimedia Foundation Terms of Use: services and APIs are provided free of charge); content is CC BY-SA with attribution. The API etiquette / User-Agent policy requires a meaningful identifying User-Agent (requests without one may be blocked) and publishes API rate limits; read requests have no hard speed limit. Verified 2026-11-07, re-verified 2026-12-05.",
     paymentMethodRequired: false,
     requiresApiKey: false,
     monthlySelfCapUnits: null,
@@ -78,7 +78,7 @@ export const DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG: readonly OriginSearchProvid
     providerId: "tavily",
     termsUrl: "https://www.tavily.com/pricing",
     freeCap: { amount: 1_000, unit: "credits", period: "month" },
-    freeCapNote: "Researcher plan: 1,000 API credits/month, no credit card required; the official pricing page states requests stop when credits are exhausted until reset or a paid upgrade, so no overage charge path exists. Basic search = 1 credit; extract = 1 credit per 5 successful URLs. Verified 2026-11-07. Data terms: query use is limited to service provision, but anonymized analytics may be used for improvement/R&D and fallback third-party indexes may record queries (MSA §3.6/§9.4); adoption was approved by the owner on 2026-11-07 with query minimization as a mandatory mitigation.",
+    freeCapNote: "Researcher plan: 1,000 API credits/month, no credit card required; the official pricing page states requests stop when credits are exhausted until reset or a paid upgrade, so no overage charge path exists. Basic search = 1 credit; extract = 1 credit per 5 successful URLs. Verified 2026-11-07; pricing page re-verified 2026-12-05 (Researcher plan unchanged: free, 1,000 credits/month, no credit card required, requests stop at exhaustion). Data terms: query use is limited to service provision, but anonymized analytics may be used for improvement/R&D and fallback third-party indexes may record queries (MSA §3.6/§9.4); adoption was approved by the owner on 2026-11-07 with query minimization as a mandatory mitigation.",
     paymentMethodRequired: false,
     requiresApiKey: true,
     monthlySelfCapUnits: 800,

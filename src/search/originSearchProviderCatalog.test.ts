@@ -8,7 +8,7 @@ import {
   type OriginSearchProviderEvidence,
 } from "./originSearchProviderCatalog";
 
-const NOW = Date.parse("2026-11-07T12:00:00.000Z");
+const NOW = Date.parse("2026-12-05T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
@@ -35,10 +35,10 @@ describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
     expect(tavily?.requiresApiKey).toBe(true);
   });
 
-  it("sets reviewAfter exactly 30 days after the 2026-11-07 verification", () => {
+  it("sets reviewAfter exactly 30 days after the 2026-12-05 re-verification", () => {
     for (const entry of DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG) {
       if (entry.providerId === "stooq" || entry.providerId === "jma" || entry.providerId === "frankfurter") continue;
-      expect(Date.parse(entry.verifiedAt)).toBe(Date.parse("2026-11-07T00:00:00.000Z"));
+      expect(Date.parse(entry.verifiedAt)).toBe(Date.parse("2026-12-05T04:54:01.000Z"));
       expect(Date.parse(entry.reviewAfter) - Date.parse(entry.verifiedAt)).toBe(30 * DAY_MS);
     }
   });
@@ -110,7 +110,7 @@ describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
   it("fails closed once the evidence window has passed", () => {
     expect(selectCurrentOriginSearchProviderEvidence(DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "tavily", NOW)).not.toBeNull();
     expect(
-      selectCurrentOriginSearchProviderEvidence(DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "tavily", Date.parse("2026-12-08T00:00:00.000Z")),
+      selectCurrentOriginSearchProviderEvidence(DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "tavily", Date.parse("2027-01-06T00:00:00.000Z")),
     ).toBeNull();
   });
 
@@ -153,7 +153,7 @@ describe("evaluateOriginSearchProviderAccess", () => {
   it("disables Tavily when the evidence is stale even if a key exists", () => {
     const access = evaluateOriginSearchProviderAccess("tavily", {
       env: { TAVILY_API_KEY: "tvly-test-key" },
-      nowMs: Date.parse("2026-12-20T00:00:00.000Z"),
+      nowMs: Date.parse("2027-01-06T00:00:00.000Z"),
       counter: new OriginSearchUsageCounter(),
     });
     expect(access).toEqual({ enabled: false, reason: "evidence-stale" });
@@ -170,9 +170,9 @@ describe("evaluateOriginSearchProviderAccess", () => {
       enabled: false,
       reason: "monthly-cap-reached",
     });
-    const december = Date.parse("2026-12-01T00:00:00.000Z");
-    expect(counter.usage("tavily", december)).toBe(0);
-    expect(evaluateOriginSearchProviderAccess("tavily", { env, nowMs: december, counter, units: 1 }).enabled).toBe(true);
+    const january = Date.parse("2027-01-01T00:00:00.000Z");
+    expect(counter.usage("tavily", january)).toBe(0);
+    expect(evaluateOriginSearchProviderAccess("tavily", { env, nowMs: january, counter, units: 1 }).enabled).toBe(true);
   });
 });
 
@@ -184,7 +184,7 @@ describe("OriginSearchUsageCounter", () => {
     counter.record("gdelt", 5, NOW);
     expect(counter.usage("tavily", NOW)).toBe(5);
     expect(counter.usage("gdelt", NOW)).toBe(5);
-    expect(counter.usage("tavily", Date.parse("2026-12-01T00:00:00.000Z"))).toBe(0);
+    expect(counter.usage("tavily", Date.parse("2027-01-01T00:00:00.000Z"))).toBe(0);
   });
 
   it("ignores non-positive units", () => {

@@ -26,6 +26,14 @@ import {
 import type { OriginSearchFetch, OriginSearchSource } from "./originSearchProviders";
 
 const NOW = Date.parse("2026-11-07T12:00:00.000Z");
+// Behaviour tests in this file anchor to the 2026-11-07 evidence window:
+// the shared gdelt/wikipedia/tavily entries are pinned to that window here
+// so fixture dates stay meaningful across evidence refreshes. The real
+// catalog dates are pinned by originSearchProviderCatalog.test.ts.
+const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+  entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
+    ? { ...entry, verifiedAt: "2026-11-07T00:00:00.000Z", reviewAfter: "2026-12-07T00:00:00.000Z" }
+    : entry);
 const PRICE_QUESTION = "iPhone の最新モデルの、日本での価格と発売日を教えてください";
 const NEWS_QUESTION = "昨日から今日にかけて、日本に関する主要なニュースを3つ教えてください";
 const FRESH_QUESTION = "ChatGPT の最新モデルの名前と主な特徴を教えてください";
@@ -62,6 +70,7 @@ function makeDeps(overrides: Partial<OriginSearchGroundingDeps> = {}): OriginSea
     now: () => NOW,
     counter: new OriginSearchUsageCounter(),
     cache: new OriginSearchTtlCache(),
+    catalog: TEST_CATALOG,
     ...overrides,
   };
 }
@@ -284,7 +293,7 @@ describe("executeOriginSearchGrounding", () => {
     const { fetchImpl, calls } = routedFetch([]);
     const outcome = await executeOriginSearchGrounding(
       PRICE_QUESTION,
-      makeDeps({ fetchImpl, now: () => Date.parse("2026-12-20T00:00:00.000Z") }),
+      makeDeps({ fetchImpl, now: () => Date.parse("2027-01-06T00:00:00.000Z") }),
     );
     expect(outcome).toEqual({ kind: "not-applicable", reason: "no-route-enabled" });
     expect(calls).toHaveLength(0);
@@ -316,7 +325,7 @@ describe("executeOriginSearchGrounding", () => {
     const counter = new OriginSearchUsageCounter();
     counter.record("tavily", 800, NOW);
     const { fetchImpl, calls } = routedFetch([]);
-    const lapsedCatalog = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+    const lapsedCatalog = TEST_CATALOG.map((entry) =>
       entry.providerId === "wikipedia" ? { ...entry, reviewAfter: "2026-01-01T00:00:00.000Z" } : entry);
     const outcome = await executeOriginSearchGrounding(PRICE_QUESTION, makeDeps({ fetchImpl, counter, catalog: lapsedCatalog }));
     expect(calls).toHaveLength(0);
