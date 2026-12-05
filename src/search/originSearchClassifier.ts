@@ -147,6 +147,22 @@ export function originSuperlativeNameCategory(message: string): string | null {
   return match ? match[1] : null;
 }
 
+/**
+ * The category of a superlative question WITHOUT the identity-ask
+ * requirement (DR-P83, register §100): «世界で一番深い湖について
+ * 教えて» names the same category as the name question, and the
+ * legacy relevance screen needs the category as a matchable term
+ * for both. The name-question gate above stays strict — it drives
+ * routing and name verification — while this looser read only adds
+ * search/matching terms, never a classification.
+ */
+export function originSuperlativeLooseCategory(message: string): string | null {
+  const text = (message ?? "").normalize("NFKC").trim();
+  if (!SUPERLATIVE_NAME_MARKER.test(text)) return null;
+  const match = SUPERLATIVE_NAME_CATEGORY.exec(text);
+  return match ? match[1] : null;
+}
+
 export function matchesOriginSuperlativeNameQuestion(message: string): boolean {
   return originSuperlativeNameCategory(message) !== null;
 }
@@ -818,6 +834,27 @@ if (hasFreshnessMarker && /(?:現在|最新)/.test(text) && STABLE_PHYSICAL_ATTR
 return done("stable", "stable-physical-attribute");
 }
 if (hasFreshnessMarker) return done("fresh_general", "freshness-marker");
+// Superlative name questions (DR-P83, register §100): the shape asks
+// for a stable fact — the identity of the deepest / longest /
+// tallest member of a category — but carries no signal the routes
+// above key on, so it fell through to the default no_search and the
+// legacy research path, whose term-literal relevance screen cannot
+// match the fused 一番X run against article text (「最も深い」) and
+// ended a completed search as IRRELEVANT_RESULTS, reported to the
+// user as a provider error (production c088945a). Classifying the
+// shape as stable routes it through the search-grounding Wikipedia
+// rung, where the superlative retrieval variants (DR-P81 v2) and
+// the name-verification layer apply. The classification query
+// keeps the raw question text for this shape only: the variant
+// derivation needs the intact noun phrase — the minimized query
+// strips the identity-ask ending (「何ですか」→「何」) the
+// derivation keys on, and the variants come back empty. The gate
+// is the established name-question detection, so measure asks
+// (「…の長さは何kmですか」) and every other default shape are
+// untouched.
+if (originSuperlativeNameCategory(text)) {
+return done("stable", "superlative-name", { query: text });
+}
 return done("no_search", "default");
 }
 

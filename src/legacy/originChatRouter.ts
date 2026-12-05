@@ -1262,6 +1262,15 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         requestId,
         searchMs: researchSearchMs,
         sourceCount: researchResult.sources.length,
+        // DR-P83 (register §100): the executor's failure stage/code
+        // (codes only, like the grounding aggregates below). Legacy
+        // results carry no grounding object, so without this the log
+        // could not attribute a source-less outcome — the §100
+        // diagnosis had to probe the research endpoint separately
+        // to learn the failure was IRRELEVANT_RESULTS.
+        ...(researchResult.failure
+          ? { researchFailure: { stage: researchResult.failure.stage, code: researchResult.failure.code } }
+          : {}),
         // Grounding aggregates (counts and codes only — no titles,
         // excerpts, or URLs): the freshness counts and, when the
         // generic pipeline produced a candidate set, the pre-gate

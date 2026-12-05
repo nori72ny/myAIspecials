@@ -86,7 +86,19 @@ export function researchAbstainReasonForResearchResult(
   result: Pick<OriginResearchResult, "groundingFailure" | "failure">,
 ): OriginResearchAbstainReason {
   if (result.groundingFailure) return result.groundingFailure;
-  if (result.failure) return "provider-error";
+  if (result.failure) {
+    // DR-P83 (register §100): IRRELEVANT_RESULTS and
+    // SOURCE_CONSTRAINT_UNMET both mean the search COMPLETED and
+    // the candidates failed a condition (relevance / the requested
+    // source constraint) — nothing malfunctioned. Reporting them
+    // as a provider error ("something went wrong while retrieving
+    // sources") misstates what happened to the user; they are the
+    // no-sources outcome ("searched, but no source met the
+    // conditions").
+    return result.failure.code === "IRRELEVANT_RESULTS" || result.failure.code === "SOURCE_CONSTRAINT_UNMET"
+      ? "no-sources"
+      : "provider-error";
+  }
   return "no-sources";
 }
 

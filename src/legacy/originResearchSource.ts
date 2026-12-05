@@ -1,5 +1,6 @@
 import { secureFetch } from "../../services/mission-engine/src/application/agent/ToolExecutor.js";
 import { ORIGIN_ENTITY_ATTRIBUTE_NOUNS } from "../search/originEntityGate.js";
+import { originSuperlativeLooseCategory } from "../search/originSearchClassifier.js";
 import type { ResearchProviderName } from "../research/researchProviderVocabulary.js";
 import type { OriginSourceAuthorityTier } from "../search/originSearchProviders.js";
 
@@ -284,6 +285,12 @@ type ResearchIntent = {
   requiredHostSuffixes: string[];
   searchQuery: string;
   terms: string[];
+  /**
+   * Script-boundary parts added by decomposition (DR-P83): they
+   * count toward the core two-match rule but are too generic to
+   * serve as the aspect anchor's subject on their own.
+   */
+  decomposedParts: ReadonlySet<string>;
   multiSourceRequested: boolean;
   freshnessRequested: boolean;
   minimumDistinctDomains: number;
@@ -528,6 +535,46 @@ function explicitHttpsHosts(query: string): string[] {
   return hosts;
 }
 
+/**
+ * DR-P83 (register §100): the legacy relevance screen's term-literal
+ * two-match rule fails a whole class of questions whose intent
+ * terms cannot co-occur in a source's title / lead excerpt even
+ * when the source is exactly on topic (production c088945a:
+ * completed searches ending as IRRELEVANT_RESULTS, reported to the
+ * user as a provider error). The intent therefore gains, at
+ * extraction time:
+ *
+ * - the superlative category noun (湖・川 — a single kanji never
+ *   becomes a term on its own) and the natural superlative form
+ *   (最も＋stem) for a fused 一番X run, which no article contains
+ *   (articles write 「最も深い」);
+ * - the script-boundary parts of a fused katakana+kanji run
+ *   (サービス主要 → サービス・主要): the fused form appears in no
+ *   source, while its parts are the words sources actually use.
+ *
+ * The additions only ever ADD matchable terms; which matches a
+ * source needs is decided by sourceMatchesIntent below.
+ */
+function superlativeLegacyTerms(normalized: string, terms: readonly string[]): string[] {
+  const extra: string[] = [];
+  const category = originSuperlativeLooseCategory(normalized);
+  if (category && !terms.includes(category)) extra.push(category);
+  for (const term of terms) {
+    const fused = /^一番([ァ-ヶー一-龠])$/.exec(term);
+    if (fused) {
+      const natural = `最も${fused[1]}`;
+      if (!terms.includes(natural) && !extra.includes(natural)) extra.push(natural);
+    }
+  }
+  return extra;
+}
+
+/** Katakana/kanji boundary parts of one extracted run, length ≥ 2. */
+function decomposedTermParts(term: string): string[] {
+  const parts = term.match(/[ァ-ヶー]+|[一-龠]+/g) ?? [];
+  return parts.filter((part) => part.length >= 2 && part !== term && !GENERIC_JAPANESE_TERMS.has(part));
+}
+
 function researchIntent(query: string): ResearchIntent {
   const normalized = query.normalize("NFKC").trim();
   const officialRequested = /(?:公式|official|一次情報|primary\s+source)/i.test(normalized);
@@ -536,6 +583,16 @@ function researchIntent(query: string): ResearchIntent {
   const requiredHostSuffixes = rule ? [...rule.hostSuffixes] : explicitHosts;
   const siteConstraint = requiredHostSuffixes[0] ? ` site:${requiredHostSuffixes[0]}` : "";
   const terms = meaningfulQueryTerms(normalized);
+  terms.push(...superlativeLegacyTerms(normalized, terms));
+  const decomposedParts = new Set<string>();
+  for (const term of [...terms]) {
+    for (const part of decomposedTermParts(term)) {
+      if (!terms.includes(part)) {
+        terms.push(part);
+        decomposedParts.add(part);
+      }
+    }
+  }
   const compactMixedQuery = terms.length >= 2
     ? terms.slice(0, 8).map(searchTermFor).join(" ")
     : normalized;
@@ -546,6 +603,7 @@ function researchIntent(query: string): ResearchIntent {
     requiredHostSuffixes,
     searchQuery: `${compactMixedQuery}${siteConstraint}`.slice(0, 1400),
     terms,
+    decomposedParts,
     multiSourceRequested,
     freshnessRequested,
     minimumDistinctDomains: multiSourceRequested && requiredHostSuffixes.length === 0 ? 2 : 1,
@@ -572,6 +630,19 @@ function alternateMultiSourceQuery(intent: ResearchIntent): string | null {
   return [`"${phrase}"`, ...extras, freshness.trim()].filter(Boolean).join(" ").slice(0, 1400);
 }
 
+/**
+ * Aspect vocabulary for the legacy relevance partition (DR-P83,
+ * register §100): the established entity-attribute nouns plus the
+ * comparison / price / feature words that name the ASPECT of a
+ * question rather than its subject. Membership only ever moves a
+ * term out of the subject requirement into the aspect anchor; it
+ * never admits a source by itself.
+ */
+const LEGACY_ASPECT_TERMS: ReadonlySet<string> = new Set([
+  ...ORIGIN_ENTITY_ATTRIBUTE_NOUNS,
+  "料金", "価格", "費用", "相場", "特徴", "比較", "比較表", "違い",
+]);
+
 function sourceMatchesIntent(source: OriginResearchSource, intent: ResearchIntent): boolean {
   const host = sourceHost(source);
   if (intent.requiredHostSuffixes.length > 0
@@ -590,7 +661,14 @@ function sourceMatchesIntent(source: OriginResearchSource, intent: ResearchInten
   // in a provider-error abstention (production, 2026-11-29). The
   // subject terms alone carry the relevance requirement; the
   // attribute noun stays required only when nothing else remains.
-  const subjectTerms = topicTerms.filter((term) => !ORIGIN_ENTITY_ATTRIBUTE_NOUNS.has(term));
+  // DR-P83 (register §100) widens the aspect set beyond the
+  // attribute nouns to the comparison / price / feature vocabulary
+  // (料金・特徴・比較…): in «福利厚生サービス主要3社の料金と特徴の
+  // 比較表» those words are likewise the ASPECT asked about, and
+  // requiring any two of the five intent terms to co-occur in a
+  // lead excerpt dropped every candidate the searches returned.
+  const subjectTerms = topicTerms.filter((term) => !LEGACY_ASPECT_TERMS.has(term));
+  const aspectTerms = topicTerms.filter((term) => LEGACY_ASPECT_TERMS.has(term));
   const requiredTerms = subjectTerms.length > 0 ? subjectTerms : topicTerms;
 
   const haystack = `${source.title} ${source.excerpt} ${source.url} ${host}`.normalize("NFKC").toLowerCase();
@@ -623,7 +701,27 @@ function sourceMatchesIntent(source: OriginResearchSource, intent: ResearchInten
     termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
   ).length;
   const requiredMatches = Math.min(2, requiredTerms.length);
-  return matched >= requiredMatches;
+  if (matched >= requiredMatches) return true;
+  // DR-P83 (register §100): the aspect-anchor form of the same
+  // rule — one SUBJECT match plus one ASPECT match is also
+  // relevance: the source is about the asked topic and mentions
+  // the asked aspect, but its lead does not repeat two subject
+  // words (a vendor-comparison page for the welfare question
+  // matches 福利厚生 and 料金, while its second subject word
+  // サービス主要 is a fused run no page contains). The anchor must
+  // be an original subject term — a decomposition part (サービス・
+  // 主要) is too generic to anchor on its own — so a page that
+  // merely shares an aspect word (another field's 料金表) still
+  // fails, exactly as before.
+  if (subjectTerms.length === 0 || aspectTerms.length === 0) return false;
+  const anchorTerms = subjectTerms.filter((term) => !intent.decomposedParts.has(term));
+  const matchedAnchors = anchorTerms.filter((term) =>
+    termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
+  ).length;
+  const matchedAspects = aspectTerms.filter((term) =>
+    termMatchesResearchHaystack(term, haystack, compactLatinHaystack)
+  ).length;
+  return matchedAnchors >= 1 && matchedAspects >= 1;
 }
 
 function sourceAuthorityFor(source: OriginResearchSource, intent: ResearchIntent): NonNullable<OriginResearchSource["sourceAuthority"]> {
