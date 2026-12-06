@@ -21,6 +21,7 @@ import {
   classifyOriginSearchQuestion,
   classifyOriginTimeAttribute,
   extractOriginMarketInstruments,
+  extractOriginUnnamedEnumeration,
   extractOriginWeatherPlace,
   minimizeOriginSearchQuery,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
@@ -424,9 +425,28 @@ export interface OriginSearchOfficialRetryObservation {
 }
 
 /**
+ * Per-entity coverage detail (register §100, Stage B diagnosability):
+ * which entity's evidence arrived and whether it carried a requested
+ * attribute. Entity names are public facts (companies / cities the
+ * question or the adopted sources name) and already travel in the
+ * issued-query record; no question text or excerpt is included.
+ */
+export interface OriginSearchCoverageEntityObservation {
+  entity: string;
+  /** Adopted sources carrying the entity (title match; for entities
+   * discovered in the sources, a title or excerpt match). */
+  adoptedCount: number;
+  /** A carrying source also states a requested attribute term
+   * (fee / feature / figure) in its title or excerpt. */
+  attributeHit: boolean;
+}
+
+/**
  * The entity-coverage retry (DR-P17 / Q18-01), present only when the
  * question enumerated entities whose data the adopted pool did not
- * cover. Counts only, in the same discipline as the official retry.
+ * cover. Counts only, in the same discipline as the official retry —
+ * plus, on the comparison path, the per-entity detail above and the
+ * unnamed-enumeration assessment below.
  */
 export interface OriginSearchCoverageRetryObservation {
   /** Entities the question enumerated. */
@@ -440,6 +460,12 @@ export interface OriginSearchCoverageRetryObservation {
   keptCount: number;
   /** Retry-kept sources present in the final adopted selection. */
   adoptedCount: number;
+  /** Per-entity coverage detail, when computed (comparison path). */
+  entities?: OriginSearchCoverageEntityObservation[];
+  /** Unnamed-enumeration assessment (「主要3社」): how many members
+   * the question asked for and how many candidate names discovery
+   * found in the adopted sources. */
+  unnamed?: { requestedCount: number; discoveredCount: number };
 }
 
 /**
@@ -1926,6 +1952,11 @@ async function runWikipediaRoute(deps: ResolvedDeps, query: string, timeoutMs: n
 const COVERAGE_ATTRIBUTE_TERMS: readonly string[] = [
   "人口密度", "人口", "面積", "世帯数", "標高", "水深", "降水量", "気温",
   "長さ", "重さ", "価格", "料金", "予算", "売上高", "件数",
+  // Qualitative attributes a service comparison is made of
+  // (register §100, Tavily migration 2026-12-06): without them a
+  // 「主要3社の特徴を比較」 shape requested no coverage attribute at
+  // all and the coverage assessment never armed.
+  "特徴", "特長",
 ];
 
 /**
@@ -1934,14 +1965,18 @@ const COVERAGE_ATTRIBUTE_TERMS: readonly string[] = [
  * narrow — one list, 2–6 items of at most 10 characters each — so a
  * passing mention of ・ inside prose never reads as an enumeration.
  */
+/** The shared validity test for a candidate entity list: 2–6 short
+ * whitespace-free items, none of them an attribute term itself. */
+function usableEnumeratedEntityList(items: string[]): string[] | null {
+  const cleaned = items.map((item) => item.trim()).filter((item) => item.length >= 1 && item.length <= 10 && !/\s/.test(item));
+  if (cleaned.length < 2 || cleaned.length > 6) return null;
+  if (cleaned.some((item) => COVERAGE_ATTRIBUTE_TERMS.some((term) => item.includes(term)))) return null;
+  return [...new Set(cleaned)];
+}
+
 export function extractEnumeratedEntities(message: string): string[] {
   const text = (message ?? "").normalize("NFKC");
-  const usable = (items: string[]): string[] | null => {
-    const cleaned = items.map((item) => item.trim()).filter((item) => item.length >= 1 && item.length <= 10 && !/\s/.test(item));
-    if (cleaned.length < 2 || cleaned.length > 6) return null;
-    if (cleaned.some((item) => COVERAGE_ATTRIBUTE_TERMS.some((term) => item.includes(term)))) return null;
-    return [...new Set(cleaned)];
-  };
+  const usable = usableEnumeratedEntityList;
   for (const match of text.matchAll(/[（(]([^（）()]{2,60})[）)]/g)) {
     const found = usable((match[1] ?? "").split(/[・、，,]/));
     if (found) return found;
@@ -1951,6 +1986,151 @@ export function extractEnumeratedEntities(message: string): string[] {
     if (found) return found;
   }
   return [];
+}
+
+/** Meta words that read as list members in prose but name nobody:
+ * the article itself, generic collectives, the topic category. */
+const DISCOVERY_STOPWORDS: ReadonlySet<string> = new Set([
+  "本記事", "記事", "各社", "当社", "他社", "本サイト", "当サイト",
+  "サイト", "ページ", "主要サービス", "サービス", "企業", "会社",
+  "今回", "以下", "まとめ", "一覧", "比較",
+]);
+
+/** Sentence-function tails a 、-run segment absorbs from the prose
+ * around a list （…を取り上げ、…）: trimmed before the segment is
+ * judged as a name. */
+const DISCOVERY_SEGMENT_TAIL =
+  /(?:では|には|からは|について|として|において|を取り|を|に|は|が|の|へ|と|や|から|まで|より|です|ます|する|した|される|ので|ため)$/;
+
+function trimDiscoverySegment(segment: string): string {
+  let out = segment;
+  for (let i = 0; i < 4; i += 1) {
+    const next = out.replace(DISCOVERY_SEGMENT_TAIL, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Candidate entity names discovered in adopted sources (register
+ * §100, unnamed-enumeration coverage): a 「主要3社」 question names
+ * no members, so the members have to come from the material the
+ * aggregate search already adopted — comparison articles enumerate
+ * the providers they compare. Discovery reuses the named-list
+ * extractor over titles and excerpts and adds a 、-joined run scan:
+ * segments are tail-trimmed, meta words are removed, and when the
+ * prose after the list poisons the run (an attribute term in a
+ * trailing segment), progressively shorter prefixes are retried so
+ * the list itself is salvaged. A candidate the question itself
+ * contains is the topic, not a member, and is dropped; shorter
+ * fragments of a longer discovered name are dropped in favour of
+ * the longer form. Discovery never invents a name: every candidate
+ * is a literal run in an adopted source's text.
+ */
+export function discoverEnumeratedEntitiesFromSources(
+  sources: readonly OriginSearchSource[],
+  questionText: string,
+): string[] {
+  const question = (questionText ?? "").normalize("NFKC");
+  const collected: string[] = [];
+  for (const source of sources) {
+    for (const rawText of [source.title ?? "", source.excerpt ?? ""]) {
+      const text = rawText.normalize("NFKC");
+      collected.push(...extractEnumeratedEntities(text));
+      for (const match of text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}ー・\-]{0,9}(?:、[\p{L}\p{N}][\p{L}\p{N}ー・\-]{0,9}){1,5}/gu)) {
+        const segments = match[0].split("、").map(trimDiscoverySegment).filter((segment) => segment.length > 0);
+        for (let take = segments.length; take >= 2; take -= 1) {
+          const list = usableEnumeratedEntityList(segments.slice(0, take));
+          if (list) {
+            collected.push(...list.filter((item) => !DISCOVERY_STOPWORDS.has(item)));
+            break;
+          }
+        }
+      }
+    }
+  }
+  const unique = [...new Set(collected)]
+    .filter((item) => !question.includes(item) && !DISCOVERY_STOPWORDS.has(item))
+    .sort((a, b) => b.length - a.length);
+  const kept: string[] = [];
+  for (const item of unique) {
+    if (kept.some((keptItem) => keptItem.includes(item))) continue;
+    kept.push(item);
+    if (kept.length >= 6) break;
+  }
+  return kept;
+}
+
+/**
+ * Coverage judgement for DISCOVERED entities (register §100): a
+ * discovered name is a literal substring of the pool that produced
+ * it, so a plain containment test would call everything covered.
+ * A discovered entity counts as covered only when the pool holds
+ * real per-entity material: a source whose TITLE names it (its own
+ * page), or a sentence that names it together with a requested
+ * attribute AND a value signal (a digit / 円 / ％ — the fee or
+ * figure itself, not just the promise of one). The returned
+ * records keep the looser diagnostics separate: how many sources
+ * carry the name at all, and whether any sentence pairs the name
+ * with an attribute.
+ */
+export function discoveredEntityCoverage(
+  selected: readonly OriginSearchSource[],
+  entities: readonly string[],
+  attributes: readonly string[],
+): { uncovered: string[]; records: OriginSearchCoverageEntityObservation[] } {
+  const uncovered: string[] = [];
+  const records = entities.map((entity) => {
+    const needle = entity.normalize("NFKC");
+    let adoptedCount = 0;
+    let attributeHit = false;
+    let valueBacked = false;
+    for (const source of selected) {
+      const title = (source.title ?? "").normalize("NFKC");
+      const excerpt = (source.excerpt ?? "").normalize("NFKC");
+      const titleNames = title.includes(needle);
+      if (titleNames || excerpt.includes(needle)) adoptedCount += 1;
+      if (titleNames) valueBacked = true;
+      for (const sentence of excerpt.split(/[。！？\n]+/)) {
+        if (!sentence.includes(needle)) continue;
+        if (!attributes.some((attribute) => sentence.includes(attribute))) continue;
+        attributeHit = true;
+        if (/\d|円|％|%/.test(sentence)) valueBacked = true;
+      }
+    }
+    if (!valueBacked) uncovered.push(entity);
+    return { entity, adoptedCount, attributeHit };
+  });
+  return { uncovered, records };
+}
+
+/**
+ * Per-entity coverage detail over the final adopted selection
+ * (register §100): for each entity, how many adopted sources carry
+ * it and whether a carrying source also states a requested
+ * attribute. Used on the named-enumeration path (title match, the
+ * DR-P17 test); discovered entities use discoveredEntityCoverage
+ * above, whose test is stricter by necessity.
+ */
+export function coverageEntityObservations(
+  selected: readonly OriginSearchSource[],
+  entities: readonly string[],
+  attributes: readonly string[],
+  includeExcerptMatch: boolean,
+): OriginSearchCoverageEntityObservation[] {
+  return entities.map((entity) => {
+    const needle = entity.normalize("NFKC");
+    const carrying = selected.filter((source) => {
+      if ((source.title ?? "").normalize("NFKC").includes(needle)) return true;
+      return includeExcerptMatch && (source.excerpt ?? "").normalize("NFKC").includes(needle);
+    });
+    const attributeHit = carrying.some((source) => {
+      const text = `${source.title ?? ""}\n${source.excerpt ?? ""}`.normalize("NFKC");
+      return attributes.some((attribute) => text.includes(attribute));
+    });
+    return { entity, adoptedCount: carrying.length, attributeHit };
+  });
 }
 
 /** The data attributes the question requests, longest terms first
@@ -2246,6 +2426,17 @@ export async function executeOriginSearchGrounding(
       if (wikipediaAccess.enabled) addRoute("wikipedia", runWikipediaRoute(deps, query, searchTimeoutMs()), ordinaryIssued("wikipedia"));
       break;
     case "fresh_general":
+      if (tavilyEnabled) addRoute("tavily", runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs()), ordinaryIssued("tavily"));
+      if (wikipediaAccess.enabled) addRoute("wikipedia", runWikipediaRoute(deps, query, searchTimeoutMs()), ordinaryIssued("wikipedia"));
+      break;
+    case "comparison":
+      // Comparison requests (register §100, Tavily migration
+      // 2026-12-06): Tavily carries the per-company / per-product
+      // evidence (official pages and comparison articles) that the
+      // keyless routes structurally cannot, and Wikipedia carries
+      // enumerated-entity data (the DR-P17 city shape) — the same
+      // pairing as fresh_general. The relevance screen and the
+      // freshness gate discipline both routes as usual.
       if (tavilyEnabled) addRoute("tavily", runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs()), ordinaryIssued("tavily"));
       if (wikipediaAccess.enabled) addRoute("wikipedia", runWikipediaRoute(deps, query, searchTimeoutMs()), ordinaryIssued("wikipedia"));
       break;
@@ -2779,7 +2970,7 @@ export async function executeOriginSearchGrounding(
   // request: the enumerated entities and requested data attributes
   // drive both the per-article selection option below and the
   // coverage retry further down.
-  const coverageTypes: readonly string[] = ["policy", "fresh_general", "stable"];
+  const coverageTypes: readonly string[] = ["policy", "fresh_general", "stable", "comparison"];
   const coverageEntities = extractEnumeratedEntities(message);
   const coverageAttributes = extractRequestedDataAttributes(message);
   const coverageAssessed = coverageTypes.includes(questionType)
@@ -2963,10 +3154,40 @@ export async function executeOriginSearchGrounding(
   // route instead of blocking it.
   let coverageRetry: OriginSearchCoverageRetryObservation | undefined;
   {
-    const entities = coverageEntities;
+    let entities = coverageEntities;
     const attributes = coverageAttributes;
-    if (coverageAssessed) {
-      const uncovered = findUncoveredEntities(selected, entities);
+    let assessed = coverageAssessed;
+    // Unnamed-enumeration coverage (register §100, DR-P17 extension):
+    // a 「主要3社」 comparison names no members, so the named path
+    // above cannot arm. When the question carries the unnamed shape
+    // and requests a data attribute, the members are DISCOVERED in
+    // the adopted pool (comparison articles enumerate the providers
+    // they compare) and the same per-entity retry below carries
+    // each discovered member's own evidence in. Discovery that finds
+    // fewer than two names arms nothing — no name is ever invented.
+    let discoveredEntities = false;
+    let unnamedObservation: { requestedCount: number; discoveredCount: number } | undefined;
+    if (!assessed && questionType === "comparison" && attributes.length >= 1) {
+      const unnamed = extractOriginUnnamedEnumeration(message);
+      if (unnamed) {
+        const discovered = discoverEnumeratedEntitiesFromSources(selected, message);
+        unnamedObservation = { requestedCount: unnamed.count, discoveredCount: discovered.length };
+        if (discovered.length >= 2) {
+          entities = discovered;
+          assessed = true;
+          discoveredEntities = true;
+        }
+      }
+    }
+    if (assessed) {
+      // For discovered entities the coverage test is the stricter
+      // discoveredEntityCoverage (a name found in the pool is a
+      // substring of it by construction, so containment alone would
+      // call everything covered). The named path keeps its
+      // established title-only test.
+      const uncovered = discoveredEntities
+        ? discoveredEntityCoverage(selected, entities, attributes).uncovered
+        : findUncoveredEntities(selected, entities);
       if (uncovered.length > 0) {
         let fired = false;
         let retryCandidateCount = 0;
@@ -3057,8 +3278,45 @@ export async function executeOriginSearchGrounding(
           candidateCount: retryCandidateCount,
           keptCount: retryKeptCount,
           adoptedCount: retryAdoptedCount,
+          ...(unnamedObservation
+            ? {
+                unnamed: unnamedObservation,
+                entities: discoveredEntities
+                  ? discoveredEntityCoverage(selected, entities, attributes).records
+                  : coverageEntityObservations(selected, entities, attributes, false),
+              }
+            : {}),
+        };
+      } else if (unnamedObservation) {
+        // The unnamed assessment ran but no retry was needed (or
+        // discovery found too few names to arm one): record the
+        // assessment itself, so a production run shows which
+        // companies were found and whether their attribute evidence
+        // arrived — the Stage B attribution for this migration.
+        coverageRetry = {
+          entityCount: entities.length,
+          uncoveredCount: 0,
+          fired: false,
+          candidateCount: 0,
+          keptCount: 0,
+          adoptedCount: 0,
+          unnamed: unnamedObservation,
+          entities: discoveredEntities
+            ? discoveredEntityCoverage(selected, entities, attributes).records
+            : coverageEntityObservations(selected, entities, attributes, false),
         };
       }
+    } else if (unnamedObservation) {
+      coverageRetry = {
+        entityCount: 0,
+        uncoveredCount: 0,
+        fired: false,
+        candidateCount: 0,
+        keptCount: 0,
+        adoptedCount: 0,
+        unnamed: unnamedObservation,
+        entities: [],
+      };
     }
   }
 
@@ -3087,6 +3345,11 @@ export async function executeOriginSearchGrounding(
   const extractWanted =
     questionType === "price_spec" ||
     questionType === "policy" ||
+    // Comparison requests (register §100): the per-company fee and
+    // feature detail the table is built from lives in page bodies,
+    // not in search snippets, so the comparison type extracts like
+    // the other number-critical types.
+    questionType === "comparison" ||
     snippetChars < EXTRACT_SNIPPET_THRESHOLD ||
     statisticalOfficialExtract;
   if (extractWanted && tavilyEnabled && remainingMs() >= 1_000) {
