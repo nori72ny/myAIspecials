@@ -24,6 +24,7 @@ export type OriginSearchQuestionType =
 | "policy"
 | "fresh_general"
 | "stable"
+| "comparison"
 | "no_search";
 
 export interface OriginSearchFreshnessRequirement {
@@ -60,6 +61,14 @@ policy: { maxSourceAgeMs: 180 * DAY_MS, strictPublicationDate: false, tavilyTopi
 fresh_general: { maxSourceAgeMs: 365 * DAY_MS, strictPublicationDate: false, tavilyTopic: "general", tavilyTimeRange: "year"},
 // §1.3: stable facts have no freshness limit; authority matters instead.
 stable: { maxSourceAgeMs: null, strictPublicationDate: false, tavilyTopic: "general", tavilyTimeRange: null},
+// Comparison requests (register §100, Tavily migration 2026-12-06):
+// the compared data — service fees and features, product specs,
+// entity statistics — is standing data that changes on an
+// occasional cadence, so it follows the owner's general rule for
+// search-based answers (the most recent information, at most about
+// a year old). Provider and reference pages are usually undated,
+// so no strict publication date is required.
+comparison: { maxSourceAgeMs: 365 * DAY_MS, strictPublicationDate: false, tavilyTopic: "general", tavilyTimeRange: "year"},
 };
 
 export interface OriginSearchClassification {
@@ -115,6 +124,79 @@ export function matchesOriginStablePhysicalAttributeQuestion(message: string): b
   return FRESHNESS_MARKER.test(text)
     && /(?:現在|最新)/.test(text)
     && STABLE_PHYSICAL_ATTRIBUTE.test(text);
+}
+
+/* ------------------------------------------------------------------ */
+/* Comparison requests (register §100, Tavily migration 2026-12-06)    */
+/* ------------------------------------------------------------------ */
+
+const COMPARISON_CUE = /(?:比較|比べ|対比|違い)/;
+// Data attributes a comparison can be over: the coverage lexicon's
+// fee / figure nouns plus the qualitative ones (特徴・プラン・機能)
+// a service comparison is made of. Kept in step with
+// COVERAGE_ATTRIBUTE_TERMS in originSearchGrounding, which drives
+// the per-entity coverage retry on the grounded side.
+const COMPARISON_ATTRIBUTE =
+  /(?:料金|価格|費用|特徴|特長|プラン|機能|スペック|内容|人口|面積|売上|予算|件数|月額|年額)/;
+const COMPARISON_TABLE_REQUEST = /(?:比較表|表で|表に|一覧)/;
+
+const UNNAMED_COUNT_DIGITS: Readonly<Record<string, number>> = {
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+};
+
+function parseUnnamedEnumerationCount(raw: string): number | null {
+  if (/^\d+$/.test(raw)) return Number(raw);
+  if (raw === "十") return 10;
+  if (raw.length === 2 && raw.startsWith("十")) return 10 + (UNNAMED_COUNT_DIGITS[raw[1] ?? ""] ?? 0);
+  if (raw.length === 2 && raw.endsWith("十")) return (UNNAMED_COUNT_DIGITS[raw[0] ?? ""] ?? 0) * 10;
+  return UNNAMED_COUNT_DIGITS[raw] ?? null;
+}
+
+/**
+ * An enumeration whose members the question does NOT name:
+ * 「主要3社」「大手5行」「三大都市」. Returns the requested member
+ * count (2–6, the same span the named-enumeration coverage accepts)
+ * or null. The grounding layer's unnamed-enumeration coverage
+ * (DR-P17 extension) keys on this same predicate, so the classifier
+ * and the coverage assessment can never disagree about the shape.
+ */
+export function extractOriginUnnamedEnumeration(message: string): { count: number } | null {
+  const text = (message ?? "").normalize("NFKC");
+  const usable = (count: number | null): { count: number } | null =>
+    count !== null && count >= 2 && count <= 6 ? { count } : null;
+  for (const match of text.matchAll(/(?:主要|大手|上位|代表的)な?\s*(\d+|[一二三四五六七八九十]+)\s*(?:社|つ|件|サービス|製品|店舗|都市|国|校|行|メーカー|ブランド)/g)) {
+    const found = usable(parseUnnamedEnumerationCount(match[1] ?? ""));
+    if (found) return found;
+  }
+  for (const match of text.matchAll(/(\d+|[一二三四五六七八九十]+)大(?=[\p{L}\p{N}])/gu)) {
+    const found = usable(parseUnnamedEnumerationCount(match[1] ?? ""));
+    if (found) return found;
+  }
+  return null;
+}
+
+function hasComparisonEnumerationShape(text: string): boolean {
+  if (extractOriginUnnamedEnumeration(text)) return true;
+  // A parenthesised member list: （東京・大阪・名古屋） / （A、B、C）.
+  if (/[（(][^（）()]{2,60}[、・][^（）()]{0,60}[）)]/.test(text)) return true;
+  // A ・-joined run of short names (ベネフィット・ワン・リロクラブ).
+  if (/[\p{L}\p{N}]{1,10}(?:・[\p{L}\p{N}]{1,10}){1,5}/u.test(text)) return true;
+  return false;
+}
+
+/**
+ * The comparison-request shape the classifier's "comparison-request"
+ * rule fires on: a comparison cue （比較・比べ・対比・違い） together
+ * with a data attribute, a table request, or an enumeration shape.
+ * A bare conceptual difference has none of the three companions and
+ * is deliberately not a comparison request.
+ */
+export function isOriginComparisonRequest(message: string): boolean {
+  const text = (message ?? "").normalize("NFKC").trim();
+  if (!COMPARISON_CUE.test(text)) return false;
+  return COMPARISON_ATTRIBUTE.test(text)
+    || COMPARISON_TABLE_REQUEST.test(text)
+    || hasComparisonEnumerationShape(text);
 }
 
 // Superlative name questions (DR-P42, register §57; slice (c),
@@ -815,6 +897,22 @@ if (highRiskCategory === "incumbent_role") return done("fresh_general", "high-ri
 if (highRiskCategory === "named_entity_event") return done("stable", "high-risk-named-entity-event");
 if (hasConceptMarker &&!hasFreshnessMarker) return done("stable", "concept-definition");
 if (/(?:百科|ウィキペディア|wikipedia)/i.test(text)) return done("stable", "encyclopedia-request");
+// Comparison requests (register §100, Tavily migration 2026-12-06):
+// a request to compare data across entities — service fees and
+// features, named providers' prices, enumerated entities' figures —
+// fell through to the default no_search and the legacy research
+// path, whose keyless routes structurally cannot carry per-company
+// evidence (production: the welfare-service comparison abstained
+// on every run). The shape is narrow on purpose: a comparison cue
+// PLUS a data attribute, a table request, or an enumeration shape.
+// Placed after every established signal route (named product price
+// comparisons stay price_spec, population comparisons stay policy)
+// and after the concept-definition fall-through (a bare conceptual
+// difference — 「資本主義と共産主義の違い」 — carries no attribute,
+// table request or enumeration and stays unsearched), and before
+// the freshness fall-through so a dated comparison still gets the
+// comparison coverage machinery instead of the generic fresh type.
+if (isOriginComparisonRequest(text)) return done("comparison", "comparison-request");
 // Stable physical attributes (DR-P30, register §40): a
 // current-value phrasing (現在の / 最新の) wrapped around a
 // physical attribute of a named entity — Everest's official

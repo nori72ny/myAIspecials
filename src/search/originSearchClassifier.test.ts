@@ -10,6 +10,8 @@ import {
   originSuperlativeNameCategory,
   originSuperlativeRetrievalQueries,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
+  extractOriginUnnamedEnumeration,
+  isOriginComparisonRequest,
   parseOriginFxRequest,
 } from "./originSearchClassifier";
 
@@ -827,5 +829,57 @@ describe("classifyOriginSearchQuestion superlative name questions (DR-P83)", () 
   it("keeps plain stable-fact questions on the default path", () => {
     expect(classifyOriginSearchQuestion("富士山の高さは？").type).toBe("no_search");
     expect(classifyOriginSearchQuestion("日本の首都はどこですか？").type).toBe("no_search");
+  });
+});
+
+describe("comparison requests (register §100, Tavily migration 2026-12-06)", () => {
+  // The welfare-service comparison fell through to the default
+  // no_search and the legacy research path on every production run:
+  // the keyless routes cannot carry per-company fee / feature
+  // evidence. The comparison type routes the shape to the grounded
+  // (Tavily) pipeline, where the DR-P17 coverage machinery — extended
+  // to unnamed enumerations — can carry per-company evidence.
+  it("classifies the unnamed-enumeration service comparison as comparison", () => {
+    const result = classifyOriginSearchQuestion("福利厚生サービス主要3社の料金と特徴の比較表を作ってください");
+    expect(result.type).toBe("comparison");
+    expect(result.rule).toBe("comparison-request");
+    expect(result.freshness).toEqual(ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS.comparison);
+  });
+
+  it("classifies named-provider fee comparisons that used to fall to default", () => {
+    expect(classifyOriginSearchQuestion("ベネフィット・ワンとリロクラブの料金の違いは？").type).toBe("comparison");
+    expect(classifyOriginSearchQuestion("ベネフィット・ワン・リロクラブ・えらべる倶楽部の料金を比較してください").type).toBe("comparison");
+    expect(classifyOriginSearchQuestion("主要3社の特徴を比較してください").type).toBe("comparison");
+    expect(classifyOriginSearchQuestion("2つのプランの内容を比べてください").type).toBe("comparison");
+  });
+
+  it("keeps the established signal routes ahead of the comparison rule", () => {
+    // Population comparisons are policy-signal territory (DR-P17's
+    // home ground); named product price comparisons stay price_spec;
+    // weather comparisons stay weather.
+    expect(classifyOriginSearchQuestion("日本の三大都市（東京・大阪・名古屋）の人口と面積を表で比較してください").type).toBe("policy");
+    expect(classifyOriginSearchQuestion("iPhone 16とPixel 9の価格を比較してください").type).toBe("price_spec");
+    expect(classifyOriginSearchQuestion("東京と大阪の天気を比較してください").type).toBe("weather");
+    expect(classifyOriginSearchQuestion("消費税と所得税の違いを教えてください").type).toBe("policy");
+  });
+
+  it("does not capture shapes without a data attribute, table request or enumeration", () => {
+    // A bare conceptual difference stays unsearched, and a bare
+    // freshness comparison keeps the generic fresh type.
+    const concept = classifyOriginSearchQuestion("資本主義と共産主義の違いを教えてください");
+    expect(concept.type).toBe("no_search");
+    expect(concept.rule).toBe("default");
+    expect(classifyOriginSearchQuestion("最新の福利厚生サービスを比較したい").type).toBe("fresh_general");
+    expect(isOriginComparisonRequest("資本主義と共産主義の違いを教えてください")).toBe(false);
+    expect(isOriginComparisonRequest("日本の三大都市（東京・大阪・名古屋）の人口と面積を表で比較してください")).toBe(true);
+  });
+
+  it("extracts unnamed enumeration counts in the coverage span only", () => {
+    expect(extractOriginUnnamedEnumeration("福利厚生サービス主要3社の料金")).toEqual({ count: 3 });
+    expect(extractOriginUnnamedEnumeration("三大都市の人口")).toEqual({ count: 3 });
+    expect(extractOriginUnnamedEnumeration("大手5行の預金金利")).toEqual({ count: 5 });
+    expect(extractOriginUnnamedEnumeration("上位10社を教えてください")).toBeNull();
+    expect(extractOriginUnnamedEnumeration("主要な変更点を教えてください")).toBeNull();
+    expect(extractOriginUnnamedEnumeration("普通の質問です")).toBeNull();
   });
 });

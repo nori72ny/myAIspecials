@@ -1,0 +1,181 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter } from "./originSearchProviderCatalog";
+import { OriginSearchTtlCache } from "./originSearchCache";
+import {
+  executeOriginSearchGrounding,
+  type OriginSearchGroundingDeps,
+  type OriginSearchGroundingOutcome,
+} from "./originSearchGrounding";
+import type { OriginSearchFetch } from "./originSearchProviders";
+
+// Register §100 (Tavily migration, 2026-12-06): 「福利厚生サービス
+// 主要3社の料金と特徴の比較表を作ってください」 abstained on every
+// production run. The question names no companies, so it classified
+// no_search and fell to the legacy path, whose keyless routes cannot
+// carry per-company evidence; and the DR-P17 coverage retry — the
+// grounded mechanism that re-searches per entity — only armed for
+// NAMED enumerations. The comparison type routes the shape to the
+// grounded (Tavily) pipeline, and the unnamed-enumeration coverage
+// discovers the member names in the adopted comparison articles and
+// runs the same per-entity retry for each discovered company.
+const NOW = Date.parse("2026-11-30T12:00:00.000Z");
+const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
+  entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
+    ? { ...entry, verifiedAt: "2026-11-07T00:00:00.000Z", reviewAfter: "2026-12-07T00:00:00.000Z" }
+    : entry);
+
+const QUESTION = "福利厚生サービス主要3社の料金と特徴の比較表を作ってください";
+
+function jsonResponse(payload: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(payload),
+  };
+}
+
+const ARTICLE = {
+  title: "福利厚生サービスのおすすめ比較｜料金と特徴を徹底解説",
+  url: "https://media.example.jp/welfare-service-compare",
+  content:
+    "福利厚生サービスの導入を検討する企業向けに、主要サービスの料金と特徴を比較します。本記事では、ベネフィット・ワン、リロクラブ、えらべる倶楽部を取り上げ、各社の料金体系と特徴を整理します。",
+  score: 0.9,
+};
+
+const COMPANY_PAGES: Record<string, { title: string; url: string; content: string }> = {
+  "ベネフィット・ワン": {
+    title: "福利厚生サービス「ベネフィット・ステーション」｜ベネフィット・ワン",
+    url: "https://www.benefit-one.co.jp/service/",
+    content:
+      "ベネフィット・ワンの福利厚生サービス「ベネフィット・ステーション」の料金は、会員1人あたり月額1,000円から。特徴は、旅行・レジャーを中心とした140万件以上のメニューと、導入企業1万社超の実績です。",
+  },
+  "リロクラブ": {
+    title: "福利厚生倶楽部｜リロクラブ",
+    url: "https://www.reloclub.jp/service/",
+    content:
+      "リロクラブの福利厚生倶楽部の料金は、従業員1人あたり月額500円から。特徴は、中小企業向けの導入しやすい価格設定と、全国提携施設の多さです。",
+  },
+  "えらべる倶楽部": {
+    title: "えらべる倶楽部｜JTBベネフィット",
+    url: "https://www.jtb-benefit.co.jp/service/",
+    content:
+      "JTBベネフィットのえらべる倶楽部の料金は、会員1人あたり月額800円から。特徴は、JTBグループの旅行商品に強いラインアップと、育児・介護支援メニューです。",
+  },
+};
+
+function makeFetch(mode: "full" | "junk" | "no-enumeration") {
+  const calls: string[] = [];
+  const fetchImpl: OriginSearchFetch = async (url, init) => {
+    calls.push(url);
+    if (url.includes("api.tavily.com/search")) {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query?: string };
+      const query = body.query ?? "";
+      if (mode === "junk") {
+        return jsonResponse({
+          results: [
+            {
+              title: "家庭で作る絶品カレーのレシピ",
+              url: "https://cooking.example.jp/curry",
+              content: "玉ねぎを飴色になるまで炒めるのがコツです。隠し味にチョコレートを加えます。",
+              score: 0.5,
+            },
+          ],
+        });
+      }
+      for (const [company, page] of Object.entries(COMPANY_PAGES)) {
+        if (query.includes(company)) return jsonResponse({ results: [page] });
+      }
+      if (query.includes("福利厚生")) {
+        if (mode === "no-enumeration") {
+          // An on-topic explainer whose title carries the fee term
+          // (so it passes the relevance screen) but whose text names
+          // no companies: discovery has nothing to find.
+          return jsonResponse({
+            results: [
+              {
+                title: "福利厚生サービスの料金相場と選び方",
+                url: "https://media.example.jp/welfare-service-guide",
+                content:
+                  "福利厚生サービスの料金は企業規模や従業員数によって変わります。本記事では料金の相場と特徴や導入の流れを解説します。",
+                score: 0.8,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ results: [ARTICLE] });
+      }
+      return jsonResponse({ results: [] });
+    }
+    if (url.includes("api.tavily.com/extract")) return jsonResponse({ results: [], failed_results: [] });
+    if (url.includes("/w/rest.php/v1/search/page")) return jsonResponse({ pages: [] });
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  return { fetchImpl, calls };
+}
+
+function makeDeps(fetchImpl: OriginSearchFetch): OriginSearchGroundingDeps {
+  return {
+    env: { TAVILY_API_KEY: "tvly-test-key" },
+    now: () => NOW,
+    counter: new OriginSearchUsageCounter(),
+    cache: new OriginSearchTtlCache(),
+    catalog: TEST_CATALOG,
+    fetchImpl,
+  };
+}
+
+function groundedOf(outcome: OriginSearchGroundingOutcome) {
+  if (outcome.kind !== "grounded") throw new Error(`expected grounded, got ${outcome.kind}`);
+  return outcome;
+}
+
+describe("unnamed-enumeration comparison coverage (register §100)", () => {
+  it("discovers the companies in the comparison article and carries each company's own evidence in", async () => {
+    const { fetchImpl } = makeFetch("full");
+    const outcome = groundedOf(await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl)));
+    const domains = new Set(outcome.sources.map((source) => source.domain));
+    expect(domains.has("benefit-one.co.jp")).toBe(true);
+    expect(domains.has("reloclub.jp")).toBe(true);
+    expect(domains.has("jtb-benefit.co.jp")).toBe(true);
+
+    const coverage = outcome.candidateStats?.coverageRetry;
+    expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 3 });
+    expect(coverage?.fired).toBe(true);
+    const retryQueries = (outcome.queriesIssued ?? [])
+      .filter((issued) => issued.kind === "coverage-retry" && issued.provider === "tavily")
+      .map((issued) => issued.query);
+    expect(retryQueries).toEqual(expect.arrayContaining([
+      "ベネフィット・ワン 料金 特徴",
+      "リロクラブ 料金 特徴",
+      "えらべる倶楽部 料金 特徴",
+    ]));
+    const entities = coverage?.entities ?? [];
+    expect(entities.map((record) => record.entity)).toEqual(
+      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "えらべる倶楽部"]),
+    );
+    for (const record of entities) {
+      expect(record.adoptedCount).toBeGreaterThanOrEqual(1);
+      expect(record.attributeHit).toBe(true);
+    }
+  });
+
+  it("fails closed when Tavily returns nothing on-topic (no legacy dressing-up)", async () => {
+    const { fetchImpl } = makeFetch("junk");
+    const outcome = await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl));
+    expect(outcome.kind).not.toBe("grounded");
+    if (outcome.kind === "unavailable") {
+      expect(outcome.candidateStats?.coverageRetry).toBeUndefined();
+    }
+  });
+
+  it("records the unnamed assessment even when discovery finds too few names to arm the retry", async () => {
+    const { fetchImpl } = makeFetch("no-enumeration");
+    const outcome = groundedOf(await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl)));
+    const coverage = outcome.candidateStats?.coverageRetry;
+    expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 0 });
+    expect(coverage?.fired).toBe(false);
+    expect(coverage?.entities).toEqual([]);
+    const retryQueries = (outcome.queriesIssued ?? []).filter((issued) => issued.kind === "coverage-retry");
+    expect(retryQueries).toEqual([]);
+  });
+});
