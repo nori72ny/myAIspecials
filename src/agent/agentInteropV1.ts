@@ -66,6 +66,24 @@ export type InteropAuditEvent = {
 
 export type InteropAuditSink = (event: InteropAuditEvent) => void;
 
+/**
+ * The one cross-origin caller of this surface: SOLA's production
+ * origin. SOLA is a browser app on another origin, so without CORS
+ * its fetch cannot even complete the preflight for an
+ * Authorization-bearing request, and the browser would withhold every
+ * response (including error responses) from the page. The allowlist
+ * is this single exact origin — no wildcard, no pattern matching.
+ *
+ * CORS only controls whether a browser lets the calling page read
+ * the response. It is NOT authentication and changes nothing about
+ * the token verification below: a caller from the allowed origin
+ * still needs a valid interop token, and a caller from anywhere else
+ * gains nothing (its browser simply cannot read the answers).
+ */
+export const INTEROP_ALLOWED_ORIGIN = 'https://sola-personal.nori72ny.workers.dev';
+const INTEROP_CORS_ALLOW_METHODS = 'GET, POST, OPTIONS';
+const INTEROP_CORS_ALLOW_HEADERS = 'Authorization, Content-Type';
+
 const defaultAuditSink: InteropAuditSink = (event) => {
   console.info('ORIGIN_INTEROP_AUDIT', JSON.stringify(event));
 };
@@ -148,6 +166,28 @@ export function createAgentInteropV1Router(
   const now = deps?.now ?? Date.now;
   const audit = deps?.audit ?? defaultAuditSink;
   const runStore = deps?.runStore;
+
+  // CORS for the SOLA browser app (see INTEROP_ALLOWED_ORIGIN above).
+  // Runs before every route in this router — and only this router —
+  // so error responses carry the headers too and the browser can read
+  // the reason codes. Preflights are answered here directly: they
+  // carry no token by design, so they must not reach the token checks
+  // (or the rate limiters) at all.
+  router.use((req, res, next) => {
+    const allowed = req.get('origin') === INTEROP_ALLOWED_ORIGIN;
+    if (allowed) {
+      res.setHeader('Access-Control-Allow-Origin', INTEROP_ALLOWED_ORIGIN);
+      res.vary('Origin');
+    }
+    if (req.method === 'OPTIONS') {
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Methods', INTEROP_CORS_ALLOW_METHODS);
+        res.setHeader('Access-Control-Allow-Headers', INTEROP_CORS_ALLOW_HEADERS);
+      }
+      return res.status(204).end();
+    }
+    return next();
+  });
 
   // Same two-layer rate limiting as /api/agent/v3 (outer sustained
   // ceiling recognized by static analysis + inner shared POST bucket).
