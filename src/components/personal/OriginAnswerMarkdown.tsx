@@ -421,7 +421,7 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
         </div>
         {showActions && onRefine && visibleRefinementOptions.length > 0 && <div className="origin-answer-refinements" role="group" aria-label={language === 'en' ? 'Refine this answer' : '回答を調整'}>
           {visibleRefinementOptions.map((option) => (
-            <button key={option.kind} type="button" onClick={() => onRefine(refinementPrompt(language, option.kind), option.label)}>{option.label}</button>
+            <button key={option.kind} type="button" onClick={() => onRefine(refinementPrompt(language, option.kind), option.label)}><span className="origin-answer-refinement-label">{option.label}</span></button>
           ))}
         </div>}
       </div>}

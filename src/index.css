@@ -875,16 +875,23 @@ body:has([data-testid="artifact-live-steering"]) .origin-pwa-update-notice {
 .origin-answer-actions .origin-answer-action-icon { min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .origin-answer-actions .origin-answer-action-icon:hover { color: var(--text-primary); background: var(--accent-soft); }
 :root[data-theme="light"] .origin-answer-actions .origin-answer-action-icon:hover { background: var(--accent-soft); }
-.origin-answer-refinements { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0; padding-block: 6px; }
+.origin-answer-refinements { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0; }
 .origin-verification { max-width: 52rem; margin-inline: auto; }
 /* Answer actions, row 2 (audit 2026-12-05): conditional refinement
-   pills — transparent, 1px border, fully rounded, 13px / 32px tall.
-   The row's 6px vertical padding brings the touch zone to 44px.
-   The old equal-width / two-column split is gone: at most 3 pills,
-   only the ones the answer qualifies for (see
-   selectAnswerRefinementOptions in OriginAnswerMarkdown). */
-.origin-answer-actions .origin-answer-refinements button { flex: 0 0 auto; min-width: 0; min-height: 32px; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
-.origin-answer-actions .origin-answer-refinements button:hover { color: var(--text-primary); background: var(--accent-soft); }
+   pills — transparent, 1px border, fully rounded, 13px, and 32px
+   tall to the eye. The button element itself is 44px tall: the
+   release gate (full-interaction-release-gate.spec.ts) audits every
+   BUTTON's own bounding height at 44px, so a 32px button fails even
+   when the row's padding makes the touch zone 44px (PR #1704 CI).
+   The 32px pill look therefore lives on the inner span; the button
+   is a transparent 44px hit area around it. The old equal-width /
+   two-column split is gone: at most 3 pills, only the ones the
+   answer qualifies for (see selectAnswerRefinementOptions in
+   OriginAnswerMarkdown). */
+.origin-answer-actions .origin-answer-refinements button { flex: 0 0 auto; min-width: 0; min-height: 44px; height: 44px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.origin-answer-actions .origin-answer-refinements button .origin-answer-refinement-label { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: inherit; font-size: 13px; white-space: nowrap; }
+.origin-answer-actions .origin-answer-refinements button:hover { color: var(--text-primary); }
+.origin-answer-actions .origin-answer-refinements button:hover .origin-answer-refinement-label { background: var(--accent-soft); }
 
 
 .origin-mobile-agent-controls {

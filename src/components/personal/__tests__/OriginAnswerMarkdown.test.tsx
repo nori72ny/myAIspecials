@@ -443,6 +443,13 @@ describe('answer actions icon row (audit 2026-12-05)', () => {
     const group = screen.getByRole('group', { name: '回答を調整' });
     const labels = [...group.querySelectorAll('button')].map((button) => button.textContent);
     expect(labels).toEqual(['要点だけ', '具体例を足す', '実行プランにする']);
+    // PR #1704 CI: each pill's visible 32px look is the inner span;
+    // the button itself is the 44px hit area.
+    for (const button of group.querySelectorAll('button')) {
+      const label = button.querySelector('.origin-answer-refinement-label');
+      expect(label).not.toBeNull();
+      expect(label?.textContent).toBe(button.textContent);
+    }
   });
 
   it('styles the action icons as ghost buttons and the pills as border pills, scoped under .origin-answer-actions', () => {
@@ -451,11 +458,19 @@ describe('answer actions icon row (audit 2026-12-05)', () => {
     expect(iconRule).toContain('background: transparent');
     expect(iconRule).toContain('min-width: 44px');
     expect(iconRule).toContain('min-height: 44px');
+    // PR #1704 CI: the release gate audits the BUTTON's own height
+    // (44px), so the button is a transparent 44px hit area and the
+    // 32px pill look lives on the inner label span.
     const pillRule = css.match(/\.origin-answer-actions \.origin-answer-refinements button \{[^}]*\}/)?.[0] ?? '';
-    expect(pillRule).toContain('border-radius: 999px');
-    expect(pillRule).toContain('height: 32px');
+    expect(pillRule).toContain('min-height: 44px');
+    expect(pillRule).toContain('height: 44px');
+    expect(pillRule).toContain('border: 0');
     expect(pillRule).toContain('background: transparent');
-    expect(pillRule).toContain('font-size: 13px');
+    const pillLabelRule = css.match(/\.origin-answer-actions \.origin-answer-refinements button \.origin-answer-refinement-label \{[^}]*\}/)?.[0] ?? '';
+    expect(pillLabelRule).toContain('border-radius: 999px');
+    expect(pillLabelRule).toContain('height: 32px');
+    expect(pillLabelRule).toContain('background: transparent');
+    expect(pillLabelRule).toContain('font-size: 13px');
     // 旧仕様の名残がないこと：等幅ピル（flex: 1 1 0）と
     // モバイル2列（639px の flex-basis 50%）は除去済み。
     expect(css).not.toContain('.origin-answer-refinements button { flex: 1 1 0;');
