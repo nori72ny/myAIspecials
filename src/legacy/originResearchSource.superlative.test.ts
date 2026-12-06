@@ -403,6 +403,11 @@ describe("legacy research query construction (DR-P83 G1/G2/G3)", () => {
 });
 
 describe("legacy research DuckDuckGo User-Agent (DR-P83 G4)", () => {
+  // Exact host match (equality or dot-boundary suffix) — a substring
+  // check would also match hosts such as "duckduckgo.com.evil.example"
+  // (CodeQL js/incomplete-url-substring-sanitization).
+  const isDuckDuckGoHost = (host: string) =>
+    host === "duckduckgo.com" || host.endsWith(".duckduckgo.com");
   const WELFARE_QUESTION = "福利厚生サービス主要3社の料金と特徴の比較表を作ってください";
   const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
@@ -425,10 +430,10 @@ describe("legacy research DuckDuckGo User-Agent (DR-P83 G4)", () => {
       throw new Error(`unexpected fetch in G4 test: ${target}`);
     });
     await researchCurrentInformation(WELFARE_QUESTION);
-    const ddg = seen.filter((entry) => entry.host.includes("duckduckgo.com"));
+    const ddg = seen.filter((entry) => isDuckDuckGoHost(entry.host));
     expect(ddg.length).toBeGreaterThanOrEqual(2);
     for (const entry of ddg) expect(entry.userAgent).toBe(BROWSER_UA);
-    for (const entry of seen.filter((entry) => !entry.host.includes("duckduckgo.com"))) {
+    for (const entry of seen.filter((entry) => !isDuckDuckGoHost(entry.host))) {
       expect(entry.userAgent).toBeUndefined();
     }
   });
