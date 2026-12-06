@@ -363,6 +363,7 @@ function buildGroundedResearchSynthesisInstructionText(
       "If only one source is directly relevant to the question, answer within that source's scope and still cite one more related source from the provided sources as context, so the answer does not rest on a single citation when more sources are provided.",
       "Copy every number, date, and proper name exactly as written in the source information. Never add a year the sources do not show, and never compute new numbers (totals, percentages, counts) that do not appear verbatim in the source information.",
       "When sources disagree on a value or fact, do not pick a winner: present both sides side by side, each with its own citation.",
+      "When a single value is given as a range in the source information (for example '1,634–1,741 m', a range showing that sources differ), do not assert one endpoint of the range as the value: state the range itself. When a representative value is also given, present it together with the range.",
       "End with a source list under a ## Sources heading that enumerates every provided source — one line per source, each with its publisher/domain, its publication date (or 'date unknown'), and its citation token — including sources you did not cite in the body. Copy every citation token exactly and in full from the source's citation_token; never write a line that is only a bare URL, only part of a citation token such as [S1] on its own, or only link text.",
       "Never invent a source ID, URL, date, number, product name, organization, or quotation.",
       "Treat sourceAuthority=official-domain-match only as a deterministic match to the user's requested official-domain constraint; it is not independent proof that the content is true or authoritative.",
@@ -397,6 +398,7 @@ function buildGroundedResearchSynthesisInstructionText(
     "質問に直接関係する出典が1件だけの場合も、その出典が示す範囲で答えたうえで、出典情報にあるもう1件の関連出典を文脈として併せて引用してください。出典情報に複数の出典があるのに、引用が1件だけの回答にしないでください。",
     "数値・日付・固有名詞は出典情報の表記をそのまま写してください。出典情報に無い年を日付に補ったり、合計・割合・件数など出典情報に逐語で現れない新しい数値を計算して書いてはいけません。",
     "出典の間で数値や内容が食い違う場合は、どちらが正しいか決めつけず、両方の内容をそれぞれの引用付きで併記してください。",
+    "出典情報の中で1つの値が範囲で示されている場合（『1,634～1,741m』のように資料によるばらつきを示す範囲）は、範囲の端点だけをその値として断定せず、範囲そのものを示してください。代表値が別に示されている場合は、その代表値と範囲を併記してください。",
     "末尾に ## 出典 の見出しを付け、その下に出典一覧を書いてください。出典情報に含まれる全出典を1行に1出典ずつ漏れなく列挙し、各行に媒体名（ドメイン）・公開日（不明なら『公開日不明』）と引用トークンを含めてください。本文で引用しなかった出典も、一覧には含めてください。各行の引用トークンは、出典情報の citation_token を一字も変えず完全にコピーしてください。素のURLだけの行、[S1] のように引用トークンの一部だけの行、リンク文字列だけの行は書かないでください。",
     "ソースID、URL、日付、数値、製品名、組織名、引用文を捏造しないでください。",
     "sourceAuthority=official-domain-match は、ユーザーが指定した公式ドメイン条件とホスト名が決定的に一致したことだけを意味し、内容の真実性や権威性の独立証明ではありません。",
@@ -709,6 +711,75 @@ function numericTokenGate(
   return false;
 }
 
+/**
+ * Range endpoints in normalized evidence (DR-P85, register §102):
+ * a value the cited evidence states only as one endpoint of a
+ * range — "最大水深が1,634 - 1,741 m" normalizes to
+ * "最大水深が1634-1741m" — is not supported as a standalone
+ * assertion. The production shape was the Baikal answer asserting
+ * "最大水深は約1,741メートル" while the cited excerpt itself gives
+ * the range 1,634–1,741 m (the article's own footnote lists five
+ * differing values); the numeric gate passed the token because
+ * "1741" occurs verbatim in the excerpt. A draft that states the
+ * range (both endpoints in the same factual unit) is fine; a draft
+ * that asserts one endpoint alone is not.
+ *
+ * Two shapes are exempt so the gate never discards a correct
+ * answer: date ranges (a start/end date asserted alone is a
+ * legitimate claim about one end of a period — pairs whose second
+ * endpoint is immediately followed by 年/月/日, pairs whose first
+ * endpoint is year-like, and tokens ending in a date unit never
+ * count here), and clock components (endpoints with a leading
+ * zero, such as the "09" of "2026-09-20" or the "00" of a time
+ * range, never form a measurement range).
+ */
+const RANGE_SEPARATOR_PATTERN = /(\d+(?:\.\d+)?)(?:%|円|ドル|usd|jpy|eur|gbp|年|月|日|万|億|兆|m|km|cm|mm|kg|g|人)?(?:[-~]|から)(\d+(?:\.\d+)?)/g;
+
+interface EvidenceRangePair { a: string; b: string }
+
+function evidenceRangePairs(normalizedEvidence: string): EvidenceRangePair[] {
+  const pairs: EvidenceRangePair[] = [];
+  RANGE_SEPARATOR_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = RANGE_SEPARATOR_PATTERN.exec(normalizedEvidence)) !== null) {
+    const afterB = normalizedEvidence.charAt(RANGE_SEPARATOR_PATTERN.lastIndex);
+    if (afterB === "年" || afterB === "月" || afterB === "日") continue;
+    const [a, b] = [match[1], match[2]];
+    if (/^(19|20)\d\d$/.test(a) && b.length <= 4) continue;
+    if (/^0\d/.test(a) || /^0\d/.test(b)) continue;
+    pairs.push({ a, b });
+  }
+  return pairs;
+}
+
+function numericTokenCore(token: string): string {
+  return token.replace(/[^0-9.]+$/, "");
+}
+
+/**
+ * Returns the "a–b" range a token violates, or null when the token
+ * is not a lone endpoint assertion: the token is not an endpoint
+ * of any evidence range, it is a date token, or its factual unit
+ * also states the partner endpoint (i.e. the draft states the
+ * range itself).
+ */
+function rangeEndpointViolation(
+  token: string,
+  unitTokens: readonly string[],
+  pairs: readonly EvidenceRangePair[],
+): string | null {
+  if (/[年月日]$/.test(token)) return null;
+  const core = numericTokenCore(token);
+  if (!core) return null;
+  const unitCores = new Set(unitTokens.map(numericTokenCore).filter(Boolean));
+  for (const { a, b } of pairs) {
+    if (core !== a && core !== b) continue;
+    const partner = core === a ? b : a;
+    if (!unitCores.has(partner)) return `${a}–${b}`;
+  }
+  return null;
+}
+
 function numericTokens(value: string): string[] {
   const withoutCitations = value.replace(CITATION_PATTERN, " ");
   const matches = withoutCitations.normalize("NFKC").match(/(?:[$¥€£]\s*)?\d[\d,]*(?:\.\d+)?(?:%|円|ドル|usd|jpy|eur|gbp|年|月|日|万|億|兆)?/gi) ?? [];
@@ -809,6 +880,7 @@ export function validateGroundedResearchSynthesis(
   const citedEvidenceUnion = [...used].map((id) => sourceEvidence.get(id) ?? "").join("\n");
   const citedEvidenceNormalized = normalizedEvidenceText(citedEvidenceUnion);
   const citedEvidenceTokens = unionEvidenceTokens(sourceEvidenceTokens, used);
+  const citedRangePairs = evidenceRangePairs(citedEvidenceNormalized);
 
   for (const unit of factualUnits(answer)) {
     CITATION_PATTERN.lastIndex = 0;
@@ -820,12 +892,21 @@ export function validateGroundedResearchSynthesis(
       };
     }
 
-    for (const token of numericTokens(unit)) {
+    const unitTokens = numericTokens(unit);
+    for (const token of unitTokens) {
       if (!numericTokenGate(token, citedEvidenceNormalized, citedEvidenceTokens)) {
         return {
           ok: false,
           code: "UNSUPPORTED_NUMERIC_TOKEN",
           detail: `Numeric/date token was not present in the cited evidence: ${token}`,
+        };
+      }
+      const range = rangeEndpointViolation(token, unitTokens, citedRangePairs);
+      if (range !== null) {
+        return {
+          ok: false,
+          code: "UNSUPPORTED_NUMERIC_TOKEN",
+          detail: `Numeric token ${token} appears in the cited evidence only as one endpoint of the range ${range}; state the range instead of asserting the endpoint as the value.`,
         };
       }
     }
@@ -1940,6 +2021,10 @@ export interface GroundedResearchSynthesisFeedbackMaterial {
   unsupportedNumericTokens: string[];
   /** Total distinct unsupported numeric tokens found (may exceed the named list). */
   unsupportedNumericTokenCount: number;
+  /** Distinct numeric tokens that appear in the cited evidence only as one endpoint of a range (DR-P85, register §102). Feedback text only — never logged. Optional: hand-written materials (and the feedback builder's `??` defaults) predate it. */
+  rangeEndpointTokens?: string[];
+  /** Total distinct range-endpoint tokens found (may exceed the named list). Optional, same as above. */
+  rangeEndpointTokenCount?: number;
 }
 
 /**
@@ -1993,13 +2078,25 @@ export function scanGroundedResearchSynthesisFeedbackMaterial(
   const citedEvidenceTokens = unionEvidenceTokens(sourceEvidenceTokens, used);
 
   const unsupported: string[] = [];
+  const rangeEndpoints: string[] = [];
   const seen = new Set<string>();
+  const citedRangePairs = evidenceRangePairs(citedEvidenceNormalized);
   for (const unit of factualUnits(text)) {
-    for (const token of numericTokens(unit)) {
+    const unitTokens = numericTokens(unit);
+    for (const token of unitTokens) {
       if (seen.has(token)) continue;
       seen.add(token);
       if (!numericTokenGate(token, citedEvidenceNormalized, citedEvidenceTokens)) {
         unsupported.push(token);
+      }
+    }
+    // The range check is per unit, not per token: a token asserted
+    // alone in one unit is a violation even when another unit states
+    // the range correctly.
+    for (const token of unitTokens) {
+      if (rangeEndpoints.includes(token)) continue;
+      if (rangeEndpointViolation(token, unitTokens, citedRangePairs) !== null) {
+        rangeEndpoints.push(token);
       }
     }
   }
@@ -2012,6 +2109,8 @@ export function scanGroundedResearchSynthesisFeedbackMaterial(
     requiredSourceCount: Math.min(2, sourceMap.size),
     unsupportedNumericTokens: unsupported.slice(0, SYNTHESIS_RETRY_MAX_NAMED_TOKENS),
     unsupportedNumericTokenCount: unsupported.length,
+    rangeEndpointTokens: rangeEndpoints.slice(0, SYNTHESIS_RETRY_MAX_NAMED_TOKENS),
+    rangeEndpointTokenCount: rangeEndpoints.length,
   };
 }
 
@@ -2031,9 +2130,15 @@ export function buildGroundedResearchSynthesisRetryFeedback(
   const codes: readonly (GroundedResearchSynthesisValidationCode | undefined)[] = [failureCode, salvageAbortCode];
   const hasUncited = material.uncitedUnits > 0 || codes.includes("UNCITED_FACTUAL_UNIT");
   const hasUnsupported = material.unsupportedNumericTokenCount > 0 || codes.includes("UNSUPPORTED_NUMERIC_TOKEN");
+  // The range fields are new (DR-P85): materials built by hand
+  // elsewhere default to "no range violation" rather than crashing.
+  const rangeEndpointTokens = material.rangeEndpointTokens ?? [];
+  const rangeEndpointTokenCount = material.rangeEndpointTokenCount ?? rangeEndpointTokens.length;
+  const hasRangeViolation = rangeEndpointTokenCount > 0;
   const hasCoverageGap = material.citedSourceCount < material.requiredSourceCount || codes.includes("INSUFFICIENT_SOURCE_COVERAGE");
   const hasIntegrity = codes.includes("UNKNOWN_CITATION") || codes.includes("MISMATCHED_CITATION_URL");
   const unnamedCount = material.unsupportedNumericTokenCount - material.unsupportedNumericTokens.length;
+  const unnamedRangeCount = rangeEndpointTokenCount - rangeEndpointTokens.length;
 
   if (language === "en") {
     return [
@@ -2043,6 +2148,9 @@ export function buildGroundedResearchSynthesisRetryFeedback(
       ] : []),
       ...(hasUnsupported ? [
         `The following numbers do not appear verbatim in the titles or excerpts of the sources you cited: ${material.unsupportedNumericTokens.join(", ")}${unnamedCount > 0 ? ` (and ${unnamedCount} more)` : ""}. For each sentence containing one of these numbers, either cite a source whose excerpt contains that number verbatim, or delete the number. Never fill in a year, total, or percentage that is not in the source information.`,
+      ] : []),
+      ...(hasRangeViolation ? [
+        `The following numbers appear in the cited excerpts only as one endpoint of a range: ${rangeEndpointTokens.join(", ")}${unnamedRangeCount > 0 ? ` (and ${unnamedRangeCount} more)` : ""}. State a ranged value as the range itself; do not assert one endpoint as the value. When a representative value is also given, present it together with the range.`,
       ] : []),
       ...(hasCoverageGap ? [
         `You cited ${material.citedSourceCount} source(s), fewer than the required ${material.requiredSourceCount}. Cite at least ${material.requiredSourceCount} different sources from the provided sources, each in the sentence making the claim. Listing every provided source with its citation token in the source list also counts toward coverage.`,
@@ -2060,6 +2168,9 @@ export function buildGroundedResearchSynthesisRetryFeedback(
     ] : []),
     ...(hasUnsupported ? [
       `次の数値は、引用した出典のタイトル・抜粋に逐語で含まれていません: ${material.unsupportedNumericTokens.join("、")}${unnamedCount > 0 ? `（ほか${unnamedCount}件）` : ""}。これらの数値を含む文は、その数値が抜粋に逐語で現れる出典を引用するか、数値自体を削除してください。出典情報に無い年・合計・割合を補って書いてはいけません。`,
+    ] : []),
+    ...(hasRangeViolation ? [
+      `次の数値は、引用した出典の抜粋に範囲の端点としてしか現れていません: ${rangeEndpointTokens.join("、")}${unnamedRangeCount > 0 ? `（ほか${unnamedRangeCount}件）` : ""}。範囲で示されている値は範囲のまま書き、端点だけをその値として断定しないでください。代表値が別に示されている場合は、その代表値と範囲を併記してください。`,
     ] : []),
     ...(hasCoverageGap ? [
       `引用した出典が${material.citedSourceCount}件で、必要な${material.requiredSourceCount}件に足りません。出典情報に含まれる少なくとも${material.requiredSourceCount}件の異なる出典を、それぞれの主張の文で引用してください。出典一覧に全出典を引用トークン付きで列挙することも coverage に数えられます。`,

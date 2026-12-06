@@ -43,7 +43,7 @@ async function readSnapshot(page: Page) {
   });
 }
 
-async function seed(page: Page) {
+async function seed(page: Page, snapshot: unknown = saved) {
   await page.goto('/');
   await expect(page.getByTestId('origin-home-request')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-origin-storage-state', 'ready');
@@ -59,7 +59,7 @@ async function seed(page: Page) {
       tx.oncomplete = () => { db.close(); resolve(); };
       tx.onabort = () => { db.close(); reject(new Error('seed failed')); };
     };
-  }), saved);
+  }), snapshot);
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-origin-storage-state', 'ready');
   await expect(page.getByTestId('origin-home-request')).toBeVisible();
@@ -94,4 +94,25 @@ test('shows the in-progress conversation in the history drawer list and search r
     const snapshot = await readSnapshot(page) as { messages?: unknown[]; sessions?: { id: string }[] } | undefined;
     return { messages: snapshot?.messages?.length ?? -1, sessionIds: (snapshot?.sessions ?? []).map((session) => session.id) };
   }).toEqual({ messages: 2, sessionIds: ['past-session'] });
+});
+
+test('does not scroll horizontally for a very long session title (DR-P87, register §104)', async ({ page }) => {
+  const longTitle = 'あ'.repeat(72);
+  const longSaved = {
+    version: 1,
+    messages: [],
+    sessions: [{ id: 'long-session', title: longTitle, createdAt: 1, messages: [{ id: 'long-1', role: 'user', content: longTitle }] }],
+    artifacts: [],
+    updatedAt: 1,
+  };
+  await seed(page, longSaved);
+  await page.getByTestId('history-drawer-toggle').click();
+  const list = page.getByTestId('history-session-list');
+  await expect(list).toBeVisible();
+  await expect(page.getByTestId('history-session-item-0')).toContainText(longTitle.slice(0, 10));
+  // The nowrap title's min-content is the full 72 characters; if the
+  // grid items cannot shrink below it, the list's track widens past
+  // the drawer and scrollWidth exceeds clientWidth.
+  const overflow = await list.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBe(0);
 });

@@ -2098,6 +2098,31 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     expect(item.textContent).not.toContain('祝日一覧');
   });
 
+  it('keeps a long history title inside the drawer: grid items shrink instead of widening the list (DR-P87, register §104)', async () => {
+    const longTitle = 'あ'.repeat(72);
+    const past: ConversationSession = {
+      id: 'session-long', title: longTitle, createdAt: 1,
+      messages: [{ id: 'past-1', role: 'user', content: longTitle }],
+    };
+    render(<App messages={[]} sessions={[past]} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    const item = within(list).getByTestId('history-session-item-0');
+    // The title is nowrap + truncate, so its min-content is the full
+    // 72 characters. The row (grid item of the group grid) and the
+    // group wrapper (grid item of the list grid) must both allow
+    // shrinking below that min-content; otherwise the grid track
+    // widens past the drawer and the list gains a horizontal bar.
+    expect(item.parentElement?.className).toContain('min-w-0');
+    expect(item.parentElement?.parentElement?.className).toContain('min-w-0');
+    expect(item.className).toContain('min-w-0');
+    // The search path has the same shape: its result button is a
+    // grid item of the results grid and must shrink the same way.
+    fireEvent.change(screen.getByTestId('history-search-input'), { target: { value: 'ああ' } });
+    await waitFor(() => expect(screen.getByTestId('history-search-results')).toBeTruthy());
+    expect(screen.getByTestId('history-search-result-0').className).toContain('min-w-0');
+  });
+
   it('builds a display-only current-conversation session without duplicating an identical stored session', () => {
     const current: ConversationMessage[] = [
       { id: 'live-1', role: 'user', content: '今まさに話している会話' },
