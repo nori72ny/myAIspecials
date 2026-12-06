@@ -84,6 +84,21 @@ describe('SpeakAnswerButton', () => {
     expect(screen.getByTestId('speak-answer-button-m1').textContent).toContain('読み上げ');
   });
 
+  // 回答下の操作項目 監査 2026-12-05 の調整案：'icon' は枠なし・
+  // 背景なしのゴーストアイコン（17px）。文字は出さず、aria-label
+  // が名前になる。再生の挙動自体は text と同じ。
+  it('renders as a ghost icon without visible text in icon variant', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    render(<SpeakAnswerButton messageId="m1" text="こんにちは。" language="ja" variant="icon" />);
+    const button = screen.getByTestId('speak-answer-button-m1');
+    expect(button.className).toContain('origin-answer-action-icon');
+    expect(button.getAttribute('aria-label')).toBe('この回答を読み上げる');
+    expect(button.textContent).toBe('');
+    fireEvent.click(button);
+    expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual(['こんにちは。']);
+    expect(screen.getByTestId('speak-answer-button-m1').getAttribute('aria-label')).toBe('読み上げを止める');
+  });
+
   it('renders nothing when the device cannot speak', async () => {
     vi.unstubAllGlobals();
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });

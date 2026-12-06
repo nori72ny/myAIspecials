@@ -175,6 +175,17 @@ describe("alter-ego register isolation on the SSE surface (publication-gate hold
     app.use(createOriginStreamingChatRouter({
       env: { OPENROUTER_API_KEY: "synthetic-key", ORIGIN_PUBLICATION_GATE_MODE: "enforce" },
       streamExecute,
+      // Hermetic research (flake root-fix, 2026-12-06): without an
+      // injected executor the streaming router builds the DEFAULT
+      // one — live search grounding plus the legacy live fetch — so
+      // this test's hold expectations silently depended on the live
+      // retrieval FAILING. Wherever the fetch succeeded (CI, once
+      // the legacy search's browser user agent raised its success
+      // rate), a real grounded answer came back and the hold never
+      // fired (4 of the last 8 CI jobs). The gate apps above inject
+      // the same failing executor; the SSE app now does too, so the
+      // abstain path under test is exercised deterministically.
+      research: failingResearch(),
       catalogNow,
       createRequestId: () => "origin-register-isolation-stream-test",
     }));

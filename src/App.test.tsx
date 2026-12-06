@@ -3186,7 +3186,9 @@ describe('answer refinement pill display label', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (requestPath(input) === '/api/chat') {
         chatBodies.push(JSON.parse(String(init?.body ?? '{}')) as { messages: { role: string; content: string }[] });
-        return jsonChatReply(chatBodies.length === 1 ? '最初の回答です' : '要点だけの回答です');
+        return jsonChatReply(chatBodies.length === 1
+        ? '## 結論\n\n最初の回答です\n\n## 根拠\n\n理由です\n\n## 次の行動\n\n進めます'
+        : '要点だけの回答です');
       }
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
@@ -4114,11 +4116,11 @@ describe('answer replay for finalized text (display stage 2)', () => {
       fireEvent.click(screen.getByTestId('start-request-button'));
       await waitFor(() => expect(container.querySelector('[data-answer-replaying="true"]')).toBeTruthy());
       expect(container.textContent).not.toContain('終わりの文です');
-      expect(screen.queryByText('回答をコピー')).toBeNull();
+      expect(screen.queryByRole('button', { name: '回答をコピー' })).toBeNull();
       fireEvent.click(container.querySelector('[data-answer-replaying="true"]')!);
       await waitFor(() => expect(container.textContent).toContain('終わりの文です'));
       expect(container.querySelector('[data-answer-replaying="true"]')).toBeNull();
-      expect(screen.getByText('回答をコピー')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '回答をコピー' })).toBeTruthy();
     } finally {
       frame.mockRestore();
       vi.unstubAllGlobals();

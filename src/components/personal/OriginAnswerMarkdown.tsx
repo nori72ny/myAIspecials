@@ -1,5 +1,5 @@
 import { Children, cloneElement, Fragment, isValidElement, useMemo, useState, type ReactNode } from 'react';
-import { Copy, WrapText } from 'lucide-react';
+import { Check, Copy, WrapText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { OriginLanguage } from '../../i18n';
@@ -9,16 +9,19 @@ import { splitPartialAnswerSources, type PartialAnswerSourceCard, type PartialAn
 import { normalizeAnswerMath } from './answerMathNormalization';
 import { normalizeAnswerEmphasis } from './answerEmphasisNormalization';
 import { isSourcesOnlyPartialLead, reshapeReconstructionLanding, SOURCES_ONLY_FOUND_HEADING, SOURCES_ONLY_STATUS_LINE } from './sourcesOnlyLanding';
+import SpeakAnswerButton from '../SpeakAnswerButton';
 
 export type AnswerRefinementKind = 'depth' | 'example' | 'plan' | 'summary';
 
 // 結果の種別。種別ごとに付ける操作の規律はこの部品側で固定する
 // （2026-11-28 品質検査の提案7：Q7-06／Q6-04 の共通対策）。
-// - 'answer'（通常のテキスト回答）：「回答をコピー」＋調整チップ
+// - 'answer'（通常のテキスト回答）：コピー＋読み上げのアイコン行
+//   ＋条件付き調整チップ（回答下の操作項目 監査 2026-12-05 の調整案）
 // - 'image'（画像の結果）：文章用の操作は付けない（画像の操作は
-//   画像側の表示が担う）
+//   画像側の表示が担う）。読み上げだけは種別にかかわらず付く。
 // - 'failure'（失敗・「確認できませんでした」等のカード）：文章用の
-//   操作は付けない（再試行は呼び出し側の専用ボタンが担う）
+//   操作は付けない（再試行は呼び出し側の専用ボタンが担う）。
+//   読み上げだけは種別にかかわらず付く。
 // 呼び出し側は種別を渡すだけで、出し分けの判断はここに置く。
 export type OriginAnswerResultKind = 'answer' | 'image' | 'failure';
 
@@ -38,6 +41,10 @@ type OriginAnswerMarkdownProps = {
   // 調整チップの出し分けにだけ使う：企画・計画系の質問では
   // 「実務向けに詳しく」が文脈に合わないため出さない。
   questionText?: string;
+  // 会話メッセージの ID。読み上げボタン（SpeakAnswerButton）の
+  // 再生 ID として使う。渡さない場合は読み上げボタンを出さない
+  // （成果物プレビュー等の単独表示）。
+  messageId?: string;
 };
 
 // 企画・計画系の質問の目印。決め打ちの語で判定する（推測で
@@ -53,16 +60,79 @@ export function isPlanningLikeQuestion(text: string): boolean {
   return /\b(plan|trip|itinerary|event|party|menu|picnic|tour|birthday|camping|outing)\b/i.test(text);
 }
 
-function CopyButton({ text, language, label }: { text: string; language: OriginLanguage; label: string }) {
+// 助言系の質問の目印。P6 の企画・計画系と同じく決め打ちの語で
+// 判定する（推測で広げない）：「どうすれば」「方法」「対策」など
+// 助言を求める依頼。「実行プランにする」チップの表示条件に使う。
+const ADVICE_QUESTION_CUES = [
+  'どうすれば', 'どうしたら', 'どうやって', 'どうする', '方法', '対策',
+  'おすすめ', 'オススメ', '教えて', 'アドバイス', 'コツ', '手順', 'やり方',
+] as const;
+
+export function isAdviceLikeQuestion(text: string): boolean {
+  if (ADVICE_QUESTION_CUES.some((cue) => text.includes(cue))) return true;
+  return /\b(how (do|can|should) i|how to|advice|recommend|suggest|best way|steps? to|what should i do)\b/i.test(text);
+}
+
+// 回答の「節」の数。ATX 見出し（#〜######）の行を数える。
+// フェンスコード内の # は見出しではないため先に除く。
+export function countAnswerSections(content: string): number {
+  const lines = content.split('\n');
+  let inFence = false;
+  let count = 0;
+  for (const line of lines) {
+    if (/^\s{0,3}(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (/^#{1,6}\s/.test(line)) count += 1;
+  }
+  return count;
+}
+
+export function answerHasCodeBlock(content: string): boolean {
+  return /^\s{0,3}(```|~~~)/m.test(content);
+}
+
+/**
+ * 調整チップの表示条件（回答下の操作項目 監査 2026-12-05 の調整案）。
+ * 決定的に判定できるものだけを使う。文字数は trim 後の文字数。
+ * - 要点だけ：800字以上、または節（ATX 見出し）が3つ以上
+ * - 実務向けに詳しく：800字未満。企画・計画系では出さない（P6 維持）
+ * - 具体例を足す：300字以上で、コードブロックを含まない
+ * - 実行プランにする：企画・計画系、または助言系の質問
+ * 優先順は 要点だけ＞実務向けに詳しく＞具体例を足す＞実行プランに
+ * する。同時に該当しても最大3件まで。
+ */
+export function selectAnswerRefinementOptions(content: string, questionText?: string): AnswerRefinementKind[] {
+  const length = content.trim().length;
+  const planning = !!questionText && isPlanningLikeQuestion(questionText);
+  const advice = !!questionText && isAdviceLikeQuestion(questionText);
+  const picked: AnswerRefinementKind[] = [];
+  if (length >= 800 || countAnswerSections(content) >= 3) picked.push('summary');
+  if (length < 800 && !planning) picked.push('depth');
+  if (length >= 300 && !answerHasCodeBlock(content)) picked.push('example');
+  if (planning || advice) picked.push('plan');
+  return picked.slice(0, 3);
+}
+
+function CopyButton({ text, language, label, variant = 'text' }: { text: string; language: OriginLanguage; label: string; variant?: 'text' | 'icon' }) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  // 'icon'（回答下の操作項目 監査 2026-12-05 の調整案）：枠なし・
+  // 背景なしのゴーストアイコン（17px）。当たり判定 44px は CSS 側
+  // で維持し、コピー後のチェックアイコン切替も維持する。状態文は
+  // 画面には出さず読み上げにだけ残す。'text' はコードブロックの
+  // ツールバー用で従来どおり文字付きボタンのまま。
   return <span className="origin-copy-control">
-    <button type="button" onClick={async () => {
+    <button type="button" aria-label={variant === 'icon' ? label : undefined} className={variant === 'icon' ? 'origin-answer-action-icon' : undefined} onClick={async () => {
       try {
         await navigator.clipboard.writeText(text);
         setStatus('copied');
       } catch { setStatus('failed'); }
-    }}><Copy aria-hidden="true" size={14} strokeWidth={2.1} />{label}</button>
-    <span role="status" aria-live="polite">{status === 'copied'
+    }}>{variant === 'icon'
+      ? (status === 'copied' ? <Check aria-hidden="true" size={17} strokeWidth={2.1} /> : <Copy aria-hidden="true" size={17} strokeWidth={2.1} />)
+      : <><Copy aria-hidden="true" size={14} strokeWidth={2.1} />{label}</>}</button>
+    <span role="status" aria-live="polite" className={variant === 'icon' ? 'sr-only' : undefined}>{status === 'copied'
       ? (language === 'en' ? 'Copied' : 'コピーしました')
       : status === 'failed' ? (language === 'en' ? 'Select and copy the text manually.' : '本文を選択してコピーしてください。') : ''}</span>
   </span>;
@@ -278,19 +348,22 @@ function PartialAnswerSources({ section, language }: { section: PartialAnswerSou
  * external image loading. Semantic elements are styled in index.css so long
  * answers remain readable on narrow screens.
  */
-export default function OriginAnswerMarkdown({ content, language, onRefine, resultKind = 'answer', actionsSuspended = false, questionText }: OriginAnswerMarkdownProps) {
-  // 操作行（コピー＋調整チップ）は通常のテキスト回答にだけ付ける。
+export default function OriginAnswerMarkdown({ content, language, onRefine, resultKind = 'answer', actionsSuspended = false, questionText, messageId }: OriginAnswerMarkdownProps) {
+  // 操作行は通常のテキスト回答にだけ付ける。読み上げだけは種別に
+  // かかわらず付く（従来は App.tsx で回答の下に単独のボタンとして
+  // 出ていた。監査の調整案どおり 1行目へ統合する。画像・失敗カード
+  // でも読み上げ自体は残す）。ストリーミング中・再生中はどちらも
+  // 出さない（showActions／actionsSuspended の関門を維持）。
   const showActions = resultKind === 'answer' && !actionsSuspended;
-  const refinementOptions: { kind: AnswerRefinementKind; label: string }[] = [
-    { kind: 'depth', label: language === 'en' ? 'More depth for practical work' : '実務向けに詳しく' },
-    { kind: 'example', label: language === 'en' ? 'Add an example' : '具体例を足す' },
-    { kind: 'plan', label: language === 'en' ? 'Make a plan' : '実行プランにする' },
-    { kind: 'summary', label: language === 'en' ? 'Key points' : '要点だけ' },
-  ];
-  // 企画・計画系の質問では「実務向けに詳しく」を出さない（P6）。
-  const visibleRefinementOptions = questionText && isPlanningLikeQuestion(questionText)
-    ? refinementOptions.filter((option) => option.kind !== 'depth')
-    : refinementOptions;
+  const showSpeak = !!messageId && !actionsSuspended;
+  const refinementLabels: Record<AnswerRefinementKind, string> = {
+    depth: language === 'en' ? 'More depth for practical work' : '実務向けに詳しく',
+    example: language === 'en' ? 'Add an example' : '具体例を足す',
+    plan: language === 'en' ? 'Make a plan' : '実行プランにする',
+    summary: language === 'en' ? 'Key points' : '要点だけ',
+  };
+  const visibleRefinementOptions = selectAnswerRefinementOptions(content, questionText)
+    .map((kind) => ({ kind, label: refinementLabels[kind] }));
   // 部分回答の出典セクションは、Markdown のテキスト羅列ではなく
   // 通常経路と同じ出典カードで描く（読み取れない書式なら従来どおり
   // Markdown のまま）。コピー等の操作は本文全体に対して従来どおり。
@@ -341,11 +414,14 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
         <PartialAnswerSources section={partialSources.section} language={language} />
         {partialSources.after ? renderMarkdown(partialSources.after) : null}
       </> : reshapedReconstruction ? renderMarkdown(reshapedReconstruction) : renderMarkdown(content)}
-      {showActions && content.trim() && <div className="origin-answer-actions">
-        <CopyButton text={content} language={language} label={language === 'en' ? 'Copy answer' : '回答をコピー'} />
-        {onRefine && <div className="origin-answer-refinements" role="group" aria-label={language === 'en' ? 'Refine this answer' : '回答を調整'}>
+      {(showActions || showSpeak) && content.trim() && <div className="origin-answer-actions">
+        <div className="origin-answer-actions-row">
+          {showActions && <CopyButton text={content} language={language} label={language === 'en' ? 'Copy answer' : '回答をコピー'} variant="icon" />}
+          {showSpeak && messageId && <SpeakAnswerButton messageId={messageId} text={content} language={language} variant="icon" />}
+        </div>
+        {showActions && onRefine && visibleRefinementOptions.length > 0 && <div className="origin-answer-refinements" role="group" aria-label={language === 'en' ? 'Refine this answer' : '回答を調整'}>
           {visibleRefinementOptions.map((option) => (
-            <button key={option.kind} type="button" onClick={() => onRefine(refinementPrompt(language, option.kind), option.label)}>{option.label}</button>
+            <button key={option.kind} type="button" onClick={() => onRefine(refinementPrompt(language, option.kind), option.label)}><span className="origin-answer-refinement-label">{option.label}</span></button>
           ))}
         </div>}
       </div>}

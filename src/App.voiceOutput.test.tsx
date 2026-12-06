@@ -73,7 +73,12 @@ describe('App voice output (VC-1)', () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     render(<App messages={MESSAGES} />);
     const button = screen.getByTestId('speak-answer-button-a1');
-    expect(button.textContent).toContain('読み上げ');
+    // 監査 2026-12-05：読み上げボタンは回答下の操作項目へ統合され、
+    // 枠なし・背景なしのゴーストアイコンになった。文字は出さない
+    // ため、存在と名前は aria-label で確認する。
+    expect(button.className).toContain('origin-answer-action-icon');
+    expect(button.getAttribute('aria-label')).toBe('この回答を読み上げる');
+    expect(button.textContent).toBe('');
     fireEvent.click(button);
     expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual(['こんにちは。', 'お手伝いします。']);
   });
