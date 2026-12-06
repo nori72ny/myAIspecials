@@ -48,7 +48,7 @@ export function isWhitelistedDomain(hostname: string): boolean {
   return whitelist.some((domain) => lower === domain || lower.endsWith(`.${domain}`));
 }
 
-export async function secureFetch(urlStr: string): Promise<string> {
+export async function secureFetch(urlStr: string, options?: { userAgent?: string }): Promise<string> {
   return new Promise((resolve, reject) => {
     let parsedUrl: URL;
     try { parsedUrl = new URL(urlStr); } catch { return reject(new Error("Invalid URL format.")); }
@@ -71,7 +71,7 @@ export async function secureFetch(urlStr: string): Promise<string> {
       const isHttps = parsedUrl.protocol === "https:";
       const agent = isHttps ? new https.Agent({ lookup: secureLookup, keepAlive: false }) : new http.Agent({ lookup: secureLookup, keepAlive: false });
       const requestModule = isHttps ? https : http;
-      const req = requestModule.request(urlStr, { method: "GET", agent, headers: { "User-Agent": "MissionEngineSecureFetch/1.2", Host: hostname }, timeout: 5000 }, (res) => {
+      const req = requestModule.request(urlStr, { method: "GET", agent, headers: { "User-Agent": options?.userAgent ?? "MissionEngineSecureFetch/1.2", Host: hostname }, timeout: 5000 }, (res) => {
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400) return reject(new Error(`Access denied: Redirects are prohibited (HTTP ${res.statusCode}).`));
         if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`Fetch error: HTTP status ${res.statusCode ?? "unknown"}`));
         let body = "";
