@@ -1,0 +1,369 @@
+import { createHash, randomUUID } from 'node:crypto';
+import express, { type Request, type Router } from 'express';
+import { rateLimit, type AugmentedRequest } from 'express-rate-limit';
+import {
+  canonicalParamsDigest,
+  isSameOriginBrowserRequest,
+  planSnapshotFromSteps,
+  plannedStepsForGoal,
+} from './agentOrchestratorV3.js';
+import { planAgentToolsV3 } from './agentToolPlannerV3.js';
+import {
+  INTEROP_RUN_OWNER_BINDING,
+  interopConfigured,
+  isInteropCapability,
+  issueInteropToken,
+  verifyInteropToken,
+  INTEROP_IMPLEMENTED_CAPABILITIES,
+  type InteropCapability,
+} from './agentInteropToken.js';
+import {
+  MAX_AGENT_RUN_TTL_MS,
+  type AgentRunRecord,
+  type AgentRunStore,
+} from './agentRunRecord.js';
+import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+
+/**
+ * ORIGIN×SOLA interop surface, slice 1: the `agent.run` pass-through
+ * (design ORIGIN_SOLA_INTEROP_DESIGN_2026-12-04 §6.0/§6.4/§7, ruled
+ * in §10). SOLA asks ORIGIN to run an agent task; the task becomes a
+ * normal durable run under the interop owner binding, created with
+ * the same planner and plan construction as the /api/agent/v3 flow,
+ * so the existing advancer executes it unchanged and its state and
+ * result are read back in the existing run view shape.
+ *
+ * Receiver-side defenses (§7.3):
+ * - owner binding is mandatory: every run is created and read under
+ *   INTEROP_RUN_OWNER_BINDING, and reads under any other binding are
+ *   indistinguishable from a missing run;
+ * - capability-scoped authorization: the session token must carry the
+ *   requested capability in its scopes;
+ * - `containsPersonal: 'confirmed'` input is refused with the
+ *   PERSONAL_DATA_NOT_PERMITTED reason code for every capability
+ *   except the ones the design permits it for (§6.2 text.generate —
+ *   not implemented in this slice, so nothing here accepts it);
+ * - audit events carry counts, reason codes and digests only — never
+ *   request bodies, goals, tokens or bindings.
+ *
+ * Idempotency (§6.0): the run id is derived deterministically from
+ * (owner binding, requestId), so a re-sent request returns the
+ * existing run instead of executing twice. A re-send whose payload
+ * digest differs from the stored run's is a conflict (409), never a
+ * silent re-run.
+ */
+
+export type InteropAuditEvent = {
+  event: 'session-issued' | 'request-accepted' | 'request-replayed' | 'request-rejected' | 'run-read';
+  capability?: InteropCapability;
+  outcome: 'ok' | 'rejected';
+  reasonCode?: string;
+  /** SHA-256 of the request goal (agent.run) — never the goal itself. */
+  requestDigest?: string;
+  runId?: string;
+  at: number;
+};
+
+export type InteropAuditSink = (event: InteropAuditEvent) => void;
+
+const defaultAuditSink: InteropAuditSink = (event) => {
+  console.info('ORIGIN_INTEROP_AUDIT', JSON.stringify(event));
+};
+
+const MAX_GOAL_CHARS = 4000;
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+
+const digestText = (text: string) => createHash('sha256').update(text).digest('hex');
+
+/** The run id a (binding, requestId) pair maps to. Deterministic so a
+ * re-send lands on the same run in any process. */
+export function interopRunIdForRequest(requestId: string): string {
+  return `run-interop-${digestText(`${INTEROP_RUN_OWNER_BINDING}:${requestId}`).slice(0, 32)}`;
+}
+
+/**
+ * The public run view, field-for-field the same shape as
+ * publicAgentRunView in agentOrchestratorV3.ts (the existing runs
+ * retrieval shape the design §6.0 requires interop reads to use).
+ */
+function interopRunView(record: AgentRunRecord) {
+  return {
+    runId: record.runId,
+    status: record.status,
+    goal: record.goal,
+    plan: record.plan,
+    planDigest: record.planDigest,
+    stepsState: record.stepsState,
+    parentRunId: record.parentRunId,
+    priority: record.priority,
+    hold: record.hold,
+    quotaLedger: record.quotaLedger,
+    approvalDeadlineAt: record.approvalDeadlineAt ? new Date(record.approvalDeadlineAt).toISOString() : null,
+    createdAt: new Date(record.createdAt).toISOString(),
+    updatedAt: new Date(record.updatedAt).toISOString(),
+    expiresAt: new Date(record.expiresAt).toISOString(),
+  };
+}
+
+type InteropRequestBody = {
+  formatVersion?: unknown;
+  requestId?: unknown;
+  from?: unknown;
+  capability?: unknown;
+  input?: unknown;
+  privacy?: unknown;
+  callback?: unknown;
+};
+
+function bearerToken(req: Request): string | undefined {
+  const header = req.get('authorization');
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  const token = header.slice('Bearer '.length).trim();
+  return token.length > 0 ? token : undefined;
+}
+
+/** containsPersonal declared anywhere it can appear: the request-level
+ * privacy block, or the privacy block of an envelope/package input.
+ * The strictest declaration wins — a 'confirmed' at any level is
+ * never masked by a weaker declaration at another level. */
+function declaredContainsPersonal(body: InteropRequestBody): string | undefined {
+  const fromBlock = (value: unknown): string | undefined => {
+    if (!value || typeof value !== 'object') return undefined;
+    const declared = (value as { containsPersonal?: unknown }).containsPersonal;
+    return typeof declared === 'string' ? declared : undefined;
+  };
+  const declared = [
+    fromBlock(body.privacy),
+    fromBlock((body.input as { privacy?: unknown } | undefined)?.privacy),
+  ].filter((value) => value !== undefined);
+  if (declared.includes('confirmed')) return 'confirmed';
+  return declared[0];
+}
+
+export function createAgentInteropV1Router(
+  env: NodeJS.ProcessEnv = process.env,
+  deps?: { runStore?: AgentRunStore; now?: () => number; audit?: InteropAuditSink },
+): Router {
+  const router = express.Router();
+  const now = deps?.now ?? Date.now;
+  const audit = deps?.audit ?? defaultAuditSink;
+  const runStore = deps?.runStore;
+
+  // Same two-layer rate limiting as /api/agent/v3 (outer sustained
+  // ceiling recognized by static analysis + inner shared POST bucket).
+  const rateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      const resetTime = (req as AugmentedRequest).rateLimit?.resetTime;
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(((resetTime?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1_000),
+      );
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({
+        code: 'CHAT_RATE_LIMITED',
+        message: '短時間の依頼が集中しています。少し待ってから再度お試しください。',
+        retryable: true,
+        requestId: `origin-${randomUUID()}`,
+        retryAfterSeconds,
+        retryAfterMs: retryAfterSeconds * 1_000,
+      });
+    },
+  });
+  const postLimiter = createOriginChatRateLimiter(Date.now, ['POST']);
+
+  const reject = (
+    res: express.Response,
+    status: number,
+    code: string,
+    event: Partial<InteropAuditEvent> = {},
+  ) => {
+    audit({ event: 'request-rejected', outcome: 'rejected', reasonCode: code, at: now(), ...event });
+    return res.status(status).json({ ok: false, formatVersion: 1, code });
+  };
+
+  // -- Session issuance (§7.2 案1) ------------------------------------
+  // The owner's browser is redirected to ORIGIN once; a page on the
+  // ORIGIN origin (same-origin request, exactly the browser proof the
+  // runs API already uses) mints the short-lived token here. SOLA
+  // cannot mint: it holds no secret and this route refuses any
+  // non-same-origin caller.
+  router.post('/api/interop/v1/session', rateLimitGuard, postLimiter, (req, res) => {
+    if (!interopConfigured(env)) {
+      return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
+    }
+    if (!isSameOriginBrowserRequest(req, env)) {
+      return reject(res, 403, 'AUTH_REQUIRED');
+    }
+    const requested = (req.body ?? {}) as { scopes?: unknown };
+    const scopes: InteropCapability[] = [];
+    if (requested.scopes !== undefined) {
+      if (!Array.isArray(requested.scopes) || requested.scopes.some((scope) => !isInteropCapability(scope))) {
+        return reject(res, 400, 'INTEROP_REQUEST_INVALID');
+      }
+      for (const scope of requested.scopes as InteropCapability[]) {
+        if (!scopes.includes(scope)) scopes.push(scope);
+      }
+    }
+    if (scopes.length === 0) scopes.push('agent.run');
+    const unimplemented = scopes.find((scope) => !INTEROP_IMPLEMENTED_CAPABILITIES.includes(scope));
+    if (unimplemented) {
+      return reject(res, 422, 'CAPABILITY_UNAVAILABLE', { capability: unimplemented });
+    }
+    const issued = issueInteropToken(scopes, env, now());
+    audit({ event: 'session-issued', outcome: 'ok', at: now() });
+    return res.status(201).json({
+      ok: true,
+      formatVersion: 1,
+      token: issued.token,
+      tokenType: 'Bearer',
+      scopes,
+      expiresAt: new Date(issued.expiresAt).toISOString(),
+    });
+  });
+
+  // -- Request intake (§6.0) ------------------------------------------
+  router.post('/api/interop/v1/requests', rateLimitGuard, postLimiter, async (req, res) => {
+    if (!interopConfigured(env)) {
+      return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
+    }
+    const token = verifyInteropToken(bearerToken(req), env, now());
+    if (!token) {
+      return reject(res, 401, 'AUTH_REQUIRED');
+    }
+    const body = (req.body ?? {}) as InteropRequestBody;
+    if (body.formatVersion !== 1) {
+      return reject(res, 400, 'INTEROP_FORMAT_VERSION_UNSUPPORTED');
+    }
+    if (typeof body.requestId !== 'string' || !REQUEST_ID_PATTERN.test(body.requestId)) {
+      return reject(res, 400, 'INTEROP_REQUEST_INVALID');
+    }
+    if (body.from !== 'sola') {
+      return reject(res, 400, 'INTEROP_REQUEST_INVALID');
+    }
+    if (!isInteropCapability(body.capability)) {
+      return reject(res, 400, 'INTEROP_REQUEST_INVALID');
+    }
+    const capability = body.capability;
+    if (!INTEROP_IMPLEMENTED_CAPABILITIES.includes(capability)) {
+      return reject(res, 422, 'CAPABILITY_UNAVAILABLE', { capability });
+    }
+    if (!token.scopes.includes(capability)) {
+      return reject(res, 403, 'CAPABILITY_NOT_PERMITTED', { capability });
+    }
+    if (body.callback !== 'run') {
+      return reject(res, 422, 'INTEROP_CALLBACK_UNSUPPORTED', { capability });
+    }
+    // Privacy gate (§7.3): confirmed personal data is accepted only by
+    // the capabilities the design permits it for (§6.2 text.generate).
+    // agent.run is not one of them in this slice, so it is refused
+    // here — before any planning or storage — with the reason code.
+    const containsPersonal = declaredContainsPersonal(body);
+    if (containsPersonal !== undefined && containsPersonal !== 'none' && containsPersonal !== 'possible') {
+      if (containsPersonal === 'confirmed') {
+        return reject(res, 403, 'PERSONAL_DATA_NOT_PERMITTED', { capability });
+      }
+      return reject(res, 400, 'INTEROP_REQUEST_INVALID', { capability });
+    }
+
+    // agent.run input: { params: { goal } } (§6.0 params form).
+    const input = (body.input ?? {}) as { params?: { goal?: unknown } };
+    const goal = typeof input.params?.goal === 'string' ? input.params.goal.trim() : '';
+    if (!goal || goal.length > MAX_GOAL_CHARS) {
+      return reject(res, 400, 'INTEROP_REQUEST_INVALID', { capability });
+    }
+    const requestDigest = digestText(goal);
+
+    if (!runStore) {
+      return reject(res, 503, 'INTEROP_RUN_STORE_UNAVAILABLE', { capability, requestDigest });
+    }
+
+    const planned = planAgentToolsV3(goal);
+    if (!planned.ok) {
+      return reject(res, 422, 'INTEROP_PLAN_UNAVAILABLE', { capability, requestDigest });
+    }
+    const steps = plannedStepsForGoal(goal, planned.steps);
+    const planDigest = canonicalParamsDigest(steps);
+    const runId = interopRunIdForRequest(body.requestId);
+
+    try {
+      const created = await runStore.create({
+        runId,
+        ownerBinding: INTEROP_RUN_OWNER_BINDING,
+        goal,
+        status: 'queued',
+        plan: planSnapshotFromSteps(steps),
+        planDigest,
+        stepsState: steps.map((_, index) => ({ id: `task-${index + 1}`, status: 'queued' as const, attempts: 0 })),
+        expiresAt: now() + MAX_AGENT_RUN_TTL_MS,
+      });
+      if (!created) {
+        // Idempotent replay: the same (binding, requestId) already has
+        // its run. Return it when the payload is the same one; a
+        // different payload under the same requestId is a conflict,
+        // never a second execution.
+        const existing = await runStore.get(runId, INTEROP_RUN_OWNER_BINDING);
+        if (existing && existing.planDigest === planDigest && digestText(existing.goal) === requestDigest) {
+          audit({ event: 'request-replayed', capability, outcome: 'ok', requestDigest, runId, at: now() });
+          return res.status(200).json({
+            ok: true,
+            formatVersion: 1,
+            requestId: body.requestId,
+            runId,
+            idempotent: true,
+            run: interopRunView(existing),
+          });
+        }
+        return reject(res, 409, 'INTEROP_REQUEST_ID_CONFLICT', { capability, requestDigest, runId });
+      }
+      audit({ event: 'request-accepted', capability, outcome: 'ok', requestDigest, runId, at: now() });
+      return res.status(201).json({
+        ok: true,
+        formatVersion: 1,
+        requestId: body.requestId,
+        runId,
+        run: interopRunView(created),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.startsWith('AGENT_RUN_')) return reject(res, 400, message, { capability, requestDigest, runId });
+      return reject(res, 500, 'INTEROP_RUN_STORE_FAILURE', { capability, requestDigest, runId });
+    }
+  });
+
+  // -- Run read-back (§6.0: state and result via the runs shape) -------
+  router.get('/api/interop/v1/runs/:runId', rateLimitGuard, async (req, res) => {
+    if (!interopConfigured(env)) {
+      return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
+    }
+    const token = verifyInteropToken(bearerToken(req), env, now());
+    if (!token) {
+      return reject(res, 401, 'AUTH_REQUIRED');
+    }
+    if (!token.scopes.includes('agent.run')) {
+      return reject(res, 403, 'CAPABILITY_NOT_PERMITTED', { capability: 'agent.run' });
+    }
+    const runId = typeof req.params.runId === 'string' ? req.params.runId : '';
+    if (!runId.startsWith('run-')) {
+      return reject(res, 400, 'INTEROP_REQUEST_INVALID');
+    }
+    if (!runStore) {
+      return reject(res, 503, 'INTEROP_RUN_STORE_UNAVAILABLE');
+    }
+    try {
+      const record = await runStore.get(runId, INTEROP_RUN_OWNER_BINDING);
+      if (!record) {
+        return reject(res, 404, 'INTEROP_RUN_NOT_FOUND', { runId });
+      }
+      audit({ event: 'run-read', capability: 'agent.run', outcome: 'ok', runId, at: now() });
+      return res.json({ ok: true, formatVersion: 1, run: interopRunView(record) });
+    } catch {
+      return reject(res, 500, 'INTEROP_RUN_STORE_FAILURE', { runId });
+    }
+  });
+
+  return router;
+}

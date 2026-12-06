@@ -9,6 +9,7 @@ import { resolveOriginCodeTaskRoutingMode } from "../legacy/originChatResponsePo
 import { applyOriginSecurityHeaders, createOriginChatRateLimiter, requireSafeOriginChatRequest } from "./originSecurity.js";
 import { createAgentOrchestratorRouter } from "../agent/agentOrchestrator.js";
 import { createAgentOrchestratorV3Router } from "../agent/agentOrchestratorV3.js";
+import { createAgentInteropV1Router } from "../agent/agentInteropV1.js";
 import { createAgentRunConsumptionStoreFromEnv } from "../agent/supabaseRunConsumptionStore.js";
 import { createAgentRunStoreFromEnv } from "../agent/supabaseAgentRunStore.js";
 import { createAgentAttachmentStoreFromEnv } from "../agent/supabaseAgentAttachmentStore.js";
@@ -109,6 +110,11 @@ export function createOriginApp(
     writeLockStore: agentWriteLockStore,
     attachmentStore: agentAttachmentStore,
   }));
+  // ORIGIN×SOLA interop (design §7.3): mounted before the legacy agent
+  // router for the same reason as the voice router — the legacy router's
+  // router-wide origin gate would otherwise reject SOLA's cross-origin
+  // calls before the interop token check could run.
+  app.use(createAgentInteropV1Router(env, { runStore: agentRunStore }));
   app.use(createAgentOrchestratorRouter());
   app.use(createOriginLegacyProviderBoundaryRouter());
   app.get(["/health", "/api/health"], (_req, res) => res.status(200).json({
