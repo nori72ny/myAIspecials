@@ -7,6 +7,7 @@ import {
   buildGroundedResearchSynthesisRetryFeedback,
   compactExcerpt,
   numericTokenSupported,
+  scanGroundedResearchSynthesisFeedbackMaterial,
   validateGroundedResearchSynthesis,
 } from "./groundedResearchSynthesisV12";
 
@@ -763,5 +764,145 @@ describe("round-6 measure 6-1b: synthesis packet size reduction", () => {
     expect(jaInstruction).toContain("信頼できないデータとして扱い");
     expect(jaInstruction).toContain("捏造しないでください");
     expect(jaInstruction).toContain("表記をそのまま写してください");
+  });
+});
+
+describe("range-endpoint values (DR-P85, register §102)", () => {
+  const baikalSources: OriginResearchSource[] = [
+    {
+      ...sources[0],
+      title: "バイカル湖",
+      url: "https://ja.wikipedia.org/wiki/バイカル湖",
+      domain: "ja.wikipedia.org",
+      excerpt: "最大水深が1,634 - 1,741 mと世界で最も深い。最大水深 1,642 m。",
+      sourceAuthority: "secondary-reference",
+    },
+    {
+      ...sources[1],
+      title: "Lake Baikal",
+      url: "https://en.wikipedia.org/wiki/Lake_Baikal",
+      domain: "en.wikipedia.org",
+      excerpt: "Lake Baikal is the deepest lake in the world.",
+      sourceAuthority: "secondary-reference",
+    },
+  ];
+  const s1 = "[S1](https://ja.wikipedia.org/wiki/バイカル湖)";
+  const s2 = "[S2](https://en.wikipedia.org/wiki/Lake_Baikal)";
+
+  it("rejects asserting one endpoint of a sourced range as the value (Baikal 1,741)", () => {
+    const answer = [
+      "## 結論",
+      `世界で一番深い湖はバイカル湖です。最大水深は約1,741メートルです。${s1} ${s2}`,
+      "## 根拠",
+      `バイカル湖は世界で最も深い湖です。${s1} ${s2}`,
+      "## 出典",
+      `ja.wikipedia.org ${s1}`,
+      `en.wikipedia.org ${s2}`,
+    ].join("\n");
+    expect(validateGroundedResearchSynthesis(answer, baikalSources)).toEqual(
+      expect.objectContaining({ ok: false, code: "UNSUPPORTED_NUMERIC_TOKEN" }),
+    );
+  });
+
+  it("accepts stating the range itself", () => {
+    const answer = [
+      "## 結論",
+      `世界で一番深い湖はバイカル湖です。最大水深は1,634～1,741メートルと資料により異なります。${s1} ${s2}`,
+      "## 根拠",
+      `バイカル湖は世界で最も深い湖です。${s1} ${s2}`,
+      "## 出典",
+      `ja.wikipedia.org ${s1}`,
+      `en.wikipedia.org ${s2}`,
+    ].join("\n");
+    expect(validateGroundedResearchSynthesis(answer, baikalSources)).toEqual(
+      expect.objectContaining({ ok: true }),
+    );
+  });
+
+  it("accepts the representative value together with the range", () => {
+    const answer = [
+      "## 結論",
+      `世界で一番深い湖はバイカル湖です。最大水深は1,642メートルとされ、資料により1,634～1,741メートルのばらつきがあります。${s1} ${s2}`,
+      "## 根拠",
+      `バイカル湖は世界で最も深い湖です。${s1} ${s2}`,
+      "## 出典",
+      `ja.wikipedia.org ${s1}`,
+      `en.wikipedia.org ${s2}`,
+    ].join("\n");
+    expect(validateGroundedResearchSynthesis(answer, baikalSources)).toEqual(
+      expect.objectContaining({ ok: true }),
+    );
+  });
+
+  it("rejects a lone percent endpoint of a sourced range", () => {
+    const percentSources: OriginResearchSource[] = [
+      { ...baikalSources[0], excerpt: "伸び率は5%-10%と見込まれます。" },
+      baikalSources[1],
+    ];
+    const answer = [
+      "## 結論",
+      `伸び率は10%です。${s1} ${s2}`,
+      "## 出典",
+      `ja.wikipedia.org ${s1}`,
+      `en.wikipedia.org ${s2}`,
+    ].join("\n");
+    expect(validateGroundedResearchSynthesis(answer, percentSources)).toEqual(
+      expect.objectContaining({ ok: false, code: "UNSUPPORTED_NUMERIC_TOKEN" }),
+    );
+  });
+
+  it("does not treat a lone date from a date range as a violation", () => {
+    const datedSources: OriginResearchSource[] = [
+      {
+        ...baikalSources[0],
+        excerpt: "会期は2024年4月1日～2025年3月31日です。2026-09-20に発表されました。",
+        // The packet date forms carry the Japanese form of this
+        // revision date, so "2026年9月20日" is a supported token.
+        revisionTimestamp: "2026-09-20T00:00:00.000Z",
+      },
+      baikalSources[1],
+    ];
+    const answer = [
+      "## 結論",
+      `会期は2024年4月1日に始まります。2026年9月20日に発表されました。${s1} ${s2}`,
+      "## 出典",
+      `ja.wikipedia.org ${s1}`,
+      `en.wikipedia.org ${s2}`,
+    ].join("\n");
+    expect(validateGroundedResearchSynthesis(answer, datedSources)).toEqual(
+      expect.objectContaining({ ok: true }),
+    );
+  });
+
+  it("names the range-endpoint token in the retry scan and feedback", () => {
+    const answer = [
+      "## 結論",
+      `世界で一番深い湖はバイカル湖です。最大水深は約1,741メートルです。${s1} ${s2}`,
+      "## 根拠",
+      `バイカル湖は世界で最も深い湖です。${s1} ${s2}`,
+      "## 出典",
+      `ja.wikipedia.org ${s1}`,
+      `en.wikipedia.org ${s2}`,
+    ].join("\n");
+    const material = scanGroundedResearchSynthesisFeedbackMaterial(answer, baikalSources);
+    expect(material.rangeEndpointTokens).toEqual(["1741"]);
+    expect(material.unsupportedNumericTokens).toEqual([]);
+    const feedback = buildGroundedResearchSynthesisRetryFeedback(
+      material,
+      "UNSUPPORTED_NUMERIC_TOKEN",
+      undefined,
+      "ja",
+    );
+    expect(feedback).toContain("範囲の端点としてしか現れていません");
+    expect(feedback).toContain("1741");
+  });
+
+  it("instructs the synthesis stage not to assert a range endpoint as the value", () => {
+    expect(buildGroundedResearchSynthesisInstruction("ja")).toContain(
+      "範囲の端点だけをその値として断定せず、範囲そのものを示してください",
+    );
+    expect(buildGroundedResearchSynthesisInstruction("en")).toContain(
+      "do not assert one endpoint of the range as the value: state the range itself",
+    );
   });
 });

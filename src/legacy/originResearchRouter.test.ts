@@ -279,7 +279,9 @@ describe("originResearchRouter", () => {
     expect(response.body.content).not.toContain("出典付き調査レポート（抽出方式）");
     expect(response.body.routing.synthesisStatus).toBe("citation-validated");
     expect(response.body.routing.answerMode).toBe("research");
-    expect(response.body.research.synthesis).toEqual({ status: "citation-validated", sourceCount: 2, payloadChars: 3299 });
+    // DR-P85 (§102): 3299 -> 3427 (+128) is the intended range rule
+    // added to the JA synthesis instruction, not a payload change.
+    expect(response.body.research.synthesis).toEqual({ status: "citation-validated", sourceCount: 2, payloadChars: 3427 });
     // The extractive report stays available as metadata, not as the answer.
     expect(response.body.research.report.mode).toBe("extractive");
   });
@@ -303,7 +305,8 @@ describe("originResearchRouter", () => {
     expect(synthesis).toHaveBeenCalledTimes(2);
     expect(response.body.content).toContain("出典付き調査レポート（抽出方式）");
     expect(response.body.content).not.toContain("99,800円です");
-    expect(response.body.research.synthesis).toEqual({ status: "citation-validation-failed", failureCode: "UNKNOWN_CITATION", payloadChars: 3299 });
+    // DR-P85 (§102): 3299 -> 3427 (+128), same intended instruction change as above.
+    expect(response.body.research.synthesis).toEqual({ status: "citation-validation-failed", failureCode: "UNKNOWN_CITATION", payloadChars: 3427 });
   });
 
   it("degrades safely to the extractive report when the synthesis provider fails", async () => {
@@ -365,7 +368,8 @@ describe("originResearchRouter", () => {
     expect(response.body.research.synthesis).toEqual({
       status: "citation-validated",
       sourceCount: 2,
-      payloadChars: 3299,
+      // DR-P85 (§102): 3299 -> 3427 (+128), same intended instruction change.
+      payloadChars: 3427,
       providerRetried: true,
       providerRetryRoute: 2,
       // Round-6 measure 6-1a: the successful retry joins the attempt

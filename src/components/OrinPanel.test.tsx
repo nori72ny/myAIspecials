@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import OrinPanel, { type OrinPanelProps } from './OrinPanel';
@@ -233,6 +235,25 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     // 準備中の項目はボタンにしない
     expect(within(features).getByTestId('origin-orin-panel-feature-read-aloud').tagName).toBe('DIV');
     expect(within(features).getByTestId('origin-orin-panel-feature-agent').tagName).toBe('BUTTON');
+  });
+
+  it('shows every feature description in full: the description rule carries no line clamp (DR-P86, register §103)', async () => {
+    stubFetch(() => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    renderPanel({ onOpenAgent: vi.fn(), onOpenCoding: vi.fn() });
+    fireEvent.click(screen.getByTestId('origin-orin-panel-tab-features'));
+    const features = screen.getByTestId('origin-orin-panel-features');
+    // The longest catalog description rendered here must be present
+    // whole in the DOM (the clamp used to cut it visually with no
+    // way to read on).
+    expect(features.textContent).toContain('メール・予定表などとの連携は、土台の準備までで本番ではまだ動いていません');
+    // And the stylesheet must not clamp it back: the rule for the
+    // description element carries no line-clamp declaration at all.
+    const topUi = readFileSync(resolve(process.cwd(), 'src/origin-top-ui.css'), 'utf8');
+    // Anchor at the line start: the `.is-preparing ... .origin-orin-panel__feature-desc`
+    // rule also ends with this selector and must not be the one matched.
+    const rule = topUi.match(/^\.origin-orin-panel__feature-desc\s*\{([^}]*)\}/m);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).not.toContain('line-clamp');
   });
 
   it('routes 資料を作る to the chat draft entrance instead of only closing (Q7-02)', async () => {

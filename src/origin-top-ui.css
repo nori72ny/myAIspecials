@@ -1761,10 +1761,11 @@ button.origin-orin-panel__feature-row {
   color: var(--text-secondary);
 }
 .origin-orin-panel__feature-desc {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  /* DR-P86 (register §103): no line clamp. The description is the
+     feature's whole explanation and the row is a navigation button,
+     so a clamped tail was unreachable text — no title attribute, no
+     expand affordance, and no hover on touch devices. The text now
+     wraps in full; row heights vary instead. */
   margin-top: 2px;
   color: var(--text-secondary);
   font-size: 13px;
