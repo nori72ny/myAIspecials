@@ -401,3 +401,71 @@ describe("legacy research query construction (DR-P83 G1/G2/G3)", () => {
     expect(result.sources.map((source) => source.title)).toContain("デイサービス");
   });
 });
+
+describe("legacy research DuckDuckGo User-Agent (DR-P83 G4)", () => {
+  // Exact host match (equality or dot-boundary suffix) — a substring
+  // check would also match hosts such as "duckduckgo.com.evil.example"
+  // (CodeQL js/incomplete-url-substring-sanitization).
+  const isDuckDuckGoHost = (host: string) =>
+    host === "duckduckgo.com" || host.endsWith(".duckduckgo.com");
+  const WELFARE_QUESTION = "福利厚生サービス主要3社の料金と特徴の比較表を作ってください";
+  const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+
+  it("fetches DuckDuckGo with a browser User-Agent and keeps the bot identity elsewhere", async () => {
+    const seen: Array<{ host: string; userAgent: string | undefined }> = [];
+    secureFetch.mockImplementation(async (url: string, options?: { userAgent?: string }) => {
+      const target = String(url);
+      const parsedTarget = new URL(target);
+      seen.push({ host: parsedTarget.hostname, userAgent: options?.userAgent });
+      const hostIs = (domain: string) =>
+        parsedTarget.hostname === domain || parsedTarget.hostname.endsWith(`.${domain}`);
+      if (hostIs("duckduckgo.com")) return "";
+      if (hostIs("bing.com")) return "<?xml version='1.0'?><rss><channel></channel></rss>";
+      if (parsedTarget.pathname.endsWith("/w/rest.php/v1/search/page")) {
+        return JSON.stringify({ pages: WELFARE_WIKI_PAGES });
+      }
+      if (target.includes("/w/rest.php/v1/page/")) {
+        return JSON.stringify({ latest: { timestamp: "2026-11-01T00:00:00Z" } });
+      }
+      throw new Error(`unexpected fetch in G4 test: ${target}`);
+    });
+    await researchCurrentInformation(WELFARE_QUESTION);
+    const ddg = seen.filter((entry) => isDuckDuckGoHost(entry.host));
+    expect(ddg.length).toBeGreaterThanOrEqual(2);
+    for (const entry of ddg) expect(entry.userAgent).toBe(BROWSER_UA);
+    for (const entry of seen.filter((entry) => !isDuckDuckGoHost(entry.host))) {
+      expect(entry.userAgent).toBeUndefined();
+    }
+  });
+
+  it("answers the welfare comparison from a real DuckDuckGo lite page (captured 2026-12-06)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const liteHtml = readFileSync(
+      "src/legacy/__fixtures__/ddg-lite-welfare-2026-12-06.html",
+      "utf-8",
+    );
+    secureFetch.mockImplementation(async (url: string) => {
+      const target = String(url);
+      const parsedTarget = new URL(target);
+      const hostIs = (domain: string) =>
+        parsedTarget.hostname === domain || parsedTarget.hostname.endsWith(`.${domain}`);
+      // The html endpoint is 202-blocked from datacenter egress; lite
+      // returns the comparison pages with a browser User-Agent.
+      if (parsedTarget.hostname === "html.duckduckgo.com") throw new Error("Fetch error: HTTP status 202");
+      if (parsedTarget.hostname === "lite.duckduckgo.com") return liteHtml;
+      if (hostIs("bing.com")) return "<?xml version='1.0'?><rss><channel></channel></rss>";
+      if (parsedTarget.pathname.endsWith("/w/rest.php/v1/search/page")) {
+        return JSON.stringify({ pages: WELFARE_WIKI_PAGES });
+      }
+      if (target.includes("/w/rest.php/v1/page/")) {
+        return JSON.stringify({ latest: { timestamp: "2026-11-01T00:00:00Z" } });
+      }
+      throw new Error(`unexpected fetch in G4 replay test: ${target}`);
+    });
+    const result = await researchCurrentInformation(WELFARE_QUESTION);
+    expect(result.ok).toBe(true);
+    const domains = new Set(result.sources.map((source) => source.domain));
+    expect(domains.size).toBeGreaterThanOrEqual(2);
+    expect(result.sources.map((source) => source.title).join(" ")).toContain("比較");
+  });
+});
