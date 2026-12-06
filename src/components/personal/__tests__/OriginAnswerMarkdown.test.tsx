@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import OriginAnswerMarkdown from '../OriginAnswerMarkdown';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import OriginAnswerMarkdown, { answerHasCodeBlock, countAnswerSections, selectAnswerRefinementOptions } from '../OriginAnswerMarkdown';
+import { refreshVoiceOutputAvailability } from '../../../voice/voiceOutputAvailability';
+import { voiceSpeech } from '../../../voice/voiceSpeech';
 
 afterEach(cleanup);
 
@@ -40,30 +42,41 @@ describe('OriginAnswerMarkdown', () => {
     expect(link.getAttribute('rel')).toBe('noreferrer noopener');
   });
 
-  it('offers task-adaptive professional refinements without inventing completed work', () => {
+  // 監査 2026-12-05 の調整案：調整チップは条件を満たすときだけ
+  // 出る（全件の常時表示はしない）。種類ごとに条件を満たす回答で
+  // 描き、内部指示文と表示ラベルの分離は従来どおり固定する。
+  it('shows each refinement only when the answer qualifies for it (audit 2026-12-05)', () => {
     const onRefine = vi.fn();
-    render(<OriginAnswerMarkdown language="ja" content="回答本文" onRefine={onRefine} />);
-
-    for (const label of ['実務向けに詳しく', '具体例を足す', '実行プランにする', '要点だけ']) {
-      expect(screen.getByRole('button', { name: label })).toBeTruthy();
-    }
-
-    // 第1引数はモデルへ送る内部指示文、第2引数は吹き出し表示用の短い
-    // ラベル（ピルの表示文そのもの）。内部指示文が表示側へ漏れないよう、
-    // ラベルは指示文と別々に渡ることを固定する。
+    // 短い回答：実務向けに詳しく だけ。
+    const short = render(<OriginAnswerMarkdown language="ja" content="回答本文" onRefine={onRefine} />);
+    expect(screen.getByRole('button', { name: '実務向けに詳しく' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '要点だけ' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '具体例を足す' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '実行プランにする' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '実務向けに詳しく' }));
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('判断基準'), '実務向けに詳しく');
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('検証方法'), '実務向けに詳しく');
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('開発なら'), '実務向けに詳しく');
+    short.unmount();
 
+    // 300字以上・コードなし：具体例を足す が加わる。
+    const exampleContent = '説明文です。'.repeat(60);
+    render(<OriginAnswerMarkdown language="ja" content={exampleContent} onRefine={onRefine} />);
     fireEvent.click(screen.getByRole('button', { name: '具体例を足す' }));
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('仮定や例示は明示'), '具体例を足す');
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('架空の事例を実績として扱わない'), '具体例を足す');
+    cleanup();
 
+    // 助言系の質問：実行プランにする が加わる。
+    render(<OriginAnswerMarkdown language="ja" content="回答本文" onRefine={onRefine} questionText="進め方を教えて" />);
     fireEvent.click(screen.getByRole('button', { name: '実行プランにする' }));
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('明確な完了条件'), '実行プランにする');
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('未実施の作業を完了済みとは書かない'), '実行プランにする');
+    cleanup();
 
+    // 800字以上：要点だけ が加わる（実務向けは出ない）。
+    render(<OriginAnswerMarkdown language="ja" content={'あ'.repeat(900)} onRefine={onRefine} />);
+    expect(screen.queryByRole('button', { name: '実務向けに詳しく' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '要点だけ' }));
     expect(onRefine).toHaveBeenLastCalledWith(expect.stringContaining('意思決定に必要な結論と次の行動'), '要点だけ');
   });
@@ -337,7 +350,24 @@ describe('answer display adjustments (2026-11-26 batch 1)', () => {
   // 従来どおり出す。
   it('hides the practical-depth refinement for planning-like questions', () => {
     const onRefine = vi.fn();
-    const { unmount } = render(<OriginAnswerMarkdown language="ja" content="回答本文" onRefine={onRefine} questionText="子ども向けイベントを企画したい。アイデアをください" />);
+    const planningAnswer = [
+      '## 結論',
+      '',
+      '子ども向けイベントの企画案です。' + 'あ'.repeat(280),
+      '',
+      '## 根拠',
+      '',
+      '理由は次のとおりです。' + 'い'.repeat(60),
+      '',
+      '## 次の行動',
+      '',
+      '準備を進めます。' + 'う'.repeat(60),
+    ].join('\n');
+    // 監査 2026-12-05：チップは条件付き表示のため、企画系でも
+    // 要点だけ・具体例を足す・実行プランにするが出る回答形（3節・
+    // 300字以上・コードなし）で確認する。実務向けに詳しくだけ
+    // が企画系で隠れる（P6 維持）。
+    const { unmount } = render(<OriginAnswerMarkdown language="ja" content={planningAnswer} onRefine={onRefine} questionText="子ども向けイベントを企画したい。アイデアをください" />);
     expect(screen.queryByRole('button', { name: '実務向けに詳しく' })).toBeNull();
     expect(screen.getByRole('button', { name: '具体例を足す' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '実行プランにする' })).toBeTruthy();
@@ -360,5 +390,130 @@ describe('answer display adjustments (2026-11-26 batch 1)', () => {
     const token = container.querySelector('.origin-answer-table-token');
     expect(token?.textContent).toBe('12:00〜13:30');
     expect(container.textContent).not.toContain('**');
+  });
+});
+
+describe('answer refinement display conditions (audit 2026-12-05)', () => {
+  it('selects only the refinements the answer qualifies for', () => {
+    expect(selectAnswerRefinementOptions('回答本文')).toEqual(['depth']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(799))).toEqual(['depth', 'example']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(800))).toEqual(['summary', 'example']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(299))).toEqual(['depth']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(300))).toEqual(['depth', 'example']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(300) + '\n\n```ts\nconst x = 1;\n```')).toEqual(['depth']);
+    expect(selectAnswerRefinementOptions('## A\n\n## B\n\n## C\n\n短い回答です。')).toEqual(['summary', 'depth']);
+    expect(selectAnswerRefinementOptions('## A\n\n## B\n\n短い回答です。')).toEqual(['depth']);
+    expect(selectAnswerRefinementOptions('```\n# 見出しではない\n```\n\n## A\n\n## B\n\n短い回答です。')).toEqual(['depth']);
+    expect(selectAnswerRefinementOptions('回答本文', '子ども向けイベントを企画したい。アイデアをください')).toEqual(['plan']);
+    expect(selectAnswerRefinementOptions('回答本文', '進め方を教えて')).toEqual(['depth', 'plan']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(900), '進め方を教えて')).toEqual(['summary', 'example', 'plan']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(350), '進め方を教えて')).toEqual(['depth', 'example', 'plan']);
+    expect(selectAnswerRefinementOptions('あ'.repeat(900), '子ども向けイベントを企画したい')).toEqual(['summary', 'example', 'plan']);
+  });
+
+  it('counts sections and code blocks without counting fenced headings', () => {
+    expect(countAnswerSections('## A\n\n## B\n\n## C')).toBe(3);
+    expect(countAnswerSections('```\n# 見出しではない\n```\n\n## A')).toBe(1);
+    expect(answerHasCodeBlock('説明です。\n\n```ts\nconst x = 1;\n```')).toBe(true);
+    expect(answerHasCodeBlock('説明です。`const x = 1;` です。')).toBe(false);
+  });
+});
+
+describe('answer actions icon row (audit 2026-12-05)', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+
+  it('renders copy as a ghost icon button with an accessible label, not visible text', () => {
+    const { container } = render(<OriginAnswerMarkdown language="ja" content="回答本文" />);
+    const copy = screen.getByRole('button', { name: '回答をコピー' });
+    expect(copy.className).toContain('origin-answer-action-icon');
+    expect(copy.textContent).toBe('');
+    expect(container.querySelector('.origin-answer-actions-row')).toBeTruthy();
+    // 状態文は画面に出さず読み上げにだけ残す。
+    expect(container.querySelector('.origin-copy-control [role="status"]')?.className).toContain('sr-only');
+  });
+
+  it('keeps the code-block copy as a text button', () => {
+    render(<OriginAnswerMarkdown language="ja" content={'説明です。\n\n```ts\nconst value = 0;\n```'} />);
+    expect(screen.getByRole('button', { name: 'コードをコピー' }).textContent).toContain('コードをコピー');
+  });
+
+  it('shows at most three refinement pills in priority order', () => {
+    const onRefine = vi.fn();
+    render(<OriginAnswerMarkdown language="ja" content={'あ'.repeat(900)} onRefine={onRefine} questionText="進め方を教えて" />);
+    const group = screen.getByRole('group', { name: '回答を調整' });
+    const labels = [...group.querySelectorAll('button')].map((button) => button.textContent);
+    expect(labels).toEqual(['要点だけ', '具体例を足す', '実行プランにする']);
+  });
+
+  it('styles the action icons as ghost buttons and the pills as border pills, scoped under .origin-answer-actions', () => {
+    const iconRule = css.match(/\.origin-answer-actions \.origin-answer-action-icon \{[^}]*\}/)?.[0] ?? '';
+    expect(iconRule).toContain('border: 0');
+    expect(iconRule).toContain('background: transparent');
+    expect(iconRule).toContain('min-width: 44px');
+    expect(iconRule).toContain('min-height: 44px');
+    const pillRule = css.match(/\.origin-answer-actions \.origin-answer-refinements button \{[^}]*\}/)?.[0] ?? '';
+    expect(pillRule).toContain('border-radius: 999px');
+    expect(pillRule).toContain('height: 32px');
+    expect(pillRule).toContain('background: transparent');
+    expect(pillRule).toContain('font-size: 13px');
+    // 旧仕様の名残がないこと：等幅ピル（flex: 1 1 0）と
+    // モバイル2列（639px の flex-basis 50%）は除去済み。
+    expect(css).not.toContain('.origin-answer-refinements button { flex: 1 1 0;');
+    expect(css).not.toContain('flex-basis: calc(50% - 0.25rem)');
+    // コードブロックのツールバーは塗りボタンのまま（監査の対象外）。
+    expect(css).toContain('.origin-answer-code-toolbar button { min-height: 44px;');
+  });
+});
+
+describe('read-aloud icon in the actions row (audit 2026-12-05)', () => {
+  class FakeUtterance {
+    lang = '';
+    rate = 1;
+    voice: unknown = null;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(readonly text: string) {}
+  }
+
+  const healthFetch = (voiceOutputEnabled: boolean) => vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: 'ok', voiceOutputEnabled }),
+  })) as unknown as typeof fetch;
+
+  beforeEach(() => {
+    vi.stubGlobal('speechSynthesis', {
+      speak: vi.fn(), cancel: vi.fn(), getVoices: () => [], addEventListener: () => {}, removeEventListener: () => {},
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+  });
+
+  afterEach(async () => {
+    voiceSpeech.stop();
+    cleanup();
+    vi.unstubAllGlobals();
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
+  });
+
+  it('renders the read-aloud ghost icon in the same row as copy when a message id is given', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const { container } = render(<OriginAnswerMarkdown language="ja" content="回答本文" messageId="m1" />);
+    const speak = screen.getByTestId('speak-answer-button-m1');
+    expect(speak.className).toContain('origin-answer-action-icon');
+    expect(speak.getAttribute('aria-label')).toBe('この回答を読み上げる');
+    expect(speak.textContent).toBe('');
+    expect(container.querySelector('.origin-answer-actions-row')?.contains(speak)).toBe(true);
+    // コピーと同じ行に並ぶ（読み上げが単独ボタンで下に出ない）。
+    expect(container.querySelectorAll('.origin-answer-actions-row button')).toHaveLength(2);
+  });
+
+  it('shows no read-aloud icon without a message id, or while the voice switch is off', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const withoutId = render(<OriginAnswerMarkdown language="ja" content="回答本文" />);
+    expect(withoutId.queryByTestId('speak-answer-button-m1')).toBeNull();
+    withoutId.unmount();
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
+    const switchedOff = render(<OriginAnswerMarkdown language="ja" content="回答本文" messageId="m1" />);
+    expect(switchedOff.queryByTestId('speak-answer-button-m1')).toBeNull();
   });
 });

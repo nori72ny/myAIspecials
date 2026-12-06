@@ -15,6 +15,10 @@ interface Props {
    * sentence-splits it before speaking. */
   text: string;
   language: OriginLanguage;
+  /** 'text'（従来の塗りボタン＋文字）か 'icon'（回答下の操作項目
+   * 監査 2026-12-05 の調整案：枠なし・背景なしのゴーストアイコン
+   * 17px）。既定は 'text'。 */
+  variant?: 'text' | 'icon';
 }
 
 /**
@@ -25,7 +29,7 @@ interface Props {
  * this answer is being read the button becomes "stop"; starting
  * another answer's playback replaces the current one.
  */
-export default function SpeakAnswerButton({ messageId, text, language }: Props) {
+export default function SpeakAnswerButton({ messageId, text, language, variant = 'text' }: Props) {
   const availability = useSyncExternalStore(
     subscribeVoiceOutputAvailability,
     getVoiceOutputAvailability,
@@ -54,12 +58,12 @@ export default function SpeakAnswerButton({ messageId, text, language }: Props) 
         if (isActive) voiceSpeech.stop();
         else voiceSpeech.speak(messageId, text);
       }}
-      className="origin-secondary-button mt-3 inline-flex min-h-11 items-center gap-1.5 px-3 text-sm font-semibold"
+      className={variant === 'icon' ? 'origin-answer-action-icon' : 'origin-secondary-button mt-3 inline-flex min-h-11 items-center gap-1.5 px-3 text-sm font-semibold'}
     >
       {isActive
-        ? <Square className="h-4 w-4" aria-hidden="true" />
-        : <Volume2 className="h-4 w-4" aria-hidden="true" />}
-      {label}
+        ? <Square aria-hidden="true" size={variant === 'icon' ? 17 : 16} />
+        : <Volume2 aria-hidden="true" size={variant === 'icon' ? 17 : 16} />}
+      {variant === 'icon' ? null : label}
     </button>
   );
 }

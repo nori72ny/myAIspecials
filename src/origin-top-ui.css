@@ -1091,13 +1091,14 @@
    residual). The shell rule above gives the log a symmetric
    padding-block of at most 24px, which cannot absorb that
    growth. Guarantee the tail space here instead: composer
-   height (60px) + the action rows (copy 44px + pills 44px +
+   height (60px) + the action rows (icon row 44px + pills 44px +
    their gaps/border ~20px) = 168px, so at the final scroll
    position the whole pill row is inside the visible area with
-   room to spare. On narrow screens the pills wrap to two rows
-   (see .origin-answer-refinements at 639px), so the action
-   allowance grows by one more row: 224px. The home layout is
-   not targeted — it owns its own bottom anchoring. */
+   room to spare. On narrow screens the pills can still wrap to
+   two rows (at most 3 pills, 32px tall + 6px padding each side,
+   audit 2026-12-05), so the action allowance grows by one more
+   row: 224px. The home layout is not targeted — it owns its own
+   bottom anchoring. */
 .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-conversation-log,
 .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-conversation-log {
   padding-bottom: 168px !important;

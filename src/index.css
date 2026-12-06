@@ -504,7 +504,7 @@
    pairing into the UI. Light only — the audit measured the light
    theme, and on dark the cream would break the text contrast. */
 :root[data-theme="light"] .origin-secondary-button:hover:not(:disabled) { background: var(--brand-cream); }
-:root[data-theme="light"] .origin-answer-code-toolbar button:hover, :root[data-theme="light"] .origin-answer-actions button:hover { background: var(--brand-cream); }
+:root[data-theme="light"] .origin-answer-code-toolbar button:hover { background: var(--brand-cream); }
 /* Press feedback, shared (audit A4): every button family answers
    the press with the same slight scale, and the danger button —
    which had no hover at all — gains a faint red wash (its red
@@ -855,22 +855,36 @@ body:has([data-testid="artifact-live-steering"]) .origin-pwa-update-notice {
 .origin-answer-code pre code { padding: 0; background: transparent; }
 .origin-copy-control { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .origin-copy-control [role="status"] { color: var(--text-secondary); font-size: 0.8125rem; }
-/* Answer tool buttons (copy / wrap / refine) must read as pressable:
+/* Code-block tool buttons (copy / wrap) must read as pressable:
    a 1px border, a muted surface fill and an icon next to the label,
    on top of the 44px touch height (design evaluation 2026-11-17,
-   regression axis). The refinement pills override the fill below. */
-.origin-answer-code-toolbar button, .origin-answer-actions button { min-height: 44px; padding: 0.4rem 0.65rem; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-surface-muted); color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
-.origin-answer-code-toolbar button:hover, .origin-answer-actions button:hover { color: var(--text-primary); background: var(--bg-elevated); }
+   regression axis). The answer-actions row below used to share
+   this rule; since the 2026-12-05 answer-actions audit it follows
+   the ghost-icon / pill spec instead, so this rule is now scoped
+   to the code toolbar only. */
+.origin-answer-code-toolbar button { min-height: 44px; padding: 0.4rem 0.65rem; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-surface-muted); color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
+.origin-answer-code-toolbar button:hover { color: var(--text-primary); background: var(--bg-elevated); }
 .origin-answer-code-toolbar button:focus-visible, .origin-answer-actions button:focus-visible, .origin-answer-code pre:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 .origin-answer-code-toolbar button[aria-pressed="true"] { color: var(--accent-primary); background: var(--accent-soft); border-color: var(--accent-border); }
 .origin-answer-actions { display: grid; gap: 0.55rem; margin-top: 1.35rem; border-top: 1px solid var(--border-default); padding-top: 0.85rem; font-size: 0.875rem; }
-.origin-answer-refinements { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0; }
+/* Answer actions, row 1 (audit 2026-12-05): copy + read-aloud as
+   borderless, background-free ghost icons (17px). The 44px hit
+   area stays; only the icon shows. Hover is accent-soft in both
+   themes (the light-theme cream rule above is code-toolbar only). */
+.origin-answer-actions-row { display: flex; align-items: center; gap: 0.25rem; }
+.origin-answer-actions .origin-answer-action-icon { min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.origin-answer-actions .origin-answer-action-icon:hover { color: var(--text-primary); background: var(--accent-soft); }
+:root[data-theme="light"] .origin-answer-actions .origin-answer-action-icon:hover { background: var(--accent-soft); }
+.origin-answer-refinements { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0; padding-block: 6px; }
 .origin-verification { max-width: 52rem; margin-inline: auto; }
-/* Equal-width refinement pills: one shared flex basis per row on
-   wide screens, a two-column split on narrow ones, so the four
-   labels stop measuring at four different widths. */
-.origin-answer-refinements button { flex: 1 1 0; min-width: 0; border: 1px solid var(--border-default); background: var(--bg-surface-muted); }
-@media (max-width: 639px) { .origin-answer-refinements button { flex-basis: calc(50% - 0.25rem); } }
+/* Answer actions, row 2 (audit 2026-12-05): conditional refinement
+   pills — transparent, 1px border, fully rounded, 13px / 32px tall.
+   The row's 6px vertical padding brings the touch zone to 44px.
+   The old equal-width / two-column split is gone: at most 3 pills,
+   only the ones the answer qualifies for (see
+   selectAnswerRefinementOptions in OriginAnswerMarkdown). */
+.origin-answer-actions .origin-answer-refinements button { flex: 0 0 auto; min-width: 0; min-height: 32px; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+.origin-answer-actions .origin-answer-refinements button:hover { color: var(--text-primary); background: var(--accent-soft); }
 
 
 .origin-mobile-agent-controls {
