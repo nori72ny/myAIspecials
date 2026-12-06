@@ -123,7 +123,7 @@ export type AgentStepInputV3 = { toolName: ToolName; params: ToolParams };
  * step keeps the exact legacy operation/params-digest shape so capabilities
  * issued before multi-step plans existed remain verifiable.
  */
-function canonicalParamsDigest(steps: AgentStepInputV3[]): string {
+export function canonicalParamsDigest(steps: AgentStepInputV3[]): string {
   if (steps.length === 1) return digestParams(steps[0].params);
   return createHash('sha256').update(canonicalJsonStringify(steps.map(step => [step.toolName, step.params]))).digest('hex');
 }
@@ -212,7 +212,7 @@ function parseStepInputs(body: unknown): AgentStepInputV3[] | null {
  * both produce byte-identical steps (and therefore identical digests) for
  * the same goal.
  */
-function plannedStepsForGoal(goal: string, plannedSteps: readonly AgentToolStepV3[]): AgentStepInputV3[] {
+export function plannedStepsForGoal(goal: string, plannedSteps: readonly AgentToolStepV3[]): AgentStepInputV3[] {
   return plannedSteps.map((step, index) => ({
     toolName: step.toolName,
     params: generatedParams(step.toolName, goal, {
@@ -224,7 +224,7 @@ function plannedStepsForGoal(goal: string, plannedSteps: readonly AgentToolStepV
 }
 
 /** The durable plan snapshot stored on a run record for a step list. */
-function planSnapshotFromSteps(steps: readonly AgentStepInputV3[]): AgentRunPlanStep[] {
+export function planSnapshotFromSteps(steps: readonly AgentStepInputV3[]): AgentRunPlanStep[] {
   return steps.map((step, index) => ({
     toolName: step.toolName,
     params: step.params,
@@ -247,7 +247,7 @@ function stepInputsFromPlanSnapshot(plan: readonly AgentRunPlanStep[]): AgentSte
  * boundary applies. Requests without a valid same-origin Origin header fall
  * back to the operator credential path.
  */
-function isSameOriginBrowserRequest(req: express.Request, env: NodeJS.ProcessEnv): boolean {
+export function isSameOriginBrowserRequest(req: express.Request, env: NodeJS.ProcessEnv): boolean {
   const origin = req.get('origin');
   if (!origin) return false;
   let parsed: URL;
