@@ -160,6 +160,26 @@ function parseUnnamedEnumerationCount(raw: string): number | null {
  * (DR-P17 extension) keys on this same predicate, so the classifier
  * and the coverage assessment can never disagree about the shape.
  */
+/** One character of an unnamed-enumeration count: an ASCII digit
+ * or a kanji numeral (the count alphabet of parseUnnamedEnumerationCount). */
+function isUnnamedEnumerationCountChar(char: string): boolean {
+  return /[\d一二三四五六七八九十]/.test(char);
+}
+
+/**
+ * The longest single-kind suffix of a digit-or-kanji-numeral run.
+ * The 「N大」 regex's alternation tries digits first at each start
+ * position, so a mixed run yields its longest single-kind suffix:
+ * 「3三」→「三」, 「二1」→「1」. A single-kind run is its own suffix.
+ */
+function longestSingleKindCountSuffix(run: string): string {
+  const last = run[run.length - 1] ?? "";
+  const digitKind = /\d/.test(last);
+  let start = run.length - 1;
+  while (start > 0 && /\d/.test(run[start - 1] ?? "") === digitKind) start -= 1;
+  return run.slice(start);
+}
+
 export function extractOriginUnnamedEnumeration(message: string): { count: number } | null {
   const text = (message ?? "").normalize("NFKC");
   const usable = (count: number | null): { count: number } | null =>
@@ -168,8 +188,28 @@ export function extractOriginUnnamedEnumeration(message: string): { count: numbe
     const found = usable(parseUnnamedEnumerationCount(match[1] ?? ""));
     if (found) return found;
   }
-  for (const match of text.matchAll(/(\d+|[一二三四五六七八九十]+)大(?=[\p{L}\p{N}])/gu)) {
-    const found = usable(parseUnnamedEnumerationCount(match[1] ?? ""));
+  // The 「N大」 shape （三大都市， 五大陸）: scanned by hand, not by
+  // regex. The flagged pattern /(\d+|[一二三四五六七八九十]+)大(?=[\p{L}\p{N}])/gu
+  // is polynomial-redos (CodeQL #993, register §100 follow-up): on a
+  // long digit or numeral run before 大 the alternation backtracks
+  // over every split. The scan below is linear — each 大 is visited
+  // once, and the number is the longest single-kind suffix of the
+  // digit-or-numeral run immediately before it, which is exactly
+  // what the regex's greedy alternation matched at the earliest
+  // start position (digits first, then kanji numerals). Invalid
+  // counts (outside 2–6) and a failed lookahead keep scanning,
+  // exactly as the matchAll loop did.
+  for (let from = 0; ; ) {
+    const da = text.indexOf("大", from);
+    if (da < 0) break;
+    from = da + 1;
+    const afterCodePoint = text.codePointAt(da + 1);
+    if (afterCodePoint === undefined || !/[\p{L}\p{N}]/u.test(String.fromCodePoint(afterCodePoint))) continue;
+    let start = da;
+    while (start > 0 && isUnnamedEnumerationCountChar(text[start - 1] ?? "")) start -= 1;
+    const run = text.slice(start, da);
+    if (run.length === 0) continue;
+    const found = usable(parseUnnamedEnumerationCount(longestSingleKindCountSuffix(run)));
     if (found) return found;
   }
   return null;
