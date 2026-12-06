@@ -469,3 +469,93 @@ describe("legacy research DuckDuckGo User-Agent (DR-P83 G4)", () => {
     expect(result.sources.map((source) => source.title).join(" ")).toContain("比較");
   });
 });
+
+describe("legacy research encyclopedia-stage degradation (DR-P83 §100 re-diagnosis)", () => {
+  const WELFARE_QUESTION = "福利厚生サービス主要3社の料金と特徴の比較表を作ってください";
+  // Web pages about the subject with NO aspect term （料金／価格／
+  // 費用／相場／特徴／比較／比較表／違い） in title or snippet, so
+  // the F4 coverage gate sends the run on to the encyclopedia
+  // stage — the production shape (the real DDG-lite capture has
+  // 比較 in a title, which answers at the web stage and never
+  // reaches the encyclopedia stage).
+  const NO_COVERAGE_WEB_HTML =
+    '<a class="result__a" href="https://example.com/welfare">福利厚生サービスとは</a><div class="result__snippet">福利厚生サービスは、従業員の生活を支援する制度です。導入のポイントを解説します。</div>' +
+    '<a class="result__a" href="https://example.org/benefits">福利厚生サービスの基礎知識</a><div class="result__snippet">企業が従業員に提供する福利厚生の種類と導入手順を紹介します。</div>';
+  // Live capture shape (2026-12-06): the full-sentence Wikipedia
+  // search for the welfare question returns these unrelated pages;
+  // the relevance screen drops all of them.
+  const JUNK_WIKI_PAGES = [
+    {
+      key: "日本航空",
+      title: "日本航空",
+      excerpt: "日本航空株式会社は、日本の航空会社である。国内線と国際線を運航している。",
+      description: "日本の航空会社",
+    },
+    {
+      key: "台湾",
+      title: "台湾",
+      excerpt: "台湾は、東アジアに位置する島である。台北市を最大の都市とする。",
+      description: "東アジアの島",
+    },
+    {
+      key: "名古屋鉄道",
+      title: "名古屋鉄道",
+      excerpt: "名古屋鉄道株式会社は、愛知県と岐阜県を中心に鉄道路線を持つ鉄道事業者である。",
+      description: "日本の鉄道事業者",
+    },
+  ];
+
+  // Returns the mock handler (the test installs it with
+  // mockImplementation); calling mockImplementation inside here
+  // AND outside would reset the mock to undefined.
+  function mockWebWithWikiFailure(wikiBehavior: (q: string) => unknown) {
+    return async (url: string) => {
+      const target = String(url);
+      const parsedTarget = new URL(target);
+      const hostIs = (domain: string) =>
+        parsedTarget.hostname === domain || parsedTarget.hostname.endsWith(`.${domain}`);
+      if (hostIs("duckduckgo.com")) return NO_COVERAGE_WEB_HTML;
+      if (hostIs("bing.com")) return "<?xml version='1.0'?><rss><channel></channel></rss>";
+      if (parsedTarget.pathname.endsWith("/w/rest.php/v1/search/page")) {
+        return wikiBehavior(parsedTarget.searchParams.get("q") ?? "");
+      }
+      if (target.includes("/w/rest.php/v1/page/")) {
+        return JSON.stringify({ latest: { timestamp: "2026-11-01T00:00:00Z" } });
+      }
+      throw new Error(`unexpected fetch in degradation test: ${target}`);
+    };
+  }
+
+  it("reports IRRELEVANT_RESULTS, not UPSTREAM_HTTP_ERROR, when the Wikipedia search is rate-limited but the retry answers", async () => {
+    // Production 85a5bde0 (2026-12-06 re-measurement): the same
+    // question flipped between UPSTREAM_HTTP_ERROR and
+    // IRRELEVANT_RESULTS across runs. The web stage had already
+    // gathered pages (their snippets carry no aspect coverage, so
+    // the F4 gate sends the run on to the encyclopedia stage); a
+    // 429 on the first Wikipedia search then vetoed the whole
+    // research and discarded that evidence. The stage now
+    // degrades: the subject retry still runs, and the verdict is
+    // the honest coverage verdict.
+    secureFetch.mockImplementation(mockWebWithWikiFailure((q) => {
+      if (q === WELFARE_QUESTION) throw new Error("Fetch error: HTTP status 429");
+      return JSON.stringify({ pages: JUNK_WIKI_PAGES });
+    }));
+    const result = await researchCurrentInformation(WELFARE_QUESTION);
+    expect(result.ok).toBe(false);
+    expect(result.sources).toEqual([]);
+    expect(result.failure).toEqual({ stage: "encyclopedia-search", code: "IRRELEVANT_RESULTS" });
+    expect(result.fallback).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("429");
+  });
+
+  it("still reaches a verdict when every Wikipedia call is rate-limited and the web stage has sources", async () => {
+    secureFetch.mockImplementation(mockWebWithWikiFailure(() => {
+      throw new Error("Fetch error: HTTP status 429");
+    }));
+    const result = await researchCurrentInformation(WELFARE_QUESTION);
+    expect(result.ok).toBe(false);
+    expect(result.failure?.stage).toBe("encyclopedia-search");
+    expect(result.failure?.code).not.toBe("UPSTREAM_HTTP_ERROR");
+    expect(JSON.stringify(result)).not.toContain("429");
+  });
+});

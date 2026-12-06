@@ -436,6 +436,21 @@ function classifyFailure(error: unknown): OriginResearchFailureCode {
   return "NETWORK_FAILURE";
 }
 
+/**
+ * The HTTP status inside a secureFetch rejection, for server-side
+ * logs only (DR-P83 §100 re-diagnosis, 2026-12-06). classifyFailure
+ * deliberately keeps the status out of the result object — callers
+ * and users see codes, never provider details — but without the
+ * status the production logs could not distinguish a Wikipedia
+ * 429 (shared-egress rate limit) from a 403 (access policy), and
+ * the two need different remedies.
+ */
+function httpStatusOf(error: unknown): number | null {
+  const message = error instanceof Error ? error.message : "";
+  const match = /http status (\d{3})/i.exec(message);
+  return match ? Number(match[1]) : null;
+}
+
 function htmlAttribute(attributes: string, name: string): string | null {
   const escapedName = name.replace(/[^a-z0-9_-]/gi, "");
   if (!escapedName) return null;
@@ -1266,8 +1281,34 @@ export async function researchCurrentInformation(query: string, now = new Date()
     return found;
   };
 
+  // DR-P83 §100 re-diagnosis (2026-12-06): the encyclopedia stage
+  // used to veto the whole research when its search call threw —
+  // the catch-all returned sources: [] and discarded evidence the
+  // web stage had already gathered, so a transient upstream error
+  // (production 85a5bde0 flipped between UPSTREAM_HTTP_ERROR and
+  // IRRELEVANT_RESULTS for the same question; Wikipedia rate-limits
+  // shared egress IPs) masqueraded as a total provider failure.
+  // The stage now degrades like its own subject retry already did:
+  // a failed search contributes no sources, the retry still runs,
+  // and the verdict below is computed from whatever evidence
+  // exists. The hard stage failure is kept for the one case it
+  // describes honestly — no evidence from either stage at all
+  // (the fail-closed shape the long-standing tests pin).
+  let wikiSearchError: unknown = null;
+  let wikiSearchFailed = false;
   try {
-    let sources = await fetchWikipediaSources(query);
+    let sources = await fetchWikipediaSources(query).catch((error: unknown) => {
+      wikiSearchFailed = true;
+      wikiSearchError = error;
+      // Codes and the HTTP status only — never the upstream
+      // message (provider details stay out of logs beyond codes,
+      // the same discipline the result objects follow).
+      console.warn("[origin-research] encyclopedia search failed; continuing with remaining evidence", {
+        code: classifyFailure(error),
+        httpStatus: httpStatusOf(error),
+      });
+      return [] as OriginResearchSource[];
+    });
     let relevant = filterRelevantSources(sources, intent);
     if (relevant.length === 0) {
       // Full-text search with the raw sentence buries the subject's
@@ -1318,6 +1359,14 @@ export async function researchCurrentInformation(query: string, now = new Date()
         fallback: webResult.failure,
         searchProvider: webResult.sources.length > 0 ? webResult.searchProvider : "Wikipedia",
       };
+    }
+    if (wikiSearchFailed && sources.length === 0 && combined.length === 0 && webResult.sources.length === 0) {
+      // No evidence from either stage (the retry counts: pages it
+      // returned, even irrelevant ones, mean the stage answered):
+      // the encyclopedia stage's own failure is the honest primary
+      // failure (fail closed, the shape the long-standing tests
+      // pin).
+      return { ok: false, sources: [], failure: { stage: "encyclopedia-search", code: classifyFailure(wikiSearchError) }, fallback: webResult.failure, searchProvider: "Wikipedia" };
     }
     return {
       ok: false,

@@ -124,3 +124,66 @@ describe("Wikipedia rung subject retry", () => {
     expect(result.failure?.stage).toBe("encyclopedia-search");
   });
 });
+
+describe("Wikipedia rung degradation when the first search throws (DR-P83 §100 re-diagnosis)", () => {
+  beforeEach(() => {
+    secureFetch.mockReset();
+  });
+
+  function mockLadderWithFailure(failQueries: Set<string>, wikiPagesByQuery: Map<string, unknown[]>) {
+    const wikiSearchQueries: string[] = [];
+    secureFetch.mockImplementation(async (url: string) => {
+      const target = String(url);
+      const parsedTarget = new URL(target);
+      const hostIs = (domain: string) =>
+        parsedTarget.hostname === domain || parsedTarget.hostname.endsWith(`.${domain}`);
+      if (hostIs("duckduckgo.com")) throw new Error("Fetch error: HTTP status 403");
+      if (hostIs("bing.com") && parsedTarget.pathname.startsWith("/search")) {
+        return "<?xml version='1.0'?><rss><channel><title>results</title></channel></rss>";
+      }
+      if (parsedTarget.pathname.endsWith("/w/rest.php/v1/search/page")) {
+        const q = new URL(target).searchParams.get("q") ?? "";
+        wikiSearchQueries.push(q);
+        if (failQueries.has(q)) throw new Error("Fetch error: HTTP status 429");
+        const pages = wikiPagesByQuery.get(q);
+        if (!pages) throw new Error(`unexpected wiki query: ${q}`);
+        return JSON.stringify({ pages });
+      }
+      if (target.includes("/w/rest.php/v1/page/")) {
+        const key = decodeURIComponent(target.split("/page/")[1]?.replace(/\/bare$/, "") ?? "x");
+        return JSON.stringify({
+          latest: { timestamp: "2026-11-01T00:00:00Z" },
+          html_url: `https://ja.wikipedia.org/wiki/${encodeURIComponent(key)}`,
+        });
+      }
+      throw new Error("article fetch unavailable");
+    });
+    return wikiSearchQueries;
+  }
+
+  it("recovers through the subject retry when the first search is rate-limited", async () => {
+    const queries = mockLadderWithFailure(
+      new Set(["夏目漱石の経歴を教えてください"]),
+      new Map([["夏目漱石", SUBJECT_QUERY_PAGES]]),
+    );
+
+    const result = await researchCurrentInformation("夏目漱石の経歴を教えてください");
+    expect(result.ok).toBe(true);
+    expect(result.searchProvider).toBe("Wikipedia");
+    expect(result.sources.map((source) => source.title)).toContain("夏目漱石");
+    expect(queries).toEqual(["夏目漱石の経歴を教えてください", "夏目漱石"]);
+    expect(JSON.stringify(result)).not.toContain("429");
+  });
+
+  it("reports IRRELEVANT_RESULTS when the retry answers with nothing relevant after a rate-limited first search", async () => {
+    mockLadderWithFailure(
+      new Set(["架空太郎の経歴を教えてください"]),
+      new Map([["架空太郎", SENTENCE_QUERY_PAGES]]),
+    );
+
+    const result = await researchCurrentInformation("架空太郎の経歴を教えてください");
+    expect(result.ok).toBe(false);
+    expect(result.sources).toEqual([]);
+    expect(result.failure).toEqual({ stage: "encyclopedia-search", code: "IRRELEVANT_RESULTS" });
+  });
+});
