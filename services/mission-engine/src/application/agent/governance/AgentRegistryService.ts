@@ -92,7 +92,15 @@ export class AgentRegistryService {
     permissions?: Partial<AgentPermissions>,
     priority: number = 5
   ): AgentGovernanceRecord {
-    const id = `AGT-${Math.random().toString(36).substring(2, 11).toUpperCase()}`;
+    // Math.random().toString(36) can yield fewer than 9 fractional digits
+    // (about 0.02% of draws), so keep appending until the suffix reaches
+    // 9 characters before slicing; a single substring(2, 11) is not enough
+    // to guarantee the AGT- + 9 character format.
+    let suffix = "";
+    while (suffix.length < 9) {
+      suffix += Math.random().toString(36).substring(2);
+    }
+    const id = `AGT-${suffix.substring(0, 9).toUpperCase()}`;
     return this.registerWithId(id, role, capabilities, permissions || {}, AgentLifecycleState.Registered, priority);
   }
 
