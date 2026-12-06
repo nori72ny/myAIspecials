@@ -93,7 +93,8 @@ import { logRecoveryValueVoteShadow, resolveRecoveryValueVoteMode } from "../res
 import { verifyOriginAnswerClaimsAgainstFacts } from "../research/originFactClaimVerification.js";
 import { verifyOriginAnswerNames } from "../research/originFactNameVerification.js";
 import { arbitrateOriginLedgerForAnswer } from "../research/originFactLedgerArbitration.js";
-import type { OriginSearchQuestionType } from "../search/originSearchClassifier.js";
+import { classifyOriginSearchQuestion, type OriginSearchQuestionType } from "../search/originSearchClassifier.js";
+import { buildComparisonRows, renderComparisonTableAnswer } from "../research/originComparisonTable.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
@@ -131,6 +132,14 @@ export type OriginResearchSynthesisExecutor = (request: OriginProviderExecutionR
  */
 export const ORIGIN_RESEARCH_DEADLINE_MS = 35_000;
 export const ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS = 8_000;
+/**
+ * Comparison questions run the per-company main route (register
+ * §100 follow-up): one aggregate search plus one search per
+ * discovered company in parallel. Their retrieval budget widens
+ * to ~14s — comparison intent only; every other question type
+ * keeps the 8s budget and the 35s total is unchanged.
+ */
+export const ORIGIN_RESEARCH_COMPARISON_RETRIEVAL_BUDGET_MS = 14_000;
 export const ORIGIN_RESEARCH_SYNTHESIS_BUDGET_MS = 12_000;
 /**
  * Fallback total window for one synthesis dispatch once Groq has
@@ -292,7 +301,37 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
   // N-2b (N2_N5_IMPLEMENTATION_DESIGN_2026-11-17 §1.4): the quote is
   // the source's evidence-card claim sentences, selected against this
   // query, so the query is threaded through here.
-  const content = buildGroundedResearchPartialAnswer(sources, isEnglish ? "en" : "ja", query);
+  // Comparison main route (register §100 follow-up, adopted
+  // design §4): when the grounding ran the per-company route, the
+  // deterministic comparison table is the standing content. It is
+  // built from the same adopted evidence BEFORE any synthesis
+  // runs — every cell a verbatim cited substring, so it passes
+  // the citation gate by construction — and it replaces the
+  // sources-only partial answer for this shape. An adopted
+  // synthesis downstream still supersedes it.
+  const comparisonTableSources = sources.slice(0, 8).map((source, index) => ({
+    id: `S${index + 1}`,
+    title: source.title,
+    url: source.url,
+    excerpt: source.excerpt,
+  }));
+  const comparisonContent = result.comparison
+    ? renderComparisonTableAnswer(
+      buildComparisonRows(
+        result.comparison.entities.map((entity) => ({
+          name: entity.name,
+          key: entity.key,
+          dedicatedSourceIds: (result.comparison?.entitySourceUrls[entity.key] ?? [])
+            .map((url) => comparisonTableSources.find((source) => source.url === url)?.id)
+            .filter((id): id is string => typeof id === "string"),
+        })),
+        comparisonTableSources,
+      ),
+      comparisonTableSources,
+      isEnglish ? "en" : "ja",
+    )
+    : "";
+  const content = comparisonContent || buildGroundedResearchPartialAnswer(sources, isEnglish ? "en" : "ja", query);
   const reason = isEnglish
     ? `Grounded Research retrieved ${grounded.sourceCount} public sources without a paid fallback.`
     : `Grounded Researchで公開情報を${grounded.sourceCount}件取得し、有料fallbackを使わず整理しました。`;
@@ -312,11 +351,17 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
         claimSupport: "not-run" as const,
       },
     })),
-    limitations: [
-      isEnglish
-        ? "Only the confirmed scope taken from source titles and the source list are shown; source article text is not reproduced. This is not an independent determination of factual truth or publisher authority."
-        : "出典のタイトルから確認できる範囲と出典の一覧のみを表示し、出典記事の本文は転載していません。事実の最終確定や媒体の権威性を独立判定したものではありません。",
-    ],
+    limitations: comparisonContent
+      ? [
+        isEnglish
+          ? "Fees and features are verbatim excerpts from the retrieved sources; a fee no source states is shown as not stated and is never estimated. This is not an independent determination of factual truth or publisher authority."
+          : "料金・特徴は取得した出典の記述をそのまま抜き出したものです。出典に記載のない料金は推測せず、その旨を表示しています。事実の最終確定や媒体の権威性を独立判定したものではありません。",
+      ]
+      : [
+        isEnglish
+          ? "Only the confirmed scope taken from source titles and the source list are shown; source article text is not reproduced. This is not an independent determination of factual truth or publisher authority."
+          : "出典のタイトルから確認できる範囲と出典の一覧のみを表示し、出典記事の本文は転載していません。事実の最終確定や媒体の権威性を独立判定したものではありません。",
+      ],
     nextActions: grounded.conflicts.length > 0
       ? [isEnglish ? "Review the conflicting values against primary sources before making an important decision." : "重要な判断前に、不一致がある値を一次情報で再確認してください。"]
       : [],
@@ -1207,9 +1252,16 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       emitResearchPhase("searching");
       startResearchPhaseKeepalive();
       let researchResult: OriginResearchResult;
+      // Comparison intent widens the retrieval slice to ~14s
+      // (register §100 follow-up): the per-company main route
+      // issues its searches in parallel inside it, and the 35s
+      // total still bounds the stage. Other types keep 8s.
+      const retrievalBudgetMs = classifyOriginSearchQuestion(researchQuery).type === "comparison"
+        ? ORIGIN_RESEARCH_COMPARISON_RETRIEVAL_BUDGET_MS
+        : ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS;
       const retrievalOutcome = await raceOriginResearchRetrieval(
         research(researchQuery),
-        Math.min(ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS, researchRemainingMs()),
+        Math.min(retrievalBudgetMs, researchRemainingMs()),
       );
       if (retrievalOutcome.kind === "timeout") {
         researchDeadlineExceeded = true;
@@ -2589,7 +2641,13 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // template over ALL kept sources — not the partial answer's
       // top-three slice, whose cap is what starved round 5's F-03 of
       // its current value (PR-2 correction).
-      if (recoveryTemplateMode !== "off" && grounded.sourceCount > 0) {
+      // Comparison main route precedence (register §100
+      // follow-up): when the per-company route ran, the standing
+      // content is already the deterministic comparison table —
+      // the recovery layers below exist to rescue shapes that
+      // would otherwise land on the sources-only partial answer,
+      // and this shape no longer does.
+      if (recoveryTemplateMode !== "off" && grounded.sourceCount > 0 && !researchResult.comparison) {
         tryRecoveryTemplateAtSite("t3", grounded.sources);
       }
       // P3-1 (WEEKLY_INSPECTION_P3_DESIGN_2026-11-23 §3.2): the
@@ -2657,7 +2715,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
       let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
-      if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0) {
+      if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0 && !researchResult.comparison) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,
           sources: grounded.sources,

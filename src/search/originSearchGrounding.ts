@@ -32,6 +32,11 @@ import {
   type OriginSearchQuestionType,
   type OriginTimeAttribute,
 } from "./originSearchClassifier.js";
+import {
+  discoverComparisonEntities,
+  extractComparisonGenre,
+  type DiscoveredComparisonEntity,
+} from "./originComparisonDiscovery.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
 import {
   defaultOriginSearchCache,
@@ -448,6 +453,21 @@ export interface OriginSearchCoverageEntityObservation {
  * plus, on the comparison path, the per-entity detail above and the
  * unnamed-enumeration assessment below.
  */
+/**
+ * The comparison main route's outcome (register §100 follow-up,
+ * external design adopted 2026-12-07): the entities the table is
+ * built for, and the source URLs the per-company route dedicated
+ * to each entity. Carried on the grounded outcome so the chat
+ * layer can build the deterministic comparison table from the
+ * same evidence the grounding adopted.
+ */
+export interface OriginComparisonOutcome {
+  requestedCount: number;
+  entities: { name: string; key: string }[];
+  /** Entity key → URLs of its dedicated per-company sources. */
+  entitySourceUrls: Record<string, string[]>;
+}
+
 export interface OriginSearchCoverageRetryObservation {
   /** Entities the question enumerated. */
   entityCount: number;
@@ -729,6 +749,8 @@ export type OriginSearchGroundingOutcome =
       queriesIssued?: readonly OriginSearchIssuedQuery[];
       /** The pipeline's stage record (see OriginSearchStageObservation). */
       stageObservation?: OriginSearchStageObservation;
+      /** Comparison main route data, when it ran (register §100). */
+      comparison?: OriginComparisonOutcome;
     }
   | {
       kind: "unavailable";
@@ -2106,6 +2128,38 @@ export function discoveredEntityCoverage(
 }
 
 /**
+ * Classification of one entity's per-company search results
+ * (register §100 follow-up, adopted design §2): a result that names
+ * the entity is a "single" (its own page / explainer) when the
+ * title marks it as such （公式／サービス概要／とは）, a non-list hit
+ * next, and a hit inside a roundup list last. The dedicated set is
+ * the best two in that priority order; the singles are the extract
+ * step's first targets.
+ */
+export function classifyComparisonResults(
+  sources: readonly OriginSearchSource[],
+  entity: DiscoveredComparisonEntity,
+): { dedicated: OriginSearchSource[]; singles: OriginSearchSource[] } {
+  const isListTitle = (title: string) => /比較|ランキング|おすすめ|\d+選|まとめ|一覧/.test(title);
+  const singles: OriginSearchSource[] = [];
+  const hits: OriginSearchSource[] = [];
+  const listHits: OriginSearchSource[] = [];
+  for (const source of sources) {
+    const title = (source.title ?? "").normalize("NFKC");
+    const text = `${title} ${(source.excerpt ?? "").normalize("NFKC")}`;
+    const namesEntity = text.includes(entity.name) || text.replace(/[・\s　]/g, "").includes(entity.key);
+    if (!namesEntity) continue;
+    if (isListTitle(title)) listHits.push(source);
+    else if (/公式|サービス概要|とは/.test(title)) singles.push(source);
+    else hits.push(source);
+  }
+  return {
+    dedicated: [...singles, ...hits, ...listHits].slice(0, 2),
+    singles: singles.slice(0, 1),
+  };
+}
+
+/**
  * Per-entity coverage detail over the final adopted selection
  * (register §100): for each entity, how many adopted sources carry
  * it and whether a carrying source also states a requested
@@ -3153,29 +3207,222 @@ export async function executeOriginSearchGrounding(
   // entity; a denied Tavily check narrows the retry to the keyless
   // route instead of blocking it.
   let coverageRetry: OriginSearchCoverageRetryObservation | undefined;
+  // Comparison main route state (register §100 follow-up): filled
+  // by the route inside the block below, read by the extract step
+  // and the outcome assembly after it.
+  let comparisonOutcome: OriginComparisonOutcome | undefined;
+  let comparisonDedicatedSingleUrls: string[] = [];
+  let comparisonRouteHandled = false;
   {
     let entities = coverageEntities;
     const attributes = coverageAttributes;
     let assessed = coverageAssessed;
-    // Unnamed-enumeration coverage (register §100, DR-P17 extension):
-    // a 「主要3社」 comparison names no members, so the named path
-    // above cannot arm. When the question carries the unnamed shape
-    // and requests a data attribute, the members are DISCOVERED in
-    // the adopted pool (comparison articles enumerate the providers
-    // they compare) and the same per-entity retry below carries
-    // each discovered member's own evidence in. Discovery that finds
-    // fewer than two names arms nothing — no name is ever invented.
+    // Unnamed-enumeration comparisons (register §100, DR-P17
+    // extension; main-route redesign adopted 2026-12-07): a
+    // 「主要3社」 comparison names no members, so the named path
+    // above cannot arm. The members are DISCOVERED in the adopted
+    // pool by the tiered discovery (originComparisonDiscovery —
+    // document structure, name-likeness, corpus agreement), then
+    // each admitted member gets its OWN search as the main route
+    // (per-company queries, classified results, dedicated sources
+    // pinned into the pool), and the outcome carries the entity /
+    // evidence assignment the deterministic comparison table is
+    // built from. Discovery that finds fewer than two admissible
+    // names arms nothing — no name is ever invented.
     let discoveredEntities = false;
     let unnamedObservation: { requestedCount: number; discoveredCount: number } | undefined;
-    if (!assessed && questionType === "comparison" && attributes.length >= 1) {
+    // A difference-only phrasing (「大手3社の違い」) names no
+    // attribute term, but it asks for the same fee/feature
+    // differences; it arms the unnamed route too — provided the
+    // question does not itself enumerate named members (those keep
+    // the named path above).
+    const differenceCue = /(違い|差)/.test(message);
+    if (
+      !assessed && questionType === "comparison"
+      && (attributes.length >= 1 || (differenceCue && coverageEntities.length === 0))
+    ) {
       const unnamed = extractOriginUnnamedEnumeration(message);
       if (unnamed) {
-        const discovered = discoverEnumeratedEntitiesFromSources(selected, message);
+        const genre = extractComparisonGenre(message);
+        const absorbRouteDrops = (result: RouteResult) => {
+          droppedByScreenCount += result.screenedOutCount ?? 0;
+          if (result.screenedOutDomainCounts) {
+            for (const [domain, count] of Object.entries(result.screenedOutDomainCounts)) {
+              screenDropDomainCounts[domain] = (screenDropDomainCounts[domain] ?? 0) + count;
+            }
+          }
+          if (result.screenedOutTierCounts) {
+            for (const tier of Object.keys(result.screenedOutTierCounts) as OriginSourceAuthorityTier[]) {
+              screenDropTierCounts[tier] += result.screenedOutTierCounts[tier];
+            }
+          }
+        };
+        const reselect = () => {
+          selection = selectOriginSearchSourcesWithObservation(
+            kept,
+            MAX_SELECTED_SOURCES,
+            {
+              editionDateFallback: officialRoutingEnabled,
+              statedDateRecency: officialRoutingEnabled,
+              sourceRoleRanking: officialRoutingEnabled,
+              retrievedAtMs: startedAtMs,
+              officialSubRanking: officialRoutingEnabled,
+              expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
+              perArticleWikipedia: perArticleSelection,
+              releasePageUrls: releasePageUrlSet,
+            },
+          );
+          selected = selection.selected;
+        };
+        // Freshness-gate a batch of new candidates and merge the
+        // survivors into the pool; returns the newly kept sources.
+        const mergeFreshCandidates = (fresh: OriginSearchSource[]): OriginSearchSource[] => {
+          if (fresh.length === 0) return [];
+          candidates = [...candidates, ...fresh];
+          const gate = evaluateOriginSourceFreshness(fresh, requirement, questionType, startedAtMs, gateOptions);
+          stats = mergeFreshnessStats(stats, gate.stats);
+          dropTallies = mergeFreshnessDropTallies(dropTallies, gate.dropTallies);
+          freshnessDecisions = [...freshnessDecisions, ...gate.decisions];
+          const keptUrls = new Set(kept.map((source) => source.url.split("#")[0]));
+          const newKept = gate.kept.filter((source) => !keptUrls.has(source.url.split("#")[0]));
+          if (newKept.length > 0) kept = [...kept, ...newKept];
+          return newKept;
+        };
+        let discovered = discoverComparisonEntities(selected, message);
+        // Discovery-insufficient (adopted design R5): fewer than
+        // three admissible names → ONE extra discovery search over
+        // the genre, then re-discover over the enlarged pool.
+        if (
+          discovered.length < 3 && genre && tavilyEnabled && remainingMs() >= 1_000
+          && providerAccess("tavily", deps, 1).enabled
+        ) {
+          const discoveryQuery = `${genre} 大手 シェア 会員数 比較`;
+          const discoveryRun = await runTavilyRoute(deps, discoveryQuery, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs());
+          queriesIssued.push({ provider: "tavily", kind: "coverage-retry", query: discoveryQuery });
+          if (discoveryRun.errorStatus === 429) tavilyRateLimitCount += 1;
+          absorbRouteDrops(discoveryRun);
+          if (discoveryRun.sources.length > 0) {
+            if (!providersUsed.includes("tavily")) providersUsed.push("tavily");
+            if (mergeFreshCandidates(discoveryRun.sources).length > 0) {
+              reselect();
+              discovered = discoverComparisonEntities(selected, message);
+            }
+          }
+        }
         unnamedObservation = { requestedCount: unnamed.count, discoveredCount: discovered.length };
-        if (discovered.length >= 2) {
-          entities = discovered;
-          assessed = true;
-          discoveredEntities = true;
+        if (
+          discovered.length >= 2 && tavilyEnabled && remainingMs() >= 1_000
+          && providerAccess("tavily", deps, discovered.length).enabled
+        ) {
+          comparisonRouteHandled = true;
+          // Per-company main route (adopted design §2): q1 for
+          // every admitted entity IN PARALLEL (the old serial retry
+          // loop is what let junk-entity queries burn the chat
+          // budget); q2 only for entities whose dedicated sources
+          // carry neither a fee nor a feature cue.
+          const entityPicks = new Map<string, { entity: DiscoveredComparisonEntity; dedicated: OriginSearchSource[]; singles: OriginSearchSource[] }>();
+          const companyCandidates: OriginSearchSource[] = [];
+          const runEntitySearch = async (entity: DiscoveredComparisonEntity, query: string): Promise<OriginSearchSource[]> => {
+            const run = await runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs());
+            queriesIssued.push({ provider: "tavily", kind: "coverage-retry", query });
+            if (run.errorStatus === 429) tavilyRateLimitCount += 1;
+            absorbRouteDrops(run);
+            if (run.sources.length > 0 && !providersUsed.includes("tavily")) providersUsed.push("tavily");
+            return run.sources;
+          };
+          const q1Results = await Promise.all(
+            discovered.map((entity) => runEntitySearch(entity, `"${entity.name}" ${genre} 料金 月額 初期費用`)),
+          );
+          discovered.forEach((entity, index) => {
+            const results = q1Results[index] ?? [];
+            companyCandidates.push(...results);
+            entityPicks.set(entity.key, { entity, ...classifyComparisonResults(results, entity) });
+          });
+          const needsQ2 = discovered.filter((entity) => {
+            const pick = entityPicks.get(entity.key);
+            const text = (pick?.dedicated ?? []).map((source) => `${source.title} ${source.excerpt}`).join(" ");
+            return !/(円|無料|見積|問い合わせ|特徴|強み|メリット|優待|割引|特典|メニュー)/.test(text);
+          });
+          if (needsQ2.length > 0 && remainingMs() >= 1_000) {
+            const q2Results = await Promise.all(
+              needsQ2.map((entity) => runEntitySearch(entity, `"${entity.name}" ${genre} 特徴 サービス内容`)),
+            );
+            needsQ2.forEach((entity, index) => {
+              const results = q2Results[index] ?? [];
+              companyCandidates.push(...results);
+              const pick = entityPicks.get(entity.key);
+              if (!pick) return;
+              const classified = classifyComparisonResults(results, entity);
+              const seen = new Set(pick.dedicated.map((source) => source.url));
+              pick.dedicated = [...pick.dedicated, ...classified.dedicated.filter((source) => !seen.has(source.url))].slice(0, 2);
+              pick.singles = [...pick.singles, ...classified.singles];
+            });
+          }
+          const newKept = mergeFreshCandidates(companyCandidates);
+          if (newKept.length > 0) reselect();
+          // Pin the dedicated sources into the adopted pool (cap
+          // 8): the deterministic table is built from them, so the
+          // generic selection must not crowd them out with
+          // aggregate roundups.
+          const dedicatedUrlSet = new Set<string>();
+          for (const pick of entityPicks.values()) {
+            for (const source of pick.dedicated) dedicatedUrlSet.add(source.url.split("#")[0]);
+          }
+          const pinned = kept.filter((source) => dedicatedUrlSet.has(source.url.split("#")[0]));
+          if (pinned.length > 0) {
+            const rest = selected.filter((source) => !dedicatedUrlSet.has(source.url.split("#")[0]));
+            selected = [...pinned, ...rest].slice(0, 8);
+          }
+          const selectedUrlSet = new Set(selected.map((source) => source.url.split("#")[0]));
+          comparisonDedicatedSingleUrls = [...entityPicks.values()].flatMap((pick) => pick.singles.map((source) => source.url));
+          // Evidence + backfill (adopted design R5): an entity has
+          // evidence when an adopted source is dedicated to it, or
+          // the pool carries an attribute-bearing, value-backed
+          // sentence for it. The requested count is filled from
+          // evidence-bearing entities first (score order), then
+          // from the remaining admitted entities — a company whose
+          // fee the sources do not state still gets its honest row.
+          const coverage = discoveredEntityCoverage(selected, discovered.map((entity) => entity.name), attributes);
+          const withEvidence = new Set<string>();
+          for (const pick of entityPicks.values()) {
+            if (pick.dedicated.some((source) => selectedUrlSet.has(source.url.split("#")[0]))) {
+              withEvidence.add(pick.entity.name);
+            }
+          }
+          for (const record of coverage.records) {
+            if (record.attributeHit || record.adoptedCount > 0) withEvidence.add(record.entity);
+          }
+          const chosen: DiscoveredComparisonEntity[] = [];
+          for (const entity of discovered) {
+            if (chosen.length >= unnamed.count) break;
+            if (withEvidence.has(entity.name)) chosen.push(entity);
+          }
+          for (const entity of discovered) {
+            if (chosen.length >= unnamed.count) break;
+            if (!chosen.includes(entity)) chosen.push(entity);
+          }
+          const entitySourceUrls: Record<string, string[]> = {};
+          for (const entity of chosen) {
+            const pick = entityPicks.get(entity.key);
+            entitySourceUrls[entity.key] = (pick?.dedicated ?? [])
+              .filter((source) => selectedUrlSet.has(source.url.split("#")[0]))
+              .map((source) => source.url);
+          }
+          comparisonOutcome = {
+            requestedCount: unnamed.count,
+            entities: chosen.map((entity) => ({ name: entity.name, key: entity.key })),
+            entitySourceUrls,
+          };
+          coverageRetry = {
+            entityCount: discovered.length,
+            uncoveredCount: discovered.filter((entity) => !withEvidence.has(entity.name)).length,
+            fired: true,
+            candidateCount: companyCandidates.length,
+            keptCount: newKept.length,
+            adoptedCount: pinned.filter((source) => selectedUrlSet.has(source.url.split("#")[0])).length,
+            unnamed: unnamedObservation,
+            entities: coverage.records,
+          };
         }
       }
     }
@@ -3306,7 +3553,7 @@ export async function executeOriginSearchGrounding(
             : coverageEntityObservations(selected, entities, attributes, false),
         };
       }
-    } else if (unnamedObservation) {
+    } else if (unnamedObservation && !comparisonRouteHandled) {
       coverageRetry = {
         entityCount: 0,
         uncoveredCount: 0,
@@ -3356,8 +3603,16 @@ export async function executeOriginSearchGrounding(
     const extractAccess = providerAccess("tavily", deps, 1);
     if (extractAccess.enabled) {
       try {
-        const targets = selectOriginSearchExtractTargets(selected, statisticalOfficialExtract)
+        let targets = selectOriginSearchExtractTargets(selected, statisticalOfficialExtract)
           .map((source) => source.url);
+        // Comparison main route: the per-company "single" pages
+        // carry the fee/feature sentences the table is built
+        // from, so they are extracted FIRST (cap 4 targets).
+        if (questionType === "comparison" && comparisonDedicatedSingleUrls.length > 0) {
+          const selectedUrls = new Set(selected.map((source) => source.url));
+          const dedicatedTargets = comparisonDedicatedSingleUrls.filter((url) => selectedUrls.has(url));
+          targets = [...new Set([...dedicatedTargets, ...targets])].slice(0, 4);
+        }
         const extract = await extractTavilyPages(targets, {
           fetchImpl: deps.fetchImpl,
           timeoutMs: Math.max(1, remainingMs()),
@@ -3451,6 +3706,7 @@ export async function executeOriginSearchGrounding(
       selected: selected.length,
       ...candidateStageFields,
     },
+    ...(comparisonOutcome ? { comparison: comparisonOutcome } : {}),
   };
 }
 
@@ -3755,6 +4011,7 @@ export function originSearchGroundingToResearchResult(
         .map((source) => source.domain),
       outcome.stageObservation,
     ),
+    ...(outcome.comparison ? { comparison: outcome.comparison } : {}),
   };
 }
 

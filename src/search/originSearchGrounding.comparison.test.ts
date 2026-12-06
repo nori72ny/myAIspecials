@@ -18,6 +18,16 @@ import type { OriginSearchFetch } from "./originSearchProviders";
 // grounded (Tavily) pipeline, and the unnamed-enumeration coverage
 // discovers the member names in the adopted comparison articles and
 // runs the same per-entity retry for each discovered company.
+//
+// Follow-up (2026-12-07, external design adopted by the
+// coordinator): discovery is now the tiered document-structure
+// discovery and the per-entity retry became the per-company MAIN
+// route (q1 = "name" genre 料金 月額 初期費用， parallel, with
+// classified dedicated sources). These tests were updated to the
+// new design with their intent preserved: the companies in the
+// article are discovered, each company's own evidence is carried
+// into the adopted pool, and when discovery finds too few names no
+// per-company search fires (at most the one discovery search).
 const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
   entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
@@ -145,9 +155,9 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
       .filter((issued) => issued.kind === "coverage-retry" && issued.provider === "tavily")
       .map((issued) => issued.query);
     expect(retryQueries).toEqual(expect.arrayContaining([
-      "ベネフィット・ワン 料金 特徴",
-      "リロクラブ 料金 特徴",
-      "えらべる倶楽部 料金 特徴",
+      "\"ベネフィット・ワン\" 福利厚生サービス 料金 月額 初期費用",
+      "\"リロクラブ\" 福利厚生サービス 料金 月額 初期費用",
+      "\"えらべる倶楽部\" 福利厚生サービス 料金 月額 初期費用",
     ]));
     const entities = coverage?.entities ?? [];
     expect(entities.map((record) => record.entity)).toEqual(
@@ -156,6 +166,16 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
     for (const record of entities) {
       expect(record.adoptedCount).toBeGreaterThanOrEqual(1);
       expect(record.attributeHit).toBe(true);
+    }
+    // The comparison outcome carries the table's entities, each
+    // with its dedicated per-company source URL.
+    const comparison = outcome.comparison;
+    expect(comparison?.requestedCount).toBe(3);
+    expect(comparison?.entities.map((entity) => entity.name)).toEqual(
+      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "えらべる倶楽部"]),
+    );
+    for (const entity of comparison?.entities ?? []) {
+      expect(comparison?.entitySourceUrls[entity.key]?.length).toBeGreaterThanOrEqual(1);
     }
   });
 
@@ -176,6 +196,9 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
     expect(coverage?.fired).toBe(false);
     expect(coverage?.entities).toEqual([]);
     const retryQueries = (outcome.queriesIssued ?? []).filter((issued) => issued.kind === "coverage-retry");
-    expect(retryQueries).toEqual([]);
+    // New design: exactly ONE discovery search may fire when
+    // discovery is insufficient; per-company searches must not.
+    expect(retryQueries.map((issued) => issued.query)).toEqual(["福利厚生サービス 大手 シェア 会員数 比較"]);
+    expect(outcome.comparison).toBeUndefined();
   });
 });
