@@ -61,6 +61,22 @@ type JobResponse = {
   resultDetailsState?: ResultDetailsState;
 };
 
+/** The non-streaming /api/chat reply shape the keyless draft reads:
+ * `content` carries the answer text (the answer envelope's `answer`
+ * is the fallback). Only the text is used — no credential is ever
+ * attached to this call. */
+type ChatDraftResponse = {
+  content?: unknown;
+  answer?: { answer?: unknown };
+};
+
+function chatDraftText(data: ChatDraftResponse | null): string {
+  if (!data) return '';
+  if (typeof data.content === 'string') return data.content;
+  if (data.answer && typeof data.answer.answer === 'string') return data.answer.answer;
+  return '';
+}
+
 type CapabilityResponse = {
   ok?: boolean;
   ready?: boolean;
@@ -119,6 +135,7 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   CODING_UI_CREATE_UNAVAILABLE: '通信が途切れたため、受け付けられたか確認できませんでした。二重送信を避けるため、自動ではもう一度送っていません。',
   CODING_UI_STATUS_UNAVAILABLE: '最新の状態を取得できませんでした。表示しているのは、最後に取得できた内容です。',
   CODING_UI_CANCEL_UNAVAILABLE: '取り消せたか確認できませんでした。止まっていない場合があります。',
+  CODING_DRAFT_UNAVAILABLE: '下書きを作れませんでした。時間をおいて、もう一度お試しください。',
 };
 
 function ErrorNotice({ code }: { code: string }) {
@@ -183,6 +200,16 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
   const [resultState, setResultState] = useState<ResultDetailsState>('pending');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Keyless draft (code separation, 2026-12-07): the draft is written
+  // through the same keyless chat generation route the chat screen
+  // uses. It is never executed, and the caption below the result says
+  // so explicitly. The draft never carries the session credential —
+  // the fetch below sets no Authorization header by construction —
+  // and it never clears the goal, so the same text can then be sent
+  // as an execution job.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [checkingCapability, setCheckingCapability] = useState(true);
   const credentialRef = useRef('');
   const mountedRef = useRef(true);
@@ -308,6 +335,25 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
     return epoch;
   }, []);
 
+  const createDraft = useCallback(async () => {
+    const trimmedGoal = goal.trim();
+    if (!trimmedGoal || draftBusy || busy || (job && ACTIVE.has(job.status))) return;
+    setDraftBusy(true);
+    setDraftError(null);
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: trimmedGoal }] }),
+      });
+      const data = await response.json().catch(() => null) as ChatDraftResponse | null;
+      const text = chatDraftText(data);
+      if (!response.ok || !text.trim()) { setDraftError('CODING_DRAFT_UNAVAILABLE'); return; }
+      setDraft(text);
+    } catch { setDraftError('CODING_DRAFT_UNAVAILABLE'); }
+    finally { setDraftBusy(false); }
+  }, [goal, draftBusy, busy, job]);
+
   const startJob = useCallback(async () => {
     const trimmedGoal = goal.trim();
     if (!trimmedGoal || busy || capability?.ready !== true) return;
@@ -360,7 +406,7 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
       <header className="flex items-start justify-between gap-3 px-1">
         <div>
           <h1 className="text-xl font-black">コードを作る・直す</h1>
-          <p className="mt-1 text-sm leading-6 text-origin-muted">作りたいものや直したいことを書いてください。内容を確認し、作成・修正と動作確認まで進めます。プログラム自体を作る・直す作業に向いています。</p>
+          <p className="mt-1 text-sm leading-6 text-origin-muted">作りたいものや直したいことを書いてください。下書きは実行キーなしで作れます。実際に作る・直す（実リポジトリへの変更と動作確認）には実行キーが必要です。</p>
         </div>
         
       </header>
@@ -378,6 +424,43 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
         <p className="mt-1 text-[13px] leading-5 text-origin-muted">新しいものを作る場合も、今あるコードを直す場合も、ここに書いてください。</p>
         <div className="mt-1 text-right text-[13px] text-origin-muted">{goal.length}/4000</div>
 
+        {/* Draft (code separation, 2026-12-07): keyless code writing.
+            The draft is produced through the chat generation route and
+            is never executed — the caption under the result says so.
+            It does not depend on the coding worker's readiness, and it
+            never touches the session credential. */}
+        <div className="mt-3 border-t border-origin-border pt-3">
+          <h2 className="text-sm font-black">コードを書く（下書き）</h2>
+          <p className="mt-1 text-[13px] leading-5 text-origin-muted">実行キーは不要です。コードの下書きを作って表示します。実行はしません。</p>
+          <button
+            type="button"
+            onClick={() => void createDraft()}
+            disabled={draftBusy || busy || (job && ACTIVE.has(job.status)) || !goal.trim()}
+            title={!goal.trim() ? '作りたいもの・直したいことを入力してください' : undefined}
+            className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-4 text-sm font-bold disabled:cursor-not-allowed"
+          >
+            {draftBusy ? '下書きを作っています…' : '下書きを作る'}
+          </button>
+          {draftError && <ErrorNotice code={draftError} />}
+          {draft && <section aria-label="下書き" className="mt-3 rounded-xl border border-origin-border bg-origin-surface p-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black">下書き</h3>
+              <button type="button" onClick={() => setDraft(null)} className="inline-flex min-h-11 items-center px-3 text-[13px] font-semibold text-origin-muted">下書きを消す</button>
+            </div>
+            <p className="mt-1 text-[13px] font-semibold leading-5">下書きです。実行して確認していません。</p>
+            <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-origin-surface-muted p-3 text-[13px] leading-6">{draft}</pre>
+          </section>}
+        </div>
+
+        {/* Execution: the job that changes the real repository and
+            runs verification. This is the part the execution key
+            guards, and the wording below says so — the key is for
+            execution, never for writing the draft above. */}
+        <div className="mt-3 border-t border-origin-border pt-3">
+          <h2 className="text-sm font-black">実際に作る・直す</h2>
+          <p className="mt-1 text-[13px] leading-5 text-origin-muted">実リポジトリへの変更と動作確認を伴うため、実行キーが必要です。</p>
+        </div>
+
         <button
           type="button"
           onClick={() => { if (promptForCredential) { onOpenSettings?.('coding'); return; } void startJob(); }}
@@ -390,7 +473,7 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
         </button>
 
         <div id="coding-run-status" role="status" className="mt-3 text-[13px]">
-          <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? '利用できるか確認しています…' : !ready ? '今は利用できません' : hasCredential ? '利用できます' : '始めるには、先に設定で実行キーを入力してください'}</span>
+          <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? '利用できるか確認しています…' : !ready ? '今は利用できません' : hasCredential ? '利用できます' : '実行するには、設定で実行キーを入れてください'}</span>
         </div>
         {/* External evaluation fix (2026-11-25): the disabled start
             button no longer fades to opacity 0.5 — the class-level
@@ -410,7 +493,6 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
         {ready && !hasCredential && (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] leading-5">
             <span className="text-origin-muted">実行キーは、設定の「コード実行」で入力します。</span>
-            <span className="text-origin-muted">コードの相談や短いコードは、チャットでもそのまま頼めます。</span>
             <button type="button" onClick={() => onOpenSettings?.('coding')} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">設定を開く</button>
           </div>
         )}
