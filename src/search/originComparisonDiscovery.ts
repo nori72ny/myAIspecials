@@ -37,6 +37,15 @@ export interface DiscoveredComparisonEntity {
 /** A fee term appears within 80 chars of the key somewhere. */
   priceNear: boolean;
   score: number;
+/**
+ * Service / brand name aliases of the same company, when a
+ * company registry entry fixed this entity (register §100,
+ * second design 2026-12-07). The corpus speaks in these names;
+ * classification, coverage and binding resolve through them.
+ */
+  aliases?: readonly string[];
+/** Official domains of the company, when registry-fixed. */
+  officialDomains?: readonly string[];
 }
 
 export const COMPARISON_DISCOVERY_LIMIT = 5;

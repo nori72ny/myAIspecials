@@ -13,6 +13,10 @@ import {
   validateComparisonCell,
   type ComparisonTableSource,
 } from "../research/originComparisonTable.js";
+import {
+  ORIGIN_COMPARISON_REGISTRY,
+  comparisonGenreTerms,
+} from "./originComparisonRegistry.js";
 
 // Register §100 follow-up verification (coordinator's plan,
 // 2026-12-07): replay fixtures shaped on the five production
@@ -41,6 +45,18 @@ function jsonResponse(payload: unknown, status = 200) {
 
 type Page = { title: string; url: string; content: string; score?: number};
 
+// Per-company queries carry every name form of the company
+// (second design §1), so the fixture dispatches on any form of
+// the company — its registry aliases when it has them.
+function companyQueryForms(name: string): string[] {
+  for (const genre of ORIGIN_COMPARISON_REGISTRY) {
+    for (const company of genre.companies) {
+      if (company.name === name) return [company.name, ...company.aliases];
+    }
+  }
+  return [name];
+}
+
 function makeFetch(aggregate: Page[], pagesByCompany: Record<string, Page>) {
   const queries: string[] = [];
   const fetchImpl: OriginSearchFetch = async (url, init) => {
@@ -49,7 +65,7 @@ function makeFetch(aggregate: Page[], pagesByCompany: Record<string, Page>) {
       const query = body.query?? "";
       queries.push(query);
       for (const [company, page] of Object.entries(pagesByCompany)) {
-        if (query.includes(company)) return jsonResponse({ results: [page]});
+        if (companyQueryForms(company).some((form) => query.includes(form))) return jsonResponse({ results: [page]});
       }
       return jsonResponse({ results: aggregate});
     }
@@ -91,8 +107,15 @@ function rowsOf(outcome: ReturnType<typeof groundedOf>) {
         dedicatedSourceIds: (outcome.comparison?.entitySourceUrls[entity.key]?? [])
         .map((url) => byUrl.get(url))
         .filter((id): id is string => typeof id === "string"),
+        aliases: entity.aliases ?? [],
+        officialDomains: entity.officialDomains ?? [],
       }));
-  return { rows: buildComparisonRows(entities, sources), sources};
+  return {
+    rows: buildComparisonRows(entities, sources, {
+      genreTerms: comparisonGenreTerms(outcome.comparison?.genre ?? ""),
+    }),
+    sources,
+  };
 }
 
 function expectVerbatimCells(outcome: ReturnType<typeof groundedOf>) {

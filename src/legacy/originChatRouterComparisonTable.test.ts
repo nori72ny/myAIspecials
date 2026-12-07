@@ -72,13 +72,24 @@ const COMPANY_PAGES: Record<string, { title: string; url: string; content: strin
   },
 };
 
+// Per-company queries are built from each company's primary
+// form — its service name for registry companies (second design
+// §1: the corpus speaks in service names) — so the fixture
+// dispatches on any of a company's forms.
+const COMPANY_QUERY_FORMS: Record<string, string[]> = {
+  "ベネフィット・ワン": ["ベネフィット・ワン", "ベネフィット・ステーション"],
+  "リロクラブ": ["リロクラブ", "ライフサポート倶楽部", "福利厚生倶楽部"],
+  "えらべる倶楽部": ["えらべる倶楽部", "JTBベネフィット"],
+};
+
 function makeFetch() {
   const fetchImpl: OriginSearchFetch = async (url, init) => {
     if (url.includes("api.tavily.com/search")) {
       const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query?: string };
       const query = body.query ?? "";
       for (const [company, page] of Object.entries(COMPANY_PAGES)) {
-        if (query.includes(company)) return jsonResponse({ results: [page] });
+        const forms = COMPANY_QUERY_FORMS[company] ?? [company];
+        if (forms.some((form) => query.includes(form))) return jsonResponse({ results: [page] });
       }
       if (query.includes("福利厚生")) return jsonResponse({ results: [ARTICLE] });
       return jsonResponse({ results: [] });
@@ -213,8 +224,10 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
       expect(routing?.route).toBe("grounded");
       expect(routing?.reason).toBe("comparison-promoted");
       const extraction = find("[origin-chat] comparison fee extraction");
+      // Canonical registry names (second design §1): the company
+      // the corpus calls えらべる倶楽部 is JTBベネフィット.
       expect(new Set((extraction?.rows as { name: string; priceKind: string }[] | undefined)?.map((row) => row.name)))
-        .toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "えらべる倶楽部"]));
+        .toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "JTBベネフィット"]));
       expect(find("[origin-chat] comparison table determined")?.rows).toBe(3);
       expect((find("[origin-chat] comparison sources")?.sources as { id: string }[] | undefined)?.length).toBe(3);
       const gate = find("[origin-chat] comparison final gate");
@@ -229,9 +242,13 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
   it("falls back to the partial answer when the final gate fails", async () => {
     // ChatGPT diagnosis P3/P4 (§6-⑧): a comparison whose table
     // fails the final display gate is not delivered as a
-    // completed comparison. Here the grounding reports a single
-    // company, so the gate fails (too-few-rows) and the partial
-    // answer — not a one-row table — is delivered.
+    // completed comparison. Design change (second design §3,
+    // adopted 2026-12-07): a single COMPLETE row now stands
+    // (excluded companies are named with their reason), so the
+    // gate fails when NO row completes. Here the only company's
+    // page states neither a fee nor a feature, so its row is
+    // incomplete, zero complete rows remain, and the gate fails
+    // (too-few-rows) — the partial answer is delivered.
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       const response = await request(createApp({
@@ -241,7 +258,7 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
           sources: [{
             title: COMPANY_PAGES["ベネフィット・ワン"].title,
             url: COMPANY_PAGES["ベネフィット・ワン"].url,
-            excerpt: COMPANY_PAGES["ベネフィット・ワン"].content,
+            excerpt: "ベネフィット・ワンは福利厚生サービスを提供する会社です。詳しくは公式サイトをご覧ください。",
             evidenceLevel: "page-verified" as const,
             retrievedAt: "2026-11-07T12:00:00.000Z",
             freshness: "recent" as const,

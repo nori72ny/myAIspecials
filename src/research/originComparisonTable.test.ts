@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildComparisonRows,
+  partitionComparisonRows,
   renderComparisonTableAnswer,
   validateComparisonCell,
   validateComparisonTableDelivery,
@@ -162,13 +163,20 @@ describe("comparison-article attribution (production re-measurement 2026-12-07, 
       { name: "イーウェル", key: "イーウェル", dedicatedSourceIds: [] },
     ];
 
-    it("attributes a nameless fee sentence to the company named just before it, not the guide's owner", () => {
+    it("attributes a nameless fee sentence in a comparison article to no company", () => {
+        // Design change (second design §2, adopted 2026-12-07):
+        // the earlier section attribution (a nameless sentence
+        // follows the last-named company) is superseded — it is
+        // what let one company's service-named section flow into
+        // another company's row in production. A third-party
+        // article now contributes only sentences that name their
+        // company; the 300円 sentence in the WELBOX section binds
+        // to nobody, and Relo Club's fee is its own named
+        // sentence, never the section's.
         const rows = buildComparisonRows(ENTITIES2, [GUIDE]);
-        // The 300円 sentence sits in the WELBOX section: it is
-        // WELBOX's fee, not Relo Club's, even though the guide is
-        // Relo Club's own page.
         expect(rows[0].price?.text).toContain("月額500円");
-        expect(rows[1].price?.text).toContain("300円");
+        expect(rows[1].priceKind).toBe("none");
+        expect(rows[1].price).toBeNull();
       });
 
     it("binds a nameless fee sentence before any company is named to nobody", () => {
@@ -216,19 +224,31 @@ describe("validateComparisonTableDelivery (final display gate, ChatGPT diagnosis
         expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: true, reason: "ok" });
       });
 
-    it("does not fail a table for an honest no-statement fee cell", () => {
-        // Benefit One's fee is stated nowhere in this pool, so
-        // its row is priceKind none — an honest cell, not a
-        // failure. The table still passes because Relo Club's
-        // row carries confirmed facts.
+    it("excludes a company whose fee no source states, with the reason, and passes on the complete rows", () => {
+        // Design change (second design §3, adopted 2026-12-07):
+        // a "no statement" fee cell is no longer a valid row
+        // state. Benefit One's fee is stated nowhere in this
+        // pool, so its row is incomplete: partitionComparisonRows
+        // excludes it with the fee reason, and the gate passes
+        // on Relo Club's complete row alone.
         const twoRows = buildComparisonRows([ENTITIES[0], ENTITIES[1]], [SOURCES[3], SOURCES[1]]);
         expect(twoRows[0].priceKind).toBe("none");
-        expect(validateComparisonTableDelivery(twoRows, [SOURCES[3], SOURCES[1]])).toEqual({ ok: true, reason: "ok" });
+        const { complete, exclusions } = partitionComparisonRows(twoRows);
+        expect(complete.map((row) => row.name)).toEqual(["リロクラブ"]);
+        expect(exclusions).toEqual([{ name: "ベネフィット・ワン", reason: "fee" }]);
+        expect(validateComparisonTableDelivery(complete, [SOURCES[3], SOURCES[1]])).toEqual({ ok: true, reason: "ok" });
       });
 
-    it("fails a single-row table", () => {
+    it("passes a single complete row and fails an empty table", () => {
+        // Design change (second design §3): when collection is
+        // exhausted, the complete rows stand even if only one
+        // company completed; the gate fails only when no
+        // complete row remains.
         const rows = buildComparisonRows([ENTITIES[0]], SOURCES);
-        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "too-few-rows" });
+        const { complete } = partitionComparisonRows(rows);
+        expect(complete).toHaveLength(1);
+        expect(validateComparisonTableDelivery(complete, SOURCES)).toEqual({ ok: true, reason: "ok" });
+        expect(validateComparisonTableDelivery([], SOURCES)).toEqual({ ok: false, reason: "too-few-rows" });
       });
 
     it("fails when no cell cites any source", () => {
