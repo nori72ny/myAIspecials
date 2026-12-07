@@ -286,6 +286,96 @@ export function discoverComparisonEntities(
 }
 
 /**
+ * The members a comparison question names itself
+ * （「ベネフィット・ワンとリロクラブとイーウェルの違いを教えて」).
+ * Split on と／や／、 and keep ・ inside names: the old
+ * extractEnumeratedEntities splits ・-runs on ・, which mangles
+ * ・-names （ベネフィット・ワン → ベネフィット／ワンとリロクラブとイ,
+ * production re-measurement 2026-12-07). That extractor is shared
+ * with other question types, so this dedicated one serves the
+ * comparison route only. A leading genre phrase attached to the
+ * first member （「福利厚生サービスのAとB」) is stripped when it
+ * carries a genre word （サービス／業界／分野／市場／会社／企業／製品);
+ * the genre itself is recovered separately by
+ * extractComparisonGenre over the message with the names removed.
+ * Returns [] when the question names fewer than two members.
+ */
+/**
+ * Cut a question at the first keyword of `pattern`, dropping the
+ * keyword and everything after it — the same cut the old
+ * `.replace(/KEYWORD.*$/, "")` form made, without its shape.
+ *
+ * The old form was flagged by CodeQL (js/polynomial-redos, PR #1711
+ * alerts #994/#995): an optional prefix plus an alternation followed
+ * by `.*` makes the engine backtrack through the whole tail at every
+ * start position on a non-matching input. The keyword pattern alone
+ * is linear (an optional single character plus one alternation, no
+ * following quantifier), so the search below is linear too.
+ *
+ * Equivalence with the old form: `KEYWORD.*$` matches at the
+ * leftmost position where the keyword matches AND the rest of the
+ * string holds no newline (`.` excludes newlines, `$` needs the end
+ * of the string). The loop reproduces exactly that — it walks the
+ * keyword matches left to right and cuts at the first one whose tail
+ * to the end of the string holds no newline; when no candidate
+ * qualifies, the string is returned unchanged, exactly as the old
+ * form returned it.
+ */
+function cutTailAtKeyword(value: string, pattern: RegExp): string {
+  const global = new RegExp(pattern.source, "g");
+  let match: RegExpExecArray | null;
+  while ((match = global.exec(value)) !== null) {
+    const tail = value.slice(match.index + match[0].length);
+    if (!tail.includes("\n")) return value.slice(0, match.index);
+  }
+  return value;
+}
+
+export function extractNamedComparisonEntities(message: string): string[] {
+  const text = (message ?? "").normalize("NFKC").trim();
+  const cleanMember = (raw: string): string => {
+    let part = raw.trim();
+    // A genre prefix on the first member only: 「福利厚生サービスのA」.
+    const noIndex = part.lastIndexOf("の");
+    if (noIndex > 0) {
+      const head = part.slice(0, noIndex);
+      if (head.length >= 4 && /(サービス|業界|分野|市場|会社|企業|製品)/.test(head)) {
+        part = part.slice(noIndex + 1);
+      }
+    }
+    // A trailing particle left by the tail cut （「AとBを比較して」→「Bを」).
+    for (let i = 0; i < 3; i += 1) {
+      const next = part.replace(/(?:を|は|が|の|に|へ|と|や|から|まで)$/, "");
+      if (next === part) break;
+      part = next;
+    }
+    return part.trim();
+  };
+  const usable = (parts: string[]): string[] | null => {
+    const cleaned = parts.map(cleanMember).filter((part) => part.length >= 2 && isComparisonNameLike(part, false));
+    return cleaned.length >= 2 ? cleaned : null;
+  };
+  // Parenthesised list: （A、B、C） — split on 、，, only; ・ inside
+  // a name is preserved.
+  for (const match of text.matchAll(/[（(]([^（）()]{2,120})[）)]/g)) {
+    const found = usable((match[1] ?? "").split(/[、，,]/));
+    if (found) return found;
+  }
+  // Bare run: cut the comparison / attribute tail as one unit
+  // （「の違いを教えて」「の料金を比較して」「を比較して」),
+  // then split the head.
+  const head = cutTailAtKeyword(
+    cutTailAtKeyword(text, /(?:の)?(?:違い|差|比較|対比|料金|価格|費用|特徴|特長|プラン|機能)/),
+    /(?:を)?(?:教えて|ください|下さい|作って|作成して|まとめて)/,
+  ).trim();
+  if (/[とや、]/.test(head)) {
+    const found = usable(head.split(/[とや、]/));
+    if (found) return found;
+  }
+  return [];
+}
+
+/**
  * The genre term of a comparison question ("福利厚生サービス" for
  * 「福利厚生サービスの主要3社の料金と特徴を比較してください」):
  * the question minus its enumeration, attribute, comparison and

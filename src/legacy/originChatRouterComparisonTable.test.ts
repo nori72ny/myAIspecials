@@ -8,11 +8,15 @@ import type { OriginSearchFetch } from "../search/originSearchProviders";
 import { createOriginChatRouter, type OriginChatExecutor } from "./originChatRouter";
 
 // Register §100 follow-up (external design adopted 2026-12-07):
-// the chat answer for an unnamed-enumeration comparison is the
-// deterministic comparison table built from the per-company
-// route's evidence — even when the synthesis stage produces
-// nothing adoptable, the answer is a three-company comparison,
-// never the sources-only landing that production showed.
+// the chat answer for a comparison is the deterministic
+// comparison table built from the per-company route's evidence —
+// even when the synthesis stage produces nothing adoptable, the
+// answer is a three-company comparison, never the sources-only
+// landing that production showed. Design change 2026-12-07
+// (production re-measurement 1/5, ChatGPT diagnosis P3/P4): the
+// table is also the FINAL answer — the synthesis stage does not
+// run for a comparison, so an adopted synthesis can no longer
+// replace the table, rewrite a fee, or drop the source list.
 
 const verifiedEvidence = DEFAULT_ORIGIN_FREE_MODEL_CATALOG[0];
 const verifiedCatalogTime = Date.parse(verifiedEvidence.verifiedAt) + 1;
@@ -86,7 +90,7 @@ function makeFetch() {
   return { fetchImpl };
 }
 
-function createApp(options: { execute: OriginChatExecutor; researchSynthesis?: OriginChatExecutor | null }) {
+function createApp(options: { execute: OriginChatExecutor; researchSynthesis?: OriginChatExecutor | null; research?: Parameters<typeof createOriginChatRouter>[0]["research"] }) {
   const { fetchImpl } = makeFetch();
   const app = express();
   app.use(express.json());
@@ -94,6 +98,7 @@ function createApp(options: { execute: OriginChatExecutor; researchSynthesis?: O
         env: { OPENROUTER_API_KEY: "synthetic-test-key" },
         execute: options.execute,
         researchSynthesis: options.researchSynthesis ?? null,
+        ...(options.research ? { research: options.research } : {}),
         now: (() => { let current = 1_000; return () => { current += 25; return current; }; })(),
         catalogNow: () => verifiedCatalogTime,
         createRequestId: () => "origin-test-trace",
@@ -140,11 +145,13 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
         expect(response.body.routing.answerMode).toBe("research");
       });
 
-    it("still lets an adopted synthesis supersede the table", async () => {
-    // The mock reads the synthesis prompt's source blocks and
-    // answers with citations that match the packet — the standing
-    // design (table first, synthesis improves) means an ADOPTED
-    // synthesis is the answer, exactly as for other shapes.
+    it("keeps the deterministic table even when a synthesis would be adopted", async () => {
+    // Design change 2026-12-07 (production re-measurement 1/5,
+    // ChatGPT diagnosis P3/P4): for a comparison the table is the
+    // final answer, so the synthesis stage does not run at all —
+    // the mock must never be called, and the table (with its
+    // programmatic source list) is delivered even though the
+    // mock would have produced a good cited synthesis.
     const synthesis = vi.fn(async (request: { messages?: { content?: string }[] }) => {
       const promptText = (request.messages ?? []).map((message) => message.content ?? "").join("\n");
       const idFor = (urlPart: string) => {
@@ -170,9 +177,97 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
       .post("/api/chat")
       .send({ messages: [{ role: "user", content: QUESTION }] });
     expect(response.status).toBe(200);
+    expect(synthesis).not.toHaveBeenCalled();
     const content = response.body.content as string;
-    expect(content).toContain("140万件以上のメニュー");
-    expect(content).not.toContain("| 会社 | 料金 | 特徴 |");
+    expect(content).toContain("| 会社 | 料金 | 特徴 |");
+    expect(content).toContain("月額1,000円");
+    expect(content).toContain("月額500円");
+    expect(content).toContain("月額800円");
+    // The table's own programmatic source list is present.
+    expect(content).toContain("## 出典");
+    expect(content).not.toContain("要約した答えは作れませんでした");
+  });
+
+  it("records every comparison stage log and passes the final gate", async () => {
+    // ChatGPT diagnosis §6 (register §100): the eight stages
+    // are recorded — routing, extraction, search, fee
+    // extraction, table determination, synthesis, sources, and
+    // the final gate — so a future production miss can be
+    // attributed to the stage that dropped it. The grounding
+    // stages (extraction/search) are asserted in the replay
+    // tests; this test pins the six chat-side stages.
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const synthesis = vi.fn().mockResolvedValue(defaultExecutionResult);
+      const response = await request(createApp({
+        execute,
+        researchSynthesis: synthesis as unknown as OriginChatExecutor,
+      }))
+        .post("/api/chat")
+        .send({ messages: [{ role: "user", content: QUESTION }] });
+      expect(response.status).toBe(200);
+      const calls = infoSpy.mock.calls.map((call) => [String(call[0]), call[1]] as const);
+      const find = (tag: string) => calls.find(([label]) => label === tag)?.[1] as Record<string, unknown> | undefined;
+      const routing = find("[origin-chat] comparison routing");
+      expect(routing?.questionType).toBe("comparison");
+      expect(routing?.route).toBe("grounded");
+      expect(routing?.reason).toBe("comparison-promoted");
+      const extraction = find("[origin-chat] comparison fee extraction");
+      expect(new Set((extraction?.rows as { name: string; priceKind: string }[] | undefined)?.map((row) => row.name)))
+        .toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "えらべる倶楽部"]));
+      expect(find("[origin-chat] comparison table determined")?.rows).toBe(3);
+      expect((find("[origin-chat] comparison sources")?.sources as { id: string }[] | undefined)?.length).toBe(3);
+      const gate = find("[origin-chat] comparison final gate");
+      expect(gate?.ok).toBe(true);
+      expect(gate?.reason).toBe("ok");
+      expect(find("[origin-chat] comparison synthesis skipped")?.reason).toBe("comparison-table-final");
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("falls back to the partial answer when the final gate fails", async () => {
+    // ChatGPT diagnosis P3/P4 (§6-⑧): a comparison whose table
+    // fails the final display gate is not delivered as a
+    // completed comparison. Here the grounding reports a single
+    // company, so the gate fails (too-few-rows) and the partial
+    // answer — not a one-row table — is delivered.
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const response = await request(createApp({
+        execute,
+        research: async () => ({
+          ok: true,
+          sources: [{
+            title: COMPANY_PAGES["ベネフィット・ワン"].title,
+            url: COMPANY_PAGES["ベネフィット・ワン"].url,
+            excerpt: COMPANY_PAGES["ベネフィット・ワン"].content,
+            evidenceLevel: "page-verified" as const,
+            retrievedAt: "2026-11-07T12:00:00.000Z",
+            freshness: "recent" as const,
+          }],
+          comparison: {
+            requestedCount: 1,
+            entities: [{ name: "ベネフィット・ワン", key: "ベネフィットワン" }],
+            entitySourceUrls: { "ベネフィットワン": [COMPANY_PAGES["ベネフィット・ワン"].url] },
+          },
+        }),
+      }))
+        .post("/api/chat")
+        .send({ messages: [{ role: "user", content: QUESTION }] });
+      expect(response.status).toBe(200);
+      const content = response.body.content as string;
+      expect(content).not.toContain("| 会社 | 料金 | 特徴 |");
+      expect(content).toContain("ベネフィット・ワン");
+      const gate = infoSpy.mock.calls
+        .map((call) => [String(call[0]), call[1]] as const)
+        .find(([label]) => label === "[origin-chat] comparison final gate")?.[1] as Record<string, unknown> | undefined;
+      expect(gate?.ok).toBe(false);
+      expect(gate?.reason).toBe("too-few-rows");
+      expect(gate?.fallback).toBe("partial-answer");
+    } finally {
+      infoSpy.mockRestore();
+    }
   });
 
   it("answers with the table when the synthesis stage fails outright", async () => {

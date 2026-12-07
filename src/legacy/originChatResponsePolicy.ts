@@ -766,6 +766,22 @@ export function requiresOriginCurrentInformation(message: string): boolean {
     || searchClassification.type === "market"
     || searchClassification.type === "price_spec"
     || searchClassification.type === "policy"
+    // Comparison requests (register §100, production re-measurement
+    // 2026-12-07: 1/5 passed): a comparison asks about current market
+    // facts — the members' prices and features — so it belongs on the
+    // grounded path exactly like the signal types above. Before this
+    // promotion only the question that happened to name price/feature
+    // attributes reached research; the other four production questions
+    // (bare 「比較して」, named members, a table request, a short
+    // 「違い」) were answered by the generative path with no sources,
+    // and the whole comparison machinery (discovery, per-company
+    // search, deterministic table) never ran. The classifier's
+    // comparison-request shape is narrow on purpose (a cue plus an
+    // attribute, a table request, or an enumeration shape), so a bare
+    // conceptual difference still does not promote. The exemptions
+    // above (planning, code tasks, supplied-price calculations, and
+    // the rest) still take precedence.
+    || searchClassification.type === "comparison"
   ) return true;
   // fresh_general is the classifier's ambiguity fallback: it cannot rule
   // out that current information is needed, so under the unified

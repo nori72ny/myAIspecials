@@ -1,4 +1,4 @@
-import { describe, expect, it} from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter} from "./originSearchProviderCatalog";
 import { OriginSearchTtlCache} from "./originSearchCache";
 import {
@@ -251,6 +251,135 @@ describe("production-shaped replay (register §100 follow-up)", () => {
         const names = (outcome.comparison?.entities?? []).map((entity) => entity.name);
         expect(names).toHaveLength(3);
         expect(new Set(names)).toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "イーウェル"]));
+        const { rows, failures } = expectVerbatimCells(outcome);
+        expect(failures).toBe(0);
+        expect(rows).toHaveLength(3);
+      });
+  });
+
+describe("production re-measurement shapes (2026-12-07, 1/5 passed)", () => {
+    it("Q2 named members: the named companies get per-company searches and a filled table", async () => {
+        const { fetchImpl, queries } = makeFetch(PRODUCTION_AGGREGATE, WELFARE_PAGES);
+        // ChatGPT diagnosis §6-②③: the company extraction and
+        // the per-company search are recorded, so a missing fee
+        // can be attributed to the extraction or to the search.
+        const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+        let outcome: ReturnType<typeof groundedOf>;
+        let calls: [string, unknown][] = [];
+        try {
+          outcome = groundedOf(await executeOriginSearchGrounding(
+            "ベネフィット・ワンとリロクラブとイーウェルの違いを教えて",
+            makeDeps(fetchImpl),
+          ));
+          // Read the recorded calls before restoring the spy —
+          // mockRestore clears them.
+          calls = infoSpy.mock.calls.map((call) => [String(call[0]), call[1]] as [string, unknown]);
+        } finally {
+          infoSpy.mockRestore();
+        }
+        const find = (tag: string) => calls.find(([label]) => label === tag)?.[1] as Record<string, unknown> | undefined;
+        const entities = find("[origin-search] comparison entities");
+        expect(entities?.mode).toBe("named");
+        expect(new Set((entities?.entities as { name: string }[] | undefined)?.map((entity) => entity.name)))
+          .toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "イーウェル"]));
+        expect(entities?.requestedCount).toBe(3);
+        const search = find("[origin-search] comparison search");
+        expect(search?.routeHandled).toBe(true);
+        for (const name of ["ベネフィット・ワン", "リロクラブ", "イーウェル"]) {
+          expect((search?.queries as string[] | undefined)?.some((query) => query.includes(name) && query.includes("料金"))).toBe(true);
+        }
+        const names = (outcome.comparison?.entities ?? []).map((entity) => entity.name);
+        expect(new Set(names)).toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "イーウェル"]));
+        // No fragment-named query is ever issued, and each named
+        // company gets its own fee search (the old named path
+        // issued none of these).
+        for (const fragment of PRODUCTION_FRAGMENTS) {
+          expect(queries.some((query) => query.includes(fragment))).toBe(false);
+        }
+        for (const name of ["ベネフィット・ワン", "リロクラブ", "イーウェル"]) {
+          expect(queries.some((query) => query.includes(name) && query.includes("料金"))).toBe(true);
+        }
+        const { rows, failures } = expectVerbatimCells(outcome);
+        expect(failures).toBe(0);
+        expect(rows).toHaveLength(3);
+        const kinds = Object.fromEntries(rows.map((row) => [row.name, row.priceKind]));
+        expect(kinds["ベネフィット・ワン"]).toBe("amount");
+        expect(kinds["リロクラブ"]).toBe("amount");
+        expect(kinds["イーウェル"]).toBe("quote");
+        for (const row of rows) {
+          expect(row.feature).not.toBeNull();
+        }
+      });
+
+    it("Q2 with attributes: the named route also runs when the old coverage assessment fires", async () => {
+        const { fetchImpl } = makeFetch(PRODUCTION_AGGREGATE, WELFARE_PAGES);
+        const outcome = groundedOf(await executeOriginSearchGrounding(
+            "ベネフィット・ワンとリロクラブとイーウェルの料金を比較して",
+            makeDeps(fetchImpl),
+          ));
+        const names = (outcome.comparison?.entities ?? []).map((entity) => entity.name);
+        expect(new Set(names)).toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "イーウェル"]));
+        const { rows, failures } = expectVerbatimCells(outcome);
+        expect(failures).toBe(0);
+        expect(rows).toHaveLength(3);
+        expect(rows.find((row) => row.name === "ベネフィット・ワン")?.priceKind).toBe("amount");
+      });
+
+    it("Q4 table request: a 比較表 request arms the route without a member count", async () => {
+        const { fetchImpl, queries } = makeFetch(PRODUCTION_AGGREGATE, WELFARE_PAGES);
+        const outcome = groundedOf(await executeOriginSearchGrounding(
+            "福利厚生サービスの比較表を作って",
+            makeDeps(fetchImpl),
+          ));
+        const names = (outcome.comparison?.entities ?? []).map((entity) => entity.name);
+        expect(names).toContain("ベネフィット・ワン");
+        expect(names).toContain("リロクラブ");
+        expect(names).toContain("イーウェル");
+        for (const fragment of PRODUCTION_FRAGMENTS) {
+          expect(queries.some((query) => query.includes(fragment))).toBe(false);
+        }
+        const { rows, failures } = expectVerbatimCells(outcome);
+        expect(failures).toBe(0);
+        expect(rows.length).toBeGreaterThanOrEqual(3);
+        const kinds = Object.fromEntries(rows.map((row) => [row.name, row.priceKind]));
+        expect(kinds["ベネフィット・ワン"]).toBe("amount");
+        expect(kinds["リロクラブ"]).toBe("amount");
+      });
+
+    it("Q5 genre-less difference: the difference cue arms the route and per-company searches run genre-less", async () => {
+        // Same retrieval shape as the paraphrase: articles about
+        // 大手3社の違い (the shared screen refuses the main
+        // question's roundups here — they are not about 違い —
+        // so the fixture returns what the query would actually
+        // retrieve).
+        const genreLessAggregate: Page[] = [
+          {
+            title: "福利厚生代行サービス大手3社の違いを比較｜料金・特徴も解説",
+            url: "https://media.example.jp/welfare-agency-compare/",
+            content:
+              "福利厚生代行サービスの大手3社、ベネフィット・ワン、リロクラブ、イーウェルの違いを解説します。料金体系や特徴の違いを比較します。",
+            score: 0.9,
+          },
+          {
+            title: "福利厚生代行サービスの選び方｜大手サービスの特徴と違い",
+            url: "https://media2.example.jp/welfare-agency-guide/",
+            content:
+              "大手の福利厚生代行サービスでは、ベネフィット・ワン、リロクラブ、イーウェルが中心です。各社の違いは料金体系と提携施設数にあります。",
+            score: 0.8,
+          },
+        ];
+        const { fetchImpl, queries } = makeFetch(genreLessAggregate, WELFARE_PAGES);
+        const outcome = groundedOf(await executeOriginSearchGrounding(
+            "大手3社の違い",
+            makeDeps(fetchImpl),
+          ));
+        const names = (outcome.comparison?.entities ?? []).map((entity) => entity.name);
+        expect(new Set(names)).toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "イーウェル"]));
+        // Per-company fee searches run even with no genre in the
+        // query (the company name + 料金 carries the query).
+        for (const name of ["ベネフィット・ワン", "リロクラブ", "イーウェル"]) {
+          expect(queries.some((query) => query.includes(name) && query.includes("料金"))).toBe(true);
+        }
         const { rows, failures } = expectVerbatimCells(outcome);
         expect(failures).toBe(0);
         expect(rows).toHaveLength(3);
