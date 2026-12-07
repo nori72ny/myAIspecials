@@ -277,8 +277,17 @@ export interface OriginResearchResult {
    */
   comparison?: {
     requestedCount: number;
-    entities: { name: string; key: string }[];
+    entities: {
+      name: string;
+      key: string;
+      /** Service / brand aliases (registry-fixed companies). */
+      aliases?: readonly string[];
+      /** Official domains (registry-fixed companies). */
+      officialDomains?: readonly string[];
+    }[];
     entitySourceUrls: Record<string, string[]>;
+    /** The genre the route determined ("" when none). */
+    genre?: string;
   };
 }
 

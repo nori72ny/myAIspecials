@@ -40,6 +40,12 @@ import {
   extractNamedComparisonEntities,
   type DiscoveredComparisonEntity,
 } from "./originComparisonDiscovery.js";
+import {
+  comparisonRegistryCompanyByName,
+  comparisonRegistryForGenre,
+  comparisonRegistryLookup,
+  type OriginComparisonRegistryCompany,
+} from "./originComparisonRegistry.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
 import {
   defaultOriginSearchCache,
@@ -466,9 +472,18 @@ export interface OriginSearchCoverageEntityObservation {
  */
 export interface OriginComparisonOutcome {
   requestedCount: number;
-  entities: { name: string; key: string }[];
+  entities: {
+    name: string;
+    key: string;
+    /** Service / brand aliases of the company (registry-fixed). */
+    aliases?: readonly string[];
+    /** Official domains of the company (registry-fixed). */
+    officialDomains?: readonly string[];
+  }[];
   /** Entity key → URLs of its dedicated per-company sources. */
   entitySourceUrls: Record<string, string[]>;
+  /** The genre the route determined ("" when none could be read). */
+  genre?: string;
 }
 
 export interface OriginSearchCoverageRetryObservation {
@@ -2147,10 +2162,19 @@ export function classifyComparisonResults(
   const singles: OriginSearchSource[] = [];
   const hits: OriginSearchSource[] = [];
   const listHits: OriginSearchSource[] = [];
+  // A result names the entity under any of its forms: the formal
+  // name or a registry alias (the corpus speaks in service
+  // names — a formal-name-only test discarded a company's own
+  // official page whenever the page titled itself by the service
+  // name, register §100 second re-measurement).
+  const nameForms = [entity.name, ...(entity.aliases ?? [])];
+  const keyForms = nameForms.map((form) => comparisonEntityKey(form));
   for (const source of sources) {
     const title = (source.title ?? "").normalize("NFKC");
     const text = `${title} ${(source.excerpt ?? "").normalize("NFKC")}`;
-    const namesEntity = text.includes(entity.name) || text.replace(/[・\s　]/g, "").includes(entity.key);
+    const compactText = text.replace(/[・\s　]/g, "");
+    const namesEntity = nameForms.some((form) => text.includes(form))
+      || keyForms.some((key) => key.length > 0 && compactText.includes(key));
     if (!namesEntity) continue;
     if (isListTitle(title)) listHits.push(source);
     else if (/公式|サービス概要|とは/.test(title)) singles.push(source);
@@ -3255,21 +3279,37 @@ export async function executeOriginSearchGrounding(
       ? extractNamedComparisonEntities(message)
       : [];
     const namedMode = namedComparisonEntities.length >= 2;
+    // The genre for named questions is read from the message
+    // with the names removed (the names themselves are not a
+    // genre); for unnamed questions it is read as before.
+    const genre = namedMode
+      ? extractComparisonGenre(
+        namedComparisonEntities.reduce((rest, name) => rest.split(name).join(""), message),
+      )
+      : extractComparisonGenre(message);
+    // Company registry (register §100, second design 2026-12-07):
+    // for a registered genre the companies are fixed BEFORE any
+    // collecting — by the genre label, or by a registry company
+    // the message names (reverse lookup). The generic discovery
+    // search is not used to determine companies for these genres.
+    const registry = comparisonRegistryForGenre(genre)
+      ?? comparisonRegistryLookup(message)?.genre
+      ?? null;
     if (
       questionType === "comparison"
-      && (attributes.length >= 1 || differenceCue || tableRequest)
+      // Arming (corrected 2026-12-07, second re-measurement): a
+      // bare 「大手3社を比較して」 carries no attribute term, no
+      // difference cue and no table request, so the old condition
+      // never armed the route for it and the answer fell to the
+      // sources-only partial answer. A comparison whose genre is
+      // determinable (a readable genre phrase, or a registered
+      // genre) arms the route on the enumeration shape alone —
+      // fee / feature are this route's standing business.
+      && (attributes.length >= 1 || differenceCue || tableRequest || genre !== "" || registry !== null)
       && (namedMode || extractOriginUnnamedEnumeration(message) !== null || tableRequest)
     ) {
       const unnamed = extractOriginUnnamedEnumeration(message);
       if (unnamed || namedMode || tableRequest) {
-        // The genre for named questions is read from the message
-        // with the names removed (the names themselves are not a
-        // genre); for unnamed questions it is read as before.
-        const genre = namedMode
-          ? extractComparisonGenre(
-            namedComparisonEntities.reduce((rest, name) => rest.split(name).join(""), message),
-          )
-          : extractComparisonGenre(message);
         const absorbRouteDrops = (result: RouteResult) => {
           droppedByScreenCount += result.screenedOutCount ?? 0;
           if (result.screenedOutDomainCounts) {
@@ -3314,27 +3354,50 @@ export async function executeOriginSearchGrounding(
           if (newKept.length > 0) kept = [...kept, ...newKept];
           return newKept;
         };
-        // Named members are the entities; unnamed questions discover
-        // them from the adopted pool. The requested count is the
-        // named count, the unnamed count, or — for a table request
-        // with no count — the discovered count (capped by the
+        // Company determination (second design §1): named members
+        // are the entities — registry-matched members take their
+        // canonical name, aliases and domains. Unnamed questions
+        // over a registered genre take the registry's companies
+        // in tier order (the requested count plus reserves);
+        // other genres discover the members from the adopted
+        // pool, as before. The requested count is the named
+        // count, the unnamed count, or — for a table request
+        // with no count — the candidate count (capped by the
         // discovery limit).
+        const registryEntity = (company: OriginComparisonRegistryCompany): DiscoveredComparisonEntity => ({
+          name: company.name,
+          key: comparisonEntityKey(company.name),
+          tier: (company.tier <= 5 ? company.tier : 5) as DiscoveredComparisonEntity["tier"],
+          df: 0,
+          priceNear: false,
+          score: 0,
+          aliases: company.aliases,
+          officialDomains: company.officialDomains,
+        });
         let discovered: DiscoveredComparisonEntity[] = namedMode
-          ? namedComparisonEntities.map((name) => ({
-            name,
-            key: comparisonEntityKey(name),
-            tier: 1 as const,
-            df: 0,
-            priceNear: false,
-            score: 0,
-          }))
-          : discoverComparisonEntities(selected, message);
+          ? namedComparisonEntities.map((name) => {
+            const company = registry ? comparisonRegistryCompanyByName(registry, name) : null;
+            return company
+              ? registryEntity(company)
+              : {
+                name,
+                key: comparisonEntityKey(name),
+                tier: 1 as const,
+                df: 0,
+                priceNear: false,
+                score: 0,
+              };
+          })
+          : registry
+            ? registry.companies.map(registryEntity)
+            : discoverComparisonEntities(selected, message);
         // Discovery-insufficient (adopted design R5): fewer than
         // three admissible names → ONE extra discovery search over
         // the genre, then re-discover over the enlarged pool.
-        // Named members skip this: the question states them.
+        // Named members and registry-fixed companies skip this:
+        // their lists are already determined.
         if (
-          !namedMode && discovered.length < 3 && genre && tavilyEnabled && remainingMs() >= 1_000
+          !namedMode && !registry && discovered.length < 3 && genre && tavilyEnabled && remainingMs() >= 1_000
           && providerAccess("tavily", deps, 1).enabled
         ) {
           const discoveryQuery = `${genre} 大手 シェア 会員数 比較`;
@@ -3355,6 +3418,13 @@ export async function executeOriginSearchGrounding(
           : unnamed
             ? unnamed.count
             : Math.min(discovered.length, COMPARISON_DISCOVERY_LIMIT);
+        // Registry candidates are the requested count plus two
+        // reserves (second design §1): the reserves are collected
+        // alongside and substitute for a company whose row cannot
+        // be completed.
+        if (registry && !namedMode) {
+          discovered = discovered.slice(0, requestedCount + 2);
+        }
         unnamedObservation = unnamed
           ? { requestedCount, discoveredCount: discovered.length }
           : undefined;
@@ -3385,8 +3455,20 @@ export async function executeOriginSearchGrounding(
             if (run.sources.length > 0 && !providersUsed.includes("tavily")) providersUsed.push("tavily");
             return run.sources;
           };
+          // The per-company query carries EVERY name form of the
+          // company (second design §1): the corpus — and each
+          // company's own pages — speak in whichever form they
+          // use (Relo Club's own page titles itself 福利厚生
+          // 倶楽部, not the ライフサポート倶楽部 the articles
+          // use), and the relevance screen requires a query term
+          // in the result's title, so a single-form query
+          // screens out the company's own page whenever the page
+          // uses another form. For a company without aliases the
+          // query is the single quoted name, as before.
+          const entityQueryForms = (entity: DiscoveredComparisonEntity): string =>
+            [...(entity.aliases ?? []), entity.name].map((form) => `"${form}"`).join(" ");
           const q1Results = await Promise.all(
-            discovered.map((entity) => runEntitySearch(entity, `"${entity.name}" ${genre} 料金 月額 初期費用`)),
+            discovered.map((entity) => runEntitySearch(entity, `${entityQueryForms(entity)} ${genre} 料金 月額 初期費用`)),
           );
           discovered.forEach((entity, index) => {
             const results = q1Results[index] ?? [];
@@ -3400,7 +3482,7 @@ export async function executeOriginSearchGrounding(
           });
           if (needsQ2.length > 0 && remainingMs() >= 1_000) {
             const q2Results = await Promise.all(
-              needsQ2.map((entity) => runEntitySearch(entity, `"${entity.name}" ${genre} 特徴 サービス内容`)),
+              needsQ2.map((entity) => runEntitySearch(entity, `${entityQueryForms(entity)} ${genre} 特徴 サービス内容`)),
             );
             needsQ2.forEach((entity, index) => {
               const results = q2Results[index] ?? [];
@@ -3416,9 +3498,14 @@ export async function executeOriginSearchGrounding(
           const newKept = mergeFreshCandidates(companyCandidates);
           if (newKept.length > 0) reselect();
           // Pin the dedicated sources into the adopted pool (cap
-          // 8): the deterministic table is built from them, so the
-          // generic selection must not crowd them out with
-          // aggregate roundups.
+          // 10 = up to five candidate companies — the requested
+          // count plus registry reserves — times two dedicated
+          // sources each): the deterministic table is built from
+          // them, so the generic selection must not crowd them
+          // out with aggregate roundups, and a reserve company's
+          // dedicated sources must not be cut before the
+          // completeness substitution can see them. The chat
+          // layer's table-source slice is kept at the same cap.
           const dedicatedUrlSet = new Set<string>();
           for (const pick of entityPicks.values()) {
             for (const source of pick.dedicated) dedicatedUrlSet.add(source.url.split("#")[0]);
@@ -3426,7 +3513,7 @@ export async function executeOriginSearchGrounding(
           const pinned = kept.filter((source) => dedicatedUrlSet.has(source.url.split("#")[0]));
           if (pinned.length > 0) {
             const rest = selected.filter((source) => !dedicatedUrlSet.has(source.url.split("#")[0]));
-            selected = [...pinned, ...rest].slice(0, 8);
+            selected = [...pinned, ...rest].slice(0, 10);
           }
           const selectedUrlSet = new Set(selected.map((source) => source.url.split("#")[0]));
           comparisonDedicatedSingleUrls = [...entityPicks.values()].flatMap((pick) => pick.singles.map((source) => source.url));
@@ -3465,8 +3552,14 @@ export async function executeOriginSearchGrounding(
           }
           comparisonOutcome = {
             requestedCount,
-            entities: chosen.map((entity) => ({ name: entity.name, key: entity.key })),
+            entities: chosen.map((entity) => ({
+              name: entity.name,
+              key: entity.key,
+              aliases: entity.aliases ?? [],
+              officialDomains: entity.officialDomains ?? [],
+            })),
             entitySourceUrls,
+            genre,
           };
           // Comparison stages (ChatGPT diagnosis §6-②③, register
           // §100 production re-measurement 2026-12-07): record
@@ -3477,7 +3570,7 @@ export async function executeOriginSearchGrounding(
           // the adoption reason for a discovered name; a named
           // member's reason is the question itself.
           console.info("[origin-search] comparison entities", {
-            mode: namedMode ? "named" : "discovered",
+            mode: namedMode ? "named" : registry ? "registry" : "discovered",
             entities: chosen.map((entity) => ({
               name: entity.name,
               tier: entity.tier,

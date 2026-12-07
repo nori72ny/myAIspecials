@@ -28,6 +28,15 @@ import type { OriginSearchFetch } from "./originSearchProviders";
 // article are discovered, each company's own evidence is carried
 // into the adopted pool, and when discovery finds too few names no
 // per-company search fires (at most the one discovery search).
+//
+// Second design (2026-12-07, Claude, adopted by the coordinator):
+// for a REGISTERED genre (welfare), the companies are fixed by
+// the registry before collecting — canonical names, aliases,
+// official domains, tier order, requested count plus two
+// reserves — and the per-company queries carry every name form.
+// The welfare tests below assert the registry behavior; the
+// discovery-starvation behavior is pinned on a non-registry
+// genre (life insurance), where discovery still decides.
 const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const TEST_CATALOG = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.map((entry) =>
   entry.providerId === "gdelt" || entry.providerId === "wikipedia" || entry.providerId === "tavily"
@@ -73,6 +82,14 @@ const COMPANY_PAGES: Record<string, { title: string; url: string; content: strin
   },
 };
 
+// Per-company queries carry every name form of the company
+// (service names first), so the fixture dispatches on any form.
+const COMPANY_QUERY_FORMS: Record<string, string[]> = {
+  "ベネフィット・ワン": ["ベネフィット・ワン", "ベネフィット・ステーション"],
+  "リロクラブ": ["リロクラブ", "ライフサポート倶楽部", "福利厚生倶楽部"],
+  "えらべる倶楽部": ["えらべる倶楽部", "JTBベネフィット"],
+};
+
 function makeFetch(mode: "full" | "junk" | "no-enumeration") {
   const calls: string[] = [];
   const fetchImpl: OriginSearchFetch = async (url, init) => {
@@ -93,7 +110,8 @@ function makeFetch(mode: "full" | "junk" | "no-enumeration") {
         });
       }
       for (const [company, page] of Object.entries(COMPANY_PAGES)) {
-        if (query.includes(company)) return jsonResponse({ results: [page] });
+        const forms = COMPANY_QUERY_FORMS[company] ?? [company];
+        if (forms.some((form) => query.includes(form))) return jsonResponse({ results: [page] });
       }
       if (query.includes("福利厚生")) {
         if (mode === "no-enumeration") {
@@ -140,7 +158,7 @@ function groundedOf(outcome: OriginSearchGroundingOutcome) {
 }
 
 describe("unnamed-enumeration comparison coverage (register §100)", () => {
-  it("discovers the companies in the comparison article and carries each company's own evidence in", async () => {
+  it("fixes the companies from the registry and carries each chosen company's own evidence in", async () => {
     const { fetchImpl } = makeFetch("full");
     const outcome = groundedOf(await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl)));
     const domains = new Set(outcome.sources.map((source) => source.domain));
@@ -149,30 +167,41 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
     expect(domains.has("jtb-benefit.co.jp")).toBe(true);
 
     const coverage = outcome.candidateStats?.coverageRetry;
-    expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 3 });
+    // Candidates are the registry's four companies (the
+    // requested three plus reserves, capped at requested + 2).
+    expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 4 });
     expect(coverage?.fired).toBe(true);
     const retryQueries = (outcome.queriesIssued ?? [])
       .filter((issued) => issued.kind === "coverage-retry" && issued.provider === "tavily")
       .map((issued) => issued.query);
+    // Every name form rides in the company's query (service
+    // names first): a page titling itself by any form passes
+    // the relevance screen and classifies as the company's own.
     expect(retryQueries).toEqual(expect.arrayContaining([
-      "\"ベネフィット・ワン\" 福利厚生サービス 料金 月額 初期費用",
-      "\"リロクラブ\" 福利厚生サービス 料金 月額 初期費用",
-      "\"えらべる倶楽部\" 福利厚生サービス 料金 月額 初期費用",
+      "\"ベネフィット・ステーション\" \"ベネフィット・ワン\" 福利厚生サービス 料金 月額 初期費用",
+      "\"ライフサポート倶楽部\" \"福利厚生倶楽部\" \"リロクラブ\" 福利厚生サービス 料金 月額 初期費用",
+      "\"WELBOX\" \"イーウェル\" 福利厚生サービス 料金 月額 初期費用",
+      "\"えらべる倶楽部\" \"JTBベネフィット\" 福利厚生サービス 料金 月額 初期費用",
     ]));
     const entities = coverage?.entities ?? [];
     expect(entities.map((record) => record.entity)).toEqual(
-      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "えらべる倶楽部"]),
+      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "イーウェル", "JTBベネフィット"]),
     );
+    // The three chosen companies carry adopted, attribute-bearing
+    // evidence; the reserve with no page in this fixture
+    // （イーウェル) is exactly the one the substitution passed over.
     for (const record of entities) {
+      if (record.entity === "イーウェル") continue;
       expect(record.adoptedCount).toBeGreaterThanOrEqual(1);
       expect(record.attributeHit).toBe(true);
     }
-    // The comparison outcome carries the table's entities, each
-    // with its dedicated per-company source URL.
+    // The comparison outcome carries the table's entities — the
+    // canonical registry names — each with its dedicated
+    // per-company source URL.
     const comparison = outcome.comparison;
     expect(comparison?.requestedCount).toBe(3);
     expect(comparison?.entities.map((entity) => entity.name)).toEqual(
-      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "えらべる倶楽部"]),
+      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "JTBベネフィット"]),
     );
     for (const entity of comparison?.entities ?? []) {
       expect(comparison?.entitySourceUrls[entity.key]?.length).toBeGreaterThanOrEqual(1);
@@ -188,17 +217,77 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
     }
   });
 
-  it("records the unnamed assessment even when discovery finds too few names to arm the retry", async () => {
+  it("arms the route for the bare major-3 phrasing with no attribute, difference cue or table request", async () => {
+    // The production phrasing 1 of the second re-measurement:
+    // 「福利厚生サービスの大手3社を比較して」 carries none of the
+    // old arming signals, so the route never armed and the
+    // answer fell to the sources-only partial. A determinable
+    // genre (here a registered one) arms it on the enumeration
+    // shape alone.
+    const { fetchImpl } = makeFetch("full");
+    const outcome = groundedOf(await executeOriginSearchGrounding("福利厚生サービスの大手3社を比較して", makeDeps(fetchImpl)));
+    const coverage = outcome.candidateStats?.coverageRetry;
+    expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 4 });
+    expect(coverage?.fired).toBe(true);
+    expect(outcome.comparison?.entities.map((entity) => entity.name)).toEqual(
+      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "JTBベネフィット"]),
+    );
+  });
+
+  it("determines the companies from the registry even when the corpus enumerates none", async () => {
+    // Design change (second design §1): for a registered genre
+    // the corpus no longer decides the companies at all, so a
+    // pool whose article names nobody cannot starve the route —
+    // the registry's companies are collected per-company and
+    // the comparison is built from their own pages.
     const { fetchImpl } = makeFetch("no-enumeration");
     const outcome = groundedOf(await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl)));
+    const coverage = outcome.candidateStats?.coverageRetry;
+    expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 4 });
+    expect(coverage?.fired).toBe(true);
+    expect(outcome.comparison?.entities.map((entity) => entity.name)).toEqual(
+      expect.arrayContaining(["ベネフィット・ワン", "リロクラブ", "JTBベネフィット"]),
+    );
+  });
+
+  it("records the unnamed assessment even when discovery finds too few names to arm the retry (non-registry genre)", async () => {
+    // The discovery path still decides for genres without a
+    // registry entry: a pool naming no companies records the
+    // assessment, fires at most the one discovery search, and
+    // runs no per-company search.
+    const lifeFetch: OriginSearchFetch = async (url, init) => {
+      if (url.includes("api.tavily.com/search")) {
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query?: string };
+        const query = body.query ?? "";
+        if (query.includes("生命保険")) {
+          return jsonResponse({
+            results: [
+              {
+                title: "生命保険の料金相場と選び方",
+                url: "https://media.example.jp/life-insurance-guide",
+                content:
+                  "生命保険の料金は年齢や保障内容によって変わります。本記事では料金の相場と特徴や加入の流れを解説します。",
+                score: 0.8,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (url.includes("api.tavily.com/extract")) return jsonResponse({ results: [], failed_results: [] });
+      if (url.includes("/w/rest.php/v1/search/page")) return jsonResponse({ pages: [] });
+      throw new Error(`unexpected URL: ${url}`);
+    };
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "生命保険の大手3社の料金と特徴を比較して",
+      makeDeps(lifeFetch),
+    ));
     const coverage = outcome.candidateStats?.coverageRetry;
     expect(coverage?.unnamed).toEqual({ requestedCount: 3, discoveredCount: 0 });
     expect(coverage?.fired).toBe(false);
     expect(coverage?.entities).toEqual([]);
     const retryQueries = (outcome.queriesIssued ?? []).filter((issued) => issued.kind === "coverage-retry");
-    // New design: exactly ONE discovery search may fire when
-    // discovery is insufficient; per-company searches must not.
-    expect(retryQueries.map((issued) => issued.query)).toEqual(["福利厚生サービス 大手 シェア 会員数 比較"]);
+    expect(retryQueries.map((issued) => issued.query)).toEqual(["生命保険 大手 シェア 会員数 比較"]);
     expect(outcome.comparison).toBeUndefined();
   });
 });

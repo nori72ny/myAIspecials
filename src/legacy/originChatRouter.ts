@@ -93,8 +93,18 @@ import { logRecoveryValueVoteShadow, resolveRecoveryValueVoteMode } from "../res
 import { verifyOriginAnswerClaimsAgainstFacts } from "../research/originFactClaimVerification.js";
 import { verifyOriginAnswerNames } from "../research/originFactNameVerification.js";
 import { arbitrateOriginLedgerForAnswer } from "../research/originFactLedgerArbitration.js";
-import { classifyOriginSearchQuestion, type OriginSearchQuestionType } from "../search/originSearchClassifier.js";
-import { buildComparisonRows, renderComparisonTableAnswer, validateComparisonTableDelivery } from "../research/originComparisonTable.js";
+import {
+  classifyOriginSearchQuestion,
+  extractOriginUnnamedEnumeration,
+  isOriginComparisonRequest,
+  type OriginSearchQuestionType,
+} from "../search/originSearchClassifier.js";
+import { comparisonGenreTerms, resolveComparisonSessionGenre } from "../search/originComparisonRegistry.js";
+import {
+  extractComparisonGenre,
+  extractNamedComparisonEntities,
+} from "../search/originComparisonDiscovery.js";
+import { buildComparisonRows, partitionComparisonRows, renderComparisonTableAnswer, validateComparisonTableDelivery } from "../research/originComparisonTable.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
@@ -226,7 +236,16 @@ function answerVerificationSources(sources: readonly OriginResearchSource[]): Or
   });
 }
 
-function groundedResearchAnswer(query: string, result: OriginResearchResult) {
+function groundedResearchAnswer(
+  query: string,
+  result: OriginResearchResult,
+  options?: {
+    /** Session-genre interpretation stated at the head of a
+     * comparison answer whose genre was inherited from the
+     * session (second design §4). */
+    interpretationNote?: string;
+  },
+) {
   const isEnglish = !/[ぁ-んァ-ヶ一-龠]/.test(query);
   const safeSources = safeOriginResearchSources(result.sources);
   if (!result.ok || safeSources.length === 0) {
@@ -309,7 +328,7 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
   // the citation gate by construction — and it replaces the
   // sources-only partial answer for this shape. An adopted
   // synthesis downstream still supersedes it.
-  const comparisonTableSources = sources.slice(0, 8).map((source, index) => ({
+  const comparisonTableSources = sources.slice(0, 10).map((source, index) => ({
     id: `S${index + 1}`,
     title: source.title,
     url: source.url,
@@ -326,7 +345,7 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
   // delivered as a completed comparison — the partial answer
   // is used instead. An honest "no statement" price cell is
   // not a failure.
-  const comparisonRows = result.comparison
+  const allComparisonRows = result.comparison
     ? buildComparisonRows(
       result.comparison.entities.map((entity) => ({
         name: entity.name,
@@ -334,16 +353,26 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
         dedicatedSourceIds: (result.comparison?.entitySourceUrls[entity.key] ?? [])
           .map((url) => comparisonTableSources.find((source) => source.url === url)?.id)
           .filter((id): id is string => typeof id === "string"),
+        aliases: entity.aliases ?? [],
+        officialDomains: entity.officialDomains ?? [],
       })),
       comparisonTableSources,
+      { genreTerms: comparisonGenreTerms(result.comparison.genre ?? "") },
     )
     : [];
+  // Row completeness (second design §3): only complete rows are
+  // delivered; incomplete companies are excluded and named with
+  // their reason in the rendered answer. The gate judges the
+  // complete rows alone.
+  const { complete: comparisonRows, exclusions: comparisonExclusions } = result.comparison
+    ? partitionComparisonRows(allComparisonRows)
+    : { complete: [] as typeof allComparisonRows, exclusions: [] as { name: string; reason: "fee" | "feature" }[] };
   const comparisonGate = result.comparison
     ? validateComparisonTableDelivery(comparisonRows, comparisonTableSources)
     : null;
   if (result.comparison) {
     console.info("[origin-chat] comparison fee extraction", {
-      rows: comparisonRows.map((row) => ({
+      rows: allComparisonRows.map((row) => ({
         name: row.name,
         priceKind: row.priceKind,
         price: row.price?.text ?? null,
@@ -355,7 +384,8 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
       rows: comparisonRows.length,
       names: comparisonRows.map((row) => row.name),
       citedIds: [...new Set(comparisonRows.flatMap((row) => [row.price?.sourceId, row.feature?.sourceId].filter((id): id is string => typeof id === "string")))],
-      nonePriceRows: comparisonRows.filter((row) => row.priceKind === "none").length,
+      nonePriceRows: allComparisonRows.filter((row) => row.priceKind === "none").length,
+      exclusions: comparisonExclusions,
     });
     console.info("[origin-chat] comparison sources", {
       sources: comparisonTableSources
@@ -373,9 +403,16 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
       comparisonRows,
       comparisonTableSources,
       isEnglish ? "en" : "ja",
+      comparisonExclusions,
     )
     : "";
-  const content = comparisonContent || buildGroundedResearchPartialAnswer(sources, isEnglish ? "en" : "ja", query);
+  // An inherited session genre is stated at the head of the
+  // answer (second design §4): the reader sees the interpretation
+  // the comparison was made under.
+  const deliveredComparisonContent = comparisonContent && options?.interpretationNote
+    ? `${options.interpretationNote}\n\n${comparisonContent}`
+    : comparisonContent;
+  const content = deliveredComparisonContent || buildGroundedResearchPartialAnswer(sources, isEnglish ? "en" : "ja", query);
   const reason = isEnglish
     ? `Grounded Research retrieved ${grounded.sourceCount} public sources without a paid fallback.`
     : `Grounded Researchで公開情報を${grounded.sourceCount}件取得し、有料fallbackを使わず整理しました。`;
@@ -1065,6 +1102,48 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     // the resolved place name into the search query; every other
     // question's query is byte-identical to the pre-location one.
     const researchQuery = buildOriginLocationAwareResearchQuery(lastUserMessage, requestLocationContext);
+    // Session genre for comparisons (register §100, second
+    // design §4): the genre is structured session state. A
+    // comparison that fixes no genre of its own inherits the
+    // session's most recent genre (the research query carries
+    // it, and the interpretation is stated at the head of the
+    // answer); with no basis at all, the field is asked BEFORE
+    // any searching — a correct confirmation is the right
+    // answer when there is no basis (2026-11-29 measurement
+    // definition, applied to genre-less comparisons by the
+    // coordinator's ruling 2026-12-07).
+    let comparisonInterpretationNote: string | undefined;
+    let effectiveResearchQuery = researchQuery;
+    // The genre logic governs the major-companies comparison
+    // shapes only — an unnamed enumeration （大手3社） or named
+    // members. Other texts that merely classify as comparisons
+    // (a compare-and-produce-a-proposal work request, or a
+    // refinement instruction that happens to contain 比較） keep
+    // their existing routes untouched.
+    const comparisonGenreShape = extractOriginUnnamedEnumeration(lastUserMessage) !== null
+      || extractNamedComparisonEntities(lastUserMessage).length >= 2;
+    if (!refinementOfPreviousAnswer && groundedResearchRequired && comparisonGenreShape && isOriginComparisonRequest(lastUserMessage)) {
+      const resolution = resolveComparisonSessionGenre(messages);
+      if (resolution.kind === "none") {
+        const isEnglish = !/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage);
+        const content = isEnglish
+          ? "Which field would you like compared? If you tell me the field — for example, \"Compare the top 3 employee-benefit services\" — I will compare the major companies in that field."
+          : "どの分野の会社を比較しますか？たとえば「福利厚生サービスの大手3社を比較して」のように分野を教えていただければ、その分野の大手各社を比較します。";
+        const reason = isEnglish
+          ? "The comparison fixed no field and the session provided none, so the field was asked before searching."
+          : "比較の分野が発話にもセッションにも無かったため、検索せず分野を確認しました。";
+        return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: applicationRouting(requestId, reason) });
+      }
+      if (resolution.genre && extractComparisonGenre(lastUserMessage) === "") {
+        effectiveResearchQuery = buildOriginLocationAwareResearchQuery(`${resolution.genre} ${lastUserMessage}`, requestLocationContext);
+      }
+      if (resolution.kind === "inherited" && resolution.genre) {
+        const isEnglish = !/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage);
+        comparisonInterpretationNote = isEnglish
+          ? `Comparing the major companies in ${resolution.genre}, following the field of our conversation so far.`
+          : `${resolution.genre}の大手各社として比較します。`;
+      }
+    }
     if (!refinementOfPreviousAnswer && isOriginWeatherRequest(lastUserMessage)) { const isEnglish = /[a-zA-Z]/.test(lastUserMessage); if (!hasOriginWeatherLocation(lastUserMessage, body.userLocation)) { const content = requestLocationFailure ? `${originLocationFailureMessage(requestLocationFailure, isEnglish ? "en" : "ja")}\n${isEnglish ? "If you add a place name, I can look up the weather for that area instead." : "地名を入れて聞いていただければ、その地域の天気をお調べします。"}` : isEnglish ? "Which location would you like to know the weather for?" : "どの地域の天気をお調べしますか？"; const reason = requestLocationFailure ? "現在地を取得できなかったため、その旨を伝えて回答しました。" : "地域確認のため外部AIを呼びませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-required", reason), routing: applicationRouting(requestId, reason) }); } const weather = await fetchOriginWeatherAnswer(lastUserMessage, body.userLocation, searchGroundingDeps); if (weather.ok) { const content = weather.text; const reason = isEnglish ? "Answered directly from the latest JMA forecast data without a model call." : "気象庁の最新予報データから、モデルを使わずに回答しました。"; const weatherEvidence = [{ label: isEnglish ? `JMA weather forecast (${weather.forecast.place})` : `気象庁 天気予報（${weather.forecast.place}）`, sourceUrl: weather.forecast.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const } }]; const weatherLimitations = [isEnglish ? "Forecast data by the Japan Meteorological Agency; conditions may change after retrieval." : "気象庁の予報データに基づきます。取得後に天気が変わる場合があります。"]; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason, weatherEvidence, weatherLimitations), routing: { ...applicationRouting(requestId, reason, "not-run"), answerMode: "weather", weatherProvider: "JMA" } }); } if (weather.ok === false && weather.reason !== "place-unknown") { const content = isEnglish ? "I tried to retrieve the latest weather information, but could not obtain it." : "最新の天気情報を取得しようとしましたが、取得できませんでした。"; const reason = isEnglish ? "Weather retrieval failed, so no forecast was guessed." : "天気情報を取得できなかったため、推測で回答しませんでした。"; return res.json({ content, answer: answerEnvelope(content, isEnglish ? "en" : "ja", "not-run", reason), routing: applicationRouting(requestId, reason, "not-run") }); } }
     // Deterministic date branch (follow-up measure 1,
     // ANSWER_FOLLOWUP_DIAGNOSIS_2026-11-26): a question whose answer
@@ -1291,7 +1370,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     // the diagnosis had to probe the policy separately to learn
     // it. Non-comparison research questions log the same line so
     // the route stays attributable; plain chat stays unlogged.
-    const searchQuestionType = classifyOriginSearchQuestion(researchQuery).type;
+    const searchQuestionType = classifyOriginSearchQuestion(effectiveResearchQuery).type;
     if (searchQuestionType === "comparison" || effectiveGroundedResearchRequired) {
       console.info("[origin-chat] comparison routing", {
         requestId,
@@ -1326,7 +1405,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         ? ORIGIN_RESEARCH_COMPARISON_RETRIEVAL_BUDGET_MS
         : ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS;
       const retrievalOutcome = await raceOriginResearchRetrieval(
-        research(researchQuery),
+        research(effectiveResearchQuery),
         Math.min(retrievalBudgetMs, researchRemainingMs()),
       );
       if (retrievalOutcome.kind === "timeout") {
@@ -1366,7 +1445,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         });
         if (recoveryRefusalMode === "enforce") {
           try {
-            researchResult = await research(researchQuery);
+            researchResult = await research(effectiveResearchQuery);
           } catch {
             researchResult = { ok: false, sources: [], failure: { stage: "web-search", code: "NETWORK_FAILURE" } };
           }
@@ -1402,7 +1481,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       emitResearchSources(safeOriginResearchSources(researchResult.sources));
       if (researchResult.sources.length > 0) emitResearchPhase("checking");
       emitResearchPhase("composing");
-      const grounded = groundedResearchAnswer(lastUserMessage, researchResult);
+      const grounded = groundedResearchAnswer(lastUserMessage, researchResult, { interpretationNote: comparisonInterpretationNote });
       // Recovery build Stage 1, PR-3 (shadow only): record the
       // answer-type value vote over the grounded sources so the
       // confirmed-value quality is observable before PR-4 wires it
@@ -3471,7 +3550,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       if (publicationGate.held && !refinementOfPreviousAnswer && !isOriginFollowUpToPreviousAnswer(messages)) {
         const retryOutcome = await attemptOriginGateHoldResearchRetry({
           requestId,
-          query: researchQuery,
+          query: effectiveResearchQuery,
           language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
           env,
           research,

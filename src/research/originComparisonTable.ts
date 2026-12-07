@@ -17,12 +17,21 @@
  * roundup's claim of non-disclosure is not an official
  * confirmation. Unit-less numbers (the "39" / "6" fragments the
  * old structured extraction harvested from roundup prose) are
- * never fee facts. A company whose fee no adopted source states
- * gets the honest "no statement in the retrieved sources" cell,
- * which the acceptance criteria count as a valid cell (a fee
- * that is not public must not be invented).
+ * never fee facts.
+ *
+ * Second design (Claude, adopted 2026-12-07 after the second
+ * production re-measurement): companies are fixed by a registry
+ * with alias integration before collecting; binding and the
+ * delivery checks resolve every name form; and a row is shown
+ * only when complete — a fee fact (amount / free / confirmed
+ * quote-or-undisclosed, the latter two counting as valid fee
+ * states with their source) plus a grounded feature. A company
+ * whose row cannot be completed is excluded and named with its
+ * reason; the earlier "no statement" placeholder cell is no
+ * longer a valid row state.
  */
 import { splitGroundedResearchSentences } from "./groundedResearchSynthesisV12.js";
+import { comparisonEntityKey } from "../search/originComparisonDiscovery.js";
 
 export interface ComparisonTableSource {
 /** Citation id in pool order: "S1", "S2", … */
@@ -38,6 +47,19 @@ export interface ComparisonTableEntityInput {
   key: string;
 /** Citation ids of this entity's dedicated per-company sources. */
   dedicatedSourceIds: readonly string[];
+/**
+ * Service / brand name aliases of the same company, when a
+ * company registry entry fixed this entity (register §100,
+ * second design 2026-12-07). Binding and the delivery checks
+ * resolve a sentence's company through every form — the corpus
+ * speaks in service names, and a formal-name-only binding both
+ * emptied rows (the company's own service-named evidence bound
+ * to nobody) and contaminated them (a service-named sentence
+ * counted as nameless and blanket-bound to another company).
+ */
+  aliases?: readonly string[];
+/** Official domains of the company, when registry-fixed. */
+  officialDomains?: readonly string[];
 }
 
 export type ComparisonPriceKind = "amount" | "free" | "quote" | "none";
@@ -94,6 +116,10 @@ interface BoundSentence {
   sourceId: string;
   dedicated: boolean;
   order: number;
+  /** The sentence names this company (formal name or alias). */
+  namesSelf: boolean;
+  /** The source sits on one of the company's official domains. */
+  official: boolean;
 }
 
 /** A title that marks a comparison / roundup article: its body
@@ -101,54 +127,84 @@ interface BoundSentence {
  * cannot be attributed to the page's owner by the dedicated
  * blanket alone (production re-measurement 2026-12-07, Q3: a
  * 「10名以下は定額」 note from one company's comparison guide
- * landed in another company's row). */
-const COMPARISON_ARTICLE_TITLE_PATTERN = /(比較|おすすめ|選|ランキング|徹底)/;
+ * landed in another company's row). The marker set matches the
+ * collector's list-title definition （まとめ／一覧 included):
+ * the two modules disagreeing about what a list article is let
+ * "まとめ"-titled pages take the dedicated blanket in binding
+ * while the collector treated them as lists (second
+ * re-measurement, 2026-12-07). */
+const COMPARISON_ARTICLE_TITLE_PATTERN = /(比較|おすすめ|選|ランキング|徹底|まとめ|一覧)/;
 
+/** Every surface form of a company: formal name plus aliases. */
+function entityNameForms(entity: ComparisonTableEntityInput): string[] {
+  return [entity.name, ...(entity.aliases ?? [])];
+}
+
+function sentenceNamesCompany(
+  sentence: string,
+  compact: string,
+  forms: readonly string[],
+): boolean {
+  return forms.some(
+    (form) => sentence.includes(form) || (form.length > 0 && compact.includes(comparisonEntityKey(form))),
+  );
+}
+
+function sourceHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Binding (register §100, second design §2 — extraction is per
+ * (company, document), and a sentence is adopted for a row only
+ * under these rules):
+ *
+ * - a sentence naming ANOTHER company (any of its forms) never
+ *   binds here;
+ * - a sentence naming THIS company (formal name or alias)
+ *   binds;
+ * - a sentence naming nobody binds only from the company's own
+ *   dedicated, non-article source (its own page speaks about
+ *   itself). Third-party pages contribute name-bearing sentences
+ *   only — the earlier section-based attribution (a nameless
+ *   sentence follows the last-named company) is superseded by
+ *   the design: it is exactly what let one company's service-
+ *   named section flow into another company's row when the
+ *   section heading used the service name.
+ */
 function boundSentences(
   entity: ComparisonTableEntityInput,
-  otherKeys: readonly string[],
+  allEntities: readonly ComparisonTableEntityInput[],
   sources: readonly ComparisonTableSource[],
 ): BoundSentence[] {
   const dedicatedIds = new Set(entity.dedicatedSourceIds);
+  const selfForms = entityNameForms(entity);
+  const otherForms = allEntities
+    .filter((other) => other.key !== entity.key)
+    .map((other) => entityNameForms(other));
+  const officialDomains = (entity.officialDomains ?? []).map((domain) => domain.replace(/^www\./, ""));
   const bound: BoundSentence[] = [];
   let order = 0;
   for (const source of sources) {
     const isDedicated = dedicatedIds.has(source.id);
     const isComparisonArticle = COMPARISON_ARTICLE_TITLE_PATTERN.test(source.title);
-    // The company most recently named in this source (document
-    // order): inside a comparison article, a nameless sentence
-    // belongs to the section of the company named just before it,
-    // not to the page's owner. The title does not set it — a
-    // guide's title names its publisher, not the section that
-    // follows.
-    let lastNamedKey: string | null = null;
-    const segments: { text: string; setsLastNamed: boolean }[] = [
-      { text: source.title, setsLastNamed: false },
-      { text: source.excerpt, setsLastNamed: true },
-    ];
-    for (const segment of segments) {
-      for (const sentence of splitGroundedResearchSentences(segment.text)) {
+    const host = sourceHost(source.url);
+    const isOfficial = officialDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+    for (const segmentText of [source.title, source.excerpt]) {
+      for (const sentence of splitGroundedResearchSentences(segmentText)) {
         order += 1;
         const compact = sentence.replace(/[・\s　]/g, "");
-        const namesEntity = sentence.includes(entity.name) || (entity.key.length > 0 && compact.includes(entity.key));
-        const namedOtherKeys = otherKeys.filter((key) => key.length > 0 && compact.includes(key));
-        if (segment.setsLastNamed) {
-          if (namesEntity && namedOtherKeys.length === 0) lastNamedKey = entity.key;
-          else if (!namesEntity && namedOtherKeys.length === 1) lastNamedKey = namedOtherKeys[0] ?? null;
-        }
-        if (namedOtherKeys.length > 0) continue;
-        if (namesEntity) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
-        } else if (isComparisonArticle) {
-          // No blanket attribution on a comparison article: bind a
-          // nameless sentence only to the company whose section it
-          // sits in. A nameless sentence before any company is
-          // named binds to nobody.
-          if (lastNamedKey === entity.key) {
-            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
-          }
-        } else if (isDedicated) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
+        const namesSelf = sentenceNamesCompany(sentence, compact, selfForms);
+        const namesOther = otherForms.some((forms) => sentenceNamesCompany(sentence, compact, forms));
+        if (namesOther) continue;
+        if (namesSelf) {
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf, official: isOfficial });
+        } else if (isDedicated && !isComparisonArticle) {
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf, official: isOfficial });
         }
       }
     }
@@ -185,7 +241,64 @@ function taxMarkerFor(cellSentence: BoundSentence, bound: readonly BoundSentence
   return markers.size === 1 ? [...markers][0] : null;
 }
 
-function pickPriceCell(bound: readonly BoundSentence[]): { kind: ComparisonPriceKind; cell: ComparisonTableCell | null } {
+/**
+ * The deterministic delivery checks of the second design §2,
+ * applied at pick time (a failing sentence is excluded, never
+ * repaired):
+ *
+ * - ② attribution: the sentence's source is on the company's
+ *   official domain, or the sentence names the company, or —
+ *   for companies without registered domains, where the domain
+ *   cannot be verified — the source is the company's dedicated
+ *   one.
+ * - ④ genre fit: the sentence stays inside the compared
+ *   service's scope. For a fee: a genre term, the company's own
+ *   name, an official source, or member-scoped fee wording
+ *   （会員／従業員／1人あたり） — a group company's OTHER service
+ *   (the welfare group's monitoring app, production
+ *   re-measurement 2026-12-07) has none of these and is dropped.
+ *   For a feature: an official or dedicated source also counts
+ *   as in-scope (the company's own page describes its service).
+ * - ⑤ fee context: an amount must sit in fee context (a monthly
+ *   / yearly / per-member frame), not be a bare number.
+ * - ⑥ cross-row duplication: a sentence already used in an
+ *   earlier row's cell is ineligible for later rows (tracked in
+ *   the shared used-text set).
+ * Check ① (provenance — the cell is a verbatim substring of its
+ * cited source, under the row company's company_id) holds by
+ * construction and is re-verified by the delivery gate; check
+ * ③ (another company's name in a cell) is excluded by binding.
+ */
+interface CellCheckContext {
+  genreTerms: readonly string[];
+  usedTexts: Set<string>;
+  hasOfficialDomains: boolean;
+}
+
+function attributionOk(sentence: BoundSentence, ctx: CellCheckContext): boolean {
+  return sentence.official || sentence.namesSelf || (!ctx.hasOfficialDomains && sentence.dedicated);
+}
+
+function genreFitPrice(sentence: BoundSentence, ctx: CellCheckContext): boolean {
+  return sentence.official
+    || sentence.namesSelf
+    || ctx.genreTerms.some((term) => term.length > 0 && sentence.text.includes(term))
+    || /(会員|従業員|1人あたり|一人あたり)/.test(sentence.text);
+}
+
+function genreFitFeature(sentence: BoundSentence, ctx: CellCheckContext): boolean {
+  return sentence.official
+    || sentence.namesSelf
+    || sentence.dedicated
+    || ctx.genreTerms.some((term) => term.length > 0 && sentence.text.includes(term));
+}
+
+const PRICE_CONTEXT_PATTERN = /(月額|年額|月々|初期費用|導入費用|入会金|年会費|基本料金|利用料|会費|1人あたり|一人あたり|／\s*(?:月|年|人|名|会員))/;
+
+function pickPriceCell(
+  bound: readonly BoundSentence[],
+  ctx: CellCheckContext,
+): { kind: ComparisonPriceKind; cell: ComparisonTableCell | null } {
   // The quote tier （要見積／非公開) is an official-confirmation
   // claim (ChatGPT diagnosis P2, production re-measurement
   // 2026-12-07): a roundup merely asserting non-disclosure is not
@@ -202,12 +315,16 @@ function pickPriceCell(bound: readonly BoundSentence[]): { kind: ComparisonPrice
     for (const sentence of bound) {
       if (tier.dedicatedOnly && !sentence.dedicated) continue;
       if (!tier.test(sentence.text)) continue;
+      if (!attributionOk(sentence, ctx) || !genreFitPrice(sentence, ctx)) continue;
+      if (tier.kind === "amount" && !PRICE_CONTEXT_PATTERN.test(sentence.text)) continue;
       const cell = { text: clipCellText(sentence.text), sourceId: sentence.sourceId };
+      if (ctx.usedTexts.has(cell.text)) continue;
       if (validateComparisonCell(cell, sentence.text)) {
         if (tier.kind === "amount") {
           const marker = taxMarkerFor(sentence, bound);
           if (marker && !cell.text.includes(marker)) cell.text = `${cell.text}（${marker}）`;
         }
+        ctx.usedTexts.add(cell.text.replace(/（(?:税込|税別|税抜)）$/, ""));
         return { kind: tier.kind, cell };
       }
     }
@@ -215,10 +332,15 @@ function pickPriceCell(bound: readonly BoundSentence[]): { kind: ComparisonPrice
   return { kind: "none", cell: null };
 }
 
-function pickFeatureCell(bound: readonly BoundSentence[]): ComparisonTableCell | null {
+function pickFeatureCell(
+  bound: readonly BoundSentence[],
+  ctx: CellCheckContext,
+): ComparisonTableCell | null {
   let best: { sentence: BoundSentence; score: number } | null = null;
   for (const sentence of bound) {
     if (!FEATURE_CUE_PATTERN.test(sentence.text)) continue;
+    if (!attributionOk(sentence, ctx) || !genreFitFeature(sentence, ctx)) continue;
+    if (ctx.usedTexts.has(clipCellText(sentence.text))) continue;
     const cues = (sentence.text.match(new RegExp(FEATURE_CUE_PATTERN.source, "g")) ?? []).length;
     const lengthScore = sentence.text.length >= 20 && sentence.text.length <= 120 ? 1 : 0;
     const score = cues * 2 + lengthScore + (sentence.dedicated ? 1 : 0);
@@ -226,7 +348,9 @@ function pickFeatureCell(bound: readonly BoundSentence[]): ComparisonTableCell |
   }
   if (!best) return null;
   const cell = { text: clipCellText(best.sentence.text), sourceId: best.sentence.sourceId };
-  return validateComparisonCell(cell, best.sentence.text) ? cell : null;
+  if (!validateComparisonCell(cell, best.sentence.text)) return null;
+  ctx.usedTexts.add(cell.text);
+  return cell;
 }
 
 /**
@@ -237,6 +361,7 @@ function pickFeatureCell(bound: readonly BoundSentence[]): ComparisonTableCell |
 export function buildComparisonRows(
   entities: readonly ComparisonTableEntityInput[],
   sources: readonly ComparisonTableSource[],
+  options?: { genreTerms?: readonly string[] },
 ): ComparisonTableRow[] {
   // Row de-duplication (ChatGPT functional audit 2026-12-07,
   // production ce3a395b: the same two companies were rendered
@@ -251,14 +376,51 @@ export function buildComparisonRows(
     seenNames.add(entity.name);
     return true;
   });
-  const keys = uniqueEntities.map((entity) => entity.key);
-  return uniqueEntities.map((entity, index) => {
-      const otherKeys = keys.filter((_, otherIndex) => otherIndex !== index);
-      const bound = boundSentences(entity, otherKeys, sources);
-      const price = pickPriceCell(bound);
-      const feature = pickFeatureCell(bound);
-      return { name: entity.name, priceKind: price.kind, price: price.cell, feature };
-    });
+  // One used-text set across all rows: check ⑥ (the same
+  // evidence sentence may not fill two rows).
+  const usedTexts = new Set<string>();
+  return uniqueEntities.map((entity) => {
+    const bound = boundSentences(entity, uniqueEntities, sources);
+    const ctx: CellCheckContext = {
+      genreTerms: options?.genreTerms ?? [],
+      usedTexts,
+      hasOfficialDomains: (entity.officialDomains?.length ?? 0) > 0,
+    };
+    const price = pickPriceCell(bound, ctx);
+    const feature = pickFeatureCell(bound, ctx);
+    return { name: entity.name, priceKind: price.kind, price: price.cell, feature };
+  });
+}
+
+/**
+ * Row completeness (second design §3): a row is complete only
+ * with a fee state that is a fact — an amount, a free statement,
+ * or a confirmed 要見積／非公開 (a "no statement" cell is NOT a
+ * valid state any more) — plus a grounded feature and, by
+ * construction, its cited sources. Incomplete rows are excluded
+ * from the table and reported with the reason, never rendered
+ * with a placeholder.
+ */
+export interface ComparisonRowExclusion {
+  name: string;
+  reason: "fee" | "feature";
+}
+
+export function partitionComparisonRows(
+  rows: readonly ComparisonTableRow[],
+): { complete: ComparisonTableRow[]; exclusions: ComparisonRowExclusion[] } {
+  const complete: ComparisonTableRow[] = [];
+  const exclusions: ComparisonRowExclusion[] = [];
+  for (const row of rows) {
+    if (row.priceKind === "none" || !row.price) {
+      exclusions.push({ name: row.name, reason: "fee" });
+    } else if (!row.feature) {
+      exclusions.push({ name: row.name, reason: "feature" });
+    } else {
+      complete.push(row);
+    }
+  }
+  return { complete, exclusions };
 }
 
 export type ComparisonTableGateReason =
@@ -281,18 +443,21 @@ export interface ComparisonTableGateResult {
  * deterministic table is delivered as the final answer only
  * when it is structurally sound. A table that fails any check
  * is not shown as a completed comparison — the chat layer falls
- * back to the partial answer instead. An honest
- * "no statement" price cell is NOT a failure (a fee that is
- * not public must not be invented); the gate fails only when
- * the table carries no confirmed fact at all, cites no source,
- * cites an unknown source, repeats a company, or a cell's
- * numbers no longer appear verbatim in its cited source.
+ * back to the partial answer instead. The caller passes only
+ * COMPLETE rows (partitionComparisonRows): since the second
+ * design (2026-12-07), a "no statement" price cell is not a
+ * valid row state — incomplete companies are excluded with
+ * their reason stated, and the table stands on the complete
+ * rows alone, even a single one when collection is exhausted.
+ * The gate fails when no complete row remains, the table cites
+ * no source or an unknown source, repeats a company, or a
+ * cell's numbers no longer appear verbatim in its cited source.
  */
 export function validateComparisonTableDelivery(
   rows: readonly ComparisonTableRow[],
   sources: readonly ComparisonTableSource[],
 ): ComparisonTableGateResult {
-  if (rows.length < 2) return { ok: false, reason: "too-few-rows" };
+  if (rows.length < 1) return { ok: false, reason: "too-few-rows" };
   const byId = new Map(sources.map((source) => [source.id, source]));
   // The same URL canonicalisation as the renderer (a trailing
   // slash or a # fragment does not make a second source).
@@ -343,6 +508,7 @@ export function renderComparisonTableAnswer(
   rows: readonly ComparisonTableRow[],
   sources: readonly ComparisonTableSource[],
   language: "ja" | "en",
+  exclusions?: readonly ComparisonRowExclusion[],
 ): string {
   if (rows.length === 0) return "";
   // Source de-duplication (ChatGPT functional audit 2026-12-07,
@@ -369,6 +535,14 @@ export function renderComparisonTableAnswer(
   }
   const cellText = (cell: ComparisonTableCell | null, noneText: string): string =>
   cell ? `${cell.text} [${canonicalId(cell.sourceId)}]` : noneText;
+  // Excluded companies are named with their reason (second
+  // design §3): the reader learns who is missing and why,
+  // instead of meeting a placeholder cell.
+  const exclusionNotes = (exclusions ?? []).map((exclusion) =>
+    language === "en"
+      ? `${exclusion.name} is not included: no source statement grounding its ${exclusion.reason === "fee" ? "fee" : "features"} could be retrieved.`
+      : `なお、${exclusion.name}については、${exclusion.reason === "fee" ? "料金" : "特徴"}の根拠となる出典の記述が取得できなかったため、この比較には含めていません。`);
+  const exclusionBlock = exclusionNotes.length > 0 ? `\n\n${exclusionNotes.join("\n")}` : "";
   if (language === "en") {
     const lines = rows.map((row) =>
       `| ${row.name} | ${cellText(row.price, "No fee statement in the retrieved sources")} | ${cellText(row.feature, "No feature statement in the retrieved sources")} |`);
@@ -376,7 +550,7 @@ export function renderComparisonTableAnswer(
     .filter((source) => source.id === canonicalId(source.id) && citedIds.has(source.id))
     .map((source) => `### ${source.id}\n[${source.title}](${source.url})`)
     .join("\n\n");
-    return `Here is the comparison built from the retrieved sources.\n\n| Company | Fee | Features |\n| --- | --- | --- |\n${lines.join("\n")}\n\nFees and features are mechanically excerpted from the sources; please check each company's official information for the latest terms.\n\n## Sources\n\n${sourceList}`;
+    return `Here is the comparison built from the retrieved sources.\n\n| Company | Fee | Features |\n| --- | --- | --- |\n${lines.join("\n")}${exclusionBlock}\n\nFees and features are mechanically excerpted from the sources; please check each company's official information for the latest terms.\n\n## Sources\n\n${sourceList}`;
   }
   const lines = rows.map((row) =>
     `| ${row.name} | ${cellText(row.price, NO_PRICE_STATEMENT)} | ${cellText(row.feature, NO_FEATURE_STATEMENT)} |`);
@@ -384,5 +558,5 @@ export function renderComparisonTableAnswer(
   .filter((source) => source.id === canonicalId(source.id) && citedIds.has(source.id))
   .map((source) => `### ${source.id}\n[${source.title}](${source.url})`)
   .join("\n\n");
-  return `取得した出典の記述から、料金と特徴を比較します。\n\n| 会社 | 料金 | 特徴 |\n| --- | --- | --- |\n${lines.join("\n")}\n\n料金・特徴は出典の記述を機械的に抜き出したものです。金額は出典の記載時点のもので、最新の条件は各社の公式情報をご確認ください。\n\n## 出典\n\n${sourceList}`;
+  return `取得した出典の記述から、料金と特徴を比較します。\n\n| 会社 | 料金 | 特徴 |\n| --- | --- | --- |\n${lines.join("\n")}${exclusionBlock}\n\n料金・特徴は出典の記述を機械的に抜き出したものです。金額は出典の記載時点のもので、最新の条件は各社の公式情報をご確認ください。\n\n## 出典\n\n${sourceList}`;
 }
