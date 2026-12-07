@@ -26,7 +26,13 @@ const T0 = Date.parse('2026-12-06T00:00:00.000Z');
 const GOAL = 'package.json の中身を確認して';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
-function appFor(options?: { env?: NodeJS.ProcessEnv; withStore?: boolean }) {
+function appFor(options?: {
+  env?: NodeJS.ProcessEnv;
+  withStore?: boolean;
+  /** Wire the advancer (run-progress fix): the stub tool runner stands
+   * in for the provider tools so the advance stays hermetic. */
+  advance?: { runTool?: (name: string, input: unknown) => Promise<{ ok: boolean; tool: string; artifact?: string; message: string }> };
+}) {
   const runStore = new InMemoryAgentRunStore();
   const auditEvents: InteropAuditEvent[] = [];
   let current = T0;
@@ -36,6 +42,12 @@ function appFor(options?: { env?: NodeJS.ProcessEnv; withStore?: boolean }) {
     runStore: options?.withStore === false ? undefined : runStore,
     now: () => current,
     audit: (event) => auditEvents.push(event),
+    ...(options?.advance ? {
+      consumptionStore: { consume: async () => true },
+      runTool: options.advance.runTool as never,
+      verifyArtifact: async (artifact: string) => ({ ok: true, artifact, attempts: 1 }),
+      verifyCompletion: async () => ({ ok: true }),
+    } : {}),
   }));
   return { app, runStore, auditEvents, setNow: (ms: number) => { current = ms; } };
 }
@@ -383,5 +395,90 @@ describe('GET /api/interop/v1/runs/:runId', () => {
     expect(missing.body.code).toBe('INTEROP_RUN_NOT_FOUND');
     const anonymous = await request(app).get('/api/interop/v1/runs/run-interop-00000000000000000000000000000000');
     expect(anonymous.status).toBe(401);
+  });
+});
+
+describe('GET /api/interop/v1/runs/:runId advances the run (run-progress fix, 2026-12-07)', () => {
+  // The production repro: a run created 2026-12-07 09:42 JST for the
+  // goal below sat queued for 41 minutes, attempts 0, because nothing
+  // ever called the advancer on an interop run. The status read is now
+  // the driver, so the same poll that used to report 'queued' forever
+  // moves the run forward.
+  const reproGoal = '日本の首都を調べてください';
+  const toolCalls: string[] = [];
+  const stubTool = async (name: string) => {
+    toolCalls.push(name);
+    return { ok: true, tool: name, artifact: '日本の首都は東京です。', message: 'ok' };
+  };
+
+  it('advances a queued run on status read and returns the fresh view', async () => {
+    const { app, runStore } = appFor({ advance: { runTool: stubTool } });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    expect(created.status).toBe(201);
+    expect(created.body.run.status).toBe('queued');
+
+    const read = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(read.status).toBe(200);
+    // The read drove the run to completion and returns the fresh view,
+    // not the queued snapshot the create call returned.
+    expect(read.body.run.status).toBe('completed');
+    expect(read.body.run.stepsState.every((step: { status: string }) => step.status === 'completed')).toBe(true);
+    expect(toolCalls.length).toBeGreaterThan(0);
+    const stored = await runStore.get(created.body.runId, INTEROP_RUN_OWNER_BINDING);
+    expect(stored?.status).toBe('completed');
+  });
+
+  it('does not advance a terminal run again on a later read', async () => {
+    toolCalls.length = 0;
+    const { app } = appFor({ advance: { runTool: stubTool } });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    const first = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(first.body.run.status).toBe('completed');
+    const callsAfterFirst = toolCalls.length;
+    const second = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(second.status).toBe(200);
+    expect(second.body.run.status).toBe('completed');
+    expect(toolCalls.length).toBe(callsAfterFirst);
+  });
+
+  it('leaves the read readable when a step fails during advancement', async () => {
+    const { app } = appFor({
+      advance: {
+        runTool: async () => { throw new Error('provider down'); },
+      },
+    });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    expect(created.status).toBe(201);
+    const read = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    // The step threw, so the advancer fails the run — and the status
+    // read still answers 200 with that fresh view instead of a 500.
+    // A failed run is terminal, so it is not advanced again.
+    expect(read.status).toBe(200);
+    expect(read.body.run.status).toBe('failed');
+  });
+
+  it('stays read-only when no advancement deps are wired', async () => {
+    const { app } = appFor();
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    const read = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(read.status).toBe(200);
+    expect(read.body.run).toEqual(created.body.run);
+    expect(read.body.run.status).toBe('queued');
   });
 });
