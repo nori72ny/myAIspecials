@@ -81,6 +81,9 @@ export type OriginBusinessPlanningAuditViolationCode =
   | "POPULATION_SHARE_MISMATCH"
   | "MIXED_CURRENCY"
   | "DEADLINE_PAST"
+  | "DISTANCE_LIMIT_EXCEEDED"
+  | "DEADLINE_LABEL_MISMATCH"
+  | "DEADLINE_LABEL_UNVERIFIABLE"
   | "REQUIRED_PART_MISSING"
   | "ASSUMPTION_LABELLING_MISSING"
   | "OWNER_MISSING"
@@ -103,6 +106,8 @@ export interface OriginBusinessPlanningAuditChecks {
   shares: number;
   currencyMixes: number;
   deadlineDates: number;
+  limitConstraints: number;
+  deadlineLabels: number;
   premiseFormulas: number;
   premiseInputFacts: number;
   premiseEstimateGoals: number;
@@ -123,7 +128,7 @@ export interface OriginBusinessPlanningAuditResult {
 // read the same numbers the same way.
 // ---------------------------------------------------------------------------
 
-type Dimension = "yen" | "count" | "ratio" | "plain";
+type Dimension = "yen" | "count" | "ratio" | "plain" | "distance";
 
 interface NumToken {
   value: number;
@@ -141,7 +146,14 @@ const YEN_UNIT_VALUES: Record<string, number> = {
   "万": 1e4,
 };
 const COUNT_UNITS = new Set(["件", "社", "人", "校", "名", "店舗", "回"]);
-const NUM_TOKEN_RE = /(\d[\d,]*\.?\d*)\s*(億円|万円|千円|円|億|万|％|%|件|社|人|校|名|店舗|回)?/g;
+const DISTANCE_UNITS = new Set(["km", "キロメートル", "キロ"]);
+// §107 DR-P90 (2026-12-07): distance (km) joins the tokenizer as its
+// own dimension so formula lines over distances are recomputed like
+// any other quantity. Durations deliberately stay out of the generic
+// tokenizer: normalising 時間 to minutes inside free formulas would
+// corrupt speed × time shapes (時速60km × 2時間), so durations are
+// handled statement-by-statement in the limit check (§7b) instead.
+const NUM_TOKEN_RE = /(\d[\d,]*\.?\d*)\s*(億円|万円|千円|円|億|万|％|%|件|社|人|校|名|店舗|回|km|キロメートル|キロ)?/g;
 
 function normalizeAuditText(text: string): string {
   return text
@@ -171,6 +183,8 @@ function tokenizeLine(line: string): NumToken[] {
       dimension = "ratio";
     } else if (unit && COUNT_UNITS.has(unit)) {
       dimension = "count";
+    } else if (unit && DISTANCE_UNITS.has(unit)) {
+      dimension = "distance";
     }
     tokens.push({ value, dimension, start: match.index, end: match.index + match[0].length });
   }
@@ -219,6 +233,7 @@ function multiplyDimension(a: Dimension, b: Dimension): Dimension {
   if (a === "ratio") return b;
   if (b === "ratio") return a;
   if (a === "yen" || b === "yen") return "yen";
+  if (a === "distance" || b === "distance") return "distance";
   if (a === "count" || b === "count") return "count";
   return "plain";
 }
@@ -291,6 +306,7 @@ function dimensionAccepts(computed: Dimension, candidate: Dimension): boolean {
   if (computed === "plain") return true;
   if (computed === "yen") return candidate === "yen";
   if (computed === "count") return candidate === "count" || candidate === "plain";
+  if (computed === "distance") return candidate === "distance" || candidate === "plain";
   return candidate === "ratio" || candidate === "plain";
 }
 
@@ -782,6 +798,293 @@ function checkPastDeadlines(
 }
 
 // ---------------------------------------------------------------------------
+// 7b. Limit-vs-breakdown constraint check (§107 DR-P90, 2026-12-07,
+// external design advice A-1): a stated limit and the breakdown it
+// governs are compared only when the answer itself makes the relation
+// explicit — legs labelled 往路/復路 (a round trip), a 片道 figure
+// (doubled for the round trip), or a 合計 figure against the cap.
+// Candidate distances that merely coexist (two possible destinations)
+// are never summed: without a leg/total label there is no relation to
+// check, and the figures stay unchecked rather than guessed at. A
+// limit whose own line says 片道 governs a single leg, not the total.
+// The same shapes are checked for durations, parsed statement by
+// statement into minutes (see the tokenizer note in §1 for why
+// durations are not normalised inside free formulas). Exceeding the
+// limit by more than the shared agreement band (max(0.5, 2%)) fires;
+// sitting exactly at or under the limit never does.
+// ---------------------------------------------------------------------------
+
+const KM_CAPTURE = "(\\d[\\d,]*\\.?\\d*)\\s*(?:km|キロメートル|キロ)";
+const DURATION_CAPTURE = "((?:\\d[\\d,]*\\.?\\d*\\s*時間(?:\\s*\\d[\\d,]*\\.?\\d*\\s*分)?|\\d[\\d,]*\\.?\\d*\\s*分))";
+
+function parseDurationMinutes(raw: string): number | null {
+  const hours = raw.match(/(\d[\d,]*\.?\d*)\s*時間/);
+  const minutes = raw.match(/(\d[\d,]*\.?\d*)\s*分/);
+  if (!hours && !minutes) return null;
+  const total =
+    (hours ? Number(hours[1].replace(/,/g, "")) * 60 : 0) +
+    (minutes ? Number(minutes[1].replace(/,/g, "")) : 0);
+  return Number.isFinite(total) ? total : null;
+}
+
+type LegKind = "outbound" | "return" | "oneway";
+
+interface LimitSpec {
+  dimension: "distance" | "duration";
+  limitPatterns: readonly RegExp[];
+  legPatterns: readonly { leg: LegKind; pattern: RegExp }[];
+  totalPatterns: readonly RegExp[];
+  parse: (raw: string) => number | null;
+  limitKey: string;
+  sumKey: string;
+}
+
+const LIMIT_SPECS: readonly LimitSpec[] = [
+  {
+    dimension: "distance",
+    limitPatterns: [
+      new RegExp(`(?:上限|最大)[^。\\n]{0,16}?${KM_CAPTURE}`, "g"),
+      new RegExp(`${KM_CAPTURE}\\s*(?:以内|以下)`, "g"),
+    ],
+    legPatterns: [
+      { leg: "outbound", pattern: new RegExp(`往路[^。\\n]{0,12}?${KM_CAPTURE}`, "g") },
+      { leg: "return", pattern: new RegExp(`復路[^。\\n]{0,12}?${KM_CAPTURE}`, "g") },
+      { leg: "oneway", pattern: new RegExp(`片道[^。\\n]{0,12}?${KM_CAPTURE}`, "g") },
+      { leg: "outbound", pattern: new RegExp(`${KM_CAPTURE}[^。\\n]{0,6}?往路`, "g") },
+      { leg: "return", pattern: new RegExp(`${KM_CAPTURE}[^。\\n]{0,6}?復路`, "g") },
+      { leg: "oneway", pattern: new RegExp(`${KM_CAPTURE}[^。\\n]{0,6}?片道`, "g") },
+    ],
+    totalPatterns: [
+      new RegExp(`合計[^。\\n]{0,8}?${KM_CAPTURE}`, "g"),
+      new RegExp(`${KM_CAPTURE}[^。\\n]{0,6}?合計`, "g"),
+    ],
+    parse: (raw) => {
+      const value = Number(raw.replace(/,/g, ""));
+      return Number.isFinite(value) ? value : null;
+    },
+    limitKey: "limitKm",
+    sumKey: "sumKm",
+  },
+  {
+    dimension: "duration",
+    limitPatterns: [
+      new RegExp(`(?:上限|最大)[^。\\n]{0,16}?${DURATION_CAPTURE}`, "g"),
+      new RegExp(`${DURATION_CAPTURE}\\s*(?:以内|以下)`, "g"),
+    ],
+    legPatterns: [
+      { leg: "outbound", pattern: new RegExp(`往路[^。\\n]{0,12}?${DURATION_CAPTURE}`, "g") },
+      { leg: "return", pattern: new RegExp(`復路[^。\\n]{0,12}?${DURATION_CAPTURE}`, "g") },
+      { leg: "oneway", pattern: new RegExp(`片道[^。\\n]{0,12}?${DURATION_CAPTURE}`, "g") },
+      { leg: "outbound", pattern: new RegExp(`${DURATION_CAPTURE}[^。\\n]{0,6}?往路`, "g") },
+      { leg: "return", pattern: new RegExp(`${DURATION_CAPTURE}[^。\\n]{0,6}?復路`, "g") },
+      { leg: "oneway", pattern: new RegExp(`${DURATION_CAPTURE}[^。\\n]{0,6}?片道`, "g") },
+    ],
+    totalPatterns: [
+      new RegExp(`合計[^。\\n]{0,8}?${DURATION_CAPTURE}`, "g"),
+      new RegExp(`${DURATION_CAPTURE}[^。\\n]{0,6}?合計`, "g"),
+    ],
+    parse: parseDurationMinutes,
+    limitKey: "limitMinutes",
+    sumKey: "sumMinutes",
+  },
+];
+
+function collectMatches(patterns: readonly RegExp[], text: string, parse: (raw: string) => number | null): number[] {
+  const values: number[] = [];
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const value = parse(match[1]);
+      if (value !== null && value > 0 && !values.includes(value)) values.push(value);
+    }
+  }
+  return values;
+}
+
+function checkLimitConstraints(
+  lines: readonly string[],
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  const text = lines.join("\n");
+  let compared = 0;
+  for (const spec of LIMIT_SPECS) {
+    // Limits are collected per line: the line's own wording （片道)
+    // fixes what the limit governs.
+    const limits: { value: number; oneWay: boolean }[] = [];
+    for (const line of lines) {
+      for (const value of collectMatches(spec.limitPatterns, line, spec.parse)) {
+        const entry = { value, oneWay: line.includes("片道") };
+        if (!limits.some((limit) => limit.value === entry.value && limit.oneWay === entry.oneWay)) limits.push(entry);
+      }
+    }
+    if (limits.length === 0) continue;
+    const legs = new Map<LegKind, number>();
+    for (const { leg, pattern } of spec.legPatterns) {
+      if (legs.has(leg)) continue;
+      const values = collectMatches([pattern], text, spec.parse);
+      if (values.length > 0) legs.set(leg, values[0]);
+    }
+    const totals = collectMatches(spec.totalPatterns, text, spec.parse);
+    const outbound = legs.get("outbound");
+    const returning = legs.get("return");
+    const oneway = legs.get("oneway");
+    const roundTrip = outbound !== undefined && returning !== undefined ? outbound + returning : oneway !== undefined ? oneway * 2 : null;
+    for (const limit of limits) {
+      const candidates: { sum: number; relation: string }[] = [];
+      if (limit.oneWay) {
+        for (const [leg, value] of legs) candidates.push({ sum: value, relation: leg });
+      } else {
+        if (roundTrip !== null) candidates.push({ sum: roundTrip, relation: "round-trip" });
+        for (const total of totals) candidates.push({ sum: total, relation: "total" });
+      }
+      for (const candidate of candidates) {
+        compared += 1;
+        const excess = candidate.sum - limit.value;
+        if (excess > Math.max(0.5, limit.value * 0.02)) {
+          violations.push({
+            code: "DISTANCE_LIMIT_EXCEEDED",
+            detail: {
+              dimension: spec.dimension,
+              relation: candidate.relation,
+              [spec.limitKey]: roundForDetail(limit.value),
+              [spec.sumKey]: roundForDetail(candidate.sum),
+            },
+          });
+          break;
+        }
+      }
+    }
+  }
+  return compared;
+}
+
+// ---------------------------------------------------------------------------
+// 7c. Deadline-label check (§107 DR-P90, 2026-12-07, external design
+// advice A-2): a full calendar date carrying a relative label
+// （「2026-12-15（1週間以内）」) makes a claim about the distance
+// between the date and the base day (the audit's `now`, the same base
+// the past-deadline check uses). The label definitions are fixed:
+// N日以内 = 0..N days after the base day; N週間以内 = 0..7N days;
+// N日前 = exactly N days before; N日後 = exactly N days after;
+// N週間前/後 = exactly 7N days before/after. A date that satisfies
+// its label never fires — 2026-12-10 labelled 2週間以内 is 3 days
+// after a 2026-12-07 base and is consistent (the weekly report's
+// first reading of it as an error was itself wrong; see the
+// register). A month-based label （Nか月以内) cannot be mapped to an
+// exact day count, so it is reported as unverifiable rather than
+// passed in silence. Only date+label pairs on one line are examined;
+// the label is the deadline context by construction.
+// ---------------------------------------------------------------------------
+
+const DEADLINE_LABEL_DEFINED_RE = /(\d+)\s*(日|週間)\s*(以内|前|後)/g;
+const DEADLINE_LABEL_MONTH_RE = /(\d+)\s*(?:か月|ヶ月)\s*(?:以内|前|後)/g;
+
+function dayNumber(year: number, month: number, day: number): number {
+  return Date.UTC(year, month - 1, day) / 86400000;
+}
+
+function checkDeadlineLabels(
+  lines: readonly string[],
+  now: Date,
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  const [baseYear, baseMonth, baseDay] = jstCalendarDay(now);
+  const base = dayNumber(baseYear, baseMonth, baseDay);
+  let examined = 0;
+  const reported = new Set<string>();
+  for (const line of lines) {
+    const dates: { year: number; month: number; day: number; index: number }[] = [];
+    for (const pattern of FULL_DATE_RES) {
+      pattern.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(line)) !== null) {
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+        dates.push({ year, month, day, index: match.index });
+      }
+    }
+    if (dates.length === 0) continue;
+    const labels: { text: string; n: number; unit: "日" | "週間"; suffix: string; index: number }[] = [];
+    DEADLINE_LABEL_DEFINED_RE.lastIndex = 0;
+    let labelMatch: RegExpExecArray | null;
+    while ((labelMatch = DEADLINE_LABEL_DEFINED_RE.exec(line)) !== null) {
+      labels.push({
+        text: labelMatch[0].replace(/\s/g, ""),
+        n: Number(labelMatch[1]),
+        unit: labelMatch[2] as "日" | "週間",
+        suffix: labelMatch[3],
+        index: labelMatch.index,
+      });
+    }
+    const monthLabels: { text: string; index: number }[] = [];
+    DEADLINE_LABEL_MONTH_RE.lastIndex = 0;
+    while ((labelMatch = DEADLINE_LABEL_MONTH_RE.exec(line)) !== null) {
+      monthLabels.push({ text: labelMatch[0].replace(/\s/g, ""), index: labelMatch.index });
+    }
+    if (labels.length === 0 && monthLabels.length === 0) continue;
+    for (const date of dates) {
+      const nearest = <T extends { index: number }>(items: readonly T[]): T | null => {
+        let best: T | null = null;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (const item of items) {
+          const distance = Math.abs(item.index - date.index);
+          if (distance < bestDistance) {
+            best = item;
+            bestDistance = distance;
+          }
+        }
+        return best;
+      };
+      const defined = nearest(labels);
+      const monthly = nearest(monthLabels);
+      // A date pairs with its nearest label of either family.
+      const useMonthly = monthly !== null && (defined === null || Math.abs(monthly.index - date.index) < Math.abs(defined.index - date.index));
+      const key = `${date.year}-${date.month}-${date.day}`;
+      if (useMonthly && monthly) {
+        examined += 1;
+        const dedupe = `${key}|${monthly.text}`;
+        if (!reported.has(dedupe)) {
+          reported.add(dedupe);
+          violations.push({
+            code: "DEADLINE_LABEL_UNVERIFIABLE",
+            detail: { year: date.year, month: date.month, day: date.day, label: monthly.text },
+          });
+        }
+        continue;
+      }
+      if (!defined) continue;
+      examined += 1;
+      const diff = dayNumber(date.year, date.month, date.day) - base;
+      const span = defined.unit === "週間" ? defined.n * 7 : defined.n;
+      const consistent =
+        defined.suffix === "以内"
+          ? diff >= 0 && diff <= span
+          : defined.suffix === "前"
+            ? diff === -span
+            : diff === span;
+      const dedupe = `${key}|${defined.text}`;
+      if (!consistent && !reported.has(dedupe)) {
+        reported.add(dedupe);
+        violations.push({
+          code: "DEADLINE_LABEL_MISMATCH",
+          detail: {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+            label: defined.text,
+            daysFromBase: diff,
+          },
+        });
+      }
+    }
+  }
+  return examined;
+}
+
+// ---------------------------------------------------------------------------
 // 8. Required parts / assumption labelling / owner & deadline. Presence is
 // a deterministic heading-and-keyword match against the part vocabulary
 // owned by OriginBusinessPlanning (the same lists the instruction renders
@@ -798,6 +1101,12 @@ const PART_ALIASES: Record<string, readonly string[]> = {
   "KPIと計測方法": ["KPIと計測方法", "KPI", "計測", "測定"],
   "リスクと代替案": ["リスクと代替案", "リスク", "代替案"],
   "次の一手": ["次の一手", "次にやること", "次のステップ", "次のアクション"],
+  // outing-plan parts (§107 DR-P90, 2026-12-07).
+  "目的地": ["目的地", "行き先"],
+  "行程表": ["行程表", "行程", "スケジュール", "タイムスケジュール", "日程表"],
+  "費用の内訳": ["費用の内訳", "費用", "内訳", "料金内訳"],
+  "子どもへの配慮": ["子どもへの配慮", "子供への配慮", "子連れ", "子ども向け", "子供向け"],
+  "確認事項": ["確認事項", "確認が必要なこと", "要確認"],
 };
 
 // An owner counts only in assignment form ("担当：…", "担当は…"), never as
@@ -808,9 +1117,45 @@ const PART_ALIASES: Record<string, readonly string[]> = {
 const OWNER_ASSIGNMENT_RE = /(?:担当(?:者)?[\s*＊]*[：:]|担当は|責任者[\s*＊]*(?:[：:]|は)|を担当|担当部署)/;
 const DEADLINE_RE = /(?:期限|締切|デッドライン|\d{1,2}月\d{1,2}日|\d+\s*(?:週間|か月|ヶ月|日)以内|(?:月末|週末|年末|年度末)まで)/;
 
+// §107 DR-P90 (2026-12-07, external design advice A-3): an owner also
+// counts in table form — a column headed 担当/担当者/役割/責任者 whose
+// data cells carry concrete values. The assignment-form rule above
+// is unchanged (a general noun mention still never counts), and a
+// column whose cells are all 未定/未割当/TBD does not count either:
+// the plan has named the slot, not the owner. The Q3 answer this
+// fixes assigned every action in a table （父・母・家族全員） with no
+// assignment-form wording anywhere, so the gate reported
+// 担当の記載がありません against an answer full of owners.
+const OWNER_TABLE_HEADER_RE = /^(?:担当者?|役割|責任者)(?:（[^）]*）|\([^)]*\))?$/;
+const OWNER_TABLE_EMPTY_RE = /^(?:未定|未割当|未決定|TBD|-|―|—|–|なし|未|×|ー)$/i;
+
+function isSeparatorRow(row: readonly string[]): boolean {
+  return row.length > 0 && row.every((cell) => /^:?-+:?$/.test(cell));
+}
+
+function hasOwnerTable(lines: readonly string[]): boolean {
+  for (const table of parseTables(lines)) {
+    for (let r = 0; r < table.rows.length; r += 1) {
+      const row = table.rows[r];
+      for (let c = 0; c < row.length; c += 1) {
+        const header = row[c].replace(/[\s*＊]/g, "");
+        if (!OWNER_TABLE_HEADER_RE.test(header)) continue;
+        for (let d = r + 1; d < table.rows.length; d += 1) {
+          const dataRow = table.rows[d];
+          if (isSeparatorRow(dataRow)) continue;
+          const cell = (dataRow[c] ?? "").replace(/[\s*＊]/g, "");
+          if (cell && !OWNER_TABLE_EMPTY_RE.test(cell) && !OWNER_TABLE_HEADER_RE.test(cell)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function checkParts(
   kind: OriginBusinessPlanningKind,
   text: string,
+  lines: readonly string[],
   violations: OriginBusinessPlanningAuditViolation[],
 ): { present: number; required: number } {
   const parts = ORIGIN_BUSINESS_PLANNING_REQUIRED_PARTS[kind];
@@ -828,7 +1173,7 @@ function checkParts(
     violations.push({ code: "ASSUMPTION_LABELLING_MISSING", detail: { part: "仮置き" } });
   }
   if (ORIGIN_BUSINESS_PLANNING_EXECUTION_PLAN_KINDS.has(kind)) {
-    if (!OWNER_ASSIGNMENT_RE.test(text)) violations.push({ code: "OWNER_MISSING", detail: {} });
+    if (!OWNER_ASSIGNMENT_RE.test(text) && !hasOwnerTable(lines)) violations.push({ code: "OWNER_MISSING", detail: {} });
     if (!DEADLINE_RE.test(text)) violations.push({ code: "DEADLINE_MISSING", detail: {} });
   }
   return { present, required: sections.length };
@@ -1474,9 +1819,11 @@ export function auditOriginBusinessPlanningAnswer(
   const shares = checkPopulationShares(text, violations);
   const currencyMixes = checkCurrencyMix(text, violations);
   const deadlineDates = options?.now ? checkPastDeadlines(lines, options.now, violations) : 0;
+  const limitConstraints = checkLimitConstraints(lines, violations);
+  const deadlineLabels = options?.now ? checkDeadlineLabels(lines, options.now, violations) : 0;
   const premise = checkPremiseTable(lines, options?.requestText, violations);
   const monotonicityPairs = checkMonotonicity(text, lines, violations);
-  const parts = checkParts(profile.kind, text, violations);
+  const parts = checkParts(profile.kind, text, lines, violations);
   return {
     kind: profile.kind,
     violations,
@@ -1488,6 +1835,8 @@ export function auditOriginBusinessPlanningAnswer(
       shares,
       currencyMixes,
       deadlineDates,
+      limitConstraints,
+      deadlineLabels,
       premiseFormulas: premise.formulas,
       premiseInputFacts: premise.inputFacts,
       premiseEstimateGoals: premise.estimateGoals,
@@ -1773,6 +2122,33 @@ function buildAuditDisclosureNote(
         language === "ja"
           ? "円とドルの金額が混ざっています。換算の前提が書かれていないため、そのままでは金額を比べられません。"
           : "Yen and dollar amounts are mixed, and no conversion basis is stated, so the amounts cannot be compared as they are.",
+    });
+  }
+  if (present("DISTANCE_LIMIT_EXCEEDED")) {
+    sentences.push({
+      codes: ["DISTANCE_LIMIT_EXCEEDED"],
+      text:
+        language === "ja"
+          ? "距離や時間の上限と、内訳の合計が一致していません（上限を超えています）。お使いになる前に、数値を確認してください。"
+          : "A stated distance or duration limit is exceeded by the sum of its breakdown. Please check the figures before using them.",
+    });
+  }
+  if (present("DEADLINE_LABEL_MISMATCH")) {
+    sentences.push({
+      codes: ["DEADLINE_LABEL_MISMATCH"],
+      text:
+        language === "ja"
+          ? "期限の日付と、その目安の表示（「1週間以内」など）が合っていないものがあります。"
+          : "Some deadline dates do not match the relative label stated for them (such as \"within 1 week\").",
+    });
+  }
+  if (present("DEADLINE_LABEL_UNVERIFIABLE")) {
+    sentences.push({
+      codes: ["DEADLINE_LABEL_UNVERIFIABLE"],
+      text:
+        language === "ja"
+          ? "期限の目安の表示（「1か月以内」など）が、日付と照らして確認できないものがあります。"
+          : "Some deadline labels (such as \"within 1 month\") cannot be verified against their dates.",
     });
   }
   const pastDeadlines = remaining.filter((violation) => violation.code === "DEADLINE_PAST");

@@ -11,8 +11,11 @@ import { detectOriginBusinessPlanningKind } from "./OriginBusinessPlanning.js";
 // inserted a detour that contradicted the request, and promised an
 // "early-morning entry" while starting at 09:00. Every existing
 // deterministic gate missed it: the numeric audit gate only fires for
-// the seven business planning kinds (a personal trip detects no
-// profile), and no gate owns clock-time arithmetic or transfer claims.
+// the business planning kinds (a personal trip detected no profile
+// at the time), and no gate owns clock-time arithmetic or transfer
+// claims. (2026-12-07: personal trips now detect the outing-plan
+// kind and the numeric gate audits their figures; this audit keeps
+// the clock-arithmetic side — see classifierApplies.)
 //
 // This checker therefore does NOT try to verify a stated duration
 // against the real world — no free, card-less, zero-retention routing
@@ -342,7 +345,15 @@ const ITINERARY_REQUEST_WORDS = [
 const REQUEST_TIME_SPEC_RE = /\d{1,2}\s*時|\d{1,2}:\d{2}/;
 
 function classifierApplies(requestText: string, parsed: ParsedItinerary): boolean {
-  if (detectOriginBusinessPlanningKind(requestText) !== null) return false;
+  // Business planning kinds are owned by the numeric audit gate and
+  // stay out of scope. The outing-plan kind (§107 DR-P90, 2026-12-07)
+  // is the exception: it is a personal itinerary that happens to be
+  // detected by the planning module, and it is exactly the answer
+  // class this audit was built for (the 2026-11-23 Q3 day trip) —
+  // the two audits own different check sets (figures and parts vs
+  // clock arithmetic), so an outing request remains in scope here.
+  const planningKind = detectOriginBusinessPlanningKind(requestText);
+  if (planningKind !== null && planningKind !== "outing-plan") return false;
   const request = normalizeItineraryText(requestText);
   const requestSide =
     lineHasAny(request, ITINERARY_REQUEST_WORDS) || REQUEST_TIME_SPEC_RE.test(request);

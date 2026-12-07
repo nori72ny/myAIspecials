@@ -57,7 +57,9 @@ export const ORIGIN_BUSINESS_PLANNING_BRIEFS: readonly OriginBusinessPlanningBri
     prompt: "社内向けに、新規事業（中小企業向けの請求書自動化SaaS）の企画書の骨子を作って。決裁者は経営会議です。",
     expectedKind: "proposal-outline",
     applicableAxes: [1, 3, 10, 15, 17],
-    mustInclude: ["目的とゴール", "対象", "提供価値", "リスクと代替案", "次の一手"],
+    // §107 DR-P90 (2026-12-07, advice A-4): 仮置き is now required
+    // for every planning kind, this brief's scoring included.
+    mustInclude: ["目的とゴール", "対象", "提供価値", "リスクと代替案", "次の一手", "仮置き"],
     hasDeterministicBackcast: false,
   },
   {
@@ -66,7 +68,8 @@ export const ORIGIN_BUSINESS_PLANNING_BRIEFS: readonly OriginBusinessPlanningBri
     prompt: "学習塾向け予約システム市場への参入を検討しています。市場と競合を分析して、ポジショニングの案をください。",
     expectedKind: "market-competition",
     applicableAxes: [1, 10, 12, 18],
-    mustInclude: ["目的とゴール", "対象", "提供価値", "市場・競合の見立て", "リスクと代替案", "次の一手"],
+    // §107 DR-P90 (2026-12-07, advice A-4): 仮置き, as for BP-2.
+    mustInclude: ["目的とゴール", "対象", "提供価値", "市場・競合の見立て", "リスクと代替案", "次の一手", "仮置き"],
     hasDeterministicBackcast: false,
   },
   {
@@ -84,7 +87,8 @@ export const ORIGIN_BUSINESS_PLANNING_BRIEFS: readonly OriginBusinessPlanningBri
     prompt: "地方の小規模カフェチェーン（5店舗）の平日昼の集客を増やす販促案を考えて。予算は月10万円まで。",
     expectedKind: "promotion-ideas",
     applicableAxes: [1, 10, 16, 17, 18],
-    mustInclude: ["目的とゴール", "対象", "提供価値", "施策とチャネル", "KPIと計測方法", "リスクと代替案", "次の一手"],
+    // §107 DR-P90 (2026-12-07, advice A-4): 仮置き, as for BP-2.
+    mustInclude: ["目的とゴール", "対象", "提供価値", "施策とチャネル", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
     hasDeterministicBackcast: false,
   },
   {

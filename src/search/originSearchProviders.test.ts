@@ -29,6 +29,7 @@ import {
   type OriginFxRate,
   type OriginMarketQuoteRequest,
   type OriginSearchFetch,
+  type OriginWeatherForecast,
 } from "./originSearchProviders";
 
 function jsonResponse(payload: unknown, status = 200) {
@@ -349,7 +350,11 @@ describe("JMA weather route", () => {
       const text = composeOriginWeatherText(forecast);
       expect(text).toContain("東京（東京地方）の天気");
       expect(text).toContain("発表: 気象庁 11/27 17:00発表");
-      expect(text).toContain("今日（11/27）: 晴れ 夜 くもり 所により 夜遅く 雨、降水確率 最大20%");
+      // §108 DR-P91: a day whose temperatures the data does not
+      // carry shows both slots as 記載なし (previously the temps
+      // part was dropped silently, which read as if no minimum
+      // existed).
+      expect(text).toContain("今日（11/27）: 晴れ 夜 くもり 所により 夜遅く 雨、最高 記載なし / 最低 記載なし、降水確率 最大20%");
       expect(text).toContain("明日（11/28）: 雨 昼前 から くもり、最高 20°C / 最低 10°C、降水確率 最大90%");
       expect(text).toContain("概況:");
       expect(text).toContain("出典: [気象庁](https://www.jma.go.jp/bosai/forecast/)");
@@ -489,6 +494,65 @@ describe("JMA weather route", () => {
       if (!area) throw new Error("東京 must resolve");
       const forecast = await fetchJmaWeather(area, { fetchImpl, nowMs: NOW_JMA });
       expect(forecast.days[2]).toMatchObject({ date: "2026-11-29", maxC: 7, minC: null });
+    });
+  });
+
+  // §108 DR-P91 (2026-12-07): the production answer printed
+  // 発表 12/7 11:00 next to 取得日時 12/7 10:48 — a report time
+  // after the retrieval time (JMA posts the next report's JSON
+  // slightly early). The report time is displayed only when it is
+  // a valid instant no later than the retrieval instant, and a
+  // temperature the data does not carry is shown as 記載なし.
+  describe("composeOriginWeatherText (§108 DR-P91)", () => {
+    const baseForecast = (overrides: Partial<OriginWeatherForecast>): OriginWeatherForecast => ({
+      place: "東京",
+      region: "東京地方",
+      publishingOffice: "気象庁",
+      reportDatetime: "2026-12-07T05:00:00+09:00",
+      days: [
+        { date: "2026-12-07", weatherCode: 100, weatherLabel: "晴れ", maxC: 14, minC: null, precipitationProbabilityMaxPercent: 10 },
+        { date: "2026-12-08", weatherCode: 100, weatherLabel: "晴れ", maxC: 0, minC: 0, precipitationProbabilityMaxPercent: 0 },
+      ],
+      retrievedAt: "2026-12-07T10:48:00+09:00",
+      sourceUrl: "https://www.jma.go.jp/bosai/forecast/",
+      ...overrides,
+    });
+
+    it("does not display a report time later than the retrieval time (the production shape)", () => {
+      const text = composeOriginWeatherText(baseForecast({ reportDatetime: "2026-12-07T11:00:00+09:00" }));
+      expect(text).not.toContain("発表");
+      expect(text).not.toContain("11:00");
+      // The forecast itself is kept, and the retrieval time is
+      // never relabelled as the report time.
+      expect(text).toContain("今日（12/7）: 晴れ");
+      expect(text).toContain("取得日時: 12/7 10:48");
+    });
+
+    it("does not display an invalid report datetime", () => {
+      const text = composeOriginWeatherText(baseForecast({ reportDatetime: "not-a-datetime" }));
+      expect(text).not.toContain("発表");
+      expect(text).toContain("今日（12/7）: 晴れ");
+    });
+
+    it("displays a report time no later than the retrieval time", () => {
+      const text = composeOriginWeatherText(baseForecast({}));
+      expect(text).toContain("発表: 気象庁 12/7 5:00発表");
+    });
+
+    it("shows a missing temperature as 記載なし and keeps 0°C as a real value", () => {
+      const text = composeOriginWeatherText(baseForecast({}));
+      expect(text).toContain("最高 14°C / 最低 記載なし");
+      expect(text).toContain("最高 0°C / 最低 0°C");
+      expect(text).not.toContain("最高 記載なし / 最低 0°C");
+    });
+
+    it("shows a missing maximum as 記載なし", () => {
+      const text = composeOriginWeatherText(baseForecast({
+        days: [
+          { date: "2026-12-07", weatherCode: 100, weatherLabel: "晴れ", maxC: null, minC: 3, precipitationProbabilityMaxPercent: 10 },
+        ],
+      }));
+      expect(text).toContain("最高 記載なし / 最低 3°C");
     });
   });
 });

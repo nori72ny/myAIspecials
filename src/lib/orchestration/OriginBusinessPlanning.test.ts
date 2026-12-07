@@ -218,8 +218,13 @@ describe("OriginBusinessPlanning instruction hardening", () => {
   });
 
   it("does not force parts the kind does not require", () => {
+    // §107 DR-P90 (2026-12-07, advice A-4): 仮置き left this test's
+    // exclusion lists — assumption labelling is now required for
+    // every planning kind, proposal-outline and market-competition
+    // included. The remaining exclusions keep the test's intent:
+    // a kind never forces a part its list does not name.
     const outline = checklistLine(instructionFor(ORIGIN_BUSINESS_PLANNING_BRIEFS.find((b) => b.id === "BP-2")!.prompt));
-    for (const part of ["市場・競合の見立て", "施策とチャネル", "数値の逆算", "KPIと計測方法", "仮置き"]) {
+    for (const part of ["市場・競合の見立て", "施策とチャネル", "数値の逆算", "KPIと計測方法"]) {
       expect(outline, `proposal-outline checklist must not require ${part}`).not.toContain(part);
     }
     const funnel = checklistLine(instructionFor(ORIGIN_BUSINESS_PLANNING_BRIEFS.find((b) => b.id === "BP-4")!.prompt));
@@ -227,9 +232,19 @@ describe("OriginBusinessPlanning instruction hardening", () => {
       expect(funnel, `funnel-design checklist must not require ${part}`).not.toContain(part);
     }
     const market = checklistLine(instructionFor(ORIGIN_BUSINESS_PLANNING_BRIEFS.find((b) => b.id === "BP-3")!.prompt));
-    for (const part of ["施策とチャネル", "数値の逆算", "KPIと計測方法", "仮置き"]) {
+    for (const part of ["施策とチャネル", "数値の逆算", "KPIと計測方法"]) {
       expect(market, `market-competition checklist must not require ${part}`).not.toContain(part);
     }
+  });
+
+  it("requires assumption labelling for every planning kind (§107 A-4)", () => {
+    for (const brief of ORIGIN_BUSINESS_PLANNING_BRIEFS) {
+      expect(ORIGIN_BUSINESS_PLANNING_REQUIRED_PARTS[brief.expectedKind], brief.id).toContain("仮置き");
+      expect(checklistLine(instructionFor(brief.prompt)), brief.id).toContain("仮置き");
+    }
+    const instruction = instructionFor(ORIGIN_BUSINESS_PLANNING_BRIEFS.find((b) => b.id === "BP-2")!.prompt);
+    expect(instruction).toContain("Premises the user did not state");
+    expect(instruction).toContain("Never present an inferred personal attribute as fact");
   });
 
   it("adds the concrete number-sanity rules to every brief's instruction", () => {
@@ -667,5 +682,62 @@ describe("OriginBusinessPlanning sales-analysis (slice 1, 2026-11-30)", () => {
     const instruction = originAnswerQualityInstruction(policy);
     expect(instruction).toContain("Request kind: sales-analysis");
     expect(instruction).toContain("34,250,000円");
+  });
+});
+
+describe("outing-plan kind (§107 DR-P90, 2026-12-07, advice A-5)", () => {
+  const Q3_PROMPT = "週末に家族3人（大人2人・8歳の子ども1人）で東京発の日帰りドライブの企画を考えてください";
+
+  it("detects the Q3 production shape as outing-plan, not proposal-outline", () => {
+    expect(detectOriginBusinessPlanningKind(Q3_PROMPT)).toBe("outing-plan");
+    expect(detectOriginBusinessPlanningKind("家族で日帰りドライブの行程を考えて")).toBe("outing-plan");
+    expect(detectOriginBusinessPlanningKind("子どもと行く家族旅行の計画を立てて")).toBe("outing-plan");
+    expect(detectOriginBusinessPlanningKind("週末に家族で楽しめる東京近郊の日帰りプランを考えて")).toBe("outing-plan");
+  });
+
+  it("keeps business requests with the business kinds", () => {
+    // A demographic is not the travelling family.
+    expect(detectOriginBusinessPlanningKind("家族向けの日帰りツアーの企画書を作って")).toBe("proposal-outline");
+    // A business plan for a family-travel company is vetoed out.
+    expect(detectOriginBusinessPlanningKind("家族旅行会社の事業計画を立てて")).toBe("marketing-plan");
+    // No outing activity: a family-run shop's campaign stays a campaign.
+    expect(detectOriginBusinessPlanningKind("家族で経営するカフェの販促キャンペーンの計画を立てて")).toBe("campaign-plan");
+    // No plan request at all.
+    expect(detectOriginBusinessPlanningKind("家族で日帰りドライブに行きたい")).toBeNull();
+  });
+
+  it("instructs one destination and a timetable, with no funnel vocabulary", () => {
+    const profile = resolveOriginBusinessPlanning(Q3_PROMPT)!;
+    expect(profile.kind).toBe("outing-plan");
+    const instruction = buildOriginBusinessPlanningInstruction(profile);
+    expect(instruction).toContain("Request kind: outing-plan");
+    expect(instruction).toContain("Decide ONE destination");
+    const line = instruction.split("\n").find((entry) => entry.includes("Required parts for this kind"))!;
+    let lastIndex = -1;
+    for (const part of ["目的地", "行程表", "費用の内訳", "子どもへの配慮", "確認事項"]) {
+      const index = line.indexOf(part);
+      expect(index, `outing checklist must contain ${part}`).toBeGreaterThan(lastIndex);
+      lastIndex = index;
+    }
+    expect(line).toContain("仮置き");
+    expect(instruction).toContain("Premises the user did not state");
+    expect(instruction).not.toContain("Funnel vocabulary is fixed");
+    expect(instruction).not.toContain("KPIs come in three classes");
+    // Not an execution-plan kind: no owner/deadline mandate (the
+    // mandate is what produced the Q3 false OWNER_MISSING class).
+    expect(instruction).not.toContain("Ownership and deadlines (required for this kind)");
+  });
+
+  it("carries the same mandate in the route-3 compact instruction", () => {
+    const profile = resolveOriginBusinessPlanning(Q3_PROMPT)!;
+    const compact = buildOriginGroqBusinessPlanningInstruction(profile);
+    let lastIndex = -1;
+    for (const part of ["目的地", "行程表", "費用の内訳", "子どもへの配慮", "確認事項"]) {
+      const index = compact.indexOf(part);
+      expect(index, `outing compact must contain ${part}`).toBeGreaterThan(lastIndex);
+      lastIndex = index;
+    }
+    expect(compact).toContain("pick ONE destination");
+    expect(compact).not.toContain("Funnel order is fixed");
   });
 });
