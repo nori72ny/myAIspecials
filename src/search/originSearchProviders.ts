@@ -1046,6 +1046,14 @@ const TOPIC_GENERIC_LATIN_TERMS: ReadonlySet<string> = new Set([
 const TOPIC_GENERIC_JAPANESE_TERMS: ReadonlySet<string> = new Set([
   "公式", "ヘルプ", "サポート", "出典", "情報", "公開情報", "最新", "現在", "説明", "方法", "確認",
   "調査", "要約", "短く", "簡単", "詳しく", "最新情報", "複数", "ソース", "複数ソース",
+  // Register §100, production re-measurement 2026-12-07 (Q4):
+  // requested-FORM words, not topics. 「福利厚生サービスの
+  // 比較表を作って」 contributed 比較表 as a topic term, and no
+  // roundup title contains the literal 比較表, so the relevance
+  // screen dropped the whole pool (3/3) and the question
+  // abstained before the comparison route could run. A form word
+  // never identifies a topic, so it is generic here.
+  "比較表", "一覧",
   // DR-P64 (register §84): phrasing qualifiers that fuse with the
   // content word that follows them in a question's run, the same
   // failure family as 公式標高 (DR-P30). 原則何歳 ("in principle,

@@ -1,21 +1,26 @@
 /**
  * Deterministic comparison table (register §100 follow-up,
- * external design adopted 2026-12-07, §4): for an
- * unnamed-enumeration comparison, the table is built FIRST, from
- * the adopted evidence alone, with no model in the loop. Every
- * cell is a verbatim substring of a cited source sentence, so the
- * citation gate passes by construction; the synthesis stage may
- * later improve cells, but it is never again the difference
- * between a comparison and a sources-only landing.
+ * external design adopted 2026-12-07, §4): for a comparison,
+ * the table is built FIRST, from the adopted evidence alone,
+ * with no model in the loop. Every cell is a verbatim substring
+ * of a cited source sentence, so the citation gate passes by
+ * construction. Since the production re-measurement (2026-12-07,
+ * 1/5 passed) the table is also the FINAL answer for this shape:
+ * the synthesis stage does not run for a comparison, so it can
+ * no longer rewrite cells or drop the source list (ChatGPT
+ * diagnosis P3/P4); the source list is generated programmatically
+ * from the cited cells below.
  *
  * Fee facts are restricted to the four adopted shapes — an amount
- * with a unit, a free/0円 statement, or a sourced 要見積／非公開
- * statement. Unit-less numbers (the "39" / "6" fragments the old
- * structured extraction harvested from roundup prose) are never
- * fee facts. A company whose fee no adopted source states gets
- * the honest "no statement in the retrieved sources" cell, which
- * the acceptance criteria count as a valid cell (a fee that is
- * not public must not be invented).
+ * with a unit, a free/0円 statement, or a 要見積／非公開
+ * statement from the company's own (dedicated) source. A
+ * roundup's claim of non-disclosure is not an official
+ * confirmation. Unit-less numbers (the "39" / "6" fragments the
+ * old structured extraction harvested from roundup prose) are
+ * never fee facts. A company whose fee no adopted source states
+ * gets the honest "no statement in the retrieved sources" cell,
+ * which the acceptance criteria count as a valid cell (a fee
+ * that is not public must not be invented).
  */
 import { splitGroundedResearchSentences } from "./groundedResearchSynthesisV12.js";
 
@@ -91,6 +96,14 @@ interface BoundSentence {
   order: number;
 }
 
+/** A title that marks a comparison / roundup article: its body
+ * describes several companies, so a sentence that names nobody
+ * cannot be attributed to the page's owner by the dedicated
+ * blanket alone (production re-measurement 2026-12-07, Q3: a
+ * 「10名以下は定額」 note from one company's comparison guide
+ * landed in another company's row). */
+const COMPARISON_ARTICLE_TITLE_PATTERN = /(比較|おすすめ|選|ランキング|徹底)/;
+
 function boundSentences(
   entity: ComparisonTableEntityInput,
   otherKeys: readonly string[],
@@ -101,15 +114,42 @@ function boundSentences(
   let order = 0;
   for (const source of sources) {
     const isDedicated = dedicatedIds.has(source.id);
-    const text = `${source.title}\n${source.excerpt}`;
-    for (const sentence of splitGroundedResearchSentences(text)) {
-      order += 1;
-      const compact = sentence.replace(/[・\s　]/g, "");
-      const namesEntity = sentence.includes(entity.name) || (entity.key.length > 0 && compact.includes(entity.key));
-      const namesOther = otherKeys.some((key) => key.length > 0 && compact.includes(key));
-      if (namesOther) continue;
-      if (namesEntity || isDedicated) {
-        bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
+    const isComparisonArticle = COMPARISON_ARTICLE_TITLE_PATTERN.test(source.title);
+    // The company most recently named in this source (document
+    // order): inside a comparison article, a nameless sentence
+    // belongs to the section of the company named just before it,
+    // not to the page's owner. The title does not set it — a
+    // guide's title names its publisher, not the section that
+    // follows.
+    let lastNamedKey: string | null = null;
+    const segments: { text: string; setsLastNamed: boolean }[] = [
+      { text: source.title, setsLastNamed: false },
+      { text: source.excerpt, setsLastNamed: true },
+    ];
+    for (const segment of segments) {
+      for (const sentence of splitGroundedResearchSentences(segment.text)) {
+        order += 1;
+        const compact = sentence.replace(/[・\s　]/g, "");
+        const namesEntity = sentence.includes(entity.name) || (entity.key.length > 0 && compact.includes(entity.key));
+        const namedOtherKeys = otherKeys.filter((key) => key.length > 0 && compact.includes(key));
+        if (segment.setsLastNamed) {
+          if (namesEntity && namedOtherKeys.length === 0) lastNamedKey = entity.key;
+          else if (!namesEntity && namedOtherKeys.length === 1) lastNamedKey = namedOtherKeys[0] ?? null;
+        }
+        if (namedOtherKeys.length > 0) continue;
+        if (namesEntity) {
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
+        } else if (isComparisonArticle) {
+          // No blanket attribution on a comparison article: bind a
+          // nameless sentence only to the company whose section it
+          // sits in. A nameless sentence before any company is
+          // named binds to nobody.
+          if (lastNamedKey === entity.key) {
+            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
+          }
+        } else if (isDedicated) {
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order });
+        }
       }
     }
   }
@@ -146,13 +186,21 @@ function taxMarkerFor(cellSentence: BoundSentence, bound: readonly BoundSentence
 }
 
 function pickPriceCell(bound: readonly BoundSentence[]): { kind: ComparisonPriceKind; cell: ComparisonTableCell | null } {
-  const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean }[] = [
+  // The quote tier （要見積／非公開) is an official-confirmation
+  // claim (ChatGPT diagnosis P2, production re-measurement
+  // 2026-12-07): a roundup merely asserting non-disclosure is not
+  // confirmation, so only a sentence from the company's own
+  // (dedicated) source may fill it. Without one, the cell falls
+  // through to "no statement in the retrieved sources" — the
+  // honest "could not be confirmed", never an asserted 非公開.
+  const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
     { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
     { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) },
-    { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s) },
+    { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s), dedicatedOnly: true },
   ];
   for (const tier of tiers) {
     for (const sentence of bound) {
+      if (tier.dedicatedOnly && !sentence.dedicated) continue;
       if (!tier.test(sentence.text)) continue;
       const cell = { text: clipCellText(sentence.text), sourceId: sentence.sourceId };
       if (validateComparisonCell(cell, sentence.text)) {
@@ -211,6 +259,76 @@ export function buildComparisonRows(
       const feature = pickFeatureCell(bound);
       return { name: entity.name, priceKind: price.kind, price: price.cell, feature };
     });
+}
+
+export type ComparisonTableGateReason =
+  | "ok"
+  | "too-few-rows"
+  | "no-cited-sources"
+  | "unknown-cited-source"
+  | "duplicate-row"
+  | "verbatim-failed"
+  | "no-confirmed-fact";
+
+export interface ComparisonTableGateResult {
+  ok: boolean;
+  reason: ComparisonTableGateReason;
+}
+
+/**
+ * Final display gate (ChatGPT diagnosis P3/P4, production
+ * re-measurement 2026-12-07 — the most important item): the
+ * deterministic table is delivered as the final answer only
+ * when it is structurally sound. A table that fails any check
+ * is not shown as a completed comparison — the chat layer falls
+ * back to the partial answer instead. An honest
+ * "no statement" price cell is NOT a failure (a fee that is
+ * not public must not be invented); the gate fails only when
+ * the table carries no confirmed fact at all, cites no source,
+ * cites an unknown source, repeats a company, or a cell's
+ * numbers no longer appear verbatim in its cited source.
+ */
+export function validateComparisonTableDelivery(
+  rows: readonly ComparisonTableRow[],
+  sources: readonly ComparisonTableSource[],
+): ComparisonTableGateResult {
+  if (rows.length < 2) return { ok: false, reason: "too-few-rows" };
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  // The same URL canonicalisation as the renderer (a trailing
+  // slash or a # fragment does not make a second source).
+  const canonical = new Map<string, string>();
+  const byUrl = new Map<string, string>();
+  for (const source of sources) {
+    const urlKey = source.url.split("#")[0].replace(/\/$/, "");
+    const first = byUrl.get(urlKey);
+    if (first) canonical.set(source.id, first);
+    else {
+      byUrl.set(urlKey, source.id);
+      canonical.set(source.id, source.id);
+    }
+  }
+  const canonicalId = (id: string): string => canonical.get(id) ?? id;
+  const seenNames = new Set<string>();
+  const citedIds = new Set<string>();
+  let confirmedFact = false;
+  for (const row of rows) {
+    if (seenNames.has(row.name)) return { ok: false, reason: "duplicate-row" };
+    seenNames.add(row.name);
+    if (row.priceKind !== "none" || row.feature) confirmedFact = true;
+    for (const cell of [row.price, row.feature]) {
+      if (!cell) continue;
+      const cited = canonicalId(cell.sourceId);
+      citedIds.add(cited);
+      const source = byId.get(cited);
+      if (!source) return { ok: false, reason: "unknown-cited-source" };
+      if (!validateComparisonCell(cell, `${source.title} ${source.excerpt}`)) {
+        return { ok: false, reason: "verbatim-failed" };
+      }
+    }
+  }
+  if (citedIds.size === 0) return { ok: false, reason: "no-cited-sources" };
+  if (!confirmedFact) return { ok: false, reason: "no-confirmed-fact" };
+  return { ok: true, reason: "ok" };
 }
 
 const NO_PRICE_STATEMENT = "取得した出典に料金の記載なし";

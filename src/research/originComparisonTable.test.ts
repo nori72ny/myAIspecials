@@ -3,7 +3,9 @@ import {
   buildComparisonRows,
   renderComparisonTableAnswer,
   validateComparisonCell,
+  validateComparisonTableDelivery,
   type ComparisonTableEntityInput,
+  type ComparisonTableRow,
   type ComparisonTableSource,
 } from "./originComparisonTable.js";
 
@@ -144,6 +146,135 @@ describe("renderComparisonTableAnswer", () => {
         const rows = buildComparisonRows([ENTITIES[0]], [SOURCES[3]]);
         const answer = renderComparisonTableAnswer(rows, [SOURCES[3]], "ja");
         expect(answer).toContain("取得した出典に料金の記載なし");
+      });
+  });
+
+describe("comparison-article attribution (production re-measurement 2026-12-07, Q3)", () => {
+    const GUIDE: ComparisonTableSource = {
+      id: "S2",
+      title: "福利厚生サービス（代行）人気の7社を徹底比較！企業規模別の選び方も解説 | 株式会社リロクラブ",
+      url: "https://www.reloclub.jp/contents/guide/",
+      excerpt:
+      "イーウェルのWELBOXは健康支援に強いサービスです。月額料金は1人あたり300円から。リロクラブの福利厚生倶楽部の料金は、従業員1人あたり月額500円から。特徴は提携施設の多さです。",
+    };
+    const ENTITIES2: ComparisonTableEntityInput[] = [
+      { name: "リロクラブ", key: "リロクラブ", dedicatedSourceIds: ["S2"] },
+      { name: "イーウェル", key: "イーウェル", dedicatedSourceIds: [] },
+    ];
+
+    it("attributes a nameless fee sentence to the company named just before it, not the guide's owner", () => {
+        const rows = buildComparisonRows(ENTITIES2, [GUIDE]);
+        // The 300円 sentence sits in the WELBOX section: it is
+        // WELBOX's fee, not Relo Club's, even though the guide is
+        // Relo Club's own page.
+        expect(rows[0].price?.text).toContain("月額500円");
+        expect(rows[1].price?.text).toContain("300円");
+      });
+
+    it("binds a nameless fee sentence before any company is named to nobody", () => {
+        const guide: ComparisonTableSource = {
+          ...GUIDE,
+          excerpt:
+          "月額料金は1人あたり300円から。リロクラブの福利厚生倶楽部の料金は、従業員1人あたり月額500円から。特徴は提携施設の多さです。",
+        };
+        const rows = buildComparisonRows(ENTITIES2, [guide]);
+        // The leading sentence cannot be attributed to any company,
+        // so Relo Club's fee is its own named sentence.
+        expect(rows[0].price?.text).toContain("月額500円");
+        expect(rows[1].priceKind).toBe("none");
+      });
+  });
+
+describe("quote cells need a dedicated source (ChatGPT diagnosis P2, production re-measurement 2026-12-07)", () => {
+    it("does not fill a 要見積／非公開 cell from a roundup's claim alone", () => {
+        const sources: ComparisonTableSource[] = [
+          {
+            id: "S1",
+            title: "ベネフィット・ワン公式",
+            url: "https://www.benefit-one.co.jp/service/",
+            excerpt: "ベネフィット・ワンは会員制の福利厚生サービスです。特徴はメニューの多さです。",
+          },
+          {
+            id: "S9",
+            title: "福利厚生サービスのおすすめ比較",
+            url: "https://media.example.jp/welfare-compare/",
+            excerpt: "ベネフィット・ワンの料金は非公開です。比較記事のまとめです。",
+          },
+        ];
+        const rows = buildComparisonRows([ENTITIES[0]], sources);
+        // A roundup asserting non-disclosure is not an official
+        // confirmation: the honest cell is "no statement", not an
+        // asserted 非公開.
+        expect(rows[0].priceKind).toBe("none");
+        expect(rows[0].price).toBeNull();
+      });
+  });
+
+describe("validateComparisonTableDelivery (final display gate, ChatGPT diagnosis P3/P4)", () => {
+    it("passes the standard three-row table", () => {
+        const rows = buildComparisonRows(ENTITIES, SOURCES);
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: true, reason: "ok" });
+      });
+
+    it("does not fail a table for an honest no-statement fee cell", () => {
+        // Benefit One's fee is stated nowhere in this pool, so
+        // its row is priceKind none — an honest cell, not a
+        // failure. The table still passes because Relo Club's
+        // row carries confirmed facts.
+        const twoRows = buildComparisonRows([ENTITIES[0], ENTITIES[1]], [SOURCES[3], SOURCES[1]]);
+        expect(twoRows[0].priceKind).toBe("none");
+        expect(validateComparisonTableDelivery(twoRows, [SOURCES[3], SOURCES[1]])).toEqual({ ok: true, reason: "ok" });
+      });
+
+    it("fails a single-row table", () => {
+        const rows = buildComparisonRows([ENTITIES[0]], SOURCES);
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "too-few-rows" });
+      });
+
+    it("fails when no cell cites any source", () => {
+        const rows: ComparisonTableRow[] = [
+          { name: "ベネフィット・ワン", priceKind: "none", price: null, feature: null },
+          { name: "リロクラブ", priceKind: "none", price: null, feature: null },
+        ];
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "no-cited-sources" });
+      });
+
+    it("fails when a cell cites an unknown source id", () => {
+        const rows: ComparisonTableRow[] = [
+          { name: "ベネフィット・ワン", priceKind: "amount", price: { text: "月額1,000円から", sourceId: "S9" }, feature: null },
+          { name: "リロクラブ", priceKind: "amount", price: { text: "月額500円から", sourceId: "S2" }, feature: null },
+        ];
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "unknown-cited-source" });
+      });
+
+    it("fails a repeated company row", () => {
+        const rows: ComparisonTableRow[] = [
+          { name: "リロクラブ", priceKind: "amount", price: { text: "月額500円から", sourceId: "S2" }, feature: null },
+          { name: "リロクラブ", priceKind: "amount", price: { text: "月額500円から", sourceId: "S2" }, feature: null },
+        ];
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "duplicate-row" });
+      });
+
+    it("fails a cell whose numbers are not in its cited source", () => {
+        const rows: ComparisonTableRow[] = [
+          { name: "ベネフィット・ワン", priceKind: "amount", price: { text: "月額9,999円から", sourceId: "S1" }, feature: null },
+          { name: "リロクラブ", priceKind: "amount", price: { text: "月額500円から", sourceId: "S2" }, feature: null },
+        ];
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "verbatim-failed" });
+      });
+
+    it("fails a table that carries no confirmed fact at all", () => {
+        // A malformed none-kind row that still cites a source:
+        // the builder never produces this (a none kind always
+        // carries no cell), but if a future change did, the
+        // table must not pass as a completed comparison — no fee
+        // and no feature was confirmed anywhere, so the partial
+        // answer is the honest delivery.
+        const rows: ComparisonTableRow[] = [
+          { name: "ベネフィット・ワン", priceKind: "none", price: { text: "取得した出典に料金の記載なし", sourceId: "S1" }, feature: null },
+          { name: "リロクラブ", priceKind: "none", price: { text: "取得した出典に料金の記載なし", sourceId: "S2" }, feature: null },
+        ];
+        expect(validateComparisonTableDelivery(rows, SOURCES)).toEqual({ ok: false, reason: "no-confirmed-fact" });
       });
   });
 

@@ -33,8 +33,11 @@ import {
   type OriginTimeAttribute,
 } from "./originSearchClassifier.js";
 import {
+  COMPARISON_DISCOVERY_LIMIT,
+  comparisonEntityKey,
   discoverComparisonEntities,
   extractComparisonGenre,
+  extractNamedComparisonEntities,
   type DiscoveredComparisonEntity,
 } from "./originComparisonDiscovery.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
@@ -3233,17 +3236,40 @@ export async function executeOriginSearchGrounding(
     let unnamedObservation: { requestedCount: number; discoveredCount: number } | undefined;
     // A difference-only phrasing (「大手3社の違い」) names no
     // attribute term, but it asks for the same fee/feature
-    // differences; it arms the unnamed route too — provided the
-    // question does not itself enumerate named members (those keep
-    // the named path above).
+    // differences; it arms the route too.
     const differenceCue = /(違い|差)/.test(message);
+    // A table request (「比較表を作って」) is a comparison over the
+    // genre's majors even when no member count is named (production
+    // re-measurement 2026-12-07, Q4); it arms the route with the
+    // discovered count as the requested count. Kept in step with
+    // COMPARISON_TABLE_REQUEST in originSearchClassifier.
+    const tableRequest = /(?:比較表|表で|表に|一覧)/.test(message);
+    // Named members (production re-measurement, Q2): a
+    // 「AとBとCの違い」 question names its members, so discovery is
+    // unnecessary — the members are taken as the comparison
+    // entities and each gets its own search exactly like a
+    // discovered member. The dedicated extractor keeps ・ inside
+    // names （ベネフィット・ワン); the old
+    // extractEnumeratedEntities mangles them.
+    const namedComparisonEntities = questionType === "comparison"
+      ? extractNamedComparisonEntities(message)
+      : [];
+    const namedMode = namedComparisonEntities.length >= 2;
     if (
-      !assessed && questionType === "comparison"
-      && (attributes.length >= 1 || (differenceCue && coverageEntities.length === 0))
+      questionType === "comparison"
+      && (attributes.length >= 1 || differenceCue || tableRequest)
+      && (namedMode || extractOriginUnnamedEnumeration(message) !== null || tableRequest)
     ) {
       const unnamed = extractOriginUnnamedEnumeration(message);
-      if (unnamed) {
-        const genre = extractComparisonGenre(message);
+      if (unnamed || namedMode || tableRequest) {
+        // The genre for named questions is read from the message
+        // with the names removed (the names themselves are not a
+        // genre); for unnamed questions it is read as before.
+        const genre = namedMode
+          ? extractComparisonGenre(
+            namedComparisonEntities.reduce((rest, name) => rest.split(name).join(""), message),
+          )
+          : extractComparisonGenre(message);
         const absorbRouteDrops = (result: RouteResult) => {
           droppedByScreenCount += result.screenedOutCount ?? 0;
           if (result.screenedOutDomainCounts) {
@@ -3288,12 +3314,27 @@ export async function executeOriginSearchGrounding(
           if (newKept.length > 0) kept = [...kept, ...newKept];
           return newKept;
         };
-        let discovered = discoverComparisonEntities(selected, message);
+        // Named members are the entities; unnamed questions discover
+        // them from the adopted pool. The requested count is the
+        // named count, the unnamed count, or — for a table request
+        // with no count — the discovered count (capped by the
+        // discovery limit).
+        let discovered: DiscoveredComparisonEntity[] = namedMode
+          ? namedComparisonEntities.map((name) => ({
+            name,
+            key: comparisonEntityKey(name),
+            tier: 1 as const,
+            df: 0,
+            priceNear: false,
+            score: 0,
+          }))
+          : discoverComparisonEntities(selected, message);
         // Discovery-insufficient (adopted design R5): fewer than
         // three admissible names → ONE extra discovery search over
         // the genre, then re-discover over the enlarged pool.
+        // Named members skip this: the question states them.
         if (
-          discovered.length < 3 && genre && tavilyEnabled && remainingMs() >= 1_000
+          !namedMode && discovered.length < 3 && genre && tavilyEnabled && remainingMs() >= 1_000
           && providerAccess("tavily", deps, 1).enabled
         ) {
           const discoveryQuery = `${genre} 大手 シェア 会員数 比較`;
@@ -3309,7 +3350,14 @@ export async function executeOriginSearchGrounding(
             }
           }
         }
-        unnamedObservation = { requestedCount: unnamed.count, discoveredCount: discovered.length };
+        const requestedCount = namedMode
+          ? namedComparisonEntities.length
+          : unnamed
+            ? unnamed.count
+            : Math.min(discovered.length, COMPARISON_DISCOVERY_LIMIT);
+        unnamedObservation = unnamed
+          ? { requestedCount, discoveredCount: discovered.length }
+          : undefined;
         if (
           discovered.length >= 2 && tavilyEnabled && remainingMs() >= 1_000
           && providerAccess("tavily", deps, discovered.length).enabled
@@ -3322,9 +3370,16 @@ export async function executeOriginSearchGrounding(
           // carry neither a fee nor a feature cue.
           const entityPicks = new Map<string, { entity: DiscoveredComparisonEntity; dedicated: OriginSearchSource[]; singles: OriginSearchSource[] }>();
           const companyCandidates: OriginSearchSource[] = [];
+          // The per-company queries, kept for the §6-③ search
+          // log (ChatGPT diagnosis, register §100): the query
+          // text is the record of what was actually asked per
+          // company, so a missing fee can be attributed to the
+          // query or to the provider's answer.
+          const comparisonQueries: string[] = [];
           const runEntitySearch = async (entity: DiscoveredComparisonEntity, query: string): Promise<OriginSearchSource[]> => {
             const run = await runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs());
             queriesIssued.push({ provider: "tavily", kind: "coverage-retry", query });
+            comparisonQueries.push(query);
             if (run.errorStatus === 429) tavilyRateLimitCount += 1;
             absorbRouteDrops(run);
             if (run.sources.length > 0 && !providersUsed.includes("tavily")) providersUsed.push("tavily");
@@ -3394,11 +3449,11 @@ export async function executeOriginSearchGrounding(
           }
           const chosen: DiscoveredComparisonEntity[] = [];
           for (const entity of discovered) {
-            if (chosen.length >= unnamed.count) break;
+            if (chosen.length >= requestedCount) break;
             if (withEvidence.has(entity.name)) chosen.push(entity);
           }
           for (const entity of discovered) {
-            if (chosen.length >= unnamed.count) break;
+            if (chosen.length >= requestedCount) break;
             if (!chosen.includes(entity)) chosen.push(entity);
           }
           const entitySourceUrls: Record<string, string[]> = {};
@@ -3409,10 +3464,36 @@ export async function executeOriginSearchGrounding(
               .map((source) => source.url);
           }
           comparisonOutcome = {
-            requestedCount: unnamed.count,
+            requestedCount,
             entities: chosen.map((entity) => ({ name: entity.name, key: entity.key })),
             entitySourceUrls,
           };
+          // Comparison stages (ChatGPT diagnosis §6-②③, register
+          // §100 production re-measurement 2026-12-07): record
+          // the company extraction (which names, from where, with
+          // what evidence) and the per-company search (which
+          // queries, how many candidates, how many adopted
+          // dedicated sources pinned into the pool). The tier is
+          // the adoption reason for a discovered name; a named
+          // member's reason is the question itself.
+          console.info("[origin-search] comparison entities", {
+            mode: namedMode ? "named" : "discovered",
+            entities: chosen.map((entity) => ({
+              name: entity.name,
+              tier: entity.tier,
+              hasEvidence: withEvidence.has(entity.name),
+            })),
+            requestedCount,
+            discoveredCount: discovered.length,
+            uncoveredCount: discovered.filter((entity) => !withEvidence.has(entity.name)).length,
+          });
+          console.info("[origin-search] comparison search", {
+            routeHandled: comparisonRouteHandled,
+            queries: comparisonQueries,
+            candidateCount: companyCandidates.length,
+            adoptedCount: pinned.filter((source) => selectedUrlSet.has(source.url.split("#")[0])).length,
+            pinnedCount: pinned.length,
+          });
           coverageRetry = {
             entityCount: discovered.length,
             uncoveredCount: discovered.filter((entity) => !withEvidence.has(entity.name)).length,
@@ -3426,7 +3507,11 @@ export async function executeOriginSearchGrounding(
         }
       }
     }
-    if (assessed) {
+    // When the comparison route ran, it already issued the
+    // per-company searches (q1/q2) and pinned the dedicated sources;
+    // the old per-entity retry below would only repeat those
+    // queries without building a table.
+    if (assessed && !comparisonRouteHandled) {
       // For discovered entities the coverage test is the stricter
       // discoveredEntityCoverage (a name found in the pool is a
       // substring of it by construction, so containment alone would

@@ -94,7 +94,7 @@ import { verifyOriginAnswerClaimsAgainstFacts } from "../research/originFactClai
 import { verifyOriginAnswerNames } from "../research/originFactNameVerification.js";
 import { arbitrateOriginLedgerForAnswer } from "../research/originFactLedgerArbitration.js";
 import { classifyOriginSearchQuestion, type OriginSearchQuestionType } from "../search/originSearchClassifier.js";
-import { buildComparisonRows, renderComparisonTableAnswer } from "../research/originComparisonTable.js";
+import { buildComparisonRows, renderComparisonTableAnswer, validateComparisonTableDelivery } from "../research/originComparisonTable.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
@@ -315,18 +315,62 @@ function groundedResearchAnswer(query: string, result: OriginResearchResult) {
     url: source.url,
     excerpt: source.excerpt,
   }));
-  const comparisonContent = result.comparison
+  // Comparison table stages (ChatGPT diagnosis §6-④⑤⑦⑧,
+  // register §100 production re-measurement 2026-12-07): the
+  // fee extraction, the determined table, the cited source
+  // list, and the final display gate are each recorded, with
+  // the failure stage and reason when the gate fails. The gate
+  // is the most important item: a table that cites no source,
+  // cites an unknown source, repeats a company, breaks the
+  // verbatim rule, or carries no confirmed fact at all is not
+  // delivered as a completed comparison — the partial answer
+  // is used instead. An honest "no statement" price cell is
+  // not a failure.
+  const comparisonRows = result.comparison
+    ? buildComparisonRows(
+      result.comparison.entities.map((entity) => ({
+        name: entity.name,
+        key: entity.key,
+        dedicatedSourceIds: (result.comparison?.entitySourceUrls[entity.key] ?? [])
+          .map((url) => comparisonTableSources.find((source) => source.url === url)?.id)
+          .filter((id): id is string => typeof id === "string"),
+      })),
+      comparisonTableSources,
+    )
+    : [];
+  const comparisonGate = result.comparison
+    ? validateComparisonTableDelivery(comparisonRows, comparisonTableSources)
+    : null;
+  if (result.comparison) {
+    console.info("[origin-chat] comparison fee extraction", {
+      rows: comparisonRows.map((row) => ({
+        name: row.name,
+        priceKind: row.priceKind,
+        price: row.price?.text ?? null,
+        feature: row.feature?.text ?? null,
+        sourceId: row.price?.sourceId ?? row.feature?.sourceId ?? null,
+      })),
+    });
+    console.info("[origin-chat] comparison table determined", {
+      rows: comparisonRows.length,
+      names: comparisonRows.map((row) => row.name),
+      citedIds: [...new Set(comparisonRows.flatMap((row) => [row.price?.sourceId, row.feature?.sourceId].filter((id): id is string => typeof id === "string")))],
+      nonePriceRows: comparisonRows.filter((row) => row.priceKind === "none").length,
+    });
+    console.info("[origin-chat] comparison sources", {
+      sources: comparisonTableSources
+        .filter((source) => comparisonRows.some((row) => row.price?.sourceId === source.id || row.feature?.sourceId === source.id))
+        .map((source) => ({ id: source.id, url: source.url })),
+    });
+    console.info("[origin-chat] comparison final gate", {
+      ok: comparisonGate?.ok ?? false,
+      reason: comparisonGate?.reason ?? "no-comparison",
+      fallback: comparisonGate?.ok ? "none" : "partial-answer",
+    });
+  }
+  const comparisonContent = result.comparison && comparisonGate?.ok
     ? renderComparisonTableAnswer(
-      buildComparisonRows(
-        result.comparison.entities.map((entity) => ({
-          name: entity.name,
-          key: entity.key,
-          dedicatedSourceIds: (result.comparison?.entitySourceUrls[entity.key] ?? [])
-            .map((url) => comparisonTableSources.find((source) => source.url === url)?.id)
-            .filter((id): id is string => typeof id === "string"),
-        })),
-        comparisonTableSources,
-      ),
+      comparisonRows,
       comparisonTableSources,
       isEnglish ? "en" : "ja",
     )
@@ -1238,6 +1282,27 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     const researchIntent = effectiveGroundedResearchRequired ? classifyOriginRequestIntent(intentInput, "research") : null;
     const researchRequestedOutputs = researchIntent?.requestedOutputs ?? [];
     const researchNeedsDownstreamDeliverable = researchRequestedOutputs.some((output) => ["presentation", "document", "spreadsheet", "chart", "image", "application", "website", "dashboard"].includes(output));
+    // Comparison routing log (ChatGPT diagnosis §6-①, register
+    // §100 production re-measurement 2026-12-07): record the
+    // routing decision for every comparison question — including
+    // the misses, where the intent is a comparison but the route
+    // stays generative. The production re-measurement failed 4/5
+    // exactly there (comparison intent true, research false), and
+    // the diagnosis had to probe the policy separately to learn
+    // it. Non-comparison research questions log the same line so
+    // the route stays attributable; plain chat stays unlogged.
+    const searchQuestionType = classifyOriginSearchQuestion(researchQuery).type;
+    if (searchQuestionType === "comparison" || effectiveGroundedResearchRequired) {
+      console.info("[origin-chat] comparison routing", {
+        requestId,
+        questionType: searchQuestionType,
+        researchRequired: effectiveGroundedResearchRequired,
+        route: effectiveGroundedResearchRequired ? "grounded" : "generative",
+        reason: searchQuestionType === "comparison"
+          ? (effectiveGroundedResearchRequired ? "comparison-promoted" : "not-required")
+          : "policy",
+      });
+    }
     if (effectiveGroundedResearchRequired) {
       // Grounded-stage start, recorded for the synthesis retry time gate
       // (SYNTHESIS_RETRY_DESIGN_2026-11-14 §2.4): the retry may fire only
@@ -1256,7 +1321,8 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // (register §100 follow-up): the per-company main route
       // issues its searches in parallel inside it, and the 35s
       // total still bounds the stage. Other types keep 8s.
-      const retrievalBudgetMs = classifyOriginSearchQuestion(researchQuery).type === "comparison"
+      // The type was classified once above for the routing log.
+      const retrievalBudgetMs = searchQuestionType === "comparison"
         ? ORIGIN_RESEARCH_COMPARISON_RETRIEVAL_BUDGET_MS
         : ORIGIN_RESEARCH_RETRIEVAL_BUDGET_MS;
       const retrievalOutcome = await raceOriginResearchRetrieval(
@@ -1712,7 +1778,32 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           },
           ...failoverOptions,
         });
-      if (researchSynthesis && grounded.sources.length > 0 && !synthesisDeadlineBlocked) {
+      // Comparison main route (register §100, production
+      // re-measurement 2026-12-07, ChatGPT diagnosis P3/P4): when
+      // the per-company route ran, the standing content is already
+      // the deterministic comparison table, and it IS the answer —
+      // the synthesis stage must not replace it. An adopted
+      // synthesis returned its own text wholesale (discarding the
+      // table), which is how a comparison could reach the user with
+      // a rewritten fee, a dropped source list, or no sources at
+      // all. Skipping the dispatch leaves synthesisStatus
+      // "not-run", and the T3 assembly below delivers the table
+      // with its programmatically generated source list. A
+      // comparison that also requests a downstream deliverable
+      // gets the table text with the honest limitation that the
+      // deliverable was not generated.
+      // Synthesis stage log (ChatGPT diagnosis §6-⑥): record
+      // that the stage was skipped for a comparison and why —
+      // the determined table is the answer, so there is no
+      // synthesis output for the final gate to re-inspect.
+      if (researchResult.comparison) {
+        console.info("[origin-chat] comparison synthesis skipped", {
+          requestId,
+          reason: "comparison-table-final",
+          synthesisStatus: "not-run",
+        });
+      }
+      if (researchSynthesis && grounded.sources.length > 0 && !synthesisDeadlineBlocked && !researchResult.comparison) {
         const synthesisPlan = buildOriginExecutionPlan(
           { goal: lastUserMessage.trim(), requiresCodeChanges: false, requiresFreshResearch: true, containsSecrets: false },
           { openRouterConfigured: Boolean(env.OPENROUTER_API_KEY) },

@@ -2,6 +2,7 @@ import { describe, expect, it} from "vitest";
 import {
   discoverComparisonEntities,
   extractComparisonGenre,
+  extractNamedComparisonEntities,
   isComparisonNameLike,
 } from "./originComparisonDiscovery.js";
 
@@ -149,5 +150,36 @@ describe("extractComparisonGenre", () => {
         expect(extractComparisonGenre("福利厚生代行サービスの大手3社の違いを教えてください")).toBe("福利厚生代行サービス");
         expect(extractComparisonGenre("クラウド会計ソフトの主要3社を比較してください")).toBe("クラウド会計ソフト");
         expect(extractComparisonGenre("勤怠管理システム大手3社の料金を比較")).toBe("勤怠管理システム");
+      });
+  });
+
+describe("extractNamedComparisonEntities (production re-measurement 2026-12-07, Q2)", () => {
+    it("keeps ・ inside names on a bare と-joined run", () => {
+        expect(
+          extractNamedComparisonEntities("ベネフィット・ワンとリロクラブとイーウェルの違いを教えて"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ", "イーウェル"]);
+        expect(
+          extractNamedComparisonEntities("ベネフィット・ワンとリロクラブの料金を比較して"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ"]);
+        expect(
+          extractNamedComparisonEntities("freeeとマネーフォワードと弥生会計の違いを教えて"),
+        ).toEqual(["freee", "マネーフォワード", "弥生会計"]);
+      });
+
+    it("reads a parenthesised list without splitting ・-names", () => {
+        expect(
+          extractNamedComparisonEntities("（ベネフィット・ワン、リロクラブ、イーウェル）の料金を比較して"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ", "イーウェル"]);
+      });
+
+    it("strips a genre prefix from the first member", () => {
+        expect(
+          extractNamedComparisonEntities("福利厚生サービスのベネフィット・ワンとリロクラブの違いを教えて"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ"]);
+      });
+
+    it("returns [] for unnamed questions", () => {
+        expect(extractNamedComparisonEntities("大手3社の違い")).toEqual([]);
+        expect(extractNamedComparisonEntities("福利厚生サービスの大手3社を比較して")).toEqual([]);
       });
   });
