@@ -182,4 +182,38 @@ describe("extractNamedComparisonEntities (production re-measurement 2026-12-07, 
         expect(extractNamedComparisonEntities("大手3社の違い")).toEqual([]);
         expect(extractNamedComparisonEntities("福利厚生サービスの大手3社を比較して")).toEqual([]);
       });
+
+    it("cuts the tail at the first keyword (CodeQL #994/#995 rewrite)", () => {
+        // The cut is at the FIRST attribute/comparison keyword, so a
+        // second keyword later in the tail never survives into a name.
+        expect(
+          extractNamedComparisonEntities("ベネフィット・ワンとリロクラブの特徴と料金を比較して"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ"]);
+        // The politeness tail is cut the same way.
+        expect(
+          extractNamedComparisonEntities("ベネフィット・ワンとリロクラブを教えて"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ"]);
+        expect(
+          extractNamedComparisonEntities("ベネフィット・ワンとリロクラブを比較してください"),
+        ).toEqual(["ベネフィット・ワン", "リロクラブ"]);
+      });
+
+    it("skips a keyword whose tail crosses a newline, like the old .* $ form", () => {
+        // The old `.replace(/KEYWORD.*$/, "")` form could only cut
+        // when the rest of the string held no newline (`.` excludes
+        // newlines, `$` needs the end of the string), so a keyword
+        // before a newline was skipped in favour of the next one.
+        // A naive search-and-slice would cut at the first keyword
+        // and return リロクラブ here; the preserved behaviour is
+        // the first and last names only.
+        expect(
+          extractNamedComparisonEntities(
+            "ベネフィット・ワンとリロクラブの違いを教えて\nイーウェルとWELBOXの料金を比較して",
+          ),
+        ).toEqual(["ベネフィット・ワン", "WELBOX"]);
+        // The repeated keyword is cut only at its last occurrence
+        // (the only one whose tail holds no newline), leaving the
+        // fragments behind — and fragments name nothing.
+        expect(extractNamedComparisonEntities(`${"の違い\n".repeat(50)}ベネフィット・ワンとリロクラブ`)).toEqual([]);
+      });
   });

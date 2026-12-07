@@ -300,6 +300,37 @@ export function discoverComparisonEntities(
  * extractComparisonGenre over the message with the names removed.
  * Returns [] when the question names fewer than two members.
  */
+/**
+ * Cut a question at the first keyword of `pattern`, dropping the
+ * keyword and everything after it — the same cut the old
+ * `.replace(/KEYWORD.*$/, "")` form made, without its shape.
+ *
+ * The old form was flagged by CodeQL (js/polynomial-redos, PR #1711
+ * alerts #994/#995): an optional prefix plus an alternation followed
+ * by `.*` makes the engine backtrack through the whole tail at every
+ * start position on a non-matching input. The keyword pattern alone
+ * is linear (an optional single character plus one alternation, no
+ * following quantifier), so the search below is linear too.
+ *
+ * Equivalence with the old form: `KEYWORD.*$` matches at the
+ * leftmost position where the keyword matches AND the rest of the
+ * string holds no newline (`.` excludes newlines, `$` needs the end
+ * of the string). The loop reproduces exactly that — it walks the
+ * keyword matches left to right and cuts at the first one whose tail
+ * to the end of the string holds no newline; when no candidate
+ * qualifies, the string is returned unchanged, exactly as the old
+ * form returned it.
+ */
+function cutTailAtKeyword(value: string, pattern: RegExp): string {
+  const global = new RegExp(pattern.source, "g");
+  let match: RegExpExecArray | null;
+  while ((match = global.exec(value)) !== null) {
+    const tail = value.slice(match.index + match[0].length);
+    if (!tail.includes("\n")) return value.slice(0, match.index);
+  }
+  return value;
+}
+
 export function extractNamedComparisonEntities(message: string): string[] {
   const text = (message ?? "").normalize("NFKC").trim();
   const cleanMember = (raw: string): string => {
@@ -333,10 +364,10 @@ export function extractNamedComparisonEntities(message: string): string[] {
   // Bare run: cut the comparison / attribute tail as one unit
   // （「の違いを教えて」「の料金を比較して」「を比較して」),
   // then split the head.
-  const head = text
-    .replace(/(?:の)?(?:違い|差|比較|対比|料金|価格|費用|特徴|特長|プラン|機能).*$/, "")
-    .replace(/(?:を)?(?:教えて|ください|下さい|作って|作成して|まとめて).*$/, "")
-    .trim();
+  const head = cutTailAtKeyword(
+    cutTailAtKeyword(text, /(?:の)?(?:違い|差|比較|対比|料金|価格|費用|特徴|特長|プラン|機能)/),
+    /(?:を)?(?:教えて|ください|下さい|作って|作成して|まとめて)/,
+  ).trim();
   if (/[とや、]/.test(head)) {
     const found = usable(head.split(/[とや、]/));
     if (found) return found;
