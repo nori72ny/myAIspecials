@@ -104,8 +104,12 @@ export function createOriginApp(
   // rejected 415 first). The voice route is a single exact path and the
   // router enforces the same-origin rule itself.
   app.use(createOriginVoiceTranscribeRouter(env));
+  // The code delegation is one shared instance for the v3 router and
+  // the interop router, so an interop run's code steps delegate through
+  // the same port as a v3 run's.
+  const agentCodeDelegation = createAgentCodingDelegationV14({ env, jobStore: codingStores.jobStore });
   app.use(createAgentOrchestratorV3Router(env, agentRunConsumptionStore, {
-    codeDelegation: createAgentCodingDelegationV14({ env, jobStore: codingStores.jobStore }),
+    codeDelegation: agentCodeDelegation,
     runStore: agentRunStore,
     writeLockStore: agentWriteLockStore,
     attachmentStore: agentAttachmentStore,
@@ -113,8 +117,17 @@ export function createOriginApp(
   // ORIGIN×SOLA interop (design §7.3): mounted before the legacy agent
   // router for the same reason as the voice router — the legacy router's
   // router-wide origin gate would otherwise reject SOLA's cross-origin
-  // calls before the interop token check could run.
-  app.use(createAgentInteropV1Router(env, { runStore: agentRunStore }));
+  // calls before the interop token check could run. The interop router
+  // gets the same advancement stores as the v3 router (run-progress
+  // fix, 2026-12-07): the interop status read advances a queued or
+  // running run, and without these stores nothing would ever drive it.
+  app.use(createAgentInteropV1Router(env, {
+    runStore: agentRunStore,
+    consumptionStore: agentRunConsumptionStore,
+    writeLockStore: agentWriteLockStore,
+    attachmentStore: agentAttachmentStore,
+    codeDelegation: agentCodeDelegation,
+  }));
   app.use(createAgentOrchestratorRouter());
   app.use(createOriginLegacyProviderBoundaryRouter());
   app.get(["/health", "/api/health"], (_req, res) => res.status(200).json({

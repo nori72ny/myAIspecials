@@ -6,8 +6,19 @@ import {
   isSameOriginBrowserRequest,
   planSnapshotFromSteps,
   plannedStepsForGoal,
+  type AgentRunConsumptionStore,
 } from './agentOrchestratorV3.js';
 import { planAgentToolsV3 } from './agentToolPlannerV3.js';
+import {
+  advanceAgentRun,
+  type AgentRunArtifactVerifier,
+  type AgentRunToolRunner,
+} from './agentRunAdvancer.js';
+import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
+import type { AgentModelExecutor } from './agentModelCall.js';
+import type { AgentRunWriteLockStore } from './agentRunWriteLock.js';
+import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
+import type { ToolExecutionContext } from './toolRegistry.js';
 import {
   INTEROP_RUN_OWNER_BINDING,
   interopConfigured,
@@ -29,9 +40,13 @@ import { createOriginChatRateLimiter } from '../server/originSecurity.js';
  * (design ORIGIN_SOLA_INTEROP_DESIGN_2026-12-04 §6.0/§6.4/§7, ruled
  * in §10). SOLA asks ORIGIN to run an agent task; the task becomes a
  * normal durable run under the interop owner binding, created with
- * the same planner and plan construction as the /api/agent/v3 flow,
- * so the existing advancer executes it unchanged and its state and
- * result are read back in the existing run view shape.
+ * the same planner and plan construction as the /api/agent/v3 flow.
+ * The run is advanced by the interop status read itself (run-progress
+ * fix, 2026-12-07): the advancer only runs when driven, and the v3
+ * advance endpoint — the only previous driver — is unreachable for
+ * interop runs, so without the advance-on-read the run sat queued
+ * forever. State and result are read back in the existing run view
+ * shape.
  *
  * Receiver-side defenses (§7.3):
  * - owner binding is mandatory: every run is created and read under
@@ -158,14 +173,48 @@ function declaredContainsPersonal(body: InteropRequestBody): string | undefined 
   return declared[0];
 }
 
+export type AgentInteropV1Deps = {
+  runStore?: AgentRunStore;
+  now?: () => number;
+  audit?: InteropAuditSink;
+  /**
+   * Advancement deps (run-progress fix, 2026-12-07): the pieces
+   * `advanceAgentRun` needs, wired in createOriginApp from the same
+   * stores the /api/agent/v3 router uses. When `consumptionStore`
+   * is absent the run read stays read-only (the previous behavior)
+   * instead of failing the status poll — advancement is unavailable
+   * without replay protection, never a reason to break the read.
+   * `runTool` / `verifyArtifact` / `verifyCompletion` are test
+   * overrides only; production leaves them at the advancer defaults.
+   */
+  consumptionStore?: AgentRunConsumptionStore;
+  writeLockStore?: AgentRunWriteLockStore;
+  attachmentStore?: AgentAttachmentStore;
+  codeDelegation?: AgentCodeDelegationPort;
+  modelCall?: AgentModelExecutor;
+  runTool?: AgentRunToolRunner;
+  verifyArtifact?: AgentRunArtifactVerifier;
+  verifyCompletion?: () => Promise<{ ok: boolean }>;
+};
+
 export function createAgentInteropV1Router(
   env: NodeJS.ProcessEnv = process.env,
-  deps?: { runStore?: AgentRunStore; now?: () => number; audit?: InteropAuditSink },
+  deps?: AgentInteropV1Deps,
 ): Router {
   const router = express.Router();
   const now = deps?.now ?? Date.now;
   const audit = deps?.audit ?? defaultAuditSink;
   const runStore = deps?.runStore;
+  const consumptionStore = deps?.consumptionStore;
+  // The tool context is built exactly as createAgentOrchestratorV3Router
+  // builds it: the advancer's default tool runner executes steps with
+  // this context, so an interop run's steps run with the same tools,
+  // code delegation and model executor as a v3 run's.
+  const toolContext: ToolExecutionContext = {
+    codeDelegation: deps?.codeDelegation,
+    env,
+    ...(deps?.modelCall ? { modelCall: deps.modelCall } : {}),
+  };
 
   // CORS for the SOLA browser app (see INTEROP_ALLOWED_ORIGIN above).
   // Runs before every route in this router — and only this router —
@@ -375,6 +424,18 @@ export function createAgentInteropV1Router(
   });
 
   // -- Run read-back (§6.0: state and result via the runs shape) -------
+  // Run-progress fix (2026-12-07): a run advances only when something
+  // calls `advanceAgentRun` on it, and the only caller was the v3
+  // advance endpoint, which interop runs can never reach (SOLA holds
+  // no v3 credentials and the interop binding is distinct). So an
+  // interop run sat queued forever — 41 minutes in the production
+  // repro, attempts 0. The read now advances a queued/running run
+  // before answering, driven by the same polling SOLA already does:
+  // each status poll moves the run one advance forward, and the
+  // response carries the fresh view, exactly as the v3 advance
+  // endpoint re-reads after advancing. Advancement never breaks the
+  // read: a missing advance dependency leaves the read read-only, an
+  // advance failure is swallowed, and the next poll retries.
   router.get('/api/interop/v1/runs/:runId', rateLimitGuard, async (req, res) => {
     if (!interopConfigured(env)) {
       return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
@@ -398,8 +459,33 @@ export function createAgentInteropV1Router(
       if (!record) {
         return reject(res, 404, 'INTEROP_RUN_NOT_FOUND', { runId });
       }
+      let viewRecord = record;
+      if ((record.status === 'queued' || record.status === 'running') && consumptionStore) {
+        try {
+          const outcome = await advanceAgentRun(
+            {
+              runStore,
+              consumptionStore,
+              toolContext,
+              writeLockStore: deps?.writeLockStore,
+              attachmentStore: deps?.attachmentStore,
+              ...(deps?.runTool ? { runTool: deps.runTool } : {}),
+              ...(deps?.verifyArtifact ? { verifyArtifact: deps.verifyArtifact } : {}),
+              ...(deps?.verifyCompletion ? { verifyCompletion: deps.verifyCompletion } : {}),
+              now,
+            },
+            record,
+            `driver-interop-${randomUUID()}`,
+          );
+          const refreshed = await runStore.get(runId, INTEROP_RUN_OWNER_BINDING).catch(() => null);
+          viewRecord = refreshed ?? outcome.record;
+        } catch {
+          // Advancement failed; the run is still readable and the next
+          // poll retries the advance from the persisted state.
+        }
+      }
       audit({ event: 'run-read', capability: 'agent.run', outcome: 'ok', runId, at: now() });
-      return res.json({ ok: true, formatVersion: 1, run: interopRunView(record) });
+      return res.json({ ok: true, formatVersion: 1, run: interopRunView(viewRecord) });
     } catch {
       return reject(res, 500, 'INTEROP_RUN_STORE_FAILURE', { runId });
     }
