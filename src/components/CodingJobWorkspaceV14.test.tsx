@@ -107,7 +107,7 @@ describe('CodingJobWorkspaceV14', () => {
     await screen.findByText('準備できています');
     // 状態表示は1文だけ：キー未入力では統合した理由文のみで、
     // 「利用できます」は併記しない。キー入力欄はこの画面に無い。
-    expect(screen.getByText('始めるには、先に設定で実行キーを入力してください')).toBeTruthy();
+    expect(screen.getByText('実行するには、設定で実行キーを入れてください')).toBeTruthy();
     expect(screen.queryByText('利用できます')).toBeNull();
     expect(screen.queryByText('キーを入力すると始められます')).toBeNull();
     expect(screen.queryByLabelText('実行キーを入力')).toBeNull();
@@ -156,7 +156,7 @@ describe('CodingJobWorkspaceV14', () => {
     render(<CodingJobWorkspaceV14 />);
     await screen.findByText('準備できています');
     // 開始条件はボタン直下の状態行に集約する。
-    expect(screen.getAllByText('始めるには、先に設定で実行キーを入力してください')).toHaveLength(1);
+    expect(screen.getAllByText('実行するには、設定で実行キーを入れてください')).toHaveLength(1);
     // 入力場所の案内はガイド行の1回だけ。進み方の締めの文では
     // 繰り返さない（同趣旨の行を1〜2行に収める）。
     expect(screen.getAllByText(/実行キーは、設定の「コード実行」で入力します/)).toHaveLength(1);
@@ -301,7 +301,7 @@ describe('CodingJobWorkspaceV14', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<CodingJobWorkspaceV14 onOpenSettings={onOpenSettings} />);
     await screen.findByText('準備できています');
-    expect(screen.getByText('始めるには、先に設定で実行キーを入力してください')).toBeTruthy();
+    expect(screen.getByText('実行するには、設定で実行キーを入れてください')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('作りたいもの・直したいこと'), { target: { value: 'Fix the parser.' } });
     const button = screen.getByRole('button', { name: '実行キーを設定する' }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
@@ -323,7 +323,7 @@ describe('CodingJobWorkspaceV14', () => {
     const button = screen.getByRole('button', { name: '実行キーを設定する' }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     // 理由文は状態行の1箇所だけ（Q6-14 の是正：同義の2行目を置かない）。
-    expect(screen.queryAllByText('始めるには、先に設定で実行キーを入力してください')).toHaveLength(1);
+    expect(screen.queryAllByText('実行するには、設定で実行キーを入れてください')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: '作成・修正を始める' })).toBeNull();
     fireEvent.click(button);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
@@ -381,7 +381,8 @@ describe('CodingJobWorkspaceV14', () => {
     // 依頼文を書く前（初期状態）でも、キーの入力先と設定を開く導線が見え、
     // 行き止まりにならない。
     expect(screen.getByText('実行キーは、設定の「コード実行」で入力します。')).toBeTruthy();
-    expect(screen.getByText('コードの相談や短いコードは、チャットでもそのまま頼めます。')).toBeTruthy();
+    // 下書きはこの画面の区画になったため、チャットへの注記は置かない。
+    expect(screen.getByRole('button', { name: '下書きを作る' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '設定を開く' }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).toHaveBeenCalledWith('coding');
@@ -453,5 +454,100 @@ describe('CodingJobWorkspaceV14', () => {
     unmount();
     expect(onGoalChange).toHaveBeenCalledTimes(1);
     expect(onGoalChange).toHaveBeenCalledWith('失敗しても残る依頼文');
+  });
+
+  // Code separation (2026-12-07, ChatGPT audit ④): the draft section
+  // writes code with no execution key, through the same keyless chat
+  // generation route, and always labels it as unexecuted. The
+  // execution section keeps the operator credential untouched.
+  it('creates a keyless draft without an execution key and marks it as unexecuted', async () => {
+    const draftAnswer = '```ts\nconst total = (a: number, b: number): number => a + b;\n```';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response(capability))
+      .mockResolvedValueOnce(response({ content: draftAnswer, answer: { answer: draftAnswer } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<CodingJobWorkspaceV14 />);
+    await screen.findByText('準備できています');
+    // No key is set: the execution area asks for one, but the draft
+    // action is available and does not mention the key.
+    expect(screen.getByText('実行するには、設定で実行キーを入れてください')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('作りたいもの・直したいこと'), { target: { value: 'Add a total function.' } });
+    fireEvent.click(screen.getByRole('button', { name: '下書きを作る' }));
+
+    const draftRegion = await screen.findByRole('region', { name: '下書き' });
+    expect(draftRegion.textContent).toContain('const total = (a: number, b: number): number => a + b;');
+    expect(screen.getByText('下書きです。実行して確認していません。')).toBeTruthy();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, options] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe('/api/chat');
+    expect(options.method).toBe('POST');
+    expect((options.headers as Record<string, string>).Authorization).toBeUndefined();
+    expect(JSON.parse(String(options.body))).toEqual({ messages: [{ role: 'user', content: 'Add a total function.' }] });
+    // No coding job was created (the capability check is the only
+    // /api/coding call), and the goal stays so it can be sent as an
+    // execution job afterwards.
+    expect(fetchMock.mock.calls.some(([calledUrl]) => String(calledUrl).includes('/api/coding/v1.4/jobs'))).toBe(false);
+    expect((screen.getByLabelText('作りたいもの・直したいこと') as HTMLTextAreaElement).value).toBe('Add a total function.');
+  });
+
+  it('does not send the session credential with a draft even when a key is set', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response(capability))
+      .mockResolvedValueOnce(response({ content: '```ts\nconst x = 1;\n```' }));
+    vi.stubGlobal('fetch', fetchMock);
+    act(() => { setSessionCredential('coding', 'operator-secret-that-is-long-enough-for-production'); });
+    render(<CodingJobWorkspaceV14 />);
+    await screen.findByText('準備できています');
+    fireEvent.change(screen.getByLabelText('作りたいもの・直したいこと'), { target: { value: 'Show a constant.' } });
+    fireEvent.click(screen.getByRole('button', { name: '下書きを作る' }));
+    await screen.findByRole('region', { name: '下書き' });
+    const [, options] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect((options.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it('shows a draft failure without creating a job', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response(capability))
+      .mockResolvedValueOnce(response({ ok: false }, 503));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<CodingJobWorkspaceV14 />);
+    await screen.findByText('準備できています');
+    fireEvent.change(screen.getByLabelText('作りたいもの・直したいこと'), { target: { value: 'Add a total function.' } });
+    fireEvent.click(screen.getByRole('button', { name: '下書きを作る' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('下書きを作れませんでした。時間をおいて、もう一度お試しください。');
+    expect(screen.queryByRole('region', { name: '下書き' })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the draft run even when the coding worker is not ready, and disables it with an empty goal', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ ...capability, ready: false, controlPlaneReady: false, workerEnabled: false }))
+      .mockResolvedValueOnce(response({ content: '```ts\nconst x = 1;\n```' }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<CodingJobWorkspaceV14 />);
+    await screen.findByText('準備を確認できません');
+    // The execution area is unavailable, but the draft is a separate
+    // keyless path that does not depend on the worker.
+    const draftButton = screen.getByRole('button', { name: '下書きを作る' }) as HTMLButtonElement;
+    expect(draftButton.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('作りたいもの・直したいこと'), { target: { value: 'Show a constant.' } });
+    expect(draftButton.disabled).toBe(false);
+    fireEvent.click(draftButton);
+    await screen.findByRole('region', { name: '下書き' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not read as if the execution key is required to create code', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response(capability));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<CodingJobWorkspaceV14 />);
+    await screen.findByText('準備できています');
+    expect(screen.queryByText('始めるには、先に設定で実行キーを入力してください')).toBeNull();
+    expect(screen.queryByText('コードを作るには実行キーを入力してください')).toBeNull();
+    expect(screen.getByText('コードを書く（下書き）')).toBeTruthy();
+    expect(screen.getByText('実際に作る・直す')).toBeTruthy();
+    expect(screen.getByText('実リポジトリへの変更と動作確認を伴うため、実行キーが必要です。')).toBeTruthy();
   });
 });
