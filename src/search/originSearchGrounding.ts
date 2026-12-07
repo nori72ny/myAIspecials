@@ -477,6 +477,8 @@ export interface OriginComparisonOutcome {
     key: string;
     /** Service / brand aliases of the company (registry-fixed). */
     aliases?: readonly string[];
+    /** Aliases another real company also uses (registry-fixed). */
+    contestedAliases?: readonly string[];
     /** Official domains of the company (registry-fixed). */
     officialDomains?: readonly string[];
   }[];
@@ -3372,6 +3374,7 @@ export async function executeOriginSearchGrounding(
           priceNear: false,
           score: 0,
           aliases: company.aliases,
+          ...(company.contestedAliases ? { contestedAliases: company.contestedAliases } : {}),
           officialDomains: company.officialDomains,
         });
         let discovered: DiscoveredComparisonEntity[] = namedMode
@@ -3556,6 +3559,7 @@ export async function executeOriginSearchGrounding(
               name: entity.name,
               key: entity.key,
               aliases: entity.aliases ?? [],
+              ...(entity.contestedAliases ? { contestedAliases: entity.contestedAliases } : {}),
               officialDomains: entity.officialDomains ?? [],
             })),
             entitySourceUrls,

@@ -38,6 +38,15 @@ export interface OriginComparisonRegistryCompany {
   name: string;
   /** Service / brand names and spelling variants of the name. */
   aliases: readonly string[];
+  /**
+   * Contested aliases (register §100, third design 2026-12-07):
+   * surface forms that ANOTHER real company also uses for its
+   * own service. A contested form alone never attributes a
+   * sentence to this company — attribution needs a company
+   * header, the formal name, or the company's own (official /
+   * dedicated, non-article) source speaking.
+   */
+  contestedAliases?: readonly string[];
   /** Official domains (host, no scheme). */
   officialDomains: readonly string[];
   /** Tier within the genre (1 = the largest major). */
@@ -70,6 +79,13 @@ export const ORIGIN_COMPARISON_REGISTRY: readonly OriginComparisonRegistryGenre[
         companyId: "relo-club",
         name: "リロクラブ",
         aliases: ["ライフサポート倶楽部", "福利厚生倶楽部"],
+        // ライフサポート倶楽部 is also the service name of
+        // リソルライフサポート (a different company, outside
+        // this registry) — production re-measurement round 3
+        // (2026-12-07, Q2): a relotimes comparison article
+        // printed Risol's fees under this shared name and they
+        // were bound to Relo Club.
+        contestedAliases: ["ライフサポート倶楽部"],
         officialDomains: ["reloclub.jp"],
         tier: 2,
       },

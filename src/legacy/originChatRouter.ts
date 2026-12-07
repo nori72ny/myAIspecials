@@ -354,6 +354,7 @@ function groundedResearchAnswer(
           .map((url) => comparisonTableSources.find((source) => source.url === url)?.id)
           .filter((id): id is string => typeof id === "string"),
         aliases: entity.aliases ?? [],
+        ...(entity.contestedAliases ? { contestedAliases: entity.contestedAliases } : {}),
         officialDomains: entity.officialDomains ?? [],
       })),
       comparisonTableSources,
