@@ -21,6 +21,19 @@ import {
 //
 // Stage 2 (enforcement) is selected per deployment with the env switch
 // ORIGIN_BUSINESS_PLANNING_AUDIT_MODE=shadow|enforce (default shadow).
+// Approval for stage 2 is granted PER CHECK ITEM, not globally
+// (§107 F3, owner approval 2026-12-07): an item's own env switch
+// (ORIGIN_BUSINESS_PLANNING_AUDIT_<ITEM>_MODE) overrides the global
+// mode for that item only; an item with no switch set follows the
+// global mode; a switch set to anything other than the exact values
+// "enforce"/"shadow" fails closed to shadow for that item, so a typo
+// can never widen enforcement. A violation code that belongs to no
+// registered item always resolves to shadow — a new check enters in
+// shadow and is enforced only after it is registered to an item and
+// that item is approved. The monotonicity check is pinned to shadow
+// by construction (see its section below). As of 2026-12-07 the
+// approved items are deadline-label and distance; every other item
+// remains shadow in production until separately approved.
 // Enforcement never calls a model and never invents content:
 // - a FORMULA_RESULT_MISMATCH whose stated result sits unambiguously
 //   next to its formula is replaced by the recomputed value, and the
@@ -1882,12 +1895,19 @@ export function logOriginBusinessPlanningAuditShadow(input: {
   profile: OriginBusinessPlanningProfile | null;
   answerText: string;
   requestText?: string;
+  /** Base date for the date-dependent checks (deadline labels,
+   * past deadlines). The streaming router passes it (§107
+   * follow-up F1, 2026-12-07): without it those checks silently
+   * never run on the streaming path, which defeated even the
+   * shadow log's sizing purpose there. */
+  now?: Date;
   logger?: (message: string, fields: Record<string, unknown>) => void;
 }): OriginBusinessPlanningAuditResult | null {
   if (!input.profile) return null;
   const logger = input.logger ?? ((message, fields) => console.info(message, fields));
   try {
     const result = auditOriginBusinessPlanningAnswer(input.profile, input.answerText, {
+      now: input.now,
       requestText: input.requestText,
     });
     emitOriginBusinessPlanningAuditShadowLog(logger, input.requestId, result);
@@ -1903,9 +1923,11 @@ export function logOriginBusinessPlanningAuditShadow(input: {
 
 // ---------------------------------------------------------------------------
 // Stage 2: enforcement. Selected by ORIGIN_BUSINESS_PLANNING_AUDIT_MODE
-// (default shadow). See the file header for the enforcement contract:
-// deterministic formula fixes verified by re-audit, and a plain-language
-// disclosure note for everything that cannot be corrected safely.
+// (default shadow), with per-item overrides (see the file header for
+// the per-item approval contract). Enforcement applies deterministic
+// formula fixes verified by re-audit, and a plain-language disclosure
+// note for everything that cannot be corrected safely — in both
+// cases only for violations whose item resolves to enforce.
 // ---------------------------------------------------------------------------
 
 export type OriginBusinessPlanningAuditMode = "shadow" | "enforce";
@@ -1914,6 +1936,90 @@ export function resolveOriginBusinessPlanningAuditMode(
   env: NodeJS.ProcessEnv | undefined,
 ): OriginBusinessPlanningAuditMode {
   return env?.ORIGIN_BUSINESS_PLANNING_AUDIT_MODE === "enforce" ? "enforce" : "shadow";
+}
+
+/** Check items: the unit of stage-2 approval. Every violation code
+ * belongs to exactly one item; a code in no item resolves to shadow
+ * unconditionally, so a newly added check can never be enforced
+ * before its item is registered and approved. */
+export type OriginBusinessPlanningAuditItem =
+  | "formula-figures"
+  | "mixed-currency"
+  | "deadline-past"
+  | "deadline-label"
+  | "distance"
+  | "structure"
+  | "monotonicity";
+
+const ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_BY_CODE:
+  Readonly<Partial<Record<OriginBusinessPlanningAuditViolationCode, OriginBusinessPlanningAuditItem>>> = {
+    FORMULA_RESULT_MISMATCH: "formula-figures",
+    TOTAL_SUM_MISMATCH: "formula-figures",
+    BREAKDOWN_SUM_MISMATCH: "formula-figures",
+    FUNNEL_RATE_MISMATCH: "formula-figures",
+    POPULATION_SHARE_MISMATCH: "formula-figures",
+    PREMISE_FORMULA_MISMATCH: "formula-figures",
+    PREMISE_INPUT_FACT_MISMATCH: "formula-figures",
+    PREMISE_ESTIMATE_GOAL_MISMATCH: "formula-figures",
+    MIXED_CURRENCY: "mixed-currency",
+    DEADLINE_PAST: "deadline-past",
+    DEADLINE_LABEL_MISMATCH: "deadline-label",
+    DEADLINE_LABEL_UNVERIFIABLE: "deadline-label",
+    DISTANCE_LIMIT_EXCEEDED: "distance",
+    REQUIRED_PART_MISSING: "structure",
+    ASSUMPTION_LABELLING_MISSING: "structure",
+    OWNER_MISSING: "structure",
+    DEADLINE_MISSING: "structure",
+    MONOTONICITY_MISMATCH: "monotonicity",
+  };
+
+/** Per-item env switches. Only items with a switch can be set
+ * independently; the rest follow the global mode until a switch is
+ * added together with the item's approval. */
+const ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_ENV:
+  Readonly<Partial<Record<OriginBusinessPlanningAuditItem, string>>> = {
+    "deadline-label": "ORIGIN_BUSINESS_PLANNING_AUDIT_DEADLINE_LABEL_MODE",
+    distance: "ORIGIN_BUSINESS_PLANNING_AUDIT_DISTANCE_MODE",
+  };
+
+/** The effective stage-2 mode for one check item: the item's own
+ * explicit switch wins over the global mode; a switch set to an
+ * invalid value fails closed to shadow for that item; the
+ * monotonicity item is pinned to shadow by construction. */
+export function resolveOriginBusinessPlanningAuditItemMode(
+  env: NodeJS.ProcessEnv | undefined,
+  item: OriginBusinessPlanningAuditItem,
+): OriginBusinessPlanningAuditMode {
+  if (item === "monotonicity") return "shadow";
+  const envName = ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_ENV[item];
+  const raw = envName ? env?.[envName] : undefined;
+  if (raw === "enforce") return "enforce";
+  if (raw === "shadow") return "shadow";
+  if (raw !== undefined) return "shadow";
+  return resolveOriginBusinessPlanningAuditMode(env);
+}
+
+/** The effective stage-2 mode for one violation: codes belonging
+ * to no registered item are always shadow. */
+export function resolveOriginBusinessPlanningAuditViolationMode(
+  env: NodeJS.ProcessEnv | undefined,
+  code: OriginBusinessPlanningAuditViolationCode,
+): OriginBusinessPlanningAuditMode {
+  const item = ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_BY_CODE[code];
+  if (!item) return "shadow";
+  return resolveOriginBusinessPlanningAuditItemMode(env, item);
+}
+
+/** True when stage 2 will act on at least one item under this env
+ * (the global switch or any per-item switch is enforce). The
+ * streaming router uses this to decide whether an answer must be
+ * buffered for the gate at all. */
+export function originBusinessPlanningAuditEnforcementActive(
+  env: NodeJS.ProcessEnv | undefined,
+): boolean {
+  if (resolveOriginBusinessPlanningAuditMode(env) === "enforce") return true;
+  return (Object.keys(ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_ENV) as OriginBusinessPlanningAuditItem[])
+    .some((item) => resolveOriginBusinessPlanningAuditItemMode(env, item) === "enforce");
 }
 
 /** Normalisation that never changes a line's length (full-width digits
@@ -2133,13 +2239,35 @@ function buildAuditDisclosureNote(
           : "A stated distance or duration limit is exceeded by the sum of its breakdown. Please check the figures before using them.",
     });
   }
-  if (present("DEADLINE_LABEL_MISMATCH")) {
+  const labelMismatches = remaining.filter((violation) => violation.code === "DEADLINE_LABEL_MISMATCH");
+  if (labelMismatches.length > 0) {
+    // Specific, not generic (§107 F3, on the external design): name
+    // the date, the label it carries, and where the date actually
+    // falls from the base day, and ask the reader to go by the
+    // date. The tone is a confirmation request, not an assertion —
+    // the label itself is never rewritten here (that step needs
+    // its own approval).
+    const examples = labelMismatches.slice(0, 2).map((violation) => {
+      const month = Number(violation.detail.month);
+      const day = Number(violation.detail.day);
+      const label = String(violation.detail.label ?? "");
+      const diff = Number(violation.detail.daysFromBase);
+      if (language === "ja") {
+        const actual = diff > 0 ? `基準日から${diff}日後` : diff < 0 ? `基準日から${-diff}日前` : "基準日当日";
+        return `『${month}月${day}日』は『${label}』ではなく、${actual}にあたります`;
+      }
+      const actual = diff > 0 ? `${diff} day${diff === 1 ? "" : "s"} after the base date`
+        : diff < 0 ? `${-diff} day${diff === -1 ? "" : "s"} before the base date`
+        : "the base date itself";
+      return `'${month}/${day}' falls ${actual}, not '${label}'`;
+    });
+    const suffix = labelMismatches.length > examples.length ? (language === "ja" ? "など" : ", and others") : "";
     sentences.push({
       codes: ["DEADLINE_LABEL_MISMATCH"],
       text:
         language === "ja"
-          ? "期限の日付と、その目安の表示（「1週間以内」など）が合っていないものがあります。"
-          : "Some deadline dates do not match the relative label stated for them (such as \"within 1 week\").",
+          ? `注意：期限の日付と目安の表示が合っていない可能性があります（${examples.join("、")}${suffix}）。日付を基準にご確認ください。`
+          : `Note: a deadline date may not match the label stated for it (${examples.join("; ")}${suffix}). Please go by the dates themselves.`,
     });
   }
   if (present("DEADLINE_LABEL_UNVERIFIABLE")) {
@@ -2220,9 +2348,14 @@ function buildAuditDisclosureNote(
 }
 
 export interface OriginBusinessPlanningAuditGateOutcome {
+  /** The GLOBAL stage-2 mode selected by env. Per-item overrides
+   * (§107 F3) can still make the gate act on individual items
+   * while this reads "shadow"; notedCodes and fixedCount report
+   * what was actually enforced. */
   mode: OriginBusinessPlanningAuditMode;
-  /** The text to deliver: the original in shadow mode, the corrected
-   * and/or note-appended text in enforce mode. */
+  /** The text to deliver: the original when nothing was enforced,
+   * the corrected and/or note-appended text when at least one
+   * item resolved to enforce. */
   answerText: string;
   result: OriginBusinessPlanningAuditResult | null;
   fixedCount: number;
@@ -2231,12 +2364,14 @@ export interface OriginBusinessPlanningAuditGateOutcome {
 }
 
 /**
- * Router-facing gate for both modes. Shadow mode reproduces the
- * stage-1 behaviour exactly (audit + log, text untouched). Enforce
- * mode applies the deterministic formula fixes that survive a full
- * re-audit and appends the disclosure note for the rest. The gate is
- * isolated in a try/catch: any audit failure delivers the original
- * text, exactly as in shadow mode.
+ * Router-facing gate. When no violation's item resolves to enforce
+ * it reproduces the stage-1 behaviour exactly (audit + log, text
+ * untouched). Otherwise it applies the deterministic formula fixes
+ * that survive a full re-audit — for enforced items only — and
+ * appends the disclosure note for the enforced remainder; violations
+ * whose item stays in shadow are logged in the result but never
+ * fixed or noted. The gate is isolated in a try/catch: any audit
+ * failure delivers the original text, exactly as in shadow mode.
  */
 export function applyOriginBusinessPlanningAuditGate(input: {
   requestId: string;
@@ -2271,14 +2406,21 @@ export function applyOriginBusinessPlanningAuditGate(input: {
       now: input.now,
       requestText: input.requestText,
     });
-    if (mode === "shadow") {
+    // Stage 2 acts per check item (§107 F3): a violation is fixed
+    // or noted only when its item resolves to enforce under this
+    // env. When nothing resolves to enforce the gate is exactly
+    // the stage-1 shadow hook — log only, text untouched.
+    const itemModeOf = (violation: OriginBusinessPlanningAuditViolation) =>
+      resolveOriginBusinessPlanningAuditViolationMode(input.env, violation.code);
+    const enforcedViolations = result.violations.filter((violation) => itemModeOf(violation) === "enforce");
+    if (enforcedViolations.length === 0) {
       emitOriginBusinessPlanningAuditShadowLog(logger, input.requestId, result);
       return { ...unchanged, result, remainingViolations: result.violations };
     }
     let answerText = input.answerText;
     let remaining: readonly OriginBusinessPlanningAuditViolation[] = result.violations;
     let fixedCount = 0;
-    const candidates = findFormulaFixCandidates(input.answerText, result.violations);
+    const candidates = findFormulaFixCandidates(input.answerText, enforcedViolations);
     if (candidates.length > 0) {
       const fixedText = applyFormulaFixCandidates(input.answerText, candidates);
       const after = auditOriginBusinessPlanningAnswer(input.profile, fixedText, {
@@ -2291,12 +2433,20 @@ export function applyOriginBusinessPlanningAuditGate(input: {
         fixedCount = candidates.length;
       }
     }
-    const note = buildAuditDisclosureNote(remaining, fixedCount, input.language ?? "ja");
+    const note = buildAuditDisclosureNote(
+      remaining.filter((violation) => itemModeOf(violation) === "enforce"),
+      fixedCount,
+      input.language ?? "ja",
+    );
     if (note) answerText += note.text;
     logger("[origin-chat] business planning audit (enforce)", {
       requestId: input.requestId,
       kind: result.kind,
       mode,
+      itemModes: {
+        "deadline-label": resolveOriginBusinessPlanningAuditItemMode(input.env, "deadline-label"),
+        distance: resolveOriginBusinessPlanningAuditItemMode(input.env, "distance"),
+      },
       fixedCount,
       notedCodes: note?.codes ?? [],
       remainingViolationCount: remaining.length,

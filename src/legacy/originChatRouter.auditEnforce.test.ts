@@ -63,4 +63,23 @@ describe("numeric audit gate enforcement mode (JSON router)", () => {
     expect(response.status).toBe(200);
     expect(response.body.content).toBe(ANSWER_WITH_FORMULA_SLIP);
   });
+
+  it("appends the deadline-label note under the per-item switch alone (§107 F3)", async () => {
+    // The harness clock sits at the epoch, so any 2026 date with a
+    // one-week label mismatches its base day by a wide margin —
+    // only the note's stable parts are asserted here; the exact
+    // day-count wording is pinned at the gate level.
+    const deadlineExecute = vi.fn().mockResolvedValue({
+      ...defaultExecutionResult,
+      text: "準備は2026年12月15日（1週間以内）に終わらせます。",
+    }) as unknown as OriginChatExecutor;
+    const response = await request(createApp(deadlineExecute, {
+      OPENROUTER_API_KEY: "synthetic-test-key",
+      ORIGIN_BUSINESS_PLANNING_AUDIT_DEADLINE_LABEL_MODE: "enforce",
+    })).post("/api/chat").send({ messages: [{ role: "user", content: PLANNING_PROMPT }] });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toContain("期限の日付と目安の表示が合っていない可能性があります");
+    expect(response.body.content).toContain("『12月15日』は『1週間以内』ではなく");
+    expect(response.body.content).toContain("日付を基準にご確認ください。");
+  });
 });

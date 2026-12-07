@@ -16,8 +16,8 @@ import {
   logOriginBusinessPlanningAuditShadow,
   logOriginGeneralNumericConsistencyShadow,
   logOriginProseQuantitativeClaimsShadow,
+  originBusinessPlanningAuditEnforcementActive,
   originGeneralNumericGateMayArm,
-  resolveOriginBusinessPlanningAuditMode,
   type OriginBusinessPlanningAuditGateOutcome,
 } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
 import {
@@ -434,7 +434,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // audit stays the log-only hook below. Deck paths are outside the
       // audit's scope, exactly as in shadow mode.
       const auditGateArmed =
-        resolveOriginBusinessPlanningAuditMode(env) === "enforce" &&
+        // Global enforce, or any per-item enforce (§107 F3): with
+        // a per-item switch on, the answer must be buffered for
+        // the gate exactly as in global enforce, or the enforced
+        // item's note could never reach the streamed answer.
+        originBusinessPlanningAuditEnforcementActive(env) &&
         Boolean(answerQualityPolicy.businessPlanning) &&
         // Sales-analysis stays outside the audit gate's scope in
         // slice 1 (coordinator ruling, 2026-11-30): its answers are
@@ -1057,7 +1061,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // enforced text was emitted there, so this log-only hook is
       // skipped to avoid counting the same answer twice.
       if (!deckRecordsPlan && !deckRequested && !assertionGateReplaced && !auditGateArmed && !premiseRecordsGateArmed) {
-        logOriginBusinessPlanningAuditShadow({ requestId, profile: answerQualityPolicy.businessPlanning, answerText: adoptedResult.text, requestText: lastUserMessage });
+        logOriginBusinessPlanningAuditShadow({ requestId, profile: answerQualityPolicy.businessPlanning, answerText: adoptedResult.text, requestText: lastUserMessage, now: new Date(now()) });
         // Premise-records verification, wave 2 stage 0 (shadow): the
         // records-based counterpart of the audit above, sharing only
         // this connection point. Log-only — counts and codes, never

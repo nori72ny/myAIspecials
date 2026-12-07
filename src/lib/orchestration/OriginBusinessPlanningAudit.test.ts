@@ -391,6 +391,32 @@ describe("shadow-mode logging hook", () => {
     expect(JSON.stringify(calls[0][1])).not.toContain(marker);
     expect(calls[0][1].violationCodes).toContain("FORMULA_RESULT_MISMATCH");
   });
+
+  it("runs the date-dependent checks when the caller passes the base date (§107 F1)", () => {
+    // Production shape of the §107 follow-up: on the streaming
+    // path the hook received no base date, so the deadline-label
+    // check never even detected the false label. With the date
+    // passed through, the shadow result carries the violation
+    // (delivery is still untouched — shadow only logs).
+    const answerText = "準備は2026年12月15日（1週間以内）に終わらせます。";
+    const withNow = logOriginBusinessPlanningAuditShadow({
+      requestId: "req-3",
+      profile: syntheticProfile("campaign-plan"),
+      answerText,
+      now: new Date("2026-12-07T00:00:00+09:00"),
+      logger: () => undefined,
+    });
+    expect(withNow?.checks.deadlineLabels).toBe(1);
+    expect(withNow?.violations.some((v) => v.code === "DEADLINE_LABEL_MISMATCH")).toBe(true);
+    const withoutNow = logOriginBusinessPlanningAuditShadow({
+      requestId: "req-4",
+      profile: syntheticProfile("campaign-plan"),
+      answerText,
+      logger: () => undefined,
+    });
+    expect(withoutNow?.checks.deadlineLabels).toBe(0);
+    expect(withoutNow?.violations.some((v) => v.code === "DEADLINE_LABEL_MISMATCH")).toBe(false);
+  });
 });
 
 describe("monotonicity check (detection 12 — direction sanity, knowhow 案3 2026-11-20)", () => {
