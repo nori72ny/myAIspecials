@@ -58,6 +58,12 @@ export interface ComparisonTableEntityInput {
  * counted as nameless and blanket-bound to another company).
  */
   aliases?: readonly string[];
+/**
+ * Aliases another real company also uses for its own service
+ * (register §100, third design 2026-12-07). A contested alias
+ * alone never attributes a sentence to this company.
+ */
+  contestedAliases?: readonly string[];
 /** Official domains of the company, when registry-fixed. */
   officialDomains?: readonly string[];
 }
@@ -82,6 +88,42 @@ const PRICE_AMOUNT_PATTERNS: readonly RegExp[] = [
 ];
 const PRICE_FREE_PATTERN = /(?:初期費用|入会金|年会費|導入費用)?\s*(?:無料|0円|ゼロ円)/u;
 const PRICE_QUOTE_PATTERN = /(?:要|ご)?(?:お?問い合わせ|見積(?:もり|り)?|個別見積|非公開)/u;
+
+/**
+ * Free-statement qualification (register §100, third design
+ * 2026-12-07, defect A): the bare free pattern matches ANY
+ * occurrence of 無料／0円, so a feature sentence about a free
+ * add-on for a specific audience ("内定者向けの「WELBOX for
+ * Freshers」も無料で利用でき…") filled the fee cell whenever
+ * no amount sentence was available (production re-measurement
+ * round 3, 4 of 10 answers). A sentence counts as a FREE FEE
+ * STATEMENT only when all of these hold:
+ *
+ * - it explicitly says 無料／0円／ゼロ円;
+ * - a fee noun （初期費用・月額・会費・利用料・料金…) and the
+ *   free token meet in one clause — the sentence has a main
+ *   clause that states a fee (a feature sentence that merely
+ *   contains a fee noun elsewhere, or a free token with no fee
+ *   noun at all, is not a fee statement);
+ * - the free scope is not limited to a specific audience
+ *   （内定者向け・新卒向け・学生向け): a free offer for new
+ *   hires is not the company's fee. (Plan- or campaign-scoped
+ *   free statements WITH a fee main clause still qualify —
+ *   the verbatim cell carries the limitation in its text.)
+ */
+const FREE_FEE_NOUN_PATTERN = /(初期費用|入会金|年会費|導入費用|月額料金|月会費|月額|月々|年額|会費|利用料|料金|基本料金)/;
+const FREE_TOKEN_PATTERN = /(無料|0円|ゼロ円)/;
+const FREE_AUDIENCE_SCOPE_PATTERN = /(内定者向け|内定者|新卒者向け|新卒向け|学生向け|学生限定|内定者限定)/;
+
+export function freeStatementOk(sentence: string): boolean {
+  if (!FREE_TOKEN_PATTERN.test(sentence)) return false;
+  if (FREE_AUDIENCE_SCOPE_PATTERN.test(sentence)) return false;
+  const clauses = sentence.split(/、/);
+  if (clauses.some((clause) => FREE_FEE_NOUN_PATTERN.test(clause) && FREE_TOKEN_PATTERN.test(clause))) return true;
+  // Fee noun and free token in one breath across a 、 boundary
+  // ("月額料金は、無料です") — allow a short window.
+  return /(?:初期費用|入会金|年会費|導入費用|月額料金|月会費|月額|月々|年額|会費|利用料|料金|基本料金)[^。]{0,10}?(?:無料|0円|ゼロ円)/.test(sentence);
+}
 const FEATURE_CUE_PATTERN = /(特徴|強み|メリット|優待|割引|特典|メニュー|カフェテリア|ポイント|会員数|導入実績|実績|サポート|提携)/u;
 
 const CELL_MAX_CHARS = 140;
@@ -159,22 +201,132 @@ function sourceHost(url: string): string {
 }
 
 /**
- * Binding (register §100, second design §2 — extraction is per
- * (company, document), and a sentence is adopted for a row only
- * under these rules):
+ * Evidence units (register §100, third design 2026-12-07,
+ * defect B): extraction used to split source text into
+ * sentences only, so a flattened HTML table (cells joined by
+ * ｜ with no 。) stayed ONE "sentence" spanning several
+ * companies' rows — the tail of one company's row plus the
+ * next company's whole row, fees included (production
+ * re-measurement round 3, Q2). Extraction now walks table
+ * structure first: lines, then ｜・|・tab segments, tracking
+ * the company HEADER that governs each segment (a segment
+ * "X：" or "X：…" where X is a company form or a company-like
+ * name). A unit never crosses a header boundary, and the
+ * header association is kept on the unit for binding.
+ */
+interface EvidenceUnit {
+  text: string;
+  /** Key of the company whose header governs this unit. */
+  headerKey: string | null;
+  /** Governed by a company-like header outside the registry. */
+  headerUnknown: boolean;
+}
+
+/** Field labels that look like "X：" but are not companies. */
+const HEADER_STOPWORDS: ReadonlySet<string> = new Set([
+  "料金", "価格", "特徴", "概要", "プラン", "内容", "対象", "期間", "費用", "月額", "年額",
+  "初期費用", "導入費用", "利用料", "会費", "人数", "規模", "備考", "詳細", "条件", "申込",
+  "問い合わせ", "お問い合わせ", "サポート", "実績", "事例", "結果", "理由", "注意", "ポイント",
+]);
+
+type HeaderClass =
+  | { kind: "company"; key: string }
+  | { kind: "unknown" }
+  | { kind: "none" };
+
+function classifyHeader(
+  head: string,
+  allEntities: readonly ComparisonTableEntityInput[],
+): HeaderClass {
+  const trimmed = head.trim();
+  if (trimmed.length < 2 || HEADER_STOPWORDS.has(trimmed)) return { kind: "none" };
+  // A header is a company name: it never carries a clause
+  // break, a sentence break, or a digit (a fee value in the
+  // "head" means the colon sits inside prose, not a table).
+  if (/[、。\d]/.test(trimmed)) return { kind: "none" };
+  for (const entity of allEntities) {
+    for (const form of entityNameForms(entity)) {
+      if (trimmed === form || comparisonEntityKey(trimmed) === comparisonEntityKey(form) || trimmed.includes(form)) {
+        return { kind: "company", key: entity.key };
+      }
+    }
+  }
+  if (
+    /(株式会社|有限会社|合同会社|（株）|\(株\))/.test(trimmed)
+    || /(?:ライフサポート|クラブ|倶楽部|ステーション|ベネフィット)$/.test(trimmed)
+    || /^.{2,16}社$/.test(trimmed)
+  ) {
+    return { kind: "unknown" };
+  }
+  return { kind: "none" };
+}
+
+function extractEvidenceUnits(
+  text: string,
+  allEntities: readonly ComparisonTableEntityInput[],
+): EvidenceUnit[] {
+  const units: EvidenceUnit[] = [];
+  let headerKey: string | null = null;
+  let headerUnknown = false;
+  const applyHeader = (head: string): boolean => {
+    const cls = classifyHeader(head, allEntities);
+    if (cls.kind === "none") return false;
+    headerKey = cls.kind === "company" ? cls.key : null;
+    headerUnknown = cls.kind === "unknown";
+    return true;
+  };
+  const pushContent = (segment: string) => {
+    for (const sentence of splitGroundedResearchSentences(segment)) {
+      if (sentence.trim().length > 0) units.push({ text: sentence, headerKey, headerUnknown });
+    }
+  };
+  for (const line of text.split(/\n/)) {
+    for (const rawSegment of line.split(/[｜|\t]/)) {
+      const segment = rawSegment.trim();
+      if (!segment) continue;
+      const wholeHead = /^(.{2,26})[:：]$/.exec(segment)?.[1];
+      if (wholeHead && applyHeader(wholeHead)) continue;
+      if (classifyHeader(segment, allEntities).kind !== "none"
+        && allEntities.some((entity) => entityNameForms(entity).some((form) => segment === form || comparisonEntityKey(segment) === comparisonEntityKey(form)))) {
+        applyHeader(segment);
+        continue;
+      }
+      const inline = /^(.{2,26})[:：](.+)$/.exec(segment);
+      if (inline && applyHeader(inline[1])) {
+        pushContent(inline[2]);
+        continue;
+      }
+      pushContent(segment);
+    }
+  }
+  return units;
+}
+
+/**
+ * Binding (register §100, second design §2 + third design
+ * 2026-12-07 — extraction is per (company, document), and a
+ * sentence is adopted for a row only under these rules):
  *
  * - a sentence naming ANOTHER company (any of its forms) never
  *   binds here;
- * - a sentence naming THIS company (formal name or alias)
- *   binds;
+ * - a unit governed by another company's header — registered
+ *   or not (an unknown company-like header marks another
+ *   company's row territory) — never binds here; a unit under
+ *   THIS company's header binds by the header association;
+ * - a sentence naming THIS company by its formal name or an
+ *   uncontested alias binds;
+ * - a sentence whose only self-signal is a CONTESTED alias
+ *   (a service name another real company also uses — Relo
+ *   Club's ライフサポート倶楽部 is also Risol Life Support's
+ *   service name) binds only on the company's own voice: an
+ *   official or dedicated source that is not a comparison
+ *   article. Otherwise attribution is HELD — the text is not
+ *   used for any row (third design decision table: same-name
+ *   service alone → hold; other-company header + same-name
+ *   service → the other company);
  * - a sentence naming nobody binds only from the company's own
  *   dedicated, non-article source (its own page speaks about
- *   itself). Third-party pages contribute name-bearing sentences
- *   only — the earlier section-based attribution (a nameless
- *   sentence follows the last-named company) is superseded by
- *   the design: it is exactly what let one company's service-
- *   named section flow into another company's row when the
- *   section heading used the service name.
+ *   itself).
  */
 function boundSentences(
   entity: ComparisonTableEntityInput,
@@ -182,7 +334,9 @@ function boundSentences(
   sources: readonly ComparisonTableSource[],
 ): BoundSentence[] {
   const dedicatedIds = new Set(entity.dedicatedSourceIds);
-  const selfForms = entityNameForms(entity);
+  const contested = new Set((entity.contestedAliases ?? []).map((form) => comparisonEntityKey(form)));
+  const formalForms = entityNameForms(entity).filter((form) => !contested.has(comparisonEntityKey(form)));
+  const contestedForms = (entity.contestedAliases ?? []).filter((form) => form.length > 0);
   const otherForms = allEntities
     .filter((other) => other.key !== entity.key)
     .map((other) => entityNameForms(other));
@@ -195,16 +349,37 @@ function boundSentences(
     const host = sourceHost(source.url);
     const isOfficial = officialDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
     for (const segmentText of [source.title, source.excerpt]) {
-      for (const sentence of splitGroundedResearchSentences(segmentText)) {
+      for (const unit of extractEvidenceUnits(segmentText, allEntities)) {
         order += 1;
+        const sentence = unit.text;
         const compact = sentence.replace(/[・\s　]/g, "");
-        const namesSelf = sentenceNamesCompany(sentence, compact, selfForms);
         const namesOther = otherForms.some((forms) => sentenceNamesCompany(sentence, compact, forms));
         if (namesOther) continue;
-        if (namesSelf) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf, official: isOfficial });
+        if (unit.headerKey !== null && unit.headerKey !== entity.key) continue;
+        if (unit.headerUnknown) continue;
+        // A unit that itself carries another company's header
+        // inline ("…、リソルライフサポート：月額500円…") mixes
+        // two companies' rows in one breath: attribution is
+        // held for every row (third design decision table —
+        // both headers in one unit → hold).
+        let inlineUnknownHeader = false;
+        for (const match of sentence.matchAll(/([^\s、。｜|：:]{2,26})[:：]/g)) {
+          if (classifyHeader(match[1], allEntities).kind === "unknown") { inlineUnknownHeader = true; break; }
+        }
+        if (inlineUnknownHeader) continue;
+        const namesFormal = sentenceNamesCompany(sentence, compact, formalForms);
+        const namesContestedOnly = !namesFormal && contestedForms.length > 0
+          && sentenceNamesCompany(sentence, compact, contestedForms);
+        if (unit.headerKey === entity.key || namesFormal) {
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial });
+        } else if (namesContestedOnly) {
+          if ((isOfficial || isDedicated) && !isComparisonArticle) {
+            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial });
+          }
+          // Otherwise held: a contested alias alone attributes
+          // the sentence to nobody.
         } else if (isDedicated && !isComparisonArticle) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf, official: isOfficial });
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: false, official: isOfficial });
         }
       }
     }
@@ -308,7 +483,7 @@ function pickPriceCell(
   // honest "could not be confirmed", never an asserted 非公開.
   const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
     { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
-    { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) },
+    { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) && freeStatementOk(s) },
     { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s), dedicatedOnly: true },
   ];
   for (const tier of tiers) {

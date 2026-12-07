@@ -282,6 +282,8 @@ export interface OriginResearchResult {
       key: string;
       /** Service / brand aliases (registry-fixed companies). */
       aliases?: readonly string[];
+      /** Aliases another real company also uses. */
+      contestedAliases?: readonly string[];
       /** Official domains (registry-fixed companies). */
       officialDomains?: readonly string[];
     }[];

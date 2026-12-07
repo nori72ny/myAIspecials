@@ -44,6 +44,8 @@ export interface DiscoveredComparisonEntity {
  * classification, coverage and binding resolve through them.
  */
   aliases?: readonly string[];
+/** Aliases another real company also uses (registry-fixed). */
+  contestedAliases?: readonly string[];
 /** Official domains of the company, when registry-fixed. */
   officialDomains?: readonly string[];
 }
