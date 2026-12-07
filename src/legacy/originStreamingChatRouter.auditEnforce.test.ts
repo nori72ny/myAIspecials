@@ -122,4 +122,76 @@ describe("numeric audit gate enforcement mode (streaming router)", () => {
     expect(response.text).toContain("期限の日付と目安の表示が合っていない可能性があります");
     expect(response.text).toContain("日付を基準にご確認ください。");
   });
+
+  it("fires the regular note for the production re-check question shape (§107 expansion stage 1)", async () => {
+    // The 2026-12-07 production re-check question verbatim in
+    // shape: no personal signal, but activity + intent +
+    // constraint figures now classify it as an outing plan, so
+    // the gate runs through the normal (non-minimal) path. The
+    // deadline is 8 days out under a one-week label, so the
+    // mismatch holds on any run date.
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const target = new Date(Date.now() + 8 * 86400000);
+    const dateText = `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日`;
+    const question = `日帰りドライブの計画を立ててください。目的地は片道80km程度で、合計100km以内に収めてください。準備の期限は${dateText}（1週間以内）です。`;
+    const answer = [
+      "## 日帰りドライブ計画",
+      "",
+      "走行は合計100km以内に収めます。",
+      "往路は80km、復路は80kmを予定しています。",
+      `準備は${dateText}（1週間以内）に終わらせます。`,
+    ].join("\n");
+    const executor = vi.fn(async (_providerRequest: unknown, handlers: { onDelta: (delta: string) => void }) => {
+      handlers.onDelta(answer);
+      return result(answer);
+    }) as unknown as OriginProviderStreamExecutor;
+    const response = await request(appWith(executor, {
+      OPENROUTER_API_KEY: "synthetic-key",
+      ORIGIN_BUSINESS_PLANNING_AUDIT_DEADLINE_LABEL_MODE: "enforce",
+      ORIGIN_BUSINESS_PLANNING_AUDIT_DISTANCE_MODE: "enforce",
+    }))
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: question }] });
+
+    expect(response.status).toBe(200);
+    expect(response.text).toContain("自動チェックで気づいた点");
+    expect(response.text).not.toContain("簡易チェックで気づいた点");
+    expect(response.text).toContain("期限の日付と目安の表示が合っていない可能性があります");
+    expect(response.text).toContain("距離や時間の上限と、内訳の合計が一致していません");
+  });
+
+  it("fires the quick-check note for a near-miss shape with no intent word (§107 expansion §4-③)", async () => {
+    // Personal + activity + constraint, but no plan-intent
+    // word: classification stays null, so only the minimal
+    // fallback can note — headed as a quick check.
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const target = new Date(Date.now() + 8 * 86400000);
+    const dateText = `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日`;
+    const question = `家族で日帰りドライブに行きたいです。片道80kmくらい走って、合計100km以内に収めたいです。準備は${dateText}（1週間以内）に終わらせたいです。`;
+    const answer = [
+      "## ドライブ案",
+      "",
+      "走行は合計100km以内に収めます。",
+      "往路は80km、復路は80kmを予定しています。",
+      `準備は${dateText}（1週間以内）に終わらせます。`,
+    ].join("\n");
+    const executor = vi.fn(async (_providerRequest: unknown, handlers: { onDelta: (delta: string) => void }) => {
+      handlers.onDelta(answer);
+      return result(answer);
+    }) as unknown as OriginProviderStreamExecutor;
+    const response = await request(appWith(executor, {
+      OPENROUTER_API_KEY: "synthetic-key",
+      ORIGIN_BUSINESS_PLANNING_AUDIT_DEADLINE_LABEL_MODE: "enforce",
+      ORIGIN_BUSINESS_PLANNING_AUDIT_DISTANCE_MODE: "enforce",
+    }))
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: question }] });
+
+    expect(response.status).toBe(200);
+    expect(response.text).toContain("簡易チェックで気づいた点");
+    expect(response.text).toContain("期限の日付と目安の表示が合っていない可能性があります");
+    expect(response.text).toContain("距離や時間の上限と、内訳の合計が一致していません");
+  });
 });

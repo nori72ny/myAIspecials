@@ -1,4 +1,5 @@
 import {
+  detectOriginPlanningNearMiss,
   ORIGIN_BUSINESS_PLANNING_EXECUTION_PLAN_KINDS,
   ORIGIN_BUSINESS_PLANNING_REQUIRED_PARTS,
   type OriginBusinessPlanningKind,
@@ -1895,6 +1896,11 @@ export function logOriginBusinessPlanningAuditShadow(input: {
   profile: OriginBusinessPlanningProfile | null;
   answerText: string;
   requestText?: string;
+  /** The classification input text: when the profile is null
+   * but the text is a near-miss, the minimal fallback's two
+   * items are audited and logged instead of nothing running
+   * (§107 expansion §4-③). */
+  fallbackText?: string;
   /** Base date for the date-dependent checks (deadline labels,
    * past deadlines). The streaming router passes it (§107
    * follow-up F1, 2026-12-07): without it those checks silently
@@ -1903,14 +1909,37 @@ export function logOriginBusinessPlanningAuditShadow(input: {
   now?: Date;
   logger?: (message: string, fields: Record<string, unknown>) => void;
 }): OriginBusinessPlanningAuditResult | null {
-  if (!input.profile) return null;
+  let profile = input.profile;
+  let minimal = false;
+  if (!profile && input.fallbackText && detectOriginPlanningNearMiss(input.fallbackText)) {
+    profile = { kind: "outing-plan", figures: {}, backcast: null };
+    minimal = true;
+  }
+  if (!profile) return null;
   const logger = input.logger ?? ((message, fields) => console.info(message, fields));
   try {
-    const result = auditOriginBusinessPlanningAnswer(input.profile, input.answerText, {
+    const rawResult = auditOriginBusinessPlanningAnswer(profile, input.answerText, {
       now: input.now,
       requestText: input.requestText,
     });
+    const result: OriginBusinessPlanningAuditResult = minimal
+      ? {
+          ...rawResult,
+          violations: rawResult.violations.filter(
+            (violation) =>
+              violation.code === "DISTANCE_LIMIT_EXCEEDED" ||
+              violation.code === "DEADLINE_LABEL_MISMATCH" ||
+              violation.code === "DEADLINE_LABEL_UNVERIFIABLE",
+          ),
+        }
+      : rawResult;
     emitOriginBusinessPlanningAuditShadowLog(logger, input.requestId, result);
+    if (minimal) {
+      logger("[origin-chat] business planning audit (shadow, minimal fallback)", {
+        requestId: input.requestId,
+        violationCodes: [...new Set(result.violations.map((violation) => violation.code))],
+      });
+    }
     return result;
   } catch (error) {
     logger("[origin-chat] business planning audit (shadow) failed", {
@@ -2198,6 +2227,13 @@ function buildAuditDisclosureNote(
   remaining: readonly OriginBusinessPlanningAuditViolation[],
   fixedCount: number,
   language: "ja" | "en",
+  options?: {
+    /** Minimal-fallback notes (§107 expansion §4-③) are
+     * headed as a quick check, distinct from the full audit's
+     * note: the request never classified, so only the two
+     * kind-independent items ran. */
+    minimal?: boolean;
+  },
 ): { text: string; codes: OriginBusinessPlanningAuditViolationCode[] } | null {
   const sentences: { codes: OriginBusinessPlanningAuditViolationCode[]; text: string }[] = [];
   const present = (code: OriginBusinessPlanningAuditViolationCode) =>
@@ -2340,7 +2376,13 @@ function buildAuditDisclosureNote(
     });
   }
   if (sentences.length === 0) return null;
-  const header = language === "ja" ? "**自動チェックで気づいた点**" : "**Points found by an automatic check**";
+  const header = options?.minimal
+    ? language === "ja"
+      ? "**簡易チェックで気づいた点**"
+      : "**Points from a quick check**"
+    : language === "ja"
+      ? "**自動チェックで気づいた点**"
+      : "**Points found by an automatic check**";
   return {
     text: `\n\n---\n\n${header}\n${sentences.map((sentence) => `- ${sentence.text}`).join("\n")}`,
     codes: sentences.flatMap((sentence) => sentence.codes),
@@ -2361,6 +2403,11 @@ export interface OriginBusinessPlanningAuditGateOutcome {
   fixedCount: number;
   notedCodes: readonly OriginBusinessPlanningAuditViolationCode[];
   remainingViolations: readonly OriginBusinessPlanningAuditViolation[];
+  /** True when the gate ran as the minimal fallback (§107
+   * expansion §4-③): the request classified as null but was a
+   * near-miss, so only the distance and deadline-label items
+   * were eligible and the note is headed as a quick check. */
+  minimal: boolean;
 }
 
 /**
@@ -2378,6 +2425,10 @@ export function applyOriginBusinessPlanningAuditGate(input: {
   profile: OriginBusinessPlanningProfile | null;
   answerText: string;
   requestText?: string;
+  /** The classification input text, used only when profile is
+   * null: a near-miss there activates the minimal fallback
+   * (§107 expansion §4-③) instead of the gate staying silent. */
+  fallbackText?: string;
   env?: NodeJS.ProcessEnv;
   now?: Date;
   language?: "ja" | "en";
@@ -2391,21 +2442,47 @@ export function applyOriginBusinessPlanningAuditGate(input: {
     fixedCount: 0,
     notedCodes: [],
     remainingViolations: [],
+    minimal: false,
   };
-  if (!input.profile) return unchanged;
+  // Minimal fallback (§107 expansion §4-③, Claude design
+  // 2026-12-07): a request that classified as null but hit at
+  // least two personal-plan signal groups is a near-miss, not
+  // a clean non-planning request. Run the audit against a
+  // synthetic profile and keep ONLY the two kind-independent
+  // items (distance, deadline label) eligible below, so the
+  // approved enforcement reaches the shapes classification
+  // still misses — with the note headed as a quick check.
+  let profile = input.profile;
+  let minimal = false;
+  if (!profile && input.fallbackText && detectOriginPlanningNearMiss(input.fallbackText)) {
+    profile = { kind: "outing-plan", figures: {}, backcast: null };
+    minimal = true;
+  }
+  if (!profile) return unchanged;
   // Sales-analysis scope (coordinator ruling, 2026-11-30, slice 1):
   // the kind ships instruction-only via the answer quality policy.
   // The audit gate's scope is deliberately NOT widened to it in this
   // slice — no shadow result, no fixes, no notes for sales answers —
   // until the coordinator widens the gate from measured instruction
   // compliance. Removing this guard is the one-line widening step.
-  if (input.profile.kind === "sales-analysis") return unchanged;
+  if (profile.kind === "sales-analysis") return unchanged;
   const logger = input.logger ?? ((message, fields) => console.info(message, fields));
   try {
-    const result = auditOriginBusinessPlanningAnswer(input.profile, input.answerText, {
+    const rawResult = auditOriginBusinessPlanningAnswer(profile, input.answerText, {
       now: input.now,
       requestText: input.requestText,
     });
+    const result: OriginBusinessPlanningAuditResult = minimal
+      ? {
+          ...rawResult,
+          violations: rawResult.violations.filter(
+            (violation) =>
+              violation.code === "DISTANCE_LIMIT_EXCEEDED" ||
+              violation.code === "DEADLINE_LABEL_MISMATCH" ||
+              violation.code === "DEADLINE_LABEL_UNVERIFIABLE",
+          ),
+        }
+      : rawResult;
     // Stage 2 acts per check item (§107 F3): a violation is fixed
     // or noted only when its item resolves to enforce under this
     // env. When nothing resolves to enforce the gate is exactly
@@ -2415,7 +2492,7 @@ export function applyOriginBusinessPlanningAuditGate(input: {
     const enforcedViolations = result.violations.filter((violation) => itemModeOf(violation) === "enforce");
     if (enforcedViolations.length === 0) {
       emitOriginBusinessPlanningAuditShadowLog(logger, input.requestId, result);
-      return { ...unchanged, result, remainingViolations: result.violations };
+      return { ...unchanged, result, remainingViolations: result.violations, minimal };
     }
     let answerText = input.answerText;
     let remaining: readonly OriginBusinessPlanningAuditViolation[] = result.violations;
@@ -2423,7 +2500,7 @@ export function applyOriginBusinessPlanningAuditGate(input: {
     const candidates = findFormulaFixCandidates(input.answerText, enforcedViolations);
     if (candidates.length > 0) {
       const fixedText = applyFormulaFixCandidates(input.answerText, candidates);
-      const after = auditOriginBusinessPlanningAnswer(input.profile, fixedText, {
+      const after = auditOriginBusinessPlanningAnswer(profile, fixedText, {
         now: input.now,
         requestText: input.requestText,
       });
@@ -2437,12 +2514,14 @@ export function applyOriginBusinessPlanningAuditGate(input: {
       remaining.filter((violation) => itemModeOf(violation) === "enforce"),
       fixedCount,
       input.language ?? "ja",
+      { minimal },
     );
     if (note) answerText += note.text;
     logger("[origin-chat] business planning audit (enforce)", {
       requestId: input.requestId,
       kind: result.kind,
       mode,
+      minimal,
       itemModes: {
         "deadline-label": resolveOriginBusinessPlanningAuditItemMode(input.env, "deadline-label"),
         distance: resolveOriginBusinessPlanningAuditItemMode(input.env, "distance"),
@@ -2460,6 +2539,7 @@ export function applyOriginBusinessPlanningAuditGate(input: {
       fixedCount,
       notedCodes: note?.codes ?? [],
       remainingViolations: remaining,
+      minimal,
     };
   } catch (error) {
     logger("[origin-chat] business planning audit (gate) failed", {

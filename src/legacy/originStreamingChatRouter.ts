@@ -20,6 +20,7 @@ import {
   originGeneralNumericGateMayArm,
   type OriginBusinessPlanningAuditGateOutcome,
 } from "../lib/orchestration/OriginBusinessPlanningAudit.js";
+import { detectOriginPlanningNearMiss } from "../lib/orchestration/OriginBusinessPlanning.js";
 import {
   applyOriginBusinessPlanningPremiseRecordsGate,
   logOriginBusinessPlanningPremiseRecordsShadow,
@@ -433,13 +434,20 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // shadow mode (the default) nothing is buffered here and the
       // audit stays the log-only hook below. Deck paths are outside the
       // audit's scope, exactly as in shadow mode.
+      // Minimal fallback arming (§107 expansion §4-③): a
+      // near-miss request (classification null, at least two
+      // signal groups hit) also buffers for the gate when an
+      // item is enforced, so the gate's minimal fallback can
+      // note the two kind-independent items on this route too.
+      const planningNearMiss =
+        !answerQualityPolicy.businessPlanning && detectOriginPlanningNearMiss(intentInput);
       const auditGateArmed =
         // Global enforce, or any per-item enforce (§107 F3): with
         // a per-item switch on, the answer must be buffered for
         // the gate exactly as in global enforce, or the enforced
         // item's note could never reach the streamed answer.
         originBusinessPlanningAuditEnforcementActive(env) &&
-        Boolean(answerQualityPolicy.businessPlanning) &&
+        (Boolean(answerQualityPolicy.businessPlanning) || planningNearMiss) &&
         // Sales-analysis stays outside the audit gate's scope in
         // slice 1 (coordinator ruling, 2026-11-30): its answers are
         // never buffered for an audit that will not run on them.
@@ -794,6 +802,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             profile: answerQualityPolicy.businessPlanning,
             answerText: adoptedResult.text,
             requestText: lastUserMessage,
+            fallbackText: intentInput,
             env,
             now: new Date(now()),
             language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
@@ -1061,7 +1070,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // enforced text was emitted there, so this log-only hook is
       // skipped to avoid counting the same answer twice.
       if (!deckRecordsPlan && !deckRequested && !assertionGateReplaced && !auditGateArmed && !premiseRecordsGateArmed) {
-        logOriginBusinessPlanningAuditShadow({ requestId, profile: answerQualityPolicy.businessPlanning, answerText: adoptedResult.text, requestText: lastUserMessage, now: new Date(now()) });
+        logOriginBusinessPlanningAuditShadow({ requestId, profile: answerQualityPolicy.businessPlanning, answerText: adoptedResult.text, requestText: lastUserMessage, fallbackText: intentInput, now: new Date(now()) });
         // Premise-records verification, wave 2 stage 0 (shadow): the
         // records-based counterpart of the audit above, sharing only
         // this connection point. Log-only — counts and codes, never

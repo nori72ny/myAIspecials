@@ -78,6 +78,13 @@ export interface OriginBusinessPlanningProfile {
   kind: OriginBusinessPlanningKind;
   figures: OriginBusinessPlanningFigures;
   backcast: OriginFunnelBackcast | null;
+  /** Two-stage personal-plan strength (§107 classification
+   * expansion, 2026-12-07): set only for kind "outing-plan".
+   * "confirmed" = a personal signal or a constraint-bound
+   * figure accompanied the activity + intent; "weak" =
+   * activity + intent alone. Observability only — the
+   * instruction and the audit treat both strengths alike. */
+  personalStrength?: "confirmed" | "weak";
   /** Sales-analysis bundle (slice 1, 2026-11-30): present only when
    * kind is "sales-analysis", so every other kind's profile object —
    * and the instruction built from it — stays exactly as before. */
@@ -168,30 +175,163 @@ const DEFINITION_QUESTION = /(?:とは)(?:何|なに|どういう)/;
 // Outing plan (§107 DR-P90, 2026-12-07, external design advice A-5):
 // a personal, executable day plan is not a business proposal outline,
 // although the Q3 production request's wording （「企画を考えて」)
-// matches proposal-outline exactly. All three signals are required —
-// the family itself travels (a demographic never matches: 家族向け is
-// not 家族で), an outing activity, and a plan request — and a
-// business-plan signal vetoes the match, so a business proposal for
-// a family-travel product stays with the business kinds.
-const OUTING_PERSONAL_RE = /(?:家族(?:で|と|旅行)|家族\d+\s*人|子どもと|子供と|子連れ|親子で|妻と|夫と)/;
-const OUTING_ACTIVITY_RE = /(?:日帰り|ドライブ|お出かけ|遠足|ピクニック|ハイキング|キャンプ|旅行)/;
-const OUTING_INTENT_RE = /(?:企画|計画|プラン|行程|コース|スケジュール)/;
+// matches proposal-outline exactly. A business-plan signal vetoes
+// the match, so a business proposal for a family-travel product
+// stays with the business kinds.
+//
+// Two-stage entry (§107 classification expansion, Claude design
+// 2026-12-07): the original rule required ALL THREE signals
+// (personal / activity / intent), so the production re-check
+// question — a drive plan with a distance limit and a deadline
+// but no family mention — classified as null and the planning
+// instruction, the audit and the stage-2 gate all stayed
+// silently off on every route (production-verified 2026-12-07).
+// Now: activity + intent + (personal signal OR a constraint-
+// bound figure) classifies as a CONFIRMED outing plan, and
+// activity + intent alone classifies as a WEAK one (the
+// instruction still applies; the numeric checks simply find
+// nothing when the request carries no figures). Intent stays
+// mandatory — an information question ("往復100kmは遠いです
+// か？") is not a plan — and a constraint figure must be BOUND
+// to a constraint word （以内・まで・上限・期限・予算）, so a
+// past report ("先週100km走りました") never counts. Business
+// work words （訪問・納品・巡回・出張・現場・顧客） veto the
+// personal branch and are evaluated before it: a work request
+// without a business noun must not leak into the personal plan.
+const OUTING_PERSONAL_RE = /(?:家族(?:で|と|旅行)|家族\d+\s*人|子どもと|子供と|子連れ|親子で|妻と|夫と|一人で|友達と|友人と|両親と|夫婦で|母と|父と|彼女と|彼氏と)/;
+const OUTING_ACTIVITY_RE = /(?:日帰り|ドライブ|お出かけ|遠足|ピクニック|ハイキング|キャンプ|旅行|温泉|登山|サイクリング|バーベキュー|スキー|釣り)/;
+const OUTING_INTENT_RE = /(?:企画|計画|プラン|行程|コース|スケジュール|旅程|日程)/;
 const OUTING_BUSINESS_VETO_RE = /(?:事業計画|経営計画|開業計画|事業企画|新規事業|会社設立|法人)/;
+const OUTING_BUSINESS_WORK_VETO_RE = /(?:訪問|納品|巡回|出張|現場|顧客)/;
+
+const CONSTRAINT_AFTER_RE = /\d[\d,.]*\s*(?:km|キロメートル|キロ|円|万円|人|名|分|時間|時|日間|日|泊|個|歳|才|％|%)?\s*(?:以内|以下|未満|まで)/;
+const CONSTRAINT_BEFORE_RE = /(?:上限|予算|期限|締切|〆切)[^\d。]{0,6}\d/;
+const CONSTRAINT_DATE_RE = /(?:\d{4}年)?\d{1,2}月\d{1,2}日/;
+
+/** A figure bound to a constraint word, or a date tied to a
+ * deadline frame — the only numerics that count as a planning
+ * constraint (a bare or past-tense number does not). */
+export function originPlanningConstraintHit(text: string): boolean {
+  if (CONSTRAINT_AFTER_RE.test(text) || CONSTRAINT_BEFORE_RE.test(text)) return true;
+  return CONSTRAINT_DATE_RE.test(text) && /(期限|締切|まで|以内)/.test(text);
+}
+
+export interface OriginPlanningSignalHits {
+  personal: boolean;
+  activity: boolean;
+  intent: boolean;
+  constraint: boolean;
+  business: boolean;
+}
+
+/** Per-group signal hits, shared by the classifier, the
+ * partial-hit log and the near-miss fallback (§107 expansion,
+ * Claude design 2026-12-07 §4). */
+export function originPlanningSignalHits(text: string): OriginPlanningSignalHits {
+  return {
+    personal: OUTING_PERSONAL_RE.test(text),
+    activity: OUTING_ACTIVITY_RE.test(text),
+    intent: OUTING_INTENT_RE.test(text),
+    constraint: originPlanningConstraintHit(text),
+    business: OUTING_BUSINESS_VETO_RE.test(text),
+  };
+}
+
+export interface OriginBusinessPlanningClassification {
+  kind: OriginBusinessPlanningKind;
+  /** Present only for the outing-plan kind: the two-stage
+   * entry's strength (§107 expansion). Absent = not a personal
+   * plan (business kinds carry no strength). */
+  personalStrength?: "confirmed" | "weak";
+}
+
+export function classifyOriginBusinessPlanning(
+  input: string,
+): OriginBusinessPlanningClassification | null {
+  const text = input.trim();
+  if (!text || DEFINITION_QUESTION.test(text)) return null;
+  const hits = originPlanningSignalHits(text);
+  const businessVeto = hits.business || OUTING_BUSINESS_WORK_VETO_RE.test(text);
+  // Confirmed stage: wins over the business kinds, exactly as
+  // the original three-signal rule did (the Q3 wording matches
+  // proposal-outline and must still land on the outing plan).
+  if (!businessVeto && hits.activity && hits.intent && (hits.personal || hits.constraint)) {
+    return { kind: "outing-plan", personalStrength: "confirmed" };
+  }
+  const businessKind = detectBusinessKindAfterPersonal(text);
+  if (businessKind) return { kind: businessKind };
+  // Weak stage: only for requests no business rule claims, so
+  // a business document about a travel product (「旅行商品の
+  // 企画書…」) keeps its business kind.
+  if (!businessVeto && hits.activity && hits.intent) {
+    return { kind: "outing-plan", personalStrength: "weak" };
+  }
+  return null;
+}
+
+/**
+ * Near-miss (§107 expansion §4): the classification is null
+ * but at least two of the personal-plan signal groups hit —
+ * the measurable "possibly dropped" set. The audit gate's
+ * minimal fallback and the partial-hit log both key on this.
+ */
+export function detectOriginPlanningNearMiss(input: string): boolean {
+  const text = input.trim();
+  if (!text || DEFINITION_QUESTION.test(text)) return false;
+  if (classifyOriginBusinessPlanning(text) !== null) return false;
+  const hits = originPlanningSignalHits(text);
+  const count = [hits.personal, hits.activity, hits.intent, hits.constraint].filter(Boolean).length;
+  return count >= 2;
+}
+
+/** FNV-1a hash of the normalized text — the partial-hit log
+ * identifies a question shape without storing its text. */
+function originPlanningTextHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (const char of text.replace(/\s+/g, " ").trim()) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+let originPlanningPartialHitCount = 0;
+
+/**
+ * Partial-hit observability (§107 expansion §4-①②): when a
+ * request classifies as null despite hitting at least two
+ * personal-plan signal groups, record ONE structured line —
+ * the question's hash (never its text), each group's hit, and
+ * the running partial-hit count, whose growth is the direct
+ * dropped-classification indicator. Ordinary nulls (fewer
+ * than two groups) stay silent: most chat is not planning.
+ */
+function logOriginPlanningPartialHit(text: string): void {
+  const hits = originPlanningSignalHits(text);
+  const count = [hits.personal, hits.activity, hits.intent, hits.constraint].filter(Boolean).length;
+  if (count < 2) return;
+  originPlanningPartialHitCount += 1;
+  console.info("[origin-planning] classification partial-hit (kind=null)", {
+    questionHash: originPlanningTextHash(text),
+    personal: hits.personal,
+    activity: hits.activity,
+    intent: hits.intent,
+    constraint: hits.constraint,
+    business: hits.business,
+    partialHitCount: originPlanningPartialHitCount,
+  });
+}
 
 export function detectOriginBusinessPlanningKind(
   input: string,
   _intent?: OriginRequestIntent,
 ): OriginBusinessPlanningKind | null {
-  const text = input.trim();
-  if (!text || DEFINITION_QUESTION.test(text)) return null;
-  if (
-    OUTING_PERSONAL_RE.test(text) &&
-    OUTING_ACTIVITY_RE.test(text) &&
-    OUTING_INTENT_RE.test(text) &&
-    !OUTING_BUSINESS_VETO_RE.test(text)
-  ) {
-    return "outing-plan";
-  }
+  return classifyOriginBusinessPlanning(input)?.kind ?? null;
+}
+
+function detectBusinessKindAfterPersonal(
+  text: string,
+): OriginBusinessPlanningKind | null {
   for (const rule of KIND_RULES) {
     if (rule.patterns.some((pattern) => pattern.test(text))) return rule.kind;
   }
@@ -397,8 +537,15 @@ export function computeFunnelBackcast(
 }
 
 export function resolveOriginBusinessPlanning(input: string, intent?: OriginRequestIntent): OriginBusinessPlanningProfile | null {
-  const kind = detectOriginBusinessPlanningKind(input, intent);
-  if (!kind) return null;
+  const classification = classifyOriginBusinessPlanning(input);
+  if (!classification) {
+    // Partial-hit observability (§107 expansion §4): a null
+    // with two or more signal groups hit is a possible dropped
+    // classification and is recorded; ordinary nulls are not.
+    logOriginPlanningPartialHit(input);
+    return null;
+  }
+  const kind = classification.kind;
   const figures = parseBusinessPlanningFigures(input);
   if (kind === "sales-analysis") {
     // Sales analysis runs on the KPI tree, not the funnel backcast:
@@ -407,7 +554,12 @@ export function resolveOriginBusinessPlanning(input: string, intent?: OriginRequ
     return { kind, figures, backcast: null, salesAnalysis: buildSalesAnalysisBundle(input, figures) };
   }
   const backcast = computeFunnelBackcast(figures);
-  return { kind, figures, backcast };
+  return {
+    kind,
+    figures,
+    backcast,
+    ...(classification.personalStrength ? { personalStrength: classification.personalStrength } : {}),
+  };
 }
 
 // Sales-analysis bundle assembly: parse the sales figures from the

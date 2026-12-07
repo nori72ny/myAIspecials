@@ -180,3 +180,85 @@ describe("deadline-label boundaries (§107 F3)", () => {
     expect(codes("期限は2027年1月7日（1週間以内）です。", newYearNow)).toContain("DEADLINE_LABEL_MISMATCH");
   });
 });
+
+describe("minimal fallback for near-miss requests (§107 expansion §4-③)", () => {
+  const itemEnv: NodeJS.ProcessEnv = {
+    ORIGIN_BUSINESS_PLANNING_AUDIT_DEADLINE_LABEL_MODE: "enforce",
+    ORIGIN_BUSINESS_PLANNING_AUDIT_DISTANCE_MODE: "enforce",
+  };
+  const NEAR_MISS =
+    "家族で日帰りドライブに行きたいです。片道80kmくらい走って、合計100km以内に収めたいです。準備は2026年12月15日（1週間以内）に終わらせたいです。";
+  const ANSWER = [
+    "## ドライブ案",
+    "",
+    "走行は合計100km以内に収めます。",
+    "往路は80km、復路は80kmを予定しています。",
+    "準備は2026年12月15日（1週間以内）に終わらせます。",
+  ].join("\n");
+
+  function fallbackGate(answerText: string, env: NodeJS.ProcessEnv, fallbackText: string = NEAR_MISS) {
+    return applyOriginBusinessPlanningAuditGate({
+      requestId: "s107-fallback-test",
+      profile: null,
+      fallbackText,
+      answerText,
+      requestText: NEAR_MISS,
+      env,
+      now: NOW,
+      language: "ja",
+      logger: () => undefined,
+    });
+  }
+
+  it("notes both approved items with the quick-check header when the profile is null but the request is a near-miss", () => {
+    const outcome = fallbackGate(ANSWER, itemEnv);
+    expect(outcome.minimal).toBe(true);
+    expect(outcome.answerText).toContain("簡易チェックで気づいた点");
+    expect(outcome.answerText).not.toContain("自動チェックで気づいた点");
+    expect(outcome.answerText).toContain("12月15日");
+    expect(outcome.notedCodes).toContain("DEADLINE_LABEL_MISMATCH");
+    expect(outcome.notedCodes).toContain("DISTANCE_LIMIT_EXCEEDED");
+    expect(
+      outcome.remainingViolations.every(
+        (violation) =>
+          violation.code === "DISTANCE_LIMIT_EXCEEDED" ||
+          violation.code === "DEADLINE_LABEL_MISMATCH" ||
+          violation.code === "DEADLINE_LABEL_UNVERIFIABLE",
+      ),
+    ).toBe(true);
+  });
+
+  it("stays silent when the fallback text is not a near-miss", () => {
+    const outcome = fallbackGate(ANSWER, itemEnv, "今日はいい天気ですね。");
+    expect(outcome.minimal).toBe(false);
+    expect(outcome.result).toBeNull();
+    expect(outcome.answerText).toBe(ANSWER);
+  });
+
+  it("keeps non-approved items out even under global enforce (formula findings are filtered)", () => {
+    const formulaAnswer = [
+      "## ドライブ案",
+      "",
+      "走行は合計100km以内に収めます。",
+      "往路は80km、復路は80kmを予定しています。",
+      "費用は 3,000円 × 2 = 5,000円 です。",
+    ].join("\n");
+    const outcome = fallbackGate(formulaAnswer, { ORIGIN_BUSINESS_PLANNING_AUDIT_MODE: "enforce" });
+    expect(outcome.minimal).toBe(true);
+    expect(outcome.fixedCount).toBe(0);
+    // The distance item (approved, global enforce) still notes;
+    // the formula finding is filtered out of the minimal mode:
+    // no formula sentence, no formula fix, no formula code.
+    expect(outcome.answerText).toContain("簡易チェックで気づいた点");
+    expect(outcome.answerText).not.toContain("計算の記載と結果が一致していない");
+    expect(outcome.notedCodes).toContain("DISTANCE_LIMIT_EXCEEDED");
+    expect(outcome.notedCodes).not.toContain("FORMULA_RESULT_MISMATCH");
+  });
+
+  it("respects the per-item switches independently in minimal mode", () => {
+    const outcome = fallbackGate(ANSWER, { ORIGIN_BUSINESS_PLANNING_AUDIT_DISTANCE_MODE: "enforce" });
+    expect(outcome.minimal).toBe(true);
+    expect(outcome.notedCodes).toContain("DISTANCE_LIMIT_EXCEEDED");
+    expect(outcome.notedCodes).not.toContain("DEADLINE_LABEL_MISMATCH");
+  });
+});

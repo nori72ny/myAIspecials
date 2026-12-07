@@ -3431,6 +3431,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         profile: answerQualityPolicy.businessPlanning,
         answerText: urlGate.text,
         requestText: lastUserMessage,
+        fallbackText: intentInput,
         env,
         now: new Date(now()),
         language: /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en",
@@ -3693,6 +3694,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   profile: answerQualityPolicy.businessPlanning,
                   answerText: retryAssertionGate.text,
                   requestText: lastUserMessage,
+                  fallbackText: intentInput,
                   env,
                   now: new Date(now()),
                 });
