@@ -269,6 +269,17 @@ export interface OriginResearchResult {
   grounding?: OriginResearchGroundingMetadata;
   /** Present when search grounding ran but its verification gate failed. */
   groundingFailure?: "no-sources" | "no-fresh-sources" | "provider-error" | "monthly-cap-reached";
+  /**
+   * Comparison main route data (register §100 follow-up): the
+   * entities the deterministic comparison table is built for and
+   * the source URLs dedicated to each entity by the per-company
+   * route. Present only when that route ran.
+   */
+  comparison?: {
+    requestedCount: number;
+    entities: { name: string; key: string }[];
+    entitySourceUrls: Record<string, string[]>;
+  };
 }
 
 type WikipediaSearchResponse = {
