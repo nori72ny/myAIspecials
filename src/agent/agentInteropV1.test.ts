@@ -279,6 +279,89 @@ describe('POST /api/interop/v1/requests (agent.run)', () => {
   });
 });
 
+describe('CORS for the SOLA browser origin', () => {
+  const SOLA_ORIGIN = 'https://sola-personal.nori72ny.workers.dev';
+
+  it('answers a preflight from the SOLA origin with the allow headers', async () => {
+    const { app } = appFor();
+    const response = await request(app)
+      .options('/api/interop/v1/requests')
+      .set('Origin', SOLA_ORIGIN)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'authorization, content-type');
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe(SOLA_ORIGIN);
+    expect(response.headers['access-control-allow-methods']).toBe('GET, POST, OPTIONS');
+    expect(response.headers['access-control-allow-headers']).toBe('Authorization, Content-Type');
+    expect(response.headers.vary).toContain('Origin');
+  });
+
+  it('answers preflights for the read route as well, without any token', async () => {
+    const { app, runStore } = appFor();
+    const response = await request(app)
+      .options('/api/interop/v1/runs/run-interop-00000000000000000000000000000000')
+      .set('Origin', SOLA_ORIGIN)
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'authorization');
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe(SOLA_ORIGIN);
+    expect(await runStore.listByOwner(INTEROP_RUN_OWNER_BINDING)).toHaveLength(0);
+  });
+
+  it('puts no CORS headers on a preflight from any other origin', async () => {
+    const { app } = appFor();
+    const response = await request(app)
+      .options('/api/interop/v1/requests')
+      .set('Origin', 'https://evil.example')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'authorization, content-type');
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
+    expect(response.headers['access-control-allow-methods']).toBeUndefined();
+    expect(response.headers['access-control-allow-headers']).toBeUndefined();
+  });
+
+  it('carries the allow-origin header on success and error responses alike', async () => {
+    const { app } = appFor();
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Origin', SOLA_ORIGIN)
+      .set('Authorization', `Bearer ${tokenWith(['agent.run'])}`)
+      .send(agentRunRequest());
+    expect(created.status).toBe(201);
+    expect(created.headers['access-control-allow-origin']).toBe(SOLA_ORIGIN);
+    expect(created.headers.vary).toContain('Origin');
+    const rejected = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Origin', SOLA_ORIGIN)
+      .send(agentRunRequest({ requestId: 'sola-req-0401' }));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers['access-control-allow-origin']).toBe(SOLA_ORIGIN);
+    const read = await request(app)
+      .get(`/api/interop/v1/runs/${created.body.runId}`)
+      .set('Origin', SOLA_ORIGIN)
+      .set('Authorization', `Bearer ${tokenWith(['agent.run'])}`);
+    expect(read.status).toBe(200);
+    expect(read.headers['access-control-allow-origin']).toBe(SOLA_ORIGIN);
+  });
+
+  it('puts no CORS headers on responses to other origins, and CORS never replaces the token check', async () => {
+    const { app } = appFor();
+    const otherOrigin = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Origin', 'https://other.example')
+      .set('Authorization', `Bearer ${tokenWith(['agent.run'])}`)
+      .send(agentRunRequest());
+    expect(otherOrigin.status).toBe(201);
+    expect(otherOrigin.headers['access-control-allow-origin']).toBeUndefined();
+    const solaWithoutToken = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Origin', SOLA_ORIGIN)
+      .send(agentRunRequest({ requestId: 'sola-req-9999' }));
+    expect(solaWithoutToken.status).toBe(401);
+    expect(solaWithoutToken.body.code).toBe('AUTH_REQUIRED');
+  });
+});
+
 describe('GET /api/interop/v1/runs/:runId', () => {
   it('reads back state in the existing run view shape', async () => {
     const { app } = appFor();
