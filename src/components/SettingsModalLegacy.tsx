@@ -7,7 +7,7 @@ import { cn } from '../utils';
 import LocationSettings from './LocationSettings';
 import McpConnectionsSettings from './McpConnectionsSettings';
 import PersonalizationSettings from './PersonalizationSettings';
-import VoiceOutputSettings from './VoiceOutputSettings';
+import VoiceOutputSettings, { useVoiceSettingsSectionVisible } from './VoiceOutputSettings';
 import { setSessionCredential, useSessionCredential } from '../security/sessionCredentials';
 
 interface Props {
@@ -46,6 +46,10 @@ export default function SettingsModalLegacy({
   const scrollRegionRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const importInputRef = useRef<HTMLInputElement>(null);
+  // 目次と本体の同期（外部監査⑦／X-06、2026-12-07）：声の節は
+  // 条件を満たす時だけ描画されるため、目次も同じ判定で出し分け
+  // る。判定の正本は VoiceOutputSettings 側のフック。
+  const voiceSectionVisible = useVoiceSettingsSectionVisible();
   const [mcpConfigured, setMcpConfigured] = useState(false);
   const [releaseIdentity, setReleaseIdentity] = useState<ReleaseIdentity>({ status: 'loading' });
   const [showFullReleaseSha, setShowFullReleaseSha] = useState(false);
@@ -245,7 +249,7 @@ export default function SettingsModalLegacy({
                   ['location-heading', settings.language === 'ja' ? '現在地' : 'Current location'],
                   ['coding-execution-heading', settings.language === 'ja' ? 'コード実行' : 'Code execution'],
                   ['safety-heading', t.safetyHeading],
-                ] as const).map(([targetId, label]) => (
+                ] as const).filter(([targetId]) => targetId !== 'orin-voice-heading' || voiceSectionVisible).map(([targetId, label]) => (
                   <button
                     key={targetId}
                     type="button"
@@ -272,7 +276,7 @@ export default function SettingsModalLegacy({
               <p className="border-t border-[var(--border-default)] pt-5 origin-muted text-[13px] leading-5">{t.originKeysNote}</p>
               <section aria-labelledby="coding-execution-heading" className="space-y-3">
                 <h3 id="coding-execution-heading" className="text-sm font-bold">{settings.language === 'ja' ? 'コード実行' : 'Code execution'}</h3>
-                <p className="origin-muted text-[13px] leading-5">{settings.language === 'ja' ? 'コードの作成・変更を実行するためのキーです。これはAPIキーではありません。通常のチャットや調べものには不要です。入力したキーは保存されず、このアプリを開いている間だけ使われます。' : 'This key runs code creation and changes. It is not an API key. It is not needed for regular chat or research. The key is never saved and is only used while this app is open.'}</p>
+                <p className="origin-muted text-[13px] leading-5">{settings.language === 'ja' ? 'コードの作成・変更を実行するためのキーです。これはAPIキーではありません。通常のチャットや調べものには不要です。入力したキーは保存されず、このアプリを開いている間だけ使われます。キーは公開サービスで発行されるものではなく、この ORIGIN を管理している人がサーバー側に設定した実行キーと同じ値を入力します。使える範囲は、ORIGIN の決められた対象へのコード作成・変更だけです。' : 'This key runs code creation and changes. It is not an API key. It is not needed for regular chat or research. The key is never saved and is only used while this app is open. The key is not issued by any public service: enter the same value as the execution key configured on the server side by the person managing this ORIGIN. It only authorizes code creation and changes against ORIGIN\'s fixed coding target.'}</p>
                 <div>
                   <label htmlFor="settings-coding-key" className="text-[13px] font-semibold">{settings.language === 'ja' ? '実行キー' : 'Execution key'}</label>
                   <input id="settings-coding-key" type="password" autoComplete="off" value={codingKey} onChange={(event) => setSessionCredential('coding', event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-[var(--border-default)] bg-transparent px-3 text-sm" />

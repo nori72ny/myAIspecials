@@ -148,6 +148,15 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByTestId('artifact-action-copy')).toBeTruthy();
   });
 
+  it('fills the documents draft into the composer when the sidebar documents signal arrives (weekly #7)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    expect(input.value).toBe('');
+
+    rerender(<App language="ja" documentsSignal={1} />);
+    expect(input.value).toBe('資料の企画・構成を相談したい');
+  });
+
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
     render(<App language="ja" />);
 

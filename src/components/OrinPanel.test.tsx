@@ -228,7 +228,9 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     expect(features.textContent).toContain('チャットで質問する');
     // 拡張設計 §6.3：状態ラベルは例外（partial / preparing）だけに付け、
     // ready の行には付けない（全行への「使えます」反復は廃止）。
-    expect(within(features).getByTestId('origin-orin-panel-feature-status-documents').textContent).toBe('一部使えます');
+    // 資料は週次第3回 欠陥#7（2026-12-07）で ready に統一されたため、
+    // ラベルは付かない。「資料を作る一部使えます」の連結は消える。
+    expect(within(features).queryByTestId('origin-orin-panel-feature-status-documents')).toBeNull();
     expect(within(features).getByTestId('origin-orin-panel-feature-status-read-aloud').textContent).toBe('準備中');
     expect(within(features).queryByTestId('origin-orin-panel-feature-status-agent')).toBeNull();
     expect(within(features).queryByTestId('origin-orin-panel-feature-status-chat')).toBeNull();
@@ -323,6 +325,70 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     expect(work.textContent).toContain('完了（2件）');
     expect(work.textContent).toContain('直近の完了');
     expect(work.textContent).toContain('チャット・画像の完了は、最新の1件だけを表示しています');
+  });
+
+  it('shows the local agent completion next to finished runs when no run covers it (audit ⑧)', async () => {
+    setSessionCredential('admin', 'test-credential');
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    stubFetch((url) => {
+      if (url.includes('/api/agent/v3/runs')) {
+        return runsResponse([
+          {
+            runId: 'run-old', status: 'completed', goal: '前に終わった依頼',
+            plan: [{ toolName: 'web_search_grounding' }],
+            stepsState: [{ id: 's0', status: 'completed' }],
+            hold: null, createdAt: iso(now - 7200_000), updatedAt: iso(now - 3600_000),
+          },
+        ]);
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    renderPanel({ lastCompletedAgent: { label: 'エージェントの作業', at: now } });
+    const work = await screen.findByTestId('origin-orin-panel-work');
+    await waitFor(() => expect(work.textContent).toContain('前に終わった依頼'));
+    expect(work.textContent).toContain('完了（2件）');
+    expect(work.textContent).toContain('エージェントの作業');
+    expect(work.textContent).toContain('エージェントの完了は、最新の1件だけを表示しています');
+    // 新しい完了が上に来る（時刻順）。
+    expect(work.textContent!.indexOf('エージェントの作業')).toBeLessThan(work.textContent!.indexOf('前に終わった依頼'));
+  });
+
+  it('does not duplicate the agent completion when a finished run covers it (audit ⑧)', async () => {
+    setSessionCredential('admin', 'test-credential');
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    stubFetch((url) => {
+      if (url.includes('/api/agent/v3/runs')) {
+        return runsResponse([
+          {
+            runId: 'run-just-done', status: 'completed', goal: 'いま終わった依頼',
+            plan: [{ toolName: 'web_search_grounding' }],
+            stepsState: [{ id: 's0', status: 'completed' }],
+            hold: null, createdAt: iso(now - 600_000), updatedAt: iso(now - 60_000),
+          },
+        ]);
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    renderPanel({ lastCompletedAgent: { label: 'エージェントの作業', at: now } });
+    const work = await screen.findByTestId('origin-orin-panel-work');
+    await waitFor(() => expect(work.textContent).toContain('いま終わった依頼'));
+    expect(work.textContent).toContain('完了（1件）');
+    expect(work.textContent).not.toContain('エージェントの完了は、最新の1件だけを表示しています');
+  });
+
+  it('notes why agent requests are missing when the admin key is not entered (audit ⑧)', () => {
+    stubFetch(() => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    renderPanel({ lastCompletedChat: { label: '質問への回答', at: Date.now() } });
+    const work = screen.getByTestId('origin-orin-panel-work');
+    expect(work.textContent).toContain('エージェントの依頼は、設定で管理者キーを入力すると表示されます');
+  });
+
+  it('opens on the features tab when a tab request arrives (audit ⑥)', async () => {
+    stubFetch(() => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    renderPanel({ tabRequest: { tab: 'features', key: 1 } });
+    await waitFor(() => expect(screen.getByTestId('origin-orin-panel-features')).toBeTruthy());
   });
 
   it('keeps voice conversation "in preparation" when the device cannot converse, even with the switch on (Q8-01)', async () => {

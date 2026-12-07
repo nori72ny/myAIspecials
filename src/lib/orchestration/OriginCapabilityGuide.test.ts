@@ -38,10 +38,24 @@ describe("OriginCapabilityGuide", () => {
   it("states the remaining product boundaries instead of understating connected capabilities", () => {
     const guide = createOriginCapabilityGuide("あなたは何ができますか？");
 
-    expect(guide.content).toContain("ラスター画像生成");
     expect(guide.content).toContain("Gitへ自動公開");
     expect(guide.content).toContain("MCP経由");
     expect(guide.limitations.join("\n")).toContain("自動Deploy");
+  });
+
+  it("never asserts raster generation or editing is impossible when readiness is unconfirmed (audit ⑥, 2026-12-07)", () => {
+    // No status at all: the registry probe has not confirmed
+    // anything. The guide must stay silent about raster features
+    // rather than listing them under "not yet possible", because
+    // the shipped feature and the catalog both treat them as live.
+    const guide = createOriginCapabilityGuide("あなたは何ができますか？");
+
+    expect(guide.content).not.toContain("- モデルによるラスター画像生成");
+    expect(guide.content).not.toContain("- モデルによる参照画像編集");
+    expect(guide.limitations.join("\n")).not.toContain("モデルによるラスター画像生成");
+    expect(guide.limitations.join("\n")).not.toContain("モデルによる参照画像編集");
+    expect(guide.content).toContain("inpaint");
+    expect(guide.content).toContain("outpaint");
   });
 
   it("advertises raster generation and editing independently from live runtime readiness", () => {
@@ -53,7 +67,9 @@ describe("OriginCapabilityGuide", () => {
     expect(generationOnly.content).toContain("実画像生成");
     expect(generationOnly.content).toContain("PNG/JPEG/WebP");
     expect(generationOnly.content).not.toContain("実画像編集");
-    expect(generationOnly.content).toContain("モデルによる参照画像編集");
+    // Editing readiness unconfirmed: not advertised, but also not
+    // asserted as impossible (audit ⑥, 2026-12-07).
+    expect(generationOnly.content).not.toContain("- モデルによる参照画像編集");
     expect(generationOnly.content).toContain("inpaint");
     expect(generationOnly.content).toContain("outpaint");
 

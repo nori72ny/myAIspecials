@@ -34,9 +34,14 @@ function japaneseGuide(status: OriginCapabilityStatus): OriginCapabilityGuide {
   const rasterEditingCapability = status.rasterImageEditingReady
     ? "- 実画像編集：検証済みの元画像をローカル参照として使い、既存画像の別案作成と指示ベース編集を無料のモデル経路で実行し、品質ゲートを通過した画像だけを返す\n"
     : "";
+  // 外部監査⑥（2026-12-07）：プロバイダ登録プローブは登録状態を
+  // 見るもので、公開済みの画像生成機能そのものの可否ではない。
+  // ready でない時に「できないこと」へ断定として載せると、実際に
+  // 生成できる事実やカタログ（orinFeatureCatalog）の 'ready' と
+  // 矛盾する。プローブが確認できた時だけ「できること」に載せ、
+  // 確認できない時はどちらの一覧にも載せない（断定しない）。
+  // 「できないこと」は静的に未接続のものだけを列挙する。
   const rasterLimitations = [
-    ...(!status.rasterTextToImageReady ? ["モデルによるラスター画像生成"] : []),
-    ...(!status.rasterImageEditingReady ? ["モデルによる参照画像編集（別案・指示ベース編集）"] : []),
     "マスク領域を直接指定するinpaintと、キャンバスを拡張するoutpaint",
   ];
 
@@ -82,9 +87,14 @@ function englishGuide(status: OriginCapabilityStatus): OriginCapabilityGuide {
   const rasterEditingCapability = status.rasterImageEditingReady
     ? "- Real image editing: use a verified local source image as the bounded reference for free model-based variations and instruction-guided edits, returning only images that pass quality gates\n"
     : "";
+  // External audit ⑥ (2026-12-07): the provider-registry probe
+  // reports registration state, not whether the shipped image
+  // feature works. Listing raster generation/editing as "not
+  // connected" whenever the probe is not ready contradicted both
+  // the feature catalog and actual successful generation. Only
+  // statically unconnected items are listed here; unconfirmed
+  // raster readiness is stated neither way.
   const rasterLimitations = [
-    ...(!status.rasterTextToImageReady ? ["Model-based raster image generation"] : []),
-    ...(!status.rasterImageEditingReady ? ["Reference-image editing (variations and instruction-guided edits)"] : []),
     "Mask-directed inpainting and canvas-expansion outpainting",
   ];
 

@@ -32,6 +32,21 @@ interface Props {
 }
 
 /**
+ * 声の節が実際に描画されるか（外部監査⑦／X-06、2026-12-07）。
+ * 節は音声スイッチの確認が取れ、端末が読み上げに対応している
+ * 時だけ出る。設定の目次も同じ条件で出し分けないと、実在しない
+ * 節への目次が残るため、判定はこの1箇所に寄せて両方から使う。
+ */
+export function useVoiceSettingsSectionVisible(): boolean {
+  const availability = useSyncExternalStore(
+    subscribeVoiceOutputAvailability,
+    getVoiceOutputAvailability,
+    getVoiceOutputAvailability,
+  );
+  return availability === 'available' && voiceSpeech.supported();
+}
+
+/**
  * "Orin's voice" settings section (VC-1, VOICE_CONVERSATION_DESIGN
  * 2026-11-18 — persona addition 2026-11-18 night).
  *
@@ -50,11 +65,7 @@ interface Props {
  */
 export default function VoiceOutputSettings({ language }: Props) {
   const ja = language === 'ja';
-  const availability = useSyncExternalStore(
-    subscribeVoiceOutputAvailability,
-    getVoiceOutputAvailability,
-    getVoiceOutputAvailability,
-  );
+  const sectionVisible = useVoiceSettingsSectionVisible();
   const activeId = useSyncExternalStore(
     (listener) => voiceSpeech.subscribe(listener),
     () => voiceSpeech.getActiveId(),
@@ -88,7 +99,7 @@ export default function VoiceOutputSettings({ language }: Props) {
     return voiceSpeech.subscribeVoices(() => setVoices(voiceSpeech.listJapaneseVoices()));
   }, []);
 
-  if (availability !== 'available' || !voiceSpeech.supported()) return null;
+  if (!sectionVisible) return null;
 
   const effectiveURI = selectedURI && voices.some((voice) => voice.voiceURI === selectedURI)
     ? selectedURI

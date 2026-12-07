@@ -35,11 +35,11 @@ describe('orinFeatureCatalog (design §6)', () => {
     expect(preparing.action).toBeUndefined();
   });
 
-  it('keeps documents at "partly available" with the split explained', () => {
+  it('marks documents ready: file generation is a current feature (weekly #7, 2026-12-07)', () => {
     const documents = byId({ voiceOutput: false, voiceConversation: false, attachments: false }, 'documents');
-    expect(documents.status).toBe('partial');
-    expect(documents.description.ja).toContain('企画・構成の相談はチャットで使えます');
-    expect(documents.description.ja).toContain('文書の自動生成は有効化待ちです');
+    expect(documents.status).toBe('ready');
+    expect(documents.description.ja).toContain('企画書などの資料を作成し、ファイルでお渡しできます');
+    expect(documents.description.ja).not.toContain('有効化待ち');
   });
 
   it('gives no navigation action to items in preparation', () => {
