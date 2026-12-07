@@ -97,4 +97,29 @@ describe("numeric audit gate enforcement mode (streaming router)", () => {
     expect(response.text).toContain("必要な商談数：60件");
     expect(response.text).not.toContain("自動チェックで気づいた点");
   });
+
+  it("buffers and appends the deadline-label note under the per-item switch alone (§107 F3)", async () => {
+    // The §107 production miss lived on this path: the gate was
+    // not even armed without the global switch. The answer's date
+    // is 30 days out under a one-week label, so the mismatch holds
+    // on any run date.
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const target = new Date(Date.now() + 30 * 86400000);
+    const answer = `準備は${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日（1週間以内）に終わらせます。`;
+    const deadlineExecutor = vi.fn(async (_providerRequest: unknown, handlers: { onDelta: (delta: string) => void }) => {
+      handlers.onDelta(answer);
+      return result(answer);
+    }) as unknown as OriginProviderStreamExecutor;
+    const response = await request(appWith(deadlineExecutor, {
+      OPENROUTER_API_KEY: "synthetic-key",
+      ORIGIN_BUSINESS_PLANNING_AUDIT_DEADLINE_LABEL_MODE: "enforce",
+    }))
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({ messages: [{ role: "user", content: bp7.prompt }] });
+
+    expect(response.status).toBe(200);
+    expect(response.text).toContain("期限の日付と目安の表示が合っていない可能性があります");
+    expect(response.text).toContain("日付を基準にご確認ください。");
+  });
 });
