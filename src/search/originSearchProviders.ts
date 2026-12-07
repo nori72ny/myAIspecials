@@ -894,17 +894,30 @@ export function composeOriginWeatherText(forecast: OriginWeatherForecast): strin
     ? `${forecast.place}（${forecast.region}）`
     : forecast.place;
   const today = tokyoDateString(forecast.retrievedAt);
+  // §108 DR-P91 (2026-12-07): the report datetime is displayed only
+  // when it is a valid instant no later than the retrieval instant.
+  // JMA posts the next scheduled report's JSON slightly before its
+  // report time (early posting), so a fetch at 10:48 can carry an
+  // 11:00 report; printing both instants side by side stated an
+  // impossible order (a report "published" after it was retrieved).
+  // A future, invalid, or missing report datetime is therefore not
+  // displayed at all — the forecast itself is kept, the retrieval
+  // time is never relabelled as the report time, and the report time
+  // is never rewritten to the retrieval time.
+  const reportMs = Date.parse(forecast.reportDatetime);
+  const retrievedMs = Date.parse(forecast.retrievedAt);
+  const reportDisplayable = Number.isFinite(reportMs) && Number.isFinite(retrievedMs) && reportMs <= retrievedMs;
   const lines = [
     `${placeLabel}の天気`,
-    `発表: ${forecast.publishingOffice} ${formatTokyoDateTime(forecast.reportDatetime)}発表`,
+    ...(reportDisplayable
+      ? [`発表: ${forecast.publishingOffice} ${formatTokyoDateTime(forecast.reportDatetime)}発表`]
+      : []),
     ...forecast.days.slice(0, 2).map((day) => {
-      const temps = day.minC !== null && day.maxC !== null
-        ? `最高 ${day.maxC}°C / 最低 ${day.minC}°C`
-        : day.maxC !== null
-          ? `最高 ${day.maxC}°C`
-          : day.minC !== null
-            ? `最低 ${day.minC}°C`
-            : null;
+      // §108 DR-P91: a temperature the data does not carry is shown
+      // as 記載なし, never silently dropped — a day rendered with
+      // only its maximum read as if no minimum existed. 0°C is a
+      // real value (the checks are null checks, not falsiness).
+      const temps = `最高 ${day.maxC !== null ? `${day.maxC}°C` : "記載なし"} / 最低 ${day.minC !== null ? `${day.minC}°C` : "記載なし"}`;
       const probability = day.precipitationProbabilityMaxPercent === null
         ? "降水確率 不明"
         : `降水確率 最大${day.precipitationProbabilityMaxPercent}%`;

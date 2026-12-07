@@ -45,7 +45,8 @@ export type OriginBusinessPlanningKind =
   | "promotion-ideas"
   | "proposal-outline"
   | "marketing-plan"
-  | "sales-analysis";
+  | "sales-analysis"
+  | "outing-plan";
 
 export interface OriginBusinessPlanningFigures {
   /** User-supplied revenue goal, in yen. */
@@ -164,12 +165,33 @@ const KIND_RULES: readonly { kind: OriginBusinessPlanningKind; patterns: readonl
 // knowledge questions, not planning requests: the playbook must not fire.
 const DEFINITION_QUESTION = /(?:とは)(?:何|なに|どういう)/;
 
+// Outing plan (§107 DR-P90, 2026-12-07, external design advice A-5):
+// a personal, executable day plan is not a business proposal outline,
+// although the Q3 production request's wording （「企画を考えて」)
+// matches proposal-outline exactly. All three signals are required —
+// the family itself travels (a demographic never matches: 家族向け is
+// not 家族で), an outing activity, and a plan request — and a
+// business-plan signal vetoes the match, so a business proposal for
+// a family-travel product stays with the business kinds.
+const OUTING_PERSONAL_RE = /(?:家族(?:で|と|旅行)|家族\d+\s*人|子どもと|子供と|子連れ|親子で|妻と|夫と)/;
+const OUTING_ACTIVITY_RE = /(?:日帰り|ドライブ|お出かけ|遠足|ピクニック|ハイキング|キャンプ|旅行)/;
+const OUTING_INTENT_RE = /(?:企画|計画|プラン|行程|コース|スケジュール)/;
+const OUTING_BUSINESS_VETO_RE = /(?:事業計画|経営計画|開業計画|事業企画|新規事業|会社設立|法人)/;
+
 export function detectOriginBusinessPlanningKind(
   input: string,
   _intent?: OriginRequestIntent,
 ): OriginBusinessPlanningKind | null {
   const text = input.trim();
   if (!text || DEFINITION_QUESTION.test(text)) return null;
+  if (
+    OUTING_PERSONAL_RE.test(text) &&
+    OUTING_ACTIVITY_RE.test(text) &&
+    OUTING_INTENT_RE.test(text) &&
+    !OUTING_BUSINESS_VETO_RE.test(text)
+  ) {
+    return "outing-plan";
+  }
   for (const rule of KIND_RULES) {
     if (rule.patterns.some((pattern) => pattern.test(text))) return rule.kind;
   }
@@ -478,6 +500,7 @@ const KIND_EMPHASIS: Record<OriginBusinessPlanningKind, string> = {
   "proposal-outline": "Return the outline itself as the deliverable: open with who decides what and by when (the decision-maker framing), then the chapter list; under each chapter state the single claim it must land and the evidence or material needed to support it. Do not write the full proposal body unless asked — the outline plus what each chapter must prove is the sharp deliverable.",
   "marketing-plan": "Cover the full standard structure below; where the request is narrow, keep the structure but compress the parts that do not bind the decision.",
   "sales-analysis": "Shape the answer as a sales analysis and report: the verdict first — whether the goal is reachable on the supplied numbers, with the computed gap — then the KPI tree table built from the system-computed values, the gap levers, forecast vs actual, and next actions. Every figure is user-supplied or system-computed; a figure the request did not supply and the system did not compute is marked 未確定, never silently estimated, and no deal, rate, or pipeline amount may be invented.",
+  "outing-plan": "Decide ONE destination and build the whole answer around it — a list of candidates is not a plan. Lay the day out as a timetable with clock times: departure, each drive leg with its distance and duration, breaks, arrival, the stay, meals, the return leg, and the time back home. Keep the figures consistent: the legs add up to the stated total distance and duration, and no total exceeds a limit the plan itself states. Itemise the costs and close them with a total. State what changes because a child is along. Anything the user did not specify that the plan depends on (the budget, the departure time, who drives) is an assumption: label it 仮置き（仮定） where it is used, and never present an inferred personal attribute — an adult's age band, or a family member's role — as fact; use role names （運転担当・予約担当） instead. Close with what still needs confirming （確認事項）, kept separate from what is decided.",
 };
 
 // Required parts per kind, in the canon's part vocabulary. These are the
@@ -494,10 +517,18 @@ const KIND_EMPHASIS: Record<OriginBusinessPlanningKind, string> = {
 export const ORIGIN_BUSINESS_PLANNING_REQUIRED_PARTS: Record<OriginBusinessPlanningKind, readonly string[]> = {
   "marketing-spec": ["目的とゴール", "対象", "提供価値", "施策とチャネル", "数値の逆算", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
   "funnel-design": ["目的とゴール", "対象", "施策とチャネル", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
-  "market-competition": ["目的とゴール", "対象", "提供価値", "市場・競合の見立て", "リスクと代替案", "次の一手"],
+  // §107 DR-P90 (2026-12-07, external design advice A-4): the
+  // assumption-labelling part （仮置き） is common to every planning
+  // kind — market-competition, promotion-ideas and proposal-outline
+  // carried it on neither side until now, which is how the Q3 answer
+  // shipped invented premises (a budget, age bands, family roles)
+  // with no labelling requirement and no audit signal. The briefs'
+  // mustInclude lists carry the same addition, so the union pin
+  // still holds.
+  "market-competition": ["目的とゴール", "対象", "提供価値", "市場・競合の見立て", "リスクと代替案", "次の一手", "仮置き"],
   "campaign-plan": ["目的とゴール", "対象", "提供価値", "施策とチャネル", "数値の逆算", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
-  "promotion-ideas": ["目的とゴール", "対象", "提供価値", "施策とチャネル", "KPIと計測方法", "リスクと代替案", "次の一手"],
-  "proposal-outline": ["目的とゴール", "対象", "提供価値", "リスクと代替案", "次の一手"],
+  "promotion-ideas": ["目的とゴール", "対象", "提供価値", "施策とチャネル", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
+  "proposal-outline": ["目的とゴール", "対象", "提供価値", "リスクと代替案", "次の一手", "仮置き"],
   // No fixed brief covers marketing-plan; it takes the full standard structure.
   "marketing-plan": ["目的とゴール", "対象", "提供価値", "市場・競合の見立て", "施策とチャネル", "数値の逆算", "KPIと計測方法", "リスクと代替案", "次の一手", "仮置き"],
   // Sales analysis (slice 1, 2026-11-30): the part vocabulary of the
@@ -505,6 +536,11 @@ export const ORIGIN_BUSINESS_PLANNING_REQUIRED_PARTS: Record<OriginBusinessPlann
   // either — it is rendered by the premise-table line, as for every
   // other kind.
   "sales-analysis": ["結論", "KPIツリー", "ギャップと打ち手", "予測vs実績", "次の一手", "仮置き"],
+  // Outing plan (§107 DR-P90, 2026-12-07, external design advice
+  // A-5): the deliverable is one decided day, not an outline — one
+  // destination, a timetable, an itemised cost, the child-specific
+  // considerations, and the still-undecided items kept separate.
+  "outing-plan": ["目的地", "行程表", "費用の内訳", "子どもへの配慮", "確認事項", "仮置き"],
 };
 
 // Kinds whose deliverable is an execution plan: every measure and next
@@ -691,6 +727,8 @@ export function buildOriginBusinessPlanningInstruction(
       ...(profile.kind === "sales-analysis" ? [
         SALES_PARTS_CARRY_LINE,
         SALES_VOCABULARY_LINE,
+      ] : profile.kind === "outing-plan" ? [
+        "- What the parts must carry: 目的地 names the single chosen destination and why it was chosen (one line on why each alternative was not chosen). 行程表 is a timetable — every row carries a clock time: departure, each drive leg with its distance and duration, breaks, arrival, the stay, meals, the return leg, home arrival. 費用の内訳 itemises every cost and ends with the total. 子どもへの配慮 states what changes because a child is along (break cadence, facilities, what to bring). 確認事項 lists only what is not yet decided or needs checking, kept separate from the decided plan.",
       ] : [
         "- What the parts must carry: 目的とゴール states the higher purpose behind the request in one line (if you inferred it, say it is your reading) and the goal in SMART form. 対象 defines who it is for — the ICP or persona by their problem and decision conditions, not demographics alone. 提供価値 states the value against that problem and the decisive difference from alternatives. 市場・競合の見立て rests on sourced facts and labels estimates as estimates. 施策とチャネル ties every measure to the funnel stage it moves.",
         "- Funnel vocabulary is fixed: リーチ -> リード -> MQL -> SQL -> 商談 -> 受注. Show the backcast from the goal backwards: goal -> required orders -> meetings -> SQL -> MQL -> leads -> reach, with the conversion rate written next to the stage it produces.",
@@ -699,10 +737,22 @@ export function buildOriginBusinessPlanningInstruction(
     "- Number discipline (hard rule): every number in the plan is user-supplied, computed from user-supplied numbers by arithmetic you show, or an assumption. An assumed rate, price, or volume must be visibly labelled 「仮置き（仮定）」 at the point of use, with a note that it will be calibrated once actual results exist. Never fill a missing figure with a plausible-looking number presented as fact, and never raise a rate to make the plan appear to reach the goal — if the numbers do not close the gap, say plainly that they do not close it and show the size of the remaining gap.",
     "- Number sanity (hard rules, check before finishing): (a) A conversion rate is always result ÷ input — 成約率 = 受注数 ÷ 商談数, 商談化率 = 商談数 ÷ リード数 — never the inverse; whenever you state a rate, write the division it comes from next to it so the direction can be checked. (b) A figure presented with a formula — a market size built as 対象数 × 比率 × 単価 × 期間, a revenue forecast built from a unit price and a customer count — must equal the value that formula produces; recompute it before writing, and never let a forecast table drift away from the price model stated in the same answer. (c) Never present a statistic as fact dressed as 「業界平均」「調査によると」「統計によると」, or with an institution's name attached, when you cannot actually source it; an unsourced benchmark figure may appear only labelled 「仮置き（仮定）」. (d) The same quantity must carry the same value everywhere it appears — summary, tables, and body must agree; if two numbers for the same thing disagree, fix the inconsistency instead of shipping both.",
     ...(forDeck ? [] : [
+      // §107 DR-P90 (2026-12-07, external design advice A-4): the
+      // premise discipline common to every planning kind. The
+      // request's own conditions are facts of the request; a
+      // condition the plan supplies itself is an assumption and is
+      // labelled where it is used — and a personal attribute is
+      // never invented into either class.
+      "- Premises the user did not state: distinguish the conditions the request itself supplied from the ones you are supplementing. A supplemented condition the plan depends on (a budget, a headcount, a schedule, a distance) is presented as a labelled assumption 「仮置き（仮定）」 at the point of use, with its value, why it was chosen, and what changes if it is wrong — never as a fact of the request. Never present an inferred personal attribute as fact: a person's age band, or who in a family drives or pays, is not yours to assign — use role names （運転担当・予約担当） unless the user named the person.",
       ...(EXECUTION_PLAN_KINDS.has(profile.kind) ? ["- Ownership and deadlines (required for this kind): every measure and every next action must name its 担当 (a role name is enough — e.g. マーケティング担当, 営業責任者, 経営者) and its 期限 as a calendar date or a relative deadline (e.g. 「2週間以内」「初月末まで」「3ヶ月目の第2週」). A measure or action without an owner and a deadline does not count as part of the plan."] : []),
-      "- KPIs come in three classes — result （結果）, process （過程）, efficiency （効率） — and a vanity metric (raw PV, follower counts, impressions alone) is never the primary KPI. Fix the measurement definitions (what counts as an MQL/SQL, the period, the source of the count) inside the plan, not later.",
-      "- Beyond-the-request actions, within the plan only: (1) fill missing premises as explicit assumptions — ask at most one short question, and only when the answer would materially change the plan; otherwise proceed with a one-line stated premise. (2) Design to the higher purpose behind the request, but do not add deliverable types the user did not ask for. (3) Close with the separate final section （次の一手 / リスク / 代替案）: next actions named as who does what, by when, and how many; risks as the condition that breaks a premise and its impact; alternatives as the switch if a premise breaks, with sensitivity where you can give it. (4) If the conversation or the provided context contains relevant past plans or data, propose combining them — as a proposal only; never write as if past data exists when none was provided.",
-      "- Keep the added sections smaller than the body of the plan. The plan itself, at decision-ready specificity, is the deliverable.",
+      ...(profile.kind === "outing-plan" ? [
+        "- If a limit the plan itself states (distance, time, or budget) cannot be met by the chosen destination, say so plainly and either choose a destination that fits or show the size of the excess — never quietly exceed a limit the plan states.",
+        "- Keep the timetable the centre of the answer: every other part exists to make the day executable exactly as written.",
+      ] : [
+        "- KPIs come in three classes — result （結果）, process （過程）, efficiency （効率） — and a vanity metric (raw PV, follower counts, impressions alone) is never the primary KPI. Fix the measurement definitions (what counts as an MQL/SQL, the period, the source of the count) inside the plan, not later.",
+        "- Beyond-the-request actions, within the plan only: (1) fill missing premises as explicit assumptions — ask at most one short question, and only when the answer would materially change the plan; otherwise proceed with a one-line stated premise. (2) Design to the higher purpose behind the request, but do not add deliverable types the user did not ask for. (3) Close with the separate final section （次の一手 / リスク / 代替案）: next actions named as who does what, by when, and how many; risks as the condition that breaks a premise and its impact; alternatives as the switch if a premise breaks, with sensitivity where you can give it. (4) If the conversation or the provided context contains relevant past plans or data, propose combining them — as a proposal only; never write as if past data exists when none was provided.",
+        "- Keep the added sections smaller than the body of the plan. The plan itself, at decision-ready specificity, is the deliverable.",
+      ]),
     ]),
     ...formatBackcastBlock(profile),
     ...formatSalesKpiBlock(profile),
@@ -864,6 +914,8 @@ export function buildOriginGroqBusinessPlanningInstruction(
     ...(forDeck ? [] : [
       ...(profile.kind === "sales-analysis" ? [
         "- KPI tree order is fixed: 目標 → 実績（達成率） → パイプライン（生 / 確度加重） → ギャップ → 必要受注数 → 必要商談数 → カバレッジ → ベロシティ. A rate is result ÷ input — write the division beside it. In ギャップと打ち手, work the four levers （新規開拓 / 単価 / 成約率 / 既存深耕）; if they cannot close the computed gap, say plainly that it does not close （埋まらない） with the remaining size.",
+      ] : profile.kind === "outing-plan" ? [
+        "- Itinerary: pick ONE destination (with the reason it was chosen). Give the day as a timetable with clock times — departure, drive legs (distance + duration), breaks, arrival, stay, meals, return, home. The legs must add up to the stated total and stay within any distance limit the plan states. Itemise the costs with a total. Label every supplemented condition 仮置き（仮定）; never state an inferred age or family role as fact — use role names （運転担当）.",
       ] : [
         "- Funnel order is fixed: リーチ → リード → MQL → SQL → 商談 → 受注. Show the backcast from the goal backwards, with the conversion rate beside the stage it produces.",
       ]),
