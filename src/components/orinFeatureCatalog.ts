@@ -244,11 +244,20 @@ export function buildOrinFeatureCatalog(health: OrinFeatureHealth): OrinFeatureG
           id: 'documents',
           icon: 'file-text',
           name: { ja: '資料を作る', en: 'Make documents' },
+          // 外部監査⑥（2026-12-07）：チャットの能力ガイド
+          // （OriginCapabilityGuide）は実ファイル生成を現行機能と
+          // して案内しており、「有効化待ち」は実態と矛盾していた。
+          // 製品仕様（ガイド）側に合わせて ready に統一する。
           description: {
-            ja: '企画・構成の相談はチャットで使えます。文書の自動生成は有効化待ちです。',
-            en: 'Planning and structure advice works in chat. Automatic document generation is awaiting activation.',
+            ja: '企画書などの資料を作成し、ファイルでお渡しできます。',
+            en: 'Creates documents such as proposals and hands them over as files.',
           },
-          status: 'partial',
+          // 週次品質検査 第3回 欠陥#7：チャット側のガイドが「実ファイル
+          // 生成：MD/CSV/PDF/DOCX/XLSX/PPTX を生成し、検証済みダウン
+          // ロードとして返す」と現行機能として案内しているのに、カタ
+          // ログだけが partial（有効化待ち）のまま古かった。現行機能に
+          // 合わせて ready に統一する。
+          status: 'ready',
           action: 'documents',
         },
       ],

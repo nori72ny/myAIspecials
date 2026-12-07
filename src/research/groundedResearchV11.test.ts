@@ -252,6 +252,25 @@ describe("source card vintage line (display measure 5-A, server side)", () => {
     expect(edition).toContain("Published: reference period: September 2026");
   });
 
+  it("never quotes a table row as a source excerpt (weekly #6, 2026-12-07)", () => {
+    // 比較まとめページの抜粋文には表の行がパイプ行として入る。
+    // 引用がその行を拾うと、120文字の bound で途中で切れた生の
+    // パイプ文字列が引用として表示される（本番 Q2：リロクラブ行で
+    // 途切れ、WELBOX 行なし）。引用は文として読めるものだけにする。
+    const text = buildGroundedResearchPartialAnswer([
+      source({
+        title: "福利厚生サービス比較まとめ",
+        url: "https://a.example/hikaku",
+        domain: "a.example",
+        excerpt: "福利厚生サービスを比較します。\n| 会社 | 料金 | 特徴 |\n| ベネフィット・ステーション | 月額500円から利用できます | 数千施設で利用できます |\n| リロクラブ | 宿泊施設が400施設以上あります | リゾートワークスと提携しています |\n| WELBOX | 料金は要問い合わせです | 割引特典があります |",
+      }),
+    ], "ja", "ベネフィット・ステーションとWELBOXとリロクラブの料金と特徴を教えてください");
+    expect(text).not.toContain("|");
+    // 表の行だけが主張文だった場合は引用が空になり、カードは
+    // タイトルだけになる（引用を無理に作らない既存の設計）。
+    expect(text).not.toMatch(/『[^』]*[｜|][^』]*』/);
+  });
+
   it("carries the same line on the research report's cards", () => {
     const result = buildGroundedResearchReport("調査依頼", [
       source({

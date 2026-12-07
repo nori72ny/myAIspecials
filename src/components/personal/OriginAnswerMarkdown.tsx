@@ -295,6 +295,64 @@ function splitCellBreaks(node: ReactNode): ReactNode {
 }
 
 /**
+ * 区切り行のない表の補修（週次品質検査 第3回 欠陥#6）。
+ * モデル出力や再構成文が区切り行（| --- | --- |）を落とすと、
+ * remark-gfm は表と認めずパイプ段落として描く。パイプ行が2行
+ * 以上続くブロックは表のつもりとみなし、見出し行の直後に列数
+ * 分の区切り行を補って表として描く。フェンスコード内は触らず、
+ * 1行だけのパイプは散文のままにする。既に区切り行がある表は
+ * そのまま。狭い幅の横スクロールは MarkdownTableV12＋CSS の
+ * 既存の仕組みが担う。
+ */
+function isTableDelimiterRow(line: string): boolean {
+  const cells = line.split('|').map((cell) => cell.trim()).filter((cell) => cell !== '');
+  if (cells.length === 0) return false;
+  return cells.every((cell) => /^:?-+:?$/.test(cell));
+}
+
+function countTableCells(line: string): number {
+  const parts = line.split('|');
+  // 先頭・末尾のパイプは空セルになるため除く。
+  if (parts.length > 0 && parts[0].trim() === '') parts.shift();
+  if (parts.length > 0 && parts[parts.length - 1].trim() === '') parts.pop();
+  return parts.length;
+}
+
+export function repairAnswerTables(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let inFence = false;
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (/^\s{0,3}(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    if (inFence || !line.includes('|')) {
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < lines.length && lines[end].includes('|') && !/^\s{0,3}(```|~~~)/.test(lines[end])) end += 1;
+    const block = lines.slice(index, end);
+    if (block.length >= 2 && !isTableDelimiterRow(block[1])) {
+      const columns = Math.max(1, ...block.map(countTableCells));
+      out.push(block[0]);
+      out.push(`| ${Array.from({ length: columns }, () => '---').join(' | ')} |`);
+      out.push(...block.slice(1));
+    } else {
+      out.push(...block);
+    }
+    index = end;
+  }
+  return out.join('\n');
+}
+
+/**
  * 調査フォールバック（部分回答）の出典カード。通常経路（詳しく調べる
  * モードの ResearchSourcesSection）と見た目を揃える：出典ID・ドメイン、
  * タイトル、短い引用（要旨）、「原文を開く」。部分回答の本文は生成側が
@@ -399,7 +457,7 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
         th: ({ children }) => <th>{splitCellBreaks(children)}</th>,
       }}
     >
-      {normalizeAnswerBreaks(normalizeAnswerMath(normalizeAnswerEmphasis(text)))}
+      {normalizeAnswerBreaks(normalizeAnswerMath(normalizeAnswerEmphasis(repairAnswerTables(text))))}
     </ReactMarkdown>
   );
   return (

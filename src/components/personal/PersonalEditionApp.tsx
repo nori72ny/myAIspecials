@@ -163,6 +163,26 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     setImagePanelSignal((value) => value + 1);
     closeSidebarIfOverlay();
   };
+  // サイドバーの「できること」（外部監査⑥、2026-12-07）：機能の
+  // 一覧はオリンパネルのタブ内にしか無く、ホーム／サイドバーから
+  // 辿れなかった。画像と同じ信号方式で、チャットへ遷移してパネル
+  // を「できること」タブで開く。
+  const [featureCatalogSignal, setFeatureCatalogSignal] = useState(0);
+  const handleSidebarOpenFeatureCatalog = () => {
+    switchWorkspace('chat');
+    setFeatureCatalogSignal((value) => value + 1);
+    closeSidebarIfOverlay();
+  };
+
+  // サイドバーの資料項目（週次品質検査 第3回 欠陥#7）：チャットへ
+  // 遷移し、資料の下書きを入れる要求を信号で App へ渡す。画像項目
+  // と同じ信号方式。
+  const [documentsSignal, setDocumentsSignal] = useState(0);
+  const handleSidebarOpenDocuments = () => {
+    switchWorkspace('chat');
+    setDocumentsSignal((value) => value + 1);
+    closeSidebarIfOverlay();
+  };
 
   const [artifacts, setArtifacts] = useState<ArtifactBlock[]>(() => [...(parentArtifacts ?? [])]);
   useEffect(() => { if (parentMessages) setMessages(parentMessages); }, [parentMessages]);
@@ -214,7 +234,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         regions and no such target. The link is visually hidden until
         focus (index.css), so the move changes nothing on screen. */}
     {workspace === 'chat' && <a href="#origin-main" className="origin-skip-link">{isEn ? 'Skip to main content' : 'メインコンテンツへスキップ'}</a>}
-    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} />
+    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     {/* 統一ヘッダー（デザイン是正バッチ6、仕様A）：全画面でシェルが
         1部品を描画する。構成は「開閉ボタン＋ロゴ＋画面タイトル」
@@ -274,6 +294,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           onRenameSession={parentOnRenameSession}
           resetSignal={resetSignal + newConversationSignal}
           imagePanelSignal={imagePanelSignal}
+          documentsSignal={documentsSignal}
+          featureCatalogSignal={featureCatalogSignal}
           onImagePanelAvailabilityChange={setImagePanelAvailability}
           onOrinWorkStateChange={setOrinWorkState}
           onToggleSidebar={toggleSidebar}

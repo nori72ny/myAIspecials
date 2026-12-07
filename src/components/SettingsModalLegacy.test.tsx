@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '../types';
 import SettingsModalLegacy from './SettingsModalLegacy';
 import { getSessionCredential, setSessionCredential } from '../security/sessionCredentials';
+import { refreshVoiceOutputAvailability } from '../voice/voiceOutputAvailability';
 
 // The release-identity <details> sits at the end of the dialog and, once
 // the release SHA resolves, contains the last buttons in DOM order. The
@@ -251,9 +252,39 @@ describe('SettingsModalLegacy section contents', () => {
     expect(personalButton).toBeTruthy();
   });
 
+  it('omits the voice entry from the contents while the voice section cannot render (audit ⑦/X-06)', async () => {
+    // 目次と本体の同期：声の節が出ない環境では、目次にも出さない。
+    await act(async () => {
+      await refreshVoiceOutputAvailability(vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'ok', voiceOutputEnabled: false }),
+      })) as unknown as typeof fetch);
+    });
+    await renderModal();
+    const nav = screen.getByRole('navigation', { name: '設定の目次' });
+    const labels = Array.from(nav.querySelectorAll('button')).map((button) => button.textContent);
+    expect(labels).not.toContain('オリンの声');
+    expect(screen.queryByTestId('orin-voice-section')).toBeNull();
+  });
+
   it('includes the visual theme section in the contents, in section order (Q18-02)', async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
+    // 声の節が出る環境（スイッチ確認済み＋読み上げ対応）を用意し、
+    // 目次が本体の全節と一致することを確かめる（監査⑦/X-06）。
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [],
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    await act(async () => {
+      await refreshVoiceOutputAvailability(vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'ok', voiceOutputEnabled: true }),
+      })) as unknown as typeof fetch);
+    });
     await renderModal();
     const nav = screen.getByRole('navigation', { name: '設定の目次' });
     const labels = Array.from(nav.querySelectorAll('button')).map((button) => button.textContent);

@@ -514,8 +514,10 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
       'sidebar-nav-agent',
       'sidebar-nav-coding',
       'sidebar-image',
+      'sidebar-documents',
       'sidebar-nav-ai-news',
       'sidebar-nav-remaining',
+      'sidebar-feature-catalog',
     ]);
     const image = screen.getByTestId('sidebar-image');
     expect(image.textContent).toContain('画像');
@@ -537,6 +539,40 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
     expect(window.location.search).toBe('');
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
     expect((latestAppProps() as ImageAppProps).imagePanelSignal).toBe(1);
+  });
+
+  it('routes the documents entry to chat with a signal for the App (weekly #7)', async () => {
+    render(<PersonalEditionApp />);
+
+    const entry = screen.getByTestId('sidebar-documents');
+    expect(entry.textContent).toContain('資料を作る');
+    // 操作行であり画面ではないため、選択状態は付けない（画像と同じ）。
+    expect(entry.getAttribute('aria-current')).toBeNull();
+    expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(0);
+
+    runAppAction('onOpenAgent');
+    expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
+
+    fireEvent.click(entry);
+    expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
+    expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
+  });
+
+  it('routes the feature-catalog entry to chat with a signal for the App (audit ⑥)', async () => {
+    render(<PersonalEditionApp />);
+
+    const entry = screen.getByTestId('sidebar-feature-catalog');
+    expect(entry.textContent).toContain('できること');
+    // 操作行であり画面ではないため、選択状態は付けない（画像と同じ）。
+    expect(entry.getAttribute('aria-current')).toBeNull();
+    expect((latestAppProps() as { featureCatalogSignal?: number }).featureCatalogSignal).toBe(0);
+
+    runAppAction('onOpenAgent');
+    expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
+
+    fireEvent.click(entry);
+    expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
+    expect((latestAppProps() as { featureCatalogSignal?: number }).featureCatalogSignal).toBe(1);
   });
 
   it('disables the image entry with a reason while the App reports it unavailable', () => {

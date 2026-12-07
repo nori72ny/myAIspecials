@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import OriginAnswerMarkdown, { answerHasCodeBlock, countAnswerSections, selectAnswerRefinementOptions } from '../OriginAnswerMarkdown';
+import OriginAnswerMarkdown, { answerHasCodeBlock, countAnswerSections, repairAnswerTables, selectAnswerRefinementOptions } from '../OriginAnswerMarkdown';
 import { refreshVoiceOutputAvailability } from '../../../voice/voiceOutputAvailability';
 import { voiceSpeech } from '../../../voice/voiceSpeech';
 
@@ -17,6 +17,28 @@ describe('OriginAnswerMarkdown', () => {
     expect(screen.getByRole('table').textContent).toContain('0円');
     expect(screen.getByRole('region', { name: '横にスクロールできる回答表' })).toBeTruthy();
     expect(screen.getByText('重要な回答です。')).toBeTruthy();
+  });
+
+  it('renders a delimiter-less pipe block as a table instead of raw pipe text (weekly #6)', () => {
+    // 区切り行を欠いた表（モデル出力や再構成文が区切り行を落とす
+    // と起きる）は、remark-gfm では表と認められずパイプ段落に
+    // なる。表らしく見えるブロックは区切り行を補って表として描く。
+    render(<OriginAnswerMarkdown language="ja" content={'| 会社 | 料金 | 特徴 |\n| ベネフィット・ステーション | 月額500円から | 数千施設 |\n| リロクラブ | 宿泊施設が400施設以上 | リゾートワークス |'} />);
+
+    const table = screen.getByRole('table');
+    expect(table.textContent).toContain('ベネフィット・ステーション');
+    expect(table.textContent).toContain('リロクラブ');
+    expect(screen.getByRole('region', { name: '横にスクロールできる回答表' })).toBeTruthy();
+  });
+
+  it('leaves fenced code, single pipe lines and valid tables alone when repairing tables', () => {
+    const code = '```\n| a | b |\n| c | d |\n```';
+    expect(repairAnswerTables(code)).toBe(code);
+    expect(repairAnswerTables('A | B のように1行だけのパイプは散文のまま')).toBe('A | B のように1行だけのパイプは散文のまま');
+    const valid = '| 項目 | 判断 |\n| --- | --- |\n| 費用 | 0円 |';
+    expect(repairAnswerTables(valid)).toBe(valid);
+    const ragged = '| 会社 | 料金 | 特徴 |\n| A社 | 100円 |\n| B社 | 200円 | 割引あり | 備考 |';
+    expect(repairAnswerTables(ragged)).toBe('| 会社 | 料金 | 特徴 |\n| --- | --- | --- | --- |\n| A社 | 100円 |\n| B社 | 200円 | 割引あり | 備考 |');
   });
 
   it('does not execute raw HTML or automatically load external images', () => {

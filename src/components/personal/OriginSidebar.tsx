@@ -1,4 +1,4 @@
-import { Bot, CodeXml, ImagePlus, ListTodo, MessageSquare, Newspaper, PanelLeftClose, Plus, Settings } from 'lucide-react';
+import { Bot, CodeXml, FileText, ImagePlus, ListTodo, MessageSquare, Newspaper, PanelLeftClose, Plus, Settings, Sparkles } from 'lucide-react';
 import OriginBrandLockup from '../OriginBrandLockup';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 
@@ -29,8 +29,13 @@ type OriginSidebarProps = {
   onNewConversation: () => void;
   onOpenSettings?: () => void;
   onOpenImagePanel: () => void;
+  /** 「できること」操作行（外部監査⑥）：オリンパネルをカタログのタブで開く。 */
+  onOpenFeatureCatalog: () => void;
   /** ＋メニューの「画像生成」と同一の無効条件（App から通知される）。 */
   imageUnavailableReason?: 'generating' | 'editing' | 'offline' | null;
+  /** 資料の入口（週次品質検査 第3回 欠陥#7）：チャットへ移り、資料の
+      下書きを入れる。 */
+  onOpenDocuments: () => void;
 };
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -55,7 +60,9 @@ export default function OriginSidebar({
   onNewConversation,
   onOpenSettings,
   onOpenImagePanel,
+  onOpenFeatureCatalog,
   imageUnavailableReason,
+  onOpenDocuments,
 }: OriginSidebarProps) {
   const imageDisabled = imageUnavailableReason === 'generating' || imageUnavailableReason === 'editing' || imageUnavailableReason === 'offline';
   const imageDisabledTitle = imageUnavailableReason === 'generating'
@@ -153,7 +160,32 @@ export default function OriginSidebar({
             <ImagePlus aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Image' : '画像'}
           </button>
+          {/* 資料（週次品質検査 第3回 欠陥#7）：画像と同じ操作行。画面
+              ではないため選択状態は付けない。押すとチャットへ移り、
+              資料の下書きを入力欄に入れる。 */}
+          <button
+            type="button"
+            data-testid="sidebar-documents"
+            onClick={onOpenDocuments}
+            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
+          >
+            <FileText aria-hidden="true" size={18} strokeWidth={1.9} />
+            {isEn ? 'Make documents' : '資料を作る'}
+          </button>
           {NAV_ITEMS.slice(3).map(renderNavItem)}
+          {/* できること（外部監査⑥、2026-12-07）：機能一覧への入口。
+              画像と同じ操作行の扱い（画面ではないため選択状態は
+              付けない）。押すとチャットへ遷移し、オリンパネルを
+              「できること」タブで開く。 */}
+          <button
+            type="button"
+            data-testid="sidebar-feature-catalog"
+            onClick={onOpenFeatureCatalog}
+            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
+          >
+            <Sparkles aria-hidden="true" size={18} strokeWidth={1.9} />
+            {isEn ? 'What Orin can do' : 'できること'}
+          </button>
         </nav>
 
         <div className="mt-auto px-3 pb-3 pt-4">

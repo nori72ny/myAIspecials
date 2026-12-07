@@ -91,14 +91,20 @@ export interface OrinPanelProps {
   /** 送信待ちの依頼（未対応）。 */
   queuedRequests: readonly { id: string; summary: string }[];
   onClose: () => void;
+  /**
+   * 外部からのタブ指定（サイドバーの「できること」入口。外部
+   * 監査⑥、2026-12-07）。key が変わった時だけ指定タブへ切り
+   * 替える。null の間は通常の開閉（前回のタブを保持）。
+   */
+  tabRequest?: { tab: 'work' | 'features'; key: number } | null;
   onOpenAgent?: () => void;
   onOpenCoding?: () => void;
   onOpenCreative?: () => void;
   /**
-   * 「資料を作る」の入口（Q7-02）。文書の自動生成は有効化待ちだが、
-   * 企画・構成の相談はチャットで使えるため、押下で相談の下書きを
-   * チャット入力欄へ投入する。受け手が無い場合はボタンを押せる
-   * 見た目にしない（行き止まりを作らない）。
+   * 「資料を作る」の入口（Q7-02、週次第3回 欠陥#7で ready に統一）。
+   * 文書の生成は現行機能のため、押下で相談の下書きをチャット入力欄
+   * へ投入する。受け手が無い場合はボタンを押せる見た目にしない
+   * （行き止まりを作らない）。
    */
   onOpenDocuments?: (draft: string) => void;
 }
@@ -154,6 +160,7 @@ export default function OrinPanel({
   lastCompletedAgent,
   queuedRequests,
   onClose,
+  tabRequest,
   onOpenAgent,
   onOpenCoding,
   onOpenCreative,
@@ -193,6 +200,10 @@ export default function OrinPanel({
 
   // 閉じたら起点（常駐オリンのタップ対象）へフォーカスを戻す。
   const wasOpenRef = useRef(false);
+  // 外部からのタブ指定（tabRequest）は key の変化で一度だけ適用
+  // する（同じ key での再描画や、利用者が手で切り替えた後の再
+  // 描画で、タブを奪い返さないため）。
+  const appliedTabRequestKeyRef = useRef<number | null>(null);
   useEffect(() => {
     if (open) {
       wasOpenRef.current = true;
@@ -211,6 +222,20 @@ export default function OrinPanel({
       setPageDirection('from-right');
     }
   }, [open ]);
+
+  // 外部からのタブ指定は、上の「開くたびに作業状況から」リセット
+  // より後に適用する（宣言順に実行されるため、リセット→指定の
+  // 順で最終状態が指定タブになる）。key が適用済みの後の手動の
+  // 開閉では、リセットだけが効いて従来どおり作業状況から始まる。
+  useEffect(() => {
+    if (!tabRequest || !open) return;
+    if (appliedTabRequestKeyRef.current === tabRequest.key) return;
+    appliedTabRequestKeyRef.current = tabRequest.key;
+    setPageDirection(
+      ORIN_PANEL_TABS.indexOf(tabRequest.tab) >= ORIN_PANEL_TABS.indexOf(tab) ? 'from-right' : 'from-left',
+    );
+    setTab(tabRequest.tab);
+  }, [tabRequest, open, tab]);
 
   // できることタブのヘルス連動（添付の可否）は開いた時に1回だけ
   // 確認する。取れなければ「準備中」側（false）に倒す。
@@ -316,6 +341,8 @@ export default function OrinPanel({
     steps?: readonly { title: string; status: OrinPanelLocalStep['status'] }[];
     agentLink?: boolean;
     pulsing: boolean;
+    /** 完了節の並び替え用（新しい順）。完了行だけが持つ。 */
+    at?: number;
   }
   const activeRows: PanelRow[] = [];
   for (const item of foregroundItems) {
@@ -387,6 +414,7 @@ export default function OrinPanel({
         steps: agentItemSteps(item),
         agentLink: true,
         pulsing: false,
+        at: item.sortAt,
       });
     }
     if (lastCompletedChat) {
@@ -400,8 +428,34 @@ export default function OrinPanel({
         statusText: ja ? '直近の完了' : 'Latest completion',
         note: ja ? 'チャット・画像の完了は、最新の1件だけを表示しています' : 'Only the latest chat or image completion is shown.',
         pulsing: false,
+        at: lastCompletedChat.at,
       });
     }
+    if (lastCompletedAgent) {
+      // 外部監査⑧（2026-12-07）：エージェントの直近完了は、一覧が
+      // 引けている経路では従来落ちていた（一覧が引けない受け皿
+      // 経路でのみ統合されていた）。完了が runs 一覧に載らない
+      // 場合でもパネルに出す。ただし一覧側に同時刻の完了行が
+      // あれば、同じ完了の二重表示を避けて一覧側を正とする
+      // （±10分以内を同一完了とみなす）。
+      const coveredByRun = groups.done.some(
+        (item) => Math.abs(item.sortAt - lastCompletedAgent.at) <= 10 * 60_000,
+      );
+      if (!coveredByRun) {
+        doneRows.push({
+          id: 'last-completed-agent',
+          title: lastCompletedAgent.label,
+          statusText: ja ? '直近の完了' : 'Latest completion',
+          note: ja ? 'エージェントの完了は、最新の1件だけを表示しています' : 'Only the latest agent completion is shown.',
+          steps: lastCompletedAgent.steps,
+          pulsing: false,
+          at: lastCompletedAgent.at,
+        });
+      }
+    }
+    // 完了節は由来（run／チャット／エージェント）を混ぜて時刻の
+    // 新しい順に並べる（監査⑧：範囲の整理）。
+    doneRows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
   } else {
     // 一覧が引けない時は従来どおり直近の完了1件だけ（新しい方）。
     const candidates = [
@@ -615,6 +669,20 @@ export default function OrinPanel({
         >
         {tab === 'work' && (
           <div data-testid="origin-orin-panel-work">
+            {/* 外部監査⑧（2026-12-07）：runs が引けない理由を、残り
+                依頼ページと同じ文で注記する。注記が無いと、キー未
+                入力でエージェント分が欠けた表示が「作業は無い」と
+                読めてしまう。 */}
+            {runsState.kind === 'needs-credential' && (
+              <p data-testid="origin-orin-panel-runs-note" className="origin-orin-panel__row-sub">
+                {ja ? 'エージェントの依頼は、設定で管理者キーを入力すると表示されます' : 'Agent requests will appear once the admin key is entered in Settings.'}
+              </p>
+            )}
+            {runsState.kind === 'unavailable' && (
+              <p data-testid="origin-orin-panel-runs-note" className="origin-orin-panel__row-sub">
+                {ja ? 'エージェントの依頼は読み込めませんでした' : 'Agent requests could not be loaded.'}
+              </p>
+            )}
             {totalRows === 0 ? (
               <>
                 <p data-testid="origin-orin-panel-empty" className="origin-orin-panel__empty-line">

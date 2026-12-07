@@ -101,6 +101,11 @@ function neutralizeQuoteText(text: string): string {
     .replace(/https?:\/\/[^\s)]+/g, " ");
   return flattened
     .replace(/[『』「」“”"‘’'#`]/g, "")
+    // 週次品質検査 第3回 欠陥#6：抜粋文に紛れた表の断片のパイプは
+    // 全角に逃がす。引用はプレーンテキストで描かれるため、半角
+    // パイプが残ると途中で切れた表の生テキストに見える（比較表
+    // ビルダーの clipCellText と同じ慣例）。
+    .replace(/\|/g, "｜")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -213,6 +218,11 @@ function cleanPartialAnswerQuoteText(text: string): string {
   );
   const kept = sentences.filter((sentence) => {
     if (PARTIAL_ANSWER_CAPTION_CREDIT_PATTERN.test(sentence)) return false;
+    // 週次品質検査 第3回 欠陥#6：表の行は文ではないため引用に
+    // しない。抜粋文の比較表（パイプ区切りの行）が主張文として
+    // 選ばれると、120文字の bound で途中で切れた生の表として
+    // 表示される。パイプを2つ以上含む文は表の断片とみなす。
+    if ((sentence.match(/\|/g) ?? []).length >= 2) return false;
     if (hasCaptionCredit && isPartialAnswerCaptionFragment(sentence)) return false;
     const haystack = sentence.toLowerCase();
     let hits = 0;
