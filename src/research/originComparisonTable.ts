@@ -122,7 +122,11 @@ const PRICE_AMOUNT_PATTERNS: readonly RegExp[] = [
  */
 const PRICE_RANGE_PATTERN = /(?:月額|年額|月々|1人あたり|一人あたり|1名あたり)(?:[^。\n]{0,24}?)(?:数百円|数千円|数万円)(?:\s*(?:から|〜|~|以上))?/u;
 const PRICE_FREE_PATTERN = /(?:初期費用|入会金|年会費|導入費用)?\s*(?:無料|0円|ゼロ円)/u;
-const PRICE_QUOTE_PATTERN = /(?:要|ご)?(?:お?問い合わせ|見積(?:もり|り)?|個別見積|非公開)/u;
+// 見積書 (an estimate DOCUMENT) is not a by-estimate fee
+// statement: the negative lookahead keeps document names out
+// of the quote tier (round-5 diagnosis: the production fee
+// cell's fragment began with 「見積書・請求書の名義…」).
+const PRICE_QUOTE_PATTERN = /(?:要|ご)?(?:お?問い合わせ|見積(?:もり|り)?(?!書)|個別見積(?!書)|非公開)/u;
 
 /**
  * Free-statement qualification (register §100, third design
@@ -163,13 +167,68 @@ const FEATURE_CUE_PATTERN = /(特徴|強み|メリット|優待|割引|特典|�
 
 const CELL_MAX_CHARS = 140;
 
+function flattenCellText(sentence: string): string {
+  return sentence.replace(/\s+/g, " ").replace(/\|/g, "｜").trim();
+}
+
 function clipCellText(sentence: string, maxChars = CELL_MAX_CHARS): string {
-  const flat = sentence.replace(/\s+/g, " ").replace(/\|/g, "｜").trim();
+  const flat = flattenCellText(sentence);
   if (flat.length <= maxChars) return flat;
   const window = flat.slice(0, maxChars);
   const boundary = Math.max(window.lastIndexOf("、"), window.lastIndexOf("。"), window.lastIndexOf(" "));
   const cut = boundary >= 40 ? window.slice(0, boundary) : window;
   return `${cut}…`;
+}
+
+/**
+ * Match-centred clipping (register §100, fifth design
+ * 2026-12-08, Claude: "the judged range and the displayed
+ * range must be the same"). The old head-clip judged a whole
+ * unit against a pattern and then displayed its first 140
+ * chars — when a flattened company-overview block shared one
+ * unit with a fee statement further along, the cell showed the
+ * overview and none of the fee (production re-measurement
+ * round 5, defect B). The window is now centred on the match
+ * that qualified the unit, snapped to clause boundaries where
+ * that does not cut the match itself, so the displayed cell
+ * still contains the statement that was judged.
+ */
+function clipCellAroundMatch(
+  sentence: string,
+  matchStart: number,
+  matchLength: number,
+  maxChars = CELL_MAX_CHARS,
+): string {
+  const flat = flattenCellText(sentence);
+  if (flat.length <= maxChars) return flat;
+  const matchEnd = matchStart + matchLength;
+  let start = Math.max(0, Math.min(matchStart - Math.floor((maxChars - matchLength) / 2), flat.length - maxChars));
+  let end = start + maxChars;
+  if (matchLength < maxChars) {
+    // Snap to a clause boundary ONLY when the boundary is
+    // close to the window's edge (a short dangling fragment is
+    // trimmed). Snapping further would drop whole clauses —
+    // above all a condition clause directly before the match
+    // ("従業員数が100名未満の場合、月額料金は…"), whose loss
+    // would change the statement's meaning (fifth design,
+    // poison-input list: negation / condition cut-off). A
+    // longer preceding clause is kept, with the "…" marker
+    // signalling the cut.
+    const headWindow = flat.slice(start, matchStart);
+    const headBoundary = Math.max(headWindow.lastIndexOf("、"), headWindow.lastIndexOf("。"), headWindow.lastIndexOf(" "));
+    if (headBoundary >= 0 && headBoundary < 16) start += headBoundary + 1;
+    const tailWindow = flat.slice(matchEnd, end);
+    const tailBoundary = Math.max(tailWindow.indexOf("、"), tailWindow.indexOf("。"), tailWindow.indexOf(" "));
+    if (tailBoundary >= 0 && tailBoundary < 16) end = matchEnd + tailBoundary;
+    if (end - start < Math.min(maxChars, matchLength + 8)) {
+      // Snapping squeezed the window too far; fall back to the
+      // unsnapped centred window.
+      start = Math.max(0, Math.min(matchStart - Math.floor((maxChars - matchLength) / 2), flat.length - maxChars));
+      end = start + maxChars;
+    }
+  }
+  const body = flat.slice(start, end);
+  return `${start > 0 ? "…" : ""}${body}${end < flat.length ? "…" : ""}`;
 }
 
 function numericTokens(text: string): string[] {
@@ -184,7 +243,12 @@ function numericTokens(text: string): string[] {
  * with invented text.
  */
 export function validateComparisonCell(cell: ComparisonTableCell, sentence: string): boolean {
-  const haystack = sentence.replace(/\s+/g, "");
+  // NFKC first (fifth design processing order: normalize →
+  // split → clip → re-verify): the builder works on
+  // NFKC-normalized text, so the verbatim haystack is folded
+  // the same way — full-width digits in a raw excerpt still
+  // verify against the cell's folded tokens.
+  const haystack = sentence.normalize("NFKC").replace(/\s+/g, "");
   return numericTokens(cell.text).every((token) => haystack.includes(token));
 }
 
@@ -199,6 +263,59 @@ interface BoundSentence {
   official: boolean;
   /** The unit came from a markdown heading (never a feature cell). */
   fromHeading: boolean;
+  /** The unit is a company-overview fragment (never a cell). */
+  fromOverview?: boolean;
+}
+
+/**
+ * Cell-acquisition diagnostics (register §100, fifth design
+ * 2026-12-08, Claude: "count the rejection reasons before
+ * prescribing"). When the caller passes a diagnostics object to
+ * buildComparisonRows, every candidate unit that fails to reach
+ * a cell is tallied by the stage and rule that rejected it, per
+ * entity — binding-stage rejections separately from the price /
+ * feature pick-stage rejections among the bound units. Purely
+ * observational: no tally changes any decision.
+ */
+export type ComparisonRejectionReason =
+  | "names-other-company"
+  | "other-company-header"
+  | "unknown-header"
+  | "inline-unknown-header"
+  | "contested-held"
+  | "unbound-source"
+  | "heading-unit"
+  | "overview-block"
+  | "no-feature-cue"
+  | "no-price-pattern"
+  | "attribution"
+  | "genre-fit"
+  | "price-context"
+  | "quote-not-dedicated"
+  | "already-used"
+  | "verbatim-failed";
+
+export interface ComparisonBuildDiagnostics {
+  bindingRejections: Record<string, Partial<Record<ComparisonRejectionReason, number>>>;
+  featureRejections: Record<string, Partial<Record<ComparisonRejectionReason, number>>>;
+  priceRejections: Record<string, Partial<Record<ComparisonRejectionReason, number>>>;
+  boundCounts: Record<string, number>;
+}
+
+export function createComparisonBuildDiagnostics(): ComparisonBuildDiagnostics {
+  return { bindingRejections: {}, featureRejections: {}, priceRejections: {}, boundCounts: {} };
+}
+
+type RejectionRecorder = (reason: ComparisonRejectionReason) => void;
+
+function tallyInto(
+  store: Record<string, Partial<Record<ComparisonRejectionReason, number>>>,
+  entityName: string,
+): RejectionRecorder {
+  return (reason) => {
+    const per = (store[entityName] ??= {});
+    per[reason] = (per[reason] ?? 0) + 1;
+  };
 }
 
 /** A title that marks a comparison / roundup article: its body
@@ -260,6 +377,18 @@ interface EvidenceUnit {
   /** The unit came from a markdown heading line (a price in it
    * may still be adopted — D3 — but it is never a feature cell). */
   fromHeading: boolean;
+  /** The unit is a company-overview fragment (fifth design B2):
+   * split out of an overview block and excluded from candidacy. */
+  fromOverview?: boolean;
+  /**
+   * The full text of the unit this piece was split from (B2):
+   * company naming is judged on the whole original unit — the
+   * flattened overview block is one statement context, and
+   * severing the company name from a fee statement glued to
+   * its tail would lose the fee (measured in the round-5
+   * acceptance tests). Cell text still comes from the piece.
+   */
+  unitContext?: string;
 }
 
 /** Field labels that look like "X：" but are not companies. */
@@ -395,7 +524,64 @@ function extractEvidenceUnits(
       pushSegment(rawSegment);
     }
   }
-  return units;
+  return units.flatMap(splitOverviewUnit);
+}
+
+const OVERVIEW_LABELS = [
+  "設立年月日", "従業員数", "代表取締役", "事業内容", "電話番号",
+  "設立", "創業", "資本金", "所在地", "本社", "代表者", "会社名", "商号",
+] as const;
+
+/**
+ * Company-overview segmentation (register §100, fifth design
+ * B2, 2026-12-08). Provider pages flatten the 会社概要 table
+ * into running text — "設立，2000年10月2日 資本金，499,992,500円
+ * 従業員数，1,096名…" — with no sentence or heading boundary,
+ * so the whole block becomes ONE unit and any fee statement
+ * glued to its tail qualifies the overview as a price cell
+ * (production round 5, defect B). A unit carrying two or more
+ * distinct overview labels is an overview block: it is split
+ * at the label boundaries, and each label-led piece is
+ * excluded from candidacy — UNLESS the piece itself states a
+ * price or a feature, in which case it stays a candidate and
+ * the match-centred clipping shows only that statement. The
+ * text before the first label (an FAQ fragment, say) keeps
+ * ordinary candidacy.
+ */
+function splitOverviewUnit(unit: EvidenceUnit): EvidenceUnit[] {
+  const starts: { index: number; label: string }[] = [];
+  const distinct = new Set<string>();
+  for (const label of OVERVIEW_LABELS) {
+    let from = 0;
+    for (;;) {
+      const index = unit.text.indexOf(label, from);
+      if (index < 0) break;
+      const next = unit.text.charAt(index + label.length);
+      if (next === ":" || next === "：" || next === "," || next === "、" || next === " " || next === "　") {
+        starts.push({ index, label });
+        distinct.add(label);
+      }
+      from = index + label.length;
+    }
+  }
+  if (distinct.size < 2 || starts.length === 0) return [unit];
+  starts.sort((a, b) => a.index - b.index);
+  const boundaries = starts.filter((start, i) => i === 0 || start.index > starts[i - 1]!.index);
+  const pieces: EvidenceUnit[] = [];
+  const head = unit.text.slice(0, boundaries[0]!.index).trim();
+  if (head.length > 0) pieces.push({ ...unit, text: head, unitContext: unit.text });
+  boundaries.forEach((start, i) => {
+    const end = i + 1 < boundaries.length ? boundaries[i + 1]!.index : unit.text.length;
+    const text = unit.text.slice(start.index, end).trim();
+    if (text.length === 0) return;
+    const carriesStatement = PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(text))
+      || PRICE_RANGE_PATTERN.test(text)
+      || PRICE_FREE_PATTERN.test(text)
+      || PRICE_QUOTE_PATTERN.test(text)
+      || FEATURE_CUE_PATTERN.test(text);
+    pieces.push({ ...unit, text, unitContext: unit.text, ...(carriesStatement ? {} : { fromOverview: true }) });
+  });
+  return pieces.length > 0 ? pieces : [unit];
 }
 
 /**
@@ -443,6 +629,7 @@ function boundSentences(
   allEntities: readonly ComparisonTableEntityInput[],
   sources: readonly ComparisonTableSource[],
   knownOtherCompanies: readonly ComparisonKnownOtherCompany[] = [],
+  recordRejection?: RejectionRecorder,
 ): BoundSentence[] {
   const dedicatedIds = new Set(entity.dedicatedSourceIds);
   const contested = new Set((entity.contestedAliases ?? []).map((form) => comparisonEntityKey(form)));
@@ -461,11 +648,19 @@ function boundSentences(
   let order = 0;
   for (const source of sources) {
     const isDedicated = dedicatedIds.has(source.id);
-    const isComparisonArticle = COMPARISON_ARTICLE_TITLE_PATTERN.test(source.title);
+    // NFKC normalization (fifth design processing order):
+    // provider excerpts freely mix full-width and half-width
+    // forms (ＷＥＬＢＯＸ, １，０００円); matching, unit
+    // extraction and cell building all work on the folded text,
+    // and validateComparisonCell folds its haystack the same
+    // way, so the verbatim chain stays consistent.
+    const sourceTitle = (source.title ?? "").normalize("NFKC");
+    const sourceExcerpt = (source.excerpt ?? "").normalize("NFKC");
+    const isComparisonArticle = COMPARISON_ARTICLE_TITLE_PATTERN.test(sourceTitle);
     const host = sourceHost(source.url);
     const isOfficial = officialDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
     const units: EvidenceUnit[] = [];
-    for (const segmentText of [source.title, source.excerpt]) {
+    for (const segmentText of [sourceTitle, sourceExcerpt]) {
       units.push(...extractEvidenceUnits(segmentText, allEntities, knownOtherForms));
     }
     // Classification provenance for this source: the recorded
@@ -478,9 +673,9 @@ function boundSentences(
       : comparisonClassificationOrigin(entity, source);
     const ownVoice = origin !== "contested_only" && (isOfficial || isDedicated) && !isComparisonArticle;
     // Provider-phrase void for this document (fourth design Q2).
-    const titleCompact = (source.title ?? "").replace(/[・\s　]/g, "");
+    const titleCompact = sourceTitle.replace(/[・\s　]/g, "");
     const titleNamesContested = contestedForms.some((form) =>
-      (source.title ?? "").includes(form) || (form.length > 0 && titleCompact.includes(comparisonEntityKey(form))));
+      sourceTitle.includes(form) || (form.length > 0 && titleCompact.includes(comparisonEntityKey(form))));
     const providerIsOther = (provider: string): boolean => {
       const name = provider.trim();
       if (!name || /^(?:当社|自社|弊社|当グループ|当社グループ)$/.test(name)) return false;
@@ -510,10 +705,14 @@ function boundSentences(
         order += 1;
         const sentence = unit.text;
         const compact = sentence.replace(/[・\s　]/g, "");
-        const namesOther = otherForms.some((forms) => sentenceNamesCompany(sentence, compact, forms));
-        if (namesOther) continue;
-        if (unit.headerKey !== null && unit.headerKey !== entity.key) continue;
-        if (unit.headerUnknown) continue;
+        // Company naming is judged on the unit's whole
+        // statement context when B2 split it (see unitContext).
+        const namingText = unit.unitContext ?? sentence;
+        const namingCompact = unit.unitContext ? namingText.replace(/[・\s　]/g, "") : compact;
+        const namesOther = otherForms.some((forms) => sentenceNamesCompany(namingText, namingCompact, forms));
+        if (namesOther) { recordRejection?.("names-other-company"); continue; }
+        if (unit.headerKey !== null && unit.headerKey !== entity.key) { recordRejection?.("other-company-header"); continue; }
+        if (unit.headerUnknown) { recordRejection?.("unknown-header"); continue; }
         // A unit that itself carries another company's header
         // inline ("…、リソルライフサポート：月額500円…") mixes
         // two companies' rows in one breath: attribution is
@@ -523,20 +722,24 @@ function boundSentences(
         for (const match of sentence.matchAll(/([^\s、。｜|：:]{2,26})[:：]/g)) {
           if (classifyHeader(match[1], allEntities, knownOtherForms).kind === "unknown") { inlineUnknownHeader = true; break; }
         }
-        if (inlineUnknownHeader) continue;
-        const namesFormal = sentenceNamesCompany(sentence, compact, formalForms);
+        if (inlineUnknownHeader) { recordRejection?.("inline-unknown-header"); continue; }
+        const namesFormal = sentenceNamesCompany(namingText, namingCompact, formalForms);
         const namesContestedOnly = !namesFormal && contestedForms.length > 0
-          && sentenceNamesCompany(sentence, compact, contestedForms);
+          && sentenceNamesCompany(namingText, namingCompact, contestedForms);
         if (unit.headerKey === entity.key || namesFormal) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial, fromHeading: unit.fromHeading });
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial, fromHeading: unit.fromHeading, ...(unit.fromOverview ? { fromOverview: true } : {}) });
         } else if (namesContestedOnly) {
           if (ownVoice && !providerVoidsContested) {
-            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial, fromHeading: unit.fromHeading });
+            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial, fromHeading: unit.fromHeading, ...(unit.fromOverview ? { fromOverview: true } : {}) });
+          } else {
+            recordRejection?.("contested-held");
           }
           // Otherwise held: a contested alias alone attributes
           // the sentence to nobody.
         } else if (isDedicated && origin !== "contested_only" && !isComparisonArticle) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: false, official: isOfficial, fromHeading: unit.fromHeading });
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: false, official: isOfficial, fromHeading: unit.fromHeading, ...(unit.fromOverview ? { fromOverview: true } : {}) });
+        } else {
+          recordRejection?.("unbound-source");
         }
       }
     }
@@ -627,9 +830,57 @@ function genreFitFeature(sentence: BoundSentence, ctx: CellCheckContext): boolea
 
 const PRICE_CONTEXT_PATTERN = /(月額|年額|月々|初期費用|導入費用|入会金|年会費|基本料金|利用料|会費|1人あたり|一人あたり|／\s*(?:月|年|人|名|会員))/;
 
+/**
+ * Whether a price CELL's own text still states a price of the
+ * given kind (register §100, fifth design B1). Used at pick
+ * time (on the clipped cell) and again at the delivery gate:
+ * a cell that no longer matches its kind's pattern is not a
+ * price statement, whatever its source sentence contained.
+ */
+export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string): boolean {
+  switch (kind) {
+    case "amount": return PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(cellText));
+    case "range": return PRICE_RANGE_PATTERN.test(cellText);
+    case "free": return PRICE_FREE_PATTERN.test(cellText);
+    case "quote": return PRICE_QUOTE_PATTERN.test(cellText);
+    default: return false;
+  }
+}
+
+/**
+ * Why a bound sentence filled no price tier (diagnostics only;
+ * evaluated once per sentence when the pick found no cell, in
+ * the pick loop's own precedence: the first tier whose pattern
+ * matches decides which gate gets reported).
+ */
+function priceRejectionReason(sentence: BoundSentence, ctx: CellCheckContext): ComparisonRejectionReason {
+  if (sentence.fromOverview) return "overview-block";
+  const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
+    { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
+    { kind: "range", test: (s) => PRICE_RANGE_PATTERN.test(s) },
+    { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) && freeStatementOk(s) },
+    { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s), dedicatedOnly: true },
+  ];
+  for (const tier of tiers) {
+    if (!tier.test(sentence.text)) continue;
+    if (tier.dedicatedOnly && !sentence.dedicated) return "quote-not-dedicated";
+    if (!attributionOk(sentence, ctx)) return "attribution";
+    if (!genreFitPrice(sentence, ctx)) return "genre-fit";
+    if (tier.kind === "amount" && !PRICE_CONTEXT_PATTERN.test(sentence.text)) return "price-context";
+    const cell = { text: clipCellText(sentence.text), sourceId: sentence.sourceId };
+    if (ctx.usedTexts.has(cell.text)) return "already-used";
+    if (!validateComparisonCell(cell, sentence.text)) return "verbatim-failed";
+    // Every gate passed for this tier — the pick loop would
+    // have taken it, so this sentence is not a rejection.
+    return "no-price-pattern";
+  }
+  return "no-price-pattern";
+}
+
 function pickPriceCell(
   bound: readonly BoundSentence[],
   ctx: CellCheckContext,
+  recordRejection?: RejectionRecorder,
 ): { kind: ComparisonPriceKind; cell: ComparisonTableCell | null } {
   // The quote tier （要見積／非公開) is an official-confirmation
   // claim (ChatGPT diagnosis P2, production re-measurement
@@ -638,22 +889,51 @@ function pickPriceCell(
   // (dedicated) source may fill it. Without one, the cell falls
   // through to "no statement in the retrieved sources" — the
   // honest "could not be confirmed", never an asserted 非公開.
-  const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
-    { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
+  // Each tier finds its qualifying MATCH on the flattened text:
+  // the cell is clipped around that match and re-tested against
+  // the tier's pattern (fifth design B1 — the displayed range
+  // must itself satisfy the judgment that selected it).
+  const tiers: {
+    kind: ComparisonPriceKind;
+    findMatch: (flat: string) => RegExpMatchArray | null;
+    dedicatedOnly?: boolean;
+    statementOk?: (sentence: string) => boolean;
+  }[] = [
+    {
+      kind: "amount",
+      findMatch: (flat) => {
+        for (const pattern of PRICE_AMOUNT_PATTERNS) {
+          const match = pattern.exec(flat);
+          if (match) return match;
+        }
+        return null;
+      },
+    },
     // A monthly fee stated as a digit-less range is the fee (it
     // sits above the free tier: a "数百円から" monthly fee plus
     // a free initial fee is still a 数百円から monthly fee).
-    { kind: "range", test: (s) => PRICE_RANGE_PATTERN.test(s) },
-    { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) && freeStatementOk(s) },
-    { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s), dedicatedOnly: true },
+    { kind: "range", findMatch: (flat) => PRICE_RANGE_PATTERN.exec(flat) },
+    {
+      kind: "free",
+      findMatch: (flat) => PRICE_FREE_PATTERN.exec(flat),
+      statementOk: (s) => freeStatementOk(s),
+    },
+    { kind: "quote", findMatch: (flat) => PRICE_QUOTE_PATTERN.exec(flat), dedicatedOnly: true },
   ];
+  const tierPatternTest = priceCellMatchesKind;
   for (const tier of tiers) {
     for (const sentence of bound) {
+      if (sentence.fromOverview) continue;
       if (tier.dedicatedOnly && !sentence.dedicated) continue;
-      if (!tier.test(sentence.text)) continue;
+      const flat = flattenCellText(sentence.text);
+      const match = tier.findMatch(flat);
+      if (!match) continue;
+      if (tier.statementOk && !tier.statementOk(sentence.text)) continue;
       if (!attributionOk(sentence, ctx) || !genreFitPrice(sentence, ctx)) continue;
       if (tier.kind === "amount" && !PRICE_CONTEXT_PATTERN.test(sentence.text)) continue;
-      const cell = { text: clipCellText(sentence.text), sourceId: sentence.sourceId };
+      const cell = { text: clipCellAroundMatch(flat, match.index ?? 0, match[0].length), sourceId: sentence.sourceId };
+      // B1: the clipped cell itself must still state the price.
+      if (!tierPatternTest(tier.kind, cell.text)) continue;
       if (ctx.usedTexts.has(cell.text)) continue;
       if (validateComparisonCell(cell, sentence.text)) {
         if (tier.kind === "amount") {
@@ -665,32 +945,49 @@ function pickPriceCell(
       }
     }
   }
+  if (recordRejection) {
+    for (const sentence of bound) recordRejection(priceRejectionReason(sentence, ctx));
+  }
   return { kind: "none", cell: null };
 }
 
 function pickFeatureCell(
   bound: readonly BoundSentence[],
   ctx: CellCheckContext,
+  recordRejection?: RejectionRecorder,
 ): ComparisonTableCell | null {
-  let best: { sentence: BoundSentence; score: number } | null = null;
+  const candidates: { sentence: BoundSentence; score: number }[] = [];
   for (const sentence of bound) {
+    if (sentence.fromOverview) { recordRejection?.("overview-block"); continue; }
     // A heading is a unit boundary, not cell text (fourth design
     // Q3): a price stated in a heading alone may still be
     // adopted, but a heading never becomes a feature cell.
-    if (sentence.fromHeading) continue;
-    if (!FEATURE_CUE_PATTERN.test(sentence.text)) continue;
-    if (!attributionOk(sentence, ctx) || !genreFitFeature(sentence, ctx)) continue;
-    if (ctx.usedTexts.has(clipCellText(sentence.text))) continue;
+    if (sentence.fromHeading) { recordRejection?.("heading-unit"); continue; }
+    if (!FEATURE_CUE_PATTERN.test(sentence.text)) { recordRejection?.("no-feature-cue"); continue; }
+    if (!attributionOk(sentence, ctx)) { recordRejection?.("attribution"); continue; }
+    if (!genreFitFeature(sentence, ctx)) { recordRejection?.("genre-fit"); continue; }
     const cues = (sentence.text.match(new RegExp(FEATURE_CUE_PATTERN.source, "g")) ?? []).length;
     const lengthScore = sentence.text.length >= 20 && sentence.text.length <= 120 ? 1 : 0;
     const score = cues * 2 + lengthScore + (sentence.dedicated ? 1 : 0);
-    if (!best || score > best.score) best = { sentence, score };
+    candidates.push({ sentence, score });
   }
-  if (!best) return null;
-  const cell = { text: clipCellText(best.sentence.text), sourceId: best.sentence.sourceId };
-  if (!validateComparisonCell(cell, best.sentence.text)) return null;
-  ctx.usedTexts.add(cell.text);
-  return cell;
+  // Best first; the cell is clipped around the first feature
+  // cue (fifth design: judged range = displayed range) and
+  // must still carry a cue and pass the verbatim check,
+  // otherwise the next candidate is tried.
+  candidates.sort((a, b) => b.score - a.score);
+  for (const candidate of candidates) {
+    const flat = flattenCellText(candidate.sentence.text);
+    const cue = FEATURE_CUE_PATTERN.exec(flat);
+    if (!cue) { recordRejection?.("no-feature-cue"); continue; }
+    const cell = { text: clipCellAroundMatch(flat, cue.index ?? 0, cue[0].length), sourceId: candidate.sentence.sourceId };
+    if (!FEATURE_CUE_PATTERN.test(cell.text)) { recordRejection?.("no-feature-cue"); continue; }
+    if (ctx.usedTexts.has(cell.text)) { recordRejection?.("already-used"); continue; }
+    if (!validateComparisonCell(cell, candidate.sentence.text)) { recordRejection?.("verbatim-failed"); continue; }
+    ctx.usedTexts.add(cell.text);
+    return cell;
+  }
+  return null;
 }
 
 /**
@@ -701,7 +998,12 @@ function pickFeatureCell(
 export function buildComparisonRows(
   entities: readonly ComparisonTableEntityInput[],
   sources: readonly ComparisonTableSource[],
-  options?: { genreTerms?: readonly string[]; knownOtherCompanies?: readonly ComparisonKnownOtherCompany[] },
+  options?: {
+    genreTerms?: readonly string[];
+    knownOtherCompanies?: readonly ComparisonKnownOtherCompany[];
+    /** Opt-in cell-acquisition diagnostics (fifth design). */
+    diagnostics?: ComparisonBuildDiagnostics;
+  },
 ): ComparisonTableRow[] {
   // Row de-duplication (ChatGPT functional audit 2026-12-07,
   // production ce3a395b: the same two companies were rendered
@@ -720,14 +1022,22 @@ export function buildComparisonRows(
   // evidence sentence may not fill two rows).
   const usedTexts = new Set<string>();
   return uniqueEntities.map((entity) => {
-    const bound = boundSentences(entity, uniqueEntities, sources, options?.knownOtherCompanies ?? []);
+    const diagnostics = options?.diagnostics;
+    const bound = boundSentences(
+      entity,
+      uniqueEntities,
+      sources,
+      options?.knownOtherCompanies ?? [],
+      diagnostics ? tallyInto(diagnostics.bindingRejections, entity.name) : undefined,
+    );
+    if (diagnostics) diagnostics.boundCounts[entity.name] = bound.length;
     const ctx: CellCheckContext = {
       genreTerms: options?.genreTerms ?? [],
       usedTexts,
       hasOfficialDomains: (entity.officialDomains?.length ?? 0) > 0,
     };
-    const price = pickPriceCell(bound, ctx);
-    const feature = pickFeatureCell(bound, ctx);
+    const price = pickPriceCell(bound, ctx, diagnostics ? tallyInto(diagnostics.priceRejections, entity.name) : undefined);
+    const feature = pickFeatureCell(bound, ctx, diagnostics ? tallyInto(diagnostics.featureRejections, entity.name) : undefined);
     return { name: entity.name, priceKind: price.kind, price: price.cell, feature };
   });
 }
@@ -770,6 +1080,7 @@ export type ComparisonTableGateReason =
   | "unknown-cited-source"
   | "duplicate-row"
   | "verbatim-failed"
+  | "cell-shape-failed"
   | "no-confirmed-fact";
 
 export interface ComparisonTableGateResult {
@@ -820,6 +1131,23 @@ export function validateComparisonTableDelivery(
     if (seenNames.has(row.name)) return { ok: false, reason: "duplicate-row" };
     seenNames.add(row.name);
     if (row.priceKind !== "none" || row.feature) confirmedFact = true;
+    // Cell-shape revalidation (fifth design B1): the delivered
+    // price cell must itself state a price of its kind, and the
+    // feature cell must itself carry a feature cue — a cell
+    // whose qualifying statement was clipped away (production
+    // round 5: a company-overview fragment in the fee cell)
+    // fails the gate even though its numbers appear verbatim
+    // in the source. The tax annotation sits outside the
+    // verbatim excerpt and is stripped before the test.
+    if (row.price && row.priceKind !== "none") {
+      const shapeText = row.price.text.replace(/（(?:税込|税別|税抜)）$/, "");
+      if (!priceCellMatchesKind(row.priceKind, shapeText)) {
+        return { ok: false, reason: "cell-shape-failed" };
+      }
+    }
+    if (row.feature && !FEATURE_CUE_PATTERN.test(row.feature.text)) {
+      return { ok: false, reason: "cell-shape-failed" };
+    }
     for (const cell of [row.price, row.feature]) {
       if (!cell) continue;
       const cited = canonicalId(cell.sourceId);
@@ -838,6 +1166,55 @@ export function validateComparisonTableDelivery(
 
 const NO_PRICE_STATEMENT = "取得した出典に料金の記載なし";
 const NO_FEATURE_STATEMENT = "取得した出典に特徴の記載なし";
+
+/**
+ * The named-companies shortfall answer (register §100, fifth
+ * design 2026-12-08, Claude): when the user NAMED two or more
+ * companies and only one row survived, a one-row "comparison
+ * table" misleads — it reads as if the others were compared
+ * and found empty. The answer instead says plainly that a
+ * comparison could not be built, names each missing company
+ * with its reason, and gives the one confirmed company's
+ * grounded fee / feature as cited prose.
+ */
+export function renderComparisonShortfallAnswer(
+  rows: readonly ComparisonTableRow[],
+  exclusions: readonly ComparisonRowExclusion[],
+  sources: readonly ComparisonTableSource[],
+  language: "ja" | "en",
+): string {
+  const row = rows[0];
+  if (!row) return "";
+  const canonical = new Map<string, string>();
+  const byUrl = new Map<string, string>();
+  for (const source of sources) {
+    const urlKey = source.url.split("#")[0].replace(/\/$/, "");
+    const first = byUrl.get(urlKey);
+    if (first) canonical.set(source.id, first);
+    else {
+      byUrl.set(urlKey, source.id);
+      canonical.set(source.id, source.id);
+    }
+  }
+  const canonicalId = (id: string): string => canonical.get(id) ?? id;
+  const citedIds = new Set<string>();
+  if (row.price) citedIds.add(canonicalId(row.price.sourceId));
+  if (row.feature) citedIds.add(canonicalId(row.feature.sourceId));
+  const sourceList = sources
+    .filter((source) => source.id === canonicalId(source.id) && citedIds.has(source.id))
+    .map((source) => language === "en"
+      ? `### ${source.id}\n[${source.title}](${source.url})`
+      : `### ${source.id}\n[${source.title}](${source.url})`)
+    .join("\n\n");
+  const exclusionNotes = exclusions.map((exclusion) =>
+    language === "en"
+      ? `${exclusion.name} could not be compared: no source statement grounding its ${exclusion.reason === "fee" ? "fee" : "features"} could be retrieved.`
+      : `なお、${exclusion.name}については、${exclusion.reason === "fee" ? "料金" : "特徴"}の根拠となる出典の記述が取得できなかったため、比較できませんでした。`);
+  if (language === "en") {
+    return `A comparison table could not be built from the retrieved sources: only one of the named companies could be confirmed.\n\nConfirmed for ${row.name}:\n- Fee: ${row.price ? `${row.price.text} [${canonicalId(row.price.sourceId)}]` : "No fee statement in the retrieved sources"}\n- Features: ${row.feature ? `${row.feature.text} [${canonicalId(row.feature.sourceId)}]` : "No feature statement in the retrieved sources"}${exclusionNotes.length > 0 ? `\n\n${exclusionNotes.join("\n")}` : ""}\n\nFees and features are mechanically excerpted from the sources; please check each company's official information for the latest terms.\n\n## Sources\n\n${sourceList}`;
+  }
+  return `ご指定の会社について、取得した出典の記述だけでは比較表を作成できませんでした。確認できたのは1社のみのため、表としては提示しません。\n\n確認できた内容（${row.name}）：\n- 料金：${row.price ? `${row.price.text} [${canonicalId(row.price.sourceId)}]` : NO_PRICE_STATEMENT}\n- 特徴：${row.feature ? `${row.feature.text} [${canonicalId(row.feature.sourceId)}]` : NO_FEATURE_STATEMENT}${exclusionNotes.length > 0 ? `\n\n${exclusionNotes.join("\n")}` : ""}\n\n料金・特徴は出典の記述を機械的に抜き出したものです。金額は出典の記載時点のもので、最新の条件は各社の公式情報をご確認ください。\n\n## 出典\n\n${sourceList}`;
+}
 
 /**
  * Render the rows as the answer body: a markdown comparison table

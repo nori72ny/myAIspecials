@@ -104,7 +104,7 @@ import {
   extractComparisonGenre,
   extractNamedComparisonEntities,
 } from "../search/originComparisonDiscovery.js";
-import { buildComparisonRows, partitionComparisonRows, renderComparisonTableAnswer, validateComparisonTableDelivery } from "../research/originComparisonTable.js";
+import { buildComparisonRows, createComparisonBuildDiagnostics, partitionComparisonRows, renderComparisonShortfallAnswer, renderComparisonTableAnswer, validateComparisonTableDelivery } from "../research/originComparisonTable.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
@@ -345,6 +345,7 @@ function groundedResearchAnswer(
   // delivered as a completed comparison — the partial answer
   // is used instead. An honest "no statement" price cell is
   // not a failure.
+  const comparisonDiagnostics = result.comparison ? createComparisonBuildDiagnostics() : null;
   const allComparisonRows = result.comparison
     ? buildComparisonRows(
       result.comparison.entities.map((entity) => ({
@@ -373,6 +374,7 @@ function groundedResearchAnswer(
       {
         genreTerms: comparisonGenreTerms(result.comparison.genre ?? ""),
         knownOtherCompanies: comparisonKnownExternalCompanies(result.comparison.genre ?? ""),
+        ...(comparisonDiagnostics ? { diagnostics: comparisonDiagnostics } : {}),
       },
     )
     : [];
@@ -413,14 +415,50 @@ function groundedResearchAnswer(
       reason: comparisonGate?.reason ?? "no-comparison",
       fallback: comparisonGate?.ok ? "none" : "partial-answer",
     });
+    // Cell-acquisition diagnostics (fifth design §0): why each
+    // company's candidate units failed to reach a cell, so a
+    // missing row can be attributed to absent material, binding
+    // rejection, or pick-stage rejection from the log alone.
+    if (comparisonDiagnostics) {
+      console.info("[origin-chat] comparison cell rejections", comparisonDiagnostics);
+    }
+    if (result.comparison.featureFallbackOutcomes || result.comparison.priceFallbackOutcomes) {
+      console.info("[origin-chat] comparison evidence fallbacks", {
+        feature: result.comparison.featureFallbackOutcomes ?? null,
+        price: result.comparison.priceFallbackOutcomes ?? null,
+      });
+    }
+  }
+  // Named-companies shortfall (fifth design): the user named
+  // two or more companies and only one row survived — a
+  // one-row table would mislead, so the answer states that a
+  // comparison could not be built, with the reasons.
+  const comparisonShortfall = Boolean(
+    result.comparison && comparisonGate?.ok
+    && (result.comparison.namedCount ?? 0) >= 2
+    && comparisonRows.length === 1,
+  );
+  if (comparisonShortfall) {
+    console.info("[origin-chat] comparison shortfall", {
+      namedCount: result.comparison?.namedCount ?? 0,
+      rows: comparisonRows.length,
+      exclusions: comparisonExclusions,
+    });
   }
   const comparisonContent = result.comparison && comparisonGate?.ok
-    ? renderComparisonTableAnswer(
-      comparisonRows,
-      comparisonTableSources,
-      isEnglish ? "en" : "ja",
-      comparisonExclusions,
-    )
+    ? comparisonShortfall
+      ? renderComparisonShortfallAnswer(
+        comparisonRows,
+        comparisonExclusions,
+        comparisonTableSources,
+        isEnglish ? "en" : "ja",
+      )
+      : renderComparisonTableAnswer(
+        comparisonRows,
+        comparisonTableSources,
+        isEnglish ? "en" : "ja",
+        comparisonExclusions,
+      )
     : "";
   // An inherited session genre is stated at the head of the
   // answer (second design §4): the reader sees the interpretation

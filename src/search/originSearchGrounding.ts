@@ -42,12 +42,15 @@ import {
 } from "./originComparisonDiscovery.js";
 import {
   comparisonClassificationOrigin,
+  comparisonGenreTerms,
+  comparisonKnownExternalCompanies,
   comparisonRegistryCompanyByName,
   comparisonRegistryForGenre,
   comparisonRegistryLookup,
   type OriginComparisonClassificationOrigin,
   type OriginComparisonRegistryCompany,
 } from "./originComparisonRegistry.js";
+import { buildComparisonRows } from "../research/originComparisonTable.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
 import {
   defaultOriginSearchCache,
@@ -171,7 +174,7 @@ export interface OriginSearchGroundingFreshnessStats {
  */
 export interface OriginSearchIssuedQuery {
   provider: OriginSearchProviderId;
-  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry" | "comparison-price-fallback";
+  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry" | "comparison-price-fallback" | "comparison-feature-fallback";
   query: string;
   includeDomains?: readonly string[];
   /**
@@ -495,6 +498,23 @@ export interface OriginComparisonOutcome {
   entityDedicatedOrigins?: Record<string, Record<string, OriginComparisonClassificationOrigin>>;
   /** The genre the route determined ("" when none could be read). */
   genre?: string;
+  /**
+   * How many of the chosen entities the question itself named
+   * (fifth design 2026-12-08): when the user named two or more
+   * companies and only one row survives, the chat layer must
+   * not present the single row as a comparison.
+   */
+  namedCount?: number;
+  /**
+   * Per-entity evidence-fallback outcomes (fifth design):
+   * "found" — the fallback search produced the missing
+   * evidence; "no-evidence" — it ran and the evidence is still
+   * absent; "budget" — it was needed but the remaining budget
+   * or provider access did not allow it. Absent key = the
+   * fallback was not needed for that entity.
+   */
+  priceFallbackOutcomes?: Record<string, "found" | "no-evidence" | "budget">;
+  featureFallbackOutcomes?: Record<string, "found" | "no-evidence" | "budget">;
 }
 
 export interface OriginSearchCoverageRetryObservation {
@@ -3570,26 +3590,43 @@ export async function executeOriginSearchGrounding(
             const forms = [entity.name, ...(entity.aliases ?? []).filter((form) => !contestedKeys.has(comparisonEntityKey(form)))];
             return forms.map((form) => `"${form}"`).join(" ");
           };
-          const needsPriceFallback = discovered.filter((entity) => {
+          const priceEvidenceOf = (entity: DiscoveredComparisonEntity): boolean => {
             const pick = entityPicks.get(entity.key);
             const text = (pick?.dedicated ?? []).map((source) => `${source.title} ${source.excerpt}`).join(" ");
-            return !/(円|無料|0円|見積|問い合わせ|非公開)/.test(text);
-          });
-          if (needsPriceFallback.length > 0 && remainingMs() >= 1_000 && providerAccess("tavily", deps, needsPriceFallback.length).enabled) {
-            const fallbackResults = await Promise.all(
-              needsPriceFallback.map((entity) => runEntitySearch(entity, `${entityPriceQueryForms(entity)} 料金`, "comparison-price-fallback")),
-            );
-            needsPriceFallback.forEach((entity, index) => {
-              const results = fallbackResults[index] ?? [];
-              companyCandidates.push(...results);
-              const pick = entityPicks.get(entity.key);
-              if (!pick) return;
-              const classified = classifyComparisonResults(results, entity);
-              const seen = new Set(pick.dedicated.map((source) => source.url));
-              pick.dedicated = [...pick.dedicated, ...classified.dedicated.filter((source) => !seen.has(source.url))].slice(0, 2);
-              pick.singles = [...pick.singles, ...classified.singles];
-              pick.origins = new Map([...pick.origins, ...classified.origins]);
-            });
+            return /(円|無料|0円|見積|問い合わせ|非公開)/.test(text);
+          };
+          const needsPriceFallback = discovered.filter((entity) => !priceEvidenceOf(entity));
+          // Fallback discipline (fifth design 2026-12-08,
+          // Claude): `tried` is recorded BEFORE the search is
+          // issued — a failed or empty attempt is never retried
+          // inside the same request — and the outcome is kept
+          // per entity so "no budget" is never confused with
+          // "no evidence".
+          const priceFallbackOutcomes: Record<string, "found" | "no-evidence" | "budget"> = {};
+          const priceFallbackTried = new Set<string>();
+          if (needsPriceFallback.length > 0) {
+            if (remainingMs() >= 1_000 && providerAccess("tavily", deps, needsPriceFallback.length).enabled) {
+              for (const entity of needsPriceFallback) priceFallbackTried.add(entity.key);
+              const fallbackResults = await Promise.all(
+                needsPriceFallback.map((entity) => runEntitySearch(entity, `${entityPriceQueryForms(entity)} 料金`, "comparison-price-fallback")),
+              );
+              needsPriceFallback.forEach((entity, index) => {
+                const results = fallbackResults[index] ?? [];
+                companyCandidates.push(...results);
+                const pick = entityPicks.get(entity.key);
+                if (!pick) return;
+                const classified = classifyComparisonResults(results, entity);
+                const seen = new Set(pick.dedicated.map((source) => source.url));
+                pick.dedicated = [...pick.dedicated, ...classified.dedicated.filter((source) => !seen.has(source.url))].slice(0, 2);
+                pick.singles = [...pick.singles, ...classified.singles];
+                pick.origins = new Map([...pick.origins, ...classified.origins]);
+              });
+              for (const entity of needsPriceFallback) {
+                priceFallbackOutcomes[entity.key] = priceEvidenceOf(entity) ? "found" : "no-evidence";
+              }
+            } else {
+              for (const entity of needsPriceFallback) priceFallbackOutcomes[entity.key] = "budget";
+            }
           }
           const newKept = mergeFreshCandidates(companyCandidates);
           if (newKept.length > 0) reselect();
@@ -3602,17 +3639,24 @@ export async function executeOriginSearchGrounding(
           // dedicated sources must not be cut before the
           // completeness substitution can see them. The chat
           // layer's table-source slice is kept at the same cap.
-          const dedicatedUrlSet = new Set<string>();
-          for (const pick of entityPicks.values()) {
-            for (const source of pick.dedicated) dedicatedUrlSet.add(source.url.split("#")[0]);
-          }
-          const pinned = kept.filter((source) => dedicatedUrlSet.has(source.url.split("#")[0]));
-          if (pinned.length > 0) {
-            const rest = selected.filter((source) => !dedicatedUrlSet.has(source.url.split("#")[0]));
-            selected = [...pinned, ...rest].slice(0, 10);
-          }
-          const selectedUrlSet = new Set(selected.map((source) => source.url.split("#")[0]));
-          comparisonDedicatedSingleUrls = [...entityPicks.values()].flatMap((pick) => pick.singles.map((source) => source.url));
+          // A closure: the feature-evidence fallback below
+          // re-runs the same pinning after its searches land.
+          let pinned: typeof kept = [];
+          let selectedUrlSet = new Set<string>();
+          const pinDedicatedSources = (): void => {
+            const dedicatedUrlSet = new Set<string>();
+            for (const pick of entityPicks.values()) {
+              for (const source of pick.dedicated) dedicatedUrlSet.add(source.url.split("#")[0]);
+            }
+            pinned = kept.filter((source) => dedicatedUrlSet.has(source.url.split("#")[0]));
+            if (pinned.length > 0) {
+              const rest = selected.filter((source) => !dedicatedUrlSet.has(source.url.split("#")[0]));
+              selected = [...pinned, ...rest].slice(0, 10);
+            }
+            selectedUrlSet = new Set(selected.map((source) => source.url.split("#")[0]));
+            comparisonDedicatedSingleUrls = [...entityPicks.values()].flatMap((pick) => pick.singles.map((source) => source.url));
+          };
+          pinDedicatedSources();
           // Evidence + backfill (adopted design R5): an entity has
           // evidence when an adopted source is dedicated to it, or
           // the pool carries an attribute-bearing, value-backed
@@ -3639,21 +3683,26 @@ export async function executeOriginSearchGrounding(
             if (chosen.length >= requestedCount) break;
             if (!chosen.includes(entity)) chosen.push(entity);
           }
-          const entitySourceUrls: Record<string, string[]> = {};
-          const entityDedicatedOrigins: Record<string, Record<string, OriginComparisonClassificationOrigin>> = {};
-          for (const entity of chosen) {
-            const pick = entityPicks.get(entity.key);
-            entitySourceUrls[entity.key] = (pick?.dedicated ?? [])
-              .filter((source) => selectedUrlSet.has(source.url.split("#")[0]))
-              .map((source) => source.url);
-            const origins: Record<string, OriginComparisonClassificationOrigin> = {};
-            for (const source of pick?.dedicated ?? []) {
-              if (!selectedUrlSet.has(source.url.split("#")[0])) continue;
-              const origin = pick?.origins.get(source.url.split("#")[0]);
-              if (origin) origins[source.url] = origin;
+          let entitySourceUrls: Record<string, string[]> = {};
+          let entityDedicatedOrigins: Record<string, Record<string, OriginComparisonClassificationOrigin>> = {};
+          const refreshEntitySourceMaps = (): void => {
+            entitySourceUrls = {};
+            entityDedicatedOrigins = {};
+            for (const entity of chosen) {
+              const pick = entityPicks.get(entity.key);
+              entitySourceUrls[entity.key] = (pick?.dedicated ?? [])
+                .filter((source) => selectedUrlSet.has(source.url.split("#")[0]))
+                .map((source) => source.url);
+              const origins: Record<string, OriginComparisonClassificationOrigin> = {};
+              for (const source of pick?.dedicated ?? []) {
+                if (!selectedUrlSet.has(source.url.split("#")[0])) continue;
+                const origin = pick?.origins.get(source.url.split("#")[0]);
+                if (origin) origins[source.url] = origin;
+              }
+              if (Object.keys(origins).length > 0) entityDedicatedOrigins[entity.key] = origins;
             }
-            if (Object.keys(origins).length > 0) entityDedicatedOrigins[entity.key] = origins;
-          }
+          };
+          refreshEntitySourceMaps();
           comparisonOutcome = {
             requestedCount,
             entities: chosen.map((entity) => ({
@@ -3666,7 +3715,112 @@ export async function executeOriginSearchGrounding(
             entitySourceUrls,
             entityDedicatedOrigins,
             genre,
+            namedCount: namedMode ? namedComparisonEntities.length : 0,
+            ...(Object.keys(priceFallbackOutcomes).length > 0 ? { priceFallbackOutcomes } : {}),
           };
+          // Feature-evidence fallback (fifth design A1,
+          // 2026-12-08): the mirror of the price fallback, which
+          // round 4 added for fees only — the round-5 production
+          // re-measurement failed on exactly this asymmetry
+          // (fees bound for two companies, features did not, and
+          // nothing re-searched). The trigger is binding-based,
+          // not token-based: the rows are built HERE with the
+          // same builder and the same post-filter, post-cap
+          // inputs the chat layer will use, and a chosen company
+          // whose feature cell is empty gets ONE more search
+          // with a query shape different from q1/q2 (product
+          // forms + サービス内容 特徴 導入実績 — no genre, no fee
+          // words). Same tried-before-issuing discipline and
+          // per-entity outcome record as the price fallback.
+          const featureFallbackOutcomes: Record<string, "found" | "no-evidence" | "budget"> = {};
+          const featureFallbackTried = new Set<string>();
+          const buildRowsForChosen = () => {
+            const tableSources = selected.slice(0, 10).map((source, index) => ({
+              id: `S${index + 1}`,
+              title: source.title,
+              url: source.url,
+              excerpt: source.excerpt,
+            }));
+            const tableEntities = chosen.map((entity) => {
+              const originsByUrl = entityDedicatedOrigins[entity.key];
+              return {
+                name: entity.name,
+                key: entity.key,
+                dedicatedSourceIds: (entitySourceUrls[entity.key] ?? [])
+                  .map((url) => tableSources.find((source) => source.url === url)?.id)
+                  .filter((id): id is string => typeof id === "string"),
+                ...(originsByUrl ? {
+                  dedicatedSourceOrigins: Object.fromEntries(
+                    Object.entries(originsByUrl).flatMap(([url, origin]) => {
+                      const found = tableSources.find((source) => source.url === url);
+                      return found ? [[found.id, origin] as const] : [];
+                    }),
+                  ),
+                } : {}),
+                aliases: entity.aliases ?? [],
+                ...(entity.contestedAliases ? { contestedAliases: entity.contestedAliases } : {}),
+                officialDomains: entity.officialDomains ?? [],
+              };
+            });
+            return buildComparisonRows(tableEntities, tableSources, {
+              genreTerms: comparisonGenreTerms(genre),
+              knownOtherCompanies: comparisonKnownExternalCompanies(genre),
+            });
+          };
+          {
+            const rowsNow = buildRowsForChosen();
+            const featureless = chosen.filter((entity) => {
+              const row = rowsNow.find((candidate) => candidate.name === entity.name);
+              return row !== undefined && row.feature === null;
+            });
+            if (featureless.length > 0) {
+              if (remainingMs() >= 1_000 && providerAccess("tavily", deps, featureless.length).enabled) {
+                for (const entity of featureless) featureFallbackTried.add(entity.key);
+                const featureResults = await Promise.all(
+                  featureless.map((entity) => runEntitySearch(entity, `${entityPriceQueryForms(entity)} サービス内容 特徴 導入実績`, "comparison-feature-fallback")),
+                );
+                const excerptHash = (text: string): string => {
+                  let hash = 0x811c9dc5;
+                  for (let i = 0; i < text.length; i++) {
+                    hash ^= text.charCodeAt(i);
+                    hash = Math.imul(hash, 0x01000193);
+                  }
+                  return (hash >>> 0).toString(36);
+                };
+                featureless.forEach((entity, index) => {
+                  const results = featureResults[index] ?? [];
+                  companyCandidates.push(...results);
+                  const pick = entityPicks.get(entity.key);
+                  if (!pick) return;
+                  const classified = classifyComparisonResults(results, entity);
+                  // De-duplication key is (URL, excerpt hash):
+                  // the same URL re-extracted with different
+                  // content is new material; the identical
+                  // excerpt at the same URL is not. Material
+                  // order stays (query order, search rank):
+                  // existing dedicated entries keep their
+                  // places, new ones append in result order.
+                  const seen = new Set(pick.dedicated.map((source) => `${source.url.split("#")[0]}#${excerptHash(source.excerpt)}`));
+                  pick.dedicated = [...pick.dedicated, ...classified.dedicated.filter((source) => !seen.has(`${source.url.split("#")[0]}#${excerptHash(source.excerpt)}`))].slice(0, 2);
+                  pick.singles = [...pick.singles, ...classified.singles];
+                  pick.origins = new Map([...pick.origins, ...classified.origins]);
+                });
+                const featureKept = mergeFreshCandidates(companyCandidates);
+                if (featureKept.length > 0) reselect();
+                pinDedicatedSources();
+                refreshEntitySourceMaps();
+                const rowsAfter = buildRowsForChosen();
+                for (const entity of featureless) {
+                  const row = rowsAfter.find((candidate) => candidate.name === entity.name);
+                  featureFallbackOutcomes[entity.key] = row?.feature ? "found" : "no-evidence";
+                }
+                comparisonOutcome = { ...comparisonOutcome, entitySourceUrls, entityDedicatedOrigins, featureFallbackOutcomes };
+              } else {
+                for (const entity of featureless) featureFallbackOutcomes[entity.key] = "budget";
+                comparisonOutcome = { ...comparisonOutcome, featureFallbackOutcomes };
+              }
+            }
+          }
           // Comparison stages (ChatGPT diagnosis §6-②③, register
           // §100 production re-measurement 2026-12-07): record
           // the company extraction (which names, from where, with
