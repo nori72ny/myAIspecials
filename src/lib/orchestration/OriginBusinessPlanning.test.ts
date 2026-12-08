@@ -52,8 +52,13 @@ describe("OriginBusinessPlanning detection", () => {
   });
 
   it("does not fire the business-plan coverage for everyday plans, bare nouns, or derived nouns", () => {
-    // A bare plan noun without a business noun is personal planning.
-    expect(detectOriginBusinessPlanningKind("旅行の計画を立てて")).toBeNull();
+    // A bare plan noun without a business noun is personal planning:
+    // the business-plan coverage still does not claim it. Since the
+    // §107 classification expansion (2026-12-07) a travel plan DOES
+    // classify — as a weak personal outing plan, not a business
+    // kind; the other everyday plans below carry no outing
+    // activity and stay null.
+    expect(detectOriginBusinessPlanningKind("旅行の計画を立てて")).toBe("outing-plan");
     expect(detectOriginBusinessPlanningKind("勉強計画を立てて")).toBeNull();
     expect(detectOriginBusinessPlanningKind("ダイエット計画を考えたい")).toBeNull();
     expect(detectOriginBusinessPlanningKind("計画を立てて")).toBeNull();
