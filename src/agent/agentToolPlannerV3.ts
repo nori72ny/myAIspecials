@@ -142,6 +142,20 @@ const CANONICAL_STEP_ORDER: readonly ToolName[] = [
 ];
 
 const DOCUMENT_INTENT_PATTERN = /ドキュメント|文書|レポート|報告書|提案書|企画書|議事録|メモ|資料|\b(document|report|proposal|memo|brief)\b/i;
+
+/**
+ * Organize / synthesize intent (external audit 2026-12-07, agent item):
+ * a goal that asks to have material organized — 要点を整理, まとめて,
+ * 結論を出して — wants a composed deliverable, not the raw material.
+ * Until now this intent matched no tool: 「調べて要点を整理して」 planned
+ * a single research step and the run's deliverable was the raw sources
+ * JSON (search excerpts with no summary and no conclusion). When a
+ * research step is planned and this intent is present, the planner
+ * appends a document step in research-synthesis mode so the run ends
+ * with a composed, source-cited summary built from the research
+ * artifact (see the document tool's synthesis branch).
+ */
+const ORGANIZE_INTENT_PATTERN = /整理|まとめ|要点|結論|要約|比較|解説|ポイント|\b(summarize|summary|organize|conclusions?|key\s+points?)\b/i;
 const EXPLICIT_FILE_INTENT_PATTERN = /ファイル|CSV|売上|一覧表|\b(csv|file)\b/i;
 
 /**
@@ -182,7 +196,17 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
     const ordered = [...strong].sort(
       (a, b) => CANONICAL_STEP_ORDER.indexOf(a.toolName) - CANONICAL_STEP_ORDER.indexOf(b.toolName),
     );
-    return { ok: true, steps: ordered.slice(0, MAX_PLAN_STEPS).map(row => ({ toolName: row.toolName, reasonCode: row.reasonCode })) };
+    const steps = ordered.slice(0, MAX_PLAN_STEPS).map(row => ({ toolName: row.toolName, reasonCode: row.reasonCode }));
+    // Research + organize intent: append the synthesis document step
+    // (audit fix above). Canonical order already places the document
+    // step after the research step; the appended step is last either
+    // way, and the step ceiling is respected.
+    const hasResearch = steps.some(row => row.toolName === 'web_search_grounding');
+    const hasDocumentStep = steps.some(row => row.toolName === 'document_generator');
+    if (hasResearch && !hasDocumentStep && steps.length < MAX_PLAN_STEPS && ORGANIZE_INTENT_PATTERN.test(goal.normalize('NFKC'))) {
+      steps.push({ toolName: 'document_generator', reasonCode: 'research-synthesis' });
+    }
+    return { ok: true, steps };
   }
 
   const fallback = [...scored].sort((a, b) => b.score - a.score)[0];

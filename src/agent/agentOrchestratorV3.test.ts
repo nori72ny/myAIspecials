@@ -664,3 +664,24 @@ describe('agent orchestrator v3 browser approval', () => {
     expect(result.body.artifact).toContain('"scripts"');
   });
 });
+
+describe('plannedStepsForGoal research-synthesis wiring (audit 2026-12-07)', () => {
+  it('binds a research-synthesis document step to the research step by index', async () => {
+    const { plannedStepsForGoal } = await import('./agentOrchestratorV3.js');
+    const steps = plannedStepsForGoal('年金制度について調べて、要点を整理してください', [
+      { toolName: 'web_search_grounding', reasonCode: 'current-research' },
+      { toolName: 'document_generator', reasonCode: 'research-synthesis' },
+    ]);
+    expect(steps).toHaveLength(2);
+    expect(steps[1]?.params).toMatchObject({ synthesisSource: 'research', contentFromStep: 0 });
+  });
+
+  it('leaves an ordinary document step unbound', async () => {
+    const { plannedStepsForGoal } = await import('./agentOrchestratorV3.js');
+    const steps = plannedStepsForGoal('営業提案書を作成して', [
+      { toolName: 'document_generator', reasonCode: 'document-request' },
+    ]);
+    expect(steps[0]?.params).not.toHaveProperty('synthesisSource');
+    expect(steps[0]?.params).not.toHaveProperty('contentFromStep');
+  });
+});

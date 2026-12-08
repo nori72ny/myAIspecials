@@ -213,14 +213,29 @@ function parseStepInputs(body: unknown): AgentStepInputV3[] | null {
  * the same goal.
  */
 export function plannedStepsForGoal(goal: string, plannedSteps: readonly AgentToolStepV3[]): AgentStepInputV3[] {
-  return plannedSteps.map((step, index) => ({
-    toolName: step.toolName,
-    params: generatedParams(step.toolName, goal, {
+  return plannedSteps.map((step, index) => {
+    const params = generatedParams(step.toolName, goal, {
       contentFromPreviousArtifact: step.toolName === 'file_writer'
         && index > 0
         && plannedSteps[index - 1].toolName === 'document_generator',
-    }),
-  }));
+    });
+    // Research-synthesis document step (planner-issued, external audit
+    // 2026-12-07): the step consumes the research step's raw sources
+    // artifact and composes the deliverable from it. The binding is by
+    // step index, resolved by the advancer's raw input resolution —
+    // the same contentFromStep mechanism the structured document
+    // steps use. A synthesis step with no preceding research step is
+    // a planner bug; it is left unbound and fails closed at input
+    // resolution rather than composing from nothing.
+    if (step.toolName === 'document_generator' && step.reasonCode === 'research-synthesis') {
+      const researchIndex = plannedSteps.findIndex((candidate, candidateIndex) =>
+        candidateIndex < index && candidate.toolName === 'web_search_grounding');
+      if (researchIndex >= 0) {
+        return { toolName: step.toolName, params: { ...params, synthesisSource: 'research', contentFromStep: researchIndex } };
+      }
+    }
+    return { toolName: step.toolName, params };
+  });
 }
 
 /** The durable plan snapshot stored on a run record for a step list. */

@@ -95,4 +95,21 @@ describe('planAgentToolsV3 multi-step planning', () => {
       expect(plan.candidates.length).toBeGreaterThan(0);
     }
   });
+
+  it('appends a research-synthesis document step when a research goal asks to organize the findings (audit 2026-12-07)', () => {
+    const plan = planAgentToolsV3('年金制度について調べて、支給開始年齢と繰り下げ受給の要点を整理してください');
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.steps.map(step => step.toolName)).toEqual(['web_search_grounding', 'document_generator']);
+      expect(plan.steps[1]).toMatchObject({ toolName: 'document_generator', reasonCode: 'research-synthesis' });
+    }
+  });
+
+  it('keeps a research-only goal at one step when nothing asks to organize it', () => {
+    expect(stepsOf('最新のAI規制を調べて')).toEqual(['web_search_grounding']);
+  });
+
+  it('does not append a synthesis step to a non-research goal with organize wording', () => {
+    expect(stepsOf('リポジトリの構成を整理して')).toEqual(['repository_explorer']);
+  });
 });

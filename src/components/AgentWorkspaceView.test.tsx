@@ -1214,27 +1214,31 @@ describe('catStateForPhase', () => {
 
     // Newest first; each card pairs a content-derived title with its
     // status, and the meta line carries the date (plus the source
-    // count or the produced file when the record has one).
-    const docCard = await screen.findByRole('button', { name: /完成した文書/ });
+    // count or the produced file when the record has one). Queries
+    // are scoped to this section: since the 2026-12-07 audit fix the
+    // task board below also lists the same saves as work history, so
+    // an unscoped query would match both lists.
+    const savedSection = screen.getByRole('heading', { name: 'この端末に保存した結果' }).closest('section') as HTMLElement;
+    const docCard = await within(savedSection).findByRole('button', { name: /完成した文書/ });
     expect(docCard.textContent).toContain('完了');
     expect(docCard.textContent).toContain(dateLabel(docAt));
     // An untitled research record is identified by its content —
     // the first source's title — not by the generic label every
     // research result used to share (weekly inspection 2026-11-30,
     // defect #3).
-    const researchCard = screen.getByRole('button', { name: /出典その1/ });
+    const researchCard = within(savedSection).getByRole('button', { name: /出典その1/ });
     expect(researchCard.textContent).toContain('完了');
     expect(researchCard.textContent).toContain(dateLabel(researchAt));
     expect(researchCard.textContent).toContain('出典2件');
     expect(researchCard.textContent).not.toContain('調査の結果');
     // The raw sources JSON never leaks into the card.
     expect(researchCard.textContent).not.toContain('tavily');
-    const fileCard = screen.getByRole('button', { name: /直した内容の説明です/ });
+    const fileCard = within(savedSection).getByRole('button', { name: /直した内容の説明です/ });
     expect(fileCard.textContent).toContain('修正済み');
     expect(fileCard.textContent).toContain(dateLabel(fileAt));
     expect(fileCard.textContent).toContain('artifacts/report.md');
     // The titled research record is identified by its request text.
-    const titledCard = screen.getByRole('button', { name: /年金の支給額を調べて/ });
+    const titledCard = within(savedSection).getByRole('button', { name: /年金の支給額を調べて/ });
     expect(titledCard.textContent).toContain('完了');
     expect(titledCard.textContent).toContain(dateLabel(titledAt));
     expect(titledCard.textContent).toContain('出典1件');

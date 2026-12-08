@@ -178,6 +178,13 @@ export function agentRunStepQuotaCharge(toolName: ToolName, params?: ToolParams)
     // convention as the analyzer's chunk retries).
     return { provider: 'origin-llm', counter: 'calls', units: 1 };
   }
+  if (toolName === 'document_generator' && params?.synthesisSource === 'research') {
+    // Research-synthesis document steps make exactly one model call
+    // (external audit 2026-12-07); the plain document steps remain
+    // local and declare no charge. Same journal convention as the
+    // reconciler.
+    return { provider: 'origin-llm', counter: 'calls', units: 1 };
+  }
   return null;
 }
 

@@ -530,3 +530,108 @@ describe('document_generator multi-file roles (対策6)', () => {
     expect(mismatched.message).toBe('AGENT_DOCUMENT_PARAMS_INVALID');
   });
 });
+
+describe('research source screen and synthesis (audit 2026-12-07)', () => {
+  const approved = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
+  const source = (title: string, url: string) => ({
+    title,
+    url,
+    excerpt: '抜粋テキスト',
+    domain: new URL(url).hostname,
+    evidenceLevel: 'snippet',
+    sourceAuthority: 'secondary-reference',
+    freshness: 'unknown',
+  });
+
+  it('screens out a foreign-scope source from a domestic research artifact', async () => {
+    composedResearch.mockResolvedValue({
+      ok: true,
+      sources: [
+        source('フランスの年金制度の概要', 'https://wise.com/jp/blog/france-pension'),
+        source('老齢年金の受給開始年齢', 'https://www.nenkin.go.jp/service/jukyu/roureinenkin/jukyu-yoken.html'),
+      ],
+      searchProvider: 'Tavily',
+    });
+    const result = await executeToolWithPermission('web_search_grounding', { query: '年金制度 支給開始年齢 繰り下げ受給' }, approved);
+    expect(result.ok).toBe(true);
+    const artifact = JSON.parse(result.artifact ?? '{}') as { sources?: Array<{ title?: string }> };
+    expect(artifact.sources?.map(s => s.title)).toEqual(['老齢年金の受給開始年齢']);
+  });
+
+  it('keeps foreign-scope sources when the query itself names that scope', async () => {
+    composedResearch.mockResolvedValue({
+      ok: true,
+      sources: [source('フランスの年金制度の概要', 'https://wise.com/jp/blog/france-pension')],
+      searchProvider: 'Tavily',
+    });
+    const result = await executeToolWithPermission('web_search_grounding', { query: 'フランスの年金制度を調べて' }, approved);
+    expect(result.ok).toBe(true);
+    const artifact = JSON.parse(result.artifact ?? '{}') as { sources?: Array<{ title?: string }> };
+    expect(artifact.sources).toHaveLength(1);
+  });
+
+  it('fails closed when every returned source is out of scope', async () => {
+    composedResearch.mockResolvedValue({
+      ok: true,
+      sources: [source('フランスの年金制度の概要', 'https://wise.com/jp/blog/france-pension')],
+      searchProvider: 'Tavily',
+    });
+    const result = await executeToolWithPermission('web_search_grounding', { query: '年金制度 支給開始年齢' }, approved);
+    expect(result).toMatchObject({ ok: false, message: 'Grounded research failed closed (NO_IN_SCOPE_SOURCES).' });
+  });
+
+  const sourcesArtifact = JSON.stringify({
+    provider: 'Tavily',
+    sources: [{
+      title: '老齢年金の受給開始年齢',
+      url: 'https://www.nenkin.go.jp/example',
+      excerpt: '受給開始は原則65歳で、75歳まで繰り下げできる。',
+      domain: 'www.nenkin.go.jp',
+      evidenceLevel: 'snippet',
+      sourceAuthority: 'primary',
+      freshness: 'unknown',
+    }],
+  });
+
+  it('composes the synthesis document from the research sources through the model executor', async () => {
+    const modelCall = vi.fn(async (_input: { instruction: string; userText: string; goal: string }) => ({ ok: true as const, text: '## 結論\n受給開始は原則65歳です[1]。\n\n## 出典\n- 老齢年金の受給開始年齢 (https://www.nenkin.go.jp/example)' }));
+    const result = await executeToolWithPermission('document_generator', {
+      title: '年金制度の要点整理',
+      brief: '年金制度について調べて、支給開始年齢と繰り下げ受給の要点を整理してください',
+      synthesisSource: 'research',
+      content: sourcesArtifact,
+    }, approved, { modelCall });
+    expect(result.ok).toBe(true);
+    expect(modelCall).toHaveBeenCalledTimes(1);
+    const call = modelCall.mock.calls[0]?.[0] as { userText: string; goal: string };
+    expect(call.userText).toContain('老齢年金の受給開始年齢');
+    expect(call.goal).toContain('年金制度');
+    const artifact = JSON.parse(result.artifact ?? '{}') as { kind?: string; content?: string; verified?: boolean };
+    expect(artifact.kind).toBe('document');
+    expect(artifact.verified).toBe(true);
+    expect(artifact.content).toContain('受給開始は原則65歳です');
+  });
+
+  it('fails the synthesis step closed when the model call fails', async () => {
+    const modelCall = vi.fn(async () => ({ ok: false as const, code: 'PROVIDER_UNAVAILABLE' }));
+    const result = await executeToolWithPermission('document_generator', {
+      title: '年金制度の要点整理',
+      brief: '年金制度について調べて要点を整理してください',
+      synthesisSource: 'research',
+      content: sourcesArtifact,
+    }, approved, { modelCall });
+    expect(result).toMatchObject({ ok: false, message: 'AGENT_DOCUMENT_SYNTHESIS_FAILED' });
+  });
+
+  it('fails the synthesis step closed when the input is not a sources artifact', async () => {
+    const modelCall = vi.fn(async () => ({ ok: true as const, text: '本文' }));
+    const result = await executeToolWithPermission('document_generator', {
+      title: '年金制度の要点整理',
+      brief: '年金制度について調べて要点を整理してください',
+      synthesisSource: 'research',
+      content: 'not json',
+    }, approved, { modelCall });
+    expect(result).toMatchObject({ ok: false, message: 'AGENT_DOCUMENT_SYNTHESIS_FAILED' });
+    expect(modelCall).not.toHaveBeenCalled();
+  });
+});
