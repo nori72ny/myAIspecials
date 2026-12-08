@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { driveAgentRun } from '../agent/agentRunClient';
+import { boardLocalEntriesFromCheckpoints, loadSharedCheckpoints, type AgentBoardLocalEntry } from '../agent/agentBoardLocalEntries';
 import { formatStepDuration } from './AgentLivePanel';
 import { safeExternalUrl } from '../research/researchReport';
 import { getSessionCredential } from '../security/sessionCredentials';
@@ -317,6 +318,12 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
   const [busyRunId, setBusyRunId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<{ runId: string; text: string } | null>(null);
   const [resumeSession, setResumeSession] = useState<ResumeSession | null>(null);
+  // On-device saved results (audit 2026-12-07): the completions the
+  // workspace saved into the checkpoint store, merged into this list
+  // below. Loaded without any auth — they are this device's own
+  // records — and refreshed whenever the board loads.
+  const [localEntries, setLocalEntries] = useState<AgentBoardLocalEntry[]>([]);
+  const [expandedLocalRunId, setExpandedLocalRunId] = useState<string | null>(null);
   const previousTokenRef = useRef<string | null>(browserPlanToken ?? null);
   const autoLoadedTokenRef = useRef<string | null>(null);
   const redriveAbortRef = useRef<AbortController | null>(null);
@@ -362,7 +369,29 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
     ? { 'Content-Type': 'application/json', Authorization: `Bearer ${value.credential}` }
     : { 'Content-Type': 'application/json' });
 
+  const refreshLocalEntries = async (force = false) => {
+    try {
+      setLocalEntries(boardLocalEntriesFromCheckpoints(await loadSharedCheckpoints({ force })));
+    } catch {
+      // The local store failing must never break the board itself.
+    }
+  };
+
+  useEffect(() => {
+    void refreshLocalEntries();
+    // Mount: the saves this device already holds are listed from the
+    // start, before (and regardless of) any server load. Afterwards
+    // the workspace announces each new save (the checkpoint event),
+    // so a run that completes while this board is on screen appears
+    // without any further action.
+    const onSaved = () => { void refreshLocalEntries(true); };
+    window.addEventListener('origin-agent-checkpoint-saved', onSaved);
+    return () => window.removeEventListener('origin-agent-checkpoint-saved', onSaved);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const load = async (authOverride?: BoardAuth) => {
+    void refreshLocalEntries();
     const resolved = authOverride ?? resolveAuth();
     if (!resolved) {
       setNotice(NO_AUTH_NOTICE);
@@ -779,6 +808,31 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
     items: (runs ?? []).filter((run) => group.statuses.includes(run.status)),
   })).filter((group) => group.items.length > 0);
 
+  // Local entries already represented by a server run are not shown
+  // twice; the server row is the richer record.
+  const visibleLocalEntries = localEntries.filter(
+    (entry) => !(runs ?? []).some((run) => run.runId === entry.runId),
+  );
+
+  const renderLocalEntry = (entry: AgentBoardLocalEntry) => {
+    const expanded = expandedLocalRunId === entry.runId;
+    return <article key={entry.runId} className="rounded-xl border border-origin-border p-3">
+      <button type="button" onClick={() => setExpandedLocalRunId(expanded ? null : entry.runId)}
+        className="flex min-h-11 w-full items-start justify-between gap-3 text-left" aria-expanded={expanded}>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold">{entry.title}</span>
+          <span className="mt-0.5 block text-[13px] text-origin-muted">
+            {new Date(entry.createdAt).toLocaleString('ja-JP')} ・ この端末に保存した結果
+          </span>
+        </span>
+        <span className="shrink-0 text-[13px] font-bold">完了</span>
+      </button>
+      {expanded && (
+        <div className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{entry.displayText}</div>
+      )}
+    </article>;
+  };
+
   return <section className="origin-workspace rounded-2xl p-4" aria-label="これまでの作業">
     <div className="flex items-center justify-between gap-3">
       <div>
@@ -809,7 +863,7 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
     {loadState === 'unavailable' && <p role="status" className="mt-2 text-sm text-origin-muted">作業の記録を今は利用できません。</p>}
     {loadState === 'auth-error' && auth?.kind === 'operator' && <p role="alert" className="mt-2 text-sm font-semibold text-origin-danger">認証できませんでした。入力したキーを確認してください。キーは設定の「管理者キー」で入力できます。</p>}
     {loadState === 'error' && <p role="alert" className="mt-2 text-sm font-semibold text-origin-danger">作業を読み込めませんでした。</p>}
-    {loadState === 'ready' && runs !== null && runs.length === 0 && (
+    {loadState === 'ready' && runs !== null && runs.length === 0 && visibleLocalEntries.length === 0 && (
       <p className="mt-2 text-sm text-origin-muted">表示できる作業はありません。</p>
     )}
     {grouped.map((group) => (
@@ -818,5 +872,11 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
         <div className="mt-2 space-y-2">{group.items.map(renderRun)}</div>
       </div>
     ))}
+    {visibleLocalEntries.length > 0 && (
+      <div className="mt-4">
+        <h3 className="text-sm font-bold">完了・終了（この端末に保存） <span className="text-[13px] font-semibold text-origin-muted">{visibleLocalEntries.length}件</span></h3>
+        <div className="mt-2 space-y-2">{visibleLocalEntries.map(renderLocalEntry)}</div>
+      </div>
+    )}
   </section>;
 }

@@ -11,7 +11,7 @@ import { createDefaultOriginResearchExecutor } from '../search/originSearchGroun
 import { generateArtifactV12Async, type ArtifactType } from '../artifacts/artifactGeneratorV12.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
-import type { AgentModelCallTiming, AgentModelExecutor } from './agentModelCall.js';
+import { createAgentModelExecutor, type AgentModelCallTiming, type AgentModelExecutor } from './agentModelCall.js';
 import {
   executeAttachmentAnalyzer,
   executeAttachmentReader,
@@ -141,6 +141,82 @@ const executeAgentResearch = createDefaultOriginResearchExecutor(
   { noSearchFallbackType: 'stable' },
   researchCurrentInformation,
 );
+
+/**
+ * Source-suitability screen for the agent research artifact (external
+ * audit 2026-12-07, agent item 2): the shared pipeline's ranking is
+ * topical, not jurisdictional — a Japanese pension query returned a
+ * Wise explainer about FRANCE's pension system, which then sat in the
+ * deliverable as if it were evidence about the asked system. The
+ * screen is deliberately narrow and deterministic: when the query
+ * itself names no foreign country / overseas scope, a source whose
+ * TITLE explicitly names a foreign country or an overseas scope is
+ * out of scope for the question and is dropped. A query that names
+ * the foreign scope (フランスの年金を調べて, 海外の年金制度を比較して)
+ * disables the screen entirely. This is a scope filter, not a quality
+ * judgment: in-scope sources pass untouched, in their original order.
+ */
+const FOREIGN_SCOPE_PATTERN = /フランス|アメリカ|米国|イギリス|英国|ドイツ|イタリア|スペイン|ポルトガル|オランダ|スイス|スウェーデン|カナダ|オーストラリア|ニュージーランド|中国|韓国|ロシア|インド|ブラジル|ヨーロッパ|欧州|海外|外国|国外|\bfrance\b|\bfrench\b|\bgermany\b|\bgerman\b|\bcanada\b|\baustralia\b|\bkorea\b|\bchina\b|\bindia\b|\bbrazil\b|\bUSA\b|\bUK\b|\bEU\b/i;
+
+export function screenAgentResearchSources<T extends { title: string }>(query: string, sources: readonly T[]): T[] {
+  if (FOREIGN_SCOPE_PATTERN.test(query.normalize('NFKC'))) return [...sources];
+  return sources.filter((source) => !FOREIGN_SCOPE_PATTERN.test((source.title ?? '').normalize('NFKC')));
+}
+
+const RESEARCH_SYNTHESIS_INSTRUCTION = [
+  'あなたは調査結果を整理する担当です。与えられた出典だけを使い、依頼への回答となる要点整理を作成してください。',
+  '規則:(1)結論を先に書く。(2)出典に書かれていない事実を足さない。',
+  '(3)質問の対象範囲(国・制度・期間)に合わない出典は使わない。特殊なケースを扱う出典を一般論の根拠にしない。',
+  '(4)各要点の末尾に根拠の出典番号を[1]の形で付ける。',
+  '(5)出典だけでは分からない点は「出典からは確認できません」と明記する。',
+  '(6)最後に「出典」として、使った出典のタイトルとURLを列挙する。',
+  '形式:マークダウン。見出しと箇条書きで簡潔に、日本語で書く。',
+].join('\n');
+
+type ResearchSourceShape = { title: string; url: string; excerpt: string };
+
+function parseResearchSourcesArtifact(raw: string): ResearchSourceShape[] | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return undefined; }
+  const list = (parsed as { sources?: unknown } | null)?.sources;
+  if (!Array.isArray(list)) return undefined;
+  const sources: ResearchSourceShape[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const title = typeof (entry as { title?: unknown }).title === 'string' ? (entry as { title: string }).title.trim() : '';
+    const url = typeof (entry as { url?: unknown }).url === 'string' ? (entry as { url: string }).url.trim() : '';
+    const excerpt = typeof (entry as { excerpt?: unknown }).excerpt === 'string' ? (entry as { excerpt: string }).excerpt.trim() : '';
+    if (title && url) sources.push({ title: title.slice(0, 200), url: url.slice(0, 500), excerpt: excerpt.slice(0, 800) });
+    if (sources.length >= 8) break;
+  }
+  return sources;
+}
+
+/**
+ * The research-synthesis document body (external audit 2026-12-07,
+ * agent item 1): composes the deliverable from a research step's
+ * sources artifact through the same free/ZDR failover executor the
+ * analyzer uses. Returns undefined on any failure — an unparseable
+ * artifact, no usable sources, a provider failure, or unusable model
+ * output — and the caller fails the step closed: a template fallback
+ * would present invented prose as the research result, which is the
+ * exact failure this branch exists to remove.
+ */
+async function buildResearchSynthesisContent(params: ToolParams, context?: ToolExecutionContext): Promise<string | undefined> {
+  const raw = typeof params.content === 'string' ? params.content : '';
+  const sources = parseResearchSourcesArtifact(raw);
+  if (!sources || sources.length === 0) return undefined;
+  const goal = textParam(params, 'brief').trim() || textParam(params, 'title').trim();
+  if (!goal) return undefined;
+  const listing = sources.map((source, index) => `[${index + 1}] ${source.title}\nURL: ${source.url}\n抜粋: ${source.excerpt}`).join('\n\n');
+  const userText = `依頼: ${goal}\n\n出典:\n${listing}`.slice(0, MAX_TEXT);
+  const modelCall = context?.modelCall ?? createAgentModelExecutor(context?.env ?? process.env);
+  const result = await modelCall({ instruction: RESEARCH_SYNTHESIS_INSTRUCTION, userText, goal });
+  if (!result.ok) return undefined;
+  const text = result.text.trim().slice(0, MAX_TEXT);
+  if (!text || containsLikelySecret(text)) return undefined;
+  return text;
+}
 
 const CODE_SIGNAL_PATTERN = /[{}();=<>]|\b(function|def|class|return|import|from|const|let|var|SELECT|INSERT|if|for|while)\b/;
 
@@ -634,7 +710,7 @@ const registry: Record<ToolName, ToolDefinition> = {
     description: 'Generates a real document (markdown/docx/pdf/csv/xlsx/pptx) locally through the Artifact V12 generator with structural verification.',
     sideEffects: 'none',
     requiresApproval: true,
-    execute: async (params) => {
+    execute: async (params, context) => {
       const formatValue = textParam(params, 'format') || textParam(params, 'type');
       const format = (ARTIFACT_FORMATS.includes(formatValue as ArtifactType) ? formatValue : 'markdown') as ArtifactType;
       const hasInput = Boolean(
@@ -644,6 +720,37 @@ const registry: Record<ToolName, ToolDefinition> = {
         || stringListParam(params, 'outline').length > 0,
       );
       if (!hasInput) return { ok: false, tool: 'document_generator', message: 'AGENT_DOCUMENT_PARAMS_INVALID' };
+      // Research-synthesis documents (external audit 2026-12-07): the
+      // step's content input is a research step's sources artifact,
+      // and the body is composed from those sources by the shared
+      // model executor — never from the template fallback, which
+      // would present boilerplate as the research result. Any
+      // synthesis failure fails the step closed.
+      if (params.synthesisSource === 'research') {
+        const synthesized = await buildResearchSynthesisContent(params, context);
+        if (synthesized === undefined) {
+          return { ok: false, tool: 'document_generator', message: 'AGENT_DOCUMENT_SYNTHESIS_FAILED' };
+        }
+        const synthesisTitle = textParam(params, 'title').trim().slice(0, 120) || '調査結果の整理';
+        const synthesisGenerated = await generateArtifactV12Async({ type: format, title: synthesisTitle, content: synthesized });
+        if (!synthesisGenerated.verified) {
+          return { ok: false, tool: 'document_generator', message: 'AGENT_DOCUMENT_VERIFICATION_FAILED' };
+        }
+        const synthesisCarried = synthesisGenerated.type === 'markdown' ? synthesized : undefined;
+        const synthesisBytes = synthesisCarried !== undefined ? Buffer.from(synthesisCarried, 'utf8') : synthesisGenerated.bytes;
+        const synthesisArtifact = JSON.stringify({
+          kind: 'document',
+          format: synthesisGenerated.type,
+          filename: synthesisGenerated.filename,
+          mimeType: synthesisGenerated.mimeType,
+          bytes: synthesisBytes.length,
+          sha256: synthesisCarried !== undefined ? sha256(synthesisCarried) : synthesisGenerated.sha256,
+          verified: synthesisGenerated.verified,
+          verification: synthesisGenerated.verification,
+          ...(synthesisCarried !== undefined ? { content: synthesisCarried } : { contentBase64: synthesisGenerated.bytes.toString('base64') }),
+        });
+        return { ok: true, tool: 'document_generator', artifact: synthesisArtifact, message: `Document generated and verified locally (${synthesisGenerated.filename}, ${synthesisBytes.length} bytes).` };
+      }
       // Data-grounded documents (file-input foundation F2, design
       // §3.5.2): when a plan grounds this step in attachment data, the
       // template fallback in composeDocumentContent is disabled — a
@@ -730,9 +837,18 @@ const registry: Record<ToolName, ToolDefinition> = {
       if (!result.ok || result.sources.length < 1) {
         return { ok: false, tool: 'web_search_grounding', message: `Grounded research failed closed (${result.failure?.code ?? 'NO_RESULTS'}).` };
       }
+      // Source-suitability screen (audit 2026-12-07): out-of-scope
+      // sources never enter the artifact — and therefore never reach
+      // a synthesis step or the reader — instead of riding along as
+      // apparent evidence. If nothing in scope remains, the step
+      // fails closed like an empty result.
+      const screened = screenAgentResearchSources(query, result.sources);
+      if (screened.length < 1) {
+        return { ok: false, tool: 'web_search_grounding', message: 'Grounded research failed closed (NO_IN_SCOPE_SOURCES).' };
+      }
       const artifact = JSON.stringify({
         provider: result.searchProvider ?? null,
-        sources: result.sources.slice(0, 8).map(source => ({
+        sources: screened.slice(0, 8).map(source => ({
           title: source.title,
           url: source.url,
           excerpt: source.excerpt,
@@ -742,7 +858,7 @@ const registry: Record<ToolName, ToolDefinition> = {
           freshness: source.freshness,
         })),
       });
-      return { ok: true, tool: 'web_search_grounding', artifact, message: `Grounded research completed with ${result.sources.length} source(s).` };
+      return { ok: true, tool: 'web_search_grounding', artifact, message: `Grounded research completed with ${screened.length} source(s).` };
     },
   },
   image_prompt_compiler: { name: 'image_prompt_compiler', capability: 'read_repository', description: 'Compiles an image brief into a provider-neutral prompt locally.', sideEffects: 'none', requiresApproval: true, execute: async (params) => { const input = textParam(params, 'prompt'); return { ok: true, tool: 'image_prompt_compiler', artifact: input ? `Subject: ${input}\n\nCapture: natural light, coherent composition, physically plausible materials.\nQuality: fine detail, clean edges, accurate anatomy.` : 'No image brief supplied.', message: 'Image prompt compiled locally.' }; } },

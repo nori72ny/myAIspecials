@@ -4,7 +4,8 @@ import AgentTaskBoard from './AgentTaskBoard';
 import { getSessionCredential } from '../security/sessionCredentials';
 import AgentLivePanel, { AgentResearchSourceCards, parseAgentResearchArtifact } from './AgentLivePanel';
 import FormattedMarkdown from './FormattedMarkdown';
-import { loadCheckpointsFromIndexedDB, saveCheckpointToIndexedDB } from '../agent/indexedDbCheckpointStore';
+import { saveCheckpointToIndexedDB } from '../agent/indexedDbCheckpointStore';
+import { invalidateSharedCheckpoints, loadSharedCheckpoints } from '../agent/agentBoardLocalEntries';
 import {
   buildStoredAgentPlan,
   clearAgentPlanFromIndexedDB,
@@ -406,7 +407,7 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
 
   useEffect(() => {
     let mounted = true;
-    void loadCheckpointsFromIndexedDB()
+    void loadSharedCheckpoints()
       .then((restored) => { if (mounted) setCheckpoints(restored); })
       .catch(() => { if (mounted) setLog((current) => [...current, '端末内の実行履歴を読み込めませんでした。']); })
       .finally(() => { if (mounted) setRestoring(false); });
@@ -466,7 +467,15 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
 
   const persistCheckpoint = useCallback(async (checkpoint: CheckpointState) => {
     setCheckpoints((current) => [...current.filter((item) => item.checkpointId !== checkpoint.checkpointId), checkpoint].sort((a, b) => a.createdAt - b.createdAt));
-    try { await saveCheckpointToIndexedDB(checkpoint); }
+    try {
+      await saveCheckpointToIndexedDB(checkpoint);
+      // The task board below merges the on-device saves into
+      // 「これまでの作業」 (audit 2026-12-07); announce the save so a
+      // completion appears there immediately, matching what the log
+      // line above the board tells the user.
+      invalidateSharedCheckpoints();
+      window.dispatchEvent(new Event('origin-agent-checkpoint-saved'));
+    }
     catch { setLog((current) => [...current, '結果はこの画面では利用できますが、端末への保存を確認できませんでした。']); }
   }, []);
 

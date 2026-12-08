@@ -70,6 +70,12 @@ describe('agentRunQuotaGate cost classes and charges', () => {
     expect(agentRunStepQuotaCharge('attachment_reconciler')).toEqual({ provider: 'origin-llm', counter: 'calls', units: 1 });
   });
 
+  it('charges a research-synthesis document step one journal-only model call, and plain document steps none (audit 2026-12-07)', () => {
+    expect(agentRunStepQuotaCharge('document_generator', { synthesisSource: 'research' })).toEqual({ provider: 'origin-llm', counter: 'calls', units: 1 });
+    expect(agentRunStepQuotaCharge('document_generator', {})).toBeNull();
+    expect(agentRunStepQuotaCharge('document_generator')).toBeNull();
+  });
+
   it('charges the analyzer one journal-only model call per chunk (F2)', () => {
     expect(agentRunStepQuotaCharge('attachment_analyzer', { chunkCount: 3 })).toEqual({ provider: 'origin-llm', counter: 'calls', units: 2 });
     expect(agentRunStepQuotaCharge('attachment_analyzer', { chunkCount: 99 })).toEqual({ provider: 'origin-llm', counter: 'calls', units: 2 });

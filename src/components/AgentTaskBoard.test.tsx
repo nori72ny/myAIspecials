@@ -5,6 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentTaskBoard from './AgentTaskBoard';
 import { setSessionCredential } from '../security/sessionCredentials';
 
+const { loadCheckpointsFromIndexedDB } = vi.hoisted(() => ({
+  loadCheckpointsFromIndexedDB: vi.fn(async () => [] as unknown[]),
+}));
+
+vi.mock('../agent/indexedDbCheckpointStore', () => ({
+  loadCheckpointsFromIndexedDB,
+}));
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: { 'Content-Type': 'application/json' },
@@ -485,5 +493,29 @@ describe('AgentTaskBoard', () => {
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText(/認証できませんでした。入力したキーを確認してください/)).toBeTruthy();
+  });
+
+  it('lists a result saved on this device even with no server auth (audit 2026-12-07)', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('must not be called'); });
+    vi.stubGlobal('fetch', fetchMock);
+    loadCheckpointsFromIndexedDB.mockResolvedValue([{
+      checkpointId: 'run-local-1-runs-v1',
+      taskId: 'run-local-1',
+      executionId: 'agent-run',
+      version: 1,
+      status: 'completed',
+      artifact: JSON.stringify({ kind: 'document', format: 'markdown', content: '## 結論\n受給開始は原則65歳です。' }),
+      createdAt: Date.now(),
+      title: '年金制度について調べて、要点を整理してください',
+    }]);
+
+    render(<AgentTaskBoard />);
+
+    expect(await screen.findByText('年金制度について調べて、要点を整理してください')).toBeTruthy();
+    expect(screen.getByText(/この端末に保存した結果/)).toBeTruthy();
+    expect(screen.queryByText('表示できる作業はありません。')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /年金制度について調べて/ }));
+    expect(await screen.findByText(/受給開始は原則65歳です/)).toBeTruthy();
   });
 });

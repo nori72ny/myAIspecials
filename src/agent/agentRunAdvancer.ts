@@ -186,7 +186,10 @@ export function resolveStepParams(
     || (step.toolName === 'document_generator' && Array.isArray(step.params.jsonTopLevelKeys))
     // Multi-file role steps (対策6) assemble from the analyzer
     // bundle exactly like the structured-JSON step does.
-    || (step.toolName === 'document_generator' && typeof step.params.outputRole === 'string');
+    || (step.toolName === 'document_generator' && typeof step.params.outputRole === 'string')
+    // Research-synthesis document steps consume the research step's
+    // raw sources JSON (external audit 2026-12-07).
+    || (step.toolName === 'document_generator' && step.params.synthesisSource === 'research');
   const fromStep = step.params.contentFromStep;
   if (typeof fromStep === 'number' && Number.isInteger(fromStep) && fromStep >= 0) {
     const content = raw ? lookup.rawByStep?.get(fromStep) : lookup.byStep?.get(fromStep);
@@ -257,7 +260,8 @@ function stepConsumesRawArtifact(step: { toolName?: ToolName; params: ToolParams
   return step.toolName === 'attachment_analyzer'
     || step.toolName === 'attachment_reconciler'
     || (step.toolName === 'document_generator' && Array.isArray(step.params.jsonTopLevelKeys))
-    || (step.toolName === 'document_generator' && typeof step.params.outputRole === 'string');
+    || (step.toolName === 'document_generator' && typeof step.params.outputRole === 'string')
+    || (step.toolName === 'document_generator' && step.params.synthesisSource === 'research');
 }
 
 /**

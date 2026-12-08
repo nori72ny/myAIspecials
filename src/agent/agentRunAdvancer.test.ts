@@ -1004,6 +1004,22 @@ describe('resolveStepParams raw bundle resolution (artifact format)', () => {
       params: { outputRole: 'rows-csv', outputFilename: 'classified_events.csv', content: bundle },
     });
   });
+
+  it('gives a research-synthesis document step the raw sources artifact (audit 2026-12-07)', () => {
+    const sourcesArtifact = JSON.stringify({ provider: 'Tavily', sources: [{ title: 't', url: 'https://example.com', excerpt: 'e' }] });
+    const synthesisLookup = {
+      previousText: undefined,
+      byStep: new Map<number, string>(),
+      rawByStep: new Map([[0, sourcesArtifact]]),
+    };
+    const resolved = resolveStepParams(
+      { toolName: 'document_generator', params: { format: 'markdown', synthesisSource: 'research', contentFromStep: 0 } },
+      synthesisLookup,
+    );
+    expect(resolved).toEqual({
+      params: { format: 'markdown', synthesisSource: 'research', content: sourcesArtifact },
+    });
+  });
 });
 
 describe('advanceAgentRun rate-limit hold (design CAPACITY_RATE_LIMIT_QUANTIFICATION_2026-11-22 §2-B)', () => {
