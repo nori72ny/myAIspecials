@@ -11,6 +11,7 @@ import {
 import { planAgentToolsV3 } from './agentToolPlannerV3.js';
 import {
   advanceAgentRun,
+  textualArtifactOf,
   type AgentRunArtifactVerifier,
   type AgentRunToolRunner,
 } from './agentRunAdvancer.js';
@@ -18,7 +19,8 @@ import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import type { AgentModelExecutor } from './agentModelCall.js';
 import type { AgentRunWriteLockStore } from './agentRunWriteLock.js';
 import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
-import type { ToolExecutionContext } from './toolRegistry.js';
+import type { ToolExecutionContext, ToolName } from './toolRegistry.js';
+import { containsLikelySecret } from './safeFilePolicy.js';
 import {
   INTEROP_RUN_OWNER_BINDING,
   interopConfigured,
@@ -46,7 +48,10 @@ import { createOriginChatRateLimiter } from '../server/originSecurity.js';
  * advance endpoint — the only previous driver — is unreachable for
  * interop runs, so without the advance-on-read the run sat queued
  * forever. State and result are read back in the existing run view
- * shape.
+ * shape; a completed run additionally carries `result`, its final
+ * answer rendered as readable text from its persisted final-step
+ * artifact (interop result read, 2026-12-07), so SOLA can display
+ * it without a second fetch.
  *
  * Receiver-side defenses (§7.3):
  * - owner binding is mandatory: every run is created and read under
@@ -115,11 +120,18 @@ export function interopRunIdForRequest(requestId: string): string {
 }
 
 /**
+/**
  * The public run view, field-for-field the same shape as
  * publicAgentRunView in agentOrchestratorV3.ts (the existing runs
- * retrieval shape the design §6.0 requires interop reads to use).
+ * retrieval shape the design §6.0 requires interop reads to use),
+ * plus `result` — the completed run's final answer text (interop
+ * result read, 2026-12-07). SOLA reads `run.result` first when it
+ * renders a terminal run, so the field carries readable text, never
+ * a raw artifact JSON string. It is present only for completed runs
+ * whose final artifact rendered to text; queued, running, held and
+ * failed runs carry no `result` key at all.
  */
-function interopRunView(record: AgentRunRecord) {
+function interopRunView(record: AgentRunRecord, result?: string) {
   return {
     runId: record.runId,
     status: record.status,
@@ -135,7 +147,98 @@ function interopRunView(record: AgentRunRecord) {
     createdAt: new Date(record.createdAt).toISOString(),
     updatedAt: new Date(record.updatedAt).toISOString(),
     expiresAt: new Date(record.expiresAt).toISOString(),
+    ...(result !== undefined ? { result } : {}),
   };
+}
+
+/** Upper bound on the rendered result text in a run read response. */
+const MAX_INTEROP_RESULT_CHARS = 8000;
+
+/**
+ * Renders a completed run's final step artifact as the readable
+ * answer text SOLA displays (interop result read, 2026-12-07).
+ * The artifact itself is never returned raw: a search artifact is
+ * a sources JSON envelope, a document artifact a content JSON
+ * envelope — neither is a final answer a person can read. Only the
+ * tools with a defined textual form render; anything else (a
+ * repository listing, a verification JSON, a file path) yields
+ * undefined so the read carries no `result` rather than a
+ * misleading one. Lines that trip the likely-secret screen are
+ * dropped, the same screen the live detail applies to sources.
+ */
+export function interopResultText(toolName: ToolName, artifact: string): string | undefined {
+  if (toolName === 'web_search_grounding') return renderSearchResultText(artifact);
+  let text: string | undefined;
+  if (toolName === 'code_interpreter' || toolName === 'image_prompt_compiler') {
+    text = artifact;
+  } else {
+    text = textualArtifactOf(toolName, artifact);
+  }
+  if (text === undefined) return undefined;
+  const trimmed = text.trim();
+  if (!trimmed || containsLikelySecret(trimmed)) return undefined;
+  return trimmed.slice(0, MAX_INTEROP_RESULT_CHARS);
+}
+
+function renderSearchResultText(artifact: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(artifact);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+  const rawSources = (parsed as { sources?: unknown }).sources;
+  if (!Array.isArray(rawSources)) return undefined;
+  const blocks: string[] = [];
+  for (const raw of rawSources) {
+    if (blocks.length >= 8) break;
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const candidate = raw as { title?: unknown; url?: unknown; excerpt?: unknown };
+    if (typeof candidate.title !== 'string' || typeof candidate.url !== 'string') continue;
+    const title = candidate.title.trim();
+    const url = candidate.url.trim();
+    if (!title || !url || containsLikelySecret(title) || containsLikelySecret(url)) continue;
+    const lines = [`【${title}】`];
+    if (typeof candidate.excerpt === 'string') {
+      const excerpt = candidate.excerpt.trim();
+      if (excerpt && !containsLikelySecret(excerpt)) lines.push(excerpt);
+    }
+    lines.push(url);
+    blocks.push(lines.join('\n'));
+  }
+  if (blocks.length === 0) return undefined;
+  return blocks.join('\n\n').slice(0, MAX_INTEROP_RESULT_CHARS);
+}
+
+/**
+ * Reads a completed run's final answer from its persisted final-step
+ * artifact (interop result read, 2026-12-07). The step-artifact row
+ * is the only durable home for the final output — the completing
+ * advance's hand-off is delivery-only — so a run completed in an
+ * earlier advance, or before this fix was deployed, has no row and
+ * yields undefined. Fail-soft throughout: a store read failure or a
+ * row that does not match the completed final step (attempt or
+ * index) means no `result`, never a broken read.
+ */
+async function readInteropResult(runStore: AgentRunStore, record: AgentRunRecord): Promise<string | undefined> {
+  const finalIndex = record.plan.length - 1;
+  if (finalIndex < 0) return undefined;
+  const finalState = record.stepsState[finalIndex];
+  if (!finalState || finalState.status !== 'completed') return undefined;
+  let rows: Awaited<ReturnType<AgentRunStore['listStepArtifacts']>>;
+  try {
+    rows = await runStore.listStepArtifacts(record.runId);
+  } catch {
+    return undefined;
+  }
+  const row = rows
+    .filter((candidate) => candidate.stepIndex === finalIndex && candidate.attempt === finalState.attempts)
+    .sort((a, b) => b.attempt - a.attempt)[0];
+  if (!row) return undefined;
+  const step = record.plan[finalIndex];
+  if (!step) return undefined;
+  return interopResultText(step.toolName, row.artifact);
 }
 
 type InteropRequestBody = {
@@ -469,6 +572,14 @@ export function createAgentInteropV1Router(
               toolContext,
               writeLockStore: deps?.writeLockStore,
               attachmentStore: deps?.attachmentStore,
+              // Interop result read (2026-12-07): persist step
+              // artifacts and the final step's artifact for interop
+              // runs, so a completed run's final answer stays
+              // readable in the store after the completing advance's
+              // one-time hand-off is gone. Scoped to interop runs
+              // only — the v3 flow keeps its env-gated default.
+              stepArtifactsEnabled: true,
+              persistFinalStepArtifact: true,
               ...(deps?.runTool ? { runTool: deps.runTool } : {}),
               ...(deps?.verifyArtifact ? { verifyArtifact: deps.verifyArtifact } : {}),
               ...(deps?.verifyCompletion ? { verifyCompletion: deps.verifyCompletion } : {}),
@@ -484,8 +595,15 @@ export function createAgentInteropV1Router(
           // poll retries the advance from the persisted state.
         }
       }
+      // Interop result read (2026-12-07): a completed run carries
+      // its final answer text so SOLA can display it. The read stays
+      // readable when the result cannot be found — the run simply
+      // carries no `result` key.
+      const result = viewRecord.status === 'completed'
+        ? await readInteropResult(runStore, viewRecord)
+        : undefined;
       audit({ event: 'run-read', capability: 'agent.run', outcome: 'ok', runId, at: now() });
-      return res.json({ ok: true, formatVersion: 1, run: interopRunView(viewRecord) });
+      return res.json({ ok: true, formatVersion: 1, run: interopRunView(viewRecord, result) });
     } catch {
       return reject(res, 500, 'INTEROP_RUN_STORE_FAILURE', { runId });
     }

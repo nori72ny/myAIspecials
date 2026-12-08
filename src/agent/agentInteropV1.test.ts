@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { createAgentInteropV1Router, interopRunIdForRequest, type InteropAuditEvent } from './agentInteropV1.js';
+import { createAgentInteropV1Router, interopResultText, interopRunIdForRequest, type InteropAuditEvent } from './agentInteropV1.js';
 import {
   INTEROP_RUN_OWNER_BINDING,
   INTEROP_TOKEN_TTL_MS,
@@ -480,5 +480,100 @@ describe('GET /api/interop/v1/runs/:runId advances the run (run-progress fix, 20
     expect(read.status).toBe(200);
     expect(read.body.run).toEqual(created.body.run);
     expect(read.body.run.status).toBe('queued');
+  });
+});
+
+describe('GET /api/interop/v1/runs/:runId carries the final answer (interop result read, 2026-12-07)', () => {
+  // SOLA's cut: the run read carried no result body at all — the
+  // step's real output lives only in the artifact route, and the
+  // completing advance's hand-off is delivery-only. A completed run
+  // must now carry its final answer as readable `run.result`.
+  const reproGoal = '日本の首都を調べてください';
+  // The real web_search_grounding artifact shape: a sources JSON
+  // envelope, not prose — so the read must render it, never return
+  // the JSON string itself.
+  const searchArtifact = JSON.stringify({
+    provider: 'wikipedia',
+    sources: [{
+      title: '東京',
+      url: 'https://ja.wikipedia.org/wiki/東京',
+      excerpt: '東京は、日本の首都であり、最大の都市である。',
+      domain: 'ja.wikipedia.org',
+      evidenceLevel: 'high',
+      sourceAuthority: 'official',
+      freshness: 'stable',
+    }],
+  });
+  const searchTool = async (name: string) => {
+    if (name !== 'web_search_grounding') throw new Error(`unexpected tool ${name}`);
+    return { ok: true, tool: name, artifact: searchArtifact, message: 'Grounded research completed with 1 source(s).' };
+  };
+
+  it('includes the final answer text for a completed search run', async () => {
+    const { app } = appFor({ advance: { runTool: searchTool } });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    expect(created.status).toBe(201);
+    const read = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(read.status).toBe(200);
+    expect(read.body.run.status).toBe('completed');
+    expect(typeof read.body.run.result).toBe('string');
+    expect(read.body.run.result).toContain('東京は、日本の首都であり、最大の都市である。');
+    expect(read.body.run.result).toContain('https://ja.wikipedia.org/wiki/東京');
+    // Readable text, never the raw artifact JSON.
+    expect(read.body.run.result).not.toContain('"sources"');
+  });
+
+  it('returns the same result on a later read (persisted, not completing-poll-only)', async () => {
+    const { app } = appFor({ advance: { runTool: searchTool } });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    const first = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(first.body.run.status).toBe('completed');
+    expect(typeof first.body.run.result).toBe('string');
+    const second = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(second.status).toBe(200);
+    expect(second.body.run.status).toBe('completed');
+    expect(second.body.run.result).toBe(first.body.run.result);
+  });
+
+  it('omits result while the run is not completed, and for a failed run', async () => {
+    const { app } = appFor();
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    const queued = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(queued.body.run.status).toBe('queued');
+    expect('result' in queued.body.run).toBe(false);
+
+    const { app: failingApp } = appFor({
+      advance: { runTool: async () => { throw new Error('provider down'); } },
+    });
+    const failedCreated = await request(failingApp)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    const failed = await request(failingApp).get(`/api/interop/v1/runs/${failedCreated.body.runId}`).set('Authorization', auth);
+    expect(failed.body.run.status).toBe('failed');
+    expect('result' in failed.body.run).toBe(false);
+  });
+
+  it('renders document and file artifacts as text, and skips unrenderable ones', () => {
+    expect(interopResultText('document_generator', JSON.stringify({ content: '営業日報のひな形です。' })))
+      .toBe('営業日報のひな形です。');
+    expect(interopResultText('file_reader', 'package.json の中身です。')).toBe('package.json の中身です。');
+    expect(interopResultText('code_interpreter', 'print("hello")')).toBe('print("hello")');
+    expect(interopResultText('repository_explorer', JSON.stringify([{ path: 'src/index.ts' }]))).toBeUndefined();
+    expect(interopResultText('verification_runner', JSON.stringify({ ok: true }))).toBeUndefined();
+    expect(interopResultText('web_search_grounding', JSON.stringify({ provider: 'wikipedia', sources: [] }))).toBeUndefined();
+    expect(interopResultText('web_search_grounding', 'not json')).toBeUndefined();
   });
 });
