@@ -53,6 +53,26 @@ export interface OriginComparisonRegistryCompany {
   tier: number;
 }
 
+/**
+ * A company the genre knows about but does NOT compare (register
+ * §100, fourth design 2026-12-08): its service name collides
+ * with a compared company's, so its name forms must be recognised
+ * as another company's — never as the compared company's alias,
+ * and never as an unknown string. It contributes no row and no
+ * dedicated source; it only fixes attribution (a header or a
+ * provider phrase naming it marks another company's territory).
+ */
+export interface OriginComparisonKnownExternalCompany {
+  /** Stable identity. */
+  companyId: string;
+  /** Canonical (formal) company name. */
+  name: string;
+  /** Service / brand names and spelling variants of the name. */
+  aliases: readonly string[];
+  /** Official domains (host, no scheme). */
+  officialDomains: readonly string[];
+}
+
 export interface OriginComparisonRegistryGenre {
   /** Canonical genre label, as extractComparisonGenre returns it. */
   genre: string;
@@ -61,6 +81,8 @@ export interface OriginComparisonRegistryGenre {
   genreTerms: readonly string[];
   /** Companies in tier order. */
   companies: readonly OriginComparisonRegistryCompany[];
+  /** Known companies outside the comparison set (see above). */
+  knownExternalCompanies?: readonly OriginComparisonKnownExternalCompany[];
 }
 
 export const ORIGIN_COMPARISON_REGISTRY: readonly OriginComparisonRegistryGenre[] = [
@@ -78,14 +100,17 @@ export const ORIGIN_COMPARISON_REGISTRY: readonly OriginComparisonRegistryGenre[
       {
         companyId: "relo-club",
         name: "リロクラブ",
-        aliases: ["ライフサポート倶楽部", "福利厚生倶楽部"],
-        // ライフサポート倶楽部 is also the service name of
-        // リソルライフサポート (a different company, outside
-        // this registry) — production re-measurement round 3
-        // (2026-12-07, Q2): a relotimes comparison article
-        // printed Risol's fees under this shared name and they
-        // were bound to Relo Club.
-        contestedAliases: ["ライフサポート倶楽部"],
+        // Fourth design (2026-12-08, Claude): ライフサポート倶楽部
+        // is NOT Relo Club's service — it is リソルライフサポート's
+        // (verified against the BIZee and bizresearch originals,
+        // 2026-12-08: the 350円 figure sits in ライフサポート倶楽部's
+        // row, under リソルライフサポート株式会社, while Relo Club's
+        // own row states "1名あたり月額「数百円〜」"). The name was
+        // removed from Relo Club's aliases entirely (not kept as a
+        // contested alias): Relo Club's own service name is
+        // 福利厚生倶楽部. The 350円 in Relo Club's production row
+        // was a misattribution of Resol's fee, not a correct fee.
+        aliases: ["福利厚生倶楽部"],
         officialDomains: ["reloclub.jp"],
         tier: 2,
       },
@@ -102,6 +127,17 @@ export const ORIGIN_COMPARISON_REGISTRY: readonly OriginComparisonRegistryGenre[
         aliases: ["えらべる倶楽部"],
         officialDomains: ["jtb-benefit.co.jp"],
         tier: 4,
+      },
+    ],
+    knownExternalCompanies: [
+      {
+        companyId: "resol-life-support",
+        name: "リソルライフサポート",
+        // リソルライフサポート株式会社's service. Never a Relo
+        // Club alias (fourth design 2026-12-08): a header or a
+        // provider phrase naming it marks Resol's territory.
+        aliases: ["ライフサポート倶楽部", "リソルライフサポート株式会社"],
+        officialDomains: ["resol.jp"],
       },
     ],
   },
@@ -176,6 +212,83 @@ export function comparisonRegistryCompanyByName(
     if (comparisonCompanyKeys(company).includes(key)) return company;
   }
   return null;
+}
+
+/** Known-but-out-of-scope companies for a genre (empty when none). */
+export function comparisonKnownExternalCompanies(
+  genre: string,
+): readonly OriginComparisonKnownExternalCompany[] {
+  return comparisonRegistryForGenre(genre)?.knownExternalCompanies ?? [];
+}
+
+/**
+ * Why a source was attributed to an entity (register §100, fourth
+ * design 2026-12-08, Claude Q1): the classification side records
+ * the provenance, the binding side judges by it — "由来は認定側で
+ * 作り、判断は束縛側でする".
+ *
+ * - official_domain: the source sits on the entity's official
+ *   domain (and names the entity by a non-contested form);
+ * - canonical_name: the source names the entity by its formal
+ *   name;
+ * - plain_alias: the source names the entity by a non-contested
+ *   alias only;
+ * - contested_only: the source names the entity ONLY through a
+ *   contested alias — the dedication is self-referential (the
+ *   BIZee article titled ライフサポート倶楽部 became Relo Club's
+ *   dedicated source through the contested name alone). A
+ *   contested_only source is never the entity's own voice: the
+ *   binding side gives it no official / dedicated blanket.
+ */
+export type OriginComparisonClassificationOrigin =
+  | "official_domain"
+  | "canonical_name"
+  | "plain_alias"
+  | "contested_only";
+
+function classificationSourceHost(url: string | undefined): string {
+  try {
+    return new URL(url ?? "").hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The classification origin of a source for an entity, or null
+ * when the source does not name the entity at all. Computed from
+ * the source's title + excerpt and the entity's name forms, so
+ * the grounding (which classifies raw search results) and the
+ * table (which binds adopted sources) derive the same judgment
+ * from the same text; the grounding's recorded value wins when
+ * it is carried through.
+ */
+export function comparisonClassificationOrigin(
+  entity: {
+    name: string;
+    aliases?: readonly string[];
+    contestedAliases?: readonly string[];
+    officialDomains?: readonly string[];
+  },
+  source: { title?: string; url?: string; excerpt?: string },
+): OriginComparisonClassificationOrigin | null {
+  const text = `${source.title ?? ""}\n${source.excerpt ?? ""}`.normalize("NFKC");
+  const compact = text.replace(/[・\s　]/g, "");
+  const names = (forms: readonly string[]): boolean =>
+    forms.some((form) => text.includes(form) || (form.length > 0 && compact.includes(comparisonEntityKey(form))));
+  const contested = new Set((entity.contestedAliases ?? []).map((form) => comparisonEntityKey(form)));
+  const formalForms = [entity.name, ...(entity.aliases ?? [])]
+    .filter((form) => !contested.has(comparisonEntityKey(form)));
+  const contestedForms = (entity.contestedAliases ?? []).filter((form) => form.length > 0);
+  const namesFormal = names(formalForms);
+  const namesContested = names(contestedForms);
+  if (!namesFormal && !namesContested) return null;
+  if (!namesFormal && namesContested) return "contested_only";
+  const host = classificationSourceHost(source.url);
+  const officialDomains = (entity.officialDomains ?? []).map((domain) => domain.replace(/^www\./, ""));
+  if (officialDomains.some((domain) => host === domain || host.endsWith(`.${domain}`))) return "official_domain";
+  if (text.includes(entity.name) || compact.includes(comparisonEntityKey(entity.name))) return "canonical_name";
+  return "plain_alias";
 }
 
 /** Genre terms for the table's genre-fit check. */

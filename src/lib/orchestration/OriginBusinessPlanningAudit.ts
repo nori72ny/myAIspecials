@@ -86,6 +86,17 @@ import {
 // answer; it exists to size the defect class in the shadow log before
 // any enforcement decision (which needs the owner's separate approval,
 // like every enforcement step of this gate).
+//
+// §109 checks (2026-12-08, §107 round 5 — weekday/date, day-type,
+// leg-time sums, speed consistency, prose totals, role assignment):
+// the same shadow-only construction. Their codes belong to no
+// registered item, so resolveOriginBusinessPlanningAuditViolationMode
+// returns shadow for them under every env; the prose-total branch
+// reuses TOTAL_SUM_MISMATCH, which already belongs to
+// formula-figures (shadow in production). No new env switch is
+// added with them, and enforceability is a separate approval per
+// code (Claude advice Q4: split by code, notes only first, and
+// never auto-rewrite a total — either side of a sum may be wrong).
 
 export type OriginBusinessPlanningAuditViolationCode =
   | "FORMULA_RESULT_MISMATCH"
@@ -105,7 +116,12 @@ export type OriginBusinessPlanningAuditViolationCode =
   | "PREMISE_FORMULA_MISMATCH"
   | "PREMISE_INPUT_FACT_MISMATCH"
   | "PREMISE_ESTIMATE_GOAL_MISMATCH"
-  | "MONOTONICITY_MISMATCH";
+  | "MONOTONICITY_MISMATCH"
+  | "DATE_WEEKDAY_MISMATCH"
+  | "DAY_CONSTRAINT_VIOLATION"
+  | "LEG_TIME_SUM_MISMATCH"
+  | "SPEED_INCONSISTENCY"
+  | "UNSPECIFIED_ROLE_ASSIGNMENT";
 
 export interface OriginBusinessPlanningAuditViolation {
   code: OriginBusinessPlanningAuditViolationCode;
@@ -126,14 +142,42 @@ export interface OriginBusinessPlanningAuditChecks {
   premiseInputFacts: number;
   premiseEstimateGoals: number;
   monotonicityPairs: number;
+  dateWeekdays: number;
+  dayConstraints: number;
+  legTimeSums: number;
+  speedChecks: number;
+  roleAssignments: number;
   partsPresent: number;
   partsRequired: number;
+}
+
+/**
+ * A prose-total statement the totals check declined to judge
+ * (§109 Q3/C4): the statement was seen, but one of the shape
+ * conditions failed, so the count of judged totals stays 0 for
+ * it and the reason is recorded here instead — "0 checks" and
+ * "0 violations" are different outcomes and the log must be
+ * able to tell them apart. Details carry fixed reason codes
+ * and numbers only, never answer text.
+ */
+export type ProseTotalSkipReason =
+  | "too-few-items"
+  | "range-amount"
+  | "alternative-items"
+  | "budget-or-limit-line"
+  | "subtotal-present"
+  | "per-person-mix";
+
+export interface ProseTotalSkip {
+  reason: ProseTotalSkipReason;
+  statedTotal: number;
 }
 
 export interface OriginBusinessPlanningAuditResult {
   kind: OriginBusinessPlanningKind;
   violations: readonly OriginBusinessPlanningAuditViolation[];
   checks: OriginBusinessPlanningAuditChecks;
+  proseTotalSkips: readonly ProseTotalSkip[];
 }
 
 // ---------------------------------------------------------------------------
@@ -442,10 +486,14 @@ function checkTotals(
   lines: readonly string[],
   text: string,
   violations: OriginBusinessPlanningAuditViolation[],
+  skips: ProseTotalSkip[],
 ): number {
   let checked = 0;
   const tables = parseTables(lines);
   const tablesWithOwnTotal = new Set<TableBlock>();
+  // Lines whose 合計 statement branch (b) already judged, so the
+  // prose branch below never counts the same statement twice.
+  const judgedStatementLines = new Set<number>();
   // (a) A 合計 row inside the table.
   for (const table of tables) {
     for (let r = 0; r < table.rows.length; r += 1) {
@@ -489,6 +537,7 @@ function checkTotals(
       const { sum, items } = sumTableColumn(table, c, dimension, -1);
       if (items < 2) continue;
       checked += 1;
+      judgedStatementLines.add(statementLine);
       if (!numbersAgree(sum, stated)) {
         violations.push({
           code: "TOTAL_SUM_MISMATCH",
@@ -496,6 +545,90 @@ function checkTotals(
         });
       }
       break;
+    }
+  }
+  // (c) A prose / bullet "合計 X円" statement (no colon) whose
+  // itemisation is the consecutive block in the same heading
+  // section (§109 Q3, 2026-12-08: the patrol's "合計 9,580円"
+  // over a prose itemisation was invisible to (a) and (b), so
+  // the totals count stayed 0 and no violation was ever raised).
+  // All of these must hold, or the statement is not judged and
+  // the reason is recorded in `skips` instead:
+  //  ① an amount follows 合計 directly （は・コロン・「約」 optional);
+  //  ② the same section's consecutive block holds 2+ item lines;
+  //  ③ no subtotal double-count, no "または" alternative, no
+  //     budget / limit line mixed in;
+  //  ④ per-person amounts and totals never mix (when a line
+  //     states its amount as a formula, the formula's result is
+  //     the item's amount);
+  //  ⑤ a range amount is never summed — the statement is not judged.
+  const proseTotalRe = /合計\s*[：:は]?\s*(?:1人あたり|1名あたり|一人あたり)?\s*約?\s*(\d[\d,]*\.?\d*)\s*(億円|万円|千円|円|億|万|件|社|人|校|名|店舗|回)/g;
+  const judgedProseLines = new Set<number>();
+  for (let statementLine = 0; statementLine < lines.length; statementLine += 1) {
+    const line = lines[statementLine];
+    if (/^\s*\|/.test(line)) continue;
+    proseTotalRe.lastIndex = 0;
+    const proseMatch = proseTotalRe.exec(line);
+    if (!proseMatch) continue;
+    if (judgedStatementLines.has(statementLine) || judgedProseLines.has(statementLine)) continue;
+    judgedProseLines.add(statementLine);
+    const raw = Number(proseMatch[1].replace(/,/g, ""));
+    const unit = proseMatch[2];
+    const stated = unit in YEN_UNIT_VALUES ? raw * YEN_UNIT_VALUES[unit] : raw;
+    const dimension: Dimension = unit in YEN_UNIT_VALUES ? "yen" : "count";
+    // The item block: consecutive lines above the statement in the
+    // same heading section. A heading, a table row, another 合計
+    // line, or a blank line ends the block.
+    const itemLines: string[] = [];
+    for (let index = statementLine - 1; index >= 0; index -= 1) {
+      const itemLine = lines[index];
+      if (/^\s*#/.test(itemLine) || /^\s*\|/.test(itemLine) || itemLine.includes("合計") || itemLine.trim() === "") break;
+      itemLines.unshift(itemLine);
+    }
+    const perPersonRe = /(?:1人あたり|1名あたり|一人あたり)/;
+    let itemCount = 0;
+    let perPersonItems = 0;
+    let sum = 0;
+    let skipReason: ProseTotalSkipReason | null = null;
+    for (const itemLine of itemLines) {
+      if (itemLine.includes("小計")) { skipReason = "subtotal-present"; break; }
+      if (/または|もしくは/.test(itemLine)) { skipReason = "alternative-items"; break; }
+      if (/予算|上限/.test(itemLine)) { skipReason = "budget-or-limit-line"; break; }
+      if (/〜|～/.test(itemLine) || /[\d,]+\s*(?:円|万円|千円)\s*(?:から|以上|以下)/.test(itemLine)) {
+        skipReason = "range-amount";
+        break;
+      }
+      // A formula line contributes its stated result, not its
+      // first operand ("500円×3人=1,500円" is a 1,500円 item).
+      const formulaResult = itemLine.match(/[＝=]\s*約?\s*(\d[\d,]*\.?\d*)\s*(億円|万円|千円|円|億|万)?/);
+      if (formulaResult) {
+        const value = Number(formulaResult[1].replace(/,/g, ""));
+        const formulaUnit = formulaResult[2];
+        sum += formulaUnit && formulaUnit in YEN_UNIT_VALUES ? value * YEN_UNIT_VALUES[formulaUnit] : value;
+        itemCount += 1;
+        if (perPersonRe.test(itemLine)) perPersonItems += 1;
+        continue;
+      }
+      const tokens = tokenizeLine(itemLine.replace(/\*/g, "")).filter((token) => token.dimension === dimension);
+      if (tokens.length === 0) continue;
+      sum += tokens[0].value;
+      itemCount += 1;
+      if (perPersonRe.test(itemLine)) perPersonItems += 1;
+    }
+    if (skipReason === null && perPersonItems > 0 && (!perPersonRe.test(line) || perPersonItems < itemCount)) {
+      skipReason = "per-person-mix";
+    }
+    if (skipReason === null && itemCount < 2) skipReason = "too-few-items";
+    if (skipReason !== null) {
+      skips.push({ reason: skipReason, statedTotal: roundForDetail(stated) });
+      continue;
+    }
+    checked += 1;
+    if (!numbersAgree(sum, stated)) {
+      violations.push({
+        code: "TOTAL_SUM_MISMATCH",
+        detail: { computedSum: roundForDetail(sum), statedTotal: roundForDetail(stated), dimension },
+      });
     }
   }
   return checked;
@@ -1093,6 +1226,577 @@ function checkDeadlineLabels(
           },
         });
       }
+    }
+  }
+  return examined;
+}
+
+// ---------------------------------------------------------------------------
+// §109 (2026-12-08, external design advice, §107 round 5): the daily
+// patrol's outing-plan answer carried defect classes the audit could
+// not see — a weekday that did not match its date, a weekday
+// itinerary against a weekend request, leg times that did not add
+// up to the stated total, an average speed inconsistent with the
+// legs' own distance and duration, and an unassigned family role
+// presented as fact. The checks below are detection-only and
+// SHADOW-ONLY by construction: their codes belong to no registered
+// item (see ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_BY_CODE), so they
+// resolve to shadow under every env and can never alter or annotate
+// an answer until their items are registered and approved. The
+// prose-total branch (c) in checkTotals above is the same round's
+// fix for the shape hole — it reuses TOTAL_SUM_MISMATCH, which
+// already belongs to formula-figures (shadow in production).
+// ---------------------------------------------------------------------------
+
+const WEEKDAY_KANJI: readonly string[] = ["日", "月", "火", "水", "木", "金", "土"];
+const WEEKDAY_NAMES: readonly string[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+/** The weekday of a calendar date, computed as a pure calendar day
+ * (no timezone involved — the date is the claim, not an instant). */
+function weekdayOfDate(year: number, month: number, day: number): number {
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+interface DatedMention {
+  year: number;
+  month: number;
+  day: number;
+  index: number;
+  end: number;
+}
+
+function datesInLine(line: string): DatedMention[] {
+  const dates: DatedMention[] = [];
+  for (const pattern of FULL_DATE_RES) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(line)) !== null) {
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+      dates.push({ year, month, day, index: match.index, end: match.index + match[0].length });
+    }
+  }
+  return dates.sort((a, b) => a.index - b.index);
+}
+
+/** 1. A date carrying a weekday label must agree with the calendar
+ * (DATE_WEEKDAY_MISMATCH): every date+weekday pair in the answer
+ * is examined. A weekday token counts only when it sits next to
+ * the date (same line, within a few characters either side) and
+ * stands alone as a label — the 日 in 行程日/実施日 is a field
+ * name, not a Sunday, and 土 in 土産物 is a souvenir, not a
+ * Saturday; "土日" and "平日" are day-type phrases, not weekday
+ * labels, so their kanji never pair with a date. */
+function checkDateWeekdays(
+  lines: readonly string[],
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  let examined = 0;
+  const reported = new Set<string>();
+  const weekdayRe = /([日月火水木金土])(曜日)?/g;
+  // Characters that may follow a bare weekday kanji (曜 is the
+  // start of 土曜; the rest are separators or the line end).
+  const labelFollowChars = new Set(["曜", "）", ")", "、", "，", ",", " ", "　", "。", ".", "｜", "|", "・"]);
+  // Characters that may precede a weekday label standing before
+  // its date (separators, or the line start).
+  const labelLeadChars = new Set([" ", "　", "、", "，", ",", "（", "(", "：", ":", "｜", "|", "・", "。", "."]);
+  for (const line of lines) {
+    const dates = datesInLine(line);
+    if (dates.length === 0) continue;
+    const tokens: { kanji: string; index: number; end: number }[] = [];
+    weekdayRe.lastIndex = 0;
+    let tokenMatch: RegExpExecArray | null;
+    while ((tokenMatch = weekdayRe.exec(line)) !== null) {
+      const kanji = tokenMatch[1];
+      const index = tokenMatch.index;
+      const end = index + tokenMatch[0].length;
+      // Part of a compound day-type phrase, not a weekday label:
+      // the kanji is followed by 日 (土日) or preceded by another
+      // weekday kanji (土日's 日) or by 平 (平日).
+      const before = index > 0 ? line[index - 1] : "";
+      const after = end < line.length ? line[end] : "";
+      if (after === "日" || WEEKDAY_KANJI.includes(before) || before === "平") continue;
+      // Part of another word (土産物's 土): a bare kanji must be
+      // followed by a label ending or a separator.
+      if (after !== "" && !labelFollowChars.has(after)) continue;
+      tokens.push({ kanji, index, end });
+    }
+    for (const date of dates) {
+      for (const token of tokens) {
+        const adjacentAfter = token.index >= date.end && token.index - date.end <= 8;
+        // A label before its date must stand after a separator or
+        // at the line start — the 日 in 行程日：2026-12-09 is a
+        // field name, not a Sunday label.
+        const before = token.index > 0 ? line[token.index - 1] : "";
+        const adjacentBefore = token.end <= date.index && date.index - token.end <= 8
+          && (token.index === 0 || labelLeadChars.has(before));
+        if (!adjacentAfter && !adjacentBefore) continue;
+        examined += 1;
+        const actual = weekdayOfDate(date.year, date.month, date.day);
+        const stated = WEEKDAY_KANJI.indexOf(token.kanji);
+        const key = `${date.year}-${date.month}-${date.day}|${token.kanji}`;
+        if (stated !== actual && !reported.has(key)) {
+          reported.add(key);
+          violations.push({
+            code: "DATE_WEEKDAY_MISMATCH",
+            detail: {
+              year: date.year,
+              month: date.month,
+              day: date.day,
+              statedWeekday: WEEKDAY_NAMES[stated],
+              actualWeekday: WEEKDAY_NAMES[actual],
+            },
+          });
+        }
+        break;
+      }
+    }
+  }
+  return examined;
+}
+
+type DayTypeConstraint =
+  | { kind: "weekend" }
+  | { kind: "weekday" }
+  | { kind: "weekday-of-week"; day: number };
+
+/** The request's day-type constraint, if it states one. Only
+ * "週末・土日・平日・特定の曜日" read as the itinerary's day type
+ * count; "週末までに" (a deadline) and "週末を避けて" (an
+ * avoidance) do not constrain the itinerary day. A request that
+ * constrains both ways, or not at all, yields no judgment. */
+function dayTypeConstraintOf(requestText: string): DayTypeConstraint | null {
+  const kinds = new Set<string>();
+  let specific: number | null = null;
+  const compoundRe = /(週末|土日|平日)(までに|まで|を避けて|以外|でも)?/g;
+  let match: RegExpExecArray | null;
+  while ((match = compoundRe.exec(requestText)) !== null) {
+    if (match[2]) continue;
+    kinds.add(match[1] === "平日" ? "weekday" : "weekend");
+  }
+  // A single named weekday (土曜日に / 日曜の …) constrains the
+  // itinerary to that day — only when no compound fired, so a
+  // "土日" request is never re-read as a single Saturday.
+  if (kinds.size === 0) {
+    const weekdayRe = /([日月火水木金土])曜日?(?:に|の|は)/g;
+    while ((match = weekdayRe.exec(requestText)) !== null) {
+      const before = match.index > 0 ? requestText[match.index - 1] : "";
+      const kanji = match[1];
+      if (WEEKDAY_KANJI.includes(before) || before === "平") continue;
+      specific = WEEKDAY_KANJI.indexOf(kanji);
+      kinds.add("specific");
+    }
+  }
+  if (kinds.size !== 1) return null;
+  if (kinds.has("weekend")) return { kind: "weekend" };
+  if (kinds.has("weekday")) return { kind: "weekday" };
+  return specific === null ? null : { kind: "weekday-of-week", day: specific };
+}
+
+const ITINERARY_CONTEXT_RE = /(行程|スケジュール|日程|実施日|日付|出発|旅行|プラン|当日)/;
+const NON_ITINERARY_CONTEXT_RE = /(予約|期限|締切|申込|受付|〆切|キャンセル|請求|支払)/;
+
+/** 2. The request's day type against the itinerary's dates
+ * (DAY_CONSTRAINT_VIOLATION): itinerary dates are taken from
+ * itinerary headings and 日付/実施日 fields only — a reservation
+ * deadline is not an itinerary date. The check needs the request
+ * text and a base date, like the other date-dependent checks, so
+ * it only runs when the caller supplies both; a date with no
+ * weekday label is still judged (its weekday comes from the
+ * calendar). */
+function checkDayConstraints(
+  lines: readonly string[],
+  requestText: string | undefined,
+  now: Date | undefined,
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  if (!requestText || !now) return 0;
+  const constraint = dayTypeConstraintOf(requestText);
+  if (!constraint) return 0;
+  let examined = 0;
+  const reported = new Set<string>();
+  for (const line of lines) {
+    if (NON_ITINERARY_CONTEXT_RE.test(line)) continue;
+    const isItinerary = ITINERARY_CONTEXT_RE.test(line) || /^\s*#{1,6}\s/.test(line);
+    if (!isItinerary) continue;
+    for (const date of datesInLine(line)) {
+      examined += 1;
+      const weekday = weekdayOfDate(date.year, date.month, date.day);
+      const consistent =
+        constraint.kind === "weekend"
+          ? weekday === 0 || weekday === 6
+          : constraint.kind === "weekday"
+            ? weekday >= 1 && weekday <= 5
+            : weekday === constraint.day;
+      const key = `${date.year}-${date.month}-${date.day}`;
+      if (!consistent && !reported.has(key)) {
+        reported.add(key);
+        violations.push({
+          code: "DAY_CONSTRAINT_VIOLATION",
+          detail: {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+            weekday: WEEKDAY_NAMES[weekday],
+            constraint: constraint.kind === "weekday-of-week" ? WEEKDAY_NAMES[constraint.day] : constraint.kind,
+          },
+        });
+      }
+    }
+  }
+  return examined;
+}
+
+interface DisplayedDuration {
+  hours: number;
+  halfWidthHours: number;
+}
+
+/** A duration as written: "1.0h", "2.3時間", "1時間30分", "90分".
+ * The half-width is half the displayed precision (1.0h → ±0.05h),
+ * widened to ±5% when the figure carries 約 — the interval
+ * reading the design fixes for the patrol's legs. */
+function parseDisplayedDuration(text: string): DisplayedDuration | null {
+  const hourMinute = /約?\s*(\d[\d,]*\.?\d*)\s*時間\s*(\d[\d,]*\.?\d*)\s*分/.exec(text);
+  if (hourMinute) {
+    const hours = Number(hourMinute[1].replace(/,/g, "")) + Number(hourMinute[2].replace(/,/g, "")) / 60;
+    const approx = hourMinute[0].startsWith("約");
+    const half = 0.5 / 60;
+    return { hours, halfWidthHours: approx ? Math.max(half, hours * 0.05) : half };
+  }
+  const hour = /約?\s*(\d[\d,]*\.?\d*)\s*(?:時間|h\b)/.exec(text);
+  if (hour) {
+    const raw = hour[1];
+    const value = Number(raw.replace(/,/g, ""));
+    const decimals = raw.includes(".") ? raw.split(".")[1].length : 0;
+    const half = 0.5 * 10 ** -decimals;
+    const approx = hour[0].startsWith("約");
+    return { hours: value, halfWidthHours: approx ? Math.max(half, value * 0.05) : half };
+  }
+  const minute = /約?\s*(\d[\d,]*\.?\d*)\s*分/.exec(text);
+  if (minute) {
+    const value = Number(minute[1].replace(/,/g, "")) / 60;
+    const approx = minute[0].startsWith("約");
+    const half = 0.5 / 60;
+    return { hours: value, halfWidthHours: approx ? Math.max(half, value * 0.05) : half };
+  }
+  return null;
+}
+
+interface DisplayedDistance {
+  km: number;
+  halfWidthKm: number;
+}
+
+function parseDisplayedDistance(text: string): DisplayedDistance | null {
+  const match = /約?\s*(\d[\d,]*\.?\d*)\s*(?:km|キロメートル|キロ)/.exec(text);
+  if (!match) return null;
+  const raw = match[1];
+  const value = Number(raw.replace(/,/g, ""));
+  const decimals = raw.includes(".") ? raw.split(".")[1].length : 0;
+  const half = 0.5 * 10 ** -decimals;
+  const approx = match[0].startsWith("約");
+  return { km: value, halfWidthKm: approx ? Math.max(half, value * 0.05) : half };
+}
+
+const LEG_LABELS: readonly { label: string; leg: LegKind }[] = [
+  { label: "往路", leg: "outbound" },
+  { label: "復路", leg: "return" },
+  { label: "片道", leg: "oneway" },
+];
+
+/** Leg positions in one line: the duration in the segment after a
+ * leg label belongs to that leg (a line may carry both legs). */
+function legSegments(line: string): { leg: LegKind; segment: string }[] {
+  const positions: { leg: LegKind; index: number }[] = [];
+  for (const { label, leg } of LEG_LABELS) {
+    let from = 0;
+    let found: number;
+    while ((found = line.indexOf(label, from)) !== -1) {
+      positions.push({ leg, index: found });
+      from = found + label.length;
+    }
+  }
+  positions.sort((a, b) => a.index - b.index);
+  return positions.map((position, i) => ({
+    leg: position.leg,
+    segment: line.slice(position.index, i + 1 < positions.length ? positions[i + 1].index : line.length),
+  }));
+}
+
+function legDurations(lines: readonly string[]): Map<LegKind, DisplayedDuration> {
+  const legs = new Map<LegKind, DisplayedDuration>();
+  for (const line of lines) {
+    for (const { leg, segment } of legSegments(line)) {
+      if (legs.has(leg)) continue;
+      const duration = parseDisplayedDuration(segment);
+      if (duration) legs.set(leg, duration);
+    }
+  }
+  return legs;
+}
+
+/** Stated totals: a 合計 duration, read from the figure after 合計.
+ * A total whose own line says it includes a break or a stay
+ * （休憩を含む合計) is not comparable with the driving legs and
+ * is not judged. */
+function statedTotalDurations(lines: readonly string[]): DisplayedDuration[] {
+  const totals: DisplayedDuration[] = [];
+  for (const line of lines) {
+    if (/休憩|滞在|観光|食事|見学|含む|込み/.test(line)) continue;
+    const totalIndex = line.indexOf("合計");
+    if (totalIndex === -1) continue;
+    const duration = parseDisplayedDuration(line.slice(totalIndex));
+    if (duration) totals.push(duration);
+  }
+  return totals;
+}
+
+function intervalsOverlap(aLo: number, aHi: number, bLo: number, bHi: number): boolean {
+  return aLo <= bHi && bLo <= aHi;
+}
+
+/** 3. The legs' durations against the stated total
+ * (LEG_TIME_SUM_MISMATCH): displayed values are read as intervals
+ * and the intervals must overlap — 1.0h + 1.0h is 1.9–2.1h, so a
+ * stated 2.3h (2.25–2.35h) contradicts it, while 1.2h + 1.2h
+ * (2.3–2.5h) is consistent with a stated 2.3h. Only driving
+ * legs of one kind are summed; a one-way leg is doubled. */
+function checkLegTimeSums(
+  lines: readonly string[],
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  const legs = legDurations(lines);
+  const outbound = legs.get("outbound");
+  const returning = legs.get("return");
+  const oneway = legs.get("oneway");
+  const legSum = outbound && returning
+    ? {
+      hours: outbound.hours + returning.hours,
+      halfWidthHours: outbound.halfWidthHours + returning.halfWidthHours,
+      relation: "round-trip",
+    }
+    : oneway
+      ? { hours: oneway.hours * 2, halfWidthHours: oneway.halfWidthHours * 2, relation: "oneway" }
+      : null;
+  if (!legSum) return 0;
+  const totals = statedTotalDurations(lines);
+  let compared = 0;
+  const reported = new Set<number>();
+  for (const total of totals) {
+    compared += 1;
+    const sumLo = legSum.hours - legSum.halfWidthHours;
+    const sumHi = legSum.hours + legSum.halfWidthHours;
+    const totalLo = total.hours - total.halfWidthHours;
+    const totalHi = total.hours + total.halfWidthHours;
+    if (intervalsOverlap(sumLo, sumHi, totalLo, totalHi)) continue;
+    if (reported.has(total.hours)) continue;
+    reported.add(total.hours);
+    violations.push({
+      code: "LEG_TIME_SUM_MISMATCH",
+      detail: {
+        relation: legSum.relation,
+        legSumHours: roundForDetail(legSum.hours),
+        statedTotalHours: roundForDetail(total.hours),
+      },
+    });
+  }
+  return compared;
+}
+
+/** 4. A leg's distance ÷ duration against the stated average
+ * speed (SPEED_INCONSISTENCY): 約70km ÷ 約1.0h implies about
+ * 63–77km/h, which contradicts a stated average of 60km/h, while
+ * 約70km ÷ 約1.2h (about 53–64km/h) is consistent with it. One
+ * violation per stated speed at most, however many legs
+ * contradict it. */
+function checkSpeedConsistency(
+  lines: readonly string[],
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  const statedSpeeds: { kmh: number; halfWidth: number }[] = [];
+  for (const line of lines) {
+    if (!/(平均|時速)/.test(line)) continue;
+    const match = /(?:平均速度|平均時速|時速|平均)\s*(?:は)?\s*約?\s*(\d[\d,]*\.?\d*)\s*(?:km\/h|km|キロ)/.exec(line);
+    if (!match) continue;
+    const raw = match[1];
+    const value = Number(raw.replace(/,/g, ""));
+    const decimals = raw.includes(".") ? raw.split(".")[1].length : 0;
+    const half = 0.5 * 10 ** -decimals;
+    const approx = /約/.test(match[0]);
+    statedSpeeds.push({ kmh: value, halfWidth: approx ? Math.max(half, value * 0.05) : half });
+  }
+  if (statedSpeeds.length === 0) return 0;
+  const legs = new Map<LegKind, { distance: DisplayedDistance; duration: DisplayedDuration }>();
+  for (const line of lines) {
+    for (const { leg, segment } of legSegments(line)) {
+      if (legs.has(leg)) continue;
+      const distance = parseDisplayedDistance(segment);
+      const duration = parseDisplayedDuration(segment);
+      if (distance && duration && duration.hours - duration.halfWidthHours > 0) {
+        legs.set(leg, { distance, duration });
+      }
+    }
+  }
+  let compared = 0;
+  const reportedSpeeds = new Set<number>();
+  for (const stated of statedSpeeds) {
+    for (const [leg, { distance, duration }] of legs) {
+      compared += 1;
+      const impliedLo = (distance.km - distance.halfWidthKm) / (duration.hours + duration.halfWidthHours);
+      const impliedHi = (distance.km + distance.halfWidthKm) / (duration.hours - duration.halfWidthHours);
+      const statedLo = stated.kmh - stated.halfWidth;
+      const statedHi = stated.kmh + stated.halfWidth;
+      if (intervalsOverlap(impliedLo, impliedHi, statedLo, statedHi)) continue;
+      if (reportedSpeeds.has(stated.kmh)) continue;
+      reportedSpeeds.add(stated.kmh);
+      violations.push({
+        code: "SPEED_INCONSISTENCY",
+        detail: {
+          leg,
+          impliedMinKmh: roundForDetail(impliedLo),
+          impliedMaxKmh: roundForDetail(impliedHi),
+          statedKmh: roundForDetail(stated.kmh),
+        },
+      });
+      break;
+    }
+  }
+  return compared;
+}
+
+const ROLE_FORMS: readonly { forms: readonly string[]; stem: string }[] = [
+  { forms: ["運転担当", "運転手", "ドライバー", "運転"], stem: "drive" },
+  { forms: ["予約担当", "予約"], stem: "reserve" },
+];
+const FAMILY_WORDS: readonly string[] = [
+  "大人A", "大人B", "大人C", "お父さん", "お母さん", "おじいちゃん", "おばあちゃん",
+  "祖父", "祖母", "長男", "長女", "パパ", "ママ", "父", "母", "夫", "妻",
+  "兄", "姉", "弟", "妹", "子ども", "子供",
+];
+
+interface RoleFamilyPair {
+  stem: string;
+  family: string;
+}
+
+function roleStemOf(form: string): string | null {
+  for (const entry of ROLE_FORMS) {
+    if (entry.forms.includes(form)) return entry.stem;
+  }
+  return null;
+}
+
+/** (role, family) pairs in one line, in the structural shapes an
+ * itinerary uses: "運転担当：大人A", "大人A（運転）", "大人Aが
+ * 運転する", "運転担当は大人A", and a table row whose cells carry
+ * the role in one column and the family in another. A bare role
+ * word with no family word (運転担当：要相談) is no pair. */
+function roleFamilyPairsInLine(line: string): RoleFamilyPair[] {
+  const pairs: RoleFamilyPair[] = [];
+  const push = (stem: string, family: string) => {
+    if (!pairs.some((pair) => pair.stem === stem && pair.family === family)) pairs.push({ stem, family });
+  };
+  const roleForms = ROLE_FORMS.flatMap((entry) => entry.forms).sort((a, b) => b.length - a.length);
+  const familyForms = [...FAMILY_WORDS].sort((a, b) => b.length - a.length);
+  const escape = (form: string): string => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const roleAlt = roleForms.map(escape).join("|");
+  const familyAlt = familyForms.map(escape).join("|");
+  const patterns: { re: RegExp; roleFirst: boolean }[] = [
+    { re: new RegExp(`(${roleAlt})\\s*[：:]\\s*(${familyAlt})`, "g"), roleFirst: true },
+    { re: new RegExp(`(${familyAlt})\\s*[（(]\\s*(${roleAlt})`, "g"), roleFirst: false },
+    { re: new RegExp(`(${familyAlt})\\s*が\\s*(${roleAlt})`, "g"), roleFirst: false },
+    { re: new RegExp(`(${roleAlt})\\s*は\\s*(${familyAlt})`, "g"), roleFirst: true },
+  ];
+  for (const { re, roleFirst } of patterns) {
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(line)) !== null) {
+      const roleForm = roleFirst ? match[1] : match[2];
+      const family = roleFirst ? match[2] : match[1];
+      const stem = roleStemOf(roleForm);
+      if (stem) push(stem, family);
+    }
+  }
+  if (/^\s*\|/.test(line)) {
+    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    const roleRe = new RegExp(`(${roleAlt})`);
+    const familyRe = new RegExp(`(${familyAlt})`);
+    for (let roleCell = 0; roleCell < cells.length; roleCell += 1) {
+      const roleMatch = roleRe.exec(cells[roleCell]);
+      if (!roleMatch) continue;
+      const stem = roleStemOf(roleMatch[1]);
+      if (!stem) continue;
+      for (let familyCell = 0; familyCell < cells.length; familyCell += 1) {
+        if (familyCell === roleCell) continue;
+        const familyMatch = familyRe.exec(cells[familyCell]);
+        if (familyMatch) push(stem, familyMatch[1]);
+      }
+    }
+  }
+  return pairs;
+}
+
+function roleFamilyPairsInText(text: string): RoleFamilyPair[] {
+  const pairs: RoleFamilyPair[] = [];
+  for (const line of text.split("\n")) {
+    for (const pair of roleFamilyPairsInLine(line)) {
+      if (!pairs.some((kept) => kept.stem === pair.stem && kept.family === pair.family)) pairs.push(pair);
+    }
+  }
+  return pairs;
+}
+
+/** Pairs stated in an assumption section （仮置き/仮定/前提) — the
+ * plan labelled the assignment as undecided, so the same pair in
+ * the itinerary is excused. */
+function roleFamilyPairsInAssumptionLines(lines: readonly string[]): RoleFamilyPair[] {
+  const pairs: RoleFamilyPair[] = [];
+  let inAssumptionSection = false;
+  for (const line of lines) {
+    if (/^\s*#{1,6}\s/.test(line)) {
+      inAssumptionSection = /(仮置き|仮定|前提)/.test(line);
+    }
+    const isAssumptionLine = inAssumptionSection || /(仮置き|仮定|前提|想定)/.test(line);
+    if (!isAssumptionLine) continue;
+    for (const pair of roleFamilyPairsInLine(line)) {
+      if (!pairs.some((kept) => kept.stem === pair.stem && kept.family === pair.family)) pairs.push(pair);
+    }
+  }
+  return pairs;
+}
+
+/** 5. A role assigned to a specific family member the request did
+ * not name (UNSPECIFIED_ROLE_ASSIGNMENT): the itinerary itself is
+ * read, not the assumption section's presence. Excused when the
+ * request specified the same pair, when the pair's own line
+ * carries 仮/案, or when an assumption section states the same
+ * pair. */
+function checkRoleAssignments(
+  lines: readonly string[],
+  requestText: string | undefined,
+  violations: OriginBusinessPlanningAuditViolation[],
+): number {
+  const requestedPairs = requestText ? roleFamilyPairsInText(requestText) : [];
+  const assumptionPairs = roleFamilyPairsInAssumptionLines(lines);
+  let examined = 0;
+  const reported = new Set<string>();
+  for (const line of lines) {
+    const pairs = roleFamilyPairsInLine(line);
+    for (const pair of pairs) {
+      examined += 1;
+      const key = `${pair.stem}|${pair.family}`;
+      if (reported.has(key)) continue;
+      if (line.includes("仮") || line.includes("案")) continue;
+      if (requestedPairs.some((requested) => requested.stem === pair.stem && requested.family === pair.family)) continue;
+      if (assumptionPairs.some((assumed) => assumed.stem === pair.stem && assumed.family === pair.family)) continue;
+      reported.add(key);
+      violations.push({
+        code: "UNSPECIFIED_ROLE_ASSIGNMENT",
+        detail: { role: pair.stem, assignee: pair.family },
+      });
     }
   }
   return examined;
@@ -1827,7 +2531,8 @@ export function auditOriginBusinessPlanningAnswer(
   const lines = text.split("\n");
   const violations: OriginBusinessPlanningAuditViolation[] = [];
   const formulas = checkFormulas(lines, violations);
-  const totals = checkTotals(lines, text, violations);
+  const proseTotalSkips: ProseTotalSkip[] = [];
+  const totals = checkTotals(lines, text, violations, proseTotalSkips);
   const breakdowns = checkBreakdowns(text, violations);
   const funnelRates = checkFunnel(text, lines, violations);
   const shares = checkPopulationShares(text, violations);
@@ -1837,6 +2542,11 @@ export function auditOriginBusinessPlanningAnswer(
   const deadlineLabels = options?.now ? checkDeadlineLabels(lines, options.now, violations) : 0;
   const premise = checkPremiseTable(lines, options?.requestText, violations);
   const monotonicityPairs = checkMonotonicity(text, lines, violations);
+  const dateWeekdays = checkDateWeekdays(lines, violations);
+  const dayConstraints = checkDayConstraints(lines, options?.requestText, options?.now, violations);
+  const legTimeSums = checkLegTimeSums(lines, violations);
+  const speedChecks = checkSpeedConsistency(lines, violations);
+  const roleAssignments = checkRoleAssignments(lines, options?.requestText, violations);
   const parts = checkParts(profile.kind, text, lines, violations);
   return {
     kind: profile.kind,
@@ -1855,9 +2565,15 @@ export function auditOriginBusinessPlanningAnswer(
       premiseInputFacts: premise.inputFacts,
       premiseEstimateGoals: premise.estimateGoals,
       monotonicityPairs,
+      dateWeekdays,
+      dayConstraints,
+      legTimeSums,
+      speedChecks,
+      roleAssignments,
       partsPresent: parts.present,
       partsRequired: parts.required,
     },
+    proseTotalSkips,
   };
 }
 

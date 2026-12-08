@@ -99,7 +99,7 @@ import {
   isOriginComparisonRequest,
   type OriginSearchQuestionType,
 } from "../search/originSearchClassifier.js";
-import { comparisonGenreTerms, resolveComparisonSessionGenre } from "../search/originComparisonRegistry.js";
+import { comparisonGenreTerms, comparisonKnownExternalCompanies, resolveComparisonSessionGenre } from "../search/originComparisonRegistry.js";
 import {
   extractComparisonGenre,
   extractNamedComparisonEntities,
@@ -353,12 +353,27 @@ function groundedResearchAnswer(
         dedicatedSourceIds: (result.comparison?.entitySourceUrls[entity.key] ?? [])
           .map((url) => comparisonTableSources.find((source) => source.url === url)?.id)
           .filter((id): id is string => typeof id === "string"),
+        // Classification provenance, keyed by source id for the
+        // table's binding judgment (fourth design 2026-12-08).
+        ...((result.comparison?.entityDedicatedOrigins?.[entity.key]
+          ? {
+            dedicatedSourceOrigins: Object.fromEntries(
+              Object.entries(result.comparison.entityDedicatedOrigins[entity.key]).map(([url, origin]) => [
+                comparisonTableSources.find((source) => source.url === url)?.id ?? url,
+                origin,
+              ]),
+            ),
+          }
+          : {})),
         aliases: entity.aliases ?? [],
         ...(entity.contestedAliases ? { contestedAliases: entity.contestedAliases } : {}),
         officialDomains: entity.officialDomains ?? [],
       })),
       comparisonTableSources,
-      { genreTerms: comparisonGenreTerms(result.comparison.genre ?? "") },
+      {
+        genreTerms: comparisonGenreTerms(result.comparison.genre ?? ""),
+        knownOtherCompanies: comparisonKnownExternalCompanies(result.comparison.genre ?? ""),
+      },
     )
     : [];
   // Row completeness (second design §3): only complete rows are

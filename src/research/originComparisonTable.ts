@@ -11,13 +11,14 @@
  * diagnosis P3/P4); the source list is generated programmatically
  * from the cited cells below.
  *
- * Fee facts are restricted to the four adopted shapes — an amount
- * with a unit, a free/0円 statement, or a 要見積／非公開
- * statement from the company's own (dedicated) source. A
- * roundup's claim of non-disclosure is not an official
- * confirmation. Unit-less numbers (the "39" / "6" fragments the
- * old structured extraction harvested from roundup prose) are
- * never fee facts.
+ * Fee facts are restricted to the adopted shapes — an amount
+ * with a unit, a digit-less range statement ("月額数百円から",
+ * fourth design 2026-12-08), a free/0円 statement, or a
+ * 要見積／非公開 statement from the company's own (dedicated)
+ * source. A roundup's claim of non-disclosure is not an
+ * official confirmation. Unit-less numbers (the "39" / "6"
+ * fragments the old structured extraction harvested from roundup
+ * prose) are never fee facts.
  *
  * Second design (Claude, adopted 2026-12-07 after the second
  * production re-measurement): companies are fixed by a registry
@@ -32,6 +33,10 @@
  */
 import { splitGroundedResearchSentences } from "./groundedResearchSynthesisV12.js";
 import { comparisonEntityKey } from "../search/originComparisonDiscovery.js";
+import {
+  comparisonClassificationOrigin,
+  type OriginComparisonClassificationOrigin,
+} from "../search/originComparisonRegistry.js";
 
 export interface ComparisonTableSource {
 /** Citation id in pool order: "S1", "S2", … */
@@ -66,9 +71,28 @@ export interface ComparisonTableEntityInput {
   contestedAliases?: readonly string[];
 /** Official domains of the company, when registry-fixed. */
   officialDomains?: readonly string[];
+/**
+ * Classification provenance per dedicated source (register §100,
+ * fourth design 2026-12-08): source id → why the source was
+ * attributed to this entity, as recorded by
+ * classifyComparisonResults. A source whose dedication came only
+ * through a contested alias ("contested_only") is never this
+ * entity's own voice. Absent entries are derived from the
+ * source's own title + excerpt by the same rule.
+ */
+  dedicatedSourceOrigins?: Readonly<Record<string, OriginComparisonClassificationOrigin>>;
 }
 
-export type ComparisonPriceKind = "amount" | "free" | "quote" | "none";
+/** A company known to the genre but outside the comparison set
+ * (register §100, fourth design 2026-12-08): its name forms mark
+ * another company's territory in headers and provider phrases,
+ * never this row's. Carried as a build option, not per entity. */
+export interface ComparisonKnownOtherCompany {
+  name: string;
+  aliases?: readonly string[];
+}
+
+export type ComparisonPriceKind = "amount" | "range" | "free" | "quote" | "none";
 
 export interface ComparisonTableCell {
   text: string;
@@ -86,6 +110,17 @@ const PRICE_AMOUNT_PATTERNS: readonly RegExp[] = [
   /(?:月額|年額|月々|初期費用|導入費用|入会金|年会費|基本料金|利用料|会費|料金)[^。\n]{0,24}?\d[\d,.]*\s*(?:万?円)(?:\s*[／/]\s*(?:月|年|人|名|会員))?/u,
   /\d[\d,.]*\s*万?円\s*(?:[／/]\s*(?:月|年|人|名|会員)|から|〜|~|以上)/u,
 ];
+/**
+ * Digit-less range price (register §100, fourth design
+ * 2026-12-08, Claude Q4): an official "月額数百円から" states a
+ * real fee range without digits, and the amount tier's digit
+ * requirement dropped it (production re-measurement round 4:
+ * Relo Club's official row states "1名あたり月額「数百円〜」"
+ * and nothing else). The frame (月額／年額／1人あたり…) plus a
+ * 数百円-class range is required, so a bare "数百円" in prose
+ * never qualifies.
+ */
+const PRICE_RANGE_PATTERN = /(?:月額|年額|月々|1人あたり|一人あたり|1名あたり)(?:[^。\n]{0,24}?)(?:数百円|数千円|数万円)(?:\s*(?:から|〜|~|以上))?/u;
 const PRICE_FREE_PATTERN = /(?:初期費用|入会金|年会費|導入費用)?\s*(?:無料|0円|ゼロ円)/u;
 const PRICE_QUOTE_PATTERN = /(?:要|ご)?(?:お?問い合わせ|見積(?:もり|り)?|個別見積|非公開)/u;
 
@@ -162,6 +197,8 @@ interface BoundSentence {
   namesSelf: boolean;
   /** The source sits on one of the company's official domains. */
   official: boolean;
+  /** The unit came from a markdown heading (never a feature cell). */
+  fromHeading: boolean;
 }
 
 /** A title that marks a comparison / roundup article: its body
@@ -220,6 +257,9 @@ interface EvidenceUnit {
   headerKey: string | null;
   /** Governed by a company-like header outside the registry. */
   headerUnknown: boolean;
+  /** The unit came from a markdown heading line (a price in it
+   * may still be adopted — D3 — but it is never a feature cell). */
+  fromHeading: boolean;
 }
 
 /** Field labels that look like "X：" but are not companies. */
@@ -237,6 +277,7 @@ type HeaderClass =
 function classifyHeader(
   head: string,
   allEntities: readonly ComparisonTableEntityInput[],
+  knownOtherForms: readonly string[] = [],
 ): HeaderClass {
   const trimmed = head.trim();
   if (trimmed.length < 2 || HEADER_STOPWORDS.has(trimmed)) return { kind: "none" };
@@ -251,6 +292,13 @@ function classifyHeader(
       }
     }
   }
+  // A known-but-out-of-scope company's name marks another
+  // company's territory, never a compared row's.
+  for (const form of knownOtherForms) {
+    if (trimmed === form || comparisonEntityKey(trimmed) === comparisonEntityKey(form) || trimmed.includes(form)) {
+      return { kind: "unknown" };
+    }
+  }
   if (
     /(株式会社|有限会社|合同会社|（株）|\(株\))/.test(trimmed)
     || /(?:ライフサポート|クラブ|倶楽部|ステーション|ベネフィット)$/.test(trimmed)
@@ -261,32 +309,75 @@ function classifyHeader(
   return { kind: "none" };
 }
 
+/**
+ * Markdown debris (register §100, fourth design 2026-12-08,
+ * Claude Q3): flattened article text carries heading marks and
+ * link remnants at unit edges ("…] ## 月額1,000円…" put "] ## "
+ * at the head of a production fee cell). Only the EDGES are
+ * trimmed — the middle of a unit is never rewritten, so the
+ * verbatim check stays exact. A trailing "]" is trimmed only
+ * when the unit holds no "[" at all: a trailing "、[S4]"
+ * (a citation marker) is kept (D4).
+ */
+function trimDebris(text: string): string {
+  let out = text.replace(/^[\s#\]]+/, "").replace(/[\s#]+$/, "");
+  if (!out.includes("[")) out = out.replace(/\]+$/, "");
+  return out;
+}
+
 function extractEvidenceUnits(
   text: string,
   allEntities: readonly ComparisonTableEntityInput[],
+  knownOtherForms: readonly string[] = [],
 ): EvidenceUnit[] {
   const units: EvidenceUnit[] = [];
   let headerKey: string | null = null;
   let headerUnknown = false;
   const applyHeader = (head: string): boolean => {
-    const cls = classifyHeader(head, allEntities);
+    const cls = classifyHeader(head, allEntities, knownOtherForms);
     if (cls.kind === "none") return false;
     headerKey = cls.kind === "company" ? cls.key : null;
     headerUnknown = cls.kind === "unknown";
     return true;
   };
-  const pushContent = (segment: string) => {
+  const pushContent = (segment: string, fromHeading = false) => {
     for (const sentence of splitGroundedResearchSentences(segment)) {
-      if (sentence.trim().length > 0) units.push({ text: sentence, headerKey, headerUnknown });
+      if (sentence.trim().length > 0) units.push({ text: sentence, headerKey, headerUnknown, fromHeading });
     }
   };
-  for (const line of text.split(/\n/)) {
-    for (const rawSegment of line.split(/[｜|\t]/)) {
-      const segment = rawSegment.trim();
+  // A heading line is a unit boundary, not cell text: the
+  // heading feeds the header context (company judgment) and is
+  // kept as a unit only so a price stated in the heading alone
+  // (D3) can still be adopted; the feature picker skips heading
+  // units. A heading marker collapsed into one line ("## 見出し
+  // 本文") splits the same way — the text after the marker is
+  // the unit.
+  const pushSegment = (rawSegment: string) => {
+    const parts = rawSegment.split(/\s*#{1,6}\s+/);
+    for (let index = 0; index < parts.length; index += 1) {
+      const segment = trimDebris(parts[index] ?? "");
       if (!segment) continue;
+      if (index > 0) {
+        applyHeader(segment);
+        pushContent(segment, true);
+        continue;
+      }
       const wholeHead = /^(.{2,26})[:：]$/.exec(segment)?.[1];
       if (wholeHead && applyHeader(wholeHead)) continue;
-      if (classifyHeader(segment, allEntities).kind !== "none"
+      const headerCls = classifyHeader(segment, allEntities, knownOtherForms);
+      // A bare segment that is a known other company's name (or
+      // carries a legal-entity marker) is that company's header:
+      // the cells after it are its territory, never a compared
+      // row's. The looser unknown heuristics (a bare "当社", a
+      // service-name suffix) stay content, as before — treating
+      // every such fragment as a header would hold genuine rows.
+      if (headerCls.kind === "unknown"
+        && (knownOtherForms.some((form) => segment === form || comparisonEntityKey(segment) === comparisonEntityKey(form) || segment.includes(form))
+          || /(株式会社|有限会社|合同会社|（株）|\(株\))/.test(segment))) {
+        applyHeader(segment);
+        continue;
+      }
+      if (headerCls.kind !== "none"
         && allEntities.some((entity) => entityNameForms(entity).some((form) => segment === form || comparisonEntityKey(segment) === comparisonEntityKey(form)))) {
         applyHeader(segment);
         continue;
@@ -297,6 +388,11 @@ function extractEvidenceUnits(
         continue;
       }
       pushContent(segment);
+    }
+  };
+  for (const line of text.split(/\n/)) {
+    for (const rawSegment of line.split(/[｜|\t]/)) {
+      pushSegment(rawSegment);
     }
   }
   return units;
@@ -316,22 +412,37 @@ function extractEvidenceUnits(
  * - a sentence naming THIS company by its formal name or an
  *   uncontested alias binds;
  * - a sentence whose only self-signal is a CONTESTED alias
- *   (a service name another real company also uses — Relo
- *   Club's ライフサポート倶楽部 is also Risol Life Support's
- *   service name) binds only on the company's own voice: an
- *   official or dedicated source that is not a comparison
- *   article. Otherwise attribution is HELD — the text is not
+ *   (a service name another real company also uses) binds only
+ *   on the company's own voice: an official or dedicated source
+ *   that is not a comparison article AND whose dedication did
+ *   not itself come only through the contested alias (fourth
+ *   design 2026-12-08: a "contested_only" source is never the
+ *   entity's own voice — the BIZee article titled
+ *   ライフサポート倶楽部 became Relo Club's dedicated source
+ *   through the contested name alone, and its sentences then
+ *   bound through the very blanket the contested name had
+ *   earned). Otherwise attribution is HELD — the text is not
  *   used for any row (third design decision table: same-name
  *   service alone → hold; other-company header + same-name
  *   service → the other company);
  * - a sentence naming nobody binds only from the company's own
  *   dedicated, non-article source (its own page speaks about
- *   itself).
+ *   itself) — and never from a contested_only dedicated source,
+ *   whose dedication is not the company's own voice either.
+ * - a provider phrase ("X株式会社が提供する", "提供会社：X")
+ *   naming another company as the provider of this row's
+ *   product, a contested name, or the article's subject voids
+ *   the document's contested-name binding for this entity, for
+ *   feature and price cells alike (fourth design Q2). A
+ *   partnership mention ("当社はY株式会社が提供する健診サー
+ *   ビスと連携") is not voided: the provided thing is not the
+ *   row's product.
  */
 function boundSentences(
   entity: ComparisonTableEntityInput,
   allEntities: readonly ComparisonTableEntityInput[],
   sources: readonly ComparisonTableSource[],
+  knownOtherCompanies: readonly ComparisonKnownOtherCompany[] = [],
 ): BoundSentence[] {
   const dedicatedIds = new Set(entity.dedicatedSourceIds);
   const contested = new Set((entity.contestedAliases ?? []).map((form) => comparisonEntityKey(form)));
@@ -340,6 +451,11 @@ function boundSentences(
   const otherForms = allEntities
     .filter((other) => other.key !== entity.key)
     .map((other) => entityNameForms(other));
+  const knownOtherForms = knownOtherCompanies.flatMap((company) => [company.name, ...(company.aliases ?? [])]);
+  const otherCompanyForms = [
+    ...otherForms.flat(),
+    ...knownOtherForms,
+  ];
   const officialDomains = (entity.officialDomains ?? []).map((domain) => domain.replace(/^www\./, ""));
   const bound: BoundSentence[] = [];
   let order = 0;
@@ -348,8 +464,49 @@ function boundSentences(
     const isComparisonArticle = COMPARISON_ARTICLE_TITLE_PATTERN.test(source.title);
     const host = sourceHost(source.url);
     const isOfficial = officialDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+    const units: EvidenceUnit[] = [];
     for (const segmentText of [source.title, source.excerpt]) {
-      for (const unit of extractEvidenceUnits(segmentText, allEntities)) {
+      units.push(...extractEvidenceUnits(segmentText, allEntities, knownOtherForms));
+    }
+    // Classification provenance for this source: the recorded
+    // origin wins; otherwise the same rule is derived from the
+    // source's own title + excerpt (a source that names the
+    // entity only through a contested alias is contested_only
+    // wherever the judgment is made).
+    const origin = isDedicated
+      ? (entity.dedicatedSourceOrigins?.[source.id] ?? comparisonClassificationOrigin(entity, source))
+      : comparisonClassificationOrigin(entity, source);
+    const ownVoice = origin !== "contested_only" && (isOfficial || isDedicated) && !isComparisonArticle;
+    // Provider-phrase void for this document (fourth design Q2).
+    const titleCompact = (source.title ?? "").replace(/[・\s　]/g, "");
+    const titleNamesContested = contestedForms.some((form) =>
+      (source.title ?? "").includes(form) || (form.length > 0 && titleCompact.includes(comparisonEntityKey(form))));
+    const providerIsOther = (provider: string): boolean => {
+      const name = provider.trim();
+      if (!name || /^(?:当社|自社|弊社|当グループ|当社グループ)$/.test(name)) return false;
+      const nameCompact = name.replace(/[・\s　]/g, "");
+      if (sentenceNamesCompany(name, nameCompact, formalForms)) return false;
+      if (/(?:株式会社|有限会社|合同会社|合名会社|合資会社|（株）|\(株\))$/.test(name)) return true;
+      return otherCompanyForms.some((form) => name === form || comparisonEntityKey(name) === comparisonEntityKey(form) || name.includes(form));
+    };
+    let providerVoidsContested = false;
+    for (const unit of units) {
+      const sentence = unit.text;
+      const compact = sentence.replace(/[・\s　]/g, "");
+      const providers: string[] = [];
+      for (const match of sentence.matchAll(/(?:提供会社|運営会社)[:：]\s*([^\s、。｜|:：]{2,30})/g)) providers.push(match[1] ?? "");
+      for (const match of sentence.matchAll(/([^\s、。｜|:：]{2,30})が(?:提供|運営)する/g)) providers.push(match[1] ?? "");
+      if (providers.length === 0) continue;
+      const namesProduct = sentenceNamesCompany(sentence, compact, formalForms)
+        || sentenceNamesCompany(sentence, compact, contestedForms);
+      if (!namesProduct && !titleNamesContested) continue;
+      if (providers.some((provider) => providerIsOther(provider))) {
+        providerVoidsContested = true;
+        break;
+      }
+    }
+    for (const unit of units) {
+      {
         order += 1;
         const sentence = unit.text;
         const compact = sentence.replace(/[・\s　]/g, "");
@@ -364,22 +521,22 @@ function boundSentences(
         // both headers in one unit → hold).
         let inlineUnknownHeader = false;
         for (const match of sentence.matchAll(/([^\s、。｜|：:]{2,26})[:：]/g)) {
-          if (classifyHeader(match[1], allEntities).kind === "unknown") { inlineUnknownHeader = true; break; }
+          if (classifyHeader(match[1], allEntities, knownOtherForms).kind === "unknown") { inlineUnknownHeader = true; break; }
         }
         if (inlineUnknownHeader) continue;
         const namesFormal = sentenceNamesCompany(sentence, compact, formalForms);
         const namesContestedOnly = !namesFormal && contestedForms.length > 0
           && sentenceNamesCompany(sentence, compact, contestedForms);
         if (unit.headerKey === entity.key || namesFormal) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial });
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial, fromHeading: unit.fromHeading });
         } else if (namesContestedOnly) {
-          if ((isOfficial || isDedicated) && !isComparisonArticle) {
-            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial });
+          if (ownVoice && !providerVoidsContested) {
+            bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: true, official: isOfficial, fromHeading: unit.fromHeading });
           }
           // Otherwise held: a contested alias alone attributes
           // the sentence to nobody.
-        } else if (isDedicated && !isComparisonArticle) {
-          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: false, official: isOfficial });
+        } else if (isDedicated && origin !== "contested_only" && !isComparisonArticle) {
+          bound.push({ text: sentence, sourceId: source.id, dedicated: isDedicated, order, namesSelf: false, official: isOfficial, fromHeading: unit.fromHeading });
         }
       }
     }
@@ -483,6 +640,10 @@ function pickPriceCell(
   // honest "could not be confirmed", never an asserted 非公開.
   const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
     { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
+    // A monthly fee stated as a digit-less range is the fee (it
+    // sits above the free tier: a "数百円から" monthly fee plus
+    // a free initial fee is still a 数百円から monthly fee).
+    { kind: "range", test: (s) => PRICE_RANGE_PATTERN.test(s) },
     { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) && freeStatementOk(s) },
     { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s), dedicatedOnly: true },
   ];
@@ -513,6 +674,10 @@ function pickFeatureCell(
 ): ComparisonTableCell | null {
   let best: { sentence: BoundSentence; score: number } | null = null;
   for (const sentence of bound) {
+    // A heading is a unit boundary, not cell text (fourth design
+    // Q3): a price stated in a heading alone may still be
+    // adopted, but a heading never becomes a feature cell.
+    if (sentence.fromHeading) continue;
     if (!FEATURE_CUE_PATTERN.test(sentence.text)) continue;
     if (!attributionOk(sentence, ctx) || !genreFitFeature(sentence, ctx)) continue;
     if (ctx.usedTexts.has(clipCellText(sentence.text))) continue;
@@ -536,7 +701,7 @@ function pickFeatureCell(
 export function buildComparisonRows(
   entities: readonly ComparisonTableEntityInput[],
   sources: readonly ComparisonTableSource[],
-  options?: { genreTerms?: readonly string[] },
+  options?: { genreTerms?: readonly string[]; knownOtherCompanies?: readonly ComparisonKnownOtherCompany[] },
 ): ComparisonTableRow[] {
   // Row de-duplication (ChatGPT functional audit 2026-12-07,
   // production ce3a395b: the same two companies were rendered
@@ -555,7 +720,7 @@ export function buildComparisonRows(
   // evidence sentence may not fill two rows).
   const usedTexts = new Set<string>();
   return uniqueEntities.map((entity) => {
-    const bound = boundSentences(entity, uniqueEntities, sources);
+    const bound = boundSentences(entity, uniqueEntities, sources, options?.knownOtherCompanies ?? []);
     const ctx: CellCheckContext = {
       genreTerms: options?.genreTerms ?? [],
       usedTexts,

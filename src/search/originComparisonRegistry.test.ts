@@ -32,14 +32,30 @@ describe("comparison registry", () => {
     expect(benefitOne.aliases).toContain("ベネフィット・ステーション");
     expect(benefitOne.officialDomains).toContain("benefit-one.co.jp");
     const relo = entry.companies[1]!;
-    expect(relo.aliases).toEqual(expect.arrayContaining(["ライフサポート倶楽部", "福利厚生倶楽部"]));
+    // Fourth design (2026-12-08): ライフサポート倶楽部 is Resol's
+    // service, not Relo Club's — it is no longer a Relo alias at
+    // all. Relo Club's own service name is 福利厚生倶楽部.
+    expect(relo.aliases).toEqual(["福利厚生倶楽部"]);
+    expect(relo.contestedAliases ?? []).not.toContain("ライフサポート倶楽部");
     expect(entry.companies[2]!.aliases).toContain("WELBOX");
     expect(entry.companies[3]!.aliases).toContain("えらべる倶楽部");
   });
 
+  it("registers Resol Life Support as known but out of scope", () => {
+    const entry = comparisonRegistryForGenre("福利厚生サービス")!;
+    const resol = entry.knownExternalCompanies?.find((company) => company.companyId === "resol-life-support");
+    expect(resol?.name).toBe("リソルライフサポート");
+    expect(resol?.aliases).toEqual(expect.arrayContaining(["ライフサポート倶楽部", "リソルライフサポート株式会社"]));
+    expect(resol?.officialDomains).toContain("resol.jp");
+    // The known-external company contributes no comparison row.
+    expect(entry.companies.map((company) => company.companyId)).not.toContain("resol-life-support");
+  });
+
   it("reverse-looks-up a company by any of its service names", () => {
     expect(comparisonRegistryLookup("ベネフィット・ステーションの料金")?.company.companyId).toBe("benefit-one");
-    expect(comparisonRegistryLookup("ライフサポート倶楽部の特徴")?.company.companyId).toBe("relo-club");
+    // ライフサポート倶楽部 names Resol's service, not a compared
+    // company: the reverse lookup no longer resolves it to Relo.
+    expect(comparisonRegistryLookup("ライフサポート倶楽部の特徴")).toBeNull();
     expect(comparisonRegistryLookup("福利厚生倶楽部について")?.company.companyId).toBe("relo-club");
     expect(comparisonRegistryLookup("WELBOXの料金")?.company.companyId).toBe("ewel");
     expect(comparisonRegistryLookup("えらべる倶楽部とは")?.company.companyId).toBe("jtb-benefit");
