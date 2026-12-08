@@ -19,6 +19,20 @@ import { chromium, firefox, webkit } from 'playwright';
 
 const baseUrl = String(process.env.ORIGIN_PRODUCTION_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
 const receiverOrigin = 'https://origin-egress.invalid';
+const appOrigin = new URL(baseUrl).origin;
+// URL matching is by exact origin (CodeQL #990, js/incomplete-
+// url-substring-sanitization, PR #1682 precedent): a substring or
+// prefix test would also match a different host that merely
+// contains the marker (e.g. origin-egress.invalid.evil.example
+// or ?origin-preview-auth-probe=1 on another origin), so the
+// origin is taken out of the parsed URL and compared with ===.
+function parseRequestUrl(url) {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
 const browserTypes = [
   ['chromium', chromium],
   ['firefox', firefox],
@@ -56,8 +70,14 @@ async function verifyBrowser(name, browserType) {
     page.on('pageerror', (error) => browserErrors.push(String(error?.message || error)));
     page.on('request', (request) => {
       const url = request.url();
-      if (url.startsWith(receiverOrigin)) receiverRequests.push({ url, type: request.resourceType() });
-      if (url.includes('origin-preview-auth-probe=1')) authProbeRequests.push(url);
+      const parsedUrl = parseRequestUrl(url);
+      if (parsedUrl !== null && parsedUrl.origin === receiverOrigin) receiverRequests.push({ url, type: request.resourceType() });
+      if (
+        parsedUrl !== null
+        && parsedUrl.origin === appOrigin
+        && parsedUrl.pathname === '/api/health'
+        && parsedUrl.searchParams.get('origin-preview-auth-probe') === '1'
+      ) authProbeRequests.push(url);
     });
     await page.route('**/api/chat', async (route) => route.fulfill({
       status: 200,
