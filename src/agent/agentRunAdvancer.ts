@@ -1042,6 +1042,14 @@ export interface AgentRunAdvancerDeps {
    * ORIGIN_AGENT_STEP_ARTIFACTS_ENABLED env decides; either way the
    * default is OFF and OFF changes nothing about this advance. */
   stepArtifactsEnabled?: boolean;
+  /** Persist the final step's artifact even when no later step
+   * consumes it (interop result read, 2026-12-07): the run's result
+   * is the final step's output, and the completing advance's
+   * delivery-only hand-off is lost to any later reader unless the
+   * artifact is stored. Only the final step is added — the
+   * selectivity rule for every other step is unchanged — and the
+   * stepArtifactsEnabled gate above still applies. */
+  persistFinalStepArtifact?: boolean;
   /** Rate-limit hold switch (design CAPACITY_RATE_LIMIT_
    * QUANTIFICATION_2026-11-22 §2-B). When absent, the
    * ORIGIN_AGENT_RATE_LIMIT_HOLD_ENABLED env decides; either way the
@@ -1315,7 +1323,13 @@ export async function advanceAgentRun(
   const persistedRawByStep = new Map<number, string>();
   let finalArtifact: string | undefined;
   const startIndex = stepsState.findIndex((step) => step.status !== 'completed');
-  const persistIndexes = stepArtifactsOn ? stepArtifactPersistIndexes(plan) : new Set<number>();
+  const persistIndexes = new Set<number>(stepArtifactsOn ? stepArtifactPersistIndexes(plan) : []);
+  // Interop result read (2026-12-07): the final step's artifact is
+  // the run's result. Persist it so a later reader can still see it
+  // after the completing advance's one-time hand-off is gone.
+  if (deps.persistFinalStepArtifact === true && plan.length > 0) {
+    persistIndexes.add(plan.length - 1);
+  }
 
   // Hydration (design §4.4): rebuild the dataflow for steps an earlier
   // advance completed from their persisted artifacts. A row is used
