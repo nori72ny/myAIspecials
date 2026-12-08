@@ -128,10 +128,12 @@ describe("numeric audit gate enforcement mode (streaming router)", () => {
     // shape: no personal signal, but activity + intent +
     // constraint figures now classify it as an outing plan, so
     // the gate runs through the normal (non-minimal) path. The
-    // deadline is 8 days out under a one-week label, so the
-    // mismatch holds on any run date.
+    // deadline is 30 days out under a one-week label, so the
+    // mismatch holds on any run date and any timezone's day
+    // boundary (an 8-day margin flipped on the JST day count
+    // in the PR #1717 CI run).
     vi.spyOn(console, "info").mockImplementation(() => {});
-    const target = new Date(Date.now() + 8 * 86400000);
+    const target = new Date(Date.now() + 30 * 86400000);
     const dateText = `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日`;
     const question = `日帰りドライブの計画を立ててください。目的地は片道80km程度で、合計100km以内に収めてください。準備の期限は${dateText}（1週間以内）です。`;
     const answer = [
@@ -166,7 +168,7 @@ describe("numeric audit gate enforcement mode (streaming router)", () => {
     // word: classification stays null, so only the minimal
     // fallback can note — headed as a quick check.
     vi.spyOn(console, "info").mockImplementation(() => {});
-    const target = new Date(Date.now() + 8 * 86400000);
+    const target = new Date(Date.now() + 30 * 86400000);
     const dateText = `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日`;
     const question = `家族で日帰りドライブに行きたいです。片道80kmくらい走って、合計100km以内に収めたいです。準備は${dateText}（1週間以内）に終わらせたいです。`;
     const answer = [

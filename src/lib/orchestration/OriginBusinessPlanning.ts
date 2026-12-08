@@ -204,15 +204,40 @@ const OUTING_INTENT_RE = /(?:企画|計画|プラン|行程|コース|スケジ�
 const OUTING_BUSINESS_VETO_RE = /(?:事業計画|経営計画|開業計画|事業企画|新規事業|会社設立|法人)/;
 const OUTING_BUSINESS_WORK_VETO_RE = /(?:訪問|納品|巡回|出張|現場|顧客)/;
 
-const CONSTRAINT_AFTER_RE = /\d[\d,.]*\s*(?:km|キロメートル|キロ|円|万円|人|名|分|時間|時|日間|日|泊|個|歳|才|％|%)?\s*(?:以内|以下|未満|まで)/;
 const CONSTRAINT_BEFORE_RE = /(?:上限|予算|期限|締切|〆切)[^\d。]{0,6}\d/;
 const CONSTRAINT_DATE_RE = /(?:\d{4}年)?\d{1,2}月\d{1,2}日/;
+const CONSTRAINT_UNITS: readonly string[] = [
+  "キロメートル", "km", "キロ", "万円", "円", "人", "名", "分", "時間", "時", "日間", "日", "泊", "個", "歳", "才", "％", "%",
+];
+const CONSTRAINT_WORDS: readonly string[] = ["以内", "以下", "未満", "まで"];
+
+/**
+ * "100km以内" shape, checked by a linear scan instead of one
+ * stacked-quantifier regex (CodeQL js/polynomial-redos on the
+ * original `\d[\d,.]*\s*(unit)?\s*(word)` form, PR #1717):
+ * for each number, skip spaces, consume at most one unit, skip
+ * spaces, and require a constraint word. Every step moves the
+ * cursor forward, so the check is linear in the text length.
+ */
+function constraintAfterHit(text: string): boolean {
+  for (const match of text.matchAll(/\d[\d,.]*/g)) {
+    let rest = text.slice(match.index + match[0].length, match.index + match[0].length + 14).replace(/^\s+/, "");
+    for (const unit of CONSTRAINT_UNITS) {
+      if (rest.startsWith(unit)) {
+        rest = rest.slice(unit.length).replace(/^\s+/, "");
+        break;
+      }
+    }
+    if (CONSTRAINT_WORDS.some((word) => rest.startsWith(word))) return true;
+  }
+  return false;
+}
 
 /** A figure bound to a constraint word, or a date tied to a
  * deadline frame — the only numerics that count as a planning
  * constraint (a bare or past-tense number does not). */
 export function originPlanningConstraintHit(text: string): boolean {
-  if (CONSTRAINT_AFTER_RE.test(text) || CONSTRAINT_BEFORE_RE.test(text)) return true;
+  if (constraintAfterHit(text) || CONSTRAINT_BEFORE_RE.test(text)) return true;
   return CONSTRAINT_DATE_RE.test(text) && /(期限|締切|まで|以内)/.test(text);
 }
 
