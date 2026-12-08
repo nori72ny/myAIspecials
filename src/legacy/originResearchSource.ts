@@ -192,7 +192,7 @@ export interface OriginResearchGroundingCoverageRetry {
  */
 export interface OriginResearchGroundingIssuedQuery {
   provider: string;
-  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry" | "comparison-price-fallback";
+  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry" | "comparison-price-fallback" | "comparison-feature-fallback";
   query: string;
   includeDomains?: readonly string[];
   /**
@@ -298,6 +298,12 @@ export interface OriginResearchResult {
     entityDedicatedOrigins?: Record<string, Record<string, OriginComparisonClassificationOrigin>>;
     /** The genre the route determined ("" when none). */
     genre?: string;
+    /** Companies the user named (fifth design 2026-12-08). */
+    namedCount?: number;
+    /** Price-fallback outcome per entity key (fifth design). */
+    priceFallbackOutcomes?: Record<string, "found" | "no-evidence" | "budget">;
+    /** Feature-fallback outcome per entity key (fifth design). */
+    featureFallbackOutcomes?: Record<string, "found" | "no-evidence" | "budget">;
   };
 }
 
