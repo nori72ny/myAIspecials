@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, OriginSearchUsageCounter } from "./originSearchProviderCatalog";
 import { OriginSearchTtlCache } from "./originSearchCache";
 import {
+  classifyComparisonResults,
   executeOriginSearchGrounding,
   type OriginSearchGroundingDeps,
   type OriginSearchGroundingOutcome,
 } from "./originSearchGrounding";
-import type { OriginSearchFetch } from "./originSearchProviders";
+import type { OriginSearchFetch, OriginSearchSource } from "./originSearchProviders";
+import type { DiscoveredComparisonEntity } from "./originComparisonDiscovery";
 
 // Register §100 (Tavily migration, 2026-12-06): 「福利厚生サービス
 // 主要3社の料金と特徴の比較表を作ってください」 abstained on every
@@ -86,11 +88,58 @@ const COMPANY_PAGES: Record<string, { title: string; url: string; content: strin
 // (service names first), so the fixture dispatches on any form.
 const COMPANY_QUERY_FORMS: Record<string, string[]> = {
   "ベネフィット・ワン": ["ベネフィット・ワン", "ベネフィット・ステーション"],
-  "リロクラブ": ["リロクラブ", "ライフサポート倶楽部", "福利厚生倶楽部"],
+  // Fourth design (2026-12-08): ライフサポート倶楽部 is Resol's
+  // service — it is no longer a Relo Club query form.
+  "リロクラブ": ["リロクラブ", "福利厚生倶楽部"],
   "えらべる倶楽部": ["えらべる倶楽部", "JTBベネフィット"],
 };
 
-function makeFetch(mode: "full" | "junk" | "no-enumeration") {
+// A priced WELBOX page: the Q3-4 fixture needs every company
+// to carry price evidence (the "full" fixture has no WELBOX
+// page at all, so Ewel legitimately lacks price evidence
+// there and a fallback for it is correct).
+const PRICED_COMPANY_PAGES: Record<string, { title: string; url: string; content: string }> = {
+  ...COMPANY_PAGES,
+  "イーウェル": {
+    title: "福利厚生サービス「WELBOX」｜イーウェル",
+    url: "https://www.ewel.co.jp/service/",
+    content:
+      "イーウェルのWELBOXの料金は、会員1人あたり月額300円からです。WELBOXの特徴は、健康支援メニューの充実とストレスチェックの実施支援です。",
+  },
+};
+
+// Price-less company pages (features only, no fee cue): the
+// Q3-3 fixture — dedicated sources exist, but no adoptable
+// price evidence, so the price fallback must fire once per
+// company.
+const PRICELESS_COMPANY_PAGES: Record<string, { title: string; url: string; content: string }> = {
+  "ベネフィット・ワン": {
+    title: "福利厚生サービス「ベネフィット・ステーション」｜ベネフィット・ワン",
+    url: "https://www.benefit-one.co.jp/service/",
+    content:
+      "ベネフィット・ワンの福利厚生サービス「ベネフィット・ステーション」の特徴は、旅行・レジャーを中心とした140万件以上のメニューと、導入企業1万社超の実績です。",
+  },
+  "リロクラブ": {
+    title: "福利厚生倶楽部｜リロクラブ",
+    url: "https://www.reloclub.jp/service/",
+    content:
+      "リロクラブの福利厚生倶楽部の特徴は、中小企業向けの導入しやすい価格設定と、全国提携施設の多さです。",
+  },
+  "イーウェル": {
+    title: "福利厚生サービス「WELBOX」｜イーウェル",
+    url: "https://www.ewel.co.jp/service/",
+    content:
+      "イーウェルのWELBOXの特徴は、健康支援メニューの充実とストレスチェックの実施支援です。",
+  },
+  "えらべる倶楽部": {
+    title: "えらべる倶楽部｜JTBベネフィット",
+    url: "https://www.jtb-benefit.co.jp/service/",
+    content:
+      "JTBベネフィットのえらべる倶楽部の特徴は、JTBグループの旅行商品に強いラインアップと、育児・介護支援メニューです。",
+  },
+};
+
+function makeFetch(mode: "full" | "junk" | "no-enumeration" | "priceless" | "priced") {
   const calls: string[] = [];
   const fetchImpl: OriginSearchFetch = async (url, init) => {
     calls.push(url);
@@ -109,9 +158,22 @@ function makeFetch(mode: "full" | "junk" | "no-enumeration") {
           ],
         });
       }
-      for (const [company, page] of Object.entries(COMPANY_PAGES)) {
-        const forms = COMPANY_QUERY_FORMS[company] ?? [company];
-        if (forms.some((form) => query.includes(form))) return jsonResponse({ results: [page] });
+      const pages = mode === "priceless"
+        ? PRICELESS_COMPANY_PAGES
+        : mode === "priced"
+          ? PRICED_COMPANY_PAGES
+          : COMPANY_PAGES;
+      const forms = mode === "priceless" || mode === "priced"
+        ? {
+          "ベネフィット・ワン": ["ベネフィット・ワン", "ベネフィット・ステーション"],
+          "リロクラブ": ["リロクラブ", "福利厚生倶楽部"],
+          "イーウェル": ["イーウェル", "WELBOX"],
+          "えらべる倶楽部": ["えらべる倶楽部", "JTBベネフィット"],
+        }
+        : COMPANY_QUERY_FORMS;
+      for (const [company, page] of Object.entries(pages)) {
+        const companyForms = forms[company] ?? [company];
+        if (companyForms.some((form) => query.includes(form))) return jsonResponse({ results: [page] });
       }
       if (query.includes("福利厚生")) {
         if (mode === "no-enumeration") {
@@ -179,7 +241,10 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
     // the relevance screen and classifies as the company's own.
     expect(retryQueries).toEqual(expect.arrayContaining([
       "\"ベネフィット・ステーション\" \"ベネフィット・ワン\" 福利厚生サービス 料金 月額 初期費用",
-      "\"ライフサポート倶楽部\" \"福利厚生倶楽部\" \"リロクラブ\" 福利厚生サービス 料金 月額 初期費用",
+      // Fourth design (2026-12-08): ライフサポート倶楽部 is
+      // Resol's service, not Relo Club's — Relo Club's per-company
+      // query no longer carries the contested name as its own form.
+      "\"福利厚生倶楽部\" \"リロクラブ\" 福利厚生サービス 料金 月額 初期費用",
       "\"WELBOX\" \"イーウェル\" 福利厚生サービス 料金 月額 初期費用",
       "\"えらべる倶楽部\" \"JTBベネフィット\" 福利厚生サービス 料金 月額 初期費用",
     ]));
@@ -289,5 +354,130 @@ describe("unnamed-enumeration comparison coverage (register §100)", () => {
     const retryQueries = (outcome.queriesIssued ?? []).filter((issued) => issued.kind === "coverage-retry");
     expect(retryQueries.map((issued) => issued.query)).toEqual(["生命保険 大手 シェア 会員数 比較"]);
     expect(outcome.comparison).toBeUndefined();
+  });
+});
+
+describe("§100 round 4 — canonical genre queries, price fallback, classification origin (Q3-1–Q3-4)", () => {
+  const q1Queries = (outcome: ReturnType<typeof groundedOf>): string[] =>
+    (outcome.queriesIssued ?? [])
+      .filter((issued) => issued.kind === "coverage-retry" && issued.query.endsWith("料金 月額 初期費用"))
+      .map((issued) => issued.query);
+  const fallbackQueries = (outcome: ReturnType<typeof groundedOf>): string[] =>
+    (outcome.queriesIssued ?? [])
+      .filter((issued) => issued.kind === "comparison-price-fallback")
+      .map((issued) => issued.query);
+
+  it("Q3-1: the Q3 phrasing carries the canonical genre, not the extracted one", async () => {
+    const { fetchImpl } = makeFetch("full");
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "福利厚生のアウトソーシング大手3社の料金と特徴を比較して",
+      makeDeps(fetchImpl),
+    ));
+    const queries = q1Queries(outcome);
+    expect(queries.length).toBeGreaterThanOrEqual(3);
+    for (const query of queries) {
+      expect(query).toContain("福利厚生サービス");
+      expect(query).not.toContain("アウトソーシング");
+    }
+    expect(queries).toEqual(expect.arrayContaining([
+      "\"福利厚生倶楽部\" \"リロクラブ\" 福利厚生サービス 料金 月額 初期費用",
+    ]));
+  });
+
+  it("Q3-2: a user condition attached to the genre label stays in the query", async () => {
+    const { fetchImpl } = makeFetch("full");
+    const outcome = groundedOf(await executeOriginSearchGrounding(
+      "中小企業向けの福利厚生サービスの大手3社の料金と特徴を比較して",
+      makeDeps(fetchImpl),
+    ));
+    const queries = q1Queries(outcome);
+    expect(queries.length).toBeGreaterThanOrEqual(3);
+    for (const query of queries) {
+      expect(query).toContain("福利厚生サービス");
+      expect(query).toContain("中小企業向け");
+    }
+  });
+
+  it("Q3-3: dedicated sources without price evidence fire exactly one fallback per company", async () => {
+    const { fetchImpl } = makeFetch("priceless");
+    const outcome = groundedOf(await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl)));
+    const fallbacks = fallbackQueries(outcome);
+    // All four registry companies lack price evidence here.
+    expect(fallbacks).toHaveLength(4);
+    for (const [company, product] of [
+      ["ベネフィット・ワン", "ベネフィット・ステーション"],
+      ["リロクラブ", "福利厚生倶楽部"],
+      ["イーウェル", "WELBOX"],
+      ["JTBベネフィット", "えらべる倶楽部"],
+    ] as const) {
+      const matches = fallbacks.filter((query) => query.includes(`"${company}"`));
+      expect(matches).toHaveLength(1);
+      expect(matches[0]).toContain(`"${product}"`);
+      expect(matches[0]).toContain("料金");
+      // The contested name is never a fallback form.
+      expect(matches[0]).not.toContain("ライフサポート倶楽部");
+    }
+  });
+
+  it("Q3-4: prices present — no fallback fires", async () => {
+    const { fetchImpl } = makeFetch("priced");
+    const outcome = groundedOf(await executeOriginSearchGrounding(QUESTION, makeDeps(fetchImpl)));
+    expect(fallbackQueries(outcome)).toEqual([]);
+  });
+});
+
+describe("§100 round 4 — classification origin (Claude Q1)", () => {
+  const relo: DiscoveredComparisonEntity = {
+    name: "リロクラブ",
+    key: "リロクラブ",
+    tier: 2,
+    df: 0,
+    priceNear: false,
+    score: 0,
+    aliases: ["ライフサポート倶楽部", "福利厚生倶楽部"],
+    contestedAliases: ["ライフサポート倶楽部"],
+    officialDomains: ["reloclub.jp"],
+  };
+  const source = (title: string, url: string, excerpt = ""): OriginSearchSource => ({
+    title,
+    url,
+    excerpt,
+    providerId: "tavily",
+    domain: new URL(url).hostname,
+    authorityTier: "general",
+    evidenceLevel: "snippet",
+  });
+
+  it("records contested_only when a source names the entity only through the contested alias", () => {
+    const { dedicated, origins } = classifyComparisonResults([
+      source(
+        "ライフサポート倶楽部の料金プランと契約条件",
+        "https://bizee.jp/business-service/life-support-club-detail",
+        "ライフサポート倶楽部は月額500円から利用できます。",
+      ),
+    ], relo);
+    expect(dedicated).toHaveLength(1);
+    expect(origins.get("https://bizee.jp/business-service/life-support-club-detail")).toBe("contested_only");
+  });
+
+  it("records plain_alias for a non-contested service name", () => {
+    const { origins } = classifyComparisonResults([
+      source("福利厚生倶楽部の料金", "https://example.com/guide", "福利厚生倶楽部は月額500円から利用できます。"),
+    ], relo);
+    expect(origins.get("https://example.com/guide")).toBe("plain_alias");
+  });
+
+  it("records canonical_name for the formal name", () => {
+    const { origins } = classifyComparisonResults([
+      source("リロクラブのサービス", "https://example.com/guide", "リロクラブは福利厚生サービスを提供します。"),
+    ], relo);
+    expect(origins.get("https://example.com/guide")).toBe("canonical_name");
+  });
+
+  it("records official_domain for the company's own page", () => {
+    const { origins } = classifyComparisonResults([
+      source("福利厚生倶楽部のご案内", "https://www.reloclub.jp/guide", "福利厚生倶楽部の特徴は全国の提携施設の多さです。"),
+    ], relo);
+    expect(origins.get("https://www.reloclub.jp/guide")).toBe("official_domain");
   });
 });

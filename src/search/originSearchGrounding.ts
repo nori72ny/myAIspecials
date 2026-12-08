@@ -41,9 +41,11 @@ import {
   type DiscoveredComparisonEntity,
 } from "./originComparisonDiscovery.js";
 import {
+  comparisonClassificationOrigin,
   comparisonRegistryCompanyByName,
   comparisonRegistryForGenre,
   comparisonRegistryLookup,
+  type OriginComparisonClassificationOrigin,
   type OriginComparisonRegistryCompany,
 } from "./originComparisonRegistry.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
@@ -169,7 +171,7 @@ export interface OriginSearchGroundingFreshnessStats {
  */
 export interface OriginSearchIssuedQuery {
   provider: OriginSearchProviderId;
-  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry";
+  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry" | "comparison-price-fallback";
   query: string;
   includeDomains?: readonly string[];
   /**
@@ -484,6 +486,13 @@ export interface OriginComparisonOutcome {
   }[];
   /** Entity key → URLs of its dedicated per-company sources. */
   entitySourceUrls: Record<string, string[]>;
+  /**
+   * Entity key → (dedicated source URL → classification origin),
+   * fourth design 2026-12-08: why each dedicated source was
+   * attributed to the entity. The chat layer maps the URLs to
+   * source ids for the table's binding judgment.
+   */
+  entityDedicatedOrigins?: Record<string, Record<string, OriginComparisonClassificationOrigin>>;
   /** The genre the route determined ("" when none could be read). */
   genre?: string;
 }
@@ -2155,15 +2164,30 @@ export function discoveredEntityCoverage(
  * next, and a hit inside a roundup list last. The dedicated set is
  * the best two in that priority order; the singles are the extract
  * step's first targets.
+ *
+ * Fourth design (2026-12-08, Claude Q1): each classified source
+ * also records its provenance (origins, keyed by URL) — how the
+ * source was attributed to the entity. A source that names the
+ * entity ONLY through a contested alias is "contested_only": its
+ * dedication is self-referential (a BIZee article titled
+ * ライフサポート倶楽部 became Relo Club's dedicated source
+ * through the contested name alone), and the binding side gives
+ * it no own voice. The other origins keep the previous
+ * behaviour; dedicated's other uses are unchanged.
  */
 export function classifyComparisonResults(
   sources: readonly OriginSearchSource[],
   entity: DiscoveredComparisonEntity,
-): { dedicated: OriginSearchSource[]; singles: OriginSearchSource[] } {
+): {
+  dedicated: OriginSearchSource[];
+  singles: OriginSearchSource[];
+  origins: ReadonlyMap<string, OriginComparisonClassificationOrigin>;
+} {
   const isListTitle = (title: string) => /比較|ランキング|おすすめ|\d+選|まとめ|一覧/.test(title);
   const singles: OriginSearchSource[] = [];
   const hits: OriginSearchSource[] = [];
   const listHits: OriginSearchSource[] = [];
+  const origins = new Map<string, OriginComparisonClassificationOrigin>();
   // A result names the entity under any of its forms: the formal
   // name or a registry alias (the corpus speaks in service
   // names — a formal-name-only test discarded a company's own
@@ -2178,6 +2202,16 @@ export function classifyComparisonResults(
     const namesEntity = nameForms.some((form) => text.includes(form))
       || keyForms.some((key) => key.length > 0 && compactText.includes(key));
     if (!namesEntity) continue;
+    const origin = comparisonClassificationOrigin(
+      {
+        name: entity.name,
+        aliases: entity.aliases,
+        contestedAliases: entity.contestedAliases,
+        officialDomains: entity.officialDomains,
+      },
+      { title: source.title, url: source.url, excerpt: source.excerpt },
+    ) ?? "plain_alias";
+    origins.set(source.url.split("#")[0], origin);
     if (isListTitle(title)) listHits.push(source);
     else if (/公式|サービス概要|とは/.test(title)) singles.push(source);
     else hits.push(source);
@@ -2185,6 +2219,7 @@ export function classifyComparisonResults(
   return {
     dedicated: [...singles, ...hits, ...listHits].slice(0, 2),
     singles: singles.slice(0, 1),
+    origins,
   };
 }
 
@@ -3441,7 +3476,7 @@ export async function executeOriginSearchGrounding(
           // loop is what let junk-entity queries burn the chat
           // budget); q2 only for entities whose dedicated sources
           // carry neither a fee nor a feature cue.
-          const entityPicks = new Map<string, { entity: DiscoveredComparisonEntity; dedicated: OriginSearchSource[]; singles: OriginSearchSource[] }>();
+          const entityPicks = new Map<string, { entity: DiscoveredComparisonEntity; dedicated: OriginSearchSource[]; singles: OriginSearchSource[]; origins: ReadonlyMap<string, OriginComparisonClassificationOrigin> }>();
           const companyCandidates: OriginSearchSource[] = [];
           // The per-company queries, kept for the §6-③ search
           // log (ChatGPT diagnosis, register §100): the query
@@ -3449,21 +3484,43 @@ export async function executeOriginSearchGrounding(
           // company, so a missing fee can be attributed to the
           // query or to the provider's answer.
           const comparisonQueries: string[] = [];
-          const runEntitySearch = async (entity: DiscoveredComparisonEntity, query: string): Promise<OriginSearchSource[]> => {
+          const runEntitySearch = async (
+            entity: DiscoveredComparisonEntity,
+            query: string,
+            kind: OriginSearchIssuedQuery["kind"] = "coverage-retry",
+          ): Promise<OriginSearchSource[]> => {
             const run = await runTavilyRoute(deps, query, requirement.tavilyTopic, requirement.tavilyTimeRange, searchTimeoutMs());
-            queriesIssued.push({ provider: "tavily", kind: "coverage-retry", query });
+            queriesIssued.push({ provider: "tavily", kind, query });
             comparisonQueries.push(query);
             if (run.errorStatus === 429) tavilyRateLimitCount += 1;
             absorbRouteDrops(run);
             if (run.sources.length > 0 && !providersUsed.includes("tavily")) providersUsed.push("tavily");
             return run.sources;
           };
+          // The per-company query carries the registry's
+          // CANONICAL genre label (fourth design 2026-12-08,
+          // Claude Q4): the extracted genre ("福利厚生のアウト
+          // ソーシング") skewed Tavily away from the pages that
+          // state fees. Only the genre NAME is replaced — a user
+          // condition attached to the label ("中小企業向けの
+          // 福利厚生サービス" → residue "中小企業向け") stays in
+          // the query. Without a registry the extracted genre
+          // is used as before.
+          const queryGenre = (() => {
+            if (!registry) return genre;
+            const canonical = registry.genre;
+            if (!genre || genre === canonical || !genre.includes(canonical)) return canonical;
+            const residue = genre.split(canonical).join("")
+              .replace(/^[のとはがをにへもや\s]+/, "")
+              .replace(/[のとはがをにへもや\s]+$/, "")
+              .trim();
+            return residue ? `${canonical} ${residue}` : canonical;
+          })();
           // The per-company query carries EVERY name form of the
           // company (second design §1): the corpus — and each
           // company's own pages — speak in whichever form they
           // use (Relo Club's own page titles itself 福利厚生
-          // 倶楽部, not the ライフサポート倶楽部 the articles
-          // use), and the relevance screen requires a query term
+          // 倶楽部), and the relevance screen requires a query term
           // in the result's title, so a single-form query
           // screens out the company's own page whenever the page
           // uses another form. For a company without aliases the
@@ -3471,7 +3528,7 @@ export async function executeOriginSearchGrounding(
           const entityQueryForms = (entity: DiscoveredComparisonEntity): string =>
             [...(entity.aliases ?? []), entity.name].map((form) => `"${form}"`).join(" ");
           const q1Results = await Promise.all(
-            discovered.map((entity) => runEntitySearch(entity, `${entityQueryForms(entity)} ${genre} 料金 月額 初期費用`)),
+            discovered.map((entity) => runEntitySearch(entity, `${entityQueryForms(entity)} ${queryGenre} 料金 月額 初期費用`)),
           );
           discovered.forEach((entity, index) => {
             const results = q1Results[index] ?? [];
@@ -3485,7 +3542,7 @@ export async function executeOriginSearchGrounding(
           });
           if (needsQ2.length > 0 && remainingMs() >= 1_000) {
             const q2Results = await Promise.all(
-              needsQ2.map((entity) => runEntitySearch(entity, `${entityQueryForms(entity)} ${genre} 特徴 サービス内容`)),
+              needsQ2.map((entity) => runEntitySearch(entity, `${entityQueryForms(entity)} ${queryGenre} 特徴 サービス内容`)),
             );
             needsQ2.forEach((entity, index) => {
               const results = q2Results[index] ?? [];
@@ -3496,6 +3553,42 @@ export async function executeOriginSearchGrounding(
               const seen = new Set(pick.dedicated.map((source) => source.url));
               pick.dedicated = [...pick.dedicated, ...classified.dedicated.filter((source) => !seen.has(source.url))].slice(0, 2);
               pick.singles = [...pick.singles, ...classified.singles];
+              pick.origins = new Map([...pick.origins, ...classified.origins]);
+            });
+          }
+          // Price-evidence fallback (fourth design 2026-12-08,
+          // Claude Q4): after q1/q2, a company whose dedicated
+          // sources carry no adoptable price evidence gets ONE
+          // more search — "formal name" "non-contested product
+          // name" 料金. The trigger is the absence of price
+          // evidence, not the absence of dedicated sources (a
+          // dedicated page that states no fee still leaves the
+          // row empty). At most one fallback per company, gated
+          // on the remaining budget like q1/q2.
+          const entityPriceQueryForms = (entity: DiscoveredComparisonEntity): string => {
+            const contestedKeys = new Set((entity.contestedAliases ?? []).map((form) => comparisonEntityKey(form)));
+            const forms = [entity.name, ...(entity.aliases ?? []).filter((form) => !contestedKeys.has(comparisonEntityKey(form)))];
+            return forms.map((form) => `"${form}"`).join(" ");
+          };
+          const needsPriceFallback = discovered.filter((entity) => {
+            const pick = entityPicks.get(entity.key);
+            const text = (pick?.dedicated ?? []).map((source) => `${source.title} ${source.excerpt}`).join(" ");
+            return !/(円|無料|0円|見積|問い合わせ|非公開)/.test(text);
+          });
+          if (needsPriceFallback.length > 0 && remainingMs() >= 1_000 && providerAccess("tavily", deps, needsPriceFallback.length).enabled) {
+            const fallbackResults = await Promise.all(
+              needsPriceFallback.map((entity) => runEntitySearch(entity, `${entityPriceQueryForms(entity)} 料金`, "comparison-price-fallback")),
+            );
+            needsPriceFallback.forEach((entity, index) => {
+              const results = fallbackResults[index] ?? [];
+              companyCandidates.push(...results);
+              const pick = entityPicks.get(entity.key);
+              if (!pick) return;
+              const classified = classifyComparisonResults(results, entity);
+              const seen = new Set(pick.dedicated.map((source) => source.url));
+              pick.dedicated = [...pick.dedicated, ...classified.dedicated.filter((source) => !seen.has(source.url))].slice(0, 2);
+              pick.singles = [...pick.singles, ...classified.singles];
+              pick.origins = new Map([...pick.origins, ...classified.origins]);
             });
           }
           const newKept = mergeFreshCandidates(companyCandidates);
@@ -3547,11 +3640,19 @@ export async function executeOriginSearchGrounding(
             if (!chosen.includes(entity)) chosen.push(entity);
           }
           const entitySourceUrls: Record<string, string[]> = {};
+          const entityDedicatedOrigins: Record<string, Record<string, OriginComparisonClassificationOrigin>> = {};
           for (const entity of chosen) {
             const pick = entityPicks.get(entity.key);
             entitySourceUrls[entity.key] = (pick?.dedicated ?? [])
               .filter((source) => selectedUrlSet.has(source.url.split("#")[0]))
               .map((source) => source.url);
+            const origins: Record<string, OriginComparisonClassificationOrigin> = {};
+            for (const source of pick?.dedicated ?? []) {
+              if (!selectedUrlSet.has(source.url.split("#")[0])) continue;
+              const origin = pick?.origins.get(source.url.split("#")[0]);
+              if (origin) origins[source.url] = origin;
+            }
+            if (Object.keys(origins).length > 0) entityDedicatedOrigins[entity.key] = origins;
           }
           comparisonOutcome = {
             requestedCount,
@@ -3563,6 +3664,7 @@ export async function executeOriginSearchGrounding(
               officialDomains: entity.officialDomains ?? [],
             })),
             entitySourceUrls,
+            entityDedicatedOrigins,
             genre,
           };
           // Comparison stages (ChatGPT diagnosis §6-②③, register

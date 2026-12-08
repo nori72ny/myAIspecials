@@ -3,6 +3,7 @@ import { ORIGIN_ENTITY_ATTRIBUTE_NOUNS } from "../search/originEntityGate.js";
 import { originSuperlativeLooseCategory } from "../search/originSearchClassifier.js";
 import type { ResearchProviderName } from "../research/researchProviderVocabulary.js";
 import type { OriginSourceAuthorityTier } from "../search/originSearchProviders.js";
+import type { OriginComparisonClassificationOrigin } from "../search/originComparisonRegistry.js";
 
 export interface OriginResearchSource {
   title: string;
@@ -191,7 +192,7 @@ export interface OriginResearchGroundingCoverageRetry {
  */
 export interface OriginResearchGroundingIssuedQuery {
   provider: string;
-  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry";
+  kind: "ordinary" | "official" | "official-retry" | "stable-fallback" | "official-release-page" | "coverage-retry" | "comparison-price-fallback";
   query: string;
   includeDomains?: readonly string[];
   /**
@@ -288,6 +289,13 @@ export interface OriginResearchResult {
       officialDomains?: readonly string[];
     }[];
     entitySourceUrls: Record<string, string[]>;
+    /**
+     * Entity key → (dedicated source URL → classification
+     * origin), fourth design 2026-12-08: why each dedicated
+     * source was attributed to the entity. The chat layer maps
+     * the URLs to source ids for the table's binding judgment.
+     */
+    entityDedicatedOrigins?: Record<string, Record<string, OriginComparisonClassificationOrigin>>;
     /** The genre the route determined ("" when none). */
     genre?: string;
   };
