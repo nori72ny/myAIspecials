@@ -92,12 +92,18 @@ const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1_000;
  *   (src/lib/orchestration/OriginCloudflareFreeModelCatalog.ts, official
  *   docs rechecked 2026-11-06). The pool resets at UTC midnight
  *   (09:00 JST), so the window is the UTC calendar day.
- * - groq: 1,000 requests/day and 200,000 tokens/day for
+ * - groq: 100 requests/day and 200,000 tokens/day for
  *   openai/gpt-oss-120b (src/lib/orchestration/OriginGroqFreeModelCatalog.ts,
- *   verified live in the owner's console 2026-11-08). The 8,000
- *   tokens/minute rate ceiling is enforced by the Groq executor itself
- *   and is not a window quota, so it is not defined here. The daily
- *   reset boundary is not in the console evidence, so windows roll.
+ *   Groq's 2026-12-01 email 'GroqCloud rate limit update effective
+ *   December 14', effective 2026-12-14; the token cap is carried from
+ *   the pre-change official table and is UNVERIFIED after 2026-12-14,
+ *   and the catalog evidence is capped at reviewAfter 2026-12-14 so
+ *   the route fails closed until a console re-check confirms the
+ *   post-change limits). The 8,000 tokens/minute rate ceiling is
+ *   enforced by the
+ *   Groq executor itself and is not a window quota, so it is not
+ *   defined here. The daily reset boundary is not in the console
+ *   evidence, so windows roll.
  */
 export const AGENT_RUN_QUOTA_PROVIDERS: Readonly<Record<string, AgentRunQuotaProviderDefinition>> = Object.freeze({
   tavily: Object.freeze({
@@ -117,7 +123,7 @@ export const AGENT_RUN_QUOTA_PROVIDERS: Readonly<Record<string, AgentRunQuotaPro
   }),
   groq: Object.freeze({
     counters: Object.freeze({
-      requests: Object.freeze({ limit: 1_000, window: 'rolling-24h' as const }),
+      requests: Object.freeze({ limit: 100, window: 'rolling-24h' as const }),
       tokens: Object.freeze({ limit: 200_000, window: 'rolling-24h' as const }),
     }),
   }),

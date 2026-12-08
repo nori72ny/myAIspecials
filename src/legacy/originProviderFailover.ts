@@ -2061,15 +2061,16 @@ function circuitPrimaryError(circuit: OriginPrimaryCircuitState, options: Origin
  * Third route (2026-11-08): Groq (openai/gpt-oss-120b) runs only after both earlier
  * routes are unavailable, and only while GROQ_API_KEY is configured. The route was
  * verified live in the owner's Groq Console before implementation (ZDR enabled
- * globally on the free account; free limits 30 RPM / 1,000 requests per day / 8,000
- * tokens per minute / 200,000 tokens per day; no payment method registered, so
- * exceeding the free limits errors instead of charging). Without the key the route
- * does not exist: the dispatcher never attempts it, records no attempt for it, and
- * behavior is exactly the two-route behavior above — which is the production state
- * until the owner registers the key. With the key, the route is raced against the
- * same total budget as the second route, its executor enforces the 8,000
- * tokens/minute ceiling before sending, and its evidence catalog entry expires on
- * 2026-12-01, after which the route disables itself (fail closed). Inside the
+ * globally on the free account; free limits 10 RPM / 100 requests per day / 8,000
+ * tokens per minute / 200,000 tokens per day from 2026-12-14 (Groq's 2026-12-01
+ * email); no payment method registered, so exceeding the free limits errors
+ * instead of charging). Without the key the route does not exist: the dispatcher
+ * never attempts it, records no attempt for it, and behavior is exactly the
+ * two-route behavior above — which is the production state until the owner
+ * registers the key. With the key, the route is raced against the same total
+ * budget as the second route, its executor enforces the 8,000 tokens/minute
+ * ceiling before sending, and its evidence catalog entry expires on 2026-12-14,
+ * after which the route disables itself (fail closed). Inside the
  * route, the executor may rotate once from openai/gpt-oss-120b to
  * openai/gpt-oss-20b (a separate per-model quota bucket with its own catalog
  * evidence) when the primary model fails with a rate-limit or overload error;

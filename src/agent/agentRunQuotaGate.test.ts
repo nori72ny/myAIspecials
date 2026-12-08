@@ -90,7 +90,7 @@ describe('agentRunQuotaGate cost classes and charges', () => {
     expect(AGENT_RUN_QUOTA_PROVIDERS.tavily?.counters.credits).toEqual({ limit: 800, window: 'utc-month' });
     expect(AGENT_RUN_QUOTA_PROVIDERS.openrouter?.counters.requests).toEqual({ limit: 50, window: 'rolling-24h' });
     expect(AGENT_RUN_QUOTA_PROVIDERS.cloudflare?.counters.neurons).toEqual({ limit: 10_000, window: 'utc-day' });
-    expect(AGENT_RUN_QUOTA_PROVIDERS.groq?.counters.requests).toEqual({ limit: 1_000, window: 'rolling-24h' });
+    expect(AGENT_RUN_QUOTA_PROVIDERS.groq?.counters.requests).toEqual({ limit: 100, window: 'rolling-24h' });
     expect(AGENT_RUN_QUOTA_PROVIDERS.groq?.counters.tokens).toEqual({ limit: 200_000, window: 'rolling-24h' });
   });
 });

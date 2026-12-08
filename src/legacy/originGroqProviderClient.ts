@@ -49,10 +49,11 @@ import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.
  * 2026-11-08 before implementation: the free account (organization "Personal", no
  * payment method registered) has ZDR enabled globally in Settings / Data Controls
  * (Global ZDR "Enabled", overriding API-specific settings; Inference APIs ZDR also
- * "Enabled"), and the free-plan limits for openai/gpt-oss-120b are 30 requests/minute,
- * 1,000 requests/day, 8,000 tokens/minute and 200,000 tokens/day. With no card on file,
- * exceeding the free limits errors (HTTP 429) instead of charging, so the route stays
- * strictly $0 as long as it only ever sends inside those limits.
+ * "Enabled"), and the free-plan limits for openai/gpt-oss-120b are 10 requests/minute,
+ * 100 requests/day, 8,000 tokens/minute and 200,000 tokens/day from 2026-12-14 (Groq's
+ * 2026-12-01 email 'GroqCloud rate limit update effective December 14'). With no card
+ * on file, exceeding the free limits errors (HTTP 429) instead of charging, so the
+ * route stays strictly $0 as long as it only ever sends inside those limits.
  *
  * The tokens/minute ceiling is the binding constraint, so the executor enforces it
  * before sending: the input is estimated conservatively from the exact payload it
