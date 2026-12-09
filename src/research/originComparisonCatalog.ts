@@ -179,6 +179,23 @@ export function comparisonCatalogForGenre(
   return genre.includes("福利厚生") ? WELFARE_SERVICE_CATALOG : undefined;
 }
 
+/**
+ * The catalog covering any of the given company / service
+ * names, when one is registered (ninth design): the
+ * entity-based fallback for outcomes whose genre string is
+ * empty or non-standard — the verified layer must activate
+ * from WHO is being compared, not only from how the
+ * question was phrased.
+ */
+export function comparisonCatalogForCompanies(
+  names: readonly string[],
+): readonly ComparisonServiceCatalogEntry[] | undefined {
+  for (const name of names) {
+    if (catalogEntryForCompany(WELFARE_SERVICE_CATALOG, name)) return WELFARE_SERVICE_CATALOG;
+  }
+  return undefined;
+}
+
 function catalogKeyOf(value: string): string {
   return value
     .normalize("NFKC")

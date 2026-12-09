@@ -3354,6 +3354,19 @@ export async function executeOriginSearchGrounding(
     const registry = comparisonRegistryForGenre(genre)
       ?? comparisonRegistryLookup(message)?.genre
       ?? null;
+    // The genre the comparison OUTCOME carries (ninth
+    // design): for a named question the name-stripped read
+    // is usually empty ("ベネフィット・ワンとリロクラブと
+    // イーウェルの違い" leaves no genre phrase), but the
+    // registry WAS resolved from the named companies — the
+    // genre is known. Carrying the empty string downstream
+    // silently disabled everything keyed on the genre in
+    // the chat layer, including the verified-record
+    // injection: general questions got the catalog's
+    // verified prices, named questions did not
+    // (remeasurement 9, Q2/X1 — the exact inversion of the
+    // verified layer's purpose).
+    const effectiveGenre = genre !== "" ? genre : (registry?.genre ?? "");
     // A bare count with an explicit comparison cue ("…を3社で
     // 比較して") is an enumeration shape too (eighth design):
     // the classifier armed on it but this condition did not,
@@ -3722,7 +3735,7 @@ export async function executeOriginSearchGrounding(
             })),
             entitySourceUrls,
             entityDedicatedOrigins,
-            genre,
+            genre: effectiveGenre,
             namedCount: namedMode ? namedComparisonEntities.length : 0,
             ...(Object.keys(priceFallbackOutcomes).length > 0 ? { priceFallbackOutcomes } : {}),
           };
@@ -3753,7 +3766,7 @@ export async function executeOriginSearchGrounding(
             // join the internal builds too, so a company whose
             // price/feature is already verified does not
             // trigger a fallback search for it.
-            const internalCatalog = comparisonCatalogForGenre(genre);
+            const internalCatalog = comparisonCatalogForGenre(effectiveGenre);
             if (internalCatalog) {
               tableSources.push(...verifiedComparisonSources(
                 chosen.map((entity) => ({ name: entity.name, key: entity.key })),
@@ -3782,8 +3795,8 @@ export async function executeOriginSearchGrounding(
               };
             });
             return buildComparisonRows(tableEntities, tableSources, {
-              genreTerms: comparisonGenreTerms(genre),
-              knownOtherCompanies: comparisonKnownExternalCompanies(genre),
+              genreTerms: comparisonGenreTerms(effectiveGenre),
+              knownOtherCompanies: comparisonKnownExternalCompanies(effectiveGenre),
               ...(internalCatalog ? { catalog: internalCatalog } : {}),
             });
           };
