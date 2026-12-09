@@ -1795,7 +1795,6 @@ export async function advanceAgentRun(
     }
     if (charged) {
       currentLedger = addAgentRunQuotaCharge(currentLedger, compositionCharge);
-      sessionCharges = addAgentRunQuotaCharge(sessionCharges, compositionCharge);
     }
     const composedResult: AgentRunComposedResult = composed
       ? { kind: 'answer', title: composed.title, body: composed.body }
