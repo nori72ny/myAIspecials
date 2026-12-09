@@ -4,13 +4,14 @@ import {
   createComparisonBuildDiagnostics,
   renderComparisonTableAnswer,
   sanitizeComparisonRowsForDelivery,
+  stripLeadingHeadingChunks,
   validateComparisonTableDelivery,
   verifiedComparisonSources,
   type ComparisonTableEntityInput,
   type ComparisonTableRow,
   type ComparisonTableSource,
 } from "./originComparisonTable.js";
-import { WELFARE_SERVICE_CATALOG } from "./originComparisonCatalog.js";
+import { comparisonCatalogForCompanies, WELFARE_SERVICE_CATALOG } from "./originComparisonCatalog.js";
 import {
   extractBareComparisonEnumeration,
   extractOriginUnnamedEnumeration,
@@ -383,5 +384,96 @@ describe("§100 round 8 corpus — earlier rounds' materials stay closed", () =>
     const entities = [welfareEntity("イーウェル", ["S7"])];
     const rows = buildComparisonRows(entities, [overview], CATALOG_OPTIONS);
     expect(rows[0]!.price).toBeNull();
+  });
+});
+
+describe("§100 ninth design (remeasurement 9): heading prefix, structural title fees, catalog activation", () => {
+  it("remeasurement 9 defect: a heading stack glued to a definition sentence is stripped from the feature cell", () => {
+    // The production unit (Q2-new / Q2-cont / X1, Edenred
+    // article): a section heading and a sub-heading flattened
+    // in front of the definition sentence. The delivered
+    // cell carried both headings verbatim.
+    const edenred: ComparisonTableSource = {
+      id: "S2",
+      title: "福利厚生のベネフィット・ワンとは？特徴と“使われる制度”に変える方法を解説",
+      url: "https://edenred.jp/article/employee-benefits/282",
+      excerpt: "選択型のベネフィット・ステーション カフェテリアプラン カフェテリアプランとは、従業員のさまざまなニーズに対応可能な「選択型福利厚生制度」のことです。",
+    };
+    const entities = [welfareEntity("ベネフィット・ワン", ["S2"])];
+    const rows = buildComparisonRows(entities, [edenred], CATALOG_OPTIONS);
+    expect(rows[0]!.feature?.text).toBe("カフェテリアプランとは、従業員のさまざまなニーズに対応可能な「選択型福利厚生制度」のことです。");
+    expect(defectCells(rows, { "ベネフィット・ワン": ["選択型のベネフィット・ステーション カフェテリアプラン"] })).toBe(0);
+    expect(validateComparisonTableDelivery(rows, [edenred]).ok).toBe(true);
+  });
+
+  it("a pure heading stack with no statement after it stays a fragment", () => {
+    const headingsOnly: ComparisonTableSource = {
+      id: "S2",
+      title: "ベネフィット・ワン",
+      url: "https://edenred.jp/article/employee-benefits/282",
+      excerpt: "選択型のベネフィット・ステーション カフェテリアプラン",
+    };
+    const entities = [welfareEntity("ベネフィット・ワン", ["S2"])];
+    const rows = buildComparisonRows(entities, [headingsOnly], CATALOG_OPTIONS);
+    expect(rows[0]!.feature).toBeNull();
+    expect(rows[0]!.featureMissing).toBe("FRAGMENT_ONLY");
+  });
+
+  it("stripLeadingHeadingChunks: statement prose is left untouched", () => {
+    expect(stripLeadingHeadingChunks("ベネフィット・ステーションは、全国の提携施設で使える優待メニューです。")).toBe("ベネフィット・ステーションは、全国の提携施設で使える優待メニューです。");
+    expect(stripLeadingHeadingChunks("選択型のベネフィット・ステーション カフェテリアプラン カフェテリアプランとは、選択型福利厚生制度のことです。")).toBe("カフェテリアプランとは、選択型福利厚生制度のことです。");
+    // A heading stack with no statement after it is not stripped.
+    expect(stripLeadingHeadingChunks("WELBOXとは WELBOXの特徴")).toBe("WELBOXとは WELBOXの特徴");
+  });
+
+  it("remeasurement 9 quality 2: a fee stated in the dedicated article's TITLE becomes the price cell", () => {
+    // The production source (Q1/Q3/Q4/Q5-cont/X3): the BIZee
+    // WELBOX article states 月額300〜600円 in its title; the
+    // body excerpt carried the feature but no fee sentence.
+    // The title splits into units, so the fee unit names
+    // nobody — the structural rule (dedicated + title names
+    // only this company) is what binds it.
+    const bizee: ComparisonTableSource = {
+      id: "S5",
+      title: "WELBOX（ウェルボックス）の料金と契約条件｜月額300〜600円・25名分の最低費用・実績精算を公式情報で確認【2026年】 | BIZee",
+      url: "https://bizee.jp/business-service/welbox-detail",
+      excerpt: "WELBOXは会社がパッケージを契約して従業員が優待を自由に使う形、カフェテリアプランは会社がポイント(補助枠)を付与して従業員がその枠内で選ぶ形です。導入企業は1万社を超えています。",
+    };
+    const entities = [welfareEntity("イーウェル", ["S5"])];
+    const rows = buildComparisonRows(entities, [bizee], CATALOG_OPTIONS);
+    expect(rows[0]!.price?.text).toContain("月額300〜600円");
+    expect(rows[0]!.feature?.text).toContain("パッケージを契約して");
+    expect(defectCells(rows, { "イーウェル": ["25名分", "実績精算"] })).toBe(0);
+  });
+
+  it("structural binding requires a dedicated source: the same title fee is not adopted from a non-dedicated source", () => {
+    const bizee: ComparisonTableSource = {
+      id: "S5",
+      title: "WELBOX（ウェルボックス）の料金と契約条件｜月額300〜600円・25名分の最低費用・実績精算を公式情報で確認【2026年】 | BIZee",
+      url: "https://bizee.jp/business-service/welbox-detail",
+      excerpt: "WELBOXは会社がパッケージを契約して従業員が優待を自由に使う形です。",
+    };
+    const entities = [welfareEntity("イーウェル", [])];
+    const rows = buildComparisonRows(entities, [bizee], CATALOG_OPTIONS);
+    expect(rows[0]!.price).toBeNull();
+  });
+
+  it("structural binding requires the title to name ONLY this company", () => {
+    const mixed: ComparisonTableSource = {
+      id: "S5",
+      title: "WELBOXとベネフィット・ステーションの料金比較｜月額300〜600円",
+      url: "https://bizee.jp/business-service/welbox-detail",
+      excerpt: "WELBOXは会社がパッケージを契約して従業員が優待を自由に使う形です。",
+    };
+    const entities = [welfareEntity("イーウェル", ["S5"]), welfareEntity("ベネフィット・ワン", [])];
+    const rows = buildComparisonRows(entities, [mixed], CATALOG_OPTIONS);
+    expect(rows.find((row) => row.name === "イーウェル")!.price).toBeNull();
+  });
+
+  it("ninth design: the catalog also activates from the compared companies (router fallback)", () => {
+    expect(comparisonCatalogForCompanies(["ベネフィット・ワン"])).toBe(WELFARE_SERVICE_CATALOG);
+    expect(comparisonCatalogForCompanies(["WELBOX"])).toBe(WELFARE_SERVICE_CATALOG);
+    expect(comparisonCatalogForCompanies(["格安SIM"])).toBeUndefined();
+    expect(comparisonCatalogForCompanies([])).toBeUndefined();
   });
 });

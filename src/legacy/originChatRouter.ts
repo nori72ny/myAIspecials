@@ -105,7 +105,7 @@ import {
   extractNamedComparisonEntities,
 } from "../search/originComparisonDiscovery.js";
 import { buildComparisonRows, createComparisonBuildDiagnostics, renderComparisonFailureNote, renderComparisonTableAnswer, sanitizeComparisonRowsForDelivery, validateComparisonTableDelivery, verifiedComparisonSources } from "../research/originComparisonTable.js";
-import { comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
+import { comparisonCatalogForCompanies, comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
@@ -340,6 +340,11 @@ function groundedResearchAnswer(
   // fill cells from them first and the renderer can cite them.
   const comparisonCatalog = result.comparison
     ? comparisonCatalogForGenre(result.comparison.genre ?? "")
+      // Ninth design: fall back to WHO is being compared —
+      // an outcome with an empty genre (named questions
+      // before the grounding carried the registry genre)
+      // must still activate the verified layer.
+      ?? comparisonCatalogForCompanies(result.comparison.entities.map((entity) => entity.name))
     : undefined;
   if (result.comparison && comparisonCatalog) {
     comparisonTableSources.push(...verifiedComparisonSources(

@@ -1207,12 +1207,37 @@ interface CellCheckContext {
 }
 
 function attributionOk(sentence: BoundSentence, ctx: CellCheckContext): boolean {
-  return sentence.official || sentence.namesSelf || (!ctx.hasOfficialDomains && sentence.dedicated);
+  return sentence.official
+    || sentence.namesSelf
+    // Structural attribution (fifth design's binding rule,
+    // enforced here since the ninth design): a DEDICATED
+    // source whose title names this company and no other is
+    // a document about this company — its statements bind
+    // even when a single unit does not repeat the name. The
+    // production miss behind this: an article title split
+    // into units separates the name chunk from the fee chunk
+    // ("WELBOX（ウェルボックス）の料金と契約条件｜月額300〜600円…"),
+    // and the fee unit alone names nobody, so a fee stated
+    // in the title / lead of the company's own dedicated
+    // article never became a cell (remeasurement 9, Q1/Q3/
+    // Q4/Q5-cont/X3 — the same fee bound fine wherever a
+    // body sentence repeated the name).
+    || (sentence.dedicated && sentence.titleNamesSelfOnly === true)
+    || (!ctx.hasOfficialDomains && sentence.dedicated);
 }
 
 function genreFitPrice(sentence: BoundSentence, ctx: CellCheckContext): boolean {
   return sentence.official
     || sentence.namesSelf
+    // Structural scope (ninth design, the same rule as
+    // attribution): a dedicated document whose title names
+    // only this company is about this company's service, so
+    // its fee statements are in scope even when the single
+    // unit carries no genre term or member wording — the
+    // title-fee unit "月額300〜600円・25名分の最低費用…" has
+    // neither, and the genre check was the second gate the
+    // BIZee title fee died at (remeasurement 9).
+    || (sentence.dedicated && sentence.titleNamesSelfOnly === true)
     || ctx.genreTerms.some((term) => term.length > 0 && sentence.text.includes(term))
     || /(会員|従業員|1人あたり|一人あたり)/.test(sentence.text);
 }
@@ -1629,6 +1654,52 @@ const FEATURE_FUNCTION_NOUNS = /(優待|割引|補助|支援|プラン|メニュ
 const FEATURE_CONTENT_VERBS = /(提供する|提供しています|利用できる|利用できます|受けられる|受けられます|含まれる|含まれます|使える|使えます|対応している|対応しています|サポートする|サポートします|導入できる|加入できる|申し込める|選べる|受け取る|貯まる|使える)/;
 const FEATURE_PREVIEW_VERB_PATTERN = /(ご紹介します|解説します|まとめました|見ていきましょう|ご案内します|紹介します)[。！]?$/;
 
+const HEADING_CHUNK_PREDICATE_PATTERN = /(です|ます|した|する|できる|あります|います|なる|れた|られる|ている|たい|ない|なく)[。！？]?$/;
+
+/**
+ * Whether one space-separated chunk of flattened text is
+ * heading-shaped: a short noun phrase with no sentence
+ * punctuation, no digit and no predicate ending — the form
+ * a page heading or label takes once the block structure is
+ * flattened away ("選択型のベネフィット・ステーション",
+ * "カフェテリアプラン"). A chunk ending in a case particle
+ * (は・が・を…) is a sentence fragment, not a heading —
+ * except the definitional とは, which IS a heading marker.
+ */
+function isHeadingShapedChunk(chunk: string): boolean {
+  if (chunk.length < 2 || chunk.length > 40) return false;
+  if (/[。！？、]/.test(chunk)) return false;
+  if (/\d/.test(chunk)) return false;
+  if (HEADING_CHUNK_PREDICATE_PATTERN.test(chunk)) return false;
+  if (/[がをにへとやも]$/.test(chunk)) return false;
+  if (/は$/.test(chunk) && !/とは$/.test(chunk)) return false;
+  return true;
+}
+
+/**
+ * Strip a leading run of heading-shaped chunks from a
+ * flattened unit, leaving the statement that follows them
+ * (ninth design — remeasurement 9, Q2/Q2-cont/X1: the
+ * Edenred unit "選択型のベネフィット・ステーション カフェ
+ * テリアプラン カフェテリアプランとは、…のことです。" is a
+ * section heading and a sub-heading glued to a definition
+ * sentence; the headings are not cell text). Returns the
+ * text unchanged when there is no heading prefix or when
+ * what follows the prefix is not a statement (no sentence
+ * punctuation and no predicate ending) — a pure heading
+ * stack stays whole and is judged as a fragment instead.
+ */
+export function stripLeadingHeadingChunks(text: string): string {
+  const chunks = text.split(/[\s　]+/).filter((chunk) => chunk.length > 0);
+  if (chunks.length < 2) return text;
+  let index = 0;
+  while (index < chunks.length - 1 && isHeadingShapedChunk(chunks[index]!)) index += 1;
+  if (index === 0) return text;
+  const rest = chunks.slice(index).join(" ");
+  if (!/[。！？]/.test(rest) && !HEADING_CHUNK_PREDICATE_PATTERN.test(rest)) return text;
+  return rest;
+}
+
 export function featureFragmentScore(
   text: string,
   names: readonly string[],
@@ -1637,6 +1708,20 @@ export function featureFragmentScore(
   let score = 0;
   // R3: an image caption inside a feature cell (weight 3).
   if (/(のイメージ画像|イメージ画像|の画像|ロゴ)/.test(text)) { score += 3; rules.push("R3"); }
+  // R6 (ninth design): the cell still carries a heading
+  // prefix — heading-shaped chunks glued in front of a
+  // statement. The pick strips them before this score runs,
+  // so a hit here means a cell reached delivery unstripped.
+  if (stripLeadingHeadingChunks(text) !== text) { score += 2; rules.push("R6"); }
+  // R7 (ninth design): the whole text is a heading stack —
+  // two or more space-separated chunks and EVERY chunk is
+  // heading-shaped (the Edenred heading pair with no
+  // sentence after it). A service-content enumeration from
+  // a table row is a single unspaced chunk and does not
+  // fire; a statement keeps a predicate chunk and does not
+  // fire either.
+  const chunks = text.split(/[\s　]+/).filter((chunk) => chunk.length > 0);
+  if (chunks.length >= 2 && chunks.every((chunk) => isHeadingShapedChunk(chunk))) { score += 2; rules.push("R7"); }
   // R2: two or more heading-type chunks with no sentence
   // boundary between them — headings glued together.
   const headingHits = [...text.matchAll(/(とは|の特徴・メリット|の特徴|のメリット|の料金|の概要|について)/g)];
@@ -1855,7 +1940,21 @@ function pickFeatureCell(
     const flat = flattenCellText(candidate.sentence.text);
     const cue = FEATURE_CUE_PATTERN.exec(flat);
     if (!cue) { recordRejection?.("no-feature-cue"); continue; }
-    const cell = { text: clipCellAroundMatch(flat, cue.index ?? 0, cue[0].length), sourceId: candidate.sentence.sourceId };
+    // Ninth design: a heading prefix glued to the statement
+    // (a section heading + sub-heading flattened into the
+    // unit) is not cell text — strip it before the shape,
+    // fragment and verbatim checks judge the cell. When the
+    // cue lived only in the stripped prefix, the re-test
+    // below rejects the candidate: a heading alone states
+    // no feature. Partner-offer sources are exempt from the
+    // strip: their statements describe the partner's
+    // conditional offer, and the seventh design's corpus
+    // keeps a partner page's nav-headed statement rejected
+    // as it stands — cleaning its debris would promote the
+    // partner's own offer text into the service's feature
+    // cell (round-7 case A, the Orico page).
+    const clipped = clipCellAroundMatch(flat, cue.index ?? 0, cue[0].length);
+    const cell = { text: candidate.sentence.partnerScope ? clipped : stripLeadingHeadingChunks(clipped), sourceId: candidate.sentence.sourceId };
     if (!FEATURE_CUE_PATTERN.test(cell.text)) { recordRejection?.("no-feature-cue"); continue; }
     // A truncated fragment (unbalanced brackets, a title
     // shape, navigation text) is not a feature statement
