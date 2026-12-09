@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import OriginCatState, { type OriginCatStateKind } from './OriginCatState';
 import AgentTaskBoard from './AgentTaskBoard';
 import { getSessionCredential } from '../security/sessionCredentials';
-import AgentLivePanel, { AgentResearchSourceCards, parseAgentResearchArtifact } from './AgentLivePanel';
+import AgentLivePanel, { AgentResearchSourceCards, parseAgentAnswerArtifact, parseAgentResearchArtifact } from './AgentLivePanel';
 import FormattedMarkdown from './FormattedMarkdown';
 import { saveCheckpointToIndexedDB } from '../agent/indexedDbCheckpointStore';
 import { invalidateSharedCheckpoints, loadSharedCheckpoints } from '../agent/agentBoardLocalEntries';
@@ -898,6 +898,11 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
   // A research-final run delivers its artifact as a sources JSON
   // string; show it as source cards instead of raw JSON (PR-L2).
   const researchArtifact = useMemo(() => parseAgentResearchArtifact(artifact), [artifact]);
+  // A research-final run whose result body was composed (answer
+  // composition, 2026-12-09) delivers an answer envelope instead: the
+  // composed body is the main display and the sources sit below it
+  // as the evidence.
+  const answerArtifact = useMemo(() => parseAgentAnswerArtifact(artifact), [artifact]);
 
   // 実況パネルのオリンは、実行中ステップがウェブ調査のときは専用の
   // 「調べている」状態にし、成果物を作るステップ（文書・ファイル・
@@ -1096,8 +1101,17 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
           <div><h2 className="font-bold">作業結果</h2></div>
         </div>
         <div className="max-h-[60dvh] overflow-auto p-5">
-          {researchArtifact
-            ? <AgentResearchSourceCards sources={researchArtifact.sources} />
+          {answerArtifact
+            ? <div>
+                <h3 className="m-0 text-base font-bold">{answerArtifact.title}</h3>
+                <div className="mt-2"><FormattedMarkdown text={answerArtifact.body} /></div>
+                {answerArtifact.sources.length > 0 && <div className="mt-5"><AgentResearchSourceCards sources={answerArtifact.sources} /></div>}
+              </div>
+            : researchArtifact
+            ? <div>
+                {researchArtifact.resultKind === 'evidence-only' && <p className="mb-3 text-sm leading-6 text-origin-muted">答えの文章を作成できなかったため、集めた出典のみを表示しています。出典は根拠資料であり、答えそのものではありません。</p>}
+                <AgentResearchSourceCards sources={researchArtifact.sources} />
+              </div>
             : artifact === ARTIFACT_PLACEHOLDER && !liveSession && (phase === 'idle' || phase === 'awaiting_approval')
               ? <div>
                   <p className="text-sm font-bold">まだ結果はありません</p>

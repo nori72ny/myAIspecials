@@ -1,7 +1,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import AgentLivePanel, { AgentResearchSourceCards, parseAgentResearchArtifact } from './AgentLivePanel';
+import AgentLivePanel, { AgentResearchSourceCards, parseAgentAnswerArtifact, parseAgentResearchArtifact } from './AgentLivePanel';
 import type { AgentRunView } from '../agent/agentRunClient';
 
 afterEach(() => {
@@ -159,6 +159,38 @@ describe('parseAgentResearchArtifact (PR-L2)', () => {
     expect(parseAgentResearchArtifact('{"foo": 1}')).toBeNull();
     expect(parseAgentResearchArtifact('{"provider": "tavily"}')).toBeNull();
     expect(parseAgentResearchArtifact('not json')).toBeNull();
+  });
+
+  it('surfaces the evidence-only marker the advancer stamps on an uncomposed research artifact', () => {
+    const parsed = parseAgentResearchArtifact(JSON.stringify({
+      provider: 'tavily', resultKind: 'evidence-only', title: '富士山の標高を調べてください',
+      sources: [{ title: 'T', url: 'https://a.example/' }],
+    }));
+    expect(parsed?.resultKind).toBe('evidence-only');
+    expect(parsed?.title).toBe('富士山の標高を調べてください');
+    expect(parsed?.sources).toHaveLength(1);
+  });
+});
+
+describe('parseAgentAnswerArtifact (answer composition, 2026-12-09)', () => {
+  it('parses the answer envelope with its evidence sources', () => {
+    const parsed = parseAgentAnswerArtifact(JSON.stringify({
+      kind: 'agent-answer', version: 1,
+      title: '日本の首都を調べてください',
+      body: '日本の首都は東京です[1]。',
+      sources: [{ title: '首都 – Wikipedia', url: 'https://ja.wikipedia.org/wiki/capital', domain: 'ja.wikipedia.org', excerpt: '抜粋' }],
+    }));
+    expect(parsed?.title).toBe('日本の首都を調べてください');
+    expect(parsed?.body).toBe('日本の首都は東京です[1]。');
+    expect(parsed?.sources).toEqual([
+      { title: '首都 – Wikipedia', url: 'https://ja.wikipedia.org/wiki/capital', domain: 'ja.wikipedia.org', excerpt: '抜粋' },
+    ]);
+  });
+
+  it('rejects the plain research artifact and body-less envelopes', () => {
+    expect(parseAgentAnswerArtifact(JSON.stringify({ provider: 'tavily', sources: [] }))).toBeNull();
+    expect(parseAgentAnswerArtifact(JSON.stringify({ kind: 'agent-answer', version: 1, title: 't', body: '  ' }))).toBeNull();
+    expect(parseAgentAnswerArtifact('not json')).toBeNull();
   });
 });
 

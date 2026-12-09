@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { executeToolWithPermission, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
+import { agentRunResultTitle, composeAgentResearchRunResult, executeToolWithPermission, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
 import { verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
 import { verifyBeforeReportingCompletion } from './completionVerificationGate.js';
 import { saveCheckpoint } from './checkpointManager.js';
@@ -22,6 +22,7 @@ import {
   validatePutAgentRunStepArtifactInput,
   type AgentRunHold,
   type AgentRunPlanStep,
+  type AgentRunComposedResult,
   type AgentRunQuotaLedger,
   type AgentRunRecord,
   type AgentRunStepAnalyzerExecution,
@@ -45,6 +46,7 @@ import {
   agentRunStepQuotaCharge,
   evaluateAgentRunQuotaCharge,
   snapshotAgentRunQuotaUsage,
+  type AgentRunQuotaCharge,
   type AgentRunQuotaUsageSnapshot,
 } from './agentRunQuotaGate.js';
 import {
@@ -1759,6 +1761,87 @@ export async function advanceAgentRun(
       }
     }
     return failRun(errorCode);
+  }
+
+  // Answer composition for research-final runs (2026-12-09): a run
+  // whose final step is research used to deliver the sources JSON
+  // itself as its result — raw excerpts with no conclusion, title or
+  // structure, which is what SOLA's readers received over interop.
+  // Before finishing, compose the result body from the final step's
+  // screened sources (one model call, charged origin-llm 1, the same
+  // discipline as the research-synthesis document step) and record
+  // the outcome on the final step's live detail, where every result
+  // consumer reads it. Composition is best-effort by design: quota
+  // denial, a missing quota snapshot, or any composition failure
+  // completes the run as evidence-only — the research stands, and no
+  // consumer ever mistakes excerpts for the answer.
+  const finalStepIndex = plan.length - 1;
+  if (finalStepIndex >= 0 && plan[finalStepIndex]?.toolName === 'web_search_grounding' && finalArtifact !== undefined) {
+    const title = agentRunResultTitle(record.goal);
+    let composed: Awaited<ReturnType<typeof composeAgentResearchRunResult>> = undefined;
+    let charged = false;
+    const compositionCharge: AgentRunQuotaCharge = { provider: 'origin-llm', counter: 'calls', units: 1 };
+    if (quotaSnapshot) {
+      const decision = evaluateAgentRunQuotaCharge({
+        charge: compositionCharge,
+        snapshot: quotaSnapshot,
+        sessionCharges,
+        now: now(),
+      });
+      if (decision.allowed) {
+        composed = await composeAgentResearchRunResult(record.goal, finalArtifact, deps.toolContext).catch(() => undefined);
+        if (composed) charged = true;
+      }
+    }
+    if (charged) {
+      currentLedger = addAgentRunQuotaCharge(currentLedger, compositionCharge);
+    }
+    const composedResult: AgentRunComposedResult = composed
+      ? { kind: 'answer', title: composed.title, body: composed.body }
+      : { kind: 'evidence-only', title };
+    const finalState = stepsState[finalStepIndex];
+    if (finalState) {
+      stepsState[finalStepIndex] = {
+        ...finalState,
+        liveDetail: { ...(finalState.liveDetail ?? {}), composedResult },
+      };
+      if (!await runStore.updateProgress(record.runId, driverId, {
+        stepsState,
+        ...(charged ? { quotaLedger: currentLedger } : {}),
+      })) {
+        await releaseWriteLock();
+        return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
+      }
+    }
+    if (composed) {
+      // The delivered artifact becomes the answer envelope; the full
+      // screened source list rides inside it as the evidence, in the
+      // same shape the research artifact carried.
+      try {
+        const parsed = JSON.parse(finalArtifact) as { sources?: unknown };
+        finalArtifact = JSON.stringify({
+          kind: 'agent-answer',
+          version: 1,
+          title: composed.title,
+          body: composed.body,
+          sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+        });
+      } catch {
+        // The composition already proved the artifact parses; keep
+        // the original artifact if this re-read somehow fails.
+      }
+    } else {
+      // Evidence-only: mark the sources artifact itself, so every
+      // consumer of the artifact (not only record readers) can tell
+      // the excerpts are evidence, not the answer.
+      try {
+        const parsed = JSON.parse(finalArtifact) as Record<string, unknown>;
+        finalArtifact = JSON.stringify({ ...parsed, resultKind: 'evidence-only', title });
+      } catch {
+        // Unparseable artifact: leave it untouched; the record's
+        // composedResult still carries the evidence-only kind.
+      }
+    }
   }
 
   if (plan.some((step) => agentRunStepRequiresWriteLock(step.toolName))) {

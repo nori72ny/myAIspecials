@@ -1625,3 +1625,92 @@ describe('step timing record (D7 countermeasure A)', () => {
     expect(step?.liveDetail?.finishedAt).toBeGreaterThanOrEqual(step?.liveDetail?.startedAt ?? 0);
   });
 });
+
+describe('advanceAgentRun answer composition for research-final runs (2026-12-09)', () => {
+  const researchArtifact = JSON.stringify({
+    provider: 'tavily',
+    sources: [
+      { title: '首都 – Wikipedia', url: 'https://ja.wikipedia.org/wiki/capital', excerpt: '日本の首都は東京である。', domain: 'ja.wikipedia.org', evidenceLevel: 'extracted', sourceAuthority: null, freshness: 'recent' },
+    ],
+  });
+  const answerBody = '日本の首都は東京です[1]。\n\n- 首都は東京です[1]。\n\n出典\n- 首都 – Wikipedia (https://ja.wikipedia.org/wiki/capital)';
+
+  it('composes the result body at completion, records it on the final step, charges origin-llm once and delivers the answer envelope', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const runTool = makeRunTool({ web_search_grounding: researchArtifact });
+    const modelCall = vi.fn(async () => ({ ok: true as const, text: answerBody }));
+    const seeded = await seedRun(store, [{ toolName: 'web_search_grounding', params: { query: '日本の首都' } }]);
+
+    const outcome = await advanceAgentRun(
+      { runStore: store, consumptionStore, runTool, verifyArtifact: okVerifier, toolContext: { modelCall } },
+      seeded,
+      'driver-alpha-01',
+    );
+
+    expect(outcome.kind).toBe('completed');
+    expect(modelCall).toHaveBeenCalledTimes(1);
+    // The delivered artifact is the answer envelope, with the screened
+    // sources riding inside as the evidence.
+    if (outcome.kind === 'completed') {
+      const delivered = JSON.parse(outcome.artifact ?? '{}') as { kind?: string; title?: string; body?: string; sources?: unknown[] };
+      expect(delivered.kind).toBe('agent-answer');
+      expect(delivered.title).toBe('Advancer test goal');
+      expect(delivered.body).toBe(answerBody);
+      expect(delivered.sources).toHaveLength(1);
+    }
+    const record = await store.get(RUN_ID, OWNER);
+    expect(record?.stepsState[0]?.liveDetail?.composedResult).toEqual({
+      kind: 'answer',
+      title: 'Advancer test goal',
+      body: answerBody,
+    });
+    expect(record?.quotaLedger['origin-llm']?.calls).toBe(1);
+  });
+
+  it('completes as evidence-only when composition fails: no charge, sources artifact marked, no body recorded', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const runTool = makeRunTool({ web_search_grounding: researchArtifact });
+    const modelCall = vi.fn(async () => ({ ok: false as const, code: 'PROVIDER_UNAVAILABLE' }));
+    const seeded = await seedRun(store, [{ toolName: 'web_search_grounding', params: { query: '日本の首都' } }]);
+
+    const outcome = await advanceAgentRun(
+      { runStore: store, consumptionStore, runTool, verifyArtifact: okVerifier, toolContext: { modelCall } },
+      seeded,
+      'driver-alpha-01',
+    );
+
+    expect(outcome.kind).toBe('completed');
+    if (outcome.kind === 'completed') {
+      const delivered = JSON.parse(outcome.artifact ?? '{}') as { resultKind?: string; sources?: unknown[] };
+      expect(delivered.resultKind).toBe('evidence-only');
+      expect(delivered.sources).toHaveLength(1);
+    }
+    const record = await store.get(RUN_ID, OWNER);
+    const composed = record?.stepsState[0]?.liveDetail?.composedResult;
+    expect(composed).toEqual({ kind: 'evidence-only', title: 'Advancer test goal' });
+    expect(composed).not.toHaveProperty('body');
+    expect(record?.quotaLedger['origin-llm']).toBeUndefined();
+  });
+
+  it('does not compose for a run whose final step is not research', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const runTool = makeRunTool();
+    const modelCall = vi.fn(async () => ({ ok: true as const, text: answerBody }));
+    const seeded = await seedRun(store, [{ toolName: 'web_search_grounding', params: { query: '日本の首都' } }, { toolName: 'file_reader', params: { path: 'README.md' } }]);
+
+    const outcome = await advanceAgentRun(
+      { runStore: store, consumptionStore, runTool, verifyArtifact: okVerifier, toolContext: { modelCall } },
+      seeded,
+      'driver-alpha-01',
+    );
+
+    expect(outcome.kind).toBe('completed');
+    expect(modelCall).not.toHaveBeenCalled();
+    const record = await store.get(RUN_ID, OWNER);
+    expect(record?.stepsState[1]?.liveDetail?.composedResult).toBeUndefined();
+    expect(record?.stepsState[0]?.liveDetail?.composedResult).toBeUndefined();
+  });
+});

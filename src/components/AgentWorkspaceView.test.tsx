@@ -1249,6 +1249,71 @@ describe('catStateForPhase', () => {
     await screen.findByRole('heading', { name: '完成した文書' });
     expect(screen.getByText('この端末に保存した結果を表示しました（サーバー側の状態は変わりません）。')).toBeTruthy();
   });
+
+  it('shows a composed answer body as the main result with the sources below as evidence (answer composition, 2026-12-09)', async () => {
+    loadCheckpointsFromIndexedDB.mockResolvedValueOnce([
+      {
+        checkpointId: 'run-answer-runs-v1', taskId: 'run-answer', executionId: 'agent-run', version: 1,
+        status: 'completed', title: '日本の首都を調べてください',
+        artifact: JSON.stringify({
+          kind: 'agent-answer', version: 1,
+          title: '日本の首都を調べてください',
+          body: '日本の首都は東京です[1]。\n\n- 首都は東京です[1]。',
+          sources: [{ title: '首都 – Wikipedia', url: 'https://ja.wikipedia.org/wiki/capital', domain: 'ja.wikipedia.org', excerpt: '日本の首都は東京である。' }],
+        }),
+        createdAt: new Date(2026, 11, 9, 10, 0).getTime(),
+      },
+    ]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    const savedSection = screen.getByRole('heading', { name: 'この端末に保存した結果' }).closest('section') as HTMLElement;
+    const card = await within(savedSection).findByRole('button', { name: /日本の首都を調べてください/ });
+    fireEvent.click(card);
+
+    // The composed body leads; the source card sits below it as the
+    // evidence, and the raw envelope JSON never leaks into the view.
+    const resultHeading = await screen.findByRole('heading', { name: '日本の首都を調べてください' });
+    expect(resultHeading).toBeTruthy();
+    expect(screen.getByText(/日本の首都は東京です/)).toBeTruthy();
+    expect(screen.getByText('首都 – Wikipedia')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('agent-answer');
+  });
+
+  it('labels an evidence-only result as evidence, never as the answer (answer composition, 2026-12-09)', async () => {
+    loadCheckpointsFromIndexedDB.mockResolvedValueOnce([
+      {
+        checkpointId: 'run-evidence-runs-v1', taskId: 'run-evidence', executionId: 'agent-run', version: 1,
+        status: 'completed', title: '富士山の標高を調べてください',
+        artifact: JSON.stringify({
+          provider: 'tavily', resultKind: 'evidence-only', title: '富士山の標高を調べてください',
+          sources: [{ title: '富士山の標高', url: 'https://example.jp/fuji', domain: 'example.jp', excerpt: '標高は3,776m。' }],
+        }),
+        createdAt: new Date(2026, 11, 9, 11, 0).getTime(),
+      },
+    ]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    const savedSection = screen.getByRole('heading', { name: 'この端末に保存した結果' }).closest('section') as HTMLElement;
+    const card = await within(savedSection).findByRole('button', { name: /富士山の標高を調べてください/ });
+    fireEvent.click(card);
+
+    expect(await screen.findByText(/答えの文章を作成できなかったため、集めた出典のみを表示しています/)).toBeTruthy();
+    expect(screen.getByText('富士山の標高')).toBeTruthy();
+  });
 });
 
 describe('plan retention (adjudication 2026-11-29)', () => {
