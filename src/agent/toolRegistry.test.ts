@@ -11,7 +11,7 @@ vi.mock('../search/originSearchGrounding.js', () => ({
   createDefaultOriginResearchExecutor: createExecutorSpy,
 }));
 
-import { executeToolWithPermission } from './toolRegistry';
+import { composeAgentResearchRunResult, executeToolWithPermission } from './toolRegistry';
 
 describe('toolRegistry safety boundary', () => {
   const approved = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
@@ -632,6 +632,57 @@ describe('research source screen and synthesis (audit 2026-12-07)', () => {
       content: 'not json',
     }, approved, { modelCall });
     expect(result).toMatchObject({ ok: false, message: 'AGENT_DOCUMENT_SYNTHESIS_FAILED' });
+    expect(modelCall).not.toHaveBeenCalled();
+  });
+});
+
+describe('run result composition for research-final runs (answer composition, 2026-12-09)', () => {
+  const artifact = JSON.stringify({
+    provider: 'Tavily',
+    sources: [{
+      title: '首都 – Wikipedia',
+      url: 'https://ja.wikipedia.org/wiki/%E9%A6%96%E9%83%BD',
+      excerpt: '日本の首都は東京である。',
+      domain: 'ja.wikipedia.org',
+      evidenceLevel: 'snippet',
+      sourceAuthority: 'secondary-reference',
+      freshness: 'unknown',
+    }],
+  });
+
+  it('composes a conclusion-first body from the sources and titles it from the goal', async () => {
+    const modelCall = vi.fn(async (_input: { instruction: string; userText: string; goal: string }) => ({
+      ok: true as const,
+      text: '日本の首都は東京です[1]。\n\n- 首都は東京と定められています[1]。\n\n出典\n- 首都 – Wikipedia (https://ja.wikipedia.org/wiki/%E9%A6%96%E9%83%BD)',
+    }));
+    const composed = await composeAgentResearchRunResult('日本の首都を調べてください', artifact, { modelCall });
+    expect(modelCall).toHaveBeenCalledTimes(1);
+    expect(composed?.title).toBe('日本の首都を調べてください');
+    expect(composed?.body.startsWith('日本の首都は東京です')).toBe(true);
+    const call = modelCall.mock.calls[0]?.[0] as { instruction: string; userText: string };
+    // The composition rules travel with the call: conclusion first,
+    // summarized grounds with source numbers, no verbatim excerpts.
+    expect(call.instruction).toContain('結論');
+    expect(call.instruction).toContain('そのまま貼り付けない');
+    expect(call.userText).toContain('日本の首都は東京である');
+  });
+
+  it('returns undefined when the model call fails, so the caller completes evidence-only', async () => {
+    const modelCall = vi.fn(async () => ({ ok: false as const, code: 'PROVIDER_UNAVAILABLE' }));
+    await expect(composeAgentResearchRunResult('日本の首都を調べてください', artifact, { modelCall })).resolves.toBeUndefined();
+  });
+
+  it('returns undefined for empty or secret-bearing model output', async () => {
+    const empty = vi.fn(async () => ({ ok: true as const, text: '   ' }));
+    await expect(composeAgentResearchRunResult('日本の首都を調べてください', artifact, { modelCall: empty })).resolves.toBeUndefined();
+    const secret = vi.fn(async () => ({ ok: true as const, text: 'api_key = "sk-1234567890abcdef1234567890abcdef"' }));
+    await expect(composeAgentResearchRunResult('日本の首都を調べてください', artifact, { modelCall: secret })).resolves.toBeUndefined();
+  });
+
+  it('returns undefined without a model call for an unparseable or source-less artifact', async () => {
+    const modelCall = vi.fn(async () => ({ ok: true as const, text: 'x' }));
+    await expect(composeAgentResearchRunResult('日本の首都を調べてください', 'not-json{{{', { modelCall })).resolves.toBeUndefined();
+    await expect(composeAgentResearchRunResult('日本の首都を調べてください', JSON.stringify({ provider: 'Tavily', sources: [] }), { modelCall })).resolves.toBeUndefined();
     expect(modelCall).not.toHaveBeenCalled();
   });
 });

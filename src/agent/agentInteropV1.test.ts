@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { createAgentInteropV1Router, interopResultText, interopRunIdForRequest, type InteropAuditEvent } from './agentInteropV1.js';
+import { createAgentInteropV1Router, interopResultText, interopRunIdForRequest, INTEROP_EVIDENCE_ONLY_NOTICE, type InteropAuditEvent } from './agentInteropV1.js';
+import type { AgentModelExecutor } from './agentModelCall.js';
 import {
   INTEROP_RUN_OWNER_BINDING,
   INTEROP_TOKEN_TTL_MS,
@@ -32,6 +33,9 @@ function appFor(options?: {
   /** Wire the advancer (run-progress fix): the stub tool runner stands
    * in for the provider tools so the advance stays hermetic. */
   advance?: { runTool?: (name: string, input: unknown) => Promise<{ ok: boolean; tool: string; artifact?: string; message: string }> };
+  /** Stub model executor (answer composition join): lets a test
+   * drive the advancer's result composition deterministically. */
+  modelCall?: AgentModelExecutor;
 }) {
   const runStore = new InMemoryAgentRunStore();
   const auditEvents: InteropAuditEvent[] = [];
@@ -48,6 +52,7 @@ function appFor(options?: {
       verifyArtifact: async (artifact: string) => ({ ok: true, artifact, attempts: 1 }),
       verifyCompletion: async () => ({ ok: true }),
     } : {}),
+    ...(options?.modelCall ? { modelCall: options.modelCall } : {}),
   }));
   return { app, runStore, auditEvents, setNow: (ms: number) => { current = ms; } };
 }
@@ -525,6 +530,55 @@ describe('GET /api/interop/v1/runs/:runId carries the final answer (interop resu
     expect(read.body.run.result).toContain('https://ja.wikipedia.org/wiki/東京');
     // Readable text, never the raw artifact JSON.
     expect(read.body.run.result).not.toContain('"sources"');
+  });
+
+  it('renders the composed answer (title + body) when the advancer composed one (answer composition join, 2026-12-09)', async () => {
+    const composedBody = '日本の首都は東京です。[1]\n\n出典:\n[1] 東京 — https://ja.wikipedia.org/wiki/東京';
+    const { app } = appFor({
+      advance: { runTool: searchTool },
+      modelCall: async () => ({ ok: true, text: composedBody }),
+    });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    expect(created.status).toBe(201);
+    const read = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(read.status).toBe(200);
+    expect(read.body.run.status).toBe('completed');
+    expect(read.body.run.result).toBe(`${reproGoal}\n\n${composedBody}`);
+    expect(read.body.run.result).not.toContain('最大の都市である');
+  });
+
+  it('opens with the evidence-only notice when composition was not possible (answer composition join, 2026-12-09)', async () => {
+    const { app } = appFor({ advance: { runTool: searchTool } });
+    const auth = `Bearer ${tokenWith(['agent.run'])}`;
+    const created = await request(app)
+      .post('/api/interop/v1/requests')
+      .set('Authorization', auth)
+      .send(agentRunRequest({ input: { params: { goal: reproGoal } } }));
+    const read = await request(app).get(`/api/interop/v1/runs/${created.body.runId}`).set('Authorization', auth);
+    expect(read.body.run.status).toBe('completed');
+    expect(typeof read.body.run.result).toBe('string');
+    expect(read.body.run.result.startsWith(INTEROP_EVIDENCE_ONLY_NOTICE)).toBe(true);
+    expect(read.body.run.result).toContain('東京は、日本の首都であり、最大の都市である。');
+    expect(read.body.run.result).toContain('https://ja.wikipedia.org/wiki/東京');
+  });
+
+  it('renders an answer envelope artifact as title + body, and marks evidence-only artifacts with the notice', () => {
+    const envelope = JSON.stringify({
+      kind: 'agent-answer', version: 1, title: '日本の首都について',
+      body: '日本の首都は東京です。', sources: [],
+    });
+    expect(interopResultText('web_search_grounding', envelope)).toBe('日本の首都について\n\n日本の首都は東京です。');
+    const evidenceOnly = JSON.stringify({
+      provider: 'wikipedia', resultKind: 'evidence-only', title: '日本の首都を調べてください',
+      sources: [{ title: '東京', url: 'https://ja.wikipedia.org/wiki/東京', excerpt: '東京は、日本の首都であり、最大の都市である。' }],
+    });
+    const rendered = interopResultText('web_search_grounding', evidenceOnly);
+    expect(rendered?.startsWith(INTEROP_EVIDENCE_ONLY_NOTICE)).toBe(true);
+    expect(rendered).toContain('https://ja.wikipedia.org/wiki/東京');
   });
 
   it('returns the same result on a later read (persisted, not completing-poll-only)', async () => {

@@ -84,6 +84,13 @@ export const MAX_AGENT_RUN_LIVE_RECONCILIATION_REASON_LENGTH = 32;
 /** Caps on a rows bundle's recorded column set (対策1(c)): a
  * deliverable's columns are bounded by its input tables' width;
  * 64 names of at most 200 chars is generous headroom. */
+/** Caps on the composed run result kept in the final research step's
+ * live detail (answer composition for research-final runs, 2026-12-09):
+ * the title mirrors the live source title cap; the body cap leaves the
+ * 32KiB steps_state budget intact — a composed result exists at most
+ * once per run, on its final step. */
+export const MAX_AGENT_RUN_LIVE_COMPOSED_TITLE_LENGTH = 120;
+export const MAX_AGENT_RUN_LIVE_COMPOSED_BODY_LENGTH = 3000;
 export const MAX_AGENT_RUN_LIVE_ROWS_COLUMNS = 64;
 export const MAX_AGENT_RUN_LIVE_ROWS_COLUMN_LENGTH = 200;
 export const MAX_AGENT_RUN_LIVE_ROWS_COUNT = 1_000_000;
@@ -513,11 +520,28 @@ export type AgentRunStepModelCall = {
   durationMs: number;
 };
 
+/**
+ * The composed result of a research-final run (answer composition,
+ * 2026-12-09): when a run ends on a research step, the advancer
+ * composes an answer body from the step's screened sources and keeps
+ * it here, on the final step's live detail — the one persisted place
+ * every result consumer (the workspace view, the board, the interop
+ * run view) already reads. `answer` carries the composed body;
+ * `evidence-only` records that composition was not possible (model
+ * failure, quota, unusable output), so no consumer ever has to
+ * present raw excerpts as if they were the answer. An evidence-only
+ * result never carries a body.
+ */
+export type AgentRunComposedResult =
+  | { kind: 'answer'; title: string; body: string }
+  | { kind: 'evidence-only'; title: string };
+
 export type AgentRunStepLiveDetail = {
   startedAt?: number;
   finishedAt?: number;
   query?: string;
   sources?: AgentRunStepLiveSource[];
+  composedResult?: AgentRunComposedResult;
   parseFailure?: AgentRunStepParseFailure;
   coverageFailure?: AgentRunStepCoverageFailure;
   analyzerExecution?: AgentRunStepAnalyzerExecution;
@@ -1483,9 +1507,23 @@ function normalizeLiveTimestamp(value: unknown): number | undefined {
  * of rejecting the step state — a bad excerpt must never make a
  * progress write (or a stored record's read-back) fail.
  */
+function normalizeAgentRunComposedResult(value: unknown): AgentRunComposedResult | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const kind = value.kind;
+  if (kind !== 'answer' && kind !== 'evidence-only') return undefined;
+  const title = truncateLiveText(value.title, MAX_AGENT_RUN_LIVE_COMPOSED_TITLE_LENGTH);
+  if (title === undefined || title.length === 0) return undefined;
+  if (kind === 'evidence-only') return { kind, title };
+  const body = truncateLiveText(value.body, MAX_AGENT_RUN_LIVE_COMPOSED_BODY_LENGTH);
+  if (body === undefined || body.length === 0) return undefined;
+  return { kind, title, body };
+}
+
 function normalizeAgentRunStepLiveDetail(value: unknown): AgentRunStepLiveDetail | undefined {
   if (!isPlainObject(value)) return undefined;
   const detail: AgentRunStepLiveDetail = {};
+  const composedResult = normalizeAgentRunComposedResult(value.composedResult);
+  if (composedResult !== undefined) detail.composedResult = composedResult;
   const startedAt = normalizeLiveTimestamp(value.startedAt);
   if (startedAt !== undefined) detail.startedAt = startedAt;
   const finishedAt = normalizeLiveTimestamp(value.finishedAt);

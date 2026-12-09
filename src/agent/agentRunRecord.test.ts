@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_RUN_APPROVAL_LAPSE_MS,
   AGENT_RUN_RECORD_STATUSES,
+  MAX_AGENT_RUN_LIVE_COMPOSED_BODY_LENGTH,
+  MAX_AGENT_RUN_LIVE_COMPOSED_TITLE_LENGTH,
   MAX_AGENT_RUN_LIVE_MODEL_CALLS,
   MAX_AGENT_RUN_LIVE_PROVIDER_ATTEMPTS,
   MAX_AGENT_RUN_LIVE_QUERY_LENGTH,
@@ -237,6 +239,37 @@ describe('agent run step live detail (PR-L1)', () => {
     expect(b?.liveDetail?.sources).toEqual([{ title: 'ok', url: 'https://example.jp/2' }]);
     const [c] = normalizeAgentRunStepsState([{ ...baseStep, liveDetail: { startedAt: -5, query: '   ' } }]);
     expect(c?.liveDetail).toBeUndefined();
+  });
+
+  it('round-trips a composed result, truncates it to the live caps, and never keeps a body on evidence-only (answer composition, 2026-12-09)', () => {
+    const answer = { kind: 'answer' as const, title: '日本の首都を調べてください', body: '日本の首都は東京です[1]。' };
+    const [a] = normalizeAgentRunStepsState([{ ...baseStep, liveDetail: { composedResult: answer } }]);
+    expect(a?.liveDetail?.composedResult).toEqual(answer);
+
+    const [b] = normalizeAgentRunStepsState([
+      { ...baseStep, liveDetail: { composedResult: { kind: 'answer', title: 't'.repeat(200), body: 'b'.repeat(4000) } } } as unknown as AgentRunStepState,
+    ]);
+    expect(b?.liveDetail?.composedResult?.title).toHaveLength(MAX_AGENT_RUN_LIVE_COMPOSED_TITLE_LENGTH);
+    if (b?.liveDetail?.composedResult?.kind === 'answer') {
+      expect(b.liveDetail.composedResult.body).toHaveLength(MAX_AGENT_RUN_LIVE_COMPOSED_BODY_LENGTH);
+    } else {
+      throw new Error('expected an answer composed result');
+    }
+
+    // An evidence-only result must not carry a body — that is what
+    // stops a reader from mistaking excerpts for the answer.
+    const [c] = normalizeAgentRunStepsState([
+      { ...baseStep, liveDetail: { composedResult: { kind: 'evidence-only', title: '題', body: '紛れ込んだ本文' } } } as unknown as AgentRunStepState,
+    ]);
+    expect(c?.liveDetail?.composedResult).toEqual({ kind: 'evidence-only', title: '題' });
+    expect(c?.liveDetail?.composedResult).not.toHaveProperty('body');
+
+    // Malformed kinds are dropped fail-soft, like the rest of the
+    // live detail.
+    const [d] = normalizeAgentRunStepsState([
+      { ...baseStep, liveDetail: { composedResult: { kind: 'draft', title: '題', body: 'x' } } } as unknown as AgentRunStepState,
+    ]);
+    expect(d?.liveDetail?.composedResult).toBeUndefined();
   });
 
   it('round-trips a parse failure (chunk index + reason token) unchanged (Basel observability)', () => {
