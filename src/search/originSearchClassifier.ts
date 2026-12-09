@@ -15,6 +15,8 @@ import { parseOriginDeterministicNumericQuestion } from "./originDeterministicNu
 import { parseOriginDeterministicFinanceProbabilityQuestion } from "./originDeterministicFinanceProbabilityAnswer.js";
 import { parseOriginDeterministicDateArithmeticQuestion } from "./originDeterministicDateArithmetic.js";
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "./originStableFacts.js";
+import { extractNamedComparisonEntities } from "./originComparisonDiscovery.js";
+import { comparisonRegistryLookup } from "./originComparisonRegistry.js";
 
 export type OriginSearchQuestionType =
 | "weather"
@@ -139,6 +141,19 @@ const COMPARISON_CUE = /(?:比較|比べ|対比|違い)/;
 const COMPARISON_ATTRIBUTE =
   /(?:料金|価格|費用|特徴|特長|プラン|機能|スペック|内容|人口|面積|売上|予算|件数|月額|年額)/;
 const COMPARISON_TABLE_REQUEST = /(?:比較表|表で|表に|一覧)/;
+// Choice-question forms (register §100, sixth design
+// 2026-12-09, defect 3): "どっちがお得？" / "Aより高い？" /
+// "Bの方が安い" carry the comparison intent without any cue
+// word. They count ONLY alongside a named entity or a
+// registry hit (adjudicated scope (c)) — the vocabulary is
+// never widened on its own.
+const COMPARISON_CHOICE =
+  /(?:(?:どっち|どちら)(?:が|を|の方は?|か)?[^。\n]{0,12}?(?:お得|安い|安く|高い|高く|良い|いい|おすすめ|お勧め|優れ|便利|お手頃)|より(?:も)?[^。\n]{0,6}?(?:高い|安い|良い|優れ)|の方が[^。\n]{0,8}?(?:高い|安い|良い|優れ|お得))/;
+// Choosing an EMPLOYER is not a service comparison: a career
+// context with no comparison attribute blocks the choice
+// shape ("転職するならどっちがいい？" asks where to work,
+// not what a service costs).
+const COMPARISON_CAREER_CONTEXT = /(?:転職|就職|入社|面接|就活)/;
 
 const UNNAMED_COUNT_DIGITS: Readonly<Record<string, number>> = {
   一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
@@ -233,10 +248,41 @@ function hasComparisonEnumerationShape(text: string): boolean {
  */
 export function isOriginComparisonRequest(message: string): boolean {
   const text = (message ?? "").normalize("NFKC").trim();
-  if (!COMPARISON_CUE.test(text)) return false;
-  return COMPARISON_ATTRIBUTE.test(text)
-    || COMPARISON_TABLE_REQUEST.test(text)
-    || hasComparisonEnumerationShape(text);
+  if (!text) return false;
+  const hasAttribute = COMPARISON_ATTRIBUTE.test(text);
+  const hasTableRequest = COMPARISON_TABLE_REQUEST.test(text);
+  if (COMPARISON_CUE.test(text)) {
+    // Sixth design (b): a registry reverse hit (the text
+    // names a registered company or service) is a companion
+    // in its own right — "ベネワンとリロクラブを比較して"
+    // has the cue and the companies but no attribute, table
+    // request or enumeration shape. The conceptual-difference
+    // exclusion is untouched: 資本主義と共産主義の違い names
+    // no registered company.
+    return hasAttribute
+      || hasTableRequest
+      || hasComparisonEnumerationShape(text)
+      || comparisonRegistryLookup(text) !== null;
+  }
+  // Cue-less admissions (sixth design, defect 3): the two
+  // production paraphrases carried every companion and were
+  // blocked by the cue alone, falling to the ungrounded
+  // generative route. Each admitted shape stays narrow.
+  const named = extractNamedComparisonEntities(text);
+  // (a) Attribute + table request + two or more named
+  // entities: "イーウェルとJTBベネフィットの特徴を教えて、
+  // 表にして".
+  if (hasAttribute && hasTableRequest && named.length >= 2) return true;
+  // (c) A choice question over named entities or a
+  // registered genre: "ベネフィット・ワンとリロクラブ、
+  // どっちがお得？" — blocked when the choice is about an
+  // employer and no comparison attribute is in play.
+  if (COMPARISON_CHOICE.test(text)
+    && (named.length >= 2 || comparisonRegistryLookup(text) !== null)
+    && (hasAttribute || !COMPARISON_CAREER_CONTEXT.test(text))) {
+    return true;
+  }
+  return false;
 }
 
 // Superlative name questions (DR-P42, register §57; slice (c),
