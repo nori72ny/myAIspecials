@@ -121,7 +121,11 @@ const PRICE_AMOUNT_PATTERNS: readonly RegExp[] = [
  * never qualifies.
  */
 const PRICE_RANGE_PATTERN = /(?:月額|年額|月々|1人あたり|一人あたり|1名あたり)(?:[^。\n]{0,24}?)(?:数百円|数千円|数万円)(?:\s*(?:から|〜|~|以上))?/u;
-const PRICE_FREE_PATTERN = /(?:初期費用|入会金|年会費|導入費用)?\s*(?:無料|0円|ゼロ円)/u;
+// The 0円 token needs a left boundary: inside "1,250円" the
+// substring "0円" is the tail of an amount, not a free
+// statement (latent until the sixth design, when a rejected
+// amount first fell through to this tier).
+const PRICE_FREE_PATTERN = /(?:初期費用|入会金|年会費|導入費用)?\s*(?:無料|(?<![\d,])0円|ゼロ円)/u;
 // 見積書 (an estimate DOCUMENT) is not a by-estimate fee
 // statement: the negative lookahead keeps document names out
 // of the quote tier (round-5 diagnosis: the production fee
@@ -151,7 +155,7 @@ const PRICE_QUOTE_PATTERN = /(?:要|ご)?(?:お?問い合わせ|見積(?:もり|
  *   the verbatim cell carries the limitation in its text.)
  */
 const FREE_FEE_NOUN_PATTERN = /(初期費用|入会金|年会費|導入費用|月額料金|月会費|月額|月々|年額|会費|利用料|料金|基本料金)/;
-const FREE_TOKEN_PATTERN = /(無料|0円|ゼロ円)/;
+const FREE_TOKEN_PATTERN = /(無料|(?<![\d,])0円|ゼロ円)/;
 const FREE_AUDIENCE_SCOPE_PATTERN = /(内定者向け|内定者|新卒者向け|新卒向け|学生向け|学生限定|内定者限定)/;
 
 export function freeStatementOk(sentence: string): boolean {
@@ -161,7 +165,195 @@ export function freeStatementOk(sentence: string): boolean {
   if (clauses.some((clause) => FREE_FEE_NOUN_PATTERN.test(clause) && FREE_TOKEN_PATTERN.test(clause))) return true;
   // Fee noun and free token in one breath across a 、 boundary
   // ("月額料金は、無料です") — allow a short window.
-  return /(?:初期費用|入会金|年会費|導入費用|月額料金|月会費|月額|月々|年額|会費|利用料|料金|基本料金)[^。]{0,10}?(?:無料|0円|ゼロ円)/.test(sentence);
+  return /(?:初期費用|入会金|年会費|導入費用|月額料金|月会費|月額|月々|年額|会費|利用料|料金|基本料金)[^。]{0,10}?(?:無料|(?<![\d,])0円|ゼロ円)/.test(sentence);
+}
+
+/**
+ * Quote-statement qualification (register §100, sixth design
+ * 2026-12-09, defect 2): the bare quote pattern matches ANY
+ * occurrence of 問い合わせ／見積／非公開, so a support-desk
+ * sentence ("各サービスに関する問い合わせは、420席体制の専用
+ * コールセンターが受け付けています。") filled the fee cell of
+ * a company whose sources stated no fee at all (production
+ * re-measurement round 6: イーウェル, in every answer). The
+ * free tier has guarded against this shape since round 3 with
+ * freeStatementOk; the quote tier had no equivalent, and the
+ * B1 re-verification tested the same bare pattern that had
+ * selected the cell, so it could never catch the shape. A
+ * sentence counts as a QUOTE FEE STATEMENT only when the FEE
+ * is the topic and the by-inquiry / non-disclosure token is
+ * its predicate:
+ *
+ * - a fee noun （料金・費用・価格・月額・会費…) is followed,
+ *   within a few characters, by a topic marker （は／が／：）;
+ * - the quote token follows within a short window holding no
+ *   second topic marker — a second は／が makes the token
+ *   predicate something else ("料金が記載された資料は非公開
+ *   です" states the DOCUMENT is undisclosed, not the fee);
+ * - the token is not the object of a reception verb
+ *   （受け付け): "料金に関するお問い合わせは専用窓口で受け
+ *   付けています" is a statement about a help desk — it
+ *   already fails the topic rule (the inquiry, not the fee,
+ *   is the topic), and the guard also covers its は-governed
+ *   variant.
+ *
+ * The same strict definition backs priceCellMatchesKind, so
+ * the pick-time re-verification and the delivery gate judge
+ * by it too — the selection pattern alone no longer verifies
+ * itself.
+ */
+const QUOTE_FEE_NOUN_PATTERN = /(初期費用|入会金|年会費|導入費用|月額料金|月会費|月額|月々|年額|会費|利用料|料金|基本料金|価格|費用)/;
+const QUOTE_TOKEN_PATTERN = /((?:要|お)?問い?合わせ|お?見積(?:もり|り)?(?!書)|個別見積(?:もり|り)?|非公開)/;
+const QUOTE_DESK_PATTERN = /(?:お?問い合わせ)(?:を|は|も|が)?[^。\n]{0,16}?受け付け/;
+
+export function quoteStatementOk(sentence: string): boolean {
+  if (!QUOTE_TOKEN_PATTERN.test(sentence)) return false;
+  if (QUOTE_DESK_PATTERN.test(sentence)) return false;
+  // The marker must be the FIRST topic marker after the fee
+  // noun (neither window may cross another は／が): with a
+  // second marker available, "料金が記載された資料は非公開
+  // です" would otherwise match through the 資料's は.
+  return new RegExp(
+    `${QUOTE_FEE_NOUN_PATTERN.source}[^。\\nはが]{0,10}?(?:は|が|：|:)[^。\\nはが]{0,24}?${QUOTE_TOKEN_PATTERN.source}`,
+  ).test(sentence);
+}
+
+/**
+ * Flattened pricing-table runs (register §100, sixth design
+ * 2026-12-09, defect 1): provider pages flatten the pricing
+ * table into running text — "…の料金/プラン 1,250円/ユーザー
+ * 月額/ユーザー ー 初期費用 ー 利用人数 1 人〜 最低利用期間
+ * 1 年…" — a run of label+value pairs with no statement in
+ * it. B2 segments the company-OVERVIEW table shape; the
+ * pricing table has its own label set, and no stage asked
+ * whether a unit was a statement or a table run, so the run
+ * filled the fee cell verbatim (production round 6). A unit
+ * or cell carrying two or more distinct pricing-table labels
+ * is a table run, not a statement: it fills no cell (the
+ * pick falls to the next candidate, or to the honest
+ * no-statement), and a delivered cell carrying two or more
+ * fails the gate with cell-shape-failed.
+ */
+const PRICING_TABLE_LABELS = [
+  "料金/プラン", "初期費用", "導入費用", "利用人数", "最低利用期間",
+  "無料プラン", "無料トライアル", "月額/ユーザー", "年額/ユーザー",
+] as const;
+
+export function pricingTableLabelCount(text: string): number {
+  let count = 0;
+  for (const label of PRICING_TABLE_LABELS) {
+    if (text.includes(label)) count += 1;
+  }
+  return count;
+}
+
+export function isPricingTableDebris(text: string): boolean {
+  return pricingTableLabelCount(text) >= 2;
+}
+
+/** The 、／。-bounded span holding [start, end) — the span a
+ * reader attaches the matched figure to. */
+function clauseSpan(text: string, start: number, end: number): { start: number; end: number } {
+  const before = text.slice(0, start);
+  const clauseStart = Math.max(
+    before.lastIndexOf("、"), before.lastIndexOf("。"),
+    before.lastIndexOf("！"), before.lastIndexOf("？"),
+    before.lastIndexOf("!"), before.lastIndexOf("?"),
+  ) + 1;
+  const tail = /[、。！？!?]/.exec(text.slice(end));
+  return { start: clauseStart, end: tail ? end + tail.index : text.length };
+}
+
+/**
+ * Amounts that are not the fee (sixth design, defect 1;
+ * Claude's exclusion rule plus the round-6 X5 observation):
+ * a figure its clause ties to a price CHANGE （値上げ／
+ * 値下げ）, a discount or cashback （割引／還元）, or ANOTHER
+ * company's charge （他社…) states something other than
+ * this company's fee — ahamo's "値上げも月額165円" headlined
+ * its fee cell in production, and a Rakuten cell carried a
+ * rival's MNP handling fee. A figure directly followed by
+ * 相当 is the VALUE of something (points, goods), not a
+ * charge.
+ */
+const AMOUNT_EXCLUSION_MARKERS = /(値上げ|値下げ|値引|割引|還元|キャッシュバック|他社|他キャリア)/;
+
+function amountMatchExcluded(flat: string, match: RegExpMatchArray): boolean {
+  const start = match.index ?? 0;
+  const span = clauseSpan(flat, start, start + match[0].length);
+  if (AMOUNT_EXCLUSION_MARKERS.test(flat.slice(span.start, span.end))) return true;
+  return /^\s*相当/.test(flat.slice(start + match[0].length, start + match[0].length + 4));
+}
+
+/**
+ * Plan-named amounts (sixth design, defect 1; Claude's
+ * caution): an amount its clause ties to a NAMED plan
+ * ("Netflixプラン…1,250円") is that plan's price, not the
+ * company's base fee, and presenting it bare would misstate
+ * it. The verbatim cell may carry it only WITH the plan
+ * name in view: a match whose clause names a plan outside
+ * the window the centred clip will show is skipped, so the
+ * pick falls to an unattached statement or to no statement.
+ */
+// A plan NAME is one compound token ("Netflixプラン",
+// "基本プラン"); a の-joined phrase ("人気のプラン") is a
+// description, not a name, and does not attach an amount.
+const PLAN_NAME_PATTERN = /[^\s、。！？!?｜|／/・の]{1,24}プラン/gu;
+
+function amountMatchPlanDetached(flat: string, match: RegExpMatchArray): boolean {
+  // A unit no longer than the cell shows whole: nothing is
+  // detached.
+  if (flat.length <= CELL_MAX_CHARS) return false;
+  const start = match.index ?? 0;
+  const end = start + match[0].length;
+  const span = clauseSpan(flat, start, end);
+  const clause = flat.slice(span.start, span.end);
+  // The window clipCellAroundMatch will centre on the match
+  // (before its edge snapping, which only trims short
+  // fragments).
+  const winStart = Math.max(0, Math.min(start - Math.floor((CELL_MAX_CHARS - match[0].length) / 2), flat.length - CELL_MAX_CHARS));
+  const winEnd = winStart + CELL_MAX_CHARS;
+  for (const plan of clause.matchAll(PLAN_NAME_PATTERN)) {
+    const planStart = span.start + (plan.index ?? 0);
+    const planEnd = planStart + plan[0].length;
+    if (planStart < winStart || planEnd > winEnd) return true;
+  }
+  return false;
+}
+
+/**
+ * The first amount match that may state the fee: patterns in
+ * their established precedence, matches in text order,
+ * skipping figures excluded by their clause (a price change,
+ * a discount, another company's charge) and figures tied to
+ * a plan name the cell would not show.
+ */
+function findAmountMatch(flat: string): RegExpMatchArray | null {
+  for (const pattern of PRICE_AMOUNT_PATTERNS) {
+    const global = new RegExp(pattern.source, "gu");
+    let match: RegExpExecArray | null;
+    while ((match = global.exec(flat)) !== null) {
+      if (amountMatchExcluded(flat, match)) continue;
+      if (amountMatchPlanDetached(flat, match)) continue;
+      return match;
+    }
+  }
+  return null;
+}
+
+/**
+ * Within-tier candidate order (sixth design, defect 1 (c)):
+ * an official source's statement outranks a third party's,
+ * and a prose statement (a unit carrying a sentence end)
+ * outranks a fragmentary run — production round 6 let a
+ * third-party pricing-table run beat the company's own
+ * "月額数百円から" on pool order alone. The sort is stable:
+ * within a rank the pool order stands.
+ */
+function orderPriceCandidates(bound: readonly BoundSentence[]): BoundSentence[] {
+  const rank = (sentence: BoundSentence): number =>
+    (sentence.official ? 0 : 2) + (sentence.text.includes("。") ? 0 : 1);
+  return [...bound].sort((a, b) => rank(a) - rank(b));
 }
 const FEATURE_CUE_PATTERN = /(特徴|強み|メリット|優待|割引|特典|メニュー|カフェテリア|ポイント|会員数|導入実績|実績|サポート|提携)/u;
 
@@ -292,6 +484,9 @@ export type ComparisonRejectionReason =
   | "genre-fit"
   | "price-context"
   | "quote-not-dedicated"
+  | "quote-not-statement"
+  | "price-table-debris"
+  | "amount-excluded-context"
   | "already-used"
   | "verbatim-failed";
 
@@ -842,7 +1037,13 @@ export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string
     case "amount": return PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(cellText));
     case "range": return PRICE_RANGE_PATTERN.test(cellText);
     case "free": return PRICE_FREE_PATTERN.test(cellText);
-    case "quote": return PRICE_QUOTE_PATTERN.test(cellText);
+    // The quote kind is verified by the STRICT definition
+    // (sixth design, defect 2): the bare pattern that selects
+    // the cell no longer verifies it — the cell itself must
+    // be a quote fee statement (fee as topic, token as
+    // predicate). This backs both the pick-time B1 re-check
+    // and the delivery gate.
+    case "quote": return PRICE_QUOTE_PATTERN.test(cellText) && quoteStatementOk(cellText);
     default: return false;
   }
 }
@@ -855,6 +1056,7 @@ export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string
  */
 function priceRejectionReason(sentence: BoundSentence, ctx: CellCheckContext): ComparisonRejectionReason {
   if (sentence.fromOverview) return "overview-block";
+  if (isPricingTableDebris(sentence.text)) return "price-table-debris";
   const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
     { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
     { kind: "range", test: (s) => PRICE_RANGE_PATTERN.test(s) },
@@ -864,6 +1066,8 @@ function priceRejectionReason(sentence: BoundSentence, ctx: CellCheckContext): C
   for (const tier of tiers) {
     if (!tier.test(sentence.text)) continue;
     if (tier.dedicatedOnly && !sentence.dedicated) return "quote-not-dedicated";
+    if (tier.kind === "quote" && !quoteStatementOk(sentence.text)) return "quote-not-statement";
+    if (tier.kind === "amount" && !findAmountMatch(flattenCellText(sentence.text))) return "amount-excluded-context";
     if (!attributionOk(sentence, ctx)) return "attribution";
     if (!genreFitPrice(sentence, ctx)) return "genre-fit";
     if (tier.kind === "amount" && !PRICE_CONTEXT_PATTERN.test(sentence.text)) return "price-context";
@@ -901,13 +1105,7 @@ function pickPriceCell(
   }[] = [
     {
       kind: "amount",
-      findMatch: (flat) => {
-        for (const pattern of PRICE_AMOUNT_PATTERNS) {
-          const match = pattern.exec(flat);
-          if (match) return match;
-        }
-        return null;
-      },
+      findMatch: (flat) => findAmountMatch(flat),
     },
     // A monthly fee stated as a digit-less range is the fee (it
     // sits above the free tier: a "数百円から" monthly fee plus
@@ -918,14 +1116,23 @@ function pickPriceCell(
       findMatch: (flat) => PRICE_FREE_PATTERN.exec(flat),
       statementOk: (s) => freeStatementOk(s),
     },
-    { kind: "quote", findMatch: (flat) => PRICE_QUOTE_PATTERN.exec(flat), dedicatedOnly: true },
+    {
+      kind: "quote",
+      findMatch: (flat) => PRICE_QUOTE_PATTERN.exec(flat),
+      dedicatedOnly: true,
+      statementOk: (s) => quoteStatementOk(s),
+    },
   ];
   const tierPatternTest = priceCellMatchesKind;
+  const ordered = orderPriceCandidates(bound);
   for (const tier of tiers) {
-    for (const sentence of bound) {
+    for (const sentence of ordered) {
       if (sentence.fromOverview) continue;
       if (tier.dedicatedOnly && !sentence.dedicated) continue;
       const flat = flattenCellText(sentence.text);
+      // A flattened pricing-table run is not a statement
+      // (sixth design, defect 1 (b)): it fills no tier.
+      if (isPricingTableDebris(flat)) continue;
       const match = tier.findMatch(flat);
       if (!match) continue;
       if (tier.statementOk && !tier.statementOk(sentence.text)) continue;
@@ -963,6 +1170,10 @@ function pickFeatureCell(
     // Q3): a price stated in a heading alone may still be
     // adopted, but a heading never becomes a feature cell.
     if (sentence.fromHeading) { recordRejection?.("heading-unit"); continue; }
+    // A flattened pricing-table run is not a feature
+    // statement either (sixth design, defect 1 (b) — the
+    // production X2 feature cell was the same debris).
+    if (isPricingTableDebris(sentence.text)) { recordRejection?.("price-table-debris"); continue; }
     if (!FEATURE_CUE_PATTERN.test(sentence.text)) { recordRejection?.("no-feature-cue"); continue; }
     if (!attributionOk(sentence, ctx)) { recordRejection?.("attribution"); continue; }
     if (!genreFitFeature(sentence, ctx)) { recordRejection?.("genre-fit"); continue; }
@@ -1144,8 +1355,14 @@ export function validateComparisonTableDelivery(
       if (!priceCellMatchesKind(row.priceKind, shapeText)) {
         return { ok: false, reason: "cell-shape-failed" };
       }
+      // A delivered cell that is itself a flattened
+      // pricing-table run states no fee (sixth design,
+      // defect 1 (b)).
+      if (isPricingTableDebris(shapeText)) {
+        return { ok: false, reason: "cell-shape-failed" };
+      }
     }
-    if (row.feature && !FEATURE_CUE_PATTERN.test(row.feature.text)) {
+    if (row.feature && (!FEATURE_CUE_PATTERN.test(row.feature.text) || isPricingTableDebris(row.feature.text))) {
       return { ok: false, reason: "cell-shape-failed" };
     }
     for (const cell of [row.price, row.feature]) {
