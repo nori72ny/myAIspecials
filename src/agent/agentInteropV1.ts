@@ -155,6 +155,15 @@ function interopRunView(record: AgentRunRecord, result?: string) {
 const MAX_INTEROP_RESULT_CHARS = 8000;
 
 /**
+ * The notice a research-final run's `result` opens with when the
+ * answer composition was not possible (answer composition join,
+ * 2026-12-09): the sources are evidence, not the answer, and the
+ * read says so instead of carrying no `result` at all, which the
+ * SOLA side would misread as a missing result.
+ */
+export const INTEROP_EVIDENCE_ONLY_NOTICE = '答えの文章を作成できなかったため、集めた出典のみを表示しています。出典は根拠資料であり、答えそのものではありません。';
+
+/**
  * Renders a completed run's final step artifact as the readable
  * answer text SOLA displays (interop result read, 2026-12-07).
  * The artifact itself is never returned raw: a search artifact is
@@ -188,6 +197,17 @@ function renderSearchResultText(artifact: string): string | undefined {
     return undefined;
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+  // Answer composition join (2026-12-09): an answer envelope — the
+  // composed result body the advancer delivers for a research-final
+  // run — renders as its title and body, the composed answer itself,
+  // never as its evidence blocks.
+  const envelope = parsed as { kind?: unknown; title?: unknown; body?: unknown };
+  if (envelope.kind === 'agent-answer'
+    && typeof envelope.title === 'string' && envelope.title.trim()
+    && typeof envelope.body === 'string' && envelope.body.trim()
+    && !containsLikelySecret(envelope.body)) {
+    return `${envelope.title.trim()}\n\n${envelope.body.trim()}`.slice(0, MAX_INTEROP_RESULT_CHARS);
+  }
   const rawSources = (parsed as { sources?: unknown }).sources;
   if (!Array.isArray(rawSources)) return undefined;
   const blocks: string[] = [];
@@ -208,18 +228,29 @@ function renderSearchResultText(artifact: string): string | undefined {
     blocks.push(lines.join('\n'));
   }
   if (blocks.length === 0) return undefined;
-  return blocks.join('\n\n').slice(0, MAX_INTEROP_RESULT_CHARS);
+  const rendered = blocks.join('\n\n');
+  // An artifact the advancer marked evidence-only (composition was
+  // not possible) opens with the notice, like the composed-result
+  // path in readInteropResult.
+  if ((parsed as { resultKind?: unknown }).resultKind === 'evidence-only') {
+    return `${INTEROP_EVIDENCE_ONLY_NOTICE}\n\n${rendered}`.slice(0, MAX_INTEROP_RESULT_CHARS);
+  }
+  return rendered.slice(0, MAX_INTEROP_RESULT_CHARS);
 }
 
 /**
- * Reads a completed run's final answer from its persisted final-step
- * artifact (interop result read, 2026-12-07). The step-artifact row
- * is the only durable home for the final output — the completing
- * advance's hand-off is delivery-only — so a run completed in an
- * earlier advance, or before this fix was deployed, has no row and
- * yields undefined. Fail-soft throughout: a store read failure or a
- * row that does not match the completed final step (attempt or
- * index) means no `result`, never a broken read.
+ * Reads a completed run's final answer (interop result read,
+ * 2026-12-07; answer composition join, 2026-12-09). A research-final
+ * run's composed result, recorded on the final step's live detail,
+ * takes precedence: an answer renders as the answer, evidence-only
+ * as the notice plus the source blocks. Otherwise the answer is
+ * rendered from the persisted final-step artifact — the only
+ * durable home for the final output, since the completing advance's
+ * hand-off is delivery-only — so a run completed in an earlier
+ * advance, or before this fix was deployed, has no row and yields
+ * undefined. Fail-soft throughout: a store read failure or a row
+ * that does not match the completed final step (attempt or index)
+ * means no `result`, never a broken read.
  */
 async function readInteropResult(runStore: AgentRunStore, record: AgentRunRecord): Promise<string | undefined> {
   const finalIndex = record.plan.length - 1;
@@ -235,10 +266,26 @@ async function readInteropResult(runStore: AgentRunStore, record: AgentRunRecord
   const row = rows
     .filter((candidate) => candidate.stepIndex === finalIndex && candidate.attempt === finalState.attempts)
     .sort((a, b) => b.attempt - a.attempt)[0];
-  if (!row) return undefined;
   const step = record.plan[finalIndex];
-  if (!step) return undefined;
-  return interopResultText(step.toolName, row.artifact);
+  const artifactText = row && step ? interopResultText(step.toolName, row.artifact) : undefined;
+  // Answer composition join (2026-12-09): the advancer records the
+  // composed result on the final step's live detail at completion.
+  // An answer renders as its title and body — the composed answer
+  // itself, ahead of any artifact rendering. Evidence-only opens
+  // with the notice and continues with the source blocks, so the
+  // read never presents excerpts as the answer and never drops the
+  // `result` the SOLA side reads first.
+  const composed = finalState.liveDetail?.composedResult;
+  if (composed?.kind === 'answer') {
+    const text = `${composed.title}\n\n${composed.body}`.trim();
+    if (text && !containsLikelySecret(text)) return text.slice(0, MAX_INTEROP_RESULT_CHARS);
+  }
+  if (composed?.kind === 'evidence-only') {
+    return artifactText !== undefined && !artifactText.startsWith(INTEROP_EVIDENCE_ONLY_NOTICE)
+      ? `${INTEROP_EVIDENCE_ONLY_NOTICE}\n\n${artifactText}`.slice(0, MAX_INTEROP_RESULT_CHARS)
+      : (artifactText ?? INTEROP_EVIDENCE_ONLY_NOTICE);
+  }
+  return artifactText;
 }
 
 type InteropRequestBody = {

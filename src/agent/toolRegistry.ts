@@ -218,6 +218,60 @@ async function buildResearchSynthesisContent(params: ToolParams, context?: ToolE
   return text;
 }
 
+const RUN_RESULT_COMPOSITION_INSTRUCTION = [
+  'あなたは調査結果から依頼への回答を作成する担当です。与えられた出典だけを使い、読み手がそのまま理解できる回答本文を作成してください。',
+  '規則:(1)冒頭に、質問への直接の答え(結論)を1〜3文で書く。',
+  '(2)続けて要点を箇条書きでまとめ、各要点の末尾に根拠の出典番号を[1]の形で付ける。要点は要約し、出典の抜粋をそのまま貼り付けない。',
+  '(3)出典に書かれていない事実を足さない。質問の対象範囲(国・制度・期間)に合わない出典は使わない。',
+  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。',
+  '(5)最後に「出典」として、使った出典のタイトルとURLを列挙する。',
+  '(6)長さは、単純な事実の質問なら全体で200〜400字程度、調査の要約でも1500字以内を目安にする。出典の数に比例して長くしない。',
+  '形式:マークダウン。見出しは使わず、結論→要点→出典の順で簡潔に、日本語で書く。タイトル行は付けない(タイトルは呼び出し側が付ける)。',
+].join('\n');
+
+/** The title of a run result, derived deterministically from the goal
+ * text (the same recipe the workspace uses for saved results: the
+ * request is the only text that identifies what the result was for). */
+export function agentRunResultTitle(goal: string): string {
+  const line = goal.replace(/\s+/g, ' ').replace(/\*\*/g, '').trim();
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
+
+export type AgentResearchRunResultComposition = { title: string; body: string };
+
+/**
+ * The result-body composition for research-final runs (answer
+ * composition, 2026-12-09): a run that ends on a research step used
+ * to deliver the sources JSON itself as its result, so readers —
+ * above all SOLA over interop — received raw source excerpts with no
+ * conclusion, no title and no structure (owner report 2026-12-09).
+ * This composes the answer body from the final step's screened
+ * sources through the same model executor and the same discipline
+ * as the research-synthesis document step: sources only, one call,
+ * and undefined on any failure (unparseable artifact, no usable
+ * sources, provider failure, empty or secret-bearing output) — the
+ * caller then completes the run as evidence-only and never presents
+ * excerpts as the answer.
+ */
+export async function composeAgentResearchRunResult(
+  goal: string,
+  artifactJson: string,
+  context?: ToolExecutionContext,
+): Promise<AgentResearchRunResultComposition | undefined> {
+  const sources = parseResearchSourcesArtifact(artifactJson);
+  if (!sources || sources.length === 0) return undefined;
+  const trimmedGoal = goal.trim();
+  if (!trimmedGoal) return undefined;
+  const listing = sources.map((source, index) => `[${index + 1}] ${source.title}\nURL: ${source.url}\n抜粋: ${source.excerpt}`).join('\n\n');
+  const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}`.slice(0, MAX_TEXT);
+  const modelCall = context?.modelCall ?? createAgentModelExecutor(context?.env ?? process.env);
+  const result = await modelCall({ instruction: RUN_RESULT_COMPOSITION_INSTRUCTION, userText, goal: trimmedGoal });
+  if (!result.ok) return undefined;
+  const body = result.text.trim().slice(0, MAX_TEXT);
+  if (!body || containsLikelySecret(body)) return undefined;
+  return { title: agentRunResultTitle(trimmedGoal), body };
+}
+
 const CODE_SIGNAL_PATTERN = /[{}();=<>]|\b(function|def|class|return|import|from|const|let|var|SELECT|INSERT|if|for|while)\b/;
 
 /**

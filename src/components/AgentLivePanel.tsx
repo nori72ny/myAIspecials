@@ -259,7 +259,7 @@ export type AgentResearchArtifactSource = {
   evidenceLevel?: string;
 };
 
-export function parseAgentResearchArtifact(text: string): { sources: AgentResearchArtifactSource[] } | null {
+export function parseAgentResearchArtifact(text: string): { sources: AgentResearchArtifactSource[]; resultKind?: string; title?: string } | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith('{')) return null;
   let parsed: unknown;
@@ -282,7 +282,55 @@ export function parseAgentResearchArtifact(text: string): { sources: AgentResear
     if (typeof item.evidenceLevel === 'string' && item.evidenceLevel) source.evidenceLevel = item.evidenceLevel;
     sources.push(source);
   }
-  return { sources };
+  return {
+    sources,
+    ...(typeof record.resultKind === 'string' ? { resultKind: record.resultKind } : {}),
+    ...(typeof record.title === 'string' && record.title ? { title: record.title } : {}),
+  };
+}
+
+/**
+ * The answer envelope a research-final run now delivers (answer
+ * composition, 2026-12-09): the composed answer body plus the
+ * screened sources as its evidence. Returns null for anything else,
+ * so callers fall back to the research / markdown renderings.
+ */
+export type AgentAnswerArtifact = {
+  title: string;
+  body: string;
+  sources: AgentResearchArtifactSource[];
+};
+
+export function parseAgentAnswerArtifact(text: string): AgentAnswerArtifact | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  if (record.kind !== 'agent-answer' || typeof record.body !== 'string' || !record.body.trim()) return null;
+  const sources: AgentResearchArtifactSource[] = [];
+  if (Array.isArray(record.sources)) {
+    for (const raw of record.sources) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+      const item = raw as Record<string, unknown>;
+      if (typeof item.title !== 'string' || typeof item.url !== 'string') continue;
+      const source: AgentResearchArtifactSource = { title: item.title, url: item.url };
+      if (typeof item.domain === 'string' && item.domain) source.domain = item.domain;
+      if (typeof item.excerpt === 'string' && item.excerpt) source.excerpt = item.excerpt;
+      if (typeof item.evidenceLevel === 'string' && item.evidenceLevel) source.evidenceLevel = item.evidenceLevel;
+      sources.push(source);
+    }
+  }
+  return {
+    title: typeof record.title === 'string' && record.title ? record.title : '作業の結果',
+    body: record.body,
+    sources,
+  };
 }
 
 /**
