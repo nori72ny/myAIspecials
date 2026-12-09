@@ -51,7 +51,7 @@ const COMPANY_PAGES: Record<string, Page> = {
   "リロクラブ": {
     title: "福利厚生倶楽部の料金プラン",
     url: "https://example.jp/relo-price",
-    content: "福利厚生倶楽部の料金は従業員1人あたり月額数百円からです。コースと人数規模で決まります。",
+    content: "福利厚生倶楽部の料金は従業員1人あたり月額500円からです。コースと人数規模で決まります。",
     score: 0.9,
   },
   "ベネフィット・ワン": {
@@ -173,7 +173,7 @@ describe("§100 round 5 A1: feature-evidence fallback", () => {
     pages["リロクラブ"] = {
       title: "福利厚生倶楽部の料金と特徴",
       url: "https://example.jp/relo-full",
-      content: "福利厚生倶楽部の料金は従業員1人あたり月額数百円からです。福利厚生倶楽部の特徴は、全国の提携施設で使える優待メニューの多さです。",
+      content: "福利厚生倶楽部の料金は従業員1人あたり月額500円からです。福利厚生倶楽部の特徴は、全国の提携施設で使える優待メニューの多さです。",
       score: 0.9,
     };
     const queries: string[] = [];

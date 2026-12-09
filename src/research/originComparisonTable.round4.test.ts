@@ -100,7 +100,9 @@ describe("§100 round 4 — contested origin and provider phrases (B11–B16)", 
     }], ENTITIES.map((entity) => entity.key === "relo" ? { ...entity, dedicatedSourceIds: ["S1"] } : entity));
     const relo = rowOf(rows, "リロクラブ");
     expect(relo?.feature?.text).toContain("優待メニューの多さ");
-    expect(relo?.price?.text).toContain("月額数百円から");
+    // Seventh design: a digit-less range is not a price
+    // component, so the fee cell stays empty.
+    expect(relo?.price).toBeNull();
   });
 
   it("B15: a partnership mention does not void the company's own sentences", () => {
@@ -115,7 +117,7 @@ describe("§100 round 4 — contested origin and provider phrases (B11–B16)", 
     expect(ewel?.feature?.text ?? "").not.toContain("健診サービス");
   });
 
-  it("B16: the official digit-less range is adopted as the fee", () => {
+  it("B16: the official digit-less range is not a price component (seventh design)", () => {
     const rows = rowsFrom([{
       id: "S1",
       title: "福利厚生倶楽部のご案内",
@@ -123,11 +125,11 @@ describe("§100 round 4 — contested origin and provider phrases (B11–B16)", 
       excerpt: "福利厚生倶楽部の料金は、従業員1人あたり月額数百円からです。福利厚生倶楽部の特徴は、全国の提携施設の多さです。",
     }], ENTITIES.map((entity) => entity.key === "relo" ? { ...entity, dedicatedSourceIds: ["S1"] } : entity));
     const relo = rowOf(rows, "リロクラブ");
-    expect(relo?.priceKind).toBe("range");
-    expect(relo?.price?.text).toContain("月額数百円から");
+    expect(relo?.priceKind).toBe("none");
+    expect(relo?.price).toBeNull();
   });
 
-  it("B17: the bizresearch table's 350円 row never reaches Relo — its own row states 数百円〜", () => {
+  it("B17: the bizresearch table's 350円 row never reaches Relo (seventh design: 数百円〜 is not a component)", () => {
     const rows = rowsFrom([{
       id: "S6",
       title: "福利厚生サービス比較6選",
@@ -135,8 +137,7 @@ describe("§100 round 4 — contested origin and provider phrases (B11–B16)", 
       excerpt: "サービス ｜ 運営会社 ｜ 料金（公式の記載） ｜ 条件など ｜ 福利厚生倶楽部 ｜ 株式会社リロクラブ ｜ 1名あたり月額「数百円〜」（人数区分とコースで決定） ｜ 法人なら1名から契約可能 ｜ ライフサポート倶楽部 ｜ リソルライフサポート株式会社 ｜ 基本料金 1名あたり月額350円（税別・2024年11月の発表時点） ｜ 現在の料金は公式サイトで確認",
     }]);
     const relo = rowOf(rows, "リロクラブ");
-    expect(relo?.priceKind).toBe("range");
-    expect(relo?.price?.text).toContain("数百円");
+    expect(relo?.price).toBeNull();
     expect(relo?.price?.text ?? "").not.toContain("350円");
     for (const row of rows) {
       expect(row.price?.text ?? "").not.toContain("350円");
@@ -198,7 +199,9 @@ describe("§100 round 4 — markdown debris (D1–D4)", () => {
       excerpt: "ベネフィット・ステーションは月額1,000円から利用できます、[S4]。特徴は、旅行・レジャーのメニューが豊富です。",
     }]);
     const benefitOne = rowOf(rows, "ベネフィット・ワン");
-    expect(benefitOne?.price?.text).toContain("月額1,000円");
-    expect(benefitOne?.price?.text).toContain("[S4]");
+    // Seventh design: the cell is generated from the fact;
+    // the marker stays in the evidence chain, not the cell.
+    expect(benefitOne?.price?.text).toBe("月額1,000円〜");
+    expect(benefitOne?.price?.evidence).toContain("月額1,000円から");
   });
 });

@@ -60,11 +60,13 @@ expect(source).toBeDefined();
 // Contiguous substring of the cited source (title or
 // excerpt, NFKC-folded and flattened as the builder does),
 // modulo the ellipsis cut markers and the tax annotation.
-const body = cell.text.replace(/^…/, "").replace(/…$/, "").replace(/（(?:税込|税別|税抜)）$/, "");
+// Seventh design: a generated price cell is validated at
+// its evidence substring; a feature cell stays verbatim.
+const body = (cell.evidence ?? cell.text).replace(/^…/, "").replace(/…$/, "").replace(/（(?:税込|税別|税抜)）$/, "");
 expect(flat(source!.title).includes(body) || flat(source!.excerpt).includes(body)).toBe(true);
 }
 // The price cell itself states a price of its kind.
-expect(priceCellMatchesKind(row.priceKind, row.price!.text.replace(/（(?:税込|税別|税抜)）$/, ""))).toBe(true);
+expect(priceCellMatchesKind(row.priceKind, row.price!.text.replace(/(（(?:税込|税別|税抜|第三者記事の目安)）)+$/, ""))).toBe(true);
 }
 return { complete, exclusions};
 }
@@ -103,8 +105,10 @@ describe("§100 round 5 acceptance: acquisition and invariants", () => {
 it("acquires all three rows from a deep per-company article and keeps every invariant", () => {
 const rows = buildComparisonRows(entities(), [JITSUZO_DEEP], OPTIONS);
 const { complete, exclusions} = expectInvariants(rows, [JITSUZO_DEEP]);
-expect(complete.map((row) => row.name)).toEqual(["ベネフィット・ワン", "リロクラブ", "イーウェル"]);
-expect(exclusions).toEqual([{ name: "JTBベネフィット", reason: "fee"}]);
+// Seventh design: Relo's only fee statement in the article
+// is digit-less （数百円台から), which is not a component.
+expect(complete.map((row) => row.name)).toEqual(["ベネフィット・ワン", "イーウェル"]);
+expect(exclusions).toEqual([{ name: "リロクラブ", reason: "fee"}, { name: "JTBベネフィット", reason: "fee"}]);
 expect(validateComparisonTableDelivery(complete, [JITSUZO_DEEP])).toEqual({ ok: true, reason: "ok"});
 });
 
@@ -124,7 +128,7 @@ it("defect B poison: the fee glued to a company-overview block is shown, the ove
 const rows = buildComparisonRows(entities({ "イーウェル": ["S2"]}), [BIZEE_WELBOX], OPTIONS);
 const ewel = rows.find((row) => row.name === "イーウェル");
 expect(ewel?.priceKind).toBe("amount");
-expect(ewel?.price?.text).toContain("月額料金は1人あたり300円から600円です");
+expect(ewel?.price?.text).toContain("月額料金300〜600円");
 expect(ewel?.price?.text).not.toContain("資本金");
 expect(ewel?.price?.text).not.toContain("設立");
 const { complete} = expectInvariants(rows, [BIZEE_WELBOX]);
@@ -167,7 +171,7 @@ excerpt: `${longPreamble}従業員数が100名未満の場合、福利厚生倶�
 const rows = buildComparisonRows(entities(), [source], OPTIONS);
 const relo = rows.find((row) => row.name === "リロクラブ");
 expect(relo?.price?.text).toContain("従業員数が100名未満の場合");
-expect(relo?.price?.text).toContain("月額料金は1人あたり600円です");
+expect(relo?.price?.text).toContain("月額料金600円");
 });
 
 it("member-price poison: an end-user member discount is not the company's fee", () => {
@@ -204,8 +208,10 @@ excerpt: "福利厚生倶楽部の料金は従業員1人あたり月額数百円
 };
 const rows = buildComparisonRows(entities(), [source], OPTIONS);
 const { complete} = expectInvariants(rows, [source]);
-expect(complete.map((row) => row.name)).toEqual(["ベネフィット・ワン", "リロクラブ"]);
-expect(complete.find((row) => row.name === "リロクラブ")?.price?.text).toContain("数百円");
+// Relo's fee here is digit-less: excluded under the
+// seventh design; the …-join still keeps B-One's own
+// statement with B-One.
+expect(complete.map((row) => row.name)).toEqual(["ベネフィット・ワン"]);
 expect(complete.find((row) => row.name === "ベネフィット・ワン")?.price?.text).toContain("1,000円");
 });
 
@@ -219,7 +225,7 @@ excerpt: "ＷＥＬＢＯＸの料金は1人あたり月額３００円から６
 const rows = buildComparisonRows(entities(), [source], OPTIONS);
 const ewel = rows.find((row) => row.name === "イーウェル");
 expect(ewel?.priceKind).toBe("amount");
-expect(ewel?.price?.text).toContain("300円");
+expect(ewel?.price?.text).toContain("300〜600円");
 expect(ewel?.feature?.text).toContain("健康支援メニュー");
 });
 

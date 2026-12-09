@@ -72,7 +72,8 @@ describe("buildComparisonRows (deterministic row builder)", () => {
         const rows = buildComparisonRows(ENTITIES, SOURCES);
         const eraberu = rows[2];
         expect(eraberu.priceKind).toBe("quote");
-        expect(eraberu.price?.text).toContain("個別見積");
+        // Seventh design: the quote cell is the canonical token.
+        expect(eraberu.price?.text).toBe("要問合せ");
         expect(eraberu.price?.sourceId).toBe("S3");
         expect(eraberu.feature?.text).toContain("旅行商品");
       });
@@ -119,11 +120,15 @@ describe("buildComparisonRows (deterministic row builder)", () => {
             if (!cell) continue;
             const source = byId.get(cell.sourceId);
             expect(source).toBeDefined();
-            // The cell text (minus the clipping ellipsis) is a
-            // substring of the source text.
-            const bare = cell.text.replace(/…$/, "");
+            // Seventh design: a feature cell is verbatim; a
+            // generated price cell is validated at its
+            // evidence substring instead.
+            const bare = (cell.evidence ?? cell.text).replace(/…$/, "");
             expect(`${source?.title}\n${source?.excerpt}`.replace(/\s+/g, " ")).toContain(bare);
-            expect(validateComparisonCell(cell, `${source?.title} ${source?.excerpt}`)).toBe(true);
+            expect(validateComparisonCell(
+              cell.evidence ? { text: cell.evidence, sourceId: cell.sourceId } : cell,
+              `${source?.title} ${source?.excerpt}`,
+            )).toBe(true);
           }
         }
       });
