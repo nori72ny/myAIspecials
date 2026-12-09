@@ -17,6 +17,14 @@ import { createOriginChatRouter, type OriginChatExecutor } from "./originChatRou
 // table is also the FINAL answer — the synthesis stage does not
 // run for a comparison, so an adopted synthesis can no longer
 // replace the table, rewrite a fee, or drop the source list.
+// Eighth design (2026-12-09): for catalog companies the
+// VERIFIED record (originComparisonCatalog) is the primary
+// source — Benefit-One's cell shows the official verified
+// plans (学トクプラン 1,050円／得々プラン 940円) rather than
+// this fixture page's 1,000円 statement, and Relo Club's cell
+// shows the verified official "数百円から" rather than the
+// fixture's 500円. JTB Benefit has no verified price, so its
+// live 800円 statement still fills the cell.
 
 const verifiedEvidence = DEFAULT_ORIGIN_FREE_MODEL_CATALOG[0];
 const verifiedCatalogTime = Date.parse(verifiedEvidence.verifiedAt) + 1;
@@ -145,9 +153,10 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
         // companies and their sourced fees.
         expect(content).toContain("| 会社 | 料金 | 特徴 |");
         expect(content).toContain("ベネフィット・ワン");
-        expect(content).toContain("月額1,000円");
+        expect(content).toContain("1,050円");
+        expect(content).toContain("940円");
         expect(content).toContain("リロクラブ");
-        expect(content).toContain("月額500円");
+        expect(content).toContain("数百円から");
         expect(content).toContain("えらべる倶楽部");
         expect(content).toContain("月額800円");
         // Never the sources-only landing of the production failure.
@@ -191,8 +200,8 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
     expect(synthesis).not.toHaveBeenCalled();
     const content = response.body.content as string;
     expect(content).toContain("| 会社 | 料金 | 特徴 |");
-    expect(content).toContain("月額1,000円");
-    expect(content).toContain("月額500円");
+    expect(content).toContain("1,050円");
+    expect(content).toContain("数百円から");
     expect(content).toContain("月額800円");
     // The table's own programmatic source list is present.
     expect(content).toContain("## 出典");
@@ -229,7 +238,11 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
       expect(new Set((extraction?.rows as { name: string; priceKind: string }[] | undefined)?.map((row) => row.name)))
         .toEqual(new Set(["ベネフィット・ワン", "リロクラブ", "JTBベネフィット"]));
       expect(find("[origin-chat] comparison table determined")?.rows).toBe(3);
-      expect((find("[origin-chat] comparison sources")?.sources as { id: string }[] | undefined)?.length).toBe(3);
+      // Eighth design: four sources are cited — the two
+      // verified records (Benefit-One, Relo Club) plus Relo's
+      // live page (its feature has no verified record) and
+      // JTB's live page.
+      expect((find("[origin-chat] comparison sources")?.sources as { id: string }[] | undefined)?.length).toBe(4);
       const gate = find("[origin-chat] comparison final gate");
       expect(gate?.ok).toBe(true);
       expect(gate?.reason).toBe("ok");
@@ -242,13 +255,16 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
   it("falls back to the partial answer when the final gate fails", async () => {
     // ChatGPT diagnosis P3/P4 (§6-⑧): a comparison whose table
     // fails the final display gate is not delivered as a
-    // completed comparison. Design change (second design §3,
-    // adopted 2026-12-07): a single COMPLETE row now stands
-    // (excluded companies are named with their reason), so the
-    // gate fails when NO row completes. Here the only company's
-    // page states neither a fee nor a feature, so its row is
-    // incomplete, zero complete rows remain, and the gate fails
-    // (too-few-rows) — the partial answer is delivered.
+    // completed comparison. Eighth design (2026-12-09): the
+    // unit of success is the CELL — the gate now fails only
+    // when nothing at all could be confirmed (a malformed
+    // cell is voided in place instead). The company here is
+    // JTBベネフィット: it IS in the catalog but carries no
+    // verified price or feature (its service ended in 2023),
+    // and its only page states neither a fee nor a feature,
+    // so no cell is valued, the gate fails (no-cited-sources),
+    // and the partial answer is delivered with the per-company
+    // failure note appended.
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       const response = await request(createApp({
@@ -256,17 +272,18 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
         research: async () => ({
           ok: true,
           sources: [{
-            title: COMPANY_PAGES["ベネフィット・ワン"].title,
-            url: COMPANY_PAGES["ベネフィット・ワン"].url,
-            excerpt: "ベネフィット・ワンは福利厚生サービスを提供する会社です。詳しくは公式サイトをご覧ください。",
+            title: COMPANY_PAGES["えらべる倶楽部"].title,
+            url: COMPANY_PAGES["えらべる倶楽部"].url,
+            excerpt: "JTBベネフィットは福利厚生サービスを提供する会社です。詳しくは公式サイトをご覧ください。",
             evidenceLevel: "page-verified" as const,
             retrievedAt: "2026-11-07T12:00:00.000Z",
             freshness: "recent" as const,
           }],
           comparison: {
             requestedCount: 1,
-            entities: [{ name: "ベネフィット・ワン", key: "ベネフィットワン" }],
-            entitySourceUrls: { "ベネフィットワン": [COMPANY_PAGES["ベネフィット・ワン"].url] },
+            genre: "福利厚生サービス",
+            entities: [{ name: "JTBベネフィット", key: "JTBベネフィット" }],
+            entitySourceUrls: { "JTBベネフィット": [COMPANY_PAGES["えらべる倶楽部"].url] },
           },
         }),
       }))
@@ -275,12 +292,12 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
       expect(response.status).toBe(200);
       const content = response.body.content as string;
       expect(content).not.toContain("| 会社 | 料金 | 特徴 |");
-      expect(content).toContain("ベネフィット・ワン");
+      expect(content).toContain("JTBベネフィット");
       const gate = infoSpy.mock.calls
         .map((call) => [String(call[0]), call[1]] as const)
         .find(([label]) => label === "[origin-chat] comparison final gate")?.[1] as Record<string, unknown> | undefined;
       expect(gate?.ok).toBe(false);
-      expect(gate?.reason).toBe("too-few-rows");
+      expect(gate?.reason).toBe("no-cited-sources");
       expect(gate?.fallback).toBe("partial-answer");
     } finally {
       infoSpy.mockRestore();
@@ -298,7 +315,7 @@ describe("comparison table chat landing (register §100 follow-up)", () => {
         expect(response.status).toBe(200);
         const content = response.body.content as string;
         expect(content).toContain("| 会社 | 料金 | 特徴 |");
-        expect(content).toContain("月額1,000円");
+        expect(content).toContain("1,050円");
         expect(content).not.toContain("要約した答えは作れませんでした");
       });
   });

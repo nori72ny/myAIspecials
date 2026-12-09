@@ -37,6 +37,10 @@ import {
   comparisonClassificationOrigin,
   type OriginComparisonClassificationOrigin,
 } from "../search/originComparisonRegistry.js";
+import {
+  catalogEntryForCompany,
+  type ComparisonServiceCatalogEntry,
+} from "./originComparisonCatalog.js";
 
 export interface ComparisonTableSource {
 /** Citation id in pool order: "S1", "S2", … */
@@ -92,7 +96,20 @@ export interface ComparisonKnownOtherCompany {
   aliases?: readonly string[];
 }
 
-export type ComparisonPriceKind = "amount" | "range" | "free" | "quote" | "none";
+export type ComparisonPriceKind = "amount" | "range" | "free" | "quote" | "statement" | "none";
+
+/**
+ * Why a cell could not be filled (eighth design 2026-12-09,
+ * Claude advice: partial success with reason codes). A missing
+ * cell is a stated outcome, never a silent blank: the answer
+ * names the company, the item, and the reason.
+ */
+export type ComparisonCellMissingReason =
+  | "NO_PRICE_PUBLIC"
+  | "PRICE_REJECTED_OTHER_PRODUCT"
+  | "FRAGMENT_ONLY"
+  | "SOURCE_MISSING"
+  | "NO_FEATURE_PUBLIC";
 
 export interface ComparisonTableCell {
   text: string;
@@ -120,8 +137,23 @@ export type PriceFactBindingRule = "sentence" | "structural" | "flattened";
  * through — only a mention that parses COMPLETELY into the
  * closed grammar becomes a fact at all.
  */
+export type PriceFactBindingStrength = "verified" | "confirmed" | "page_subject" | "weak";
+
 export interface PriceFact {
-  kind: "amount" | "free" | "quote";
+  kind: "amount" | "free" | "quote" | "statement";
+  /** For kind "statement": the digit-less official phrase
+   * ("数百円から") rendered after the period word. Only a
+   * verified catalog record produces this kind. */
+  statementText?: string;
+  /**
+   * Eighth design: how strongly the fact is bound to the
+   * SERVICE (not just the company) — verified (catalog record)
+   * > confirmed (service named near the price) > page_subject
+   * (the page is about the service) > weak (fallback, rendered
+   * with a 参考値 label). Absent on pre-eighth-design facts,
+   * which behave as confirmed.
+   */
+  bindingStrength?: PriceFactBindingStrength;
   /** Canonical period word （月額/年額/初期費用…), "" when none. */
   period: string;
   amountMin: number | null;
@@ -147,6 +179,9 @@ export interface ComparisonTableRow {
   priceKind: ComparisonPriceKind;
   price: ComparisonTableCell | null;
   feature: ComparisonTableCell | null;
+  /** Eighth design: why an unfilled cell is unfilled. */
+  priceMissing?: ComparisonCellMissingReason;
+  featureMissing?: ComparisonCellMissingReason;
 }
 
 const PRICE_AMOUNT_PATTERNS: readonly RegExp[] = [
@@ -513,6 +548,13 @@ interface BoundSentence {
   titleNamesSelfOnly?: boolean;
   /** The unit is a company-overview fragment (never a cell). */
   fromOverview?: boolean;
+  /** The source's full title (eighth design: page-subject
+   * binding and the fragment score judge the page, too). */
+  sourceTitle?: string;
+  /** The site name from the title's trailing segment
+   * ("… | ハッピーワークいわき"): the page OWNER's name. A fee
+   * sentence that names the owner states the owner's fee. */
+  siteName?: string;
 }
 
 /**
@@ -526,6 +568,8 @@ interface BoundSentence {
  * observational: no tally changes any decision.
  */
 export type ComparisonRejectionReason =
+  | "other-product"
+  | "range-out-of-band"
   | "names-other-company"
   | "other-company-header"
   | "unknown-header"
@@ -558,10 +602,27 @@ export interface ComparisonBuildDiagnostics {
   featureRejections: Record<string, Partial<Record<ComparisonRejectionReason, number>>>;
   priceRejections: Record<string, Partial<Record<ComparisonRejectionReason, number>>>;
   boundCounts: Record<string, number>;
+  /**
+   * Eighth design (Claude advice: stage-by-stage pass counts
+   * before prescribing): the per-company cell outcome — the
+   * price/feature kind that filled the cell, or the missing
+   * reason — plus the pipeline stage counts. This is what
+   * tells "parts never formed" apart from "the table stage
+   * dropped them" in production logs.
+   */
+  cellOutcomes: Record<string, { price: string; feature: string }>;
+  stageCounts: { sources: number; entities: number; boundTotal: number; valuedCells: number };
 }
 
 export function createComparisonBuildDiagnostics(): ComparisonBuildDiagnostics {
-  return { bindingRejections: {}, featureRejections: {}, priceRejections: {}, boundCounts: {} };
+  return {
+    bindingRejections: {},
+    featureRejections: {},
+    priceRejections: {},
+    boundCounts: {},
+    cellOutcomes: {},
+    stageCounts: { sources: 0, entities: 0, boundTotal: 0, valuedCells: 0 },
+  };
 }
 
 type RejectionRecorder = (reason: ComparisonRejectionReason) => void;
@@ -729,7 +790,40 @@ function extractEvidenceUnits(
   };
   const pushContent = (segment: string, fromHeading = false) => {
     for (const sentence of splitGroundedResearchSentences(segment)) {
-      if (sentence.trim().length > 0) units.push({ text: sentence, headerKey, headerUnknown, fromHeading });
+      if (sentence.trim().length === 0) continue;
+      // Block separation (eighth design): when a provider's
+      // flattening strips the heading markers, a heading stack
+      // and the lead sentence arrive as ONE space-joined unit
+      // (the round-8 S5 fragment). When a unit is mostly
+      // caption / heading chunks, peel the leading chunks off
+      // as heading units so they can never glue themselves to
+      // the following sentence; the remainder is judged on its
+      // own (and the fragment score judges it again at pick).
+      if (!fromHeading) {
+        const chunks = sentence.split(/[\s　]+/).filter((chunk) => chunk.length > 0);
+        const isCaptionChunk = (chunk: string) => /(のイメージ画像|イメージ画像|の画像|ロゴ)$/.test(chunk);
+        const isHeadingChunk = (chunk: string) => chunk.length <= 40
+          && /(とは|の特徴・メリット|の特徴|のメリット|の料金|の概要|について)$/.test(chunk);
+        const headingish = chunks.filter((chunk) => isCaptionChunk(chunk) || isHeadingChunk(chunk)).length;
+        // A leading caption chunk peels on its own: an image
+        // caption is never sentence content, and the round-8
+        // S5 shape ("<product>のイメージ画像 <real sentence>")
+        // has only one heading-ish chunk — the two-chunk rule
+        // alone left the caption glued to the real sentence,
+        // and the pair then had to be judged as one unit.
+        const firstIsCaption = chunks.length >= 2 && isCaptionChunk(chunks[0]!);
+        if ((chunks.length >= 3 && headingish >= 2) || firstIsCaption) {
+          let index = 0;
+          while (index < chunks.length - 1 && (isCaptionChunk(chunks[index]!) || isHeadingChunk(chunks[index]!))) {
+            units.push({ text: chunks[index]!, headerKey, headerUnknown, fromHeading: true });
+            index += 1;
+          }
+          const rest = chunks.slice(index).join(" ");
+          if (rest.trim().length > 0) units.push({ text: rest, headerKey, headerUnknown, fromHeading });
+          continue;
+        }
+      }
+      units.push({ text: sentence, headerKey, headerUnknown, fromHeading });
     }
   };
   // A heading line is a unit boundary, not cell text: the
@@ -903,7 +997,7 @@ function boundSentences(
   ];
   const officialDomains = (entity.officialDomains ?? []).map((domain) => domain.replace(/^www\./, ""));
   const bound: BoundSentence[] = [];
-  const sourceMeta = new Map<string, { partnerScope?: boolean; comparisonArticle?: boolean; titleNamesSelfOnly?: boolean }>();
+  const sourceMeta = new Map<string, { partnerScope?: boolean; comparisonArticle?: boolean; titleNamesSelfOnly?: boolean; sourceTitle?: string; siteName?: string }>();
   let order = 0;
   for (const source of sources) {
     const isDedicated = dedicatedIds.has(source.id);
@@ -927,6 +1021,12 @@ function boundSentences(
     {
       const meta = sourceMeta.get(source.id) ?? {};
       meta.comparisonArticle = isComparisonArticle;
+      meta.sourceTitle = sourceTitle;
+      const titleParts = sourceTitle.split(/[|｜]/).map((part) => part.trim()).filter((part) => part.length > 0);
+      if (titleParts.length >= 2) {
+        const last = titleParts[titleParts.length - 1]!;
+        if (last.length >= 2 && last.length <= 30) meta.siteName = last;
+      }
       const titleCompactForMeta = sourceTitle.replace(/[・\s　]/g, "");
       const titleSelf = sentenceNamesCompany(sourceTitle, titleCompactForMeta, formalForms);
       const titleOther = otherForms.some((forms) => sentenceNamesCompany(sourceTitle, titleCompactForMeta, forms));
@@ -1098,6 +1198,12 @@ interface CellCheckContext {
   genreTerms: readonly string[];
   usedTexts: Set<string>;
   hasOfficialDomains: boolean;
+  /** Eighth design: the entity's service-catalog entry and
+   * name forms, for service-level price binding and the
+   * fragment score. Absent for non-catalog companies, which
+   * keep the seventh-design binding. */
+  catalogEntry?: ComparisonServiceCatalogEntry;
+  entityForms?: readonly string[];
 }
 
 function attributionOk(sentence: BoundSentence, ctx: CellCheckContext): boolean {
@@ -1139,6 +1245,7 @@ export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string
     // predicate). This backs both the pick-time B1 re-check
     // and the delivery gate.
     case "quote": return cellText === "要問合せ" || (PRICE_QUOTE_PATTERN.test(cellText) && quoteStatementOk(cellText));
+    case "statement": return /(数百円|数千円|数万円)/.test(cellText);
     default: return false;
   }
 }
@@ -1233,7 +1340,15 @@ const amountMax = match[5]!== undefined? yenValue(match[5], match[6]?? "円"): n
 const openRange = hasRangeTail || match[7]!== undefined;
 // The period word may sit before a basis phrase
 // （月会費1人あたり300円）: recover it from the prefix.
-const prefixClause = prefix.slice(Math.max(prefix.lastIndexOf("、"), prefix.lastIndexOf("。")) + 1);
+// The search scope is the SENTENCE (after the last 。), not
+// the 、-clause: an inserted adverbial ("月額料金は、目安と
+// して300円から600円") separates the frame from the amount
+// with a 、, and the clause-limited search lost the frame —
+// the から-open mention was then discarded as bare prose
+// and only the range's tail amount survived (round-8 corpus).
+// The LAST period word in the sentence prefix is the nearest
+// frame, which is the one the amount belongs to.
+const prefixClause = prefix.slice(prefix.lastIndexOf("。") + 1);
 const period = match[1] ?? [...prefixClause.matchAll(/(月額料金|月会費|月額|月々|年額料金|年会費|年額|初期費用|導入費用|導入費|入会金|利用料|基本料金)/g)].pop()?.[1] ?? "";
 const basis = basisBefore
 ? basisBefore.replace("一人あたり", "1人あたり")
@@ -1427,6 +1542,11 @@ const yenFormat = (value: number): string => value.toLocaleString("en-US");
 export function renderPriceFact(fact: PriceFact): string {
 if (fact.kind === "free") return `${fact.period}無料`;
 if (fact.kind === "quote") return "要問合せ";
+if (fact.kind === "statement") {
+let text = `${fact.period}${fact.statementText ?? ""}`;
+if (fact.basis) text += fact.basis.endsWith("あたり") ? `（${fact.basis}）` : `/${fact.basis}`;
+return text;
+}
 let body: string;
 if (fact.tiers) {
 body = fact.tiers.map((tier) => `${yenFormat(tier.amount)}円（${tier.label}）`).join("／");
@@ -1443,6 +1563,7 @@ if (fact.qualifierAmount!== null) text += `（${fact.qualifierLabel?? "定価"}$
 else if (fact.qualifierLabel) text += `（${fact.qualifierLabel}）`;
 if (fact.tax) text += `（${fact.tax}）`;
 if (fact.provenance === "third_party_estimate") text += "（第三者記事の目安）";
+if (fact.bindingStrength === "weak") text += "（参考値）";
 return text;
 }
 
@@ -1484,6 +1605,137 @@ export function isFlattenedListRun(text: string): boolean {
   return structured / segments.length < 0.34;
 }
 
+/**
+ * Navigation-fragment score (eighth design 2026-12-09, Claude
+ * advice R1–R5): the round-8 production feature cell
+ * ("WELBOXのイメージ画像 WELBOXとは WELBOXの特徴・メリット
+ * WELBOXの特徴やメリットをご紹介します。") is grammatically
+ * complete but carries no fact — it is a page's heading stack
+ * and lead-in flattened into one unit. Shape checks cannot
+ * see it (headings contain particles, so the list-run ratio
+ * passes; the unit ends with 。). The score judges CONTENT:
+ * image captions, concatenated headings, self-referential
+ * repetition, preview-verb endings, and concreteness.
+ * score = R1*2 + R2*2 + R3*3 + R4*2 + (R5==0)*1; a cell at
+ * score >= 2 is a fragment, not a feature statement.
+ */
+const FEATURE_META_WORDS: readonly string[] = [
+  "イメージ画像", "画像", "ロゴ", "とは", "の特徴", "特徴", "メリット", "デメリット",
+  "料金", "概要", "比較", "選び方", "について", "一覧", "ご紹介", "紹介", "解説",
+  "まとめ", "ご案内", "です", "ます", "します", "ご覧", "ください", "こちら",
+  "サービス", "ページ", "サイト", "コンテンツ",
+];
+const FEATURE_FUNCTION_NOUNS = /(優待|割引|補助|支援|プラン|メニュー|施設|店舗|講座|相談|健診|検診|ポイント|クーポン|ラーニング|育児|介護|健康|宿泊|レジャー|グルメ|ショッピング|フィットネス|研修|制度|特典|会員)/;
+const FEATURE_CONTENT_VERBS = /(提供する|提供しています|利用できる|利用できます|受けられる|受けられます|含まれる|含まれます|使える|使えます|対応している|対応しています|サポートする|サポートします|導入できる|加入できる|申し込める|選べる|受け取る|貯まる|使える)/;
+const FEATURE_PREVIEW_VERB_PATTERN = /(ご紹介します|解説します|まとめました|見ていきましょう|ご案内します|紹介します)[。！]?$/;
+
+export function featureFragmentScore(
+  text: string,
+  names: readonly string[],
+): { score: number; rules: string[] } {
+  const rules: string[] = [];
+  let score = 0;
+  // R3: an image caption inside a feature cell (weight 3).
+  if (/(のイメージ画像|イメージ画像|の画像|ロゴ)/.test(text)) { score += 3; rules.push("R3"); }
+  // R2: two or more heading-type chunks with no sentence
+  // boundary between them — headings glued together.
+  const headingHits = [...text.matchAll(/(とは|の特徴・メリット|の特徴|のメリット|の料金|の概要|について)/g)];
+  if (headingHits.length >= 2) {
+    const between = text.slice(headingHits[0]!.index ?? 0, headingHits[1]!.index ?? 0);
+    if (!between.includes("。")) { score += 2; rules.push("R2"); }
+  }
+  // R1: the service name repeats and almost nothing remains
+  // after removing the names and the meta vocabulary.
+  const nameHits = names.reduce((total, name) => total + (name ? text.split(name).length - 1 : 0), 0);
+  if (nameHits >= 2) {
+    let residue = text;
+    for (const name of names) residue = residue.split(name).join("");
+    for (const word of FEATURE_META_WORDS) residue = residue.split(word).join("");
+    residue = residue.replace(/[\s　、。・／/「」『』（）()【】[\]:：\-—]/g, "");
+    if (residue.length < 8) { score += 2; rules.push("R1"); }
+  }
+  // R5: concreteness — a number with a unit, a function /
+  // institution noun, or a content verb.
+  const concrete = /\d[\d,]*\s*(?:円|件|店舗|施設|名|人|％|%|万|講座|種類|つ)/.test(text)
+    || FEATURE_FUNCTION_NOUNS.test(text)
+    || FEATURE_CONTENT_VERBS.test(text);
+  // R4: a preview-verb ending with nothing concrete said.
+  if (FEATURE_PREVIEW_VERB_PATTERN.test(text.trim()) && !concrete) { score += 2; rules.push("R4"); }
+  if (!concrete) { score += 1; rules.push("R5"); }
+  return { score, rules };
+}
+
+export function isFeatureFragment(text: string, names: readonly string[]): boolean {
+  return featureFragmentScore(text, names).score >= 2;
+}
+
+/**
+ * Service-level price binding (eighth design, Claude advice:
+ * the three-stage judgment). For a catalog company, a live
+ * price fact is bound to the SERVICE, not the company:
+ * a sibling product named near the price (and the service not
+ * named) rejects it; the service named near the price
+ * confirms it; neither — the page's subject decides
+ * (page_subject) or the fact stays weak. A fee sentence that
+ * names another party as a co-provider (an enumeration) or
+ * the page owner's own name states that party's fee, never
+ * the service's (the round-8 750円 case: the adopter
+ * association's own membership fee, with the company named as
+ * one of three co-providers).
+ */
+const PROVIDER_ENUMERATION_PATTERN = /(①|②|③|④|⑤|の団体にて|団体にて提供)/;
+
+function priceBindingStrength(
+  sentence: BoundSentence,
+  fact: PriceFact,
+  entry: ComparisonServiceCatalogEntry,
+  entityForms: readonly string[],
+): { strength: PriceFactBindingStrength } | { reject: true; reason?: ComparisonRejectionReason } {
+  const serviceForms = [entry.serviceName, ...entry.serviceAliases];
+  const evidenceIndex = sentence.text.indexOf(fact.evidence);
+  const windowText = evidenceIndex >= 0
+    ? sentence.text.slice(Math.max(0, evidenceIndex - 55), evidenceIndex + fact.evidence.length + 55)
+    : sentence.text;
+  const siblingHit = entry.siblings.some((sibling) => sibling.length > 0 && windowText.includes(sibling));
+  const serviceHit = serviceForms.some((form) => windowText.includes(form));
+  if (siblingHit && !serviceHit) return { reject: true };
+  if (PROVIDER_ENUMERATION_PATTERN.test(sentence.text)) return { reject: true };
+  const siteName = sentence.siteName;
+  if (siteName && !serviceHit
+    && !entityForms.some((form) => siteName.includes(form) || form.includes(siteName))
+    && !serviceForms.some((form) => siteName.includes(form))
+    && sentence.text.includes(siteName)) {
+    return { reject: true };
+  }
+  // Final sanity band (Claude's range rule, eighth design):
+  // the catalog's priceRange is a loose MONTHLY PER-PERSON
+  // band, and it judges every binding strength, not only the
+  // weak — the production log (2026-12-09 re-measurement 8)
+  // showed a 1,000,000円 "estimate" extracted for a service
+  // whose real fee is ~1,000円: the sentence named the service
+  // itself, so proximity alone could not catch the digit
+  // error. One-time and annual frames are outside the band's
+  // scope and are not judged by it.
+  if (entry.priceRange && fact.amountMin !== null && !fact.tiers) {
+    const monthlyFrame = fact.period === "" || /^(月額|月額料金|月会費|月々)/.test(fact.period);
+    const perPersonFrame = fact.basis === null || /(人|名|会員)/.test(fact.basis);
+    if (monthlyFrame && perPersonFrame) {
+      const high = fact.amountMax ?? fact.amountMin;
+      if (fact.amountMin > entry.priceRange[1] || high < entry.priceRange[0]) {
+        return { reject: true, reason: "range-out-of-band" };
+      }
+    }
+  }
+  if (serviceHit && !siblingHit) return { strength: "confirmed" };
+  const title = sentence.sourceTitle ?? "";
+  const siblingAnywhere = entry.siblings.some((sibling) => sibling.length > 0 && sentence.text.includes(sibling));
+  if (sentence.dedicated && !sentence.comparisonArticle && !siblingAnywhere
+    && serviceForms.some((form) => title.includes(form))) {
+    return { strength: "page_subject" };
+  }
+  return { strength: "weak" };
+}
+
 function pickPriceCell(
   bound: readonly BoundSentence[],
   ctx: CellCheckContext,
@@ -1505,9 +1757,31 @@ function pickPriceCell(
     factCache.set(sentence, extracted);
     return extracted;
   };
+  // Eighth design: for a catalog company, amount candidates
+  // are strength-ordered (confirmed > page_subject > weak)
+  // after the service-level binding judgment; a candidate the
+  // binding rejects (a sibling's price, another party's fee)
+  // never reaches the cell, and its rejection is recorded.
+  const strengthRank: Record<PriceFactBindingStrength, number> = { verified: 4, confirmed: 3, page_subject: 2, weak: 1 };
+  const amountOrder: BoundSentence[] = [];
+  if (ctx.catalogEntry) {
+    const judged: { sentence: BoundSentence; rank: number; index: number }[] = [];
+    ordered.forEach((sentence, index) => {
+      const fact = factsOf(sentence).amount;
+      if (!fact) { amountOrder.push(sentence); return; }
+      const verdict = priceBindingStrength(sentence, fact, ctx.catalogEntry!, ctx.entityForms ?? []);
+      if ("reject" in verdict) { recordRejection?.(verdict.reason ?? "other-product"); return; }
+      fact.bindingStrength = verdict.strength;
+      judged.push({ sentence, rank: strengthRank[verdict.strength], index });
+    });
+    judged.sort((a, b) => b.rank - a.rank || a.index - b.index);
+    const judgedSentences = new Set(judged.map((entry) => entry.sentence));
+    amountOrder.push(...judged.map((entry) => entry.sentence));
+    for (const sentence of ordered) if (!judgedSentences.has(sentence) && !amountOrder.includes(sentence)) amountOrder.push(sentence);
+  }
   const passes: ("amount" | "free" | "quote")[] = ["amount", "free", "quote"];
   for (const kind of passes) {
-    for (const sentence of ordered) {
+    for (const sentence of kind === "amount" && ctx.catalogEntry ? amountOrder : ordered) {
       if (sentence.fromOverview) continue;
       if (sentence.partnerScope) continue;
       if (kind === "quote" && !sentence.dedicated) continue;
@@ -1519,6 +1793,7 @@ function pickPriceCell(
       if (!attributionOk(sentence, ctx) || !genreFitPrice(sentence, ctx)) continue;
       const fact = factsOf(sentence)[kind];
       if (!fact) continue;
+      if (kind === "amount" && ctx.catalogEntry && !fact.bindingStrength) continue;
       if (kind === "amount" && !fact.tiers && !fact.period && !fact.basis && !PRICE_CONTEXT_PATTERN.test(sentence.text)) continue;
       if (kind === "amount" && !fact.tax) {
         const marker = taxMarkerFor(sentence, bound);
@@ -1587,6 +1862,15 @@ function pickFeatureCell(
     // (seventh design — the production 「リロクラブ [S4」
     // fragment was a page title cut mid-phrase).
     if (!featureCellShapeOk(cell.text)) { recordRejection?.("feature-fragment"); continue; }
+    // A grammatically complete navigation stack (eighth
+    // design, R1–R5 score): headings and a preview sentence
+    // flattened into one unit pass the shape check but state
+    // no fact about the service.
+    const fragmentNames = [
+      ...(ctx.entityForms ?? []),
+      ...(ctx.catalogEntry ? [ctx.catalogEntry.serviceName, ...ctx.catalogEntry.serviceAliases] : []),
+    ];
+    if (isFeatureFragment(cell.text, fragmentNames)) { recordRejection?.("feature-fragment"); continue; }
     if (ctx.usedTexts.has(cell.text)) { recordRejection?.("already-used"); continue; }
     if (!validateComparisonCell(cell, candidate.sentence.text)) { recordRejection?.("verbatim-failed"); continue; }
     ctx.usedTexts.add(cell.text);
@@ -1608,6 +1892,9 @@ export function buildComparisonRows(
     knownOtherCompanies?: readonly ComparisonKnownOtherCompany[];
     /** Opt-in cell-acquisition diagnostics (fifth design). */
     diagnostics?: ComparisonBuildDiagnostics;
+    /** Eighth design: the service-level catalog (verified
+     * records + service binding) for the compared genre. */
+    catalog?: readonly ComparisonServiceCatalogEntry[];
   },
 ): ComparisonTableRow[] {
   // Row de-duplication (ChatGPT functional audit 2026-12-07,
@@ -1626,23 +1913,71 @@ export function buildComparisonRows(
   // One used-text set across all rows: check ⑥ (the same
   // evidence sentence may not fill two rows).
   const usedTexts = new Set<string>();
-  const builtRows = uniqueEntities.map((entity) => {
-    const diagnostics = options?.diagnostics;
+  // Diagnostics are always tallied internally in the eighth
+  // design (the missing-reason computation reads them); the
+  // caller's object, when given, is the one filled.
+  const diagnostics = options?.diagnostics ?? createComparisonBuildDiagnostics();
+  const builtRows: ComparisonTableRow[] = uniqueEntities.map((entity) => {
     const bound = boundSentences(
       entity,
       uniqueEntities,
       sources,
       options?.knownOtherCompanies ?? [],
-      diagnostics ? tallyInto(diagnostics.bindingRejections, entity.name) : undefined,
+      tallyInto(diagnostics.bindingRejections, entity.name),
     );
-    if (diagnostics) diagnostics.boundCounts[entity.name] = bound.length;
+    diagnostics.boundCounts[entity.name] = bound.length;
+    const catalogEntry = options?.catalog ? catalogEntryForCompany(options.catalog, entity.name) : undefined;
     const ctx: CellCheckContext = {
       genreTerms: options?.genreTerms ?? [],
       usedTexts,
       hasOfficialDomains: (entity.officialDomains?.length ?? 0) > 0,
+      ...(catalogEntry ? { catalogEntry } : {}),
+      entityForms: entityNameForms(entity),
     };
-    const price = pickPriceCell(bound, ctx, diagnostics ? tallyInto(diagnostics.priceRejections, entity.name) : undefined);
-    const feature = pickFeatureCell(bound, ctx, diagnostics ? tallyInto(diagnostics.featureRejections, entity.name) : undefined);
+    // Verified catalog records are the PRIMARY source
+    // (eighth design): when the caller appended the verified
+    // source for this entity, its price/feature records fill
+    // the cells before any live material is considered.
+    const verifiedSourceId = `V-${entity.key}`;
+    const hasVerifiedSource = sources.some((source) => source.id === verifiedSourceId);
+    let price: { kind: ComparisonPriceKind; cell: ComparisonTableCell | null } | null = null;
+    let feature: ComparisonTableCell | null = null;
+    if (catalogEntry && hasVerifiedSource) {
+      const record = catalogEntry.verifiedPrices[0];
+      if (record) {
+        const amounts = record.tiers ? record.tiers.map((tier) => tier.amount) : record.amount !== undefined ? [record.amount] : [];
+        const fact: PriceFact = {
+          kind: record.statement ? "statement" : "amount",
+          ...(record.statement ? { statementText: record.statement } : {}),
+          period: record.period,
+          amountMin: amounts.length > 0 ? Math.min(...amounts) : null,
+          amountMax: amounts.length > 0 ? Math.max(...amounts) : null,
+          basis: record.basis,
+          tax: record.tax,
+          qualifierLabel: null,
+          qualifierAmount: null,
+          tiers: record.tiers ? record.tiers.map((tier) => ({ label: tier.label, amount: tier.amount })) : null,
+          provenance: "official",
+          bindingRule: "structural",
+          bindingStrength: "verified",
+          sourceId: verifiedSourceId,
+          evidence: record.evidenceText,
+        };
+        const text = renderPriceFact(fact);
+        price = { kind: record.statement ? "statement" : "amount", cell: { text, sourceId: verifiedSourceId, evidence: record.evidenceText, fact } };
+        usedTexts.add(text);
+      }
+      if (catalogEntry.verifiedFeature) {
+        feature = {
+          text: catalogEntry.verifiedFeature.text,
+          sourceId: verifiedSourceId,
+          evidence: catalogEntry.verifiedFeature.evidenceText,
+        };
+        usedTexts.add(feature.text);
+      }
+    }
+    if (!price) price = pickPriceCell(bound, ctx, tallyInto(diagnostics.priceRejections, entity.name));
+    if (!feature) feature = pickFeatureCell(bound, ctx, tallyInto(diagnostics.featureRejections, entity.name));
     return { name: entity.name, priceKind: price.kind, price: price.cell, feature };
   });
   // Numeric collision (seventh design (e)): the same amount
@@ -1671,10 +2006,82 @@ export function buildComparisonRows(
     for (const loser of ranked.slice(1)) {
       loser.row.price = null;
       loser.row.priceKind = "none";
-      if (options?.diagnostics) tallyInto(options.diagnostics.priceRejections, loser.row.name)("collision");
+      tallyInto(diagnostics.priceRejections, loser.row.name)("collision");
     }
   }
+  // Missing reasons + stage outcomes (eighth design): every
+  // unfilled cell states why, from the build's own tallies —
+  // a price voided as another product's is PRICE_REJECTED_
+  // OTHER_PRODUCT, a company no unit bound to is
+  // SOURCE_MISSING, a feature lost to fragment-shaped
+  // candidates is FRAGMENT_ONLY.
+  for (const row of builtRows) {
+    const boundCount = diagnostics.boundCounts[row.name] ?? 0;
+    if (!row.price) {
+      row.priceMissing = (diagnostics.priceRejections[row.name]?.["other-product"] ?? 0) > 0
+        ? "PRICE_REJECTED_OTHER_PRODUCT"
+        : boundCount === 0
+          ? "SOURCE_MISSING"
+          : "NO_PRICE_PUBLIC";
+    }
+    if (!row.feature) {
+      const featureRejections = diagnostics.featureRejections[row.name] ?? {};
+      const fragmentish = (featureRejections["feature-fragment"] ?? 0)
+        + (featureRejections["heading-unit"] ?? 0)
+        + (featureRejections["price-table-debris"] ?? 0)
+        + (featureRejections["overview-block"] ?? 0);
+      row.featureMissing = boundCount === 0
+        ? "SOURCE_MISSING"
+        : fragmentish > 0
+          ? "FRAGMENT_ONLY"
+          : "NO_FEATURE_PUBLIC";
+    }
+    diagnostics.cellOutcomes[row.name] = {
+      price: row.price ? row.priceKind : (row.priceMissing ?? "NO_PRICE_PUBLIC"),
+      feature: row.feature ? "ok" : (row.featureMissing ?? "NO_FEATURE_PUBLIC"),
+    };
+  }
+  diagnostics.stageCounts = {
+    sources: sources.length,
+    entities: uniqueEntities.length,
+    boundTotal: Object.values(diagnostics.boundCounts).reduce((total, count) => total + count, 0),
+    valuedCells: builtRows.reduce((total, row) => total + (row.price ? 1 : 0) + (row.feature ? 1 : 0), 0),
+  };
   return builtRows;
+}
+
+/**
+ * The synthetic sources carrying the catalog's verified
+ * records (eighth design). Callers append these to the pool
+ * sources before building, with ids `V-<entity key>`; the
+ * builder fills cells from them first, and the renderer cites
+ * them like any other source. The excerpt is the records'
+ * verbatim evidence, so the delivery gate's verbatim chain
+ * holds by construction.
+ */
+export function verifiedComparisonSources(
+  entities: readonly { name: string; key: string }[],
+  catalog: readonly ComparisonServiceCatalogEntry[] | undefined,
+): ComparisonTableSource[] {
+  if (!catalog) return [];
+  const out: ComparisonTableSource[] = [];
+  for (const entity of entities) {
+    const entry = catalogEntryForCompany(catalog, entity.name);
+    if (!entry) continue;
+    const priceRecord = entry.verifiedPrices[0];
+    const featureRecord = entry.verifiedFeature;
+    if (!priceRecord && !featureRecord) continue;
+    const excerptParts: string[] = [];
+    if (priceRecord) excerptParts.push(priceRecord.evidenceText);
+    if (featureRecord) excerptParts.push(featureRecord.evidenceText);
+    out.push({
+      id: `V-${entity.key}`,
+      title: priceRecord?.sourceTitle ?? featureRecord?.sourceTitle ?? entry.serviceName,
+      url: priceRecord?.sourceUrl ?? featureRecord?.sourceUrl ?? "",
+      excerpt: excerptParts.join(" "),
+    });
+  }
+  return out;
 }
 
 /**
@@ -1775,7 +2182,7 @@ export function validateComparisonTableDelivery(
     // in the source. The tax annotation sits outside the
     // verbatim excerpt and is stripped before the test.
     if (row.price && row.priceKind !== "none") {
-      const shapeText = row.price.text.replace(/(（(?:税込|税別|税抜|第三者記事の目安)）)+$/, "");
+      const shapeText = row.price.text.replace(/(（(?:税込|税別|税抜|第三者記事の目安|参考値)）)+$/, "");
       if (!priceCellMatchesKind(row.priceKind, shapeText)) {
         return { ok: false, reason: "cell-shape-failed" };
       }
@@ -1786,7 +2193,7 @@ export function validateComparisonTableDelivery(
         return { ok: false, reason: "cell-shape-failed" };
       }
     }
-    if (row.feature && (!FEATURE_CUE_PATTERN.test(row.feature.text) || isPricingTableDebris(row.feature.text) || !featureCellShapeOk(row.feature.text))) {
+    if (row.feature && (!FEATURE_CUE_PATTERN.test(row.feature.text) || isPricingTableDebris(row.feature.text) || !featureCellShapeOk(row.feature.text) || isFeatureFragment(row.feature.text, [row.name]))) {
       return { ok: false, reason: "cell-shape-failed" };
     }
     for (const cell of [row.price, row.feature]) {
@@ -1806,6 +2213,93 @@ export function validateComparisonTableDelivery(
   if (citedIds.size === 0) return { ok: false, reason: "no-cited-sources" };
   if (!confirmedFact) return { ok: false, reason: "no-confirmed-fact" };
   return { ok: true, reason: "ok" };
+}
+
+export interface ComparisonVoidedCell {
+  name: string;
+  cell: "price" | "feature";
+  problem: "cell-shape-failed" | "verbatim-failed" | "unknown-cited-source";
+}
+
+/**
+ * Cell-level delivery sanitation (eighth design, production
+ * log confirmation 2026-12-09): the re-measurement-8 log
+ * showed five tables dropped WHOLE because ONE cell failed
+ * the gate's shape revalidation — the rows had formed. The
+ * unit of success is the cell, so a cell that fails the same
+ * checks the gate applies is voided in place (its row keeps
+ * the honest missing-reason statement) instead of taking the
+ * whole table down. The gate then judges what remains: it
+ * still fails the delivery when nothing at all is confirmed,
+ * a company repeats, or a surviving cell is somehow invalid.
+ */
+export function sanitizeComparisonRowsForDelivery(
+  rows: readonly ComparisonTableRow[],
+  sources: readonly ComparisonTableSource[],
+): { rows: ComparisonTableRow[]; voided: ComparisonVoidedCell[] } {
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const canonical = new Map<string, string>();
+  const byUrl = new Map<string, string>();
+  for (const source of sources) {
+    const urlKey = source.url.split("#")[0].replace(/\/$/, "");
+    const first = byUrl.get(urlKey);
+    if (first) canonical.set(source.id, first);
+    else {
+      byUrl.set(urlKey, source.id);
+      canonical.set(source.id, source.id);
+    }
+  }
+  const voided: ComparisonVoidedCell[] = [];
+  const sanitized = rows.map((row) => {
+    const next: ComparisonTableRow = { ...row };
+    const checkCell = (
+      cell: ComparisonTableCell,
+      kind: "price" | "feature",
+    ): "cell-shape-failed" | "verbatim-failed" | "unknown-cited-source" | null => {
+      if (kind === "price") {
+        const shapeText = cell.text.replace(/(（(?:税込|税別|税抜|第三者記事の目安|参考値)）)+$/, "");
+        if (!priceCellMatchesKind(next.priceKind, shapeText) || isPricingTableDebris(shapeText)) {
+          return "cell-shape-failed";
+        }
+      } else if (
+        !FEATURE_CUE_PATTERN.test(cell.text)
+        || isPricingTableDebris(cell.text)
+        || !featureCellShapeOk(cell.text)
+        || isFeatureFragment(cell.text, [row.name])
+      ) {
+        return "cell-shape-failed";
+      }
+      const source = byId.get(canonical.get(cell.sourceId) ?? cell.sourceId);
+      if (!source) return "unknown-cited-source";
+      if (!validateComparisonCell(
+        cell.evidence ? { text: cell.evidence, sourceId: cell.sourceId } : cell,
+        `${source.title} ${source.excerpt}`,
+      )) {
+        return "verbatim-failed";
+      }
+      return null;
+    };
+    if (next.price && next.priceKind !== "none") {
+      const problem = checkCell(next.price, "price");
+      if (problem) {
+        voided.push({ name: row.name, cell: "price", problem });
+        next.price = null;
+        next.priceKind = "none";
+        next.priceMissing = next.priceMissing ?? "NO_PRICE_PUBLIC";
+      }
+    }
+    if (next.feature) {
+      const problem = checkCell(next.feature, "feature");
+      if (problem) {
+        voided.push({ name: row.name, cell: "feature", problem });
+        next.feature = null;
+        next.featureMissing = next.featureMissing
+          ?? (problem === "cell-shape-failed" ? "FRAGMENT_ONLY" : "NO_FEATURE_PUBLIC");
+      }
+    }
+    return next;
+  });
+  return { rows: sanitized, voided };
 }
 
 const NO_PRICE_STATEMENT = "取得した出典に料金の記載なし";
@@ -1896,6 +2390,56 @@ export function renderComparisonTableAnswer(
   }
   const cellText = (cell: ComparisonTableCell | null, noneText: string): string =>
   cell ? `${cell.text} [${canonicalId(cell.sourceId)}]` : noneText;
+  // Eighth design (partial success): a missing cell states
+  // its reason in the cell, and the notes below the table say
+  // per company what could not be confirmed and why. A row is
+  // no longer dropped for one missing cell.
+  const priceCellText = (row: ComparisonTableRow): string => {
+    if (row.price) return cellText(row.price, NO_PRICE_STATEMENT);
+    if (language === "en") return "Not confirmed";
+    switch (row.priceMissing) {
+      case "PRICE_REJECTED_OTHER_PRODUCT": return "未確認（取得できた価格は別の商品のもの）";
+      case "SOURCE_MISSING": return "未確認（出典を取得できず）";
+      default: return NO_PRICE_STATEMENT;
+    }
+  };
+  const featureCellText = (row: ComparisonTableRow): string => {
+    if (row.feature) return cellText(row.feature, NO_FEATURE_STATEMENT);
+    if (language === "en") return "Not confirmed";
+    switch (row.featureMissing) {
+      case "FRAGMENT_ONLY": return "未確認（見出し等の断片のみ）";
+      case "SOURCE_MISSING": return "未確認（出典を取得できず）";
+      default: return NO_FEATURE_STATEMENT;
+    }
+  };
+  const missingReasonText = (kind: "price" | "feature", reason: ComparisonCellMissingReason | undefined): string => {
+    switch (reason) {
+      case "PRICE_REJECTED_OTHER_PRODUCT": return "取得できた価格は別の商品・サービスのものだったため、料金は採用しませんでした";
+      case "FRAGMENT_ONLY": return "特徴は見出し等の断片しか取得できませんでした";
+      case "SOURCE_MISSING": return "出典を取得できませんでした";
+      case "NO_FEATURE_PUBLIC": return "特徴の記載がある出典を取得できませんでした";
+      default: return kind === "price" ? "料金の記載がある出典を取得できませんでした" : "特徴の記載がある出典を取得できませんでした";
+    }
+  };
+  const rowNotes: string[] = [];
+  for (const row of rows) {
+    if (!row.price && !row.feature && row.priceMissing === "SOURCE_MISSING" && row.featureMissing === "SOURCE_MISSING") {
+      rowNotes.push(language === "en"
+        ? `${row.name}: no source could be retrieved, so neither its fee nor its features could be confirmed.`
+        : `なお、${row.name}については、出典を取得できなかったため、料金・特徴のいずれも確認できませんでした。`);
+      continue;
+    }
+    if (!row.price) {
+      rowNotes.push(language === "en"
+        ? `${row.name}: its fee could not be confirmed — ${row.priceMissing ?? "NO_PRICE_PUBLIC"}.`
+        : `なお、${row.name}の料金は確認できませんでした（${missingReasonText("price", row.priceMissing)}）。`);
+    }
+    if (!row.feature) {
+      rowNotes.push(language === "en"
+        ? `${row.name}: its features could not be confirmed — ${row.featureMissing ?? "NO_FEATURE_PUBLIC"}.`
+        : `なお、${row.name}の特徴は確認できませんでした（${missingReasonText("feature", row.featureMissing)}）。`);
+    }
+  }
   // Excluded companies are named with their reason (second
   // design §3): the reader learns who is missing and why,
   // instead of meeting a placeholder cell.
@@ -1903,10 +2447,11 @@ export function renderComparisonTableAnswer(
     language === "en"
       ? `${exclusion.name} is not included: no source statement grounding its ${exclusion.reason === "fee" ? "fee" : "features"} could be retrieved.`
       : `なお、${exclusion.name}については、${exclusion.reason === "fee" ? "料金" : "特徴"}の根拠となる出典の記述が取得できなかったため、この比較には含めていません。`);
-  const exclusionBlock = exclusionNotes.length > 0 ? `\n\n${exclusionNotes.join("\n")}` : "";
+  const allNotes = [...rowNotes, ...exclusionNotes];
+  const exclusionBlock = allNotes.length > 0 ? `\n\n${allNotes.join("\n")}` : "";
   if (language === "en") {
     const lines = rows.map((row) =>
-      `| ${row.name} | ${cellText(row.price, "No fee statement in the retrieved sources")} | ${cellText(row.feature, "No feature statement in the retrieved sources")} |`);
+      `| ${row.name} | ${priceCellText(row)} | ${featureCellText(row)} |`);
     const sourceList = sources
     .filter((source) => source.id === canonicalId(source.id) && citedIds.has(source.id))
     .map((source) => `### ${source.id}\n[${source.title}](${source.url})`)
@@ -1914,10 +2459,39 @@ export function renderComparisonTableAnswer(
     return `Here is the comparison built from the retrieved sources.\n\n| Company | Fee | Features |\n| --- | --- | --- |\n${lines.join("\n")}${exclusionBlock}\n\nFees and features are mechanically excerpted from the sources; please check each company's official information for the latest terms.\n\n## Sources\n\n${sourceList}`;
   }
   const lines = rows.map((row) =>
-    `| ${row.name} | ${cellText(row.price, NO_PRICE_STATEMENT)} | ${cellText(row.feature, NO_FEATURE_STATEMENT)} |`);
+    `| ${row.name} | ${priceCellText(row)} | ${featureCellText(row)} |`);
   const sourceList = sources
   .filter((source) => source.id === canonicalId(source.id) && citedIds.has(source.id))
   .map((source) => `### ${source.id}\n[${source.title}](${source.url})`)
   .join("\n\n");
   return `取得した出典の記述から、料金と特徴を比較します。\n\n| 会社 | 料金 | 特徴 |\n| --- | --- | --- |\n${lines.join("\n")}${exclusionBlock}\n\n料金・特徴は出典の記述を機械的に抜き出したものです。金額は出典の記載時点のもので、最新の条件は各社の公式情報をご確認ください。\n\n## 出典\n\n${sourceList}`;
+}
+
+/**
+ * The Level-4 annotation (eighth design): when no cell could
+ * be confirmed at all and the answer falls back to the source
+ * list, the fallback must still say WHICH stage failed for
+ * each company — a bare source list hides whether retrieval,
+ * binding, or part formation failed.
+ */
+export function renderComparisonFailureNote(
+  rows: readonly ComparisonTableRow[],
+  language: "ja" | "en",
+): string {
+  if (rows.length === 0) return "";
+  const lines = rows.map((row) => {
+    if (language === "en") {
+      return `- ${row.name}: fee — ${row.priceMissing ?? "NO_PRICE_PUBLIC"}; features — ${row.featureMissing ?? "NO_FEATURE_PUBLIC"}`;
+    }
+    const priceText = row.priceMissing === "SOURCE_MISSING" ? "出典を取得できず"
+      : row.priceMissing === "PRICE_REJECTED_OTHER_PRODUCT" ? "取得できた価格が別の商品のものだったため不採用"
+      : "料金の記載を取得できず";
+    const featureText = row.featureMissing === "SOURCE_MISSING" ? "出典を取得できず"
+      : row.featureMissing === "FRAGMENT_ONLY" ? "見出し等の断片しか取得できず"
+      : "特徴の記載を取得できず";
+    return `- ${row.name}：料金は${priceText}、特徴は${featureText}ため、確認できませんでした`;
+  });
+  return language === "en"
+    ? `A comparison table could not be built. What failed, per company:\n${lines.join("\n")}`
+    : `なお、比較表は作成できませんでした。会社ごとに確認できなかった理由は次のとおりです。\n${lines.join("\n")}`;
 }

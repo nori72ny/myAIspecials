@@ -146,7 +146,11 @@ describe("comparison session genre (register §100, second design §4)", () => {
     expect(content.startsWith("福利厚生サービスの大手各社として比較します。")).toBe(true);
     expect(content).toContain("| 会社 | 料金 | 特徴 |");
     expect(content).toContain("ベネフィット・ワン");
-    expect(content).toContain("月額1,000円");
+    // Eighth design: the catalog's verified record (the
+    // official 学トク／得々プラン fees) is the primary source
+    // and outranks the fixture page's 1,000円 statement.
+    expect(content).toContain("1,050円");
+    expect(content).toContain("940円");
   });
 
   it("does not inherit across a topic-change marker", async () => {

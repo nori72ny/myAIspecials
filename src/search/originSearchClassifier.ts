@@ -230,6 +230,30 @@ export function extractOriginUnnamedEnumeration(message: string): { count: numbe
   return null;
 }
 
+/**
+ * A BARE count ("…を3社で比較して") with an explicit comparison
+ * cue in the same message. extractOriginUnnamedEnumeration
+ * requires a qualifier （大手／主要／上位） or the 「N大」 shape,
+ * so the classifier read this shape as a comparison while the
+ * grounding's arming condition — which re-uses only the
+ * qualified extractor — did not, and the question landed on
+ * quoted excerpts with no table (register §100, X3, rounds
+ * 7–8). The comparison cue is what licenses the bare count:
+ * without it, a bare "3社" is ordinary prose ("3社から見積も
+ * りを取った") and this returns null.
+ */
+export function extractBareComparisonEnumeration(message: string): { count: number } | null {
+  const text = (message ?? "").normalize("NFKC");
+  if (!/(比較|比べ)/.test(text)) return null;
+  const usable = (count: number | null): { count: number } | null =>
+    count !== null && count >= 2 && count <= 6 ? { count } : null;
+  for (const match of text.matchAll(/(?:^|[^\d一二三四五六七八九十])(\d+|[一二三四五六七八九十]+)\s*(?:社|つ|件|サービス)/g)) {
+    const found = usable(parseUnnamedEnumerationCount(match[1] ?? ""));
+    if (found) return found;
+  }
+  return null;
+}
+
 function hasComparisonEnumerationShape(text: string): boolean {
   if (extractOriginUnnamedEnumeration(text)) return true;
   // A parenthesised member list: （東京・大阪・名古屋） / （A、B、C）.
