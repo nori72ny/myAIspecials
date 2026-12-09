@@ -104,7 +104,8 @@ import {
   extractComparisonGenre,
   extractNamedComparisonEntities,
 } from "../search/originComparisonDiscovery.js";
-import { buildComparisonRows, createComparisonBuildDiagnostics, partitionComparisonRows, renderComparisonShortfallAnswer, renderComparisonTableAnswer, validateComparisonTableDelivery } from "../research/originComparisonTable.js";
+import { buildComparisonRows, createComparisonBuildDiagnostics, renderComparisonFailureNote, renderComparisonTableAnswer, sanitizeComparisonRowsForDelivery, validateComparisonTableDelivery, verifiedComparisonSources } from "../research/originComparisonTable.js";
+import { comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
@@ -334,6 +335,18 @@ function groundedResearchAnswer(
     url: source.url,
     excerpt: source.excerpt,
   }));
+  // Eighth design: the service catalog's verified records are
+  // appended as their own sources (V-ids) so the builder can
+  // fill cells from them first and the renderer can cite them.
+  const comparisonCatalog = result.comparison
+    ? comparisonCatalogForGenre(result.comparison.genre ?? "")
+    : undefined;
+  if (result.comparison && comparisonCatalog) {
+    comparisonTableSources.push(...verifiedComparisonSources(
+      result.comparison.entities.map((entity) => ({ name: entity.name, key: entity.key })),
+      comparisonCatalog,
+    ));
+  }
   // Comparison table stages (ChatGPT diagnosis §6-④⑤⑦⑧,
   // register §100 production re-measurement 2026-12-07): the
   // fee extraction, the determined table, the cited source
@@ -375,16 +388,32 @@ function groundedResearchAnswer(
         genreTerms: comparisonGenreTerms(result.comparison.genre ?? ""),
         knownOtherCompanies: comparisonKnownExternalCompanies(result.comparison.genre ?? ""),
         ...(comparisonDiagnostics ? { diagnostics: comparisonDiagnostics } : {}),
+        ...(comparisonCatalog ? { catalog: comparisonCatalog } : {}),
       },
     )
     : [];
   // Row completeness (second design §3): only complete rows are
-  // delivered; incomplete companies are excluded and named with
-  // their reason in the rendered answer. The gate judges the
-  // complete rows alone.
-  const { complete: comparisonRows, exclusions: comparisonExclusions } = result.comparison
-    ? partitionComparisonRows(allComparisonRows)
-    : { complete: [] as typeof allComparisonRows, exclusions: [] as { name: string; reason: "fee" | "feature" }[] };
+  // Eighth design (partial success): the unit of success is
+  // the CELL, not the table. Every company keeps its row; a
+  // cell is either a grounded value or a stated "not
+  // confirmed" with its reason code. The gate judges the rows
+  // as they stand — one valued cell is enough to deliver the
+  // table — and the source-list fallback remains only for the
+  // case where nothing at all could be confirmed, annotated
+  // with the stage that failed per company. (This replaces
+  // the fifth design's complete-rows-only partition and the
+  // named-companies shortfall answer.)
+  // Cell-level sanitation (eighth design, production-log
+  // confirmation 2026-12-09): one malformed cell no longer
+  // drops the whole table at the gate — the failing cell is
+  // voided to its missing-reason statement and the rest of
+  // the table stands. The gate below judges the sanitized
+  // rows and still fails the delivery when nothing at all
+  // could be confirmed.
+  const comparisonSanitized = result.comparison
+    ? sanitizeComparisonRowsForDelivery(allComparisonRows, comparisonTableSources)
+    : { rows: allComparisonRows, voided: [] as const };
+  const comparisonRows = comparisonSanitized.rows;
   const comparisonGate = result.comparison
     ? validateComparisonTableDelivery(comparisonRows, comparisonTableSources)
     : null;
@@ -403,7 +432,6 @@ function groundedResearchAnswer(
       names: comparisonRows.map((row) => row.name),
       citedIds: [...new Set(comparisonRows.flatMap((row) => [row.price?.sourceId, row.feature?.sourceId].filter((id): id is string => typeof id === "string")))],
       nonePriceRows: allComparisonRows.filter((row) => row.priceKind === "none").length,
-      exclusions: comparisonExclusions,
     });
     console.info("[origin-chat] comparison sources", {
       sources: comparisonTableSources
@@ -415,11 +443,16 @@ function groundedResearchAnswer(
       reason: comparisonGate?.reason ?? "no-comparison",
       fallback: comparisonGate?.ok ? "none" : "partial-answer",
     });
-    // Cell-acquisition diagnostics (fifth design §0): why each
-    // company's candidate units failed to reach a cell, so a
-    // missing row can be attributed to absent material, binding
-    // rejection, or pick-stage rejection from the log alone.
+    // Stage outcomes (eighth design): sources → bound units →
+    // cells, with each company's cell outcome and the
+    // rejection tallies — the log alone now tells "parts never
+    // formed" apart from "the gate dropped the table".
     if (comparisonDiagnostics) {
+      console.info("[origin-chat] comparison stages", {
+        stages: comparisonDiagnostics.stageCounts,
+        cellOutcomes: comparisonDiagnostics.cellOutcomes,
+        ...(comparisonSanitized.voided.length > 0 ? { voidedCells: comparisonSanitized.voided } : {}),
+      });
       console.info("[origin-chat] comparison cell rejections", comparisonDiagnostics);
     }
     if (result.comparison.featureFallbackOutcomes || result.comparison.priceFallbackOutcomes) {
@@ -429,36 +462,12 @@ function groundedResearchAnswer(
       });
     }
   }
-  // Named-companies shortfall (fifth design): the user named
-  // two or more companies and only one row survived — a
-  // one-row table would mislead, so the answer states that a
-  // comparison could not be built, with the reasons.
-  const comparisonShortfall = Boolean(
-    result.comparison && comparisonGate?.ok
-    && (result.comparison.namedCount ?? 0) >= 2
-    && comparisonRows.length === 1,
-  );
-  if (comparisonShortfall) {
-    console.info("[origin-chat] comparison shortfall", {
-      namedCount: result.comparison?.namedCount ?? 0,
-      rows: comparisonRows.length,
-      exclusions: comparisonExclusions,
-    });
-  }
   const comparisonContent = result.comparison && comparisonGate?.ok
-    ? comparisonShortfall
-      ? renderComparisonShortfallAnswer(
-        comparisonRows,
-        comparisonExclusions,
-        comparisonTableSources,
-        isEnglish ? "en" : "ja",
-      )
-      : renderComparisonTableAnswer(
-        comparisonRows,
-        comparisonTableSources,
-        isEnglish ? "en" : "ja",
-        comparisonExclusions,
-      )
+    ? renderComparisonTableAnswer(
+      comparisonRows,
+      comparisonTableSources,
+      isEnglish ? "en" : "ja",
+    )
     : "";
   // An inherited session genre is stated at the head of the
   // answer (second design §4): the reader sees the interpretation
@@ -466,7 +475,11 @@ function groundedResearchAnswer(
   const deliveredComparisonContent = comparisonContent && options?.interpretationNote
     ? `${options.interpretationNote}\n\n${comparisonContent}`
     : comparisonContent;
-  const content = deliveredComparisonContent || buildGroundedResearchPartialAnswer(sources, isEnglish ? "en" : "ja", query);
+  const partialAnswer = buildGroundedResearchPartialAnswer(sources, isEnglish ? "en" : "ja", query);
+  const failureNote = !deliveredComparisonContent && result.comparison
+    ? renderComparisonFailureNote(comparisonRows, isEnglish ? "en" : "ja")
+    : "";
+  const content = deliveredComparisonContent || (failureNote ? `${partialAnswer}\n\n${failureNote}` : partialAnswer);
   const reason = isEnglish
     ? `Grounded Research retrieved ${grounded.sourceCount} public sources without a paid fallback.`
     : `Grounded Researchで公開情報を${grounded.sourceCount}件取得し、有料fallbackを使わず整理しました。`;

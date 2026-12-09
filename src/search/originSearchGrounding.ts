@@ -20,6 +20,7 @@ import type {
 import {
   classifyOriginSearchQuestion,
   classifyOriginTimeAttribute,
+  extractBareComparisonEnumeration,
   extractOriginMarketInstruments,
   extractOriginUnnamedEnumeration,
   extractOriginWeatherPlace,
@@ -50,7 +51,8 @@ import {
   type OriginComparisonClassificationOrigin,
   type OriginComparisonRegistryCompany,
 } from "./originComparisonRegistry.js";
-import { buildComparisonRows } from "../research/originComparisonTable.js";
+import { buildComparisonRows, verifiedComparisonSources } from "../research/originComparisonTable.js";
+import { comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
 import {
   defaultOriginSearchCache,
@@ -3352,6 +3354,12 @@ export async function executeOriginSearchGrounding(
     const registry = comparisonRegistryForGenre(genre)
       ?? comparisonRegistryLookup(message)?.genre
       ?? null;
+    // A bare count with an explicit comparison cue ("…を3社で
+    // 比較して") is an enumeration shape too (eighth design):
+    // the classifier armed on it but this condition did not,
+    // so the question never entered the route (X3, rounds 7–8).
+    const unnamedEnumeration = extractOriginUnnamedEnumeration(message)
+      ?? extractBareComparisonEnumeration(message);
     if (
       questionType === "comparison"
       // Arming (corrected 2026-12-07, second re-measurement): a
@@ -3363,9 +3371,9 @@ export async function executeOriginSearchGrounding(
       // genre) arms the route on the enumeration shape alone —
       // fee / feature are this route's standing business.
       && (attributes.length >= 1 || differenceCue || tableRequest || genre !== "" || registry !== null)
-      && (namedMode || extractOriginUnnamedEnumeration(message) !== null || tableRequest)
+      && (namedMode || unnamedEnumeration !== null || tableRequest)
     ) {
-      const unnamed = extractOriginUnnamedEnumeration(message);
+      const unnamed = unnamedEnumeration;
       if (unnamed || namedMode || tableRequest) {
         const absorbRouteDrops = (result: RouteResult) => {
           droppedByScreenCount += result.screenedOutCount ?? 0;
@@ -3741,6 +3749,17 @@ export async function executeOriginSearchGrounding(
               url: source.url,
               excerpt: source.excerpt,
             }));
+            // Eighth design: the catalog's verified records
+            // join the internal builds too, so a company whose
+            // price/feature is already verified does not
+            // trigger a fallback search for it.
+            const internalCatalog = comparisonCatalogForGenre(genre);
+            if (internalCatalog) {
+              tableSources.push(...verifiedComparisonSources(
+                chosen.map((entity) => ({ name: entity.name, key: entity.key })),
+                internalCatalog,
+              ));
+            }
             const tableEntities = chosen.map((entity) => {
               const originsByUrl = entityDedicatedOrigins[entity.key];
               return {
@@ -3765,6 +3784,7 @@ export async function executeOriginSearchGrounding(
             return buildComparisonRows(tableEntities, tableSources, {
               genreTerms: comparisonGenreTerms(genre),
               knownOtherCompanies: comparisonKnownExternalCompanies(genre),
+              ...(internalCatalog ? { catalog: internalCatalog } : {}),
             });
           };
           {
