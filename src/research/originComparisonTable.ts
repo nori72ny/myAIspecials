@@ -97,6 +97,49 @@ export type ComparisonPriceKind = "amount" | "range" | "free" | "quote" | "none"
 export interface ComparisonTableCell {
   text: string;
   sourceId: string;
+  /**
+   * Seventh design (PriceFact): the verbatim source substring
+   * the cell was generated from. Price cells are TEMPLATE
+   * renderings of a parsed fact, not source prose; the verbatim
+   * chain is kept at this evidence level (validated against the
+   * source exactly like a verbatim cell was).
+   */
+  evidence?: string;
+  /** The parsed fact a generated price cell was built from. */
+  fact?: PriceFact;
+}
+
+export type PriceFactProvenance = "official" | "third_party_stated" | "third_party_estimate";
+export type PriceFactBindingRule = "sentence" | "structural" | "flattened";
+
+/**
+ * A fee as typed components (register §100, seventh design
+ * 2026-12-09, Claude advice: componentize the price cell). A
+ * price cell is generated from a fact by template; source prose
+ * never enters the cell, so an unknown debris shape has no way
+ * through — only a mention that parses COMPLETELY into the
+ * closed grammar becomes a fact at all.
+ */
+export interface PriceFact {
+  kind: "amount" | "free" | "quote";
+  /** Canonical period word （月額/年額/初期費用…), "" when none. */
+  period: string;
+  amountMin: number | null;
+  amountMax: number | null;
+  /** Canonical basis: "1人" / "1名" / "1会員" / "1人あたり"… */
+  basis: string | null;
+  tax: "税込" | "税別" | "税抜" | null;
+  /** An open range ("300円〜"): amountMax stays null. */
+  openRange?: boolean;
+  qualifierLabel: string | null;
+  qualifierAmount: number | null;
+  /** Plan-tiered amounts (SIM shape): (label, yen) pairs, ≤3. */
+  tiers: { label: string; amount: number }[] | null;
+  provenance: PriceFactProvenance;
+  bindingRule: PriceFactBindingRule;
+  sourceId: string;
+  /** The verbatim mention substring the fact was parsed from. */
+  evidence: string;
 }
 
 export interface ComparisonTableRow {
@@ -355,7 +398,7 @@ function orderPriceCandidates(bound: readonly BoundSentence[]): BoundSentence[] 
     (sentence.official ? 0 : 2) + (sentence.text.includes("。") ? 0 : 1);
   return [...bound].sort((a, b) => rank(a) - rank(b));
 }
-const FEATURE_CUE_PATTERN = /(特徴|強み|メリット|優待|割引|特典|メニュー|カフェテリア|ポイント|会員数|導入実績|実績|サポート|提携)/u;
+const FEATURE_CUE_PATTERN = /(特徴|強み|(?<!デ)メリット|優待|割引|特典|メニュー|カフェテリア|ポイント|会員数|導入実績|実績|サポート|提携)/u;
 
 const CELL_MAX_CHARS = 140;
 
@@ -455,6 +498,19 @@ interface BoundSentence {
   official: boolean;
   /** The unit came from a markdown heading (never a feature cell). */
   fromHeading: boolean;
+  /** The source is a comparison article (title-marked). */
+  comparisonArticle?: boolean;
+  /**
+   * Partner-offer scope for this entity (seventh design): the
+   * source is a third party's page that offers the entity's
+   * service as a partnership benefit （提携 + 優待価格／会員価格
+   * ／カード会員 markers, not the entity's official domain).
+   * Its prices are conditional member prices, not the general
+   * fee — they fill no price cell.
+   */
+  partnerScope?: boolean;
+  /** The source's title names this entity (and no other). */
+  titleNamesSelfOnly?: boolean;
   /** The unit is a company-overview fragment (never a cell). */
   fromOverview?: boolean;
 }
@@ -485,6 +541,13 @@ export type ComparisonRejectionReason =
   | "price-context"
   | "quote-not-dedicated"
   | "quote-not-statement"
+  | "partner-scope"
+  | "vague-no-digit"
+  | "fact-no-parse"
+  | "fact-ambiguous-amounts"
+  | "collision"
+  | "negative-polarity"
+  | "feature-fragment"
   | "price-table-debris"
   | "amount-excluded-context"
   | "already-used"
@@ -840,6 +903,7 @@ function boundSentences(
   ];
   const officialDomains = (entity.officialDomains ?? []).map((domain) => domain.replace(/^www\./, ""));
   const bound: BoundSentence[] = [];
+  const sourceMeta = new Map<string, { partnerScope?: boolean; comparisonArticle?: boolean; titleNamesSelfOnly?: boolean }>();
   let order = 0;
   for (const source of sources) {
     const isDedicated = dedicatedIds.has(source.id);
@@ -852,8 +916,35 @@ function boundSentences(
     const sourceTitle = (source.title ?? "").normalize("NFKC");
     const sourceExcerpt = (source.excerpt ?? "").normalize("NFKC");
     const isComparisonArticle = COMPARISON_ARTICLE_TITLE_PATTERN.test(sourceTitle);
+    // Partner-offer scope (seventh design): a non-official page
+    // that names the entity and frames its service as a
+    // partnership benefit at a preferential / member price
+    // (the Orico card page: 「ベネフィット・ワンとの提携により
+    // …オリコ優待価格にてご提供」) states a conditional member
+    // price, not the company's general fee.
+    const sourceAllText = `${sourceTitle} ${sourceExcerpt}`;
+    const sourceAllCompact = sourceAllText.replace(/[・\s　]/g, "");
+    {
+      const meta = sourceMeta.get(source.id) ?? {};
+      meta.comparisonArticle = isComparisonArticle;
+      const titleCompactForMeta = sourceTitle.replace(/[・\s　]/g, "");
+      const titleSelf = sentenceNamesCompany(sourceTitle, titleCompactForMeta, formalForms);
+      const titleOther = otherForms.some((forms) => sentenceNamesCompany(sourceTitle, titleCompactForMeta, forms));
+      meta.titleNamesSelfOnly = titleSelf && !titleOther;
+      sourceMeta.set(source.id, meta);
+    }
     const host = sourceHost(source.url);
     const isOfficial = officialDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+    // (Partner-scope / title metadata computed above uses
+    // isOfficial — recompute now that it is known.)
+    {
+      const meta = sourceMeta.get(source.id) ?? {};
+      meta.partnerScope = !isOfficial
+        && sentenceNamesCompany(sourceAllText, sourceAllCompact, formalForms)
+        && /提携/.test(sourceAllText)
+        && /(優待価格|会員価格|カード会員)/.test(sourceAllText);
+      sourceMeta.set(source.id, meta);
+    }
     const units: EvidenceUnit[] = [];
     for (const segmentText of [sourceTitle, sourceExcerpt]) {
       units.push(...extractEvidenceUnits(segmentText, allEntities, knownOtherForms));
@@ -938,6 +1029,10 @@ function boundSentences(
         }
       }
     }
+  }
+  for (const sentence of bound) {
+    const meta = sourceMeta.get(sentence.sourceId);
+    if (meta) Object.assign(sentence, meta);
   }
   // Dedicated sources first (a company's own page speaks about
   // itself even when a sentence does not repeat its name), then
@@ -1034,7 +1129,7 @@ const PRICE_CONTEXT_PATTERN = /(月額|年額|月々|初期費用|導入費用|�
  */
 export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string): boolean {
   switch (kind) {
-    case "amount": return PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(cellText));
+    case "amount": return PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(cellText)) || TIERED_PRICE_CELL_PATTERN.test(cellText);
     case "range": return PRICE_RANGE_PATTERN.test(cellText);
     case "free": return PRICE_FREE_PATTERN.test(cellText);
     // The quote kind is verified by the STRICT definition
@@ -1043,7 +1138,7 @@ export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string
     // be a quote fee statement (fee as topic, token as
     // predicate). This backs both the pick-time B1 re-check
     // and the delivery gate.
-    case "quote": return PRICE_QUOTE_PATTERN.test(cellText) && quoteStatementOk(cellText);
+    case "quote": return cellText === "要問合せ" || (PRICE_QUOTE_PATTERN.test(cellText) && quoteStatementOk(cellText));
     default: return false;
   }
 }
@@ -1056,29 +1151,337 @@ export function priceCellMatchesKind(kind: ComparisonPriceKind, cellText: string
  */
 function priceRejectionReason(sentence: BoundSentence, ctx: CellCheckContext): ComparisonRejectionReason {
   if (sentence.fromOverview) return "overview-block";
+  if (sentence.partnerScope) return "partner-scope";
   if (isPricingTableDebris(sentence.text)) return "price-table-debris";
-  const tiers: { kind: ComparisonPriceKind; test: (sentence: string) => boolean; dedicatedOnly?: boolean }[] = [
-    { kind: "amount", test: (s) => PRICE_AMOUNT_PATTERNS.some((pattern) => pattern.test(s)) },
-    { kind: "range", test: (s) => PRICE_RANGE_PATTERN.test(s) },
-    { kind: "free", test: (s) => PRICE_FREE_PATTERN.test(s) && freeStatementOk(s) },
-    { kind: "quote", test: (s) => PRICE_QUOTE_PATTERN.test(s), dedicatedOnly: true },
-  ];
-  for (const tier of tiers) {
-    if (!tier.test(sentence.text)) continue;
-    if (tier.dedicatedOnly && !sentence.dedicated) return "quote-not-dedicated";
-    if (tier.kind === "quote" && !quoteStatementOk(sentence.text)) return "quote-not-statement";
-    if (tier.kind === "amount" && !findAmountMatch(flattenCellText(sentence.text))) return "amount-excluded-context";
+  const facts = extractPriceFacts(sentence);
+  if (facts.amount || facts.free || facts.quote) {
+    if (facts.quote && !facts.amount && !facts.free && !sentence.dedicated) return "quote-not-dedicated";
     if (!attributionOk(sentence, ctx)) return "attribution";
     if (!genreFitPrice(sentence, ctx)) return "genre-fit";
-    if (tier.kind === "amount" && !PRICE_CONTEXT_PATTERN.test(sentence.text)) return "price-context";
-    const cell = { text: clipCellText(sentence.text), sourceId: sentence.sourceId };
-    if (ctx.usedTexts.has(cell.text)) return "already-used";
-    if (!validateComparisonCell(cell, sentence.text)) return "verbatim-failed";
-    // Every gate passed for this tier — the pick loop would
-    // have taken it, so this sentence is not a rejection.
-    return "no-price-pattern";
+    if (facts.amount && !facts.amount.tiers && !facts.amount.period && !facts.amount.basis && !PRICE_CONTEXT_PATTERN.test(sentence.text)) return "price-context";
+    const text = facts.amount ? renderPriceFact(facts.amount) : facts.free ? renderPriceFact(facts.free) : "要問合せ";
+    if (ctx.usedTexts.has(text)) return "already-used";
+    return "verbatim-failed";
   }
-  return "no-price-pattern";
+  if (PRICE_QUOTE_PATTERN.test(sentence.text) && !quoteStatementOk(sentence.text)) return "quote-not-statement";
+  if (facts.amountReason) return facts.amountReason;
+  return "fact-no-parse";
+}
+
+// ===== Seventh design (2026-12-09, Claude advice): PriceFact =====
+//
+// The sixth design's failure mode, diagnosed in round 7: cells
+// were source units clipped around a pattern match, with bad
+// shapes excluded after the fact. The set of bad shapes is
+// unbounded (round 7's debris was a partner page's flattened
+// plan list, sharing no vocabulary with round 6's pricing
+// table), so exclusion can never converge. The price cell is
+// therefore GENERATED from a parsed fact: a fee mention becomes
+// a fact only when it parses completely into the closed
+// grammar below, and the cell text is the template rendering
+// of the components. Source prose never enters the cell; the
+// verbatim chain is kept on the fact's evidence substring.
+
+interface FeeMention {
+index: number;
+text: string;
+period: string;
+amountMin: number;
+amountMax: number | null;
+openRange: boolean;
+basis: string | null;
+tax: "税込" | "税別" | "税抜" | null;
+qualifierLabel: string | null;
+qualifierAmount: number | null;
+labelBefore: string | null;
+/** A scope condition heading the mention's clause
+ *  （従業員数が100名未満の場合）: part of the fee's meaning,
+ *  rendered as the cell's qualifier so a conditional price
+ *  is never shown as unconditional. */
+conditionLabel: string | null;
+}
+
+const FEE_MENTION_PATTERN = /(月額料金|月会費|月額|月々|年額料金|年会費|年額|初期費用|導入費用|導入費|入会金|利用料|基本料金|料金|会費|価格)?\s*(?:は|が|：|:)?\s*(\d[\d,]*\.?\d*)\s*(万円|円)?(?:\s*([〜~～])\s*(?:(\d[\d,]*\.?\d*)\s*(万円|円))?|\s*(から))?\s*(?:[/／]\s*(?:1\s*)?(人|名|会員|ユーザー|契約|ID))?\s*(?:[（(]\s*(定価|通常価格|通常|希望小売価格)\s*(\d[\d,]*)\s*円\s*[）)])?\s*(?:[（(]\s*(税込|税別|税抜)\s*[）)])?/g;
+
+function yenValue(raw: string, unit: string): number {
+const value = Number(raw.replace(/,/g, ""));
+if (!Number.isFinite(value)) return NaN;
+return unit === "万円"? Math.round(value * 10000): Math.round(value);
+}
+
+const MENTION_BASIS_BEFORE_PATTERN = /(1人あたり|一人あたり|1名あたり|1会員あたり|1ユーザーあたり|1契約あたり)\s*$/;
+const MENTION_LABEL_BEFORE_PATTERN = /(\d+(?:\.\d+)?\s*(?:GB|MB|TB)|[ァ-ヶーA-Za-z0-9]{1,16}プラン|(?:\d{1,3}(?:,\d{3})*|\d+)名(?:未満|以上)(?:〜(?:\d{1,3}(?:,\d{3})*|\d+)名(?:未満|以上))?)\s*(?:で|は|が|の)?\s*$/;
+const NAMED_PLAN_IN_CLAUSE_PATTERN = /([ァ-ヶーA-Za-z0-9]{2,24}プラン)/;
+
+function parseFeeMentions(flat: string): FeeMention[] {
+const mentions: FeeMention[] = [];
+for (const match of flat.matchAll(FEE_MENTION_PATTERN)) {
+const index = match.index?? 0;
+const text = match[0];
+// 円相当 is a value equivalent, not a fee.
+if (flat.startsWith("相当", index + text.length)) continue;
+const unit1 = match[3]?? match[6]?? "円";
+if (match[3] === undefined && !(match[4] !== undefined && match[5] !== undefined)) continue;
+const amountMin = yenValue(match[2]?? "", unit1);
+if (!Number.isFinite(amountMin)) continue;
+const prefix = flat.slice(Math.max(0, index - 18), index);
+const basisBefore = MENTION_BASIS_BEFORE_PATTERN.exec(prefix)?.[1]?? null;
+const labelPrefix = flat.slice(Math.max(0, index - 20), index).replace(/(月額料金|月会費|月額|月々|年額料金|年会費|年額)\s*(?:は|が)?\s*$/, "");
+const labelBefore = MENTION_LABEL_BEFORE_PATTERN.exec(labelPrefix)?.[1]?.replace(/\s+/g, "")?? null;
+const hasRangeTail = match[4]!== undefined;
+const amountMax = match[5]!== undefined? yenValue(match[5], match[6]?? "円"): null;
+const openRange = hasRangeTail || match[7]!== undefined;
+// The period word may sit before a basis phrase
+// （月会費1人あたり300円）: recover it from the prefix.
+const prefixClause = prefix.slice(Math.max(prefix.lastIndexOf("、"), prefix.lastIndexOf("。")) + 1);
+const period = match[1] ?? [...prefixClause.matchAll(/(月額料金|月会費|月額|月々|年額料金|年会費|年額|初期費用|導入費用|導入費|入会金|利用料|基本料金)/g)].pop()?.[1] ?? "";
+const basis = basisBefore
+? basisBefore.replace("一人あたり", "1人あたり")
+: match[8]!== undefined? `1${match[8]}`: null;
+// A bare "N円から" with no period and no basis is prose
+// ("500円から使える"), not a fee statement.
+if (match[7]!== undefined &&!period &&!basis) continue;
+// Excluded contexts (sixth design): a price change, a
+// discount, a cashback or another company's charge in the
+// same clause voids the mention.
+const clauseStart = Math.max(flat.lastIndexOf("、", index), flat.lastIndexOf("。", index)) + 1;
+const clauseEndRaw = flat.indexOf("。", index + text.length);
+const clause = flat.slice(clauseStart, clauseEndRaw < 0? flat.length: clauseEndRaw);
+if (AMOUNT_EXCLUSION_MARKERS.test(clause)) continue;
+const sentenceStart = flat.lastIndexOf("。", index) + 1;
+const headSegment = flat.slice(sentenceStart, index).split("、")[0]?? "";
+const conditionLabel = /の場合$/.test(headSegment.trim()) && headSegment.length <= 24 ? headSegment.trim() : null;
+mentions.push({
+index,
+text,
+period,
+amountMin,
+amountMax,
+openRange,
+basis,
+tax: (match[11] as "税込" | "税別" | "税抜" | undefined)?? null,
+qualifierLabel: match[9]?? null,
+qualifierAmount: match[10]!== undefined? yenValue(match[10], "円"): null,
+labelBefore,
+conditionLabel,
+});
+}
+// The "N円からM円" range notation: a から-open mention
+// directly followed by a bare amount is one range.
+const merged: FeeMention[] = [];
+for (const mention of mentions) {
+  const previous = merged[merged.length - 1];
+  if (
+    previous && previous.openRange && previous.amountMax === null
+    && !mention.basis && mention.amountMax === null && !mention.openRange
+    && flat.slice(previous.index + previous.text.length, mention.index).trim() === ""
+  ) {
+    previous.amountMax = mention.amountMin;
+    previous.openRange = false;
+    previous.text = flat.slice(previous.index, mention.index + mention.text.length);
+    continue;
+  }
+  merged.push(mention);
+}
+return merged;
+}
+
+const PRICE_FACT_PERIOD_PRIORITY: readonly string[] = [
+"月額料金", "月会費", "月額", "月々", "年額料金", "年会費", "年額",
+"利用料", "基本料金", "会費", "料金", "価格", "初期費用", "導入費用", "導入費", "入会金",
+];
+
+function priceFactBindingRule(sentence: BoundSentence): PriceFactBindingRule {
+if (sentence.namesSelf) return "sentence";
+if (sentence.dedicated && sentence.titleNamesSelfOnly) return "structural";
+return "flattened";
+}
+
+function priceFactProvenance(sentence: BoundSentence): PriceFactProvenance {
+if (sentence.official) return "official";
+if (sentence.comparisonArticle || /目安/.test(sentence.text)) return "third_party_estimate";
+return "third_party_stated";
+}
+
+export interface ExtractedPriceFacts {
+amount: PriceFact | null;
+free: PriceFact | null;
+quote: PriceFact | null;
+/** Why no amount fact could be built (diagnostics). */
+amountReason: ComparisonRejectionReason | null;
+}
+
+function extractPriceFacts(sentence: BoundSentence): ExtractedPriceFacts {
+const flat = flattenCellText(sentence.text);
+const provenance = priceFactProvenance(sentence);
+const bindingRule = priceFactBindingRule(sentence);
+const base = { provenance, bindingRule, sourceId: sentence.sourceId};
+const mentions = parseFeeMentions(flat);
+let amount: PriceFact | null = null;
+let amountReason: ComparisonRejectionReason | null = null;
+if (mentions.length === 1) {
+const mention = mentions[0]!;
+const planInSentence = NAMED_PLAN_IN_CLAUSE_PATTERN.exec(
+flat.slice(0, mention.index + mention.text.length),
+)?.[1]?? null;
+amount = {
+...base,
+kind: "amount",
+period: mention.period,
+amountMin: mention.amountMin,
+amountMax: mention.amountMax,
+...(mention.openRange && mention.amountMax === null? { openRange: true}: {}),
+basis: mention.basis,
+tax: mention.tax,
+qualifierLabel: mention.qualifierLabel?? mention.conditionLabel?? (planInSentence && planInSentence!== mention.labelBefore? planInSentence: null),
+qualifierAmount: mention.qualifierAmount,
+tiers: null,
+evidence: mention.text,
+};
+} else if (mentions.length >= 2) {
+const labeled = mentions.every((mention) => mention.labelBefore)
+&& new Set(mentions.map((mention) => mention.labelBefore)).size === mentions.length;
+if (labeled) {
+// Labeled mentions sharing one period form the tier
+// list; a second period in the same unit (an initial fee
+// next to monthly bands) is a separate fee, and the
+// largest same-period group is the headline structure.
+const byPeriod = new Map<string, FeeMention[]>();
+for (const mention of mentions) {
+const group = byPeriod.get(mention.period)?? [];
+group.push(mention);
+byPeriod.set(mention.period, group);
+}
+const chosen = [...byPeriod.values()].sort((a, b) => b.length - a.length)[0]!.slice(0, 6);
+amount = {
+...base,
+kind: "amount",
+period: chosen[0]!.period,
+amountMin: chosen[0]!.amountMin,
+amountMax: null,
+basis: null,
+tax: chosen[0]!.tax,
+qualifierLabel: null,
+qualifierAmount: null,
+tiers: chosen.map((mention) => ({ label: mention.labelBefore!, amount: mention.amountMin})),
+evidence: flat.slice(chosen[0]!.index, chosen[chosen.length - 1]!.index + chosen[chosen.length - 1]!.text.length),
+};
+} else {
+const periods = [...new Set(mentions.map((mention) => mention.period).filter((period) => period!== ""))];
+const preferred = PRICE_FACT_PERIOD_PRIORITY.find((period) => periods.includes(period));
+const chosenMention = preferred? mentions.find((mention) => mention.period === preferred): undefined;
+if (chosenMention && periods.length >= 2) {
+amount = {
+...base,
+kind: "amount",
+period: chosenMention.period,
+amountMin: chosenMention.amountMin,
+amountMax: chosenMention.amountMax,
+...(chosenMention.openRange && chosenMention.amountMax === null? { openRange: true}: {}),
+basis: chosenMention.basis,
+tax: chosenMention.tax,
+qualifierLabel: chosenMention.qualifierLabel,
+qualifierAmount: chosenMention.qualifierAmount,
+tiers: null,
+evidence: chosenMention.text,
+};
+} else {
+amountReason = "fact-ambiguous-amounts";
+}
+}
+} else if (PRICE_RANGE_PATTERN.test(flat)) {
+// A digit-less range （数百円から） is not a component
+// (seventh design): it cannot be verified, so it never
+// becomes a fact — not even from the company's own page.
+amountReason = "vague-no-digit";
+} else {
+amountReason = "fact-no-parse";
+}
+let free: PriceFact | null = null;
+if (freeStatementOk(sentence.text)) {
+const clause = sentence.text.split(/、/).find((part) => FREE_FEE_NOUN_PATTERN.test(part) && FREE_TOKEN_PATTERN.test(part));
+const period = clause?.match(FREE_FEE_NOUN_PATTERN)?.[1]
+?? sentence.text.match(FREE_FEE_NOUN_PATTERN)?.[1]
+?? "月額";
+free = {
+...base, kind: "free", period, amountMin: null, amountMax: null,
+basis: null, tax: null, qualifierLabel: null, qualifierAmount: null, tiers: null,
+evidence: clause?? sentence.text,
+};
+}
+let quote: PriceFact | null = null;
+if (quoteStatementOk(sentence.text)) {
+quote = {
+...base, kind: "quote", period: "", amountMin: null, amountMax: null,
+basis: null, tax: null, qualifierLabel: null, qualifierAmount: null, tiers: null,
+evidence: sentence.text,
+};
+}
+return { amount, free, quote, amountReason};
+}
+
+const yenFormat = (value: number): string => value.toLocaleString("en-US");
+
+/** Template rendering of a fact — the ONLY way a price cell
+* text is produced (seventh design). */
+export function renderPriceFact(fact: PriceFact): string {
+if (fact.kind === "free") return `${fact.period}無料`;
+if (fact.kind === "quote") return "要問合せ";
+let body: string;
+if (fact.tiers) {
+body = fact.tiers.map((tier) => `${yenFormat(tier.amount)}円（${tier.label}）`).join("／");
+} else if (fact.amountMax!== null && fact.amountMin!== null) {
+body = `${yenFormat(fact.amountMin)}〜${yenFormat(fact.amountMax)}円`;
+} else if (fact.openRange && fact.amountMin!== null) {
+body = `${yenFormat(fact.amountMin)}円〜`;
+} else {
+body = `${yenFormat(fact.amountMin?? 0)}円`;
+}
+let text = `${fact.period}${body}`;
+if (fact.basis) text += fact.basis.endsWith("あたり")? `（${fact.basis}）`: `/${fact.basis}`;
+if (fact.qualifierAmount!== null) text += `（${fact.qualifierLabel?? "定価"}${yenFormat(fact.qualifierAmount)}円）`;
+else if (fact.qualifierLabel) text += `（${fact.qualifierLabel}）`;
+if (fact.tax) text += `（${fact.tax}）`;
+if (fact.provenance === "third_party_estimate") text += "（第三者記事の目安）";
+return text;
+}
+
+const TIERED_PRICE_CELL_PATTERN = /^\d[\d,]*円（[^）]+）(?:／\d[\d,]*円（[^）]+）)+$/;
+
+/** Feature-cell shape (seventh design): a delivered feature
+* cell must be a complete statement fragment — balanced
+* brackets, no trailing fragment token, not a page title, not
+* navigation text. */
+export function featureCellShapeOk(text: string): boolean {
+const value = text.trim();
+if (!value) return false;
+if (/^(HOME|ホーム|検索|ログイン|資料請求|サービス情報|メニュー|トップ)/.test(value)) return false;
+if (/\[S\d*\]?$/.test(value) || /[…・]$/.test(value) || /、$/.test(value) || /[-|｜]$/.test(value) || /[:：]$/.test(value)) return false;
+const pairs: [string, string][] = [["「", "」"], ["『", "』"], ["（", "）"], ["(", ")"], ["【", "】"], ["[", "]"]];
+for (const [open, close] of pairs) {
+if (value.split(open).length!== value.split(close).length) return false;
+}
+if (!/[。！？]/.test(value) && (/｜/.test(value) || / - /.test(value))) return false;
+return true;
+}
+
+const FEATURE_NEGATIVE_PATTERN = /(デメリット|短所|欠点|注意点)/;
+
+/**
+ * A flattened list run (seventh design): a unit made of
+ * space-separated noun chunks with almost no sentence
+ * structure — a plan / service list flattened into one line
+ * (the Orico debris). It is not a statement about anything, so
+ * it fills neither a price cell (under the flattened binding
+ * rule) nor a feature cell.
+ */
+export function isFlattenedListRun(text: string): boolean {
+  const segments = text.split(/\s+/).filter((segment) => segment.length > 0);
+  if (segments.length < 4) return false;
+  const structured = segments.filter((segment) =>
+    /(は|が|を|に|へ|です|ます|する|した|できる|ある|いる|なる|ため|により|として|から|まで)/.test(segment),
+  ).length;
+  return structured / segments.length < 0.34;
 }
 
 function pickPriceCell(
@@ -1086,70 +1489,49 @@ function pickPriceCell(
   ctx: CellCheckContext,
   recordRejection?: RejectionRecorder,
 ): { kind: ComparisonPriceKind; cell: ComparisonTableCell | null } {
-  // The quote tier （要見積／非公開) is an official-confirmation
-  // claim (ChatGPT diagnosis P2, production re-measurement
-  // 2026-12-07): a roundup merely asserting non-disclosure is not
-  // confirmation, so only a sentence from the company's own
-  // (dedicated) source may fill it. Without one, the cell falls
-  // through to "no statement in the retrieved sources" — the
-  // honest "could not be confirmed", never an asserted 非公開.
-  // Each tier finds its qualifying MATCH on the flattened text:
-  // the cell is clipped around that match and re-tested against
-  // the tier's pattern (fifth design B1 — the displayed range
-  // must itself satisfy the judgment that selected it).
-  const tiers: {
-    kind: ComparisonPriceKind;
-    findMatch: (flat: string) => RegExpMatchArray | null;
-    dedicatedOnly?: boolean;
-    statementOk?: (sentence: string) => boolean;
-  }[] = [
-    {
-      kind: "amount",
-      findMatch: (flat) => findAmountMatch(flat),
-    },
-    // A monthly fee stated as a digit-less range is the fee (it
-    // sits above the free tier: a "数百円から" monthly fee plus
-    // a free initial fee is still a 数百円から monthly fee).
-    { kind: "range", findMatch: (flat) => PRICE_RANGE_PATTERN.exec(flat) },
-    {
-      kind: "free",
-      findMatch: (flat) => PRICE_FREE_PATTERN.exec(flat),
-      statementOk: (s) => freeStatementOk(s),
-    },
-    {
-      kind: "quote",
-      findMatch: (flat) => PRICE_QUOTE_PATTERN.exec(flat),
-      dedicatedOnly: true,
-      statementOk: (s) => quoteStatementOk(s),
-    },
-  ];
-  const tierPatternTest = priceCellMatchesKind;
+  // Seventh design: the cell is generated from a PriceFact.
+  // Passes run in the standing tier order (amount, free,
+  // quote); a candidate fills a pass only when its fee mention
+  // parses completely into the fact grammar. The quote tier
+  // keeps its dedicated-only rule （要見積／非公開 is an
+  // official-confirmation claim). Partner-offer sources fill
+  // nothing: their prices are conditional member prices.
   const ordered = orderPriceCandidates(bound);
-  for (const tier of tiers) {
+  const factCache = new Map<BoundSentence, ExtractedPriceFacts>();
+  const factsOf = (sentence: BoundSentence): ExtractedPriceFacts => {
+    const cached = factCache.get(sentence);
+    if (cached) return cached;
+    const extracted = extractPriceFacts(sentence);
+    factCache.set(sentence, extracted);
+    return extracted;
+  };
+  const passes: ("amount" | "free" | "quote")[] = ["amount", "free", "quote"];
+  for (const kind of passes) {
     for (const sentence of ordered) {
       if (sentence.fromOverview) continue;
-      if (tier.dedicatedOnly && !sentence.dedicated) continue;
-      const flat = flattenCellText(sentence.text);
-      // A flattened pricing-table run is not a statement
-      // (sixth design, defect 1 (b)): it fills no tier.
-      if (isPricingTableDebris(flat)) continue;
-      const match = tier.findMatch(flat);
-      if (!match) continue;
-      if (tier.statementOk && !tier.statementOk(sentence.text)) continue;
+      if (sentence.partnerScope) continue;
+      if (kind === "quote" && !sentence.dedicated) continue;
+      if (isPricingTableDebris(flattenCellText(sentence.text))) continue;
+      // On a debris-shaped unit the flattened binding rule is
+      // void (seventh design (c)): only a sentence that names
+      // the company itself can yield a fact there.
+      if (!sentence.namesSelf && isFlattenedListRun(sentence.text)) continue;
       if (!attributionOk(sentence, ctx) || !genreFitPrice(sentence, ctx)) continue;
-      if (tier.kind === "amount" && !PRICE_CONTEXT_PATTERN.test(sentence.text)) continue;
-      const cell = { text: clipCellAroundMatch(flat, match.index ?? 0, match[0].length), sourceId: sentence.sourceId };
-      // B1: the clipped cell itself must still state the price.
-      if (!tierPatternTest(tier.kind, cell.text)) continue;
-      if (ctx.usedTexts.has(cell.text)) continue;
-      if (validateComparisonCell(cell, sentence.text)) {
-        if (tier.kind === "amount") {
-          const marker = taxMarkerFor(sentence, bound);
-          if (marker && !cell.text.includes(marker)) cell.text = `${cell.text}（${marker}）`;
-        }
-        ctx.usedTexts.add(cell.text.replace(/（(?:税込|税別|税抜)）$/, ""));
-        return { kind: tier.kind, cell };
+      const fact = factsOf(sentence)[kind];
+      if (!fact) continue;
+      if (kind === "amount" && !fact.tiers && !fact.period && !fact.basis && !PRICE_CONTEXT_PATTERN.test(sentence.text)) continue;
+      if (kind === "amount" && !fact.tax) {
+        const marker = taxMarkerFor(sentence, bound);
+        if (marker === "税込" || marker === "税別" || marker === "税抜") fact.tax = marker;
       }
+      const text = renderPriceFact(fact);
+      if (ctx.usedTexts.has(text)) continue;
+      // The verbatim chain is kept on the evidence substring:
+      // it, not the generated rendering, must appear in the
+      // source statement.
+      if (!validateComparisonCell({ text: fact.evidence, sourceId: sentence.sourceId }, sentence.text)) continue;
+      ctx.usedTexts.add(text);
+      return { kind, cell: { text, sourceId: sentence.sourceId, evidence: fact.evidence, fact } };
     }
   }
   if (recordRejection) {
@@ -1174,6 +1556,13 @@ function pickFeatureCell(
     // statement either (sixth design, defect 1 (b) — the
     // production X2 feature cell was the same debris).
     if (isPricingTableDebris(sentence.text)) { recordRejection?.("price-table-debris"); continue; }
+    // Negative polarity (seventh design): a demerit / caution
+    // block is not a feature, however many cue words it holds.
+    if (FEATURE_NEGATIVE_PATTERN.test(sentence.text)) { recordRejection?.("negative-polarity"); continue; }
+    // A flattened list run is not a feature statement
+    // (seventh design — the Orico plan list carries a メニュー
+    // cue but states nothing).
+    if (isFlattenedListRun(sentence.text)) { recordRejection?.("feature-fragment"); continue; }
     if (!FEATURE_CUE_PATTERN.test(sentence.text)) { recordRejection?.("no-feature-cue"); continue; }
     if (!attributionOk(sentence, ctx)) { recordRejection?.("attribution"); continue; }
     if (!genreFitFeature(sentence, ctx)) { recordRejection?.("genre-fit"); continue; }
@@ -1193,6 +1582,11 @@ function pickFeatureCell(
     if (!cue) { recordRejection?.("no-feature-cue"); continue; }
     const cell = { text: clipCellAroundMatch(flat, cue.index ?? 0, cue[0].length), sourceId: candidate.sentence.sourceId };
     if (!FEATURE_CUE_PATTERN.test(cell.text)) { recordRejection?.("no-feature-cue"); continue; }
+    // A truncated fragment (unbalanced brackets, a title
+    // shape, navigation text) is not a feature statement
+    // (seventh design — the production 「リロクラブ [S4」
+    // fragment was a page title cut mid-phrase).
+    if (!featureCellShapeOk(cell.text)) { recordRejection?.("feature-fragment"); continue; }
     if (ctx.usedTexts.has(cell.text)) { recordRejection?.("already-used"); continue; }
     if (!validateComparisonCell(cell, candidate.sentence.text)) { recordRejection?.("verbatim-failed"); continue; }
     ctx.usedTexts.add(cell.text);
@@ -1232,7 +1626,7 @@ export function buildComparisonRows(
   // One used-text set across all rows: check ⑥ (the same
   // evidence sentence may not fill two rows).
   const usedTexts = new Set<string>();
-  return uniqueEntities.map((entity) => {
+  const builtRows = uniqueEntities.map((entity) => {
     const diagnostics = options?.diagnostics;
     const bound = boundSentences(
       entity,
@@ -1251,6 +1645,36 @@ export function buildComparisonRows(
     const feature = pickFeatureCell(bound, ctx, diagnostics ? tallyInto(diagnostics.featureRejections, entity.name) : undefined);
     return { name: entity.name, priceKind: price.kind, price: price.cell, feature };
   });
+  // Numeric collision (seventh design (e)): the same amount
+  // band from the SAME source filling two companies' cells is
+  // a mis-binding suspect — a comparison article that states
+  // company B's band in a passage bound to company A by the
+  // flattened rule alone. The stronger binding keeps the band
+  // (sentence > structural > flattened; official provenance
+  // breaks ties); the weaker cell is voided, never both kept.
+  const ruleRank: Record<PriceFactBindingRule, number> = { sentence: 3, structural: 2, flattened: 1 };
+  const provenanceRank: Record<PriceFactProvenance, number> = { official: 3, third_party_stated: 2, third_party_estimate: 1 };
+  const collisionGroups = new Map<string, { row: ComparisonTableRow; fact: PriceFact }[]>();
+  for (const row of builtRows) {
+    const fact = row.price?.fact;
+    if (!fact || fact.amountMin === null || fact.tiers) continue;
+    const key = `${fact.sourceId}|${fact.amountMin}|${fact.amountMax ?? ""}`;
+    const group = collisionGroups.get(key) ?? [];
+    group.push({ row, fact });
+    collisionGroups.set(key, group);
+  }
+  for (const group of collisionGroups.values()) {
+    if (group.length < 2) continue;
+    const ranked = [...group].sort((a, b) =>
+      ruleRank[b.fact.bindingRule] - ruleRank[a.fact.bindingRule]
+      || provenanceRank[b.fact.provenance] - provenanceRank[a.fact.provenance]);
+    for (const loser of ranked.slice(1)) {
+      loser.row.price = null;
+      loser.row.priceKind = "none";
+      if (options?.diagnostics) tallyInto(options.diagnostics.priceRejections, loser.row.name)("collision");
+    }
+  }
+  return builtRows;
 }
 
 /**
@@ -1351,7 +1775,7 @@ export function validateComparisonTableDelivery(
     // in the source. The tax annotation sits outside the
     // verbatim excerpt and is stripped before the test.
     if (row.price && row.priceKind !== "none") {
-      const shapeText = row.price.text.replace(/（(?:税込|税別|税抜)）$/, "");
+      const shapeText = row.price.text.replace(/(（(?:税込|税別|税抜|第三者記事の目安)）)+$/, "");
       if (!priceCellMatchesKind(row.priceKind, shapeText)) {
         return { ok: false, reason: "cell-shape-failed" };
       }
@@ -1362,7 +1786,7 @@ export function validateComparisonTableDelivery(
         return { ok: false, reason: "cell-shape-failed" };
       }
     }
-    if (row.feature && (!FEATURE_CUE_PATTERN.test(row.feature.text) || isPricingTableDebris(row.feature.text))) {
+    if (row.feature && (!FEATURE_CUE_PATTERN.test(row.feature.text) || isPricingTableDebris(row.feature.text) || !featureCellShapeOk(row.feature.text))) {
       return { ok: false, reason: "cell-shape-failed" };
     }
     for (const cell of [row.price, row.feature]) {
@@ -1371,7 +1795,10 @@ export function validateComparisonTableDelivery(
       citedIds.add(cited);
       const source = byId.get(cited);
       if (!source) return { ok: false, reason: "unknown-cited-source" };
-      if (!validateComparisonCell(cell, `${source.title} ${source.excerpt}`)) {
+      if (!validateComparisonCell(
+        cell.evidence ? { text: cell.evidence, sourceId: cell.sourceId } : cell,
+        `${source.title} ${source.excerpt}`,
+      )) {
         return { ok: false, reason: "verbatim-failed" };
       }
     }

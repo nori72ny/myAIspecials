@@ -124,7 +124,8 @@ describe("§100 round 6 defect 2: the quote tier at builder level", () => {
     };
     const rows = buildComparisonRows([entity("イーウェル", ["S1"])], [source], OPTIONS);
     expect(rows[0]?.priceKind).toBe("quote");
-    expect(rows[0]?.price?.text).toContain("料金はお問い合わせください");
+    // Seventh design: the quote cell is the canonical token.
+    expect(rows[0]?.price?.text).toBe("要問合せ");
   });
 });
 
@@ -199,9 +200,11 @@ describe("§100 round 6 defect 1: pricing-table debris fills no cell", () => {
       excerpt: BOXIL_RELO,
     };
     const rows = buildComparisonRows([entity("リロクラブ", ["S1", "S2"])], [official, boxil], OPTIONS);
-    expect(rows[0]?.priceKind).toBe("range");
-    expect(rows[0]?.price?.text).toContain("月額数百円から");
-    expect(rows[0]?.price?.sourceId).toBe("S1");
+    // Seventh design: the digit-less official range is not
+    // a component either — both candidates are refused and
+    // the cell honestly stays empty.
+    expect(rows[0]?.priceKind).toBe("none");
+    expect(rows[0]?.price).toBeNull();
   });
 
   it("an official amount statement outranks a third-party amount statement", () => {
@@ -325,6 +328,10 @@ describe("§100 round 6 defect 1: amounts that are not the fee", () => {
       excerpt: [longClause, FEATURE_LINE].join("\n"),
     };
     const rows = buildComparisonRows([entity("ベネフィット・ワン", ["S1"])], [source], OPTIONS);
-    expect(rows[0]?.price).toBeNull();
+    // Seventh design: the template always carries the plan
+    // name, so the plan price is adopted WITH its label —
+    // never bare, which is the invariant both cases protect.
+    expect(rows[0]?.price?.text).toContain("Netflixプラン");
+    expect(rows[0]?.price?.text).toContain("1,250円");
   });
 });

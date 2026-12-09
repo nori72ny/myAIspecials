@@ -82,7 +82,7 @@ describe("§100 round 3 — defect B: table structure, headers, contested alias 
     const relo = rowOf(rows, "リロクラブ");
     expect(relo?.price).toBeNull();
     const ewel = rowOf(rows, "イーウェル");
-    expect(ewel?.price?.text).toContain("月会費1人あたり300〜600円");
+    expect(ewel?.price?.text).toContain("月会費300〜600円");
   });
 
   it("B2: pipe and tab delimiters split companies the same way", () => {
