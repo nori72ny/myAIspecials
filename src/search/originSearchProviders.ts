@@ -1308,6 +1308,12 @@ type WikipediaSearchPage = NonNullable<WikipediaSearchResponse["pages"]>[number]
  * article may sit at rank 3 of one phrasing and nowhere in the
  * others, so no ranking may be truncated before the merge).
  */
+
+/** Per-phrasing depth of a superlative name question's Wikipedia
+ * searches (see the DR-P81 note at the search site): deep enough
+ * for the answer article of the 大きい shape, measured seventh to
+ * eighth in the live ranking on 2026-12-10, to enter the pool. */
+const SUPERLATIVE_SEARCH_PAGE_LIMIT = 8;
 function mergeRankedPages(lists: readonly (readonly WikipediaSearchPage[])[]): WikipediaSearchPage[] {
   const seen = new Set<string>();
   const merged: WikipediaSearchPage[] = [];
@@ -1344,6 +1350,17 @@ export async function searchWikipediaSourcesObserved(
   // questions in the real ranking. A failed phrasing continues
   // with the others; all failing throws, exactly as the single
   // search did. Every other question keeps the single search above.
+  //
+  // Depth (external comparison 2026-12-10): the top-3 depth was
+  // measured on the 深い/長い shapes, where the answer article
+  // ranks first. For 「日本で一番大きい湖はどこですか」 the live
+  // ranking puts 琵琶湖 seventh to eighth on two phrasings (and
+  // 日本の湖沼一覧 fourth on the third), so the answer never
+  // entered the pool and the run abstained over generic overview
+  // articles — the same failure shape as the deepest-lake case
+  // DR-P83 fixed at selection time, one stage earlier. The
+  // superlative searches therefore read deeper; the screen and
+  // the selection discipline downstream are unchanged.
   const variants = language === "ja" ? originSuperlativeRetrievalQueries(query) : [];
   let pages: WikipediaSearchPage[];
   if (variants.length >= 2) {
@@ -1352,7 +1369,7 @@ export async function searchWikipediaSourcesObserved(
         requestJson<WikipediaSearchResponse>(
           "wikipedia",
           deps,
-          `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(variant)}&limit=3`,
+          `${origin}/w/rest.php/v1/search/page?q=${encodeURIComponent(variant)}&limit=${SUPERLATIVE_SEARCH_PAGE_LIMIT}`,
           { headers },
         ),
       ),
@@ -1362,7 +1379,7 @@ export async function searchWikipediaSourcesObserved(
       const first = settled[0];
       throw first.status === "rejected" ? first.reason : new Error("wikipedia search failed");
     }
-    pages = mergeRankedPages(payloads.map((payload) => (Array.isArray(payload.pages) ? payload.pages.slice(0, 3) : [])));
+    pages = mergeRankedPages(payloads.map((payload) => (Array.isArray(payload.pages) ? payload.pages.slice(0, SUPERLATIVE_SEARCH_PAGE_LIMIT) : [])));
   } else {
     const payload = await requestJson<WikipediaSearchResponse>(
       "wikipedia",

@@ -1617,6 +1617,49 @@ describe("selectOriginSearchSourcesWithObservation (案1: selection disposition)
     expect(withRanking.selected.map((source) => source.url)).toContain(bojDecision.url);
     expect(withRanking.selected.map((source) => source.url)).not.toContain(bojIndex.url);
   });
+
+  it("lifts the article that STATES the superlative into the packet for a superlative name question (2026-12-10)", () => {
+    // Live pool for 「日本で一番大きい湖はどこですか」 after the
+    // retrieval-depth fix: generic overview articles outscore the
+    // answer article （琵琶湖, provider score 0.14) whose snippet
+    // states 日本最大の面積を持つ湖 — without the stating key it
+    // fell past the packet limit and the run abstained.
+    const overview = candidate({
+      title: "日本の地理",
+      url: "https://ja.wikipedia.org/wiki/日本の地理",
+      domain: "ja.wikipedia.org",
+      providerId: "wikipedia",
+      authorityTier: "specialist",
+      providerScore: 1,
+      excerpt: "日本の地理では、日本の地理についての概略を記す。日本は東アジアに位置する島国である。",
+    });
+    const generic = candidate({
+      title: "湖沼",
+      url: "https://ja.wikipedia.org/wiki/湖沼",
+      domain: "ja.wikipedia.org",
+      providerId: "wikipedia",
+      authorityTier: "specialist",
+      providerScore: 0.8,
+      excerpt: "湖沼は、湖と沼の総称である。成因により火山湖、氷河湖などに分類される。",
+    });
+    const answer = candidate({
+      title: "琵琶湖",
+      url: "https://ja.wikipedia.org/wiki/琵琶湖",
+      domain: "ja.wikipedia.org",
+      providerId: "wikipedia",
+      authorityTier: "specialist",
+      providerScore: 0.14,
+      excerpt: "琵琶湖は、滋賀県にある日本最大の面積と貯水量を持つ湖である。",
+    });
+    const pool = [overview, generic, answer];
+    const without = selectOriginSearchSourcesWithObservation(pool, 2, { perArticleWikipedia: true });
+    expect(without.selected.map((source) => source.title)).toEqual(["日本の地理", "湖沼"]);
+    const withCategory = selectOriginSearchSourcesWithObservation(pool, 2, {
+      perArticleWikipedia: true,
+      superlativeCategory: "湖",
+    });
+    expect(withCategory.selected.map((source) => source.title)).toEqual(["琵琶湖", "日本の地理"]);
+  });
 });
 
 describe("evaluateOriginSourceFreshness drop tallies (案1)", () => {

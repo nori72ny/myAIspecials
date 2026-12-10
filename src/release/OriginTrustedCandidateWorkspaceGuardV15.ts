@@ -77,6 +77,14 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // (PR #1688); exact dependency-only PR lockfile blob after
     // review of the single-entry lockfile delta.
     'ca3fe231365fa1a45fa3dc159710ac096724404b',
+    // 2026-12-10 protobufjs 7.6.5 -> 7.6.6 (transitive) for
+    // GHSA-vr58-973w-rrxh / GHSA-85hq-9rm8-3w8q (Moderate: unbounded
+    // recursion in Any.fromObject; malformed input decoded across field
+    // boundaries; vulnerable range <=7.6.5). The CI production dependency
+    // audit (npm audit --omit=dev --audit-level=low) began failing on
+    // these advisories on 2026-12-10 (PR #1732); exact dependency-only
+    // lockfile blob after review of the single-entry lockfile delta.
+    '34fa36955b4228417430aafa26ae844d5650457c',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',

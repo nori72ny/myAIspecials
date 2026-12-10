@@ -11,7 +11,7 @@ vi.mock('../search/originSearchGrounding.js', () => ({
   createDefaultOriginResearchExecutor: createExecutorSpy,
 }));
 
-import { composeAgentResearchRunResult, executeToolWithPermission } from './toolRegistry';
+import { cleanAgentResearchExcerpt, composeAgentResearchRunResult, executeToolWithPermission, extractAgentResearchFallbackResult } from './toolRegistry';
 
 describe('toolRegistry safety boundary', () => {
   const approved = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
@@ -633,6 +633,69 @@ describe('research source screen and synthesis (audit 2026-12-07)', () => {
     }, approved, { modelCall });
     expect(result).toMatchObject({ ok: false, message: 'AGENT_DOCUMENT_SYNTHESIS_FAILED' });
     expect(modelCall).not.toHaveBeenCalled();
+  });
+});
+
+describe('excerpt chrome cleaning and the extractive fallback (external comparison, 2026-12-10)', () => {
+  it('drops portal chrome sentences from an excerpt and keeps content sentences', () => {
+    const excerpt = '政府統計の総合窓口です。サイトマップとお問い合わせはこちら。文字サイズを変更する。'
+      + '人口推計の結果を公表しています。総人口は1億2304万人です。';
+    const cleaned = cleanAgentResearchExcerpt(excerpt);
+    expect(cleaned).not.toContain('サイトマップ');
+    expect(cleaned).not.toContain('文字サイズ');
+    expect(cleaned).toContain('人口推計の結果を公表しています');
+    expect(cleaned).toContain('総人口は1億2304万人です');
+  });
+
+  it('never drops a numeral-bearing sentence, even one carrying a chrome phrase', () => {
+    const excerpt = 'ホームページで令和7年10月1日現在の総人口を公表した。';
+    expect(cleanAgentResearchExcerpt(excerpt)).toContain('総人口');
+  });
+
+  it('keeps ordinary prose untouched', () => {
+    const excerpt = '日本の首都は東京である。東京は最大の都市でもある。';
+    expect(cleanAgentResearchExcerpt(excerpt)).toBe(excerpt);
+  });
+
+  const populationArtifact = JSON.stringify({
+    provider: 'tavily',
+    sources: [
+      {
+        title: '政府統計の総合窓口',
+        url: 'https://www.e-stat.go.jp/',
+        excerpt: '政府統計の総合窓口です。サイトマップとお問い合わせはこちら。統計データを探す。',
+      },
+      {
+        title: '総人口1億2304万人 25年10月時点 - 日本経済新聞',
+        url: 'https://www.nikkei.com/article/example',
+        excerpt: '総務省統計局が発表した。25年10月1日時点の総人口は1億2304万9524人で、前年同月に比べ51万人減少した。',
+      },
+    ],
+  });
+
+  it('lifts the numeral-bearing, goal-relevant source sentence verbatim as the fallback answer', () => {
+    const fallback = extractAgentResearchFallbackResult('日本の人口はどのくらいですか', populationArtifact);
+    expect(fallback?.title).toBe('日本の人口はどのくらいですか');
+    expect(fallback?.body).toContain('25年10月1日時点の総人口は1億2304万9524人');
+    expect(fallback?.body).toContain('[2]');
+    expect(fallback?.body).toContain('日本経済新聞');
+    expect(fallback?.body).not.toContain('サイトマップ');
+  });
+
+  it('returns undefined when no source sentence carries a numeral', () => {
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [{ title: '首都', url: 'https://ja.wikipedia.org/wiki/x', excerpt: '日本の首都は東京である。' }],
+    });
+    expect(extractAgentResearchFallbackResult('日本の首都を調べてください', artifact)).toBeUndefined();
+  });
+
+  it('returns undefined when the numeral sentences are irrelevant to the goal', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [{ title: '天気', url: 'https://example.com/w', excerpt: '明日の降水確率は30パーセントです。気温は25度まで上がります。' }],
+    });
+    expect(extractAgentResearchFallbackResult('日本の人口はどのくらいですか', artifact)).toBeUndefined();
   });
 });
 
