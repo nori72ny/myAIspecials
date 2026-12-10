@@ -1,5 +1,4 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import DOMPurify from 'dompurify';
 import { ArrowUp, Bot, CodeXml, FileText, Image as ImageIcon, ImagePlus, Mail, Menu, Mic, Newspaper, PanelLeft, Paperclip, Play, Search, Square, X } from 'lucide-react';
 import OriginAnswerMarkdown from './components/personal/OriginAnswerMarkdown';
 import HeaderV12 from './components/HeaderV12';
@@ -1591,30 +1590,71 @@ const stripArtifactCssCapabilities = (css: string): string => css
   .replace(/(?:-moz-binding|behavior)\s*:[^;}]*/gi, '');
 
 /**
- * Keeps preview markup and local styling, but removes every capability authored
- * content could use to execute code, navigate, submit, embed, or reach a URL.
- * ORIGIN-owned runtime bridges are appended only after this function returns.
+ * Shapes what authored markup may carry into the preview sandbox
+ * (DR-I02, register §92). The sandbox is built to EXECUTE the
+ * artifact — an opaque-origin iframe (allow-scripts, no
+ * allow-same-origin), a CSP of default-src 'none' with
+ * connect-src 'none', and an in-page storage polyfill — but the
+ * previous version of this pass removed every script and event
+ * handler before injection, so no generated artifact could ever
+ * run; and the DOMPurify pass it used returns body content only,
+ * silently dropping the <head> styles of full documents (the
+ * generated calculator lost its grid CSS and kept only inline
+ * styles). This pass therefore shapes CAPABILITIES instead of
+ * execution:
+ * - the artifact's own inline scripts, event handlers and
+ *   styles survive (they run inside the sandbox, nowhere else);
+ * - embedding (iframe/object/embed/base/link), external loads
+ *   (any src that is not data:/blob:, external script files,
+ *   CSS @import/url()), navigation targets (non-fragment hrefs,
+ *   meta refresh) and submission endpoints (form
+ *   action/formaction; forms are inerted as before) are
+ *   removed — the sandbox attributes and the CSP block the
+ *   same list a second time;
+ * - a full document (doctype/html/head/body) is first
+ *   normalized to a fragment: the head's style and script
+ *   elements move ahead of the body content, so a complete
+ *   generated page keeps its CSS and its code.
+ * ORIGIN-owned runtime bridges are appended only after this
+ * function returns.
  */
 export const sanitizeArtifactPreviewMarkup = (markup: string): string => {
-  const sanitized = DOMPurify.sanitize(markup, {
-    USE_PROFILES: { html: true, svg: true, svgFilters: false },
-    FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'portal', 'base', 'link'],
-    FORBID_ATTR: ['srcdoc'],
-    ALLOW_DATA_ATTR: true,
-    SANITIZE_DOM: true,
-  });
+  let fragment = markup;
+  if (/<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i.test(markup)) {
+    const parsed = new DOMParser().parseFromString(markup, 'text/html');
+    const headParts = Array.from(parsed.head?.querySelectorAll('style, script') ?? [])
+      .map((element) => element.outerHTML);
+    fragment = `${headParts.join('')}${parsed.body?.innerHTML ?? ''}`;
+  }
   const template = document.createElement('template');
-  template.innerHTML = sanitized;
+  template.innerHTML = fragment;
+  template.content.querySelectorAll('iframe, frame, frameset, object, embed, portal, base, link')
+    .forEach((element) => element.remove());
+  template.content.querySelectorAll('script').forEach((element) => {
+    // External script files cannot load under the sandbox CSP;
+    // an element carrying one is removed whole, because a src
+    // also suppresses the element's inline body — keeping the
+    // body while dropping the src would change the artifact's
+    // meaning. Import maps only resolve external specifiers.
+    if (element.hasAttribute('src') || (element.getAttribute('type') ?? '').trim().toLowerCase() === 'importmap') {
+      element.remove();
+    }
+  });
+  template.content.querySelectorAll('meta[http-equiv]').forEach((element) => element.remove());
   template.content.querySelectorAll('*').forEach((element) => {
     for (const attribute of Array.from(element.attributes)) {
       const name = attribute.name.toLowerCase();
-      if (name.startsWith('on') || ['href', 'src', 'srcset', 'action', 'formaction', 'ping', 'poster', 'data', 'cite', 'background', 'xlink:href'].includes(name)) {
+      const value = attribute.value.trim();
+      if (['srcdoc', 'srcset', 'imagesrcset', 'action', 'formaction', 'ping', 'poster', 'data', 'cite', 'background', 'xlink:href'].includes(name)) {
+        element.removeAttribute(attribute.name);
+      } else if (name === 'href' && !value.startsWith('#')) {
+        element.removeAttribute(attribute.name);
+      } else if (name === 'src' && !/^(?:data:|blob:)/i.test(value)) {
         element.removeAttribute(attribute.name);
       }
     }
     if (element.hasAttribute('style')) element.setAttribute('style', stripArtifactCssCapabilities(element.getAttribute('style') || ''));
   });
-  template.content.querySelectorAll('meta[http-equiv]').forEach((element) => element.remove());
   template.content.querySelectorAll('style').forEach((element) => { element.textContent = stripArtifactCssCapabilities(element.textContent || ''); });
   template.content.querySelectorAll('form').forEach((element) => {
     element.setAttribute('method', 'dialog');
@@ -1657,6 +1697,20 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   const previewRef = useRef<HTMLIFrameElement>(null);
   const codeEditorRef = useRef<HTMLTextAreaElement>(null);
   const cleanLoadConfirmed = useRef(false);
+  // DR-I02 (§92): the boundary bridge mints a random channel
+  // token when the sandbox document is written and registers it
+  // before any artifact script can run (the bridges precede the
+  // artifact markup). Boundary reports are accepted only with
+  // that token, so artifact code — which shares the iframe
+  // window and therefore passes the event.source check — cannot
+  // forge a clean load or a runtime error.
+  const sandboxChannelToken = useRef<string | null>(null);
+  // DR-I02 (§92 follow-up): the iframe element last
+  // initialized with INIT. The load event fires twice per
+  // document (shell, then the written document); INIT and the
+  // token reset belong to the first firing only (see the
+  // iframe onLoad below).
+  const sandboxInitFrame = useRef<HTMLIFrameElement | null>(null);
   const setLastKnownGood = (snapshot: ArtifactBlock | null) => { if (snapshot === null || cleanLoadConfirmed.current) setLastKnownGoodState(snapshot); };
   useEffect(() => { const updateFullscreen = () => { const active = document.fullscreenElement === workspaceRef.current; setIsFullscreen(active); if (!active) setIsPresentation(false); }; document.addEventListener('fullscreenchange', updateFullscreen); return () => document.removeEventListener('fullscreenchange', updateFullscreen); }, []);
   useEffect(() => { cleanLoadConfirmed.current = false; setActiveTab(artifactPrefersPreview(artifact) ? 'preview' : 'code'); setCopied(false); setShared(false); setIsPresentation(false); setPresentationSlideIndex(0); setPreviewViewport('fluid'); setIsDirectEditing(false); setSandboxError(null); setLastKnownGood(null); setIsExportMenuOpen(false); setIsDetailsMenuOpen(false); }, [artifact?.id]);
@@ -1669,7 +1723,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   const sandboxSrcDoc = useMemo(() => {
     if (!artifact || !isSandboxRenderable) return '';
     const isolatedStorageBootstrap = `<script data-origin-storage-polyfill="true">(function(){var createStorage=function(){var values=new Map();var prototype=Object.create(null);Object.defineProperties(prototype,{length:{configurable:true,get:function(){return values.size}},key:{configurable:true,value:function(index){var position=Number(index);return Number.isFinite(position)&&position>=0?Array.from(values.keys())[Math.trunc(position)]||null:null}},getItem:{configurable:true,value:function(key){var normalized=String(key);return values.has(normalized)?values.get(normalized):null}},setItem:{configurable:true,value:function(key,value){values.set(String(key),String(value))}},removeItem:{configurable:true,value:function(key){values.delete(String(key))}},clear:{configurable:true,value:function(){values.clear()}}});var target=Object.create(prototype);return new Proxy(target,{get:function(object,property,receiver){if(typeof property!=='string'||property in object)return Reflect.get(object,property,receiver);return values.has(property)?values.get(property):undefined},set:function(object,property,value,receiver){if(typeof property==='string'&&!(property in object)){values.set(property,String(value));return true}return Reflect.set(object,property,value,receiver)},deleteProperty:function(object,property){if(typeof property==='string'&&values.has(property)){values.delete(property);return true}return Reflect.deleteProperty(object,property)},has:function(object,property){return Reflect.has(object,property)||(typeof property==='string'&&values.has(property))},ownKeys:function(object){return Reflect.ownKeys(object).concat(Array.from(values.keys()).filter(function(key){return !Reflect.has(object,key)}))},getOwnPropertyDescriptor:function(object,property){if(typeof property==='string'&&values.has(property)&&!Reflect.has(object,property))return{configurable:true,enumerable:true,writable:true,value:values.get(property)};return Reflect.getOwnPropertyDescriptor(object,property)}})};['localStorage','sessionStorage'].forEach(function(name){var isolated=createStorage();try{Object.defineProperty(window,name,{configurable:true,enumerable:true,get:function(){return isolated}})}catch(_){}})})();</script>`;
-    const cleanLoadBoundary = `<script>(function(){var source='ORIGIN_SANDBOX_BOUNDARY';var failed=false;var send=function(type,payload){try{parent.postMessage(Object.assign({source:source,type:type},payload||{}),'*')}catch(_){}};var report=function(value){if(failed)return;failed=true;var message=String(value&&value.message||value||'Unknown runtime error').replace(/\\s+/g,' ').slice(0,280);send('runtime-error',{message:message,timestamp:Date.now()})};window.addEventListener('error',function(event){report(event.error||event.message);event.preventDefault&&event.preventDefault()},true);window.addEventListener('unhandledrejection',function(event){report(event&&event.reason);event&&event.preventDefault&&event.preventDefault()});window.addEventListener('load',function(){setTimeout(function(){if(!failed)send('ready',{timestamp:Date.now()})},120)},{once:true})})();</script>`;
+    const cleanLoadBoundary = `<script>(function(){var source='ORIGIN_SANDBOX_BOUNDARY';var token='';try{var bytes=new Uint8Array(18);crypto.getRandomValues(bytes);for(var i=0;i<bytes.length;i++){token+=('0'+bytes[i].toString(16)).slice(-2)}}catch(_){token='t'+Date.now().toString(36)+Math.random().toString(36).slice(2)}var failed=false;var send=function(type,payload){try{parent.postMessage(Object.assign({source:source,type:type,token:token},payload||{}),'*')}catch(_){}};send('register',{});var report=function(value){if(failed)return;failed=true;var message=String(value&&value.message||value||'Unknown runtime error').replace(/\\s+/g,' ').slice(0,280);send('runtime-error',{message:message,timestamp:Date.now()})};window.addEventListener('error',function(event){report(event.error||event.message);event.preventDefault&&event.preventDefault()},true);window.addEventListener('unhandledrejection',function(event){report(event&&event.reason);event&&event.preventDefault&&event.preventDefault()});window.addEventListener('load',function(){setTimeout(function(){if(!failed)send('ready',{timestamp:Date.now()})},120)},{once:true})})();</script>`;
     const artifactA11yLinter = `<script data-origin-a11y-linter="true">(function(){var root=document.documentElement;var defaultLabel=${JSON.stringify(language === 'ja' ? '操作ボタン' : 'Action button')};var parse=function(value){var parts=String(value||'').match(/-?\\d*\\.?\\d+/g);if(!parts||parts.length<3)return null;return[Number(parts[0]),Number(parts[1]),Number(parts[2]),parts.length>3?Number(parts[3]):1]};var channel=function(value){var normalized=value/255;return normalized<=0.04045?normalized/12.92:Math.pow((normalized+0.055)/1.055,2.4)};var luminance=function(rgb){return 0.2126*channel(rgb[0])+0.7152*channel(rgb[1])+0.0722*channel(rgb[2])};var ratio=function(first,second){var bright=Math.max(luminance(first),luminance(second));var dark=Math.min(luminance(first),luminance(second));return(bright+0.05)/(dark+0.05)};var background=function(element){for(var current=element;current;current=current.parentElement){var parsed=parse(getComputedStyle(current).backgroundColor);if(parsed&&parsed[3]>0.05)return parsed}return[255,255,255,1]};var hasDirectText=function(element){return Array.prototype.some.call(element.childNodes,function(node){return node.nodeType===3&&String(node.textContent||'').trim()})};var accessibleName=function(element){var labelledBy=String(element.getAttribute('aria-labelledby')||'').trim().split(/\\s+/).filter(Boolean).map(function(id){var target=document.getElementById(id);return target?String(target.textContent||'').trim():''}).filter(Boolean).join(' ');var image=element.querySelector('img[alt]');return String(element.getAttribute('aria-label')||labelledBy||element.textContent||element.getAttribute('title')||element.getAttribute('value')||(image&&image.getAttribute('alt'))||'').trim()};var run=function(){var contrastFixed=document.querySelectorAll('[data-origin-contrast-fixed="true"]').length;var namesFixed=document.querySelectorAll('[data-origin-name-fixed="true"]').length;Array.prototype.forEach.call(document.querySelectorAll('[data-origin-presentation-content] *'),function(element){if(!hasDirectText(element))return;var style=getComputedStyle(element);if(style.display==='none'||style.visibility==='hidden'||Number(style.opacity)===0)return;var foreground=parse(style.color);var back=background(element);if(!foreground)return;var fontSize=parseFloat(style.fontSize)||16;var weight=parseInt(style.fontWeight,10)||(/bold/i.test(style.fontWeight)?700:400);var threshold=fontSize>=24||(fontSize>=18.66&&weight>=700)?3:4.5;if(ratio(foreground,back)+0.01>=threshold)return;var black=[17,24,39,1];var white=[255,255,255,1];element.style.setProperty('color',ratio(black,back)>=ratio(white,back)?'#111827':'#ffffff','important');if(element.getAttribute('data-origin-contrast-fixed')!=='true'){element.setAttribute('data-origin-contrast-fixed','true');contrastFixed+=1}});Array.prototype.forEach.call(document.querySelectorAll('button,[role="button"]'),function(element,index){if(accessibleName(element))return;element.setAttribute('aria-label',defaultLabel+' '+String(index+1));if(element.getAttribute('data-origin-name-fixed')!=='true'){element.setAttribute('data-origin-name-fixed','true');namesFixed+=1}});root.setAttribute('data-origin-a11y-checked','true');root.setAttribute('data-origin-a11y-contrast-fixes',String(contrastFixed));root.setAttribute('data-origin-a11y-name-fixes',String(namesFixed));root.setAttribute('data-origin-a11y-fixes',String(contrastFixed+namesFixed));try{parent.postMessage({source:'ORIGIN_SANDBOX_A11Y',contrastFixes:contrastFixed,nameFixes:namesFixed,totalFixes:contrastFixed+namesFixed},'*')}catch(_){}};window.__originRunA11yLint=run;window.addEventListener('load',function(){setTimeout(run,0)},{once:true})})();</script>`;
     const presentationBridge = `<script>(function(){var slides=[];var current=${presentationSlideIndex};var presenting=${isPresentation ? 'true' : 'false'};var collect=function(){slides=Array.prototype.slice.call(document.querySelectorAll('[data-slide], .slide, [role="group"][aria-roledescription="slide"]'));if(slides.length<2)slides=[];if(slides.length)current=Math.min(Math.max(current,0),slides.length-1);document.documentElement.setAttribute('data-origin-slide-count',String(slides.length))};var render=function(){if(!slides.length){document.documentElement.setAttribute('data-origin-slide-index','0');return}slides.forEach(function(slide,index){slide.style.display=!presenting||index===current?'':'none';slide.setAttribute('aria-hidden',String(presenting&&index!==current));if(presenting&&index===current){slide.setAttribute('tabindex','-1');try{slide.focus({preventScroll:true})}catch(_){}}});document.documentElement.setAttribute('data-origin-slide-index',String(current+1))};var command=function(type){document.documentElement.setAttribute('data-origin-presentation-command',String(type));collect();if(type==='presentation-start'){presenting=true;current=0;render()}else if(type==='presentation-exit'){presenting=false;render()}else if(type==='presentation-next'&&slides.length){current=Math.min(current+1,slides.length-1);render()}else if(type==='presentation-prev'&&slides.length){current=Math.max(current-1,0);render()}};window.addEventListener('message',function(event){var data=event.data;if(!data||data.source!=='ORIGIN_PRESENTATION')return;command(data.type)});window.addEventListener('load',function(){collect();render()},{once:true})})();</script>`;
     const presentationKeyboardBridge = `<script>(function(){window.addEventListener('keydown',function(event){if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft'&&event.key!=='Escape')return;event.preventDefault();try{parent.postMessage({source:'ORIGIN_PRESENTATION_KEYBOARD',key:event.key},'*')}catch(_){}})})();</script>`;
@@ -1700,9 +1754,27 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     const onSandboxMessage = (event: MessageEvent) => {
       if (event.source !== previewRef.current?.contentWindow) return;
       if (!event.data || typeof event.data !== 'object') return;
-      const data = event.data as { source?: string; type?: string; message?: string; edits?: unknown; timestamp?: number };
-      const isBoundaryMessage = data.source === 'ORIGIN_SANDBOX_BOUNDARY' && (data.type === 'ready' || data.type === 'runtime-error');
-      const isDirectTouchCommit = data.source === 'ORIGIN_DIRECT_TOUCH' && data.type === 'commit' && isDirectTouchEdits(data.edits);
+      const data = event.data as { source?: string; type?: string; message?: string; edits?: unknown; timestamp?: number; token?: string };
+      if (data.source === 'ORIGIN_SANDBOX_BOUNDARY' && data.type === 'register') {
+        // First registration per document load wins; the token
+        // is cleared when a new document is initialized (the
+        // iframe onLoad below), so a later document's bridge can
+        // register its own.
+        if (sandboxChannelToken.current === null && typeof data.token === 'string' && data.token.length >= 8) {
+          sandboxChannelToken.current = data.token;
+        }
+        return;
+      }
+      const isBoundaryMessage = data.source === 'ORIGIN_SANDBOX_BOUNDARY'
+        && (data.type === 'ready' || data.type === 'runtime-error')
+        && sandboxChannelToken.current !== null
+        && data.token === sandboxChannelToken.current;
+      // Direct Touch commits are legitimate only while the
+      // direct-editing surface is active — that is the only
+      // state in which the marked-up editor markup (the commit
+      // sender) exists. Outside it, a commit can only be an
+      // artifact script forging the channel (DR-I02, §92).
+      const isDirectTouchCommit = isDirectEditing && data.source === 'ORIGIN_DIRECT_TOUCH' && data.type === 'commit' && isDirectTouchEdits(data.edits);
       if (!isBoundaryMessage && !isDirectTouchCommit) return;
       if (data.source === 'ORIGIN_SANDBOX_BOUNDARY') {
         if (data.type === 'runtime-error') { cleanLoadConfirmed.current = false; setSandboxError(data.message || 'Unknown runtime error'); }
@@ -1721,7 +1793,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     };
     window.addEventListener('message', onSandboxMessage);
     return () => window.removeEventListener('message', onSandboxMessage);
-  }, [artifact, workingContent]);
+  }, [artifact, workingContent, isDirectEditing]);
   const postPresentationCommand = (type: 'presentation-start' | 'presentation-exit' | 'presentation-next' | 'presentation-prev') => previewRef.current?.contentWindow?.postMessage({ source: 'ORIGIN_PRESENTATION', type }, '*');
   useEffect(() => {
     if (!isPresentation) { postPresentationCommand('presentation-exit'); return; }
@@ -1858,7 +1930,25 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     ? <div className="flex h-full min-h-0 flex-col gap-3"><label htmlFor="artifact-code-editor" className="text-sm font-semibold">{language === 'ja' ? '成果物のコードを直接編集' : 'Edit artifact source'}</label><textarea ref={codeEditorRef} id="artifact-code-editor" data-testid="artifact-code-editor" aria-label={language === 'ja' ? '成果物のコードを直接編集' : 'Edit artifact source'} aria-invalid={!syntaxResult.valid} aria-describedby="artifact-code-syntax-status" value={workingContent} onChange={updateCodeEditor} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); commitCodeRevision(); } }} spellCheck={false} className="origin-surface min-h-48 flex-1 resize-none rounded-2xl border border-[var(--border-default)] p-3 font-mono text-[13px] leading-6 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]" /><div id="artifact-code-syntax-status" data-testid="artifact-code-syntax-status" role={syntaxResult.valid ? 'status' : 'alert'} className={`text-sm ${syntaxResult.valid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>{syntaxResult.valid ? language === 'ja' ? '✓ 構文は問題ありません。閉じタグは自動で補われます。' : '✓ Syntax looks fine. Closing tags are filled in automatically.' : language === 'ja' ? `${syntaxResult.issue.line}行 ${syntaxResult.issue.column}列: ${syntaxResult.issue.message}` : `Line ${syntaxResult.issue.line}, column ${syntaxResult.issue.column}: ${syntaxResult.issue.message}`}</div><button type="button" data-testid="artifact-code-apply" disabled={!syntaxResult.valid} onClick={commitCodeRevision} className="origin-primary-button min-h-11 min-w-11 px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">{language === 'ja' ? '確認して編集を完了' : 'Validate and finish editing'}</button></div>
     : <pre className="m-0 whitespace-pre-wrap break-all font-mono text-[13px] leading-6">{workingContent}</pre>;
   const previewFrame = activeTab === 'preview' && isSandboxRenderable
-    ? <div data-testid="responsive-preview-stage" className="flex h-full min-w-full items-start justify-center overflow-auto"><iframe ref={previewRef} title={t.previewTitle} aria-label={t.previewTitle} key={sandboxSrcDoc} src="/origin-artifact-sandbox.html" data-origin-srcdoc={sandboxSrcDoc} sandbox={ORIGIN_ARTIFACT_SANDBOX_PERMISSIONS} referrerPolicy="no-referrer" onLoad={(event) => { event.currentTarget.setAttribute('data-origin-loaded', 'true'); event.currentTarget.contentWindow?.postMessage({ source: 'ORIGIN_SANDBOX_INIT', html: sandboxSrcDoc }, '*'); postArtifactTheme(); if (isPresentation) postPresentationCommand('presentation-start'); }} style={{ width: previewWidth }} className="origin-surface h-full shrink-0 rounded-2xl transition-[width] duration-200 ease-out motion-reduce:transition-none" /></div>
+    ? <div data-testid="responsive-preview-stage" className="flex h-full min-w-full items-start justify-center overflow-auto"><iframe ref={previewRef} title={t.previewTitle} aria-label={t.previewTitle} key={sandboxSrcDoc} src="/origin-artifact-sandbox.html" data-origin-srcdoc={sandboxSrcDoc} sandbox={ORIGIN_ARTIFACT_SANDBOX_PERMISSIONS} referrerPolicy="no-referrer" onLoad={(event) => {
+      event.currentTarget.setAttribute('data-origin-loaded', 'true');
+      // DR-I02 (§92 follow-up): the iframe's load event fires
+      // TWICE per document — once for the shell, once for the
+      // document written into it by INIT. Only the first load
+      // (a new iframe element) may clear the channel token and
+      // post INIT: the second firing arrives after the bridge
+      // has registered, so clearing there wiped the token and
+      // every legitimate ready was rejected — the clean-load
+      // confirmation never landed and last-known-good restore
+      // stayed disabled in a real browser (the unit tests
+      // dispatch ready by hand, so they never saw it).
+      if (sandboxInitFrame.current !== event.currentTarget) {
+        sandboxInitFrame.current = event.currentTarget;
+        sandboxChannelToken.current = null;
+        event.currentTarget.contentWindow?.postMessage({ source: 'ORIGIN_SANDBOX_INIT', html: sandboxSrcDoc }, '*');
+      }
+      postArtifactTheme(); if (isPresentation) postPresentationCommand('presentation-start');
+    }} style={{ width: previewWidth }} className="origin-surface h-full shrink-0 rounded-2xl transition-[width] duration-200 ease-out motion-reduce:transition-none" /></div>
     : activeTab === 'preview' && isMarkdownRenderable
       ? <div data-testid="artifact-markdown-preview" className="origin-surface h-full overflow-auto rounded-2xl p-4 sm:p-6"><OriginAnswerMarkdown content={workingContent} language={language} /></div>
       : codePanel;

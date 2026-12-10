@@ -929,21 +929,50 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
   it('isolates a sandbox runtime error and restores the last known good revision', () => {
     render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
     const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
-    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'ready', timestamp: Date.now() } })));
-    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', message: 'broken widget' } })));
+    // DR-I02 (§92): boundary reports now require the channel
+    // token the bridge registers at document write time.
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'register', token: 'channel-token-1' } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'ready', token: 'channel-token-1', timestamp: Date.now() } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', token: 'channel-token-1', message: 'broken widget' } })));
     expect(screen.getByTestId('sandbox-runtime-boundary').textContent).toContain('プレビューでエラーが起きました。');
     fireEvent.click(screen.getByTestId('restore-last-known-good'));
     expect(screen.queryByTestId('sandbox-runtime-boundary')).toBeNull();
     expect((screen.getByTitle('プレビュー') as HTMLIFrameElement).getAttribute('data-origin-srcdoc')!).toContain('Ready');
   });
 
-  it('provides complete, isolated Storage semantics while removing artifact-authored scripts', () => {
+  it('keeps the channel token across the iframe second load event so a real ready still confirms a clean load (DR-I02, §92 follow-up)', () => {
+    // A real browser fires the iframe load event twice per
+    // document (the shell, then the document written into it
+    // by INIT) — and the bridge registers BETWEEN the two
+    // firings, at document-write parse time. Only the first
+    // firing may reset the channel token: the second used to
+    // wipe the token the bridge had just registered, so every
+    // legitimate ready was rejected, no clean load was ever
+    // confirmed, and last-known-good restore stayed disabled
+    // in production. The hand-dispatched ready above never saw
+    // that, so this test replays the interleaved order: load,
+    // register, second load, ready.
+    render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
+    const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
+    fireEvent(frame, new Event('load'));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'register', token: 'channel-token-9' } })));
+    fireEvent(frame, new Event('load'));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'ready', token: 'channel-token-9', timestamp: Date.now() } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', token: 'channel-token-9', message: 'broken widget' } })));
+    expect(screen.getByTestId('sandbox-runtime-boundary').textContent).toContain('プレビューでエラーが起きました。');
+    expect(screen.getByTestId('restore-last-known-good')).toHaveProperty('disabled', false);
+  });
+
+  it('provides complete, isolated Storage semantics for artifact-authored scripts running in the sandbox (DR-I02)', () => {
+    // DR-I02 (§92): the artifact's script is no longer removed —
+    // it runs in the sandbox and its storage access lands on
+    // the isolated polyfill below, never on the app's storage.
     const isolatedArtifact = { ...artifact, content: '<script>localStorage.setItem("artifact", "ready")</script><main>Storage ready</main>' };
     render(<ArtifactWorkspace artifact={isolatedArtifact} isOpen language="ja" onClose={() => undefined} />);
     const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
     const match = frame.getAttribute('data-origin-srcdoc')!.match(/<script data-origin-storage-polyfill="true">([\s\S]*?)<\/script>/);
     expect(match).not.toBeNull();
-    expect(frame.getAttribute('data-origin-srcdoc')).not.toContain('localStorage.setItem("artifact", "ready")');
+    expect(frame.getAttribute('data-origin-srcdoc')).toContain('localStorage.setItem("artifact", "ready")');
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     expect(frame.getAttribute('src')).toBe('/origin-artifact-sandbox.html');
     expect(frame.getAttribute('data-origin-srcdoc')!).toContain("connect-src 'none'");
@@ -968,15 +997,78 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(isolatedWindow.sessionStorage.getItem('session')).toBe('separate');
   });
 
-  it('keeps visual markup but strips authored execution, navigation, embeds, forms, and remote CSS', () => {
-    const result = sanitizeArtifactPreviewMarkup(`<style>@import 'https://outside.invalid/a.css';main{background:url(https://outside.invalid/a.png);color:red}</style><main onclick="location.href='https://outside.invalid/'"><script>window.pwned=true</script><a href="https://outside.invalid/">Visible link</a><form action="https://outside.invalid/post"><button formaction="https://outside.invalid/other">Send</button></form><img src="https://outside.invalid/a.png"><iframe src="https://outside.invalid/frame"></iframe><meta http-equiv="refresh" content="0;url=https://outside.invalid/"></main>`);
+  it('keeps authored scripts, handlers and styles for the sandbox while removing embedding, external loads, navigation targets and submission endpoints (DR-I02)', () => {
+    // The contract changed with DR-I02 (§92): the sandbox exists
+    // to RUN the artifact (opaque origin, CSP connect-src
+    // 'none', storage polyfill), so execution itself is no
+    // longer stripped — the capabilities that reach OUTSIDE the
+    // sandbox are. The previous version of this test pinned
+    // script removal, which is exactly what made every
+    // generated artifact inert in the preview.
+    const result = sanitizeArtifactPreviewMarkup(`<style>@import 'https://outside.invalid/a.css';main{background:url(https://outside.invalid/a.png);color:red}</style><main onclick="location.href='https://outside.invalid/'"><script>window.pwned=true</script><a href="https://outside.invalid/">Visible link</a><a href="#inside">Inside link</a><form action="https://outside.invalid/post"><button formaction="https://outside.invalid/other">Send</button></form><img src="https://outside.invalid/a.png"><img src="data:image/png;base64,iVBORw0KGgo="><iframe src="https://outside.invalid/frame"></iframe><meta http-equiv="refresh" content="0;url=https://outside.invalid/"></main>`);
     const template = document.createElement('template');
     template.innerHTML = result;
     expect(template.content.querySelector('main')?.textContent).toContain('Visible link');
-    expect(template.content.querySelector('script,iframe,frame,object,embed,meta[http-equiv]')).toBeNull();
-    expect(template.content.querySelector('[onclick],[href],[src],[action],[formaction]')).toBeNull();
+    // The artifact's own code and handlers survive for the sandbox.
+    expect(template.content.querySelector('script')?.textContent).toContain('window.pwned=true');
+    expect(template.content.querySelector('main')?.getAttribute('onclick')).toContain('location.href');
+    // Styles survive, with only the external-reach CSS removed.
+    expect(template.content.querySelector('style')?.textContent).toContain('color:red');
+    // Embedding and refresh are gone entirely.
+    expect(template.content.querySelector('iframe,frame,object,embed,base,link,meta[http-equiv]')).toBeNull();
+    // External targets and endpoints are removed; in-document
+    // fragment links and data: images stay.
+    expect(template.content.querySelector('[src="https://outside.invalid/a.png"],[action],[formaction]')).toBeNull();
+    expect(Array.from(template.content.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([null, '#inside']);
+    expect(template.content.querySelector('img[src^="data:image/png"]')).not.toBeNull();
     expect(template.content.querySelector('form')?.getAttribute('method')).toBe('dialog');
-    expect(result).not.toMatch(/outside\.invalid|@import|url\s*\(/i);
+    expect(result).not.toMatch(/@import|url\s*\(/i);
+    expect(result).not.toContain('https://outside.invalid/a.css');
+    expect(result).not.toContain('https://outside.invalid/a.png');
+  });
+
+  it('runs a calculator-shaped full document through the preview path with its head style and script intact (DR-I02)', () => {
+    // Production shape (76b731b0..e7bc2a91): the generator emits
+    // a COMPLETE document whose CSS lives in <head>. The old
+    // pass returned body content only, so the grid CSS vanished
+    // and only inline styles survived — the calculator rendered
+    // as a single row of buttons and, its script also stripped,
+    // never computed anything.
+    const document_ = `<!doctype html><html><head><meta charset="utf-8"><style>.calc{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.display{grid-column:1/-1;text-align:right}</style></head><body><div class="calc"><div class="display" id="display">0</div><button data-key="7">7</button><button data-key="8">8</button><button id="equals" style="background:#6366f1">=</button></div><script>var shown='0';document.querySelectorAll('button').forEach(function(b){b.addEventListener('click',function(){shown=b.dataset.key||shown;document.getElementById('display').textContent=shown;});});</script></body></html>`;
+    const result = sanitizeArtifactPreviewMarkup(document_);
+    const template = document.createElement('template');
+    template.innerHTML = result;
+    expect(result).not.toMatch(/<!doctype|<html|<head|<body/i);
+    expect(template.content.querySelector('style')?.textContent).toContain('grid-template-columns:repeat(4,1fr)');
+    expect(template.content.querySelector('.display')?.textContent).toBe('0');
+    expect(template.content.querySelector('#equals')?.getAttribute('style')).toContain('background:#6366f1');
+    expect(template.content.querySelector('script')?.textContent).toContain("addEventListener('click'");
+  });
+
+  it('removes external script files whole but keeps inline scripts (DR-I02)', () => {
+    const result = sanitizeArtifactPreviewMarkup(`<script src="https://outside.invalid/x.js">var inlineShadowed = 1;</script><script>var inlineKept = 2;</script>`);
+    const template = document.createElement('template');
+    template.innerHTML = result;
+    const scripts = Array.from(template.content.querySelectorAll('script'));
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]?.textContent).toContain('inlineKept');
+    expect(result).not.toContain('outside.invalid');
+  });
+
+  it('rejects boundary reports without the registered channel token (DR-I02)', () => {
+    render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
+    const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
+    // No registration yet: even a frame-window report is ignored.
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', message: 'unregistered error', timestamp: Date.now() } })));
+    expect(screen.queryByTestId('sandbox-runtime-boundary')).toBeNull();
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'register', token: 'channel-token-2' } })));
+    // A wrong token (what an artifact script could guess or
+    // replay from another document) is ignored too.
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', token: 'channel-token-1', message: 'forged error', timestamp: Date.now() } })));
+    expect(screen.queryByTestId('sandbox-runtime-boundary')).toBeNull();
+    // The registered token works.
+    act(() => window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', token: 'channel-token-2', message: 'real error', timestamp: Date.now() } })));
+    expect(screen.getByTestId('sandbox-runtime-boundary')).not.toBeNull();
   });
 
   it('rejects forged cross-window messages and never confirms last-known-good from iframe load alone', () => {
@@ -985,7 +1077,8 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     fireEvent.load(frame);
     act(() => window.dispatchEvent(new MessageEvent('message', { source: window, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', message: 'forged error', timestamp: Date.now() } })));
     expect(screen.queryByTestId('sandbox-runtime-boundary')).toBeNull();
-    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', message: 'real error', timestamp: Date.now() } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'register', token: 'channel-token-3' } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', token: 'channel-token-3', message: 'real error', timestamp: Date.now() } })));
     expect(screen.getByTestId('restore-last-known-good')).toHaveProperty('disabled', true);
   });
 
@@ -1005,6 +1098,18 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(revisions[0].revision).toBe(2);
     expect(revisions[0].revisions).toHaveLength(2);
     expect(artifact.content).toContain('Ready');
+  });
+
+  it('ignores Direct Touch commits outside direct-editing mode (DR-I02)', () => {
+    // The commit sender exists only in the marked-up editing
+    // surface. Outside editing mode the same message can only
+    // be an artifact script forging the channel to rewrite its
+    // own stored content, so it is dropped.
+    const revisions: ArtifactBlock[] = [];
+    render(<ArtifactWorkspace artifact={{ ...artifact, content: '<main><p>Ready</p></main>' }} isOpen language="ja" onClose={() => undefined} onArtifactRevision={(next) => revisions.push(next)} />);
+    const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
+    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_DIRECT_TOUCH', type: 'commit', edits: [{ index: 0, text: 'Forged while not editing' }] } })));
+    expect(revisions).toHaveLength(0);
   });
 
   it('completes non-void HTML closing tags without duplicating existing or self-closing tags', () => {
