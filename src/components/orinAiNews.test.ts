@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearOrinAiNewsCache,
   getOrinAiNewsCache,
+  orinAiNewsDigestIsFresh,
   orinAiNewsDigestUpdatedText,
   orinAiNewsFetchedAtText,
   orinAiNewsRelativeTime,
@@ -108,5 +109,14 @@ describe('orinAiNewsDigest (expansion design §8.2)', () => {
       expect(item.publishedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     }
     expect(ORIN_AI_NEWS_DIGEST.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('is fresh for 7 days from updatedAt and stale after (external audit 2026-12-11)', () => {
+    const updated = new Date(2026, 10, 25).getTime();
+    expect(orinAiNewsDigestIsFresh('2026-11-25', updated)).toBe(true);
+    expect(orinAiNewsDigestIsFresh('2026-11-25', updated + 7 * 24 * 60 * 60 * 1000)).toBe(true);
+    expect(orinAiNewsDigestIsFresh('2026-11-25', updated + 7 * 24 * 60 * 60 * 1000 + 1)).toBe(false);
+    expect(orinAiNewsDigestIsFresh('2026-11-25', updated + 15 * 24 * 60 * 60 * 1000)).toBe(false);
+    expect(orinAiNewsDigestIsFresh('not-a-date', updated)).toBe(false);
   });
 });

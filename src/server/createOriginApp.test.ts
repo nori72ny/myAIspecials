@@ -57,7 +57,7 @@ describe("createOriginApp provider isolation", () => {
         code: "ORIGIN_PROVIDER_PATH_DISABLED",
         message: "このAI実行経路はORIGINの安全・無料実行ポリシーへ未移行のため停止しています。",
         retryable: false,
-        requestId: "UNKNOWN",
+        requestId: expect.stringMatching(/^origin-/),
       });
       expect(JSON.stringify(response.body)).not.toContain(privateValue);
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe("createOriginApp provider isolation", () => {
         code: "ORIGIN_API_ROUTE_NOT_FOUND",
         message: "指定されたAPIは利用できません。",
         retryable: false,
-        requestId: "UNKNOWN",
+        requestId: expect.stringMatching(/^origin-/),
       });
     },
   );
@@ -304,7 +304,7 @@ describe("createOriginApp provider isolation", () => {
       code: "INVALID_JSON_BODY",
       message: "JSONリクエストの形式が正しくありません。",
       retryable: false,
-      requestId: "UNKNOWN",
+      requestId: expect.stringMatching(/^origin-/),
     });
     expect(fetchSpy).not.toHaveBeenCalled();
   });

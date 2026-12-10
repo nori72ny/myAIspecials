@@ -113,6 +113,22 @@ export function orinAiNewsRelativeTime(iso: string | undefined, now: number, ja:
 
 const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/**
+ * ダイジェストが「今週のまとめ」と言える鮮度か（外部監査
+ * 2026-12-11 第2弾）。同梱データはデプロイで差し替える静的
+ * データのため、差し替えが滞ると古いまとめが「今週」として
+ * 出続ける。更新日から7日を超えたら鮮度切れとして、画面は
+ * 「固定の解説」のラベルに切り替える。日付が読めない場合も
+ * 鮮度切れ側に倒す（新しいと偽らない）。
+ */
+export function orinAiNewsDigestIsFresh(updatedAt: string, now: number): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(updatedAt);
+  if (!match) return false;
+  const updatedMs = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
+  if (!Number.isFinite(updatedMs)) return false;
+  return now - updatedMs <= 7 * 24 * 60 * 60 * 1000;
+}
+
 /** ダイジェストの更新日表示（「11月25日更新」）。 */
 export function orinAiNewsDigestUpdatedText(updatedAt: string, ja: boolean): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(updatedAt);

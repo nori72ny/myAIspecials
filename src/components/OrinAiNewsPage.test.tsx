@@ -10,11 +10,18 @@ function stubFetch(handler: (url: string) => Response) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   clearOrinAiNewsCache();
 });
 
+/** 同梱ダイジェスト（updatedAt 2026-11-25）が「今週」と言える日時に固定する。 */
+function pinDigestFreshNow() {
+  vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 10, 28, 12, 0, 0).getTime());
+}
+
 describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-25)', () => {
   it('shows the weekly digest and live headlines', async () => {
+    pinDigestFreshNow();
     stubFetch((url) => {
       if (url.includes('/api/orin/ai-news')) {
         return new Response(JSON.stringify({
@@ -62,6 +69,7 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
   });
 
   it('keeps the digest visible when the live headlines cannot be loaded', async () => {
+    pinDigestFreshNow();
     stubFetch((url) => {
       if (url.includes('/api/orin/ai-news')) {
         return new Response(JSON.stringify({ ok: false }), { status: 502, headers: { 'Content-Type': 'application/json' } });
@@ -72,6 +80,50 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     expect(await screen.findByTestId('origin-ai-news-error')).toBeTruthy();
     expect(screen.getByTestId('origin-ai-news-error').textContent).toBe('最新の見出しを取得できませんでした');
     expect(screen.getByTestId('origin-ai-news-page').textContent).toContain('今週のまとめ');
+  });
+
+  it('relabels a stale digest and drops the weekly claim (external audit 2026-12-11)', async () => {
+    // updatedAt 2026-11-25 から15日後。古い同梱データを「今週」
+    // と言わず、固定の解説として出す（項目自体は残す）。
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 10, 12, 0, 0).getTime());
+    stubFetch((url) => {
+      if (url.includes('/api/orin/ai-news')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          fetchedAt: new Date().toISOString(),
+          items: [{ title: 'テスト見出し', url: null, source: 'ITmedia', publishedAt: new Date().toISOString() }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    render(<OrinAiNewsPage language="ja" />);
+    const page = screen.getByTestId('origin-ai-news-page');
+    expect(await within(page).findByText('テスト見出し')).toBeTruthy();
+    expect(page.textContent).toContain('AIのまとめ（固定の解説）');
+    expect(page.textContent).not.toContain('今週のまとめ');
+    expect(page.textContent).not.toContain('週に一度のまとめ');
+    expect(page.textContent).toContain('11月25日更新');
+  });
+
+  it('does not promise linked headlines when every url is null (external audit 2026-12-11)', async () => {
+    pinDigestFreshNow();
+    stubFetch((url) => {
+      if (url.includes('/api/orin/ai-news')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          fetchedAt: new Date().toISOString(),
+          items: [
+            { title: '見出しA', url: null, source: 'ITmedia', publishedAt: new Date().toISOString() },
+            { title: '見出しB', url: null, source: 'Impress Watch', publishedAt: new Date().toISOString() },
+          ],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    render(<OrinAiNewsPage language="ja" />);
+    const page = screen.getByTestId('origin-ai-news-page');
+    expect(await within(page).findByText('見出しA')).toBeTruthy();
+    expect(page.textContent).not.toContain('リンクのある見出しは、出典元でそのまま読めます。');
   });
 
   it('lets the reader retry from the error state and then shows the headlines', async () => {

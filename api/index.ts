@@ -1,5 +1,6 @@
 import "dotenv/config";
 
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Express } from "express";
 
@@ -53,7 +54,7 @@ export function createVercelHandler(loadApp: OriginAppLoader = loadOriginApp) {
           code: "ORIGIN_FUNCTION_INIT_FAILED",
           message: "ORIGIN APIの初期化に失敗しました。",
           retryable: false,
-          requestId: "UNKNOWN",
+          requestId: `origin-${randomUUID()}`,
         }));
       }
     }
