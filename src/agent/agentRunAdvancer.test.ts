@@ -1668,6 +1668,49 @@ describe('advanceAgentRun answer composition for research-final runs (2026-12-09
     expect(record?.quotaLedger['origin-llm']?.calls).toBe(1);
   });
 
+  it('falls back to the extractive answer when composition fails but a source states the value (2026-12-10)', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const populationArtifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        { title: '政府統計の総合窓口', url: 'https://www.e-stat.go.jp/', excerpt: '政府統計の総合窓口です。サイトマップとお問い合わせはこちら。', domain: 'www.e-stat.go.jp', evidenceLevel: 'extracted', sourceAuthority: null, freshness: 'recent' },
+        { title: '総人口1億2304万人 - 日本経済新聞', url: 'https://www.nikkei.com/article/example', excerpt: '25年10月1日時点の総人口は1億2304万9524人で、前年同月に比べ51万人減少した。', domain: 'www.nikkei.com', evidenceLevel: 'extracted', sourceAuthority: null, freshness: 'recent' },
+      ],
+    });
+    const runTool = makeRunTool({ web_search_grounding: populationArtifact });
+    const modelCall = vi.fn(async () => ({ ok: false as const, code: 'PROVIDER_UNAVAILABLE' }));
+    const created = await store.create({
+      runId: RUN_ID,
+      ownerBinding: OWNER,
+      goal: '日本の人口はどのくらいですか',
+      status: 'queued',
+      plan: [{ toolName: 'web_search_grounding', params: { query: '日本の人口' }, dependsOn: [] }],
+      planDigest: createHash('sha256').update(`plan:${RUN_ID}`).digest('hex'),
+      stepsState: [{ id: 'task-1', status: 'queued' as const, attempts: 0 }],
+      expiresAt: Date.now() + DAY_MS,
+    });
+    if (!created) throw new Error('seed failed');
+
+    const outcome = await advanceAgentRun(
+      { runStore: store, consumptionStore, runTool, verifyArtifact: okVerifier, toolContext: { modelCall } },
+      created,
+      'driver-alpha-01',
+    );
+
+    expect(outcome.kind).toBe('completed');
+    if (outcome.kind === 'completed') {
+      const delivered = JSON.parse(outcome.artifact ?? '{}') as { kind?: string; body?: string };
+      expect(delivered.kind).toBe('agent-answer');
+      expect(delivered.body).toContain('1億2304万9524人');
+    }
+    const record = await store.get(RUN_ID, OWNER);
+    const composed = record?.stepsState[0]?.liveDetail?.composedResult;
+    expect(composed?.kind).toBe('answer');
+    // The fallback is deterministic: no origin-llm charge.
+    expect(record?.quotaLedger['origin-llm']).toBeUndefined();
+  });
+
   it('completes as evidence-only when composition fails: no charge, sources artifact marked, no body recorded', async () => {
     const store = new InMemoryAgentRunStore();
     const { store: consumptionStore } = makeConsumptionStore();

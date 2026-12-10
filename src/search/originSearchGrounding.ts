@@ -1264,6 +1264,23 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
      */
     perArticleWikipedia?: boolean;
     /**
+     * The category noun of a superlative name question (DR-P81
+     * shape), or null for every other question. When set, a source
+     * whose own text STATES a superlative about the category (最大
+     * / 最も / 一番 … plus the category noun) outranks one that
+     * merely sits higher in the provider's order: the merged
+     * retrieval pool for 「日本で一番大きい湖」 holds the answer
+     * article （琵琶湖, whose snippet states 日本最大） below the
+     * selection limit, under generic overview articles that state
+     * nothing — measured live 2026-12-10, after the retrieval
+     * depth fix let it into the pool at all. Stating is a
+     * selection key only: a QUALIFIED superlative （火山性の堰止湖
+     * では最大） earns the same key, and telling the qualified
+     * claims from the answer stays the synthesis' and the name
+     * verification's job, exactly as DR-P83 left it.
+     */
+    superlativeCategory?: string | null;
+    /**
      * The planned topics' own release-page URLs (DR-P29, register
      * §39): the deterministic pages the official routing itself
      * fetched because they are where the topic's value is
@@ -1424,6 +1441,13 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
       case "index-page": return 6;
     }
   };
+  const SUPERLATIVE_STATING_PATTERN = /(?:最大|最も|一番|最高|最長|最深|最速|最古|最小|最低|最短)/;
+  const superlativeStatingRank = (source: T): number => {
+    const category = options?.superlativeCategory;
+    if (!category) return 0;
+    const text = `${source.title}\n${source.excerpt}`;
+    return SUPERLATIVE_STATING_PATTERN.test(text) && text.includes(category) ? -1 : 0;
+  };
   const sorted = [...unique].sort((a, b) => {
     const tierDiff = ORIGIN_TIER_WEIGHT[b.authorityTier] - ORIGIN_TIER_WEIGHT[a.authorityTier];
     if (tierDiff !== 0) return tierDiff;
@@ -1431,6 +1455,8 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     if (subRankDiff !== 0) return subRankDiff;
     const roleDiff = sourceRoleRank(a) - sourceRoleRank(b);
     if (roleDiff !== 0) return roleDiff;
+    const statingDiff = superlativeStatingRank(a) - superlativeStatingRank(b);
+    if (statingDiff !== 0) return statingDiff;
     const scoreDiff = (b.providerScore ?? 0) - (a.providerScore ?? 0);
     if (scoreDiff !== 0) return scoreDiff;
     return recencyMs(b) - recencyMs(a);
@@ -3127,7 +3153,8 @@ export async function executeOriginSearchGrounding(
   // per-article diversity the DR-P17 comparison shape already uses,
   // so the downstream synthesis and name verification see the
   // article whose text states the superlative.
-  const perArticleSelection = coverageAssessed || originSuperlativeNameCategory(message) !== null;
+  const superlativeCategory = originSuperlativeNameCategory(message);
+  const perArticleSelection = coverageAssessed || superlativeCategory !== null;
 
   let selection = selectOriginSearchSourcesWithObservation(
     kept,
@@ -3142,6 +3169,7 @@ export async function executeOriginSearchGrounding(
       // expected edition keys the selection's edition sub-rank.
       expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
       perArticleWikipedia: perArticleSelection,
+      superlativeCategory,
       releasePageUrls: releasePageUrlSet,
     },
   );
@@ -3254,6 +3282,7 @@ export async function executeOriginSearchGrounding(
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: perArticleSelection,
+      superlativeCategory,
                   releasePageUrls: releasePageUrlSet,
                 },
               );
@@ -3413,6 +3442,7 @@ export async function executeOriginSearchGrounding(
               officialSubRanking: officialRoutingEnabled,
               expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
               perArticleWikipedia: perArticleSelection,
+      superlativeCategory,
               releasePageUrls: releasePageUrlSet,
             },
           );
@@ -3980,6 +4010,7 @@ export async function executeOriginSearchGrounding(
                   officialSubRanking: officialRoutingEnabled,
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: perArticleSelection,
+      superlativeCategory,
                   releasePageUrls: releasePageUrlSet,
                 },
               );

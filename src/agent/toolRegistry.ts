@@ -163,6 +163,41 @@ export function screenAgentResearchSources<T extends { title: string }>(query: s
   return sources.filter((source) => !FOREIGN_SCOPE_PATTERN.test((source.title ?? '').normalize('NFKC')));
 }
 
+/**
+ * Page-chrome phrases that ride along in extracted excerpts —
+ * government-portal navigation and screen furniture, above all
+ * (external comparison 2026-12-10: the population run's
+ * evidence-only display listed e-Stat screen text among the
+ * excerpts). The cleaner drops a SENTENCE only when it is clearly
+ * furniture: it carries at least one chrome phrase, no numeral
+ * (a sentence bearing a value is evidence, never furniture), and
+ * either a second chrome phrase or a short label-like length.
+ * Content sentences pass untouched, in order.
+ */
+const RESEARCH_EXCERPT_CHROME_PATTERNS: readonly RegExp[] = [
+  /ホーム/, /サイトマップ/, /お問い合わせ/, /文字サイズ/, /背景色/, /ページの先頭へ/,
+  /トップページ/, /メインメニュー/, /グローバルナビ/, /パンくず/, /キーワードを入力/,
+  /ログイン/, /新規登録/, /会員登録/, /利用規約/, /プライバシーポリシー/,
+  /前のページ/, /次のページ/, /一覧へ戻る/, /印刷する/, /このページについて/,
+  /Copyright/i, /All Rights Reserved/i, /アクセスランキング/, /よくある質問/,
+  /言語を選択/, /Language/, /サイト内検索/, /検索する/,
+];
+
+const EXCERPT_NUMERAL_PATTERN = /[0-9０-９]/;
+
+export function cleanAgentResearchExcerpt(excerpt: string): string {
+  const text = (excerpt ?? '').normalize('NFKC');
+  if (!text) return '';
+  const sentences = text.split(/(?<=[。！？])/).map((sentence) => sentence.trim()).filter(Boolean);
+  const kept = sentences.filter((sentence) => {
+    if (EXCERPT_NUMERAL_PATTERN.test(sentence)) return true;
+    const hits = RESEARCH_EXCERPT_CHROME_PATTERNS.filter((pattern) => pattern.test(sentence)).length;
+    if (hits === 0) return true;
+    return !(hits >= 2 || sentence.length <= 30);
+  });
+  return kept.join('').replace(/\s+/g, ' ').trim();
+}
+
 const RESEARCH_SYNTHESIS_INSTRUCTION = [
   'あなたは調査結果を整理する担当です。与えられた出典だけを使い、依頼への回答となる要点整理を作成してください。',
   '規則:(1)結論を先に書く。(2)出典に書かれていない事実を足さない。',
@@ -269,6 +304,64 @@ export async function composeAgentResearchRunResult(
   if (!result.ok) return undefined;
   const body = result.text.trim().slice(0, MAX_TEXT);
   if (!body || containsLikelySecret(body)) return undefined;
+  return { title: agentRunResultTitle(trimmedGoal), body };
+}
+
+const FALLBACK_NUMERAL_SENTENCE_PATTERN =
+  /[0-9０-９]|[一二三四五六七八九十百千万億兆]+(?:円|人|年|月|日|％|%|メートル|キロメートル|センチ|歳|件|社|個|点|位)/;
+
+function goalContentBigrams(goal: string): Set<string> {
+  const text = goal.normalize('NFKC')
+    .replace(/(?:について)?(?:調べて|教えて|知りたい|聞きたい)(?:ください)?[。．？?]*$/u, '')
+    .replace(/(?:は|が|の|を)?(?:どのくらい|どれくらい|いくつ|何ですか|なんですか|ですか|ますか)[。．？?]*$/u, '')
+    .replace(/[\s、。．・「」『』（）()？?！!]/gu, '');
+  const bigrams = new Set<string>();
+  for (let index = 0; index + 1 < text.length; index += 1) bigrams.add(text.slice(index, index + 2));
+  return bigrams;
+}
+
+/**
+ * The deterministic fallback for a failed result composition
+ * (external comparison 2026-12-10): the population run's model
+ * composition failed and the run completed evidence-only, even
+ * though a source sentence carried the answer value outright
+ * (「25年10月1日時点の総人口は1億2304万9524人」). When the model
+ * path yields nothing, the best NUMERAL-BEARING, goal-relevant
+ * sentence of the screened sources is lifted verbatim — quoted,
+ * cited, never reworded — as a minimal answer body. Extractive
+ * by construction: it can only repeat what a source states, and
+ * only when such a sentence exists; otherwise the caller keeps
+ * the evidence-only completion. No model call, no quota charge.
+ */
+export function extractAgentResearchFallbackResult(
+  goal: string,
+  artifactJson: string,
+): AgentResearchRunResultComposition | undefined {
+  const sources = parseResearchSourcesArtifact(artifactJson);
+  if (!sources || sources.length === 0) return undefined;
+  const trimmedGoal = goal.trim();
+  if (!trimmedGoal) return undefined;
+  const bigrams = goalContentBigrams(trimmedGoal);
+  if (bigrams.size === 0) return undefined;
+  let best: { sentence: string; sourceIndex: number; score: number } | undefined;
+  sources.forEach((source, sourceIndex) => {
+    const cleaned = cleanAgentResearchExcerpt(source.excerpt);
+    const sentences = cleaned.split(/(?<=[。！？])/).map((sentence) => sentence.trim()).filter(Boolean);
+    for (const sentence of sentences) {
+      if (sentence.length < 10 || sentence.length > 220) continue;
+      if (!FALLBACK_NUMERAL_SENTENCE_PATTERN.test(sentence)) continue;
+      let score = 0;
+      for (const bigram of bigrams) if (sentence.includes(bigram)) score += 1;
+      if (score < 1) continue;
+      if (!best || score > best.score) best = { sentence, sourceIndex, score };
+    }
+  });
+  if (!best) return undefined;
+  const chosen: { sentence: string; sourceIndex: number } = best;
+  const source = sources[chosen.sourceIndex];
+  if (!source) return undefined;
+  const body = `${chosen.sentence} [${chosen.sourceIndex + 1}]\n\n出典\n- ${source.title} (${source.url})`.slice(0, MAX_TEXT);
+  if (containsLikelySecret(body)) return undefined;
   return { title: agentRunResultTitle(trimmedGoal), body };
 }
 
@@ -905,7 +998,7 @@ const registry: Record<ToolName, ToolDefinition> = {
         sources: screened.slice(0, 8).map(source => ({
           title: source.title,
           url: source.url,
-          excerpt: source.excerpt,
+          excerpt: cleanAgentResearchExcerpt(source.excerpt ?? ''),
           domain: source.domain ?? null,
           evidenceLevel: source.evidenceLevel,
           sourceAuthority: source.sourceAuthority ?? null,
