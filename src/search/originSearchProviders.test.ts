@@ -856,6 +856,45 @@ describe("searchWikipediaSources", () => {
     expect(searchCalls).toHaveLength(3);
   });
 
+  it("reads the superlative phrasings deeper so a low-ranked answer article enters the pool (2026-12-10)", async () => {
+    // Live measurement 2026-12-10: for 「日本で一番大きい湖は
+    // どこですか」 the answer article 琵琶湖 ranks seventh to
+    // eighth on the question's own phrasings — below the old
+    // top-3 depth — so the pool held only generic overview
+    // articles and the run abstained. The searches now read to
+    // depth 8; the screen downstream is unchanged.
+    const generic = (n: number) => ({
+      key: `汎用${n}`,
+      title: `汎用${n}`,
+      excerpt: `汎用${n}は湖に関する一般的な記事である。湖の分類を説明する。`,
+    });
+    const { fetchImpl, calls } = routedFetch([
+      {
+        match: encodeURIComponent("日本で一番大きい湖"),
+        respond: () => ({
+          pages: [
+            generic(1), generic(2), generic(3), generic(4), generic(5), generic(6),
+            { key: "琵琶湖", title: "琵琶湖", excerpt: "琵琶湖は、滋賀県にある日本最大の面積と貯水量を持つ湖である。" },
+            generic(8),
+          ],
+        }),
+      },
+      {
+        match: "/w/rest.php/v1/search/page",
+        respond: () => ({ pages: [generic(1)] }),
+      },
+      {
+        match: "/w/rest.php/v1/page/",
+        respond: () => ({ latest: { timestamp: "2026-10-01T00:00:00Z" } }),
+      },
+    ]);
+    const outcome = await searchWikipediaSourcesObserved("日本で一番大きい湖はどこですか", { fetchImpl });
+    expect(outcome.sources.map((source) => source.title)).toContain("琵琶湖");
+    const searchCalls = calls.filter((call) => call.url.includes("/w/rest.php/v1/search/page"));
+    expect(searchCalls).toHaveLength(3);
+    for (const call of searchCalls) expect(call.url).toContain("limit=8");
+  });
+
   // DR-P17 round 3 (2026-11-30): the REST search excerpt is a
   // ~160-char snippet window — too thin to carry the values a data /
   // comparison question asks for, and the Tavily-only extract stage

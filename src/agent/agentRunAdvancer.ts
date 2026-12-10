@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { agentRunResultTitle, composeAgentResearchRunResult, executeToolWithPermission, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
+import { agentRunResultTitle, composeAgentResearchRunResult, executeToolWithPermission, extractAgentResearchFallbackResult, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
 import { verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
 import { verifyBeforeReportingCompletion } from './completionVerificationGate.js';
 import { saveCheckpoint } from './checkpointManager.js';
@@ -1771,10 +1771,14 @@ export async function advanceAgentRun(
   // screened sources (one model call, charged origin-llm 1, the same
   // discipline as the research-synthesis document step) and record
   // the outcome on the final step's live detail, where every result
-  // consumer reads it. Composition is best-effort by design: quota
-  // denial, a missing quota snapshot, or any composition failure
-  // completes the run as evidence-only — the research stands, and no
-  // consumer ever mistakes excerpts for the answer.
+  // consumer reads it. Composition is best-effort by design: when
+  // the model path yields nothing (quota denial, a missing quota
+  // snapshot, or any composition failure), the deterministic
+  // extractive fallback below gets one chance to lift a
+  // numeral-bearing source sentence verbatim; only when that too
+  // finds nothing does the run complete as evidence-only — the
+  // research stands, and no consumer ever mistakes excerpts for
+  // the answer.
   const finalStepIndex = plan.length - 1;
   if (finalStepIndex >= 0 && plan[finalStepIndex]?.toolName === 'web_search_grounding' && finalArtifact !== undefined) {
     const title = agentRunResultTitle(record.goal);
@@ -1792,6 +1796,16 @@ export async function advanceAgentRun(
         composed = await composeAgentResearchRunResult(record.goal, finalArtifact, deps.toolContext).catch(() => undefined);
         if (composed) charged = true;
       }
+    }
+    if (!composed) {
+      // Deterministic fallback (external comparison 2026-12-10):
+      // when the model composition yields nothing — failure or
+      // quota denial alike — a numeral-bearing, goal-relevant
+      // source sentence is lifted verbatim as a minimal answer
+      // instead of completing evidence-only over sources that
+      // already state the answer. Extractive only; when no such
+      // sentence exists the evidence-only completion stands.
+      composed = extractAgentResearchFallbackResult(record.goal, finalArtifact);
     }
     if (charged) {
       currentLedger = addAgentRunQuotaCharge(currentLedger, compositionCharge);
