@@ -93,8 +93,9 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // 18:17 の実機判定で顔が読める大きさへ拡大し、2026-11-28
     // の実機判定でさらに拡大）。作業中は
     // 64pxに自動で縮む（2026-11-20 10:10）。スクロール中の
-    // 縮小は P4（2026-11-23）で廃止済み（K-01 では行が本文と
-    // 一緒に流れるため、縮める理由自体がない）。
+    // 縮小は P4（2026-11-23）で一度廃止したが、オーナー指示
+    // （2026-12-10）でドック状態（40pxの細い帯として上部に
+    // 付いてくる形）として復活した。ここは静止時の確認。
     expect(presenceCatStyle.width).toBe('96px');
     expect(presenceCatStyle.height).toBe('96px');
     expect(presenceCatStyle.borderRadius).toBe('999px');
@@ -132,9 +133,11 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     expect(discTexture.drop).toBe('none');
     expect(discTexture.inset).toBe('none');
     expect(discTexture.ground).toBe('radial-gradient(rgba(24, 35, 59, 0.2), rgba(24, 35, 59, 0) 68%)');
-    // 全体表示の幾何（K-01 契約、2026-11-24）：プレゼンスは
-    // 会話スクローラの最初の通常フローの行である（position
-    // は static、配置は持たない）。円盤の上端はヘッダーの
+    // 全体表示の幾何（K-01 契約、2026-11-24。改訂：オーナー
+    // 指示 2026-12-10）：プレゼンスは会話スクローラの最初の
+    // 通常フローの行であり、スクローラ上部に sticky で留まる
+    // （静止時は従来どおりの行そのもの。スクロールが進むと
+    // 細い帯に縮んで付いてくる）。円盤の上端はヘッダーの
     // 下端より下にあり、円盤がヘッダーに隠れる量は 0（猫の
     // 頭が切れない、2026-11-20 15:36 の実機判定は維持）。
     // ヘッダー下端から円盤上端までの距離は、スクローラの
@@ -149,7 +152,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // 8px）、scroll-padding-top は 16px（アンカー位置の
     // 小さな逃がしのみ。旧浮遊形の 88px/84px クリアランスは
     // 廃止済み）。
-    await expect(presence).toHaveCSS('position', 'static');
+    await expect(presence).toHaveCSS('position', 'sticky');
     const headerBox = await page.locator('.origin-header').boundingBox();
     const discBox = await presenceCatImage.boundingBox();
     const scroller = page.locator('.origin-chat-scroll');
@@ -280,10 +283,10 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     await expect(page.locator('.origin-chat-assistant').last()).toContainText('処理が完了しました。');
   });
 
-  test('Orin scrolls away with the content and never covers the conversation text (K-01 revision 2026-11-24)', async ({ page }) => {
+  test('Orin follows along as a slim docked bar while scrolling and never covers the conversation text (owner instruction 2026-12-10)', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const longBody = Array.from({ length: 24 }, (_, i) => `第${i + 1}段落です。スクロールしてもオリンが文字の上に残らないことを確認するための長い回答です。`).join('\n\n');
+    const longBody = Array.from({ length: 24 }, (_, i) => `第${i + 1}段落です。下へスクロールしてもオリンが付いてきて、文字を覆わないことを確認するための長い回答です。`).join('\n\n');
     await page.route('**/api/chat', async (route) => route.fulfill({
       status: 200,
       contentType: 'text/plain; charset=utf-8',
@@ -298,52 +301,67 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
 
     const presence = page.getByTestId('origin-orin-presence');
     const disc = presence.locator('.origin-orin-presence__disc');
+    const catImage = presence.locator('img[data-testid="origin-cat-state"]');
     const scroller = page.locator('.origin-chat-scroll');
     const firstArticle = page.locator('.origin-conversation-log article').first();
-    // 旧契約（浮遊＋スクロール中フェード 0.35、2026-11-20
-    // 15:36）は K-01 で廃止した：プレゼンスはスクローラ内の
-    // 通常フローの行であり、本文の下を何かが通る構造自体が
-    // ないため、薄くする必要がない。不透明度は常時 1。
+    // 配置の来歴：浮遊＋スクロール中フェード 0.35（2026-11-20
+    // 15:36）は K-01 で廃止し、行が本文と一緒に流れ去る形に
+    // した。その後オーナー指示（2026-12-10「下にスクロール
+    // したら一緒に動いてください」）で、行はスクローラ上部に
+    // sticky で留まり、スクロールが進むと細い不透明な帯
+    // （ドック状態）に縮んで付いてくる形に改めた。不透明度は
+    // どの状態でも常時 1（薄くして読ませる方式ではない）。
     await expect.poll(async () => disc.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
-    // どのスクロール位置でも、行は会話ログの前に積まれた
-    // ままで本文と重ならない（プレゼンスの下端 ≤ 最初の
-    // メッセージの上端）。矩形はスクロールと一緒に平行移動
-    // するため、この積み重なりは位置によらず保たれる。
-    const expectNoOverlap = async () => {
+    await expect(presence).toHaveCSS('position', 'sticky');
+    // 静止時（先頭）は従来どおり：行は会話ログの前に積まれ、
+    // 本文と重ならない（プレゼンスの下端 ≤ 最初のメッセージ
+    // の上端）。
+    const expectNoOverlapAtRest = async () => {
       const presenceBox = await presence.boundingBox();
       const articleBox = await firstArticle.boundingBox();
       expect(presenceBox).not.toBeNull();
       expect(articleBox).not.toBeNull();
       expect(presenceBox!.y + presenceBox!.height).toBeLessThanOrEqual(articleBox!.y + 1);
     };
-    // 最下部までスクロールすると、行はスクローラの可視領域
-    // から完全に流れ去っている（本文の上に残らない）。
+    // 最下部までスクロールすると、オリンは消えずにドック状態
+    // の細い帯としてスクローラ上部に付いている。帯は不透明
+    // （背景はキャンバス色）で、本文は帯の下を流れる。帯の
+    // 高さは読み領域を圧迫しない範囲（56px以下）に収まる。
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect(presence).toHaveAttribute('data-docked', 'true');
+    await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
+    await expect.poll(async () => catImage.evaluate((el) => getComputedStyle(el).width)).toBe('40px');
     const scrollerBox = await scroller.boundingBox();
     const presenceAtBottom = await presence.boundingBox();
     expect(scrollerBox).not.toBeNull();
     expect(presenceAtBottom).not.toBeNull();
-    expect(presenceAtBottom!.y + presenceAtBottom!.height).toBeLessThanOrEqual(scrollerBox!.y + 1);
-    await expectNoOverlap();
-    // 先頭へ戻すと行が会話の入口に現れる。タップの的は
-    // 44px以上（待機行は絵96px＋パディング6px×2＝108px）。
+    // 帯はスクローラ上端（padding-top 8px の位置）に留まる。
+    expect(Math.abs(presenceAtBottom!.y - (scrollerBox!.y + 8))).toBeLessThanOrEqual(2);
+    expect(presenceAtBottom!.height).toBeLessThanOrEqual(56);
+    const barBackground = await presence.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(barBackground).not.toBe('rgba(0, 0, 0, 0)');
+    expect(barBackground).not.toBe('transparent');
+    // 先頭へ戻すとドックが解け、行が会話の入口に通常の大きさ
+    // で現れる。タップの的は44px以上（待機行は絵96px＋
+    // パディング6px×2＝108px）。
     await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await expect(presence).not.toHaveAttribute('data-docked', 'true');
     await expect(disc).toBeVisible();
+    await expect.poll(async () => catImage.evaluate((el) => getComputedStyle(el).width)).toBe('96px');
     const tapBox = await presence.locator('button').boundingBox();
     expect(tapBox).not.toBeNull();
     expect(tapBox!.width).toBeGreaterThanOrEqual(44);
     expect(tapBox!.height).toBeGreaterThanOrEqual(44);
     console.log(`[orin-geometry] top tap=${tapBox!.width}x${tapBox!.height}`);
-    // 途中までスクロールすると、行はスクロール量と同じだけ
-    // 上へ流れる（固定表示ではないことの確認）。
-    const beforeScroll = await presence.boundingBox();
+    await expectNoOverlapAtRest();
+    // 途中（120px）までスクロールしても、帯として上部に付い
+    // てくる（消え去らないことの確認）。
     await scroller.evaluate((el) => { el.scrollTop = 120; });
-    const afterScroll = await presence.boundingBox();
-    expect(beforeScroll).not.toBeNull();
-    expect(afterScroll).not.toBeNull();
-    expect(beforeScroll!.y - afterScroll!.y).toBeGreaterThanOrEqual(120 - 1);
-    expect(beforeScroll!.y - afterScroll!.y).toBeLessThanOrEqual(120 + 1);
-    await expectNoOverlap();
+    await expect(presence).toHaveAttribute('data-docked', 'true');
+    const presenceMidScroll = await presence.boundingBox();
+    expect(presenceMidScroll).not.toBeNull();
+    expect(Math.abs(presenceMidScroll!.y - (scrollerBox!.y + 8))).toBeLessThanOrEqual(2);
+    expect(presenceMidScroll!.height).toBeLessThanOrEqual(56);
   });
 
   // K-16（2026-11-24）：長い回答の完了直後、追加スクロール

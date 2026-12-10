@@ -344,6 +344,15 @@ export interface OrinFloatingPresenceProps {
   onOpenWorkSheet: () => void;
   /** プレゼンス自体を隠す（カード表示中は使わない。汎用の非表示指定）。 */
   hidden?: boolean;
+  /**
+   * 会話を下へスクロールしてオリンが画面外へ出たあとも、オリンが
+   * 小さくなって上部に付いてくる形（ドック状態）。App 側がスク
+   * ローラの位置から判定して渡す（オーナー指示 2026-12-10：
+   * 「下にスクロールしたら一緒に動いてください」）。見た目の
+   * 切り替えは CSS（.origin-orin-presence.is-docked）側が担い、
+   * ここではクラスと data 属性を付けるだけにする。
+   */
+  docked?: boolean;
   /** タップ時の一回性の「喜ぶ」動きの合図（App 側で数える）。 */
   joySignal?: number;
   /**
@@ -356,7 +365,7 @@ export interface OrinFloatingPresenceProps {
   speaking?: boolean;
 }
 
-export default function OrinFloatingPresence({ text, active = false, state, language, onOpenWorkSheet, hidden = false, joySignal = 0, speaking = false }: OrinFloatingPresenceProps) {
+export default function OrinFloatingPresence({ text, active = false, state, language, onOpenWorkSheet, hidden = false, joySignal = 0, speaking = false, docked = false }: OrinFloatingPresenceProps) {
   const reduced = usePrefersReducedMotion();
   const [pillText, setPillText] = useState<string | null>(null);
   const [pillRevealed, setPillRevealed] = useState(false);
@@ -420,7 +429,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
     ? pillText.replace(/[…。.]+$/u, '')
     : pillText;
   return (
-    <div className="origin-orin-presence" data-testid="origin-orin-presence">
+    <div className={`origin-orin-presence${docked ? ' is-docked' : ''}`} data-testid="origin-orin-presence" data-docked={docked ? 'true' : undefined}>
       <button
         type="button"
         className={`origin-orin-presence__tap${pillText === null ? ' is-idle' : ''}${compact ? ' is-compact' : ''}`}

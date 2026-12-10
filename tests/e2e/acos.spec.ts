@@ -135,9 +135,13 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     // ピルは作業中だけ）。浮遊配置（メイン列内 absolute）は
     // 2026-11-20 10:10 の refine で採用されたが、スクロール
     // した本文が円盤の下を通り、止まると文字が隠れる問題が
-    // 本番で再確認されたため廃止した。行としてスクローラの
-    // 中にいる限り、オリンは本文と一緒に流れ、どのスクロール
-    // 位置でも本文に重ならない。円盤の全体がヘッダー下端より
+    // 本番で再確認されたため廃止した。
+    // 改訂（オーナー指示、2026-12-10「下にスクロールしたら
+    // 一緒に動いてください」）：行はスクローラ上部に sticky で
+    // 留まり、スクロールが進むと細い不透明な帯（ドック状態）
+    // に縮んで上部に付き続ける。sticky は通常フロー内の配置
+    // であり、静止時は従来どおりの行そのもので、本文を覆う
+    // オーバーレイではない。円盤の全体がヘッダー下端より
     // 下に見える形（2026-11-20 15:36 実機判定）も、行が
     // ヘッダーの下のスクローラ内にあるためそのまま保たれる。
     // ヘッダーにオリンは置かない。
@@ -149,7 +153,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
     await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0);
-    await expect(presence).toHaveCSS('position', 'static');
+    await expect(presence).toHaveCSS('position', 'sticky');
     // スクローラの最初の要素子であること（行の位置の固定）。
     const presenceIsFirstRow = await presence.evaluate((element) => {
       const scroller = element.closest('.origin-chat-scroll');

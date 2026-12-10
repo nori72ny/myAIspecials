@@ -300,6 +300,15 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(ultraOptics).not.toContain('.origin-dag');
   });
 
+  it('keeps Orin following along at the top of the chat while scrolling (owner instruction 2026-12-10)', () => {
+    // オーナー指示：下にスクロールしたらオリンも一緒に動く。
+    // プレゼンス行はスクローラ上部に sticky で留まり、ドック時は
+    // 細い帯に縮む（本文を覆うオーバーレイにはしない）。
+    const presenceRule = topUi.match(/\.origin-orin-presence \{[^}]*\}/)?.[0] ?? '';
+    expect(presenceRule).toContain('position: sticky;');
+    expect(topUi).toContain('.origin-orin-presence.is-docked');
+  });
+
   it('keeps secondary text at the 13px floor in the add menu and the Orin name tag (K-18)', () => {
     const descriptionRule = topUi.match(/\.origin-add-menu__description \{[^}]*\}/)?.[0] ?? '';
     expect(descriptionRule).toContain('font-size: 13px;');
