@@ -220,6 +220,18 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(screen.getByTestId('origin-orin-presence')).toBeTruthy();
   });
 
+  it('marks the presence as docked when the docked prop is set (owner instruction 2026-12-10: Orin follows along when the reader scrolls down)', () => {
+    const { props, rerender } = renderPresence();
+    const root = screen.getByTestId('origin-orin-presence');
+    expect(root.classList.contains('is-docked')).toBe(false);
+    expect(root.getAttribute('data-docked')).toBeNull();
+    rerender(<OrinFloatingPresence {...props} docked />);
+    expect(root.classList.contains('is-docked')).toBe(true);
+    expect(root.getAttribute('data-docked')).toBe('true');
+    // ドックしても名前タグは常に出る。
+    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+  });
+
   it('plays the one-shot joy motion on the art when the tap joy signal fires', () => {
     const { props, rerender } = renderPresence();
     // 合図が無ければ喜ぶ動きは付かない。
@@ -395,20 +407,26 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // 配置（K-01 改訂、2026-11-24。是正リスト K-01 の選択肢 C）：
     // プレゼンスは浮遊（absolute）でもメイン列の行（P4 形）でも
     // なく、会話スクローラの中の通常フローの行（スクロール内容
-    // の先頭）。本文と一緒に流れ去るため、どのスクロール位置
-    // でも本文が円盤の下に潜ることは物理的に起きない。列の
-    // flex 子ではなくなったため flex: none は持たない。行全体に
-    // 広がる容器はタップを通し、タップ対象だけがタップを受け
-    // る（従来どおり）。
+    // の先頭）。列の flex 子ではなくなったため flex: none は
+    // 持たない。行全体に広がる容器はタップを通し、タップ対象
+    // だけがタップを受ける（従来どおり）。
+    // 改訂（オーナー指示、2026-12-10「下にスクロールしたら
+    // 一緒に動いてください」）：行はスクローラ上部に sticky で
+    // 留まる形に変わった。sticky は通常フロー内の配置であり、
+    // 静止時は従来どおり 108px の行そのもので、本文を覆う
+    // オーバーレイではない。スクロールが進むと App が
+    // .is-docked を付け、行は不透明な細い帯に縮んで上部に
+    // 付き続ける。absolute / fixed の浮遊配置は引き続き禁止。
     const floatRule = css.match(/\.origin-orin-presence \{[^}]*\}/)?.[0] ?? '';
     expect(floatRule).not.toContain('flex: none;');
     expect(floatRule).toContain('display: flex;');
     expect(floatRule).toContain('justify-content: center;');
     expect(floatRule).toContain('pointer-events: none;');
+    expect(floatRule).toContain('position: sticky;');
     expect(floatRule).not.toContain('position: absolute');
     expect(floatRule).not.toContain('top: 60px;');
-    expect(floatRule).not.toContain('z-index: 30;');
     expect(floatRule).not.toContain('position: fixed');
+    expect(css).toContain('.origin-orin-presence.is-docked {');
     // 枠なし（2026-11-20 12:06 オーナー指示）：タップ対象は窓
     // パネルだったものをやめ、border・背景・影・パネル角丸を
     // 全て撤去した。残るのはレイアウトとタップ受けだけ。
