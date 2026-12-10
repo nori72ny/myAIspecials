@@ -53,3 +53,42 @@ describe('normalizeAnswerMath (3-A)', () => {
     expect(normalizeAnswerMath(text)).toBe(text);
   });
 });
+
+// External audit 2026-12-11: the parenthesis check did not
+// include "/", so a fraction whose part itself contains a
+// slash lost its grouping and changed meaning
+// (\frac{1}{a/b} → 1/a/b). The conversion must preserve
+// meaning for nested fractions, roots, exponents and
+// subscripts — parenthesize rather than flatten.
+describe('normalizeAnswerMath meaning preservation (external audit 2026-12-11)', () => {
+  it('parenthesizes a denominator that contains a slash', () => {
+    expect(normalizeAnswerMath('$\\frac{1}{a/b}$')).toBe('1/(a/b)');
+    expect(normalizeAnswerMath('$\\frac{a/b}{c/d}$')).toBe('(a/b)/(c/d)');
+  });
+
+  it('parenthesizes nested fractions', () => {
+    expect(normalizeAnswerMath('$\\frac{1}{\\frac{2}{3}}$')).toBe('1/(2/3)');
+    expect(normalizeAnswerMath('$\\frac{\\frac{1}{2}}{3}$')).toBe('(1/2)/3');
+  });
+
+  it('parenthesizes a root whose radicand contains a slash or fraction', () => {
+    expect(normalizeAnswerMath('$\\sqrt{a/b}$')).toBe('√(a/b)');
+    expect(normalizeAnswerMath('$\\sqrt{\\frac{1}{2}}$')).toBe('√(1/2)');
+  });
+
+  it('parenthesizes a fraction raised to a power', () => {
+    expect(normalizeAnswerMath('$\\frac{2}{3}^2$')).toBe('(2/3)²');
+    expect(normalizeAnswerMath('$\\sqrt{2}^2$')).toBe('(√2)²');
+  });
+
+  it('parenthesizes a fraction used as an exponent or subscript', () => {
+    expect(normalizeAnswerMath('$x^\\frac{1}{2}$')).toBe('x^(1/2)');
+    expect(normalizeAnswerMath('$x^{\\frac{1}{2}}$')).toBe('x^(1/2)');
+    expect(normalizeAnswerMath('$a_{\\frac{1}{2}}$')).toBe('a_(1/2)');
+  });
+
+  it('still leaves simple fractions unparenthesized', () => {
+    expect(normalizeAnswerMath('$\\frac{3}{4}$')).toBe('3/4');
+    expect(normalizeAnswerMath('$\\sqrt{9}$')).toBe('√9');
+  });
+});

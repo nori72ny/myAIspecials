@@ -41,6 +41,23 @@ describe('OriginAnswerMarkdown', () => {
     expect(repairAnswerTables(ragged)).toBe('| 会社 | 料金 | 特徴 |\n| --- | --- | --- | --- |\n| A社 | 100円 |\n| B社 | 200円 | 割引あり | 備考 |');
   });
 
+  it('does not turn pipe-delimited logs or prose into tables (external audit 2026-12-11)', () => {
+    // 外側パイプの無いパイプ区切り行（ログ・シェルパイプライン・
+    // 散文の選択肢）は表の意図とは限らない。区切り行を補うと
+    // 1行目が見出し行に化けて意味が変わるため、補修は外側
+    // パイプで囲まれた行のブロックだけに限る。
+    const log = '2026-12-11 | INFO | started\n2026-12-11 | WARN | retrying';
+    expect(repairAnswerTables(log)).toBe(log);
+    const shell = 'cat file.txt | grep error\nls -la | wc -l';
+    expect(repairAnswerTables(shell)).toBe(shell);
+    const prose = '選択肢は A | B のどちらかです。\n理由は C | D の順で説明します。';
+    expect(repairAnswerTables(prose)).toBe(prose);
+    const singleCell = '| 引用のような行 |\n| 次の行 |';
+    expect(repairAnswerTables(singleCell)).toBe(singleCell);
+    const unclosed = '| 会社 | 料金\n| A社 | 100円';
+    expect(repairAnswerTables(unclosed)).toBe(unclosed);
+  });
+
   it('does not execute raw HTML or automatically load external images', () => {
     const { container } = render(
       <OriginAnswerMarkdown language="ja" content={'<script>window.pwned=true</script>\n\n![機密図](https://example.com/private.png)'} />,

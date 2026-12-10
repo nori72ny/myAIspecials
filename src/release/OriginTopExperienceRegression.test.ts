@@ -491,6 +491,15 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(indexHtml).toContain('origin-boot-splash__spinner');
     expect(indexHtml).toContain('読み込んでいます');
     expect(indexHtml).not.toContain('origin-boot-splash__loading');
+    // Boot-failure exits (external audit 2026-12-11): a noscript
+    // notice and a CSS-only stalled-boot guidance with a reload
+    // link, so a failed bundle load never leaves a forever
+    // spinner. Recovery is reload only.
+    expect(indexHtml).toContain('<noscript>');
+    expect(indexHtml).toContain('JavaScript が必要です');
+    expect(indexHtml).toContain('origin-boot-splash__stalled');
+    expect(indexHtml).toContain('読み込みに時間がかかっています');
+    expect(indexHtml).toContain('origin-boot-splash__reload');
     const splash = readFileSync(resolve(root, 'components/SplashScreen.tsx'), 'utf8');
     expect(splash).toContain('origin-ultra-splash__spinner');
     expect(splash).toContain('読み込んでいます');
