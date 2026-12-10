@@ -113,3 +113,70 @@ describe('planAgentToolsV3 multi-step planning', () => {
     expect(stepsOf('リポジトリの構成を整理して')).toEqual(['repository_explorer']);
   });
 });
+
+describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-10)', () => {
+  const stepsOf = (goal: string) => {
+    const plan = planAgentToolsV3(goal);
+    return plan.ok ? plan.steps.map(step => step.toolName) : plan;
+  };
+
+  it.each([
+    '日本で一番大きい湖はどこですか',
+    '日本で一番大きい湖はどこですか？',
+    '日本で一番大きい湖はどこですか。',
+    '日本で一番大きい湖はどこですか。調べてください',
+    '日本の人口はどのくらいですか',
+    '日本の人口はどのくらいですか？',
+    '日本の人口はどのくらいですか。',
+    '日本の人口はどのくらいですか。調べてください',
+    '日本の人口について教えてください',
+    '日本の首都は何ですか',
+    '富士山の高さはいくつですか',
+    'What is the capital of Japan?',
+  ])('plans a plain question as research: %s', (goal) => {
+    expect(stepsOf(goal)).toEqual(['web_search_grounding']);
+  });
+
+  it('marks the bare question with the fact-question reason code', () => {
+    const plan = planAgentToolsV3('日本で一番大きい湖はどこですか');
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.steps).toEqual([{ toolName: 'web_search_grounding', reasonCode: 'fact-question' }]);
+    }
+    const asked = planAgentToolsV3('日本の首都を調べてください');
+    expect(asked.ok).toBe(true);
+    if (asked.ok) {
+      expect(asked.steps).toEqual([{ toolName: 'web_search_grounding', reasonCode: 'current-research' }]);
+    }
+  });
+
+  it('keeps the explicit research verb as the strong signal (no regression)', () => {
+    expect(stepsOf('最新のAI規制を調べて出典付きでまとめて')).toEqual(['web_search_grounding', 'document_generator']);
+  });
+
+  it('does not displace another tool when a question names one', () => {
+    // code-analysis (2) and document-request (3) both outrank the
+    // score-1 fact-question fallback.
+    expect(stepsOf('このコードは何ですか')).toEqual(['code_interpreter']);
+    expect(stepsOf('企画書について教えてください')).toEqual(['document_generator']);
+  });
+
+  it('still fails closed for a goal with no signal at all', () => {
+    expect(planAgentToolsV3('いい感じに進めて')).toEqual({
+      ok: false,
+      code: 'AGENT_TOOL_SELECTION_AMBIGUOUS',
+      candidates: [
+        'attachment_reader',
+        'repository_explorer',
+        'file_reader',
+        'web_search_grounding',
+        'code_interpreter',
+        'attachment_analyzer',
+        'document_generator',
+        'image_prompt_compiler',
+        'file_writer',
+        'verification_runner',
+      ],
+    });
+  });
+});

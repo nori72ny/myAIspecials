@@ -22,6 +22,25 @@ function scoreGoal(goal: string): ScoredTool[] {
     'current-research',
     /\b(search|research|look\s*up|latest|current|news|fact[- ]?check|web)\b|調べ|検索|最新|ニュース|出典|ファクトチェック|ウェブ/,
   );
+  // Fact-question fallback (external comparison, 2026-12-10): a
+  // bare question (「日本で一番大きい湖はどこですか」) or an
+  // information request (「日本の人口について教えてください」)
+  // is a research intent even without the explicit 調べ verb —
+  // the planner used to score it zero and refuse the plan as
+  // ambiguous, so the agent screen could not be asked a plain
+  // question at all (production b1b93a96, reproduced on the
+  // pre-PR#1733 base). Scored 1 — a last resort that only fires
+  // when no other tool scores at all: any existing signal (code
+  // 2, document 3, research 4, file 5) outranks it in the
+  // fallback, and it is never strong, so it can neither join nor
+  // displace another tool's plan. A goal with no signal at all
+  // still fails closed as ambiguous.
+  add(
+    'web_search_grounding',
+    1,
+    'fact-question',
+    /(?:ですか|ますか|でしょうか|でしょう|かな|[？?])(?:[。．\s]*)$|教えて|おしえて|知りたい|\b(?:what|where|when|who|whom|which|how|tell\s+me)\b/i,
+  );
   add(
     'repository_explorer',
     4,
