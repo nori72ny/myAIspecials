@@ -73,9 +73,14 @@ const SUBSCRIPT_CHARS: Record<string, string> = {
   '+': '₊', '-': '₋', '(': '₍', ')': '₎',
 };
 
-/** 括弧で囲むべき複雑さ（空白や演算子を含む）かどうか。 */
+/**
+ * 括弧で囲むべき複雑さ（空白や演算子を含む）かどうか。
+ * `/` を含める（外部監査 2026-12-11）：分母・分子や根号の中身が
+ * 自分自身スラッシュを含む場合、括弧なしでは結合が変わり意味が
+ * 壊れる（`\frac{1}{a/b}` → `1/a/b` は (1/a)/b と読める）。
+ */
 function needsParens(part: string): boolean {
-  return /[\s+\-×·÷=<>]/.test(part.trim());
+  return /[\s+\-×·÷=<>\/]/.test(part.trim());
 }
 
 function formatFraction(numerator: string, denominator: string): string {
@@ -84,6 +89,23 @@ function formatFraction(numerator: string, denominator: string): string {
   const left = needsParens(top) ? `(${top})` : top;
   const right = needsParens(bottom) ? `(${bottom})` : bottom;
   return `${left}/${right}`;
+}
+
+/**
+ * 分数・根号の描画結果を、隣接する文脈から守るための括弧。
+ * - 直前が `^` / `_`：指数・添字の対象（`x^\frac{1}{2}` を
+ *   `x^1/2` にすると上付き変換で `x¹/2` になり意味が壊れる）。
+ * - 直後が `^` / `_`：分数全体への指数（`\frac{2}{3}^2` を
+ *   `2/3²` にすると分母だけの二乗に読める）。
+ * - 直前・直後が数字：数字と衝突して別の数に読める
+ *   （`2\frac{1}{2}` → `21/2`）。
+ */
+function wrapForContext(rendered: string, offset: number, whole: string, matchLength: number): string {
+  const before = offset > 0 ? whole[offset - 1] : '';
+  const after = whole[offset + matchLength] ?? '';
+  return /[\^_0-9]/.test(before) || /[\^_0-9]/.test(after)
+    ? `(${rendered})`
+    : rendered;
 }
 
 function mapScript(content: string, table: Record<string, string>): string | null {
@@ -107,12 +129,13 @@ function convertLatexFragment(input: string): string {
   let text = input;
   for (let round = 0; round < 4; round += 1) {
     const next = text
-      .replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, (_m, a: string, b: string) => formatFraction(a, b))
-      .replace(/\\dfrac\{([^{}]*)\}\{([^{}]*)\}/g, (_m, a: string, b: string) => formatFraction(a, b))
-      .replace(/\\tfrac\{([^{}]*)\}\{([^{}]*)\}/g, (_m, a: string, b: string) => formatFraction(a, b))
-      .replace(/\\sqrt\{([^{}]*)\}/g, (_m, a: string) => {
+      .replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, (m, a: string, b: string, offset: number, whole: string) => wrapForContext(formatFraction(a, b), offset, whole, m.length))
+      .replace(/\\dfrac\{([^{}]*)\}\{([^{}]*)\}/g, (m, a: string, b: string, offset: number, whole: string) => wrapForContext(formatFraction(a, b), offset, whole, m.length))
+      .replace(/\\tfrac\{([^{}]*)\}\{([^{}]*)\}/g, (m, a: string, b: string, offset: number, whole: string) => wrapForContext(formatFraction(a, b), offset, whole, m.length))
+      .replace(/\\sqrt\{([^{}]*)\}/g, (m, a: string, offset: number, whole: string) => {
         const inner = convertLatexFragment(a).trim();
-        return needsParens(inner) ? `√(${inner})` : `√${inner}`;
+        const rendered = needsParens(inner) ? `√(${inner})` : `√${inner}`;
+        return wrapForContext(rendered, offset, whole, m.length);
       })
       .replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, '$1')
       .replace(/\\left\s*/g, '')
@@ -173,7 +196,7 @@ function convertMathSpans(segment: string): string {
 function convertBareCommands(segment: string): string {
   let text = segment;
   for (let round = 0; round < 4; round += 1) {
-    const next = text.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, (_m, a: string, b: string) => formatFraction(a, b));
+    const next = text.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, (m, a: string, b: string, offset: number, whole: string) => wrapForContext(formatFraction(a, b), offset, whole, m.length));
     if (next === text) break;
     text = next;
   }

@@ -101,6 +101,59 @@
       @keyframes origin-boot-spin {
         to { transform: rotate(360deg); }
       }
+      /* Stalled-boot exit (external audit 2026-12-11): if the JS
+         bundle fails to load or execute, this splash would spin
+         forever with no way out. CSP is script-src 'self', so the
+         watchdog is CSS-only: guidance and a reload link fade in
+         after a delay long enough that a slow-but-working boot
+         never sees them (React replaces #root wholesale on mount).
+         Recovery is reload only — never stored-data deletion. */
+      .origin-boot-splash__stalled {
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+        max-width: 320px;
+        padding: 0 24px;
+        text-align: center;
+        opacity: 0;
+        visibility: hidden;
+        animation: origin-boot-stalled-in 600ms ease 12s forwards;
+      }
+      @keyframes origin-boot-stalled-in {
+        to { opacity: 1; visibility: visible; }
+      }
+      .origin-boot-splash__stalled-text {
+        font-family: "M PLUS Rounded 1c", "Noto Sans JP", system-ui, sans-serif;
+        font-size: 14px;
+        line-height: 1.7;
+        color: #4f6c9b;
+      }
+      .origin-boot-splash__reload {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        padding: 0 22px;
+        border-radius: 999px;
+        background: #182d5f;
+        color: #ffffff;
+        font-family: "M PLUS Rounded 1c", "Noto Sans JP", system-ui, sans-serif;
+        font-size: 14px;
+        font-weight: 700;
+        text-decoration: none;
+      }
+      .origin-boot-noscript {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        display: grid;
+        place-items: center;
+        background: #ffffff;
+      }
+      .origin-boot-noscript .origin-boot-splash__inner {
+        max-width: 320px;
+        padding: 0 24px;
+        text-align: center;
+      }
       /* No narrow-screen shrink: the boot lockup is already at header
          size, so one size serves every width (2026-11-29). */
       @media (prefers-reduced-motion: reduce) {
@@ -109,6 +162,11 @@
         }
         .origin-boot-splash__spinner {
           animation-duration: 2.4s;
+        }
+        /* The stalled guidance is information, not decoration:
+           keep the delay, drop the fade. */
+        .origin-boot-splash__stalled {
+          animation: origin-boot-stalled-in 1ms linear 12s forwards;
         }
       }
     </style>
@@ -125,9 +183,21 @@
             <span class="origin-boot-splash__spinner"></span>
             <span class="origin-boot-splash__status-text">読み込んでいます</span>
           </span>
+          <span class="origin-boot-splash__stalled">
+            <span class="origin-boot-splash__stalled-text">読み込みに時間がかかっています。通信環境を確認して、再読み込みしてください。</span>
+            <a class="origin-boot-splash__reload" href="">再読み込み</a>
+          </span>
         </div>
       </div>
     </div>
+    <noscript>
+      <div class="origin-boot-noscript" role="alert">
+        <div class="origin-boot-splash__inner">
+          <span class="origin-boot-splash__stalled-text">ORIGIN Personal を使うには JavaScript が必要です。ブラウザの設定で JavaScript を有効にしてから、再読み込みしてください。</span>
+          <a class="origin-boot-splash__reload" href="">再読み込み</a>
+        </div>
+      </div>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -297,12 +297,18 @@ function splitCellBreaks(node: ReactNode): ReactNode {
 /**
  * 区切り行のない表の補修（週次品質検査 第3回 欠陥#6）。
  * モデル出力や再構成文が区切り行（| --- | --- |）を落とすと、
- * remark-gfm は表と認めずパイプ段落として描く。パイプ行が2行
- * 以上続くブロックは表のつもりとみなし、見出し行の直後に列数
- * 分の区切り行を補って表として描く。フェンスコード内は触らず、
- * 1行だけのパイプは散文のままにする。既に区切り行がある表は
- * そのまま。狭い幅の横スクロールは MarkdownTableV12＋CSS の
- * 既存の仕組みが担う。
+ * remark-gfm は表と認めずパイプ段落として描く。表のつもりの
+ * ブロックには見出し行の直後に列数分の区切り行を補って表と
+ * して描く。フェンスコード内は触らず、1行だけのパイプは散文
+ * のままにする。既に区切り行がある表はそのまま。狭い幅の横
+ * スクロールは MarkdownTableV12＋CSS の既存の仕組みが担う。
+ *
+ * 補修の対象は「全行が外側パイプで囲まれ、見出し行が2セル
+ * 以上」のブロックだけに限る（外部監査 2026-12-11）。パイプ
+ * 区切りのログ・シェルパイプライン・散文の選択肢まで表化
+ * すると1行目が見出し行に化けて意味が変わる。外側パイプの
+ * 無い表は補修されずパイプ段落のままになるが、見た目の問題
+ * であって意味は壊れないため、安全側に倒す。
  */
 function isTableDelimiterRow(line: string): boolean {
   const cells = line.split('|').map((cell) => cell.trim()).filter((cell) => cell !== '');
@@ -316,6 +322,12 @@ function countTableCells(line: string): number {
   if (parts.length > 0 && parts[0].trim() === '') parts.shift();
   if (parts.length > 0 && parts[parts.length - 1].trim() === '') parts.pop();
   return parts.length;
+}
+
+/** 外側パイプで囲まれた表行の形か（`| a | b |`）。 */
+function isOuterPipeRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.length >= 2 && trimmed.startsWith('|') && trimmed.endsWith('|');
 }
 
 export function repairAnswerTables(text: string): string {
@@ -339,7 +351,12 @@ export function repairAnswerTables(text: string): string {
     let end = index;
     while (end < lines.length && lines[end].includes('|') && !/^\s{0,3}(```|~~~)/.test(lines[end])) end += 1;
     const block = lines.slice(index, end);
-    if (block.length >= 2 && !isTableDelimiterRow(block[1])) {
+    if (
+      block.length >= 2
+      && !isTableDelimiterRow(block[1])
+      && block.every(isOuterPipeRow)
+      && countTableCells(block[0]) >= 2
+    ) {
       const columns = Math.max(1, ...block.map(countTableCells));
       out.push(block[0]);
       out.push(`| ${Array.from({ length: columns }, () => '---').join(' | ')} |`);
