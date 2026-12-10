@@ -855,12 +855,28 @@
      fixed-height contract applies there. On the home screen
      the row is idle-sized except while a background job's
      status pill is up, in which case the home scrolls by
-     the difference instead of shrinking the reading area. */
+     the difference instead of shrinking the reading area.
+     Revision (owner instruction, 2026-12-10 — "when I scroll
+     down, make Orin move together with me, like Muse"): the
+     row is now sticky at the top of the scroller. At rest it
+     occupies exactly the same in-flow 108px as before (sticky
+     is in-flow, so the home geometry contract is unchanged
+     and no message is ever covered by an overlay — the K-01
+     concern). Once the conversation scrolls past it, App adds
+     .is-docked and the row compacts into a slim opaque bar
+     that stays with the reader at the top of the chat area,
+     carrying the cat, the name tag and the live status pill.
+     The bar's background is the canvas colour, so messages
+     pass underneath a solid header strip, never under the
+     artwork itself. */
   display: flex;
   justify-content: center;
   box-sizing: border-box;
   padding: 0 12px;
   pointer-events: none;
+  position: sticky;
+  top: 0;
+  z-index: 30;
 }
 .origin-orin-presence__tap {
   display: flex;
@@ -1048,6 +1064,44 @@
   .origin-orin-presence__dots > span {
     animation: none;
   }
+}
+
+/* Docked (follow-along) form of the presence (owner
+   instruction, 2026-12-10): while the reader is scrolled
+   down, the sticky presence row compacts into one slim
+   opaque bar — small cat, name tag and status side by side —
+   with a hairline under it, so Orin stays with the reader at
+   the top of the chat area like a header. The cat's size
+   change rides the existing auto-shrink transition on
+   [data-testid="origin-cat-state"] above. The bar is the
+   row's own in-flow box (sticky), never an overlay: at rest
+   it is exactly the 108px row, and while docked the messages
+   pass under a solid canvas-coloured strip. */
+.origin-orin-presence.is-docked {
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-default);
+  /* The bar sticks at the scroller's content-box top, below the
+     scroller's own top padding (8px / 16px); a solid band of the
+     same canvas colour above the bar keeps messages from
+     peeking through that padding sliver while scrolling. */
+  box-shadow: 0 -20px 0 0 var(--bg-primary);
+  pointer-events: auto;
+}
+.origin-orin-presence.is-docked .origin-orin-presence__tap {
+  flex-direction: row;
+  gap: 10px;
+  padding: 4px 6px;
+}
+.origin-orin-presence.is-docked .origin-orin-presence__disc > img,
+.origin-orin-presence.is-docked .origin-orin-presence__disc > video {
+  width: 40px !important;
+  height: 40px !important;
+}
+.origin-orin-presence.is-docked .origin-orin-presence__status {
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Conversation scroller clearance for Orin's presence.
