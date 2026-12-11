@@ -13,6 +13,11 @@ import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
 import { createAgentModelExecutor, type AgentModelCallTiming, type AgentModelExecutor } from './agentModelCall.js';
 import {
+  applyNumericGateToComposedBody,
+  extractNumericClaims,
+  type AgentNumericGateSummary,
+} from './agentNumericGate.js';
+import {
   executeAttachmentAnalyzer,
   executeAttachmentReader,
   executeAttachmentReconciler,
@@ -272,7 +277,20 @@ export function agentRunResultTitle(goal: string): string {
   return line.length > 60 ? `${line.slice(0, 60)}…` : line;
 }
 
-export type AgentResearchRunResultComposition = { title: string; body: string };
+export type AgentResearchRunResultComposition = {
+  title: string;
+  body: string;
+  /** Present when the model was called and the numeric gate ran. */
+  numericGate?: AgentNumericGateSummary;
+  /**
+   * True when the numeric gate withheld the composed answer
+   * (unsupported numerals were the majority of the fact numerals):
+   * the model call happened — and is charged — but no body may be
+   * presented, so the caller falls back to the extractive /
+   * evidence-only completion. `body` is empty in this case.
+   */
+  abstained?: boolean;
+};
 
 /**
  * The result-body composition for research-final runs (answer
@@ -287,6 +305,18 @@ export type AgentResearchRunResultComposition = { title: string; body: string };
  * sources, provider failure, empty or secret-bearing output) — the
  * caller then completes the run as evidence-only and never presents
  * excerpts as the answer.
+ *
+ * The composed body then passes the numeric gate (Claim ledger +
+ * numeric gate, 2026-12-11): every fact numeral in the answer is
+ * mechanically verified against the screened excerpts with the
+ * same extractor on both sides. The instruction alone did not
+ * hold — production invented a lake area no excerpt contained,
+ * and a population figure from memory that happened to be right.
+ * Unsupported conclusion numerals are replaced with an honest
+ * unconfirmed marker, supplementary sentences carrying them are
+ * dropped with a note, and a majority-unsupported composition is
+ * withheld entirely (`abstained`). The gate proves existence in
+ * the evidence, never correctness or attribution.
  */
 export async function composeAgentResearchRunResult(
   goal: string,
@@ -304,11 +334,39 @@ export async function composeAgentResearchRunResult(
   if (!result.ok) return undefined;
   const body = result.text.trim().slice(0, MAX_TEXT);
   if (!body || containsLikelySecret(body)) return undefined;
-  return { title: agentRunResultTitle(trimmedGoal), body };
+  // Numeric gate: verify the composed numerals against the same
+  // screened sources the model was given (titles included — a
+  // numeral stated in a source title is evidence the model could
+  // legitimately cite; URLs are not evidence). No derived values
+  // are registered: this path runs no machine calculation, and a
+  // numeral the model merely claims to have calculated is
+  // unsupported by design.
+  const evidenceTexts = sources.map((source) => `${source.title}\n${source.excerpt}`);
+  const gate = applyNumericGateToComposedBody(body, evidenceTexts);
+  if (gate.outcome === 'abstain') {
+    return { title: agentRunResultTitle(trimmedGoal), body: '', abstained: true, numericGate: gate.summary };
+  }
+  return { title: agentRunResultTitle(trimmedGoal), body: gate.body, numericGate: gate.summary };
 }
 
-const FALLBACK_NUMERAL_SENTENCE_PATTERN =
-  /[0-9０-９]|[一二三四五六七八九十百千万億兆]+(?:円|人|年|月|日|％|%|メートル|キロメートル|センチ|歳|件|社|個|点|位)/;
+/**
+ * A fallback sentence must carry the answer VALUE, not just any
+ * numeral: eligibility uses the numeric gate's extractor, so a
+ * sentence whose only numerals are dates (a year in a side remark)
+ * cannot be lifted as the answer to a value question — reproduced
+ * 2026-12-10, when the lake question's fallback picked the
+ * subglacial-lake sentence ("2010年の時点で…一番大きいのは南極大陸
+ * にあるボストーク湖") and the Fuji question's picked a heritage
+ * registration sentence, both on bigram overlap plus a year. When
+ * the goal itself asks for a date, a date-bearing sentence is the
+ * value and stays eligible.
+ */
+const FALLBACK_DATE_QUESTION_PATTERN = /いつ|何年|何月|何日/;
+function fallbackSentenceEligible(sentence: string, goalAsksDate: boolean): boolean {
+  const claims = extractNumericClaims(sentence);
+  if (claims.some((claim) => claim.kind === 'fact')) return true;
+  return goalAsksDate && claims.some((claim) => claim.kind === 'date');
+}
 
 function goalContentBigrams(goal: string): Set<string> {
   const text = goal.normalize('NFKC')
@@ -343,13 +401,14 @@ export function extractAgentResearchFallbackResult(
   if (!trimmedGoal) return undefined;
   const bigrams = goalContentBigrams(trimmedGoal);
   if (bigrams.size === 0) return undefined;
+  const goalAsksDate = FALLBACK_DATE_QUESTION_PATTERN.test(trimmedGoal);
   let best: { sentence: string; sourceIndex: number; score: number } | undefined;
   sources.forEach((source, sourceIndex) => {
     const cleaned = cleanAgentResearchExcerpt(source.excerpt);
     const sentences = cleaned.split(/(?<=[。！？])/).map((sentence) => sentence.trim()).filter(Boolean);
     for (const sentence of sentences) {
       if (sentence.length < 10 || sentence.length > 220) continue;
-      if (!FALLBACK_NUMERAL_SENTENCE_PATTERN.test(sentence)) continue;
+      if (!fallbackSentenceEligible(sentence, goalAsksDate)) continue;
       let score = 0;
       for (const bigram of bigrams) if (sentence.includes(bigram)) score += 1;
       if (score < 1) continue;

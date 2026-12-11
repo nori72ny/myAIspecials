@@ -1664,6 +1664,17 @@ describe('advanceAgentRun answer composition for research-final runs (2026-12-09
       kind: 'answer',
       title: 'Advancer test goal',
       body: answerBody,
+      // The numeric gate ran over the composed body and its ledger
+      // summary is recorded with the result (2026-12-11).
+      numericGate: {
+        outcome: 'pass',
+        factClaims: 0,
+        supported: 0,
+        unsupported: 0,
+        replacedInConclusion: 0,
+        droppedSentences: 0,
+        unsupportedRaws: [],
+      },
     });
     expect(record?.quotaLedger['origin-llm']?.calls).toBe(1);
   });

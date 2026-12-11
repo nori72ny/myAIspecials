@@ -749,3 +749,107 @@ describe('run result composition for research-final runs (answer composition, 20
     expect(modelCall).not.toHaveBeenCalled();
   });
 });
+
+describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
+  // The lake artifact as reproduced from production (2026-12-10):
+  // the Biwa excerpt states no numeric area at all.
+  const lakeArtifact = JSON.stringify({
+    provider: 'wikipedia',
+    sources: [
+      { title: '桧原湖', url: 'https://ja.wikipedia.org/wiki/桧原湖', excerpt: 'この崩壊で生まれた湖沼では同湖が最大であり日本で最も大きい火山性の堰止湖でもある。' },
+      { title: '氷底湖', url: 'https://ja.wikipedia.org/wiki/氷底湖', excerpt: '2010年の時点で分かっている氷底湖の内、一番大きいのは南極大陸にあるボストーク湖である。' },
+      { title: '琵琶湖', url: 'https://ja.wikipedia.org/wiki/琵琶湖', excerpt: '琵琶湖(びわこ)は、滋賀県にある日本最大の面積と貯水量を持つ湖。一級水系「淀川水系」に属する一級河川である。' },
+      { title: 'サロマ湖', url: 'https://ja.wikipedia.org/wiki/サロマ湖', excerpt: 'サロマ湖は日本最大の汽水湖。面積は約152平方キロメートルで、琵琶湖、霞ヶ浦に次いで日本で3番目に大きい。' },
+    ],
+  });
+
+  it('stops the fabricated lake area and keeps the grounded conclusion', async () => {
+    const modelCall = vi.fn(async () => ({
+      ok: true as const,
+      text: '日本で一番大きい湖は琵琶湖です[3]。\n\n- 滋賀県にあり、日本最大の面積と貯水量を持つ湖です[3]。\n- 面積は約4,898 km²です[3]。\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)',
+    }));
+    const composed = await composeAgentResearchRunResult('日本で一番大きい湖はどこですか', lakeArtifact, { modelCall });
+    expect(composed?.abstained).toBeUndefined();
+    expect(composed?.body).not.toContain('4,898');
+    expect(composed?.body).toContain('日本で一番大きい湖は琵琶湖です');
+    expect(composed?.body).toContain('表示していません');
+    expect(composed?.numericGate).toMatchObject({ outcome: 'partial', unsupported: 1, droppedSentences: 1 });
+  });
+
+  it('replaces a conclusion figure the excerpts do not carry (population shape)', async () => {
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [{
+        title: '人口',
+        url: 'https://ja.wikipedia.org/wiki/人口',
+        excerpt: '日本の人口として最も一般的に用いられているのは、国勢調査によるものである。国勢調査では外国人も含めた人口が把握されている。',
+      }],
+    });
+    const modelCall = vi.fn(async () => ({
+      ok: true as const,
+      text: '日本の人口は約1億2,304万人です（2025年国勢調査速報）[1]。\n\n- 国勢調査では外国人も含めた人口が把握されています[1]。\n\n出典\n- 人口 (https://ja.wikipedia.org/wiki/人口)',
+    }));
+    const composed = await composeAgentResearchRunResult('日本の人口はどのくらいですか', artifact, { modelCall });
+    expect(composed?.body).not.toContain('1億2,304万');
+    expect(composed?.body).toContain('（出典で確認できませんでした）');
+    expect(composed?.numericGate).toMatchObject({ outcome: 'partial', replacedInConclusion: 1 });
+  });
+
+  it('passes grounded figures untouched (Fuji shape)', async () => {
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [{
+        title: '富士山',
+        url: 'https://ja.wikipedia.org/wiki/富士山',
+        excerpt: '富士山は、日本の活火山である。標高は3775.56 m、山体の最高地点は3776.12 mで、日本最高峰の独立峰である。',
+      }],
+    });
+    const text = '富士山の標高は3775.56 mで、山体の最高地点は3776.12 mです[1]。\n\n- 日本最高峰の独立峰です[1]。\n\n出典\n- 富士山 (https://ja.wikipedia.org/wiki/富士山)';
+    const modelCall = vi.fn(async () => ({ ok: true as const, text }));
+    const composed = await composeAgentResearchRunResult('富士山の高さを調べて', artifact, { modelCall });
+    expect(composed?.body).toBe(text);
+    expect(composed?.numericGate).toMatchObject({ outcome: 'pass', supported: 2, unsupported: 0 });
+  });
+
+  it('abstains when unsupported numerals are the majority, still reporting the gate', async () => {
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [{
+        title: '東京スカイツリー',
+        url: 'https://ja.wikipedia.org/wiki/東京スカイツリー',
+        excerpt: '東京都墨田区押上にある電波塔。2012年2月29日に完成し、同年5月22日に電波塔・観光施設として開業した。',
+      }],
+    });
+    const modelCall = vi.fn(async () => ({
+      ok: true as const,
+      text: '高さは634 mで、2012年に開業しました[1]。\n\n- 展望台は350 mと450 mの2か所にあります[1]。\n\n出典\n- 東京スカイツリー (https://ja.wikipedia.org/wiki/東京スカイツリー)',
+    }));
+    const composed = await composeAgentResearchRunResult('東京スカイツリーの高さと開業年を調べてください', artifact, { modelCall });
+    expect(composed?.abstained).toBe(true);
+    expect(composed?.body).toBe('');
+    expect(composed?.numericGate).toMatchObject({ outcome: 'abstain', unsupported: 3 });
+  });
+
+  it('fallback no longer lifts a year-only wrong-subject sentence (lake shape)', () => {
+    // The subglacial-lake sentence shares the goal's bigrams and
+    // carries a year, but no fact numeral: it must not become the
+    // minimal answer. The value-bearing Saroma sentence (which
+    // states Biwa ranks above it) is the extractive fallback now.
+    const fallback = extractAgentResearchFallbackResult('日本で一番大きい湖はどこですか', lakeArtifact);
+    expect(fallback?.body).not.toContain('ボストーク');
+    expect(fallback?.body).toContain('琵琶湖、霞ヶ浦に次いで日本で3番目に大きい');
+  });
+
+  it('fallback still lifts a date sentence when the goal asks for a date', () => {
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [{
+        title: '東京スカイツリー',
+        url: 'https://ja.wikipedia.org/wiki/東京スカイツリー',
+        excerpt: '東京スカイツリーは東京都墨田区押上にある電波塔である。東京スカイツリーは2012年5月22日に開業した。',
+      }],
+    });
+    const fallback = extractAgentResearchFallbackResult('東京スカイツリーはいつ開業しましたか', artifact);
+    expect(fallback?.body).toContain('2012年5月22日に開業した');
+  });
+});

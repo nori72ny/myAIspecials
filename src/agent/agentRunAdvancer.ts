@@ -1794,25 +1794,34 @@ export async function advanceAgentRun(
       });
       if (decision.allowed) {
         composed = await composeAgentResearchRunResult(record.goal, finalArtifact, deps.toolContext).catch(() => undefined);
+        // The model call happened whenever composition returns a
+        // result — including a numeric-gate abstention, which
+        // withholds the body but still consumed the call.
         if (composed) charged = true;
       }
     }
-    if (!composed) {
+    // The gate's ledger summary rides on the composed result
+    // whichever completion follows, so stopped fabrications and
+    // false stops stay countable after the fact.
+    const gateSummary = composed?.numericGate;
+    let answer = composed && !composed.abstained && composed.body ? composed : undefined;
+    if (!answer) {
       // Deterministic fallback (external comparison 2026-12-10):
-      // when the model composition yields nothing — failure or
-      // quota denial alike — a numeral-bearing, goal-relevant
-      // source sentence is lifted verbatim as a minimal answer
-      // instead of completing evidence-only over sources that
-      // already state the answer. Extractive only; when no such
-      // sentence exists the evidence-only completion stands.
-      composed = extractAgentResearchFallbackResult(record.goal, finalArtifact);
+      // when the model composition yields nothing presentable —
+      // failure, quota denial, or a numeric-gate abstention — a
+      // value-bearing, goal-relevant source sentence is lifted
+      // verbatim as a minimal answer instead of completing
+      // evidence-only over sources that already state the answer.
+      // Extractive only; when no such sentence exists the
+      // evidence-only completion stands.
+      answer = extractAgentResearchFallbackResult(record.goal, finalArtifact);
     }
     if (charged) {
       currentLedger = addAgentRunQuotaCharge(currentLedger, compositionCharge);
     }
-    const composedResult: AgentRunComposedResult = composed
-      ? { kind: 'answer', title: composed.title, body: composed.body }
-      : { kind: 'evidence-only', title };
+    const composedResult: AgentRunComposedResult = answer
+      ? { kind: 'answer', title: answer.title, body: answer.body, ...(gateSummary ? { numericGate: gateSummary } : {}) }
+      : { kind: 'evidence-only', title, ...(gateSummary ? { numericGate: gateSummary } : {}) };
     const finalState = stepsState[finalStepIndex];
     if (finalState) {
       stepsState[finalStepIndex] = {
@@ -1827,7 +1836,7 @@ export async function advanceAgentRun(
         return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
       }
     }
-    if (composed) {
+    if (answer) {
       // The delivered artifact becomes the answer envelope; the full
       // screened source list rides inside it as the evidence, in the
       // same shape the research artifact carried.
@@ -1836,8 +1845,8 @@ export async function advanceAgentRun(
         finalArtifact = JSON.stringify({
           kind: 'agent-answer',
           version: 1,
-          title: composed.title,
-          body: composed.body,
+          title: answer.title,
+          body: answer.body,
           sources: Array.isArray(parsed.sources) ? parsed.sources : [],
         });
       } catch {
