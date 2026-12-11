@@ -6,13 +6,37 @@ import {
 import { CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15 } from './cloudflareRasterFreeQuotaV15';
 import { DEFAULT_ORIGIN_FREE_MODEL_CATALOG } from '../lib/orchestration/OriginFreeModelCatalog';
 
+// The OpenRouter route is stopped in production and its catalog evidence
+// is a historical record (reviewAfter 2026-12-08), so the real freshness
+// gate returns stale for any "now" inside the current pricing-evidence
+// window. This file verifies generation mechanics, not catalog freshness
+// (covered by OriginFreeModelCatalog.test.ts), so the selector is
+// stubbed to a current fixture entry.
+vi.mock('../lib/orchestration/OriginFreeModelCatalog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/orchestration/OriginFreeModelCatalog')>();
+  return {
+    ...actual,
+    selectCurrentOriginFreeModel: () => ({
+      ok: true as const,
+      model: {
+        providerId: 'openrouter-free' as const,
+        providerLabel: 'ORIGIN 無料AI',
+        modelId: actual.ORIGIN_DEFAULT_OPENROUTER_FREE_MODEL,
+        verifiedAt: '2026-01-01T00:00:00.000Z',
+        reviewAfter: '2027-01-01T00:00:00.000Z',
+        sourceUrl: 'https://openrouter.ai/google/gemma-4-31b-it:free',
+        sourceDescription: 'Test fixture: current catalog entry for generation-mechanics tests.',
+      },
+    }),
+  };
+});
+
 const ENV: NodeJS.ProcessEnv = {
   CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
   CLOUDFLARE_API_TOKEN: `test-${'x'.repeat(40)}`,
 };
-// 「いま」は、料金証拠と無料モデル証拠の両方の有効窓の中にある時刻にする。
-// 片方だけに合わせると、もう片方の証拠更新（verifiedAt の前進）で窓の外に出て
-// 無料モデルの強化が fail closed で止まり、このファイルの検証が壊れる。
+// 「いま」は料金証拠の有効窓の中にある時刻にする。無料モデル証拠の
+// 鮮度ゲートは上のモックで切り離してあるため、両窓の重なりに依存しない。
 const NOW_IN_WINDOW = () => Math.max(
   Date.parse(CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15.verifiedAt),
   ...DEFAULT_ORIGIN_FREE_MODEL_CATALOG.map((entry) => Date.parse(entry.verifiedAt)),
