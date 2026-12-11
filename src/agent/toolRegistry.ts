@@ -417,10 +417,15 @@ export async function composeAgentResearchRunResult(
       || requirements.asksRank || requirements.asksValue || requirements.asksCurrent);
     if (needing.length === 0 && coverage.missing.length === 0 && sufficiencyGaps.length === 0) break;
     // After one escalation round, a coverage gap alone is a
-    // recomposition matter (the merged evidence is in hand);
-    // only a domain-trust gap justifies the third search stage.
+    // recomposition matter only when the merged evidence is
+    // actually relevant. While the core-word gap remains, the
+    // escalation search itself returned irrelevant sources
+    // (production lake ranking, 2026-12-12: stage 2 added a
+    // variety-show article and the loop stopped), so the third
+    // stage must still run. Domain-trust likewise.
     if (needing.length === 0 && escalationStages > 1
-      && !sufficiencyGaps.includes('domain-trust')) break;
+      && !sufficiencyGaps.includes('domain-trust')
+      && !sufficiencyGaps.includes('core-word')) break;
     const stage = (escalationStages + 1) as 2 | 3;
     const query = needing.length > 0
       ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
@@ -432,12 +437,23 @@ export async function composeAgentResearchRunResult(
     if (!result?.ok || result.sources.length === 0) continue;
     const screened = screenAgentResearchSources<OriginResearchSource>(query, result.sources);
     const knownUrls = new Set(sources.map((source) => source.url));
+    // Relevance filter on merge: an escalation source that does
+    // not mention the goal's category/core words is not evidence
+    // and must not poison verification (irrelevant sources turned
+    // escalatable claims contradicted, 2026-12-12). Not merging
+    // it also keeps the loop escalating instead of recomposing
+    // over garbage. Excerpt cap matches the search pipeline's
+    // own length so ranking numbers deep in the excerpt survive.
+    const categoryToken = ['湖', '川', '山', '島', '海', '湾', '県', '市']
+      .find((token) => trimmedGoal.includes(token));
     const added = screened
       .filter((source) => source.title && source.url && !knownUrls.has(source.url))
+      .filter((source) => !categoryToken
+        || `${source.title} ${source.excerpt ?? ''}`.includes(categoryToken))
       .map((source) => ({
         title: source.title.slice(0, 200),
         url: source.url.slice(0, 500),
-        excerpt: cleanAgentResearchExcerpt(source.excerpt ?? '').slice(0, 800),
+        excerpt: cleanAgentResearchExcerpt(source.excerpt ?? '').slice(0, 1200),
       }));
     if (added.length === 0) continue;
     sources = [...sources, ...added].slice(0, 12);

@@ -1009,10 +1009,76 @@ describe('irrelevant-evidence escalation (AUD-02/03, re-audit 2026-12-11)', () =
       { modelCall, researchExecutor },
     );
     expect(researchExecutor).toHaveBeenCalledTimes(1);
-    expect(researchExecutor.mock.calls[0]?.[0]).toBe('日本で一番大きい湖');
+    expect(researchExecutor.mock.calls[0]?.[0]).toBe('日本で一番大きい湖はどこですか');
     expect(composed?.abstained).toBeUndefined();
     expect(composed?.body).toContain('一番大きい湖は琵琶湖');
     expect(composed?.body).toContain('669.26');
     expect(composed?.numericGate).toMatchObject({ escalationStages: 2, modelCalls: 2 });
+  });
+
+  it('keeps escalating when stage 2 returns irrelevant sources (production lake replay)', async () => {
+    // Production 2026-12-12 (5588a2b8): initial source was
+    // 日本の市の人口順位, stage 2 added a variety-show article,
+    // the loop stopped, recomposition stated the ranking from
+    // memory, verification marked 17 claims contradicted, and
+    // the gate abstained. The fix: irrelevant merges are
+    // filtered, the core-word gap keeps stage 3 running, and
+    // rank contradiction is category-scoped.
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [{
+        title: '日本の市の人口順位',
+        url: 'https://ja.wikipedia.org/wiki/日本の市の人口順位',
+        excerpt: '日本の市の人口順位では、横浜市が1位である。法定人口の多い順に並べている。',
+      }],
+    });
+    let calls = 0;
+    const modelCall = vi.fn(async () => {
+      calls += 1;
+      return {
+        ok: true as const,
+        text: calls === 1
+          ? '出典からは日本の湖の順位を確認できませんでした[1]。\n\n出典\n- 日本の市の人口順位 (https://ja.wikipedia.org/wiki/日本の市の人口順位)'
+          : '日本で一番大きい湖は琵琶湖で、面積は669.26km²です[2]。サロマ湖は日本で3番目に大きく、面積は151.63km²です[3]。\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)',
+      };
+    });
+    const lakeSources = [
+      {
+        title: '琵琶湖', url: 'https://ja.wikipedia.org/wiki/琵琶湖',
+        excerpt: '琵琶湖は、滋賀県にある日本最大の面積と貯水量を持つ湖。面積は669.26km²である。',
+        evidenceLevel: 'page-verified' as const, retrievedAt: '2026-12-12T00:00:00.000Z', freshness: 'unknown' as const,
+      },
+      {
+        title: 'サロマ湖', url: 'https://ja.wikipedia.org/wiki/サロマ湖',
+        excerpt: 'サロマ湖は日本最大の汽水湖。面積は151.63km²で、琵琶湖、霞ヶ浦に次いで日本で3番目に大きい。',
+        evidenceLevel: 'page-verified' as const, retrievedAt: '2026-12-12T00:00:00.000Z', freshness: 'unknown' as const,
+      },
+    ];
+    let searches = 0;
+    const researchExecutor = vi.fn(async (_query: string) => {
+      searches += 1;
+      if (searches === 1) {
+        return {
+          ok: true,
+          sources: [{
+            title: '爆笑 大日本アカン警察',
+            url: 'https://ja.wikipedia.org/wiki/爆笑_大日本アカン警察',
+            excerpt: '『爆笑 大日本アカン警察』は、フジテレビ系列で放送されていたバラエティ番組。',
+            evidenceLevel: 'page-verified' as const, retrievedAt: '2026-12-12T00:00:00.000Z', freshness: 'unknown' as const,
+          }],
+        };
+      }
+      return { ok: true, sources: lakeSources };
+    });
+    const composed = await composeAgentResearchRunResult(
+      '日本の大きい湖の順位を教えてください',
+      artifact,
+      { modelCall, researchExecutor },
+    );
+    expect(researchExecutor).toHaveBeenCalledTimes(2);
+    expect(composed?.abstained).toBeUndefined();
+    expect(composed?.body).toContain('669.26');
+    expect(composed?.sources?.some((source) => source.title.includes('アカン警察'))).toBe(false);
+    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 2 });
   });
 });
