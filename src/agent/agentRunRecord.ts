@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { containsLikelySecret } from './safeFilePolicy.js';
 import type { AgentTaskStatus } from './agentTaskGraph.js';
 import type { ToolName, ToolParams } from './toolRegistry.js';
+import type { AgentNumericGateSummary } from './agentNumericGate.js';
 import { APPROVAL_TTL_MS, PLAN_TTL_MS } from './agentV3Capability.js';
 
 /**
@@ -533,8 +534,8 @@ export type AgentRunStepModelCall = {
  * result never carries a body.
  */
 export type AgentRunComposedResult =
-  | { kind: 'answer'; title: string; body: string }
-  | { kind: 'evidence-only'; title: string };
+  | { kind: 'answer'; title: string; body: string; numericGate?: AgentNumericGateSummary }
+  | { kind: 'evidence-only'; title: string; numericGate?: AgentNumericGateSummary };
 
 export type AgentRunStepLiveDetail = {
   startedAt?: number;
@@ -1507,16 +1508,58 @@ function normalizeLiveTimestamp(value: unknown): number | undefined {
  * of rejecting the step state — a bad excerpt must never make a
  * progress write (or a stored record's read-back) fail.
  */
+/**
+ * Normalizes the numeric-gate ledger summary recorded with a
+ * composed result (Claim ledger + numeric gate, 2026-12-11).
+ * Fail-soft like the rest of the live detail: a malformed summary
+ * is dropped, never a reason to reject the step state. The
+ * unsupported raw numerals are the observability payload — they
+ * make stopped fabrications and false stops countable — so they
+ * are kept, capped, and secret-screened like other live text.
+ */
+const MAX_AGENT_RUN_NUMERIC_GATE_COUNT = 10_000;
+const MAX_AGENT_RUN_NUMERIC_GATE_RAWS = 10;
+const MAX_AGENT_RUN_NUMERIC_GATE_RAW_LENGTH = 40;
+
+function normalizeAgentNumericGateSummary(value: unknown): AgentNumericGateSummary | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const { outcome, factClaims, supported, unsupported, replacedInConclusion, droppedSentences, unsupportedRaws } = value;
+  if (outcome !== 'pass' && outcome !== 'partial' && outcome !== 'abstain') return undefined;
+  const counts = [factClaims, supported, unsupported, replacedInConclusion, droppedSentences];
+  if (!counts.every((count) => Number.isInteger(count) && Number(count) >= 0 && Number(count) <= MAX_AGENT_RUN_NUMERIC_GATE_COUNT)) {
+    return undefined;
+  }
+  if (!Array.isArray(unsupportedRaws)) return undefined;
+  const raws: string[] = [];
+  for (const raw of unsupportedRaws.slice(0, MAX_AGENT_RUN_NUMERIC_GATE_RAWS)) {
+    const text = truncateLiveText(raw, MAX_AGENT_RUN_NUMERIC_GATE_RAW_LENGTH);
+    if (text === undefined || containsLikelySecret(text)) continue;
+    raws.push(text);
+  }
+  return {
+    outcome,
+    factClaims: Number(factClaims),
+    supported: Number(supported),
+    unsupported: Number(unsupported),
+    replacedInConclusion: Number(replacedInConclusion),
+    droppedSentences: Number(droppedSentences),
+    unsupportedRaws: raws,
+  };
+}
+
 function normalizeAgentRunComposedResult(value: unknown): AgentRunComposedResult | undefined {
   if (!isPlainObject(value)) return undefined;
   const kind = value.kind;
   if (kind !== 'answer' && kind !== 'evidence-only') return undefined;
   const title = truncateLiveText(value.title, MAX_AGENT_RUN_LIVE_COMPOSED_TITLE_LENGTH);
   if (title === undefined || title.length === 0) return undefined;
-  if (kind === 'evidence-only') return { kind, title };
+  const numericGate = normalizeAgentNumericGateSummary(value.numericGate);
+  if (kind === 'evidence-only') {
+    return { kind, title, ...(numericGate ? { numericGate } : {}) };
+  }
   const body = truncateLiveText(value.body, MAX_AGENT_RUN_LIVE_COMPOSED_BODY_LENGTH);
   if (body === undefined || body.length === 0) return undefined;
-  return { kind, title, body };
+  return { kind, title, body, ...(numericGate ? { numericGate } : {}) };
 }
 
 function normalizeAgentRunStepLiveDetail(value: unknown): AgentRunStepLiveDetail | undefined {
