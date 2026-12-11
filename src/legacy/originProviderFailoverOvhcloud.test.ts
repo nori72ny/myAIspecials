@@ -16,7 +16,7 @@ import { OriginGroqPreflightError } from "./originGroqProviderClient";
 import { OriginOvhcloudPreflightError } from "./originOvhcloudProviderClient";
 import { ORIGIN_OVHCLOUD_FREE_MODEL_ID } from "../lib/orchestration/OriginOvhcloudFreeModelCatalog";
 
-const NOW_MS = Date.parse("2026-12-05T12:00:00.000Z");
+const NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
 const primaryPlan: OriginExecutionPlan = {
   providerId: "openrouter-free",
   providerLabel: "ORIGIN 無料AI",

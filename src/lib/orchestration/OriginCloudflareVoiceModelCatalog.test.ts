@@ -10,18 +10,18 @@ import {
   type OriginCloudflareVoiceModelEvidence,
 } from "./OriginCloudflareVoiceModelCatalog";
 
-const DURING_MS = Date.parse("2026-11-20T12:00:00.000Z");
+const DURING_MS = Date.parse("2026-12-20T12:00:00.000Z");
 const BEFORE_MS = Date.parse("2026-11-01T00:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2026-12-13T00:00:00.000Z");
+const AFTER_REVIEW_MS = Date.parse("2027-01-15T00:00:00.000Z");
 
 describe("Cloudflare voice model evidence catalog", () => {
-  it("pins the verified transcription model and the 2026-12-12 review deadline", () => {
+  it("pins the verified transcription model and the 2027-01-09 review deadline", () => {
     const entry = DEFAULT_ORIGIN_CLOUDFLARE_VOICE_MODEL_CATALOG[0];
     expect(entry.providerId).toBe("cloudflare-workers-ai-free");
     expect(entry.modelId).toBe(ORIGIN_CLOUDFLARE_VOICE_MODEL);
     expect(entry.modelId).toBe("@cf/openai/whisper-large-v3-turbo");
-    expect(entry.verifiedAt).toBe("2026-11-12T00:00:00.000Z");
-    expect(entry.reviewAfter).toBe("2026-12-12T00:00:00.000Z");
+    expect(entry.verifiedAt).toBe("2026-12-10T23:33:00.000Z");
+    expect(entry.reviewAfter).toBe("2027-01-09T23:33:00.000Z");
     expect(entry.sourceUrl).toBe("https://developers.cloudflare.com/workers-ai/platform/data-usage/");
   });
 
@@ -43,10 +43,10 @@ describe("Cloudflare voice model evidence catalog", () => {
     expect(entry.sourceDescription).toContain("does not use Customer Content processed by Workers AI to train AI models");
   });
 
-  it("records honestly that the per-model ZDR tag could not be confirmed", () => {
+  it("records the live-browser-confirmed per-model ZDR tag and runtime selection", () => {
     const entry = DEFAULT_ORIGIN_CLOUDFLARE_VOICE_MODEL_CATALOG[0];
-    expect(entry.sourceDescription).toContain("could NOT be confirmed");
-    expect(entry.sourceDescription).toContain("NOTHING in the current code selects or calls this model");
+    expect(entry.sourceDescription).toContain("'Zero data retention: Yes' as a badge");
+    expect(entry.sourceDescription).toContain("selects this model through this catalog");
   });
 
   it("pins the published Neurons rate per audio minute", () => {
