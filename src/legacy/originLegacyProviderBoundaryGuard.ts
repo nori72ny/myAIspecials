@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from "express";
+import { createOriginRequestId } from "../server/originSecurity.js";
 
 export interface OriginDisabledProviderRoute {
   method: "all" | "post";
@@ -33,17 +34,19 @@ export const ORIGIN_DISABLED_LEGACY_PROVIDER_PATHS = ORIGIN_DISABLED_PROVIDER_RO
   .filter((route) => route.method === "all")
   .map((route) => route.routePath);
 
-const DISABLED_RESPONSE = {
-  code: "ORIGIN_PROVIDER_PATH_DISABLED",
-  message: "このAI実行経路はORIGINの安全・無料実行ポリシーへ未移行のため停止しています。",
-  retryable: false,
-  requestId: "UNKNOWN",
-} as const;
+function disabledResponse() {
+  return {
+    code: "ORIGIN_PROVIDER_PATH_DISABLED",
+    message: "このAI実行経路はORIGINの安全・無料実行ポリシーへ未移行のため停止しています。",
+    retryable: false,
+    requestId: createOriginRequestId(),
+  } as const;
+}
 
 export function createOriginLegacyProviderBoundaryRouter() {
   const router = Router();
   const reject = (_req: Request, res: Response) => {
-    res.status(503).json(DISABLED_RESPONSE);
+    res.status(503).json(disabledResponse());
   };
 
   for (const route of ORIGIN_DISABLED_PROVIDER_ROUTES) {

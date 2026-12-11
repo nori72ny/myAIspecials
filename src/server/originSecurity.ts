@@ -13,6 +13,15 @@ interface RateBucket {
   active: number;
 }
 
+/**
+ * 失敗応答に載せる要求 ID（外部監査 2026-12-11 第2弾：境界・
+ * 404・本文エラーが固定の "UNKNOWN" を返しており、問い合わせ
+ * 時に特定できなかった）。形式は従来の jsonError と同じ。
+ */
+export function createOriginRequestId(): string {
+  return `origin-${randomUUID()}`;
+}
+
 function jsonError(
   res: Response,
   status: number,
@@ -21,7 +30,7 @@ function jsonError(
   retryable = false,
   retryAfterSeconds?: number,
 ) {
-  const requestId = `origin-${randomUUID()}`;
+  const requestId = createOriginRequestId();
   if (retryAfterSeconds !== undefined) {
     res.setHeader("Retry-After", String(retryAfterSeconds));
   }

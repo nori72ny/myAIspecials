@@ -22,7 +22,7 @@ describe("originChatBoundaryGuard", () => {
       code: "ORIGIN_CHAT_BOUNDARY_NOT_HANDLED",
       message: "ORIGINの安全なチャット境界でリクエストを処理できなかったため、旧経路への移行を停止しました。",
       retryable: false,
-      requestId: "UNKNOWN",
+      requestId: expect.stringMatching(/^origin-/),
     });
     expect(response.body).not.toHaveProperty("bypassed");
   });

@@ -6,7 +6,7 @@ import { createOriginResearchRouter } from "../legacy/originResearchRouter.js";
 import { executeOriginSynthesisWithFailover } from "../legacy/originProviderFailover.js";
 import { createOriginLegacyProviderBoundaryRouter } from "../legacy/originLegacyProviderBoundaryGuard.js";
 import { resolveOriginCodeTaskRoutingMode } from "../legacy/originChatResponsePolicy.js";
-import { applyOriginSecurityHeaders, createOriginChatRateLimiter, requireSafeOriginChatRequest } from "./originSecurity.js";
+import { applyOriginSecurityHeaders, createOriginChatRateLimiter, createOriginRequestId, requireSafeOriginChatRequest } from "./originSecurity.js";
 import { createAgentOrchestratorRouter } from "../agent/agentOrchestrator.js";
 import { createAgentOrchestratorV3Router } from "../agent/agentOrchestratorV3.js";
 import { createAgentInteropV1Router } from "../agent/agentInteropV1.js";
@@ -85,8 +85,8 @@ export function createOriginApp(
   app.use(express.json({ limit: "64kb", strict: true, type: ["application/json", "application/*+json"] }));
 
   const invalidJsonHandler: ErrorRequestHandler = (error, _req, res, next) => {
-    if (error instanceof SyntaxError && "body" in error) { res.status(400).json({ code: "INVALID_JSON_BODY", message: "JSONリクエストの形式が正しくありません。", retryable: false, requestId: "UNKNOWN" }); return; }
-    if (error && typeof error === "object" && "type" in error && error.type === "entity.too.large") { res.status(413).json({ code: "REQUEST_BODY_TOO_LARGE", message: "リクエストの容量が上限を超えています。", retryable: false, requestId: "UNKNOWN" }); return; }
+    if (error instanceof SyntaxError && "body" in error) { res.status(400).json({ code: "INVALID_JSON_BODY", message: "JSONリクエストの形式が正しくありません。", retryable: false, requestId: createOriginRequestId() }); return; }
+    if (error && typeof error === "object" && "type" in error && error.type === "entity.too.large") { res.status(413).json({ code: "REQUEST_BODY_TOO_LARGE", message: "リクエストの容量が上限を超えています。", retryable: false, requestId: createOriginRequestId() }); return; }
     next(error);
   };
   app.use(invalidJsonHandler);
@@ -230,6 +230,6 @@ export function createOriginApp(
   app.use(createOriginStreamingChatRouter({ env }));
   app.use(createOriginChatRouter({ env }));
   app.all("/api/chat", originChatBoundaryGuard);
-  app.all(["/api", "/api/{*splat}"], (_req, res) => res.status(404).json({ code: "ORIGIN_API_ROUTE_NOT_FOUND", message: "指定されたAPIは利用できません。", retryable: false, requestId: "UNKNOWN" }));
+  app.all(["/api", "/api/{*splat}"], (_req, res) => res.status(404).json({ code: "ORIGIN_API_ROUTE_NOT_FOUND", message: "指定されたAPIは利用できません。", retryable: false, requestId: createOriginRequestId() }));
   return app;
 }

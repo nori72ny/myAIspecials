@@ -4,6 +4,7 @@ import type { OriginLanguage } from '../i18n';
 import { ORIN_AI_NEWS_DIGEST } from './orinAiNewsDigest';
 import {
   getOrinAiNewsCache,
+  orinAiNewsDigestIsFresh,
   orinAiNewsDigestUpdatedText,
   orinAiNewsFetchedAtText,
   orinAiNewsRelativeTime,
@@ -96,18 +97,32 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
   const digestUpdatedText = orinAiNewsDigestUpdatedText(ORIN_AI_NEWS_DIGEST.updatedAt, ja);
   const fetchedAtText = newsState.kind === 'ready' ? orinAiNewsFetchedAtText(newsState.payload.fetchedAt, ja) : null;
   const now = Date.now();
+  // 外部監査 2026-12-11 第2弾の是正：
+  // - ダイジェストが更新日から7日を超えたら「今週」と言わない
+  //   （同梱の静的データが古いまま「今週」として出続けた）。
+  // - リンクの案内文は、実際にリンクのある見出しが届いた時
+  //   だけ出す（中継 URL を解決できない見出しが全件の通常時に、
+  //   クリックできる約束をしない。Q7-03 の表示方針と一致）。
+  const digestFresh = orinAiNewsDigestIsFresh(ORIN_AI_NEWS_DIGEST.updatedAt, now);
+  const hasLinkedHeadline = newsState.kind === 'ready'
+    && newsState.payload.items.some((headline) => headline.url !== null);
+  const introText = ja
+    ? `AIの大切な動きを、${digestFresh ? '週に一度のまとめ' : 'まとめ'}と最新の見出しでお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
+    : `The important moves in AI, in ${digestFresh ? 'a weekly digest' : 'a digest'} and the latest headlines.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`;
 
   return (
     <div data-testid="origin-ai-news-page" className="origin-ai-news-page mx-auto w-full max-w-[var(--content-reading)] px-4 py-6 sm:px-6">
       <h1 className="m-0 text-xl font-bold">{ja ? 'AIの最新情報' : 'The latest in AI'}</h1>
       <p className="origin-muted m-0 mt-2 text-sm leading-[1.7]">
-        {ja
-          ? 'AIの大切な動きを、週に一度のまとめと最新の見出しでお伝えします。リンクのある見出しは、出典元でそのまま読めます。'
-          : 'The important moves in AI, in a weekly digest and the latest headlines. Linked headlines open at their source.'}
+        {introText}
       </p>
 
       <section className="origin-orin-panel__section">
-        <h2 className="origin-orin-panel__section-title">{ja ? '今週のまとめ' : 'This week in AI'}</h2>
+        <h2 className="origin-orin-panel__section-title">
+          {digestFresh
+            ? (ja ? '今週のまとめ' : 'This week in AI')
+            : (ja ? 'AIのまとめ（固定の解説）' : 'AI digest (fixed commentary)')}
+        </h2>
         <ul className="origin-orin-panel__rows">
           {ORIN_AI_NEWS_DIGEST.items.map((item) => (
             <li key={item.sourceUrl}>

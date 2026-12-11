@@ -36,7 +36,7 @@ describe("createOriginLegacyProviderBoundaryRouter", () => {
         code: "ORIGIN_PROVIDER_PATH_DISABLED",
         message: "このAI実行経路はORIGINの安全・無料実行ポリシーへ未移行のため停止しています。",
         retryable: false,
-        requestId: "UNKNOWN",
+        requestId: expect.stringMatching(/^origin-/),
       });
       expect(JSON.stringify(response.body)).not.toContain("private test value");
       expect(JSON.stringify(response.body)).not.toContain("private mission objective");
