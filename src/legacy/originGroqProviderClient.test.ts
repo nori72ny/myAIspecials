@@ -39,7 +39,7 @@ import { getOriginCapacityLedgerSnapshot, resetOriginCapacityLedgerForTests } fr
 
 // Synthetic test fixture only; not a real credential (kept clearly fake on purpose).
 const SYNTHETIC_KEY = "synthetic-groq-api-key-for-tests-only";
-const NOW_MS = Date.parse("2026-12-05T12:00:00.000Z");
+const NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
 const AFTER_REVIEW_MS = Date.parse("2026-12-15T00:00:00.000Z");
 
 const groqEnv = { GROQ_API_KEY: SYNTHETIC_KEY } as NodeJS.ProcessEnv;
@@ -619,7 +619,7 @@ describe("isOriginGroqQwenRotationEnabled (kill switch, default OFF)", () => {
 describe("executeOriginGroqProvider qwen second rotation stage", () => {
   // Inside all three evidence windows: every entry runs
   // 2026-12-03 to 2026-12-14 after the 2026-12-03 refresh.
-  const QWEN_NOW_MS = Date.parse("2026-12-05T12:00:00.000Z");
+  const QWEN_NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
   const qwenEnv = { GROQ_API_KEY: SYNTHETIC_KEY, ORIGIN_GROQ_QWEN_ROTATION_ENABLED: "true" } as NodeJS.ProcessEnv;
   const qwenSuccessBody = (content = "第3経路（第2ローテーション先）の回答です。"): Record<string, unknown> => ({
     model: ORIGIN_GROQ_QWEN_MODEL_ID,
