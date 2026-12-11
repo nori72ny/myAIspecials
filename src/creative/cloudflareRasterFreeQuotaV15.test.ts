@@ -15,7 +15,7 @@ const NOW_IN_WINDOW = Date.parse('2026-11-27T12:00:00.000Z');
 // CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15); its tests use a timestamp
 // inside the current window, independent of the usage-date fixture
 // above.
-const EVIDENCE_NOW_IN_WINDOW = Date.parse('2026-12-05T12:00:00.000Z');
+const EVIDENCE_NOW_IN_WINDOW = Date.parse('2026-12-15T12:00:00.000Z');
 
 function graphqlBody(groups: unknown, extra: Record<string, unknown> = {}) {
   return {
@@ -37,7 +37,7 @@ describe('cloudflareRasterFreeQuotaV15 pricing evidence', () => {
   });
 
   it('fails closed when the pricing evidence is stale', () => {
-    expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(Date.parse('2026-12-15T00:00:00.000Z')))
+    expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(Date.parse('2026-12-25T00:00:00.000Z')))
       .toThrow('RASTER_PRICING_EVIDENCE_STALE');
     expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(Date.parse('2026-11-15T00:00:00.000Z')))
       .toThrow('RASTER_PRICING_EVIDENCE_STALE');
