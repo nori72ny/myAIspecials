@@ -160,7 +160,11 @@ describe('ORIGIN top experience regression boundary', () => {
     // its focus ring is a faint 2px accent ring (no inset highlight, no
     // backdrop blur, no heavier mobile overrides).
     expect(topUi).toContain('box-shadow: var(--shadow-1) !important;');
-    expect(topUi).toContain('box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;');
+    // The composer focus ring is the only focus indicator (the
+    // textarea's own outline is stripped), so it is a clearly
+    // visible 38% tint, below the 60% IME-composing ring
+    // (external audit, 2026-12-11; the earlier 14% was too faint).
+    expect(topUi).toContain('box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 38%, transparent) !important;');
     expect(topUi).not.toContain('0 0 0 1px color-mix(in oklch, var(--accent-primary)');
     expect(topUi).not.toContain('0 0 0 3px color-mix(in oklch, var(--accent-primary)');
     expect(topUi).not.toContain('0 3px 12px color-mix(in oklch, var(--shadow-color) 24%, transparent)');
@@ -363,7 +367,7 @@ describe('ORIGIN top experience regression boundary', () => {
   it('aligns the attachment chip height with its 44px remove button (K-30)', () => {
     // D-17：削除ボタン（44px）がチップの自然高より大きく、チップが
     // 膨らんで見えた。チップ自体の高さを 44px に揃える。
-    expect(app).toContain('origin-surface-muted flex h-11 items-center gap-2 rounded-[var(--radius-control)] pl-2.5 pr-1');
+    expect(app).toContain('origin-surface-muted flex h-11 max-w-full items-center gap-2 rounded-[var(--radius-control)] pl-2.5 pr-1');
   });
 
   it('unifies the sidebar toggle icon stroke with the sidebar close icon (K-31)', () => {

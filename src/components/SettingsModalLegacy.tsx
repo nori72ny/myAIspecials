@@ -79,8 +79,8 @@ export default function SettingsModalLegacy({
         const details = element.closest('details');
         if (details && !details.open && element.tagName !== 'SUMMARY') return false;
         // Elements the author deliberately removed from the tab order
-        // (tabIndex -1, e.g. the pointer-only bottom exit row) are not
-        // trap candidates either, so the wrap order stays the tab order.
+        // (tabIndex -1, e.g. the hidden file input) are not trap
+        // candidates either, so the wrap order stays the tab order.
         return element.tabIndex >= 0;
       });
       if (!focusable.length) return;
@@ -301,16 +301,18 @@ export default function SettingsModalLegacy({
                   the table of contents scrolls away and the only close
                   button is the sticky header's. Whatever a device does
                   to the sticky bar, the bottom of the scroll now always
-                  offers both: back to the top and close. The row is a
-                  pointer/touch affordance: its buttons carry
-                  tabIndex -1 so the keyboard order is unchanged (the
-                  sticky header's close button stays the first tab stop
-                  and the coding key input the last, as the focus-trap
-                  contract requires); back-to-top hands focus back to
-                  that header button, so focus never leaves the trap. */}
+                  offers both: back to the top and close. The buttons
+                  are ordinary tab stops at the end of the dialog's
+                  keyboard order (external audit, 2026-12-11: visible
+                  controls excluded from the tab order are a keyboard
+                  accessibility defect; the row was pointer-only with
+                  tabIndex -1 when it was added, which kept the old
+                  wrap order but hid the exit from keyboard users).
+                  Back-to-top hands focus back to the header's close
+                  button, so focus never leaves the trap. */}
               <div data-testid="settings-bottom-actions" className="flex flex-wrap gap-2 border-t border-[var(--border-default)] pt-5">
-                <button type="button" tabIndex={-1} data-testid="settings-back-to-top" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); closeButtonRef.current?.focus({ preventScroll: true }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
-                <button type="button" tabIndex={-1} data-testid="settings-close-bottom" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
+                <button type="button" data-testid="settings-back-to-top" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); closeButtonRef.current?.focus({ preventScroll: true }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
+                <button type="button" data-testid="settings-close-bottom" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
               </div>
               </div>
             </div>

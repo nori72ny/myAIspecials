@@ -179,9 +179,13 @@ function StatusBadge({ status, cancelRequested }: { status: CodingJobStatus; can
   </span>;
 }
 
-type CodingJobWorkspaceV14Props = { initialGoal?: string; onOpenSettings?: (section?: 'coding') => void; onGoalChange?: (goal: string) => void };
+type CodingJobWorkspaceV14Props = { initialGoal?: string; onOpenSettings?: (section?: 'coding') => void; onGoalChange?: (goal: string) => void; language?: 'ja' | 'en' };
 
-export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onGoalChange }: CodingJobWorkspaceV14Props) {
+export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onGoalChange, language = 'ja' }: CodingJobWorkspaceV14Props) {
+  // 表示文言はUI言語に従う（外部監査 2026-12-11）。画面の枠組み
+  // （見出し・ラベル・主要ボタン）を対象とし、状態説明文の
+  // 多言語化は別途の全面対応に残す。
+  const ja = language !== 'en';
   const [goal, setGoal] = useState(() => initialGoal?.trim().slice(0, 4000) ?? '');
   // 下書き保持（UIUX 状態保持 2026-11-27）：未送信の依頼文はシェル
   // （PersonalEditionApp）が保持するのがこのアプリの流儀で、チャットの
@@ -401,27 +405,27 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
   // 「次の一手」を示す。
   const promptForCredential = ready && !hasCredential && !busy && !jobActive;
 
-  return <section className="flex min-h-full flex-col justify-center bg-origin-paper p-3 text-origin-ink md:p-5" aria-label="コード">
+  return <section className="flex min-h-full flex-col justify-center bg-origin-paper p-3 text-origin-ink md:p-5" aria-label={ja ? 'コード' : 'Code'}>
     <div className="mx-auto w-full max-w-[var(--content-wide)] space-y-4">
       <header className="flex items-start justify-between gap-3 px-1">
         <div>
-          <h1 className="text-xl font-black">コードを作る・直す</h1>
-          <p className="mt-1 text-sm leading-6 text-origin-muted">作りたいものや直したいことを書いてください。下書きは実行キーなしで作れます。実際に作る・直す（実リポジトリへの変更と動作確認）には実行キーが必要です。</p>
+          <h1 className="text-xl font-black">{ja ? 'コードを作る・直す' : 'Write and fix code'}</h1>
+          <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '作りたいものや直したいことを書いてください。下書きは実行キーなしで作れます。実際に作る・直す（実リポジトリへの変更と動作確認）には実行キーが必要です。' : 'Describe what you want to build or fix. Drafts need no execution key. Actually building or fixing (changing a real repository and verifying it) requires one.'}</p>
         </div>
         
       </header>
 
       <section className="origin-workspace rounded-2xl p-4">
-        <label htmlFor="coding-goal" className="block text-sm font-bold">作りたいもの・直したいこと</label>
+        <label htmlFor="coding-goal" className="block text-sm font-bold">{ja ? '作りたいもの・直したいこと' : 'What to build or fix'}</label>
         <textarea
           id="coding-goal"
           value={goal}
           onChange={event => setGoal(event.target.value)}
           maxLength={4000}
-          placeholder="例：家計簿アプリを作ってください。金額を入力すると、月ごとの合計を表示したいです。"
+          placeholder={ja ? '例：家計簿アプリを作ってください。金額を入力すると、月ごとの合計を表示したいです。' : 'Example: Build a household budget app that shows monthly totals for entered amounts.'}
           className="mt-2 min-h-32 w-full resize-none rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-6 outline-none focus:ring-2 focus:ring-origin-brand"
         />
-        <p className="mt-1 text-[13px] leading-5 text-origin-muted">新しいものを作る場合も、今あるコードを直す場合も、ここに書いてください。</p>
+        <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '新しいものを作る場合も、今あるコードを直す場合も、ここに書いてください。' : 'Write here whether you are building something new or fixing existing code.'}</p>
         <div className="mt-1 text-right text-[13px] text-origin-muted">{goal.length}/4000</div>
 
         {/* Draft (code separation, 2026-12-07): keyless code writing.
@@ -430,24 +434,24 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
             It does not depend on the coding worker's readiness, and it
             never touches the session credential. */}
         <div className="mt-3 border-t border-origin-border pt-3">
-          <h2 className="text-sm font-black">コードを書く（下書き）</h2>
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">実行キーは不要です。コードの下書きを作って表示します。実行はしません。</p>
+          <h2 className="text-sm font-black">{ja ? 'コードを書く（下書き）' : 'Write code (draft)'}</h2>
+          <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '実行キーは不要です。コードの下書きを作って表示します。実行はしません。' : 'No execution key needed. Creates and shows a code draft; nothing is run.'}</p>
           <button
             type="button"
             onClick={() => void createDraft()}
             disabled={draftBusy || busy || (job && ACTIVE.has(job.status)) || !goal.trim()}
-            title={!goal.trim() ? '作りたいもの・直したいことを入力してください' : undefined}
+            title={!goal.trim() ? (ja ? '作りたいもの・直したいことを入力してください' : 'Enter what to build or fix') : undefined}
             className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-4 text-sm font-bold disabled:cursor-not-allowed"
           >
-            {draftBusy ? '下書きを作っています…' : '下書きを作る'}
+            {draftBusy ? (ja ? '下書きを作っています…' : 'Drafting…') : (ja ? '下書きを作る' : 'Create draft')}
           </button>
           {draftError && <ErrorNotice code={draftError} />}
-          {draft && <section aria-label="下書き" className="mt-3 rounded-xl border border-origin-border bg-origin-surface p-3">
+          {draft && <section aria-label={ja ? '下書き' : 'Draft'} className="mt-3 rounded-xl border border-origin-border bg-origin-surface p-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-black">下書き</h3>
-              <button type="button" onClick={() => setDraft(null)} className="inline-flex min-h-11 items-center px-3 text-[13px] font-semibold text-origin-muted">下書きを消す</button>
+              <h3 className="text-sm font-black">{ja ? '下書き' : 'Draft'}</h3>
+              <button type="button" onClick={() => setDraft(null)} className="inline-flex min-h-11 items-center px-3 text-[13px] font-semibold text-origin-muted">{ja ? '下書きを消す' : 'Clear draft'}</button>
             </div>
-            <p className="mt-1 text-[13px] font-semibold leading-5">下書きです。実行して確認していません。</p>
+            <p className="mt-1 text-[13px] font-semibold leading-5">{ja ? '下書きです。実行して確認していません。' : 'This is a draft. It has not been run or verified.'}</p>
             <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-origin-surface-muted p-3 text-[13px] leading-6">{draft}</pre>
           </section>}
         </div>
@@ -457,8 +461,8 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
             guards, and the wording below says so — the key is for
             execution, never for writing the draft above. */}
         <div className="mt-3 border-t border-origin-border pt-3">
-          <h2 className="text-sm font-black">実際に作る・直す</h2>
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">実リポジトリへの変更と動作確認を伴うため、実行キーが必要です。</p>
+          <h2 className="text-sm font-black">{ja ? '実際に作る・直す' : 'Build or fix for real'}</h2>
+          <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '実リポジトリへの変更と動作確認を伴うため、実行キーが必要です。' : 'This changes a real repository and verifies it, so an execution key is required.'}</p>
         </div>
 
         <button
@@ -469,11 +473,11 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
           title={promptForCredential ? undefined : !ready ? '今は利用できないため、始められません' : jobActive ? '今の作業が終わるまで、新しい依頼は始められません' : hasCredential && !goal.trim() ? '作りたいもの・直したいことを入力してください' : undefined}
           className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold text-white disabled:cursor-not-allowed"
         >
-          {busy ? '始めています…' : job && ACTIVE.has(job.status) ? '実行中' : promptForCredential ? '実行キーを設定する' : '作成・修正を始める'}
+          {busy ? (ja ? '始めています…' : 'Starting…') : job && ACTIVE.has(job.status) ? (ja ? '実行中' : 'Running') : promptForCredential ? (ja ? '実行キーを設定する' : 'Set the execution key') : (ja ? '作成・修正を始める' : 'Start building / fixing')}
         </button>
 
         <div id="coding-run-status" role="status" className="mt-3 text-[13px]">
-          <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? '利用できるか確認しています…' : !ready ? '今は利用できません' : hasCredential ? '利用できます' : '実行するには、設定で実行キーを入れてください'}</span>
+          <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? (ja ? '利用できるか確認しています…' : 'Checking availability…') : !ready ? (ja ? '今は利用できません' : 'Not available right now') : hasCredential ? (ja ? '利用できます' : 'Available') : (ja ? '実行するには、設定で実行キーを入れてください' : 'Enter an execution key in Settings to run')}</span>
         </div>
         {/* External evaluation fix (2026-11-25): the disabled start
             button no longer fades to opacity 0.5 — the class-level
@@ -484,7 +488,7 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
             the availability line instead of living only in the
             button's title attribute. */}
         {ready && hasCredential && !goal.trim() && !busy && !(job && ACTIVE.has(job.status)) && (
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">作りたいもの・直したいことを書くと始められます。</p>
+          <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '作りたいもの・直したいことを書くと始められます。' : 'Describe what to build or fix to get started.'}</p>
         )}
         {/* キーなしの理由は上の状態行に統合した（品質検査 Q6-14
             の是正、2026-11-28：同義の2行目を置かない）。キー入力の
@@ -492,21 +496,21 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
 
         {ready && !hasCredential && (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] leading-5">
-            <span className="text-origin-muted">実行キーは、設定の「コード実行」で入力します。</span>
-            <button type="button" onClick={() => onOpenSettings?.('coding')} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">設定を開く</button>
+            <span className="text-origin-muted">{ja ? '実行キーは、設定の「コード実行」で入力します。' : 'Enter the execution key under Settings → Code execution.'}</span>
+            <button type="button" onClick={() => onOpenSettings?.('coding')} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{ja ? '設定を開く' : 'Open Settings'}</button>
           </div>
         )}
 
         <details className="mt-2 border-t border-origin-border pt-2 text-[13px]" onToggle={event => handleCapabilityDetailToggle(event.currentTarget.open)}>
-          <summary className="min-h-11 cursor-pointer py-3 font-semibold">実行の詳しい情報</summary>
-          <p className="leading-5 text-origin-muted">認証情報は端末に保存せず、実行中に必要な範囲だけで使います。</p>
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">{ja ? '実行の詳しい情報' : 'Execution details'}</summary>
+          <p className="leading-5 text-origin-muted">{ja ? '認証情報は端末に保存せず、実行中に必要な範囲だけで使います。' : 'Credentials are not stored on this device and are used only as needed during execution.'}</p>
 
           <div className="mt-3 rounded-xl border border-origin-border p-3">
-            <div className="flex items-center justify-between gap-2"><span className="font-bold">実行環境</span><span className={ready ? 'font-bold text-origin-success' : 'font-bold text-origin-warning'}>{checkingCapability ? '確認中…' : ready ? '準備できています' : '準備を確認できません'}</span></div>
+            <div className="flex items-center justify-between gap-2"><span className="font-bold">{ja ? '実行環境' : 'Execution environment'}</span><span className={ready ? 'font-bold text-origin-success' : 'font-bold text-origin-warning'}>{checkingCapability ? (ja ? '確認中…' : 'Checking…') : ready ? (ja ? '準備できています' : 'Ready') : (ja ? '準備を確認できません' : 'Readiness unconfirmed')}</span></div>
           </div>
         </details>
 
-        {!checkingCapability && !ready && <div role="status" className="mt-3 rounded-xl border border-origin-warning/50 bg-origin-warning/10 p-3 text-[13px] font-semibold leading-5 text-origin-warning"><p>今はコードの作成・変更を始められません。準備が整うまでお待ちください。</p><button type="button" onClick={checkCapability} className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-3 text-sm font-semibold">もう一度確認する</button></div>}
+        {!checkingCapability && !ready && <div role="status" className="mt-3 rounded-xl border border-origin-warning/50 bg-origin-warning/10 p-3 text-[13px] font-semibold leading-5 text-origin-warning"><p>{ja ? '今はコードの作成・変更を始められません。準備が整うまでお待ちください。' : 'Code creation and changes cannot start right now. Please wait until it is ready.'}</p><button type="button" onClick={checkCapability} className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-3 text-sm font-semibold">{ja ? 'もう一度確認する' : 'Check again'}</button></div>}
         {error && <ErrorNotice code={error} />}
       </section>
 
@@ -514,15 +518,23 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
           進み方を先に示して「何が起きるか」が分かるようにする。依頼が
           始まると、この枠は進み具合（OriginAgentActionProgressV31）に
           置き換わる。 */}
-      {!job && <section className="rounded-2xl border border-origin-border bg-origin-surface/70 p-4" aria-label="進み方">
-        <h2 className="text-sm font-black">進み方</h2>
+      {!job && <section className="rounded-2xl border border-origin-border bg-origin-surface/70 p-4" aria-label={ja ? '進み方' : 'How it proceeds'}>
+        <h2 className="text-sm font-black">{ja ? '進み方' : 'How it proceeds'}</h2>
         <ol className="mt-2 grid gap-2 sm:grid-cols-5">
           {[
-            ['計画', '何を作る・直すか確認'],
-            ['作成・変更', 'コードを作成・変更'],
-            ['確認', '確認と、必要な修正'],
-            ['最終確認', '結果をまとめる'],
-            ['結果表示', '結果と変更内容を表示'],
+            ...(ja ? [
+              ['計画', '何を作る・直すか確認'],
+              ['作成・変更', 'コードを作成・変更'],
+              ['確認', '確認と、必要な修正'],
+              ['最終確認', '結果をまとめる'],
+              ['結果表示', '結果と変更内容を表示'],
+            ] : [
+              ['Plan', 'Confirm what to build or fix'],
+              ['Build / change', 'Create or change the code'],
+              ['Verify', 'Check and fix as needed'],
+              ['Final check', 'Summarize the result'],
+              ['Result', 'Show the result and changes'],
+            ]),
           ].map(([label, detail], index) => <li key={label} className="flex gap-2.5">
             {/* External evaluation fix (2026-11-25): the steps are a
                 status display, not controls — the bordered card
@@ -553,25 +565,25 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
             line now says what pressing it actually does (opens
             settings) instead of promising progress display. */}
         <p className="mt-3 text-[13px] leading-5 text-origin-muted">{promptForCredential
-          ? '「実行キーを設定する」を押すと設定が開きます。キーを入力すると、ここから作成・修正を始められます。'
-          : '上に書いて「作成・修正を始める」を押すと、進み具合と結果はここに表示されます。'}</p>
+          ? (ja ? '「実行キーを設定する」を押すと設定が開きます。キーを入力すると、ここから作成・修正を始められます。' : 'Press “Set the execution key” to open Settings. Once the key is entered, you can start building or fixing here.')
+          : (ja ? '上に書いて「作成・修正を始める」を押すと、進み具合と結果はここに表示されます。' : 'Write above and press “Start building / fixing”; progress and the result will appear here.')}</p>
       </section>}
 
       {job && <section className="rounded-2xl border border-origin-border bg-origin-surface/70 p-4" aria-live="polite">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <StatusBadge status={job.status} cancelRequested={job.cancelRequested} />
-          {ACTIVE.has(job.status) && <button type="button" onClick={() => void cancelJob()} disabled={job.cancelRequested || busy} className="min-h-11 rounded-xl border border-origin-danger/50 bg-origin-danger/10 px-4 text-sm font-bold text-origin-danger disabled:cursor-not-allowed disabled:opacity-50">{job.cancelRequested ? '取り消しを確認中…' : '依頼を取り消す'}</button>}
+          {ACTIVE.has(job.status) && <button type="button" onClick={() => void cancelJob()} disabled={job.cancelRequested || busy} className="min-h-11 rounded-xl border border-origin-danger/50 bg-origin-danger/10 px-4 text-sm font-bold text-origin-danger disabled:cursor-not-allowed disabled:opacity-50">{job.cancelRequested ? (ja ? '取り消しを確認中…' : 'Confirming cancellation…') : (ja ? '依頼を取り消す' : 'Cancel request')}</button>}
         </div>
         <p className="mt-2 text-sm leading-6 text-origin-muted">{job.cancelRequested && ACTIVE.has(job.status) ? '取り消しています。止まったか確認しています。' : STATUS_DETAILS[job.status]}</p>
         <details className="mt-2 border-t border-origin-border pt-2 text-[13px]">
-          <summary className="min-h-11 cursor-pointer py-3 font-semibold">依頼の情報</summary>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2"><dt className="text-origin-muted">依頼番号</dt><dd className="truncate font-mono" title={job.jobId}>{job.jobId}</dd><dt className="text-origin-muted">更新時刻</dt><dd>{formatTime(job.updatedAt)}</dd></dl>
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">{ja ? '依頼の情報' : 'Request info'}</summary>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2"><dt className="text-origin-muted">{ja ? '依頼番号' : 'Request ID'}</dt><dd className="truncate font-mono" title={job.jobId}>{job.jobId}</dd><dt className="text-origin-muted">{ja ? '更新時刻' : 'Updated'}</dt><dd>{formatTime(job.updatedAt)}</dd></dl>
         </details>
       </section>}
 
       <OriginAgentActionProgressV31 status={job?.status ?? null} />
 
-      <OriginCodingWorkspaceV31 result={result} state={resultState} changedPaths={job?.changedPaths ?? []} />
+      <OriginCodingWorkspaceV31 result={result} state={resultState} changedPaths={job?.changedPaths ?? []} language={language} />
     </div>
   </section>;
 }

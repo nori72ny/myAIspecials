@@ -120,6 +120,21 @@
 }
 .artifact-workspace__controls { justify-content: space-between; }
 .artifact-workspace__actions { margin-left: auto; }
+/* Artifact action icons are lucide line icons, unified with the
+   rest of the UI (external audit, 2026-12-11: emoji pictographs
+   were mixed into this toolbar). Icon + label sit on one line. */
+[data-testid="artifact-action-bar"] > button,
+[data-testid="artifact-action-details"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+[data-testid="artifact-details-menu"] button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .artifact-workspace__view-controls [role="group"],
 .artifact-workspace__actions [role="group"] { max-width: 100%; }
 

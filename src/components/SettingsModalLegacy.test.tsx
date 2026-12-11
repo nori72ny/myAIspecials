@@ -66,12 +66,15 @@ describe('SettingsModalLegacy focus trap', () => {
     expect(details.open).toBe(false);
 
     const closeButton = screen.getByTestId('close-settings-button');
-    // The コード実行 section (PR-D) sits after "About you", so its key
-    // input is now the last focusable control before the closed
-    // technical-information <details>. The bottom exit row (lane-6,
-    // 2026-12-01) sits after the <details> but is pointer-only
-    // (tabIndex -1), so it never becomes the wrap target.
-    const lastButton = screen.getByLabelText('実行キー');
+    // The bottom exit row (lane-6, 2026-12-01) sits after every
+    // section, including the closed technical-information
+    // <details>. Its buttons are ordinary tab stops (external
+    // audit, 2026-12-11: they were pointer-only with tabIndex -1,
+    // which hid the exit from keyboard users), so the last
+    // focusable control — and the Shift+Tab wrap target — is the
+    // bottom close button. Controls inside the closed <details>
+    // stay excluded.
+    const lastButton = screen.getByTestId('settings-close-bottom');
     closeButton.focus();
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
 
@@ -173,16 +176,20 @@ describe('SettingsModalLegacy focus trap', () => {
     expect(stored).not.toContain('admin-secret');
   });
 
-  it('wraps focus to a button inside an open <details>', async () => {
+  it('wraps focus to the bottom exit row even with an open <details>', async () => {
     const { details, insideButtons } = await renderModal();
     details.open = true;
 
+    // With the <details> open its buttons join the tab order, but
+    // the bottom exit row sits after it in the dialog, so its
+    // close button is still the last stop and the Shift+Tab wrap
+    // target (external audit, 2026-12-11).
     const closeButton = screen.getByTestId('close-settings-button');
-    const copyButton = insideButtons[insideButtons.length - 1];
     closeButton.focus();
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
 
-    expect(document.activeElement).toBe(copyButton);
+    expect(document.activeElement).toBe(screen.getByTestId('settings-close-bottom'));
+    expect(document.activeElement).not.toBe(insideButtons[insideButtons.length - 1]);
   });
 });
 
@@ -329,10 +336,10 @@ describe('SettingsModalLegacy bottom exit row (lane-6, 2026-12-01)', () => {
     const lastSection = sections[sections.length - 1];
     expect(lastSection.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // The row is a pointer/touch affordance: both buttons stay out of
-    // the tab order so the focus trap's wrap order is unchanged.
-    expect(screen.getByTestId('settings-back-to-top').tabIndex).toBe(-1);
-    expect(screen.getByTestId('settings-close-bottom').tabIndex).toBe(-1);
+    // Both buttons are ordinary tab stops at the end of the
+    // dialog's keyboard order (external audit, 2026-12-11).
+    expect(screen.getByTestId('settings-back-to-top').tabIndex).toBe(0);
+    expect(screen.getByTestId('settings-close-bottom').tabIndex).toBe(0);
 
     const scrollTo = vi.fn();
     (scrollRegion as unknown as { scrollTo: unknown }).scrollTo = scrollTo;

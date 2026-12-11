@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 const FOCUS_MODE_EVENT = 'origin:focus-mode-change';
 
-export default function FocusModeController() {
+export default function FocusModeController({ language = 'ja' }: { language?: 'ja' | 'en' }) {
   const [active, setActive] = useState(false);
 
   useEffect(() => {
@@ -32,9 +32,14 @@ export default function FocusModeController() {
     };
   }, [active]);
 
+  // The announcement follows the UI language (external audit,
+  // 2026-12-11: it was English-only even in the Japanese UI).
+  const ja = language !== 'en';
   return (
     <div className="sr-only" aria-live="polite" aria-atomic="true">
-      {active ? 'Focus Mode: on. Press Alt+F or Escape to exit.' : 'Focus Mode: off. Press Alt+F to enter.'}
+      {active
+        ? (ja ? '集中モード：オン。Alt+F または Escape で終了します。' : 'Focus Mode: on. Press Alt+F or Escape to exit.')
+        : (ja ? '集中モード：オフ。Alt+F で開始します。' : 'Focus Mode: off. Press Alt+F to enter.')}
     </div>
   );
 }

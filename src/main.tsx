@@ -377,7 +377,7 @@ function PersonalReleaseRoot() {
   const openSourceSession = (sessionId: string) => { const session = sessions.find((candidate) => candidate.id === sessionId); if (!session) return; restoreSession(session); setIsSettingsOpen(false); };
 
   return <>
-    <FocusModeController />
+    <FocusModeController language={settings.language} />
     <SplashScreen ready={hasPainted} oncePerSession />
     <PersonalEditionApp settings={settings} onOpenSettings={(section) => { setSettingsFocusSection(section ?? null); setIsSettingsOpen(true); }} messages={messages} sessions={sessions} artifacts={artifacts} onArchiveSession={archiveSession} onRestoreSession={restoreSession} onDeleteSession={deleteSession} onRenameSession={renameSession} onMessagesChange={(next) => { dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); }} onArtifactsChange={(next) => { dirtyDuringHydration.current.artifacts = true; setArtifacts(next); }} resetSignal={resetSignal} />
     <SettingsErrorBoundary>

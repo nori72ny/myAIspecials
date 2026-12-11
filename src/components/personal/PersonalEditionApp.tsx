@@ -250,7 +250,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         <span className={sidebarOpen ? 'lg:hidden' : undefined}><OriginBrandLockup /></span>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
         <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
-          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} onRestoreSession={handleHeaderRestoreSession} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} />
+          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} onRestoreSession={handleHeaderRestoreSession} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} />
         </div>
       </div>
     </header>
@@ -317,8 +317,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         onArtifactRevision={handleArtifactRevision}
       />}
 
-      {workspace === 'agent' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">エージェントを読み込んでいます…</p>}><AgentWorkspace onOpenSettings={onOpenSettings} /></Suspense></div>}
-      {workspace === 'coding' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">コード画面を読み込んでいます…</p>}><CodingJobWorkspace initialGoal={codingInitialGoal} onGoalChange={setCodingInitialGoal} onOpenSettings={onOpenSettings} /></Suspense></div>}
+      {workspace === 'agent' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading the agent…' : 'エージェントを読み込んでいます…'}</p>}><AgentWorkspace onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
+      {workspace === 'coding' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading the code screen…' : 'コード画面を読み込んでいます…'}</p>}><CodingJobWorkspace initialGoal={codingInitialGoal} onGoalChange={setCodingInitialGoal} onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
       {workspace === 'ai-news' && <div className="h-full overflow-y-auto"><OrinAiNewsPage language={settings?.language ?? 'ja'} /></div>}
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>

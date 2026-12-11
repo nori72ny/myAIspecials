@@ -334,10 +334,15 @@ function planStatusBadge(phase: Phase): { text: string; className: string } {
   return { text: 'まだ実行していません · 承認待ち', className: 'text-[13px] font-bold text-origin-warning' };
 }
 
-export default function AgentWorkspaceView({ onOpenSettings }: {
+export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: {
   /** 「これまでの作業」の権限なし表示からの「設定を開く」導線（Q6-05）。 */
   onOpenSettings?: (section?: 'coding' | 'admin') => void;
+  language?: 'ja' | 'en';
 } = {}) {
+  // 表示文言はUI言語に従う（外部監査 2026-12-11）。画面の枠組み
+  // （見出し・ラベル・主要ボタン）を対象とし、実行ログ本文の
+  // 多言語化は別途の全面対応に残す。
+  const ja = language !== 'en';
   const [goal, setGoal] = useState('');
   const [capability, setCapability] = useState<AgentCapability | null>(null);
   const [checkingCapability, setCheckingCapability] = useState(true);
@@ -948,43 +953,43 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             ヘッダーにも「エージェント」があり、眉見出しまで同じ語を
             重ねると見出しが3段に積み上がる。眉見出しは置かず、
             見出しは「エージェントに任せる」の1本にする。 */}
-        <h1 className="text-xl font-bold">エージェントに任せる</h1>
-        <p className="mt-1 text-sm leading-6 text-origin-muted">任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。</p>
+        <h1 className="text-xl font-bold">{ja ? 'エージェントに任せる' : 'Delegate to the agent'}</h1>
+        <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。' : 'Describe what you want done and it first makes a plan. Review and approve the plan, and it works through it and shows the result. Best for multi-step work like researching, summarizing, and drafting documents.'}</p>
 
         {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
             一覧と、そのまま依頼文に使える例文。能力の正本は
             orinFeatureCatalog のエージェント案内。例文ボタンは
             依頼文へ例を入れるところまで（送信はしない）。 */}
-        <section aria-label="何を頼めるか" className="mt-4">
-          <h2 className="text-sm font-bold">何を頼めるか</h2>
+        <section aria-label={ja ? '何を頼めるか' : 'What you can ask'} className="mt-4">
+          <h2 className="text-sm font-bold">{ja ? '何を頼めるか' : 'What you can ask'}</h2>
           <ul className="mt-2 space-y-3">
             {buildAgentCapabilityGuide().map((item) => (
               <li key={item.id}>
-                <p className="text-sm font-semibold">{item.name.ja}</p>
-                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{item.description.ja}</p>
+                <p className="text-sm font-semibold">{ja ? item.name.ja : item.name.en}</p>
+                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
                 {item.requiresAttachments && !capability?.attachmentsEnabled && (
-                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">ファイル添付が使えるときに使えます。</p>
+                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
                 )}
                 <button type="button" onClick={() => setGoal(item.example.ja)}
                   disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
                   className="origin-secondary-button mt-1 min-h-11 px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-                  例：{item.example.ja}
+                  {ja ? `例：${item.example.ja}` : `Example: ${item.example.en}`}
                 </button>
               </li>
             ))}
           </ul>
         </section>
 
-        <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">任せたいこと</label>
+        <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">{ja ? '任せたいこと' : 'What to delegate'}</label>
         <textarea id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
           disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
-          placeholder="例：このテーマを調べて要点をまとめ、文書案を作ってください"
+          placeholder={ja ? '例：このテーマを調べて要点をまとめ、文書案を作ってください' : 'Example: Research this topic, summarize the key points, and draft a document'}
           className="mt-2 min-h-28 w-full resize-none rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-6 outline-none focus:ring-2 focus:ring-origin-brand disabled:cursor-not-allowed disabled:opacity-70" />
 
         {capability?.attachmentsEnabled && <div className="mt-3">
-          <span className="block text-sm font-bold">添付データ</span>
+          <span className="block text-sm font-bold">{ja ? '添付データ' : 'Attached data'}</span>
           <p className="mt-1 text-[13px] leading-5 text-origin-muted">作業に使うデータを添付できます。テキスト形式のファイルを{MAX_AGENT_ATTACHMENT_FILES}件まで、合計{MAX_AGENT_ATTACHMENT_TOTAL_CHARS.toLocaleString()}文字まで。添付したデータも、計画の承認の対象になります。</p>
-          <input ref={attachmentInputRef} type="file" multiple accept=".txt,.csv,.tsv,.md,.json,text/*" className="hidden" aria-label="添付ファイルを選ぶ"
+          <input ref={attachmentInputRef} type="file" multiple accept=".txt,.csv,.tsv,.md,.json,text/*" className="hidden" aria-label={ja ? '添付ファイルを選ぶ' : 'Choose files to attach'}
             onChange={(event) => {
               const selected = Array.from(event.target.files ?? []);
               event.target.value = '';
@@ -993,18 +998,18 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
           <button type="button" onClick={() => attachmentInputRef.current?.click()}
             disabled={Boolean(plan) || phase === 'planning' || phase === 'executing' || attachmentBusy}
             className="origin-secondary-button mt-2 min-h-11 px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-            {attachmentBusy ? '添付しています…' : 'ファイルを選ぶ'}
+            {attachmentBusy ? (ja ? '添付しています…' : 'Attaching…') : (ja ? 'ファイルを選ぶ' : 'Choose files')}
           </button>
           {attachmentFiles.length > 0 && <>
-            <ul className="mt-2 flex flex-wrap gap-2" aria-label="添付したファイル">
+            <ul className="mt-2 flex flex-wrap gap-2" aria-label={ja ? '添付したファイル' : 'Attached files'}>
               {attachmentFiles.map((file, index) => <li key={`${file.name}-${index}`} className="flex items-center gap-1 rounded-full border border-origin-border bg-origin-surface py-1 pl-3 pr-1 text-[13px] font-semibold">
                 <span>{file.name}（{file.charCount.toLocaleString()}文字）</span>
-                <button type="button" onClick={() => void removeAttachments()} aria-label="添付を取り消す"
+                <button type="button" onClick={() => void removeAttachments()} aria-label={ja ? '添付を取り消す' : 'Remove attachments'}
                   disabled={Boolean(plan) || phase === 'planning' || phase === 'executing'}
                   className="flex h-9 w-9 items-center justify-center rounded-full text-origin-muted disabled:cursor-not-allowed disabled:opacity-50"><X aria-hidden="true" size={14} /></button>
               </li>)}
             </ul>
-            <p className="mt-1 text-[13px] leading-5 text-origin-muted">取り消すと、添付したファイルはすべて削除されます。</p>
+            <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '取り消すと、添付したファイルはすべて削除されます。' : 'Removing deletes all attached files.'}</p>
           </>}
           {attachmentError && <p role="alert" className="mt-2 text-[13px] font-semibold leading-5 text-origin-warning">{attachmentError}</p>}
         </div>}
@@ -1017,7 +1022,7 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             重なっていた。段階は使えるときにしか存在しないため、
             右の文は ready のときだけ描く。 */}
         <div role="status" className="mt-3 flex items-center justify-between gap-3 text-[13px]">
-          <span className="text-origin-muted">{checkingCapability ? 'エージェントが利用できるか確認しています…' : ready ? 'エージェントを利用できます' : 'エージェントは今は使えません'}</span>
+          <span className="text-origin-muted">{checkingCapability ? (ja ? 'エージェントが利用できるか確認しています…' : 'Checking whether the agent is available…') : ready ? (ja ? 'エージェントを利用できます' : 'The agent is available') : (ja ? 'エージェントは今は使えません' : 'The agent is not available right now')}</span>
           <span className="flex items-center gap-2">
             <OriginCatState state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
             {ready && (
@@ -1030,13 +1035,13 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
         {/* 確認が失敗・時間切れのときは、再読み込み以外の回復手段として
             その場で確認し直せるボタンを出す（同上、案1）。 */}
         {!checkingCapability && !ready && (
-          <button type="button" onClick={checkCapability} className="origin-secondary-button mt-2 min-h-11 px-3 text-sm font-semibold">もう一度確認する</button>
+          <button type="button" onClick={checkCapability} className="origin-secondary-button mt-2 min-h-11 px-3 text-sm font-semibold">{ja ? 'もう一度確認する' : 'Check again'}</button>
         )}
 
         <button type="button" onClick={() => void requestPlan()} disabled={planButtonDisabled}
           {...(planButtonHint ? { 'aria-describedby': 'agent-plan-button-hint' } : {})}
           className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold disabled:cursor-not-allowed">
-          {phase === 'planning' ? '計画を作っています…' : '実行計画を作る'}
+          {phase === 'planning' ? (ja ? '計画を作っています…' : 'Making a plan…') : (ja ? '実行計画を作る' : 'Make a plan')}
         </button>
         {/* External evaluation fix (2026-11-25): with the service
             ready but nothing written yet, the status row said
@@ -1051,7 +1056,7 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
 
         {plan && <section className="mt-4 rounded-xl border border-origin-border p-3" aria-label="実行計画">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold">実行の流れ</h2>
+            <h2 className="text-sm font-bold">{ja ? '実行の流れ' : 'How it runs'}</h2>
             <span className={planBadge.className}>{planBadge.text}</span>
           </div>
           <ol className="mt-2 space-y-2 text-sm">{plan.plan.map((step, index) => <li key={step.id} className="flex gap-2">
@@ -1095,22 +1100,23 @@ export default function AgentWorkspaceView({ onOpenSettings }: {
             runView={liveRunView}
             statusHint={phase === 'completed' ? 'completed' : phase === 'failed' ? 'failed' : phase === 'held' ? 'held' : 'active'}
             catState={livePanelCatState}
+            language={language}
           />
         </div>}
         <div className="flex items-center justify-between gap-3 border-b border-origin-border px-4 py-3">
-          <div><h2 className="font-bold">作業結果</h2></div>
+          <div><h2 className="font-bold">{ja ? '作業結果' : 'Result'}</h2></div>
         </div>
         <div className="max-h-[60dvh] overflow-auto p-5">
           {answerArtifact
             ? <div>
                 <h3 className="m-0 text-base font-bold">{answerArtifact.title}</h3>
                 <div className="mt-2"><FormattedMarkdown text={answerArtifact.body} /></div>
-                {answerArtifact.sources.length > 0 && <div className="mt-5"><AgentResearchSourceCards sources={answerArtifact.sources} /></div>}
+                {answerArtifact.sources.length > 0 && <div className="mt-5"><AgentResearchSourceCards sources={answerArtifact.sources} language={language} /></div>}
               </div>
             : researchArtifact
             ? <div>
-                {researchArtifact.resultKind === 'evidence-only' && <p className="mb-3 text-sm leading-6 text-origin-muted">答えの文章を作成できなかったため、集めた出典のみを表示しています。出典は根拠資料であり、答えそのものではありません。</p>}
-                <AgentResearchSourceCards sources={researchArtifact.sources} />
+                {researchArtifact.resultKind === 'evidence-only' && <p className="mb-3 text-sm leading-6 text-origin-muted">{ja ? '答えの文章を作成できなかったため、集めた出典のみを表示しています。出典は根拠資料であり、答えそのものではありません。' : 'The answer text could not be composed, so only the collected sources are shown. Sources are evidence, not the answer itself.'}</p>}
+                <AgentResearchSourceCards sources={researchArtifact.sources} language={language} />
               </div>
             : artifact === ARTIFACT_PLACEHOLDER && !liveSession && (phase === 'idle' || phase === 'awaiting_approval')
               ? <div>
