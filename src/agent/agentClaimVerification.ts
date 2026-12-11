@@ -65,6 +65,7 @@ export interface AtomicClaim {
   dimension?: string;
   rank?: number;
   asOfYear?: number;
+  asOfMonth?: number;
   /** Span in the normalized conclusion text (conclusion claims). */
   index: number;
   spanLength: number;
@@ -199,6 +200,13 @@ function yearsOf(text: string): number[] {
   return years;
 }
 
+function monthOf(text: string): number | undefined {
+  const m = /\d{4}年(\d{1,2})月/.exec(text);
+  if (!m) return undefined;
+  const month = Number(m[1]);
+  return month >= 1 && month <= 12 ? month : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Evidence model
 // ---------------------------------------------------------------------------
@@ -297,6 +305,7 @@ function extractClaimsFromText(
       value: numeral.value,
       dimension: numeral.dimension,
       asOfYear: yearsOf(sentence)[0],
+      asOfMonth: monthOf(sentence),
       index: numeral.index,
       spanLength: numeral.spanLength,
       lineIndex,
@@ -318,6 +327,7 @@ function extractClaimsFromText(
       raw: m[0].trim(),
       rank,
       asOfYear: yearsOf(sentence)[0],
+      asOfMonth: monthOf(sentence),
       index,
       spanLength: m[0].length,
       lineIndex,
@@ -338,6 +348,7 @@ function extractClaimsFromText(
         raw: m[0],
         rank: 1,
         asOfYear: yearsOf(sentence)[0],
+        asOfMonth: monthOf(sentence),
         index: offset + m.index,
         spanLength: m[0].length,
         lineIndex,
@@ -358,10 +369,96 @@ function subjectTiedToEvidence(subject: string, ev: EvidenceSentence): boolean {
   return ev.text.includes(`${subject}の`) || ev.text.includes(`${subject}は`) || ev.text.includes(`${subject}が`);
 }
 
+export interface ClaimVerificationOptions {
+  /** The run goal: drives time-basis checks (AUD-04). */
+  goal?: string;
+  /** Current date for recency checks; defaults to the real clock. */
+  now?: Date;
+}
+
+const STATUS_LABEL_RE = /(速報|概算|推計|確定)/;
+const ASKS_CURRENT_RE = /今|現在|最新|直近|現時点/;
+
+/**
+ * Downgrades an otherwise-supported numeral claim when its
+ * presentation outruns the evidence (external re-audit
+ * 2026-12-11, AUD-04/05/06): a preliminary/approximate figure
+ * stated without its status label, precision the evidence does
+ * not carry, or a stale preliminary figure answering a
+ * "right now" question. Downgrading to insufficient routes the
+ * claim into search escalation for a better basis instead of
+ * presenting the weak one as settled.
+ */
+function supportedPresentationCheck(
+  claim: ExtractedClaim,
+  tied: EvidenceSentence,
+  options?: ClaimVerificationOptions,
+): { verdict: AtomicClaimVerdict; reason: string; matchedEvidence?: string } | undefined {
+  const numeral = claim.numeral as NumericClaim;
+  const evidenceNumeral = tied.numerals.find((n) => numericClaimMatches(numeral, n));
+  if (evidenceNumeral && numeral.sigDigits > evidenceNumeral.sigDigits) {
+    return {
+      verdict: 'insufficient',
+      reason: `精度が根拠を超えている（主張${numeral.sigDigits}桁、出典${evidenceNumeral.sigDigits}桁）`,
+      matchedEvidence: tied.text,
+    };
+  }
+  // Precision inheritance (Gemini P4): an approximate source
+  // figure stated without its approximation marker reads as
+  // exact. The marker is part of the evidence, not decoration.
+  if (evidenceNumeral?.approx && !numeral.approx) {
+    return {
+      verdict: 'insufficient',
+      reason: '概数であることが明示されていない（約の脱落）',
+      matchedEvidence: tied.text,
+    };
+  }
+  const evidenceStatus = STATUS_LABEL_RE.exec(tied.text)?.[1]
+    ?? STATUS_LABEL_RE.exec(tied.sourceTitle)?.[1];
+  const claimStatus = STATUS_LABEL_RE.exec(claim.sentence)?.[1];
+  if (
+    (evidenceStatus === '速報' || evidenceStatus === '概算')
+    && claimStatus !== evidenceStatus
+  ) {
+    return {
+      verdict: 'insufficient',
+      reason: `${evidenceStatus}値であることが明示されていない`,
+      matchedEvidence: tied.text,
+    };
+  }
+  if (options?.goal && ASKS_CURRENT_RE.test(options.goal)) {
+    const now = options.now ?? new Date();
+    const nowYear = now.getFullYear();
+    // Freshness (Gemini P3): for a right-now question, a basis
+    // date more than 180 days old is old data, and a newer
+    // estimate outranks a past census. Month precision when the
+    // claim carries it; year precision otherwise.
+    const basisMs = claim.asOfYear !== undefined && claim.asOfMonth !== undefined
+      ? Date.UTC(claim.asOfYear, claim.asOfMonth - 1, 1)
+      : undefined;
+    const olderThan180Days = basisMs !== undefined
+      && now.getTime() - basisMs > 180 * 24 * 60 * 60 * 1000;
+    // Year-only basis: a previous-year figure answering "now"
+    // is old data (a current-year figure is left alone).
+    const previousYearBasis = claim.asOfYear !== undefined
+      && claim.asOfMonth === undefined
+      && claim.asOfYear < nowYear;
+    if (olderThan180Days || previousYearBasis) {
+      return {
+        verdict: 'insufficient',
+        reason: `「今」への回答として時点が古い（${claim.asOfYear}年${claim.asOfMonth ? `${claim.asOfMonth}月` : ''}${evidenceStatus ?? ''}）`,
+        matchedEvidence: tied.text,
+      };
+    }
+  }
+  return undefined;
+}
+
 function verifyNumeralClaim(
   claim: ExtractedClaim,
   evidence: readonly EvidenceSentence[],
   titleSubjects: ReadonlySet<string>,
+  options?: ClaimVerificationOptions,
 ): { verdict: AtomicClaimVerdict; reason: string; matchedEvidence?: string } {
   const numeral = claim.numeral as NumericClaim;
   const matching = evidence.filter((ev) => ev.numerals.some((n) => numericClaimMatches(numeral, n)));
@@ -401,7 +498,8 @@ function verifyNumeralClaim(
     if (claim.asOfYear !== undefined && tied.years.length > 0 && !tied.years.includes(claim.asOfYear)) {
       return { verdict: 'contradicted', reason: `時点不一致（主張${claim.asOfYear}年、出典${tied.years.join('/')}年）`, matchedEvidence: tied.text };
     }
-    return { verdict: 'supported', reason: '対象と数値の組み合わせが出典にある', matchedEvidence: tied.text };
+    return supportedPresentationCheck(claim, tied, options)
+      ?? { verdict: 'supported', reason: '対象と数値の組み合わせが出典にある', matchedEvidence: tied.text };
   }
   if (!isSpecificEntity(subject, titleSubjects)) {
     // Generic subject （日本など): a predicate tie is the
@@ -410,7 +508,8 @@ function verifyNumeralClaim(
       ? matching.find((ev) => ev.text.includes(claim.predicate as string) || ev.text.includes('総人口'))
       : undefined;
     if (predicateTied) {
-      return { verdict: 'supported', reason: '述語と数値の組み合わせが出典にある', matchedEvidence: predicateTied.text };
+      return supportedPresentationCheck(claim, predicateTied, options)
+        ?? { verdict: 'supported', reason: '述語と数値の組み合わせが出典にある', matchedEvidence: predicateTied.text };
     }
     return { verdict: 'insufficient', reason: '数値は抜粋にあるが、対象との結びつきを確認できない', matchedEvidence: matching[0]?.text };
   }
@@ -539,6 +638,7 @@ function detectContradictions(claims: readonly AtomicClaim[]): ClaimContradictio
 export function verifyAtomicClaims(
   body: string,
   sources: readonly ClaimEvidenceSource[],
+  options?: ClaimVerificationOptions,
 ): ClaimVerificationResult {
   const evidence = evidenceSentences(sources);
   const titleSubjects = new Set(evidence.flatMap((ev) => ev.titleSubjects));
@@ -559,7 +659,7 @@ export function verifyAtomicClaims(
   ];
   const claims: AtomicClaim[] = extracted.map((claim) => {
     const result = claim.kind === 'numeral'
-      ? verifyNumeralClaim(claim, evidence, titleSubjects)
+      ? verifyNumeralClaim(claim, evidence, titleSubjects, options)
       : claim.kind === 'rank'
         ? verifyRankClaim(claim, evidence)
         : verifySuperlativeClaim(claim, evidence);
@@ -599,20 +699,167 @@ const TIME_SENSITIVE_DIMENSIONS = new Set(['people', 'money', 'percent', 'count'
  * rung); stage 3 goes primary-source oriented （統計/公式）.
  * Deterministic; the caller caps stages and dedupes queries.
  */
-export function buildEscalationQuery(claim: AtomicClaim, goal: string, stage: 2 | 3): string {
+export function buildEscalationQuery(
+  claim: AtomicClaim,
+  goal: string,
+  stage: 2 | 3,
+  now: Date = new Date(),
+): string {
   const subject = claim.subject ?? goal.replace(/(?:について)?(?:を)?(?:調べて|教えて)(?:ください)?[。.？?]*$/u, '').trim();
   const attribute = claim.predicate
     ?? (claim.dimension ? DIMENSION_ATTRIBUTE[claim.dimension] : undefined)
     ?? (claim.kind === 'rank' ? '順位' : '');
   const base = [subject, attribute].filter(Boolean).join(' ');
+  const timeSensitive = claim.dimension !== undefined && TIME_SENSITIVE_DIMENSIONS.has(claim.dimension);
   if (stage === 2) {
-    return claim.dimension && TIME_SENSITIVE_DIMENSIONS.has(claim.dimension)
-      ? `${base} 最新`
-      : base;
+    if (!timeSensitive) return base;
+    // Query normalization (Gemini P1): a right-now question
+    // injects the current year and the estimate class, which
+    // routes to the newest official estimate instead of a past
+    // census preliminary.
+    return ASKS_CURRENT_RE.test(goal)
+      ? `${base} ${now.getFullYear()}年 推計`
+      : `${base} 最新`;
   }
-  return claim.dimension && TIME_SENSITIVE_DIMENSIONS.has(claim.dimension)
-    ? `${base} 統計`
-    : `${base} 公式`;
+  return timeSensitive ? `${base} 統計` : `${base} 公式`;
+}
+
+// ---------------------------------------------------------------------------
+// Goal requirements and answer coverage (AUD-02/03)
+// ---------------------------------------------------------------------------
+
+export interface GoalRequirements {
+  asksRank: boolean;
+  asksValue: boolean;
+  asksCurrent: boolean;
+}
+
+const ASKS_RANK_RE = /順位|何位|ランキング|大きい順|小さい順|高い順|低い順|順に|ベスト|トップ/;
+const ASKS_VALUE_RE = /どのくらい|どれくらい|いくら|何人|何円|何メートル|何キロ|面積|人口|高さ|標高|長さ|距離|重さ|料金|価格|割合|何歳|何年/;
+
+/** What the goal deterministically asks the answer to contain. */
+export function goalRequirements(goal: string): GoalRequirements {
+  return {
+    asksRank: ASKS_RANK_RE.test(goal),
+    asksValue: ASKS_VALUE_RE.test(goal),
+    asksCurrent: ASKS_CURRENT_RE.test(goal),
+  };
+}
+
+export interface AnswerCoverage {
+  requirements: GoalRequirements;
+  hasSupportedRank: boolean;
+  hasSupportedValue: boolean;
+  /** Requirement kinds the answer does not cover with supported claims. */
+  missing: ('rank' | 'value')[];
+}
+
+/**
+ * Whether the composed answer actually covers what the goal
+ * asked for, with supported claims. An abstention-shaped body
+ * over irrelevant sources carries no claims at all — under the
+ * claim-only escalation trigger that looked like a pass and the
+ * search never retried (production lake ranking, 2026-12-11:
+ * one irrelevant source, honest-sounding abstention, no
+ * escalation). Coverage is the missing trigger (AUD-02/03).
+ */
+export function answerCoverage(
+  verification: ClaimVerificationResult,
+  goal: string,
+): AnswerCoverage {
+  const requirements = goalRequirements(goal);
+  const hasSupportedRank = verification.claims.some((claim) =>
+    (claim.kind === 'rank' || claim.kind === 'superlative') && claim.verdict === 'supported');
+  const hasSupportedValue = verification.claims.some((claim) =>
+    claim.kind === 'numeral' && claim.verdict === 'supported');
+  const missing: ('rank' | 'value')[] = [];
+  if (requirements.asksRank && !hasSupportedRank) missing.push('rank');
+  if (requirements.asksValue && !hasSupportedValue) missing.push('value');
+  return { requirements, hasSupportedRank, hasSupportedValue, missing };
+}
+
+export interface SufficiencySource {
+  title: string;
+  url?: string;
+  excerpt?: string;
+}
+
+export type SufficiencyGap = 'core-word' | 'count' | 'domain-trust';
+
+const OFFICIAL_DOMAIN_RE = /(?:^|\.)(?:go\.jp|e-stat\.go\.jp|gsi\.go\.jp|stat\.go\.jp)$/;
+const OFFICIAL_GOAL_RE = /人口|統計|国勢調査|制度|年金|税|料金|手続き|申請|法律|条例/;
+
+/**
+ * The semantic consistency gate over the evidence set itself
+ * (Gemini P2 / AUD-01): core-word match, source count, and
+ * domain trustworthiness. (The fourth condition, time basis,
+ * is checked per claim in supportedPresentationCheck.) Any
+ * gap means the evidence cannot carry the answer yet, and the
+ * caller re-searches instead of abstaining. Deterministic.
+ */
+export function evidenceSufficiency(
+  goal: string,
+  sources: readonly SufficiencySource[],
+): SufficiencyGap[] {
+  const gaps: SufficiencyGap[] = [];
+  const requirements = goalRequirements(goal);
+  const coreTokens = subjectTokens(goal)
+    .map((token) => token.text)
+    .filter((token) => !/順位|教えて|調べて|ください/.test(token));
+  // Single-kanji category nouns （湖・川・山…) never tokenize,
+  // yet they are the core word a ranking goal turns on: the
+  // lake-ranking artifact （日本の市の人口順位） shares 日本 and
+  // 順位 with the goal and still says nothing about lakes.
+  const categoryTokens = ['湖', '川', '山', '島', '海', '湾', '県', '市']
+    .filter((token) => goal.includes(token));
+  const evidenceText = sources.map((source) => `${source.title} ${source.excerpt ?? ''}`).join('\n');
+  const coreMissing = (coreTokens.length > 0
+    && !coreTokens.some((token) => evidenceText.includes(token)))
+    || categoryTokens.some((token) => !evidenceText.includes(token));
+  if (coreMissing) gaps.push('core-word');
+  const neededCount = requirements.asksRank ? 3 : 2;
+  if (sources.length < neededCount) gaps.push('count');
+  if (OFFICIAL_GOAL_RE.test(goal)) {
+    const hasOfficial = sources.some((source) => {
+      if (!source.url) return false;
+      try {
+        return OFFICIAL_DOMAIN_RE.test(new URL(source.url).hostname);
+      } catch {
+        return false;
+      }
+    });
+    if (!hasOfficial) gaps.push('domain-trust');
+  }
+  return gaps;
+}
+
+const CATEGORY_ATTRIBUTE: Record<string, string> = {
+  湖: '面積', 川: '長さ', 山: '高さ', 島: '面積', 海: '面積', 県: '面積', 市: '人口',
+};
+
+/**
+ * The escalation query when no single claim can be targeted —
+ * the evidence itself was irrelevant or the composition
+ * abstained. Ranking goals are reformulated into the
+ * superlative shape the search layer actually routes well
+ * （一番大きい湖）, then into a list shape; other goals fall
+ * back to their content keywords. Deterministic.
+ */
+export function buildGoalReformulationQuery(goal: string, stage: 2 | 3): string {
+  const requirements = goalRequirements(goal);
+  const category = Object.keys(CATEGORY_ATTRIBUTE).find((token) => goal.includes(token));
+  const attribute = PREDICATE_WORDS.find((word) => goal.includes(word))
+    ?? (category ? CATEGORY_ATTRIBUTE[category] : undefined);
+  if (requirements.asksRank && category) {
+    return stage === 2
+      ? `日本で一番大きい${category}`
+      : `日本の${category} ${attribute ?? ''} 一覧`.replace(/\s+/g, ' ').trim();
+  }
+  const keywords = goal
+    .replace(/(?:について)?(?:を)?(?:調べて|教えて|知りたい)(?:ください)?[。.？?]*$/u, '')
+    .replace(/順位|ランキング/g, '')
+    .trim();
+  return stage === 2 ? keywords : `${keywords} ${attribute ?? '一覧'}`.trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -646,8 +893,9 @@ const VERDICT_RANK: Record<AtomicClaimVerdict, number> = {
 export function applyClaimGateToComposedBody(
   body: string,
   sources: readonly ClaimEvidenceSource[],
+  options?: ClaimVerificationOptions,
 ): ClaimGateApplication {
-  const verification = verifyAtomicClaims(body, sources);
+  const verification = verifyAtomicClaims(body, sources, options);
   const { claims, contradictions } = verification;
   const titleSubjects = new Set(
     sources.flatMap((source) => subjectTokens(source.title).map((t) => t.text)),
@@ -697,7 +945,10 @@ export function applyClaimGateToComposedBody(
   };
   const conclusionSuperlativeContradicted = claims.some((claim) =>
     claim.kind === 'superlative' && claim.section === 'conclusion' && claim.verdict === 'contradicted');
-  if (bad.size === 0 && !conclusionSuperlativeContradicted) {
+  const coverageMissing = options?.goal
+    ? answerCoverage(verification, options.goal).missing
+    : [];
+  if (bad.size === 0 && !conclusionSuperlativeContradicted && coverageMissing.length === 0) {
     return { outcome: 'pass', body, summary, verification };
   }
   if (counted.length >= 3 && countedBad.length * 2 >= counted.length) {
@@ -753,6 +1004,10 @@ export function applyClaimGateToComposedBody(
   if (summary.droppedSentences > 0) gatedParts.push('', DROPPED_SENTENCES_NOTE);
   if (conclusionSuperlativeContradicted) {
     gatedParts.push('', '※結論の最上級の表現は、出典で確認できませんでした。');
+  }
+  if (coverageMissing.length > 0) {
+    const labels = coverageMissing.map((kind) => (kind === 'rank' ? '順位' : '数値')).join('・');
+    gatedParts.push('', `※依頼された${labels}の裏付けは、出典で確認できませんでした。`);
   }
   const gatedBody = [...gatedParts, ...sourcesLines]
     .join('\n')

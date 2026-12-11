@@ -17,9 +17,12 @@ import {
   type AgentNumericGateSummary,
 } from './agentNumericGate.js';
 import {
+  answerCoverage,
   applyClaimGateToComposedBody,
   buildEscalationQuery,
+  buildGoalReformulationQuery,
   conclusionClaimsNeedingEscalation,
+  evidenceSufficiency,
   verifyAtomicClaims,
 } from './agentClaimVerification.js';
 import type { OriginResearchResult, OriginResearchSource } from '../legacy/originResearchSource.js';
@@ -384,18 +387,44 @@ export async function composeAgentResearchRunResult(
   if (!body) return undefined;
   let modelCalls = 1;
   let escalationStages = 1;
-  let verification = verifyAtomicClaims(body, sources);
+  const verifyOptions = { goal: trimmedGoal };
+  let verification = verifyAtomicClaims(body, sources, verifyOptions);
 
-  // Search escalation (P1): while a conclusion claim is
+  // Search escalation (P1 + AUD-02/03): while the answer is
   // unverified for lack of evidence and stages remain, search
-  // again with a claim-targeted query and merge what comes back
-  // through the same screen + cleaning the research step applies.
+  // again and merge what comes back through the same screen +
+  // cleaning the research step applies. The trigger is not only
+  // an unverified conclusion claim: an answer that does not
+  // cover what the goal asked for (rank/value) over thin or
+  // irrelevant sources escalates too — production's lake-ranking
+  // run abstained over one irrelevant source with no claim to
+  // target, and the claim-only trigger never fired.
   const triedQueries = new Set<string>();
   while (escalationStages < 3) {
     const needing = conclusionClaimsNeedingEscalation(verification);
-    if (needing.length === 0) break;
+    const coverage = answerCoverage(verification, trimmedGoal);
+    // Semantic consistency gate (Gemini P2 / AUD-01): core-word
+    // match, source count, domain trustworthiness over the
+    // evidence set itself. Any gap re-searches instead of
+    // abstaining, within the same stage cap.
+    const requirements = coverage.requirements;
+    const sufficiencyGaps = evidenceSufficiency(trimmedGoal, sources).filter((gap) =>
+      // A bare source-count gap escalates only when the goal
+      // actually asks for a rank, a value, or current data;
+      // otherwise one good source carrying a claim-free answer
+      // is not a search failure.
+      gap !== 'count'
+      || requirements.asksRank || requirements.asksValue || requirements.asksCurrent);
+    if (needing.length === 0 && coverage.missing.length === 0 && sufficiencyGaps.length === 0) break;
+    // After one escalation round, a coverage gap alone is a
+    // recomposition matter (the merged evidence is in hand);
+    // only a domain-trust gap justifies the third search stage.
+    if (needing.length === 0 && escalationStages > 1
+      && !sufficiencyGaps.includes('domain-trust')) break;
     const stage = (escalationStages + 1) as 2 | 3;
-    const query = buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage);
+    const query = needing.length > 0
+      ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
+      : buildGoalReformulationQuery(trimmedGoal, stage);
     if (!query || triedQueries.has(query)) break;
     triedQueries.add(query);
     escalationStages = stage;
@@ -412,18 +441,24 @@ export async function composeAgentResearchRunResult(
       }));
     if (added.length === 0) continue;
     sources = [...sources, ...added].slice(0, 12);
-    verification = verifyAtomicClaims(body, sources);
+    verification = verifyAtomicClaims(body, sources, verifyOptions);
   }
 
   // One recomposition over the merged evidence when escalation
-  // brought new sources and the conclusion still carries
-  // unverified claims — the correction (a sourced figure instead
-  // of a remembered one) happens here. Budget-gated: with a
-  // budget of 1 the escalated evidence can still support the
-  // original body, but no second model call is made.
+  // brought new sources and the answer is still unverified or
+  // does not cover the goal — the correction (a sourced figure
+  // instead of a remembered one, a ranking instead of an
+  // abstention) happens here. Budget-gated: with a budget of 1
+  // the escalated evidence can still support the original body,
+  // but no second model call is made.
   const conclusionUnverified = verification.claims.some((claim) =>
     claim.section === 'conclusion' && claim.kind !== 'superlative' && claim.verdict !== 'supported');
-  if (sources.length > initialSources.length && conclusionUnverified && modelCalls < budget) {
+  const coverageMissing = answerCoverage(verification, trimmedGoal).missing.length > 0;
+  if (
+    sources.length > initialSources.length
+    && (conclusionUnverified || coverageMissing)
+    && modelCalls < budget
+  ) {
     const recomposed = await composeOnce(sources);
     modelCalls += 1;
     if (recomposed) {
@@ -431,7 +466,7 @@ export async function composeAgentResearchRunResult(
     }
   }
 
-  const gate = applyClaimGateToComposedBody(body, sources);
+  const gate = applyClaimGateToComposedBody(body, sources, verifyOptions);
   gate.summary.escalationStages = escalationStages;
   gate.summary.modelCalls = modelCalls;
   const escalatedSources = sources.length > initialSources.length ? sources : undefined;
