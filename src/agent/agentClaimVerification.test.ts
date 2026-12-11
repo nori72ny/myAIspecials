@@ -167,3 +167,128 @@ describe('escalation triggers and queries (P1)', () => {
     expect(conclusionClaimsNeedingEscalation(verifyAtomicClaims(body, lakeSources))).toHaveLength(0);
   });
 });
+
+describe('presentation basis checks (AUD-04/05/06, re-audit 2026-12-11)', () => {
+  const preliminarySources: ClaimEvidenceSource[] = [{
+    title: '国勢調査速報',
+    excerpt: '2025年国勢調査の速報値によると、日本の総人口は約1億2,304万人である。',
+  }];
+
+  it('downgrades a preliminary figure stated without its status label (AUD-05)', () => {
+    const body = '日本の人口は約1億2,304万人です（2025年国勢調査）[1]。\n\n出典\n- 国勢調査速報 (https://example.jp)';
+    const result = verifyAtomicClaims(body, preliminarySources, { goal: '日本の人口はどのくらいですか' });
+    expect(result.claims[0]?.verdict).toBe('insufficient');
+    expect(result.claims[0]?.reason).toContain('速報');
+  });
+
+  it('downgrades a stale preliminary figure answering a right-now question (AUD-04)', () => {
+    const body = '日本の人口は約1億2,304万人です（2025年国勢調査速報）[1]。\n\n出典\n- 国勢調査速報 (https://example.jp)';
+    const result = verifyAtomicClaims(body, preliminarySources, {
+      goal: '日本の人口は今どのくらいですか',
+      now: new Date('2026-12-11T00:00:00+09:00'),
+    });
+    expect(result.claims[0]?.verdict).toBe('insufficient');
+    expect(result.claims[0]?.reason).toContain('時点が古い');
+  });
+
+  it('downgrades precision the evidence does not carry (AUD-06)', () => {
+    const body = '日本の人口は1億2,304万9,524人です（2025年国勢調査速報）[1]。\n\n出典\n- 国勢調査速報 (https://example.jp)';
+    const result = verifyAtomicClaims(body, preliminarySources, { goal: '日本の人口はどのくらいですか' });
+    expect(result.claims[0]?.verdict).toBe('insufficient');
+    expect(result.claims[0]?.reason).toContain('精度');
+  });
+});
+
+describe('goal coverage and reformulation (AUD-02/03)', () => {
+  it('detects an abstention body that covers neither rank nor value', async () => {
+    const { answerCoverage, buildGoalReformulationQuery } = await import('./agentClaimVerification.js');
+    const body = '出典からは確認できませんでした[1]。\n\n出典\n- 日本の市の人口順位 (https://ja.wikipedia.org/wiki/日本の市の人口順位)';
+    const sources: ClaimEvidenceSource[] = [{
+      title: '日本の市の人口順位',
+      excerpt: '日本の市の人口順位は、国勢調査に基づく。',
+    }];
+    const coverage = answerCoverage(verifyAtomicClaims(body, sources), '日本の大きい湖の順位を教えてください');
+    expect(coverage.missing).toContain('rank');
+    expect(buildGoalReformulationQuery('日本の大きい湖の順位を教えてください', 2))
+      .toBe('日本で一番大きい湖');
+    expect(buildGoalReformulationQuery('日本の大きい湖の順位を教えてください', 3))
+      .toBe('日本の湖 面積 一覧');
+  });
+});
+
+describe('Gemini P1-P4 alignment (2026-12-11)', () => {
+  it('treats a basis date over 180 days old as old data for a right-now question (P3)', () => {
+    const sources: ClaimEvidenceSource[] = [{
+      title: '人口推計',
+      excerpt: '総務省統計局の人口推計によると、2026年3月1日現在の総人口は約1億2,250万人である。',
+    }];
+    const body = '日本の人口は約1億2,250万人です（2026年3月1日現在）[1]。\n\n出典\n- 人口推計 (https://www.stat.go.jp/)';
+    const stale = verifyAtomicClaims(body, sources, {
+      goal: '日本の人口は今どのくらいですか',
+      now: new Date('2026-12-11T00:00:00+09:00'),
+    });
+    expect(stale.claims[0]?.verdict).toBe('insufficient');
+    const fresh = verifyAtomicClaims(body, sources, {
+      goal: '日本の人口は今どのくらいですか',
+      now: new Date('2026-06-01T00:00:00+09:00'),
+    });
+    expect(fresh.claims[0]?.verdict).toBe('supported');
+  });
+
+  it('downgrades an approximate figure stated without 約 (P4 precision inheritance)', () => {
+    const sources: ClaimEvidenceSource[] = [{
+      title: '人口推計',
+      excerpt: '総務省統計局の人口推計によると、2026年11月1日現在の総人口は約1億2,243万人である。',
+    }];
+    const body = '日本の人口は1億2,243万人です（2026年11月1日現在）[1]。\n\n出典\n- 人口推計 (https://www.stat.go.jp/)';
+    const result = verifyAtomicClaims(body, sources, {
+      goal: '日本の人口は今どのくらいですか',
+      now: new Date('2026-12-11T00:00:00+09:00'),
+    });
+    expect(result.claims[0]?.verdict).toBe('insufficient');
+    expect(result.claims[0]?.reason).toContain('約の脱落');
+  });
+
+  it('injects current year and estimate class into right-now escalation queries (P1)', async () => {
+    const { buildEscalationQuery } = await import('./agentClaimVerification.js');
+    const claim = {
+      section: 'conclusion', sentence: '', subject: '日本', predicate: '人口',
+      kind: 'numeral', raw: '1億2,304万人', dimension: 'people',
+      index: 0, spanLength: 0, verdict: 'insufficient', reason: '',
+    } as const;
+    expect(buildEscalationQuery(claim, '日本の人口は今どのくらいですか', 2, new Date('2026-12-11T00:00:00+09:00')))
+      .toBe('日本 人口 2026年 推計');
+    expect(buildEscalationQuery(claim, '日本の人口はどのくらいですか', 2, new Date('2026-12-11T00:00:00+09:00')))
+      .toBe('日本 人口 最新');
+  });
+
+  it('flags core-word, count, and domain-trust gaps over the evidence set (P2)', async () => {
+    const { evidenceSufficiency } = await import('./agentClaimVerification.js');
+    expect(evidenceSufficiency('日本の大きい湖の順位を教えてください', [
+      { title: '日本の市の人口順位', url: 'https://ja.wikipedia.org/wiki/日本の市の人口順位', excerpt: '市の人口順位。' },
+    ])).toEqual(expect.arrayContaining(['core-word', 'count']));
+    expect(evidenceSufficiency('日本の人口は今どのくらいですか', [
+      { title: '人口', url: 'https://ja.wikipedia.org/wiki/人口', excerpt: '日本の人口。' },
+      { title: '日本の人口', url: 'https://example.jp/jinkou', excerpt: '日本の人口。' },
+    ])).toContain('domain-trust');
+    expect(evidenceSufficiency('日本の人口は今どのくらいですか', [
+      { title: '人口推計', url: 'https://www.stat.go.jp/data/jinsui/', excerpt: '日本の総人口。' },
+      { title: '人口', url: 'https://ja.wikipedia.org/wiki/人口', excerpt: '日本の人口。' },
+    ])).toEqual([]);
+  });
+
+  it('keeps the passing shapes supported: Fuji height and Skytree height (regression)', () => {
+    const fuji = verifyAtomicClaims(
+      '富士山の標高は3,776mです[1]。\n\n出典\n- 富士山 (https://ja.wikipedia.org/wiki/富士山)',
+      [{ title: '富士山', excerpt: '富士山は標高3,776mの活火山である。' }],
+      { goal: '富士山の高さを調べてください' },
+    );
+    expect(fuji.claims[0]?.verdict).toBe('supported');
+    const skytree = verifyAtomicClaims(
+      '東京スカイツリーの高さは634mです[1]。\n\n出典\n- 東京スカイツリー (https://ja.wikipedia.org/wiki/東京スカイツリー)',
+      [{ title: '東京スカイツリー', excerpt: '東京スカイツリーは高さ634mの電波塔である。' }],
+      { goal: '東京スカイツリーの高さを調べてください' },
+    );
+    expect(skytree.claims[0]?.verdict).toBe('supported');
+  });
+});
