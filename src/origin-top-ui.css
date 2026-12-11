@@ -52,10 +52,17 @@
   color: var(--text-primary) !important;
   box-shadow: var(--shadow-1) !important;
 }
+/* The textarea itself carries no outline (ComposerV12 strips it
+   so the box reads as one surface), so this container ring is
+   the composer's focus indicator. It must be unmistakable for
+   keyboard users (external audit, 2026-12-11: the earlier 14%
+   tint was too faint to serve as the only focus signal). 38%
+   stays clearly below the 60% IME-composing ring below, so the
+   two states never read as the same. */
 .origin-composer:focus-within,
 .origin-composer.is-focused {
   border-color: var(--accent-primary) !important;
-  box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;
+  box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 38%, transparent) !important;
 }
 /* IME composition in progress (App.tsx sets .origin-composer--composing
    between compositionstart and compositionend). Deliberately stronger
@@ -305,7 +312,7 @@
   .origin-app main .origin-composer:focus-within,
   .origin-app main .origin-composer.is-focused {
     border-color: var(--accent-primary) !important;
-    box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;
+    box-shadow: var(--shadow-1), 0 0 0 2px color-mix(in oklch, var(--accent-primary) 38%, transparent) !important;
   }
   .origin-app main .origin-composer.origin-composer--composing {
     border-color: var(--accent-primary) !important;
@@ -360,7 +367,7 @@
   .origin-app main .origin-composer:focus-within,
   .origin-app main .origin-composer.is-focused {
     box-shadow: var(--shadow-1),
-      0 0 0 2px color-mix(in oklch, var(--accent-primary) 14%, transparent) !important;
+      0 0 0 2px color-mix(in oklch, var(--accent-primary) 38%, transparent) !important;
   }
   .origin-app main .origin-composer.origin-composer--composing {
     box-shadow: var(--shadow-1),

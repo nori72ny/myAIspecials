@@ -518,8 +518,8 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(page.getByTestId('artifact-action-save')).toBeVisible();
     await expect(page.getByTestId('artifact-action-edit')).toBeVisible();
     await expect(page.getByTestId('artifact-action-details')).toBeVisible();
-    await expect(page.getByTestId('artifact-action-edit')).toHaveText('✏️ 編集');
-    await expect(page.getByTestId('artifact-action-save')).toHaveText('📥 保存');
+    await expect(page.getByTestId('artifact-action-edit')).toHaveText(/編集/);
+    await expect(page.getByTestId('artifact-action-save')).toHaveText(/保存/);
     await expect(page.getByTestId('artifact-action-share')).toHaveCount(0);
     for (const control of ['artifact-action-save', 'artifact-action-edit', 'artifact-action-details']) {
       await expect(page.getByTestId(control)).toHaveClass(/min-h-11/);

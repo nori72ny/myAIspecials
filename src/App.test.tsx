@@ -140,8 +140,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       expect(screen.getByTestId(id).className).toContain('min-w-11');
     }
     expect(screen.getByRole('button', { name: '成果物を編集' })).toBeTruthy();
-    expect(screen.getByTestId('artifact-action-edit').textContent).toBe('✏️ 編集');
-    expect(screen.getByTestId('artifact-action-save').textContent).toBe('📥 保存');
+    // Icons are lucide line icons (external audit, 2026-12-11);
+    // the accessible name comes from aria-label, text is the label.
+    expect(screen.getByTestId('artifact-action-edit').textContent?.trim()).toBe('編集');
+    expect(screen.getByTestId('artifact-action-save').textContent?.trim()).toBe('保存');
     expect(screen.queryByTestId('artifact-action-copy')).toBeNull();
     fireEvent.click(screen.getByTestId('artifact-action-details'));
     expect(screen.getByTestId('artifact-details-menu')).toBeTruthy();
@@ -3449,6 +3451,22 @@ describe('chat send queue while a response is generating', () => {
     await waitFor(() => expect(chatCalls(fetchMock)).toHaveLength(2), { timeout: 3000 });
     expect(lastUserText(chatCalls(fetchMock)[1])).toContain('memo.txt');
     expect(lastUserText(chatCalls(fetchMock)[1])).toContain('週次レポートの下書きメモ');
+  });
+
+  it('shows attachment kind and size, and names files that could not attach (external audit 2026-12-11)', async () => {
+    render(<App language="ja" />);
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const memo = new File(['x'.repeat(2048)], 'memo.txt', { type: 'text/plain' });
+    const oversized = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.txt', { type: 'text/plain' });
+    fireEvent.change(fileInput, { target: { files: [memo, oversized] } });
+
+    // Partial success is explicit: the chip shows what attached
+    // (name, kind, size) and the alert names what did not.
+    const chip = await screen.findByTestId('origin-attachment-chip');
+    expect(within(chip).getByText('添付: memo.txt')).toBeTruthy();
+    expect(within(chip).getByText('テキスト · 2 KB')).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('big.txt：ファイルは5MB以下にしてください。'));
+    expect(screen.queryByTestId('origin-attachment-loading')).toBeNull();
   });
 });
 

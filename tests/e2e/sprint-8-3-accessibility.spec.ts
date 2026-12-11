@@ -28,13 +28,14 @@ test.describe('ORIGIN Personal 2.0 accessibility', () => {
     const iconClose = page.getByTestId('close-settings-button');
     // UI監査 #27 でダイアログ下部の重複「閉じる」ボタンは一度削除され、
     // 閉じる手段は × ボタンに一本化された。その後 Q19-02（2026-12-01、
-    // オーナー実機の行き止まり報告）で、下部の退出行がポインタ／タッチ
-    // 専用の冗長手段として復活した（tabIndex -1 でキーボード順序には
-    // 入らない）。× にはアクセス可能な名前（設定を閉じる / Close
-    // settings）がある。末尾のフォーカス可能要素は PR-D で「あなたに
-    // ついて」の後に入った「コード実行」セクションの実行キー入力のまま。
+    // オーナー実機の行き止まり報告）で下部の退出行が復活し、外部監査
+    // （2026-12-11）の指摘で、そのボタンも通常のタブ順序に入った
+    // （当初は tabIndex -1 のポインタ専用で、キーボード利用者から
+    // 退出手段が見えなかった）。× にはアクセス可能な名前（設定を
+    // 閉じる / Close settings）がある。末尾のフォーカス可能要素は
+    // 下部退出行の「設定を閉じる」。
     await expect(iconClose).toHaveAccessibleName(/^(設定を閉じる|Close settings)$/);
-    const lastControl = dialog.getByLabel(/^(実行キー|Execution key)$/);
+    const lastControl = dialog.getByTestId('settings-close-bottom');
 
     await iconClose.focus();
     await page.keyboard.press('Shift+Tab');

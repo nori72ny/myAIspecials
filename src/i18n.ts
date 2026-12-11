@@ -92,6 +92,9 @@ type Translation = {
   attachmentTotalTooLarge: string;
   unsupportedAttachment: string;
   attachmentReadError: string;
+  attachmentLoading: string;
+  attachmentKindImage: string;
+  attachmentKindText: string;
   chatPlaceholder: string;
   homePlaceholder: string;
   workspaceLabel: string;
@@ -340,6 +343,9 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     attachmentTotalTooLarge: '添付ファイルの合計は10MB以下にしてください。',
     unsupportedAttachment: '画像かテキストファイルを選んでください。',
     attachmentReadError: 'ファイルを読み込めませんでした。',
+    attachmentLoading: 'ファイルを読み込んでいます…',
+    attachmentKindImage: '画像',
+    attachmentKindText: 'テキスト',
     chatPlaceholder: 'やりたいことを、そのまま入力してください',
     homePlaceholder: 'やりたいことを、そのまま入力してください',
     workspaceLabel: '成果物のプレビュー',
@@ -596,6 +602,9 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     attachmentTotalTooLarge: 'The combined attachment size must be 10MB or smaller.',
     unsupportedAttachment: 'Choose an image or text file.',
     attachmentReadError: 'This file could not be read.',
+    attachmentLoading: 'Reading files…',
+    attachmentKindImage: 'Image',
+    attachmentKindText: 'Text',
     chatPlaceholder: 'Describe what you want to get done',
     homePlaceholder: 'Describe what you want to get done',
     workspaceLabel: 'Artifact preview workspace',

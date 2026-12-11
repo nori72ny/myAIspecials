@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>ORIGIN Personal</title>
+    <meta name="description" content="ふだんの言葉で頼むだけ。あとは ORIGIN が進め方を選びます。調べもの、文章、企画、コード、画像まで、個人のためのAIです。" />
+    <meta property="og:title" content="ORIGIN Personal" />
+    <meta property="og:description" content="ふだんの言葉で頼むだけ。あとは ORIGIN が進め方を選びます。" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://origin-personal.vercel.app/" />
+    <meta property="og:image" content="https://origin-personal.vercel.app/favicon.png" />
+    <meta name="twitter:card" content="summary" />
     <link rel="manifest" href="/manifest.json?v=ribbon-20261129" />
     <link rel="icon" type="image/png" href="/favicon.png?v=ribbon-20261129" />
     <link rel="icon" type="image/png" media="(prefers-color-scheme: dark)" href="/favicon-dark.png?v=ribbon-20261129" />
@@ -11,17 +18,6 @@
     <meta name="theme-color" content="#ffffff" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';" />
     <style>
-      /* Pre-mount splash: painted from this document alone so the first
-         screen is never a blank white page while the JS bundle loads.
-         React replaces #root wholesale on mount, and the app then shows
-         its own splash (SplashScreen) over the same white surface, so
-         this stays minimal — background, brand mark, wordmark — in step
-         with splash-brand.css (mark 34px — the header lockup's size,
-         owner request 2026-11-29 — navy #182d5f / slate #4f6c9b,
-         gold #d7b253). The dark branch only follows the OS color scheme
-         (the app theme itself is a stored setting the document cannot
-         know yet); it uses the same deep navy the app writes to the
-         theme-color meta when its dark theme resolves. */
       html {
         background: #ffffff;
       }
@@ -51,9 +47,6 @@
         height: 34px;
         filter: drop-shadow(0 12px 24px rgb(9 34 76 / 22%));
         -webkit-user-drag: none;
-        /* The same quiet settle-in the React splash's mark performs
-           (origin-brand-mark-in in splash-brand.css), so the entrance
-           reads as one motion across the pre-mount handoff. */
         animation: origin-boot-mark-in 400ms cubic-bezier(.22, .8, .3, 1) both;
       }
       @keyframes origin-boot-mark-in {
@@ -71,12 +64,6 @@
       .origin-boot-splash__word-accent {
         color: #4f6c9b;
       }
-      /* Loading status (external evaluation fix, 2026-11-25): the
-         gold pulse bar alone did not read as "loading" — under a
-         slow network the splash showed only a faint mark, with no
-         words at all. A navy spinner and the words 読み込んでいます
-         now sit under the lockup, matching the React splash
-         (ultra-optics.css) that replaces this one on mount. */
       .origin-boot-splash__status {
         display: flex;
         align-items: center;
@@ -101,13 +88,6 @@
       @keyframes origin-boot-spin {
         to { transform: rotate(360deg); }
       }
-      /* Stalled-boot exit (external audit 2026-12-11): if the JS
-         bundle fails to load or execute, this splash would spin
-         forever with no way out. CSP is script-src 'self', so the
-         watchdog is CSS-only: guidance and a reload link fade in
-         after a delay long enough that a slow-but-working boot
-         never sees them (React replaces #root wholesale on mount).
-         Recovery is reload only — never stored-data deletion. */
       .origin-boot-splash__stalled {
         display: grid;
         justify-items: center;
@@ -154,8 +134,6 @@
         padding: 0 24px;
         text-align: center;
       }
-      /* No narrow-screen shrink: the boot lockup is already at header
-         size, so one size serves every width (2026-11-29). */
       @media (prefers-reduced-motion: reduce) {
         .origin-boot-splash__mark {
           animation: none;
@@ -163,8 +141,6 @@
         .origin-boot-splash__spinner {
           animation-duration: 2.4s;
         }
-        /* The stalled guidance is information, not decoration:
-           keep the delay, drop the fade. */
         .origin-boot-splash__stalled {
           animation: origin-boot-stalled-in 1ms linear 12s forwards;
         }
