@@ -35,7 +35,7 @@ import { ORIGIN_GROQ_FREE_MODEL_ID } from "../lib/orchestration/OriginGroqFreeMo
 
 // Synthetic test fixture only; not a real credential (kept clearly fake on purpose).
 const groqFixtureValue = "synthetic-groq-api-key-for-tests-only";
-const NOW_MS = Date.parse("2026-12-05T12:00:00.000Z");
+const NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
 
 const primaryPlan: OriginExecutionPlan = {
   providerId: "openrouter-free",

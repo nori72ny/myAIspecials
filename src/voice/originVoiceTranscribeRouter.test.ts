@@ -6,7 +6,7 @@ import { createOriginVoiceDailyLimiter } from './cloudflareVoiceTranscription';
 
 const ACCOUNT_ID = 'a'.repeat(32);
 const API_TOKEN = 't'.repeat(40);
-const NOW_MS = Date.parse('2026-11-20T12:00:00.000Z');
+const NOW_MS = Date.parse('2026-12-20T12:00:00.000Z');
 
 function enabledEnv(): NodeJS.ProcessEnv {
   return {

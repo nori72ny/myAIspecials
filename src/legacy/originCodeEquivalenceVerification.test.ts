@@ -36,7 +36,7 @@ import {
 // original, an inner-join main replacement, and a same-result
 // claim — is the canonical targeted fixture.
 
-const NOW_MS = Date.parse("2026-12-05T12:00:00.000Z");
+const NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
 
 const E05_MESSAGE = [
   "次のSQLコードをレビューして、問題があれば修正してください。",

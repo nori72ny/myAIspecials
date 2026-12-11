@@ -9,8 +9,8 @@ import {
 
 const ACCOUNT_ID = 'a'.repeat(32);
 const API_TOKEN = 't'.repeat(40);
-const DURING_MS = Date.parse('2026-11-20T12:00:00.000Z');
-const AFTER_REVIEW_MS = Date.parse('2026-12-13T00:00:00.000Z');
+const DURING_MS = Date.parse('2026-12-20T12:00:00.000Z');
+const AFTER_REVIEW_MS = Date.parse('2027-01-15T00:00:00.000Z');
 const AUDIO = Buffer.from('fake-audio-bytes');
 
 function enabledEnv(): NodeJS.ProcessEnv {
@@ -103,7 +103,7 @@ describe('transcribeOriginVoiceAudio', () => {
       text: 'こんにちは、テストです。',
       model: '@cf/openai/whisper-large-v3-turbo',
       language: 'ja',
-      daily: { used: 1, limit: 20, date: '2026-11-20' },
+      daily: { used: 1, limit: 20, date: '2026-12-20' },
     });
     // Exactly two external calls: the daily-usage read and the inference.
     expect(calls).toHaveLength(2);
