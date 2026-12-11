@@ -1523,7 +1523,12 @@ const MAX_AGENT_RUN_NUMERIC_GATE_RAW_LENGTH = 40;
 
 function normalizeAgentNumericGateSummary(value: unknown): AgentNumericGateSummary | undefined {
   if (!isPlainObject(value)) return undefined;
-  const { outcome, factClaims, supported, unsupported, replacedInConclusion, droppedSentences, unsupportedRaws } = value;
+  const {
+    outcome, factClaims, supported, unsupported, replacedInConclusion,
+    droppedSentences, unsupportedRaws,
+    contradicted, insufficient, notFound, contradictions,
+    escalationStages, modelCalls,
+  } = value;
   if (outcome !== 'pass' && outcome !== 'partial' && outcome !== 'abstain') return undefined;
   const counts = [factClaims, supported, unsupported, replacedInConclusion, droppedSentences];
   if (!counts.every((count) => Number.isInteger(count) && Number(count) >= 0 && Number(count) <= MAX_AGENT_RUN_NUMERIC_GATE_COUNT)) {
@@ -1536,6 +1541,21 @@ function normalizeAgentNumericGateSummary(value: unknown): AgentNumericGateSumma
     if (text === undefined || containsLikelySecret(text)) continue;
     raws.push(text);
   }
+  // Claim-verification fields (2026-12-11) are optional in stored
+  // records; a present-but-malformed one drops just that field,
+  // never the whole summary.
+  const optionalCount = (count: unknown): number | undefined =>
+    Number.isInteger(count) && Number(count) >= 0 && Number(count) <= MAX_AGENT_RUN_NUMERIC_GATE_COUNT
+      ? Number(count)
+      : undefined;
+  const optional = {
+    contradicted: optionalCount(contradicted),
+    insufficient: optionalCount(insufficient),
+    notFound: optionalCount(notFound),
+    contradictions: optionalCount(contradictions),
+    escalationStages: optionalCount(escalationStages),
+    modelCalls: optionalCount(modelCalls),
+  };
   return {
     outcome,
     factClaims: Number(factClaims),
@@ -1544,6 +1564,12 @@ function normalizeAgentNumericGateSummary(value: unknown): AgentNumericGateSumma
     replacedInConclusion: Number(replacedInConclusion),
     droppedSentences: Number(droppedSentences),
     unsupportedRaws: raws,
+    ...(optional.contradicted !== undefined ? { contradicted: optional.contradicted } : {}),
+    ...(optional.insufficient !== undefined ? { insufficient: optional.insufficient } : {}),
+    ...(optional.notFound !== undefined ? { notFound: optional.notFound } : {}),
+    ...(optional.contradictions !== undefined ? { contradictions: optional.contradictions } : {}),
+    ...(optional.escalationStages !== undefined ? { escalationStages: optional.escalationStages } : {}),
+    ...(optional.modelCalls !== undefined ? { modelCalls: optional.modelCalls } : {}),
   };
 }
 

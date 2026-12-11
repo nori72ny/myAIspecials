@@ -1,0 +1,763 @@
+/**
+ * Atomic claim verification for composed research answers
+ * (external audit 2026-12-11, P0): the numeric gate proved a
+ * numeral exists somewhere in the excerpts, but production still
+ * shipped misattributed claims — a rank assigned to the wrong
+ * lake, a value attached to a subject it never belonged to
+ * （球磨川湖1,040.0km²), and an answer contradicting itself on
+ * who holds rank 3. Existence is not attribution.
+ *
+ * Each atomic claim in the composed body — subject, predicate,
+ * value — is verified independently against the evidence
+ * sentences:
+ *
+ * - SUPPORTED: an evidence sentence ties the same value/rank to
+ *   the same subject (title subject, topic/possessive position,
+ *   or predicate tie for generic subjects like 日本）.
+ * - CONTRADICTED: the evidence positively says otherwise — the
+ *   value belongs to a different named entity, the rank is held
+ *   by another subject, the subject's own value differs, or the
+ *   as-of year does not match the supporting sentence.
+ * - INSUFFICIENT: the numeral exists but the subject tie cannot
+ *   be determined deterministically.
+ * - NOT_FOUND: no matching numeral/rank in the evidence at all.
+ *
+ * INSUFFICIENT / NOT_FOUND are search failures, not proof of
+ * nonexistence: the caller escalates the search (P1) before any
+ * abstention disposition. CONTRADICTED claims are disposed of
+ * like unsupported numerals (replace in the conclusion, drop the
+ * supplementary sentence), and internal contradictions inside the
+ * answer (same subject with two values, one rank held by two
+ * subjects, one subject with two ranks) are detected
+ * mechanically — all deterministic code, no model call, $0.
+ *
+ * Limits, stated plainly: subject extraction is token proximity,
+ * not parsing; predicate nuance inside one evidence sentence
+ * （標高 vs 最高地点） is not separated; etymology/cause claims
+ * （むさし vs むさよ) carry no numeral or rank and are invisible
+ * here — that is the semantic-verification layer (P2), not this
+ * one. The gate proves attribution to the evidence, never truth.
+ */
+
+import {
+  COMPOSED_BODY_BULLET_RE,
+  DROPPED_SENTENCES_NOTE,
+  UNCONFIRMED_NUMERAL_TEXT,
+  extractNumericClaims,
+  normalizeNumericText,
+  numericClaimMatches,
+  segmentComposedBody,
+  type AgentNumericGateSummary,
+  type NumericClaim,
+} from './agentNumericGate.js';
+
+export type AtomicClaimVerdict = 'supported' | 'contradicted' | 'insufficient' | 'not_found';
+export type AtomicClaimKind = 'numeral' | 'rank' | 'superlative';
+
+export interface AtomicClaim {
+  section: 'conclusion' | 'supplementary';
+  sentence: string;
+  subject?: string;
+  predicate?: string;
+  kind: AtomicClaimKind;
+  raw: string;
+  value?: number;
+  dimension?: string;
+  rank?: number;
+  asOfYear?: number;
+  /** Span in the normalized conclusion text (conclusion claims). */
+  index: number;
+  spanLength: number;
+  /** Supplementary line index (supplementary claims). */
+  lineIndex?: number;
+  verdict: AtomicClaimVerdict;
+  reason: string;
+  matchedEvidence?: string;
+}
+
+export interface ClaimContradiction {
+  kind: 'same-subject-values' | 'rank-duplication' | 'subject-ranks';
+  /** Indexes into the claims array. */
+  claims: [number, number];
+  detail: string;
+}
+
+export interface ClaimVerificationResult {
+  claims: AtomicClaim[];
+  contradictions: ClaimContradiction[];
+}
+
+export interface ClaimEvidenceSource {
+  title: string;
+  excerpt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Subject / predicate token extraction (deterministic, no parser)
+// ---------------------------------------------------------------------------
+
+// Kanji and katakana form one token class: entity names mix them
+// （サロマ湖、霞ヶ浦、東京スカイツリー) and splitting at the script
+// boundary loses the entity entirely.
+const SUBJECT_TOKEN_RE = /[一-龯々ァ-ヶー]{2,}/g;
+
+/** Superlative fragments （一番大、最大級、最高峰…) are never subjects. */
+const SUPERLATIVE_FRAGMENT_RE = /一番|最も|最大|最高|最長|最深|最速|最小|最低|最短/;
+
+/** Attribute nouns: predicates, never subjects. */
+const PREDICATE_WORDS = [
+  '面積', '人口', '高さ', '標高', '長さ', '全長', '距離', '深さ', '水深',
+  '重さ', '質量', '料金', '価格', '金額', '割合', '比率', '貯水量', '流量',
+  '世帯数', '事業所数', '店舗数', '売上', '予算', '件数', '総人口',
+] as const;
+
+const GENERIC_TOKENS = new Set<string>([
+  ...PREDICATE_WORDS,
+  '最大', '最小', '最高', '最低', '最長', '最深', '最速', '一番', '出典', '結論',
+  '要点', '調査', '結果', '現在', '時点', '前年', '同月', '同年', '今年', '昨年',
+  '国勢調査', '総務省', '統計局', '次いで', '国内', '世界', '全国', '全体',
+  '一部', '以上', '以下', '未満', '程度', '前後', '数値', '確認', '表示',
+  '日本最大', '日本最高', '日本一', '電波塔', '観光施設', '活火山', '独立峰',
+  '汽水湖', '堰止湖', '一級河川', '一級水系', '番目', '順位', '理由', '由来',
+]);
+
+/** Entity suffixes marking a specific named subject. */
+const ENTITY_SUFFIX_RE = /(?:湖|川|河|山|岳|県|市|町|村|島|海|湾|岬|塔|寺|城|橋|駅|空港|大学|銀行|会社|半島|平野|盆地|高原|滝|港)$/;
+
+interface SubjectToken {
+  text: string;
+  index: number;
+}
+
+function subjectTokens(text: string): SubjectToken[] {
+  const tokens: SubjectToken[] = [];
+  for (const m of text.matchAll(SUBJECT_TOKEN_RE)) {
+    const token = m[0];
+    if (GENERIC_TOKENS.has(token) || SUPERLATIVE_FRAGMENT_RE.test(token)) continue;
+    tokens.push({ text: token, index: m.index ?? 0 });
+  }
+  return tokens;
+}
+
+function isSpecificEntity(token: string | undefined, titleSubjects: ReadonlySet<string>): boolean {
+  if (!token) return false;
+  return ENTITY_SUFFIX_RE.test(token) || titleSubjects.has(token);
+}
+
+function predicateOf(sentence: string): string | undefined {
+  let best: { word: string; index: number } | undefined;
+  for (const word of PREDICATE_WORDS) {
+    const index = sentence.indexOf(word);
+    if (index >= 0 && (!best || index < best.index)) best = { word, index };
+  }
+  return best?.word;
+}
+
+/**
+ * The subject a claim in `sentence` is about, for a claim span at
+ * `spanIndex`: the topic token （Xは/Xが) when present, else the
+ * nearest subject token before the span, else the nearest after.
+ * Tokens that name an evidence source (title subjects) win ties —
+ * they are known entities, not stray nouns.
+ */
+function claimSubject(
+  sentence: string,
+  spanIndex: number,
+  titleSubjects: ReadonlySet<string>,
+): string | undefined {
+  const tokens = subjectTokens(sentence);
+  if (tokens.length === 0) return undefined;
+  const topic = tokens.find((token) => {
+    const after = sentence.slice(token.index + token.text.length, token.index + token.text.length + 1);
+    return after === 'は' || after === 'が';
+  });
+  // A known entity (evidence title subject) anywhere in the
+  // sentence beats stray nouns: 「日本で一番大きい湖は琵琶湖」 is
+  // about 琵琶湖, not 日本. A topic that is itself a known entity
+  // or a specific named subject still wins over a titled token
+  // mentioned in passing.
+  const titled = tokens
+    .filter((token) => titleSubjects.has(token.text))
+    .sort((a, b) => Math.abs(a.index - spanIndex) - Math.abs(b.index - spanIndex));
+  if (topic && (titleSubjects.has(topic.text) || ENTITY_SUFFIX_RE.test(topic.text))) {
+    return topic.text;
+  }
+  if (titled.length > 0) return (titled[0] as SubjectToken).text;
+  if (topic) return topic.text;
+  const before = tokens.filter((token) => token.index < spanIndex);
+  if (before.length > 0) return (before[before.length - 1] as SubjectToken).text;
+  return tokens.find((token) => token.index >= spanIndex)?.text;
+}
+
+function yearsOf(text: string): number[] {
+  const years: number[] = [];
+  for (const m of text.matchAll(/(\d{4})年/g)) years.push(Number(m[1]));
+  const eraBase: Record<string, number> = { 令和: 2018, 平成: 1988, 昭和: 1925, 大正: 1911, 明治: 1867 };
+  for (const m of text.matchAll(/(令和|平成|昭和|大正|明治)(\d{1,2})年/g)) {
+    years.push((eraBase[m[1] as string] as number) + Number(m[2]));
+  }
+  return years;
+}
+
+// ---------------------------------------------------------------------------
+// Evidence model
+// ---------------------------------------------------------------------------
+
+const RANK_RE = /第?\s*(\d{1,3}|[一二三四五六七八九十]{1,3})\s*(?:位|番目)/g;
+const SUPERLATIVE_RE = /(一番|最も|最大|最高|最長|最深|最速|最小|最低|最短)/;
+const KANJI_RANK: Record<string, number> = {
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+};
+
+function rankValue(text: string): number | undefined {
+  if (/^\d+$/.test(text)) return Number(text);
+  if (text === '十') return 10;
+  if (text.length === 2 && text[0] === '十') return 10 + (KANJI_RANK[text[1] as string] ?? 0);
+  if (text.length === 2 && text[1] === '十') return (KANJI_RANK[text[0] as string] ?? 0) * 10;
+  return KANJI_RANK[text];
+}
+
+interface EvidenceSentence {
+  sourceTitle: string;
+  titleSubjects: string[];
+  text: string;
+  numerals: NumericClaim[];
+  ranks: number[];
+  superlative: boolean;
+  subjects: string[];
+  primarySubject?: string;
+  years: number[];
+}
+
+function evidenceSentences(sources: readonly ClaimEvidenceSource[]): EvidenceSentence[] {
+  const out: EvidenceSentence[] = [];
+  for (const source of sources) {
+    const titleSubjects = subjectTokens(source.title).map((t) => t.text);
+    const sentences = source.excerpt.split(/(?<=[。！？])/).map((s) => s.trim()).filter(Boolean);
+    for (const text of sentences) {
+      const subjects = subjectTokens(text).map((t) => t.text);
+      const ranks: number[] = [];
+      for (const m of text.matchAll(RANK_RE)) {
+        const rank = rankValue(m[1] as string);
+        if (rank !== undefined) ranks.push(rank);
+      }
+      out.push({
+        sourceTitle: source.title,
+        titleSubjects,
+        text,
+        numerals: extractNumericClaims(text).filter((c) => c.kind === 'fact'),
+        ranks,
+        superlative: SUPERLATIVE_RE.test(text),
+        subjects,
+        primarySubject: titleSubjects[0] ?? subjects[0],
+        years: yearsOf(text),
+      });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Claim extraction from the answer body
+// ---------------------------------------------------------------------------
+
+interface ExtractedClaim extends Omit<AtomicClaim, 'verdict' | 'reason' | 'matchedEvidence'> {
+  numeral?: NumericClaim;
+}
+
+function extractClaimsFromText(
+  text: string,
+  section: 'conclusion' | 'supplementary',
+  lineIndex: number | undefined,
+  titleSubjects: ReadonlySet<string>,
+): ExtractedClaim[] {
+  const normalized = normalizeNumericText(text);
+  const sentences = normalized.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
+  // Sentence offsets in the normalized text, for subject context.
+  const sentenceAt = (index: number): string => {
+    let offset = 0;
+    for (const sentence of sentences) {
+      if (index < offset + sentence.length) return sentence;
+      offset += sentence.length;
+    }
+    return sentences[sentences.length - 1] ?? normalized;
+  };
+  const claims: ExtractedClaim[] = [];
+  for (const numeral of extractNumericClaims(normalized)) {
+    if (numeral.kind !== 'fact') continue;
+    const sentence = sentenceAt(numeral.index);
+    const sentenceOffset = normalized.indexOf(sentence);
+    claims.push({
+      section,
+      sentence,
+      subject: claimSubject(sentence, numeral.index - Math.max(0, sentenceOffset), titleSubjects),
+      predicate: predicateOf(sentence),
+      kind: 'numeral',
+      raw: numeral.raw,
+      value: numeral.value,
+      dimension: numeral.dimension,
+      asOfYear: yearsOf(sentence)[0],
+      index: numeral.index,
+      spanLength: numeral.spanLength,
+      lineIndex,
+      numeral,
+    });
+  }
+  for (const m of normalized.matchAll(RANK_RE)) {
+    const rank = rankValue(m[1] as string);
+    if (rank === undefined) continue;
+    const index = m.index ?? 0;
+    const sentence = sentenceAt(index);
+    const sentenceOffset = normalized.indexOf(sentence);
+    claims.push({
+      section,
+      sentence,
+      subject: claimSubject(sentence, index - Math.max(0, sentenceOffset), titleSubjects),
+      predicate: predicateOf(sentence),
+      kind: 'rank',
+      raw: m[0].trim(),
+      rank,
+      asOfYear: yearsOf(sentence)[0],
+      index,
+      spanLength: m[0].length,
+      lineIndex,
+    });
+  }
+  // Superlative claims, one per sentence at most: 「一番大きい湖は
+  // 琵琶湖」 asserts rank 1 without a numeral.
+  let offset = 0;
+  for (const sentence of sentences) {
+    const m = SUPERLATIVE_RE.exec(sentence);
+    if (m && !claims.some((c) => c.sentence === sentence && c.kind === 'rank' && c.rank === 1)) {
+      claims.push({
+        section,
+        sentence,
+        subject: claimSubject(sentence, m.index, titleSubjects),
+        predicate: predicateOf(sentence),
+        kind: 'superlative',
+        raw: m[0],
+        rank: 1,
+        asOfYear: yearsOf(sentence)[0],
+        index: offset + m.index,
+        spanLength: m[0].length,
+        lineIndex,
+      });
+    }
+    offset += sentence.length;
+  }
+  return claims.sort((a, b) => a.index - b.index);
+}
+
+// ---------------------------------------------------------------------------
+// Verdicts
+// ---------------------------------------------------------------------------
+
+function subjectTiedToEvidence(subject: string, ev: EvidenceSentence): boolean {
+  if (ev.sourceTitle.includes(subject)) return true;
+  if (ev.primarySubject === subject) return true;
+  return ev.text.includes(`${subject}の`) || ev.text.includes(`${subject}は`) || ev.text.includes(`${subject}が`);
+}
+
+function verifyNumeralClaim(
+  claim: ExtractedClaim,
+  evidence: readonly EvidenceSentence[],
+  titleSubjects: ReadonlySet<string>,
+): { verdict: AtomicClaimVerdict; reason: string; matchedEvidence?: string } {
+  const numeral = claim.numeral as NumericClaim;
+  const matching = evidence.filter((ev) => ev.numerals.some((n) => numericClaimMatches(numeral, n)));
+  const subject = claim.subject;
+  if (matching.length === 0) {
+    // Positive contradiction: the evidence states the subject's
+    // own value for the same predicate/dimension, and it differs.
+    if (subject && claim.predicate) {
+      const own = evidence.find((ev) =>
+        ev.primarySubject === subject
+        && ev.text.includes(claim.predicate as string)
+        && ev.numerals.some((n) => n.dimension === numeral.dimension && !numericClaimMatches(numeral, n)));
+      if (own) {
+        return { verdict: 'contradicted', reason: `出典は${subject}の${claim.predicate}を別の値で示している`, matchedEvidence: own.text };
+      }
+      // Generic subject （日本など): a predicate-tied evidence
+      // sentence stating a different value contradicts the claim
+      // the same way — and ends search escalation, because the
+      // evidence is now in hand and recomposition can state the
+      // sourced figure instead of searching for the remembered one.
+      if (!isSpecificEntity(subject, titleSubjects)) {
+        const predicateOwn = evidence.find((ev) =>
+          (ev.text.includes(claim.predicate as string) || ev.text.includes('総人口'))
+          && ev.numerals.some((n) => n.dimension === numeral.dimension && !numericClaimMatches(numeral, n)));
+        if (predicateOwn) {
+          return { verdict: 'contradicted', reason: `出典は${claim.predicate}を別の値で示している`, matchedEvidence: predicateOwn.text };
+        }
+      }
+    }
+    return { verdict: 'not_found', reason: '抜粋に一致する数値がない' };
+  }
+  if (!subject) {
+    return { verdict: 'insufficient', reason: '数値は抜粋にあるが、対象を特定できない', matchedEvidence: matching[0]?.text };
+  }
+  const tied = matching.find((ev) => subjectTiedToEvidence(subject, ev));
+  if (tied) {
+    if (claim.asOfYear !== undefined && tied.years.length > 0 && !tied.years.includes(claim.asOfYear)) {
+      return { verdict: 'contradicted', reason: `時点不一致（主張${claim.asOfYear}年、出典${tied.years.join('/')}年）`, matchedEvidence: tied.text };
+    }
+    return { verdict: 'supported', reason: '対象と数値の組み合わせが出典にある', matchedEvidence: tied.text };
+  }
+  if (!isSpecificEntity(subject, titleSubjects)) {
+    // Generic subject （日本など): a predicate tie is the
+    // attribution evidence available.
+    const predicateTied = claim.predicate
+      ? matching.find((ev) => ev.text.includes(claim.predicate as string) || ev.text.includes('総人口'))
+      : undefined;
+    if (predicateTied) {
+      return { verdict: 'supported', reason: '述語と数値の組み合わせが出典にある', matchedEvidence: predicateTied.text };
+    }
+    return { verdict: 'insufficient', reason: '数値は抜粋にあるが、対象との結びつきを確認できない', matchedEvidence: matching[0]?.text };
+  }
+  const misattributed = matching.find((ev) =>
+    ev.primarySubject !== undefined
+    && ev.primarySubject !== subject
+    && isSpecificEntity(ev.primarySubject, titleSubjects));
+  if (misattributed) {
+    return {
+      verdict: 'contradicted',
+      reason: `数値は${misattributed.primarySubject}のものとして出典にある（誤帰属）`,
+      matchedEvidence: misattributed.text,
+    };
+  }
+  return { verdict: 'insufficient', reason: '数値は抜粋にあるが、対象との結びつきを確認できない', matchedEvidence: matching[0]?.text };
+}
+
+function verifyRankClaim(
+  claim: ExtractedClaim,
+  evidence: readonly EvidenceSentence[],
+): { verdict: AtomicClaimVerdict; reason: string; matchedEvidence?: string } {
+  const rank = claim.rank as number;
+  const subject = claim.subject;
+  const rankEvidence = evidence.filter((ev) => ev.ranks.includes(rank));
+  if (subject && rankEvidence.some((ev) => ev.primarySubject === subject || ev.sourceTitle.includes(subject))) {
+    return { verdict: 'supported', reason: '順位と対象の組み合わせが出典にある', matchedEvidence: rankEvidence[0]?.text };
+  }
+  const holder = rankEvidence.find((ev) => ev.primarySubject !== undefined && ev.primarySubject !== subject);
+  if (holder) {
+    return { verdict: 'contradicted', reason: `${rank}位は出典では${holder.primarySubject}`, matchedEvidence: holder.text };
+  }
+  if (subject) {
+    const ownRank = evidence.find((ev) =>
+      (ev.primarySubject === subject || ev.sourceTitle.includes(subject))
+      && ev.ranks.length > 0
+      && !ev.ranks.includes(rank));
+    if (ownRank) {
+      return { verdict: 'contradicted', reason: `${subject}の順位は出典では${ownRank.ranks.join('/')}位`, matchedEvidence: ownRank.text };
+    }
+  }
+  if (rankEvidence.length > 0 && !subject) {
+    return { verdict: 'insufficient', reason: '順位は抜粋にあるが、対象を特定できない', matchedEvidence: rankEvidence[0]?.text };
+  }
+  return { verdict: 'not_found', reason: '抜粋に順位の裏付けがない' };
+}
+
+const CATEGORY_TOKENS = ['湖', '川', '山', '島', '海', '湾', '県', '市', '塔', '橋'];
+
+function verifySuperlativeClaim(
+  claim: ExtractedClaim,
+  evidence: readonly EvidenceSentence[],
+): { verdict: AtomicClaimVerdict; reason: string; matchedEvidence?: string } {
+  const subject = claim.subject;
+  const superlativeEvidence = evidence.filter((ev) => ev.superlative);
+  if (subject && superlativeEvidence.some((ev) => subjectTiedToEvidence(subject, ev))) {
+    return { verdict: 'supported', reason: '最上級と対象の組み合わせが出典にある' };
+  }
+  if (subject) {
+    const category = CATEGORY_TOKENS.find((token) => claim.sentence.includes(token));
+    const rival = superlativeEvidence.find((ev) =>
+      ev.primarySubject !== undefined
+      && ev.primarySubject !== subject
+      && (category === undefined || ev.text.includes(category) || ev.sourceTitle.includes(category)));
+    if (rival) {
+      return { verdict: 'contradicted', reason: `最上級は出典では${rival.primarySubject}`, matchedEvidence: rival.text };
+    }
+  }
+  return { verdict: 'insufficient', reason: '最上級の裏付けを出典で確認できない' };
+}
+
+// ---------------------------------------------------------------------------
+// Internal contradictions (the answer against itself)
+// ---------------------------------------------------------------------------
+
+function detectContradictions(claims: readonly AtomicClaim[]): ClaimContradiction[] {
+  const contradictions: ClaimContradiction[] = [];
+  for (let i = 0; i < claims.length; i += 1) {
+    for (let j = i + 1; j < claims.length; j += 1) {
+      const a = claims[i] as AtomicClaim;
+      const b = claims[j] as AtomicClaim;
+      if (
+        a.kind === 'numeral' && b.kind === 'numeral'
+        && a.subject && a.subject === b.subject
+        && a.dimension && a.dimension === b.dimension
+        && a.value !== undefined && b.value !== undefined
+      ) {
+        const scale = Math.max(Math.abs(a.value), Math.abs(b.value), 1);
+        if (Math.abs(a.value - b.value) / scale > 0.02) {
+          contradictions.push({
+            kind: 'same-subject-values',
+            claims: [i, j],
+            detail: `${a.subject}の${a.dimension}に複数の値（${a.raw} / ${b.raw}）`,
+          });
+        }
+      }
+      if (
+        (a.kind === 'rank' || a.kind === 'superlative')
+        && (b.kind === 'rank' || b.kind === 'superlative')
+        && a.rank !== undefined && b.rank !== undefined
+        && a.subject && b.subject
+      ) {
+        if (a.rank === b.rank && a.subject !== b.subject) {
+          contradictions.push({
+            kind: 'rank-duplication',
+            claims: [i, j],
+            detail: `${a.rank}位が${a.subject}と${b.subject}の両方に割り当てられている`,
+          });
+        } else if (a.subject === b.subject && a.rank !== b.rank) {
+          contradictions.push({
+            kind: 'subject-ranks',
+            claims: [i, j],
+            detail: `${a.subject}に複数の順位（${a.rank}位 / ${b.rank}位）`,
+          });
+        }
+      }
+    }
+  }
+  return contradictions;
+}
+
+/**
+ * Verifies every atomic claim in a composed body against the
+ * evidence sources. The sources list section is a bibliography
+ * and is never verified.
+ */
+export function verifyAtomicClaims(
+  body: string,
+  sources: readonly ClaimEvidenceSource[],
+): ClaimVerificationResult {
+  const evidence = evidenceSentences(sources);
+  const titleSubjects = new Set(evidence.flatMap((ev) => ev.titleSubjects));
+  const { conclusionText, supplementaryLines } = segmentComposedBody(body);
+  const extracted: ExtractedClaim[] = [
+    ...extractClaimsFromText(conclusionText, 'conclusion', undefined, titleSubjects),
+    // Bullet markers are stripped before extraction so a claim's
+    // sentence matches the disposition's sentence split exactly.
+    ...supplementaryLines.flatMap((line, lineIndex) =>
+      line.trim() === ''
+        ? []
+        : extractClaimsFromText(
+          line.replace(COMPOSED_BODY_BULLET_RE, ''),
+          'supplementary',
+          lineIndex,
+          titleSubjects,
+        )),
+  ];
+  const claims: AtomicClaim[] = extracted.map((claim) => {
+    const result = claim.kind === 'numeral'
+      ? verifyNumeralClaim(claim, evidence, titleSubjects)
+      : claim.kind === 'rank'
+        ? verifyRankClaim(claim, evidence)
+        : verifySuperlativeClaim(claim, evidence);
+    const { numeral: _numeral, ...rest } = claim;
+    return { ...rest, ...result };
+  });
+  return { claims, contradictions: detectContradictions(claims) };
+}
+
+/**
+ * Conclusion numeral/rank claims whose verdict is a search
+ * failure (insufficient / not_found): the escalation triggers.
+ * Contradicted claims are not escalated — the evidence already
+ * speaks; superlative claims are not escalated either (their
+ * verification is deliberately conservative).
+ */
+export function conclusionClaimsNeedingEscalation(
+  verification: ClaimVerificationResult,
+): AtomicClaim[] {
+  return verification.claims.filter((claim) =>
+    claim.section === 'conclusion'
+    && (claim.kind === 'numeral' || claim.kind === 'rank')
+    && (claim.verdict === 'insufficient' || claim.verdict === 'not_found'));
+}
+
+const DIMENSION_ATTRIBUTE: Record<string, string> = {
+  area: '面積', length: '高さ', mass: '重さ', money: '金額',
+  people: '人口', percent: '割合', count: '数', time: '期間',
+};
+const TIME_SENSITIVE_DIMENSIONS = new Set(['people', 'money', 'percent', 'count']);
+
+/**
+ * The escalation query for one unverified conclusion claim.
+ * Stage 2 targets the claim itself (subject + attribute, with a
+ * freshness marker for time-sensitive quantities so the search
+ * routes to current sources instead of the stable encyclopedia
+ * rung); stage 3 goes primary-source oriented （統計/公式）.
+ * Deterministic; the caller caps stages and dedupes queries.
+ */
+export function buildEscalationQuery(claim: AtomicClaim, goal: string, stage: 2 | 3): string {
+  const subject = claim.subject ?? goal.replace(/(?:について)?(?:を)?(?:調べて|教えて)(?:ください)?[。.？?]*$/u, '').trim();
+  const attribute = claim.predicate
+    ?? (claim.dimension ? DIMENSION_ATTRIBUTE[claim.dimension] : undefined)
+    ?? (claim.kind === 'rank' ? '順位' : '');
+  const base = [subject, attribute].filter(Boolean).join(' ');
+  if (stage === 2) {
+    return claim.dimension && TIME_SENSITIVE_DIMENSIONS.has(claim.dimension)
+      ? `${base} 最新`
+      : base;
+  }
+  return claim.dimension && TIME_SENSITIVE_DIMENSIONS.has(claim.dimension)
+    ? `${base} 統計`
+    : `${base} 公式`;
+}
+
+// ---------------------------------------------------------------------------
+// Disposition
+// ---------------------------------------------------------------------------
+
+export interface ClaimGateApplication {
+  outcome: 'pass' | 'partial' | 'abstain';
+  body: string;
+  summary: AgentNumericGateSummary;
+  verification: ClaimVerificationResult;
+}
+
+const VERDICT_RANK: Record<AtomicClaimVerdict, number> = {
+  supported: 0, insufficient: 1, not_found: 2, contradicted: 3,
+};
+
+/**
+ * Applies claim verdicts to the composed body with the numeric
+ * gate's disposition discipline, extended to attribution:
+ * contradicted / insufficient / not-found numeral and rank
+ * claims are replaced in the conclusion and dropped (sentence
+ * level) in the supplementary part; contradiction losers are
+ * treated the same even when their own verdict was supported;
+ * a majority-bad composition (≥3 numeral/rank claims, at least
+ * half bad) is withheld whole. Superlative claims never mangle
+ * the conclusion text: a contradicted supplementary sentence is
+ * dropped, a contradicted conclusion superlative is recorded
+ * and noted, not rewritten.
+ */
+export function applyClaimGateToComposedBody(
+  body: string,
+  sources: readonly ClaimEvidenceSource[],
+): ClaimGateApplication {
+  const verification = verifyAtomicClaims(body, sources);
+  const { claims, contradictions } = verification;
+  const titleSubjects = new Set(
+    sources.flatMap((source) => subjectTokens(source.title).map((t) => t.text)),
+  );
+  const bad = new Set<number>();
+  claims.forEach((claim, index) => {
+    if (claim.kind !== 'superlative' && claim.verdict !== 'supported') bad.add(index);
+    // A contradicted supplementary superlative is dropped only
+    // when its subject is a known entity (evidence title):
+    // qualitative restatements whose subject extraction lands on
+    // a stray noun （滋賀県にあり、日本最大の…) must not be
+    // false-dropped — a gate that eats true sentences gets
+    // switched off.
+    if (
+      claim.kind === 'superlative'
+      && claim.verdict === 'contradicted'
+      && claim.section === 'supplementary'
+      && claim.subject !== undefined
+      && titleSubjects.has(claim.subject)
+    ) {
+      bad.add(index);
+    }
+  });
+  for (const contradiction of contradictions) {
+    const [i, j] = contradiction.claims;
+    const a = claims[i] as AtomicClaim;
+    const b = claims[j] as AtomicClaim;
+    // The worse verdict loses; on a tie the later claim loses
+    // (the opening statement stands over a later restatement).
+    const loser = VERDICT_RANK[a.verdict] > VERDICT_RANK[b.verdict] ? i : j;
+    if ((claims[loser] as AtomicClaim).kind !== 'superlative') bad.add(loser);
+  }
+  const counted = claims.filter((claim) => claim.kind !== 'superlative');
+  const countedBad = counted.filter((claim) => bad.has(claims.indexOf(claim)));
+  const summary: AgentNumericGateSummary = {
+    outcome: 'pass',
+    factClaims: counted.length,
+    supported: counted.filter((claim) => claim.verdict === 'supported').length,
+    unsupported: countedBad.length,
+    replacedInConclusion: 0,
+    droppedSentences: 0,
+    unsupportedRaws: countedBad.map((claim) => claim.raw),
+    contradicted: counted.filter((claim) => claim.verdict === 'contradicted').length,
+    insufficient: counted.filter((claim) => claim.verdict === 'insufficient').length,
+    notFound: counted.filter((claim) => claim.verdict === 'not_found').length,
+    contradictions: contradictions.length,
+  };
+  const conclusionSuperlativeContradicted = claims.some((claim) =>
+    claim.kind === 'superlative' && claim.section === 'conclusion' && claim.verdict === 'contradicted');
+  if (bad.size === 0 && !conclusionSuperlativeContradicted) {
+    return { outcome: 'pass', body, summary, verification };
+  }
+  if (counted.length >= 3 && countedBad.length * 2 >= counted.length) {
+    summary.outcome = 'abstain';
+    return { outcome: 'abstain', body, summary, verification };
+  }
+
+  const { conclusionText, supplementaryLines, sourcesLines } = segmentComposedBody(body);
+  let gatedConclusion = conclusionText;
+  const conclusionBad = claims
+    .map((claim, index) => ({ claim, index }))
+    .filter(({ claim, index }) => claim.section === 'conclusion' && bad.has(index))
+    .sort((a, b) => b.claim.index - a.claim.index);
+  if (conclusionBad.length > 0) {
+    gatedConclusion = normalizeNumericText(conclusionText);
+    for (const { claim } of conclusionBad) {
+      gatedConclusion = gatedConclusion.slice(0, claim.index)
+        + UNCONFIRMED_NUMERAL_TEXT
+        + gatedConclusion.slice(claim.index + claim.spanLength);
+      summary.replacedInConclusion += 1;
+    }
+  }
+
+  const badSentencesByLine = new Map<number, Set<string>>();
+  claims.forEach((claim, index) => {
+    if (claim.section !== 'supplementary' || claim.lineIndex === undefined || !bad.has(index)) return;
+    const set = badSentencesByLine.get(claim.lineIndex) ?? new Set<string>();
+    set.add(claim.sentence);
+    badSentencesByLine.set(claim.lineIndex, set);
+  });
+  const keptLines: string[] = [];
+  supplementaryLines.forEach((line, lineIndex) => {
+    const badSentences = badSentencesByLine.get(lineIndex);
+    if (!badSentences || line.trim() === '') {
+      keptLines.push(line);
+      return;
+    }
+    const bullet = COMPOSED_BODY_BULLET_RE.exec(line);
+    const marker = bullet ? bullet[0] : '';
+    const content = normalizeNumericText(line.slice(marker.length));
+    const sentences = content.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
+    const keptSentences = sentences.filter((sentence) => {
+      const isBad = badSentences.has(sentence);
+      if (isBad) summary.droppedSentences += 1;
+      return !isBad;
+    });
+    const keptContent = keptSentences.join('').trim();
+    if (keptContent.replace(/\[\d+\]/g, '').replace(/[。、\s]/g, '') === '') return;
+    keptLines.push(marker + keptContent);
+  });
+
+  const gatedParts = [gatedConclusion, ...keptLines];
+  if (summary.droppedSentences > 0) gatedParts.push('', DROPPED_SENTENCES_NOTE);
+  if (conclusionSuperlativeContradicted) {
+    gatedParts.push('', '※結論の最上級の表現は、出典で確認できませんでした。');
+  }
+  const gatedBody = [...gatedParts, ...sourcesLines]
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  summary.outcome = 'partial';
+  return { outcome: 'partial', body: gatedBody, summary, verification };
+}

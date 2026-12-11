@@ -751,6 +751,7 @@ describe('run result composition for research-final runs (answer composition, 20
 });
 
 describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
+  const noEscalation = vi.fn(async () => ({ ok: false, sources: [] }));
   // The lake artifact as reproduced from production (2026-12-10):
   // the Biwa excerpt states no numeric area at all.
   const lakeArtifact = JSON.stringify({
@@ -768,7 +769,7 @@ describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
       ok: true as const,
       text: '日本で一番大きい湖は琵琶湖です[3]。\n\n- 滋賀県にあり、日本最大の面積と貯水量を持つ湖です[3]。\n- 面積は約4,898 km²です[3]。\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)',
     }));
-    const composed = await composeAgentResearchRunResult('日本で一番大きい湖はどこですか', lakeArtifact, { modelCall });
+    const composed = await composeAgentResearchRunResult('日本で一番大きい湖はどこですか', lakeArtifact, { modelCall, researchExecutor: noEscalation });
     expect(composed?.abstained).toBeUndefined();
     expect(composed?.body).not.toContain('4,898');
     expect(composed?.body).toContain('日本で一番大きい湖は琵琶湖です');
@@ -789,7 +790,7 @@ describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
       ok: true as const,
       text: '日本の人口は約1億2,304万人です（2025年国勢調査速報）[1]。\n\n- 国勢調査では外国人も含めた人口が把握されています[1]。\n\n出典\n- 人口 (https://ja.wikipedia.org/wiki/人口)',
     }));
-    const composed = await composeAgentResearchRunResult('日本の人口はどのくらいですか', artifact, { modelCall });
+    const composed = await composeAgentResearchRunResult('日本の人口はどのくらいですか', artifact, { modelCall, researchExecutor: noEscalation });
     expect(composed?.body).not.toContain('1億2,304万');
     expect(composed?.body).toContain('（出典で確認できませんでした）');
     expect(composed?.numericGate).toMatchObject({ outcome: 'partial', replacedInConclusion: 1 });
@@ -806,7 +807,7 @@ describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
     });
     const text = '富士山の標高は3775.56 mで、山体の最高地点は3776.12 mです[1]。\n\n- 日本最高峰の独立峰です[1]。\n\n出典\n- 富士山 (https://ja.wikipedia.org/wiki/富士山)';
     const modelCall = vi.fn(async () => ({ ok: true as const, text }));
-    const composed = await composeAgentResearchRunResult('富士山の高さを調べて', artifact, { modelCall });
+    const composed = await composeAgentResearchRunResult('富士山の高さを調べて', artifact, { modelCall, researchExecutor: noEscalation });
     expect(composed?.body).toBe(text);
     expect(composed?.numericGate).toMatchObject({ outcome: 'pass', supported: 2, unsupported: 0 });
   });
@@ -824,7 +825,7 @@ describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
       ok: true as const,
       text: '高さは634 mで、2012年に開業しました[1]。\n\n- 展望台は350 mと450 mの2か所にあります[1]。\n\n出典\n- 東京スカイツリー (https://ja.wikipedia.org/wiki/東京スカイツリー)',
     }));
-    const composed = await composeAgentResearchRunResult('東京スカイツリーの高さと開業年を調べてください', artifact, { modelCall });
+    const composed = await composeAgentResearchRunResult('東京スカイツリーの高さと開業年を調べてください', artifact, { modelCall, researchExecutor: noEscalation });
     expect(composed?.abstained).toBe(true);
     expect(composed?.body).toBe('');
     expect(composed?.numericGate).toMatchObject({ outcome: 'abstain', unsupported: 3 });
@@ -851,5 +852,114 @@ describe('numeric gate on composed answers (Claim ledger, 2026-12-11)', () => {
     });
     const fallback = extractAgentResearchFallbackResult('東京スカイツリーはいつ開業しましたか', artifact);
     expect(fallback?.body).toContain('2012年5月22日に開業した');
+  });
+});
+
+describe('claim verification and search escalation (P0+P1, 2026-12-11)', () => {
+  const populationArtifact = JSON.stringify({
+    provider: 'wikipedia',
+    sources: [{
+      title: '人口',
+      url: 'https://ja.wikipedia.org/wiki/人口',
+      excerpt: '日本の人口として最も一般的に用いられているのは、国勢調査によるものである。国勢調査では外国人も含めた人口が把握されている。',
+    }],
+  });
+  const statSource = {
+    title: '人口推計',
+    url: 'https://www.stat.go.jp/data/jinsui/',
+    excerpt: '総務省統計局の人口推計によると、2026年11月1日現在の総人口は1億2,243万人である。',
+    evidenceLevel: 'page-verified' as const,
+    retrievedAt: '2026-12-11T00:00:00.000Z',
+    freshness: 'recent' as const,
+  };
+
+  it('escalates the search instead of abstaining on a retrievable figure (population)', async () => {
+    // First composition states a remembered figure the excerpts do
+    // not carry. Escalation must fetch the primary source and the
+    // recomposition must state the sourced figure — abstention
+    // here was the functional failure the audit named.
+    let calls = 0;
+    const modelCall = vi.fn(async () => {
+      calls += 1;
+      return {
+        ok: true as const,
+        text: calls === 1
+          ? '日本の人口は約1億2,304万人です[1]。\n\n出典\n- 人口 (https://ja.wikipedia.org/wiki/人口)'
+          : '日本の人口は約1億2,243万人です（2026年11月1日現在）[2]。\n\n出典\n- 人口推計 (https://www.stat.go.jp/data/jinsui/)',
+      };
+    });
+    const researchExecutor = vi.fn(async (_query: string) => ({ ok: true, sources: [statSource] }));
+    const composed = await composeAgentResearchRunResult(
+      '日本の人口はどのくらいですか',
+      populationArtifact,
+      { modelCall, researchExecutor },
+    );
+    expect(researchExecutor).toHaveBeenCalledTimes(1);
+    expect(researchExecutor.mock.calls[0]?.[0]).toContain('人口');
+    expect(composed?.abstained).toBeUndefined();
+    expect(composed?.body).toContain('1億2,243万');
+    expect(composed?.body).not.toContain('確認できませんでした');
+    expect(composed?.numericGate).toMatchObject({
+      outcome: 'pass', escalationStages: 2, modelCalls: 2,
+    });
+    // Escalated sources ride along so citation numbers resolve.
+    expect(composed?.sources?.some((source) => source.url.includes('stat.go.jp'))).toBe(true);
+  });
+
+  it('stops after three search stages and disposes honestly when nothing is found', async () => {
+    const modelCall = vi.fn(async () => ({
+      ok: true as const,
+      text: '日本の人口は約1億2,304万人です[1]。\n\n出典\n- 人口 (https://ja.wikipedia.org/wiki/人口)',
+    }));
+    const researchExecutor = vi.fn(async (_query: string) => ({ ok: false, sources: [] }));
+    const composed = await composeAgentResearchRunResult(
+      '日本の人口はどのくらいですか',
+      populationArtifact,
+      { modelCall, researchExecutor },
+    );
+    expect(researchExecutor).toHaveBeenCalledTimes(2);
+    expect(composed?.body).not.toContain('1億2,304万');
+    expect(composed?.body).toContain('（出典で確認できませんでした）');
+    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 1 });
+  });
+
+  it('keeps the original body without recomposition when escalation supports it (budget 1)', async () => {
+    const modelCall = vi.fn(async () => ({
+      ok: true as const,
+      text: '日本の人口は約1億2,243万人です（2026年11月1日現在）[1]。\n\n出典\n- 人口 (https://ja.wikipedia.org/wiki/人口)',
+    }));
+    const researchExecutor = vi.fn(async (_query: string) => ({ ok: true, sources: [statSource] }));
+    const composed = await composeAgentResearchRunResult(
+      '日本の人口はどのくらいですか',
+      populationArtifact,
+      { modelCall, researchExecutor, compositionModelCallBudget: 1 },
+    );
+    expect(modelCall).toHaveBeenCalledTimes(1);
+    expect(composed?.body).toContain('1億2,243万');
+    expect(composed?.numericGate).toMatchObject({ outcome: 'pass', modelCalls: 1, escalationStages: 2 });
+  });
+
+  it('drops a misattributed claim without escalating (contradicted is not a search failure)', async () => {
+    const artifact = JSON.stringify({
+      provider: 'wikipedia',
+      sources: [
+        { title: '琵琶湖', url: 'https://ja.wikipedia.org/wiki/琵琶湖', excerpt: '琵琶湖は、滋賀県にある日本最大の面積と貯水量を持つ湖。面積は669.26km²である。' },
+        { title: '霞ヶ浦', url: 'https://ja.wikipedia.org/wiki/霞ヶ浦', excerpt: '霞ヶ浦の面積は168.20km²である。流域面積は1,040.0km²である。' },
+      ],
+    });
+    const modelCall = vi.fn(async () => ({
+      ok: true as const,
+      text: '日本で一番大きい湖は琵琶湖です[1]。\n\n- 球磨川湖の面積は1,040.0km²です[2]。\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)',
+    }));
+    const researchExecutor = vi.fn(async (_query: string) => ({ ok: false, sources: [] }));
+    const composed = await composeAgentResearchRunResult(
+      '日本で一番大きい湖はどこですか',
+      artifact,
+      { modelCall, researchExecutor },
+    );
+    expect(researchExecutor).not.toHaveBeenCalled();
+    expect(composed?.body).not.toContain('球磨川湖');
+    expect(composed?.body).toContain('日本で一番大きい湖は琵琶湖です');
+    expect(composed?.numericGate).toMatchObject({ outcome: 'partial', contradicted: 1, escalationStages: 1 });
   });
 });
