@@ -1527,7 +1527,7 @@ function normalizeAgentNumericGateSummary(value: unknown): AgentNumericGateSumma
     outcome, factClaims, supported, unsupported, replacedInConclusion,
     droppedSentences, unsupportedRaws,
     contradicted, insufficient, notFound, contradictions,
-    escalationStages, modelCalls,
+    escalationStages, modelCalls, escalationQueries, sufficiencyGaps,
   } = value;
   if (outcome !== 'pass' && outcome !== 'partial' && outcome !== 'abstain') return undefined;
   const counts = [factClaims, supported, unsupported, replacedInConclusion, droppedSentences];
@@ -1570,6 +1570,20 @@ function normalizeAgentNumericGateSummary(value: unknown): AgentNumericGateSumma
     ...(optional.contradictions !== undefined ? { contradictions: optional.contradictions } : {}),
     ...(optional.escalationStages !== undefined ? { escalationStages: optional.escalationStages } : {}),
     ...(optional.modelCalls !== undefined ? { modelCalls: optional.modelCalls } : {}),
+    ...(Array.isArray(escalationQueries)
+      ? {
+        escalationQueries: escalationQueries.slice(0, 3)
+          .map((query) => truncateLiveText(query, 80))
+          .filter((query): query is string => query !== undefined && !containsLikelySecret(query)),
+      }
+      : {}),
+    ...(Array.isArray(sufficiencyGaps)
+      ? {
+        sufficiencyGaps: sufficiencyGaps.slice(0, 3)
+          .filter((gap): gap is string =>
+            gap === 'core-word' || gap === 'count' || gap === 'domain-trust'),
+      }
+      : {}),
   };
 }
 
