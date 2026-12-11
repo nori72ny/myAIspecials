@@ -513,10 +513,19 @@ function verifyNumeralClaim(
     }
     return { verdict: 'insufficient', reason: '数値は抜粋にあるが、対象との結びつきを確認できない', matchedEvidence: matching[0]?.text };
   }
+  const claimCategory = CATEGORY_TOKENS.find((token) =>
+    subject.endsWith(token) || claim.sentence.includes(token));
   const misattributed = matching.find((ev) =>
     ev.primarySubject !== undefined
     && ev.primarySubject !== subject
-    && isSpecificEntity(ev.primarySubject, titleSubjects));
+    && isSpecificEntity(ev.primarySubject, titleSubjects)
+    && (claimCategory === undefined
+      || ev.text.includes(claimCategory)
+      || ev.sourceTitle.includes(claimCategory)
+      // Same-predicate tie is the domain signal when the other
+      // entity's name carries no category kanji （霞ヶ浦の流域面積
+      // vs 球磨川湖の面積）.
+      || (claim.predicate !== undefined && ev.text.includes(claim.predicate))));
   if (misattributed) {
     return {
       verdict: 'contradicted',
@@ -526,6 +535,8 @@ function verifyNumeralClaim(
   }
   return { verdict: 'insufficient', reason: '数値は抜粋にあるが、対象との結びつきを確認できない', matchedEvidence: matching[0]?.text };
 }
+
+const CATEGORY_TOKENS = ['湖', '川', '山', '島', '海', '湾', '県', '市', '塔', '橋'];
 
 function verifyRankClaim(
   claim: ExtractedClaim,
@@ -537,7 +548,18 @@ function verifyRankClaim(
   if (subject && rankEvidence.some((ev) => ev.primarySubject === subject || ev.sourceTitle.includes(subject))) {
     return { verdict: 'supported', reason: '順位と対象の組み合わせが出典にある', matchedEvidence: rankEvidence[0]?.text };
   }
-  const holder = rankEvidence.find((ev) => ev.primarySubject !== undefined && ev.primarySubject !== subject);
+  // Category scoping, mirroring the superlative check: rank
+  // evidence from an unrelated domain （日本の市の人口順位）
+  // must not contradict a lake ranking claim. Without scoping,
+  // irrelevant initial sources converted escalatable claims into
+  // contradicted ones and the gate abstained over garbage
+  // (production lake ranking, 2026-12-12: contradicted 17).
+  const category = CATEGORY_TOKENS.find((token) =>
+    (subject?.endsWith(token) ?? false) || claim.sentence.includes(token));
+  const holder = rankEvidence.find((ev) =>
+    ev.primarySubject !== undefined
+    && ev.primarySubject !== subject
+    && (category === undefined || ev.text.includes(category) || ev.sourceTitle.includes(category)));
   if (holder) {
     return { verdict: 'contradicted', reason: `${rank}位は出典では${holder.primarySubject}`, matchedEvidence: holder.text };
   }
@@ -555,8 +577,6 @@ function verifyRankClaim(
   }
   return { verdict: 'not_found', reason: '抜粋に順位の裏付けがない' };
 }
-
-const CATEGORY_TOKENS = ['湖', '川', '山', '島', '海', '湾', '県', '市', '塔', '橋'];
 
 function verifySuperlativeClaim(
   claim: ExtractedClaim,
@@ -851,9 +871,10 @@ export function buildGoalReformulationQuery(goal: string, stage: 2 | 3): string 
   const attribute = PREDICATE_WORDS.find((word) => goal.includes(word))
     ?? (category ? CATEGORY_ATTRIBUTE[category] : undefined);
   if (requirements.asksRank && category) {
+    const superlativeWord = category === '川' ? '長い' : category === '山' ? '高い' : '大きい';
     return stage === 2
-      ? `日本で一番大きい${category}`
-      : `日本の${category} ${attribute ?? ''} 一覧`.replace(/\s+/g, ' ').trim();
+      ? `日本で一番${superlativeWord}${category}はどこですか`
+      : `日本で最も${superlativeWord}${category}はどこですか`;
   }
   const keywords = goal
     .replace(/(?:について)?(?:を)?(?:調べて|教えて|知りたい)(?:ください)?[。.？?]*$/u, '')

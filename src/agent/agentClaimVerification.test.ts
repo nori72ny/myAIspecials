@@ -209,10 +209,12 @@ describe('goal coverage and reformulation (AUD-02/03)', () => {
     }];
     const coverage = answerCoverage(verifyAtomicClaims(body, sources), '日本の大きい湖の順位を教えてください');
     expect(coverage.missing).toContain('rank');
+    // Question-shaped superlative: the bare phrase returns
+    // garbage from the search layer (measured 2026-12-12).
     expect(buildGoalReformulationQuery('日本の大きい湖の順位を教えてください', 2))
-      .toBe('日本で一番大きい湖');
+      .toBe('日本で一番大きい湖はどこですか');
     expect(buildGoalReformulationQuery('日本の大きい湖の順位を教えてください', 3))
-      .toBe('日本の湖 面積 一覧');
+      .toBe('日本で最も大きい湖はどこですか');
   });
 });
 
@@ -290,5 +292,20 @@ describe('Gemini P1-P4 alignment (2026-12-11)', () => {
       { goal: '東京スカイツリーの高さを調べてください' },
     );
     expect(skytree.claims[0]?.verdict).toBe('supported');
+  });
+});
+
+describe('rank contradiction category scoping (2026-12-12)', () => {
+  it('city-population rank evidence does not contradict a lake ranking', () => {
+    const sources: ClaimEvidenceSource[] = [{
+      title: '日本の市の人口順位',
+      excerpt: '日本の市の人口順位では、横浜市が1位である。法定人口の多い順に並べている。',
+    }];
+    const body = '日本で一番大きい湖は琵琶湖で、面積は約669km²です[1]。\n\n出典\n- 日本の市の人口順位 (https://ja.wikipedia.org/wiki/日本の市の人口順位)';
+    const result = verifyAtomicClaims(body, sources, { goal: '日本の大きい湖の順位を教えてください' });
+    // Escalatable (insufficient/not_found), never contradicted:
+    // contradicted claims do not trigger search escalation, so
+    // poisoning here abstained the whole answer in production.
+    expect(result.claims.every((claim) => claim.verdict !== 'contradicted')).toBe(true);
   });
 });
