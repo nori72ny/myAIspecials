@@ -13,10 +13,16 @@ import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
 import { createAgentModelExecutor, type AgentModelCallTiming, type AgentModelExecutor } from './agentModelCall.js';
 import {
-  applyNumericGateToComposedBody,
   extractNumericClaims,
   type AgentNumericGateSummary,
 } from './agentNumericGate.js';
+import {
+  applyClaimGateToComposedBody,
+  buildEscalationQuery,
+  conclusionClaimsNeedingEscalation,
+  verifyAtomicClaims,
+} from './agentClaimVerification.js';
+import type { OriginResearchResult, OriginResearchSource } from '../legacy/originResearchSource.js';
 import {
   executeAttachmentAnalyzer,
   executeAttachmentReader,
@@ -82,6 +88,17 @@ export type ToolExecutionContext = {
    * unset and the failover-backed executor is built from `env`. */
   modelCall?: AgentModelExecutor;
   env?: NodeJS.ProcessEnv;
+  /** Research executor override for claim-verification search
+   * escalation; production leaves this unset and the shared
+   * search-grounding pipeline runs. */
+  researchExecutor?: (query: string) => Promise<OriginResearchResult>;
+  /**
+   * Model-call budget for result composition (initial composition
+   * plus at most one recomposition after search escalation). The
+   * advancer sets it from the quota decision; absent means 2.
+   * Escalation searches themselves are free-tier and uncharged.
+   */
+  compositionModelCallBudget?: number;
   /** Wait seam for the analyzer's transient-failure retry backoff;
    * production leaves this unset (real timers). See
    * AGENT_SEGMENT2_WALL_DIAGNOSIS_2026-11-22 §6. */
@@ -280,16 +297,23 @@ export function agentRunResultTitle(goal: string): string {
 export type AgentResearchRunResultComposition = {
   title: string;
   body: string;
-  /** Present when the model was called and the numeric gate ran. */
+  /** Present when the model was called and the claim gate ran. */
   numericGate?: AgentNumericGateSummary;
   /**
-   * True when the numeric gate withheld the composed answer
-   * (unsupported numerals were the majority of the fact numerals):
-   * the model call happened — and is charged — but no body may be
-   * presented, so the caller falls back to the extractive /
-   * evidence-only completion. `body` is empty in this case.
+   * True when the claim gate withheld the composed answer
+   * (unverified claims were the majority): the model call
+   * happened — and is charged — but no body may be presented, so
+   * the caller falls back to the extractive / evidence-only
+   * completion. `body` is empty in this case.
    */
   abstained?: boolean;
+  /**
+   * The evidence sources the body was finally composed/verified
+   * against, present when search escalation added sources beyond
+   * the research artifact — the delivered envelope must carry
+   * these so citation numbers resolve.
+   */
+  sources?: { title: string; url: string; excerpt: string }[];
 };
 
 /**
@@ -306,47 +330,127 @@ export type AgentResearchRunResultComposition = {
  * caller then completes the run as evidence-only and never presents
  * excerpts as the answer.
  *
- * The composed body then passes the numeric gate (Claim ledger +
- * numeric gate, 2026-12-11): every fact numeral in the answer is
- * mechanically verified against the screened excerpts with the
- * same extractor on both sides. The instruction alone did not
- * hold — production invented a lake area no excerpt contained,
- * and a population figure from memory that happened to be right.
- * Unsupported conclusion numerals are replaced with an honest
- * unconfirmed marker, supplementary sentences carrying them are
- * dropped with a note, and a majority-unsupported composition is
- * withheld entirely (`abstained`). The gate proves existence in
- * the evidence, never correctness or attribution.
+ * The composed body then passes the claim gate (Claim ledger +
+ * numeric gate, 2026-12-11; atomic claim verification + search
+ * escalation, external audit 2026-12-11): every atomic claim —
+ * subject, predicate, value — is mechanically verified against
+ * the screened excerpts. The instruction alone did not hold —
+ * production invented a lake area no excerpt contained, then,
+ * with the numeric gate live, shipped a rank assigned to the
+ * wrong lake and a value attached to a subject it never belonged
+ * to. Existence is not attribution.
+ *
+ * A conclusion claim the evidence cannot vouch for
+ * (INSUFFICIENT / NOT_FOUND) is a search failure, not proof of
+ * nonexistence: the search escalates — claim-targeted query,
+ * then a primary-source-oriented query, three search stages in
+ * total including the original research step, free tier only —
+ * and the body is recomposed once over the merged sources when
+ * the budget allows. Only after escalation are unverified claims
+ * disposed of: replaced in the conclusion, dropped (sentence
+ * level) in the supplementary part, and a majority-unverified
+ * composition withheld entirely (`abstained`). Contradicted
+ * claims (the evidence positively says otherwise) are not
+ * escalated. The gate proves attribution to the evidence, never
+ * truth.
  */
 export async function composeAgentResearchRunResult(
   goal: string,
   artifactJson: string,
   context?: ToolExecutionContext,
 ): Promise<AgentResearchRunResultComposition | undefined> {
-  const sources = parseResearchSourcesArtifact(artifactJson);
-  if (!sources || sources.length === 0) return undefined;
+  const initialSources = parseResearchSourcesArtifact(artifactJson);
+  if (!initialSources || initialSources.length === 0) return undefined;
   const trimmedGoal = goal.trim();
   if (!trimmedGoal) return undefined;
-  const listing = sources.map((source, index) => `[${index + 1}] ${source.title}\nURL: ${source.url}\n抜粋: ${source.excerpt}`).join('\n\n');
-  const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}`.slice(0, MAX_TEXT);
   const modelCall = context?.modelCall ?? createAgentModelExecutor(context?.env ?? process.env);
-  const result = await modelCall({ instruction: RUN_RESULT_COMPOSITION_INSTRUCTION, userText, goal: trimmedGoal });
-  if (!result.ok) return undefined;
-  const body = result.text.trim().slice(0, MAX_TEXT);
-  if (!body || containsLikelySecret(body)) return undefined;
-  // Numeric gate: verify the composed numerals against the same
-  // screened sources the model was given (titles included — a
-  // numeral stated in a source title is evidence the model could
-  // legitimately cite; URLs are not evidence). No derived values
-  // are registered: this path runs no machine calculation, and a
-  // numeral the model merely claims to have calculated is
-  // unsupported by design.
-  const evidenceTexts = sources.map((source) => `${source.title}\n${source.excerpt}`);
-  const gate = applyNumericGateToComposedBody(body, evidenceTexts);
-  if (gate.outcome === 'abstain') {
-    return { title: agentRunResultTitle(trimmedGoal), body: '', abstained: true, numericGate: gate.summary };
+  const budget = Math.max(1, Math.min(2, context?.compositionModelCallBudget ?? 2));
+  const researchExecutor = context?.researchExecutor ?? executeAgentResearch;
+
+  const composeOnce = async (
+    sources: ResearchSourceShape[],
+  ): Promise<string | undefined> => {
+    const listing = sources.map((source, index) => `[${index + 1}] ${source.title}\nURL: ${source.url}\n抜粋: ${source.excerpt}`).join('\n\n');
+    const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}`.slice(0, MAX_TEXT);
+    const result = await modelCall({ instruction: RUN_RESULT_COMPOSITION_INSTRUCTION, userText, goal: trimmedGoal });
+    if (!result.ok) return undefined;
+    const body = result.text.trim().slice(0, MAX_TEXT);
+    if (!body || containsLikelySecret(body)) return undefined;
+    return body;
+  };
+
+  let sources = initialSources;
+  let body = await composeOnce(sources);
+  if (!body) return undefined;
+  let modelCalls = 1;
+  let escalationStages = 1;
+  let verification = verifyAtomicClaims(body, sources);
+
+  // Search escalation (P1): while a conclusion claim is
+  // unverified for lack of evidence and stages remain, search
+  // again with a claim-targeted query and merge what comes back
+  // through the same screen + cleaning the research step applies.
+  const triedQueries = new Set<string>();
+  while (escalationStages < 3) {
+    const needing = conclusionClaimsNeedingEscalation(verification);
+    if (needing.length === 0) break;
+    const stage = (escalationStages + 1) as 2 | 3;
+    const query = buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage);
+    if (!query || triedQueries.has(query)) break;
+    triedQueries.add(query);
+    escalationStages = stage;
+    const result = await researchExecutor(query).catch(() => undefined);
+    if (!result?.ok || result.sources.length === 0) continue;
+    const screened = screenAgentResearchSources<OriginResearchSource>(query, result.sources);
+    const knownUrls = new Set(sources.map((source) => source.url));
+    const added = screened
+      .filter((source) => source.title && source.url && !knownUrls.has(source.url))
+      .map((source) => ({
+        title: source.title.slice(0, 200),
+        url: source.url.slice(0, 500),
+        excerpt: cleanAgentResearchExcerpt(source.excerpt ?? '').slice(0, 800),
+      }));
+    if (added.length === 0) continue;
+    sources = [...sources, ...added].slice(0, 12);
+    verification = verifyAtomicClaims(body, sources);
   }
-  return { title: agentRunResultTitle(trimmedGoal), body: gate.body, numericGate: gate.summary };
+
+  // One recomposition over the merged evidence when escalation
+  // brought new sources and the conclusion still carries
+  // unverified claims — the correction (a sourced figure instead
+  // of a remembered one) happens here. Budget-gated: with a
+  // budget of 1 the escalated evidence can still support the
+  // original body, but no second model call is made.
+  const conclusionUnverified = verification.claims.some((claim) =>
+    claim.section === 'conclusion' && claim.kind !== 'superlative' && claim.verdict !== 'supported');
+  if (sources.length > initialSources.length && conclusionUnverified && modelCalls < budget) {
+    const recomposed = await composeOnce(sources);
+    modelCalls += 1;
+    if (recomposed) {
+      body = recomposed;
+      verification = verifyAtomicClaims(body, sources);
+    }
+  }
+
+  const gate = applyClaimGateToComposedBody(body, sources);
+  gate.summary.escalationStages = escalationStages;
+  gate.summary.modelCalls = modelCalls;
+  const escalatedSources = sources.length > initialSources.length ? sources : undefined;
+  if (gate.outcome === 'abstain') {
+    return {
+      title: agentRunResultTitle(trimmedGoal),
+      body: '',
+      abstained: true,
+      numericGate: gate.summary,
+      ...(escalatedSources ? { sources: escalatedSources } : {}),
+    };
+  }
+  return {
+    title: agentRunResultTitle(trimmedGoal),
+    body: gate.body,
+    numericGate: gate.summary,
+    ...(escalatedSources ? { sources: escalatedSources } : {}),
+  };
 }
 
 /**
@@ -1048,7 +1152,7 @@ const registry: Record<ToolName, ToolDefinition> = {
       // a synthesis step or the reader — instead of riding along as
       // apparent evidence. If nothing in scope remains, the step
       // fails closed like an empty result.
-      const screened = screenAgentResearchSources(query, result.sources);
+      const screened = screenAgentResearchSources<OriginResearchSource>(query, result.sources);
       if (screened.length < 1) {
         return { ok: false, tool: 'web_search_grounding', message: 'Grounded research failed closed (NO_IN_SCOPE_SOURCES).' };
       }

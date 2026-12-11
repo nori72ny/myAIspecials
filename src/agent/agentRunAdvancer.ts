@@ -1768,8 +1768,9 @@ export async function advanceAgentRun(
   // itself as its result — raw excerpts with no conclusion, title or
   // structure, which is what SOLA's readers received over interop.
   // Before finishing, compose the result body from the final step's
-  // screened sources (one model call, charged origin-llm 1, the same
-  // discipline as the research-synthesis document step) and record
+  // screened sources (one model call, plus at most one
+  // recomposition after claim-verification search escalation,
+  // charged origin-llm per call) and record
   // the outcome on the final step's live detail, where every result
   // consumer reads it. Composition is best-effort by design: when
   // the model path yields nothing (quota denial, a missing quota
@@ -1783,21 +1784,31 @@ export async function advanceAgentRun(
   if (finalStepIndex >= 0 && plan[finalStepIndex]?.toolName === 'web_search_grounding' && finalArtifact !== undefined) {
     const title = agentRunResultTitle(record.goal);
     let composed: Awaited<ReturnType<typeof composeAgentResearchRunResult>> = undefined;
-    let charged = false;
-    const compositionCharge: AgentRunQuotaCharge = { provider: 'origin-llm', counter: 'calls', units: 1 };
+    let chargedUnits = 0;
     if (quotaSnapshot) {
-      const decision = evaluateAgentRunQuotaCharge({
-        charge: compositionCharge,
+      // Composition may consume a second model call (one
+      // recomposition after search escalation, 2026-12-11). The
+      // budget is what the quota decision allows: 2 when both
+      // calls fit, 1 when only the initial composition does
+      // (escalation searches still run; no recomposition), and
+      // no composition at all when even one call is denied.
+      const evaluate = (units: number) => evaluateAgentRunQuotaCharge({
+        charge: { provider: 'origin-llm', counter: 'calls', units },
         snapshot: quotaSnapshot,
         sessionCharges,
         now: now(),
-      });
-      if (decision.allowed) {
-        composed = await composeAgentResearchRunResult(record.goal, finalArtifact, deps.toolContext).catch(() => undefined);
-        // The model call happened whenever composition returns a
-        // result — including a numeric-gate abstention, which
-        // withholds the body but still consumed the call.
-        if (composed) charged = true;
+      }).allowed;
+      const budget = evaluate(2) ? 2 : evaluate(1) ? 1 : 0;
+      if (budget > 0) {
+        composed = await composeAgentResearchRunResult(record.goal, finalArtifact, {
+          ...deps.toolContext,
+          compositionModelCallBudget: budget,
+        }).catch(() => undefined);
+        // The model calls happened whenever composition returns a
+        // result — including a claim-gate abstention, which
+        // withholds the body but still consumed the calls. Charge
+        // exactly what the composition reports consuming.
+        if (composed) chargedUnits = Math.max(1, Math.min(budget, composed.numericGate?.modelCalls ?? 1));
       }
     }
     // The gate's ledger summary rides on the composed result
@@ -1816,8 +1827,10 @@ export async function advanceAgentRun(
       // evidence-only completion stands.
       answer = extractAgentResearchFallbackResult(record.goal, finalArtifact);
     }
-    if (charged) {
-      currentLedger = addAgentRunQuotaCharge(currentLedger, compositionCharge);
+    if (chargedUnits > 0) {
+      currentLedger = addAgentRunQuotaCharge(currentLedger, {
+        provider: 'origin-llm', counter: 'calls', units: chargedUnits,
+      });
     }
     const composedResult: AgentRunComposedResult = answer
       ? { kind: 'answer', title: answer.title, body: answer.body, ...(gateSummary ? { numericGate: gateSummary } : {}) }
@@ -1830,7 +1843,7 @@ export async function advanceAgentRun(
       };
       if (!await runStore.updateProgress(record.runId, driverId, {
         stepsState,
-        ...(charged ? { quotaLedger: currentLedger } : {}),
+        ...(chargedUnits > 0 ? { quotaLedger: currentLedger } : {}),
       })) {
         await releaseWriteLock();
         return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
@@ -1839,7 +1852,9 @@ export async function advanceAgentRun(
     if (answer) {
       // The delivered artifact becomes the answer envelope; the full
       // screened source list rides inside it as the evidence, in the
-      // same shape the research artifact carried.
+      // same shape the research artifact carried. When search
+      // escalation added sources, the composition's merged list is
+      // the evidence the body cites, so it wins over the artifact's.
       try {
         const parsed = JSON.parse(finalArtifact) as { sources?: unknown };
         finalArtifact = JSON.stringify({
@@ -1847,7 +1862,7 @@ export async function advanceAgentRun(
           version: 1,
           title: answer.title,
           body: answer.body,
-          sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+          sources: answer.sources ?? (Array.isArray(parsed.sources) ? parsed.sources : []),
         });
       } catch {
         // The composition already proved the artifact parses; keep

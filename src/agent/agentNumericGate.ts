@@ -105,7 +105,14 @@ function parseKanji(s: string): number | null {
   return seen ? total + section + num : null;
 }
 
-function normalizeText(t: string): string {
+/**
+ * The text normalization the extractor applies before matching
+ * (full-width digits, commas, percent, area-unit spellings).
+ * Claim offsets are into this normalized form; exported so the
+ * claim verification layer replaces spans in the same text the
+ * offsets were measured on.
+ */
+export function normalizeNumericText(t: string): string {
   return t
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/，/g, ',').replace(/．/g, '.').replace(/％/g, '%')
@@ -164,7 +171,7 @@ function toValue(token: string): { value: number; sig: number; scaled: boolean }
 }
 
 export function extractNumericClaims(text: string): NumericClaim[] {
-  const t = normalizeText(text);
+  const t = normalizeNumericText(text);
   const claims: NumericClaim[] = [];
   for (const m of t.matchAll(CLAIM_RE)) {
     const [raw, approxPre, numStr, unit, num2, unit2, approxPost] = m as unknown as [
@@ -224,7 +231,13 @@ function tolerance(c: NumericClaim): number {
   return (c.approx ? lastPlace : lastPlace / 2) + v * 1e-9;
 }
 
-function matches(claim: NumericClaim, ev: NumericClaim): boolean {
+/**
+ * Whether two extracted numerals denote the same quantity: same
+ * dimension, values within the combined rounding tolerance
+ * (range-aware). Exported for the atomic claim verification layer,
+ * which matches numerals inside their evidence sentences.
+ */
+export function numericClaimMatches(claim: NumericClaim, ev: NumericClaim): boolean {
   if (claim.dimension !== ev.dimension) return false;
   const tol = tolerance(claim) + tolerance(ev);
   if (claim.valueHigh !== undefined) {
@@ -278,11 +291,11 @@ export function verifyNumericClaims(
     if (claim.kind !== 'fact') {
       return { claim, verdict: 'exempt' as NumericClaimVerdict, reason: `${claim.kind}（照合対象外）` };
     }
-    const hit = evidence.find((ev) => matches(claim, ev));
+    const hit = evidence.find((ev) => numericClaimMatches(claim, ev));
     if (hit) {
       return { claim, verdict: 'supported' as NumericClaimVerdict, matchedRaw: hit.raw, reason: '抜粋中の数値と一致（換算・丸め許容内）' };
     }
-    const dHit = derived.find((ev) => matches(claim, ev));
+    const dHit = derived.find((ev) => numericClaimMatches(claim, ev));
     if (dHit) {
       return { claim, verdict: 'derived' as NumericClaimVerdict, matchedRaw: dHit.raw, reason: '計算で導出した値と一致' };
     }
@@ -290,7 +303,14 @@ export function verifyNumericClaims(
   });
 }
 
-/** Compact, persistable summary of one gate application. */
+/**
+ * Compact, persistable summary of one gate application. The
+ * claim-verification fields (atomic claim verification +
+ * search escalation, 2026-12-11) are optional so summaries
+ * recorded before they existed still normalize; `unsupported`
+ * remains the total of contradicted + insufficient + notFound
+ * for continuity with the numeric-gate-only records.
+ */
 export interface AgentNumericGateSummary {
   outcome: 'pass' | 'partial' | 'abstain';
   factClaims: number;
@@ -300,6 +320,18 @@ export interface AgentNumericGateSummary {
   droppedSentences: number;
   /** Raw texts of the unsupported numerals (capped by the caller). */
   unsupportedRaws: string[];
+  /** Claims the evidence positively contradicts (misattribution, rank, as-of). */
+  contradicted?: number;
+  /** Claims whose numeral exists but whose subject tie is undeterminable. */
+  insufficient?: number;
+  /** Claims with no matching numeral/rank in the evidence at all. */
+  notFound?: number;
+  /** Internal contradictions detected inside the answer itself. */
+  contradictions?: number;
+  /** Search stages used, including the original research step (1–3). */
+  escalationStages?: number;
+  /** Model calls the composition consumed (initial + recomposition). */
+  modelCalls?: number;
 }
 
 export interface NumericGateApplication {
@@ -312,9 +344,50 @@ export interface NumericGateApplication {
 }
 
 const SOURCES_HEADING_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*)?出典(?:\*\*)?\s*[:：]?\s*$/;
-const BULLET_RE = /^\s*(?:[-・*]|\d+[.)])\s+/;
-const UNCONFIRMED_NUMERAL_TEXT = '（出典で確認できませんでした）';
-const DROPPED_SENTENCES_NOTE = '※出典で確認できなかった数値を含む文は、表示していません。';
+export const COMPOSED_BODY_BULLET_RE = /^\s*(?:[-・*]|\d+[.)])\s+/;
+export const UNCONFIRMED_NUMERAL_TEXT = '（出典で確認できませんでした）';
+export const DROPPED_SENTENCES_NOTE = '※出典で確認できなかった数値を含む文は、表示していません。';
+
+export interface ComposedBodySegments {
+  /** The leading paragraph: the direct answer. */
+  conclusionText: string;
+  /** Lines after the conclusion, before the sources list. */
+  supplementaryLines: string[];
+  /** The sources list lines (bibliography, never gated). */
+  sourcesLines: string[];
+}
+
+/**
+ * Splits a composed answer body into conclusion / supplementary /
+ * sources list (the composition instruction's shape: conclusion
+ * first, key-point bullets, then 出典）. Shared by the numeric
+ * gate and the atomic claim verification layer so both dispose of
+ * the same segments.
+ */
+export function segmentComposedBody(body: string): ComposedBodySegments {
+  const lines = body.split('\n');
+  const sourcesStart = lines.findIndex((line) => SOURCES_HEADING_RE.test(line));
+  const gatedLines = sourcesStart >= 0 ? lines.slice(0, sourcesStart) : lines;
+  const sourcesLines = sourcesStart >= 0 ? lines.slice(sourcesStart) : [];
+  let conclusionEnd = 0;
+  while (conclusionEnd < gatedLines.length) {
+    const line = gatedLines[conclusionEnd] as string;
+    if (line.trim() === '' || COMPOSED_BODY_BULLET_RE.test(line)) break;
+    conclusionEnd += 1;
+  }
+  if (conclusionEnd === 0) {
+    // No leading paragraph (the body opens with bullets): treat the
+    // first non-empty line as the conclusion so its numerals are
+    // replaced rather than dropped with the whole answer.
+    const first = gatedLines.findIndex((line) => line.trim() !== '');
+    conclusionEnd = first >= 0 ? first + 1 : 0;
+  }
+  return {
+    conclusionText: gatedLines.slice(0, conclusionEnd).join('\n'),
+    supplementaryLines: gatedLines.slice(conclusionEnd),
+    sourcesLines,
+  };
+}
 
 /**
  * Applies the gate to a composed answer body (conclusion first,
@@ -343,29 +416,7 @@ export function applyNumericGateToComposedBody(
   evidenceTexts: readonly string[],
   derivedValues: readonly DerivedNumericValue[] = [],
 ): NumericGateApplication {
-  const lines = body.split('\n');
-  const sourcesStart = lines.findIndex((line) => SOURCES_HEADING_RE.test(line));
-  const gatedLines = sourcesStart >= 0 ? lines.slice(0, sourcesStart) : lines;
-  const sourcesLines = sourcesStart >= 0 ? lines.slice(sourcesStart) : [];
-
-  // Conclusion: the first paragraph (consecutive non-empty,
-  // non-bullet lines from the top). Everything after it, up to the
-  // sources list, is supplementary.
-  let conclusionEnd = 0;
-  while (conclusionEnd < gatedLines.length) {
-    const line = gatedLines[conclusionEnd] as string;
-    if (line.trim() === '' || BULLET_RE.test(line)) break;
-    conclusionEnd += 1;
-  }
-  if (conclusionEnd === 0) {
-    // No leading paragraph (the body opens with bullets): treat the
-    // first non-empty line as the conclusion so its numerals are
-    // replaced rather than dropped with the whole answer.
-    const first = gatedLines.findIndex((line) => line.trim() !== '');
-    conclusionEnd = first >= 0 ? first + 1 : 0;
-  }
-  const conclusionText = gatedLines.slice(0, conclusionEnd).join('\n');
-  const supplementaryLines = gatedLines.slice(conclusionEnd);
+  const { conclusionText, supplementaryLines, sourcesLines } = segmentComposedBody(body);
 
   const conclusionResults = verifyNumericClaims(conclusionText, evidenceTexts, derivedValues);
   const supplementaryResults = supplementaryLines.map((line) =>
@@ -403,7 +454,7 @@ export function applyNumericGateToComposedBody(
     .filter((r) => r.verdict === 'unsupported')
     .sort((a, b) => b.claim.index - a.claim.index);
   if (conclusionUnsupported.length > 0) {
-    gatedConclusion = normalizeText(conclusionText);
+    gatedConclusion = normalizeNumericText(conclusionText);
     for (const result of conclusionUnsupported) {
       const { index, spanLength } = result.claim;
       gatedConclusion = gatedConclusion.slice(0, index)
@@ -425,7 +476,7 @@ export function applyNumericGateToComposedBody(
       keptLines.push(line);
       return;
     }
-    const bullet = BULLET_RE.exec(line);
+    const bullet = COMPOSED_BODY_BULLET_RE.exec(line);
     const marker = bullet ? bullet[0] : '';
     const content = line.slice(marker.length);
     const sentences = content.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
