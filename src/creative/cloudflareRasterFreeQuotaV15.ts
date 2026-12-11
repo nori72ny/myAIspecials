@@ -94,11 +94,11 @@ export interface CloudflareRasterPricingEvidenceV15 {
 export const CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15: CloudflareRasterPricingEvidenceV15 = {
   providerId: 'cloudflare-workers-ai-free',
   modelId: '@cf/black-forest-labs/flux-2-klein-4b',
-  verifiedAt: '2026-12-01T08:15:00.000Z',
-  reviewAfter: '2026-12-11T08:15:00.000Z',
+  verifiedAt: '2026-12-11T18:29:00.000Z',
+  reviewAfter: '2026-12-21T18:29:00.000Z',
   sourceUrl: CLOUDFLARE_WORKERS_AI_PRICING_SOURCE_V15,
   sourceDescription:
-    'Cloudflare Workers AI official pricing page (updated 2026-11-18) rechecked on 2026-12-01: '
+    'Cloudflare Workers AI official pricing page (updated 2026-12-09) rechecked on 2026-12-11: '
     + 'free allocation is 10,000 Neurons/day (00:00 UTC reset) for Workers Free and Paid; '
     + 'requests beyond the allocation fail with an error, and the Workers Free plan has no '
     + 'Neuron billing row at all (overage billing exists only on Workers Paid). '
