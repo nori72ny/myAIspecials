@@ -60,6 +60,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@mediapipe/tasks-vision": "^0.10.14",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@tailwindcss/vite": "^4.1.14",
     "@types/dompurify": "^3.0.5",

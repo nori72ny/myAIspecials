@@ -85,6 +85,11 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // these advisories on 2026-12-10 (PR #1732); exact dependency-only
     // lockfile blob after review of the single-entry lockfile delta.
     '34fa36955b4228417430aafa26ae844d5650457c',
+    // 2026-12-12 @mediapipe/tasks-vision 0.10.14 added for Jarvis
+    // gesture mode (on-device hand landmarks, model served from
+    // own origin); exact lockfile blob after review of the
+    // single-entry lockfile delta.
+    'dd42b87e5d57750cc9937a482c41c60d083821df',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',

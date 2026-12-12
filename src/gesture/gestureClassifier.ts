@@ -57,6 +57,25 @@ const FINGERS = [
 ] as const;
 
 export const PINCH_DISTANCE_THRESHOLD = 0.04;
+// Gemini advice 2026-12-12: normalize pinch distance by hand
+// size (wrist to middle-finger MCP) so camera distance does not
+// change the threshold; hysteresis enter 0.25 / exit 0.38 of
+// hand size, 100ms hold, 150ms lost-hand grace.
+export const PINCH_ENTER_RATIO = 0.25;
+export const PINCH_EXIT_RATIO = 0.38;
+export const PINCH_HOLD_MS = 100;
+export const HAND_LOST_GRACE_MS = 150;
+export const HAND_CONFIDENCE_MIN = 0.7;
+
+export function normalizedPinchRatio(
+  landmarks: readonly HandLandmark[],
+  fingertip: number,
+): number {
+  if (landmarks.length < 21) return Number.POSITIVE_INFINITY;
+  const handSize = distance(landmarks[WRIST] as HandLandmark, landmarks[9] as HandLandmark);
+  if (handSize <= 0) return Number.POSITIVE_INFINITY;
+  return distance(landmarks[THUMB_TIP] as HandLandmark, landmarks[fingertip] as HandLandmark) / handSize;
+}
 
 function distance(a: HandLandmark, b: HandLandmark): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -83,9 +102,14 @@ export function classifyGesturePose(landmarks: readonly HandLandmark[]): Gesture
   if (landmarks.length < 21) return 'other';
   const extended = FINGERS.map((finger) => fingerExtended(landmarks, finger.tip, finger.pip));
   const thumb = landmarks[THUMB_TIP] as HandLandmark;
-  const indexPinch = distance(thumb, landmarks[8] as HandLandmark) < PINCH_DISTANCE_THRESHOLD;
-  const middlePinch = distance(thumb, landmarks[12] as HandLandmark) < PINCH_DISTANCE_THRESHOLD;
+  const indexPinch = normalizedPinchRatio(landmarks, 8) < PINCH_ENTER_RATIO;
+  const middlePinch = normalizedPinchRatio(landmarks, 12) < PINCH_ENTER_RATIO;
   // Pinches first: contact poses also have most fingers extended.
+  // Closest fingertip wins when both ratios are under threshold.
+  if (indexPinch && middlePinch) {
+    return normalizedPinchRatio(landmarks, 8) <= normalizedPinchRatio(landmarks, 12)
+      ? 'pinch' : 'middle-pinch';
+  }
   if (indexPinch && extended[1] && extended[2] && extended[3]) return 'pinch';
   if (middlePinch && extended[0] && extended[2] && extended[3]) return 'middle-pinch';
   if (extended[0] && extended[1] && !extended[2] && !extended[3]) return 'two-finger';
@@ -194,7 +218,7 @@ export class GestureDebouncer {
 
   constructor(options: GestureDebounceOptions = {}) {
     this.holdMs = options.holdMs ?? 400;
-    this.pinchHoldMs = options.pinchHoldMs ?? 250;
+    this.pinchHoldMs = options.pinchHoldMs ?? PINCH_HOLD_MS;
     this.dragHoldMs = options.dragHoldMs ?? 600;
     this.cooldownMs = options.cooldownMs ?? 1000;
     this.swipeWindowMs = options.swipeWindowMs ?? 300;
