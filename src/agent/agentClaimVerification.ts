@@ -286,7 +286,12 @@ function extractClaimsFromText(
   titleSubjects: ReadonlySet<string>,
   listRank?: number,
 ): ExtractedClaim[] {
-  const normalized = normalizeNumericText(text);
+  // Citation links carry entity names in their URLs
+  // ([S2](https://ja.wikipedia.org/wiki/サロマ湖)); subject
+  // extraction must read the sentence, not the link target,
+  // or a fabricated 津軽湖 inherits サロマ湖 as its subject.
+  const normalized = normalizeNumericText(
+    text.replace(/\[([^\]]*)\]\(https?:\/\/[^)]*\)/g, '$1'));
   const sentences = normalized.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
   // Sentence offsets in the normalized text, for subject context.
   const sentenceAt = (index: number): string => {
