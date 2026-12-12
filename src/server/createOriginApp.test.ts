@@ -455,8 +455,8 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // the article itself, never from the RSS index time
     // (re-audit 2026-12-12).
     expect(response.body.items).toEqual([
-      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia", urlReason: "unresolved", dateReason: "no-url" },
-      { title: "AI regulation & policy update", url: null, source: "Reuters", urlReason: "unresolved", dateReason: "no-url" },
+      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia", urlReason: "unresolved", dateReason: "no-url", verification: "unverified", category: "model", score: 10 },
+      { title: "AI regulation & policy update", url: null, source: "Reuters", urlReason: "unresolved", dateReason: "no-url", verification: "unverified", category: "other", score: 0 },
     ]);
     // The outbound calls are the RSS feed with the fixed topic
     // query (the primary route since 2026-11-27) plus resolution
@@ -490,8 +490,8 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // GDELT seendate is not displayed either; the stubbed article
     // fetch returns no date metadata, so no date ships.
     expect(response.body.items).toEqual([
-      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
-      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
+      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", urlReason: "resolved", dateReason: "unverified-page", verification: "unverified", category: "other", score: 25 },
+      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", urlReason: "resolved", dateReason: "unverified-page", verification: "unverified", category: "other", score: 15 },
     ]);
     // RSS failure + GDELT + one reachability check per article.
     expect(fetchSpy).toHaveBeenCalledTimes(4);

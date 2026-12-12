@@ -148,7 +148,7 @@ export const ORIN_AI_NEWS_STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
 export const ORIN_AI_NEWS_RATE_LIMIT_WAIT_MS = 5_500;
 
 /** リンクの状態（欠落理由の透明化、再々監査 2026-12-12）。 */
-export type OrinAiNewsUrlReason = "resolved" | "unresolved" | "gone";
+export type OrinAiNewsUrlReason = "resolved" | "unresolved" | "gone" | "redirected";
 /** 日時の状態（欠落理由の透明化、再々監査 2026-12-12）。 */
 export type OrinAiNewsDateReason =
   | "article-metadata"
@@ -156,7 +156,22 @@ export type OrinAiNewsDateReason =
   | "blocked"
   | "unreachable"
   | "no-metadata"
+  | "unverified-page"
   | "no-url";
+/**
+ * 日時の精度区分（合格助言 2026-12-12）。日付のみの記事に
+ * 時刻を補完して表示しない：date-only は publishedAt が
+ * "YYYY-MM-DD" で、画面は「時刻記載なし」と区別して出す。
+ */
+export type OrinAiNewsDatePrecision = "datetime" | "date-only";
+/**
+ * 到達検証の結果（合格助言 2026-12-12 の4段階：200・
+ * リダイレクト先・タイトル一致・本文400字以上）。全段階を
+ * 通ったものだけ verified。未確認は画面にも明示する。
+ */
+export type OrinAiNewsVerification = "verified" | "unverified";
+/** 選定のカテゴリ枠（合格助言 2026-12-12：モデル2・企業導入2・法規制2・インフラ1）。 */
+export type OrinAiNewsCategory = "model" | "enterprise" | "regulation" | "infrastructure" | "other";
 
 export interface OrinAiNewsHeadlineItem {
   title: string;
@@ -164,17 +179,37 @@ export interface OrinAiNewsHeadlineItem {
   url: string | null;
   /** 正規化済みの出典名。 */
   source: string;
-  /** 記事ページ自身の公開日時。記事から取れない場合は持たない。 */
+  /**
+   * 記事ページ自身の公開日時。精度が date-only の場合は
+   * "YYYY-MM-DD"（時刻を補完しない）。記事から取れない
+   * 場合は持たない。
+   */
   publishedAt?: string;
+  /** publishedAt の精度区分。publishedAt がある場合のみ持つ。 */
+  publishedAtPrecision?: OrinAiNewsDatePrecision;
   /** リンクが付いた／付かなかった理由。 */
   urlReason: OrinAiNewsUrlReason;
   /** 日時が付いた／付かなかった理由。 */
   dateReason: OrinAiNewsDateReason;
+  /** 到達検証4段階の結果。 */
+  verification: OrinAiNewsVerification;
+  /** 選定カテゴリ。 */
+  category: OrinAiNewsCategory;
+  /** 選定スコア（0-100。80以上が合格助言の選定基準）。 */
+  score: number;
+}
+
+/** 選定で除外した候補と理由（除外履歴の証拠、合格助言 2026-12-12）。 */
+export interface OrinAiNewsExcludedItem {
+  title: string;
+  reason: "lecture" | "book" | "event" | "duplicate" | "not-selected";
 }
 
 export interface OrinAiNewsResult {
   fetchedAt: string;
   items: OrinAiNewsHeadlineItem[];
+  /** 選定で除外した候補（全件の証拠として応答に残す）。 */
+  excluded: OrinAiNewsExcludedItem[];
   /** 前回分の使い回し（取得に失敗したため）かどうか。 */
   stale: boolean;
 }
@@ -449,38 +484,57 @@ export async function resolveOrinAiNewsArticleUrl(
 }
 
 export interface OrinAiNewsExtractedDate {
+  /** datetime 精度は ISO 8601、date-only 精度は "YYYY-MM-DD"。 */
   publishedAt: string;
   /** 明示メタデータ由来か、本文脇の日付表示由来か。 */
   kind: "metadata" | "visible";
+  /** 時刻まで分かるか、日付のみか（時刻を補完しない）。 */
+  precision: OrinAiNewsDatePrecision;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 日付のみの表示は日本時間の正午として扱う（日付境界の誤差を避ける）。 */
-function dateOnlyToIso(year: number, month: number, day: number): string | null {
-  const ms = Date.UTC(year, month - 1, day, 3, 0, 0);
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * 日付のみの値を "YYYY-MM-DD" のまま検証する（合格助言
+ * 2026-12-12：00:00 や正午で時刻を補完しない）。鮮度の窓は
+ * 日付の終わり（その日の23:59 UTC）で測る。
+ */
+function saneDateOnly(year: number, month: number, day: number, nowMs: number, maxAgeMs: number): string | null {
+  const ms = Date.UTC(year, month - 1, day);
   const check = new Date(ms);
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
     return null;
   }
-  return check.toISOString();
+  if (ms > nowMs + DAY_MS) return null;
+  if (ms + DAY_MS < nowMs - maxAgeMs) return null;
+  return `${year}-${pad2(month)}-${pad2(day)}`;
 }
 
-function saneTimestamp(raw: string, nowMs: number, maxAgeMs: number): string | null {
-  const ms = Date.parse(raw);
+/**
+ * メタデータの日付文字列を精度つきで検証する。時刻成分の
+ * ない値（"2026-12-10" 等）は date-only として扱い、
+ * Date.parse の UTC 深夜解釈で時刻を捏造しない。
+ */
+function saneTimestamp(
+  raw: string,
+  nowMs: number,
+  maxAgeMs: number,
+): { publishedAt: string; precision: OrinAiNewsDatePrecision } | null {
+  const trimmed = raw.trim();
+  const dateOnly = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(trimmed);
+  if (dateOnly) {
+    const value = saneDateOnly(Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3]), nowMs, maxAgeMs);
+    return value ? { publishedAt: value, precision: "date-only" } : null;
+  }
+  const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return null;
   if (ms > nowMs + DAY_MS) return null;
   if (ms < nowMs - maxAgeMs) return null;
-  return new Date(ms).toISOString();
-}
-
-function saneDateOnly(year: number, month: number, day: number, nowMs: number, maxAgeMs: number): string | null {
-  const iso = dateOnlyToIso(year, month, day);
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  if (ms > nowMs + DAY_MS) return null;
-  if (ms < nowMs - maxAgeMs) return null;
-  return iso;
+  return { publishedAt: new Date(ms).toISOString(), precision: "datetime" };
 }
 
 /**
@@ -500,8 +554,8 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
   for (const key of ["datePublished", "dateCreated"]) {
     const found = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`).exec(head);
     if (!found) continue;
-    const iso = saneTimestamp(found[1], nowMs, 365 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "metadata" };
+    const found1 = saneTimestamp(found[1], nowMs, 365 * DAY_MS);
+    if (found1) return { ...found1, kind: "metadata" };
   }
   // 2. 明示メタデータ（meta 要素。属性順・引用符の形に依らない）。
   const metaKeys = [
@@ -519,69 +573,147 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
     if (!metaKeys.some((key) => tag.includes(key))) continue;
     const content = /content="([^"]+)"/.exec(tag) ?? /content='([^']+)'/.exec(tag);
     if (!content) continue;
-    const iso = saneTimestamp(content[1], nowMs, 365 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "metadata" };
+    const found2 = saneTimestamp(content[1], nowMs, 365 * DAY_MS);
+    if (found2) return { ...found2, kind: "metadata" };
   }
   // 3. ラベル付き日付表示（掲載日・公開日・発表日・配信日・投稿日）。
   const labeled = /(?:掲載日|公開日|発表日|配信日|投稿日)\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?/.exec(head);
   if (labeled) {
-    const iso = saneDateOnly(Number(labeled[1]), Number(labeled[2]), Number(labeled[3]), nowMs, 365 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "visible" };
+    const value = saneDateOnly(Number(labeled[1]), Number(labeled[2]), Number(labeled[3]), nowMs, 365 * DAY_MS);
+    if (value) return { publishedAt: value, kind: "visible", precision: "date-only" };
   }
   // 4. <time datetime>（鮮度の窓を絞る）。
   for (const timeMatch of head.matchAll(/<time[^>]*datetime="([^"]+)"/g)) {
-    const iso = saneTimestamp(timeMatch[1], nowMs, 30 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "visible" };
+    const found3 = saneTimestamp(timeMatch[1], nowMs, 30 * DAY_MS);
+    if (found3) return { ...found3, kind: "visible" };
   }
   // 5. 本文脇の日付表示（YYYY年M月D日）。先頭付近で最初に
   // 現れる、鮮度の窓を満たす日付だけを使う。
   const bodyHead = html.slice(0, 200_000);
   for (const dateMatch of bodyHead.matchAll(/(\d{4})年(\d{1,2})月(\d{1,2})日/g)) {
-    const iso = saneDateOnly(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3]), nowMs, 30 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "visible" };
+    const value = saneDateOnly(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3]), nowMs, 30 * DAY_MS);
+    if (value) return { publishedAt: value, kind: "visible", precision: "date-only" };
   }
   return null;
 }
 
 /**
- * 記事 URL の到達確認と日時取得（再監査 2026-12-12）。
+ * 記事 URL の到達検証と日時取得（再監査 2026-12-12、合格
+ * 助言 2026-12-12 で4段階に強化）。
+ * 段階1：最終ステータスが 200 のみを検証済みとする。
  * 404／410 は記事が無いことが確定するためリンクにしない。
- * 403・429・5xx・通信失敗・期限切れは、サーバー側が遮断
- * されているだけで利用者は到達できる可能性があるため、
- * リンクは保ち、日時だけ出さない（未検証の日時を混ぜない）。
+ * 403・429・5xx・通信失敗は、サーバー側が遮断されている
+ * だけで利用者は到達できる可能性があるため、リンクは保ち
+ * 未確認と明示する（日時も出さない）。
+ * 段階2：リダイレクト先がトップページ／ログイン等に落ちて
+ * いる場合は記事に到達していないためリンクにしない。
+ * 段階3：ページのタイトル（og:title／<title>）が見出しと
+ * 一致するか。段階4：本文テキストが400字以上あるか。
+ * 段階3・4を通らないページは別記事・ソフト404の可能性が
+ * あるため、日時を出さず未確認と明示する（リンクは保つ）。
  */
-interface OrinAiNewsVerification {
+interface OrinAiNewsVerifyOutcome {
   url: string | null;
   publishedAt?: string;
+  publishedAtPrecision?: OrinAiNewsDatePrecision;
   urlReason: OrinAiNewsUrlReason;
   dateReason: OrinAiNewsDateReason;
+  verification: OrinAiNewsVerification;
+}
+
+/** リダイレクト先が記事でない場所（トップ／ログイン等）かどうか。 */
+function isNonArticleLanding(requestedUrl: string, finalUrl: string | undefined): boolean {
+  if (!finalUrl || finalUrl === requestedUrl) return false;
+  try {
+    const requested = new URL(requestedUrl);
+    const landed = new URL(finalUrl);
+    if (requested.pathname.length <= 1) return false;
+    if (landed.pathname === "/" || landed.pathname === "") return true;
+    return /\/(login|signin|sign-in|auth|account|subscribe|paywall)(\/|$)/i.test(landed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** ページのタイトル（og:title 優先、次に <title>）。 */
+function extractPageTitle(html: string): string | null {
+  const head = html.slice(0, 256_000);
+  for (const tagMatch of head.matchAll(/<meta[^>]*>/g)) {
+    const tag = tagMatch[0];
+    if (!tag.includes('property="og:title"') && !tag.includes("property='og:title'")) continue;
+    const content = /content="([^"]+)"/.exec(tag) ?? /content='([^']+)'/.exec(tag);
+    if (content) return unescapeXmlText(content[1]);
+  }
+  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(head);
+  return title ? unescapeXmlText(title[1]) : null;
+}
+
+/**
+ * 見出しとページタイトルの一致。媒体名の付加や切り詰めを
+ * 許すため、正規化後の包含か、短い側の前方一致（15字以上）
+ * で判定する。どちらか取れない場合は一致とみなさない。
+ */
+function pageTitleMatchesHeadline(headline: string, pageTitle: string | null): boolean {
+  if (!pageTitle) return false;
+  const left = normalizeTitleForDedup(headline);
+  const right = normalizeTitleForDedup(pageTitle);
+  if (!left || !right) return false;
+  if (left === right || right.includes(left) || left.includes(right)) return true;
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+  return shorter.length >= 15 && longer.startsWith(shorter.slice(0, 15));
+}
+
+/** 本文テキストの概算文字数（スクリプト・スタイル・タグを除く）。 */
+function visibleTextLength(html: string): number {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim().length;
 }
 
 async function verifyArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
+  headlineTitle: string,
   signal: AbortSignal,
   nowMs: number,
-): Promise<OrinAiNewsVerification> {
+): Promise<OrinAiNewsVerifyOutcome> {
   try {
     const response = await fetchImpl(url, {
       headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
       signal,
     });
     if (response.status === 404 || response.status === 410) {
-      return { url: null, urlReason: "gone", dateReason: "no-url" };
+      return { url: null, urlReason: "gone", dateReason: "no-url", verification: "unverified" };
     }
-    if (!response.ok) return { url, urlReason: "resolved", dateReason: "blocked" };
-    const extracted = extractArticlePublishedAt(await response.text(), nowMs);
-    if (!extracted) return { url, urlReason: "resolved", dateReason: "no-metadata" };
+    if (response.status !== 200) {
+      return { url, urlReason: "resolved", dateReason: "blocked", verification: "unverified" };
+    }
+    if (isNonArticleLanding(url, response.url)) {
+      return { url: null, urlReason: "redirected", dateReason: "no-url", verification: "unverified" };
+    }
+    const html = await response.text();
+    const titleOk = pageTitleMatchesHeadline(headlineTitle, extractPageTitle(html));
+    const bodyOk = visibleTextLength(html) >= 400;
+    if (!titleOk || !bodyOk) {
+      return { url, urlReason: "resolved", dateReason: "unverified-page", verification: "unverified" };
+    }
+    const extracted = extractArticlePublishedAt(html, nowMs);
+    if (!extracted) {
+      return { url, urlReason: "resolved", dateReason: "no-metadata", verification: "verified" };
+    }
     return {
       url,
       publishedAt: extracted.publishedAt,
+      publishedAtPrecision: extracted.precision,
       urlReason: "resolved",
       dateReason: extracted.kind === "metadata" ? "article-metadata" : "article-visible",
+      verification: "verified",
     };
   } catch {
-    return { url, urlReason: "resolved", dateReason: "unreachable" };
+    return { url, urlReason: "resolved", dateReason: "unreachable", verification: "unverified" };
   }
 }
 
@@ -591,6 +723,9 @@ async function verifyArticleUrl(
  * 持つ。失敗しても見出し自体は落とさない：解決できなければ
  * url: null、日時が記事から取れなければ日時なしで出す。
  */
+/** 解決・到達検証済みの候補（カテゴリ・スコアは選定で付ける）。 */
+export type OrinAiNewsEnrichedItem = Omit<OrinAiNewsHeadlineItem, "category" | "score">;
+
 async function enrichHeadlineItem(
   fetchImpl: OriginSearchFetch,
   item: OrinAiNewsCandidateItem,
@@ -598,7 +733,7 @@ async function enrichHeadlineItem(
   verifyTimeoutMs: number,
   nowMs: number,
   sleep: (ms: number) => Promise<void>,
-): Promise<OrinAiNewsHeadlineItem> {
+): Promise<OrinAiNewsEnrichedItem> {
   try {
     let url = item.url;
     if (url && isOrinAiNewsRedirectorUrl(url)) {
@@ -622,13 +757,13 @@ async function enrichHeadlineItem(
       }
     }
     if (!url) {
-      return { title: item.title, url: null, source: item.source, urlReason: "unresolved", dateReason: "no-url" };
+      return { title: item.title, url: null, source: item.source, urlReason: "unresolved", dateReason: "no-url", verification: "unverified" };
     }
     const verifyController = new AbortController();
     const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
-    let verified: OrinAiNewsVerification;
+    let verified: OrinAiNewsVerifyOutcome;
     try {
-      verified = await verifyArticleUrl(fetchImpl, url, verifyController.signal, nowMs);
+      verified = await verifyArticleUrl(fetchImpl, url, item.title, verifyController.signal, nowMs);
     } finally {
       clearTimeout(verifyTimer);
     }
@@ -636,9 +771,10 @@ async function enrichHeadlineItem(
       title: item.title,
       url: verified.url,
       source: item.source,
-      ...(verified.publishedAt ? { publishedAt: verified.publishedAt } : {}),
+      ...(verified.publishedAt ? { publishedAt: verified.publishedAt, publishedAtPrecision: verified.publishedAtPrecision } : {}),
       urlReason: verified.urlReason,
       dateReason: verified.dateReason,
+      verification: verified.verification,
     };
   } catch {
     const fallbackUrl = item.url && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
@@ -648,6 +784,7 @@ async function enrichHeadlineItem(
       source: item.source,
       urlReason: fallbackUrl ? "resolved" : "unresolved",
       dateReason: fallbackUrl ? "unreachable" : "no-url",
+      verification: "unverified",
     };
   }
 }
@@ -672,35 +809,164 @@ function isDuplicateTitle(a: string, b: string): boolean {
   return shorter.length >= 15 && longer.startsWith(shorter);
 }
 
-/** 見出しの完全さ（リンク＋日時＞リンクのみ＞日時のみ＞なし）。 */
-function completenessScore(item: OrinAiNewsHeadlineItem): number {
-  return (item.url ? 2 : 0) + (item.publishedAt ? 1 : 0);
+/**
+ * 選定フィルタ（合格助言 2026-12-12）。大学講演・書籍紹介・
+ * イベント告知の形をした見出しは、実務直結の動きではない
+ * ため表示から外し、除外履歴に理由を残す。告知の形に絞り、
+ * 「会議を開催した」のような報道の形は外さない。
+ */
+const EXCLUSION_PATTERNS: ReadonlyArray<{ reason: "lecture" | "book" | "event"; pattern: RegExp }> = [
+  { reason: "lecture", pattern: /(講演会|特別講演|基調講演|講演します|講演予定|セミナー開催|シンポジウム|フォーラム開催|登壇します|登壇予定)/ },
+  { reason: "book", pattern: /(書籍|新刊|著書|出版記念|電子書籍|書店で発売|書籍紹介)/ },
+  { reason: "event", pattern: /(イベント開催|開催します|開催決定|開催予定|参加者募集|参加申込|申込受付|事前登録|ウェビナー|展示会に出展|出展します|来場登録)/ },
+];
+
+function exclusionReason(title: string): "lecture" | "book" | "event" | null {
+  for (const entry of EXCLUSION_PATTERNS) {
+    if (entry.pattern.test(title)) return entry.reason;
+  }
+  return null;
+}
+
+/** カテゴリ判定（枠：モデル2・企業導入2・法規制2・インフラ1）。 */
+const CATEGORY_PATTERNS: ReadonlyArray<{ category: OrinAiNewsCategory; pattern: RegExp }> = [
+  { category: "regulation", pattern: /(規制|法案|法律|ガイドライン|著作権|個人情報保護|当局|政府|省庁|委員会|罰則|義務化|禁止)/ },
+  { category: "enterprise", pattern: /(導入|採用|提携|連携|業務提携|共同開発|実証実験|活用開始|提供開始|サービス開始|企業向け|法人向け)/ },
+  { category: "model", pattern: /(モデル|LLM|GPT|Gemini|Claude|推論|マルチモーダル|ベンチマーク|エージェント|生成AI|大規模言語)/i },
+  { category: "infrastructure", pattern: /(GPU|データセンター|半導体|チップ|電力|クラウド基盤|サーバー|インフラ|計算資源)/i },
+];
+
+export function classifyOrinAiNewsCategory(title: string): OrinAiNewsCategory {
+  for (const entry of CATEGORY_PATTERNS) {
+    if (entry.pattern.test(title)) return entry.category;
+  }
+  return "other";
+}
+
+const CATEGORY_SLOTS: Readonly<Record<OrinAiNewsCategory, number>> = {
+  model: 2,
+  enterprise: 2,
+  regulation: 2,
+  infrastructure: 1,
+  other: Number.POSITIVE_INFINITY,
+};
+
+/** 実務直結の信号（選定スコアの実務分）。 */
+const PRACTICAL_PATTERN = /(導入|提供開始|発表|公開|リリース|アップデート|料金|値下げ|無料化|API|提携|買収|投資|売上|決算|規制|ガイドライン|義務化|対応開始|利用可能|正式版)/g;
+
+/** 公開時刻の推定ミリ秒（date-only はその日の終わり）。取れなければ null。 */
+function publishedMs(item: OrinAiNewsEnrichedItem): number | null {
+  if (!item.publishedAt) return null;
+  if (item.publishedAtPrecision === "date-only") {
+    const ms = Date.parse(`${item.publishedAt}T23:59:59Z`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const ms = Date.parse(item.publishedAt);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /**
- * 候補から表示分を選ぶ（再々監査 2026-12-12）。重複は最も
- * 完全な1件に寄せ、完全さの順（同点は元の順序を保つ）に
- * 並べて表示数まで出す。
+ * 選定スコア（0-100、合格助言 2026-12-12：80以上が基準）。
+ * 到達検証30＋日時15＋鮮度25＋実務直結30。鮮度は72時間
+ * 以内を満点圏とし、それより古いものは段階的に下げる。
+ */
+export function scoreOrinAiNewsHeadline(item: OrinAiNewsEnrichedItem, nowMs: number): number {
+  let score = 0;
+  score += item.verification === "verified" ? 30 : item.url ? 15 : 0;
+  score += item.publishedAt ? (item.publishedAtPrecision === "date-only" ? 10 : 15) : 0;
+  const ms = publishedMs(item);
+  if (ms !== null) {
+    const ageMs = nowMs - ms;
+    if (ageMs <= DAY_MS) score += 25;
+    else if (ageMs <= 3 * DAY_MS) score += 18;
+    else if (ageMs <= 7 * DAY_MS) score += 8;
+  }
+  const practicalHits = item.title.match(PRACTICAL_PATTERN)?.length ?? 0;
+  score += Math.min(30, practicalHits * 10);
+  return score;
+}
+
+/** 鮮度の段（72時間以内＞日時不明＞72時間超）。 */
+function freshnessTier(item: OrinAiNewsEnrichedItem, nowMs: number): number {
+  const ms = publishedMs(item);
+  if (ms === null) return 1;
+  return nowMs - ms <= 3 * DAY_MS ? 0 : 2;
+}
+
+export interface OrinAiNewsSelection {
+  items: OrinAiNewsHeadlineItem[];
+  excluded: OrinAiNewsExcludedItem[];
+}
+
+/**
+ * 候補から表示分を選ぶ（再々監査 2026-12-12 の重複・完全さ
+ * に、合格助言 2026-12-12 の選定フィルタを重ねる）。
+ * 講演・書籍・イベント告知は除外し、重複はスコアの高い
+ * 1件に寄せる。鮮度の段（72時間以内優先）とスコア80以上を
+ * 先に、カテゴリ枠（モデル2・企業導入2・法規制2・
+ * インフラ1）を守って選び、枠が余れば次点で埋める。
+ * 除外した全件は理由つきで返す（除外履歴の証拠）。
  */
 export function selectOrinAiNewsHeadlines(
-  candidates: OrinAiNewsHeadlineItem[],
+  candidates: OrinAiNewsEnrichedItem[],
+  nowMs: number,
   displayCount: number = ORIN_AI_NEWS_DISPLAY_COUNT,
-): OrinAiNewsHeadlineItem[] {
-  const kept: { item: OrinAiNewsHeadlineItem; index: number }[] = [];
-  candidates.forEach((item, index) => {
-    const dupIndex = kept.findIndex((entry) => isDuplicateTitle(entry.item.title, item.title));
-    if (dupIndex < 0) {
-      kept.push({ item, index });
+): OrinAiNewsSelection {
+  const excluded: OrinAiNewsExcludedItem[] = [];
+  const scored: { item: OrinAiNewsHeadlineItem; index: number; tier: number }[] = [];
+  candidates.forEach((candidate, index) => {
+    const reason = exclusionReason(candidate.title);
+    if (reason) {
+      excluded.push({ title: candidate.title, reason });
       return;
     }
-    if (completenessScore(item) > completenessScore(kept[dupIndex].item)) {
-      kept[dupIndex] = { item, index: kept[dupIndex].index };
+    const item: OrinAiNewsHeadlineItem = {
+      ...candidate,
+      category: classifyOrinAiNewsCategory(candidate.title),
+      score: scoreOrinAiNewsHeadline(candidate, nowMs),
+    };
+    const dupIndex = scored.findIndex((entry) => isDuplicateTitle(entry.item.title, item.title));
+    if (dupIndex < 0) {
+      scored.push({ item, index, tier: freshnessTier(candidate, nowMs) });
+      return;
+    }
+    if (item.score > scored[dupIndex].item.score) {
+      excluded.push({ title: scored[dupIndex].item.title, reason: "duplicate" });
+      scored[dupIndex] = { item, index: scored[dupIndex].index, tier: freshnessTier(candidate, nowMs) };
+    } else {
+      excluded.push({ title: item.title, reason: "duplicate" });
     }
   });
-  return kept
-    .sort((a, b) => completenessScore(b.item) - completenessScore(a.item) || a.index - b.index)
-    .slice(0, displayCount)
-    .map((entry) => entry.item);
+  const ranked = [...scored].sort(
+    (a, b) => a.tier - b.tier || b.item.score - a.item.score || a.index - b.index,
+  );
+  const picked: typeof ranked = [];
+  const pickedIndexes = new Set<number>();
+  const categoryCounts = new Map<OrinAiNewsCategory, number>();
+  const tryPick = (entry: (typeof ranked)[number], respectSlots: boolean): boolean => {
+    if (picked.length >= displayCount || pickedIndexes.has(entry.index)) return false;
+    if (respectSlots && (categoryCounts.get(entry.item.category) ?? 0) >= CATEGORY_SLOTS[entry.item.category]) {
+      return false;
+    }
+    picked.push(entry);
+    pickedIndexes.add(entry.index);
+    categoryCounts.set(entry.item.category, (categoryCounts.get(entry.item.category) ?? 0) + 1);
+    return true;
+  };
+  // 第1巡：鮮度72時間以内・スコア80以上・カテゴリ枠内。
+  for (const entry of ranked) {
+    if (entry.tier === 0 && entry.item.score >= 80) tryPick(entry, true);
+  }
+  // 第2巡：カテゴリ枠内で残りを埋める。
+  for (const entry of ranked) tryPick(entry, true);
+  // 第3巡：枠を超えても表示数を埋める（空き枠より次点）。
+  for (const entry of ranked) tryPick(entry, false);
+  for (const entry of ranked) {
+    if (!pickedIndexes.has(entry.index)) {
+      excluded.push({ title: entry.item.title, reason: "not-selected" });
+    }
+  }
+  return { items: picked.map((entry) => entry.item), excluded };
 }
 
 /** 同時実行数を絞って候補を処理する（上流の制限との衝突を減らす）。 */
@@ -757,7 +1023,8 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
         sleep,
       ),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
+    const selection = selectOrinAiNewsHeadlines(enriched, now());
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selection.items, excluded: selection.excluded };
   };
 
   const fetchWithRateLimitRetry = async (): Promise<OrinAiNewsResult> => {
@@ -808,7 +1075,8 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       ORIN_AI_NEWS_ENRICH_CONCURRENCY,
       (item) => enrichHeadlineItem(fetchImpl, item, resolveTimeoutMs, ORIN_AI_NEWS_VERIFY_TIMEOUT_MS, now(), sleep),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
+    const selection = selectOrinAiNewsHeadlines(enriched, now());
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selection.items, excluded: selection.excluded };
   };
 
   return {
