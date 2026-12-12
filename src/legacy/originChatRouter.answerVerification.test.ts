@@ -223,7 +223,7 @@ describe("answer verification shadow wiring — direct path (V-PR-2)", () => {
       verify,
     })).post("/api/chat").send({ messages: [{ role: "user", content: "手紙の書き出しの例を教えてください。" }] });
     expect(response.status).toBe(200);
-    expect(response.body.content).toBe(FABRICATED_LAW_ANSWER);
+    expect(response.body.content).toBe("デジタル資産保護法は2021年4月1日から施行されました。\n\n※出典で確認できない数値の記述は除きました。"); // §110 gate removed the unsourced fee sentence
     expect(verify).toHaveBeenCalledTimes(1);
     expect(response.body.routing.answerVerification).toMatchObject({ verificationClass: "A" });
   });

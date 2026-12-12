@@ -121,6 +121,7 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
+import { applyOriginCommercialNumericGate } from "./originCommercialNumericGate.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
 import { hasOriginWeatherLocation, isOriginFollowUpToPreviousAnswer, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
@@ -3510,10 +3511,19 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // (ORIGIN_BUSINESS_PLANNING_AUDIT_MODE=enforce) the gate returns
       // the text to deliver — deterministically corrected figures plus
       // a plain-language disclosure note for what could not be fixed.
+      // Commercial numeric gate (§110 DR-P92): this direct path
+      // holds no retrieved sources, so a sentence asserting a
+      // commercial figure (fee / rate / partner count) has nothing
+      // behind it — the §100 round-6 X1/X4 shape. Such sentences
+      // are removed here, before the audit/date/publication gates.
+      const commercialNumericGate = applyOriginCommercialNumericGate(lastUserMessage, codePatternGate.text);
+      if (commercialNumericGate.removedCount > 0) {
+        console.info("[origin-chat] commercial numeric gate", { requestId, removedCount: commercialNumericGate.removedCount, replaced: commercialNumericGate.replaced });
+      }
       const auditGate = applyOriginBusinessPlanningAuditGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: codePatternGate.text,
+        answerText: commercialNumericGate.text,
         requestText: lastUserMessage,
         fallbackText: intentInput,
         env,
@@ -3773,10 +3783,14 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                 // The same deterministic gates the original answer
                 // passed, in the same order, on the regenerated text.
                 const retryAssertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, normalizeLatexToPlainText(retryResult.text), false);
+                const retryCommercialNumericGate = applyOriginCommercialNumericGate(lastUserMessage, retryAssertionGate.text);
+                if (retryCommercialNumericGate.removedCount > 0) {
+                  console.info("[origin-chat] commercial numeric gate (retry)", { requestId, removedCount: retryCommercialNumericGate.removedCount, replaced: retryCommercialNumericGate.replaced });
+                }
                 const retryAuditGate = applyOriginBusinessPlanningAuditGate({
                   requestId,
                   profile: answerQualityPolicy.businessPlanning,
-                  answerText: retryAssertionGate.text,
+                  answerText: retryCommercialNumericGate.text,
                   requestText: lastUserMessage,
                   fallbackText: intentInput,
                   env,
