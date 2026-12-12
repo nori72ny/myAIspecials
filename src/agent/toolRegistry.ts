@@ -284,7 +284,7 @@ const RUN_RESULT_COMPOSITION_INSTRUCTION = [
   '規則:(1)冒頭に、質問への直接の答え(結論)を1〜3文で書く。',
   '(2)続けて要点を箇条書きでまとめ、各要点の末尾に根拠の出典番号を[1]の形で付ける。要点は要約し、出典の抜粋をそのまま貼り付けない。',
   '(3)出典に書かれていない事実を足さない。質問の対象範囲(国・制度・期間)に合わない出典は使わない。',
-  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。数値は出典の表示値をそのまま使い、定義・範囲（広義・狭義・速報・基準日）が付いている場合は必ず併記する。公式統計（go.jp等）の出典がある場合はその数値を優先する。出典に書かれていない割合・比率を自分で計算して書かない。',
+  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。数値は出典の表示値をそのまま使い、定義・範囲（広義・狭義・速報・基準日）が付いている場合は必ず併記する。公式統計（go.jp等）の出典がある場合はその数値を優先する。出典に書かれていない割合・比率を自分で計算して書かない。小数点以下まで精密な数値は、出典が示す測定対象・基準（三角点・最高地点など）を必ず併記し、区別できない精密数値は書かない。',
   '(5)最後に「出典」として、使った出典のタイトルとURLを列挙する。',
   '(6)長さは、単純な事実の質問なら全体で200〜400字程度、調査の要約でも1500字以内を目安にする。出典の数に比例して長くしない。',
   '形式:マークダウン。見出しは使わず、結論→要点→出典の順で簡潔に、日本語で書く。タイトル行は付けない(タイトルは呼び出し側が付ける)。',
@@ -507,9 +507,15 @@ export async function composeAgentResearchRunResult(
       ...(escalatedSources ? { sources: escalatedSources } : {}),
     };
   }
+  // Deterministic source list: composition sometimes drops the
+  // 出典 section (external audit 2026-12-12 scored a correct
+  // 634m answer 5.0 on source consistency for missing sources).
+  const bodyWithSources = gate.body.includes('出典')
+    ? gate.body
+    : `${gate.body}\n\n**出典**\n${sources.slice(0, 5).map((s) => `- ${s.title} – ${s.url}`).join('\n')}`;
   return {
     title: agentRunResultTitle(trimmedGoal),
-    body: gate.body,
+    body: bodyWithSources,
     numericGate: gate.summary,
     ...(escalatedSources ? { sources: escalatedSources } : {}),
   };
