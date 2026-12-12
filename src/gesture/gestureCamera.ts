@@ -1,0 +1,87 @@
+/**
+ * Camera + MediaPipe Hand Landmarker wiring (Jarvis gesture,
+ * 2026-12-12). Frames stay on device: the video stream feeds a
+ * hidden element, only 21 landmark coordinates leave the
+ * landmarker, nothing is stored or sent. The model file is
+ * loaded from Google's official MediaPipe model host;
+ * the WASM runtime loads from the jsDelivr CDN (free, no data
+ * sent). Dynamic import keeps the dependency out of the main
+ * bundle until gesture mode is switched on.
+ */
+import type { HandLandmark } from './gestureClassifier';
+
+export const HAND_LANDMARKER_MODEL_PATH =
+  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+export const MEDIAPIPE_WASM_CDN =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+export const GESTURE_FRAME_INTERVAL_MS = 66; // ~15fps
+
+export interface GestureCameraHandle {
+  stop(): void;
+}
+
+export type GestureCameraError = 'permission-denied' | 'no-camera' | 'load-failed';
+
+export async function startGestureCamera(options: {
+  video: HTMLVideoElement;
+  onLandmarks: (landmarks: HandLandmark[] | null) => void;
+  onError: (error: GestureCameraError) => void;
+}): Promise<GestureCameraHandle | undefined> {
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: 640, height: 480 },
+      audio: false,
+    });
+  } catch (error) {
+    const name = error instanceof DOMException ? error.name : '';
+    options.onError(name === 'NotFoundError' ? 'no-camera' : 'permission-denied');
+    return undefined;
+  }
+  options.video.srcObject = stream;
+  await options.video.play().catch(() => undefined);
+
+  let landmarker: { detectForVideo: (video: HTMLVideoElement, ts: number) => { landmarks?: HandLandmark[][] }; close?: () => void };
+  try {
+    const vision = await import('@mediapipe/tasks-vision');
+    const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_CDN);
+    landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: HAND_LANDMARKER_MODEL_PATH, delegate: 'GPU' },
+      runningMode: 'VIDEO',
+      numHands: 1,
+    });
+  } catch {
+    stream.getTracks().forEach((track) => track.stop());
+    options.onError('load-failed');
+    return undefined;
+  }
+
+  let stopped = false;
+  let lastRun = 0;
+  let raf = 0;
+  const loop = (now: number) => {
+    if (stopped) return;
+    raf = requestAnimationFrame(loop);
+    if (document.visibilityState !== 'visible') return;
+    if (now - lastRun < GESTURE_FRAME_INTERVAL_MS) return;
+    lastRun = now;
+    if (options.video.readyState < 2) return;
+    try {
+      const result = landmarker.detectForVideo(options.video, now);
+      options.onLandmarks(result.landmarks?.[0] ?? null);
+    } catch {
+      options.onLandmarks(null);
+    }
+  };
+  raf = requestAnimationFrame(loop);
+
+  return {
+    stop() {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      stream.getTracks().forEach((track) => track.stop());
+      options.video.srcObject = null;
+      landmarker.close?.();
+    },
+  };
+}
