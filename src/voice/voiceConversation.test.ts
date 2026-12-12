@@ -14,6 +14,7 @@ import {
   VOICE_CONVERSATION_MAX_TURN_SECONDS,
   VOICE_CONVERSATION_NEXT_TURN_DELAY_MS,
   VOICE_CONVERSATION_OPENING_ID,
+  VOICE_CONVERSATION_PROGRESS_FIRST_MS,
   VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS,
   type VoiceConversationSpeech,
 } from './voiceConversation';
@@ -1210,5 +1211,29 @@ describe('immediate acknowledgment (speed program 2026-11-28)', () => {
     ctx.speech.finishPlayback();
     expect(ctx.recognitions.length).toBe(sessionsBefore + 1);
     expect(ctx.controller.getState().phase).toBe('listening');
+  });
+});
+
+
+describe('Jarvis progress reports (2026-12-12)', () => {
+  it('speaks a fixed progress line during a long thinking wait and stops on answer', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: true, transcript: '調べてください' }]);
+    recognition.emitEnd();
+    ctx.speech.finishPlayback();
+    ctx.controller.notifyUserSent();
+    ctx.controller.notifyProgressPhase('sola-query');
+    ctx.scheduler.fireByMs(VOICE_CONVERSATION_PROGRESS_FIRST_MS);
+    const progress = ctx.speech.spoken.filter(
+      (entry) => entry.id === 'orin-conversation-progress');
+    expect(progress.length).toBe(1);
+    expect(progress[0]!.text).toContain('SOLA');
+    ctx.speech.finishPlayback();
+    ctx.controller.notifyAnswerReady('a1', '答えです。');
+    ctx.scheduler.fireByMs(VOICE_CONVERSATION_PROGRESS_FIRST_MS);
+    expect(ctx.speech.spoken.filter(
+      (entry) => entry.id === 'orin-conversation-progress').length).toBe(1);
   });
 });
