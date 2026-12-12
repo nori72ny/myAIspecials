@@ -22,7 +22,16 @@ export interface OrinAiNewsHeadline {
   source: string;
   /** ISO 8601。取れない場合は undefined。 */
   publishedAt?: string;
+  /** リンクが付いた／付かなかった理由（サーバーの理由コード）。 */
+  urlReason?: string;
+  /** 日時が付いた／付かなかった理由（サーバーの理由コード）。 */
+  dateReason?: string;
 }
+
+const URL_REASONS = new Set(['resolved', 'unresolved', 'gone']);
+const DATE_REASONS = new Set([
+  'article-metadata', 'article-visible', 'blocked', 'unreachable', 'no-metadata', 'no-url',
+]);
 
 export interface OrinAiNewsPayload {
   fetchedAt: string;
@@ -63,7 +72,13 @@ export function parseOrinAiNewsPayload(raw: unknown): OrinAiNewsPayload | null {
     const publishedAt = typeof entry.publishedAt === 'string' && !Number.isNaN(new Date(entry.publishedAt).getTime())
       ? entry.publishedAt
       : undefined;
-    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt });
+    const urlReason = typeof entry.urlReason === 'string' && URL_REASONS.has(entry.urlReason)
+      ? entry.urlReason
+      : undefined;
+    const dateReason = typeof entry.dateReason === 'string' && DATE_REASONS.has(entry.dateReason)
+      ? entry.dateReason
+      : undefined;
+    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason });
     if (items.length >= 7) break;
   }
   return { fetchedAt: raw.fetchedAt, items };

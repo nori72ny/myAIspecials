@@ -91,6 +91,21 @@
  * （取得元を記事に統一し、未検証の日時を混ぜない）。出典名は
  * 正規化して出す。RSS の pubDate と GDELT の seendate は
  * 表示には使わない。
+ *
+ * 2026-12-12 再々監査（平均8.28・不合格）への構造是正：
+ * 指摘は P0 (1) 重複排除（同一記事が出典違いで2件並んだ）、
+ * (2) 日時抽出精度（J-Net21 のように明示メタデータを持たず
+ * 本文脇に日付だけを出す記事を取りこぼした）、(3) URL
+ * 取得率（表示7件中2件が url: null）、P1 (4) 欠落理由の
+ * 透明化。対策は取得の形そのものを変える：候補を多めに
+ * （14件）取り、解決・確認を済ませてから、重複（正規化
+ * タイトルの一致・前方一致）を最も完全な1件に寄せ、
+ * 完全さ（リンク＋日時＞リンクのみ＞なし）の順に並べて
+ * 7件を出す。日時は明示メタデータに加え、ラベル付き
+ * 日付・<time>・本文脇の日付表示まで、鮮度の窓を絞って
+ * 拾う。復号は失敗時に1回だけ引き直し、同時実行数を
+ * 絞って上流の制限との衝突を減らす。リンク・日時が欠けた
+ * 理由は項目ごとに理由コードで応答に残し、画面にも出す。
  */
 import {
   defaultOriginSearchFetch,
@@ -105,8 +120,22 @@ export const ORIN_AI_NEWS_QUERY = "人工知能 OR 生成AI OR 大規模言語�
 export const ORIN_AI_NEWS_RSS_URL = "https://news.google.com/rss/search"
   + `?q=${encodeURIComponent("人工知能 OR 生成AI OR 大規模言語モデル")}&hl=ja&gl=JP&ceid=JP:ja`;
 export const ORIN_AI_NEWS_RSS_TIMEOUT_MS = 10_000;
-/** 中継 URL の解決（中継ページ＋復号）は見出しごとに並行して試みる。その1件あたりの上限。 */
-export const ORIN_AI_NEWS_RESOLVE_TIMEOUT_MS = 5_000;
+/** 表示する見出し数。 */
+export const ORIN_AI_NEWS_DISPLAY_COUNT = 7;
+/**
+ * 候補として解決・確認まで進める見出し数（再々監査
+ * 2026-12-12）。表示数より多めに取り、重複を寄せて完全な
+ * ものから7件出すことで、リンク・日時の欠けた見出しが
+ * 表示に残る割合を下げる。
+ */
+export const ORIN_AI_NEWS_CANDIDATE_COUNT = 14;
+/**
+ * 中継 URL の解決（中継ページ＋復号）の1件あたりの上限。
+ * 失敗時の1回の引き直しまで含む。
+ */
+export const ORIN_AI_NEWS_RESOLVE_TIMEOUT_MS = 7_000;
+/** 解決・確認の同時実行数（上流の制限との衝突を減らす）。 */
+export const ORIN_AI_NEWS_ENRICH_CONCURRENCY = 4;
 /**
  * 記事ページの到達確認＋日時取得の1件あたりの上限。記事
  * サイトが応答しない場合でも、見出し全体の待ちをここで
@@ -118,6 +147,17 @@ export const ORIN_AI_NEWS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const ORIN_AI_NEWS_STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
 export const ORIN_AI_NEWS_RATE_LIMIT_WAIT_MS = 5_500;
 
+/** リンクの状態（欠落理由の透明化、再々監査 2026-12-12）。 */
+export type OrinAiNewsUrlReason = "resolved" | "unresolved" | "gone";
+/** 日時の状態（欠落理由の透明化、再々監査 2026-12-12）。 */
+export type OrinAiNewsDateReason =
+  | "article-metadata"
+  | "article-visible"
+  | "blocked"
+  | "unreachable"
+  | "no-metadata"
+  | "no-url";
+
 export interface OrinAiNewsHeadlineItem {
   title: string;
   /** 記事そのものの URL。解決できなかった中継 URL の見出しは null（画面はリンクにしない）。 */
@@ -126,6 +166,10 @@ export interface OrinAiNewsHeadlineItem {
   source: string;
   /** 記事ページ自身の公開日時。記事から取れない場合は持たない。 */
   publishedAt?: string;
+  /** リンクが付いた／付かなかった理由。 */
+  urlReason: OrinAiNewsUrlReason;
+  /** 日時が付いた／付かなかった理由。 */
+  dateReason: OrinAiNewsDateReason;
 }
 
 export interface OrinAiNewsResult {
@@ -231,8 +275,15 @@ export function normalizeOrinAiNewsSource(raw: string): string {
  * 時刻で記事の公開日時とずれるため、表示する日時は記事
  * ページから取る（enrichHeadlineItem）。
  */
-export function parseOrinAiNewsRss(xml: string): OrinAiNewsHeadlineItem[] {
-  const items: OrinAiNewsHeadlineItem[] = [];
+/** 解決・確認前の候補見出し（理由コードは enrichHeadlineItem が付ける）。 */
+export interface OrinAiNewsCandidateItem {
+  title: string;
+  url: string | null;
+  source: string;
+}
+
+export function parseOrinAiNewsRss(xml: string, limit: number = ORIN_AI_NEWS_CANDIDATE_COUNT): OrinAiNewsCandidateItem[] {
+  const items: OrinAiNewsCandidateItem[] = [];
   const seenUrls = new Set<string>();
   const seenTitles = new Set<string>();
   for (const match of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
@@ -263,7 +314,7 @@ export function parseOrinAiNewsRss(xml: string): OrinAiNewsHeadlineItem[] {
     }
     if (!source) continue;
     items.push({ title, url, source });
-    if (items.length >= 7) break;
+    if (items.length >= limit) break;
   }
   return items;
 }
@@ -397,32 +448,97 @@ export async function resolveOrinAiNewsArticleUrl(
   }
 }
 
+export interface OrinAiNewsExtractedDate {
+  publishedAt: string;
+  /** 明示メタデータ由来か、本文脇の日付表示由来か。 */
+  kind: "metadata" | "visible";
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 日付のみの表示は日本時間の正午として扱う（日付境界の誤差を避ける）。 */
+function dateOnlyToIso(year: number, month: number, day: number): string | null {
+  const ms = Date.UTC(year, month - 1, day, 3, 0, 0);
+  const check = new Date(ms);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    return null;
+  }
+  return check.toISOString();
+}
+
+function saneTimestamp(raw: string, nowMs: number, maxAgeMs: number): string | null {
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  if (ms > nowMs + DAY_MS) return null;
+  if (ms < nowMs - maxAgeMs) return null;
+  return new Date(ms).toISOString();
+}
+
+function saneDateOnly(year: number, month: number, day: number, nowMs: number, maxAgeMs: number): string | null {
+  const iso = dateOnlyToIso(year, month, day);
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (ms > nowMs + DAY_MS) return null;
+  if (ms < nowMs - maxAgeMs) return null;
+  return iso;
+}
+
 /**
  * 記事ページ自身の公開日時を取り出す（再監査 2026-12-12：
- * 日時の取得元を記事に統一する）。明示的な公開日時メタデータ
- * （JSON-LD datePublished／article:published_time／
- * itemprop datePublished）だけを使い、曖昧な <time> 要素は
- * 使わない。未来すぎる・古すぎる値は抽出誤りとして捨てる。
+ * 日時の取得元を記事に統一する。再々監査で抽出精度が指摘
+ * され、対象を広げた）。優先順位は、明示メタデータ
+ * （JSON-LD datePublished／dateCreated、article:published_time
+ * 等の meta）→ ラベル付き日付表示（掲載日・公開日等）→
+ * <time datetime> → 本文脇の日付表示（YYYY年M月D日）。
+ * 後ろの2つは曖昧さが残るため、鮮度の窓（過去30日以内・
+ * 未来でない）を満たすものだけを使う。開催日などの未来の
+ * 日付や、古い参照日付は窓で弾かれる。
  */
-export function extractArticlePublishedAt(html: string, nowMs: number): string | null {
+export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNewsExtractedDate | null {
   const head = html.slice(0, 512_000);
-  const candidates: string[] = [];
-  const jsonLd = /"datePublished"\s*:\s*"([^"]+)"/.exec(head);
-  if (jsonLd) candidates.push(jsonLd[1]);
+  // 1. 明示メタデータ（JSON-LD）。
+  for (const key of ["datePublished", "dateCreated"]) {
+    const found = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`).exec(head);
+    if (!found) continue;
+    const iso = saneTimestamp(found[1], nowMs, 365 * DAY_MS);
+    if (iso) return { publishedAt: iso, kind: "metadata" };
+  }
+  // 2. 明示メタデータ（meta 要素。属性順・引用符の形に依らない）。
+  const metaKeys = [
+    'property="article:published_time"',
+    "property='article:published_time'",
+    'property="og:published_time"',
+    'itemprop="datePublished"',
+    'name="date"',
+    'name="pubdate"',
+    'name="DC.date.issued"',
+    'name="dcterms.date"',
+  ];
   for (const tagMatch of head.matchAll(/<meta[^>]*>/g)) {
     const tag = tagMatch[0];
-    const isPublishedMeta = tag.includes('property="article:published_time"')
-      || tag.includes('itemprop="datePublished"');
-    if (!isPublishedMeta) continue;
-    const content = /content="([^"]+)"/.exec(tag);
-    if (content) candidates.push(content[1]);
+    if (!metaKeys.some((key) => tag.includes(key))) continue;
+    const content = /content="([^"]+)"/.exec(tag) ?? /content='([^']+)'/.exec(tag);
+    if (!content) continue;
+    const iso = saneTimestamp(content[1], nowMs, 365 * DAY_MS);
+    if (iso) return { publishedAt: iso, kind: "metadata" };
   }
-  for (const raw of candidates) {
-    const ms = Date.parse(raw);
-    if (!Number.isFinite(ms)) continue;
-    if (ms > nowMs + 24 * 60 * 60 * 1000) continue;
-    if (ms < nowMs - 365 * 24 * 60 * 60 * 1000) continue;
-    return new Date(ms).toISOString();
+  // 3. ラベル付き日付表示（掲載日・公開日・発表日・配信日・投稿日）。
+  const labeled = /(?:掲載日|公開日|発表日|配信日|投稿日)\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?/.exec(head);
+  if (labeled) {
+    const iso = saneDateOnly(Number(labeled[1]), Number(labeled[2]), Number(labeled[3]), nowMs, 365 * DAY_MS);
+    if (iso) return { publishedAt: iso, kind: "visible" };
+  }
+  // 4. <time datetime>（鮮度の窓を絞る）。
+  for (const timeMatch of head.matchAll(/<time[^>]*datetime="([^"]+)"/g)) {
+    const iso = saneTimestamp(timeMatch[1], nowMs, 30 * DAY_MS);
+    if (iso) return { publishedAt: iso, kind: "visible" };
+  }
+  // 5. 本文脇の日付表示（YYYY年M月D日）。先頭付近で最初に
+  // 現れる、鮮度の窓を満たす日付だけを使う。
+  const bodyHead = html.slice(0, 200_000);
+  for (const dateMatch of bodyHead.matchAll(/(\d{4})年(\d{1,2})月(\d{1,2})日/g)) {
+    const iso = saneDateOnly(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3]), nowMs, 30 * DAY_MS);
+    if (iso) return { publishedAt: iso, kind: "visible" };
   }
   return null;
 }
@@ -434,23 +550,38 @@ export function extractArticlePublishedAt(html: string, nowMs: number): string |
  * されているだけで利用者は到達できる可能性があるため、
  * リンクは保ち、日時だけ出さない（未検証の日時を混ぜない）。
  */
+interface OrinAiNewsVerification {
+  url: string | null;
+  publishedAt?: string;
+  urlReason: OrinAiNewsUrlReason;
+  dateReason: OrinAiNewsDateReason;
+}
+
 async function verifyArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
   signal: AbortSignal,
   nowMs: number,
-): Promise<{ url: string | null; publishedAt?: string }> {
+): Promise<OrinAiNewsVerification> {
   try {
     const response = await fetchImpl(url, {
       headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
       signal,
     });
-    if (response.status === 404 || response.status === 410) return { url: null };
-    if (!response.ok) return { url };
-    const publishedAt = extractArticlePublishedAt(await response.text(), nowMs);
-    return publishedAt ? { url, publishedAt } : { url };
+    if (response.status === 404 || response.status === 410) {
+      return { url: null, urlReason: "gone", dateReason: "no-url" };
+    }
+    if (!response.ok) return { url, urlReason: "resolved", dateReason: "blocked" };
+    const extracted = extractArticlePublishedAt(await response.text(), nowMs);
+    if (!extracted) return { url, urlReason: "resolved", dateReason: "no-metadata" };
+    return {
+      url,
+      publishedAt: extracted.publishedAt,
+      urlReason: "resolved",
+      dateReason: extracted.kind === "metadata" ? "article-metadata" : "article-visible",
+    };
   } catch {
-    return { url };
+    return { url, urlReason: "resolved", dateReason: "unreachable" };
   }
 }
 
@@ -462,26 +593,40 @@ async function verifyArticleUrl(
  */
 async function enrichHeadlineItem(
   fetchImpl: OriginSearchFetch,
-  item: OrinAiNewsHeadlineItem,
+  item: OrinAiNewsCandidateItem,
   resolveTimeoutMs: number,
   verifyTimeoutMs: number,
   nowMs: number,
+  sleep: (ms: number) => Promise<void>,
 ): Promise<OrinAiNewsHeadlineItem> {
   try {
     let url = item.url;
     if (url && isOrinAiNewsRedirectorUrl(url)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), resolveTimeoutMs);
-      try {
-        url = await resolveOrinAiNewsArticleUrl(fetchImpl, url, controller.signal);
-      } finally {
-        clearTimeout(timer);
+      // 復号は上流の一時的な制限で落ちることがあるため、
+      // 期限内に収まる場合は1回だけ引き直す（URL取得率、
+      // 再々監査 2026-12-12）。
+      const deadlineMs = Date.now() + resolveTimeoutMs;
+      url = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const remainingMs = deadlineMs - Date.now();
+        if (attempt > 0 && remainingMs < 1_500) break;
+        if (attempt > 0) await sleep(400);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), Math.max(1, deadlineMs - Date.now()));
+        try {
+          url = await resolveOrinAiNewsArticleUrl(fetchImpl, item.url, controller.signal);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (url) break;
       }
     }
-    if (!url) return { title: item.title, url: null, source: item.source };
+    if (!url) {
+      return { title: item.title, url: null, source: item.source, urlReason: "unresolved", dateReason: "no-url" };
+    }
     const verifyController = new AbortController();
     const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
-    let verified: { url: string | null; publishedAt?: string };
+    let verified: OrinAiNewsVerification;
     try {
       verified = await verifyArticleUrl(fetchImpl, url, verifyController.signal, nowMs);
     } finally {
@@ -492,11 +637,90 @@ async function enrichHeadlineItem(
       url: verified.url,
       source: item.source,
       ...(verified.publishedAt ? { publishedAt: verified.publishedAt } : {}),
+      urlReason: verified.urlReason,
+      dateReason: verified.dateReason,
     };
   } catch {
     const fallbackUrl = item.url && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
-    return { title: item.title, url: fallbackUrl, source: item.source };
+    return {
+      title: item.title,
+      url: fallbackUrl,
+      source: item.source,
+      urlReason: fallbackUrl ? "resolved" : "unresolved",
+      dateReason: fallbackUrl ? "unreachable" : "no-url",
+    };
   }
+}
+
+/** 重複判定用のタイトル正規化（空白・句読点・括弧を落とす）。 */
+function normalizeTitleForDedup(title: string): string {
+  return title.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
+}
+
+/**
+ * 同一記事の重複かどうか（再々監査 2026-12-12）。正規化
+ * タイトルが一致するか、短い方（15文字以上）が長い方の
+ * 前方に一致する場合を重複とする（出典違いの配信で末尾に
+ * 媒体名等が付く形を拾う）。
+ */
+function isDuplicateTitle(a: string, b: string): boolean {
+  const left = normalizeTitleForDedup(a);
+  const right = normalizeTitleForDedup(b);
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+  return shorter.length >= 15 && longer.startsWith(shorter);
+}
+
+/** 見出しの完全さ（リンク＋日時＞リンクのみ＞日時のみ＞なし）。 */
+function completenessScore(item: OrinAiNewsHeadlineItem): number {
+  return (item.url ? 2 : 0) + (item.publishedAt ? 1 : 0);
+}
+
+/**
+ * 候補から表示分を選ぶ（再々監査 2026-12-12）。重複は最も
+ * 完全な1件に寄せ、完全さの順（同点は元の順序を保つ）に
+ * 並べて表示数まで出す。
+ */
+export function selectOrinAiNewsHeadlines(
+  candidates: OrinAiNewsHeadlineItem[],
+  displayCount: number = ORIN_AI_NEWS_DISPLAY_COUNT,
+): OrinAiNewsHeadlineItem[] {
+  const kept: { item: OrinAiNewsHeadlineItem; index: number }[] = [];
+  candidates.forEach((item, index) => {
+    const dupIndex = kept.findIndex((entry) => isDuplicateTitle(entry.item.title, item.title));
+    if (dupIndex < 0) {
+      kept.push({ item, index });
+      return;
+    }
+    if (completenessScore(item) > completenessScore(kept[dupIndex].item)) {
+      kept[dupIndex] = { item, index: kept[dupIndex].index };
+    }
+  });
+  return kept
+    .sort((a, b) => completenessScore(b.item) - completenessScore(a.item) || a.index - b.index)
+    .slice(0, displayCount)
+    .map((entry) => entry.item);
+}
+
+/** 同時実行数を絞って候補を処理する（上流の制限との衝突を減らす）。 */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await task(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinAiNewsService {
@@ -518,16 +742,22 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       timeoutMs,
     });
     // 代替ソースでも到達確認と日時の取得元は主系と同じにする
-    // （GDELT の seendate は表示に使わない）。
+    // （GDELT の seendate は表示に使わない）。候補・重複・
+    // 選別の形も主系と揃える。
     const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
-    const items = await Promise.all(sources.slice(0, 7).map((source) => enrichHeadlineItem(
-      fetchImpl,
-      { title: source.title, url: source.url, source: normalizeOrinAiNewsSource(source.domain) },
-      resolveTimeoutMs,
-      ORIN_AI_NEWS_VERIFY_TIMEOUT_MS,
-      now(),
-    )));
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items };
+    const enriched = await mapWithConcurrency(
+      sources.slice(0, ORIN_AI_NEWS_CANDIDATE_COUNT),
+      ORIN_AI_NEWS_ENRICH_CONCURRENCY,
+      (source) => enrichHeadlineItem(
+        fetchImpl,
+        { title: source.title, url: source.url, source: normalizeOrinAiNewsSource(source.domain) },
+        resolveTimeoutMs,
+        ORIN_AI_NEWS_VERIFY_TIMEOUT_MS,
+        now(),
+        sleep,
+      ),
+    );
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
   };
 
   const fetchWithRateLimitRetry = async (): Promise<OrinAiNewsResult> => {
@@ -570,13 +800,15 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       throw new OrinAiNewsUnavailableError({ code: "rss-invalid" });
     }
     // Q7-03: 中継 URL は記事 URL へ解決できた見出しだけリンクに
-    // する。解決・到達確認・日時取得は見出しごとに並行して
-    // 試み、失敗は見出しを落とす理由にはしない
-    // （url: null／日時なしで出す）。
-    const items: OrinAiNewsHeadlineItem[] = await Promise.all(
-      parsed.map((item) => enrichHeadlineItem(fetchImpl, item, resolveTimeoutMs, ORIN_AI_NEWS_VERIFY_TIMEOUT_MS, now())),
+    // する。候補（表示数より多め）の解決・到達確認・日時取得を
+    // 同時実行数を絞って試み、重複を寄せて完全なものから
+    // 表示数まで出す（再々監査 2026-12-12）。
+    const enriched = await mapWithConcurrency(
+      parsed,
+      ORIN_AI_NEWS_ENRICH_CONCURRENCY,
+      (item) => enrichHeadlineItem(fetchImpl, item, resolveTimeoutMs, ORIN_AI_NEWS_VERIFY_TIMEOUT_MS, now(), sleep),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items };
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
   };
 
   return {
