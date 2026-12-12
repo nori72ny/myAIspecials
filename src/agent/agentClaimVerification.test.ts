@@ -365,3 +365,23 @@ describe('rank continuity and claim dedupe (2026-12-12)', () => {
     expect(saromaRanks.map((claim) => claim.rank).sort()).toEqual([2, 3]);
   });
 });
+
+describe('entity escalation generic exclusion and conclusion rescue (2026-12-12)', () => {
+  it('does not target 湖沼 as an entity', async () => {
+    const { buildEntityEscalationQuery } = await import('./agentClaimVerification.js');
+    const query = buildEntityEscalationQuery('日本の大きい湖の順位を教えてください', [
+      { title: '日本の湖沼一覧', excerpt: '日本の湖沼は面積順に並ぶ。琵琶湖、霞ヶ浦に次いでサロマ湖は日本で3番目に大きい。' },
+      { title: '琵琶湖', excerpt: '琵琶湖は日本最大の湖。面積は669.26km²である。' },
+    ]);
+    expect(query).toBe('霞ヶ浦 面積');
+  });
+
+  it('supported conclusion survives supplementary noise as partial', () => {
+    const body = '東京スカイツリーの高さは634mです[1]。\n\n- 世界第1位のタワーです。\n- 湿度は82%です。\n- 降水確率は9%です。\n\n出典\n- 東京スカイツリー (https://ja.wikipedia.org/wiki/東京スカイツリー)';
+    const gate = applyClaimGateToComposedBody(body, [
+      { title: '東京スカイツリー', excerpt: '東京スカイツリーの高さは634mである。' },
+    ], { goal: '東京スカイツリーの高さはどのくらいですか' });
+    expect(gate.outcome).not.toBe('abstain');
+    expect(gate.body).toContain('634m');
+  });
+});

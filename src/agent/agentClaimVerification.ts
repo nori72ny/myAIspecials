@@ -123,6 +123,9 @@ const GENERIC_TOKENS = new Set<string>([
   // Unit fragments must never become the subject (production
   // population escalation queried '万人 総人口 最新', 2026-12-12).
   '万人', '千人', '億人', '世帯', '平方', 'キロ', 'メートル', 'センチ',
+  // Generic category compounds are not entities (stage-3 query
+  // became '湖沼 面積' in production, 2026-12-12).
+  '湖沼', '河川', '山岳', '山地', '島嶼', '海域', '水域',
 ]);
 
 /** Entity suffixes marking a specific named subject. */
@@ -1071,8 +1074,16 @@ export function applyClaimGateToComposedBody(
     return { outcome: 'pass', body, summary, verification };
   }
   if (counted.length >= 3 && countedBad.length * 2 >= counted.length) {
-    summary.outcome = 'abstain';
-    return { outcome: 'abstain', body, summary, verification };
+    // A fully supported conclusion is delivered as partial
+    // (bad supplementary sentences dropped below) instead of
+    // withholding the whole answer for supplementary noise.
+    const conclusionCounted = counted.filter((claim) => claim.section === 'conclusion');
+    const conclusionAllSupported = conclusionCounted.length > 0
+      && conclusionCounted.every((claim) => !bad.has(claims.indexOf(claim)));
+    if (!conclusionAllSupported) {
+      summary.outcome = 'abstain';
+      return { outcome: 'abstain', body, summary, verification };
+    }
   }
 
   const { conclusionText, supplementaryLines, sourcesLines } = segmentComposedBody(body);
