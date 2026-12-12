@@ -19,6 +19,7 @@ function hand(options: {
   const wristX = options.wristX ?? 0.5;
   const landmarks: HandLandmark[] = Array.from({ length: 21 }, () => ({ x: wristX, y: 0.9 }));
   landmarks[0] = { x: wristX, y: 0.9 };
+  landmarks[9] = { x: wristX, y: 0.55 }; // middle MCP: hand-size reference
   const fingerBaseX = [0.42, 0.5, 0.58, 0.66];
   const pipIndex = [6, 10, 14, 18];
   const tipIndex = [8, 12, 16, 20];
