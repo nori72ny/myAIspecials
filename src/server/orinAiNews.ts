@@ -663,14 +663,48 @@ function pageTitleMatchesHeadline(headline: string, pageTitle: string | null): b
   return shorter.length >= 15 && longer.startsWith(shorter.slice(0, 15));
 }
 
-/** 本文テキストの概算文字数（スクリプト・スタイル・タグを除く）。 */
+/**
+ * 本文テキストの概算文字数（スクリプト・スタイル・タグを
+ * 除く）。正規表現による除去は不完全なサニタイズとして
+ * CodeQL に指摘されるため、状態機械で走査する。ここでは
+ * 文字数を数えるだけで、除去結果を表示や実行には使わない。
+ */
 function visibleTextLength(html: string): number {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim().length;
+  const lower = html.toLowerCase();
+  let length = 0;
+  let index = 0;
+  let lastWasSpace = true;
+  while (index < html.length) {
+    if (html[index] === "<") {
+      const scriptOpen = lower.startsWith("<script", index);
+      const styleOpen = lower.startsWith("<style", index);
+      if (scriptOpen || styleOpen) {
+        const closeTag = scriptOpen ? "</script>" : "</style>";
+        const closeIndex = lower.indexOf(closeTag, index);
+        index = closeIndex < 0 ? html.length : closeIndex + closeTag.length;
+      } else {
+        const tagEnd = html.indexOf(">", index);
+        index = tagEnd < 0 ? html.length : tagEnd + 1;
+      }
+      if (!lastWasSpace) {
+        length += 1;
+        lastWasSpace = true;
+      }
+      continue;
+    }
+    const char = html[index];
+    if (/\s/.test(char)) {
+      if (!lastWasSpace) {
+        length += 1;
+        lastWasSpace = true;
+      }
+    } else {
+      length += 1;
+      lastWasSpace = false;
+    }
+    index += 1;
+  }
+  return lastWasSpace && length > 0 ? length - 1 : length;
 }
 
 async function verifyArticleUrl(
