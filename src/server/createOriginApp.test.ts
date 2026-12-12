@@ -455,14 +455,14 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // the article itself, never from the RSS index time
     // (re-audit 2026-12-12).
     expect(response.body.items).toEqual([
-      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia" },
-      { title: "AI regulation & policy update", url: null, source: "Reuters" },
+      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia", urlReason: "unresolved", dateReason: "no-url" },
+      { title: "AI regulation & policy update", url: null, source: "Reuters", urlReason: "unresolved", dateReason: "no-url" },
     ]);
     // The outbound calls are the RSS feed with the fixed topic
-    // query (the primary route since 2026-11-27) plus one
-    // resolution attempt per headline against the feed's own
-    // article URLs — nothing about a user is ever part of them.
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    // query (the primary route since 2026-11-27) plus resolution
+    // attempts (one retry each) against the feed's own article
+    // URLs — nothing about a user is ever part of them.
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
     const calledUrl = String(fetchSpy.mock.calls[0][0]);
     expect(calledUrl).toContain("news.google.com/rss");
     expect(decodeURIComponent(calledUrl)).toContain("人工知能");
@@ -490,8 +490,8 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // GDELT seendate is not displayed either; the stubbed article
     // fetch returns no date metadata, so no date ships.
     expect(response.body.items).toEqual([
-      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com" },
-      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org" },
+      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
+      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
     ]);
     // RSS failure + GDELT + one reachability check per article.
     expect(fetchSpy).toHaveBeenCalledTimes(4);
