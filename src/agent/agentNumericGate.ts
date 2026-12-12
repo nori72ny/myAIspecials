@@ -116,6 +116,10 @@ export function normalizeNumericText(t: string): string {
   return t
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/，/g, ',').replace(/．/g, '.').replace(/％/g, '%')
+    // Thin-space thousands separators (3 776 m, model output
+    // 2026-12-12) fragment the numeral; join digit groups.
+    .replace(/(\d)[\u2009\u202f\u00a0](\d)/g, '$1$2')
+    .replace(/(\d)[\u2009\u202f\u00a0](\d)/g, '$1$2')
     .replace(/平方キロメートル/g, 'km²').replace(/平方メートル/g, 'm²');
 }
 

@@ -624,3 +624,21 @@ describe("synthesis instruction structure (§5 option 1: coverage by constructio
     expect(en).toContain("Every factual line in the conclusion and evidence sections must carry its citation(s)");
   });
 });
+
+describe('claim gate over adopted synthesis (2026-12-12)', () => {
+  it('rejects a fabricated lake ranking with citations', () => {
+    const sources: OriginResearchSource[] = [
+      source({ title: '琵琶湖', url: 'https://ja.wikipedia.org/wiki/琵琶湖', excerpt: '琵琶湖は日本最大の湖。面積は669.26km²である。' }),
+      source({ title: 'サロマ湖', url: 'https://ja.wikipedia.org/wiki/サロマ湖', excerpt: 'サロマ湖は琵琶湖、霞ヶ浦に次いで日本で3番目に大きい。面積は151.63km²である。' }),
+    ];
+    const input = [
+      '日本の大きい湖の順位は次のとおりです。[S1](https://ja.wikipedia.org/wiki/琵琶湖)',
+      '',
+      '1. 琵琶湖（669.26km²）[S1](https://ja.wikipedia.org/wiki/琵琶湖)',
+      '2. 霞ヶ浦（168.20km²）[S2](https://ja.wikipedia.org/wiki/サロマ湖)',
+      '3. 津軽湖（151.63km²）[S2](https://ja.wikipedia.org/wiki/サロマ湖)',
+    ].join('\n');
+    const result = adoptGroundedResearchSynthesis(input, sources);
+    expect(result.adopted).toBe(false);
+  });
+});

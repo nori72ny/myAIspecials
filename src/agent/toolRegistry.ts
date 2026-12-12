@@ -426,7 +426,12 @@ export async function composeAgentResearchRunResult(
     // stage must still run. Domain-trust likewise.
     if (needing.length === 0 && escalationStages > 1
       && !sufficiencyGaps.includes('domain-trust')
-      && !sufficiencyGaps.includes('core-word')) break;
+      && !sufficiencyGaps.includes('core-word')
+      // Rank coverage with a gap ({1,3} supported, 2nd missing)
+      // still escalates: the entity query targets the named
+      // missing entity. Recomposition alone cannot invent it.
+      && !(coverage.missing.includes('rank')
+        && buildEntityEscalationQuery(trimmedGoal, sources) !== undefined)) break;
     const stage = (escalationStages + 1) as 2 | 3;
     // Stage 3 prefers the evidence-named entity （霞ヶ浦 面積）:
     // ranking evidence names the missing entity, and ordinal

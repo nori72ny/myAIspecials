@@ -120,6 +120,9 @@ const GENERIC_TOKENS = new Set<string>([
   '一部', '以上', '以下', '未満', '程度', '前後', '数値', '確認', '表示',
   '日本最大', '日本最高', '日本一', '電波塔', '観光施設', '活火山', '独立峰',
   '汽水湖', '堰止湖', '一級河川', '一級水系', '番目', '順位', '理由', '由来',
+  // Unit fragments must never become the subject (production
+  // population escalation queried '万人 総人口 最新', 2026-12-12).
+  '万人', '千人', '億人', '世帯', '平方', 'キロ', 'メートル', 'センチ',
 ]);
 
 /** Entity suffixes marking a specific named subject. */
@@ -338,10 +341,15 @@ function extractClaimsFromText(
   // the rank claim, the first entity token its subject.
   if (listRank !== undefined && !claims.some((c) => c.kind === 'rank' && c.rank === listRank)) {
     const sentence = sentences[0] ?? normalized;
+    const listSubject = claimSubject(sentence, 0, titleSubjects);
+    // A numbered list is a ranking only when its subject is a
+    // specific entity; procedure/source lists are not ranks.
+    if (listSubject !== undefined
+      && (ENTITY_SUFFIX_RE.test(listSubject) || titleSubjects.has(listSubject))) {
     claims.push({
       section,
       sentence,
-      subject: claimSubject(sentence, 0, titleSubjects),
+      subject: listSubject,
       predicate: predicateOf(sentence),
       kind: 'rank',
       raw: `${listRank}.`,
@@ -350,6 +358,7 @@ function extractClaimsFromText(
       spanLength: String(listRank).length + 1,
       lineIndex,
     });
+    }
   }
   // Superlative claims, one per sentence at most: 「一番大きい湖は
   // 琵琶湖」 asserts rank 1 without a numeral.
@@ -697,7 +706,16 @@ export function verifyAtomicClaims(
       );
     }),
   ];
-  const claims: AtomicClaim[] = extracted.map((claim) => {
+  const seenClaims = new Set<string>();
+  const deduped = extracted.filter((claim) => {
+    const key = claim.kind === 'numeral'
+      ? `n:${claim.subject ?? ''}:${claim.value}:${claim.dimension}`
+      : `r:${claim.subject ?? ''}:${claim.rank}`;
+    if (seenClaims.has(key)) return false;
+    seenClaims.add(key);
+    return true;
+  });
+  const claims: AtomicClaim[] = deduped.map((claim) => {
     const result = claim.kind === 'numeral'
       ? verifyNumeralClaim(claim, evidence, titleSubjects, options)
       : claim.kind === 'rank'
@@ -814,7 +832,19 @@ export function answerCoverage(
       && claim.verdict === 'supported'
       && claim.subject !== undefined)
     .map((claim) => claim.subject as string));
-  const hasSupportedRank = supportedRankSubjects.size >= 2;
+  const supportedRanks = new Set(verification.claims
+    .filter((claim) =>
+      (claim.kind === 'rank' || claim.kind === 'superlative')
+      && claim.verdict === 'supported'
+      && claim.rank !== undefined)
+    .map((claim) => claim.rank as number));
+  // Continuity: supported ranks {1, 3} still leave 2nd place to
+  // model memory (production lake ranking, 2026-12-12).
+  const maxSupportedRank = supportedRanks.size > 0 ? Math.max(...supportedRanks) : 0;
+  const rankContinuous = maxSupportedRank >= 2
+    && Array.from({ length: maxSupportedRank }, (_, i) => i + 1)
+      .every((rank) => supportedRanks.has(rank));
+  const hasSupportedRank = supportedRankSubjects.size >= 2 && rankContinuous;
   const hasSupportedValue = verification.claims.some((claim) =>
     claim.kind === 'numeral' && claim.verdict === 'supported');
   const missing: ('rank' | 'value')[] = [];
