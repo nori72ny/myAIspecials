@@ -1008,12 +1008,15 @@ describe('irrelevant-evidence escalation (AUD-02/03, re-audit 2026-12-11)', () =
       artifact,
       { modelCall, researchExecutor },
     );
-    expect(researchExecutor).toHaveBeenCalledTimes(1);
+    // Stage 2 reformulation, then stage 3 entity query: supported
+    // ranks {1,3} leave 2nd place uncovered (2026-12-12).
+    expect(researchExecutor).toHaveBeenCalledTimes(2);
     expect(researchExecutor.mock.calls[0]?.[0]).toBe('日本で一番大きい湖はどこですか');
+    expect(researchExecutor.mock.calls[1]?.[0]).toBe('霞ヶ浦 面積');
     expect(composed?.abstained).toBeUndefined();
     expect(composed?.body).toContain('一番大きい湖は琵琶湖');
     expect(composed?.body).toContain('669.26');
-    expect(composed?.numericGate).toMatchObject({ escalationStages: 2, modelCalls: 2 });
+    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 2 });
   });
 
   it('keeps escalating when stage 2 returns irrelevant sources (production lake replay)', async () => {

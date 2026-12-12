@@ -697,7 +697,16 @@ export function verifyAtomicClaims(
       );
     }),
   ];
-  const claims: AtomicClaim[] = extracted.map((claim) => {
+  const seenClaims = new Set<string>();
+  const deduped = extracted.filter((claim) => {
+    const key = claim.kind === 'numeral'
+      ? `n:${claim.subject ?? ''}:${claim.value}:${claim.dimension}`
+      : `r:${claim.subject ?? ''}:${claim.rank}`;
+    if (seenClaims.has(key)) return false;
+    seenClaims.add(key);
+    return true;
+  });
+  const claims: AtomicClaim[] = deduped.map((claim) => {
     const result = claim.kind === 'numeral'
       ? verifyNumeralClaim(claim, evidence, titleSubjects, options)
       : claim.kind === 'rank'
@@ -814,7 +823,19 @@ export function answerCoverage(
       && claim.verdict === 'supported'
       && claim.subject !== undefined)
     .map((claim) => claim.subject as string));
-  const hasSupportedRank = supportedRankSubjects.size >= 2;
+  const supportedRanks = new Set(verification.claims
+    .filter((claim) =>
+      (claim.kind === 'rank' || claim.kind === 'superlative')
+      && claim.verdict === 'supported'
+      && claim.rank !== undefined)
+    .map((claim) => claim.rank as number));
+  // Continuity: supported ranks {1, 3} still leave 2nd place to
+  // model memory (production lake ranking, 2026-12-12).
+  const maxSupportedRank = supportedRanks.size > 0 ? Math.max(...supportedRanks) : 0;
+  const rankContinuous = maxSupportedRank >= 2
+    && Array.from({ length: maxSupportedRank }, (_, i) => i + 1)
+      .every((rank) => supportedRanks.has(rank));
+  const hasSupportedRank = supportedRankSubjects.size >= 2 && rankContinuous;
   const hasSupportedValue = verification.claims.some((claim) =>
     claim.kind === 'numeral' && claim.verdict === 'supported');
   const missing: ('rank' | 'value')[] = [];

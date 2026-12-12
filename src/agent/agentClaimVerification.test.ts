@@ -341,3 +341,27 @@ describe('list rank claims and entity escalation (2026-12-12)', () => {
       .toBe('霞ヶ浦 面積');
   });
 });
+
+describe('rank continuity and claim dedupe (2026-12-12)', () => {
+  const lakeSources: ClaimEvidenceSource[] = [
+    { title: '琵琶湖', excerpt: '琵琶湖は、滋賀県にある日本最大の面積と貯水量を持つ湖。面積は669.26km²である。' },
+    { title: 'サロマ湖', excerpt: 'サロマ湖は日本最大の汽水湖。面積は151.63km²で、琵琶湖、霞ヶ浦に次いで日本で3番目に大きい。' },
+  ];
+
+  it('supported ranks {1,3} still miss rank coverage (2nd gap)', async () => {
+    const { answerCoverage } = await import('./agentClaimVerification.js');
+    const body = '日本で一番大きい湖は琵琶湖です[1]。サロマ湖は日本で3番目に大きい湖です[2]。\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)';
+    const coverage = answerCoverage(
+      verifyAtomicClaims(body, lakeSources),
+      '日本の大きい湖の順位を教えてください',
+    );
+    expect(coverage.missing).toContain('rank');
+  });
+
+  it('restated claims count once', () => {
+    const body = '日本で一番大きい湖は琵琶湖です[1]。\n\n1. 琵琶湖\n2. サロマ湖\n\nサロマ湖は日本で3番目に大きい湖です[2]。\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)';
+    const result = verifyAtomicClaims(body, lakeSources, { goal: '日本の大きい湖の順位を教えてください' });
+    const saromaRanks = result.claims.filter((claim) => claim.subject === 'サロマ湖' && claim.kind === 'rank');
+    expect(saromaRanks.map((claim) => claim.rank).sort()).toEqual([2, 3]);
+  });
+});
