@@ -39,8 +39,8 @@ const RSS_ITEMS = [
   { title: "AI regulation & policy update", url: "https://news.google.com/rss/articles/BBB", source: "Reuters", publishedAt: "2026-11-25T01:00:00.000Z" },
 ];
 
-// Q7-03: テスト用の fetch は最終 URL を返さないため、中継 URL は
-// 解決できず url: null で出るのが新しい契約。
+// Q7-03: テスト用の fetch は署名情報のある中継ページを返さない
+// ため、中継 URL は解決できず url: null で出るのが契約。
 const RSS_ITEMS_UNRESOLVED = RSS_ITEMS.map((item) => ({ ...item, url: null }));
 
 function rssResponse(xml: string = RSS_XML, status = 200): OriginSearchFetchResponse {
@@ -68,20 +68,77 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
     expect(decodeURIComponent(calledUrl)).toContain("人工知能");
   });
 
-  it("resolves redirector links to article URLs and nulls the ones that stay on the redirector (Q7-03)", async () => {
-    const fetchImpl = vi.fn(async (url: string) => {
+  it("decodes redirector links to article URLs and nulls the ones without a signature (Q7-03, decode since 2026-12-12)", async () => {
+    const decodeBodies: string[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
       const target = String(url);
       if (target.includes("/rss/search")) return rssResponse();
-      if (target.endsWith("/AAA")) {
-        return { ok: true, status: 200, url: "https://www.itmedia.co.jp/news/articles/2511/25/news001.html", text: async () => "" };
+      if (target.includes("batchexecute")) {
+        decodeBodies.push(String(init?.body ?? ""));
+        return {
+          ok: true,
+          status: 200,
+          text: async () => ")]}'\n\n[[\"wrb.fr\",\"Fbv4je\",\"[\\\"garturlres\\\",\\\"https://www.itmedia.co.jp/news/articles/2511/25/news001.html\\\",1]\",null,null,null,\"generic\"],[\"di\",23]]",
+        };
       }
-      // BBB は中継のまま（中間ページに着いた）→ 解決できない。
-      return { ok: true, status: 200, url: target, text: async () => "" };
+      if (target.endsWith("/AAA")) {
+        // 中継ページは中間ページのまま（最終 URL は中継）だが、
+        // 署名情報を持つため復号で実記事 URL が引ける。
+        return {
+          ok: true,
+          status: 200,
+          url: target,
+          text: async () => "<html><body><div data-n-a-sg=\"sig-aaa\" data-n-a-ts=\"1797036043\"></div></body></html>",
+        };
+      }
+      // BBB は署名情報が無い → 解決できない（null のまま）。
+      return { ok: true, status: 200, url: target, text: async () => "<html><body>interstitial</body></html>" };
     }) as unknown as OriginSearchFetch;
     const service = createOrinAiNewsService({ fetchImpl, sleep: noSleep });
     const result = await service.getHeadlines();
     expect(result.items[0].url).toBe("https://www.itmedia.co.jp/news/articles/2511/25/news001.html");
     expect(result.items[1].url).toBeNull();
+    expect(result.items).toHaveLength(2);
+    // 復号の問い合わせは署名のある AAA の1回だけ。記事IDと
+    // 署名が本文に入っていること。
+    expect(decodeBodies).toHaveLength(1);
+    expect(decodeURIComponent(decodeBodies[0])).toContain("AAA");
+    expect(decodeURIComponent(decodeBodies[0])).toContain("sig-aaa");
+  });
+
+  it("nulls headlines when the decode response carries no usable article URL", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.includes("/rss/search")) return rssResponse();
+      if (target.includes("batchexecute")) {
+        // 復号先が中継のまま返る形（採用しない）。
+        return {
+          ok: true,
+          status: 200,
+          text: async () => ")]}'\n\n[[\"wrb.fr\",\"Fbv4je\",\"[\\\"garturlres\\\",\\\"https://news.google.com/rss/articles/AAA\\\",1]\",null,null,null,\"generic\"]]",
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        url: target,
+        text: async () => "<html><body><div data-n-a-sg=\"sig\" data-n-a-ts=\"1797036043\"></div></body></html>",
+      };
+    }) as unknown as OriginSearchFetch;
+    const service = createOrinAiNewsService({ fetchImpl, sleep: noSleep });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.url)).toEqual([null, null]);
+  });
+
+  it("nulls headlines when the redirector page fetch fails", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.includes("/rss/search")) return rssResponse();
+      return { ok: false, status: 503, url: target, text: async () => "unavailable" };
+    }) as unknown as OriginSearchFetch;
+    const service = createOrinAiNewsService({ fetchImpl, sleep: noSleep });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.url)).toEqual([null, null]);
     expect(result.items).toHaveLength(2);
   });
 
