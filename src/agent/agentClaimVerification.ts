@@ -443,6 +443,19 @@ function supportedPresentationCheck(
       matchedEvidence: tied.text,
     };
   }
+  // Definition qualifier inheritance: a figure stated for a
+  // broad/narrow definition （霞ヶ浦 広義約220km² vs 公式168.20km²)
+  // reads as the official figure when the qualifier drops
+  // (external audit 2026-12-12).
+  for (const qualifier of ['広義', '狭義']) {
+    if (tied.text.includes(qualifier) && !claim.sentence.includes(qualifier)) {
+      return {
+        verdict: 'insufficient',
+        reason: `${qualifier}の定義であることが明示されていない`,
+        matchedEvidence: tied.text,
+      };
+    }
+  }
   const evidenceStatus = STATUS_LABEL_RE.exec(tied.text)?.[1]
     ?? STATUS_LABEL_RE.exec(tied.sourceTitle)?.[1];
   const claimStatus = STATUS_LABEL_RE.exec(claim.sentence)?.[1];

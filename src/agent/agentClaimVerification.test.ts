@@ -396,3 +396,14 @@ describe('rank evidence naming subject in sentence (2026-12-12)', () => {
     expect(ranks.every((claim) => claim.verdict === 'supported')).toBe(true);
   });
 });
+
+describe('definition qualifier inheritance (2026-12-12 audit)', () => {
+  it('downgrades 広義 figure stated without the qualifier', () => {
+    const body = '霞ヶ浦は湖面積約220km²で二番目に大きい。\n\n出典\n- 霞ヶ浦 (https://ja.wikipedia.org/wiki/霞ヶ浦)';
+    const result = verifyAtomicClaims(body, [
+      { title: '霞ヶ浦', excerpt: '霞ヶ浦は広義で約220km²、湖沼全体で日本第2位の面積を持つ。' },
+    ]);
+    const numeral = result.claims.find((claim) => claim.kind === 'numeral');
+    expect(numeral?.verdict).toBe('insufficient');
+  });
+});
