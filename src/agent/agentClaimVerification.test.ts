@@ -407,3 +407,14 @@ describe('definition qualifier inheritance (2026-12-12 audit)', () => {
     expect(numeral?.verdict).toBe('insufficient');
   });
 });
+
+describe('list rank 1 over superlative evidence (2026-12-12 audit)', () => {
+  it('supports 1. 琵琶湖 when evidence says 日本最大', () => {
+    const body = '日本の湖で面積が大きい順は、\n1. 琵琶湖\n2. 霞ヶ浦\n\n出典\n- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)';
+    const result = verifyAtomicClaims(body, [
+      { title: '琵琶湖', excerpt: '琵琶湖は日本最大の湖である。霞ヶ浦は日本第2位の面積を持つ。' },
+    ]);
+    const ranks = result.claims.filter((claim) => claim.kind === 'rank');
+    expect(ranks.every((claim) => claim.verdict === 'supported')).toBe(true);
+  });
+});

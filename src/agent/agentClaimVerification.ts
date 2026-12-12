@@ -286,7 +286,12 @@ function extractClaimsFromText(
   titleSubjects: ReadonlySet<string>,
   listRank?: number,
 ): ExtractedClaim[] {
-  const normalized = normalizeNumericText(text);
+  // Citation links carry entity names in their URLs
+  // ([S2](https://ja.wikipedia.org/wiki/サロマ湖)); subject
+  // extraction must read the sentence, not the link target,
+  // or a fabricated 津軽湖 inherits サロマ湖 as its subject.
+  const normalized = normalizeNumericText(
+    text.replace(/\[([^\]]*)\]\(https?:\/\/[^)]*\)/g, '$1'));
   const sentences = normalized.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
   // Sentence offsets in the normalized text, for subject context.
   const sentenceAt = (index: number): string => {
@@ -588,6 +593,15 @@ function verifyRankClaim(
   const rank = claim.rank as number;
   const subject = claim.subject;
   const rankEvidence = evidence.filter((ev) => ev.ranks.includes(rank));
+  // Rank 1 is also stated as a superlative （日本最大の湖）; a
+  // list item "1. 琵琶湖" over superlative evidence is supported,
+  // not dropped (external audit 2026-12-12: list started at 2).
+  if (rank === 1 && subject && evidence.some((ev) =>
+    ev.superlative
+    && (ev.primarySubject === subject || ev.sourceTitle.includes(subject)
+      || ev.text.includes(`${subject}は`) || ev.text.includes(`${subject}が`)))) {
+    return { verdict: 'supported', reason: '最上級の証拠が1位を裏付ける' };
+  }
   if (subject && rankEvidence.some((ev) =>
     ev.primarySubject === subject
     || ev.sourceTitle.includes(subject)
