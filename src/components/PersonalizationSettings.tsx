@@ -616,7 +616,7 @@ export default function PersonalizationSettings({ language, enabled, onToggleEna
 
   return (
     <section aria-labelledby="personal-heading" data-testid="personalization-section" className="space-y-3 border-t border-[var(--border-default)] pt-5">
-      <h3 id="personal-heading" className="flex items-center gap-2 text-sm font-bold"><User className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />{p.heading}</h3>
+      <h3 id="personal-heading" className="flex items-center gap-2 text-[15px] font-bold"><User className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />{p.heading}</h3>
       <p className="origin-muted text-[13px] leading-5">{p.description}</p>
       <p className="origin-muted text-[13px] leading-5">{p.groundedNote}</p>
 

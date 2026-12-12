@@ -112,7 +112,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
 
   return (
     <div data-testid="origin-ai-news-page" className="origin-ai-news-page mx-auto w-full max-w-[var(--content-reading)] px-4 py-6 sm:px-6">
-      <h1 className="m-0 text-xl font-bold">{ja ? 'AIの最新情報' : 'The latest in AI'}</h1>
+      <h1 className="m-0 text-2xl font-bold">{ja ? 'AIの最新情報' : 'The latest in AI'}</h1>
       <p className="origin-muted m-0 mt-2 text-sm leading-[1.7]">
         {introText}
       </p>

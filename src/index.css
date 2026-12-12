@@ -73,8 +73,15 @@
   --bg-surface-muted: oklch(0.968 0.003 258);
   --bg-elevated: oklch(0.995 0.002 258);
   --text-primary: oklch(0.225 0.012 70);
-  --text-secondary: oklch(0.47 0.012 258);
-  --text-placeholder: oklch(0.55 0.010 258);
+  /* DA-04 (design re-audit, 2026-12-08): the default theme's secondary
+     and placeholder text were the only cold-hued (258) text on a warm
+     ground (ink 70 / surfaces 85). Same lightness and chroma, hue moved
+     to the warm family (70) so muted text sits in the same temperature
+     as everything else; contrast is unchanged. The luxury theme is
+     already warm and the glass theme is cold by design, so only the
+     default theme changes. */
+  --text-secondary: oklch(0.47 0.012 70);
+  --text-placeholder: oklch(0.55 0.010 70);
   --text-on-accent: oklch(0.99 0.004 260);
   /* Hairline borders (design redesign D-PR-1, 2026-11-19): the
      dividers drop to a hairline (~1.4:1 on the lightest surface)
@@ -373,6 +380,27 @@
   min-height: 44px;
   min-width: 44px;
   border-radius: var(--radius-control);
+}
+/* DA-07 (design re-audit, 2026-12-08): the send / stop / queue-send
+   icon buttons declare rounded-full in their markup, but the shared
+   rule above overrode it with the 8px control radius, leaving the
+   send button a rounded square among circular controls. Where a
+   button explicitly carries rounded-full, that intent wins. Only
+   four buttons combine the two (all 44px icon buttons or a pill). */
+.origin-primary-button.rounded-full, .origin-secondary-button.rounded-full {
+  border-radius: 999px;
+}
+/* DA-06 (design re-audit, 2026-12-08): on narrow widths the starter
+   chip row scrolls sideways and the next chip was sliced mid-label at
+   the screen edge, reading as breakage. Below the sm breakpoint the
+   row's right edge fades out instead, signalling "more to the side"
+   without cutting a label at full opacity. Wider layouts fit all
+   chips, so no fade is applied there. */
+@media (max-width: 639px) {
+  [data-testid="origin-starter-chips"] {
+    mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+    -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  }
 }
 .origin-primary-button { background: var(--accent-primary); color: var(--text-on-accent); }
 .origin-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
@@ -981,7 +1009,7 @@ a[href]:focus-visible {
 }
 :root[data-theme="dark"] header,
 :root[data-theme="dark"] .origin-header,
-:root[data-theme="dark"] [class*="header"] {
+:root[data-theme="dark"] [class*="header"]:not(.origin-brand-lockup) {
   background-color: var(--bg-surface) !important;
   border-color: var(--border-default) !important;
 }
@@ -1015,12 +1043,12 @@ a[href]:focus-visible {
   background: var(--accent-primary) !important;
   color: var(--text-on-accent) !important;
 }
-:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button) {
+:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-nav-active) {
   background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
 }
-:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button) * {
+:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-nav-active) * {
   stroke: var(--text-secondary) !important;
   color: var(--text-secondary) !important;
 }
@@ -1088,8 +1116,12 @@ a[href]:focus-visible {
    on Orin's collar, not on the canvas).
 
    Dark theme: the canvas is already a cold navy, so winter only
-   deepens it one step (lightness 0.155 -> 0.150, chroma 0.014 ->
-   0.018) and New Year leaves the value untouched. In dark, <main>
+   deepens it one step below the 0.22 base (lightness 0.22 ->
+   0.215, chroma 0.012 -> 0.018) and New Year leaves the value
+   untouched. (The step used to land on 0.150 from a 0.155 base;
+   after the base rose to the three-layer 0.22, that value inverted
+   the layer order against the 0.19 sidebar — top-screen inspection
+   2026-12-12.) In dark, <main>
    paints its own opaque background over .origin-app, so the top
    light is applied to main itself, where it composes with the
    !important background-color above. */
@@ -1103,10 +1135,10 @@ a[href]:focus-visible {
   --bg-primary: oklch(0.997 0.004 55);
 }
 :root[data-theme="dark"][data-season="winter"] {
-  --bg-primary: oklch(0.150 0.018 262);
+  --bg-primary: oklch(0.215 0.018 262);
 }
 :root[data-theme="dark"][data-season="christmas"] {
-  --bg-primary: oklch(0.150 0.018 262);
+  --bg-primary: oklch(0.215 0.018 262);
 }
 /* The !important is load-bearing: .origin-personal-shell pins
    .origin-app's background with !important (origin-functional-ui.css),

@@ -953,7 +953,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             ヘッダーにも「エージェント」があり、眉見出しまで同じ語を
             重ねると見出しが3段に積み上がる。眉見出しは置かず、
             見出しは「エージェントに任せる」の1本にする。 */}
-        <h1 className="text-xl font-bold">{ja ? 'エージェントに任せる' : 'Delegate to the agent'}</h1>
+        <h1 className="text-2xl font-bold">{ja ? 'エージェントに任せる' : 'Delegate to the agent'}</h1>
         <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。' : 'Describe what you want done and it first makes a plan. Review and approve the plan, and it works through it and shows the result. Best for multi-step work like researching, summarizing, and drafting documents.'}</p>
 
         {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
