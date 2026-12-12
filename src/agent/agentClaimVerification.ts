@@ -120,6 +120,9 @@ const GENERIC_TOKENS = new Set<string>([
   '一部', '以上', '以下', '未満', '程度', '前後', '数値', '確認', '表示',
   '日本最大', '日本最高', '日本一', '電波塔', '観光施設', '活火山', '独立峰',
   '汽水湖', '堰止湖', '一級河川', '一級水系', '番目', '順位', '理由', '由来',
+  // Unit fragments must never become the subject (production
+  // population escalation queried '万人 総人口 最新', 2026-12-12).
+  '万人', '千人', '億人', '世帯', '平方', 'キロ', 'メートル', 'センチ',
 ]);
 
 /** Entity suffixes marking a specific named subject. */

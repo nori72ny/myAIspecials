@@ -162,3 +162,10 @@ describe('applyNumericGateToComposedBody disposition', () => {
     expect(gate.summary.factClaims).toBe(0);
   });
 });
+
+describe('thin-space thousands separator (2026-12-12)', () => {
+  it('parses 3 776 m as one numeral', () => {
+    const claims = extractNumericClaims('富士山の標高は約3\u202f776\u202fmです。');
+    expect(claims.map((claim) => claim.value)).toContain(3776);
+  });
+});
