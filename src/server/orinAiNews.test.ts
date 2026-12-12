@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createOrinAiNewsService,
+  extractArticlePublishedAt,
+  normalizeOrinAiNewsSource,
   OrinAiNewsUnavailableError,
   type OrinAiNewsFailure,
 } from "./orinAiNews.js";
@@ -19,9 +21,12 @@ const ARTICLES = [
   { url: "https://example.org/ai-2", title: "Another AI headline", domain: "example.org", seendate: "20251125T020000Z" },
 ];
 
+// 日時は記事ページから取るため、GDELT の seendate は表示に
+// 使わない。モックの記事取得は日時メタデータを返さないので
+// publishedAt は付かない。
 const GDELT_ITEMS = [
-  { title: "AIの新しい発表", url: "https://example.com/ai-1", source: "example.com", publishedAt: "2025-11-25T03:00:00Z" },
-  { title: "Another AI headline", url: "https://example.org/ai-2", source: "example.org", publishedAt: "2025-11-25T02:00:00Z" },
+  { title: "AIの新しい発表", url: "https://example.com/ai-1", source: "example.com" },
+  { title: "Another AI headline", url: "https://example.org/ai-2", source: "example.org" },
 ];
 
 function fetchReturning(...responses: OriginSearchFetchResponse[]): OriginSearchFetch {
@@ -35,12 +40,13 @@ const RSS_XML = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><chann
 </channel></rss>`;
 
 const RSS_ITEMS = [
-  { title: "生成AIの新モデルを発表", url: "https://news.google.com/rss/articles/AAA", source: "ITmedia", publishedAt: "2026-11-25T03:30:00.000Z" },
-  { title: "AI regulation & policy update", url: "https://news.google.com/rss/articles/BBB", source: "Reuters", publishedAt: "2026-11-25T01:00:00.000Z" },
+  { title: "生成AIの新モデルを発表", url: "https://news.google.com/rss/articles/AAA", source: "ITmedia" },
+  { title: "AI regulation & policy update", url: "https://news.google.com/rss/articles/BBB", source: "Reuters" },
 ];
 
 // Q7-03: テスト用の fetch は署名情報のある中継ページを返さない
-// ため、中継 URL は解決できず url: null で出るのが契約。
+// ため、中継 URL は解決できず url: null・日時なしで出るのが契約
+// （RSS の pubDate は索引時刻のため表示に使わない）。
 const RSS_ITEMS_UNRESOLVED = RSS_ITEMS.map((item) => ({ ...item, url: null }));
 
 function rssResponse(xml: string = RSS_XML, status = 200): OriginSearchFetchResponse {
@@ -91,13 +97,31 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
           text: async () => "<html><body><div data-n-a-sg=\"sig-aaa\" data-n-a-ts=\"1797036043\"></div></body></html>",
         };
       }
+      if (target.includes("/news/articles/")) {
+        // 記事ページの到達確認＋日時取得。日時は記事自身の
+        // 公開日時（JSON-LD）を使う。
+        return {
+          ok: true,
+          status: 200,
+          url: target,
+          text: async () => "<html><head><script type=\"application/ld+json\">{\"datePublished\":\"2026-12-11T15:00:00+09:00\"}</script></head></html>",
+        };
+      }
       // BBB は署名情報が無い → 解決できない（null のまま）。
       return { ok: true, status: 200, url: target, text: async () => "<html><body>interstitial</body></html>" };
     }) as unknown as OriginSearchFetch;
-    const service = createOrinAiNewsService({ fetchImpl, sleep: noSleep });
+    const service = createOrinAiNewsService({
+      fetchImpl,
+      sleep: noSleep,
+      now: () => Date.parse("2026-12-12T00:00:00Z"),
+    });
     const result = await service.getHeadlines();
     expect(result.items[0].url).toBe("https://www.itmedia.co.jp/news/articles/2511/25/news001.html");
+    expect(result.items[0].publishedAt).toBe("2026-12-11T06:00:00.000Z");
     expect(result.items[1].url).toBeNull();
+    // 解決できない見出しは日時も出さない（RSS の pubDate は
+    // 索引時刻のため使わない）。
+    expect(result.items[1].publishedAt).toBeUndefined();
     expect(result.items).toHaveLength(2);
     // 復号の問い合わせは署名のある AAA の1回だけ。記事IDと
     // 署名が本文に入っていること。
@@ -169,8 +193,10 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
     const second = service.getHeadlines();
     release(rssResponse());
     const [firstResult, secondResult] = await Promise.all([first, second]);
-    // 束ねられるのは取得全体（RSS＋解決）で、要求は1本に合流する。
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    // 束ねられるのは取得全体（RSS＋解決＋到達確認）で、要求は
+    // 1本に合流する。呼び出しは RSS 1回＋見出しごとに
+    // 中継ページ1回・記事ページ1回。
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
     expect(firstResult.items).toHaveLength(2);
     expect(secondResult.items).toHaveLength(2);
   });
@@ -184,7 +210,8 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
     const result = await service.getHeadlines();
     expect(result.stale).toBe(false);
     expect(result.items).toEqual(GDELT_ITEMS);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    // RSS 失敗1回＋GDELT 1回＋記事の到達確認2回。
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
     expect(String(vi.mocked(fetchImpl).mock.calls[1][0])).toContain("api.gdeltproject.org");
   });
 
@@ -198,7 +225,8 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
     const service = createOrinAiNewsService({ fetchImpl, sleep });
     const result = await service.getHeadlines();
     expect(result.items).toEqual(GDELT_ITEMS);
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    // RSS 失敗1回＋GDELT 429＋引き直し1回＋到達確認2回。
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
     expect(sleep).toHaveBeenCalledTimes(1);
     expect(sleep.mock.calls[0][0]).toBeGreaterThanOrEqual(5_000);
   });
@@ -295,5 +323,108 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
     await service.getHeadlines();
     nowMs += 25 * 60 * 60 * 1000;
     await expect(service.getHeadlines()).rejects.toBeInstanceOf(OrinAiNewsUnavailableError);
+  });
+});
+
+describe("article verification and date unification (re-audit 2026-12-12)", () => {
+  const NOW_MS = Date.parse("2026-12-12T00:00:00Z");
+
+  function serviceWithArticleResponse(article: OriginSearchFetchResponse) {
+    const fetchImpl = vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.includes("/rss/search")) return rssResponse();
+      if (target.includes("batchexecute")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => ")]}'\n\n[[\"wrb.fr\",\"Fbv4je\",\"[\\\"garturlres\\\",\\\"https://example.com/article\\\",1]\",null,null,null,\"generic\"]]",
+        };
+      }
+      if (target.endsWith("/AAA") || target.endsWith("/BBB")) {
+        return {
+          ok: true,
+          status: 200,
+          url: target,
+          text: async () => "<html><body><div data-n-a-sg=\"sig\" data-n-a-ts=\"1797036043\"></div></body></html>",
+        };
+      }
+      return article;
+    }) as unknown as OriginSearchFetch;
+    return createOrinAiNewsService({ fetchImpl, sleep: noSleep, now: () => NOW_MS });
+  }
+
+  it("nulls the link when the article is definitively gone (404)", async () => {
+    const service = serviceWithArticleResponse({ ok: false, status: 404, text: async () => "not found" });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.url)).toEqual([null, null]);
+    expect(result.items.map((item) => item.publishedAt)).toEqual([undefined, undefined]);
+  });
+
+  it("keeps the link without a date when the article fetch is blocked (403)", async () => {
+    const service = serviceWithArticleResponse({ ok: false, status: 403, text: async () => "forbidden" });
+    const result = await service.getHeadlines();
+    // サーバー側の遮断だけではリンクを落とさない。日時は
+    // 未検証のため出さない。
+    expect(result.items.map((item) => item.url)).toEqual([
+      "https://example.com/article",
+      "https://example.com/article",
+    ]);
+    expect(result.items.map((item) => item.publishedAt)).toEqual([undefined, undefined]);
+  });
+
+  it("uses the article's own published date, not the RSS index time", async () => {
+    const service = serviceWithArticleResponse({
+      ok: true,
+      status: 200,
+      text: async () => "<html><head><meta property=\"article:published_time\" content=\"2026-12-10T09:00:00+09:00\"></head></html>",
+    });
+    const result = await service.getHeadlines();
+    // RSS の pubDate（2026-11-25）ではなく記事の公開日時。
+    expect(result.items[0].publishedAt).toBe("2026-12-10T00:00:00.000Z");
+  });
+});
+
+describe("normalizeOrinAiNewsSource (re-audit 2026-12-12)", () => {
+  it("strips bracketed descriptors and unifies width", () => {
+    expect(normalizeOrinAiNewsSource("J-Net21[中小企業ビジネス支援サイト]")).toBe("J-Net21");
+    expect(normalizeOrinAiNewsSource("Ｙａｈｏｏ！ニュース")).toBe("Yahoo!ニュース");
+    expect(normalizeOrinAiNewsSource("  ITmedia   ビジネスオンライン ")).toBe("ITmedia ビジネスオンライン");
+    expect(normalizeOrinAiNewsSource("新潟日報")).toBe("新潟日報");
+    expect(normalizeOrinAiNewsSource("[説明だけ]")).toBe("[説明だけ]");
+  });
+});
+
+describe("extractArticlePublishedAt (re-audit 2026-12-12)", () => {
+  const NOW_MS = Date.parse("2026-12-12T00:00:00Z");
+
+  it("reads explicit publication metadata only", () => {
+    expect(extractArticlePublishedAt(
+      "<script type=\"application/ld+json\">{\"datePublished\":\"2026-12-10T12:00:00+09:00\"}</script>",
+      NOW_MS,
+    )).toBe("2026-12-10T03:00:00.000Z");
+    expect(extractArticlePublishedAt(
+      "<meta content=\"2026-12-10T12:00:00+09:00\" property=\"article:published_time\">",
+      NOW_MS,
+    )).toBe("2026-12-10T03:00:00.000Z");
+    // 曖昧な <time> 要素だけでは日時を名乗らない。
+    expect(extractArticlePublishedAt(
+      "<time datetime=\"2026-12-10T12:00:00+09:00\">12月10日</time>",
+      NOW_MS,
+    )).toBeNull();
+  });
+
+  it("rejects implausible dates as extraction errors", () => {
+    expect(extractArticlePublishedAt(
+      "<meta property=\"article:published_time\" content=\"2027-06-01T00:00:00Z\">",
+      NOW_MS,
+    )).toBeNull();
+    expect(extractArticlePublishedAt(
+      "<meta property=\"article:published_time\" content=\"2020-01-01T00:00:00Z\">",
+      NOW_MS,
+    )).toBeNull();
+    expect(extractArticlePublishedAt(
+      "<meta property=\"article:published_time\" content=\"not-a-date\">",
+      NOW_MS,
+    )).toBeNull();
   });
 });
