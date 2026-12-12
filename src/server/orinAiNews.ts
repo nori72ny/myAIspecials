@@ -76,6 +76,21 @@
  * 可能性があるが、その場合の劣化先は現状（null）で後退は
  * ない。送るのは固定クエリ由来の記事IDと署名のみで、
  * 利用者の情報は含まない。
+ *
+ * 2026-12-12 再監査（平均8.76・不合格）への是正：
+ * 指摘は (1) 日時不一致（J-Net21：API の日時は 12/11、記事は
+ * 12/10。RSS の pubDate は Google の索引時刻で、記事の公開
+ * 日時とずれる）、(2) URL 到達検証の不足、(3) 出典名の
+ * ばらつき（「J-Net21[中小企業ビジネス支援サイト]」等）、
+ * (4) 失敗系の証拠不足。対策として、解決できた記事 URL は
+ * 実際に取得して到達を確認し（404／410 はリンクにしない。
+ * 403 等の遮断は利用者が到達できる可能性があるためリンクを
+ * 保つ）、表示する日時は記事ページ自身の公開日時
+ * （JSON-LD datePublished／article:published_time）だけを
+ * 使う。記事から日時が取れない見出しは日時を出さない
+ * （取得元を記事に統一し、未検証の日時を混ぜない）。出典名は
+ * 正規化して出す。RSS の pubDate と GDELT の seendate は
+ * 表示には使わない。
  */
 import {
   defaultOriginSearchFetch,
@@ -90,8 +105,14 @@ export const ORIN_AI_NEWS_QUERY = "人工知能 OR 生成AI OR 大規模言語�
 export const ORIN_AI_NEWS_RSS_URL = "https://news.google.com/rss/search"
   + `?q=${encodeURIComponent("人工知能 OR 生成AI OR 大規模言語モデル")}&hl=ja&gl=JP&ceid=JP:ja`;
 export const ORIN_AI_NEWS_RSS_TIMEOUT_MS = 10_000;
-/** 中継 URL の解決は見出しごとに並行して試みる。その1件あたりの上限。 */
+/** 中継 URL の解決（中継ページ＋復号）は見出しごとに並行して試みる。その1件あたりの上限。 */
 export const ORIN_AI_NEWS_RESOLVE_TIMEOUT_MS = 5_000;
+/**
+ * 記事ページの到達確認＋日時取得の1件あたりの上限。記事
+ * サイトが応答しない場合でも、見出し全体の待ちをここで
+ * 打ち切る（リンクは保ち、日時だけ出さない）。
+ */
+export const ORIN_AI_NEWS_VERIFY_TIMEOUT_MS = 3_000;
 export const ORIN_AI_NEWS_TIMEOUT_MS = 20_000;
 export const ORIN_AI_NEWS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const ORIN_AI_NEWS_STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
@@ -101,7 +122,9 @@ export interface OrinAiNewsHeadlineItem {
   title: string;
   /** 記事そのものの URL。解決できなかった中継 URL の見出しは null（画面はリンクにしない）。 */
   url: string | null;
+  /** 正規化済みの出典名。 */
   source: string;
+  /** 記事ページ自身の公開日時。記事から取れない場合は持たない。 */
   publishedAt?: string;
 }
 
@@ -183,10 +206,30 @@ function isSafeHttpsUrl(value: string): boolean {
 }
 
 /**
+ * 出典名の正規化（再監査 2026-12-12）。NFKC で全角・半角を
+ * 揃え、末尾の括弧書きの説明（例：
+ * 「J-Net21[中小企業ビジネス支援サイト]」→「J-Net21」）を
+ * 落とす。媒体名そのもの（「ITmedia ビジネスオンライン」等、
+ * 空白区切りの続き）は落とさない。空になる場合は元の形を保つ。
+ */
+export function normalizeOrinAiNewsSource(raw: string): string {
+  let normalized = raw.normalize("NFKC").replace(/\s+/g, " ").trim();
+  for (;;) {
+    const stripped = normalized.replace(/\s*[\[【(][^\]】)]*[\]】)]\s*$/, "").trim();
+    if (stripped === normalized || !stripped) break;
+    normalized = stripped;
+  }
+  return normalized;
+}
+
+/**
  * Google ニュース検索 RSS の item を見出しに写す。タイトルは
  * 「見出し - 出典名」の形で届くため、出典（source 要素）が
  * 取れた時は末尾の出典名を取り除き、出典は source として別に
  * 持つ。リンク・タイトルの重複は GDELT 側と同じ基準で落とす。
+ * 日時はここでは持たない：RSS の pubDate は Google の索引
+ * 時刻で記事の公開日時とずれるため、表示する日時は記事
+ * ページから取る（enrichHeadlineItem）。
  */
 export function parseOrinAiNewsRss(xml: string): OrinAiNewsHeadlineItem[] {
   const items: OrinAiNewsHeadlineItem[] = [];
@@ -210,7 +253,7 @@ export function parseOrinAiNewsRss(xml: string): OrinAiNewsHeadlineItem[] {
     if (seenUrls.has(url) || seenTitles.has(titleKey)) continue;
     seenUrls.add(url);
     seenTitles.add(titleKey);
-    let source = sourceName;
+    let source = sourceName ? normalizeOrinAiNewsSource(sourceName) : "";
     if (!source) {
       try {
         source = new URL(url).hostname;
@@ -219,14 +262,7 @@ export function parseOrinAiNewsRss(xml: string): OrinAiNewsHeadlineItem[] {
       }
     }
     if (!source) continue;
-    const publishedRaw = pick("pubDate");
-    const publishedMs = publishedRaw ? Date.parse(publishedRaw) : Number.NaN;
-    items.push({
-      title,
-      url,
-      source,
-      ...(Number.isFinite(publishedMs) ? { publishedAt: new Date(publishedMs).toISOString() } : {}),
-    });
+    items.push({ title, url, source });
     if (items.length >= 7) break;
   }
   return items;
@@ -303,22 +339,20 @@ function extractDecodedArticleUrl(responseText: string): string | null {
  * 取得の時点で最終 URL が中継以外の https ならそれをそのまま
  * 記事 URL とする（将来 Google 側が直接遷移へ変えた場合の
  * 受け皿）。署名が取れない・復号できない・失敗した場合は
- * null（＝リンクにしない）。2回の取得は1つの期限
- * （timeoutMs）の中で行う。
+ * null（＝リンクにしない）。期限は呼び出し側
+ * （enrichHeadlineItem）の signal で管理する。
  */
 export async function resolveOrinAiNewsArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
-  timeoutMs: number,
+  signal: AbortSignal,
 ): Promise<string | null> {
   const articleId = extractRedirectorArticleId(url);
   if (!articleId) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const page = await fetchImpl(url, {
       headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
-      signal: controller.signal,
+      signal,
     });
     const finalUrl = typeof page.url === "string" ? page.url : "";
     if (finalUrl && isSafeHttpsUrl(finalUrl) && !isOrinAiNewsRedirectorUrl(finalUrl)) {
@@ -350,7 +384,7 @@ export async function resolveOrinAiNewsArticleUrl(
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
       },
       body,
-      signal: controller.signal,
+      signal,
     });
     if (!response.ok) return null;
     const decoded = extractDecodedArticleUrl(await response.text());
@@ -360,8 +394,108 @@ export async function resolveOrinAiNewsArticleUrl(
     return null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
+  }
+}
+
+/**
+ * 記事ページ自身の公開日時を取り出す（再監査 2026-12-12：
+ * 日時の取得元を記事に統一する）。明示的な公開日時メタデータ
+ * （JSON-LD datePublished／article:published_time／
+ * itemprop datePublished）だけを使い、曖昧な <time> 要素は
+ * 使わない。未来すぎる・古すぎる値は抽出誤りとして捨てる。
+ */
+export function extractArticlePublishedAt(html: string, nowMs: number): string | null {
+  const head = html.slice(0, 512_000);
+  const candidates: string[] = [];
+  const jsonLd = /"datePublished"\s*:\s*"([^"]+)"/.exec(head);
+  if (jsonLd) candidates.push(jsonLd[1]);
+  for (const tagMatch of head.matchAll(/<meta[^>]*>/g)) {
+    const tag = tagMatch[0];
+    const isPublishedMeta = tag.includes('property="article:published_time"')
+      || tag.includes('itemprop="datePublished"');
+    if (!isPublishedMeta) continue;
+    const content = /content="([^"]+)"/.exec(tag);
+    if (content) candidates.push(content[1]);
+  }
+  for (const raw of candidates) {
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) continue;
+    if (ms > nowMs + 24 * 60 * 60 * 1000) continue;
+    if (ms < nowMs - 365 * 24 * 60 * 60 * 1000) continue;
+    return new Date(ms).toISOString();
+  }
+  return null;
+}
+
+/**
+ * 記事 URL の到達確認と日時取得（再監査 2026-12-12）。
+ * 404／410 は記事が無いことが確定するためリンクにしない。
+ * 403・429・5xx・通信失敗・期限切れは、サーバー側が遮断
+ * されているだけで利用者は到達できる可能性があるため、
+ * リンクは保ち、日時だけ出さない（未検証の日時を混ぜない）。
+ */
+async function verifyArticleUrl(
+  fetchImpl: OriginSearchFetch,
+  url: string,
+  signal: AbortSignal,
+  nowMs: number,
+): Promise<{ url: string | null; publishedAt?: string }> {
+  try {
+    const response = await fetchImpl(url, {
+      headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+      signal,
+    });
+    if (response.status === 404 || response.status === 410) return { url: null };
+    if (!response.ok) return { url };
+    const publishedAt = extractArticlePublishedAt(await response.text(), nowMs);
+    return publishedAt ? { url, publishedAt } : { url };
+  } catch {
+    return { url };
+  }
+}
+
+/**
+ * 見出し1件の解決＋到達確認＋日時取得。解決（中継ページ・
+ * 復号）と到達確認（記事ページ）はそれぞれ独立した期限を
+ * 持つ。失敗しても見出し自体は落とさない：解決できなければ
+ * url: null、日時が記事から取れなければ日時なしで出す。
+ */
+async function enrichHeadlineItem(
+  fetchImpl: OriginSearchFetch,
+  item: OrinAiNewsHeadlineItem,
+  resolveTimeoutMs: number,
+  verifyTimeoutMs: number,
+  nowMs: number,
+): Promise<OrinAiNewsHeadlineItem> {
+  try {
+    let url = item.url;
+    if (url && isOrinAiNewsRedirectorUrl(url)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), resolveTimeoutMs);
+      try {
+        url = await resolveOrinAiNewsArticleUrl(fetchImpl, url, controller.signal);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (!url) return { title: item.title, url: null, source: item.source };
+    const verifyController = new AbortController();
+    const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
+    let verified: { url: string | null; publishedAt?: string };
+    try {
+      verified = await verifyArticleUrl(fetchImpl, url, verifyController.signal, nowMs);
+    } finally {
+      clearTimeout(verifyTimer);
+    }
+    return {
+      title: item.title,
+      url: verified.url,
+      source: item.source,
+      ...(verified.publishedAt ? { publishedAt: verified.publishedAt } : {}),
+    };
+  } catch {
+    const fallbackUrl = item.url && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
+    return { title: item.title, url: fallbackUrl, source: item.source };
   }
 }
 
@@ -383,16 +517,17 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       fetchImpl: deps.fetchImpl,
       timeoutMs,
     });
-    return {
-      fetchedAt: new Date(now()).toISOString(),
-      stale: false,
-      items: sources.slice(0, 7).map((source) => ({
-        title: source.title,
-        url: source.url,
-        source: source.domain,
-        ...(source.publishedAt ? { publishedAt: source.publishedAt } : {}),
-      })),
-    };
+    // 代替ソースでも到達確認と日時の取得元は主系と同じにする
+    // （GDELT の seendate は表示に使わない）。
+    const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+    const items = await Promise.all(sources.slice(0, 7).map((source) => enrichHeadlineItem(
+      fetchImpl,
+      { title: source.title, url: source.url, source: normalizeOrinAiNewsSource(source.domain) },
+      resolveTimeoutMs,
+      ORIN_AI_NEWS_VERIFY_TIMEOUT_MS,
+      now(),
+    )));
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items };
   };
 
   const fetchWithRateLimitRetry = async (): Promise<OrinAiNewsResult> => {
@@ -435,13 +570,12 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       throw new OrinAiNewsUnavailableError({ code: "rss-invalid" });
     }
     // Q7-03: 中継 URL は記事 URL へ解決できた見出しだけリンクに
-    // する。解決は見出しごとに並行して試み、失敗は見出しを
-    // 落とす理由にはしない（url: null で出す）。
-    const items: OrinAiNewsHeadlineItem[] = await Promise.all(parsed.map(async (item) => {
-      if (!isOrinAiNewsRedirectorUrl(item.url)) return item;
-      const resolved = await resolveOrinAiNewsArticleUrl(fetchImpl, item.url, resolveTimeoutMs);
-      return { ...item, url: resolved };
-    }));
+    // する。解決・到達確認・日時取得は見出しごとに並行して
+    // 試み、失敗は見出しを落とす理由にはしない
+    // （url: null／日時なしで出す）。
+    const items: OrinAiNewsHeadlineItem[] = await Promise.all(
+      parsed.map((item) => enrichHeadlineItem(fetchImpl, item, resolveTimeoutMs, ORIN_AI_NEWS_VERIFY_TIMEOUT_MS, now())),
+    );
     return { fetchedAt: new Date(now()).toISOString(), stale: false, items };
   };
 

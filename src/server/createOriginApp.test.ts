@@ -448,12 +448,15 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     const response = await request(createOriginApp({})).get("/api/orin/ai-news");
     expect(response.status).toBe(200);
     expect(response.body.ok).toBe(true);
-    // Q7-03: the stubbed fetch reports no final URL, so the RSS
-    // redirector links cannot be resolved and ship as url: null
-    // (the page renders those headlines without a link).
+    // Q7-03: the stubbed fetch returns no signature page, so the
+    // RSS redirector links cannot be resolved and ship as
+    // url: null (the page renders those headlines without a
+    // link). No date ships either: the displayed date comes from
+    // the article itself, never from the RSS index time
+    // (re-audit 2026-12-12).
     expect(response.body.items).toEqual([
-      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia", publishedAt: "2026-11-25T03:30:00.000Z" },
-      { title: "AI regulation & policy update", url: null, source: "Reuters", publishedAt: "2026-11-25T01:00:00.000Z" },
+      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia" },
+      { title: "AI regulation & policy update", url: null, source: "Reuters" },
     ]);
     // The outbound calls are the RSS feed with the fixed topic
     // query (the primary route since 2026-11-27) plus one
@@ -484,11 +487,14 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     const response = await request(createOriginApp({})).get("/api/orin/ai-news");
     expect(response.status).toBe(200);
     expect(response.body.ok).toBe(true);
+    // GDELT seendate is not displayed either; the stubbed article
+    // fetch returns no date metadata, so no date ships.
     expect(response.body.items).toEqual([
-      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", publishedAt: "2025-11-25T03:00:00Z" },
-      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", publishedAt: "2025-11-25T02:00:00Z" },
+      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com" },
+      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org" },
     ]);
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    // RSS failure + GDELT + one reachability check per article.
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
     expect(String(fetchSpy.mock.calls[1][0])).toContain("api.gdeltproject.org");
   });
 
