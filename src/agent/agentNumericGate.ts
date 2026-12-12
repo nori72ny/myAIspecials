@@ -332,6 +332,12 @@ export interface AgentNumericGateSummary {
   escalationStages?: number;
   /** Model calls the composition consumed (initial + recomposition). */
   modelCalls?: number;
+  /** Escalation queries actually sent (observability: which
+   * generated_search_queries the production path used). */
+  escalationQueries?: string[];
+  /** Semantic-gate gaps over the final evidence set
+   * (core-word / count / domain-trust); empty when sufficient. */
+  sufficiencyGaps?: string[];
 }
 
 export interface NumericGateApplication {

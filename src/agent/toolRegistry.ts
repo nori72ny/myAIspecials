@@ -19,6 +19,7 @@ import {
 import {
   answerCoverage,
   applyClaimGateToComposedBody,
+  buildEntityEscalationQuery,
   buildEscalationQuery,
   buildGoalReformulationQuery,
   conclusionClaimsNeedingEscalation,
@@ -283,7 +284,7 @@ const RUN_RESULT_COMPOSITION_INSTRUCTION = [
   '規則:(1)冒頭に、質問への直接の答え(結論)を1〜3文で書く。',
   '(2)続けて要点を箇条書きでまとめ、各要点の末尾に根拠の出典番号を[1]の形で付ける。要点は要約し、出典の抜粋をそのまま貼り付けない。',
   '(3)出典に書かれていない事実を足さない。質問の対象範囲(国・制度・期間)に合わない出典は使わない。',
-  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。',
+  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。',
   '(5)最後に「出典」として、使った出典のタイトルとURLを列挙する。',
   '(6)長さは、単純な事実の質問なら全体で200〜400字程度、調査の要約でも1500字以内を目安にする。出典の数に比例して長くしない。',
   '形式:マークダウン。見出しは使わず、結論→要点→出典の順で簡潔に、日本語で書く。タイトル行は付けない(タイトルは呼び出し側が付ける)。',
@@ -427,9 +428,13 @@ export async function composeAgentResearchRunResult(
       && !sufficiencyGaps.includes('domain-trust')
       && !sufficiencyGaps.includes('core-word')) break;
     const stage = (escalationStages + 1) as 2 | 3;
+    // Stage 3 prefers the evidence-named entity （霞ヶ浦 面積）:
+    // ranking evidence names the missing entity, and ordinal
+    // queries return garbage from the search layer.
     const query = needing.length > 0
       ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
-      : buildGoalReformulationQuery(trimmedGoal, stage);
+      : (stage === 3 ? buildEntityEscalationQuery(trimmedGoal, sources) : undefined)
+        ?? buildGoalReformulationQuery(trimmedGoal, stage);
     if (!query || triedQueries.has(query)) break;
     triedQueries.add(query);
     escalationStages = stage;
@@ -485,6 +490,8 @@ export async function composeAgentResearchRunResult(
   const gate = applyClaimGateToComposedBody(body, sources, verifyOptions);
   gate.summary.escalationStages = escalationStages;
   gate.summary.modelCalls = modelCalls;
+  gate.summary.escalationQueries = [...triedQueries].slice(0, 3);
+  gate.summary.sufficiencyGaps = evidenceSufficiency(trimmedGoal, sources);
   const escalatedSources = sources.length > initialSources.length ? sources : undefined;
   if (gate.outcome === 'abstain') {
     return {

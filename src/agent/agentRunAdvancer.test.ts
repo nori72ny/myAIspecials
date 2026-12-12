@@ -1680,6 +1680,8 @@ describe('advanceAgentRun answer composition for research-final runs (2026-12-09
         contradictions: 0,
         escalationStages: 1,
         modelCalls: 1,
+        escalationQueries: [],
+        sufficiencyGaps: ['count'],
       },
     });
     expect(record?.quotaLedger['origin-llm']?.calls).toBe(1);

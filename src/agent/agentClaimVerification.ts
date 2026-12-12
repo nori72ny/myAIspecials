@@ -123,7 +123,7 @@ const GENERIC_TOKENS = new Set<string>([
 ]);
 
 /** Entity suffixes marking a specific named subject. */
-const ENTITY_SUFFIX_RE = /(?:湖|川|河|山|岳|県|市|町|村|島|海|湾|岬|塔|寺|城|橋|駅|空港|大学|銀行|会社|半島|平野|盆地|高原|滝|港)$/;
+const ENTITY_SUFFIX_RE = /(?:湖|川|河|山|岳|県|市|町|村|島|海|湾|岬|浦|潟|沼|池|塔|寺|城|橋|駅|空港|大学|銀行|会社|半島|平野|盆地|高原|滝|港)$/;
 
 interface SubjectToken {
   text: string;
@@ -278,6 +278,7 @@ function extractClaimsFromText(
   section: 'conclusion' | 'supplementary',
   lineIndex: number | undefined,
   titleSubjects: ReadonlySet<string>,
+  listRank?: number,
 ): ExtractedClaim[] {
   const normalized = normalizeNumericText(text);
   const sentences = normalized.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
@@ -330,6 +331,23 @@ function extractClaimsFromText(
       asOfMonth: monthOf(sentence),
       index,
       spanLength: m[0].length,
+      lineIndex,
+    });
+  }
+  // Numbered-list rank assertion: the bullet number itself is
+  // the rank claim, the first entity token its subject.
+  if (listRank !== undefined && !claims.some((c) => c.kind === 'rank' && c.rank === listRank)) {
+    const sentence = sentences[0] ?? normalized;
+    claims.push({
+      section,
+      sentence,
+      subject: claimSubject(sentence, 0, titleSubjects),
+      predicate: predicateOf(sentence),
+      kind: 'rank',
+      raw: `${listRank}.`,
+      rank: listRank,
+      index: 0,
+      spanLength: String(listRank).length + 1,
       lineIndex,
     });
   }
@@ -667,15 +685,17 @@ export function verifyAtomicClaims(
     ...extractClaimsFromText(conclusionText, 'conclusion', undefined, titleSubjects),
     // Bullet markers are stripped before extraction so a claim's
     // sentence matches the disposition's sentence split exactly.
-    ...supplementaryLines.flatMap((line, lineIndex) =>
-      line.trim() === ''
-        ? []
-        : extractClaimsFromText(
-          line.replace(COMPOSED_BODY_BULLET_RE, ''),
-          'supplementary',
-          lineIndex,
-          titleSubjects,
-        )),
+    ...supplementaryLines.flatMap((line, lineIndex) => {
+      if (line.trim() === '') return [];
+      const listMatch = /^\s*(\d{1,2})[.)]\s+/.exec(line);
+      return extractClaimsFromText(
+        line.replace(COMPOSED_BODY_BULLET_RE, ''),
+        'supplementary',
+        lineIndex,
+        titleSubjects,
+        listMatch ? Number(listMatch[1]) : undefined,
+      );
+    }),
   ];
   const claims: AtomicClaim[] = extracted.map((claim) => {
     const result = claim.kind === 'numeral'
@@ -788,8 +808,13 @@ export function answerCoverage(
   goal: string,
 ): AnswerCoverage {
   const requirements = goalRequirements(goal);
-  const hasSupportedRank = verification.claims.some((claim) =>
-    (claim.kind === 'rank' || claim.kind === 'superlative') && claim.verdict === 'supported');
+  const supportedRankSubjects = new Set(verification.claims
+    .filter((claim) =>
+      (claim.kind === 'rank' || claim.kind === 'superlative')
+      && claim.verdict === 'supported'
+      && claim.subject !== undefined)
+    .map((claim) => claim.subject as string));
+  const hasSupportedRank = supportedRankSubjects.size >= 2;
   const hasSupportedValue = verification.claims.some((claim) =>
     claim.kind === 'numeral' && claim.verdict === 'supported');
   const missing: ('rank' | 'value')[] = [];
@@ -881,6 +906,49 @@ export function buildGoalReformulationQuery(goal: string, stage: 2 | 3): string 
     .replace(/順位|ランキング/g, '')
     .trim();
   return stage === 2 ? keywords : `${keywords} ${attribute ?? '一覧'}`.trim();
+}
+
+/**
+ * Evidence-driven entity escalation: ranking evidence often names
+ * the missing entity without carrying its value （サロマ湖 excerpt:
+ * 「琵琶湖、霞ヶ浦に次いで日本で3番目」— 霞ヶ浦 is 2nd but no
+ * source states its area). Ordinal queries return garbage from
+ * the search layer (measured 2026-12-12), so the follow-up query
+ * targets the named entity directly. Deterministic: first
+ * category entity mentioned in a rank/superlative evidence
+ * sentence that no source title already covers.
+ */
+export function buildEntityEscalationQuery(
+  goal: string,
+  sources: readonly SufficiencySource[],
+): string | undefined {
+  const category = ['湖', '川', '山', '島', '海', '湾', '県', '市']
+    .find((token) => goal.includes(token));
+  if (!category) return undefined;
+  const attribute = PREDICATE_WORDS.find((word) => goal.includes(word))
+    ?? CATEGORY_ATTRIBUTE[category];
+  const covered = new Set(sources.flatMap((source) =>
+    subjectTokens(source.title).map((token) => token.text)));
+  for (const source of sources) {
+    const sentences = (source.excerpt ?? '').split(/(?<=[。！？])/);
+    for (const sentence of sentences) {
+      if (!RANK_RE.test(sentence) && !SUPERLATIVE_RE.test(sentence)) continue;
+      RANK_RE.lastIndex = 0;
+      const suffixes = category === '湖'
+        ? ['湖', '浦', '潟', '沼', '池']
+        : [category];
+      for (const token of subjectTokens(sentence)) {
+        // 霞ヶ浦 ends in 浦, not 湖: category-compatible entity
+        // suffixes are the signal, not the exact kanji — and not
+        // any specific entity （滋賀県 must not win).
+        if (suffixes.some((suffix) => token.text.endsWith(suffix))
+          && !covered.has(token.text)) {
+          return attribute ? `${token.text} ${attribute}` : token.text;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
