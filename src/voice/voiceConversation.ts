@@ -22,6 +22,7 @@ import {
   setStoredWakeWaitingPreference,
 } from './voiceWakeWaitingPreference';
 import { voiceSpeech, type SpeechStyleOptions, type VoiceStorageLike } from './voiceSpeech';
+import { voiceProgressPhrase, VOICE_CONVERSATION_PROGRESS_ID, type VoiceProgressPhase } from './voiceProgressPhrases';
 import { readAlterEgoEnabled } from '../hooks/usePersonalSettings';
 
 /**
@@ -150,6 +151,15 @@ export const VOICE_CONVERSATION_ACK_ID = 'orin-conversation-ack';
  * repeat the same word. An empty list (via deps) disables the
  * acknowledgment entirely. */
 export const ORIN_CONVERSATION_ACK_PHRASES: readonly string[] = ['はい。', 'うん。', 'なるほど。', '分かりました。'];
+
+/** Jarvis progress reports (Gemini design 2026-12-12): while the
+ * answer is still being prepared, a fixed content-free line is
+ * spoken so a long wait never reads as a stall. First report
+ * after this delay, then repeated at the interval. Fixed lines
+ * only — the answer itself is still spoken solely as the
+ * extractive summary of the verified final answer. */
+export const VOICE_CONVERSATION_PROGRESS_FIRST_MS = 8000;
+export const VOICE_CONVERSATION_PROGRESS_INTERVAL_MS = 15000;
 
 /** Alter-ego variants of the two fixed lines (owner's real-device
  * finding, 2026-11-28: with alter-ego mode on, the greeting and
@@ -371,6 +381,9 @@ export class VoiceConversationController {
    * WAKE_RETRY_DELAYS_MS backoff and resets whenever a wake
    * session ends normally or hears anything. */
   private wakeRetryCount = 0;
+  private progressTimer: unknown = null;
+  private progressCount = 0;
+  private progressPhase: VoiceProgressPhase = 'long-wait';
   private pendingTimer: unknown = null;
   private turnCapTimer: unknown = null;
   private unsubscribeSpeech: (() => void) | null = null;
@@ -439,6 +452,42 @@ export class VoiceConversationController {
     if (this.deps.cancelSchedule) this.deps.cancelSchedule(this.turnCapTimer);
     else clearTimeout(this.turnCapTimer as ReturnType<typeof setTimeout>);
     this.turnCapTimer = null;
+  }
+
+  private clearProgressTimer(): void {
+    if (this.progressTimer === null) return;
+    if (this.deps.cancelSchedule) this.deps.cancelSchedule(this.progressTimer);
+    else clearTimeout(this.progressTimer as ReturnType<typeof setTimeout>);
+    this.progressTimer = null;
+  }
+
+  /** Arms the progress-report timer for the current thinking
+   * phase. The phase label can be raised by the chat surface
+   * (SOLA lookup / tool execution) via notifyProgressPhase. */
+  private armProgressTimer(first: boolean): void {
+    this.clearProgressTimer();
+    const run = () => {
+      this.progressTimer = null;
+      if (this.disposed || this.state.mode !== 'on' || this.state.phase !== 'thinking') return;
+      if (this.speech().getActiveId() === null) {
+        const phrase = voiceProgressPhrase(
+          this.progressPhase, this.progressCount, this.deps.alterEgoActive?.() === true);
+        this.progressCount += 1;
+        this.speech().speak(VOICE_CONVERSATION_PROGRESS_ID, phrase, this.resolveStyle());
+      }
+      this.armProgressTimer(false);
+    };
+    const ms = first
+      ? VOICE_CONVERSATION_PROGRESS_FIRST_MS
+      : VOICE_CONVERSATION_PROGRESS_INTERVAL_MS;
+    this.progressTimer = this.deps.schedule ? this.deps.schedule(run, ms) : setTimeout(run, ms);
+  }
+
+  /** Called by the chat surface when the wait's nature is known
+   * (SOLA連携中 / ツール実行中), so the next progress line names
+   * it. Content-free fixed lines only. */
+  notifyProgressPhase(phase: VoiceProgressPhase): void {
+    this.progressPhase = phase;
   }
 
   // -- State store ------------------------------------------------------
@@ -1049,6 +1098,8 @@ export class VoiceConversationController {
     this.accumulatedFinal = '';
     this.seedText = '';
     this.setState({ phase: 'thinking', interimText: '' });
+    this.progressPhase = 'long-wait';
+    this.armProgressTimer(true);
   }
 
   /** Called by the chat surface when a final (gate-passed) assistant
@@ -1058,6 +1109,7 @@ export class VoiceConversationController {
    * and when there is nothing speakable, the floor returns to the
    * owner straight away. */
   notifyAnswerReady(messageId: string, finalAnswerText: string): void {
+    this.clearProgressTimer();
     if (this.state.mode !== 'on' || this.state.phase !== 'thinking') return;
     const built = (this.deps.buildSummary ?? ((text: string) => buildSpokenSummary(text, {
       maxSentences: VOICE_CONVERSATION_SUMMARY_MAX_SENTENCES,
@@ -1092,6 +1144,7 @@ export class VoiceConversationController {
    * stopped after exactly one turn. The floor simply returns to
    * the owner, as it does when there is nothing speakable. */
   notifyAnswerSettled(): void {
+    this.clearProgressTimer();
     if (this.state.mode !== 'on' || this.state.phase !== 'thinking') return;
     this.returnFloor();
   }
@@ -1105,6 +1158,7 @@ export class VoiceConversationController {
     this.unsubscribeSpeech?.();
     this.unsubscribeSpeech = null;
     this.clearPendingTimer();
+    this.clearProgressTimer();
     this.stopSession();
   }
 }
