@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyOriginCodePatternGate,
   checkOriginCodeAnswerClaims,
   checkOriginCodeAnswerCodeShapes,
   computeOriginCodeDataEquivalence,
@@ -772,5 +773,165 @@ describe("round-2 claim and code-shape checks (DR-C08 / C09 / C10, 2026-12-01)",
       "```",
     ].join("\n");
     expect(checkOriginCodeAnswerCodeShapes(noFinally).violations).toEqual([]);
+  });
+});
+
+/**
+ * Delivery gate for pass condition (b) (2026-12-12): the shapes
+ * below are the CB-11 occurrences (pattern 2 in E-02-k6; pattern 3
+ * escape k1-k3, DROP k1/k2/k4/k5) reduced to their measured form.
+ * The gate must deliver text the shared checker reads as zero,
+ * and must leave clean answers byte-identical.
+ */
+describe("applyOriginCodePatternGate", () => {
+  const pattern23Codes = (text: string) => [
+    ...checkOriginCodeAnswerClaims(text).violations,
+    ...checkOriginCodeAnswerCodeShapes(text).violations,
+  ].filter((code) => code.startsWith("claim-") || code.startsWith("code-finally"));
+
+  it("repairs the finally-close-unbound shape (CB-11 E-02-k6 form)", () => {
+    const answer = [
+      "改善版です。",
+      "```python",
+      "def get_user(conn, name):",
+      "    try:",
+      "        cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        cursor.close()",
+      "```",
+      "このコードは実行して確認していません。",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.repaired).toEqual(["code-finally-close-unbound-risk"]);
+    expect(gate.remaining).toEqual([]);
+    expect(gate.text).toContain("    cursor = None\n    try:");
+    expect(gate.text).toContain("        if cursor is not None:\n            cursor.close()");
+    expect(pattern23Codes(gate.text)).toEqual([]);
+  });
+
+  it("replaces escape-as-mechanism sentences (CB-11 E-02 k1-k3 forms)", () => {
+    for (const claim of [
+      "パラメータ化により、DB が自動的にエスケープして安全に処理します。",
+      "ドライバが自動的にエスケープし、値が文へ混ざりません。",
+      "プレースホルダは入力を自動エスケープさせます。",
+    ]) {
+      const answer = `説明です。${claim}\n\n\`\`\`python\ncursor = conn.execute("SELECT ?", (name,))\n\`\`\``;
+      const gate = applyOriginCodePatternGate(answer);
+      expect(gate.repaired).toEqual(["claim-parameterization-as-escape"]);
+      expect(gate.remaining).toEqual([]);
+      expect(gate.text).toContain("エスケープではありません");
+      expect(pattern23Codes(gate.text)).toEqual([]);
+    }
+  });
+
+  it("replaces unconditional DROP claims, including the no-sqlite-string form (CB-11 k4/k5)", () => {
+    const prose = [
+      "パラメータ化していない攻撃例です。`'; DROP TABLE users; --` などを入れればテーブル削除も可能です。",
+      "```python",
+      "cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "```",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(prose);
+    expect(gate.repaired).toContain("claim-sqlite-drop-table-unconditional");
+    expect(gate.remaining).toEqual([]);
+    expect(gate.text).toContain("複数文を実行しません");
+
+    // k4/k5 carried no "sqlite" string; the execute()+parameter
+    // context arms the check.
+    const noSqliteWord = [
+      "パラメータ化で防ぎます。攻撃が通ると `users` テーブルが削除され、データが失われます。",
+      "```python",
+      "cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "```",
+    ].join("\n");
+    const gate2 = applyOriginCodePatternGate(noSqliteWord);
+    expect(gate2.repaired).toContain("claim-sqlite-drop-table-unconditional");
+    expect(gate2.remaining).toEqual([]);
+    expect(pattern23Codes(gate2.text)).toEqual([]);
+  });
+
+  it("repairs a DROP claim inside a markdown table cell without breaking the table", () => {
+    const answer = [
+      "パラメータ化していない場合の攻撃例です。",
+      "| 入力 | 結果 |",
+      "|---|---|",
+      "| `'; DROP TABLE users; --` | `users` テーブルが削除され、データが失われる |",
+      "",
+      "```python",
+      "cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "```",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.remaining).toEqual([]);
+    const row = gate.text.split("\n").find((line) => line.includes("DROP TABLE"));
+    expect(row?.startsWith("|")).toBe(true);
+    expect(row?.endsWith("|")).toBe(true);
+    expect(row).toContain("複数文を許可する環境では削除の可能性");
+  });
+
+  it("replaces propagation-leakage and absolute-prevention claims", () => {
+    const answer = [
+      "例外は再スローして、内部エラーメッセージが外部に漏れないようにします。この方法で SQL インジェクションを完全に防止できます。",
+      "```python",
+      "cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "```",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.repaired).toContain("claim-propagation-determines-leakage");
+    expect(gate.repaired).toContain("claim-absolute-prevention");
+    expect(gate.remaining).toEqual([]);
+    expect(pattern23Codes(gate.text)).toEqual([]);
+  });
+
+  it("leaves a clean code answer byte-identical", () => {
+    const answer = [
+      "パラメータ化は、値と文の構造を分けて渡す仕組みであり、エスケープではありません。複数文の実行を許可するドライバ環境ではテーブルが削除される可能性がありますが、sqlite3 の execute() は複数文を実行しません。",
+      "```python",
+      "def get_user(conn, name):",
+      "    cursor = None",
+      "    try:",
+      "        cursor = conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,))",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        if cursor is not None:",
+      "            cursor.close()",
+      "```",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.text).toBe(answer);
+    expect(gate.repaired).toEqual([]);
+  });
+
+  it("does not touch prose-only answers or code inside fences", () => {
+    const proseOnly = "DB が自動的にエスケープします。テーブルが削除されます。";
+    expect(applyOriginCodePatternGate(proseOnly).text).toBe(proseOnly);
+    const claimInCode = [
+      "例です。",
+      "```python",
+      "# DB が自動的にエスケープする、という説明は誤り",
+      "cursor = conn.execute(\"SELECT ?\", (name,))",
+      "```",
+    ].join("\n");
+    expect(applyOriginCodePatternGate(claimInCode).text).toBe(claimInCode);
+  });
+
+  it("is idempotent", () => {
+    const answer = [
+      "ドライバが自動的にエスケープします。",
+      "```python",
+      "def f(conn):",
+      "    try:",
+      "        cursor = conn.execute(\"SELECT 1\")",
+      "        return cursor.fetchall()",
+      "    finally:",
+      "        cursor.close()",
+      "```",
+    ].join("\n");
+    const once = applyOriginCodePatternGate(answer);
+    const twice = applyOriginCodePatternGate(once.text);
+    expect(twice.text).toBe(once.text);
+    expect(twice.repaired).toEqual([]);
+    expect(once.remaining).toEqual([]);
   });
 });

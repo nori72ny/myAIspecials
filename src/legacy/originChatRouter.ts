@@ -120,6 +120,7 @@ import {
   RECOVERY_REFUSAL_RETRY_INSTRUCTION,
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
+import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
 import { hasOriginWeatherLocation, isOriginFollowUpToPreviousAnswer, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
@@ -3491,6 +3492,17 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // dropped. Code-generated links never pass through model text.
       const urlGate = stripUnverifiedAnswerUrls(assertionGate.text, extractOriginAnswerUrls(lastUserMessage));
       if (urlGate.removedCount > 0) console.info("[origin-chat] unverified answer URLs stripped", { requestId, removedCount: urlGate.removedCount });
+      // Code pattern gate (pass condition (b), pattern-2/3 zero
+      // occurrence): generation discipline alone did not reach
+      // zero in CB-10/CB-11, so a code answer's finally-close
+      // shape and pattern-3 claim sentences are deterministically
+      // repaired here, before the audit/date/publication gates
+      // and evidence extraction see the text. Answers without a
+      // fenced code block pass through untouched.
+      const codePatternGate = applyOriginCodePatternGate(urlGate.text);
+      if (codePatternGate.repaired.length > 0 || codePatternGate.remaining.length > 0) {
+        console.info("[origin-chat] code pattern gate", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
+      }
       // Numeric audit gate (stage 1 shadow / stage 2 enforcement):
       // planning/marketing answers are re-checked deterministically.
       // In shadow mode (the default) the outcome is only logged and the
@@ -3501,7 +3513,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       const auditGate = applyOriginBusinessPlanningAuditGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: urlGate.text,
+        answerText: codePatternGate.text,
         requestText: lastUserMessage,
         fallbackText: intentInput,
         env,
@@ -3542,7 +3554,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // never altered.
       logOriginNumericLedgerShadow({
         requestId,
-        answerText: urlGate.text,
+        answerText: codePatternGate.text,
         requestText: lastUserMessage,
       });
       // Premise-examination form (formulation layer, first step;

@@ -71,7 +71,8 @@ import {
   resolveOriginIntentPremiseGuardEffectiveMode,
   runOriginIntentPremiseGuardShadow,
 } from "./originIntentPremiseGuard.js";
-import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
+import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, isSelfContainedCodeTaskRequest, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
+import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
   buildProposalDeckChatArtifact,
@@ -529,6 +530,17 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         !deckRequested &&
         !deckRecordsPlan &&
         originAnswerMayCarryRiskyUrl(lastUserMessage);
+      // Code pattern gate (pass condition (b), pattern-2/3 zero
+      // occurrence): a code-task answer is buffered so its
+      // finally-close shape and pattern-3 claim sentences can be
+      // deterministically repaired before release, the same
+      // trade-off the other gates make. Arming is question-side:
+      // a self-contained code task, or a question carrying a
+      // fenced code block for review.
+      const codePatternGateArmed =
+        !deckRequested &&
+        !deckRecordsPlan &&
+        (isSelfContainedCodeTaskRequest(lastUserMessage) || lastUserMessage.includes("```"));
       // Answer verification, shadow (V-PR-3; design sections 3-5):
       // the class-A core — an answer the review policy requires an
       // independent check for — joins the buffer-armed set, so the
@@ -590,7 +602,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -784,7 +796,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || latexNormalized) {
+      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -841,6 +853,19 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             flushBuffered = false;
             urlGateRemovedCount = urlGate.removedCount;
             console.info("[origin-chat] unverified answer URLs stripped (stream)", { requestId, removedCount: urlGate.removedCount });
+          }
+        }
+        // Code pattern gate: repair pattern-2/3 shapes in the
+        // text the earlier gates decided to deliver — the same
+        // relative order as the non-streaming router. A repaired
+        // answer is emitted once below, never flushed from the
+        // buffered deltas.
+        if (codePatternGateArmed) {
+          const codePatternGate = applyOriginCodePatternGate(gatedText);
+          if (codePatternGate.repaired.length > 0 || codePatternGate.remaining.length > 0) {
+            gatedText = codePatternGate.text;
+            flushBuffered = false;
+            console.info("[origin-chat] code pattern gate (stream)", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
           }
         }
         // DR-P10: an adopted detail expansion is part of gatedText
