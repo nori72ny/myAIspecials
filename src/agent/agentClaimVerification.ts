@@ -341,10 +341,15 @@ function extractClaimsFromText(
   // the rank claim, the first entity token its subject.
   if (listRank !== undefined && !claims.some((c) => c.kind === 'rank' && c.rank === listRank)) {
     const sentence = sentences[0] ?? normalized;
+    const listSubject = claimSubject(sentence, 0, titleSubjects);
+    // A numbered list is a ranking only when its subject is a
+    // specific entity; procedure/source lists are not ranks.
+    if (listSubject !== undefined
+      && (ENTITY_SUFFIX_RE.test(listSubject) || titleSubjects.has(listSubject))) {
     claims.push({
       section,
       sentence,
-      subject: claimSubject(sentence, 0, titleSubjects),
+      subject: listSubject,
       predicate: predicateOf(sentence),
       kind: 'rank',
       raw: `${listRank}.`,
@@ -353,6 +358,7 @@ function extractClaimsFromText(
       spanLength: String(listRank).length + 1,
       lineIndex,
     });
+    }
   }
   // Superlative claims, one per sentence at most: 「一番大きい湖は
   // 琵琶湖」 asserts rank 1 without a numeral.

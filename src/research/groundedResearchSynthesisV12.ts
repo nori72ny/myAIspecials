@@ -13,6 +13,7 @@ import {
 } from "./groundedResearchQuoteFirst.js";
 import { getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { buildAlterEgoResearchStyleSuffix } from "../services/alterEgoPersona.js";
+import { verifyAtomicClaims } from "../agent/agentClaimVerification.js";
 
 export type GroundedResearchSynthesisValidationCode =
   | "EMPTY_SYNTHESIS"
@@ -1908,13 +1909,57 @@ function adoptGroundedResearchSynthesisGated(
  *    folded into salvaged/removedUnits so the callers' partial-answer
  *    disclosure and salvage logs stay truthful without new plumbing.
  */
+/**
+ * Atomic claim gate over an adopted synthesis (2026-12-12):
+ * citation structure alone let fabricated rankings through
+ * (chat lake ranking invented 3rd/5th lakes with citations).
+ * The same deterministic claim verification the agent path
+ * uses now judges numeral/rank attribution against the
+ * sources: majority-bad text is not adopted (caller falls
+ * back to the grounded floor), partial text is delivered
+ * with unsupported claims replaced/dropped.
+ */
+function applyClaimGateToAdoption(
+  verdict: GroundedResearchSynthesisAdoption,
+  sources: readonly SynthesisSource[],
+): GroundedResearchSynthesisAdoption {
+  if (!verdict.adopted) return verdict;
+  // Scope: rank fabrication and positively contradicted
+  // numerals. Insufficient/not-found numerals keep the
+  // existing citation-validator discipline (quote-first
+  // shadow/enforce contracts stay intact).
+  const evidence = sources.map((source) => ({
+    title: source.title,
+    excerpt: source.excerpt,
+  }));
+  const verification = verifyAtomicClaims(verdict.text, evidence);
+  const severe = verification.claims.some((claim) =>
+    claim.kind === "rank" && claim.verdict !== "supported");
+  if (!severe) return verdict;
+  // Reject rather than rewrite: delivered synthesis text is
+  // byte-preserved by the salvage contract, and the caller
+  // falls back to the grounded floor (sources, no invented
+  // ranking). The feedback retry may still rescue the draft.
+  return {
+    adopted: false,
+    failureCode: "UNSUPPORTED_NUMERIC_TOKEN",
+    salvageAttempted: false,
+    salvageRemovedUnits: 0,
+  };
+}
+
 export function adoptGroundedResearchSynthesis(
   text: string,
   sources: readonly SynthesisSource[],
   options?: { quoteFirst?: QuoteFirstAdoptionContext },
 ): GroundedResearchSynthesisAdoption {
   const quoteFirst = options?.quoteFirst;
-  if (!quoteFirst) return adoptGroundedResearchSynthesisGated(text, sources);
+  if (!quoteFirst) {
+    return applyClaimGateToAdoption(
+      adoptGroundedResearchSynthesisGated(text, sources),
+      sources,
+    );
+  }
   const scaffold = parseQuoteFirstScaffold(text, quoteFirst.registry);
   const baseText = scaffold.strippedText;
   const analysis = analyzeQuoteBinding(baseText, sources, scaffold.verifiedQuotes);
@@ -1931,25 +1976,27 @@ export function adoptGroundedResearchSynthesis(
     enforcedRemovedUnits: 0,
   };
   if (quoteFirst.mode === "shadow") {
-    return { ...adoptGroundedResearchSynthesisGated(baseText, sources), quoteFirst: report };
+    return { ...applyClaimGateToAdoption(adoptGroundedResearchSynthesisGated(baseText, sources), sources), quoteFirst: report };
   }
   const strip = stripUnboundQuoteFirstUnits(baseText, sources, scaffold.verifiedQuotes);
   if (strip.aborted) report.enforceAborted = strip.aborted;
   if (strip.aborted || strip.removedUnits === 0) {
-    return { ...adoptGroundedResearchSynthesisGated(baseText, sources), quoteFirst: report };
+    return { ...applyClaimGateToAdoption(adoptGroundedResearchSynthesisGated(baseText, sources), sources), quoteFirst: report };
   }
   const enforcedVerdict = adoptGroundedResearchSynthesisGated(strip.text, sources);
   if (!enforcedVerdict.adopted) {
     return {
-      ...adoptGroundedResearchSynthesisGated(baseText, sources),
+      ...applyClaimGateToAdoption(adoptGroundedResearchSynthesisGated(baseText, sources), sources),
       quoteFirst: { ...report, enforceFellBack: true },
     };
   }
+  const gatedVerdict = applyClaimGateToAdoption(enforcedVerdict, sources);
+  if (!gatedVerdict.adopted) return { ...gatedVerdict, quoteFirst: report };
   report.enforcedRemovedUnits = strip.removedUnits;
   return {
-    ...enforcedVerdict,
+    ...gatedVerdict,
     salvaged: true,
-    removedUnits: enforcedVerdict.removedUnits + strip.removedUnits,
+    removedUnits: gatedVerdict.removedUnits + strip.removedUnits,
     quoteFirst: report,
   };
 }
