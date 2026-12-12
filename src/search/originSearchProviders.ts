@@ -283,12 +283,72 @@ function stripHtml(value: unknown): string {
  * route's 2,000 characters, so a directly fetched page and an
  * extracted page enter the candidate pool in the same shape.
  */
+
+/**
+ * Window a long extracted page down to the excerpt cap without
+ * losing the values the page was fetched for (agent 4Q Skytree,
+ * 2026-12-13): a head-only slice of a Wikipedia page is its table
+ * of contents and language list — 2,000 characters with no 634m in
+ * them — so the claim gate correctly dropped the composed value
+ * and the answer hollowed out. Selection keeps the opening
+ * sentences (the lead, where definitions live) and then the
+ * numeral-bearing sentences in original order until the cap;
+ * chrome runs (目次 / コンテンツにスキップ / section-number lists)
+ * never score. Short texts pass through unchanged.
+ */
+const EXTRACT_CHROME_PATTERN = /コンテンツにスキップ|目次|言語を選択|サイトマップ/;
+const EXTRACT_VALUE_PATTERN = /\d[\d,]*(?:\.\d+)?\s*(?:m|km|cm|mm|円|%|％|人|件|社|施設|店舗|年|月|日|倍|位)/;
+
+export function windowOriginExtractText(text: string, cap = 2000): string {
+  const normalized = (text ?? "").replace(/\s+/g, " ").trim();
+  if (normalized.length <= cap) return normalized;
+  const sentences = normalized
+    .split(/(?<=[。！？])/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+  const kept = new Set<number>();
+  let used = 0;
+  // Lead: opening sentences up to a third of the cap, chrome aside.
+  for (let index = 0; index < sentences.length && used < cap / 3; index += 1) {
+    const sentence = sentences[index] as string;
+    if (EXTRACT_CHROME_PATTERN.test(sentence)) continue;
+    if (sentence.length > cap / 2) continue;
+    kept.add(index);
+    used += sentence.length;
+  }
+  // Value-bearing sentences in original order until the cap.
+  for (let index = 0; index < sentences.length && used < cap; index += 1) {
+    if (kept.has(index)) continue;
+    const sentence = sentences[index] as string;
+    if (EXTRACT_CHROME_PATTERN.test(sentence)) continue;
+    if (!EXTRACT_VALUE_PATTERN.test(sentence)) continue;
+    if (used + sentence.length > cap) continue;
+    kept.add(index);
+    used += sentence.length;
+  }
+  // Fill any remaining room in original order (a page with no
+  // value sentences windows exactly like the old head slice).
+  for (let index = 0; index < sentences.length && used < cap; index += 1) {
+    if (kept.has(index)) continue;
+    const sentence = sentences[index] as string;
+    if (EXTRACT_CHROME_PATTERN.test(sentence)) continue;
+    if (used + sentence.length > cap) continue;
+    kept.add(index);
+    used += sentence.length;
+  }
+  if (kept.size === 0) return normalized.slice(0, cap);
+  return sentences
+    .filter((_, index) => kept.has(index))
+    .join("")
+    .slice(0, cap);
+}
+
 export function extractOriginPageText(html: string): string {
   const withoutBoilerplate = (html ?? "").replace(
     /<(script|style|noscript|header|footer|nav|aside|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
     " ",
   );
-  return stripHtml(withoutBoilerplate).slice(0, 2000);
+  return windowOriginExtractText(stripHtml(withoutBoilerplate));
 }
 
 /**
@@ -1714,7 +1774,7 @@ export async function extractTavilyPages(
   const pages = new Map<string, string>();
   for (const result of payload.results ?? []) {
     if (typeof result.url === "string" && typeof result.raw_content === "string" && result.raw_content.trim()) {
-      pages.set(result.url, result.raw_content.replace(/\s+/g, " ").trim().slice(0, 2000));
+      pages.set(result.url, windowOriginExtractText(result.raw_content));
     }
   }
   const failedUrls = (payload.failed_results ?? [])
