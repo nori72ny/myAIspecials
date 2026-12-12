@@ -61,6 +61,21 @@
  * にして出し、画面はリンクにせず出典名だけを表示する（中継を
  * 記事リンクと偽らない）。GDELT 由来の URL は記事そのもの
  * なので対象外。
+ *
+ * 2026-12-12 の解決方式の置き換え（統括裁定・案A）：
+ * Q7-03 の解決方式（リダイレクトを辿って最終 URL を見る）は、
+ * 中間ページの遷移がブラウザのスクリプト実行前提のため
+ * サーバー側では決して記事へ届かず、本番では全件 url: null
+ * が常態化していた（2026-12-12 実測：見出し7件すべて null）。
+ * そこで解決方式を、中継ページが持つ署名情報（data-n-a-sg／
+ * data-n-a-ts）を使って実記事 URL を引く復号方式へ置き換えた
+ * （同日実測：本番表示中の7件すべてで復号成功、出典と一致、
+ * 1件1.5〜2.4秒、費用 $0）。Q7-03 の原則は不変：実記事 URL
+ * が取れた見出しだけをリンクにし、失敗は url: null のまま。
+ * 復号先は Google の非公開経路のため、仕様変更で壊れる
+ * 可能性があるが、その場合の劣化先は現状（null）で後退は
+ * ない。送るのは固定クエリ由来の記事IDと署名のみで、
+ * 利用者の情報は含まない。
  */
 import {
   defaultOriginSearchFetch,
@@ -226,28 +241,121 @@ export function isOrinAiNewsRedirectorUrl(url: string): boolean {
   }
 }
 
+/** 中継 URL の解決に使う UA（中間ページが署名情報を返す形に合わせる）。 */
+const ORIN_AI_NEWS_RESOLVE_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+/** 復号の問い合わせ先（Google ニュースの非公開経路。壊れたら null へ劣化する）。 */
+const ORIN_AI_NEWS_DECODE_ENDPOINT = "https://news.google.com/_/DotsSplashUi/data/batchexecute";
+
 /**
- * 中継 URL を記事 URL へ解決する（Q7-03）。リダイレクトを辿り、
- * 最終到達先が中継以外の https ならそれを記事 URL とする。
- * 中間ページ（中継のまま）に着いた場合・失敗した場合は null
- * （＝リンクにしない）。本文は読まない：必要なのは最終 URL
- * だけで、応答の `url` がそれを持っている。
+ * 中継 URL から記事IDを取り出す（`/rss/articles/<id>` 形）。
+ * ID は base64url 形のみ受け付け、それ以外は解決対象にしない。
+ */
+function extractRedirectorArticleId(url: string): string | null {
+  let pathname: string;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const segments = pathname.split("/").filter((segment) => segment.length > 0);
+  const articlesIndex = segments.indexOf("articles");
+  const articleId = articlesIndex >= 0 ? segments[articlesIndex + 1] : undefined;
+  if (!articleId || !/^[A-Za-z0-9_-]+$/.test(articleId)) return null;
+  return articleId;
+}
+
+/**
+ * 復号応答から実記事 URL を取り出す。応答は `)]}'` 前置きの
+ * JSON で、`["wrb.fr","Fbv4je","[\"garturlres\",\"<URL>\",1]",...]`
+ * の形を持つ。構造で読めない場合は https URL の走査へ倒す。
+ * どちらでも、呼び出し側が https かつ中継以外であることを
+ * 確認してから採用する。
+ */
+function extractDecodedArticleUrl(responseText: string): string | null {
+  const jsonText = responseText.replace(/^\)\]\}'\s*/, "");
+  try {
+    const parsed: unknown = JSON.parse(jsonText);
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (!Array.isArray(entry) || entry[0] !== "wrb.fr" || entry[1] !== "Fbv4je") continue;
+        if (typeof entry[2] !== "string") continue;
+        const inner: unknown = JSON.parse(entry[2]);
+        if (Array.isArray(inner) && inner[0] === "garturlres" && typeof inner[1] === "string") {
+          return inner[1];
+        }
+      }
+    }
+  } catch {
+    // 構造で読めなければ下の走査へ倒す。
+  }
+  for (const match of responseText.matchAll(/https:\/\/[^\s"\\]+/g)) {
+    const candidate = match[0];
+    if (isSafeHttpsUrl(candidate) && !isOrinAiNewsRedirectorUrl(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * 中継 URL を記事 URL へ解決する（Q7-03、方式は 2026-12-12 に
+ * 復号方式へ置き換え）。中継ページを取得し、署名情報
+ * （data-n-a-sg／data-n-a-ts）を使って実記事 URL を引く。
+ * 取得の時点で最終 URL が中継以外の https ならそれをそのまま
+ * 記事 URL とする（将来 Google 側が直接遷移へ変えた場合の
+ * 受け皿）。署名が取れない・復号できない・失敗した場合は
+ * null（＝リンクにしない）。2回の取得は1つの期限
+ * （timeoutMs）の中で行う。
  */
 export async function resolveOrinAiNewsArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
   timeoutMs: number,
 ): Promise<string | null> {
+  const articleId = extractRedirectorArticleId(url);
+  if (!articleId) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36" },
+    const page = await fetchImpl(url, {
+      headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
       signal: controller.signal,
     });
-    const finalUrl = typeof response.url === "string" ? response.url : "";
+    const finalUrl = typeof page.url === "string" ? page.url : "";
     if (finalUrl && isSafeHttpsUrl(finalUrl) && !isOrinAiNewsRedirectorUrl(finalUrl)) {
       return finalUrl;
+    }
+    if (!page.ok) return null;
+    const html = await page.text();
+    const signature = /data-n-a-sg="([^"]+)"/.exec(html)?.[1];
+    const timestampRaw = /data-n-a-ts="([^"]+)"/.exec(html)?.[1];
+    const timestamp = timestampRaw ? Number(timestampRaw) : Number.NaN;
+    if (!signature || !Number.isFinite(timestamp)) return null;
+    const payload = [
+      "garturlreq",
+      [
+        ["X", "X", ["X", "X"], null, null, 1, 1, "US:en", null, 1, null, null, null, null, null, 0, 1],
+        "X", "X", 1, [1, 1, 1], 1, 1, null, 0, 0, null, 0,
+      ],
+      articleId,
+      timestamp,
+      signature,
+    ];
+    const body = new URLSearchParams({
+      "f.req": JSON.stringify([[["Fbv4je", JSON.stringify(payload), null, "generic"]]]),
+    }).toString();
+    const response = await fetchImpl(ORIN_AI_NEWS_DECODE_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT,
+        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+      },
+      body,
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const decoded = extractDecodedArticleUrl(await response.text());
+    if (decoded && isSafeHttpsUrl(decoded) && !isOrinAiNewsRedirectorUrl(decoded)) {
+      return decoded;
     }
     return null;
   } catch {
