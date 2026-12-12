@@ -125,7 +125,7 @@ export default function GestureControl() {
 
   return (
     <div>
-      <button type="button" onClick={() => void toggle()} aria-pressed={on}>
+      <button type="button" onClick={() => void toggle()} aria-pressed={on} style={{ minHeight: 44, padding: '0 12px' }}>
         {on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
       </button>
       <video
