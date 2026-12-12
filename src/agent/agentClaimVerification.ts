@@ -588,6 +588,15 @@ function verifyRankClaim(
   const rank = claim.rank as number;
   const subject = claim.subject;
   const rankEvidence = evidence.filter((ev) => ev.ranks.includes(rank));
+  // Rank 1 is also stated as a superlative （日本最大の湖）; a
+  // list item "1. 琵琶湖" over superlative evidence is supported,
+  // not dropped (external audit 2026-12-12: list started at 2).
+  if (rank === 1 && subject && evidence.some((ev) =>
+    ev.superlative
+    && (ev.primarySubject === subject || ev.sourceTitle.includes(subject)
+      || ev.text.includes(`${subject}は`) || ev.text.includes(`${subject}が`)))) {
+    return { verdict: 'supported', reason: '最上級の証拠が1位を裏付ける' };
+  }
   if (subject && rankEvidence.some((ev) =>
     ev.primarySubject === subject
     || ev.sourceTitle.includes(subject)
