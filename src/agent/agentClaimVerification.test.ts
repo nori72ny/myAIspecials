@@ -385,3 +385,14 @@ describe('entity escalation generic exclusion and conclusion rescue (2026-12-12)
     expect(gate.body).toContain('634m');
   });
 });
+
+describe('rank evidence naming subject in sentence (2026-12-12)', () => {
+  it('supports 霞ヶ浦 2nd from another article sentence', () => {
+    const body = '霞ヶ浦は日本第2位の面積を持つ湖です。サロマ湖は日本第3位です。\n\n出典\n- サロマ湖 (https://ja.wikipedia.org/wiki/サロマ湖)';
+    const result = verifyAtomicClaims(body, [
+      { title: 'サロマ湖', excerpt: '霞ヶ浦は湖沼全体で日本第2位の面積を持つ。サロマ湖は琵琶湖、霞ヶ浦に次いで日本第3位である。' },
+    ]);
+    const ranks = result.claims.filter((claim) => claim.kind === 'rank');
+    expect(ranks.every((claim) => claim.verdict === 'supported')).toBe(true);
+  });
+});

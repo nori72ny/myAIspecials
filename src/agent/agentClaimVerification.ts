@@ -575,7 +575,14 @@ function verifyRankClaim(
   const rank = claim.rank as number;
   const subject = claim.subject;
   const rankEvidence = evidence.filter((ev) => ev.ranks.includes(rank));
-  if (subject && rankEvidence.some((ev) => ev.primarySubject === subject || ev.sourceTitle.includes(subject))) {
+  if (subject && rankEvidence.some((ev) =>
+    ev.primarySubject === subject
+    || ev.sourceTitle.includes(subject)
+    // The rank sentence itself names the subject as its topic
+    // （霞ヶ浦は日本第2位 inside another article, 2026-12-12).
+    // Enumeration before 次いで （琵琶湖、霞ヶ浦に次いで3番目）
+    // names the predecessors, not the holder.
+    || (ev.text.includes(`${subject}は`) || ev.text.includes(`${subject}が`)))) {
     return { verdict: 'supported', reason: '順位と対象の組み合わせが出典にある', matchedEvidence: rankEvidence[0]?.text };
   }
   // Category scoping, mirroring the superlative check: rank
