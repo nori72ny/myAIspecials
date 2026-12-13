@@ -682,6 +682,20 @@ describe('excerpt chrome cleaning and the extractive fallback (external comparis
     expect(fallback?.body).not.toContain('サイトマップ');
   });
 
+  it('prefers the basis-date exact-figure sentence over a merged headline (population re-audit)', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [{
+        title: '日本の人口1億2304万人、5年間で309万人減 2025年国勢調査速報値 - 日本経済新聞',
+        url: 'https://www.nikkei.com/article/example',
+        excerpt: '日本の人口1億2304万人、5年間で309万人減 2025年国勢調査速報値 総務省は29日、2025年国勢調査の人口速報値を公表した。25年10月1日時点の外国人を含む日本の総人口は1億2304万9524人で、20年の前回調査から309万6575人減った。',
+      }],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('25年10月1日時点');
+    expect(fallback?.body).toContain('1億2304万9524人');
+  });
+
   it('returns undefined when no source sentence carries a numeral', () => {
     const artifact = JSON.stringify({
       provider: 'wikipedia',
