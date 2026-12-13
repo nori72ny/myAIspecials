@@ -23,6 +23,7 @@ import {
   buildEntityEscalationQuery,
   buildEscalationQuery,
   buildGoalReformulationQuery,
+  stripGoalInstructionWording,
   conclusionClaimsNeedingEscalation,
   evidenceSufficiency,
   verifyAtomicClaims,
@@ -575,6 +576,14 @@ export function extractAgentResearchFallbackResult(
   const bigrams = goalContentBigrams(trimmedGoal);
   if (bigrams.size === 0) return undefined;
   const goalAsksDate = FALLBACK_DATE_QUESTION_PATTERN.test(trimmedGoal);
+  // Relevance floor (production re-measure 2026-12-13): over
+  // irrelevant sources the fallback lifted a world-population
+  // sentence for a Japan-population goal. The goal's subject
+  // token (first content word) must appear in the sentence or
+  // its source title; otherwise no fallback is better than a
+  // confident wrong answer.
+  const subjectToken = (trimmedGoal.match(/[\u4e00-\u9fff\u30a0-\u30ff]{2,}/u)?.[0] ?? '')
+    .replace(/(?:の|は|が|を|に|へ|と|も)+$/u, '');
   let best: { sentence: string; sourceIndex: number; score: number } | undefined;
   sources.forEach((source, sourceIndex) => {
     const cleaned = cleanAgentResearchExcerpt(source.excerpt);
@@ -582,9 +591,10 @@ export function extractAgentResearchFallbackResult(
     for (const sentence of sentences) {
       if (sentence.length < 10 || sentence.length > 220) continue;
       if (!fallbackSentenceEligible(sentence, goalAsksDate)) continue;
+      if (subjectToken && !sentence.includes(subjectToken) && !source.title.includes(subjectToken)) continue;
       let score = 0;
       for (const bigram of bigrams) if (sentence.includes(bigram)) score += 1;
-      if (score < 1) continue;
+      if (score < 2) continue;
       // External re-audit 2026-12-13 (population): the fallback
       // lifted a headline+lead merged sentence carrying a
       // truncated figure and no basis date, while the next
@@ -1218,7 +1228,7 @@ const registry: Record<ToolName, ToolDefinition> = {
     sideEffects: 'none',
     requiresApproval: true,
     execute: async (params) => {
-      const query = textParam(params, 'query').trim();
+      const query = stripGoalInstructionWording(textParam(params, 'query').trim());
       if (!query) return { ok: false, tool: 'web_search_grounding', message: 'A research query is required.' };
       const result = await executeAgentResearch(query);
       if (!result.ok || result.sources.length < 1) {

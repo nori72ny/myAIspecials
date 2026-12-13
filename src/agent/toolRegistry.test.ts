@@ -696,6 +696,18 @@ describe('excerpt chrome cleaning and the extractive fallback (external comparis
     expect(fallback?.body).toContain('1億2304万9524人');
   });
 
+  it('returns undefined over irrelevant sources instead of lifting a wrong-subject sentence', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [{
+        title: '世界人口',
+        url: 'https://ja.wikipedia.org/wiki/example',
+        excerpt: '人口が1億人を超えている国は全部で16か国ある(2025年年央推計値)。国際連合の推計では2022年に80億人に達した。',
+      }],
+    });
+    expect(extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact)).toBeUndefined();
+  });
+
   it('returns undefined when no source sentence carries a numeral', () => {
     const artifact = JSON.stringify({
       provider: 'wikipedia',
