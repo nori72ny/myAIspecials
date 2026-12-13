@@ -696,6 +696,27 @@ describe('excerpt chrome cleaning and the extractive fallback (external comparis
     expect(fallback?.body).toContain('1億2304万9524人');
   });
 
+  it('does not lift a stale-year sentence for a current-value goal', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        {
+          title: '人口',
+          url: 'https://ja.wikipedia.org/wiki/example',
+          excerpt: 'なお、日本の総務省の2007年の年次推計では、総人口127,771千人に対し、老年人口27,464千人で21.5%であった。',
+        },
+        {
+          title: '日本の人口 5年間で約310万人減（FNNプライムオンライン）',
+          url: 'https://example.com/fnn',
+          excerpt: '去年行われた国勢調査の速報によりますと、10月1日時点での日本の人口は1億2304万9524人でした。',
+        },
+      ],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('1億2304万9524人');
+    expect(fallback?.body).not.toContain('2007年');
+  });
+
   it('returns undefined over irrelevant sources instead of lifting a wrong-subject sentence', () => {
     const artifact = JSON.stringify({
       provider: 'tavily',
