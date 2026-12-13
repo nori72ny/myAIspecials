@@ -716,6 +716,26 @@ describe('excerpt chrome cleaning and the extractive fallback (external comparis
     expect(fallback?.body).toContain('1億2304万9524人');
   });
 
+  it('does not lift a non-Japanese sentence for a Japanese goal', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        {
+          title: '日本人口 - 維基百科',
+          url: 'https://zh.wikipedia.org/wiki/example',
+          excerpt: '日本是世界人口第十一大國,在已開發國家中排名第二,僅次於美國。',
+        },
+        {
+          title: '日本の人口 5年間で約310万人減（FNNプライムオンライン）',
+          url: 'https://example.com/fnn',
+          excerpt: '去年行われた国勢調査の速報によりますと、10月1日時点での日本の人口は1億2304万9524人でした。',
+        },
+      ],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('1億2304万9524人');
+  });
+
   it('does not lift a stale-year sentence for a current-value goal', () => {
     const artifact = JSON.stringify({
       provider: 'tavily',
