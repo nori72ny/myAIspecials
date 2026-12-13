@@ -439,9 +439,17 @@ export async function composeAgentResearchRunResult(
     // Stage 3 prefers the evidence-named entity （霞ヶ浦 面積）:
     // ranking evidence names the missing entity, and ordinal
     // queries return garbage from the search layer.
-    const query = needing.length > 0
-      ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
-      : sufficiencyGaps.includes('domain-trust')
+    // Domain-trust gap outranks claim-targeted queries: without
+    // a primary source the claim query keeps returning the same
+    // secondary coverage (production re-measure 2026-12-13:
+    // 「日本 総人口 確定値」never reached the statistics bureau).
+    const query = sufficiencyGaps.includes('domain-trust')
+      ? (stage === 3
+        ? `${stripGoalInstructionWording(trimmedGoal)} 人口等基本集計 e-stat.go.jp`
+        : `${stripGoalInstructionWording(trimmedGoal)} 総務省統計局 確定値`)
+      : needing.length > 0
+        ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
+        : sufficiencyGaps.includes('domain-trust')
         // Trust gap: aim at the primary source by name
         // (production re-measure 2026-12-13: reformulation
         // queries 「日本の人口 人口」never reached the
