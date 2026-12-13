@@ -1015,12 +1015,12 @@ a[href]:focus-visible {
   background: var(--accent-primary) !important;
   color: var(--text-on-accent) !important;
 }
-:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button) {
+:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-gesture__button) {
   background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
 }
-:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button) * {
+:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-gesture__button) * {
   stroke: var(--text-secondary) !important;
   color: var(--text-secondary) !important;
 }

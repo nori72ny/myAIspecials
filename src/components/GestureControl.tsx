@@ -6,6 +6,7 @@
  * any element whose label reads as an approval/confirm action.
  */
 import { useEffect, useRef, useState } from 'react';
+import { Hand } from 'lucide-react';
 import {
   GestureDebouncer,
   GesturePointerMapper,
@@ -129,43 +130,36 @@ export default function GestureControl() {
   };
 
   return (
-    <div style={{ position: 'fixed', right: 12, top: 130, zIndex: 40, textAlign: 'center', pointerEvents: 'none' }}>
-      <button type="button" disabled={starting} onClick={() => void toggle()} aria-pressed={on} className="pointer-events-auto min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
-        {starting ? '起動中…' : on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
+    <div className="origin-gesture">
+      <button
+        type="button"
+        disabled={starting}
+        onClick={() => void toggle()}
+        aria-pressed={on}
+        aria-label={on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
+        title="カメラ映像は端末内だけで処理します"
+        className="origin-gesture__button"
+      >
+        <Hand aria-hidden="true" size={17} strokeWidth={2} />
+        {starting ? '起動中…' : 'ジェスチャー'}
+        <span aria-hidden="true" className="origin-gesture__dot" />
       </button>
-      {!on && !status && <div className="mt-1 text-xs text-gray-500">カメラ映像は端末内だけで処理します</div>}
-      <video
-        ref={videoRef}
-        playsInline
-        muted
-        style={{
-          display: on ? 'block' : 'none',
-          width: 160,
-          transform: 'scaleX(-1)',
-          borderRadius: 12,
-        }}
-      />
-      <canvas
-        ref={canvasRef}
-        width={160}
-        height={120}
-        style={{ display: on ? 'block' : 'none' }}
-      />
-      {on && pose ? <p>検出中：{pose}</p> : null}
-      {status ? <p role="status" className="mt-1 max-w-56 rounded-xl bg-white px-3 py-2 text-sm shadow">{status}</p> : null}
+      {!on && !status && <div className="origin-gesture__caption">カメラ映像は端末内だけで処理します</div>}
+      <div className="origin-gesture__pip" style={{ display: on ? 'block' : 'none' }}>
+        <div className="origin-gesture__preview">
+          <video ref={videoRef} playsInline muted />
+          <canvas ref={canvasRef} width={160} height={120} />
+        </div>
+        {pose ? <p className="origin-gesture__pose">検出中：{pose}</p> : null}
+      </div>
+      {status ? <p role="status" className="origin-gesture__status">{status}</p> : null}
       {on && pointer ? (
         <div
           aria-hidden
+          className="origin-gesture__pointer"
           style={{
-            position: 'fixed',
             left: pointer.x * window.innerWidth - 10,
             top: pointer.y * window.innerHeight - 10,
-            width: 20,
-            height: 20,
-            borderRadius: '50%',
-            border: '2px solid #38bdf8',
-            pointerEvents: 'none',
-            zIndex: 9999,
           }}
         />
       ) : null}
