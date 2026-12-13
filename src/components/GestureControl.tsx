@@ -137,8 +137,8 @@ export default function GestureControl() {
   };
 
   return (
-    <div style={{ position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 170, zIndex: 40, textAlign: 'center' }}>
-      <button type="button" disabled={starting} onClick={() => void toggle()} aria-pressed={on} className="min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
+    <div style={{ position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: 170, zIndex: 40, textAlign: 'center', pointerEvents: 'none' }}>
+      <button type="button" disabled={starting} onClick={() => void toggle()} aria-pressed={on} className="pointer-events-auto min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
         {starting ? '起動中…' : on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
       </button>
       {!on && !status && <div className="mt-1 text-xs text-gray-500">カメラ映像は端末内だけで処理します</div>}
