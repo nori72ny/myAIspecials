@@ -603,7 +603,7 @@ export default function OrinPanel({
       <div className="origin-orin-panel__scroll">
         <div className="flex flex-col items-center px-2 text-center">
           <span data-testid="origin-orin-profile-art" className="inline-flex">
-            <OriginCatState state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
+            <OriginCatState state="idle" size={ORIN_PANEL_ART_SIZE_PX} breathing />
           </span>
           <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">Orin</h2>
           <p data-testid="origin-orin-profile-intro" className="m-0 mt-2 max-w-xs text-sm leading-[1.6]">
