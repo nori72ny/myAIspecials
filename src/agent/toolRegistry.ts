@@ -443,10 +443,18 @@ export async function composeAgentResearchRunResult(
     // a primary source the claim query keeps returning the same
     // secondary coverage (production re-measure 2026-12-13:
     // 「日本 総人口 確定値」never reached the statistics bureau).
+    // External advice (ChatGPT, 2026-12-13): decompose into
+    // survey name + aggregation + agency, and aim site: at the
+    // statistics bureau. Generic 「日本の人口」queries rank
+    // preliminary-coverage news first by design.
     const query = sufficiencyGaps.includes('domain-trust')
-      ? (stage === 3
-        ? `${stripGoalInstructionWording(trimmedGoal)} 人口等基本集計 e-stat.go.jp`
-        : `${stripGoalInstructionWording(trimmedGoal)} 総務省統計局 確定値`)
+      ? (trimmedGoal.includes('人口')
+        ? (stage === 3
+          ? 'site:e-stat.go.jp 令和7年国勢調査 人口等基本集計 総人口 全国'
+          : 'site:stat.go.jp 令和7年国勢調査 人口等基本集計 総人口')
+        : (stage === 3
+          ? `${stripGoalInstructionWording(trimmedGoal)} 人口等基本集計 e-stat.go.jp`
+          : `${stripGoalInstructionWording(trimmedGoal)} 総務省統計局 確定値`))
       : needing.length > 0
         ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
         : sufficiencyGaps.includes('domain-trust')
