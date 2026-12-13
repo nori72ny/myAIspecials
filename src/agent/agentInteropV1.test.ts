@@ -37,9 +37,12 @@ function appFor(options?: {
    * drive the advancer's result composition deterministically. */
   modelCall?: AgentModelExecutor;
 }) {
-  const runStore = new InMemoryAgentRunStore();
-  const auditEvents: InteropAuditEvent[] = [];
   let current = T0;
+  // The store must share the handler's injected clock: with the wall
+  // clock, runs created at T0 read as expired once real time passes
+  // T0 + TTL (broke CI on 2026-12-13).
+  const runStore = new InMemoryAgentRunStore(() => current);
+  const auditEvents: InteropAuditEvent[] = [];
   const app = express();
   app.use(express.json());
   app.use(createAgentInteropV1Router(options?.env ?? env, {
