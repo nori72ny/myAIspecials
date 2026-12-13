@@ -249,7 +249,7 @@ function parseResearchSourcesArtifact(raw: string): ResearchSourceShape[] | unde
     const title = typeof (entry as { title?: unknown }).title === 'string' ? (entry as { title: string }).title.trim() : '';
     const url = typeof (entry as { url?: unknown }).url === 'string' ? (entry as { url: string }).url.trim() : '';
     const excerpt = typeof (entry as { excerpt?: unknown }).excerpt === 'string' ? (entry as { excerpt: string }).excerpt.trim() : '';
-    if (title && url) sources.push({ title: title.slice(0, 200), url: url.slice(0, 500), excerpt: windowOriginExtractText(excerpt, 800) });
+    if (title && url) sources.push({ title: title.slice(0, 200), url: url.slice(0, 500), excerpt: windowOriginExtractText(excerpt, 2000) });
     if (sources.length >= 8) break;
   }
   return sources;
@@ -480,7 +480,7 @@ export async function composeAgentResearchRunResult(
       .map((source) => ({
         title: source.title.slice(0, 200),
         url: source.url.slice(0, 500),
-        excerpt: windowOriginExtractText(cleanAgentResearchExcerpt(source.excerpt ?? ''), 1200),
+        excerpt: windowOriginExtractText(cleanAgentResearchExcerpt(source.excerpt ?? ''), 2000),
       }));
     if (added.length === 0) continue;
     sources = [...sources, ...added].slice(0, 12);
