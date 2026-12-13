@@ -622,6 +622,15 @@ export function extractAgentResearchFallbackResult(
       // questions need; a long merged headline is not.
       if (sentence.includes('時点')) score += 4;
       else if (sentence.length > 60) score -= 3;
+      // Freshness (production re-measure 2026-12-13): over a
+      // Wikipedia excerpt the fallback lifted a 2007 estimate
+      // for a current-population goal. A sentence whose newest
+      // year is old, for a goal that names no year, is not the
+      // answer even when its wording overlaps best.
+      const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
+      const goalNamesYear = /20\d{2}年/.test(trimmedGoal);
+      if (!goalNamesYear && sentenceYears.length > 0
+        && Math.max(...sentenceYears) < new Date().getFullYear() - 2) score -= 6;
       if (!best || score > best.score) best = { sentence, sourceIndex, score };
     }
   });
