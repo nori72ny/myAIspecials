@@ -158,7 +158,7 @@ describe('escalation triggers and queries (P1)', () => {
     const needing = conclusionClaimsNeedingEscalation(verifyAtomicClaims(body, populationSources));
     expect(needing).toHaveLength(1);
     expect(buildEscalationQuery(needing[0] as (typeof needing)[number], '日本の人口はどのくらいですか', 2))
-      .toBe('日本 人口 最新');
+      .toBe('日本 人口 確定値');
     expect(stripGoalInstructionWording('日本の人口を調べて、出典付きで答えてください')).toBe('日本の人口');
     expect(buildEscalationQuery(needing[0] as (typeof needing)[number], '日本の人口はどのくらいですか', 3))
       .toBe('日本 人口 統計');
@@ -263,7 +263,7 @@ describe('Gemini P1-P4 alignment (2026-12-11)', () => {
     expect(buildEscalationQuery(claim, '日本の人口は今どのくらいですか', 2, new Date('2026-12-11T00:00:00+09:00')))
       .toBe('日本 人口 2026年 推計');
     expect(buildEscalationQuery(claim, '日本の人口はどのくらいですか', 2, new Date('2026-12-11T00:00:00+09:00')))
-      .toBe('日本 人口 最新');
+      .toBe('日本 人口 確定値');
   });
 
   it('flags core-word, count, and domain-trust gaps over the evidence set (P2)', async () => {

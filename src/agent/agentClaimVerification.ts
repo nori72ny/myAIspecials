@@ -828,7 +828,7 @@ export function buildEscalationQuery(
     // census preliminary.
     return ASKS_CURRENT_RE.test(goal)
       ? `${base} ${now.getFullYear()}年 推計`
-      : `${base} 最新`;
+      : claim.dimension === 'people' ? `${base} 確定値` : `${base} 最新`;
   }
   return timeSensitive ? `${base} 統計` : `${base} 公式`;
 }
@@ -955,6 +955,23 @@ export function evidenceSufficiency(
       }
     });
     if (!hasOfficial) gaps.push('domain-trust');
+    // Preliminary-only evidence (external re-audit 2026-12-13):
+    // the census preliminary figure was exact, but the final
+    // figure had been published months earlier and the answer
+    // never looked for it. 速報 in the evidence without a
+    // statistics-bureau source is a trust gap that escalates.
+    const hasStatisticsBureau = sources.some((source) => {
+      if (!source.url) return false;
+      try {
+        const host = new URL(source.url).hostname;
+        return host === 'stat.go.jp' || host.endsWith('.stat.go.jp') || host === 'e-stat.go.jp';
+      } catch {
+        return false;
+      }
+    });
+    if (!hasStatisticsBureau && /速報/.test(evidenceText) && !gaps.includes('domain-trust')) {
+      gaps.push('domain-trust');
+    }
   }
   return gaps;
 }
