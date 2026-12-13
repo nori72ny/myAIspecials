@@ -2188,7 +2188,7 @@ button.origin-orin-panel__feature-row {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: var(--space-2);
   pointer-events: none;
 }
 .origin-gesture__button {
@@ -2202,10 +2202,10 @@ button.origin-orin-panel__feature-row {
   border: 1px solid var(--border-default);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--font-size-ui);
   font-weight: 600;
   box-shadow: var(--shadow-2);
-  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, transform var(--duration-fast) ease;
 }
 .origin-gesture__button:hover:not(:disabled) {
   background: var(--bg-surface-muted);
@@ -2239,7 +2239,7 @@ button.origin-orin-panel__feature-row {
 .origin-gesture__caption {
   max-width: 168px;
   text-align: right;
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   line-height: 1.45;
   color: var(--text-secondary);
 }
@@ -2274,7 +2274,7 @@ button.origin-orin-panel__feature-row {
 .origin-gesture__pose {
   margin-top: 6px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--font-size-note);
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -2286,7 +2286,7 @@ button.origin-orin-panel__feature-row {
   border: 1px solid var(--border-default);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--font-size-ui);
   line-height: 1.5;
   box-shadow: var(--shadow-2);
 }
