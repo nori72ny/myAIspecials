@@ -661,6 +661,12 @@ export function extractAgentResearchFallbackResult(
       // an answer in the goal's language.
       const kanaCount = (sentence.match(/[ぁ-んァ-ヶ]/g) ?? []).length;
       if (kanaCount < sentence.length * 0.05) score -= 8;
+      // Subject-value statement (production re-measure
+      // 2026-12-13): skytree fallback lifted a height-regulation
+      // sentence (295メートル) over the 634m statement. Prefer
+      // sentences that state the subject's value directly.
+      if (subjectToken && sentence.includes(subjectToken) && /は[^。]*\d/.test(sentence)) score += 4;
+      if (/規制|制限/.test(sentence)) score -= 4;
       if (sentence.includes('総人口')) score += 4;
       if (/日本人の人口|日本人人口/.test(sentence) && !trimmedGoal.includes('日本人')) score -= 6;
       const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
