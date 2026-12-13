@@ -668,7 +668,7 @@ export function extractAgentResearchFallbackResult(
       // Japanese goal. A sentence with almost no kana is not
       // an answer in the goal's language.
       const kanaCount = (sentence.match(/[ぁ-んァ-ヶ]/g) ?? []).length;
-      if (kanaCount < sentence.length * 0.05) score -= 8;
+      if (/[ぁ-んァ-ヶ]/.test(trimmedGoal) && kanaCount < sentence.length * 0.05) continue;
       // Subject-value statement (production re-measure,
       // 2026-12-13): skytree fallback lifted a height-regulation
       // sentence (295メートル) over the 634m statement. Prefer
