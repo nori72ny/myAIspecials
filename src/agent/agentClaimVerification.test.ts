@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyClaimGateToComposedBody,
   buildEscalationQuery,
+  stripGoalInstructionWording,
   conclusionClaimsNeedingEscalation,
   verifyAtomicClaims,
   type ClaimEvidenceSource,
@@ -158,6 +159,7 @@ describe('escalation triggers and queries (P1)', () => {
     expect(needing).toHaveLength(1);
     expect(buildEscalationQuery(needing[0] as (typeof needing)[number], '日本の人口はどのくらいですか', 2))
       .toBe('日本 人口 最新');
+    expect(stripGoalInstructionWording('日本の人口を調べて、出典付きで答えてください')).toBe('日本の人口');
     expect(buildEscalationQuery(needing[0] as (typeof needing)[number], '日本の人口はどのくらいですか', 3))
       .toBe('日本 人口 統計');
   });

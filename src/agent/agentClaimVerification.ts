@@ -794,13 +794,27 @@ const TIME_SENSITIVE_DIMENSIONS = new Set(['people', 'money', 'percent', 'count'
  * rung); stage 3 goes primary-source oriented （統計/公式）.
  * Deterministic; the caller caps stages and dedupes queries.
  */
+// Instruction wording is not search content: a goal like
+// 「日本の人口を調べて、出典付きで答えてください」sent verbatim
+// as the escalation query returned population-migration and
+// city pages instead of the census figure (production
+// re-measure 2026-12-13). Strip instruction clauses wherever
+// they sit, not only at the end.
+export function stripGoalInstructionWording(goal: string): string {
+  return goal
+    .replace(/[、,]?\s*(?:出典|引用|根拠)(?:付き|つき)?で(?:答えて|回答して|教えて)(?:ください)?/gu, '')
+    .replace(/[、,]?\s*(?:を)?(?:調べて|教えて|答えて|回答して|知りたい)(?:ください)?/gu, '')
+    .replace(/(?:について)?[。.？?]*$/u, '')
+    .trim();
+}
+
 export function buildEscalationQuery(
   claim: AtomicClaim,
   goal: string,
   stage: 2 | 3,
   now: Date = new Date(),
 ): string {
-  const subject = claim.subject ?? goal.replace(/(?:について)?(?:を)?(?:調べて|教えて)(?:ください)?[。.？?]*$/u, '').trim();
+  const subject = claim.subject ?? stripGoalInstructionWording(goal);
   const attribute = claim.predicate
     ?? (claim.dimension ? DIMENSION_ATTRIBUTE[claim.dimension] : undefined)
     ?? (claim.kind === 'rank' ? '順位' : '');
@@ -968,8 +982,7 @@ export function buildGoalReformulationQuery(goal: string, stage: 2 | 3): string 
       ? `日本で一番${superlativeWord}${category}はどこですか`
       : `日本で最も${superlativeWord}${category}はどこですか`;
   }
-  const keywords = goal
-    .replace(/(?:について)?(?:を)?(?:調べて|教えて|知りたい)(?:ください)?[。.？?]*$/u, '')
+  const keywords = stripGoalInstructionWording(goal)
     .replace(/順位|ランキング/g, '')
     .trim();
   return stage === 2 ? keywords : `${keywords} ${attribute ?? '一覧'}`.trim();
