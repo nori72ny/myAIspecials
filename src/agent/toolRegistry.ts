@@ -645,6 +645,12 @@ export function extractAgentResearchFallbackResult(
       // 2026-12-13): 「日本人の人口1億2000万人割れ」is not the
       // total population the goal asks for. Prefer sentences
       // stating 総人口; penalize partial-population headlines.
+      // Language match (production re-measure 2026-12-13):
+      // fallback lifted a Chinese Wikipedia sentence for a
+      // Japanese goal. A sentence with almost no kana is not
+      // an answer in the goal's language.
+      const kanaCount = (sentence.match(/[ぁ-んァ-ヶ]/g) ?? []).length;
+      if (kanaCount < sentence.length * 0.05) score -= 8;
       if (sentence.includes('総人口')) score += 4;
       if (/日本人の人口|日本人人口/.test(sentence) && !trimmedGoal.includes('日本人')) score -= 6;
       const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
