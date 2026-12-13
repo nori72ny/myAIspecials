@@ -525,7 +525,13 @@ export async function composeAgentResearchRunResult(
   // Deterministic source list: composition sometimes drops the
   // 出典 section (external audit 2026-12-12 scored a correct
   // 634m answer 5.0 on source consistency for missing sources).
-  const bodyWithSources = gate.body.includes('出典')
+  // The gate note itself contains 出典 (「※出典で確認できなかった…」),
+  // so presence of the word is not presence of a source list
+  // (production re-measure 2026-12-13: skytree answer shipped
+  // with the note and no sources).
+  const hasSourceList = /(?:^|\n)\s*\*{0,2}出典\*{0,2}\s*(?:\n|$)/.test(gate.body)
+    || /https?:\/\//.test(gate.body);
+  const bodyWithSources = hasSourceList
     ? gate.body
     : `${gate.body}\n\n**出典**\n${sources.slice(0, 5).map((s) => `- ${s.title} – ${s.url}`).join('\n')}`;
   return {
