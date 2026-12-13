@@ -23,7 +23,7 @@ import { InMemoryAgentRunStore } from './agentRunStoreMemory.fixture.js';
 
 const SECRET = 'interop-test-secret'.repeat(3);
 const env = { ORIGIN_INTEROP_SECRET: SECRET, APP_URL: 'https://origin.example' };
-const T0 = Date.parse('2026-12-06T00:00:00.000Z');
+const T0 = Date.now();
 const GOAL = 'package.json の中身を確認して';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
