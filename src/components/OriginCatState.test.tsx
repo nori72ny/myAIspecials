@@ -448,7 +448,7 @@ describe('seasonal background (index.css / main.tsx wiring)', () => {
   });
 
   it('deepens only the winter canvas on dark themes and leaves the New Year canvas untouched', () => {
-    expect(ruleBody(':root[data-theme="dark"][data-season="winter"] {')).toContain('--bg-primary: oklch(0.150 0.018 262);');
+    expect(ruleBody(':root[data-theme="dark"][data-season="winter"] {')).toContain('--bg-primary: oklch(0.215 0.018 262);');
     // お正月のダークは地の色を変えず、上部の淡い光だけで表す。
     expect(ruleBody(':root[data-theme="dark"][data-season="newyear"] {')).toBe('');
   });

@@ -409,7 +409,7 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
     <div className="mx-auto w-full max-w-[var(--content-wide)] space-y-4">
       <header className="flex items-start justify-between gap-3 px-1">
         <div>
-          <h1 className="text-xl font-black">{ja ? 'コードを作る・直す' : 'Write and fix code'}</h1>
+          <h1 className="text-2xl font-black">{ja ? 'コードを作る・直す' : 'Write and fix code'}</h1>
           <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '作りたいものや直したいことを書いてください。下書きは実行キーなしで作れます。実際に作る・直す（実リポジトリへの変更と動作確認）には実行キーが必要です。' : 'Describe what you want to build or fix. Drafts need no execution key. Actually building or fixing (changing a real repository and verifying it) requires one.'}</p>
         </div>
         

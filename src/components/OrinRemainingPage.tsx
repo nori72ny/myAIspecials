@@ -174,7 +174,7 @@ export default function OrinRemainingPage({
           ならないよう、本文側は状態を表す別文にする（デザイン
           是正バッチ8、D3：他画面と同じく、タイトルはヘッダー、
           本文見出しは別文の形に統一）。 */}
-      <h1 className="m-0 text-xl font-bold">{ja ? 'まだ終わっていない依頼' : 'Requests still open'}</h1>
+      <h1 className="m-0 text-2xl font-bold">{ja ? 'まだ終わっていない依頼' : 'Requests still open'}</h1>
       <p className="origin-muted m-0 mt-2 text-sm leading-[1.7]">
         {ja
           ? '対応が必要なものから順に並んでいます。'

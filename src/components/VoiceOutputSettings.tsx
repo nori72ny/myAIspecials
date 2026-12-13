@@ -125,7 +125,7 @@ export default function VoiceOutputSettings({ language }: Props) {
       data-testid="orin-voice-section"
       className="space-y-3 border-t border-[var(--border-default)] pt-5"
     >
-      <h3 id="orin-voice-heading" className="flex items-center gap-2 text-sm font-bold">
+      <h3 id="orin-voice-heading" className="flex items-center gap-2 text-[15px] font-bold">
         <Volume2 className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
         {ja ? 'オリンの声' : "Orin's voice"}
       </h3>
