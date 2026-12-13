@@ -61,6 +61,10 @@ describe('numeric gate core (SOLA cooperation material 2026-12-11, 9 cases)', ()
       .toEqual(['約1億2,304万人:supported']);
     expect(verdicts('総人口は123,049,524人です', ['総人口は1億2304万9524人である']))
       .toEqual(['123,049,524人:supported']);
+    // Thousand-unit official summary （確定値の千人丸め) supports
+    // the exact figure within rounding (production 2026-12-14).
+    expect(verdicts('総人口は1億2297万2528人です', ['我が国の人口は1億2297万3千人である']))
+      .toEqual(['1億2297万2528人:supported']);
     const claims = extractNumericClaims('1兆1,940億円');
     expect(claims).toHaveLength(1);
     expect(claims[0]?.value).toBe(1_194_000_000_000);
