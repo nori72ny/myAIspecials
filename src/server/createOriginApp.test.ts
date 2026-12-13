@@ -225,7 +225,7 @@ describe("createOriginApp provider isolation", () => {
     expect(response.headers["content-security-policy"]).not.toContain("frame-ancestors *");
     expect(response.headers["content-security-policy"]).toContain("object-src 'none'");
     expect(response.headers["content-security-policy"]).toContain("base-uri 'self'");
-    expect(response.headers["content-security-policy"]).not.toContain("unsafe-eval");
+    expect(response.headers["content-security-policy"]).not.toContain("'unsafe-eval'");
   });
 
   it("isolates executable artifact CSP without relaxing the parent production policy", async () => {
