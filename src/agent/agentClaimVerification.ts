@@ -553,7 +553,11 @@ function verifyNumeralClaim(
     // Generic subject （日本など): a predicate tie is the
     // attribution evidence available.
     const predicateTied = claim.predicate
-      ? matching.find((ev) => ev.text.includes(claim.predicate as string) || ev.text.includes('総人口'))
+      ? matching.find((ev) => ev.text.includes(claim.predicate as string)
+          || ev.text.includes('総人口')
+          // Official summary excerpt states 「我が国の人口は…」
+          // without the 総人口 wording (production 2026-12-14).
+          || ((claim.predicate as string).includes('人口') && ev.text.includes('人口')))
       : undefined;
     if (predicateTied) {
       return supportedPresentationCheck(claim, predicateTied, options)
