@@ -137,7 +137,7 @@ export default function GestureControl() {
   };
 
   return (
-    <div style={{ position: 'fixed', right: 12, bottom: 170, zIndex: 40, textAlign: 'center', pointerEvents: 'none' }}>
+    <div style={{ position: 'fixed', right: 12, top: 130, zIndex: 40, textAlign: 'center', pointerEvents: 'none' }}>
       <button type="button" disabled={starting} onClick={() => void toggle()} aria-pressed={on} className="pointer-events-auto min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
         {starting ? '起動中…' : on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
       </button>
