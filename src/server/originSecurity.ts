@@ -77,6 +77,7 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
           "base-uri 'self'",
           "frame-ancestors 'none'",
           "form-action 'self'",
+          "worker-src 'self' blob:",
         ].join("; ");
 
     res.setHeader("Content-Security-Policy", contentSecurityPolicy);
