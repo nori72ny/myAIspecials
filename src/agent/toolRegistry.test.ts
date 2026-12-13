@@ -696,6 +696,26 @@ describe('excerpt chrome cleaning and the extractive fallback (external comparis
     expect(fallback?.body).toContain('1億2304万9524人');
   });
 
+  it('does not lift a partial-population headline over the total figure', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        {
+          title: '日本人の人口1億2000万人割れ、1984年以来42年ぶり 人口動態調査 - 日本経済新聞',
+          url: 'https://www.nikkei.com/article/example',
+          excerpt: '日本人の人口1億2000万人割れ、1984年以来42年ぶり 人口動態調査 多様な観点からニュースを考える 総務省は29日、住民基本台帳に基づく1月1日時点の人口動態調査を発表した。',
+        },
+        {
+          title: '日本の人口 5年間で約310万人減（FNNプライムオンライン）',
+          url: 'https://example.com/fnn',
+          excerpt: '去年行われた国勢調査の速報によりますと、10月1日時点での日本の人口は1億2304万9524人でした。',
+        },
+      ],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('1億2304万9524人');
+  });
+
   it('does not lift a stale-year sentence for a current-value goal', () => {
     const artifact = JSON.stringify({
       provider: 'tavily',
