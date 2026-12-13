@@ -45,11 +45,19 @@ export async function startGestureCamera(options: {
   try {
     const vision = await import('@mediapipe/tasks-vision');
     const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_CDN);
-    landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: HAND_LANDMARKER_MODEL_PATH, delegate: 'GPU' },
-      runningMode: 'VIDEO',
-      numHands: 1,
-    });
+    try {
+      landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: HAND_LANDMARKER_MODEL_PATH, delegate: 'GPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+      });
+    } catch {
+      landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: HAND_LANDMARKER_MODEL_PATH, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+      });
+    }
   } catch {
     stream.getTracks().forEach((track) => track.stop());
     options.onError('load-failed');
