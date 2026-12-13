@@ -58,10 +58,10 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
   return (req: Request, res: Response, next: NextFunction): void => {
     const isProduction = env.NODE_ENV === "production";
     const scriptSources = isProduction
-      ? "'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net"
+      ? "'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://unpkg.com"
       : "'self' 'unsafe-inline' 'unsafe-eval'";
     const connectSources = isProduction
-      ? "'self' https://cdn.jsdelivr.net https://storage.googleapis.com"
+      ? "'self' https://cdn.jsdelivr.net https://unpkg.com https://storage.googleapis.com"
       : "'self' ws: wss:";
     const isolatedArtifactRuntime = req.path === "/origin-artifact-sandbox.html";
     const contentSecurityPolicy = isolatedArtifactRuntime
