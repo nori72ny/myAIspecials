@@ -21,6 +21,8 @@ export interface GestureCameraHandle {
 }
 
 export type GestureCameraError = 'permission-denied' | 'no-camera' | 'load-failed';
+let lastLoadErrorDetail = '';
+export function gestureLoadErrorDetail(): string { return lastLoadErrorDetail; }
 
 export async function startGestureCamera(options: {
   video: HTMLVideoElement;
@@ -58,7 +60,8 @@ export async function startGestureCamera(options: {
         numHands: 1,
       });
     }
-  } catch {
+  } catch (error) {
+    lastLoadErrorDetail = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 160) : String(error).slice(0, 160);
     stream.getTracks().forEach((track) => track.stop());
     options.onError('load-failed');
     return undefined;

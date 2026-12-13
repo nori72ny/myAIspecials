@@ -13,7 +13,7 @@ import {
   type GestureAction,
   type HandLandmark,
 } from '../gesture/gestureClassifier';
-import { startGestureCamera, type GestureCameraHandle } from '../gesture/gestureCamera';
+import { gestureLoadErrorDetail, startGestureCamera, type GestureCameraHandle } from '../gesture/gestureCamera';
 
 const APPROVAL_LABEL_RE = /承認|許可|確定|公開|送信|削除|approve|confirm|publish/i;
 
@@ -112,7 +112,7 @@ export default function GestureControl() {
             ? 'カメラがブロックされています。アドレスバーの鍵アイコンからカメラを許可してください'
             : error === 'no-camera'
               ? 'カメラが見つかりませんでした'
-              : 'ジェスチャーの読み込みに失敗しました',
+              : `ジェスチャーの読み込みに失敗しました（${gestureLoadErrorDetail()}）`,
         );
         setOn(false);
         setStarting(false);
