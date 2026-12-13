@@ -23,6 +23,9 @@ import { InMemoryAgentRunStore } from './agentRunStoreMemory.fixture.js';
 
 const SECRET = 'interop-test-secret'.repeat(3);
 const env = { ORIGIN_INTEROP_SECRET: SECRET, APP_URL: 'https://origin.example' };
+// Anchored to the real clock: run expiry validation compares
+// against wall time, so a fixed past date rots (2026-12-13 CI:
+// T0 + run TTL fell behind real now and creation 400'd).
 const T0 = Date.now();
 const GOAL = 'package.json の中身を確認して';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
