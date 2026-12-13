@@ -124,7 +124,7 @@ export default function GestureControl() {
   };
 
   return (
-    <div style={{ position: 'fixed', left: 12, bottom: 190, zIndex: 40 }}>
+    <div className="px-3 py-1">
       <button type="button" onClick={() => void toggle()} aria-pressed={on} className="min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
         {on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
       </button>
