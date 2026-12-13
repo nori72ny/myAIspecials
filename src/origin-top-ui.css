@@ -1171,8 +1171,8 @@
   gap: 10px;
   padding: 4px 6px;
 }
-.origin-orin-presence.is-docked .origin-orin-presence__disc > img,
-.origin-orin-presence.is-docked .origin-orin-presence__disc > video {
+.origin-orin-presence.is-docked .origin-orin-presence__disc .origin-cat-life > img,
+.origin-orin-presence.is-docked .origin-orin-presence__disc .origin-cat-life > video {
   width: 40px !important;
   height: 40px !important;
 }
