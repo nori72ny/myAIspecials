@@ -26,6 +26,7 @@ export function gestureSelectAllowed(element: Element | null): boolean {
 
 export default function GestureControl() {
   const [on, setOn] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [status, setStatus] = useState('');
   const [pose, setPose] = useState('');
   const [pointer, setPointer] = useState<{ x: number; y: number } | undefined>();
@@ -90,6 +91,7 @@ export default function GestureControl() {
   };
 
   const toggle = async () => {
+    if (starting) return;
     if (on) {
       handleRef.current?.stop();
       handleRef.current = undefined;
@@ -99,6 +101,15 @@ export default function GestureControl() {
       return;
     }
     if (!videoRef.current) return;
+    setStarting(true);
+    try {
+      const permission = await navigator.permissions?.query({ name: 'camera' as PermissionName });
+      if (permission?.state === 'denied') {
+        setStatus('カメラがブロックされています。アドレスバーの鍵アイコンからカメラを許可してください');
+        setStarting(false);
+        return;
+      }
+    } catch { /* permissions API unavailable */ }
     setStatus('カメラを起動しています…');
     const handle = await startGestureCamera({
       video: videoRef.current,
@@ -106,14 +117,16 @@ export default function GestureControl() {
       onError: (error) => {
         setStatus(
           error === 'permission-denied'
-            ? 'カメラの許可が必要です。ブラウザの設定で許可してください'
+            ? 'カメラがブロックされています。アドレスバーの鍵アイコンからカメラを許可してください'
             : error === 'no-camera'
               ? 'カメラが見つかりませんでした'
               : 'ジェスチャーの読み込みに失敗しました',
         );
         setOn(false);
+        setStarting(false);
       },
     });
+    setStarting(false);
     if (handle) {
       handleRef.current = handle;
       debouncerRef.current.reset();
@@ -124,10 +137,11 @@ export default function GestureControl() {
   };
 
   return (
-    <div style={{ position: 'fixed', left: 12, top: 72, zIndex: 40 }}>
-      <button type="button" onClick={() => void toggle()} aria-pressed={on} className="min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
-        {on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
+    <div style={{ position: 'fixed', right: 12, top: 130, zIndex: 40, textAlign: 'center', pointerEvents: 'none' }}>
+      <button type="button" disabled={starting} onClick={() => void toggle()} aria-pressed={on} className="pointer-events-auto min-h-12 min-w-12 rounded-full border border-gray-300 bg-white px-4 shadow">
+        {starting ? '起動中…' : on ? 'ジェスチャーを止める' : 'ジェスチャーを始める'}
       </button>
+      {!on && !status && <div className="mt-1 text-xs text-gray-500">カメラ映像は端末内だけで処理します</div>}
       <video
         ref={videoRef}
         playsInline
