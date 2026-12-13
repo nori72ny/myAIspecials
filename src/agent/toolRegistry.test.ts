@@ -946,7 +946,9 @@ describe('claim verification and search escalation (P0+P1, 2026-12-11)', () => {
     expect(researchExecutor).toHaveBeenCalledTimes(2);
     expect(composed?.body).not.toContain('1億2,304万');
     expect(composed?.body).toContain('（出典で確認できませんでした）');
-    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 1 });
+    // Correction recomposition (2026-12-13) spends the second
+    // model call even when escalation found nothing.
+    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 2 });
   });
 
   it('keeps the original body without recomposition when escalation supports it (budget 1)', async () => {

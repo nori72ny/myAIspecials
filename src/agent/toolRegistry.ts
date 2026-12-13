@@ -286,7 +286,7 @@ const RUN_RESULT_COMPOSITION_INSTRUCTION = [
   '規則:(1)冒頭に、質問への直接の答え(結論)を1〜3文で書く。',
   '(2)続けて要点を箇条書きでまとめ、各要点の末尾に根拠の出典番号を[1]の形で付ける。要点は要約し、出典の抜粋をそのまま貼り付けない。',
   '(3)出典に書かれていない事実を足さない。質問の対象範囲(国・制度・期間)に合わない出典は使わない。',
-  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。数値は出典の表示値をそのまま使い、定義・範囲（広義・狭義・速報・基準日）が付いている場合は必ず併記する。公式統計（go.jp等）の出典がある場合はその数値を優先する。出典に書かれていない割合・比率を自分で計算して書かない。結論の数値は最も信頼できる1つの出典の実数を使い、基準日（時点）と統計区分を必ず併記する。異なる出典・異なる時点の数値を1つの回答に混ぜない。補足で述べる数値は結論を支える最小限にとどめ、出典の見出しの切り捨て概数（例：1億2304万人）ではなく本文の実数を書く。小数点以下まで精密な数値は、出典が示す測定対象・基準（三角点・最高地点など）を必ず併記し、区別できない精密数値は書かない。',
+  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。数値は出典の表示値をそのまま使い、定義・範囲（広義・狭義・速報・基準日）が付いている場合は必ず併記する。公式統計（go.jp等）の出典がある場合はその数値を優先する。出典に書かれていない割合・比率を自分で計算して書かない。結論の数値は最も信頼できる1つの出典の実数を使い、基準日（時点）と統計区分を必ず併記する。人口を問われたら外国人を含む総人口を結論にし、日本人のみ等の部分統計を結論にしない（部分統計は区分を明記して補足に回す）。異なる出典・異なる時点の数値を1つの回答に混ぜない。補足で述べる数値は結論を支える最小限にとどめ、出典の見出しの切り捨て概数（例：1億2304万人）ではなく本文の実数を書く。小数点以下まで精密な数値は、出典が示す測定対象・基準（三角点・最高地点など）を必ず併記し、区別できない精密数値は書かない。',
   '(5)最後に「出典」として、使った出典のタイトルとURLを列挙する。',
   '(6)長さは、単純な事実の質問なら全体で200〜400字程度、調査の要約でも1500字以内を目安にする。出典の数に比例して長くしない。',
   '形式:マークダウン。見出しは使わず、結論→要点→出典の順で簡潔に、日本語で書く。タイトル行は付けない(タイトルは呼び出し側が付ける)。',
@@ -375,9 +375,10 @@ export async function composeAgentResearchRunResult(
 
   const composeOnce = async (
     sources: ResearchSourceShape[],
+    correctionNote?: string,
   ): Promise<string | undefined> => {
     const listing = sources.map((source, index) => `[${index + 1}] ${source.title}\nURL: ${source.url}\n抜粋: ${source.excerpt}`).join('\n\n');
-    const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}`.slice(0, MAX_TEXT);
+    const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}${correctionNote ? `\n\n訂正指示: ${correctionNote}` : ''}`.slice(0, MAX_TEXT);
     const result = await modelCall({ instruction: RUN_RESULT_COMPOSITION_INSTRUCTION, userText, goal: trimmedGoal });
     if (!result.ok) return undefined;
     const body = result.text.trim().slice(0, MAX_TEXT);
@@ -483,11 +484,23 @@ export async function composeAgentResearchRunResult(
     claim.section === 'conclusion' && claim.kind !== 'superlative' && claim.verdict !== 'supported');
   const coverageMissing = answerCoverage(verification, trimmedGoal).missing.length > 0;
   if (
-    sources.length > initialSources.length
-    && (conclusionUnverified || coverageMissing)
+    (conclusionUnverified || coverageMissing)
     && modelCalls < budget
   ) {
-    const recomposed = await composeOnce(sources);
+    // Correction recomposition (production re-measure
+    // 2026-12-13): a contradicted conclusion never escalates
+    // (evidence is in hand), and without new sources no
+    // recomposition ran either, so the gate shipped a garbled
+    // partial （出典で確認できませんでした）（119736483人）.
+    // Recompose once with the failed numerals named, over the
+    // same evidence when escalation added nothing.
+    const failedRaws = verification.claims
+      .filter((claim) => claim.section === 'conclusion' && claim.verdict !== 'supported')
+      .map((claim) => claim.raw);
+    const correctionNote = failedRaws.length > 0
+      ? `前回の回答の数値（${failedRaws.join('、')}）は出典で裏付けられなかった。出典の抜粋に書かれている実数だけを使い、結論から書き直すこと。抜粋に無い数値は書かない。`
+      : undefined;
+    const recomposed = await composeOnce(sources, correctionNote);
     modelCalls += 1;
     if (recomposed) {
       body = recomposed;
