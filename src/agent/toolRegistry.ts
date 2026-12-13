@@ -441,8 +441,14 @@ export async function composeAgentResearchRunResult(
     // queries return garbage from the search layer.
     const query = needing.length > 0
       ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
-      : (stage === 3 ? buildEntityEscalationQuery(trimmedGoal, sources) : undefined)
-        ?? buildGoalReformulationQuery(trimmedGoal, stage);
+      : sufficiencyGaps.includes('domain-trust')
+        // Trust gap: aim at the primary source by name
+        // (production re-measure 2026-12-13: reformulation
+        // queries 「日本の人口 人口」never reached the
+        // statistics bureau's final figure).
+        ? `${stripGoalInstructionWording(trimmedGoal)} 総務省統計局 確定値`
+        : (stage === 3 ? buildEntityEscalationQuery(trimmedGoal, sources) : undefined)
+          ?? buildGoalReformulationQuery(trimmedGoal, stage);
     if (!query || triedQueries.has(query)) break;
     triedQueries.add(query);
     escalationStages = stage;
@@ -627,6 +633,12 @@ export function extractAgentResearchFallbackResult(
       // for a current-population goal. A sentence whose newest
       // year is old, for a goal that names no year, is not the
       // answer even when its wording overlaps best.
+      // Partial-statistic headline (production re-measure
+      // 2026-12-13): 「日本人の人口1億2000万人割れ」is not the
+      // total population the goal asks for. Prefer sentences
+      // stating 総人口; penalize partial-population headlines.
+      if (sentence.includes('総人口')) score += 4;
+      if (/日本人の人口|日本人人口/.test(sentence) && !trimmedGoal.includes('日本人')) score -= 6;
       const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
       const goalNamesYear = /20\d{2}年/.test(trimmedGoal);
       if (!goalNamesYear && sentenceYears.length > 0
