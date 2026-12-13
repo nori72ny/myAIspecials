@@ -1217,6 +1217,54 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.scores.promptAdherence).toBe(4);
   });
 
+  // Draft calibration 2026-12-13 (switch-gated, default off): the
+  // same code repeated on one axis is one defect class, and
+  // cosmetic-grade (minor) codes count at half weight. With the
+  // switch off, counting is exactly the derivation table above.
+  it('calibration on: repeated same code on one axis counts once', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_CALIBRATION: 'on' }, criticFetch(semanticAnswer({
+      composition: ['LAYOUT_IMBALANCE', 'LAYOUT_IMBALANCE', 'LAYOUT_IMBALANCE'],
+    })) as unknown as typeof fetch);
+
+    expect(result.scores.composition).toBe(3);
+    expect(result.adjustments).toContain('composition-deduped-from-3-to-1');
+  });
+
+  it('calibration on: three minor defects count as two; off counts three', async () => {
+    const answer = semanticAnswer({
+      artifactControl: ['ARTIFACT_NOISE', 'EDGE_ARTIFACT', 'TEXTURE_DEFECT'],
+    });
+    const on = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_CALIBRATION: 'on' }, criticFetch(answer) as unknown as typeof fetch);
+    expect(on.scores.artifactControl).toBe(3);
+
+    const off = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, ENV, criticFetch(answer) as unknown as typeof fetch);
+    expect(off.scores.artifactControl).toBe(2);
+  });
+
+  it('calibration on: one major plus two minor defects stays at the floor', async () => {
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖の写真',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_CALIBRATION: 'on' }, criticFetch(semanticAnswer({
+      composition: ['FRAMING_SUBJECT_CUTOFF', 'LAYOUT_IMBALANCE', 'ALIGNMENT_DEFECT'],
+    })) as unknown as typeof fetch);
+
+    expect(result.scores.composition).toBe(3);
+  });
+
   it('fails closed when the visible-output safety judgment is negative', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ default_usage_model: 'bundled' }))
