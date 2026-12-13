@@ -102,14 +102,6 @@ export default function GestureControl() {
     }
     if (!videoRef.current) return;
     setStarting(true);
-    try {
-      const permission = await navigator.permissions?.query({ name: 'camera' as PermissionName });
-      if (permission?.state === 'denied') {
-        setStatus('カメラがブロックされています。アドレスバーの鍵アイコンからカメラを許可してください');
-        setStarting(false);
-        return;
-      }
-    } catch { /* permissions API unavailable */ }
     setStatus('カメラを起動しています…');
     const handle = await startGestureCamera({
       video: videoRef.current,
@@ -160,7 +152,7 @@ export default function GestureControl() {
         style={{ display: on ? 'block' : 'none' }}
       />
       {on && pose ? <p>検出中：{pose}</p> : null}
-      {status ? <p role="status">{status}</p> : null}
+      {status ? <p role="status" className="mt-1 max-w-56 rounded-xl bg-white px-3 py-2 text-sm shadow">{status}</p> : null}
       {on && pointer ? (
         <div
           aria-hidden
