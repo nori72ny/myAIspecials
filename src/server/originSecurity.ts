@@ -58,10 +58,10 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
   return (req: Request, res: Response, next: NextFunction): void => {
     const isProduction = env.NODE_ENV === "production";
     const scriptSources = isProduction
-      ? "'self'"
+      ? "'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net"
       : "'self' 'unsafe-inline' 'unsafe-eval'";
     const connectSources = isProduction
-      ? "'self'"
+      ? "'self' https://cdn.jsdelivr.net https://storage.googleapis.com"
       : "'self' ws: wss:";
     const isolatedArtifactRuntime = req.path === "/origin-artifact-sandbox.html";
     const contentSecurityPolicy = isolatedArtifactRuntime
@@ -86,7 +86,7 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
     // `microphone=(self)` lets the app itself use getUserMedia while every
     // cross-origin embed stays denied (frame-ancestors 'none' above also
     // keeps the app from being framed at all). Camera and the rest stay off.
-    res.setHeader("Permissions-Policy", "camera=(), microphone=(self), geolocation=(), payment=(), usb=()");
+    res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (isProduction) {

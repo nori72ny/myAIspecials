@@ -82,7 +82,7 @@ describe("Cloudflare Workers free boundary", () => {
     // applyOriginSecurityHeaders in src/server/originSecurity.ts), so the
     // intended policy also applies to the top-level document.
     expect(staticHeaders.get("Permissions-Policy")).toBe(
-      "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
+      "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()",
     );
     expect(staticHeaders.get("Cross-Origin-Opener-Policy")).toBe("same-origin");
     expect(staticHeaders.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
