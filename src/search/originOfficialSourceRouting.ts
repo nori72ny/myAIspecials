@@ -306,6 +306,18 @@ export const ORIGIN_OFFICIAL_SOURCE_TOPICS: readonly OriginOfficialSourceTopic[]
     domains: ["stat.go.jp", "e-stat.go.jp"],
     releaseTerms: "人口推計",
     edition: { cycle: "monthly", lagMonths: 2 },
+    // Census final-figure pages (external advice ChatGPT
+    // 2026-12-13, URLs confirmed live the same day): generic
+    // search ranks preliminary-coverage news first and never
+    // reaches the statistics bureau's basic-aggregation
+    // release. The index page names the aggregation and its
+    // publication date; the summary PDF's table carries the
+    // exact total. Direct fetch is the fact path; search is
+    // only discovery.
+    releasePageUrls: [
+      "https://www.stat.go.jp/data/kokusei/2025/kekka.htm",
+      "https://www.stat.go.jp/data/kokusei/2025/kekka/pdf/summary_01.pdf",
+    ],
   },
   {
     id: "employment-and-pension",
