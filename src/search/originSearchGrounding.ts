@@ -2488,11 +2488,15 @@ export async function executeOriginSearchGrounding(
   if (officialPlan) {
     const seenReleaseUrls = new Set<string>();
     for (const plannedQuery of officialPlan.queries) {
-      for (const url of plannedQuery.releasePageUrls ?? []) {
-        if (seenReleaseUrls.has(url)) continue;
+      (plannedQuery.releasePageUrls ?? []).forEach((url, index) => {
+        if (seenReleaseUrls.has(url)) return;
         seenReleaseUrls.add(url);
-        releasePageTargets.push({ url, title: plannedQuery.releaseTerms ?? "公式公表ページ" });
-      }
+        releasePageTargets.push({
+          url,
+          title: plannedQuery.releasePageTitles?.[index]
+            ?? plannedQuery.releaseTerms ?? "公式公表ページ",
+        });
+      });
     }
   }
   // Measure 5-3c, link-follow variant: the planned topics' release
