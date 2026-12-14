@@ -532,7 +532,7 @@ export async function composeAgentResearchRunResult(
         ? (() => {
             const finalFigure = sources
               .filter((source) => /人口等基本集計/.test(source.excerpt))
-              .map((source) => source.excerpt.match(/人口は\s*([0-9０-９,，]+億[0-9０-９,，]+万[0-9０-９]*千?人)/)?.[1])
+              .map((source) => source.excerpt.match(/人口は\s*([0-9０-９,，\s]+億[0-9０-９,，\s]+万[0-9０-９\s]*千?\s*人)/)?.[1]?.replace(/\s+/g, ''))
               .find(Boolean);
             return finalFigure
               ? `前回の回答は速報値だった。確定値は${finalFigure}（国勢調査・人口等基本集計）であり、これを結論にし、基準日と一次資料を明記して書き直すこと。速報値を結論にしないこと。`
@@ -687,6 +687,8 @@ export function extractAgentResearchFallbackResult(
       // abstention fallback lifted a resident-register sentence
       // over the statistics bureau basic-aggregation excerpt.
       if (/人口等基本集計/.test(source.excerpt)) score += 6;
+      if (/人口等基本集計/.test(source.excerpt) && /[0-9０-９]\s*千人/.test(sentence)) score += 8;
+      if (/速報/.test(source.title) && trimmedGoal.includes('人口')) score -= 8;
       if (/人口動態/.test(source.title) && trimmedGoal.includes('人口')) score -= 6;
       if (/日本人の人口|日本人人口/.test(sentence) && !trimmedGoal.includes('日本人')) score -= 6;
       const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
