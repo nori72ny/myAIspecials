@@ -94,6 +94,8 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
     'fe7ee794c628063f6cc39fc13d503eb5a0becf80',
+    // 2026-12-14 gesture WASM self-host copy plugin.
+    '0d018446d70a27646c8b9727d89affbeb7a182de',
   ]],
   ['tsconfig.json', ['166577ad1b6c79a81519689f71b0769e7f465ff3']],
   ['scripts/design-token-lock.js', ['a47fc4b878f84bf3b0bf303e6bf7ea5093e27803']],
