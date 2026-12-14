@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { execFileSync } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 import {defineConfig, type Plugin} from 'vite';
@@ -43,6 +43,21 @@ function originPwaReleasePlugin(): Plugin {
   };
 }
 
+
+function originGestureWasmPlugin(): Plugin {
+  return {
+    name: 'origin-gesture-wasm',
+    async closeBundle() {
+      const src = path.resolve(configDir, 'node_modules/@mediapipe/tasks-vision/wasm');
+      const dst = path.resolve(configDir, 'dist/mediapipe-wasm');
+      await mkdir(dst, { recursive: true });
+      for (const file of ['vision_wasm_internal.js','vision_wasm_internal.wasm','vision_wasm_nosimd_internal.js','vision_wasm_nosimd_internal.wasm']) {
+        await copyFile(path.join(src, file), path.join(dst, file));
+      }
+    },
+  };
+}
+
 function originApiDevPlugin(): Plugin {
   return {
     name: 'origin-api-dev',
@@ -58,7 +73,7 @@ export default defineConfig(() => {
     // Vite/Vitest caches in the sandbox tmpfs so repository checks never need
     // write access to node_modules.
     cacheDir: process.env.ORIGIN_ISOLATED_VERIFY === 'true' ? '/tmp/origin-vite-cache' : undefined,
-    plugins: [originBrandRasterPlugin(), originApiDevPlugin(), originPwaReleasePlugin(), react(), tailwindcss()],
+    plugins: [originGestureWasmPlugin(), originBrandRasterPlugin(), originApiDevPlugin(), originPwaReleasePlugin(), react(), tailwindcss()],
     resolve: {
       alias: {
         '@': path.resolve(configDir, '.'),
