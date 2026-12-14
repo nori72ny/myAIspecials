@@ -492,7 +492,16 @@ export function planOriginOfficialSourceQueries(
     // the second half of the gate — no topic match still plans
     // nothing — so a current-value phrasing alone never spends a
     // query on an unmapped subject.
-    if (answerType !== "other" || !isStatisticalCurrentValueRequest(normalized)) {
+    // Facility official pages (external audit 2026-12-14): a
+    // height question about a curated facility is not statistical,
+    // but the operator's own page is the primary source and must
+    // enter the pool ahead of encyclopedia entries.
+    const facilityOfficial = /高さ/.test(normalized)
+      && ORIGIN_OFFICIAL_SOURCE_TOPICS.some(
+        (topic) => topic.id.endsWith("-official") && topic.pattern.test(normalized),
+      );
+    if (!facilityOfficial
+      && (answerType !== "other" || !isStatisticalCurrentValueRequest(normalized))) {
       return null;
     }
   }
