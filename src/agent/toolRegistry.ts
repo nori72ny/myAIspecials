@@ -529,7 +529,15 @@ export async function composeAgentResearchRunResult(
     const correctionNote = failedRaws.length > 0
       ? `前回の回答の数値（${failedRaws.join('、')}）は出典で裏付けられなかった。出典の抜粋に書かれている実数だけを使い、結論から書き直すこと。抜粋に無い数値は書かない。`
       : preliminaryOverFinal
-        ? '前回の回答は速報値だった。出典に確定値がある場合は確定値を結論にし、基準日と一次資料を明記して書き直すこと。'
+        ? (() => {
+            const finalFigure = sources
+              .filter((source) => /人口等基本集計/.test(source.excerpt))
+              .map((source) => source.excerpt.match(/人口は\s*([0-9０-９,，]+億[0-9０-９,，]+万[0-9０-９]*千?人)/)?.[1])
+              .find(Boolean);
+            return finalFigure
+              ? `前回の回答は速報値だった。確定値は${finalFigure}（国勢調査・人口等基本集計）であり、これを結論にし、基準日と一次資料を明記して書き直すこと。速報値を結論にしないこと。`
+              : '前回の回答は速報値だった。出典に確定値がある場合は確定値を結論にし、基準日と一次資料を明記して書き直すこと。';
+          })()
         : undefined;
     const recomposed = await composeOnce(sources, correctionNote);
     modelCalls += 1;
