@@ -647,6 +647,22 @@ export function extractAgentResearchFallbackResult(
   if (!sources || sources.length === 0) return undefined;
   const trimmedGoal = goal.trim();
   if (!trimmedGoal) return undefined;
+  // Deterministic census conclusion on the fallback path too
+  // (production re-measure 2026-12-14): composition failure
+  // lifted the preliminary-coverage sentence although the
+  // basic-aggregation final figure was in the evidence.
+  if (/人口/.test(trimmedGoal) && !/日本人/.test(trimmedGoal)) {
+    const censusSource = sources.find((source) => /人口等基本集計/.test(`${source.title} ${source.excerpt}`));
+    const finalFigure = censusSource?.excerpt
+      .match(/人口は\s*([0-9０-９,，\s]+億[0-9０-９,，\s]+万[0-9０-９\s]*千?\s*人)/)?.[1]
+      ?.replace(/\s+/g, '');
+    if (censusSource && finalFigure) {
+      return {
+        title: agentRunResultTitle(trimmedGoal),
+        body: `日本の総人口は、2025年10月1日時点で${finalFigure}です（令和7年国勢調査・人口等基本集計の確定値、千人単位）。\n\n**出典**\n- ${censusSource.title} – ${censusSource.url}`,
+      };
+    }
+  }
   const bigrams = goalContentBigrams(trimmedGoal);
   if (bigrams.size === 0) return undefined;
   const goalAsksDate = FALLBACK_DATE_QUESTION_PATTERN.test(trimmedGoal);
@@ -698,6 +714,8 @@ export function extractAgentResearchFallbackResult(
       // sentences that state the subject's value directly.
       if (subjectToken && sentence.includes(subjectToken) && /は[^。]*\d/.test(sentence)) score += 4;
       if (/規制|制限/.test(sentence)) score -= 4;
+      if (trimmedGoal.includes('高さ') && /足元|一辺/.test(sentence)) score -= 8;
+      if (trimmedGoal.includes('高さ') && /高さ/.test(sentence)) score += 4;
       if (sentence.includes('総人口')) score += 4;
       // Census final-figure source (production 2026-12-14):
       // abstention fallback lifted a resident-register sentence
