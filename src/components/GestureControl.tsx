@@ -83,7 +83,7 @@ export default function GestureControl() {
       return;
     }
     setPose(classifyGesturePose(landmarks));
-    const mapped = mapperRef.current.push(landmarks);
+    const mapped = debouncerRef.current.isPaused ? undefined : mapperRef.current.push(landmarks);
     if (mapped) {
       pointerRef.current = mapped;
       setPointer(mapped);
