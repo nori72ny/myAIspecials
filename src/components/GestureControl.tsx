@@ -37,6 +37,7 @@ export default function GestureControl() {
   const debouncerRef = useRef(new GestureDebouncer());
   const mapperRef = useRef(new GesturePointerMapper());
   const pointerRef = useRef<{ x: number; y: number } | undefined>(undefined);
+  const hoverRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => () => handleRef.current?.stop(), []);
 
@@ -82,10 +83,15 @@ export default function GestureControl() {
       return;
     }
     setPose(classifyGesturePose(landmarks));
-    const mapped = mapperRef.current.push(landmarks);
+    const mapped = debouncerRef.current.isPaused ? undefined : mapperRef.current.push(landmarks);
     if (mapped) {
       pointerRef.current = mapped;
       setPointer(mapped);
+      const el = document.elementFromPoint(mapped.x * window.innerWidth, mapped.y * window.innerHeight);
+      const target = (el?.closest('button, a, [role="button"]') ?? null) as HTMLElement | null;
+      if (hoverRef.current && hoverRef.current !== target) hoverRef.current.style.outline = '';
+      if (target && gestureSelectAllowed(target)) target.style.outline = '2px solid #38bdf8';
+      hoverRef.current = target;
     }
     const action = debouncerRef.current.push(landmarks, performance.now());
     if (action) dispatch(action);
