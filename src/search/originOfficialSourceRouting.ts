@@ -252,6 +252,10 @@ export interface OriginOfficialSourceTopic {
    * as an ordinary sentence.
    */
   releasePageUrls?: readonly string[];
+  /** Formal titles parallel to releasePageUrls (external audit
+   * 2026-12-14: the census summary was cited as 人口推計， the
+   * topic's releaseTerms, which names a different statistic). */
+  releasePageTitles?: readonly string[];
   /**
    * The topic's release index page (measure 5-3c, link-follow
    * variant): for publishers whose value sentence exists only
@@ -318,6 +322,21 @@ export const ORIGIN_OFFICIAL_SOURCE_TOPICS: readonly OriginOfficialSourceTopic[]
       "https://www.stat.go.jp/data/kokusei/2025/kekka.htm",
       "https://www.stat.go.jp/data/kokusei/2025/kekka/pdf/summary_01.pdf",
     ],
+    releasePageTitles: [
+      "令和7年国勢調査 人口等基本集計 結果",
+      "令和7年国勢調査 人口等基本集計 結果の要約",
+    ],
+  },
+  {
+    // Facility official page (external audit 2026-12-14): the
+    // height answer cited Wikipedia while the operator's own
+    // outline page states 634m (confirmed live 2026-12-14).
+    id: "tokyo-skytree-official",
+    pattern: /スカイツリー/,
+    domains: ["tokyo-skytree.jp"],
+    releaseTerms: "東京スカイツリー 公式アウトライン",
+    releasePageUrls: ["https://www.tokyo-skytree.jp/about/outline/"],
+    releasePageTitles: ["東京スカイツリー 公式アウトライン"],
   },
   {
     id: "employment-and-pension",
@@ -395,6 +414,7 @@ export interface OriginOfficialSourceQuery {
    * fetches these URLs directly into the candidate pool.
    */
   releasePageUrls?: readonly string[];
+  releasePageTitles?: readonly string[];
   /**
    * The topic's release index page (measure 5-3c, link-follow
    * variant), carried from the topic table: when this query is
@@ -500,6 +520,7 @@ export function planOriginOfficialSourceQueries(
         ? { expectedEdition, editionTerms: originOfficialEditionQueryTerms(expectedEdition) }
         : {}),
       ...(topic.releasePageUrls ? { releasePageUrls: topic.releasePageUrls } : {}),
+      ...(topic.releasePageTitles ? { releasePageTitles: topic.releasePageTitles } : {}),
       ...(topic.releaseIndexPage ? { releaseIndexPage: topic.releaseIndexPage } : {}),
     });
   }
