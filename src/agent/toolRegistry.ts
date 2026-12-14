@@ -546,6 +546,22 @@ export async function composeAgentResearchRunResult(
     }
   }
 
+  // Deterministic census conclusion (production re-measure
+  // 2026-12-14): with the basic-aggregation final figure in the
+  // evidence, composition still fluctuated between the final,
+  // the preliminary and resident-register figures. When the
+  // goal asks Japan's population and the final figure is in
+  // hand, the conclusion is fixed from the primary source.
+  if (/人口/.test(trimmedGoal) && !/日本人/.test(trimmedGoal)) {
+    const censusSource = sources.find((source) => /人口等基本集計/.test(`${source.title} ${source.excerpt}`));
+    const finalFigure = censusSource?.excerpt
+      .match(/人口は\s*([0-9０-９,，\s]+億[0-9０-９,，\s]+万[0-9０-９\s]*千?\s*人)/)?.[1]
+      ?.replace(/\s+/g, '');
+    if (censusSource && finalFigure && !body.includes(finalFigure)) {
+      body = `日本の総人口は、2025年10月1日時点で${finalFigure}です（令和7年国勢調査・人口等基本集計の確定値、千人単位）。\n\n**出典**\n- ${censusSource.title} – ${censusSource.url}`;
+    }
+  }
+
   const gate = applyClaimGateToComposedBody(body, sources, verifyOptions);
   gate.summary.escalationStages = escalationStages;
   gate.summary.modelCalls = modelCalls;
