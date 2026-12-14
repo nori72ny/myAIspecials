@@ -675,6 +675,11 @@ export function extractAgentResearchFallbackResult(
       if (subjectToken && sentence.includes(subjectToken) && /は[^。]*\d/.test(sentence)) score += 4;
       if (/規制|制限/.test(sentence)) score -= 4;
       if (sentence.includes('総人口')) score += 4;
+      // Census final-figure source (production 2026-12-14):
+      // abstention fallback lifted a resident-register sentence
+      // over the statistics bureau basic-aggregation excerpt.
+      if (/人口等基本集計/.test(source.excerpt)) score += 6;
+      if (/人口動態/.test(source.title) && trimmedGoal.includes('人口')) score -= 6;
       if (/日本人の人口|日本人人口/.test(sentence) && !trimmedGoal.includes('日本人')) score -= 6;
       const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
       const goalNamesYear = /20\d{2}年/.test(trimmedGoal);
