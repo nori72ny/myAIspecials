@@ -97,9 +97,9 @@ const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1_000;
  *   Groq's 2026-12-01 email 'GroqCloud rate limit update effective
  *   December 14', effective 2026-12-14; the token cap is carried from
  *   the pre-change official table and is UNVERIFIED after 2026-12-14,
- *   and the catalog evidence is capped at reviewAfter 2026-12-14 so
- *   the route fails closed until a console re-check confirms the
- *   post-change limits). The 8,000 tokens/minute rate ceiling is
+ *   and the catalog evidence is capped at reviewAfter 2026-12-17, a
+ *   short bridge over the changeover, so the route fails closed
+ *   until a console re-check confirms the post-change limits). The 8,000 tokens/minute rate ceiling is
  *   enforced by the
  *   Groq executor itself and is not a window quota, so it is not
  *   defined here. The daily reset boundary is not in the console
