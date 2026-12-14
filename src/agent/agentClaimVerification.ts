@@ -491,7 +491,13 @@ function supportedPresentationCheck(
     const previousYearBasis = claim.asOfYear !== undefined
       && claim.asOfMonth === undefined
       && claim.asOfYear < nowYear;
-    if (olderThan180Days || previousYearBasis) {
+    // A census final figure is the latest official basis even
+    // when its reference date is over 180 days old; freshness
+    // downgrade would replace the conclusion with a preliminary
+    // or estimate figure (production 2026-12-14).
+    const censusFinal = /国勢調査/.test(tied.text)
+      && (/人口等基本集計|確定/.test(tied.text) || /確定/.test(claim.sentence));
+    if (!censusFinal && (olderThan180Days || previousYearBasis)) {
       return {
         verdict: 'insufficient',
         reason: `「今」への回答として時点が古い（${claim.asOfYear}年${claim.asOfMonth ? `${claim.asOfMonth}月` : ''}${evidenceStatus ?? ''}）`,
