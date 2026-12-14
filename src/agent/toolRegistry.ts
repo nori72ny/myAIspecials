@@ -511,8 +511,7 @@ export async function composeAgentResearchRunResult(
   // supported, and no recomposition ran — the answer shipped
   // the preliminary figure although the final was in hand.
   const preliminaryOverFinal = body.includes('速報')
-    && sources.length > initialSources.length
-    && sources.some((source) => /確定/.test(`${source.title} ${source.excerpt}`));
+    && sources.some((source) => /確定|人口等基本集計/.test(`${source.title} ${source.excerpt}`));
   if (
     (conclusionUnverified || coverageMissing || preliminaryOverFinal)
     && modelCalls < budget
