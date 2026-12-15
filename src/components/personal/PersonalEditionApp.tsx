@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { PanelLeft } from 'lucide-react';
+import { PanelLeft, X } from 'lucide-react';
 import App, { HistoryDrawer } from '../../App';
 import OriginBrandLockup from '../OriginBrandLockup';
 import OriginSidebar from './OriginSidebar';
@@ -184,6 +184,24 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     closeSidebarIfOverlay();
   };
 
+  // 成果物の導線（外部検査P0、2026-12-16）：サイドバーの「成果物」
+  // と履歴ドロワーの成果物行から、選んだ成果物をワークスペースで
+  // 開けるようにする。従来は履歴検索で見つけても onOpenArtifact が
+  // 未配線で行き止まり、最新以外の成果物へ辿る道が無かった。
+  const [selectedArtifact, setSelectedArtifact] = useState<ArtifactBlock | null>(null);
+  const [artifactListOpen, setArtifactListOpen] = useState(false);
+  const handleSidebarOpenArtifacts = () => {
+    switchWorkspace('chat');
+    setArtifactListOpen(true);
+    closeSidebarIfOverlay();
+  };
+  const handleOpenArtifact = (artifact: ArtifactBlock) => {
+    switchWorkspace('chat');
+    setSelectedArtifact(artifact);
+    setArtifactListOpen(false);
+    setMobileSurface('artifact');
+  };
+
   const [artifacts, setArtifacts] = useState<ArtifactBlock[]>(() => [...(parentArtifacts ?? [])]);
   useEffect(() => { if (parentMessages) setMessages(parentMessages); }, [parentMessages]);
   useEffect(() => { if (parentArtifacts) setArtifacts([...parentArtifacts]); }, [parentArtifacts]);
@@ -193,6 +211,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   const handleMessagesChange = useCallback((nextMessages: ConversationMessage[]) => { setMessages(nextMessages); parentOnMessagesChange?.(nextMessages); }, [parentOnMessagesChange]);
   const handleArtifactsChange = useCallback((nextArtifacts: ArtifactBlock[]) => { setArtifacts(nextArtifacts); parentOnArtifactsChange?.(nextArtifacts); }, [parentOnArtifactsChange]);
   const handleArtifactRevision = useCallback((next: ArtifactBlock) => {
+    setSelectedArtifact((current) => (current && current.id === next.id ? next : current));
     setArtifacts((current) => {
       const updated = current.map((artifact) => artifact.id === next.id ? next : artifact);
       parentOnArtifactsChange?.(updated);
@@ -234,7 +253,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         regions and no such target. The link is visually hidden until
         focus (index.css), so the move changes nothing on screen. */}
     {workspace === 'chat' && <a href="#origin-main" data-gesture-allow="skip-to-main" className="origin-skip-link">{isEn ? 'Skip to main content' : 'メインコンテンツへスキップ'}</a>}
-    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
+    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenArtifacts={handleSidebarOpenArtifacts} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     {/* 統一ヘッダー（デザイン是正バッチ6、仕様A）：全画面でシェルが
         1部品を描画する。構成は「開閉ボタン＋ロゴ＋画面タイトル」
@@ -250,7 +269,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         <span className={sidebarOpen ? 'lg:hidden' : undefined}><OriginBrandLockup /></span>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
         <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
-          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} onRestoreSession={handleHeaderRestoreSession} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} />
+          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} />
         </div>
       </div>
     </header>
@@ -268,7 +287,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         visible pill inside is 36px. Behaviour, conditions (chat +
         artifact present + below the md breakpoint) and the tab
         semantics are unchanged. */}
-    {workspace === 'chat' && latestArtifact && <div className="flex shrink-0 justify-center border-b px-3 py-1 md:hidden">
+    {workspace === 'chat' && (selectedArtifact ?? latestArtifact) && <div className="flex shrink-0 justify-center border-b px-3 py-1 md:hidden">
       <div role="tablist" aria-label="モバイルChat表示" className="inline-flex">
         <button type="button" data-gesture-allow="tab:conversation" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>会話</span></button>
         <button type="button" data-gesture-allow="tab:artifact" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>成果物</span></button>
@@ -305,8 +324,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         />
       </div>
 
-      {latestArtifact && <ArtifactWorkspace
-        artifact={latestArtifact}
+      {(selectedArtifact ?? latestArtifact) && <ArtifactWorkspace
+        artifact={selectedArtifact ?? latestArtifact}
         artifacts={artifacts}
         isOpen={mobileSurface === 'artifact'}
         language={settings?.language ?? 'ja'}
@@ -322,6 +341,27 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       {workspace === 'ai-news' && <div className="h-full overflow-y-auto"><OrinAiNewsPage language={settings?.language ?? 'ja'} /></div>}
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>
+
+    {artifactListOpen && <div data-testid="artifact-list-panel" role="dialog" aria-modal="true" aria-label={isEn ? 'Artifacts' : '成果物'} className="origin-dialog-overlay fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center sm:p-4">
+      <section className="origin-surface flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border shadow-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-4">
+          <div>
+            <h2 className="m-0 text-base font-bold">{isEn ? 'Artifacts' : '成果物'}</h2>
+            <p className="origin-muted m-0 mt-1 text-[13px]">{isEn ? 'Documents and pages you made on this device.' : 'この端末で作った資料やページです。'}</p>
+          </div>
+          <button type="button" data-testid="artifact-list-close" aria-label={isEn ? 'Close artifacts' : '成果物を閉じる'} onClick={() => setArtifactListOpen(false)} className="origin-secondary-button origin-close-button shrink-0"><X aria-hidden="true" size={18} /></button>
+        </div>
+        {artifacts.length > 0 ? <div className="grid min-h-0 gap-2 overflow-y-auto p-4">
+          {[...artifacts].reverse().map((artifact, index) => <button key={artifact.id} type="button" data-testid={`artifact-list-item-${index}`} onClick={() => handleOpenArtifact(artifact)} className="origin-secondary-button min-h-11 min-w-0 px-3 py-2 text-left">
+            <span className="block truncate text-sm font-semibold">{artifact.title}</span>
+            <span className="origin-muted mt-1 block truncate text-[13px]">{isEn ? 'Open artifact' : '成果物を開く'}</span>
+          </button>)}
+        </div> : <div className="grid gap-3 p-5">
+          <p className="origin-muted m-0 text-sm leading-6">{isEn ? 'No artifacts yet. Ask in chat, or start from "Make documents" and the finished file will appear here.' : '成果物はまだありません。チャットで頼むか、「資料を作る」から始めると、できあがったファイルがここに並びます。'}</p>
+          <button type="button" data-testid="artifact-list-make-documents" onClick={() => { setArtifactListOpen(false); handleSidebarOpenDocuments(); }} className="origin-primary-button min-h-11 px-4 text-sm font-semibold">{isEn ? 'Make documents' : '資料を作る'}</button>
+        </div>}
+      </section>
+    </div>}
 
     {workspace === 'chat' && creativePanelRequest !== null && <Suspense fallback={null}><CreativePanel initialRequest={creativePanelRequest} onClose={() => setCreativePanelRequest(null)} onArtifactCreated={handleCreativeArtifactCreated} /></Suspense>}
     </div>

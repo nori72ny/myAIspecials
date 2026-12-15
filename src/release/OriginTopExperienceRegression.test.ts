@@ -105,7 +105,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('.origin-composer {');
     expect(topUi).toContain('min-height: 64px !important;');
     expect(topUi).toContain('min-height: 44px !important;');
-    expect(topUi).toContain('max-height: 176px !important;');
+    expect(topUi).toContain('max-height: min(176px, 32dvh) !important;');
     expect(topUi).not.toContain('min-height: 96px !important;');
     expect(topUi).toContain('background: var(--bg-surface) !important;');
     expect(topUi).toContain('color: var(--text-primary) !important;');
@@ -317,8 +317,11 @@ describe('ORIGIN top experience regression boundary', () => {
     const descriptionRule = topUi.match(/\.origin-add-menu__description \{[^}]*\}/)?.[0] ?? '';
     expect(descriptionRule).toContain('font-size: 13px;');
     const nameRule = topUi.match(/\.origin-orin-presence__name \{[^}]*\}/)?.[0] ?? '';
-    expect(nameRule).toContain('font-size: 13px;');
-    expect(nameRule).toContain('padding: 3px 10px;');
+    // 一体吹き出し（レーンC、2026-12-16）：名前は吹き出し内の
+    // 見出しとして 14px/700 のブランド書体になり、余白は
+    // 吹き出し側が持つ。13px 下限は上回る。
+    expect(nameRule).toContain('font-size: 14px;');
+    expect(nameRule).toContain('font-family: var(--font-brand);');
   });
 
   it('caps the desktop home intro placement so the heading band does not stretch (K-22)', () => {
@@ -423,6 +426,12 @@ describe('ORIGIN top experience regression boundary', () => {
     // デザイン是正バッチ6（仕様A §2.5）：ドロワーがシェルのヘッダーへ
     // 移ったため、アンカーはシェル全体へ付け替えた（挙動は不変）。
     expect(topUi).toContain('.origin-personal-shell:has([data-testid="history-drawer"]) .origin-orin-presence__name');
+    // Lane B (external UX audit 51-54, 2026-12-16): Orin never
+    // shows through a modal scrim, and the mobile home intro takes
+    // a capped top margin so the void no longer collects entirely
+    // between the description and the chips.
+    expect(topUi).toContain('body:has([aria-modal="true"]) .origin-orin-presence');
+    expect(topUi).toContain('margin-top: clamp(24px, 10vh, 88px) !important;');
     // Panel tabs meet the 44px floor. Panel expansion
     // (2026-11-25, ORIN_PANEL_EXPANSION_DESIGN §3/§6) supersedes
     // the pill segmented control and the per-row availability

@@ -196,8 +196,15 @@ export default function SettingsModalLegacy({
             paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
           }}
         >
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="origin-dialog-overlay pointer-events-none absolute inset-0" aria-hidden="true" />
-          <motion.div data-testid="settings-modal" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="origin-surface relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border sm:max-h-[calc(100dvh-2rem)]" onPointerDown={stopPointer} style={{ overscrollBehavior: 'contain' }}>
+          {/* No fade-in from opacity 0 (external inspection P0,
+              2026-12-16, "settings white screen"): starting both the
+              scrim and the modal fully transparent left a blank
+              cream/white screen until the animation's first frames
+              ran, which slow devices and immediate screenshots read
+              as an empty page. The modal is visible from the first
+              frame; only the exit fade remains. */}
+          <motion.div initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="origin-dialog-overlay pointer-events-none absolute inset-0" aria-hidden="true" />
+          <motion.div data-testid="settings-modal" initial={false} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="origin-surface relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border sm:max-h-[calc(100dvh-2rem)]" onPointerDown={stopPointer} style={{ overscrollBehavior: 'contain' }}>
             <div ref={scrollRegionRef} data-testid="settings-scroll-region" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {/* The dialog header lives inside the scroll region as a
                   sticky bar (external evaluation fix batch 2,

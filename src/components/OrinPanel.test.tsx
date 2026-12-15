@@ -268,7 +268,12 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     const row = within(features).getByTestId('origin-orin-panel-feature-documents');
     expect(row.tagName).toBe('BUTTON');
     fireEvent.click(row);
-    expect(onOpenDocuments).toHaveBeenCalledWith('資料の企画・構成を相談したい');
+    // 外部検査P0（2026-12-16）：下書きはファイル生成経路に入る
+    // 依頼文＋項目テンプレート（相談の一文ではない）。
+    expect(onOpenDocuments).toHaveBeenCalledTimes(1);
+    const draft = onOpenDocuments.mock.calls[0][0] as string;
+    expect(draft).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(draft).toContain('テーマ：');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

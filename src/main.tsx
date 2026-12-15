@@ -23,6 +23,11 @@ import '@fontsource/m-plus-rounded-1c/700.css';
 import '@fontsource/m-plus-rounded-1c/800.css';
 import '@fontsource/noto-sans-jp/400.css';
 import '@fontsource/noto-sans-jp/500.css';
+// 600 (font-semibold) must be loaded explicitly: without it the
+// browser's font matching resolves 600 to the 700 face (body sets
+// font-synthesis: none), so every semibold label rendered as bold
+// and the 500/600/700 hierarchy collapsed (lane C, 2026-12-16).
+import '@fontsource/noto-sans-jp/600.css';
 import '@fontsource/noto-sans-jp/700.css';
 import './index.css';
 import './ultra-optics.css';
@@ -380,7 +385,7 @@ function PersonalReleaseRoot() {
     <FocusModeController language={settings.language} />
     <SplashScreen ready={hasPainted} oncePerSession />
     <PersonalEditionApp settings={settings} onOpenSettings={(section) => { setSettingsFocusSection(section ?? null); setIsSettingsOpen(true); }} messages={messages} sessions={sessions} artifacts={artifacts} onArchiveSession={archiveSession} onRestoreSession={restoreSession} onDeleteSession={deleteSession} onRenameSession={renameSession} onMessagesChange={(next) => { dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); }} onArtifactsChange={(next) => { dirtyDuringHydration.current.artifacts = true; setArtifacts(next); }} resetSignal={resetSignal} />
-    <SettingsErrorBoundary>
+    <SettingsErrorBoundary onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} resetKey={isSettingsOpen}>
       <SettingsModal isOpen={isSettingsOpen} focusSection={settingsFocusSection} onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} settings={settings} updateSettings={updateSettings} savedConversationCount={sessions.length} onExportHistory={exportHistory} onImportHistory={importHistory} onResetHistory={resetConversation} sourceSessionIds={new Set(sessions.map((session) => session.id))} onOpenSourceSession={openSourceSession} />
     </SettingsErrorBoundary>
     {updateReady && <div role="status" className="origin-pwa-update-notice"><span>{t.pwaUpdateNotice}</span><button type="button" className="origin-pwa-update-notice__apply" onClick={() => window.dispatchEvent(new CustomEvent(PWA_APPLY_UPDATE_EVENT))}>{t.pwaUpdateApply}</button></div>}

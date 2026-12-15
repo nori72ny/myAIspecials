@@ -65,4 +65,23 @@ describe('PersonalEditionApp shell header with the real HistoryDrawer (design ba
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
     frame.mockRestore();
   });
+
+  it('lists artifacts in the history drawer without a search and opens the chosen one (external P0)', async () => {
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => window.setTimeout(() => callback(0), 0));
+    const artifacts = [
+      { id: 'a-1', type: 'markdown' as const, title: '旅行の企画書', language: 'markdown', content: '# 旅行', isComplete: true },
+    ];
+    render(<PersonalEditionApp artifacts={artifacts} />);
+
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const item = await screen.findByTestId('history-artifact-item-0');
+    expect(item.textContent).toContain('旅行の企画書');
+
+    fireEvent.click(item);
+    // 従来は onOpenArtifact 未配線で行き止まりだった。選んだ成果物が
+    // ワークスペースで開くこと。
+    expect(await screen.findByTestId('artifact-workspace')).toBeTruthy();
+    expect(screen.getByTestId('artifact-workspace').textContent).toContain('旅行の企画書');
+    frame.mockRestore();
+  });
 });

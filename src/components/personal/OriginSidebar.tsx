@@ -1,4 +1,4 @@
-import { Bot, CodeXml, FileText, ImagePlus, ListTodo, MessageSquare, Newspaper, PanelLeftClose, Plus, Settings, Sparkles } from 'lucide-react';
+import { Bot, CodeXml, FileText, FolderOpen, ImagePlus, ListTodo, MessageSquare, Newspaper, PanelLeftClose, Plus, Settings, Sparkles } from 'lucide-react';
 import OriginBrandLockup from '../OriginBrandLockup';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 
@@ -36,6 +36,10 @@ type OriginSidebarProps = {
   /** 資料の入口（週次品質検査 第3回 欠陥#7）：チャットへ移り、資料の
       下書きを入れる。 */
   onOpenDocuments: () => void;
+  /** 成果物の入口（外部検査P0、2026-12-16「成果物導線欠落」）：
+      作った成果物の一覧を開く。従来は履歴検索で見つけても開けず、
+      サイドバーにも行き先が無かった。 */
+  onOpenArtifacts: () => void;
 };
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -63,6 +67,7 @@ export default function OriginSidebar({
   onOpenFeatureCatalog,
   imageUnavailableReason,
   onOpenDocuments,
+  onOpenArtifacts,
 }: OriginSidebarProps) {
   const imageDisabled = imageUnavailableReason === 'generating' || imageUnavailableReason === 'editing' || imageUnavailableReason === 'offline';
   const imageDisabledTitle = imageUnavailableReason === 'generating'
@@ -84,7 +89,7 @@ export default function OriginSidebar({
         onClick={() => onNavigate(mode)}
         className={`${
           active ? 'origin-nav-active' : 'origin-sidebar-item'
-        } flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm`}
+        } flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm`}
       >
         <Icon aria-hidden="true" size={18} strokeWidth={1.9} />
         {isEn ? en : ja}
@@ -109,7 +114,7 @@ export default function OriginSidebar({
         aria-hidden={!open}
         inert={!open}
         data-open={open}
-        className={`origin-sidebar-safe-area origin-sidebar fixed inset-y-0 left-0 z-50 flex w-[232px] max-w-[85vw] flex-col border-r border-origin-border lg:static lg:z-auto lg:shrink-0 lg:translate-x-0 ${
+        className={`origin-sidebar-safe-area origin-sidebar fixed inset-y-0 left-0 z-50 flex overflow-y-auto w-[232px] max-w-[85vw] flex-col border-r border-origin-border lg:static lg:z-auto lg:shrink-0 lg:translate-x-0 ${
           open ? 'translate-x-0' : '-translate-x-full lg:-ml-[232px]'
         }`}
       >
@@ -138,7 +143,7 @@ export default function OriginSidebar({
             data-testid="sidebar-new-conversation"
             data-gesture-target="nav:new-conversation"
             onClick={onNewConversation}
-            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Plus aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'New conversation' : '新しい会話'}
@@ -158,7 +163,7 @@ export default function OriginSidebar({
             disabled={imageDisabled}
             title={imageDisabledTitle}
             onClick={onOpenImagePanel}
-            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm disabled:cursor-not-allowed"
+            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm disabled:cursor-not-allowed"
           >
             <ImagePlus aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Image' : '画像'}
@@ -171,10 +176,23 @@ export default function OriginSidebar({
             data-testid="sidebar-documents"
             data-gesture-target="nav:documents"
             onClick={onOpenDocuments}
-            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <FileText aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Make documents' : '資料を作る'}
+          </button>
+          {/* 成果物（外部検査P0、2026-12-16）：資料を作るの直後に
+              置く操作行。押すと成果物の一覧を開き、選んだ成果物を
+              ワークスペースで開ける。 */}
+          <button
+            type="button"
+            data-testid="sidebar-artifacts"
+            data-gesture-target="nav:artifacts"
+            onClick={onOpenArtifacts}
+            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
+          >
+            <FolderOpen aria-hidden="true" size={18} strokeWidth={1.9} />
+            {isEn ? 'Artifacts' : '成果物'}
           </button>
           {NAV_ITEMS.slice(3).map(renderNavItem)}
           {/* できること（外部監査⑥、2026-12-07）：機能一覧への入口。
@@ -186,7 +204,7 @@ export default function OriginSidebar({
             data-testid="sidebar-feature-catalog"
             data-gesture-target="nav:feature-catalog"
             onClick={onOpenFeatureCatalog}
-            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Sparkles aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'What Orin can do' : 'できること'}
@@ -199,7 +217,7 @@ export default function OriginSidebar({
             data-testid="sidebar-settings"
             data-gesture-target="nav:settings"
             onClick={onOpenSettings}
-            className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Settings aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Settings' : '設定'}

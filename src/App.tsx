@@ -23,7 +23,7 @@ import KenBurnsVideoDialog from './creative/KenBurnsVideoDialog';
 import type { CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import CreativeArtifactEditorV15 from './components/CreativeArtifactEditorV15';
 import { type OriginCatStateKind } from './components/OriginCatState';
-import OrinPanel, { type OrinPanelLocalStep, type OrinPanelWorkState } from './components/OrinPanel';
+import OrinPanel, { DOCUMENTS_DRAFT_EN, DOCUMENTS_DRAFT_JA, type OrinPanelLocalStep, type OrinPanelWorkState } from './components/OrinPanel';
 import OrinFloatingPresence, { resolveOrinAgentBubbleText, resolveOrinBubbleText, resolveOrinPillState } from './components/OrinFloatingPresence';
 import { getAgentActivitySnapshot, isAgentActivityFresh, subscribeAgentActivity } from './agent/agentActivityStore';
 import { fetchGroundedResearch, researchFailureMessage, type ResearchReportResult } from './research/researchReport';
@@ -1508,6 +1508,16 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  // External UX audit 51-54, lane B (2026-12-16): rename/delete are
+  // tucked behind one per-row menu so the title keeps its width,
+  // and deletion is deferred behind an Undo bar instead of being
+  // final the moment it is confirmed.
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ session: ConversationSession; title: string } | null>(null);
+  const pendingDeleteTimer = useRef<number | null>(null);
+  const pendingDeleteRef = useRef<{ session: ConversationSession; title: string } | null>(null);
+  const onDeleteSessionRef = useRef(onDeleteSession);
+  onDeleteSessionRef.current = onDeleteSession;
   const deferredQuery = useDeferredValue(query);
   const frameRef = useRef<number | null>(null);
   const queuedAction = useRef<(() => void) | null>(null);
@@ -1577,11 +1587,41 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
   const orderedDisplaySessions = historyOrder
     .map((id) => displaySessions.find((session) => session.id === id))
     .filter((session): session is ConversationSession => Boolean(session));
+  const commitPendingDelete = () => {
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    if (pendingDeleteTimer.current !== null) { window.clearTimeout(pendingDeleteTimer.current); pendingDeleteTimer.current = null; }
+    setPendingDelete(null);
+    setStoredSessions((current) => (current ? current.filter((item) => item.id !== pending.session.id) : current));
+    onDeleteSessionRef.current?.(pending.session);
+  };
+  // A pending deletion must not resurrect if the drawer unmounts
+  // inside the Undo window: flush it on unmount.
+  useEffect(() => () => {
+    if (pendingDeleteTimer.current !== null) window.clearTimeout(pendingDeleteTimer.current);
+    const pending = pendingDeleteRef.current;
+    if (pending) onDeleteSessionRef.current?.(pending.session);
+  }, []);
   const deleteHistorySession = (session: ConversationSession) => {
+    // Only one Undo window at a time: confirming a second deletion
+    // commits the first immediately.
+    commitPendingDelete();
     setDeletedIds((current) => new Set(current).add(session.id));
-    setStoredSessions((current) => (current ? current.filter((item) => item.id !== session.id) : current));
     setConfirmingDeleteId(null);
-    onDeleteSession?.(session);
+    setMenuId(null);
+    const pending = { session, title: historyDisplayTitle(session) };
+    pendingDeleteRef.current = pending;
+    setPendingDelete(pending);
+    pendingDeleteTimer.current = window.setTimeout(() => { pendingDeleteTimer.current = null; commitPendingDelete(); }, 8000);
+  };
+  const undoDeleteHistorySession = () => {
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    if (pendingDeleteTimer.current !== null) { window.clearTimeout(pendingDeleteTimer.current); pendingDeleteTimer.current = null; }
+    setPendingDelete(null);
+    setDeletedIds((current) => { const next = new Set(current); next.delete(pending.session.id); return next; });
   };
   const renameHistorySession = (session: ConversationSession) => {
     const next = editDraft.replace(/\s+/g, ' ').trim();
@@ -1610,12 +1650,12 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
   const displayTitle = historyDisplayTitle(session);
   if (!isCurrent && confirmingDeleteId === session.id) return <div key={session.id} className="origin-surface-muted min-w-0 rounded-[var(--radius-control)] px-3 py-2"><p className="m-0 text-sm font-semibold">{ja ? 'この履歴を削除しますか？' : 'Delete this history?'}</p><p className="origin-muted m-0 mt-1 truncate text-[13px]">{displayTitle}</p><div className="mt-2 flex gap-2"><button type="button" data-testid={`history-session-delete-confirm-${index}`} onClick={() => deleteHistorySession(session)} className="origin-primary-button min-h-11 px-3 text-sm font-semibold">{ja ? '削除する' : 'Delete'}</button><button type="button" onClick={() => setConfirmingDeleteId(null)} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{ja ? 'やめる' : 'Cancel'}</button></div></div>;
   if (!isCurrent && editingId === session.id) return <div key={session.id} className="origin-surface-muted min-w-0 rounded-[var(--radius-control)] px-3 py-2"><label className="sr-only" htmlFor={`history-title-edit-${index}`}>{ja ? '履歴の名前' : 'History name'}</label><input id={`history-title-edit-${index}`} data-testid={`history-session-rename-input-${index}`} value={editDraft} onChange={(event) => setEditDraft(event.target.value)} maxLength={72} className="origin-input min-h-11 w-full rounded-[var(--radius-control)] border bg-transparent px-3 text-sm" /><div className="mt-2 flex gap-2"><button type="button" data-testid={`history-session-rename-save-${index}`} onClick={() => renameHistorySession(session)} className="origin-primary-button min-h-11 px-3 text-sm font-semibold">{ja ? '保存する' : 'Save'}</button><button type="button" onClick={() => setEditingId(null)} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{ja ? 'やめる' : 'Cancel'}</button></div></div>;
-  return <div key={session.id} className="flex min-w-0 items-center gap-1"><button type="button" data-testid={`history-session-item-${index}`} data-gesture-target={`history-${group.key}:${session.id}`} onClick={() => schedule(() => { if (!isCurrent) onRestoreSession?.(session); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 flex-1 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{isCurrent ? (ja ? '現在の会話 · ' : 'Current conversation · ') : ''}{displayTitle}</span><span className="origin-muted mt-1 block truncate text-[13px]">{historySessionExcerpt(session)} · {historySessionDateLabel(session.createdAt)}</span></button>{!isCurrent && <><button type="button" data-testid={`history-session-rename-${index}`} aria-label={ja ? `「${displayTitle}」の名前を変更` : `Rename “${displayTitle}”`} onClick={() => { setEditingId(session.id); setEditDraft(displayTitle); setConfirmingDeleteId(null); }} className="origin-secondary-button min-h-11 shrink-0 px-2 text-[13px] font-semibold">{ja ? '名前を変更' : 'Rename'}</button><button type="button" data-testid={`history-session-delete-${index}`} aria-label={ja ? `「${displayTitle}」を削除` : `Delete “${displayTitle}”`} onClick={() => { setConfirmingDeleteId(session.id); setEditingId(null); }} className="origin-secondary-button min-h-11 shrink-0 px-2 text-[13px] font-semibold">{ja ? '削除' : 'Delete'}</button></>}</div>;
-})}</div>) : <p className="origin-muted m-0 py-4 text-center text-base">{ja ? '過去の会話はまだありません。' : 'No past conversations yet.'}</p>}</div><p className="origin-muted mt-3 text-[13px]">{ja ? 'キーワードを入れると、この端末の履歴から探します。' : 'Enter a keyword to search this device’s history.'}</p><p className="origin-muted mt-1 text-[13px]">{ja ? '履歴はこの端末の中だけに保存されます。サーバーには送られません。' : 'History is stored only on this device and is never sent to a server.'}</p></>}</section>}
+  return <div key={session.id} className="grid min-w-0 gap-1"><div className="flex min-w-0 items-center gap-1"><button type="button" data-testid={`history-session-item-${index}`} data-gesture-target={`history-${group.key}:${session.id}`} onClick={() => schedule(() => { if (!isCurrent) onRestoreSession?.(session); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 flex-1 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{isCurrent ? (ja ? '現在の会話 · ' : 'Current conversation · ') : ''}{displayTitle}</span><span className="origin-muted mt-1 block truncate text-[13px]">{historySessionExcerpt(session)} · {historySessionDateLabel(session.createdAt)}</span></button>{!isCurrent && <button type="button" data-testid={`history-session-menu-${index}`} aria-label={ja ? `「${displayTitle}」の操作` : `Actions for “${displayTitle}”`} aria-haspopup="menu" aria-expanded={menuId === session.id} onClick={() => setMenuId((current) => (current === session.id ? null : session.id))} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-2"><MoreHorizontal aria-hidden="true" size={18} /></button>}</div>{!isCurrent && menuId === session.id && <div role="menu" className="flex justify-end gap-2"><button type="button" role="menuitem" data-testid={`history-session-rename-${index}`} aria-label={ja ? `「${displayTitle}」の名前を変更` : `Rename “${displayTitle}”`} onClick={() => { setEditingId(session.id); setEditDraft(displayTitle); setConfirmingDeleteId(null); setMenuId(null); }} className="origin-secondary-button min-h-11 px-3 text-[13px] font-semibold">{ja ? '名前を変更' : 'Rename'}</button><button type="button" role="menuitem" data-testid={`history-session-delete-${index}`} aria-label={ja ? `「${displayTitle}」を削除` : `Delete “${displayTitle}”`} onClick={() => { setConfirmingDeleteId(session.id); setEditingId(null); setMenuId(null); }} className="origin-secondary-button min-h-11 px-3 text-[13px] font-semibold">{ja ? '削除' : 'Delete'}</button></div>}</div>;
+})}</div>) : <p className="origin-muted m-0 py-4 text-center text-base">{ja ? '過去の会話はまだありません。' : 'No past conversations yet.'}</p>}</div>{pendingDelete && <div role="status" data-testid="history-delete-undo-bar" className="origin-surface-muted mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-control)] px-3 py-2"><span className="min-w-0 truncate text-[13px] font-semibold">{ja ? `「${pendingDelete.title}」を削除しました` : `Deleted “${pendingDelete.title}”`}</span><button type="button" data-testid="history-delete-undo" onClick={undoDeleteHistorySession} className="origin-secondary-button min-h-11 shrink-0 px-3 text-[13px] font-semibold">{ja ? '元に戻す' : 'Undo'}</button></div>}{searchableArtifacts.length > 0 && <div data-testid="history-artifact-list" className="mt-3 grid max-h-56 gap-2 overflow-auto"><h3 className="origin-muted m-0 px-1 pt-1 text-sm font-semibold">{ja ? '成果物' : 'Artifacts'}</h3>{[...searchableArtifacts].reverse().slice(0, 20).map((artifact, index) => <button key={artifact.id} type="button" data-testid={`history-artifact-item-${index}`} data-gesture-target={`artifact:${artifact.id}`} onClick={() => schedule(() => { onOpenArtifact?.(artifact); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{artifact.title}</span><span className="origin-muted mt-1 block truncate text-[13px]">{ja ? '成果物を開く' : 'Open artifact'}</span></button>)}</div>}<p className="origin-muted mt-3 text-[13px]">{ja ? 'キーワードを入れると、この端末の履歴から探します。' : 'Enter a keyword to search this device’s history.'}</p><p className="origin-muted mt-1 text-[13px]">{ja ? '履歴はこの端末の中だけに保存されます。サーバーには送られません。' : 'History is stored only on this device and is never sent to a server.'}</p></>}</section>}
   </>;
 };
 
-const KnowledgeMap: React.FC<{ sessions: readonly ConversationSession[]; currentMessages?: readonly ConversationMessage[]; onRestoreSession?: (session: ConversationSession) => void; onDeleteSession?: (session: ConversationSession) => void; onRenameSession?: (session: ConversationSession, title: string) => void; language?: 'ja' | 'en' }> = ({ sessions, currentMessages = [], onRestoreSession, onDeleteSession, onRenameSession, language = 'ja' }) => <HistoryDrawer sessions={sessions} currentMessages={currentMessages} onRestoreSession={onRestoreSession} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} />;
+const KnowledgeMap: React.FC<{ sessions: readonly ConversationSession[]; currentMessages?: readonly ConversationMessage[]; artifacts?: readonly ArtifactBlock[]; onRestoreSession?: (session: ConversationSession) => void; onOpenArtifact?: (artifact: ArtifactBlock) => void; onDeleteSession?: (session: ConversationSession) => void; onRenameSession?: (session: ConversationSession, title: string) => void; language?: 'ja' | 'en' }> = ({ sessions, currentMessages = [], artifacts = [], onRestoreSession, onOpenArtifact, onDeleteSession, onRenameSession, language = 'ja' }) => <HistoryDrawer sessions={sessions} currentMessages={currentMessages} artifacts={artifacts} onRestoreSession={onRestoreSession} onOpenArtifact={onOpenArtifact} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} />;
 
 const ArtifactVisualDiffInspector: React.FC<{ diff: ArtifactVisualDiff }> = ({ diff }) => <section data-testid="artifact-visual-diff" aria-label="成果物の変更箇所" className="origin-surface-muted h-full overflow-auto rounded-2xl p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="m-0 text-base font-bold">最新と1つ前の版の変更</h3><p className="origin-muted m-0 mt-1 text-[13px]">この端末に保存した成果物の版だけを比べています。</p></div><div className="flex gap-2 text-[13px] font-mono"><span className="rounded-[var(--radius-control)] bg-emerald-500/15 px-2 py-1 text-emerald-600 dark:text-emerald-300">+ {diff.added}</span><span data-testid="artifact-diff-removed-count" className="rounded-[var(--radius-control)] bg-red-500/15 px-2 py-1 text-red-600 dark:text-red-300">− {diff.removed}</span></div></div><p data-testid="artifact-visual-diff-summary" className="origin-muted mt-3 text-[13px]">HTML要素 {diff.htmlChanges}件・CSS/スタイル {diff.cssChanges}件の変更</p>{diff.lines.length ? <pre className="m-0 mt-3 whitespace-pre-wrap break-words rounded-2xl bg-black/10 p-3 font-mono text-[13px] leading-6">{diff.lines.map((line, index) => <span key={`${line.kind}-${index}`} className={line.kind === 'added' ? 'block rounded-[var(--radius-control)] bg-emerald-500/15 px-2 text-emerald-600 dark:text-emerald-300' : 'block rounded-[var(--radius-control)] bg-red-500/15 px-2 text-red-600 dark:text-red-300'}>{line.kind === 'added' ? '+ ' : '− '}{line.value}</span>)}</pre> : <p className="origin-muted mt-5 text-base">構造やスタイルの変更はありません。</p>}</section>;
 
@@ -3516,7 +3556,18 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // never overwritten.
   const handleOpenDocuments = (draft: string) => {
     if (!inputText.trim()) setInputText(draft);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      // 下書きの最初の空欄（テーマ：）へカーソルを置き、そのまま
+      // 打ち始められるようにする（外部検査P0、2026-12-16）。
+      const marker = draft.includes('テーマ：') ? 'テーマ：' : draft.includes('Theme: ') ? 'Theme: ' : null;
+      if (marker && textarea.value === draft) {
+        const cursor = draft.indexOf(marker) + marker.length;
+        textarea.setSelectionRange(cursor, cursor);
+      }
+    });
   };
   // サイドバーの資料項目（週次第3回 欠陥#7）からの「開く」要求は、
   // 画像項目と同じ信号型で受ける。PersonalEditionApp がチャットへ
@@ -3526,7 +3577,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   useEffect(() => {
     if (observedDocumentsSignal.current === documentsSignal) return;
     observedDocumentsSignal.current = documentsSignal;
-    handleOpenDocuments(language === 'en' ? 'I would like help planning a document' : '資料の企画・構成を相談したい');
+    handleOpenDocuments(language === 'en' ? DOCUMENTS_DRAFT_EN : DOCUMENTS_DRAFT_JA);
   }, [documentsSignal]);
   const removeQueuedRequest = (id: string) => { forgetOutboxEntry(id); updateQueue((current) => current.filter((item) => item.id !== id)); };
   const sendQueuedRequestNow = (item: QueuedChatRequest) => {
@@ -3817,7 +3868,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     {/* ヘッダー中央にオリンは置かない（2026-11-14 08:59 ノリ指示）：
         オリンはヘッダーの下に浮く浮遊プレゼンスに一本化し、
         「いまの作業を表示」の操作もプレゼンス側だけに残す。 */}
-    <div className="flex min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap sm:gap-2"><KnowledgeMap sessions={sessions} currentMessages={messages} onRestoreSession={onRestoreSession} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} /></div>
+    <div className="flex min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap sm:gap-2"><KnowledgeMap sessions={sessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={onRestoreSession} onOpenArtifact={(artifact) => { setActiveArtifact(artifact); setIsWorkspaceOpen(true); }} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} /></div>
   </div>
 </HeaderV12>}<OrinPanel open={workSheetOpen} language={language} foregroundItems={panelForegroundItems} agentFallbackItem={panelAgentFallback} lastCompletedChat={panelLastCompletedChat} lastCompletedAgent={panelLastCompletedAgent} queuedRequests={orinPanelQueued} tabRequest={panelTabRequest} onClose={() => setWorkSheetOpen(false)} onOpenAgent={onOpenAgent} onOpenCoding={onOpenCoding} onOpenCreative={onOpenCreative} onOpenDocuments={handleOpenDocuments} /><div ref={chatScrollRef} onScroll={handleChatScroll} className="origin-chat-scroll min-h-0 flex-1 overflow-y-auto p-2 sm:p-4"><OrinFloatingPresence text={bubbleText} active={bubblePill.active} state={orinPresenceState} language={language} onOpenWorkSheet={toggleWorkSheet} joySignal={orinJoySignal} speaking={orinSpeaking} docked={orinDocked} />{messages.length === 0 ? <div className="origin-home-layout mx-auto flex min-h-[calc(100%-108px)] w-full max-w-[var(--content-reading)] flex-col items-center justify-start pt-8 pb-0 sm:pt-4"><section className="origin-home-intro flex w-full flex-1 flex-col items-center justify-center"><h1 className="font-brand text-center text-[32px] font-bold leading-[1.3] tracking-[-0.01em]">{t.homeHeading}</h1><p className="origin-home-description origin-muted mt-3 max-w-lg text-center text-[15px] leading-[1.7]">{t.homeDescription}</p></section><div data-testid="origin-starter-chips" className="flex w-full flex-nowrap items-center gap-2 overflow-x-auto">{t.starterChips.map((chip) => { const ChipIcon = STARTER_CHIP_ICONS[chip.icon]; return <button key={chip.label} type="button" data-gesture-target={`starter:${chip.label}`} onClick={() => { void handleSend(chip.prompt); }} className="origin-starter-chip inline-flex h-11 shrink-0 items-center justify-center whitespace-nowrap"><span className="origin-starter-chip__pill inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-[14px] text-[13px] font-medium"><ChipIcon aria-hidden="true" size={15} strokeWidth={1.9} className="origin-starter-chip__icon" />{chip.label}</span></button>; })}</div><div className="origin-home-composer w-full">{composer}</div></div> : <>{/* One h1 per screen (external audit, 2026-12-11): the home
       heading is the h1 before the first message; during the

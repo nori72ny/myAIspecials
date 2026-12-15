@@ -214,6 +214,24 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(cat.classList.contains('origin-cat-breathe')).toBe(true);
   });
 
+  it('unifies avatar, name and status in one speech bubble (lane C, 2026-12-16)', () => {
+    const { props, rerender } = renderPresence();
+    // 待機中：吹き出しは名前だけを持ち、has-status は付かない。
+    const bubble = screen.getByTestId('origin-orin-presence-bubble');
+    expect(bubble.classList.contains('has-status')).toBe(false);
+    expect(within(bubble).getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(within(bubble).queryByTestId('origin-orin-presence-status')).toBeNull();
+    // 作業中：同じ吹き出しの中に名前と状態文が入り、状態ドットが
+    // 稼働中表示になる。アバターは吹き出しの外（枠なしのまま）。
+    rerender(<OrinFloatingPresence {...props} text="回答を準備しています…" state="thinking" active />);
+    const workingBubble = screen.getByTestId('origin-orin-presence-bubble');
+    expect(workingBubble.classList.contains('has-status')).toBe(true);
+    expect(within(workingBubble).getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(within(workingBubble).getByTestId('origin-orin-presence-status').textContent).toContain('回答を準備しています');
+    expect(workingBubble.querySelector('.origin-orin-presence__state-dot.is-active')).not.toBeNull();
+    expect(workingBubble.contains(screen.getByTestId('origin-cat-state'))).toBe(false);
+  });
+
   it('shows the same Orin name tag in the English locale (the tag text is always "Orin")', () => {
     renderPresence({ language: 'en' });
     expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
@@ -401,7 +419,16 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(css).toContain('.origin-orin-presence__name {');
     const nameRule = css.match(/\.origin-orin-presence__name \{[^}]*\}/)?.[0] ?? '';
     expect(nameRule).toContain('color: var(--accent-primary);');
-    expect(nameRule).toContain('background: var(--bg-surface);');
+    // 一体吹き出し（レーンC、2026-12-16）：面と境界線は名前
+    // 単体ではなく吹き出し（__bubble）が持ち、名前はその中の
+    // 見出しになる。吹き出しの尾も __bubble::before へ移った。
+    expect(css).toContain('.origin-orin-presence__bubble {');
+    const bubbleRule = css.match(/\.origin-orin-presence__bubble \{[^}]*\}/)?.[0] ?? '';
+    expect(bubbleRule).toContain('background: var(--bg-surface);');
+    expect(bubbleRule).toContain('border: 1px solid var(--border-default);');
+    expect(css).toContain('.origin-orin-presence__bubble::before {');
+    expect(css).toContain('.origin-orin-presence__state-dot.is-active {');
+    expect(css).toContain('@keyframes origin-orin-presence-pulse');
     // 旧・濃色ピル（白文字＋強い影＋backdrop blur）は窓方式で廃止した。
     expect(css).not.toContain('.origin-orin-presence__pill');
     // 配置（K-01 改訂、2026-11-24。是正リスト K-01 の選択肢 C）：
@@ -469,11 +496,13 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(discRule).toContain('transition: transform 200ms ease-out;');
     expect(css).not.toContain('.origin-orin-presence__disc.is-scrolling');
     expect(css).not.toContain('opacity: 0.35;');
-    // 作業コメントは枠なしテキスト：背景・枠を持たず、
-    // キャンバス色（--bg-primary）のハローで読めるようにする。
+    // 作業コメントは一体吹き出しの中（レーンC、2026-12-16）：
+    // 不透明な吹き出し面の上に乗るためハローは廃止し、本文色
+    // 14px で左寄せにする。面そのものは __bubble が持つ。
     const statusRule = css.match(/\.origin-orin-presence__status \{[^}]*\}/)?.[0] ?? '';
-    expect(statusRule).toContain('text-shadow:');
-    expect(statusRule).toContain('var(--bg-primary)');
+    expect(statusRule).toContain('font-size: 14px;');
+    expect(statusRule).toContain('color: var(--text-primary);');
+    expect(statusRule).not.toContain('text-shadow:');
     expect(statusRule).not.toContain('background:');
     // 自動縮小のトランジション：絵の寸法変化は約200ms、
     // reduced-motion では即時（既存の media 規則側で無効化）。

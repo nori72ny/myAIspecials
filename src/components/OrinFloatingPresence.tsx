@@ -441,30 +441,43 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
         // naming only the action.
         aria-label={ja ? 'Orin（いまの作業を表示）' : 'Orin (Show current work)'}
       >
+        {/* 一体吹き出し（レーンC、2026-12-16）：名前タグと状態文を
+            別々の浮遊要素にせず、アバターの横の吹き出し1枚に
+            まとめる。待機中は名前だけの小さな吹き出し、作業中は
+            同じ吹き出しの中に「Orin＋状態文」が縦に並ぶ。猫自体に
+            枠は付けない（2026-11-20 オーナー指示「オリンの枠は
+            いらない」は維持し、枠は吹き出し側だけが持つ）。状態文が
+            不透明な面の上に乗るため、スクロール中の本文の上でも
+            ハロー頼みにならずコントラストが確定する。 */}
         <span className="origin-orin-presence__unit">
           <span key={joySignal} className={`origin-orin-presence__disc inline-flex${joySignal > 0 ? ' origin-cat-joy' : ''}${speaking && !reduced ? ' is-speaking' : ''}`} data-speaking={speaking ? 'true' : undefined}>
             <OriginCatState state={state} size={catSize} breathing={breathing} />
           </span>
-          <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">Orin</span>
-        </span>
-        {pillText !== null && (
-          <span
-            className={`origin-orin-presence__status${pillRevealed ? ' is-visible' : ''}`}
-            data-testid="origin-orin-presence-status"
-            role="status"
-            aria-live="polite"
-            style={{ opacity: pillRevealed ? 1 : 0 }}
-          >
-            {pillDisplayText}
-            {active && (
-              <span className="origin-orin-presence__dots" data-testid="origin-orin-presence-dots" aria-hidden="true">
-                <span>.</span>
-                <span>.</span>
-                <span>.</span>
+          <span className={`origin-orin-presence__bubble${pillText !== null ? ' has-status' : ''}`} data-testid="origin-orin-presence-bubble">
+            <span className="origin-orin-presence__name-row">
+              <span className={`origin-orin-presence__state-dot${active && pillText !== null ? ' is-active' : ''}`} aria-hidden="true" />
+              <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">Orin</span>
+            </span>
+            {pillText !== null && (
+              <span
+                className={`origin-orin-presence__status${pillRevealed ? ' is-visible' : ''}`}
+                data-testid="origin-orin-presence-status"
+                role="status"
+                aria-live="polite"
+                style={{ opacity: pillRevealed ? 1 : 0 }}
+              >
+                {pillDisplayText}
+                {active && (
+                  <span className="origin-orin-presence__dots" data-testid="origin-orin-presence-dots" aria-hidden="true">
+                    <span>.</span>
+                    <span>.</span>
+                    <span>.</span>
+                  </span>
+                )}
               </span>
             )}
           </span>
-        )}
+        </span>
       </button>
     </div>
   );

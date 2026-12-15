@@ -156,7 +156,11 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.value).toBe('');
 
     rerender(<App language="ja" documentsSignal={1} />);
-    expect(input.value).toBe('資料の企画・構成を相談したい');
+    // 外部検査P0（2026-12-16）：相談の一文ではなく、ファイル生成
+    // 経路に入る依頼文＋埋めるだけの項目が入る。
+    expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(input.value).toContain('テーマ：');
+    expect(input.value).toContain('対象（誰向け）：');
   });
 
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
@@ -4406,14 +4410,43 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     // never wrap and run off the drawer's right edge at every width
     // (lane-6 full-page inspection, 2026-12-01, Q19-01).
     expect(screen.getByTestId('history-drawer').className).toContain('whitespace-normal');
+    // Rename/delete live behind the per-row menu (lane B): the row
+    // itself carries no exposed delete button.
+    expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
     fireEvent.click(within(list).getByTestId('history-session-delete-0'));
     // Nothing is deleted until the confirmation is pressed.
     expect(onDeleteSession).not.toHaveBeenCalled();
     expect(screen.getByText('この履歴を削除しますか？')).toBeTruthy();
     fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
-    expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del' }));
+    // Deletion is deferred behind the Undo bar (lane B): the row is
+    // gone immediately, but persistence waits out the Undo window.
+    expect(onDeleteSession).not.toHaveBeenCalled();
     await waitFor(() => expect(within(list).queryByText('消す会話')).toBeNull());
     expect(within(list).getByText('残す会話')).toBeTruthy();
+    expect(screen.getByTestId('history-delete-undo-bar').textContent).toContain('消す会話');
+    fireEvent.click(screen.getByTestId('history-delete-undo'));
+    await waitFor(() => expect(within(list).getByText('消す会話')).toBeTruthy());
+    expect(onDeleteSession).not.toHaveBeenCalled();
+  });
+
+  it('commits a deferred history deletion when the Undo window expires', () => {
+    const onDeleteSession = vi.fn();
+    const target = sessionAt('session-del-expire', Date.now(), '期限切れで消す会話');
+    render(<App messages={[]} sessions={[target]} onDeleteSession={onDeleteSession} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
+    fireEvent.click(within(list).getByTestId('history-session-delete-0'));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
+      expect(onDeleteSession).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(8000); });
+      expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del-expire' }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renames a stored session from the list and shows the new title', async () => {
@@ -4422,6 +4455,7 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     render(<App messages={[]} sessions={[target]} onRenameSession={onRenameSession} language="ja" />);
     fireEvent.click(screen.getByTestId('history-drawer-toggle'));
     const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
     fireEvent.click(within(list).getByTestId('history-session-rename-0'));
     const input = within(list).getByTestId('history-session-rename-input-0') as HTMLInputElement;
     expect(input.value).toBe('古い名前の会話');
@@ -4439,5 +4473,6 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     expect(within(list).getByTestId('history-session-item-0').textContent).toContain('現在の会話');
     expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
     expect(within(list).queryByTestId('history-session-rename-0')).toBeNull();
+    expect(within(list).queryByTestId('history-session-menu-0')).toBeNull();
   });
 });

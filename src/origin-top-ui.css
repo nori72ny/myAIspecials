@@ -77,7 +77,10 @@
 .origin-composer textarea,
 .origin-composer__input {
   min-height: 44px !important;
-  max-height: 176px !important;
+  /* Keyboard-shortened viewports (lane C, 2026-12-16): cap by
+     dvh as well so a long draft cannot push the send row off
+     screen; at normal heights 176px still governs. */
+  max-height: min(176px, 32dvh) !important;
   padding: 11px 12px !important;
   border: 0 !important;
   background: transparent !important;
@@ -879,7 +882,7 @@
   display: flex;
   justify-content: center;
   box-sizing: border-box;
-  padding: 0 12px;
+  padding: 0 max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
   pointer-events: none;
   position: sticky;
   top: 0;
@@ -898,6 +901,7 @@
   margin: 0;
   padding: 6px;
   border: none;
+  border-radius: 20px;
   background: transparent;
   box-shadow: none;
   color: var(--text-primary);
@@ -965,21 +969,21 @@
    対描画が担う。焼き込みクリーム前提の減光フィルターと深い円盤影
    （#1402 の調整）は透過化に伴い廃止した（2026-11-21 再デザイン）。 */
 .origin-orin-presence__status {
+  display: block;
   min-width: 0;
+  margin-top: 1px;
+  color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.45;
-  text-align: center;
+  line-height: 1.5;
+  text-align: left;
   overflow-wrap: break-word;
-  /* 枠なしテキスト（2026-11-20 12:06）：背景も枠も持たず、
-     キャンバス色（--bg-primary）の柔らかいハローだけで、
-     下を流れる会話文の上でも読めるようにする。 */
-  text-shadow:
-    0 0 4px var(--bg-primary),
-    0 0 8px var(--bg-primary),
-    0 0 14px var(--bg-primary),
-    0 1px 3px var(--bg-primary);
+  text-wrap: balance;
+  /* 一体吹き出し（レーンC、2026-12-16）：状態文は吹き出しの
+     不透明な面（--bg-surface）の上に乗るため、従来の
+     キャンバス色ハロー（text-shadow）は不要になった。
+     コントラストは面との組で確定する（本文色で約16.9:1）。 */
   transition: opacity 180ms ease-out;
 }
 /* 作業中ドット（2026-11-20 18:17）：作業中の状態文の末尾に
@@ -999,32 +1003,83 @@
 .origin-orin-presence__unit {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  max-width: 100%;
+  min-width: 0;
 }
-.origin-orin-presence__name {
+/* 一体吹き出し（レーンC、2026-12-16）：名前と状態文を1枚の
+   吹き出しに統合する。待機中は名前だけの小さな吹き出し
+   （従来の名前タグとほぼ同じ見かけ）、作業中は同じ吹き出しが
+   縦に伸びて「Orin＋状態文」を出す。猫自体には枠を付けない
+   （2026-11-20 オーナー指示を維持）。尾は左端の小さな回転
+   正方形で、本体の面・境界線と揃える。幅は狭い画面でも
+   アバターと並んで収まるよう 60vw で頭打ちにし、状態文は
+   吹き出しの中で折り返す（切り捨てない）。 */
+.origin-orin-presence__bubble {
   position: relative;
-  padding: 3px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  max-width: min(60vw, 17rem);
+  padding: 5px 12px;
   border: 1px solid var(--border-default);
-  border-radius: 999px;
+  border-radius: 16px;
+  border-bottom-left-radius: 6px;
   background: var(--bg-surface);
-  color: var(--accent-primary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
+  box-shadow: var(--shadow-1);
+  text-align: left;
 }
-.origin-orin-presence__name::before {
+.origin-orin-presence__bubble.has-status {
+  padding: 7px 12px 8px;
+}
+.origin-orin-presence__bubble::before {
   content: '';
   position: absolute;
   left: -4px;
   top: 50%;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   transform: translateY(-50%) rotate(45deg);
   border-bottom: 1px solid var(--border-default);
   border-left: 1px solid var(--border-default);
   background: var(--bg-surface);
+}
+.origin-orin-presence__name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* 状態ドット：作業中はアクセント色で脈打ち、待機中は静かな
+   灰色。文を読まなくても稼働中かどうかが分かる。装飾のため
+   aria-hidden（読み上げは状態文が担う）。 */
+.origin-orin-presence__state-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+.origin-orin-presence__state-dot.is-active {
+  background: var(--accent-primary);
+  animation: origin-orin-presence-pulse 1.6s ease-in-out infinite;
+}
+/* 脈打ちの @keyframes はパネル側のドット（__row-dot.is-pulsing
+   等）からも参照されていたが定義が無く、アニメーションが
+   無効だった（レーンCで発見・定義）。 */
+@keyframes origin-orin-presence-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.origin-orin-presence__name {
+  color: var(--accent-primary);
+  font-family: var(--font-brand);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .origin-orin-presence__dots {
   display: inline-flex;
@@ -1071,6 +1126,9 @@
   .origin-orin-presence__dots > span {
     animation: none;
   }
+  .origin-orin-presence__state-dot.is-active {
+    animation: none;
+  }
 }
 
 /* Docked (follow-along) form of the presence (owner
@@ -1105,10 +1163,28 @@
   height: 40px !important;
 }
 .origin-orin-presence.is-docked .origin-orin-presence__status {
+  margin-top: 0;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* ドック時は帯そのものが面になるため、吹き出しの枠・尾・影を
+   落として「名前＋状態文」の横並びにする（帯の中で二重の
+   カードにしない）。状態文は帯の幅で省略表示するが、全文は
+   オリンパネル側で読める。 */
+.origin-orin-presence.is-docked .origin-orin-presence__bubble {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  max-width: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.origin-orin-presence.is-docked .origin-orin-presence__bubble::before {
+  display: none;
 }
 
 /* Conversation scroller clearance for Orin's presence.
@@ -1499,9 +1575,9 @@
 }
 
 /* Panel type scale (expansion design §5.2): page heading
-   16/700, section headings 12/700 secondary with 0.04em
+   16/700, section headings 13/700 secondary with 0.04em
    tracking, row titles 15/500, sub lines 13/400 at line-height
-   1.6, progress 13/600 accent, next-step labels 12/600 accent.
+   1.6, progress 13/600 accent, next-step labels 13/600 accent.
    Weight 800 (font-black) is not used anywhere in the panel. */
 .origin-orin-panel__page-title {
   margin: 24px 0 0;
@@ -1516,7 +1592,7 @@
 .origin-orin-panel__section-title {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.5;
@@ -1560,7 +1636,7 @@
   margin-left: auto;
   flex: none;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
 }
 .origin-orin-panel__row-sub {
@@ -1591,7 +1667,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--accent-primary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.6;
 }
@@ -1639,7 +1715,7 @@
 .origin-orin-panel__step-status {
   margin-left: auto;
   flex: none;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* Remaining-requests rows (expansion design §7): rows that
@@ -1813,7 +1889,7 @@ button.origin-orin-panel__feature-row {
 }
 .origin-orin-panel__feature-label {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 .origin-orin-panel__feature-label.is-partial {
@@ -1874,14 +1950,14 @@ button.origin-orin-panel__feature-row {
   gap: 4px;
   margin-top: 4px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 1.5;
 }
 .origin-orin-panel__news-updated {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
 }
 .origin-orin-panel__news-head {
@@ -2250,7 +2326,7 @@ button.origin-orin-panel__feature-row {
 .origin-gesture__caption {
   max-width: 168px;
   text-align: right;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.45;
   color: var(--text-secondary);
 }
@@ -2285,7 +2361,7 @@ button.origin-orin-panel__feature-row {
 .origin-gesture__pose {
   margin-top: 6px;
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -2348,5 +2424,86 @@ button.origin-orin-panel__feature-row {
   }
   .origin-gesture__button {
     transition: none;
+  }
+}
+
+/* External UX audit 51-54, lane B (2026-12-16): while any modal
+   dialog is open, Orin must not show through the scrim behind it
+   (the light-theme scrim is only 36% opaque, so the disc and name
+   tag read as part of the dialog). visibility keeps the 108px
+   presence row geometry, so nothing shifts when the dialog closes.
+   Dialogs portal to <body> (settings) or render inside the shell
+   (image panel/lightbox, delegation, research report); anchoring
+   on body covers both. */
+body:has([aria-modal="true"]) .origin-orin-presence {
+  visibility: hidden;
+}
+
+/* External UX audit 51-54, lane B (2026-12-16): mobile home void.
+   The intro packed at the top and the chips rode the auto margin
+   down to the composer, leaving the whole flexible void between
+   the description and the chips. A capped top margin on the intro
+   moves the heading/description group down toward the chips and
+   shrinks that void by the same amount, without touching the
+   composer bottom pin or the chips' auto margin. The cap keeps
+   the heading inside its E2E band (<=40% of the scroll viewport):
+   at 390x844 the shift is 84px, at short viewports it floors. */
+@media (max-width: 639px) {
+  .origin-app main .origin-home-intro {
+    margin-top: clamp(24px, 10vh, 88px) !important;
+  }
+}
+@media (max-width: 639px) and (max-height: 760px) {
+  .origin-app main .origin-home-intro {
+    margin-top: 24px !important;
+  }
+}
+
+/* Lane C device pass (2026-12-16): landscape phones, keyboard
+   height and side safe areas.
+   - Header: in landscape the notch / camera cutout sits on the
+     left or right edge, so the header's inline padding takes
+     the side insets (portrait insets are 0 and nothing moves).
+   - Short landscape (max-height 500px, e.g. a phone on its
+     side): the width crosses the 640px breakpoint, so the
+     desktop geometry applied — a 96px Orin row plus a 32px
+     heading plus the composer overflowed a ~390px-tall viewport
+     and the home screen scrolled. The presence art shrinks to
+     56px, the heading to 24px and the intro's top padding
+     collapses, so presence + heading + description + chips +
+     composer fit one short screen again. Tap targets stay
+     >= 44px (the tap element keeps its padding and min size).
+   - The composer textarea cap follows the dynamic viewport so
+     a multi-line draft cannot push the send row off a
+     keyboard-shortened screen. */
+.origin-header {
+  padding-left: max(12px, env(safe-area-inset-left, 0px)) !important;
+  padding-right: max(12px, env(safe-area-inset-right, 0px)) !important;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .origin-orin-presence__tap {
+    padding: 4px 6px;
+  }
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > img,
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > video {
+    width: 56px !important;
+    height: 56px !important;
+  }
+  .origin-orin-presence__bubble {
+    max-width: min(44vw, 17rem);
+  }
+  .origin-app main .origin-home-layout {
+    padding-top: 4px !important;
+  }
+  .origin-app main .origin-home-intro {
+    padding-top: 8px !important;
+  }
+  .origin-app main .origin-home-intro h1 {
+    font-size: 24px !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 6px !important;
+    font-size: 14px !important;
+    line-height: 1.6 !important;
   }
 }
