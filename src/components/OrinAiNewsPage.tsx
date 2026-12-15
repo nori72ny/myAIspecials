@@ -179,7 +179,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
             </p>
             <button
               type="button"
-              data-testid="origin-ai-news-retry"
+              data-testid="origin-ai-news-retry" data-gesture-allow="news-retry"
               onClick={() => setReloadKey((key) => key + 1)}
               className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-3 text-sm font-semibold"
             >

@@ -64,6 +64,8 @@ export default function GestureControl() {
   const pointerRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const hoverRef = useRef<HTMLElement | null>(null);
   const grabbedRef = useRef<HTMLElement | null>(null);
+  const downElementRef = useRef<HTMLElement | null>(null);
+  const candidateElementRef = useRef<HTMLElement | null>(null);
   const candidateRef = useRef<HTMLElement | null>(null);
   const targetIdsRef = useRef(new WeakMap<Element, string>());
   const targetSeqRef = useRef(0);
@@ -137,6 +139,11 @@ export default function GestureControl() {
           const target = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
           if (target) target.style.outline = '2px solid #f59e0b';
           grabbedRef.current = target;
+          downElementRef.current = target; // DOWN element identity for UP match
+          break;
+        }
+        case 'armed': {
+          setStatus('ジェスチャー受付中：ピンチでクリック、長押しでつかむ');
           break;
         }
         case 'click':
@@ -147,12 +154,16 @@ export default function GestureControl() {
           // down: if the DOM under the anchor changed, cancel
           // instead of clicking a different control.
           const bound = Boolean(event.targetId) && event.targetId !== 'none' && target !== null && targetId(target) === event.targetId;
-          // Re-check allowlist immediately before dispatch.
-          if (target && bound && gestureTargetAllowed(target)) {
+          // DOWN/UP element identity + re-validate immediately
+          // before dispatch: same connected element, still
+          // explicitly marked and allowed, still under anchor.
+          const sameElement = target !== null && target === downElementRef.current && target.isConnected;
+          if (target && bound && sameElement && gestureTargetAllowed(target)) {
             synthesizeClick(target, x, y, event.type === 'dblclick');
           } else if (isGestureSafetyTarget(document.elementFromPoint(x, y))) {
             setStatus('承認などの操作はジェスチャーでは実行できません');
           }
+          downElementRef.current = null;
           break;
         }
         case 'grab': {
@@ -176,12 +187,20 @@ export default function GestureControl() {
             if (target && target !== grabbedRef.current) {
               target.style.outline = '3px dashed #22c55e';
               candidateRef.current = target;
+              candidateElementRef.current = target;
             }
           }
           break;
         }
         case 'drop': {
-          const dropTarget = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          const rawDropTarget = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          // Re-validate at drop: explicitly marked, allowed, and
+          // (when a snap candidate was shown) the same element.
+          const dropTarget = rawDropTarget && rawDropTarget.isConnected && gestureTargetAllowed(rawDropTarget)
+            && (!candidateElementRef.current || rawDropTarget === candidateElementRef.current)
+            ? rawDropTarget : null;
+          candidateElementRef.current = null;
+          downElementRef.current = null;
           const sourceId = String(event.sourceTargetId ?? 'none');
           const dropId = dropTarget ? targetId(dropTarget) : String(event.targetId ?? 'none');
           const detail: { sourceTargetId: string; targetId: string; x: number; y: number; handled?: boolean } =
@@ -291,7 +310,8 @@ export default function GestureControl() {
       return;
     }
 
-    setPose(classifyGesturePose(landmarks));
+    const poseNow = classifyGesturePose(landmarks);
+    setPose(poseNow);
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const rawPoint = mapperRef.current.pushRaw(landmarks, viewport);
     const point = mapperRef.current.push(landmarks, now, viewport);
@@ -319,6 +339,7 @@ export default function GestureControl() {
       targetId: targetId(target),
       safety: isGestureSafetyTarget(element),
       fingers: flexedFingers(landmarks),
+      clutch: poseNow === 'open-palm', // deliberate re-arm pose
       candidate: (machine.state === 'grabbed' || machine.state === 'dragging') && target
         ? { id: targetId(target), distance: 0, safety: isGestureSafetyTarget(element) }
         : undefined,
@@ -411,6 +432,7 @@ export default function GestureControl() {
         <button
           type="button"
           className="origin-gesture__status"
+          data-gesture-allow="undo-drop"
           onClick={() => {
             window.dispatchEvent(new CustomEvent('orin-gesture-drop-undo', { detail: undoDrop }));
             setUndoDrop(null);

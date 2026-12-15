@@ -48,6 +48,7 @@ export default function ImageLightbox({ imageUrl, language, onClose }: ImageLigh
           <button
             type="button"
             onClick={onClose}
+            data-gesture-allow="lightbox-close"
             aria-label={ja ? '閉じる' : 'Close'}
             className="origin-secondary-button origin-close-button"
           >

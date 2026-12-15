@@ -6,11 +6,11 @@
  * a safety action. Normal mouse/touch/keyboard paths are not
  * touched (no pointer-events changes, no disabling).
  *
- * Allowed kinds:
- *  - [data-gesture-allow] / [data-gesture-target] (folder, card,
- *    history item, etc. — mark these in markup)
- *  - button[type="button"], a[href], [role="button"],
- *    [role="link"], [role="tab"], [role="menuitem"]
+ * Allowed kinds (external audit 2026-12-15, explicit-attribute
+ * only): [data-gesture-allow] / [data-gesture-target] marked in
+ * markup. A plain button/link/role is NOT gesture-operable
+ * until a developer explicitly marks it safe; unmarked controls
+ * are default-denied on the gesture path.
  * Always denied (even if marked allowed):
  *  - [data-gesture-exclude] ancestor, disabled / aria-disabled
  *  - submit buttons, form submission controls
@@ -22,7 +22,12 @@ export const GESTURE_SAFETY_LABEL_RE =
   /承認|許可|確定|公開|送信|削除|購入|決済|支払|申請|登録|振込|送金|解約|退会|課金|注文|契約|保存して公開|approve|confirm|publish|submit|delete|purchase|pay|checkout/i;
 
 export const GESTURE_ALLOWED_SELECTOR =
-  '[data-gesture-allow],[data-gesture-target],button,a[href],[role="button"],[role="link"],[role="tab"],[role="menuitem"]';
+  '[data-gesture-allow],[data-gesture-target]';
+/** Interactive kinds used only to recognise a safety target:
+ *  an unmarked interactive element under the cursor reports
+ *  safety=true so the machine never downs on it. */
+export const GESTURE_INTERACTIVE_SELECTOR =
+  'button,a[href],[role="button"],[role="link"],[role="tab"],[role="menuitem"],input,select,textarea';
 
 interface ElementLike {
   closest(selector: string): unknown;
@@ -58,7 +63,8 @@ export function gestureTargetAllowed(element: ElementLike | null): boolean {
 export function isGestureSafetyTarget(element: ElementLike | null): boolean {
   if (!element) return false;
   if (element.closest('[data-gesture-exclude]')) return true;
-  const target = element.closest(GESTURE_ALLOWED_SELECTOR) as ElementLike | null;
-  if (!target) return false;
-  return !gestureTargetAllowed(target);
+  const marked = element.closest(GESTURE_ALLOWED_SELECTOR) as ElementLike | null;
+  if (marked) return !gestureTargetAllowed(marked);
+  // Unmarked interactive element: default-deny = safety target.
+  return element.closest(GESTURE_INTERACTIVE_SELECTOR) !== null;
 }

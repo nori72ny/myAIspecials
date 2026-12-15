@@ -233,7 +233,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         view's main element; other workspaces have their own scroll
         regions and no such target. The link is visually hidden until
         focus (index.css), so the move changes nothing on screen. */}
-    {workspace === 'chat' && <a href="#origin-main" className="origin-skip-link">{isEn ? 'Skip to main content' : 'メインコンテンツへスキップ'}</a>}
+    {workspace === 'chat' && <a href="#origin-main" data-gesture-allow="skip-to-main" className="origin-skip-link">{isEn ? 'Skip to main content' : 'メインコンテンツへスキップ'}</a>}
     <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     {/* 統一ヘッダー（デザイン是正バッチ6、仕様A）：全画面でシェルが
@@ -246,7 +246,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         ヘッダーを基準に開く。 */}
     <header data-testid="origin-shell-header" className="origin-header relative flex min-h-14 shrink-0 items-center border-b px-3 backdrop-blur-md sm:px-4">
       <div className="flex w-full items-center gap-2">
-        <button type="button" data-testid="sidebar-toggle" aria-label={sidebarOpen ? (isEn ? 'Close sidebar' : 'サイドバーを閉じる') : (isEn ? 'Open sidebar' : 'サイドバーを開く')} aria-expanded={sidebarOpen} onClick={toggleSidebar} className="origin-secondary-button inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center whitespace-nowrap px-0 text-sm font-semibold"><PanelLeft aria-hidden="true" size={18} strokeWidth={1.9} /></button>
+        <button type="button" data-gesture-allow="sidebar-toggle" data-testid="sidebar-toggle" aria-label={sidebarOpen ? (isEn ? 'Close sidebar' : 'サイドバーを閉じる') : (isEn ? 'Open sidebar' : 'サイドバーを開く')} aria-expanded={sidebarOpen} onClick={toggleSidebar} className="origin-secondary-button inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center whitespace-nowrap px-0 text-sm font-semibold"><PanelLeft aria-hidden="true" size={18} strokeWidth={1.9} /></button>
         <span className={sidebarOpen ? 'lg:hidden' : undefined}><OriginBrandLockup /></span>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
         <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
@@ -270,8 +270,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         semantics are unchanged. */}
     {workspace === 'chat' && latestArtifact && <div className="flex shrink-0 justify-center border-b px-3 py-1 md:hidden">
       <div role="tablist" aria-label="モバイルChat表示" className="inline-flex">
-        <button type="button" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>会話</span></button>
-        <button type="button" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>成果物</span></button>
+        <button type="button" data-gesture-allow="tab:conversation" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>会話</span></button>
+        <button type="button" data-gesture-allow="tab:artifact" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>成果物</span></button>
       </div>
     </div>}
 

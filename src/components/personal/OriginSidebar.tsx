@@ -96,7 +96,7 @@ export default function OriginSidebar({
       {open && (
         <button
           type="button"
-          data-testid="sidebar-scrim"
+          data-testid="sidebar-scrim" data-gesture-allow="sidebar-scrim-close"
           aria-hidden="true"
           tabIndex={-1}
           onClick={onClose}
@@ -117,7 +117,7 @@ export default function OriginSidebar({
           <OriginBrandLockup />
           <button
             type="button"
-            data-testid="sidebar-close"
+            data-testid="sidebar-close" data-gesture-allow="sidebar-close"
             aria-label={isEn ? 'Close sidebar' : 'サイドバーを閉じる'}
             onClick={onClose}
             // Desktop keeps ONE sidebar toggle (external evaluation
