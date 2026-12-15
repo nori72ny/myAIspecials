@@ -189,6 +189,7 @@ export function createOriginApp(
         ok: true,
         fetchedAt: result.fetchedAt,
         items: result.items,
+        excluded: result.excluded,
         ...(result.stale ? { stale: true } : {}),
         freeOnly: true,
         costUsd: 0,

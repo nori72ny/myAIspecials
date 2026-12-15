@@ -173,14 +173,16 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
         ) : (
           <ul className="origin-orin-panel__rows">
             {newsState.payload.items.map((headline, index) => {
-              const relative = orinAiNewsRelativeTime(headline.publishedAt, now, ja);
+              const relative = orinAiNewsRelativeTime(headline.publishedAt, now, ja, headline.publishedAtPrecision);
               // 欠落理由の透明化（再々監査 2026-12-12）：リンクや
               // 日時が無い見出しは、無いことをそのまま小さく出す。
               const missingNote = !headline.url
                 ? (ja ? 'リンク未取得' : 'link unavailable')
-                : !relative
-                  ? (ja ? '日時未取得' : 'date unavailable')
-                  : null;
+                : headline.verification === 'unverified'
+                  ? (ja ? '到達未確認' : 'reach unverified')
+                  : !relative
+                    ? (ja ? '日時未取得' : 'date unavailable')
+                    : null;
               const row = (
                 <>
                   <span className="origin-orin-panel__news-title">{headline.title}</span>

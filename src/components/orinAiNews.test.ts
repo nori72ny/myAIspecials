@@ -83,6 +83,9 @@ describe('orinAiNews time texts', () => {
     expect(orinAiNewsRelativeTime('2026-11-25T05:34:00.000Z', now, true)).toBe('30分前');
     expect(orinAiNewsRelativeTime('2026-11-25T03:04:00.000Z', now, true)).toBe('3時間前');
     expect(orinAiNewsRelativeTime('2026-11-23T06:04:00.000Z', now, true)).toBe('2日前');
+    // date-only 精度は時刻を補完せず「時刻記載なし」と区別する。
+    expect(orinAiNewsRelativeTime('2026-11-25', now, true, 'date-only')).toBe('11月25日（時刻記載なし）');
+    expect(orinAiNewsRelativeTime('2026-11-25', now, false, 'date-only')).toBe('Nov 25 (no time given)');
     expect(orinAiNewsRelativeTime(undefined, now, true)).toBeNull();
     expect(orinAiNewsRelativeTime('not-a-date', now, true)).toBeNull();
   });

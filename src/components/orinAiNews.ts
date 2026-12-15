@@ -20,17 +20,21 @@ export interface OrinAiNewsHeadline {
   url: string | null;
   /** 出典ドメインの表示名（例：blog.google）。 */
   source: string;
-  /** ISO 8601。取れない場合は undefined。 */
+  /** ISO 8601（date-only 精度では "YYYY-MM-DD"）。取れない場合は undefined。 */
   publishedAt?: string;
+  /** 日時の精度区分。date-only は時刻を補完せず「時刻記載なし」と区別して出す。 */
+  publishedAtPrecision?: 'datetime' | 'date-only';
   /** リンクが付いた／付かなかった理由（サーバーの理由コード）。 */
   urlReason?: string;
   /** 日時が付いた／付かなかった理由（サーバーの理由コード）。 */
   dateReason?: string;
+  /** 到達検証4段階の結果。unverified は画面に未確認と明示する。 */
+  verification?: 'verified' | 'unverified';
 }
 
-const URL_REASONS = new Set(['resolved', 'unresolved', 'gone']);
+const URL_REASONS = new Set(['resolved', 'unresolved', 'gone', 'redirected']);
 const DATE_REASONS = new Set([
-  'article-metadata', 'article-visible', 'blocked', 'unreachable', 'no-metadata', 'no-url',
+  'article-metadata', 'article-visible', 'blocked', 'unreachable', 'no-metadata', 'unverified-page', 'no-url',
 ]);
 
 export interface OrinAiNewsPayload {
@@ -72,13 +76,20 @@ export function parseOrinAiNewsPayload(raw: unknown): OrinAiNewsPayload | null {
     const publishedAt = typeof entry.publishedAt === 'string' && !Number.isNaN(new Date(entry.publishedAt).getTime())
       ? entry.publishedAt
       : undefined;
+    const publishedAtPrecision = publishedAt
+      && (entry.publishedAtPrecision === 'datetime' || entry.publishedAtPrecision === 'date-only')
+      ? entry.publishedAtPrecision
+      : undefined;
+    const verification = entry.verification === 'verified' || entry.verification === 'unverified'
+      ? entry.verification
+      : undefined;
     const urlReason = typeof entry.urlReason === 'string' && URL_REASONS.has(entry.urlReason)
       ? entry.urlReason
       : undefined;
     const dateReason = typeof entry.dateReason === 'string' && DATE_REASONS.has(entry.dateReason)
       ? entry.dateReason
       : undefined;
-    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason });
+    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, publishedAtPrecision, urlReason, dateReason, verification });
     if (items.length >= 7) break;
   }
   return { fetchedAt: raw.fetchedAt, items };
@@ -111,9 +122,27 @@ export function clearOrinAiNewsCache(): void {
 /* 表示用の時刻テキスト                                                */
 /* ------------------------------------------------------------------ */
 
-/** 見出しの相対時刻（「3時間前」形式）。日付が読めない場合は null。 */
-export function orinAiNewsRelativeTime(iso: string | undefined, now: number, ja: boolean): string | null {
+/**
+ * 見出しの時刻表示。datetime 精度は相対時刻（「3時間前」）、
+ * date-only 精度は日付のみを「時刻記載なし」と区別して出す
+ * （合格助言 2026-12-12：日付のみに時刻を補完しない）。
+ * 日付が読めない場合は null。
+ */
+export function orinAiNewsRelativeTime(
+  iso: string | undefined,
+  now: number,
+  ja: boolean,
+  precision?: 'datetime' | 'date-only',
+): string | null {
   if (!iso) return null;
+  if (precision === 'date-only') {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!match) return null;
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return ja ? `${month}月${day}日（時刻記載なし）` : `${EN_MONTHS[month - 1]} ${day} (no time given)`;
+  }
   const then = new Date(iso).getTime();
   if (!Number.isFinite(then)) return null;
   const diffMs = Math.max(0, now - then);
