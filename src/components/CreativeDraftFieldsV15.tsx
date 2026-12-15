@@ -36,10 +36,15 @@ export default function CreativeDraftFieldsV15({ draft, onChange, disabled = fal
   return (
     <div className="grid gap-4">
       <label className={labelClass} htmlFor={`${idPrefix}-title`}>タイトル
-        <input id={`${idPrefix}-title`} aria-label="タイトル" value={draft.title} maxLength={240} disabled={disabled}
-          placeholder="例：新商品のお知らせ"
+        {/* 見出しは改行で2行にできる仕様（E2E契約 creative-panel-v15
+            「preserves multiline headlines」）。単一行 input にすると
+            改行が空白へ潰れて生成タイトルが変わるため textarea のまま。
+            UX監査53の単一行化は2026-12-16に撤回し、改行できることを
+            placeholder で明示する形に替えた。 */}
+        <textarea id={`${idPrefix}-title`} aria-label="タイトル" value={draft.title} maxLength={240} rows={2} disabled={disabled}
+          placeholder="例：新商品のお知らせ（改行で2行にできます）"
           onChange={(event) => update('title', event.target.value)}
-          className={`${inputClass} min-h-12 px-3 font-semibold leading-6`} />
+          className={`${inputClass} min-h-12 resize-y p-3 font-semibold leading-6`} />
       </label>
 
       <label className={labelClass} htmlFor={`${idPrefix}-body`}>内容
