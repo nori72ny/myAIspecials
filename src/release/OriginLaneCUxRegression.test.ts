@@ -70,6 +70,23 @@ describe('ORIGIN lane C UX regression boundary', () => {
     expect(indexCss).toContain('padding-left: env(safe-area-inset-left, 0px);');
   });
 
+  it('keeps brand-button labels cream on navy in every theme (preview residual 2026-12-16)', () => {
+    // Dark --text-on-accent is near-black (tuned for the light-blue
+    // dark accent); selected settings options wear the brand navy,
+    // so the label colour is pinned to the cream.
+    expect(indexCss).toContain('.origin-brand-button { background: var(--brand-navy); color: var(--brand-cream); }');
+  });
+
+  it('blurs Orin and the gesture button behind the open add menu (preview residual 2026-12-16)', () => {
+    expect(topUi).toContain('body:has(.origin-add-menu[open]) .origin-orin-presence');
+    expect(topUi).toContain('body:has(.origin-add-menu[open]) .origin-gesture');
+    expect(topUi).toContain('filter: blur(3px);');
+  });
+
+  it('shares the tall-phone home void above the heading (preview residual 2026-12-16)', () => {
+    expect(topUi).toContain('margin-top: clamp(16px, 10dvh, 96px) !important;');
+  });
+
   it('defines the presence pulse keyframes the panel dots already referenced', () => {
     expect(topUi).toContain('@keyframes origin-orin-presence-pulse');
     expect(topUi).toContain('animation: origin-orin-presence-pulse 1.6s ease-in-out infinite;');

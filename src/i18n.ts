@@ -12,6 +12,9 @@ type StarterChip = {
   prompt: string;
   /** ホームのチップ／カードのアイコン（デザイン是正バッチ8、D1）。 */
   icon: 'news' | 'proposal' | 'image' | 'mail';
+  /** 送信前に編集が要るチップ（相手・内容が無いと作れない依頼）は
+   * 即送信せず、入力欄へ下書きを入れて確認してから送る。 */
+  editBeforeSend?: boolean;
 };
 
 type Translation = {
@@ -376,7 +379,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       { label: 'ニュースを調べる', prompt: '今日の主なニュースを調べて、要点を教えてください', icon: 'news' },
       { label: '企画書を作る', prompt: '新しい企画の企画書のたたき台を作ってください', icon: 'proposal' },
       { label: '画像を描く', prompt: '緑の多い公園の風景イラストを描いてください', icon: 'image' },
-      { label: 'メールの下書き', prompt: 'お礼のメールの下書きを作ってください', icon: 'mail' },
+      { label: 'メールの下書き', prompt: 'お礼のメールの下書きを作ってください。\n相手：\nお礼の内容：\n希望する雰囲気：', icon: 'mail', editBeforeSend: true },
     ],
     languageHeading: '表示言語',
     languageJapanese: '日本語',
@@ -635,7 +638,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
       { label: 'Check the news', prompt: "Look into today's top news and tell me the key points", icon: 'news' },
       { label: 'Draft a proposal', prompt: 'Create a first draft of a proposal document for a new project', icon: 'proposal' },
       { label: 'Draw an image', prompt: 'Draw an illustration of a lush green park scene', icon: 'image' },
-      { label: 'Draft an email', prompt: 'Draft a thank-you email', icon: 'mail' },
+      { label: 'Draft an email', prompt: 'Draft a thank-you email.\nRecipient: \nWhat to thank them for: \nTone: ', icon: 'mail', editBeforeSend: true },
     ],
     languageHeading: 'Language',
     languageJapanese: 'Japanese',

@@ -397,7 +397,12 @@
    under every theme. Declared after the primary rules so it wins
    at equal specificity; the :disabled rule further below still
    outranks it, keeping the muted disabled treatment. */
-.origin-brand-button { background: var(--brand-navy); }
+/* The brand navy is dark in every theme, so its label is always
+   the cream — never --text-on-accent, which is near-black in the
+   dark theme (it is tuned for the light-blue dark accent) and
+   made selected settings options black-on-navy (preview
+   residual, 2026-12-16). Cream on brand navy measures ~7.5:1. */
+.origin-brand-button { background: var(--brand-navy); color: var(--brand-cream); }
 .origin-brand-button:hover:not(:disabled) { background: var(--brand-navy-hover); }
 /* Sidebar navigation's active item: a pale blue wash with text-grade
    accent lettering (the quiet first-class sidebar pattern) instead of a

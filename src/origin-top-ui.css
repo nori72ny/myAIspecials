@@ -2450,13 +2450,33 @@ body:has([aria-modal="true"]) .origin-orin-presence {
    at 390x844 the shift is 84px, at short viewports it floors. */
 @media (max-width: 639px) {
   .origin-app main .origin-home-intro {
-    margin-top: clamp(12px, 3vh, 24px) !important;
+    /* Preview residual (2026-12-16): the 3vh cap left a ~1/3-screen
+       void between the description and the chips on tall phones.
+       10dvh (cap 96px) shares the void above the heading as well;
+       at 390x844 the heading top stays ~33% of the viewport,
+       inside its <=40% band, and the lower void shrinks by ~60px. */
+    margin-top: clamp(16px, 10dvh, 96px) !important;
   }
 }
 @media (max-width: 639px) and (max-height: 760px) {
   .origin-app main .origin-home-intro {
-    margin-top: 12px !important;
+    margin-top: clamp(12px, 5dvh, 40px) !important;
   }
+}
+
+/* Preview residual (2026-12-16): with the add menu open, Orin
+   (sticky, z-30) and the gesture button (fixed, z-40) painted
+   above the menu scrim (z-15) and stayed sharp behind it. Blur
+   and dim them like the rest of the screen and take their
+   pointer events away until the menu closes. */
+body:has(.origin-add-menu[open]) .origin-orin-presence,
+body:has(.origin-add-menu[open]) .origin-gesture {
+  filter: blur(3px);
+  opacity: 0.55;
+  pointer-events: none !important;
+}
+body:has(.origin-add-menu[open]) .origin-gesture__button {
+  pointer-events: none !important;
 }
 
 /* Lane C device pass (2026-12-16): landscape phones, keyboard

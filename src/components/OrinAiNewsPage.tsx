@@ -154,6 +154,13 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
           ))}
         </ul>
         {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
+        {!digestFresh && (
+          <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
+            {ja
+              ? 'このまとめは更新が止まっています。新しい情報は下の「最新の見出し」をご覧ください。'
+              : 'This digest has not been updated recently. See the latest headlines below for newer information.'}
+          </p>
+        )}
       </section>
 
       <section className="origin-orin-panel__section">
