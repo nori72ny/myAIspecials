@@ -2450,12 +2450,12 @@ body:has([aria-modal="true"]) .origin-orin-presence {
    at 390x844 the shift is 84px, at short viewports it floors. */
 @media (max-width: 639px) {
   .origin-app main .origin-home-intro {
-    margin-top: clamp(24px, 10vh, 88px) !important;
+    margin-top: clamp(12px, 3vh, 24px) !important;
   }
 }
 @media (max-width: 639px) and (max-height: 760px) {
   .origin-app main .origin-home-intro {
-    margin-top: 24px !important;
+    margin-top: 12px !important;
   }
 }
 
