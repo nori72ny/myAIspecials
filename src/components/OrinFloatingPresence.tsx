@@ -433,6 +433,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
       <button
         type="button"
         className={`origin-orin-presence__tap${pillText === null ? ' is-idle' : ''}${compact ? ' is-compact' : ''}`}
+        data-gesture-allow="orin-presence-open"
         onClick={onOpenWorkSheet}
         // WCAG 2.5.3 label-in-name (external evaluation fix,
         // 2026-11-25, axe serious): the visible name tag reads

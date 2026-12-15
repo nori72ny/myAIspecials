@@ -78,13 +78,46 @@ describe('gesture integration wiring', () => {
     expect(ev2.map((e) => e.type)).not.toContain('drop');
   });
 
-  it('allowlist: default deny, safety labels denied even when allowed kind', () => {
-    expect(gestureTargetAllowed(el(['button'], { type: 'button' }, '開く'))).toBe(true);
-    expect(gestureTargetAllowed(el(['button'], { type: 'button' }, '購入する'))).toBe(false);
-    expect(gestureTargetAllowed(el(['button'], { type: 'submit' }, '開く'))).toBe(false);
+  it('allowlist: explicit attribute only, safety labels denied even when marked', () => {
+    // Unmarked interactive elements are default-denied (audit fix).
+    expect(gestureTargetAllowed(el(['button'], { type: 'button' }, '開く'))).toBe(false);
+    expect(isGestureSafetyTarget(el(['button'], { type: 'button' }, '開く'))).toBe(true);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button' }, '開く'))).toBe(true);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button' }, '購入する'))).toBe(false);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'submit' }, '開く'))).toBe(false);
     expect(gestureTargetAllowed(el([], {}, 'ただのdiv'))).toBe(false);
     expect(gestureTargetAllowed(el(['[data-gesture-target]'], {}, 'フォルダ'))).toBe(true);
     expect(isGestureSafetyTarget(el(['button'], { type: 'button' }, '削除'))).toBe(true);
     expect(resolveGestureTarget(el([], {}, 'x'))).toBeNull();
+  });
+
+  it('clutch: disarmed after window, open-palm re-arms; velocity gate blocks flying pinch', () => {
+    const m = createGesture();
+    // t=0 deliberate ON arms 5s; pinch at 6s without clutch = no down.
+    const ev1 = [...m.step(S(0, 0.85)), ...m.step(S(6000, 0.28)), ...m.step(S(6100, 0.28))];
+    expect(ev1.map((e) => e.type)).not.toContain('down');
+    // Open-palm clutch 200ms re-arms, then pinch downs.
+    const ev2 = [
+      ...m.step(S(6200, 0.85, 100, 100, { clutch: true })),
+      ...m.step(S(6450, 0.85, 100, 100, { clutch: true })),
+      ...m.step(S(6600, 0.28)), ...m.step(S(6700, 0.28)),
+    ];
+    expect(ev2.map((e) => e.type)).toContain('armed');
+    expect(ev2.map((e) => e.type)).toContain('down');
+    // Flying pointer pinch is gated even while armed.
+    const m2 = createGesture();
+    const ev3 = [...m2.step(S(0, 0.85, 0, 100)), ...m2.step(S(50, 0.28, 200, 100)), ...m2.step(S(100, 0.28, 400, 100))];
+    expect(ev3.map((e) => e.type)).not.toContain('down');
+  });
+
+  it('DOWN/UP target mismatch cancels instead of clicking', () => {
+    const m = createGesture();
+    const ev = [
+      ...m.step(S(0, 0.30)), ...m.step(S(40, 0.28)),
+      ...m.step(S(120, 0.70, 100, 100, { targetId: 'B' })),
+      ...m.step(S(190, 0.72, 100, 100, { targetId: 'B' })),
+    ];
+    expect(ev.map((e) => e.type)).toContain('cancel');
+    expect(ev.map((e) => e.type)).not.toContain('click');
   });
 });

@@ -8,6 +8,7 @@ export interface GestureSample {
   t: number; d: number; x: number; y: number;
   tracked?: boolean; targetId?: string; targetType?: string; safety?: boolean;
   fingers?: boolean[]; fist?: 'all' | 'partial' | 'none';
+  clutch?: boolean; // deliberate re-arm pose (open palm) from classifier
   candidate?: { id: string; distance: number; safety?: boolean };
   anchorTargetGone?: boolean; permissionRevoked?: boolean;
   quality?: { fps?: number; lostRate?: number; jitterPx?: number };
@@ -17,10 +18,10 @@ export type GestureProfile = Partial<typeof PROFILE>;
 export const PROFILE = Object.freeze({
   onThreshold: 0.32, // precision sweep 2026-12-15 (was 0.35: non-op false downs)
   offThreshold: 0.42, // was 0.55: weak-open release failed
-  onConfirmMs: 35,          // d < ON continuous, min 2 samples (§3.7)
-  offConfirmMs: 45,         // d > OFF continuous, min 2 samples (§3.7)
+  onConfirmMs: 35, // nearmiss recovery 2026-12-15: 30->81.2%, 34/35->89.3% (30fps sample cliff), nonop false-down stays 0/60s; weak-pinch 65.9->54.7 tradeoff          // d < ON continuous, min 2 samples (§3.7)
+  offConfirmMs: 30, // external-fix sweep: weak-open +0.5pt, less latency         // d > OFF continuous, min 2 samples (§3.7)
   minConfirmSamples: 2,
-  grabHoldMs: 300,          // hold -> GRABBED (§3.2, amendment §2.1/2.2)
+  grabHoldMs: 260, // external-fix: hold latency -40ms, rates unchanged in sweep          // hold -> GRABBED (§3.2, amendment §2.1/2.2)
   shortPinchMs: 250,        // duration < 250 = double-click component;
                             // 250..299 = single click only (§3.2)
   doubleClickIntervalMs: 350, // 1st release-confirm -> 2nd ON-confirm (§3.5)
@@ -42,6 +43,11 @@ export const PROFILE = Object.freeze({
   anchorMedian: true,      // tuning 2026-12-15: anchor = median of ON-window positions
   fastDragConfirmSamples: 2, // tuning: consecutive >=dragStartPx samples to Fast-Drag
   dFilterTauMs: 15,        // pinch-ratio EMA smoothing (precision sweep 2026-12-15)
+  clutchRequired: true,    // external audit 2026-12-15: non-operation false downs
+  clutchArmMs: 200,        // open-palm clutch held this long re-arms
+  clutchOpenThreshold: 0.55, // arm hysteresis: arm >0.55, pinch on <0.32/off >0.42
+  clutchArmWindowMs: 5000, // armed window; refreshed by down/release, then disarms
+  velocityGatePxPerSec: 500, // pinch starting while pointer flies = conversation, not intent
 });
 
 const dist = (a: {x:number;y:number}, b: {x:number;y:number}): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -68,6 +74,10 @@ export function createGesture(profile: GestureProfile = {}) {
   let dFiltered: number | null = null; let dPrevT: number | null = null;
   // Last RELEASE (click or drop) for refractory; last short click for dbl.
   let lastRelease: any = null;      // {t, targetId, x, y}
+  let armedUntil: number | null = null; // null until first sample (user just pressed ON = deliberate)
+  let clutchSince: number | null = null;
+  let posTrail: {x:number;y:number;t:number}[] = []; // ~100ms window for smoothed velocity
+  let wasPinchIdle = false;
   let lastShortClick: any = null;   // {releaseT, targetId, x, y}
 
   const active = () => state === 'pinch' || state === 'grabbed' || state === 'dragging';
@@ -76,7 +86,7 @@ export function createGesture(profile: GestureProfile = {}) {
     anchor = null; pinchDownT = null; grabT = null; warnedLongHold = false;
     onSince = null; onSamples = 0; onWindowPos = []; fastDragStreak = 0;
     offSince = null; offSamples = 0; frozen = null;
-    doubleCandidate = false; lastDragPos = null; snapCandidateId = null;
+    doubleCandidate = false; lastDragPos = null; snapCandidateId = null; wasPinchIdle = false;
   }
   function reject(t: number, reason: string, extra: Record<string, unknown> = {}): void {
     log.push({ kind: 'rejected-pinch', t, reason, ...extra });
@@ -110,6 +120,16 @@ export function createGesture(profile: GestureProfile = {}) {
     const isPinch = dEff < P.onThreshold;
     const isOpen = dEff > P.offThreshold;
     const fist = fistKind(s);
+    // Smoothed velocity: displacement over a ~100ms window, so a
+    // single jitter spike at low fps is not read as flight.
+    if (s.tracked) {
+      posTrail.push({ ...pos, t: s.t });
+      while (posTrail.length > 2 && s.t - (posTrail[0] as any).t > 100) posTrail.shift();
+    } else posTrail = [];
+    const trail0 = posTrail[0];
+    const speedPxPerSec = trail0 && s.t - trail0.t >= 50
+      ? (Math.hypot(pos.x - trail0.x, pos.y - trail0.y) * 1000) / (s.t - trail0.t) : 0;
+    if (armedUntil === null) armedUntil = s.t + P.clutchArmWindowMs;
 
     // --- quality degradation (§4.2) ---
     if (s.quality) {
@@ -133,12 +153,13 @@ export function createGesture(profile: GestureProfile = {}) {
     if (s.permissionRevoked) {
       if (active()) ev.push({ type: 'cancel', t: s.t, reason: 'permission', ...(lastDragPos ?? anchor ?? pos), targetId: anchor?.targetId });
       if (state !== 'paused') ev.push({ type: 'pause', t: s.t, reason: 'permission' });
-      resetPinch(); state = 'paused'; stableOpenSince = null; stableOpenSamples = 0;
+      resetPinch(); state = 'paused'; stableOpenSince = null; stableOpenSamples = 0; armedUntil = 0;
       return ev;
     }
 
     // --- tracking loss (§3.8) ---
     if (!s.tracked) {
+      armedUntil = 0; clutchSince = null;
       if (lostSince === null) lostSince = s.t;
       stableOpenSince = null; stableOpenSamples = 0;
       if (state === 'grabbed' || state === 'dragging') {
@@ -225,7 +246,29 @@ export function createGesture(profile: GestureProfile = {}) {
 
     // --- IDLE: ON confirmation (§3.7) ---
     if (state === 'idle') {
-      if (!isPinch) { onSince = null; onSamples = 0; onWindowPos = []; return ev; } // band/open breaks continuity
+      // Clutch re-arm: deliberate open palm, well above OFF (hysteresis).
+      if (s.clutch && dEff > P.clutchOpenThreshold && fist !== 'all') {
+        if (clutchSince === null) clutchSince = s.t;
+        if (s.t - clutchSince >= P.clutchArmMs && s.t > (armedUntil ?? 0)) {
+          armedUntil = s.t + P.clutchArmWindowMs;
+          ev.push({ type: 'armed', t: s.t, until: armedUntil });
+          log.push({ kind: 'armed', t: s.t, until: armedUntil });
+        } else if (s.t - clutchSince >= P.clutchArmMs) {
+          armedUntil = Math.max(armedUntil ?? 0, s.t + P.clutchArmWindowMs);
+        }
+      } else clutchSince = null;
+      if (!isPinch) { wasPinchIdle = false; onSince = null; onSamples = 0; onWindowPos = []; return ev; } // band/open breaks continuity
+      if (P.clutchRequired && s.t > (armedUntil ?? 0)) {
+        if (!wasPinchIdle) reject(s.t, 'not-armed', { targetId: s.targetId });
+        wasPinchIdle = true; onSince = null; onSamples = 0; onWindowPos = [];
+        return ev;
+      }
+      if (onSince === null && speedPxPerSec > P.velocityGatePxPerSec) {
+        if (!wasPinchIdle) reject(s.t, 'velocity-gate', { targetId: s.targetId, speedPxPerSec: Math.round(speedPxPerSec) });
+        wasPinchIdle = true; onSince = null; onSamples = 0; onWindowPos = [];
+        return ev;
+      }
+      wasPinchIdle = true;
       if (onSince === null) { onSince = s.t; onSamples = 1; onWindowPos = [{ ...pos }]; }
       else { onSamples++; onWindowPos.push({ ...pos }); }
       if (s.t - onSince < P.onConfirmMs * confirmScale || onSamples < P.minConfirmSamples) return ev;
@@ -246,6 +289,7 @@ export function createGesture(profile: GestureProfile = {}) {
         return ev;
       }
       state = 'pinch';
+      armedUntil = s.t + P.clutchArmWindowMs;
       const med = (a: number[]): number => { const v=[...a].sort((p,q)=>p-q); return v[Math.floor(v.length/2)] as number; };
       const anchorPos = (P.anchorMedian && onWindowPos.length)
         ? { x: med(onWindowPos.map(p=>p.x)), y: med(onWindowPos.map(p=>p.y)) } : pos;
@@ -299,7 +343,14 @@ export function createGesture(profile: GestureProfile = {}) {
 
       // RELEASE confirmed.
       const durationMs = s.t - pinchDownT;
-      if (state === 'pinch') {
+      if (state === 'pinch' && frozen.targetId !== anchor.targetId) {
+        // DOWN/UP element mismatch: pointer drifted to another
+        // element during the pinch; never click either one.
+        ev.push({ type: 'cancel', t: s.t, reason: 'target-mismatch', x: anchor.x, y: anchor.y, targetId: anchor.targetId, upTargetId: frozen.targetId });
+        log.push({ kind: 'cancel', t: s.t, reason: 'target-mismatch', downTargetId: anchor.targetId, upTargetId: frozen.targetId });
+        lastShortClick = null;
+        lastRelease = { t: s.t, targetId: anchor.targetId, x: anchor.x, y: anchor.y };
+      } else if (state === 'pinch') {
         ev.push({ type: 'click', t: s.t, x: anchor.x, y: anchor.y, targetId: anchor.targetId, durationMs });
         const isShort = durationMs < P.shortPinchMs;
         if (doubleCandidate && isShort) {
@@ -327,6 +378,7 @@ export function createGesture(profile: GestureProfile = {}) {
         lastShortClick = null;
         lastRelease = { t: s.t, targetId: anchor.targetId, x: anchor.x, y: anchor.y };
       }
+      armedUntil = s.t + P.clutchArmWindowMs;
       log.push({ kind: 'transition', t: s.t, to: 'idle', durationMs });
       resetPinch(); state = 'idle';
       return ev;
@@ -380,6 +432,7 @@ export function createGesture(profile: GestureProfile = {}) {
     step,
     get state() { return state; },
     get degraded() { return degraded; },
+    get armedUntil() { return armedUntil; },
     profile: P,
     log,
   };

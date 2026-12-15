@@ -213,7 +213,7 @@ export default function SettingsModalLegacy({
                   focus or scrollIntoView stop clear below it. */}
               <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-4">
                 <div><h2 id="settings-title" className="text-base font-bold">{t.settings}</h2><p id="settings-description" className="origin-muted mt-1 text-[13px]">{t.settingsDescription}</p></div>
-                <button ref={closeButtonRef} type="button" onClick={(event) => { stopPointer(event); onClose(); }} data-testid="close-settings-button" aria-label={t.closeSettings} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button>
+                <button ref={closeButtonRef} type="button" onClick={(event) => { stopPointer(event); onClose(); }} data-testid="close-settings-button" data-gesture-allow="settings-close" aria-label={t.closeSettings} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button>
               </div>
               {/* The bottom padding also sets where a scroll to the
                   very bottom stops (external evaluation fix batch 3,
@@ -311,8 +311,8 @@ export default function SettingsModalLegacy({
                   Back-to-top hands focus back to the header's close
                   button, so focus never leaves the trap. */}
               <div data-testid="settings-bottom-actions" className="flex flex-wrap gap-2 border-t border-[var(--border-default)] pt-5">
-                <button type="button" data-testid="settings-back-to-top" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); closeButtonRef.current?.focus({ preventScroll: true }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
-                <button type="button" data-testid="settings-close-bottom" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
+                <button type="button" data-testid="settings-back-to-top" data-gesture-allow="settings-back-to-top" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); closeButtonRef.current?.focus({ preventScroll: true }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
+                <button type="button" data-testid="settings-close-bottom" data-gesture-allow="settings-close" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
               </div>
               </div>
             </div>

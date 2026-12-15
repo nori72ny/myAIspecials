@@ -221,7 +221,7 @@ export default function OrinRemainingPage({
             <div className="mt-3 flex justify-center">
               <button
                 type="button"
-                data-testid="origin-remaining-open-settings"
+                data-testid="origin-remaining-open-settings" data-gesture-allow="open-settings"
                 onClick={() => onOpenSettings('admin')}
                 className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold"
               >

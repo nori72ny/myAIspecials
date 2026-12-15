@@ -521,6 +521,7 @@ export default function OrinPanel({
               <button
                 type="button"
                 aria-expanded={isExpanded}
+                data-gesture-allow="orin-panel-steps-toggle"
                 onClick={() => toggleExpanded(row.id)}
                 className="origin-secondary-button inline-flex min-h-9 items-center px-3 text-[13px] font-semibold"
               >
@@ -530,7 +531,7 @@ export default function OrinPanel({
             {row.agentLink && onOpenAgent && (
               <button
                 type="button"
-                data-testid="origin-orin-panel-agent-link"
+                data-testid="origin-orin-panel-agent-link" data-gesture-allow="orin-panel-agent-link"
                 onClick={() => { onClose(); onOpenAgent(); }}
                 className="origin-secondary-button inline-flex min-h-9 items-center px-3 text-[13px] font-semibold"
               >
@@ -582,7 +583,7 @@ export default function OrinPanel({
       <div className="origin-orin-panel__topbar">
         <button
           type="button"
-          data-testid="origin-orin-panel-back"
+          data-testid="origin-orin-panel-back" data-gesture-allow="orin-panel-back"
           onClick={onClose}
           className="origin-orin-panel__back"
         >
@@ -595,6 +596,7 @@ export default function OrinPanel({
       <button
         type="button"
         onClick={onClose}
+        data-gesture-allow="orin-panel-close"
         aria-label={ja ? '閉じる' : 'Close'}
         className="origin-secondary-button origin-close-button origin-orin-panel__close absolute right-3 top-3"
       >
@@ -640,7 +642,7 @@ export default function OrinPanel({
                   aria-selected={tab === tabId}
                   aria-label={tabLabels[tabId]}
                   title={tabLabels[tabId]}
-                  data-testid={`origin-orin-panel-tab-${tabId}`}
+                  data-testid={`origin-orin-panel-tab-${tabId}`} data-gesture-allow={`orin-panel-tab:${tabId}`}
                   onClick={() => selectTab(tabId)}
                   className={`origin-orin-panel__tab ${tab === tabId ? 'is-selected' : ''}`}
                 >
@@ -694,7 +696,7 @@ export default function OrinPanel({
                       <button
                         key={action.id}
                         type="button"
-                        data-testid={`origin-orin-panel-empty-action-${action.id}`}
+                        data-testid={`origin-orin-panel-empty-action-${action.id}`} data-gesture-allow={`orin-empty-action:${action.id}`}
                         onClick={() => openFeature(action.id)}
                         className="origin-orin-panel__empty-action"
                       >
@@ -705,7 +707,7 @@ export default function OrinPanel({
                 )}
                 <button
                   type="button"
-                  data-testid="origin-orin-panel-empty-guide"
+                  data-testid="origin-orin-panel-empty-guide" data-gesture-allow="orin-panel-guide"
                   className="origin-orin-panel__empty-guide"
                   onClick={() => selectTab('features')}
                 >
