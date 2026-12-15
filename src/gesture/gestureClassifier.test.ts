@@ -3,6 +3,7 @@ import {
   GestureDebouncer,
   GesturePointerMapper,
   classifyGesturePose,
+  flexedFingers,
   type HandLandmark,
 } from './gestureClassifier';
 
@@ -70,21 +71,28 @@ describe('GestureDebouncer', () => {
     expect(debouncer.push(OPEN, 0)).toBeUndefined();
     expect(debouncer.push(OPEN, 200)).toBeUndefined();
     expect(debouncer.push(OPEN, 400)).toEqual({ type: 'GESTURE_OPEN' });
-    // Held pose does not refire.
     expect(debouncer.push(OPEN, 800)).toBeUndefined();
-    // New pose inside cooldown does not fire.
-    expect(debouncer.push(FIST, 900)).toBeUndefined();
-    expect(debouncer.push(FIST, 1300)).toBeUndefined();
-    // After cooldown and hold, the fist toggles pause (owner
-    // reference: closed fist pauses/resumes tracking).
-    expect(debouncer.push(FIST, 1500)).toEqual({ type: 'GESTURE_PAUSE_TOGGLE', paused: true });
-    expect(debouncer.isPaused).toBe(true);
   });
 
-  it('fires pinch select after the shorter hold', () => {
+  it('never fires pinch/fist (state machine territory)', () => {
     const debouncer = new GestureDebouncer();
     expect(debouncer.push(PINCH, 0)).toBeUndefined();
-    expect(debouncer.push(PINCH, 250)).toEqual({ type: 'GESTURE_SELECT' });
+    expect(debouncer.push(PINCH, 250)).toBeUndefined();
+    expect(debouncer.push(PINCH, 900)).toBeUndefined();
+    expect(debouncer.push(FIST, 1000)).toBeUndefined();
+    expect(debouncer.push(FIST, 2000)).toBeUndefined();
+  });
+
+  it('suppression blocks scroll/swipe while machine is active', () => {
+    const debouncer = new GestureDebouncer();
+    debouncer.setSuppressed(true);
+    expect(debouncer.isSuppressed).toBe(true);
+    expect(debouncer.push(hand({ extended: [true, true, false, false], tipY: 0.3 }), 0)).toBeUndefined();
+    expect(debouncer.push(hand({ extended: [true, true, false, false], tipY: 0.45 }), 100)).toBeUndefined();
+    debouncer.setSuppressed(false);
+    expect(debouncer.push(hand({ extended: [true, true, false, false], tipY: 0.3 }), 200)).toBeUndefined();
+    expect(debouncer.push(hand({ extended: [true, true, false, false], tipY: 0.45 }), 300)?.type)
+      .toBe('GESTURE_SCROLL');
   });
 
   it('detects swipe from wrist travel with an open palm', () => {
@@ -103,28 +111,30 @@ describe('GestureDebouncer', () => {
 });
 
 describe('owner reference gestures (2026-12-12)', () => {
-  it('maps the index fingertip with center region, mirror, and smoothing', () => {
+  it('maps the index fingertip to screen px with center region and mirror', () => {
+    const viewport = { width: 1000, height: 800 };
     const mapper = new GesturePointerMapper();
-    // Fingertip at frame center maps to screen center.
-    const center = mapper.push(hand({ extended: [true, true, true, true], wristX: 0.58 }));
-    expect(center?.x).toBeCloseTo(0.5, 5);
-    // Moving the hand left (camera x decreases) moves the
-    // mirrored pointer right, smoothed toward the target.
-    const moved = mapper.push(hand({ extended: [true, true, true, true], wristX: 0.28 }));
-    expect(moved?.x).toBeGreaterThan(0.5);
-    expect(moved?.x).toBeLessThan(1);
-    // Edge of the center region clamps to the screen edge.
-    const mapper2 = new GesturePointerMapper({ smoothing: 1 });
-    const edge = mapper2.push(hand({ extended: [true, true, true, true], wristX: 0.08 }));
-    expect(edge?.x).toBe(1);
+    const center = mapper.push(hand({ extended: [true, true, true, true], wristX: 0.58 }), 0, viewport);
+    expect(center?.x).toBeCloseTo(500, 5);
+    const moved = mapper.push(hand({ extended: [true, true, true, true], wristX: 0.28 }), 100, viewport);
+    expect(moved?.x).toBeGreaterThan(500);
+    expect(moved?.x).toBeLessThan(1000);
+    const mapper2 = new GesturePointerMapper();
+    const edge = mapper2.pushRaw(hand({ extended: [true, true, true, true], wristX: 0.08 }), viewport);
+    expect(edge?.x).toBe(1000);
   });
 
-  it('turns a held pinch into drag start/end; quick pinch stays select', () => {
+  it('reports flexed fingers for fist detection', () => {
+    expect(flexedFingers(FIST)).toEqual([true, true, true, true]);
+    expect(flexedFingers(OPEN)).toEqual([false, false, false, false]);
+    expect(flexedFingers([])).toEqual([false, false, false, false]);
+  });
+
+  it('held pinch produces no debouncer action (machine grabs/drags)', () => {
     const debouncer = new GestureDebouncer();
     expect(debouncer.push(PINCH, 0)).toBeUndefined();
-    expect(debouncer.push(PINCH, 250)).toEqual({ type: 'GESTURE_SELECT' });
-    expect(debouncer.push(PINCH, 600)).toEqual({ type: 'GESTURE_DRAG_START' });
-    expect(debouncer.push(OPEN, 700)).toEqual({ type: 'GESTURE_DRAG_END' });
+    expect(debouncer.push(PINCH, 600)).toBeUndefined();
+    expect(debouncer.push(OPEN, 700)).toBeUndefined();
   });
 
   it('fires secondary action on middle pinch', () => {
@@ -141,13 +151,9 @@ describe('owner reference gestures (2026-12-12)', () => {
     if (scroll?.type === 'GESTURE_SCROLL') expect(scroll.deltaY).toBeCloseTo(0.08, 5);
   });
 
-  it('suppresses actions while paused; fist resumes', () => {
+  it('fist produces no debouncer action (machine pauses)', () => {
     const debouncer = new GestureDebouncer();
-    debouncer.push(FIST, 0);
-    expect(debouncer.push(FIST, 400)).toEqual({ type: 'GESTURE_PAUSE_TOGGLE', paused: true });
-    debouncer.push(OPEN, 1500);
-    expect(debouncer.push(OPEN, 1900)).toBeUndefined();
-    debouncer.push(FIST, 3000);
-    expect(debouncer.push(FIST, 3400)).toEqual({ type: 'GESTURE_PAUSE_TOGGLE', paused: false });
+    expect(debouncer.push(FIST, 0)).toBeUndefined();
+    expect(debouncer.push(FIST, 1000)).toBeUndefined();
   });
 });

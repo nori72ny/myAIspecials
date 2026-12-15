@@ -6,6 +6,7 @@ import {
   type OrinPanelAgentItem,
 } from './orinPanelModel';
 import { useOrinPanelRuns } from './useOrinPanelRuns';
+import { useGestureListOrder } from '../gesture/useGestureListOrder';
 import type { OrinPanelProps } from './OrinPanel';
 
 /**
@@ -130,8 +131,27 @@ export default function OrinRemainingPage({
     { key: 'queued', label: ja ? '送信待ち' : 'Waiting to send', rows: queuedRows },
   ];
   const totalRows = sections.reduce((sum, section) => sum + section.rows.length, 0);
+  // Gesture drag-and-drop reorders rows within their section on
+  // this device (Undo restores the prior order). Section
+  // membership itself never changes by gesture.
+  // One order per status section (kind remaining-<section>), so a
+  // drop across sections is a cross-kind drop and is rejected
+  // instead of silently changing a hidden global order.
+  const orderYourTurn = useGestureListOrder('remaining-your-turn', yourTurnRows.map((row) => row.id));
+  const orderStopped = useGestureListOrder('remaining-stopped', stoppedRows.map((row) => row.id));
+  const orderActive = useGestureListOrder('remaining-active', activeRows.map((row) => row.id));
+  const orderQueued = useGestureListOrder('remaining-queued', queuedRows.map((row) => row.id));
+  const orderBySection: Record<string, string[]> = {
+    'your-turn': orderYourTurn, stopped: orderStopped, active: orderActive, queued: orderQueued,
+  };
+  const orderedSections = sections.map((section) => ({
+    ...section,
+    rows: [...section.rows].sort(
+      (a, b) => (orderBySection[section.key] ?? []).indexOf(a.id) - (orderBySection[section.key] ?? []).indexOf(b.id),
+    ),
+  }));
 
-  const renderRow = (row: RemainingRow) => {
+  const renderRow = (row: RemainingRow, sectionKey: string) => {
     const body = (
       <>
         <span className="origin-orin-panel__row-main">
@@ -152,15 +172,15 @@ export default function OrinRemainingPage({
     return (
       <li key={row.id}>
         {row.agentLink && onOpenAgent ? (
-          <button type="button" data-testid="origin-remaining-row" onClick={onOpenAgent} className="origin-orin-panel__row-button">
+          <button type="button" data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} onClick={onOpenAgent} className="origin-orin-panel__row-button">
             {body}
           </button>
         ) : row.chatLink && onOpenChat ? (
-          <button type="button" data-testid="origin-remaining-row" onClick={onOpenChat} className="origin-orin-panel__row-button">
+          <button type="button" data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} onClick={onOpenChat} className="origin-orin-panel__row-button">
             {body}
           </button>
         ) : (
-          <div data-testid="origin-remaining-row" className="origin-orin-panel__row-static">
+          <div data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} className="origin-orin-panel__row-static">
             {body}
           </div>
         )}
@@ -240,14 +260,14 @@ export default function OrinRemainingPage({
               {ja ? 'エージェントの依頼は、設定で管理者キーを入力すると表示されます' : 'Agent requests will appear once the admin key is entered in Settings.'}
             </p>
           )}
-          {sections.map((section) => (section.rows.length > 0 ? (
+          {orderedSections.map((section) => (section.rows.length > 0 ? (
             <section key={section.key} className="origin-orin-panel__section">
               <h2 className="origin-orin-panel__section-title">
                 {section.label}
                 <span className="origin-orin-panel__section-count">{ja ? `（${section.rows.length}件）` : ` (${section.rows.length})`}</span>
               </h2>
               <ul className="origin-orin-panel__rows">
-                {section.rows.map(renderRow)}
+                {section.rows.map((row) => renderRow(row, section.key))}
               </ul>
             </section>
           ) : null))}
