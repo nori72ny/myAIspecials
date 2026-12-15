@@ -1412,7 +1412,7 @@ describe('agent screen guidance (weekly inspection 2026-11-30, defect #3)', () =
     expect(guide.textContent).toContain('調べて文書にまとめる');
     expect(guide.textContent).toContain('プログラムを書く・直す');
 
-    const example = screen.getByRole('button', { name: /例：年金の支給開始年齢/ });
+    const example = screen.getByRole('button', { name: /タップして入力：年金の支給開始年齢/ });
     fireEvent.click(example);
     expect((screen.getByLabelText('任せたいこと') as HTMLTextAreaElement).value)
       .toBe('年金の支給開始年齢の最新の制度を調べて、出典つきでまとめてください');

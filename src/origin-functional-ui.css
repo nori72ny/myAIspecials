@@ -259,14 +259,8 @@
     padding-inline: 6px !important;
     white-space: nowrap;
   }
-  .artifact-workspace__actions > [role="group"] button[data-testid="artifact-action-details"] {
-    font-size: 0 !important;
-  }
-  .artifact-workspace__actions > [role="group"] button[data-testid="artifact-action-details"]::after {
-    content: "•••";
-    font-size: 17px;
-    letter-spacing: 2px;
-  }
+  /* UX audit 53: the MoreHorizontal icon already draws the dots;
+     a CSS ::after duplicated them ("… …"). */
   [data-testid="artifact-workspace"] .origin-code-panel { padding: 12px !important; }
 }
 @media (max-width: 380px) {

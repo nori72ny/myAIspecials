@@ -956,30 +956,6 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
         <h1 className="text-xl font-bold">{ja ? 'エージェントに任せる' : 'Delegate to the agent'}</h1>
         <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。' : 'Describe what you want done and it first makes a plan. Review and approve the plan, and it works through it and shows the result. Best for multi-step work like researching, summarizing, and drafting documents.'}</p>
 
-        {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
-            一覧と、そのまま依頼文に使える例文。能力の正本は
-            orinFeatureCatalog のエージェント案内。例文ボタンは
-            依頼文へ例を入れるところまで（送信はしない）。 */}
-        <section aria-label={ja ? '何を頼めるか' : 'What you can ask'} className="mt-4">
-          <h2 className="text-sm font-bold">{ja ? '何を頼めるか' : 'What you can ask'}</h2>
-          <ul className="mt-2 space-y-3">
-            {buildAgentCapabilityGuide().map((item) => (
-              <li key={item.id}>
-                <p className="text-sm font-semibold">{ja ? item.name.ja : item.name.en}</p>
-                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
-                {item.requiresAttachments && !capability?.attachmentsEnabled && (
-                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
-                )}
-                <button type="button" onClick={() => setGoal(item.example.ja)}
-                  disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
-                  className="origin-secondary-button mt-1 min-h-11 px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-                  {ja ? `例：${item.example.ja}` : `Example: ${item.example.en}`}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-
         <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">{ja ? '任せたいこと' : 'What to delegate'}</label>
         <textarea id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
           disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
@@ -1014,6 +990,30 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
           {attachmentError && <p role="alert" className="mt-2 text-[13px] font-semibold leading-5 text-origin-warning">{attachmentError}</p>}
         </div>}
 
+        {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
+            一覧と、そのまま依頼文に使える例文。能力の正本は
+            orinFeatureCatalog のエージェント案内。例文ボタンは
+            依頼文へ例を入れるところまで（送信はしない）。 */}
+        <details aria-label={ja ? '何を頼めるか' : 'What you can ask'} className="mt-4">
+          <summary className="min-h-11 cursor-pointer py-2 text-sm font-bold">{ja ? '何を頼めるか（例を見る）' : 'What you can ask (see examples)'}</summary>
+          <ul className="mt-2 space-y-3">
+            {buildAgentCapabilityGuide().map((item) => (
+              <li key={item.id}>
+                <p className="text-sm font-semibold">{ja ? item.name.ja : item.name.en}</p>
+                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
+                {item.requiresAttachments && !capability?.attachmentsEnabled && (
+                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
+                )}
+                <button type="button" onClick={() => setGoal(item.example.ja)}
+                  disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
+                  className="origin-secondary-button mt-1 min-h-11 w-full px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+                  {ja ? `タップして入力：${item.example.ja}` : `Tap to fill: ${item.example.en}`}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+
         {/* 状態の二重表示の解消（デザイン是正バッチ9、D5、2026-11-27）：
             使えるかどうかは左の文が一度だけ言い、右の文は「いまの
             段階」（待機中・実行中など）だけを出す。以前は使えない
@@ -1021,8 +1021,8 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             が同じ行に並び、確認中も「確認しています…」と「確認中」が
             重なっていた。段階は使えるときにしか存在しないため、
             右の文は ready のときだけ描く。 */}
-        <div role="status" className="mt-3 flex items-center justify-between gap-3 text-[13px]">
-          <span className="text-origin-muted">{checkingCapability ? (ja ? 'エージェントが利用できるか確認しています…' : 'Checking whether the agent is available…') : ready ? (ja ? 'エージェントを利用できます' : 'The agent is available') : (ja ? 'エージェントは今は使えません' : 'The agent is not available right now')}</span>
+        <div role="status" aria-busy={checkingCapability} className="mt-3 flex items-center justify-between gap-3 text-[13px]">
+          <span className="flex items-center gap-2 text-origin-muted">{checkingCapability && <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" />}{checkingCapability ? (ja ? 'エージェントが利用できるか確認しています…' : 'Checking whether the agent is available…') : ready ? (ja ? 'エージェントを利用できます' : 'The agent is available') : (ja ? 'エージェントは今は使えません' : 'The agent is not available right now')}</span>
           <span className="flex items-center gap-2">
             <OriginCatState state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
             {ready && (

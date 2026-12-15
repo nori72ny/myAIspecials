@@ -99,7 +99,7 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     render(<OrinAiNewsPage language="ja" />);
     const page = screen.getByTestId('origin-ai-news-page');
     expect(await within(page).findByText('テスト見出し')).toBeTruthy();
-    expect(page.textContent).toContain('AIのまとめ（固定の解説）');
+    expect(page.textContent).toContain('主要トピックのまとめ');
     expect(page.textContent).not.toContain('今週のまとめ');
     expect(page.textContent).not.toContain('週に一度のまとめ');
     expect(page.textContent).toContain('11月25日更新');

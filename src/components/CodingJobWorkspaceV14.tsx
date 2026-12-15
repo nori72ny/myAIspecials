@@ -426,6 +426,10 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
           className="mt-2 min-h-32 w-full resize-none rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-6 outline-none focus:ring-2 focus:ring-origin-brand"
         />
         <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '新しいものを作る場合も、今あるコードを直す場合も、ここに書いてください。' : 'Write here whether you are building something new or fixing existing code.'}</p>
+        <button type="button" onClick={() => setGoal(ja ? '家計簿アプリを作ってください。金額を入力すると、月ごとの合計を表示したいです。' : 'Build a household budget app that shows monthly totals for entered amounts.')}
+          className="origin-secondary-button mt-2 min-h-11 w-full px-3 py-2 text-left text-[13px] font-semibold">
+          {ja ? 'タップして例を入力：家計簿アプリ（月ごとの合計を表示）' : 'Tap to fill an example: household budget app'}
+        </button>
         <div className="mt-1 text-right text-[13px] text-origin-muted">{goal.length}/4000</div>
 
         {/* Draft (code separation, 2026-12-07): keyless code writing.
@@ -441,7 +445,7 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
             onClick={() => void createDraft()}
             disabled={draftBusy || busy || (job && ACTIVE.has(job.status)) || !goal.trim()}
             title={!goal.trim() ? (ja ? '作りたいもの・直したいことを入力してください' : 'Enter what to build or fix') : undefined}
-            className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-4 text-sm font-bold disabled:cursor-not-allowed"
+            className={`${hasCredential ? 'origin-secondary-button' : 'origin-primary-button'} mt-2 inline-flex min-h-11 items-center px-4 text-sm font-bold disabled:cursor-not-allowed`}
           >
             {draftBusy ? (ja ? '下書きを作っています…' : 'Drafting…') : (ja ? '下書きを作る' : 'Create draft')}
           </button>
@@ -471,12 +475,12 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
           disabled={busy || jobActive || !ready || (hasCredential && !goal.trim())}
           aria-describedby="coding-run-status"
           title={promptForCredential ? undefined : !ready ? '今は利用できないため、始められません' : jobActive ? '今の作業が終わるまで、新しい依頼は始められません' : hasCredential && !goal.trim() ? '作りたいもの・直したいことを入力してください' : undefined}
-          className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold text-white disabled:cursor-not-allowed"
+          className={`${promptForCredential ? 'origin-secondary-button' : 'origin-primary-button'} mt-3 min-h-11 w-full rounded-xl px-4 font-bold disabled:cursor-not-allowed`}
         >
           {busy ? (ja ? '始めています…' : 'Starting…') : job && ACTIVE.has(job.status) ? (ja ? '実行中' : 'Running') : promptForCredential ? (ja ? '実行キーを設定する' : 'Set the execution key') : (ja ? '作成・修正を始める' : 'Start building / fixing')}
         </button>
 
-        <div id="coding-run-status" role="status" className="mt-3 text-[13px]">
+        <div id="coding-run-status" role="status" aria-busy={checkingCapability} className="mt-3 flex items-center gap-2 text-[13px]">{checkingCapability && <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" />}
           <span className={ready && hasCredential ? 'font-bold text-origin-success' : 'text-origin-muted'}>{checkingCapability ? (ja ? '利用できるか確認しています…' : 'Checking availability…') : !ready ? (ja ? '今は利用できません' : 'Not available right now') : hasCredential ? (ja ? '利用できます' : 'Available') : (ja ? '実行するには、設定で実行キーを入れてください' : 'Enter an execution key in Settings to run')}</span>
         </div>
         {/* External evaluation fix (2026-11-25): the disabled start

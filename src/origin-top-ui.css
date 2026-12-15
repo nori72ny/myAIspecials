@@ -1905,6 +1905,14 @@ button.origin-orin-panel__feature-row {
   margin-bottom: 10px;
   border-radius: 4px;
   background: var(--bg-subtle);
+  animation: origin-skeleton-pulse 1.4s ease-in-out infinite;
+}
+@keyframes origin-skeleton-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .origin-orin-panel__skeleton-bar { animation: none; }
 }
 .origin-orin-panel__skeleton-bar:nth-child(2) {
   width: 82%;
@@ -2083,6 +2091,10 @@ button.origin-orin-panel__feature-row {
   justify-content: center;
   justify-content: safe center;
   scrollbar-width: none;
+  /* UX audit 53: fade the right edge so sideways scrollability
+     is visible instead of a chip cut off mid-label. */
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
 }
 .origin-app main [data-testid="origin-starter-chips"]::-webkit-scrollbar {
   display: none;
@@ -2127,12 +2139,11 @@ button.origin-orin-panel__feature-row {
   background: var(--accent-hover);
 }
 @media (max-width: 639px) {
+  /* UX audit 53 (2026-12-15): keep the 「会話」 label visible on
+     mobile so this entry cannot be confused with the composer's
+     microphone (voice-input) button. */
   .origin-conversation-entry__pill {
-    width: 36px;
-    padding-inline: 0;
-  }
-  .origin-conversation-entry__label {
-    display: none;
+    padding-inline: 10px;
   }
 }
 

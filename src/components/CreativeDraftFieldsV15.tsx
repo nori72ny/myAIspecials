@@ -36,10 +36,10 @@ export default function CreativeDraftFieldsV15({ draft, onChange, disabled = fal
   return (
     <div className="grid gap-4">
       <label className={labelClass} htmlFor={`${idPrefix}-title`}>タイトル
-        <textarea id={`${idPrefix}-title`} aria-label="タイトル" value={draft.title} maxLength={240} rows={2} disabled={disabled}
+        <input id={`${idPrefix}-title`} aria-label="タイトル" value={draft.title} maxLength={240} disabled={disabled}
           placeholder="例：新商品のお知らせ"
           onChange={(event) => update('title', event.target.value)}
-          className={`${inputClass} min-h-12 resize-y p-3 font-semibold leading-6`} />
+          className={`${inputClass} min-h-12 px-3 font-semibold leading-6`} />
       </label>
 
       <label className={labelClass} htmlFor={`${idPrefix}-body`}>内容
