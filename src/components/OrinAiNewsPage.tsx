@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { OriginLanguage } from '../i18n';
 import { ORIN_AI_NEWS_DIGEST } from './orinAiNewsDigest';
+import { useGestureListOrder } from '../gesture/useGestureListOrder';
 import {
   getOrinAiNewsCache,
   orinAiNewsDigestIsFresh,
@@ -94,6 +95,21 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
     };
   }, [reloadKey]);
 
+  // Gesture drag-and-drop reorders these lists on this device
+  // (data-gesture-target below; Undo restores the prior order).
+  const digestOrder = useGestureListOrder('news', ORIN_AI_NEWS_DIGEST.items.map((item) => item.sourceUrl));
+  const digestItems = digestOrder
+    .map((url) => ORIN_AI_NEWS_DIGEST.items.find((item) => item.sourceUrl === url))
+    .filter((item): item is (typeof ORIN_AI_NEWS_DIGEST.items)[number] => Boolean(item));
+  const headlineIds = newsState.kind === 'ready'
+    ? newsState.payload.items.map((headline) => headline.url ?? headline.title)
+    : [];
+  const headlineOrder = useGestureListOrder('news-headline', headlineIds);
+  const headlineItems = newsState.kind === 'ready' && new Set(headlineIds).size === headlineIds.length
+    ? headlineOrder
+      .map((id) => newsState.payload.items.find((headline) => (headline.url ?? headline.title) === id))
+      .filter((headline): headline is (typeof newsState.payload.items)[number] => Boolean(headline))
+    : newsState.kind === 'ready' ? newsState.payload.items : [];
   const digestUpdatedText = orinAiNewsDigestUpdatedText(ORIN_AI_NEWS_DIGEST.updatedAt, ja);
   const fetchedAtText = newsState.kind === 'ready' ? orinAiNewsFetchedAtText(newsState.payload.fetchedAt, ja) : null;
   const now = Date.now();
@@ -124,9 +140,9 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
             : (ja ? 'AIのまとめ（固定の解説）' : 'AI digest (fixed commentary)')}
         </h2>
         <ul className="origin-orin-panel__rows">
-          {ORIN_AI_NEWS_DIGEST.items.map((item) => (
+          {digestItems.map((item) => (
             <li key={item.sourceUrl}>
-              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" className="origin-orin-panel__news-row">
+              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} className="origin-orin-panel__news-row">
                 <span className="origin-orin-panel__news-title">{ja ? item.title.ja : item.title.en}</span>
                 <span className="origin-orin-panel__news-summary origin-ai-news-page__summary">{ja ? item.summary.ja : item.summary.en}</span>
                 <span className="origin-orin-panel__news-source">
@@ -172,7 +188,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
           </>
         ) : (
           <ul className="origin-orin-panel__rows">
-            {newsState.payload.items.map((headline, index) => {
+            {headlineItems.map((headline, index) => {
               const relative = orinAiNewsRelativeTime(headline.publishedAt, now, ja);
               // 欠落理由の透明化（再々監査 2026-12-12）：リンクや
               // 日時が無い見出しは、無いことをそのまま小さく出す。
@@ -194,7 +210,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
               return (
                 <li key={`${headline.title}-${index}`}>
                   {headline.url ? (
-                    <a href={headline.url} target="_blank" rel="noopener noreferrer" className="origin-orin-panel__news-row">
+                    <a href={headline.url} target="_blank" rel="noopener noreferrer" data-gesture-target={`news-headline:${headline.url}`} className="origin-orin-panel__news-row">
                       {row}
                     </a>
                   ) : (
