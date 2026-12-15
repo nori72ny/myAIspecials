@@ -431,7 +431,9 @@ describe('ORIGIN top experience regression boundary', () => {
     // a capped top margin so the void no longer collects entirely
     // between the description and the chips.
     expect(topUi).toContain('body:has([aria-modal="true"]) .origin-orin-presence');
-    expect(topUi).toContain('margin-top: clamp(24px, 10vh, 88px) !important;');
+    // Capped at 24px so the presence-to-heading gap stays inside
+    // its <=48px E2E contract (mobile-composer-layout.spec.ts).
+    expect(topUi).toContain('margin-top: clamp(12px, 3vh, 24px) !important;');
     // Panel tabs meet the 44px floor. Panel expansion
     // (2026-11-25, ORIN_PANEL_EXPANSION_DESIGN §3/§6) supersedes
     // the pill segmented control and the per-row availability
