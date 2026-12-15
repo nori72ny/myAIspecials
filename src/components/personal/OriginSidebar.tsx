@@ -79,6 +79,7 @@ export default function OriginSidebar({
         key={mode}
         type="button"
         data-testid={`sidebar-nav-${mode}`}
+        data-gesture-target={`nav:${mode}`}
         aria-current={active ? 'page' : undefined}
         onClick={() => onNavigate(mode)}
         className={`${
@@ -135,6 +136,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-new-conversation"
+            data-gesture-target="nav:new-conversation"
             onClick={onNewConversation}
             className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -152,6 +154,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-image"
+            data-gesture-target="nav:image"
             disabled={imageDisabled}
             title={imageDisabledTitle}
             onClick={onOpenImagePanel}
@@ -166,6 +169,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-documents"
+            data-gesture-target="nav:documents"
             onClick={onOpenDocuments}
             className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -180,6 +184,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-feature-catalog"
+            data-gesture-target="nav:feature-catalog"
             onClick={onOpenFeatureCatalog}
             className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -192,6 +197,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-settings"
+            data-gesture-target="nav:settings"
             onClick={onOpenSettings}
             className="origin-sidebar-item flex h-10 w-full items-center gap-2.5 px-3 text-left text-sm"
           >

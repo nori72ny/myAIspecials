@@ -1,9 +1,10 @@
 /**
- * Gesture mode UI (Jarvis, 2026-12-12): camera preview with
- * landmark overlay, screen pointer, and action dispatch.
- * Frames never leave the device. Approval actions are excluded:
- * pinch-select refuses elements marked data-gesture-exclude and
- * any element whose label reads as an approval/confirm action.
+ * Gesture mode UI (Jarvis): camera preview, screen pointer,
+ * state-machine dispatch (2026-12-15 integration).
+ * Frames never leave the device. Click/grab/drag/pause are
+ * decided by gestureStateMachine; targets pass the default-deny
+ * allowlist in gestureSafety (approval/payment/deletion etc.
+ * can never fire from gesture). Mouse/touch paths untouched.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Hand } from 'lucide-react';
@@ -11,18 +12,39 @@ import {
   GestureDebouncer,
   GesturePointerMapper,
   classifyGesturePose,
+  flexedFingers,
+  normalizedPinchRatio,
   type GestureAction,
   type HandLandmark,
 } from '../gesture/gestureClassifier';
+import { createGesture, type GestureEvent } from '../gesture/gestureStateMachine';
+import {
+  gestureTargetAllowed,
+  isGestureSafetyTarget,
+  resolveGestureTarget,
+} from '../gesture/gestureSafety';
 import { gestureLoadErrorDetail, startGestureCamera, type GestureCameraHandle } from '../gesture/gestureCamera';
 
-const APPROVAL_LABEL_RE = /承認|許可|確定|公開|送信|削除|approve|confirm|publish/i;
-
+/** Allowlist gate (replaces the old label denylist). */
 export function gestureSelectAllowed(element: Element | null): boolean {
-  if (!element) return false;
-  if (element.closest('[data-gesture-exclude]')) return false;
-  const label = `${element.textContent ?? ''} ${element.getAttribute('aria-label') ?? ''}`;
-  return !APPROVAL_LABEL_RE.test(label);
+  return gestureTargetAllowed(element);
+}
+
+function synthesizeClick(element: HTMLElement, x: number, y: number, double: boolean): void {
+  const init: PointerEventInit = {
+    bubbles: true, cancelable: true, clientX: x, clientY: y,
+    pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1,
+  };
+  if (double) {
+    // The state machine already emitted click for each pinch;
+    // dispatching another click here would run the handler a
+    // third time. Only the dblclick event remains.
+    element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+    return;
+  }
+  element.dispatchEvent(new PointerEvent('pointerdown', init));
+  element.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
+  element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
 }
 
 export default function GestureControl() {
@@ -30,39 +52,202 @@ export default function GestureControl() {
   const [starting, setStarting] = useState(false);
   const [status, setStatus] = useState('');
   const [pose, setPose] = useState('');
+  const [paused, setPaused] = useState(false);
   const [pointer, setPointer] = useState<{ x: number; y: number } | undefined>();
+  const [undoDrop, setUndoDrop] = useState<{ sourceId: string; targetId: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<GestureCameraHandle | undefined>(undefined);
   const debouncerRef = useRef(new GestureDebouncer());
   const mapperRef = useRef(new GesturePointerMapper());
+  const machineRef = useRef(createGesture());
   const pointerRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const hoverRef = useRef<HTMLElement | null>(null);
+  const grabbedRef = useRef<HTMLElement | null>(null);
+  const candidateRef = useRef<HTMLElement | null>(null);
+  const targetIdsRef = useRef(new WeakMap<Element, string>());
+  const targetSeqRef = useRef(0);
+  const frameTimesRef = useRef<number[]>([]);
+  const qualityRef = useRef<{t:number;lost:boolean}[]>([]);
+  const jitterEmaRef = useRef(0);
+  const scrollLockedRef = useRef(false);
 
-  useEffect(() => () => handleRef.current?.stop(), []);
+  const targetId = (element: Element | null): string => {
+    if (!element) return 'none';
+    // Stable app id from markup (data-gesture-target="kind:key")
+    // so the app-side drop handler can identify list items across
+    // renders; unmarked elements fall back to an ephemeral id.
+    const marked = element.getAttribute('data-gesture-target');
+    if (marked) return marked;
+    let id = targetIdsRef.current.get(element);
+    if (!id) {
+      targetSeqRef.current += 1;
+      id = `gesture-target-${targetSeqRef.current}`;
+      targetIdsRef.current.set(element, id);
+    }
+    return id;
+  };
 
-  const dispatch = (action: GestureAction) => {
+  const clearHighlight = (ref: React.MutableRefObject<HTMLElement | null>) => {
+    if (ref.current) ref.current.style.outline = '';
+    ref.current = null;
+  };
+  const unlockScroll = () => {
+    if (scrollLockedRef.current) {
+      document.body.style.overflow = '';
+      scrollLockedRef.current = false;
+    }
+  };
+  const clearDragVisuals = () => {
+    clearHighlight(grabbedRef);
+    clearHighlight(candidateRef);
+    unlockScroll();
+  };
+
+  useEffect(() => () => {
+    handleRef.current?.stop();
+    clearDragVisuals();
+    clearHighlight(hoverRef);
+  }, []);
+
+  const dispatchDebounced = (action: GestureAction) => {
     window.dispatchEvent(new CustomEvent('orin-gesture', { detail: action }));
     const point = pointerRef.current;
-    if (!point) return;
-    const x = point.x * window.innerWidth;
-    const y = point.y * window.innerHeight;
-    if (action.type === 'GESTURE_SELECT') {
-      const element = document.elementFromPoint(x, y);
-      const clickable = element?.closest('button, a, [role="button"]') ?? element;
-      if (gestureSelectAllowed(clickable)) {
-        (clickable as HTMLElement | null)?.click();
-      } else {
+    if (action.type === 'GESTURE_SCROLL') {
+      window.scrollBy({ top: action.deltaY * window.innerHeight, behavior: 'smooth' });
+    } else if (action.type === 'GESTURE_SECONDARY' && point) {
+      const target = resolveGestureTarget(document.elementFromPoint(point.x, point.y)) as HTMLElement | null;
+      if (target) {
+        target.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true, cancelable: true, clientX: point.x, clientY: point.y, button: 2,
+        }));
+      } else if (isGestureSafetyTarget(document.elementFromPoint(point.x, point.y))) {
         setStatus('承認などの操作はジェスチャーでは実行できません');
       }
-    } else if (action.type === 'GESTURE_SCROLL') {
-      window.scrollBy({ top: action.deltaY, behavior: 'smooth' });
-    } else if (action.type === 'GESTURE_PAUSE_TOGGLE') {
-      setStatus(action.paused ? 'ジェスチャー追跡を一時停止中（グーで再開）' : 'ジェスチャー追跡を再開しました');
     }
   };
 
+  const dispatchMachineEvents = (events: GestureEvent[]) => {
+    for (const event of events) {
+      window.dispatchEvent(new CustomEvent('orin-gesture-state', { detail: event }));
+      const x = typeof event.x === 'number' ? event.x : pointerRef.current?.x ?? 0;
+      const y = typeof event.y === 'number' ? event.y : pointerRef.current?.y ?? 0;
+      switch (event.type) {
+        case 'down': {
+          const target = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          if (target) target.style.outline = '2px solid #f59e0b';
+          grabbedRef.current = target;
+          break;
+        }
+        case 'click':
+        case 'dblclick': {
+          clearHighlight(grabbedRef);
+          const target = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          // Keep the click bound to the target confirmed at pinch
+          // down: if the DOM under the anchor changed, cancel
+          // instead of clicking a different control.
+          const bound = !event.targetId || event.targetId === 'none' || (target !== null && targetId(target) === event.targetId);
+          // Re-check allowlist immediately before dispatch.
+          if (target && bound && gestureTargetAllowed(target)) {
+            synthesizeClick(target, x, y, event.type === 'dblclick');
+          } else if (isGestureSafetyTarget(document.elementFromPoint(x, y))) {
+            setStatus('承認などの操作はジェスチャーでは実行できません');
+          }
+          break;
+        }
+        case 'grab': {
+          const target = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          if (target) target.style.outline = '3px solid #38bdf8';
+          grabbedRef.current = target;
+          setStatus('つかんでいます。移動して指を開くと離します');
+          break;
+        }
+        case 'dragstart': {
+          if (!scrollLockedRef.current) {
+            document.body.style.overflow = 'hidden';
+            scrollLockedRef.current = true;
+          }
+          break;
+        }
+        case 'candidate': {
+          clearHighlight(candidateRef);
+          if (event.candidateId) {
+            const target = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+            if (target && target !== grabbedRef.current) {
+              target.style.outline = '3px dashed #22c55e';
+              candidateRef.current = target;
+            }
+          }
+          break;
+        }
+        case 'drop': {
+          const dropTarget = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          const sourceId = String(event.sourceTargetId ?? 'none');
+          const dropId = dropTarget ? targetId(dropTarget) : String(event.targetId ?? 'none');
+          window.dispatchEvent(new CustomEvent('orin-gesture-drop', {
+            detail: { sourceTargetId: sourceId, targetId: dropId, x, y },
+          }));
+          setUndoDrop({ sourceId, targetId: dropId });
+          setStatus('ドロップしました');
+          clearDragVisuals();
+          break;
+        }
+        case 'drop-rejected':
+        case 'cancel': {
+          setStatus(event.type === 'drop-rejected'
+            ? '承認などの操作はジェスチャーでは実行できません'
+            : 'ジェスチャーを取り消しました');
+          clearDragVisuals();
+          break;
+        }
+        case 'pause': {
+          setPaused(true);
+          setPointer(undefined);
+          clearHighlight(hoverRef);
+          clearDragVisuals();
+          setStatus('ジェスチャー追跡を一時停止中（開いた手で再開）');
+          break;
+        }
+        case 'resume': {
+          setPaused(false);
+          setStatus('ジェスチャー追跡を再開しました');
+          break;
+        }
+        case 'degraded':
+          setStatus('認識精度が低下しています。明るさや距離を調整してください');
+          break;
+        case 'recovered':
+          setStatus('認識精度が回復しました');
+          break;
+        case 'long-hold-warning':
+          setStatus('長くつかんでいます。指を開くと離します');
+          break;
+        default:
+          break;
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden) return;
+      // Backgrounding stops frame callbacks; cancel any active
+      // drag/pinch so hidden time cannot commit a stale drop and
+      // the scroll lock is released.
+      const last = pointerRef.current ?? { x: 0, y: 0 };
+      dispatchMachineEvents(machineRef.current.step({
+        t: performance.now(), d: 1, x: last.x, y: last.y,
+        tracked: false, targetId: 'none', permissionRevoked: true,
+      }));
+      clearDragVisuals();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const onLandmarks = (landmarks: HandLandmark[] | null) => {
+    const now = performance.now();
     const canvas = canvasRef.current;
     if (canvas) {
       const ctx = canvas.getContext('2d');
@@ -78,23 +263,70 @@ export default function GestureControl() {
         }
       }
     }
+    // fps estimate for quality/degraded input.
+    const times = frameTimesRef.current;
+    times.push(now);
+    while (times.length > 2 && now - (times[0] as number) > 1000) times.shift();
+    const fps = times.length > 1
+      ? ((times.length - 1) * 1000) / Math.max(1, now - (times[0] as number))
+      : undefined;
+
+    qualityRef.current.push({ t: now, lost: !landmarks });
+    while (qualityRef.current.length > 2 && now - (qualityRef.current[0] as {t:number}).t > 2000) qualityRef.current.shift();
     if (!landmarks) {
       setPose('');
+      // Hand lost must reach the state machine (drag cancel etc.).
+      const last = pointerRef.current ?? { x: 0, y: 0 };
+      dispatchMachineEvents(machineRef.current.step({
+        t: now, d: 1, x: last.x, y: last.y, tracked: false, targetId: 'none',
+      }));
+      debouncerRef.current.setSuppressed(machineRef.current.state !== 'idle');
       return;
     }
+
     setPose(classifyGesturePose(landmarks));
-    const mapped = debouncerRef.current.isPaused ? undefined : mapperRef.current.push(landmarks);
-    if (mapped) {
-      pointerRef.current = mapped;
-      setPointer(mapped);
-      const el = document.elementFromPoint(mapped.x * window.innerWidth, mapped.y * window.innerHeight);
-      const target = (el?.closest('button, a, [role="button"]') ?? null) as HTMLElement | null;
-      if (hoverRef.current && hoverRef.current !== target) hoverRef.current.style.outline = '';
-      if (target && gestureSelectAllowed(target)) target.style.outline = '2px solid #38bdf8';
-      hoverRef.current = target;
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const rawPoint = mapperRef.current.pushRaw(landmarks, viewport);
+    const point = mapperRef.current.push(landmarks, now, viewport);
+    if (!point) return;
+    if (rawPoint) {
+      const dev = Math.hypot(rawPoint.x - point.x, rawPoint.y - point.y);
+      jitterEmaRef.current = jitterEmaRef.current * 0.9 + dev * 0.1;
     }
-    const action = debouncerRef.current.push(landmarks, performance.now());
-    if (action) dispatch(action);
+    pointerRef.current = point;
+    const machine = machineRef.current;
+    if (machine.state !== 'paused') setPointer(point);
+
+    const element = document.elementFromPoint(point.x, point.y);
+    const target = resolveGestureTarget(element) as HTMLElement | null;
+    if (hoverRef.current && hoverRef.current !== target) hoverRef.current.style.outline = '';
+    if (target && machine.state === 'idle') target.style.outline = '2px solid #38bdf8';
+    hoverRef.current = target;
+
+    const events = machine.step({
+      t: now,
+      d: normalizedPinchRatio(landmarks, 8),
+      x: point.x,
+      y: point.y,
+      tracked: true,
+      targetId: targetId(target),
+      safety: isGestureSafetyTarget(element),
+      fingers: flexedFingers(landmarks),
+      candidate: (machine.state === 'grabbed' || machine.state === 'dragging') && target
+        ? { id: targetId(target), distance: 0, safety: isGestureSafetyTarget(element) }
+        : undefined,
+      quality: {
+        fps,
+        lostRate: qualityRef.current.length
+          ? qualityRef.current.filter((q) => q.lost).length / qualityRef.current.length
+          : 0,
+        jitterPx: jitterEmaRef.current,
+      },
+    });
+    dispatchMachineEvents(events);
+    debouncerRef.current.setSuppressed(machine.state !== 'idle');
+    const action = debouncerRef.current.push(landmarks, now);
+    if (action) dispatchDebounced(action);
   };
 
   const toggle = async () => {
@@ -104,7 +336,13 @@ export default function GestureControl() {
       handleRef.current = undefined;
       setOn(false);
       setPointer(undefined);
+      setPaused(false);
       setStatus('');
+      clearDragVisuals();
+      clearHighlight(hoverRef);
+      machineRef.current = createGesture();
+      mapperRef.current.reset();
+      debouncerRef.current.reset();
       return;
     }
     if (!videoRef.current) return;
@@ -128,10 +366,12 @@ export default function GestureControl() {
     setStarting(false);
     if (handle) {
       handleRef.current = handle;
+      machineRef.current = createGesture();
       debouncerRef.current.reset();
       mapperRef.current.reset();
+      frameTimesRef.current = [];
       setOn(true);
-      setStatus('ジェスチャーON：人差し指でカーソル、ピンチで選択、グーで一時停止');
+      setStatus('ジェスチャーON：人差し指でカーソル、ピンチでクリック、長押しでつかむ、グーで一時停止');
     }
   };
 
@@ -159,14 +399,24 @@ export default function GestureControl() {
         {pose ? <p className="origin-gesture__pose">検出中：{pose}</p> : null}
       </div>
       {status ? <p role="status" className="origin-gesture__status">{status}</p> : null}
-      {on && pointer ? (
+      {undoDrop ? (
+        <button
+          type="button"
+          className="origin-gesture__status"
+          onClick={() => {
+            window.dispatchEvent(new CustomEvent('orin-gesture-drop-undo', { detail: undoDrop }));
+            setUndoDrop(null);
+            setStatus('ドロップを取り消しました');
+          }}
+        >
+          ドロップを元に戻す
+        </button>
+      ) : null}
+      {on && pointer && !paused ? (
         <div
           aria-hidden
           className="origin-gesture__pointer"
-          style={{
-            left: pointer.x * window.innerWidth - 10,
-            top: pointer.y * window.innerHeight - 10,
-          }}
+          style={{ left: pointer.x - 10, top: pointer.y - 10 }}
         />
       ) : null}
     </div>
