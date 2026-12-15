@@ -182,7 +182,12 @@ test.describe('mobile composer layout', () => {
     // collects above the bottom-pinned composer instead of inside
     // the group (measured before the fix: presence-to-heading
     // 151px, heading-to-description 64px).
-    expect(headingBox!.y - (presenceBox!.y + presenceBox!.height)).toBeLessThanOrEqual(48);
+    // Preview residual (2026-12-16): on tall phones the void above
+    // the composer still read as ~1/3 of the screen, so the intro
+    // shares it above the heading (margin 10dvh, cap 96px); the
+    // presence-to-heading gap contract is <=112px and the heading
+    // stays in the upper band (<55% asserted above).
+    expect(headingBox!.y - (presenceBox!.y + presenceBox!.height)).toBeLessThanOrEqual(112);
     expect(descriptionBox!.y - (headingBox!.y + headingBox!.height)).toBeLessThanOrEqual(24);
     // Chip placement (top-screen simplification spec §3,
     // 2026-11-29) supersedes the 2026-11-25 group membership: the
