@@ -511,9 +511,13 @@ describe('ORIGIN top experience regression boundary', () => {
     // The coding start button keeps the readable class-level
     // disabled recipe (no opacity wash) and the agent plan button
     // gains its missing-step hint; both workspace goal textareas
-    // drop the resize handle.
+    // drop the resize handle. UX audit 53 (2026-12-16): while the
+    // button only prompts for the execution key it is secondary
+    // (the draft button carries the primary emphasis instead), and
+    // it becomes primary once it actually starts the work; the
+    // button classes own the text colour, so no text-white utility.
     const coding = readFileSync(resolve(root, 'components/CodingJobWorkspaceV14.tsx'), 'utf8');
-    expect(coding).toContain('className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold text-white disabled:cursor-not-allowed"');
+    expect(coding).toContain("className={`${promptForCredential ? 'origin-secondary-button' : 'origin-primary-button'} mt-3 min-h-11 w-full rounded-xl px-4 font-bold disabled:cursor-not-allowed`}");
     expect(coding).toContain('作りたいもの・直したいことを書くと始められます。');
     expect(coding).toContain('resize-none');
     const agent = readFileSync(resolve(root, 'components/AgentWorkspaceView.tsx'), 'utf8');
