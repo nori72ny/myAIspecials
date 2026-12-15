@@ -360,6 +360,51 @@ export function matchesOriginSuperlativeNameQuestion(message: string): boolean {
 }
 
 /**
+ * Ranking / top-N / ordered-list questions (lake ranking
+ * fabrication, 2026-12-15): 「日本で面積が大きい湖を上位5つ」
+ * asks for an ordered set of proper nouns with values. The
+ * superlative-name promotion above covers only 一番/最も identity
+ * asks, so ranking shapes fell to the direct path, which
+ * fabricated a lake （津軽海峡湖 3位） with evidence empty. The
+ * ordered members and their values must come from sources, so
+ * the shape promotes to the grounded path like the superlative
+ * name shape. Narrow on purpose: a bare ランキング needs a
+ * factual measure （面積・人口・長さ…) beside it, so an opinion
+ * ranking （おすすめ映画ランキング) keeps the direct path; the
+ * ordered （大きい順） and Nth （2番目に大きい) shapes carry the
+ * measure adjective themselves. Sorting a list the user supplied
+ * （次の数字を大きい順に並べて) is not a ranking question.
+ */
+const RANKING_MEASURE =
+  /(?:面積|人口|長さ|全長|高さ|標高|深さ|水深|重さ|直径|周長|売上|件数|人数|世帯数|生産量|輸出額|輸入額)/;
+const RANKING_ORDER_ADJECTIVE =
+  "(?:大きい|小さい|多い|少ない|長い|短い|高い|低い|深い|浅い|広い|狭い|重い|軽い|古い|新しい)";
+const RANKING_ORDER = new RegExp(`${RANKING_ORDER_ADJECTIVE}順`);
+const RANKING_NTH = new RegExp(
+  `(?:\\d+|[一二三四五六七八九十]+)\\s*番目に${RANKING_ORDER_ADJECTIVE}`,
+);
+const RANKING_TOP = /(?:上位|トップ)\s*\d+/;
+const RANKING_FEATURE_CATEGORY =
+  /(?:湖|川|山|島|城|滝|橋|ダム|半島|岬|渓谷|砂漠|氷河|都道府県|市区町村|国|都市)/;
+
+export function matchesOriginRankingQuestion(message: string): boolean {
+  const text = (message ?? "").normalize("NFKC").trim();
+  // Sorting supplied material is a transform, not a ranking ask.
+  if (
+    /(?:並べ|並び替|ソート)/.test(text)
+    && (/(?:次の|以下|この|下記|上記)/.test(text) || /\d+\s*[,、]\s*\d+/.test(text))
+  ) return false;
+  if (RANKING_NTH.test(text)) return true;
+  if (RANKING_ORDER.test(text)) return true;
+  if (/ランキング/.test(text) && RANKING_MEASURE.test(text)) return true;
+  if (RANKING_TOP.test(text) && (RANKING_MEASURE.test(text) || RANKING_FEATURE_CATEGORY.test(text))) return true;
+  if (/順位/.test(text) && RANKING_MEASURE.test(text)) return true;
+  if (/\btop\s*\d+\b/i.test(text) && /\b(?:largest|biggest|longest|tallest|highest|deepest|most populous)\b/i.test(text)) return true;
+  if (/\branking\b/i.test(text) && /\b(?:area|population|length|height|depth)\b/i.test(text)) return true;
+  return false;
+}
+
+/**
  * Retrieval phrasings for a superlative name question (DR-P81,
  * register §98): three search queries — the question's own
  * superlative phrase exactly as written, then the two spaced

@@ -229,6 +229,32 @@ describe("originChatResponsePolicy", () => {
     expect(requiresOriginGroundedResearch(message)).toBe(false);
   });
 
+  // Lake ranking fabrication (2026-12-15): a ranking / top-N /
+  // ordered-list question asks for an ordered set of proper nouns
+  // with values — exactly what the direct path fabricated
+  // (「津軽海峡湖」3位、evidence空・not-required). The superlative
+  // name promotion above only covers 一番/最も identity asks, so
+  // these four shapes fell to direct. They must ground.
+  it.each([
+    ["日本で面積が大きい湖を上位5つ、面積と一緒に教えて"],
+    ["湖の面積ランキングを教えて"],
+    ["日本の湖を大きい順に5つ教えて"],
+    ["日本で2番目に大きい湖はどこですか？"],
+  ])("routes ranking question to grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
+  // The ranking promotion stays narrow: an opinion / recommendation
+  // ranking with no factual measure keeps the direct path.
+  it.each([
+    ["おすすめの映画ランキングを教えて"],
+    ["人気の曲をランキング形式で紹介して"],
+  ])("keeps opinion ranking out of grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
   // The classifier delegation must not pull non-factual requests into the
   // research path: fresh_general alone (advice, personal scheduling) is not
   // enough without a signal type or a published-fact recency marker.

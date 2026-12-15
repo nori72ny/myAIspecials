@@ -15,7 +15,7 @@ import {
   originJstCivilDate,
   originWeekdayOfCivilDate,
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
-import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation, matchesOriginStablePhysicalAttributeQuestion, matchesOriginSuperlativeNameQuestion } from "../search/originSearchClassifier.js";
+import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation, matchesOriginRankingQuestion, matchesOriginStablePhysicalAttributeQuestion, matchesOriginSuperlativeNameQuestion } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
 import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
@@ -803,6 +803,14 @@ export function requiresOriginCurrentInformation(message: string): boolean {
   // (stable / no_search) classification, where the name
   // verification (originFactNameVerification) can check it.
   if (matchesOriginSuperlativeNameQuestion(message)) return true;
+  // Ranking / top-N / ordered-list questions (lake ranking
+  // fabrication, 2026-12-15): the ordered proper nouns and
+  // their values must come from sources — the direct path
+  // fabricated 「津軽海峡湖」3位 with evidence empty. Same
+  // promotion discipline as the superlative name shape above;
+  // the exemptions at the head of this determination (transform,
+  // calculation, planning) still take precedence.
+  if (matchesOriginRankingQuestion(message)) return true;
   // Stable facts pinned by the high-risk detector (routing calibration,
   // 2026-11-16 measurement G-02 / I-03): the classifier deliberately
   // keeps past-pinned questions `stable` (the S-PR-1 G-01 fix — a
