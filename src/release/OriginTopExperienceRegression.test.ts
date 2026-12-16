@@ -1,3 +1,4 @@
+// CI再実行用（2026-12-16、production dependency security auditの一過性失敗の再確認）
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
