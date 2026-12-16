@@ -16,6 +16,7 @@ const topUi = readFileSync(resolve(root, 'origin-top-ui.css'), 'utf8');
 const mainTsx = readFileSync(resolve(root, 'main.tsx'), 'utf8');
 const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
 const sidebar = readFileSync(resolve(root, 'components/personal/OriginSidebar.tsx'), 'utf8');
+const appTsx = readFileSync(resolve(root, 'App.tsx'), 'utf8');
 
 describe('ORIGIN lane C UX regression boundary', () => {
   it('loads the Noto 600 weight so semibold does not collapse to bold', () => {
@@ -85,6 +86,40 @@ describe('ORIGIN lane C UX regression boundary', () => {
 
   it('shares the tall-phone home void above the heading (preview residual 2026-12-16)', () => {
     expect(topUi).toContain('margin-top: clamp(16px, 10dvh, 96px) !important;');
+  });
+
+  it('retreats the gesture chrome behind panel, drawer and modal (Orin re-inspection P0)', () => {
+    // Defects 1+3+5: the fixed gesture pill covered the Orin
+    // panel art/intro/close, the history drawer, and showed
+    // through modal scrims (pointer at z-9999).
+    expect(topUi).toContain('body:has(.origin-orin-panel) .origin-gesture,');
+    expect(topUi).toContain('body:has([data-testid="history-drawer"]) .origin-gesture,');
+    expect(topUi).toContain('body:has([aria-modal="true"]) .origin-gesture {');
+    expect(topUi).toContain('--z-gesture-pointer: 45;');
+    expect(topUi).not.toContain('z-index: 9999;');
+    expect(topUi).toContain('z-index: var(--z-panel);');
+  });
+
+  it('pins dark contrast for the conversation pill and Orin card (Orin re-inspection P0)', () => {
+    // Defect 2: a generic dark first-child rule forced secondary
+    // grey (1.06:1) onto the light-blue conversation pill.
+    expect(indexCss).toContain(':not(.origin-conversation-entry):not(.origin-orin-presence__tap)');
+    expect(topUi).toContain(':root[data-theme="dark"] .origin-conversation-entry__pill {');
+    expect(topUi).toContain(':root[data-theme="dark"] .origin-orin-presence__name {');
+    expect(topUi).toContain(':root[data-theme="dark"] .origin-orin-presence__status {');
+  });
+
+  it('anchors the history drawer to its toggle (Orin re-inspection P0)', () => {
+    // Defect 3: header-anchored top-16 could cover the button.
+    expect(appTsx).toContain('top-[calc(100%+8px)]');
+    expect(appTsx).not.toContain('absolute right-3 top-16');
+  });
+
+  it('makes Orin art and name/status one card with no gap (Orin re-inspection P0)', () => {
+    // Defect 4: art and pill floated apart with a 10px gap.
+    const unitRule = topUi.match(/\.origin-orin-presence__unit \{[^}]*\}/)?.[0] ?? '';
+    expect(unitRule).toContain('gap: 0;');
+    expect(unitRule).toContain('background: var(--bg-surface);');
   });
 
   it('defines the presence pulse keyframes the panel dots already referenced', () => {

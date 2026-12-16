@@ -419,14 +419,19 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(css).toContain('.origin-orin-presence__name {');
     const nameRule = css.match(/\.origin-orin-presence__name \{[^}]*\}/)?.[0] ?? '';
     expect(nameRule).toContain('color: var(--accent-primary);');
-    // 一体吹き出し（レーンC、2026-12-16）：面と境界線は名前
-    // 単体ではなく吹き出し（__bubble）が持ち、名前はその中の
-    // 見出しになる。吹き出しの尾も __bubble::before へ移った。
+    // 単一親カード（Orin再検査P0、2026-12-16）：面・境界線・影は
+    // 絵と名前/状態文を包む __unit 1枚だけが持ち、gap は 0。
+    // __bubble はカード内の枠なし列で、尾も第二の面も無い
+    // （絵とピルの隙間で一体に見えない欠陥の是正）。
+    const unitRule = css.match(/\.origin-orin-presence__unit \{[^}]*\}/)?.[0] ?? '';
+    expect(unitRule).toContain('gap: 0;');
+    expect(unitRule).toContain('background: var(--bg-surface);');
+    expect(unitRule).toContain('border: 1px solid var(--border-default);');
     expect(css).toContain('.origin-orin-presence__bubble {');
     const bubbleRule = css.match(/\.origin-orin-presence__bubble \{[^}]*\}/)?.[0] ?? '';
-    expect(bubbleRule).toContain('background: var(--bg-surface);');
-    expect(bubbleRule).toContain('border: 1px solid var(--border-default);');
-    expect(css).toContain('.origin-orin-presence__bubble::before {');
+    expect(bubbleRule).toContain('background: transparent;');
+    expect(bubbleRule).toContain('border: none;');
+    expect(css).not.toContain('.origin-orin-presence__bubble::before');
     expect(css).toContain('.origin-orin-presence__state-dot.is-active {');
     expect(css).toContain('@keyframes origin-orin-presence-pulse');
     // 旧・濃色ピル（白文字＋強い影＋backdrop blur）は窓方式で廃止した。

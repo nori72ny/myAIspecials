@@ -1,5 +1,20 @@
 @import './origin-functional-ui.css';
 
+/* Z-index scale (Orin re-inspection P0, 2026-12-16): one place
+   owns layering so floating chrome can never paint over a panel,
+   drawer or modal again. Presence 30 < gesture 40 < gesture
+   pointer 45 < header (history drawer anchor) 50 < panel/modal
+   70. The gesture pointer used to sit at 9999 and showed through
+   every modal scrim. */
+:root {
+  --z-presence: 30;
+  --z-gesture: 40;
+  --z-gesture-pointer: 45;
+  --z-header: 50;
+  --z-panel: 70;
+  --z-modal: 70;
+}
+
 /* ORIGIN canonical shell — Release 2
    Visual source of truth for the primary ORIGIN shell. Preserved responsive interaction contracts load above. */
 /* Shell colors follow the theme tokens so dark mode darkens the whole
@@ -24,7 +39,7 @@
   border-color: var(--border-default) !important;
   box-shadow: none !important;
   overflow: visible !important;
-  z-index: 50;
+  z-index: var(--z-header);
   backdrop-filter: blur(10px) saturate(103%);
 }
 /* Header icon buttons are ghosts, but close buttons keep the single
@@ -886,7 +901,7 @@
   pointer-events: none;
   position: sticky;
   top: 0;
-  z-index: 30;
+  z-index: var(--z-presence);
 }
 .origin-orin-presence__tap {
   display: flex;
@@ -1001,11 +1016,21 @@
    吹き出しの尾は左端の小さな回転正方形（下と左の境界線を
    本体と揃える）。タグは待機・作業中の両状態で常に出る。 */
 .origin-orin-presence__unit {
+  /* Single-parent card (Orin re-inspection P0, 2026-12-16): the
+     art and the name/status live on ONE surface with no gap, so
+     they read as one card instead of a cat next to a floating
+     pill. Block padding stays 0 so the idle row keeps its 108px
+     contract (96px art + tap padding 6px x2). */
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 0;
   max-width: 100%;
   min-width: 0;
+  padding: 0 14px 0 6px;
+  border: 1px solid var(--border-default);
+  border-radius: 20px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-1);
 }
 /* 一体吹き出し（レーンC、2026-12-16）：名前と状態文を1枚の
    吹き出しに統合する。待機中は名前だけの小さな吹き出し
@@ -1016,34 +1041,24 @@
    アバターと並んで収まるよう 60vw で頭打ちにし、状態文は
    吹き出しの中で折り返す（切り捨てない）。 */
 .origin-orin-presence__bubble {
+  /* Frameless inside the single-parent card above: the card
+     (__unit) owns the surface, border and shadow; this column
+     only stacks the name row over the status line. No tail, no
+     second surface, no gap between art and text. */
   position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
   min-width: 0;
   max-width: min(60vw, 17rem);
-  padding: 5px 12px;
-  border: 1px solid var(--border-default);
-  border-radius: 16px;
-  border-bottom-left-radius: 6px;
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-1);
+  padding: 5px 0 5px 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
   text-align: left;
 }
 .origin-orin-presence__bubble.has-status {
-  padding: 7px 12px 8px;
-}
-.origin-orin-presence__bubble::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  transform: translateY(-50%) rotate(45deg);
-  border-bottom: 1px solid var(--border-default);
-  border-left: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  padding: 7px 0 8px 2px;
 }
 .origin-orin-presence__name-row {
   display: inline-flex;
@@ -1173,6 +1188,12 @@
    落として「名前＋状態文」の横並びにする（帯の中で二重の
    カードにしない）。状態文は帯の幅で省略表示するが、全文は
    オリンパネル側で読める。 */
+.origin-orin-presence.is-docked .origin-orin-presence__unit {
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
 .origin-orin-presence.is-docked .origin-orin-presence__bubble {
   flex-direction: row;
   align-items: center;
@@ -1182,9 +1203,6 @@
   border: none;
   background: transparent;
   box-shadow: none;
-}
-.origin-orin-presence.is-docked .origin-orin-presence__bubble::before {
-  display: none;
 }
 
 /* Conversation scroller clearance for Orin's presence.
@@ -1365,7 +1383,7 @@
 .origin-orin-panel {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: var(--z-panel);
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
@@ -1411,6 +1429,9 @@
   -webkit-tap-highlight-color: transparent;
 }
 .origin-orin-panel__close {
+  /* Above the scrolling profile (art / intro) at every width, so
+     nothing in the panel can cover the only close control. */
+  z-index: 2;
   /* Shown at every width (external evaluation round 4, 2026-11-25):
      below 1024px this button used to be display:none, which left
      the sheet's only visible close control as the back label —
@@ -2030,7 +2051,7 @@ button.origin-orin-panel__feature-row {
   .origin-orin-panel {
     position: absolute;
     inset: 0 0 0 auto;
-    z-index: auto;
+    z-index: var(--z-panel);
     width: min(360px, 33.333vw);
     border-left: 1px solid var(--border-default);
     background: var(--bg-surface);
@@ -2271,7 +2292,7 @@ button.origin-orin-panel__feature-row {
   position: fixed;
   top: calc(60px + 12px + env(safe-area-inset-top, 0px));
   right: clamp(12px, 2.5vw, 20px);
-  z-index: 40;
+  z-index: var(--z-gesture);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -2385,7 +2406,7 @@ button.origin-orin-panel__feature-row {
   border: 2px solid var(--accent-primary);
   background: color-mix(in oklch, var(--accent-primary) 14%, transparent);
   pointer-events: none;
-  z-index: 9999;
+  z-index: var(--z-gesture-pointer);
 }
 @media (max-width: 639px) {
   /* Icon-only circle on phones: the labelled pill covered Orin's
@@ -2437,6 +2458,53 @@ button.origin-orin-panel__feature-row {
    on body covers both. */
 body:has([aria-modal="true"]) .origin-orin-presence {
   visibility: hidden;
+}
+
+/* Orin re-inspection P0 (2026-12-16), defects 1+3+5: the fixed
+   gesture pill (top-right, z-40) painted over the open Orin
+   panel's art/intro and its close button, over the history
+   drawer, and showed through modal scrims (its pointer sat at
+   z-9999). Retreat instead of competing: while a panel, drawer
+   or modal owns the screen the whole gesture chrome hides and
+   takes no pointer events, so the panel close button is always
+   reachable and nothing shows through a backdrop. It returns
+   the moment the surface closes; camera state is untouched. */
+body:has(.origin-orin-panel) .origin-gesture,
+body:has([data-testid="history-drawer"]) .origin-gesture,
+body:has([aria-modal="true"]) .origin-gesture {
+  visibility: hidden;
+  pointer-events: none !important;
+}
+body:has(.origin-orin-panel) .origin-gesture__button,
+body:has([data-testid="history-drawer"]) .origin-gesture__button,
+body:has([aria-modal="true"]) .origin-gesture__button {
+  pointer-events: none !important;
+}
+
+/* Orin re-inspection P0 (2026-12-16), defect 2: dark contrast,
+   pinned explicitly. The dark accent ground is light blue
+   (oklch 0.82), so its label must be the near-black
+   --text-on-accent (11.11:1), never white (1.75:1) or the
+   secondary grey a generic dark rule used to force (1.06:1).
+   The Orin card text sits on the dark surface: name
+   --accent-primary 7.76:1, status --text-primary 13.87:1. */
+:root[data-theme="dark"] .origin-conversation-entry__pill {
+  background: var(--accent-strong);
+  color: var(--text-on-accent);
+}
+:root[data-theme="dark"] .origin-conversation-entry:hover .origin-conversation-entry__pill {
+  background: var(--accent-hover);
+  color: var(--text-on-accent);
+}
+:root[data-theme="dark"] .origin-orin-presence__unit {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+}
+:root[data-theme="dark"] .origin-orin-presence__name {
+  color: var(--accent-primary);
+}
+:root[data-theme="dark"] .origin-orin-presence__status {
+  color: var(--text-primary);
 }
 
 /* External UX audit 51-54, lane B (2026-12-16): mobile home void.
