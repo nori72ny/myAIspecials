@@ -3909,7 +3909,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     {/* サイドバーが PC 幅で開いている間は、ブランドはサイドバー最上部が
         担うためヘッダー側は隠す（設計メモ §5 判断点5）。ドロワー幅では
         ヘッダーのロックアップを現行どおり残す。 */}
-    <div className="flex min-w-0 flex-1 items-center justify-start"><span className={sidebarOpen && onToggleSidebar ? 'lg:hidden' : undefined}><OriginBrandLockup /></span></div>
+    <div className="flex min-w-0 flex-1 items-center justify-start"><button type="button" data-testid="origin-app-logo-home" data-gesture-allow="logo-home" aria-label={language === 'ja' ? 'ORIGIN トップ画面へ戻る' : 'ORIGIN back to top'} title={language === 'ja' ? 'トップ画面へ戻る' : 'Back to top'} onClick={resetConversationWithQueue} className={`${sidebarOpen && onToggleSidebar ? 'lg:hidden ' : ''}inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-xl px-1 transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]`}><OriginBrandLockup decorative /></button></div>
     {/* ヘッダー中央にオリンは置かない（2026-11-14 08:59 ノリ指示）：
         オリンはヘッダーの下に浮く浮遊プレゼンスに一本化し、
         「いまの作業を表示」の操作もプレゼンス側だけに残す。 */}

@@ -25,6 +25,8 @@ export interface OriginBrandLockupProps {
   variant?: 'header' | 'splash';
   markSrc?: string;
   markDarkSrc?: string;
+  /** ボタン等のラベル付き要素の中では装飾として読み上げ対象から外す。 */
+  decorative?: boolean;
 }
 
 const LETTERS: ReadonlyArray<{ char: string; tone: 'navy' | 'slate'; bow?: boolean }> = [
@@ -72,9 +74,12 @@ function WordmarkRibbonLine({ gradientId }: { gradientId: string }) {
   );
 }
 
-export default function OriginBrandLockup({ variant = 'header', markSrc = ORIGIN_BRAND_MARK_SRC, markDarkSrc = ORIGIN_BRAND_MARK_DARK_SRC }: OriginBrandLockupProps) {
+export default function OriginBrandLockup({ variant = 'header', markSrc = ORIGIN_BRAND_MARK_SRC, markDarkSrc = ORIGIN_BRAND_MARK_DARK_SRC, decorative = false }: OriginBrandLockupProps) {
   return (
-    <span className={`origin-brand-lockup origin-brand-lockup--${variant}`} role="img" aria-label="ORIGIN">
+    <span
+      className={`origin-brand-lockup origin-brand-lockup--${variant}`}
+      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': 'ORIGIN' })}
+    >
       <span className="origin-ribbon-logo" aria-hidden="true">
         {variant === 'splash' && <span className="origin-ribbon-logo__halo" />}
         <img className="origin-ribbon-logo__mark origin-ribbon-logo__mark--light" src={markSrc} alt="" draggable={false} />

@@ -15,6 +15,12 @@ describe('OriginBrandLockup', () => {
     expect(lockup.classList.contains('origin-brand-lockup--header')).toBe(true);
   });
 
+  it('is decorative inside a labelled button when asked', () => {
+    const { container } = render(<OriginBrandLockup decorative />);
+    expect(screen.queryByRole('img', { name: 'ORIGIN' })).toBeNull();
+    expect(container.querySelector('.origin-brand-lockup')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('renders the approved versioned ribbon mark', () => {
     const { container } = render(<OriginBrandLockup />);
     const mark = container.querySelector('img.origin-ribbon-logo__mark') as HTMLImageElement;

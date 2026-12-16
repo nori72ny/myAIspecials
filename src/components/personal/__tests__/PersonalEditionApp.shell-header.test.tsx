@@ -69,6 +69,26 @@ describe('PersonalEditionApp shell header with the real HistoryDrawer (design ba
     frame.mockRestore();
   });
 
+  it('returns to the top (chat) screen when the logo is pressed (owner request 2026-12-16)', async () => {
+    render(<PersonalEditionApp />);
+    fireEvent.click(screen.getByTestId('sidebar-nav-coding'));
+    expect(await screen.findByRole('region', { name: 'Coding Job Workspace' })).toBeTruthy();
+    expect(window.location.search).toBe('?workspace=coding');
+
+    const logo = screen.getByTestId('origin-logo-home');
+    expect(logo.getAttribute('aria-label')).toBe('ORIGIN トップ画面へ戻る');
+    expect(logo.className).toContain('min-h-11');
+    fireEvent.click(logo);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(screen.queryByRole('region', { name: 'Coding Job Workspace' })).toBeNull();
+
+    // サイドバーのロゴも同じ行き先。
+    fireEvent.click(screen.getByTestId('sidebar-nav-coding'));
+    expect(await screen.findByRole('region', { name: 'Coding Job Workspace' })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('sidebar-logo-home'));
+    await waitFor(() => expect(window.location.search).toBe(''));
+  });
+
   it('lists artifacts in the history drawer without a search and opens the chosen one (external P0)', async () => {
     const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => window.setTimeout(() => callback(0), 0));
     const artifacts = [
