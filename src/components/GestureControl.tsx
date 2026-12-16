@@ -626,7 +626,18 @@ export default function GestureControl() {
         className="origin-gesture__button"
       >
         <Hand aria-hidden="true" size={17} strokeWidth={2} />
-        {starting ? '起動中…' : on ? 'ジェスチャーON' : 'ジェスチャー'}
+        {starting ? '起動中…' : 'ジェスチャー'}
+        {/* Mobile visible label (external re-inspection 7.4/10,
+            2026-12-16): the <=639px rule hides the full label
+            (font-size: 0) because the wide pill covered Orin's
+            name tag, which left an unlabelled icon. This short
+            label stacks under the icon; the button grows only
+            48->56px wide (right-anchored, so growth is toward
+            Orin and must stay minimal). aria-hidden: the
+            button's aria-label already names the action. */}
+        <span aria-hidden="true" className="origin-gesture__label">
+          {starting ? '起動中' : on ? '操作中' : '手で操作'}
+        </span>
         <span aria-hidden="true" className="origin-gesture__dot" />
       </button>
       {!on && !status && <div className="origin-gesture__caption">カメラ映像は端末内だけで処理します</div>}
