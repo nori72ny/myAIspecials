@@ -2416,14 +2416,15 @@ button.origin-orin-panel__feature-row {
   /* Icon + short label stacked, never the wide pill: the labelled
      pill covered Orin's name tag (measured 390px, 2026-12-13),
      but a bare icon read as unlabelled in the external
-     re-inspection (7.4/10, 2026-12-16). 56px wide (+8 over the
-     48px circle) is the minimum that fits the 4-char 11px label;
+     re-inspection (7.4/10, 2026-12-16). The label uses the
+     13px secondary-text floor (Lane C pin: no 11/12px in this
+     sheet), so the button is 62px wide to fit the 4-char label;
      growth is leftward toward Orin, so do not widen further
      without re-measuring the overlap. */
   .origin-gesture__button {
     position: relative;
     flex-direction: column;
-    width: 56px;
+    width: 62px;
     height: 56px;
     min-height: 56px;
     padding: 6px 2px 5px;
@@ -2434,7 +2435,7 @@ button.origin-orin-panel__feature-row {
   }
   .origin-gesture__label {
     display: block;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     line-height: 1.2;
     letter-spacing: 0.01em;
