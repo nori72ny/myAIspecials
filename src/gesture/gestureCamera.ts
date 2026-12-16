@@ -20,6 +20,11 @@ export interface GestureCameraHandle {
   stop(): void;
 }
 
+export interface GestureHandInput {
+  landmarks: HandLandmark[];
+  handedness?: string; // 'Left' | 'Right' (selfie-mirrored; id stability only)
+}
+
 export type GestureCameraError = 'permission-denied' | 'no-camera' | 'load-failed';
 let lastLoadErrorDetail = '';
 export function gestureLoadErrorDetail(): string { return lastLoadErrorDetail; }
@@ -27,6 +32,9 @@ export function gestureLoadErrorDetail(): string { return lastLoadErrorDetail; }
 export async function startGestureCamera(options: {
   video: HTMLVideoElement;
   onLandmarks: (landmarks: HandLandmark[] | null) => void;
+  // P1: both hands for expand/shrink. onLandmarks keeps receiving
+  // the primary hand so the single-hand path is unchanged.
+  onHands?: (hands: GestureHandInput[]) => void;
   onError: (error: GestureCameraError) => void;
 }): Promise<GestureCameraHandle | undefined> {
   let stream: MediaStream;
@@ -43,7 +51,7 @@ export async function startGestureCamera(options: {
   options.video.srcObject = stream;
   await options.video.play().catch(() => undefined);
 
-  let landmarker: { detectForVideo: (video: HTMLVideoElement, ts: number) => { landmarks?: HandLandmark[][] }; close?: () => void };
+  let landmarker: { detectForVideo: (video: HTMLVideoElement, ts: number) => { landmarks?: HandLandmark[][]; handedness?: { categoryName?: string }[][] }; close?: () => void };
   try {
     const vision = await import('@mediapipe/tasks-vision');
     const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_CDN);
@@ -51,13 +59,13 @@ export async function startGestureCamera(options: {
       landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: HAND_LANDMARKER_MODEL_PATH, delegate: 'GPU' },
         runningMode: 'VIDEO',
-        numHands: 1,
+        numHands: 2,
       });
     } catch {
       landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: HAND_LANDMARKER_MODEL_PATH, delegate: 'CPU' },
         runningMode: 'VIDEO',
-        numHands: 1,
+        numHands: 2,
       });
     }
   } catch (error) {
@@ -79,9 +87,15 @@ export async function startGestureCamera(options: {
     if (options.video.readyState < 2) return;
     try {
       const result = landmarker.detectForVideo(options.video, now);
+      // onHands first: two-hand suppression must apply this frame.
+      options.onHands?.((result.landmarks ?? []).map((landmarks, i) => ({
+        landmarks,
+        handedness: result.handedness?.[i]?.[0]?.categoryName,
+      })));
       options.onLandmarks(result.landmarks?.[0] ?? null);
     } catch {
       options.onLandmarks(null);
+      options.onHands?.([]);
     }
   };
   raf = requestAnimationFrame(loop);

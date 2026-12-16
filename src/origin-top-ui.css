@@ -2317,6 +2317,8 @@ button.origin-orin-panel__feature-row {
   box-shadow: var(--shadow-2);
   transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
 }
+/* Short stacked label: mobile only (see the <=639px block). */
+.origin-gesture__label { display: none; }
 .origin-gesture__button:hover:not(:disabled) {
   background: var(--bg-surface-muted);
 }
@@ -2411,24 +2413,38 @@ button.origin-orin-panel__feature-row {
   z-index: var(--z-gesture-pointer);
 }
 @media (max-width: 639px) {
-  /* Icon-only circle on phones: the labelled pill covered Orin's
-     name tag in the presence row (measured 390px, 2026-12-13). */
+  /* Icon + short label stacked, never the wide pill: the labelled
+     pill covered Orin's name tag (measured 390px, 2026-12-13),
+     but a bare icon read as unlabelled in the external
+     re-inspection (7.4/10, 2026-12-16). The label uses the
+     13px secondary-text floor (Lane C pin: no 11/12px in this
+     sheet), so the button is 62px wide to fit the 4-char label;
+     growth is leftward toward Orin, so do not widen further
+     without re-measuring the overlap. */
   .origin-gesture__button {
-    width: 48px;
-    height: 48px;
-    min-height: 48px;
-    padding: 0;
+    position: relative;
+    flex-direction: column;
+    width: 62px;
+    height: 56px;
+    min-height: 56px;
+    padding: 6px 2px 5px;
     justify-content: center;
-    font-size: 0;
-    gap: 0;
+    font-size: 0; /* full label stays hidden; short label below */
+    gap: 2px;
+    border-radius: 18px;
+  }
+  .origin-gesture__label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
   }
   .origin-gesture__dot {
     position: absolute;
     top: 7px;
     right: 7px;
-  }
-  .origin-gesture__button {
-    position: relative;
   }
   .origin-gesture__pip {
     width: 124px;

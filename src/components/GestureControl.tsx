@@ -20,10 +20,21 @@ import {
 import { createGesture, type GestureEvent } from '../gesture/gestureStateMachine';
 import {
   gestureTargetAllowed,
+  gestureZoomKind,
   isGestureSafetyTarget,
   resolveGestureTarget,
+  resolveGestureZoomTarget,
 } from '../gesture/gestureSafety';
-import { gestureLoadErrorDetail, startGestureCamera, type GestureCameraHandle } from '../gesture/gestureCamera';
+import { gestureLoadErrorDetail, startGestureCamera, type GestureCameraHandle, type GestureHandInput } from '../gesture/gestureCamera';
+import { createActionRecognizer, type ActionEvent } from '../gesture/gestureActions';
+import { createP1Adapter } from '../gesture/gestureP1Adapter';
+import { decideP1Action } from '../gesture/gestureP1Dispatch';
+import {
+  createPracticeSession, markPracticeSeen, shouldShowPractice,
+} from '../gesture/gesturePractice';
+import GesturePractice from './GesturePractice';
+import GestureGuide from './GestureGuide';
+import { deriveGuideContext, type GestureGuideContext, type GestureGuideItemId } from '../gesture/gestureGuide';
 
 /** Allowlist gate (replaces the old label denylist). */
 export function gestureSelectAllowed(element: Element | null): boolean {
@@ -57,6 +68,16 @@ export default function GestureControl() {
   const [status, setStatus] = useState('');
   const [pose, setPose] = useState('');
   const [paused, setPaused] = useState(false);
+  const [guideContext, setGuideContext] = useState<GestureGuideContext>('no-hand');
+  const guideContextRef = useRef<GestureGuideContext>('no-hand');
+  const updateGuideContext = (next: GestureGuideContext) => {
+    if (guideContextRef.current !== next) { guideContextRef.current = next; setGuideContext(next); }
+  };
+  const [guidePerforming, setGuidePerforming] = useState<GestureGuideItemId | undefined>();
+  const guidePerformingRef = useRef<GestureGuideItemId | undefined>(undefined);
+  const updateGuidePerforming = (next: GestureGuideItemId | undefined) => {
+    if (guidePerformingRef.current !== next) { guidePerformingRef.current = next; setGuidePerforming(next); }
+  };
   const [pointer, setPointer] = useState<{ x: number; y: number } | undefined>();
   const [undoDrop, setUndoDrop] = useState<{ sourceId: string; targetId: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -77,6 +98,18 @@ export default function GestureControl() {
   const qualityRef = useRef<{t:number;lost:boolean}[]>([]);
   const jitterEmaRef = useRef(0);
   const scrollLockedRef = useRef(false);
+  const adapterRef = useRef(createP1Adapter());
+  const recognizerRef = useRef(createActionRecognizer());
+  const handsRef = useRef<GestureHandInput[]>([]);
+  const twoHandActiveRef = useRef(false);
+  const suppressDropUntilRef = useRef(0);
+  const scaleRef = useRef<{ el: HTMLElement; base: number; prevTransform: string } | null>(null);
+  const elementScaleRef = useRef(new WeakMap<Element, number>());
+  const practiceSessionRef = useRef(createPracticeSession());
+  const [practiceOpen, setPracticeOpenState] = useState(false);
+  const practiceOpenRef = useRef(false); // camera closure is stale for state
+  const setPracticeOpen = (v: boolean) => { practiceOpenRef.current = v; setPracticeOpenState(v); };
+  const [, setPracticeTick] = useState(0);
 
   const targetId = (element: Element | null): string => {
     if (!element) return 'none';
@@ -117,6 +150,7 @@ export default function GestureControl() {
   }, []);
 
   const dispatchDebounced = (action: GestureAction) => {
+    if (action.type === 'GESTURE_SWIPE_LEFT' || action.type === 'GESTURE_SWIPE_RIGHT') return;
     window.dispatchEvent(new CustomEvent('orin-gesture', { detail: action }));
     const point = pointerRef.current;
     if (action.type === 'GESTURE_SCROLL') {
@@ -197,6 +231,13 @@ export default function GestureControl() {
           break;
         }
         case 'drop': {
+          if (performance.now() < suppressDropUntilRef.current) {
+            // Throw fired on this release: inertia only, no list move.
+            candidateElementRef.current = null;
+            downElementRef.current = null;
+            clearDragVisuals();
+            break;
+          }
           const rawDropTarget = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
           // Re-validate at drop: explicitly marked, allowed, and
           // (when a snap candidate was shown) the same element.
@@ -276,7 +317,147 @@ export default function GestureControl() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const dispatchP1Events = (events: ActionEvent[], now: number) => {
+    for (const event of events) {
+      if (practiceOpenRef.current) {
+        if (practiceSessionRef.current.accept(event)) setPracticeTick((n) => n + 1);
+        continue; // practice: real elements are never touched
+      }
+      const point = pointerRef.current;
+      const center = (event.center as { x: number; y: number } | undefined) ?? point;
+      const zoomEl = center
+        ? resolveGestureZoomTarget(document.elementFromPoint(center.x, center.y)) as HTMLElement | null
+        : null;
+      const clickTarget = point
+        ? resolveGestureTarget(document.elementFromPoint(point.x, point.y)) as HTMLElement | null
+        : null;
+      const grabbed = grabbedRef.current;
+      const action = decideP1Action(event, {
+        practice: false,
+        // Scale target: zoom mark only. Air-tap target: click allowlist.
+        target: event.type.startsWith('scale')
+          ? (zoomEl ? { allowed: true, safety: false, kind: gestureZoomKind(zoomEl) } : null)
+          : (clickTarget
+            ? { allowed: gestureTargetAllowed(clickTarget), safety: false, kind: null }
+            : (point && isGestureSafetyTarget(document.elementFromPoint(point.x, point.y))
+              ? { allowed: false, safety: true, kind: null } : null)),
+        grabbed: grabbed
+          ? { allowed: gestureTargetAllowed(grabbed), safety: false, kind: gestureZoomKind(grabbed), id: targetId(grabbed) }
+          : null,
+        dragging: machineRef.current.state === 'dragging',
+        baseScale: scaleRef.current?.base ?? (zoomEl ? elementScaleRef.current.get(zoomEl) ?? 1 : 1),
+      });
+      switch (action.kind) {
+        case 'tap': {
+          // Re-validate immediately before dispatch (same as click).
+          const x = action.x as number; const y = action.y as number;
+          const target = resolveGestureTarget(document.elementFromPoint(x, y)) as HTMLElement | null;
+          if (target && target.isConnected && gestureTargetAllowed(target)) {
+            synthesizeClick(target, x, y, false);
+          } else if (isGestureSafetyTarget(document.elementFromPoint(x, y))) {
+            setStatus('承認などの操作はジェスチャーでは実行できません');
+          }
+          break;
+        }
+        case 'navigate':
+          window.dispatchEvent(new CustomEvent('orin-gesture-navigate', { detail: { dir: action.dir } }));
+          setStatus(action.dir === 'left' ? '戻る方向へ払いました' : '進む方向へ払いました');
+          break;
+        case 'page-scroll':
+          window.scrollBy({ top: (action.dir === 'down' ? 1 : -1) * window.innerHeight * 0.8, behavior: 'smooth' });
+          break;
+        case 'card-page':
+          window.dispatchEvent(new CustomEvent('orin-gesture-card-page', { detail: { dir: action.dir } }));
+          break;
+        case 'throw-inertia':
+          suppressDropUntilRef.current = now + 400;
+          window.dispatchEvent(new CustomEvent('orin-gesture-throw', { detail: action }));
+          setStatus('投げました（削除や確定はされません）');
+          break;
+        case 'edge-layout-proposal':
+          window.dispatchEvent(new CustomEvent('orin-gesture-edge-snap', { detail: action }));
+          setStatus('端への配置候補です（確定は通常操作で）');
+          break;
+        case 'scale-begin':
+          if (zoomEl) {
+            scaleRef.current = {
+              el: zoomEl,
+              base: elementScaleRef.current.get(zoomEl) ?? 1,
+              prevTransform: zoomEl.style.transform,
+            };
+            zoomEl.style.transformOrigin = 'center center';
+          }
+          break;
+        case 'scale-apply': {
+          const s = scaleRef.current;
+          if (s && s.el.isConnected && gestureZoomKind(s.el)) {
+            s.el.style.transform = `scale(${action.factor as number})`;
+            setStatus(`大きさ ${Math.round((action.factor as number) * 100)}%`);
+          }
+          break;
+        }
+        case 'scale-commit': {
+          const s = scaleRef.current;
+          if (s) {
+            const m = /scale\(([\d.]+)\)/.exec(s.el.style.transform);
+            elementScaleRef.current.set(s.el, m ? Number(m[1]) : s.base);
+            scaleRef.current = null;
+          }
+          break;
+        }
+        case 'scale-restore': {
+          const s = scaleRef.current;
+          if (s) { s.el.style.transform = s.prevTransform; scaleRef.current = null; }
+          break;
+        }
+        case 'stop-all':
+          handleRef.current?.stop();
+          handleRef.current = undefined;
+          setOn(false); setPointer(undefined); setPaused(false);
+          clearDragVisuals(); clearHighlight(hoverRef);
+          setStatus('両手のひらでジェスチャーを止めました');
+          break;
+        case 'cancel-request':
+          setStatus('取り消しの合図を受け取りました（自動では実行しません）');
+          break;
+        default:
+          break; // reject / not-p1: no action, by design
+      }
+    }
+  };
+
+  // Feed both hands to the P1 recognizer every camera frame.
+  // armed comes from the existing state-machine getter (armedUntil);
+  // no second clutch implementation.
+  const onHands = (hands: GestureHandInput[]) => {
+    handsRef.current = hands;
+    const now = performance.now();
+    const machine = machineRef.current;
+    const armed = machine.armedUntil !== null && now <= machine.armedUntil
+      && machine.state !== 'paused';
+    const point = pointerRef.current;
+    const frame = adapterRef.current.toFrame({
+      t: now, armed,
+      safetyTarget: point ? isGestureSafetyTarget(document.elementFromPoint(point.x, point.y)) : false,
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      hands,
+    });
+    // Two-hand pinch owns the frame: single-hand click/grab must
+    // not fire while expanding (WIRING_P1 hole 4).
+    const twoPinch = frame.hands.filter((h) => h.pinch).length >= 2;
+    if (twoPinch && !twoHandActiveRef.current
+      && (machine.state === 'pinch' || machine.state === 'grabbed' || machine.state === 'dragging')) {
+      const last = point ?? { x: 0, y: 0 };
+      dispatchMachineEvents(machine.step({
+        t: now, d: 1, x: last.x, y: last.y, tracked: false, targetId: 'none',
+      }));
+      clearDragVisuals();
+    }
+    twoHandActiveRef.current = twoPinch;
+    dispatchP1Events(recognizerRef.current.step(frame), now);
+  };
   const onLandmarks = (landmarks: HandLandmark[] | null) => {
+    if (twoHandActiveRef.current) return; // recognizer owns the frame
     const now = performance.now();
     const canvas = canvasRef.current;
     if (canvas) {
@@ -305,6 +486,8 @@ export default function GestureControl() {
     while (qualityRef.current.length > 2 && now - (qualityRef.current[0] as {t:number}).t > 2000) qualityRef.current.shift();
     if (!landmarks) {
       setPose('');
+      updateGuideContext(deriveGuideContext({ paused: machineRef.current.state === 'paused', handTracked: false, hoverZoom: false, hoverAction: false }));
+      updateGuidePerforming(undefined);
       // Hand lost must reach the state machine (drag cancel etc.).
       const last = pointerRef.current ?? { x: 0, y: 0 };
       dispatchMachineEvents(machineRef.current.step({
@@ -333,6 +516,19 @@ export default function GestureControl() {
     if (hoverRef.current && hoverRef.current !== target) hoverRef.current.style.outline = '';
     if (target && machine.state === 'idle') target.style.outline = '2px solid #38bdf8';
     hoverRef.current = target;
+    updateGuideContext(deriveGuideContext({
+      paused: machine.state === 'paused',
+      handTracked: true,
+      hoverZoom: Boolean(resolveGestureZoomTarget(element)),
+      hoverAction: Boolean(target && gestureTargetAllowed(target)),
+    }));
+    updateGuidePerforming(
+      machine.state === 'grabbed' || machine.state === 'dragging'
+        ? 'grab'
+        : machine.state === 'pinch'
+          ? 'press'
+          : undefined,
+    );
 
     const events = machine.step({
       t: now,
@@ -385,6 +581,7 @@ export default function GestureControl() {
     const handle = await startGestureCamera({
       video: videoRef.current,
       onLandmarks,
+      onHands,
       onError: (error) => {
         setStatus(
           error === 'permission-denied'
@@ -404,10 +601,16 @@ export default function GestureControl() {
       machineRef.current = createGesture();
       debouncerRef.current.reset();
       mapperRef.current.reset();
+      adapterRef.current.reset();
+      recognizerRef.current = createActionRecognizer();
       frameTimesRef.current = [];
       setOn(true);
       setPaused(false);
       setStatus('ジェスチャーON：人差し指でカーソル、ピンチでクリック、長押しでつかむ、グーで一時停止');
+      if (shouldShowPractice(window.localStorage, true)) {
+        practiceSessionRef.current.restart();
+        setPracticeOpen(true);
+      }
     }
   };
 
@@ -423,7 +626,18 @@ export default function GestureControl() {
         className="origin-gesture__button"
       >
         <Hand aria-hidden="true" size={17} strokeWidth={2} />
-        {starting ? '起動中…' : on ? 'ジェスチャーON' : 'ジェスチャー'}
+        {starting ? '起動中…' : 'ジェスチャー'}
+        {/* Mobile visible label (external re-inspection 7.4/10,
+            2026-12-16): the <=639px rule hides the full label
+            (font-size: 0) because the wide pill covered Orin's
+            name tag, which left an unlabelled icon. This short
+            label stacks under the icon; the button grows only
+            48->56px wide (right-anchored, so growth is toward
+            Orin and must stay minimal). aria-hidden: the
+            button's aria-label already names the action. */}
+        <span aria-hidden="true" className="origin-gesture__label">
+          {starting ? '起動中' : on ? '操作中' : '手で操作'}
+        </span>
         <span aria-hidden="true" className="origin-gesture__dot" />
       </button>
       {!on && !status && <div className="origin-gesture__caption">カメラ映像は端末内だけで処理します</div>}
@@ -459,6 +673,33 @@ export default function GestureControl() {
           ドロップを元に戻す
         </button>
       ) : null}
+      {on && !practiceOpen ? (
+        <button
+          type="button"
+          className="origin-gesture__status"
+          data-gesture-exclude="practice-reopen"
+          onClick={() => { practiceSessionRef.current.restart(); setPracticeOpen(true); }}
+        >
+          ジェスチャーの練習
+        </button>
+      ) : null}
+      {practiceOpen ? (
+        <GesturePractice
+          state={practiceSessionRef.current.state}
+          onSkipStep={() => { practiceSessionRef.current.skipStep(); setPracticeTick((n) => n + 1); }}
+          onSkipAll={() => {
+            practiceSessionRef.current.skipAll();
+            markPracticeSeen(window.localStorage, 'skipped');
+            setPracticeOpen(false);
+          }}
+          onRestart={() => { practiceSessionRef.current.restart(); setPracticeTick((n) => n + 1); }}
+          onClose={() => {
+            markPracticeSeen(window.localStorage, 'completed');
+            setPracticeOpen(false);
+          }}
+        />
+      ) : null}
+      {on && !practiceOpen ? <GestureGuide context={guideContext} performing={guidePerforming} /> : null}
       {on && pointer && !paused ? (
         <div
           aria-hidden
