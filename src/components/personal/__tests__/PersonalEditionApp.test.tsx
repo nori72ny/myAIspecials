@@ -70,7 +70,7 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
     expect(window.location.search).toBe('?workspace=agent');
     expect(originalChat.closest('[hidden]')).toBeTruthy();
-    expect(screen.getByTestId('origin-shell-header').textContent).toContain('エージェント');
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('おまかせ');
 
     fireEvent.click(screen.getByTestId('sidebar-nav-chat'));
     expect(screen.getByTestId('mock-origin-app')).toBe(originalChat);
@@ -222,7 +222,7 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     window.history.replaceState(null, '', '/?workspace=agent');
     fireEvent(window, new PopStateEvent('popstate'));
     expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
-    expect(screen.getByTestId('origin-shell-header').textContent).toContain('エージェント');
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('おまかせ');
 
     window.history.replaceState(null, '', '/?workspace=coding');
     fireEvent(window, new PopStateEvent('popstate'));
@@ -467,7 +467,7 @@ describe('PersonalEditionApp unified shell header (design batch 6, spec A)', () 
     expect(header.querySelector('[data-testid="sidebar-toggle"]')).toBeTruthy();
     expect(header.querySelector('[data-testid="history-drawer-toggle"]')).toBeTruthy();
     // チャットでは画面タイトルを出さない（仕様A §2.2）。
-    expect(header.textContent).not.toContain('エージェント');
+    expect(header.textContent).not.toContain('おまかせ');
     expect(header.textContent).not.toContain('残っている依頼');
     // 旧ツールヘッダーの region は廃止された。
     expect(screen.queryByRole('region', { name: 'Workspace tool header' })).toBeNull();

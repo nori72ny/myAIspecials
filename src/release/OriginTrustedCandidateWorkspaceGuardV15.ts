@@ -90,6 +90,15 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // own origin); exact lockfile blob after review of the
     // single-entry lockfile delta.
     'dd42b87e5d57750cc9937a482c41c60d083821df',
+    // 2026-12-16 semver 6.3.1 -> 6.3.2 and 7.8.5 -> 7.8.6 (transitive
+    // via @babel/core and dev tooling) for GHSA-rfgr-cjwv-66j6 /
+    // CVE-2026-137201 (Moderate: ReDoS in range parsing; vulnerable
+    // ranges >=6.0.0 <6.3.2 and >=7.0.0 <7.8.6, advisory published
+    // 2026-12-15). The CI production dependency audit (npm audit
+    // --omit=dev --audit-level=low) began failing on this advisory
+    // on 2026-12-16 (PR #1821); exact dependency-only lockfile blob
+    // after review of the five-entry lockfile delta.
+    'a2cae6cecb34a22de28ce876afd43b794f54caa9',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
