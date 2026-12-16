@@ -1027,10 +1027,12 @@
   max-width: 100%;
   min-width: 0;
   padding: 0 14px 0 6px;
-  border: 1px solid var(--border-default);
+  /* Ring via inset shadow, not border: a 1px border grew the idle
+     row to 110px and broke the 108px contract (E2E 2026-12-16). */
+  border: none;
   border-radius: 20px;
   background: var(--bg-surface);
-  box-shadow: var(--shadow-1);
+  box-shadow: inset 0 0 0 1px var(--border-default), var(--shadow-1);
 }
 /* 一体吹き出し（レーンC、2026-12-16）：名前と状態文を1枚の
    吹き出しに統合する。待機中は名前だけの小さな吹き出し
