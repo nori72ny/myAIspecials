@@ -56,6 +56,33 @@ export function gestureTargetAllowed(element: ElementLike | null): boolean {
   return !GESTURE_SAFETY_LABEL_RE.test(label);
 }
 
+/** Zoomable kinds for two-hand expand/shrink (P1). A SEPARATE mark
+ *  (data-gesture-zoom="image|panel|card") on purpose: it must NOT
+ *  join GESTURE_ALLOWED_SELECTOR, or marking an image zoomable
+ *  would silently make it click/grab-operable. Zoom permission
+ *  never grants click permission, and the safety label / exclude
+ *  checks still apply. */
+export type GestureZoomKind = 'image' | 'panel' | 'card';
+const GESTURE_ZOOM_KINDS: readonly string[] = ['image', 'panel', 'card'];
+
+export function resolveGestureZoomTarget(element: ElementLike | null): ElementLike | null {
+  if (!element) return null;
+  const marked = element.closest('[data-gesture-zoom]') as ElementLike | null;
+  return marked && gestureZoomKind(marked) ? marked : null;
+}
+
+export function gestureZoomKind(element: ElementLike | null): GestureZoomKind | null {
+  if (!element) return null;
+  const marked = element.closest('[data-gesture-zoom]') as ElementLike | null;
+  if (!marked) return null;
+  if (marked.closest('[data-gesture-exclude]')) return null;
+  const kind = marked.getAttribute('data-gesture-zoom');
+  if (!kind || !GESTURE_ZOOM_KINDS.includes(kind)) return null;
+  const label = `${marked.textContent ?? ''} ${marked.getAttribute('aria-label') ?? ''} ${marked.getAttribute('title') ?? ''}`;
+  if (GESTURE_SAFETY_LABEL_RE.test(label)) return null;
+  return kind as GestureZoomKind;
+}
+
 /** True when the element under the cursor is a safety target:
  *  the state machine must receive safety=true so no down/click/
  *  grab/drop can fire on it, and it never becomes a snap
