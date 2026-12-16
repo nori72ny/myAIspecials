@@ -74,7 +74,13 @@
   --bg-elevated: oklch(0.995 0.002 258);
   --text-primary: oklch(0.225 0.012 70);
   --text-secondary: oklch(0.47 0.012 258);
-  --text-placeholder: oklch(0.55 0.010 258);
+  /* Placeholder (lane C, 2026-12-16): 0.55 measured 4.45:1 on
+     --bg-primary and 4.13:1 on --bg-sidebar — below the 4.5:1
+     text floor wherever a placeholder sits off the composer
+     surface. 0.51 measures 5.27:1 / 5.66:1 / 4.89:1 on
+     primary / surface / sidebar and stays visibly lighter than
+     --text-secondary (0.47). */
+  --text-placeholder: oklch(0.51 0.010 258);
   --text-on-accent: oklch(0.99 0.004 260);
   /* Hairline borders (design redesign D-PR-1, 2026-11-19): the
      dividers drop to a hairline (~1.4:1 on the lightest surface)
@@ -83,9 +89,18 @@
      ~3:1 contrast-led borders (0.60 / 0.67). Measured values and
      the fallback are recorded in DESIGN_REDESIGN_SPEC_2026-11-19
      §4.2 / §8. The 2026-11-29 simplification spec (§5) warms the
-     hairline to the ground's hue: oklch(0.88 0.010 85). */
+     hairline to the ground's hue: oklch(0.88 0.010 85).
+     Operable-element borders (lane C, 2026-12-16): the hairline
+     canon stays for dividers (--border-default), but
+     --border-strong is the frame of buttons and inputs, and at
+     0.78 it measured only 1.83:1 on --bg-primary — the frame
+     effectively vanished and controls read as bare text. 0.64
+     measures 3.08:1 on --bg-primary (3.31:1 on --bg-surface),
+     meeting the 3:1 non-text floor for operable boundaries.
+     The dark theme's --border-strong moves 0.42 -> 0.51 for the
+     same reason (2.05:1 -> ~3.0:1 on the dark ground). */
   --border-default: oklch(0.88 0.010 85);
-  --border-strong: oklch(0.78 0.010 258);
+  --border-strong: oklch(0.64 0.010 258);
   /* Accent is derived from the logo navy (#182d5f). Text-on-accent
      on --accent-primary measures ~10:1 (was 5.31:1 on the retired
      blue-violet), so the former "bold labels of 14px or larger"
@@ -176,7 +191,7 @@
   --bg-elevated: oklch(0.984 0.009 82);
   --text-primary: oklch(0.245 0.026 35);
   --text-secondary: oklch(0.465 0.028 45);
-  --text-placeholder: oklch(0.545 0.021 45);
+  --text-placeholder: oklch(0.51 0.021 45);
   --text-on-accent: oklch(0.99 0.005 85);
   --border-default: oklch(0.61 0.027 78);
   --border-strong: oklch(0.66 0.041 72);
@@ -228,7 +243,7 @@
   --bg-elevated: oklch(0.977 0.014 220 / 0.94);
   --text-primary: oklch(0.24 0.028 240);
   --text-secondary: oklch(0.46 0.038 240);
-  --text-placeholder: oklch(0.55 0.03 240);
+  --text-placeholder: oklch(0.51 0.03 240);
   --text-on-accent: oklch(0.99 0.003 250);
   --border-default: oklch(0.55 0.033 225 / 0.86);
   --border-strong: oklch(0.64 0.052 230);
@@ -382,7 +397,12 @@
    under every theme. Declared after the primary rules so it wins
    at equal specificity; the :disabled rule further below still
    outranks it, keeping the muted disabled treatment. */
-.origin-brand-button { background: var(--brand-navy); }
+/* The brand navy is dark in every theme, so its label is always
+   the cream — never --text-on-accent, which is near-black in the
+   dark theme (it is tuned for the light-blue dark accent) and
+   made selected settings options black-on-navy (preview
+   residual, 2026-12-16). Cream on brand navy measures ~7.5:1. */
+.origin-brand-button { background: var(--brand-navy); color: var(--brand-cream); }
 .origin-brand-button:hover:not(:disabled) { background: var(--brand-navy-hover); }
 /* Sidebar navigation's active item: a pale blue wash with text-grade
    accent lettering (the quiet first-class sidebar pattern) instead of a
@@ -693,7 +713,7 @@
 /* The sidebar drawer touches the screen's top and bottom edges on
    narrow screens, so the safe-area insets are applied exactly once as
    the sidebar's own vertical padding (same approach as the sheets). */
-.origin-sidebar-safe-area { padding-top: max(0.75rem, env(safe-area-inset-top)); padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
+.origin-sidebar-safe-area { padding-top: max(0.75rem, env(safe-area-inset-top)); padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); padding-left: env(safe-area-inset-left, 0px); }
 @media (max-width: 639px) {
   .origin-header { padding-inline: 0.5rem; }
   .origin-header > div:first-child { gap: 0.25rem; }
@@ -945,7 +965,7 @@ a[href]:focus-visible {
   --text-placeholder: #91a2c0;
   --text-on-accent: oklch(0.16 0.03 270);
   --border-default: oklch(0.34 0.012 260);
-  --border-strong: oklch(0.42 0.012 260);
+  --border-strong: oklch(0.51 0.012 260);
   --accent-primary: oklch(0.78 0.06 260);
   --accent-hover: oklch(0.86 0.08 262);
   --accent-strong: oklch(0.82 0.09 262);
@@ -1015,12 +1035,12 @@ a[href]:focus-visible {
   background: var(--accent-primary) !important;
   color: var(--text-on-accent) !important;
 }
-:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-gesture__button) {
+:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-gesture__button):not(.origin-conversation-entry):not(.origin-orin-presence__tap) {
   background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
 }
-:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-gesture__button) * {
+:root[data-theme="dark"] button:first-child:has(svg):not(.origin-primary-button):not(.origin-gesture__button):not(.origin-conversation-entry):not(.origin-orin-presence__tap) * {
   stroke: var(--text-secondary) !important;
   color: var(--text-secondary) !important;
 }

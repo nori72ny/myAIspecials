@@ -50,6 +50,10 @@ function synthesizeClick(element: HTMLElement, x: number, y: number, double: boo
 export default function GestureControl() {
   const [on, setOn] = useState(false);
   const [starting, setStarting] = useState(false);
+  // External UX audit (51-54): a failed start only left status
+  // text, with no visible way to retry. Keep the failure as a
+  // state so the retry action can be offered explicitly.
+  const [failed, setFailed] = useState(false);
   const [status, setStatus] = useState('');
   const [pose, setPose] = useState('');
   const [paused, setPaused] = useState(false);
@@ -363,6 +367,7 @@ export default function GestureControl() {
       handleRef.current?.stop();
       handleRef.current = undefined;
       setOn(false);
+      setFailed(false);
       setPointer(undefined);
       setPaused(false);
       setStatus('');
@@ -374,6 +379,7 @@ export default function GestureControl() {
       return;
     }
     if (!videoRef.current) return;
+    setFailed(false);
     setStarting(true);
     setStatus('カメラを起動しています…');
     const handle = await startGestureCamera({
@@ -388,6 +394,7 @@ export default function GestureControl() {
               : `ジェスチャーの読み込みに失敗しました（${gestureLoadErrorDetail()}）`,
         );
         setOn(false);
+        setFailed(true);
         setStarting(false);
       },
     });
@@ -416,7 +423,7 @@ export default function GestureControl() {
         className="origin-gesture__button"
       >
         <Hand aria-hidden="true" size={17} strokeWidth={2} />
-        {starting ? '起動中…' : 'ジェスチャー'}
+        {starting ? '起動中…' : on ? 'ジェスチャーON' : 'ジェスチャー'}
         <span aria-hidden="true" className="origin-gesture__dot" />
       </button>
       {!on && !status && <div className="origin-gesture__caption">カメラ映像は端末内だけで処理します</div>}
@@ -427,7 +434,17 @@ export default function GestureControl() {
         </div>
         {pose ? <p className="origin-gesture__pose">検出中：{pose}</p> : null}
       </div>
-      {status ? <p role="status" className="origin-gesture__status">{status}</p> : null}
+      {status ? <p role={failed ? 'alert' : 'status'} className="origin-gesture__status">{status}</p> : null}
+      {failed && !on && !starting ? (
+        <button
+          type="button"
+          className="origin-gesture__status"
+          data-testid="gesture-retry"
+          onClick={() => void toggle()}
+        >
+          ジェスチャーを再試行
+        </button>
+      ) : null}
       {undoDrop ? (
         <button
           type="button"

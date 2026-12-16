@@ -23,7 +23,7 @@ import KenBurnsVideoDialog from './creative/KenBurnsVideoDialog';
 import type { CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import CreativeArtifactEditorV15 from './components/CreativeArtifactEditorV15';
 import { type OriginCatStateKind } from './components/OriginCatState';
-import OrinPanel, { type OrinPanelLocalStep, type OrinPanelWorkState } from './components/OrinPanel';
+import OrinPanel, { DOCUMENTS_DRAFT_EN, DOCUMENTS_DRAFT_JA, type OrinPanelLocalStep, type OrinPanelWorkState } from './components/OrinPanel';
 import OrinFloatingPresence, { resolveOrinAgentBubbleText, resolveOrinBubbleText, resolveOrinPillState } from './components/OrinFloatingPresence';
 import { getAgentActivitySnapshot, isAgentActivityFresh, subscribeAgentActivity } from './agent/agentActivityStore';
 import { fetchGroundedResearch, researchFailureMessage, type ResearchReportResult } from './research/researchReport';
@@ -1508,6 +1508,16 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  // External UX audit 51-54, lane B (2026-12-16): rename/delete are
+  // tucked behind one per-row menu so the title keeps its width,
+  // and deletion is deferred behind an Undo bar instead of being
+  // final the moment it is confirmed.
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ session: ConversationSession; title: string } | null>(null);
+  const pendingDeleteTimer = useRef<number | null>(null);
+  const pendingDeleteRef = useRef<{ session: ConversationSession; title: string } | null>(null);
+  const onDeleteSessionRef = useRef(onDeleteSession);
+  onDeleteSessionRef.current = onDeleteSession;
   const deferredQuery = useDeferredValue(query);
   const frameRef = useRef<number | null>(null);
   const queuedAction = useRef<(() => void) | null>(null);
@@ -1577,11 +1587,41 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
   const orderedDisplaySessions = historyOrder
     .map((id) => displaySessions.find((session) => session.id === id))
     .filter((session): session is ConversationSession => Boolean(session));
+  const commitPendingDelete = () => {
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    if (pendingDeleteTimer.current !== null) { window.clearTimeout(pendingDeleteTimer.current); pendingDeleteTimer.current = null; }
+    setPendingDelete(null);
+    setStoredSessions((current) => (current ? current.filter((item) => item.id !== pending.session.id) : current));
+    onDeleteSessionRef.current?.(pending.session);
+  };
+  // A pending deletion must not resurrect if the drawer unmounts
+  // inside the Undo window: flush it on unmount.
+  useEffect(() => () => {
+    if (pendingDeleteTimer.current !== null) window.clearTimeout(pendingDeleteTimer.current);
+    const pending = pendingDeleteRef.current;
+    if (pending) onDeleteSessionRef.current?.(pending.session);
+  }, []);
   const deleteHistorySession = (session: ConversationSession) => {
+    // Only one Undo window at a time: confirming a second deletion
+    // commits the first immediately.
+    commitPendingDelete();
     setDeletedIds((current) => new Set(current).add(session.id));
-    setStoredSessions((current) => (current ? current.filter((item) => item.id !== session.id) : current));
     setConfirmingDeleteId(null);
-    onDeleteSession?.(session);
+    setMenuId(null);
+    const pending = { session, title: historyDisplayTitle(session) };
+    pendingDeleteRef.current = pending;
+    setPendingDelete(pending);
+    pendingDeleteTimer.current = window.setTimeout(() => { pendingDeleteTimer.current = null; commitPendingDelete(); }, 8000);
+  };
+  const undoDeleteHistorySession = () => {
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    if (pendingDeleteTimer.current !== null) { window.clearTimeout(pendingDeleteTimer.current); pendingDeleteTimer.current = null; }
+    setPendingDelete(null);
+    setDeletedIds((current) => { const next = new Set(current); next.delete(pending.session.id); return next; });
   };
   const renameHistorySession = (session: ConversationSession) => {
     const next = editDraft.replace(/\s+/g, ' ').trim();
@@ -1597,7 +1637,12 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
   // 2026-11-17、構成軸。今週グループは週次品質検査 2026-11-30 欠陥#6
   // で追加）。並び順と通し番号（data-testid の index）は一覧全体で維持する。
   const sessionGroups = useMemo(() => groupHistorySessions(orderedDisplaySessions, new Date(), ja), [orderedDisplaySessions, ja]);
-  return <>
+  // Anchor contract (Orin re-inspection P0, 2026-12-16): the
+  // drawer is positioned from THIS wrapper (the toggle's own
+  // box), top = toggle bottom + 8px, right edges aligned. The
+  // old header-anchored top-16 could paint the panel over the
+  // history button itself whenever header geometry shifted.
+  return <span className="relative inline-flex shrink-0">
     <button type="button" data-gesture-allow="history-drawer-toggle" data-testid="history-drawer-toggle" aria-label={ja ? '履歴を開く' : 'Open history'} aria-pressed={isOpen} onClick={() => setIsOpen((value) => !value)} className="origin-secondary-button inline-flex h-11 min-h-11 min-w-11 shrink-0 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold"><Menu aria-hidden="true" size={17} strokeWidth={2.1} /><span className="ml-1.5">{ja ? '履歴' : 'History'}</span></button>
     {/* Popover width cap 400px (external evaluation fix batch 3,
         2026-11-25): at 460px the popover's left edge (804px at a
@@ -1605,17 +1650,17 @@ export const HistoryDrawer: React.FC<{ sessions: readonly ConversationSession[];
         edge 845.5px) by 41.5px. At 400px the left edge lands at
         864px, clearing the tag by 18.5px with the sidebar open at
         the default desktop width. */}
-    {isOpen && <section data-testid="history-drawer" aria-label={ja ? '端末内の会話と成果物履歴' : 'Conversation and artifact history on this device'} className="origin-surface flex max-h-[calc(100dvh-5rem)] flex-col absolute right-3 top-16 z-40 w-[min(calc(100vw-1.5rem),400px)] rounded-2xl p-3 shadow-2xl sm:right-4 sm:p-4 whitespace-normal"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="m-0 text-base font-semibold">{ja ? '履歴' : 'History'}</h2><p className="origin-muted m-0 mt-1 text-[13px]">{ja ? '会話や成果物をすぐ探せます。' : 'Find conversations and artifacts quickly.'}</p></div><button type="button" data-gesture-allow="history-drawer-close" data-testid="history-drawer-close" aria-label={ja ? '履歴を閉じる' : 'Close history'} onClick={() => setIsOpen(false)} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button></div><label className="sr-only" htmlFor="origin-history-search">{ja ? '履歴を検索' : 'Search history'}</label><input id="origin-history-search" data-testid="history-search-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={ja ? '履歴を検索' : 'Search history'} autoFocus className="origin-input mt-3 min-h-11 w-full rounded-[var(--radius-control)] border bg-transparent px-3 text-base" />{deferredQuery.trim() ? <div data-testid="history-search-results" role="status" aria-live="polite" className="mt-3 grid min-h-0 flex-1 gap-2 overflow-auto">{results.length ? results.map((result, index) => <button key={`${result.kind}-${result.id}`} type="button" data-testid={`history-search-result-${index}`} data-gesture-target={`${result.kind === 'session' && result.session ? `history-${historyGroupKey(result.session.createdAt)}` : 'artifact'}:${result.id}`} onClick={() => schedule(() => { if (result.session && result.session.id !== currentSessionId) onRestoreSession?.(result.session); if (result.artifact) onOpenArtifact?.(result.artifact); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{result.kind === 'session' ? (result.session?.id === currentSessionId ? (ja ? '現在の会話 · ' : 'Current conversation · ') : '') : (ja ? '成果物 · ' : 'Artifact · ')}{result.kind === 'session' ? historyTitleText(result.title) : result.title}</span><span className="origin-muted mt-1 block truncate text-[13px]">{result.detail}</span></button>) : <p className="origin-muted m-0 py-4 text-center text-base">{ja ? '一致する履歴はありません。' : 'No matching history.'}</p>}</div> : <><div data-testid="history-session-list" className="mt-3 grid min-h-0 flex-1 gap-2 overflow-auto">{displaySessions.length ? sessionGroups.map((group) => <div key={group.key} className="grid min-w-0 gap-2"><h3 className="origin-muted m-0 px-1 pt-1 text-sm font-semibold">{group.label}</h3>{group.entries.map(({ session, index }) => {
+    {isOpen && <section data-testid="history-drawer" aria-label={ja ? '端末内の会話と成果物履歴' : 'Conversation and artifact history on this device'} className="origin-surface flex max-h-[calc(100dvh-5rem)] flex-col absolute right-0 top-[calc(100%+8px)] z-40 w-[min(calc(100vw-1.5rem),400px)] rounded-2xl p-3 shadow-2xl sm:p-4 whitespace-normal"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="m-0 text-base font-semibold">{ja ? '履歴' : 'History'}</h2><p className="origin-muted m-0 mt-1 text-[13px]">{ja ? '会話や成果物をすぐ探せます。' : 'Find conversations and artifacts quickly.'}</p></div><button type="button" data-gesture-allow="history-drawer-close" data-testid="history-drawer-close" aria-label={ja ? '履歴を閉じる' : 'Close history'} onClick={() => setIsOpen(false)} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button></div><label className="sr-only" htmlFor="origin-history-search">{ja ? '履歴を検索' : 'Search history'}</label><input id="origin-history-search" data-testid="history-search-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={ja ? '履歴を検索' : 'Search history'} autoFocus className="origin-input mt-3 min-h-11 w-full rounded-[var(--radius-control)] border bg-transparent px-3 text-base" />{deferredQuery.trim() ? <div data-testid="history-search-results" role="status" aria-live="polite" className="mt-3 grid min-h-0 flex-1 gap-2 overflow-auto">{results.length ? results.map((result, index) => <button key={`${result.kind}-${result.id}`} type="button" data-testid={`history-search-result-${index}`} data-gesture-target={`${result.kind === 'session' && result.session ? `history-${historyGroupKey(result.session.createdAt)}` : 'artifact'}:${result.id}`} onClick={() => schedule(() => { if (result.session && result.session.id !== currentSessionId) onRestoreSession?.(result.session); if (result.artifact) onOpenArtifact?.(result.artifact); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{result.kind === 'session' ? (result.session?.id === currentSessionId ? (ja ? '現在の会話 · ' : 'Current conversation · ') : '') : (ja ? '成果物 · ' : 'Artifact · ')}{result.kind === 'session' ? historyTitleText(result.title) : result.title}</span><span className="origin-muted mt-1 block truncate text-[13px]">{result.detail}</span></button>) : <p className="origin-muted m-0 py-4 text-center text-base">{ja ? '一致する履歴はありません。' : 'No matching history.'}</p>}</div> : <><div data-testid="history-session-list" className="mt-3 grid min-h-0 flex-1 gap-2 overflow-auto">{displaySessions.length ? sessionGroups.map((group) => <div key={group.key} className="grid min-w-0 gap-2"><h3 className="origin-muted m-0 px-1 pt-1 text-sm font-semibold">{group.label}</h3>{group.entries.map(({ session, index }) => {
   const isCurrent = session.id === currentSessionId;
   const displayTitle = historyDisplayTitle(session);
   if (!isCurrent && confirmingDeleteId === session.id) return <div key={session.id} className="origin-surface-muted min-w-0 rounded-[var(--radius-control)] px-3 py-2"><p className="m-0 text-sm font-semibold">{ja ? 'この履歴を削除しますか？' : 'Delete this history?'}</p><p className="origin-muted m-0 mt-1 truncate text-[13px]">{displayTitle}</p><div className="mt-2 flex gap-2"><button type="button" data-testid={`history-session-delete-confirm-${index}`} onClick={() => deleteHistorySession(session)} className="origin-primary-button min-h-11 px-3 text-sm font-semibold">{ja ? '削除する' : 'Delete'}</button><button type="button" onClick={() => setConfirmingDeleteId(null)} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{ja ? 'やめる' : 'Cancel'}</button></div></div>;
   if (!isCurrent && editingId === session.id) return <div key={session.id} className="origin-surface-muted min-w-0 rounded-[var(--radius-control)] px-3 py-2"><label className="sr-only" htmlFor={`history-title-edit-${index}`}>{ja ? '履歴の名前' : 'History name'}</label><input id={`history-title-edit-${index}`} data-testid={`history-session-rename-input-${index}`} value={editDraft} onChange={(event) => setEditDraft(event.target.value)} maxLength={72} className="origin-input min-h-11 w-full rounded-[var(--radius-control)] border bg-transparent px-3 text-sm" /><div className="mt-2 flex gap-2"><button type="button" data-testid={`history-session-rename-save-${index}`} onClick={() => renameHistorySession(session)} className="origin-primary-button min-h-11 px-3 text-sm font-semibold">{ja ? '保存する' : 'Save'}</button><button type="button" onClick={() => setEditingId(null)} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{ja ? 'やめる' : 'Cancel'}</button></div></div>;
-  return <div key={session.id} className="flex min-w-0 items-center gap-1"><button type="button" data-testid={`history-session-item-${index}`} data-gesture-target={`history-${group.key}:${session.id}`} onClick={() => schedule(() => { if (!isCurrent) onRestoreSession?.(session); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 flex-1 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{isCurrent ? (ja ? '現在の会話 · ' : 'Current conversation · ') : ''}{displayTitle}</span><span className="origin-muted mt-1 block truncate text-[13px]">{historySessionExcerpt(session)} · {historySessionDateLabel(session.createdAt)}</span></button>{!isCurrent && <><button type="button" data-testid={`history-session-rename-${index}`} aria-label={ja ? `「${displayTitle}」の名前を変更` : `Rename “${displayTitle}”`} onClick={() => { setEditingId(session.id); setEditDraft(displayTitle); setConfirmingDeleteId(null); }} className="origin-secondary-button min-h-11 shrink-0 px-2 text-[13px] font-semibold">{ja ? '名前を変更' : 'Rename'}</button><button type="button" data-testid={`history-session-delete-${index}`} aria-label={ja ? `「${displayTitle}」を削除` : `Delete “${displayTitle}”`} onClick={() => { setConfirmingDeleteId(session.id); setEditingId(null); }} className="origin-secondary-button min-h-11 shrink-0 px-2 text-[13px] font-semibold">{ja ? '削除' : 'Delete'}</button></>}</div>;
-})}</div>) : <p className="origin-muted m-0 py-4 text-center text-base">{ja ? '過去の会話はまだありません。' : 'No past conversations yet.'}</p>}</div><p className="origin-muted mt-3 text-[13px]">{ja ? 'キーワードを入れると、この端末の履歴から探します。' : 'Enter a keyword to search this device’s history.'}</p><p className="origin-muted mt-1 text-[13px]">{ja ? '履歴はこの端末の中だけに保存されます。サーバーには送られません。' : 'History is stored only on this device and is never sent to a server.'}</p></>}</section>}
-  </>;
+  return <div key={session.id} className="grid min-w-0 gap-1"><div className="flex min-w-0 items-center gap-1"><button type="button" data-testid={`history-session-item-${index}`} data-gesture-target={`history-${group.key}:${session.id}`} onClick={() => schedule(() => { if (!isCurrent) onRestoreSession?.(session); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 flex-1 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{isCurrent ? (ja ? '現在の会話 · ' : 'Current conversation · ') : ''}{displayTitle}</span><span className="origin-muted mt-1 block truncate text-[13px]">{historySessionExcerpt(session)} · {historySessionDateLabel(session.createdAt)}</span></button>{!isCurrent && <button type="button" data-testid={`history-session-menu-${index}`} aria-label={ja ? `「${displayTitle}」の操作` : `Actions for “${displayTitle}”`} aria-haspopup="menu" aria-expanded={menuId === session.id} onClick={() => setMenuId((current) => (current === session.id ? null : session.id))} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-2"><MoreHorizontal aria-hidden="true" size={18} /></button>}</div>{!isCurrent && menuId === session.id && <div role="menu" className="flex justify-end gap-2"><button type="button" role="menuitem" data-testid={`history-session-rename-${index}`} aria-label={ja ? `「${displayTitle}」の名前を変更` : `Rename “${displayTitle}”`} onClick={() => { setEditingId(session.id); setEditDraft(displayTitle); setConfirmingDeleteId(null); setMenuId(null); }} className="origin-secondary-button min-h-11 px-3 text-[13px] font-semibold">{ja ? '名前を変更' : 'Rename'}</button><button type="button" role="menuitem" data-testid={`history-session-delete-${index}`} aria-label={ja ? `「${displayTitle}」を削除` : `Delete “${displayTitle}”`} onClick={() => { setConfirmingDeleteId(session.id); setEditingId(null); setMenuId(null); }} className="origin-secondary-button min-h-11 px-3 text-[13px] font-semibold">{ja ? '削除' : 'Delete'}</button></div>}</div>;
+})}</div>) : <p className="origin-muted m-0 py-4 text-center text-base">{ja ? '過去の会話はまだありません。' : 'No past conversations yet.'}</p>}</div>{pendingDelete && <div role="status" data-testid="history-delete-undo-bar" className="origin-surface-muted mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-control)] px-3 py-2"><span className="min-w-0 truncate text-[13px] font-semibold">{ja ? `「${pendingDelete.title}」を削除しました` : `Deleted “${pendingDelete.title}”`}</span><button type="button" data-testid="history-delete-undo" onClick={undoDeleteHistorySession} className="origin-secondary-button min-h-11 shrink-0 px-3 text-[13px] font-semibold">{ja ? '元に戻す' : 'Undo'}</button></div>}{searchableArtifacts.length > 0 && <div data-testid="history-artifact-list" className="mt-3 grid max-h-56 gap-2 overflow-auto"><h3 className="origin-muted m-0 px-1 pt-1 text-sm font-semibold">{ja ? '成果物' : 'Artifacts'}</h3>{[...searchableArtifacts].reverse().slice(0, 20).map((artifact, index) => <button key={artifact.id} type="button" data-testid={`history-artifact-item-${index}`} data-gesture-target={`artifact:${artifact.id}`} onClick={() => schedule(() => { onOpenArtifact?.(artifact); setIsOpen(false); })} className="origin-secondary-button min-h-11 min-w-0 px-3 py-2 text-left"><span className="block truncate text-sm font-semibold">{artifact.title}</span><span className="origin-muted mt-1 block truncate text-[13px]">{ja ? '成果物を開く' : 'Open artifact'}</span></button>)}</div>}<p className="origin-muted mt-3 text-[13px]">{ja ? 'キーワードを入れると、この端末の履歴から探します。' : 'Enter a keyword to search this device’s history.'}</p><p className="origin-muted mt-1 text-[13px]">{ja ? '履歴はこの端末の中だけに保存されます。サーバーには送られません。' : 'History is stored only on this device and is never sent to a server.'}</p></>}</section>}
+  </span>;
 };
 
-const KnowledgeMap: React.FC<{ sessions: readonly ConversationSession[]; currentMessages?: readonly ConversationMessage[]; onRestoreSession?: (session: ConversationSession) => void; onDeleteSession?: (session: ConversationSession) => void; onRenameSession?: (session: ConversationSession, title: string) => void; language?: 'ja' | 'en' }> = ({ sessions, currentMessages = [], onRestoreSession, onDeleteSession, onRenameSession, language = 'ja' }) => <HistoryDrawer sessions={sessions} currentMessages={currentMessages} onRestoreSession={onRestoreSession} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} />;
+const KnowledgeMap: React.FC<{ sessions: readonly ConversationSession[]; currentMessages?: readonly ConversationMessage[]; artifacts?: readonly ArtifactBlock[]; onRestoreSession?: (session: ConversationSession) => void; onOpenArtifact?: (artifact: ArtifactBlock) => void; onDeleteSession?: (session: ConversationSession) => void; onRenameSession?: (session: ConversationSession, title: string) => void; language?: 'ja' | 'en' }> = ({ sessions, currentMessages = [], artifacts = [], onRestoreSession, onOpenArtifact, onDeleteSession, onRenameSession, language = 'ja' }) => <HistoryDrawer sessions={sessions} currentMessages={currentMessages} artifacts={artifacts} onRestoreSession={onRestoreSession} onOpenArtifact={onOpenArtifact} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} />;
 
 const ArtifactVisualDiffInspector: React.FC<{ diff: ArtifactVisualDiff }> = ({ diff }) => <section data-testid="artifact-visual-diff" aria-label="成果物の変更箇所" className="origin-surface-muted h-full overflow-auto rounded-2xl p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="m-0 text-base font-bold">最新と1つ前の版の変更</h3><p className="origin-muted m-0 mt-1 text-[13px]">この端末に保存した成果物の版だけを比べています。</p></div><div className="flex gap-2 text-[13px] font-mono"><span className="rounded-[var(--radius-control)] bg-emerald-500/15 px-2 py-1 text-emerald-600 dark:text-emerald-300">+ {diff.added}</span><span data-testid="artifact-diff-removed-count" className="rounded-[var(--radius-control)] bg-red-500/15 px-2 py-1 text-red-600 dark:text-red-300">− {diff.removed}</span></div></div><p data-testid="artifact-visual-diff-summary" className="origin-muted mt-3 text-[13px]">HTML要素 {diff.htmlChanges}件・CSS/スタイル {diff.cssChanges}件の変更</p>{diff.lines.length ? <pre className="m-0 mt-3 whitespace-pre-wrap break-words rounded-2xl bg-black/10 p-3 font-mono text-[13px] leading-6">{diff.lines.map((line, index) => <span key={`${line.kind}-${index}`} className={line.kind === 'added' ? 'block rounded-[var(--radius-control)] bg-emerald-500/15 px-2 text-emerald-600 dark:text-emerald-300' : 'block rounded-[var(--radius-control)] bg-red-500/15 px-2 text-red-600 dark:text-red-300'}>{line.kind === 'added' ? '+ ' : '− '}{line.value}</span>)}</pre> : <p className="origin-muted mt-5 text-base">構造やスタイルの変更はありません。</p>}</section>;
 
@@ -2425,6 +2470,28 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     const sendAttachments = attachmentSnapshot ?? attachments;
     const preservesComposer = attachmentSnapshot !== undefined;
     if (!text.trim() && !sendAttachments.length) return;
+    // 資料テンプレートの空欄送信ガード（プレビュー残課題
+    // 2026-12-16）：テーマが空のまま送ると、作る内容が無い依頼が
+    // 生成経路へ入り、汎用エラーと再試行の繰り返しになっていた。
+    // 会話にも履歴にも入れず、入力欄に残したまま記入を促す。
+    const documentsTheme = text.match(/^(?:テーマ：|Theme: )(.*)$/m);
+    if (documentsTheme && !documentsTheme[1].trim()
+      && /企画資料を作成し、PPTXファイルで渡してください|Create a proposal document and hand it over as a PPTX file/.test(text)) {
+      setAttachmentError(language === 'en'
+        ? 'Please fill in the theme first — the document cannot be made without it. The other fields can stay blank.'
+        : 'まず「テーマ：」の後に、作りたい資料のテーマを入れてください。ほかの項目は空欄でも大丈夫です。');
+      setIsSafeWaiting(false);
+      if (!inputTextRef.current.trim()) setInputText(text);
+      window.requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        textarea.focus();
+        const marker = text.includes('テーマ：') ? 'テーマ：' : 'Theme: ';
+        const cursor = text.indexOf(marker) + marker.length;
+        textarea.setSelectionRange(cursor, cursor);
+      });
+      return;
+    }
     // この送信が「詳しく調べる」モードの調査かどうか。画面からの送信は
     // 現在のモードで決まり、キューから排出される送信は積まれた時点の
     // モードを researchOverride で再現する（排出側は必ず真偽を渡す）。
@@ -2625,10 +2692,14 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     // to the full image request (original + clarification answers) once
     // the image path computes it.
     let failureRestoreDraft: string | null = text;
-    const appendFailure = (content: string) => {
+    // restoreDraft=false の失敗（再試行ボタンが出る通常チャット）は
+    // 送信文を入力欄へ戻さない。会話に残る送信文と入力欄の同じ文が
+    // 二重表示になっていたため（プレビュー残課題 2026-12-16）。
+    // 編集したい場合は失敗表示の「内容を編集」で戻せる。
+    const appendFailure = (content: string, restoreDraft = true) => {
       setAttachmentError(content);
       setIsSafeWaiting(true);
-      if (failureRestoreDraft) {
+      if (restoreDraft && failureRestoreDraft) {
         restoreComposerDraft(failureRestoreDraft);
         // DR-P12 (Q16-03): remember the restored draft so a re-send of
         // the SAME text reuses the failed turn still sitting at the
@@ -3077,7 +3148,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           // browser to an unreviewed third party, so a temporary server-side
           // failure is surfaced honestly with the existing retry affordance
           // instead of being papered over by an outside answer.
-          appendFailure(language === 'en' ? MODEL_BUSY_MESSAGE_EN : MODEL_BUSY_MESSAGE);
+          appendFailure(language === 'en' ? MODEL_BUSY_MESSAGE_EN : MODEL_BUSY_MESSAGE, sendAttachments.length > 0);
           if (sendAttachments.length === 0) setFailedChatRequest({ text, ...(displayContent ? { displayContent } : {}), ...(refinementOfPreviousAnswer ? { refinementOfPreviousAnswer: true } : {}) });
           return;
         }
@@ -3090,7 +3161,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           // no reported wait the wording stays exactly as before.
           const rateLimitBase = language === 'en' ? RATE_LIMIT_MESSAGE_EN : RATE_LIMIT_MESSAGE;
           const recoveryEstimate = recoveryEstimateSentence(failure?.retryAfterSeconds, Date.now(), language === 'en' ? 'en' : 'ja');
-          appendFailure(recoveryEstimate ? `${rateLimitBase}${language === 'en' ? ' ' : ''}${recoveryEstimate}` : rateLimitBase);
+          appendFailure(recoveryEstimate ? `${rateLimitBase}${language === 'en' ? ' ' : ''}${recoveryEstimate}` : rateLimitBase, sendAttachments.length > 0);
           if (sendAttachments.length === 0) setFailedChatRequest({ text, ...(displayContent ? { displayContent } : {}), ...(refinementOfPreviousAnswer ? { refinementOfPreviousAnswer: true } : {}) });
           return;
         }
@@ -3098,7 +3169,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           enterSafeWaiting();
           return;
         }
-        appendFailure(t.error);
+        appendFailure(t.error, sendAttachments.length > 0);
         if (sendAttachments.length === 0) setFailedChatRequest({ text, ...(displayContent ? { displayContent } : {}), ...(refinementOfPreviousAnswer ? { refinementOfPreviousAnswer: true } : {}) });
         return;
       }
@@ -3301,7 +3372,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
         // exception here means the exchange itself broke — a dropped
         // connection, an incomplete stream, or an unverifiable response —
         // and each is named accurately instead of "busy".
-        appendFailure(chatSendFailureMessage(chatSendFailureKind(error), language));
+        appendFailure(chatSendFailureMessage(chatSendFailureKind(error), language), !(chatExchangeStarted && sendAttachments.length === 0));
         if (chatExchangeStarted && sendAttachments.length === 0) setFailedChatRequest({ text, ...(displayContent ? { displayContent } : {}), ...(refinementOfPreviousAnswer ? { refinementOfPreviousAnswer: true } : {}) });
       }
     }
@@ -3356,7 +3427,13 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // （金の蝶ネクタイ＋紙吹雪）を出す（同じく Phase 1）。ピル文は
   // 従来どおり完了文（doneText）が担い、姿だけを差し替える。
   // エージェント側の状態チップ等の 'done' は従来のまま。
-  const orinPresenceState: OriginCatStateKind = headerDoneCue
+  // 失敗キュー（宣言は下の失敗検出effectと共有）。外部検査P0
+  // 「状態連動差分」（2026-12-16）：失敗文が出る間は姿も
+  // 'sorry' にし、文と姿を一致させる。
+  const [bubbleFailureCue, setBubbleFailureCue] = useState(false);
+  const orinPresenceState: OriginCatStateKind = bubbleFailureCue
+    ? 'sorry'
+    : headerDoneCue
     ? 'celebration'
     : orinListening
       ? 'listening'
@@ -3387,7 +3464,6 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // deliveryState が error の最終メッセージのいずれか）は同じ
   // 長さの失敗キューでピルに出す。要件確認待ち（409）と手動
   // 停止はどちらでもないため合図なし。
-  const [bubbleFailureCue, setBubbleFailureCue] = useState(false);
   const bubbleFailureTimerRef = useRef<number | null>(null);
   const bubbleWasLoadingRef = useRef(false);
   const bubbleArtifactBaselineRef = useRef<string | null>(null);
@@ -3516,7 +3592,18 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // never overwritten.
   const handleOpenDocuments = (draft: string) => {
     if (!inputText.trim()) setInputText(draft);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      // 下書きの最初の空欄（テーマ：）へカーソルを置き、そのまま
+      // 打ち始められるようにする（外部検査P0、2026-12-16）。
+      const marker = draft.includes('テーマ：') ? 'テーマ：' : draft.includes('Theme: ') ? 'Theme: ' : null;
+      if (marker && textarea.value === draft) {
+        const cursor = draft.indexOf(marker) + marker.length;
+        textarea.setSelectionRange(cursor, cursor);
+      }
+    });
   };
   // サイドバーの資料項目（週次第3回 欠陥#7）からの「開く」要求は、
   // 画像項目と同じ信号型で受ける。PersonalEditionApp がチャットへ
@@ -3526,7 +3613,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   useEffect(() => {
     if (observedDocumentsSignal.current === documentsSignal) return;
     observedDocumentsSignal.current = documentsSignal;
-    handleOpenDocuments(language === 'en' ? 'I would like help planning a document' : '資料の企画・構成を相談したい');
+    handleOpenDocuments(language === 'en' ? DOCUMENTS_DRAFT_EN : DOCUMENTS_DRAFT_JA);
   }, [documentsSignal]);
   const removeQueuedRequest = (id: string) => { forgetOutboxEntry(id); updateQueue((current) => current.filter((item) => item.id !== id)); };
   const sendQueuedRequestNow = (item: QueuedChatRequest) => {
@@ -3616,6 +3703,15 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     // 対象の user 発言を落としてから送り直す（Q6-03）。
     dropFailedChatExchange(retryText, retryDisplayContent);
     void handleSend(retryText, false, undefined, false, retryDisplayContent, retryRefinementOfPreviousAnswer);
+  };
+  // 失敗した送信文を編集し直す入口。入力欄へ戻し、再送時は失敗した
+  // 発言を再利用する印（restoredFailureDraftRef）を付けるので、
+  // 同じ文のまま送っても会話に二重に積まれない。
+  const handleEditFailedChat = () => {
+    if (!failedChatRequest || isLoading) return;
+    restoredFailureDraftRef.current = failedChatRequest.text;
+    setInputText(failedChatRequest.text);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
   };
   const requestImageEdit = async (image: GeneratedImageMessage) => {
     if (isLoading || isOffline) return;
@@ -3806,7 +3902,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     {/* 「作る」はオーナー決定（2026-11-12）で「+」メニューから隠した（機能は残す・可逆）。
         パネル本体と、会話で明示した依頼から開く経路（isDirectCreativeWorkspaceRequest）は残っている。 */}
   </div>
-</details><span aria-hidden="true" className="flex-1" />{voiceInput.availability === 'available' && <button type="button" data-testid="voice-input-button" aria-label={t.voiceInput} title={t.voiceInput} onClick={voiceInput.pressMic} disabled={isOffline || voiceInput.phase === 'transcribing'} className={`inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center rounded-full transition hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50 ${voiceInput.phase === 'recording' ? 'text-[var(--danger)]' : ''}`}><Mic aria-hidden="true" size={20} strokeWidth={2} /></button>}{isLoading ? <><button type="button" data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button><button type="button" data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => abortRef.current?.abort()} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0" aria-describedby="origin-chat-guidance"><Square aria-hidden="true" fill="currentColor" size={18} /></button></> : <button type="button" data-testid={messages.length ? 'send-request-button' : 'start-request-button'} aria-label={messages.length ? t.sendRequest : t.startRequest} title={messages.length ? t.sendRequest : t.startRequest} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button>}</div></div>{isAttaching && <p data-testid="origin-attachment-loading" role="status" className="origin-muted mt-2 text-[13px]">{t.attachmentLoading}</p>}{attachments.length > 0 && <div className="origin-muted mt-2 flex flex-wrap gap-2 text-[13px]"><span className="sr-only">{t.attachedFiles}</span>{attachments.map((attachment, index) => <span key={`${attachment.name}-${index}`} data-testid="origin-attachment-chip" className="origin-surface-muted flex h-11 max-w-full items-center gap-2 rounded-[var(--radius-control)] pl-2.5 pr-1"><span className="min-w-0 truncate">{t.attach}: {attachment.name}</span><span className="shrink-0">{attachment.kind === 'image' ? t.attachmentKindImage : t.attachmentKindText} · {formatAttachmentBytes(attachment.bytes)}</span><button type="button" onClick={() => setAttachments((current) => current.filter((_, currentIndex) => currentIndex !== index))} aria-label={`${t.removeAttachment}: ${attachment.name}`} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-3 text-sm"><X aria-hidden="true" size={18} /></button></span>)}</div>}{attachmentError && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2"><p data-testid={isSafeWaiting ? "origin-safe-waiting-state" : undefined} role="alert" aria-live={isSafeWaiting ? "assertive" : undefined} className="text-sm text-[var(--danger)]">{attachmentError}</p>{failedChatRequest && !isLoading && !isOffline && <button type="button" data-testid="chat-retry-button" onClick={handleRetryFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? 'もう一度試す' : 'Try again'}</button>}</div>}<p id="origin-chat-guidance" className="sr-only">{t.keyboardGuidance}{t.dropFiles}</p></>;
+</details><span aria-hidden="true" className="flex-1" />{voiceInput.availability === 'available' && <button type="button" data-testid="voice-input-button" aria-label={t.voiceInput} title={t.voiceInput} onClick={voiceInput.pressMic} disabled={isOffline || voiceInput.phase === 'transcribing'} className={`inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center rounded-full transition hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50 ${voiceInput.phase === 'recording' ? 'text-[var(--danger)]' : ''}`}><Mic aria-hidden="true" size={20} strokeWidth={2} /></button>}{isLoading ? <><button type="button" data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button><button type="button" data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => abortRef.current?.abort()} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0" aria-describedby="origin-chat-guidance"><Square aria-hidden="true" fill="currentColor" size={18} /></button></> : <button type="button" data-testid={messages.length ? 'send-request-button' : 'start-request-button'} aria-label={messages.length ? t.sendRequest : t.startRequest} title={messages.length ? t.sendRequest : t.startRequest} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button>}</div></div>{isAttaching && <p data-testid="origin-attachment-loading" role="status" className="origin-muted mt-2 text-[13px]">{t.attachmentLoading}</p>}{attachments.length > 0 && <div className="origin-muted mt-2 flex flex-wrap gap-2 text-[13px]"><span className="sr-only">{t.attachedFiles}</span>{attachments.map((attachment, index) => <span key={`${attachment.name}-${index}`} data-testid="origin-attachment-chip" className="origin-surface-muted flex h-11 max-w-full items-center gap-2 rounded-[var(--radius-control)] pl-2.5 pr-1"><span className="min-w-0 truncate">{t.attach}: {attachment.name}</span><span className="shrink-0">{attachment.kind === 'image' ? t.attachmentKindImage : t.attachmentKindText} · {formatAttachmentBytes(attachment.bytes)}</span><button type="button" onClick={() => setAttachments((current) => current.filter((_, currentIndex) => currentIndex !== index))} aria-label={`${t.removeAttachment}: ${attachment.name}`} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-3 text-sm"><X aria-hidden="true" size={18} /></button></span>)}</div>}{attachmentError && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2"><p data-testid={isSafeWaiting ? "origin-safe-waiting-state" : undefined} role="alert" aria-live={isSafeWaiting ? "assertive" : undefined} className="text-sm text-[var(--danger)]">{attachmentError}</p>{failedChatRequest && !isLoading && !isOffline && <button type="button" data-testid="chat-retry-button" onClick={handleRetryFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? 'もう一度試す' : 'Try again'}</button>}{failedChatRequest && !isLoading && <button type="button" data-testid="chat-edit-failed-button" onClick={handleEditFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? '内容を編集' : 'Edit request'}</button>}</div>}<p id="origin-chat-guidance" className="sr-only">{t.keyboardGuidance}{t.dropFiles}</p></>;
   return <div className={`origin-app flex ${embedded ? "h-full w-full" : "h-[100dvh] w-screen"} overflow-hidden font-sans`}><main id="origin-main" tabIndex={-1} className={`relative flex h-full min-w-0 flex-1 flex-col overflow-hidden${workSheetOpen ? ' origin-main--orin-panel-open' : ''}`}>{/* 埋め込み形（本番の表示経路）ではヘッダーはシェル（PersonalEditionApp）が全画面で描画する（デザイン是正バッチ6、仕様A）。この画面自身のヘッダーは単独表示のときだけ出す。 */}{!embedded && <HeaderV12 className="origin-header flex min-h-14 items-center justify-between px-3 backdrop-blur-md sm:px-4">
   <div className="flex w-full items-center gap-2">
     {onToggleSidebar && <button type="button" data-testid="sidebar-toggle" aria-label={sidebarOpen ? (language === 'ja' ? 'サイドバーを閉じる' : 'Close sidebar') : (language === 'ja' ? 'サイドバーを開く' : 'Open sidebar')} aria-expanded={sidebarOpen} onClick={onToggleSidebar} className="origin-secondary-button inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center whitespace-nowrap px-0 text-sm font-semibold"><PanelLeft aria-hidden="true" size={18} strokeWidth={1.9} /></button>}
@@ -3817,9 +3913,9 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     {/* ヘッダー中央にオリンは置かない（2026-11-14 08:59 ノリ指示）：
         オリンはヘッダーの下に浮く浮遊プレゼンスに一本化し、
         「いまの作業を表示」の操作もプレゼンス側だけに残す。 */}
-    <div className="flex min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap sm:gap-2"><KnowledgeMap sessions={sessions} currentMessages={messages} onRestoreSession={onRestoreSession} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} /></div>
+    <div className="flex min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap sm:gap-2"><KnowledgeMap sessions={sessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={onRestoreSession} onOpenArtifact={(artifact) => { setActiveArtifact(artifact); setIsWorkspaceOpen(true); }} onDeleteSession={onDeleteSession} onRenameSession={onRenameSession} language={language} /></div>
   </div>
-</HeaderV12>}<OrinPanel open={workSheetOpen} language={language} foregroundItems={panelForegroundItems} agentFallbackItem={panelAgentFallback} lastCompletedChat={panelLastCompletedChat} lastCompletedAgent={panelLastCompletedAgent} queuedRequests={orinPanelQueued} tabRequest={panelTabRequest} onClose={() => setWorkSheetOpen(false)} onOpenAgent={onOpenAgent} onOpenCoding={onOpenCoding} onOpenCreative={onOpenCreative} onOpenDocuments={handleOpenDocuments} /><div ref={chatScrollRef} onScroll={handleChatScroll} className="origin-chat-scroll min-h-0 flex-1 overflow-y-auto p-2 sm:p-4"><OrinFloatingPresence text={bubbleText} active={bubblePill.active} state={orinPresenceState} language={language} onOpenWorkSheet={toggleWorkSheet} joySignal={orinJoySignal} speaking={orinSpeaking} docked={orinDocked} />{messages.length === 0 ? <div className="origin-home-layout mx-auto flex min-h-[calc(100%-108px)] w-full max-w-[var(--content-reading)] flex-col items-center justify-start pt-8 pb-0 sm:pt-4"><section className="origin-home-intro flex w-full flex-1 flex-col items-center justify-center"><h1 className="font-brand text-center text-[32px] font-bold leading-[1.3] tracking-[-0.01em]">{t.homeHeading}</h1><p className="origin-home-description origin-muted mt-3 max-w-lg text-center text-[15px] leading-[1.7]">{t.homeDescription}</p></section><div data-testid="origin-starter-chips" className="flex w-full flex-nowrap items-center gap-2 overflow-x-auto">{t.starterChips.map((chip) => { const ChipIcon = STARTER_CHIP_ICONS[chip.icon]; return <button key={chip.label} type="button" data-gesture-target={`starter:${chip.label}`} onClick={() => { void handleSend(chip.prompt); }} className="origin-starter-chip inline-flex h-11 shrink-0 items-center justify-center whitespace-nowrap"><span className="origin-starter-chip__pill inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-[14px] text-[13px] font-medium"><ChipIcon aria-hidden="true" size={15} strokeWidth={1.9} className="origin-starter-chip__icon" />{chip.label}</span></button>; })}</div><div className="origin-home-composer w-full">{composer}</div></div> : <>{/* One h1 per screen (external audit, 2026-12-11): the home
+</HeaderV12>}<OrinPanel open={workSheetOpen} language={language} foregroundItems={panelForegroundItems} agentFallbackItem={panelAgentFallback} lastCompletedChat={panelLastCompletedChat} lastCompletedAgent={panelLastCompletedAgent} queuedRequests={orinPanelQueued} tabRequest={panelTabRequest} onClose={() => setWorkSheetOpen(false)} onOpenAgent={onOpenAgent} onOpenCoding={onOpenCoding} onOpenCreative={onOpenCreative} onOpenDocuments={handleOpenDocuments} /><div ref={chatScrollRef} onScroll={handleChatScroll} className="origin-chat-scroll min-h-0 flex-1 overflow-y-auto p-2 sm:p-4"><OrinFloatingPresence text={bubbleText} active={bubblePill.active} state={orinPresenceState} language={language} onOpenWorkSheet={toggleWorkSheet} joySignal={orinJoySignal} speaking={orinSpeaking} docked={orinDocked} />{messages.length === 0 ? <div className="origin-home-layout mx-auto flex min-h-[calc(100%-108px)] w-full max-w-[var(--content-reading)] flex-col items-center justify-start pt-8 pb-0 sm:pt-4"><section className="origin-home-intro flex w-full flex-1 flex-col items-center justify-center"><h1 className="font-brand text-center text-[32px] font-bold leading-[1.3] tracking-[-0.01em]">{t.homeHeading}</h1><p className="origin-home-description mt-3 max-w-lg text-center text-[15px] font-medium leading-[1.7]">{t.homeDescription}</p></section><div data-testid="origin-starter-chips" className="flex w-full flex-nowrap items-center gap-2 overflow-x-auto">{t.starterChips.map((chip) => { const ChipIcon = STARTER_CHIP_ICONS[chip.icon]; return <button key={chip.label} type="button" data-gesture-target={`starter:${chip.label}`} onClick={() => { if (chip.editBeforeSend) { setInputText(chip.prompt); window.requestAnimationFrame(() => { const textarea = textareaRef.current; if (!textarea) return; textarea.focus(); const marker = chip.prompt.includes('相手：') ? '相手：' : 'Recipient: '; const cursor = chip.prompt.indexOf(marker) + marker.length; textarea.setSelectionRange(cursor, cursor); }); } else { void handleSend(chip.prompt); } }} className="origin-starter-chip inline-flex h-11 shrink-0 items-center justify-center whitespace-nowrap"><span className="origin-starter-chip__pill inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-[14px] text-[13px] font-medium"><ChipIcon aria-hidden="true" size={15} strokeWidth={1.9} className="origin-starter-chip__icon" />{chip.label}</span></button>; })}</div><div className="origin-home-composer w-full">{composer}</div></div> : <>{/* One h1 per screen (external audit, 2026-12-11): the home
       heading is the h1 before the first message; during the
       conversation the screen title is visually the header, so
       the h1 is screen-reader-only here. */}<h1 className="sr-only">{language === 'ja' ? 'チャット' : 'Chat'}</h1><div ref={chatLogRef} role="log" aria-label={t.conversationLog} aria-live="off" aria-busy={isLoading} className="origin-conversation-log mx-auto flex w-full max-w-[var(--content-reading)] flex-1 flex-col gap-6 pb-16">{messages.map((message, messageIndex) => { const isStreamingAssistant = isLoading && message.role === 'assistant' && message.id === messages.at(-1)?.id; const replayView = answerReplayView && message.role === 'assistant' && answerReplayView.messageId === message.id ? answerReplayView : null; const isReplayingAssistant = replayView !== null; const shownAnswerContent = replayView ? originGraphemePrefix(message.content, replayView.revealed) : message.content; return <article key={message.id} aria-label={message.role === 'user' ? t.userRequest : t.assistantResponse} className={`flex flex-col ${message.role === 'user' ? 'items-end' : 'items-start'}`}><div onClick={isReplayingAssistant ? () => finishAnswerReplay() : undefined} data-answer-replaying={isReplayingAssistant ? 'true' : undefined} className={`${message.role === 'user' ? 'origin-chat-user max-w-[88%] rounded-2xl px-4 py-3 sm:max-w-[76%]' : 'origin-chat-assistant w-full px-1 py-2 sm:px-2'} text-base leading-7`}>{message.role === 'user' ? <p className="m-0 whitespace-pre-wrap break-words">{conversationMessageDisplayText(message)}</p> : message.research ? <ResearchMessageView result={message.research} language={language} onOpenReader={() => setResearchReader({ result: message.research!, title: messageIndex > 0 && messages[messageIndex - 1]?.role === 'user' ? conversationMessageDisplayText(messages[messageIndex - 1]) : '' })} /> : <>{message.researchError ? <h3 className="m-0 mb-1 text-base font-bold">{language === 'ja' ? '調査を完了できませんでした' : 'The research could not be completed'}</h3> : null}{message.researchHeld ? <h3 className="m-0 mb-1 text-base font-bold">{language === 'ja' ? (readAlterEgoEnabled() ? '確認できなかった' : '確認できませんでした') : 'Could not be confirmed'}</h3> : null}<OriginAnswerMarkdown content={shownAnswerContent} language={language} messageId={message.deliveryState !== 'error' ? message.id : undefined} resultKind={message.image ? 'image' : message.researchError || message.researchHeld || message.deliveryState === 'error' ? 'failure' : 'answer'} actionsSuspended={isStreamingAssistant || isReplayingAssistant} questionText={messageIndex > 0 && messages[messageIndex - 1]?.role === 'user' ? conversationMessageDisplayText(messages[messageIndex - 1]) : undefined} onRefine={!isLoading && !isOffline && !inputText.trim() && attachments.length === 0 && message.deliveryState !== 'error' && message.id === messages.at(-1)?.id ? (prompt, displayLabel) => { void handleSend(prompt, false, undefined, undefined, displayLabel, true); } : undefined} />{message.files?.length ? <div className="mt-3 flex flex-wrap gap-2">{message.files.map((file) => <button key={file.id} type="button" data-testid={`chat-file-artifact-${file.id}`} aria-label={language === 'ja' ? `${file.filename}をダウンロード` : `Download ${file.filename}`} onClick={() => { void downloadChatFileArtifact(file); }} className="origin-secondary-button inline-flex min-h-11 max-w-full items-center gap-2 px-3 text-sm font-semibold"><Download aria-hidden="true" size={16} strokeWidth={1.9} className="shrink-0" /><span className="truncate">{file.filename}</span></button>)}</div> : null}{message.image && <figure className="mt-3 max-w-2xl overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">{message.image.url ? <button type="button" aria-label={language === 'ja' ? '画像を拡大表示' : 'Enlarge image'} onClick={() => setExpandedImage(message.image!.url)} className="block w-full cursor-zoom-in"><img src={message.image.url} alt={language === 'ja' ? 'ORIGINが生成した画像' : 'Image generated by ORIGIN'} className="block h-auto max-h-[70vh] w-full rounded-xl object-contain" /></button> : <div role="status" className="origin-surface-muted flex min-h-52 items-center justify-center rounded-xl px-4 text-sm">{language === 'ja' ? '保存済み画像を端末から復元しています…' : 'Restoring the saved image from this device…'}</div>}<figcaption className="origin-muted mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[13px]"><span>{message.image.width}×{message.image.height} · {language === 'ja' ? '品質確認済み' : 'Quality checked'}</span><span className="flex flex-wrap gap-2"><button type="button" disabled={isLoading || isOffline} onClick={() => void requestImageEdit(message.image!)} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">{language === 'ja' ? '画像を編集' : 'Edit image'}</button><button type="button" disabled={isLoading || isOffline} onClick={() => void requestImageVariation(message.image!)} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">{language === 'ja' ? '別案を作る' : 'Create variation'}</button>{message.image.url && <a href={message.image.url} download={message.image.downloadName} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? '画像を保存' : 'Save image'}</a>}{message.image.url && <button type="button" onClick={() => setMotionImage({ url: message.image!.url!, downloadName: message.image!.downloadName })} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold"><Play aria-hidden="true" size={16} strokeWidth={1.9} className="shrink-0" /> {language === 'ja' ? '動画化' : 'Animate'}</button>}</span></figcaption></figure>}{!isStreamingAssistant && (message.researchFallback || message.researchError || message.researchHeld) && !isLoading && !isOffline && messageIndex === messages.length - 1 && messageIndex > 0 && messages[messageIndex - 1]?.role === 'user' ? <div className="mt-3"><button type="button" data-testid="chat-research-retry-button" onClick={() => { const previous = messages[messageIndex - 1]; if (previous?.role === 'user') { const isFallbackRetry = message.researchFallback === true && !message.researchError && !message.researchHeld; if (!isFallbackRetry) dropFailedChatExchange(previous.content, previous.displayContent); void handleSend(previous.content, false, undefined, message.researchError ? true : undefined, previous.displayContent, undefined, isFallbackRetry); } }} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? 'もう一度試す' : 'Try again'}</button></div> : null}</>}</div></article>; })}{isLoading && streamSources.length > 0 && <div data-testid="origin-stream-sources" role="status" aria-live="polite" className="origin-surface-muted w-full max-w-2xl rounded-2xl px-4 py-3 shadow-sm"><p className="m-0 text-sm font-semibold text-[var(--accent-primary)]">{t.streamSourcesHeading}</p><ul className="m-0 mt-2 grid list-none gap-1.5 p-0">{streamSources.map((source, index) => <li key={`${source.domain}-${index}`} className="flex min-w-0 items-baseline justify-between gap-3 text-sm"><span className="min-w-0 truncate">{source.title}</span><span className="origin-muted shrink-0">{source.domain}</span></li>)}</ul></div>}{showDirectWaitStatus && <div data-testid="origin-direct-wait-status" role="status" aria-live="polite" className="origin-surface-muted w-full max-w-2xl rounded-2xl px-4 py-3 shadow-sm"><p className="m-0 text-sm font-semibold">{language === 'ja' ? '回答を準備しています' : 'Preparing your answer'}</p><p className="origin-muted m-0 mt-1 text-sm">{language === 'ja' ? '少し時間がかかっています。そのままお待ちください。' : 'This is taking a little longer than usual. Please keep waiting.'}</p></div>}{messages.some((message) => message.role === 'assistant' && !isLoading) && <p data-testid="response-announcement" role="status" className="sr-only">{t.responseReady}</p>}</div></>}</div>{messages.length > 0 && <div className="safe-area-bottom mx-auto w-full max-w-[var(--content-reading)] px-2 sm:px-4">{composer}</div>}</main>{isImageGenerationPanelOpen && <ImageGenerationPanel

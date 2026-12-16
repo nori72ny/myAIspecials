@@ -32,10 +32,13 @@ describe('PersonalEditionApp shell header with the real HistoryDrawer (design ba
 
     // ドロワーはシェルのヘッダーの中から開く（バッチ6で App から移設）。
     expect(screen.getByTestId('origin-shell-header').contains(drawer)).toBe(true);
-    // 形状の契約は不変：上端は 64px（top-16）で、sm:top-20 の段差は無い
-    // （App.test.tsx の固定をシェル側へ移したもの。仕様書 §5）。
-    expect(drawer.className).toContain('top-16');
-    expect(drawer.className).not.toContain('sm:top-20');
+    // アンカー契約（Orin再検査P0、2026-12-16）：ドロワーは履歴
+    // ボタン自身の箱から吊る（上端＝ボタン下端+8px、右端揃え）。
+    // ヘッダー基準の top-16 は廃止し、ボタン自体への重なりを
+    // 構造的に無くした。
+    expect(drawer.className).toContain('top-[calc(100%+8px)]');
+    expect(drawer.className).toContain('right-0');
+    expect(drawer.className).not.toContain('top-16');
     expect(screen.getByTestId('history-session-list')).toBeTruthy();
   });
 
@@ -63,6 +66,25 @@ describe('PersonalEditionApp shell header with the real HistoryDrawer (design ba
     await waitFor(() => expect(window.location.search).toBe(''));
     expect(screen.queryByRole('region', { name: 'Coding Job Workspace' })).toBeNull();
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
+    frame.mockRestore();
+  });
+
+  it('lists artifacts in the history drawer without a search and opens the chosen one (external P0)', async () => {
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => window.setTimeout(() => callback(0), 0));
+    const artifacts = [
+      { id: 'a-1', type: 'markdown' as const, title: '旅行の企画書', language: 'markdown', content: '# 旅行', isComplete: true },
+    ];
+    render(<PersonalEditionApp artifacts={artifacts} />);
+
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const item = await screen.findByTestId('history-artifact-item-0');
+    expect(item.textContent).toContain('旅行の企画書');
+
+    fireEvent.click(item);
+    // 従来は onOpenArtifact 未配線で行き止まりだった。選んだ成果物が
+    // ワークスペースで開くこと。
+    expect(await screen.findByTestId('artifact-workspace')).toBeTruthy();
+    expect(screen.getByTestId('artifact-workspace').textContent).toContain('旅行の企画書');
     frame.mockRestore();
   });
 });

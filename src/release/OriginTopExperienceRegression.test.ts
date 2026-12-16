@@ -1,3 +1,4 @@
+// CI再実行用（2026-12-16、production dependency security auditの一過性失敗の再確認）
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -105,7 +106,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('.origin-composer {');
     expect(topUi).toContain('min-height: 64px !important;');
     expect(topUi).toContain('min-height: 44px !important;');
-    expect(topUi).toContain('max-height: 176px !important;');
+    expect(topUi).toContain('max-height: min(176px, 32dvh) !important;');
     expect(topUi).not.toContain('min-height: 96px !important;');
     expect(topUi).toContain('background: var(--bg-surface) !important;');
     expect(topUi).toContain('color: var(--text-primary) !important;');
@@ -317,8 +318,11 @@ describe('ORIGIN top experience regression boundary', () => {
     const descriptionRule = topUi.match(/\.origin-add-menu__description \{[^}]*\}/)?.[0] ?? '';
     expect(descriptionRule).toContain('font-size: 13px;');
     const nameRule = topUi.match(/\.origin-orin-presence__name \{[^}]*\}/)?.[0] ?? '';
-    expect(nameRule).toContain('font-size: 13px;');
-    expect(nameRule).toContain('padding: 3px 10px;');
+    // 一体吹き出し（レーンC、2026-12-16）：名前は吹き出し内の
+    // 見出しとして 14px/700 のブランド書体になり、余白は
+    // 吹き出し側が持つ。13px 下限は上回る。
+    expect(nameRule).toContain('font-size: 14px;');
+    expect(nameRule).toContain('font-family: var(--font-brand);');
   });
 
   it('caps the desktop home intro placement so the heading band does not stretch (K-22)', () => {
@@ -423,6 +427,16 @@ describe('ORIGIN top experience regression boundary', () => {
     // デザイン是正バッチ6（仕様A §2.5）：ドロワーがシェルのヘッダーへ
     // 移ったため、アンカーはシェル全体へ付け替えた（挙動は不変）。
     expect(topUi).toContain('.origin-personal-shell:has([data-testid="history-drawer"]) .origin-orin-presence__name');
+    // Lane B (external UX audit 51-54, 2026-12-16): Orin never
+    // shows through a modal scrim, and the mobile home intro takes
+    // a capped top margin so the void no longer collects entirely
+    // between the description and the chips.
+    expect(topUi).toContain('body:has([aria-modal="true"]) .origin-orin-presence');
+    // Preview residual (2026-12-16): the 24px cap still left a
+    // ~1/3-screen void on tall phones, so the intro shares the
+    // void above the heading (10dvh, cap 96px) and the E2E gap
+    // contract moved to <=112px (mobile-composer-layout.spec.ts).
+    expect(topUi).toContain('margin-top: clamp(16px, 10dvh, 96px) !important;');
     // Panel tabs meet the 44px floor. Panel expansion
     // (2026-11-25, ORIN_PANEL_EXPANSION_DESIGN §3/§6) supersedes
     // the pill segmented control and the per-row availability
@@ -511,9 +525,13 @@ describe('ORIGIN top experience regression boundary', () => {
     // The coding start button keeps the readable class-level
     // disabled recipe (no opacity wash) and the agent plan button
     // gains its missing-step hint; both workspace goal textareas
-    // drop the resize handle.
+    // drop the resize handle. UX audit 53 (2026-12-16): while the
+    // button only prompts for the execution key it is secondary
+    // (the draft button carries the primary emphasis instead), and
+    // it becomes primary once it actually starts the work; the
+    // button classes own the text colour, so no text-white utility.
     const coding = readFileSync(resolve(root, 'components/CodingJobWorkspaceV14.tsx'), 'utf8');
-    expect(coding).toContain('className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold text-white disabled:cursor-not-allowed"');
+    expect(coding).toContain("className={`${promptForCredential ? 'origin-secondary-button' : 'origin-primary-button'} mt-3 min-h-11 w-full rounded-xl px-4 font-bold disabled:cursor-not-allowed`}");
     expect(coding).toContain('作りたいもの・直したいことを書くと始められます。');
     expect(coding).toContain('resize-none');
     const agent = readFileSync(resolve(root, 'components/AgentWorkspaceView.tsx'), 'utf8');

@@ -515,6 +515,7 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
       'sidebar-nav-coding',
       'sidebar-image',
       'sidebar-documents',
+      'sidebar-artifacts',
       'sidebar-nav-ai-news',
       'sidebar-nav-remaining',
       'sidebar-feature-catalog',
@@ -555,6 +556,40 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
 
     fireEvent.click(entry);
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
+    expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
+  });
+
+  it('opens the artifact list from the sidebar and opens the chosen artifact (external P0)', () => {
+    const artifacts = [
+      { id: 'a-1', type: 'markdown' as const, title: '古い企画書', language: 'markdown', content: '# old', isComplete: true },
+      { id: 'a-2', type: 'markdown' as const, title: '新しい企画書', language: 'markdown', content: '# new', isComplete: true },
+    ];
+    render(<PersonalEditionApp artifacts={artifacts} />);
+
+    const entry = screen.getByTestId('sidebar-artifacts');
+    expect(entry.textContent).toContain('成果物');
+    expect(entry.getAttribute('aria-current')).toBeNull();
+
+    fireEvent.click(entry);
+    const panel = screen.getByTestId('artifact-list-panel');
+    // 新しい順に並び、最新以外も選べる。
+    expect(screen.getByTestId('artifact-list-item-0').textContent).toContain('新しい企画書');
+    expect(screen.getByTestId('artifact-list-item-1').textContent).toContain('古い企画書');
+
+    fireEvent.click(screen.getByTestId('artifact-list-item-1'));
+    expect(screen.queryByTestId('artifact-list-panel')).toBeNull();
+    expect(panel.isConnected).toBe(false);
+    // 選んだ（最新ではない）成果物がワークスペースで開く。
+    expect(screen.getByLabelText('作成物ワークスペース').textContent).toContain('古い企画書');
+  });
+
+  it('shows an empty state with a documents entrance when no artifacts exist (external P0)', () => {
+    render(<PersonalEditionApp />);
+
+    fireEvent.click(screen.getByTestId('sidebar-artifacts'));
+    expect(screen.getByTestId('artifact-list-panel').textContent).toContain('成果物はまだありません');
+    fireEvent.click(screen.getByTestId('artifact-list-make-documents'));
+    expect(screen.queryByTestId('artifact-list-panel')).toBeNull();
     expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
   });
 

@@ -52,6 +52,17 @@ describe('SettingsModal pointer-event isolation', () => {
   });
 });
 
+describe('SettingsModal first paint (external P0, settings white screen)', () => {
+  it('is visible from the first frame instead of fading in from opacity 0', () => {
+    renderSettings();
+    const content = screen.getByTestId('settings-modal');
+    // initial={false}: no transparent first frames that read as a
+    // blank white screen on slow devices / immediate screenshots.
+    expect(content.style.opacity).not.toBe('0');
+    expect(screen.getByRole('dialog').textContent).toContain('設定');
+  });
+});
+
 describe('SettingsModal layout (evaluation fix batch 2)', () => {
   it('uses the widened modal width and keeps history action labels fully readable', () => {
     renderSettings();
