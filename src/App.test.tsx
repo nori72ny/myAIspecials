@@ -230,7 +230,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.className).toContain('min-w-0');
     expect(input.className).toContain('px-2');
     expect(composer.className).toContain('gap-1');
-    expect(add.textContent).toBe('＋');
+    // 2026-12-17 (7.4/10): bare '＋' read as unclear; visible
+    // '＋ 追加' label is the fix, not a regression.
+    expect(add.textContent).toBe('＋追加');
     // D-PR-3: the send glyph is a Lucide ArrowUp, not the '↑' text glyph.
     expect(send.textContent).toBe('');
     expect(send.querySelector('svg.lucide-arrow-up')).toBeTruthy();

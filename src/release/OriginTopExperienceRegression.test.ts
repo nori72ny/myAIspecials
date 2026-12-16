@@ -414,6 +414,9 @@ describe('ORIGIN top experience regression boundary', () => {
     const groupBlock = topUi.slice(topUi.indexOf('Home group spacing (external evaluation fix, 2026-11-25)'));
     expect(groupBlock).toContain('.origin-app main .origin-home-intro');
     expect(groupBlock).toContain('flex: 0 1 auto !important;');
+    // 2026-12-17 (7.4/10): order/margin moved to the chips wrapper
+    // (chevron affordance); the row itself keeps its testid.
+    expect(groupBlock).toContain('.origin-app main .origin-starter-chips-wrap');
     expect(groupBlock).toContain('[data-testid="origin-starter-chips"]');
     expect(groupBlock).toContain('order: 3;');
     expect(groupBlock).toContain('margin-top: 12px !important;');
@@ -434,9 +437,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('body:has([aria-modal="true"]) .origin-orin-presence');
     // Preview residual (2026-12-16): the 24px cap still left a
     // ~1/3-screen void on tall phones, so the intro shares the
-    // void above the heading (10dvh, cap 96px) and the E2E gap
-    // contract moved to <=112px (mobile-composer-layout.spec.ts).
-    expect(topUi).toContain('margin-top: clamp(16px, 10dvh, 96px) !important;');
+    // void above the heading; 2026-12-17 (7.4/10) raised to
+    // 13dvh/cap 112px and the E2E gap contract to <=140px (measured 134px).
+    expect(topUi).toContain('margin-top: clamp(16px, 13dvh, 112px) !important;');
     // Panel tabs meet the 44px floor. Panel expansion
     // (2026-11-25, ORIN_PANEL_EXPANSION_DESIGN §3/§6) supersedes
     // the pill segmented control and the per-row availability
