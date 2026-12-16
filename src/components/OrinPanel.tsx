@@ -39,6 +39,19 @@ import {
 import { useOrinPanelRuns } from './useOrinPanelRuns';
 
 /**
+ * 「資料を作る」の下書き（外部検査P0、2026-12-16「資料作成の実体
+ * 不足」）。従来の下書き「資料の企画・構成を相談したい」は相談の
+ * 一文で、送信しても通常チャットの回答になるだけで、ファイル
+ * 生成の経路（提案資料デッキ判定 isProposalDeckChatRequest が
+ * 「企画資料」を含む依頼を PPTX 生成へ回す）に入らなかった。
+ * 下書き自体を、生成経路に入る依頼文＋埋めるだけの項目にし、
+ * 入口の約束（ファイルでお渡し）と実体を一致させる。サイドバー
+ * 経由（App の documentsSignal）もこの正本を使う。
+ */
+export const DOCUMENTS_DRAFT_JA = '企画資料を作成し、PPTXファイルで渡してください。\nテーマ：\n対象（誰向け）：\n目的：\n入れたい内容：';
+export const DOCUMENTS_DRAFT_EN = 'Create a proposal document and hand it over as a PPTX file.\nTheme: \nAudience: \nPurpose: \nPoints to include: ';
+
+/**
  * オリンパネル（第1段：設計 ORIN_PANEL_DESIGN_2026-11-24、
  * 拡張：ORIN_PANEL_EXPANSION_DESIGN_2026-11-25、構成変更：
  * オーナー指示 2026-11-25 17:14）。
@@ -302,7 +315,7 @@ export default function OrinPanel({
     if (action === 'creative' && onOpenCreative) { onClose(); onOpenCreative(); return; }
     if (action === 'documents' && onOpenDocuments) {
       onClose();
-      onOpenDocuments(ja ? '資料の企画・構成を相談したい' : 'I would like help planning a document');
+      onOpenDocuments(ja ? DOCUMENTS_DRAFT_JA : DOCUMENTS_DRAFT_EN);
       return;
     }
     onClose();

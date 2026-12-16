@@ -3,7 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net https://unpkg.com https://storage.googleapis.com; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- interactive-widget=resizes-content: on Android Chrome the
+       software keyboard shrinks the layout viewport, so the 100dvh
+       shell and the bottom composer stay above the keyboard
+       instead of being covered by it (lane C, 2026-12-16). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>ORIGIN Personal</title>
     <meta name="description" content="ふだんの言葉で頼むだけ。あとは ORIGIN が進め方を選びます。調べもの、文章、企画、コード、画像まで、個人のためのAIです。" />
     <meta property="og:title" content="ORIGIN Personal" />

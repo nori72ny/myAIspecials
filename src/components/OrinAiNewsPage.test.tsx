@@ -99,10 +99,14 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     render(<OrinAiNewsPage language="ja" />);
     const page = screen.getByTestId('origin-ai-news-page');
     expect(await within(page).findByText('テスト見出し')).toBeTruthy();
-    expect(page.textContent).toContain('AIのまとめ（固定の解説）');
+    expect(page.textContent).toContain('主要トピックのまとめ');
     expect(page.textContent).not.toContain('今週のまとめ');
     expect(page.textContent).not.toContain('週に一度のまとめ');
     expect(page.textContent).toContain('11月25日更新');
+    // 古いままであることを明示し、最新の見出しへ誘導する
+    // （プレビュー残課題 2026-12-16：11月25日更新が古いまま
+    // 「今日のまとめ」のように見えた）。
+    expect(screen.getByTestId('origin-ai-news-digest-stale').textContent).toContain('更新が止まっています');
   });
 
   it('does not promise linked headlines when every url is null (external audit 2026-12-11)', async () => {

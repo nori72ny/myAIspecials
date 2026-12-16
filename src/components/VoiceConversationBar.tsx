@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { Mic, Square, Volume2, X } from 'lucide-react';
+import { AudioLines, Mic, Square, Volume2, X } from 'lucide-react';
 import type { OriginLanguage } from '../i18n';
 import {
   getVoiceOutputAvailability,
@@ -213,11 +213,12 @@ export function VoiceConversationEntry({ language, controller = voiceConversatio
       type="button"
       data-testid="voice-conversation-start"
       aria-label={ja ? 'オリンと会話' : 'Talk with Orin'}
+      title={ja ? 'オリンと声で会話する' : 'Talk with Orin by voice'}
       onClick={() => controller.pressMainButton()}
       className="origin-conversation-entry"
     >
       <span className="origin-conversation-entry__pill">
-        <Mic aria-hidden="true" size={16} />
+        <AudioLines aria-hidden="true" size={16} />
         <span className="origin-conversation-entry__label">{ja ? '会話' : 'Talk'}</span>
       </span>
     </button>

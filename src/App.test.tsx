@@ -156,7 +156,11 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.value).toBe('');
 
     rerender(<App language="ja" documentsSignal={1} />);
-    expect(input.value).toBe('資料の企画・構成を相談したい');
+    // 外部検査P0（2026-12-16）：相談の一文ではなく、ファイル生成
+    // 経路に入る依頼文＋埋めるだけの項目が入る。
+    expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(input.value).toContain('テーマ：');
+    expect(input.value).toContain('対象（誰向け）：');
   });
 
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
@@ -204,12 +208,14 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     fireEvent.click(screen.getByTestId('history-drawer-toggle'));
     expect(screen.getByTestId('history-drawer')).toBeTruthy();
-    // Batch 2 (2026-11-25): the drawer anchors 16px below the main
-    // top at every width (the sm:top-20 step is gone), so together
-    // with the vertically centred home hero it clears the heading
-    // and the description instead of covering them (pc-04).
-    expect(screen.getByTestId('history-drawer').className).toContain('top-16');
-    expect(screen.getByTestId('history-drawer').className).not.toContain('sm:top-20');
+    // Anchor contract (Orin re-inspection P0, 2026-12-16): the
+    // drawer hangs from the toggle's own box (top = toggle
+    // bottom + 8px, right edges aligned), so it can never paint
+    // over the history button itself. The old header-anchored
+    // top-16 is retired.
+    expect(screen.getByTestId('history-drawer').className).toContain('top-[calc(100%+8px)]');
+    expect(screen.getByTestId('history-drawer').className).toContain('right-0');
+    expect(screen.getByTestId('history-drawer').className).not.toContain('top-16');
   });
 
   it('keeps the composer wide, icon-only, and minimally self-explanatory while preserving touch targets (send action at 44px)', () => {
@@ -300,7 +306,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(chips.map((chip) => chip.textContent)).toEqual(['Check the news', 'Draft a proposal', 'Draw an image', 'Draft an email']);
   });
 
-  it('sends the starter chip prompt immediately on tap and leaves the empty state (PR-C)', async () => {
+  it('fills the mail chip draft into the composer for editing instead of sending it (preview residual 2026-12-16)', async () => {
     const chatReply = (content: string) => new Response(JSON.stringify({
       content,
       routing: { modelId: 'google/gemma-4-31b-it:free', freeOnly: true, cost: 0, actualCostUsd: 0, estimatedCostUsd: 0, usage: { costUsd: 0 }, providerRouting: { requestedModel: 'google/gemma-4-31b-it:free', servedModel: 'google/gemma-4-31b-it:free', fallbackUsed: false } },
@@ -315,15 +321,15 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'メールの下書き' }));
 
-      // Tapping sends the fixed prompt at once (no draft is placed in the
-      // composer): the prompt becomes the first user turn and the home-only
-      // chip row disappears with the empty state.
-      expect(await screen.findByText('お礼のメールの下書きを作ってください')).toBeTruthy();
-      const chatCalls = fetchMock.mock.calls.filter(([input]) => requestPath(input) === '/api/chat');
-      expect(chatCalls).toHaveLength(1);
-      expect(String((chatCalls[0]?.[1] as RequestInit)?.body)).toContain('お礼のメールの下書きを作ってください');
-      expect(screen.queryByTestId('origin-starter-chips')).toBeNull();
-      expect(screen.queryByTestId('origin-home-request')).toBeNull();
+      // 相手・内容が無いと作れない依頼は即送信せず、埋めるだけの
+      // 下書きを入力欄へ入れて確認してから送る（他のチップは即送信）。
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      expect(input.value).toContain('お礼のメールの下書きを作ってください');
+      expect(input.value).toContain('相手：');
+      expect(input.value).toContain('お礼の内容：');
+      const chatCalls = fetchMock.mock.calls.filter(([input2]) => requestPath(input2) === '/api/chat');
+      expect(chatCalls).toHaveLength(0);
+      expect(screen.getByTestId('origin-starter-chips')).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2244,7 +2250,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     vi.unstubAllGlobals();
   });
 
-  it('restores the failed draft into the composer when a failure notice says the input is preserved', async () => {
+  it('keeps the failed draft only in the conversation, with an edit entry to bring it back (preview residual 2026-12-16)', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       code: 'PROVIDER_RATE_LIMITED',
       retryable: true,
@@ -2256,9 +2262,26 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     fireEvent.click(screen.getByTestId('start-request-button'));
 
     await waitFor(() => expect(screen.getByText('今、無料AIが混み合っています。入力した内容は残っています。少し待ってから、もう一度お試しください。')).toBeTruthy());
-    // The notice claims the input is preserved; the composer must
-    // actually hold the failed draft again (2026-11-29 repair).
+    // 送信文は会話にだけ残し、入力欄へ自動で戻さない（二重表示の
+    // 是正）。編集したい時だけ「内容を編集」で入力欄へ戻る。
+    expect(screen.getAllByText('混雑時の動作を確認')).toHaveLength(1);
+    expect((screen.getByTestId('origin-chat-request') as HTMLTextAreaElement).value).toBe('');
+    fireEvent.click(screen.getByTestId('chat-edit-failed-button'));
     expect((screen.getByTestId('origin-chat-request') as HTMLTextAreaElement).value).toBe('混雑時の動作を確認');
+    vi.unstubAllGlobals();
+  });
+
+  it('does not send the documents template while its theme field is empty (preview residual 2026-12-16)', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App language="ja" />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '企画資料を作成し、PPTXファイルで渡してください。\nテーマ：\n対象（誰向け）：\n目的：\n入れたい内容：' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
+    expect(await screen.findByText(/まず「テーマ：」の後に/)).toBeTruthy();
+    // 会話へ積まず、入力欄に残したまま。生成経路へも送らない。
+    expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('テーマ：');
+    expect(fetchMock.mock.calls.filter(([input2]) => requestPath(input2) === '/api/chat')).toHaveLength(0);
     vi.unstubAllGlobals();
   });
 
@@ -4406,14 +4429,43 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     // never wrap and run off the drawer's right edge at every width
     // (lane-6 full-page inspection, 2026-12-01, Q19-01).
     expect(screen.getByTestId('history-drawer').className).toContain('whitespace-normal');
+    // Rename/delete live behind the per-row menu (lane B): the row
+    // itself carries no exposed delete button.
+    expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
     fireEvent.click(within(list).getByTestId('history-session-delete-0'));
     // Nothing is deleted until the confirmation is pressed.
     expect(onDeleteSession).not.toHaveBeenCalled();
     expect(screen.getByText('この履歴を削除しますか？')).toBeTruthy();
     fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
-    expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del' }));
+    // Deletion is deferred behind the Undo bar (lane B): the row is
+    // gone immediately, but persistence waits out the Undo window.
+    expect(onDeleteSession).not.toHaveBeenCalled();
     await waitFor(() => expect(within(list).queryByText('消す会話')).toBeNull());
     expect(within(list).getByText('残す会話')).toBeTruthy();
+    expect(screen.getByTestId('history-delete-undo-bar').textContent).toContain('消す会話');
+    fireEvent.click(screen.getByTestId('history-delete-undo'));
+    await waitFor(() => expect(within(list).getByText('消す会話')).toBeTruthy());
+    expect(onDeleteSession).not.toHaveBeenCalled();
+  });
+
+  it('commits a deferred history deletion when the Undo window expires', () => {
+    const onDeleteSession = vi.fn();
+    const target = sessionAt('session-del-expire', Date.now(), '期限切れで消す会話');
+    render(<App messages={[]} sessions={[target]} onDeleteSession={onDeleteSession} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
+    fireEvent.click(within(list).getByTestId('history-session-delete-0'));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
+      expect(onDeleteSession).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(8000); });
+      expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del-expire' }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renames a stored session from the list and shows the new title', async () => {
@@ -4422,6 +4474,7 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     render(<App messages={[]} sessions={[target]} onRenameSession={onRenameSession} language="ja" />);
     fireEvent.click(screen.getByTestId('history-drawer-toggle'));
     const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
     fireEvent.click(within(list).getByTestId('history-session-rename-0'));
     const input = within(list).getByTestId('history-session-rename-input-0') as HTMLInputElement;
     expect(input.value).toBe('古い名前の会話');
@@ -4439,5 +4492,6 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     expect(within(list).getByTestId('history-session-item-0').textContent).toContain('現在の会話');
     expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
     expect(within(list).queryByTestId('history-session-rename-0')).toBeNull();
+    expect(within(list).queryByTestId('history-session-menu-0')).toBeNull();
   });
 });

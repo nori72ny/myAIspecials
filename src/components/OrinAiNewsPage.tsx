@@ -137,7 +137,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
         <h2 className="origin-orin-panel__section-title">
           {digestFresh
             ? (ja ? '今週のまとめ' : 'This week in AI')
-            : (ja ? 'AIのまとめ（固定の解説）' : 'AI digest (fixed commentary)')}
+            : (ja ? '主要トピックのまとめ' : 'Key topics digest')}
         </h2>
         <ul className="origin-orin-panel__rows">
           {digestItems.map((item) => (
@@ -154,6 +154,13 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
           ))}
         </ul>
         {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
+        {!digestFresh && (
+          <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
+            {ja
+              ? 'このまとめは更新が止まっています。新しい情報は下の「最新の見出し」をご覧ください。'
+              : 'This digest has not been updated recently. See the latest headlines below for newer information.'}
+          </p>
+        )}
       </section>
 
       <section className="origin-orin-panel__section">
@@ -162,7 +169,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
           {fetchedAtText && <span className="origin-orin-panel__row-meta">{fetchedAtText}</span>}
         </div>
         {newsState.kind === 'loading' ? (
-          <div data-testid="origin-ai-news-loading" className="origin-orin-panel__news-loading">
+          <div data-testid="origin-ai-news-loading" role="status" aria-busy="true" aria-label={ja ? '最新の見出しを読み込んでいます' : 'Loading the latest headlines'} className="origin-orin-panel__news-loading">
             <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
             <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
             <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
