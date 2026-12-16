@@ -581,7 +581,7 @@ export default function OrinPanel({
   // （文言もカタログと同一）で、進捗データは使わない。開ける
   // 画面だけを出す（ハンドラが無いものは出さない）。
   const emptyActions: Array<{ id: OrinFeatureAction; label: string }> = [
-    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'エージェントに任せる' : 'Delegate to the agent' }] : []),
+    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'オリンにおまかせ' : 'Delegate to the agent' }] : []),
     ...(onOpenCoding ? [{ id: 'coding' as const, label: ja ? 'コードを書く・直す' : 'Write or fix code' }] : []),
     ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? '画像を作る' : 'Create images' }] : []),
   ];

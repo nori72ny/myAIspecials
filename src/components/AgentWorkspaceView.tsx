@@ -26,6 +26,7 @@ import {
 } from '../agent/agentRunClient';
 import { X } from 'lucide-react';
 import { buildAgentCapabilityGuide } from './orinFeatureCatalog';
+import { AGENT_GUIDE_COPY } from './agentGuideCopy';
 import { reportAgentActivity, type AgentActivityStepStatus } from '../agent/agentActivityStore';
 import { detectSensitiveInput } from '../lib/orchestration/SensitiveInputDetector';
 
@@ -946,15 +947,40 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
               : '「任せたいこと」を書くと、このボタンを押せます。';
   const planBadge = planStatusBadge(phase);
 
-  return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label="エージェント">
+  return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label={ja ? AGENT_GUIDE_COPY.heading.ja : AGENT_GUIDE_COPY.heading.en}>
     <div className="mx-auto grid w-full max-w-[var(--content-wide)] items-start gap-4 lg:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.35fr)]">
       <aside className="origin-workspace rounded-2xl p-4">
         {/* 見出しの三重重なり解消（UI/UX評価 2026-11-25）：ワークスペース
             ヘッダーにも「エージェント」があり、眉見出しまで同じ語を
             重ねると見出しが3段に積み上がる。眉見出しは置かず、
-            見出しは「エージェントに任せる」の1本にする。 */}
-        <h1 className="text-xl font-bold">{ja ? 'エージェントに任せる' : 'Delegate to the agent'}</h1>
-        <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。' : 'Describe what you want done and it first makes a plan. Review and approve the plan, and it works through it and shows the result. Best for multi-step work like researching, summarizing, and drafting documents.'}</p>
+            見出しは「オリンにおまかせ」の1本にする。 */}
+        <h1 className="text-xl font-bold">{ja ? AGENT_GUIDE_COPY.heading.ja : AGENT_GUIDE_COPY.heading.en}</h1>
+        {/* 説明の常時表示（2026-12-16 オーナー依頼）：何ができるかと
+            承認前に作業を始めないことを見出し直下に置き、詳細手順は
+            「使い方」の折りたたみ（既存の details 作法）に分ける。
+            文言の正本は agentGuideCopy。 */}
+        <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? AGENT_GUIDE_COPY.intro.ja : AGENT_GUIDE_COPY.intro.en}</p>
+        <details className="mt-2 border-t border-origin-border pt-1 text-sm">
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">{ja ? AGENT_GUIDE_COPY.usageTitle.ja : AGENT_GUIDE_COPY.usageTitle.en}</summary>
+          <ol className="space-y-1 leading-6 text-origin-muted">
+            {(ja ? AGENT_GUIDE_COPY.usageSteps.ja : AGENT_GUIDE_COPY.usageSteps.en).map((step) => <li key={step}>{step}</li>)}
+          </ol>
+          <ul className="mt-2 space-y-1 leading-6 text-origin-muted">
+            {(ja ? AGENT_GUIDE_COPY.usageNotes.ja : AGENT_GUIDE_COPY.usageNotes.en).map((note) => <li key={note}>・{note}</li>)}
+          </ul>
+        </details>
+
+        {/* 例チップ3件（2026-12-16 ガイド）：タップで入力欄へ入るだけ。
+            即送信・即計画作成はしない。 */}
+        <div className="mt-4 flex flex-wrap gap-2" aria-label={ja ? '依頼の例' : 'Example requests'}>
+          {(ja ? AGENT_GUIDE_COPY.exampleChips.ja : AGENT_GUIDE_COPY.exampleChips.en).map((chip) => (
+            <button key={chip} type="button" onClick={() => setGoal(chip)}
+              disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
+              className="origin-secondary-button min-h-11 rounded-full px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+              {chip}
+            </button>
+          ))}
+        </div>
 
         <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">{ja ? '任せたいこと' : 'What to delegate'}</label>
         <textarea id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}

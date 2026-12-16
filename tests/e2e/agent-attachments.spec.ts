@@ -143,9 +143,9 @@ test.describe('agent attachment flow (F3)', () => {
     await expect(page.getByTestId('origin-home-request')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-origin-storage-state', 'ready');
     await page.getByTestId('origin-add-menu-toggle').click();
-    await page.getByRole('menuitem', { name: 'エージェントに任せる', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'オリンにおまかせ', exact: true }).click();
     await expect(page).toHaveURL(/workspace=agent/);
-    await expect(page.getByRole('heading', { name: 'エージェントに任せる' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'オリンにおまかせ' })).toBeVisible();
 
     await page.getByLabel('任せたいこと', { exact: true }).fill('各行を分類してレポートを作成してください');
     await page.getByLabel('添付ファイルを選ぶ').setInputFiles({

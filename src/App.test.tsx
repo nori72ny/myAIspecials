@@ -418,7 +418,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.queryByTestId('research-mode')).toBeNull();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'エージェントに任せる' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'オリンにおまかせ' }));
     expect(onOpenAgent).toHaveBeenCalledOnce();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
