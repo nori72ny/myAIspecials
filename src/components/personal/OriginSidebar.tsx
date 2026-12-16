@@ -1,6 +1,7 @@
 import { Bot, CodeXml, FileText, ImagePlus, ListTodo, MessageSquare, Newspaper, PanelLeftClose, Plus, Settings, Sparkles } from 'lucide-react';
 import OriginBrandLockup from '../OriginBrandLockup';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
+import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 
 /**
  * サイドバー（レイアウト設計 2026-11-16 の段階1：シェルの導入）。
@@ -45,7 +46,7 @@ const NAV_ITEMS: ReadonlyArray<{
   Icon: typeof MessageSquare;
 }> = [
   { mode: 'chat', ja: 'チャット', en: 'Chat', Icon: MessageSquare },
-  { mode: 'agent', ja: 'エージェント', en: 'Agent', Icon: Bot },
+  { mode: 'agent', ja: AGENT_GUIDE_COPY.sidebarLabel.ja, en: AGENT_GUIDE_COPY.sidebarLabel.en, Icon: Bot },
   { mode: 'coding', ja: 'コード', en: 'Code', Icon: CodeXml },
   { mode: 'ai-news', ja: 'AIニュース', en: 'AI news', Icon: Newspaper },
   { mode: 'remaining', ja: '残っている依頼', en: 'Remaining requests', Icon: ListTodo },

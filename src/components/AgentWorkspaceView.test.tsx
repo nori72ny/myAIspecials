@@ -185,6 +185,29 @@ describe('AgentWorkspaceView v3', () => {
     expect(screen.getByText('新しい依頼を待っています')).toBeTruthy();
   });
 
+  it('shows the guide intro, usage details, and example chips that only fill the input (2026-12-16)', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    // 見出し（名前候補）と、承認前に作業を始めない旨の短文が常時出る。
+    expect(screen.getByRole('heading', { name: 'オリンにおまかせ' })).toBeTruthy();
+    expect(screen.getByText(/承認するまで作業は始めません/)).toBeTruthy();
+    // 「使い方」詳細に再開方法と個人情報の注意が含まれる。
+    expect(screen.getByText('使い方')).toBeTruthy();
+    expect(screen.getByText(/「これまでの作業」から再開できます/)).toBeTruthy();
+    expect(screen.getByText(/パスワードや個人情報は書かないでください/)).toBeTruthy();
+    // 例チップは入力欄へ入るだけ（計画作成リクエストは飛ばない）。
+    fireEvent.click(screen.getByRole('button', { name: 'コードを作って、テストまで確認して' }));
+    expect((screen.getByLabelText('任せたいこと') as HTMLTextAreaElement).value).toBe('コードを作って、テストまで確認して');
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/agent/v3/plan')).toBe(false);
+  });
+
   it('keeps headings at weight 700 and primary buttons on the disabled canon (K-07/K-08)', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -197,7 +220,7 @@ describe('AgentWorkspaceView v3', () => {
     render(<AgentWorkspaceView />);
     await screen.findByText('エージェントを利用できます');
     // 見出しは正本のウェイト階層（700まで）に従い、900（font-black）は使わない。
-    const heading = screen.getByRole('heading', { name: 'エージェントに任せる' });
+    const heading = screen.getByRole('heading', { name: 'オリンにおまかせ' });
     expect(heading.className).toContain('font-bold');
     expect(heading.className).not.toContain('font-black');
     // 主ボタンの無効時は正本（index.css の :disabled 仕様）に任せ、

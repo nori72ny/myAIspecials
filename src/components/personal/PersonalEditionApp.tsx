@@ -10,6 +10,7 @@ import { ArtifactWorkspace } from '../../App';
 import type { ArtifactBlock, ConversationMessage, ConversationSession, OriginImagePanelAvailability } from '../../App';
 import type { Settings } from '../../types';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
+import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -25,7 +26,7 @@ function workspaceLocation(): OriginWorkspaceModeV31 {
 
 const WORKSPACE_TITLES: Record<OriginWorkspaceModeV31, { ja: string; en: string }> = {
   chat: { ja: 'チャット', en: 'Chat' },
-  agent: { ja: 'エージェント', en: 'Agent' },
+  agent: { ja: AGENT_GUIDE_COPY.sidebarLabel.ja, en: AGENT_GUIDE_COPY.sidebarLabel.en },
   coding: { ja: 'コード', en: 'Code' },
   'ai-news': { ja: 'AIニュース', en: 'AI news' },
   remaining: { ja: '残っている依頼', en: 'Remaining requests' },
@@ -317,7 +318,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         onArtifactRevision={handleArtifactRevision}
       />}
 
-      {workspace === 'agent' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading the agent…' : 'エージェントを読み込んでいます…'}</p>}><AgentWorkspace onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
+      {workspace === 'agent' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading…' : 'おまかせを読み込んでいます…'}</p>}><AgentWorkspace onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
       {workspace === 'coding' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading the code screen…' : 'コード画面を読み込んでいます…'}</p>}><CodingJobWorkspace initialGoal={codingInitialGoal} onGoalChange={setCodingInitialGoal} onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
       {workspace === 'ai-news' && <div className="h-full overflow-y-auto"><OrinAiNewsPage language={settings?.language ?? 'ja'} /></div>}
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
