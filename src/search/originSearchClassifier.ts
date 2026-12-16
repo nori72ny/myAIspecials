@@ -360,6 +360,128 @@ export function matchesOriginSuperlativeNameQuestion(message: string): boolean {
 }
 
 /**
+ * Ranking / top-N / ordered-list questions (lake ranking
+ * fabrication, 2026-12-15): 「日本で面積が大きい湖を上位5つ」
+ * asks for an ordered set of proper nouns with values. The
+ * superlative-name promotion above covers only 一番/最も identity
+ * asks, so ranking shapes fell to the direct path, which
+ * fabricated a lake （津軽海峡湖 3位） with evidence empty. The
+ * ordered members and their values must come from sources, so
+ * the shape promotes to the grounded path like the superlative
+ * name shape. Narrow on purpose: a bare ランキング needs a
+ * factual measure （面積・人口・長さ…) beside it, so an opinion
+ * ranking （おすすめ映画ランキング) keeps the direct path; the
+ * ordered （大きい順） and Nth （2番目に大きい) shapes carry the
+ * measure adjective themselves. Sorting a list the user supplied
+ * （次の数字を大きい順に並べて) is not a ranking question.
+ */
+const RANKING_MEASURE =
+  /(?:面積|人口|長さ|全長|高さ|標高|深さ|水深|重さ|直径|周長|売上|件数|人数|世帯数|生産量|輸出額|輸入額|大きさ|広さ)/;
+const RANKING_ORDER_ADJECTIVE =
+  "(?:大きい|小さい|多い|少ない|長い|短い|高い|低い|深い|浅い|広い|狭い|重い|軽い|古い|新しい)";
+const RANKING_ORDER = new RegExp(`${RANKING_ORDER_ADJECTIVE}順`);
+// 「面積順に」「人口順で」: the measure noun itself carries the ordering
+// (paraphrase probe 2026-12-16: these fell to direct while 大きい順
+// promoted). Bounded measure list, same discipline as ランキング+measure.
+const RANKING_MEASURE_ORDER =
+  /(?:面積|人口|標高|水深|全長|長さ|高さ|深さ|重さ|大きさ|広さ|売上|生産量)順/;
+// 「大きい方から順に」: direction-from phrasing of the same ask.
+const RANKING_FROM_ORDER = new RegExp(`${RANKING_ORDER_ADJECTIVE}方から順`);
+// Nth with an intervening measure phrase (「2番目に人口が多い県」):
+// bounded gap so the adjective still belongs to the nth phrase.
+const RANKING_NTH = new RegExp(
+  `(?:\\d{1,3}|[一二三四五六七八九十]{1,4})\\s{0,2}番目に[^、。]{0,8}?${RANKING_ORDER_ADJECTIVE}`,
+);
+const RANKING_TOP = /(?:上位|トップ)\s{0,2}\d{1,3}/;
+const RANKING_FEATURE_CATEGORY =
+  /(?:湖|川|山|島|城|滝|橋|ダム|半島|岬|渓谷|砂漠|氷河|都道府県|市区町村|国|都市)/;
+// Expanded paraphrase probe (2026-12-17): the same factual ask also
+// arrives as 「面積の広い湖から順に」(adjective + member + から順,
+// measure required beside it), 「何番目に大きい」 (unknown rank),
+// 「琵琶湖の次に面積が大きい」 (next-after), 「サロマ湖より大きい湖を
+// 全部」 (above-a-member set), a two-member comparison
+// (「どちらが面積が大きい」/「何倍の面積」), exclusion ordering
+// (「琵琶湖を除いて…順に」), and bare feature rankings
+// (「日本の湖ランキング」/「湖の順位」/「大きい湖を教えて」).
+// Each shape stays bounded by a measure or feature category so
+// opinion / supplied-value phrasing keeps the direct path.
+const RANKING_FROM_MEMBER_ORDER = new RegExp(
+  `${RANKING_ORDER_ADJECTIVE}[^、。]{0,6}?から順`,
+);
+const RANKING_UNKNOWN_NTH = new RegExp(
+  `何番目に[^、。]{0,8}?${RANKING_ORDER_ADJECTIVE}`,
+);
+const RANKING_NEXT_AFTER = new RegExp(
+  `次に[^、。]{0,8}?${RANKING_ORDER_ADJECTIVE}`,
+);
+const RANKING_ABOVE_MEMBER = new RegExp(
+  `より[^、。]{0,8}?${RANKING_ORDER_ADJECTIVE}[^、。]{0,10}?(?:全部|すべて|全て)`,
+);
+const RANKING_COMPARISON = new RegExp(
+  `(?:どちら|どっち)[^、。]{0,10}?${RANKING_ORDER_ADJECTIVE}|${RANKING_ORDER_ADJECTIVE}のは(?:どちら|どっち)`,
+);
+const RANKING_ADJECTIVE_FEATURE = new RegExp(
+  `${RANKING_ORDER_ADJECTIVE}(?:湖|川|山|島|城|滝|橋|ダム|半島|岬|渓谷|砂漠|氷河)`,
+);
+
+export function matchesOriginRankingQuestion(message: string): boolean {
+  const text = (message ?? "").normalize("NFKC").trim().slice(0, 500);
+  // Sorting supplied material is a transform, not a ranking ask.
+  // Supplied material shows as a deictic marker, a numeric list, a
+  // price list, or a colon-introduced list (probe 2026-12-16:
+  // 「高い順に並べると買い物リストは…: りんご300円、みかん100円」
+  // promoted and would burn search quota on the user's own data).
+  if (
+    /(?:並べ|並び替|ソート|整理)/.test(text)
+    && (/(?:次の|以下|この|下記|上記)/.test(text)
+      || /\d{1,6}\s{0,2}[,、]\s{0,2}\d{1,6}/.test(text)
+      || (text.match(/\d{1,9}\s{0,2}円/g) ?? []).length >= 2
+      || /[:：][^:：]{0,80}\d/.test(text))
+  ) return false;
+  // Creative / how-to / own-data requests that merely borrow an order
+  // word are not factual rankings (probe 2026-12-16): a quiz or
+  // picture-book story, a sorting how-to, or tidying the user's own
+  // notes must not burn grounded search. A factual measure beside
+  // the order word keeps the promotion.
+  // Explicit fiction never needs sources, even with a measure beside
+  // the order word (probe 2026-12-17: 「面積の大きい順に、架空の湖の
+  // 名前を考えて物語を作って」 promoted).
+  if (/(?:架空|フィクション)/.test(text)) return false;
+  if (!RANKING_MEASURE.test(text) && (
+    /(?:おすすめ|人気)/.test(text)
+    || /(?:クイズ|絵本|物語|創作)/.test(text)
+    || /(?:方法|やり方|コツ)を(?:教えて|知りたい)/.test(text)
+    || /(?:私の|自分の|ぼくの|僕の)/.test(text)
+  )) return false;
+  if (RANKING_NTH.test(text)) return true;
+  if (RANKING_UNKNOWN_NTH.test(text)) return true;
+  if (RANKING_ORDER.test(text)) return true;
+  if (RANKING_MEASURE_ORDER.test(text)) return true;
+  if (RANKING_FROM_ORDER.test(text)) return true;
+  if (RANKING_FROM_MEMBER_ORDER.test(text) && RANKING_MEASURE.test(text)) return true;
+  if (RANKING_NEXT_AFTER.test(text) && RANKING_MEASURE.test(text)) return true;
+  if (RANKING_ABOVE_MEMBER.test(text) && RANKING_MEASURE.test(text)) return true;
+  if (RANKING_COMPARISON.test(text)
+    && (RANKING_MEASURE.test(text) || RANKING_FEATURE_CATEGORY.test(text))) return true;
+  if (/何倍/.test(text) && RANKING_MEASURE.test(text)) return true;
+  if (/順に/.test(text) && RANKING_MEASURE.test(text)
+    && RANKING_FEATURE_CATEGORY.test(text)) return true;
+  if (/ランキング/.test(text)
+    && (RANKING_MEASURE.test(text) || RANKING_FEATURE_CATEGORY.test(text))) return true;
+  if (RANKING_TOP.test(text) && (RANKING_MEASURE.test(text) || RANKING_FEATURE_CATEGORY.test(text))) return true;
+  if (/順位/.test(text)
+    && (RANKING_MEASURE.test(text) || RANKING_FEATURE_CATEGORY.test(text))) return true;
+  // Bare adjective+feature (「大きい湖を教えて」) only without a
+  // measure noun: 「一番長い川の長さは何km」 is a measure question
+  // the name promotion deliberately leaves to stable handling
+  // (DR-P42/L5 regression caught by the policy test suite).
+  if (RANKING_ADJECTIVE_FEATURE.test(text) && !RANKING_MEASURE.test(text)) return true;
+  if (/\btop\s{1,2}\d{1,3}\b/i.test(text) && /\b(?:largest|biggest|longest|tallest|highest|deepest|most populous)\b/i.test(text)) return true;
+  if (/\b(?:ranking|ranked)\b/i.test(text) && /\b(?:area|population|length|height|depth)\b/i.test(text)) return true;
+  return false;
+}
+
+/**
  * Retrieval phrasings for a superlative name question (DR-P81,
  * register §98): three search queries — the question's own
  * superlative phrase exactly as written, then the two spaced
