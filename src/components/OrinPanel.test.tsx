@@ -112,7 +112,7 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     const onOpenCoding = vi.fn();
     const onOpenCreative = vi.fn();
     renderPanel({ onClose, onOpenAgent, onOpenCoding, onOpenCreative });
-    expect(screen.getByTestId('origin-orin-panel-empty-action-agent').textContent).toBe('エージェントに任せる');
+    expect(screen.getByTestId('origin-orin-panel-empty-action-agent').textContent).toBe('オリンにおまかせ');
     expect(screen.getByTestId('origin-orin-panel-empty-action-coding').textContent).toBe('コードを書く・直す');
     expect(screen.getByTestId('origin-orin-panel-empty-action-creative').textContent).toBe('画像を作る');
     fireEvent.click(screen.getByTestId('origin-orin-panel-empty-action-coding'));

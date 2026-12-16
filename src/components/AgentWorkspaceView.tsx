@@ -953,7 +953,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
         {/* 見出しの三重重なり解消（UI/UX評価 2026-11-25）：ワークスペース
             ヘッダーにも「エージェント」があり、眉見出しまで同じ語を
             重ねると見出しが3段に積み上がる。眉見出しは置かず、
-            見出しは「エージェントに任せる」の1本にする。 */}
+            見出しは「オリンにおまかせ」の1本にする。 */}
         <h1 className="text-xl font-bold">{ja ? AGENT_GUIDE_COPY.heading.ja : AGENT_GUIDE_COPY.heading.en}</h1>
         {/* 説明の常時表示（2026-12-16 オーナー依頼）：何ができるかと
             承認前に作業を始めないことを見出し直下に置き、詳細手順は
