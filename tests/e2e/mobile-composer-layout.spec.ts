@@ -136,6 +136,29 @@ test.describe('mobile composer layout', () => {
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    // Claude re-inspection 8.4/10 (2026-12-17): "fits" and "fully
+    // visible" are different claims. All four chips — bottom edge
+    // included — must be inside the viewport and clear of the
+    // notice card and composer, with 44px touch targets intact,
+    // and the notice card itself must be fully visible.
+    const chipBoxes = await page.locator('.origin-starter-chip').evaluateAll((elements) =>
+      elements.map((element) => {
+        const box = element.getBoundingClientRect();
+        return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height };
+      }));
+    expect(chipBoxes).toHaveLength(4);
+    for (const box of chipBoxes) {
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(320);
+      expect(box.top).toBeGreaterThanOrEqual(0);
+      expect(box.bottom).toBeLessThanOrEqual(568);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    const noticeBox = await page.getByTestId('origin-home-notice').boundingBox();
+    expect(noticeBox).not.toBeNull();
+    expect(Math.max(...chipBoxes.map((box) => box.bottom))).toBeLessThanOrEqual(noticeBox!.y);
+    expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(composerBox!.y);
+    await expect(page.getByTestId('origin-home-notice')).toContainText('新しいお知らせはありません');
   });
 });
 
@@ -202,6 +225,16 @@ test.describe('mobile composer layout', () => {
     expect(chipsBox!.height).toBeLessThanOrEqual(100);
     await expect(page.getByTestId('origin-starter-chips-more')).toHaveCount(0);
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
+    // Claude re-inspection 8.4/10 (2026-12-17): the former 172px
+    // void below the chips is now the notice card. It sits between
+    // the chips and the composer with only designed margins left
+    // (<=20px each side), so no blank band remains.
+    const noticeBox = await page.getByTestId('origin-home-notice').boundingBox();
+    expect(noticeBox).not.toBeNull();
+    expect(noticeBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(20);
+    expect(composerBox!.y - (noticeBox!.y + noticeBox!.height)).toBeLessThanOrEqual(20);
+    expect(noticeBox!.height).toBeGreaterThanOrEqual(100);
+    await expect(page.getByTestId('origin-home-notice')).toContainText('新しいお知らせはありません');
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
   });

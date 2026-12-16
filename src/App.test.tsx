@@ -310,6 +310,24 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(chips.map((chip) => chip.textContent)).toEqual(['Check the news', 'Draft a proposal', 'Draw an image', 'Draft an email']);
   });
 
+  it('shows an explicit empty notice card below the starter chips (Claude re-inspection 8.4/10)', () => {
+    render(<App language="ja" />);
+
+    // No running work and no queued requests on a fresh home: the
+    // card must say so explicitly instead of inventing content,
+    // and it sits between the chips and the composer in DOM order
+    // (the reading order at every width).
+    const notice = screen.getByTestId('origin-home-notice');
+    expect(notice.getAttribute('aria-labelledby')).toBe('origin-home-notice-heading');
+    expect(within(notice).getByRole('heading', { name: 'お知らせ' })).toBeTruthy();
+    expect(within(notice).getByText('新しいお知らせはありません')).toBeTruthy();
+    expect(within(notice).getByText('実行中の作業や、送信待ち・確認が必要なことがあるときは、ここにお知らせします。')).toBeTruthy();
+    const chips = screen.getByTestId('origin-starter-chips');
+    const input = screen.getByTestId('origin-home-request');
+    expect(chips.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('fills the mail chip draft into the composer for editing instead of sending it (preview residual 2026-12-16)', async () => {
     const chatReply = (content: string) => new Response(JSON.stringify({
       content,

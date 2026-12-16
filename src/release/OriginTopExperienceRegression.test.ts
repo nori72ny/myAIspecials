@@ -440,6 +440,14 @@ describe('ORIGIN top experience regression boundary', () => {
     // void above the heading; 2026-12-17 (7.4/10) raised to
     // 13dvh/cap 112px and the E2E gap contract to <=140px (measured 134px).
     expect(topUi).toContain('margin-top: clamp(16px, 13dvh, 112px) !important;');
+    // Claude re-inspection 8.4/10 (2026-12-17): the 172px void
+    // below the chips becomes the notice card (flexible zone on
+    // mobile), and short viewports compress instead of clipping
+    // the fourth chip's bottom edge.
+    expect(topUi).toContain('.origin-home-notice {');
+    expect(topUi).toContain('flex: 1 1 auto;');
+    expect(topUi).toContain('height: calc(100% - 92px) !important;');
+    expect(topUi).toContain('width: 80px !important;');
     // Panel tabs meet the 44px floor. Panel expansion
     // (2026-11-25, ORIN_PANEL_EXPANSION_DESIGN §3/§6) supersedes
     // the pill segmented control and the per-row availability
