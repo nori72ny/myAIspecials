@@ -196,10 +196,12 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByRole('menuitem', { name: 'ファイルを添付' })).toBeTruthy();
 
     const header = document.querySelector('.origin-header') as HTMLElement;
-    // ヘッダーのボタンは履歴トグルだけ（設定・新しい会話はサイドバー
-    // へ集約、PR-D）。オリンはヘッダーに置かず、上部中央の浮遊
-    // プレゼンスに一本化した（2026-11-14 08:59）。
-    expect(within(header).getAllByRole('button')).toHaveLength(1);
+    // ヘッダーのボタンは履歴トグルとロゴ（トップへ戻る、2026-12-16
+    // オーナー指示）だけ（設定・新しい会話はサイドバーへ集約、PR-D）。
+    // オリンはヘッダーに置かず、上部中央の浮遊プレゼンスに一本化した
+    // （2026-11-14 08:59）。
+    expect(within(header).getAllByRole('button')).toHaveLength(2);
+    expect(within(header).getByRole('button', { name: 'ORIGIN トップ画面へ戻る' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '新しい会話を始める' })).toBeNull();
     for (const control of within(header).getAllByRole('button')) {
       expect(control.className).toContain('whitespace-nowrap');

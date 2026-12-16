@@ -28,6 +28,7 @@ type OriginSidebarProps = {
   onClose: () => void;
   onNavigate: (mode: OriginWorkspaceModeV31) => void;
   onNewConversation: () => void;
+  onGoHome?: () => void;
   onOpenSettings?: () => void;
   onOpenImagePanel: () => void;
   /** 「できること」操作行（外部監査⑥）：オリンパネルをカタログのタブで開く。 */
@@ -63,6 +64,7 @@ export default function OriginSidebar({
   onClose,
   onNavigate,
   onNewConversation,
+  onGoHome,
   onOpenSettings,
   onOpenImagePanel,
   onOpenFeatureCatalog,
@@ -120,7 +122,17 @@ export default function OriginSidebar({
         }`}
       >
         <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-3">
-          <OriginBrandLockup />
+          <button
+            type="button"
+            data-testid="sidebar-logo-home"
+            data-gesture-allow="logo-home"
+            aria-label={isEn ? 'ORIGIN back to top' : 'ORIGIN トップ画面へ戻る'}
+            title={isEn ? 'Back to top' : 'トップ画面へ戻る'}
+            onClick={onGoHome ?? onNewConversation}
+            className="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-xl px-1 transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          >
+            <OriginBrandLockup decorative />
+          </button>
           <button
             type="button"
             data-testid="sidebar-close" data-gesture-allow="sidebar-close"
