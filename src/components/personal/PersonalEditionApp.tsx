@@ -149,6 +149,10 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     setNewConversationSignal((value) => value + 1);
     closeSidebarIfOverlay();
   };
+  // ロゴを押したらトップ画面へ（2026-12-16 オーナー指示）。
+  // 行き先は「新しい会話」と同一：チャット画面へ遷移し、現在の
+  // 会話は履歴へ保存したうえで初期画面に戻る。
+  const handleGoHome = handleSidebarNewConversation;
   const handleSidebarOpenSettings = () => {
     onOpenSettings?.();
     closeSidebarIfOverlay();
@@ -254,7 +258,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         regions and no such target. The link is visually hidden until
         focus (index.css), so the move changes nothing on screen. */}
     {workspace === 'chat' && <a href="#origin-main" data-gesture-allow="skip-to-main" className="origin-skip-link">{isEn ? 'Skip to main content' : 'メインコンテンツへスキップ'}</a>}
-    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenArtifacts={handleSidebarOpenArtifacts} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
+    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onGoHome={handleGoHome} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenArtifacts={handleSidebarOpenArtifacts} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     {/* 統一ヘッダー（デザイン是正バッチ6、仕様A）：全画面でシェルが
         1部品を描画する。構成は「開閉ボタン＋ロゴ＋画面タイトル」
@@ -267,7 +271,17 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     <header data-testid="origin-shell-header" className="origin-header relative flex min-h-14 shrink-0 items-center border-b px-3 backdrop-blur-md sm:px-4">
       <div className="flex w-full items-center gap-2">
         <button type="button" data-gesture-allow="sidebar-toggle" data-testid="sidebar-toggle" aria-label={sidebarOpen ? (isEn ? 'Close sidebar' : 'サイドバーを閉じる') : (isEn ? 'Open sidebar' : 'サイドバーを開く')} aria-expanded={sidebarOpen} onClick={toggleSidebar} className="origin-secondary-button inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center whitespace-nowrap px-0 text-sm font-semibold"><PanelLeft aria-hidden="true" size={18} strokeWidth={1.9} /></button>
-        <span className={sidebarOpen ? 'lg:hidden' : undefined}><OriginBrandLockup /></span>
+        <button
+          type="button"
+          data-testid="origin-logo-home"
+          data-gesture-allow="logo-home"
+          aria-label={isEn ? 'ORIGIN back to top' : 'ORIGIN トップ画面へ戻る'}
+          title={isEn ? 'Back to top' : 'トップ画面へ戻る'}
+          onClick={handleGoHome}
+          className={`${sidebarOpen ? 'lg:hidden ' : ''}inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-xl px-1 transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]`}
+        >
+          <OriginBrandLockup decorative />
+        </button>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
         <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
           <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} />
