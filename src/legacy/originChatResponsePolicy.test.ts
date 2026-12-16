@@ -229,6 +229,90 @@ describe("originChatResponsePolicy", () => {
     expect(requiresOriginGroundedResearch(message)).toBe(false);
   });
 
+  // Lake ranking fabrication (2026-12-15): a ranking / top-N /
+  // ordered-list question asks for an ordered set of proper nouns
+  // with values — exactly what the direct path fabricated
+  // (「津軽海峡湖」3位、evidence空・not-required). The superlative
+  // name promotion above only covers 一番/最も identity asks, so
+  // these four shapes fell to direct. They must ground.
+  it.each([
+    ["日本で面積が大きい湖を上位5つ、面積と一緒に教えて"],
+    ["湖の面積ランキングを教えて"],
+    ["日本の湖を大きい順に5つ教えて"],
+    ["日本で2番目に大きい湖はどこですか？"],
+  ])("routes ranking question to grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
+  // The ranking promotion stays narrow: an opinion / recommendation
+  // ranking with no factual measure keeps the direct path.
+  it.each([
+    ["おすすめの映画ランキングを教えて"],
+    ["人気の曲をランキング形式で紹介して"],
+  ])("keeps opinion ranking out of grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
+  // Paraphrase probe (2026-12-16): measure-noun ordering (面積順),
+  // direction-from ordering (大きい方から順), size ranking (大きさ),
+  // and nth with an intervening measure (2番目に人口が多い) are the
+  // same factual ranking ask and must ground like 大きい順.
+  it.each([
+    ["日本の湖を面積順に教えて"],
+    ["湖を大きい方から順に教えて"],
+    ["湖の大きさランキングを教えて"],
+    ["2番目に人口が多い県はどこですか"],
+  ])("routes ranking paraphrase to grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
+  // Over-promotion guard (2026-12-16 probe): creative / how-to /
+  // own-data / supplied-list requests borrowing an order word keep
+  // the direct path — grounded search there only burns quota.
+  it.each([
+    ["大きい順に思いつく動物を挙げて、クイズを作って"],
+    ["古い順に写真を整理する方法を教えて"],
+    ["新しい順に、私のメモを整理して"],
+    ["高い順に並べると買い物リストはどうなりますか: りんご300円、みかん100円"],
+  ])("keeps order-word non-ranking out of grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
+  // Expanded paraphrase probe (2026-12-17): member-from ordering,
+  // unknown rank, next-after, above-a-member set, two-member
+  // comparison, exclusion ordering, bare feature ranking, and
+  // English "ranked by" are the same factual ask.
+  it.each([
+    ["面積の広い湖から順に5つ挙げて"],
+    ["霞ヶ浦は日本で何番目に大きい湖ですか"],
+    ["琵琶湖の次に面積が大きい湖とその面積は"],
+    ["サロマ湖より面積が大きい湖を全部教えて"],
+    ["霞ヶ浦とサロマ湖はどちらが面積が大きいですか"],
+    ["琵琶湖は霞ヶ浦の何倍の面積ですか"],
+    ["琵琶湖を除いて、面積が大きい湖を順に教えて"],
+    ["日本の湖ランキング"],
+    ["lakes in Japan ranked by area"],
+  ])("routes expanded ranking paraphrase to grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(true);
+    expect(requiresOriginGroundedResearch(message)).toBe(true);
+  });
+
+  // The expanded shapes stay narrow: explicit fiction, an opinion
+  // feature ranking, and supplied-value comparison keep direct.
+  it.each([
+    ["面積の大きい順に、架空の湖の名前を考えて物語を作って"],
+    ["おすすめの湖ランキングを教えて"],
+    ["りんご300円とみかん100円、どちらが高いですか"],
+    ["300円は100円の何倍ですか"],
+  ])("keeps expanded-shape non-ranking out of grounded research (lake ranking): %s", (message) => {
+    expect(requiresOriginCurrentInformation(message)).toBe(false);
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+
   // The classifier delegation must not pull non-factual requests into the
   // research path: fresh_general alone (advice, personal scheduling) is not
   // enough without a signal type or a published-fact recency marker.
