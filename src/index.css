@@ -183,6 +183,27 @@
      quiet settle, never a bounce or overshoot. */
   --ease-panel: cubic-bezier(0.32, 0.72, 0, 1);
   --duration-panel: 300ms;
+  /* Foundation scales (design-base tranche 1, 2026-12-14; ported to
+     main a73553e 2026-12-17). Values codify the measured
+     in-production scale; see DESIGN.md for the contract. New CSS
+     uses these names instead of raw numbers. */
+  --font-size-caption: 11px;
+  --font-size-note: 12px;
+  --font-size-ui: 13px;
+  --font-size-sub: 14px;
+  --font-size-section: 15px;
+  --font-size-reading: 16px;
+  --font-size-dialog-title: 18px;
+  --font-size-screen-title: 24px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --duration-fast: 140ms;
+  --duration-base: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
 :root[data-theme="light"][data-design-theme="luxury"] {
