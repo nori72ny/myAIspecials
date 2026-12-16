@@ -426,7 +426,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     const unitRule = css.match(/\.origin-orin-presence__unit \{[^}]*\}/)?.[0] ?? '';
     expect(unitRule).toContain('gap: 0;');
     expect(unitRule).toContain('background: var(--bg-surface);');
-    expect(unitRule).toContain('border: 1px solid var(--border-default);');
+    expect(unitRule).toContain('box-shadow: inset 0 0 0 1px var(--border-default), var(--shadow-1);');
     expect(css).toContain('.origin-orin-presence__bubble {');
     const bubbleRule = css.match(/\.origin-orin-presence__bubble \{[^}]*\}/)?.[0] ?? '';
     expect(bubbleRule).toContain('background: transparent;');
