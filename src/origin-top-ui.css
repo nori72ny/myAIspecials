@@ -2730,7 +2730,7 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
   flex-direction: column;
   gap: 6px;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 .origin-home-notice__item {
   display: flex;
@@ -2753,7 +2753,11 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
 @media (max-width: 639px) {
   .origin-app main .origin-home-layout .origin-home-notice {
     flex: 1 1 auto;
-    min-height: 0;
+    /* Text-scaling guard (external axis1, 2026-12-17): at 200% root
+       font the card shrank to 51px and clipped its text
+       (scrollHeight 108). Never shrink below content; the page
+       scrolls instead. */
+    min-height: fit-content;
     margin-top: 4px;
     margin-bottom: 16px;
   }

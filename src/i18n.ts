@@ -122,6 +122,8 @@ type Translation = {
   homeNoticeRunning: string;
   homeNoticeQueued: string;
   homeNoticeQueuedText: (count: number) => string;
+  homeNoticeStale: string;
+  homeNoticeStaleText: string;
   homeNoticeMore: (count: number) => string;
   startWith: string;
   freeOnlyNotice: string;
@@ -380,6 +382,8 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     homeNoticeRunning: '実行中',
     homeNoticeQueued: '送信待ち',
     homeNoticeQueuedText: (count) => `${count}件の依頼が送信待ちです`,
+    homeNoticeStale: '古い情報',
+    homeNoticeStaleText: 'エージェントの作業状況の更新が止まっています。実行中かどうかは確認できていません。',
     homeNoticeMore: (count) => `ほか${count}件`,
     startWith: '始め方を選ぶ',
     freeOnlyNotice: '無料で使えるAIのみを利用します。詳しくは設定をご確認ください。',
@@ -646,6 +650,8 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     homeNoticeRunning: 'In progress',
     homeNoticeQueued: 'Queued',
     homeNoticeQueuedText: (count) => count === 1 ? '1 request is waiting to be sent' : `${count} requests are waiting to be sent`,
+    homeNoticeStale: 'Out of date',
+    homeNoticeStaleText: 'Agent work status has stopped updating, so whether it is still running is unconfirmed.',
     homeNoticeMore: (count) => `and ${count} more`,
     startWith: 'Start with an executive workflow',
     freeOnlyNotice: 'Uses only AI options available at no cost. See Settings for details.',

@@ -328,6 +328,20 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(notice.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('separates a stale agent summary from empty and running notices (external axis1 2026-12-17)', () => {
+    reportAgentActivity({ active: true, outcome: 'running', stepTitle: 'ウェブ調査', currentStep: 1, totalSteps: 3, updatedAt: Date.now() - 10 * 60_000 });
+    try {
+      render(<App language="ja" />);
+      const notice = screen.getByTestId('origin-home-notice');
+      expect(within(notice).getByText('古い情報')).toBeTruthy();
+      expect(within(notice).getByText('エージェントの作業状況の更新が止まっています。実行中かどうかは確認できていません。')).toBeTruthy();
+      expect(within(notice).queryByText('新しいお知らせはありません')).toBeNull();
+      expect(within(notice).queryByText('実行中')).toBeNull();
+    } finally {
+      reportAgentActivity(null);
+    }
+  });
+
   it('fills the mail chip draft into the composer for editing instead of sending it (preview residual 2026-12-16)', async () => {
     const chatReply = (content: string) => new Response(JSON.stringify({
       content,

@@ -3671,6 +3671,12 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     ...(panelAgentFallback
       ? [{ id: 'running-agent', label: t.homeNoticeRunning, text: panelAgentFallback.title }]
       : []),
+    // 古い状態の分離（外部検査2026-12-17軸1）: 更新が止まった
+    // エージェント要約を「実行中」とも「お知らせなし」とも
+    // 混ぜず、確認できていないこと自体をお知らせする。
+    ...(agentActivity && agentActivity.active && !agentActivityFresh
+      ? [{ id: 'stale-agent', label: t.homeNoticeStale, text: t.homeNoticeStaleText }]
+      : []),
     ...(queuedRequests.length > 0
       ? [{
           id: 'queued',
