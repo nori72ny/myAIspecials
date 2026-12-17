@@ -444,28 +444,39 @@ export function extractOriginHtmlText(html: string): { title: string; text: stri
   const title = titleMatch
     ? decodeOriginHtmlEntities(titleMatch[1] ?? "").replace(/\s+/g, " ").trim()
     : "";
-  // Drop dangerous elements with a manual tag scanner (no regex
-  // sanitization): nested/overlapping markup cannot reassemble a script
-  // element because every "<" is examined exactly once and dangerous
-  // element content is skipped wholesale. Output is only ever text.
-  const DROP_CONTENT = new Set(["script","style","noscript","iframe","svg","object","embed","form","select","textarea","button","nav","header","footer"]);
+  // Drop dangerous elements and convert markup to text with a manual tag
+  // scanner (no regex sanitization): every "<" is examined exactly once,
+  // dangerous element content is skipped wholesale, and allowed tags are
+  // turned into line breaks/spaces by tag name. Output is only ever text,
+  // so nested/overlapping markup cannot reassemble a script element.
+  const DROP_CONTENT = new Set(["script","style","noscript","iframe","svg","object","embed","form","select","textarea","button","nav","header","footer","title","head"]);
   const DROP_TAG = new Set(["input"]);
-  let body = "";
+  const BLOCK_CLOSE = new Set(["p","div","section","article","main","h1","h2","h3","h4","h5","h6","li","tr","table","ul","ol","blockquote","pre","figure","figcaption"]);
+  let allText = "";
+  let mainText = "";
+  let bodyText = "";
+  let mainDepth = 0;
+  let bodyDepth = 0;
+  const emit = (chunk: string) => {
+    allText += chunk;
+    if (mainDepth > 0) mainText += chunk;
+    if (bodyDepth > 0) bodyText += chunk;
+  };
   {
     let i = 0;
     const lower = html.toLowerCase();
     while (i < html.length) {
       const lt = html.indexOf("<", i);
-      if (lt === -1) { body += html.slice(i); break; }
-      body += html.slice(i, lt);
+      if (lt === -1) { emit(html.slice(i)); break; }
+      emit(html.slice(i, lt));
       if (lower.startsWith("<!--", lt)) {
         const end = html.indexOf("-->", lt + 4);
         i = end === -1 ? html.length : end + 3;
-        body += " ";
+        emit(" ");
         continue;
       }
       const gt = html.indexOf(">", lt);
-      if (gt === -1) { body += html.slice(lt); break; }
+      if (gt === -1) { emit(html.slice(lt)); break; }
       const tagInner = html.slice(lt + 1, gt).trim();
       const closing = tagInner.startsWith("/");
       const name = (closing ? tagInner.slice(1) : tagInner).split(/[\s/>]/)[0]?.toLowerCase() ?? "";
@@ -476,30 +487,27 @@ export function extractOriginHtmlText(html: string): { title: string; text: stri
           const closeGt = html.indexOf(">", closeAt);
           i = closeGt === -1 ? html.length : closeGt + 1;
         }
-        body += " ";
+        emit(" ");
         continue;
       }
-      if (DROP_TAG.has(name) || DROP_CONTENT.has(name)) { body += " "; i = gt + 1; continue; }
-      body += html.slice(lt, gt + 1);
+      if (DROP_TAG.has(name) || DROP_CONTENT.has(name)) { emit(" "); i = gt + 1; continue; }
+      if (name === "main" || name === "article") {
+        mainDepth = closing ? Math.max(0, mainDepth - 1) : mainDepth + 1;
+      }
+      if (name === "body") {
+        bodyDepth = closing ? Math.max(0, bodyDepth - 1) : bodyDepth + 1;
+      }
+      if (!closing && name === "br") emit("\n");
+      else if (!closing && name === "li") emit("\n・");
+      else if (closing && BLOCK_CLOSE.has(name)) emit("\n");
+      else if (closing && (name === "td" || name === "th")) emit(" ");
+      else emit(" ");
       i = gt + 1;
     }
   }
   // Prefer the main/article region when it carries substantial text.
-  const mainMatch = /<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)\s*>/i.exec(body);
-  if (mainMatch && (mainMatch[1] ?? "").replace(/<[^>]+>/g, "").trim().length >= 200) {
-    body = mainMatch[1] ?? body;
-  } else {
-    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(body);
-    if (bodyMatch) body = bodyMatch[1] ?? body;
-  }
-  const text = decodeOriginHtmlEntities(
-    body
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<li\b[^>]*>/gi, "\n・")
-      .replace(/<\/(?:p|div|section|article|main|h[1-6]|li|tr|table|ul|ol|blockquote|pre|figure|figcaption)\s*>/gi, "\n")
-      .replace(/<\/(?:td|th)\s*>/gi, " ")
-      .replace(/<[^>]+>/g, " "),
-  )
+  const chosen = mainText.trim().length >= 200 ? mainText : bodyText.trim().length > 0 ? bodyText : allText;
+  const text = decodeOriginHtmlEntities(chosen)
     .split("\n")
     .map((line) => line.replace(/[ \t　]+/g, " ").trim())
     .filter((line, index, lines) => line !== "" || (index > 0 && lines[index - 1] !== ""))
