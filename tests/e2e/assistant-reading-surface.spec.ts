@@ -121,7 +121,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // ::after の背景グラデーション（楕円、紺20%→0%）として
     // ライトテーマに付く。
     const discTexture = await presenceCatImage.evaluate((element) => {
-      const wrapper = element.parentElement;
+      const wrapper = element.closest('.origin-orin-presence__disc');
       if (!wrapper) return { drop: '', inset: '', ground: '' };
       const afterStyle = getComputedStyle(wrapper, '::after');
       return {

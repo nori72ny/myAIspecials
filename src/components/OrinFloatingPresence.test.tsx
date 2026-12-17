@@ -204,7 +204,8 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect((cat as HTMLElement).style.height).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}px`);
     expect(ORIN_PRESENCE_CAT_SIZE_PX).toBe(96);
     expect(presence.contains(cat)).toBe(true);
-    expect(cat.parentElement?.classList.contains('origin-orin-presence__disc')).toBe(true);
+    expect(cat.closest('.origin-orin-presence__disc')).not.toBeNull();
+    expect(cat.parentElement?.classList.contains('origin-cat-life')).toBe(true);
     // 待機中はオリンだけの形（is-idle）になり、
     // 自動縮小（is-compact）はまだ発火していない。
     const tap = screen.getByRole('button', { name: 'Orin（いまの作業を表示）' });
@@ -253,9 +254,11 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
   it('plays the one-shot joy motion on the art when the tap joy signal fires', () => {
     const { props, rerender } = renderPresence();
     // 合図が無ければ喜ぶ動きは付かない。
-    expect(screen.getByTestId('origin-cat-state').parentElement?.classList.contains('origin-cat-joy')).toBe(false);
+    // 喜ぶ動きは円盤（disc）側に付き、絵はその内側の生命層
+    // （origin-cat-life、2026-12-13）の中にある。
+    expect(screen.getByTestId('origin-cat-state').closest('.origin-orin-presence__disc')?.classList.contains('origin-cat-joy')).toBe(false);
     rerender(<OrinFloatingPresence {...props} joySignal={1} />);
-    expect(screen.getByTestId('origin-cat-state').parentElement?.classList.contains('origin-cat-joy')).toBe(true);
+    expect(screen.getByTestId('origin-cat-state').closest('.origin-orin-presence__disc')?.classList.contains('origin-cat-joy')).toBe(true);
   });
 
   it('shows the status text below the disc while working, and shrinks the art to the compact size (2026-11-20 10:10 auto-shrink; text moved below 2026-11-21)', () => {
@@ -267,7 +270,9 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(screen.getByTestId('origin-orin-presence-status').textContent).toBe('回答を準備しています…');
     // 作業中は自動縮小が発火し、絵は64pxになる（テキストは常に見える）。
     const cat = screen.getByTestId('origin-cat-state');
-    expect(cat).toBe(idleCat);
+    // 状態遷移は着地アニメーション（origin-cat-settle、2026-12-13）
+    // のため絵を作り直す。同一要素であることは要件ではない。
+    expect(cat).not.toBe(idleCat);
     expect(ORIN_PRESENCE_CAT_SIZE_COMPACT_PX).toBe(64);
     expect((cat as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}px`);
     expect((cat as HTMLElement).style.height).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}px`);
@@ -291,7 +296,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     const tap = screen.getByRole('button', { name: 'Orin（いまの作業を表示）' });
     expect(tap.classList.contains('is-idle')).toBe(true);
     expect(tap.classList.contains('is-compact')).toBe(false);
-    expect(cat.parentElement?.classList.contains('is-scrolling')).toBe(false);
+    expect(cat.closest('.origin-orin-presence__disc')?.classList.contains('is-scrolling')).toBe(false);
   });
 
   it('keeps the status text visible at the compact size during work', () => {

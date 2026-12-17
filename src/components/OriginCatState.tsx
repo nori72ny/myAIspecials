@@ -168,6 +168,21 @@ export const ORIGIN_CAT_IDLE_MOTION_PERIOD_MS = 6000;
 export const ORIGIN_CAT_IDLE_MOTION_MAX_SCALE = 1.025;
 export const ORIGIN_CAT_IDLE_MOTION_MAX_SHIFT_PX = 1;
 /**
+ * リアル感の層（2026-12-13、統括指示「もっとリアル感ある動き・
+ * 子供っぽくならない品質」）。外部のキャラクターアニメーション
+ * 実践（Live2D の層構成：呼吸・瞬きの基底＋表情＋作り込み動作＋
+ * 物理の二次運動、Duolingo/Rive の状態機械＋抑制）から、平面素材
+ * で再現できる要素だけを取り入れる：互いに割り切れない周期の層
+ * （呼吸6秒・体重移動11秒・作業の二次運動3.7秒）でメトロノーム
+ * 感を消し、体積保存の変形（縦主体・横は逆相）と基部アンカーで
+ * 「絵が膨らむ」のではなく「胸が上がる」読みにする。振幅は従来
+ * 上限の内側に留め、誇張はしない。
+ */
+export const ORIGIN_CAT_SWAY_PERIOD_MS = 11000;
+export const ORIGIN_CAT_SWAY_MAX_DEG = 0.4;
+export const ORIGIN_CAT_EFFORT_PERIOD_MS = 3700;
+export const ORIGIN_CAT_SETTLE_DURATION_MS = 480;
+/**
  * タップ時の一回性の「喜ぶ」動き（小さく跳ねる＋頷く）の長さ
  * （ループさせない）。旧来の頷き（nod）と同じ 700ms 級に収め、
  * 拡大も控えめにする（プロフィールカード表示、2026-11-15）。
@@ -248,6 +263,10 @@ export interface OriginCatStateProps {
 export default function OriginCatState({ state, size = 36, pedestal = false, stillOnly = false, breathing = false }: OriginCatStateProps) {
   const prefersReducedMotion = usePrefersReducedMotion();
   const motionClassName = breathing && !prefersReducedMotion ? ' origin-cat-breathe' : '';
+  // 体重移動の層は呼吸と同じ条件で付ける（ラッパー側）。状態が
+  // 変わるたびに key で作り直し、着地の settle を一回だけ再生する
+  // （ハードカットではなく、予備動作→行き過ぎ→静止）。
+  const lifeClassName = `origin-cat-life${breathing && !prefersReducedMotion ? ' origin-cat-sway' : ''}${prefersReducedMotion ? '' : ' origin-cat-settle'}`;
   // 絵の寸法は台座の有無にかかわらず size そのもの。台座がある場合は
   // その周りに細いリング（片側 = 内寸の約4%、最小2px）だけを足し、
   // 円盤の外径を絵の 1.08 倍前後に抑える（2026-11-12 見直し）。
@@ -272,7 +291,7 @@ export default function OriginCatState({ state, size = 36, pedestal = false, sti
       <video
         data-testid="origin-cat-state"
         data-state={state}
-        className={`shrink-0 rounded-full object-cover${pedestal ? '' : motionClassName}`}
+        className={`shrink-0 rounded-full object-cover${pedestal ? '' : ' origin-cat-effort'}`}
         style={style}
         src={videoSrc}
         poster={stillSrc}
@@ -327,7 +346,13 @@ export default function OriginCatState({ state, size = 36, pedestal = false, sti
     );
   }
 
-  if (!pedestal) return media;
+  if (!pedestal) {
+    return (
+      <span key={state} className={lifeClassName}>
+        {media}
+      </span>
+    );
+  }
 
   const pad = Math.max(2, Math.round(size * ORIGIN_CAT_PEDESTAL_RING_RATIO));
   const total = size + pad * 2;

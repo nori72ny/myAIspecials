@@ -325,6 +325,16 @@ describe('OriginCatState', () => {
     expect(css).toContain(`origin-cat-joy ${ORIGIN_CAT_JOY_DURATION_MS}ms`);
     expect(ORIGIN_CAT_JOY_DURATION_MS).toBe(700);
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+    // リアル感の層（2026-12-13）：周期が互いに割り切れない層構成で
+    // メトロノーム感を消す。呼吸6秒・体重移動11秒・作業の二次運動
+    // 3.7秒・接地影は呼吸と同周期で逆相、状態遷移は480msの着地。
+    expect(css).toContain('@keyframes origin-cat-sway');
+    expect(css).toContain('origin-cat-sway 11000ms');
+    expect(css).toContain('@keyframes origin-cat-effort');
+    expect(css).toContain('origin-cat-effort 3700ms');
+    expect(css).toContain('@keyframes origin-cat-settle');
+    expect(css).toContain('origin-cat-settle 480ms');
+    expect(css).toContain('@keyframes origin-orin-shadow');
   });
 });
 
