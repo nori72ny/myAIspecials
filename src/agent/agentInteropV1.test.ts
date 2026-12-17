@@ -265,15 +265,14 @@ describe('POST /api/interop/v1/requests (agent.run)', () => {
     expect(sync.body.code).toBe('INTEROP_CALLBACK_UNSUPPORTED');
   });
 
-  it('refuses a goal the planner cannot plan, creating nothing', async () => {
+  it('accepts a no-signal goal as a general request instead of refusing it (lane4)', async () => {
     const { app, runStore } = appFor();
     const response = await request(app)
       .post('/api/interop/v1/requests')
       .set('Authorization', `Bearer ${tokenWith(['agent.run'])}`)
       .send(agentRunRequest({ input: { params: { goal: '何か面白いことをして' } } }));
-    expect(response.status).toBe(422);
-    expect(response.body.code).toBe('INTEROP_PLAN_UNAVAILABLE');
-    expect(await runStore.listByOwner(INTEROP_RUN_OWNER_BINDING)).toHaveLength(0);
+    expect(response.status).toBe(201);
+    expect(await runStore.listByOwner(INTEROP_RUN_OWNER_BINDING)).toHaveLength(1);
   });
 
   it('fails closed when the run store is unavailable', async () => {

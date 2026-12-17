@@ -22,6 +22,8 @@ export interface OrinAiNewsHeadline {
   source: string;
   /** ISO 8601。取れない場合は undefined。 */
   publishedAt?: string;
+  updatedAt?: string;
+  sourceHost?: string;
   /** リンクが付いた／付かなかった理由（サーバーの理由コード）。 */
   urlReason?: string;
   /** 日時が付いた／付かなかった理由（サーバーの理由コード）。 */
@@ -78,7 +80,15 @@ export function parseOrinAiNewsPayload(raw: unknown): OrinAiNewsPayload | null {
     const dateReason = typeof entry.dateReason === 'string' && DATE_REASONS.has(entry.dateReason)
       ? entry.dateReason
       : undefined;
-    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason });
+    const updatedAt = typeof entry.updatedAt === 'string' && !Number.isNaN(new Date(entry.updatedAt).getTime()) && entry.updatedAt !== publishedAt
+      ? entry.updatedAt : undefined;
+    // sourceHost must exactly match the article URL host; a mismatched
+    // claim is dropped rather than displayed (source spoofing guard).
+    let sourceHost: string | undefined;
+    if (url && typeof entry.sourceHost === 'string') {
+      try { if (new URL(url).hostname === entry.sourceHost) sourceHost = entry.sourceHost; } catch { /* drop */ }
+    }
+    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, updatedAt, sourceHost, urlReason, dateReason });
     if (items.length >= 7) break;
   }
   return { fetchedAt: raw.fetchedAt, items };

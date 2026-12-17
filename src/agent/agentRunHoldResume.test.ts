@@ -364,7 +364,7 @@ describe('agent v3 run resume flow', () => {
     expect(advanced.body.status).toBe('completed');
   });
 
-  it('keeps the run held when the goal can no longer be planned', async () => {
+  it('resumes a no-signal goal as a general request instead of keeping it held (lane4)', async () => {
     const runStore = new InMemoryAgentRunStore();
     const { store: consumptionStore } = makeConsumptionStore();
     const app = appFor(env, consumptionStore, runStore);
@@ -378,9 +378,8 @@ describe('agent v3 run resume flow', () => {
     });
 
     const resumed = await resumeOperator(app, 'run-resume-ambig-001');
-    expect(resumed.status).toBe(422);
-    expect(resumed.body.code).toBe('AGENT_TOOL_SELECTION_AMBIGUOUS');
-    expect((await runStore.get('run-resume-ambig-001', OPERATOR_BINDING))?.status).toBe('held');
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.run.plan[0].toolName).toBe('document_generator');
   });
 
   it('supports re-hold after resume (approval timeout conversion) and a second resume', async () => {
