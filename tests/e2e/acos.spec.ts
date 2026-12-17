@@ -124,8 +124,15 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
   });
 
   test('shows the Orin presence as the first row of the conversation scroller while waiting for an answer (K-01 revision 2026-11-24)', async ({ page }) => {
+    // Gate the response until the waiting-state assertions finish:
+    // a fixed 500ms delay races completion, so the waiting pill can
+    // already be gone (only 'できました' observed) before the
+    // assertion polls (CI 2026-12-17, same fix as
+    // assistant-reading-surface waiting capture).
+    let releaseChat: () => void = () => {};
+    const chatGate = new Promise<void>((resolve) => { releaseChat = resolve; });
     await page.route('**/api/chat', async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await chatGate;
       await route.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: '完了しました。' });
     });
     await page.goto('/');
@@ -171,6 +178,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(page.getByTestId('origin-orin-bubble')).toHaveCount(0);
     await expect(page.getByTestId('origin-stage')).toHaveCount(0);
     await expect(page.getByTestId('origin-thinking')).toHaveCount(0);
+    releaseChat();
     // 回答が終わるとピルだけが消え、姿は通常の大きさに戻って
     // 残る。作業中は自動縮小で小さくなる（2026-11-20 10:10）。
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0, { timeout: 15_000 });
