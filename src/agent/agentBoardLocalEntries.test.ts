@@ -88,7 +88,7 @@ describe('boardLocalEntryDisplayText', () => {
       sources: [{ title: '記事', url: 'https://example.com/a' }],
     });
     const text = boardLocalEntryDisplayText(artifact);
-    expect(text.match(/example\.com\/a/g)).toHaveLength(1);
+    expect(text.split('https://example.com/a').length - 1).toBe(1);
   });
 
   it('shows plain text artifacts verbatim', () => {
