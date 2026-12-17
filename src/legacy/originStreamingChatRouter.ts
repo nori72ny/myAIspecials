@@ -113,6 +113,7 @@ import { parseOriginDeterministicDateArithmeticQuestion } from "../search/origin
 import { resolveOriginStableFactAnswer, resolveOriginStableFactTableMode } from "../search/originStableFacts.js";
 import { buildOriginDirectionsAnswer, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
 import { detectOriginEntityAttributeQuestion, resolveOriginEntityGateMode } from "../search/originEntityGate.js";
+import { isOriginUrlReadRequest } from "../server/originUrlReader.js";
 
 export interface OriginStreamingChatRouterOptions {
   env?: NodeJS.ProcessEnv;
@@ -199,7 +200,13 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
     // する。振り分けの先の処理（骨格経路かレコード経路か）は
     // 従来どおりスイッチが決める。
     const deckRequestText = matchesDeckRecordsRequestText(lastUserMessage);
-    if ((isOriginWeatherRequest(lastUserMessage) && !refinementOfPreviousAnswer)
+    if ((isOriginUrlReadRequest(lastUserMessage) && !refinementOfPreviousAnswer)
+      // Direct URL reading (2026-12-17) delegates to the non-streaming
+      // router, whose URL-read branch fetches the page under the SSRF
+      // contract and answers with the citation appended; its phased
+      // stream serves SSE requests. The streamed model path must not
+      // answer about a page it never fetched.
+      || (isOriginWeatherRequest(lastUserMessage) && !refinementOfPreviousAnswer)
       || (isOriginCapabilityQuestion(lastUserMessage) && !refinementOfPreviousAnswer)
       // Deterministic calculation questions (Q9-01) delegate to
       // the non-streaming router, whose deterministic calculation
