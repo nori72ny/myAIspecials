@@ -51,7 +51,7 @@ async function installStableWorkspaceRoutes(page: import('@playwright/test').Pag
   }));
 }
 
-async function assertSurfaceContract(page: import('@playwright/test').Page, viewportWidth: number) {
+async function assertSurfaceContract(page: import('@playwright/test').Page, viewportWidth: number, diagnosticLabel?: string) {
   try {
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   } catch (error) {
@@ -66,7 +66,9 @@ async function assertSurfaceContract(page: import('@playwright/test').Page, view
   // than on a warm local cache). Wait for fonts, then poll the
   // audit until the contract holds; the contract itself is
   // unchanged and a settled violation still fails with its detail.
+  if (diagnosticLabel) console.log(`::notice title=audit-step-${diagnosticLabel}::scroll ok, awaiting fonts`);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  if (diagnosticLabel) console.log(`::notice title=audit-step-${diagnosticLabel}::fonts ready`);
 
   const collectAudit = () => page.locator('button, a[href]').evaluateAll((elements) => elements
     .filter((element) => {
@@ -229,14 +231,13 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
       // 旧検証（見出し「詳しく調べる」の画面と「会話に戻る」）は、モード
       // バナーの出現・画面不変・「モードをやめる」による消去の検証に置き換える。
       await page.getByTestId('origin-add-menu-toggle').click();
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research add menu opened`);
       await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research menuitem clicked`);
       await expect(page.getByTestId('research-mode')).toBeVisible();
       if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research banner visible widths=${JSON.stringify(await page.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth]))}`);
       await expect(page.getByRole('heading', { name: '今日は何をしますか？' })).toBeVisible();
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research heading visible`);
       await expect(page).not.toHaveURL(/workspace=/);
-      await assertSurfaceContract(page, viewport.width);
+      await assertSurfaceContract(page, viewport.width, viewport.name === 'mobile-375' ? 'research375' : undefined);
       if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research audit ok`);
       await page.getByRole('button', { name: 'モードをやめる', exact: true }).click();
       if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research exit clicked`);
