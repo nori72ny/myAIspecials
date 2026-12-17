@@ -2817,7 +2817,10 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
   }
   .origin-app main .origin-home-layout .origin-home-notice {
     margin-top: 8px;
-    margin-bottom: 8px;
+    /* Long input grows the composer; at 390x560 the stack overflowed
+       the viewport by ~7px (E2E 2026-12-17). The bottom margin is
+       the flexible part, so it collapses first at short heights. */
+    margin-bottom: 0;
     padding: 8px 12px;
     justify-content: center;
   }
