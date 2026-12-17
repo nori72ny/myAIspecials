@@ -538,7 +538,11 @@ export function createAgentInteropV1Router(
         planDigest,
         stepsState: steps.map((_, index) => ({ id: `task-${index + 1}`, status: 'queued' as const, attempts: 0 })),
         expiresAt: now() + MAX_AGENT_RUN_TTL_MS,
-      });
+        // Thread the handler clock into create validation: expiresAt
+        // is computed from now(), so validating against the wall
+        // clock rejects every run once the two clocks diverge by
+        // more than the TTL (broke CI on 2026-12-13, T0+7d).
+      }, now());
       if (!created) {
         // Idempotent replay: the same (binding, requestId) already has
         // its run. Return it when the payload is the same one; a
