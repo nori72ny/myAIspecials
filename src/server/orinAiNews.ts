@@ -678,9 +678,11 @@ function completenessScore(item: OrinAiNewsHeadlineItem): number {
 }
 
 /**
- * 候補から表示分を選ぶ（再々監査 2026-12-12）。重複は最も
- * 完全な1件に寄せ、完全さの順（同点は元の順序を保つ）に
- * 並べて表示数まで出す。
+ * 候補から表示分を選ぶ（再々監査 2026-12-12、並びは本番欠陥
+ * 2026-12-17 で是正）。重複は最も完全な1件に寄せ、表示は
+ * 公開日時の新しい順（日時不明は日時ありの後ろ、同点は完全さ
+ * →元の順序）に並べて表示数まで出す。以前は完全さ順だけで、
+ * 「28分前」が「4時間前」の後ろに来る時系列の逆転が起きた。
  */
 export function selectOrinAiNewsHeadlines(
   candidates: OrinAiNewsHeadlineItem[],
@@ -697,8 +699,14 @@ export function selectOrinAiNewsHeadlines(
       kept[dupIndex] = { item, index: kept[dupIndex].index };
     }
   });
+  const publishedMs = (item: OrinAiNewsHeadlineItem): number => {
+    const ms = item.publishedAt ? new Date(item.publishedAt).getTime() : Number.NaN;
+    return Number.isFinite(ms) ? ms : -1;
+  };
   return kept
-    .sort((a, b) => completenessScore(b.item) - completenessScore(a.item) || a.index - b.index)
+    .sort((a, b) => publishedMs(b.item) - publishedMs(a.item)
+      || completenessScore(b.item) - completenessScore(a.item)
+      || a.index - b.index)
     .slice(0, displayCount)
     .map((entry) => entry.item);
 }

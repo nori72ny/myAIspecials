@@ -1,5 +1,6 @@
 import type { CheckpointState } from './checkpointManager.js';
 import { loadCheckpointsFromIndexedDB } from './indexedDbCheckpointStore.js';
+import { stripOrphanCitationMarkerLines } from './agentCitationMarkers.js';
 
 /**
  * Shared checkpoint load for the two on-screen consumers (the
@@ -68,27 +69,52 @@ export function boardLocalEntryDisplayText(artifact: string): string {
     const parsed = JSON.parse(trimmed) as {
       kind?: unknown;
       content?: unknown;
+      body?: unknown;
       sources?: unknown;
     };
     if (parsed && typeof parsed === 'object') {
       if (typeof parsed.content === 'string' && parsed.content.trim()) {
-        return parsed.content.slice(0, MAX_BOARD_LOCAL_DISPLAY_CHARS);
+        return truncateDisplayText(stripOrphanCitationMarkerLines(parsed.content));
       }
+      const sourceLines: string[] = [];
       if (Array.isArray(parsed.sources)) {
-        const lines: string[] = ['調べた出典:'];
         for (const entry of parsed.sources) {
           if (!entry || typeof entry !== 'object') continue;
           const title = typeof (entry as { title?: unknown }).title === 'string' ? (entry as { title: string }).title : '';
           const url = typeof (entry as { url?: unknown }).url === 'string' ? (entry as { url: string }).url : '';
-          if (title || url) lines.push(`- ${title}${url ? ` (${url})` : ''}`);
+          if (title || url) sourceLines.push(`- ${title}${url ? ` (${url})` : ''}`);
         }
-        if (lines.length > 1) return lines.join('\n').slice(0, MAX_BOARD_LOCAL_DISPLAY_CHARS);
+      }
+      // Answer envelope (kind 'agent-answer'): the composed body is
+      // the result; the sources are its evidence. Showing only the
+      // source list (the previous behaviour) hid the answer itself
+      // behind a wall of long URLs (production defect 2026-12-17).
+      if (typeof parsed.body === 'string' && parsed.body.trim()) {
+        const body = stripOrphanCitationMarkerLines(parsed.body.trim());
+        const bodyHasSources = /^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:出典|調べた出典)(?:\*\*)?\s*[:：]?\s*$/m.test(body);
+        const parts = bodyHasSources || sourceLines.length === 0
+          ? [body]
+          : [body, '', '調べた出典:', ...sourceLines];
+        return truncateDisplayText(parts.join('\n'));
+      }
+      if (sourceLines.length > 0) {
+        return truncateDisplayText(['調べた出典:', ...sourceLines].join('\n'));
       }
     }
   } catch {
     // Not JSON: fall through to the verbatim text.
   }
-  return trimmed.slice(0, MAX_BOARD_LOCAL_DISPLAY_CHARS);
+  return truncateDisplayText(stripOrphanCitationMarkerLines(trimmed));
+}
+
+/**
+ * Bounds the display text. The cut can land right after a citation
+ * marker line, so the orphan sweep runs again after slicing; a
+ * truncated text says so instead of ending mid-thought silently.
+ */
+function truncateDisplayText(text: string): string {
+  if (text.length <= MAX_BOARD_LOCAL_DISPLAY_CHARS) return text;
+  return `${stripOrphanCitationMarkerLines(text.slice(0, MAX_BOARD_LOCAL_DISPLAY_CHARS))}\n…（以下省略）`;
 }
 
 /**

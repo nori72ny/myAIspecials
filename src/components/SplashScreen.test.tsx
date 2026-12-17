@@ -4,7 +4,6 @@ import SplashScreen, {
   SPLASH_FAILSAFE_MS,
   SPLASH_FADE_MS,
   SPLASH_MIN_DISPLAY_MS,
-  SPLASH_REDUCED_MIN_DISPLAY_MS,
 } from './SplashScreen';
 
 function stubReducedMotion(matches: boolean) {
@@ -42,11 +41,12 @@ describe('SplashScreen', () => {
     expect(screen.getByRole('img', { name: 'ORIGIN' })).toBeTruthy();
   });
 
-  it('stays for the entrance sequence once ready, then fades out', () => {
+  it('leaves immediately once ready instead of hiding painted content (lane C)', () => {
     render(<SplashScreen ready />);
-    advance(SPLASH_MIN_DISPLAY_MS - 1);
-    expect(screen.getByRole('status', { name: 'ORIGIN を起動しています' })).toBeTruthy();
-    advance(1);
+    // No fixed minimum display: ready means the app behind the
+    // overlay is already painted, so the overlay starts leaving
+    // on the next tick rather than after SPLASH_MIN_DISPLAY_MS.
+    advance(0);
     expect(screen.getByRole('status', { name: 'ORIGIN を起動しています' }).classList.contains('is-leaving')).toBe(true);
     advance(SPLASH_FADE_MS);
     expect(screen.queryByRole('status', { name: 'ORIGIN を起動しています' })).toBeNull();
@@ -86,12 +86,10 @@ describe('SplashScreen', () => {
     expect(screen.queryByRole('status', { name: 'ORIGIN を起動しています' })).toBeNull();
   });
 
-  it('uses the short static display under reduced motion', () => {
+  it('also leaves immediately under reduced motion (lane C)', () => {
     stubReducedMotion(true);
     render(<SplashScreen ready />);
-    advance(SPLASH_REDUCED_MIN_DISPLAY_MS - 1);
-    expect(screen.getByRole('status', { name: 'ORIGIN を起動しています' })).toBeTruthy();
-    advance(1);
+    advance(0);
     expect(screen.getByRole('status', { name: 'ORIGIN を起動しています' }).classList.contains('is-leaving')).toBe(true);
     advance(SPLASH_FADE_MS);
     expect(screen.queryByRole('status', { name: 'ORIGIN を起動しています' })).toBeNull();

@@ -37,7 +37,7 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     // ページ見出しは「AIの最新情報」、第1層は週次ダイジェスト
     expect(page.textContent).toContain('AIの最新情報');
     expect(page.textContent).toContain('今週のまとめ');
-    expect(page.textContent).toContain('11月25日更新');
+    expect(page.textContent).toContain('2026年11月25日更新');
     // 第2層の見出し（出典ドメイン＋相対時刻つき）
     expect(await within(page).findByText('テスト見出し')).toBeTruthy();
     expect(page.textContent).toContain('example.com');
@@ -99,10 +99,14 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     render(<OrinAiNewsPage language="ja" />);
     const page = screen.getByTestId('origin-ai-news-page');
     expect(await within(page).findByText('テスト見出し')).toBeTruthy();
-    expect(page.textContent).toContain('主要トピックのまとめ');
+    expect(page.textContent).toContain('2026年11月25日時点の主要トピックのまとめ（更新停止中）');
     expect(page.textContent).not.toContain('今週のまとめ');
     expect(page.textContent).not.toContain('週に一度のまとめ');
-    expect(page.textContent).toContain('11月25日更新');
+    // 停止中は最新の見出しがまとめより前に来る（古いものを先頭にしない）
+    const text = page.textContent ?? '';
+    expect(text.indexOf('最新の見出し')).toBeLessThan(text.indexOf('主要トピックのまとめ'));
+    expect(text).toContain('最新情報としては扱いません');
+    expect(page.textContent).toContain('2026年11月25日更新');
     // 古いままであることを明示し、最新の見出しへ誘導する
     // （プレビュー残課題 2026-12-16：11月25日更新が古いまま
     // 「今日のまとめ」のように見えた）。

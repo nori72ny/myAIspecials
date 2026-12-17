@@ -29,21 +29,8 @@ import { buildAgentCapabilityGuide } from './orinFeatureCatalog';
 import { AGENT_GUIDE_COPY } from './agentGuideCopy';
 import { reportAgentActivity, type AgentActivityStepStatus } from '../agent/agentActivityStore';
 import { detectSensitiveInput } from '../lib/orchestration/SensitiveInputDetector';
+import { fetchAgentCapability, getCachedAgentCapability, type AgentCapability } from '../agent/agentCapabilityCache';
 
-// 状態確認の時間上限（デザイン是正バッチ6、切り分け案1）。
-// CodingJobWorkspaceV14 の STATUS_CHECK_TIMEOUT_MS と同値。
-const AGENT_STATUS_CHECK_TIMEOUT_MS = 10_000;
-
-type AgentCapability = {
-  ready: boolean;
-  approvalSigningConfigured: boolean;
-  replayProtectionConfigured: boolean;
-  browserApprovalEnabled: boolean;
-  attachmentsEnabled: boolean;
-  freeOnly: boolean;
-  costUsd: number;
-  paidFallbackEnabled: boolean;
-};
 
 const tools = [
   'document_generator',
@@ -345,8 +332,12 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
   // 多言語化は別途の全面対応に残す。
   const ja = language !== 'en';
   const [goal, setGoal] = useState('');
-  const [capability, setCapability] = useState<AgentCapability | null>(null);
-  const [checkingCapability, setCheckingCapability] = useState(true);
+  // 直近の確認結果（短期キャッシュ）があれば、それを初期値にして
+  // 「確認しています」の待ちなしで開く（レーンC）。キャッシュが
+  // 無いときだけ未確認＝実行ボタン無効から始める（fail closed）。
+  // どちらでもマウント時に裏で再確認し、変化は即座に反映する。
+  const [capability, setCapability] = useState<AgentCapability | null>(() => getCachedAgentCapability());
+  const [checkingCapability, setCheckingCapability] = useState(() => getCachedAgentCapability() === null);
   const [plan, setPlan] = useState<AgentPlan | null>(null);
   // The task board keeps the most recent plan's binding even after the
   // plan itself is approved or discarded, so delegated work stays
@@ -377,38 +368,33 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
   const abortRef = useRef<AbortController | null>(null);
 
   // 状態確認は時間上限つきで数え直せる形にする（デザイン是正バッチ6、
-  // 切り分け案1）。コード画面（CodingJobWorkspaceV14）の状態確認と
-  // 同値（10秒）・同型に揃える。最新の確認だけが状態を書き換える。
-  const capabilityCheckRef = useRef<AbortController | null>(null);
+  // 切り分け案1）。確認そのものは agentCapabilityCache が担い、
+  // 先回り確認（シェルのアイドル時）や他画面からの再訪と
+  // リクエスト・結果を共有する。キャッシュ済みの結果がある間は
+  // 「確認しています」を出さずに裏で再確認し、失敗したら結果を
+  // 破棄して使えない側へ倒す（fail closed）。最新の確認だけが
+  // 状態を書き換える。
+  const capabilityCheckRef = useRef(0);
   const checkCapability = useCallback(() => {
-    capabilityCheckRef.current?.abort();
-    const controller = new AbortController();
-    capabilityCheckRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort(), AGENT_STATUS_CHECK_TIMEOUT_MS);
-    setCheckingCapability(true);
-    void fetch('/api/agent/v3/status', { signal: controller.signal, cache: 'no-store' })
-      .then(async (response) => {
-        const data = await response.json() as Partial<AgentCapability>;
-        if (!response.ok) throw new Error('AGENT_STATUS_UNAVAILABLE');
-        if (capabilityCheckRef.current !== controller) return;
-        setCapability({
-          ready: data.ready === true,
-          approvalSigningConfigured: data.approvalSigningConfigured === true,
-          replayProtectionConfigured: data.replayProtectionConfigured === true,
-          browserApprovalEnabled: data.browserApprovalEnabled === true,
-          attachmentsEnabled: data.attachmentsEnabled === true,
-          freeOnly: data.freeOnly === true,
-          costUsd: typeof data.costUsd === 'number' ? data.costUsd : -1,
-          paidFallbackEnabled: data.paidFallbackEnabled === true,
-        });
+    const checkId = capabilityCheckRef.current + 1;
+    capabilityCheckRef.current = checkId;
+    if (getCachedAgentCapability() === null) setCheckingCapability(true);
+    void fetchAgentCapability()
+      .then((next) => {
+        if (capabilityCheckRef.current !== checkId) return;
+        setCapability(next);
       })
-      .catch(() => { if (capabilityCheckRef.current === controller) setCapability(null); })
-      .finally(() => { window.clearTimeout(timeoutId); if (capabilityCheckRef.current === controller) setCheckingCapability(false); });
+      .catch(() => {
+        if (capabilityCheckRef.current === checkId) setCapability(null);
+      })
+      .finally(() => {
+        if (capabilityCheckRef.current === checkId) setCheckingCapability(false);
+      });
   }, []);
 
   useEffect(() => {
     checkCapability();
-    return () => { capabilityCheckRef.current?.abort(); capabilityCheckRef.current = null; };
+    return () => { capabilityCheckRef.current += 1; };
   }, [checkCapability]);
 
   useEffect(() => {
@@ -949,7 +935,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
 
   return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label={ja ? AGENT_GUIDE_COPY.heading.ja : AGENT_GUIDE_COPY.heading.en}>
     <div className="mx-auto grid w-full max-w-[var(--content-wide)] items-start gap-4 lg:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.35fr)]">
-      <aside className="origin-workspace rounded-2xl p-4">
+      <aside className="origin-workspace min-w-0 rounded-2xl p-4">
         {/* 見出しの三重重なり解消（UI/UX評価 2026-11-25）：ワークスペース
             ヘッダーにも「エージェント」があり、眉見出しまで同じ語を
             重ねると見出しが3段に積み上がる。眉見出しは置かず、
@@ -1119,7 +1105,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
         )}
       </aside>
 
-      <main className="origin-workspace overflow-hidden rounded-2xl">
+      <main className="origin-workspace min-w-0 overflow-hidden rounded-2xl">
         {liveSession && <div className="border-b border-origin-border">
           <AgentLivePanel
             steps={liveSession.steps}
@@ -1132,7 +1118,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
         <div className="flex items-center justify-between gap-3 border-b border-origin-border px-4 py-3">
           <div><h2 className="font-bold">{ja ? '作業結果' : 'Result'}</h2></div>
         </div>
-        <div className="max-h-[60dvh] overflow-auto p-5">
+        <div className="max-h-[60dvh] min-w-0 overflow-auto p-5">
           {answerArtifact
             ? <div>
                 <h3 className="m-0 text-base font-bold">{answerArtifact.title}</h3>

@@ -13,11 +13,13 @@ const STARTUP_BRAND_MARK_SRC = '/brand/origin-ribbon-o.webp?v=ribbon-20261122';
 const STARTUP_BRAND_MARK_DARK_SRC = '/brand/origin-ribbon-o-dark.webp?v=ribbon-20261122';
 
 /**
- * The entrance sequence (mark, letters, gold line) completes within this:
- * the sequence itself ends at ~800ms (see splash-brand.css), and the
- * splash then leaves at exactly this mark whenever the app is ready, so
- * the handoff timing is the same on every launch instead of stretching
- * to whenever hydration happens to finish.
+ * Former minimum display for the entrance sequence. Kept exported for
+ * compatibility, but no longer used to hold the overlay: the boot
+ * splash in index.html already covers the pre-mount period, and once
+ * the app behind this overlay has painted (ready), keeping a
+ * full-screen 「読み込んでいます」 over already-displayed content
+ * only adds perceived wait (lane C, 2026-12-17). Ready now leaves
+ * immediately; the fail-safe below still bounds the not-ready case.
  */
 export const SPLASH_MIN_DISPLAY_MS = 900;
 /** Reduced motion shows the lockup statically, only briefly. */
@@ -38,14 +40,6 @@ function shouldShowSplash(oncePerSession: boolean): boolean {
   return true;
 }
 
-function prefersReducedMotion(): boolean {
-  try {
-    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  } catch {
-    return false;
-  }
-}
-
 type SplashPhase = 'showing' | 'leaving' | 'hidden';
 
 export default function SplashScreen({ ready = false, oncePerSession = true }: SplashScreenProps) {
@@ -60,11 +54,11 @@ export default function SplashScreen({ ready = false, oncePerSession = true }: S
   useEffect(() => {
     if (phase !== 'showing') return;
     const elapsed = Date.now() - startedAtRef.current;
-    const minDisplayMs = prefersReducedMotion() ? SPLASH_REDUCED_MIN_DISPLAY_MS : SPLASH_MIN_DISPLAY_MS;
-    // Ready: leave once the entrance sequence has had its minimum run.
+    // Ready: the content behind the overlay is already painted, so
+    // leave at once instead of hiding it for a fixed minimum.
     // Not ready: wait, but never past the fail-safe.
     const delay = ready
-      ? Math.max(0, minDisplayMs - elapsed)
+      ? 0
       : Math.max(0, SPLASH_FAILSAFE_MS - elapsed);
     const timer = window.setTimeout(beginLeaving, delay);
     return () => window.clearTimeout(timer);

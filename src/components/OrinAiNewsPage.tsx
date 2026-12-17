@@ -6,6 +6,7 @@ import { useGestureListOrder } from '../gesture/useGestureListOrder';
 import {
   getOrinAiNewsCache,
   orinAiNewsDigestIsFresh,
+  orinAiNewsDigestStaleText,
   orinAiNewsDigestUpdatedText,
   orinAiNewsFetchedAtText,
   orinAiNewsRelativeTime,
@@ -122,9 +123,120 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
   const digestFresh = orinAiNewsDigestIsFresh(ORIN_AI_NEWS_DIGEST.updatedAt, now);
   const hasLinkedHeadline = newsState.kind === 'ready'
     && newsState.payload.items.some((headline) => headline.url !== null);
-  const introText = ja
-    ? `AIの大切な動きを、${digestFresh ? '週に一度のまとめ' : 'まとめ'}と最新の見出しでお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
-    : `The important moves in AI, in ${digestFresh ? 'a weekly digest' : 'a digest'} and the latest headlines.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`;
+  // 更新停止中は古いまとめを先頭・最新扱いにしない（本番欠陥
+  // 2026-12-17）：最新の見出しを先に置き、まとめは日付つきで
+  // 後ろに置く。まとめ自体の差し替え・新規取得はここではしない。
+  const introText = digestFresh
+    ? (ja
+      ? `AIの大切な動きを、週に一度のまとめと最新の見出しでお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
+      : `The important moves in AI, in a weekly digest and the latest headlines.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`)
+    : (ja
+      ? `最新の見出しを先に表示します。まとめは${digestUpdatedText ?? '古い日付'}で更新が止まっているため、最新情報としては扱いません。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
+      : `The latest headlines come first. The digest ${digestUpdatedText ? `was ${digestUpdatedText.charAt(0).toLowerCase()}${digestUpdatedText.slice(1)}` : 'is out of date'} and updates have stopped, so it is not treated as the latest information.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`);
+
+  const digestSection = (
+    <section className="origin-orin-panel__section">
+      <h2 className="origin-orin-panel__section-title">
+        {digestFresh
+          ? (ja ? '今週のまとめ' : 'This week in AI')
+          : (ja
+            ? `${digestUpdatedText ? `${digestUpdatedText.replace(/更新$/, '')}時点の` : ''}主要トピックのまとめ（更新停止中）`
+            : `Key topics digest${digestUpdatedText ? ` (${digestUpdatedText})` : ''} — updates stopped`)}
+      </h2>
+      <ul className="origin-orin-panel__rows">
+        {digestItems.map((item) => (
+          <li key={item.sourceUrl}>
+            <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} className="origin-orin-panel__news-row">
+              <span className="origin-orin-panel__news-title">{ja ? item.title.ja : item.title.en}</span>
+              <span className="origin-orin-panel__news-summary origin-ai-news-page__summary">{ja ? item.summary.ja : item.summary.en}</span>
+              <span className="origin-orin-panel__news-source">
+                {item.sourceName}
+                <ExternalLink aria-hidden="true" size={12} />
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
+      {!digestFresh && (
+        <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
+          {orinAiNewsDigestStaleText(ORIN_AI_NEWS_DIGEST.updatedAt, now, ja)}
+        </p>
+      )}
+    </section>
+  );
+  const headlinesSection = (
+    <section className="origin-orin-panel__section">
+      <div className="origin-orin-panel__news-head">
+        <h2 className="origin-orin-panel__section-title">{ja ? '最新の見出し' : 'Latest headlines'}</h2>
+        {fetchedAtText && <span className="origin-orin-panel__row-meta">{fetchedAtText}</span>}
+      </div>
+      {newsState.kind === 'loading' ? (
+        <div data-testid="origin-ai-news-loading" role="status" aria-busy="true" aria-label={ja ? '最新の見出しを読み込んでいます' : 'Loading the latest headlines'} className="origin-orin-panel__news-loading">
+          <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
+          <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
+          <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
+          <p className="origin-orin-panel__row-sub">
+            {slowLoad
+              ? (ja ? '読み込みに時間がかかっています' : 'Taking longer than usual…')
+              : (ja ? '読み込んでいます' : 'Loading…')}
+          </p>
+        </div>
+      ) : newsState.kind === 'error' ? (
+        <>
+          <p data-testid="origin-ai-news-error" className="origin-orin-panel__row-sub">
+            {ja ? '最新の見出しを取得できませんでした' : 'Could not load the latest headlines.'}
+          </p>
+          <button
+            type="button"
+            data-testid="origin-ai-news-retry" data-gesture-allow="news-retry"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-3 text-sm font-semibold"
+          >
+            {ja ? 'もう一度試す' : 'Try again'}
+          </button>
+        </>
+      ) : (
+        <ul className="origin-orin-panel__rows">
+          {headlineItems.map((headline, index) => {
+            const relative = orinAiNewsRelativeTime(headline.publishedAt, now, ja);
+            // 欠落理由の透明化（再々監査 2026-12-12）：リンクや
+            // 日時が無い見出しは、無いことをそのまま小さく出す。
+            const missingNote = !headline.url
+              ? (ja ? 'リンク未取得' : 'link unavailable')
+              : !relative
+                ? (ja ? '日時未取得' : 'date unavailable')
+                : null;
+            const row = (
+              <>
+                <span className="origin-orin-panel__news-title">{headline.title}</span>
+                <span className="origin-orin-panel__news-meta">
+                  {headline.source}
+                  {relative && <>{' ・ '}{relative}</>}
+                  {missingNote && <>{' ・ '}{missingNote}</>}
+                </span>
+              </>
+            );
+            return (
+              <li key={`${headline.title}-${index}`}>
+                {headline.url ? (
+                  <a href={headline.url} target="_blank" rel="noopener noreferrer" data-gesture-target={`news-headline:${headline.url}`} className="origin-orin-panel__news-row">
+                    {row}
+                  </a>
+                ) : (
+                  // Q7-03: 記事 URL へ解決できなかった見出しは
+                  // リンクにしない（中継ページを記事と偽らない）。
+                  <div className="origin-orin-panel__news-row">
+                    {row}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
 
   return (
     <div data-testid="origin-ai-news-page" className="origin-ai-news-page mx-auto w-full max-w-[var(--content-reading)] px-4 py-6 sm:px-6">
@@ -133,106 +245,9 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
         {introText}
       </p>
 
-      <section className="origin-orin-panel__section">
-        <h2 className="origin-orin-panel__section-title">
-          {digestFresh
-            ? (ja ? '今週のまとめ' : 'This week in AI')
-            : (ja ? '主要トピックのまとめ' : 'Key topics digest')}
-        </h2>
-        <ul className="origin-orin-panel__rows">
-          {digestItems.map((item) => (
-            <li key={item.sourceUrl}>
-              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} className="origin-orin-panel__news-row">
-                <span className="origin-orin-panel__news-title">{ja ? item.title.ja : item.title.en}</span>
-                <span className="origin-orin-panel__news-summary origin-ai-news-page__summary">{ja ? item.summary.ja : item.summary.en}</span>
-                <span className="origin-orin-panel__news-source">
-                  {item.sourceName}
-                  <ExternalLink aria-hidden="true" size={12} />
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-        {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
-        {!digestFresh && (
-          <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
-            {ja
-              ? 'このまとめは更新が止まっています。新しい情報は下の「最新の見出し」をご覧ください。'
-              : 'This digest has not been updated recently. See the latest headlines below for newer information.'}
-          </p>
-        )}
-      </section>
-
-      <section className="origin-orin-panel__section">
-        <div className="origin-orin-panel__news-head">
-          <h2 className="origin-orin-panel__section-title">{ja ? '最新の見出し' : 'Latest headlines'}</h2>
-          {fetchedAtText && <span className="origin-orin-panel__row-meta">{fetchedAtText}</span>}
-        </div>
-        {newsState.kind === 'loading' ? (
-          <div data-testid="origin-ai-news-loading" role="status" aria-busy="true" aria-label={ja ? '最新の見出しを読み込んでいます' : 'Loading the latest headlines'} className="origin-orin-panel__news-loading">
-            <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
-            <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
-            <span aria-hidden="true" className="origin-orin-panel__skeleton-bar" />
-            <p className="origin-orin-panel__row-sub">
-              {slowLoad
-                ? (ja ? '読み込みに時間がかかっています' : 'Taking longer than usual…')
-                : (ja ? '読み込んでいます' : 'Loading…')}
-            </p>
-          </div>
-        ) : newsState.kind === 'error' ? (
-          <>
-            <p data-testid="origin-ai-news-error" className="origin-orin-panel__row-sub">
-              {ja ? '最新の見出しを取得できませんでした' : 'Could not load the latest headlines.'}
-            </p>
-            <button
-              type="button"
-              data-testid="origin-ai-news-retry" data-gesture-allow="news-retry"
-              onClick={() => setReloadKey((key) => key + 1)}
-              className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-3 text-sm font-semibold"
-            >
-              {ja ? 'もう一度試す' : 'Try again'}
-            </button>
-          </>
-        ) : (
-          <ul className="origin-orin-panel__rows">
-            {headlineItems.map((headline, index) => {
-              const relative = orinAiNewsRelativeTime(headline.publishedAt, now, ja);
-              // 欠落理由の透明化（再々監査 2026-12-12）：リンクや
-              // 日時が無い見出しは、無いことをそのまま小さく出す。
-              const missingNote = !headline.url
-                ? (ja ? 'リンク未取得' : 'link unavailable')
-                : !relative
-                  ? (ja ? '日時未取得' : 'date unavailable')
-                  : null;
-              const row = (
-                <>
-                  <span className="origin-orin-panel__news-title">{headline.title}</span>
-                  <span className="origin-orin-panel__news-meta">
-                    {headline.source}
-                    {relative && <>{' ・ '}{relative}</>}
-                    {missingNote && <>{' ・ '}{missingNote}</>}
-                  </span>
-                </>
-              );
-              return (
-                <li key={`${headline.title}-${index}`}>
-                  {headline.url ? (
-                    <a href={headline.url} target="_blank" rel="noopener noreferrer" data-gesture-target={`news-headline:${headline.url}`} className="origin-orin-panel__news-row">
-                      {row}
-                    </a>
-                  ) : (
-                    // Q7-03: 記事 URL へ解決できなかった見出しは
-                    // リンクにしない（中継ページを記事と偽らない）。
-                    <div className="origin-orin-panel__news-row">
-                      {row}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+      {digestFresh
+        ? <>{digestSection}{headlinesSection}</>
+        : <>{headlinesSection}{digestSection}</>}
     </div>
   );
 }

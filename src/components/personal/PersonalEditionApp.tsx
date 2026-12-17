@@ -11,10 +11,25 @@ import type { ArtifactBlock, ConversationMessage, ConversationSession, OriginIma
 import type { Settings } from '../../types';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
+import { prefetchAgentCapability } from '../../agent/agentCapabilityCache';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
 const AgentWorkspace = lazy(() => import('../AgentWorkspaceView'));
+
+// 画面遷移の「読み込んでいます…」待ち対策（レーンC）：遅延読み込みの
+// 画面チャンクとエージェントの利用可否確認を、チャット表示中の
+// アイドル時に先回りしておく。遷移時には読み込み済み・確認済みの
+// 状態から開ける。先回りは表示の最適化にすぎず、確認できていない
+// 間はエージェント画面側が実行ボタンを無効に保つ（fail closed）。
+let workspacesPreloaded = false;
+function preloadWorkspaces() {
+  if (workspacesPreloaded) return;
+  workspacesPreloaded = true;
+  void import('../AgentWorkspaceView').catch(() => undefined);
+  void import('./CodingWorkspaceV31').catch(() => undefined);
+  prefetchAgentCapability();
+}
 
 type MobileChatSurface = 'conversation' | 'artifact';
 
@@ -102,6 +117,18 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   const isEn = settings?.language === 'en';
 
   useEffect(() => {
+    // 初期表示を邪魔しないよう、アイドル時（無ければ少し遅らせて）
+    // 他画面を先回り読み込みする。
+    const idleWindow = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      const handle = idleWindow.requestIdleCallback(preloadWorkspaces, { timeout: 3000 });
+      return () => idleWindow.cancelIdleCallback?.(handle);
+    }
+    const timer = window.setTimeout(preloadWorkspaces, 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
     const sync = () => {
       setWorkspace(workspaceLocation());
       setCreativePanelRequest(null);
@@ -112,6 +139,9 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   }, []);
 
   const switchWorkspace = (next: OriginWorkspaceModeV31) => {
+    // エージェント画面へ移るときは、チャンク読み込みと並行して
+    // 利用可否確認も先に始める（画面マウント後に直列で待たない）。
+    if (next === 'agent') prefetchAgentCapability();
     const url = new URL(window.location.href);
     if (next === 'chat') url.searchParams.delete('workspace');
     else url.searchParams.set('workspace', next);
@@ -329,6 +359,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           resetSignal={resetSignal + newConversationSignal}
           imagePanelSignal={imagePanelSignal}
           documentsSignal={documentsSignal}
+          chatVisible={workspace === 'chat'}
           featureCatalogSignal={featureCatalogSignal}
           onImagePanelAvailabilityChange={setImagePanelAvailability}
           onOrinWorkStateChange={setOrinWorkState}

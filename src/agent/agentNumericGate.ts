@@ -30,6 +30,8 @@
  * the same extractor and verifier.
  */
 
+import { isCitationMarkerOnly } from './agentCitationMarkers.js';
+
 export type NumericClaimKind = 'fact' | 'date' | 'rank' | 'structural';
 
 export interface NumericClaim {
@@ -498,8 +500,11 @@ export function applyNumericGateToComposedBody(
     });
     const keptContent = keptSentences.join('').trim();
     // A remainder that is only a citation marker carries no claim;
-    // drop the line with the sentence it cited.
-    if (keptContent.replace(/\[\d+\]/g, '').replace(/[。、\s]/g, '') === '') return;
+    // drop the line with the sentence it cited. Both marker shapes
+    // count ([1] and the full-width bracket form the model also
+    // emits — production defect 2026-12-17: the latter survived as
+    // a lone marker at the end of the saved body).
+    if (isCitationMarkerOnly(keptContent)) return;
     keptLines.push(marker + keptContent);
   });
 

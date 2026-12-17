@@ -34,7 +34,8 @@ describe('ImageGenerationPanel', () => {
     expect(screen.queryByTestId('origin-image-free-proof-note')).toBeNull();
     expect(screen.queryByTestId('origin-image-provider-unavailable')).toBeNull();
     const submit = screen.getByTestId('origin-image-generate-submit');
-    expect((submit as HTMLButtonElement).disabled).toBe(false);
+    // Empty brief: generation cannot start (2026-12-17 defect fix).
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.change(screen.getByTestId('origin-image-prompt'), {
       target: { value: '  夕焼けの海辺  ' },
@@ -59,7 +60,7 @@ describe('ImageGenerationPanel', () => {
     expect(screen.getByText('Advanced settings')).toBeTruthy();
     expect(screen.getByTestId('origin-image-advanced-settings').hasAttribute('open')).toBe(false);
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
-    expect((screen.getByTestId('origin-image-generate-submit') as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId('origin-image-generate-submit') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('gives Advanced settings a disclosure chevron and locks the prompt resize (batch 2)', () => {
@@ -98,13 +99,27 @@ describe('ImageGenerationPanel', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('does not submit an empty prompt and exposes an accessible validation error', () => {
+  it('keeps generate disabled for an empty or whitespace-only prompt and enables it once text is entered', () => {
     const onGenerate = vi.fn();
     render(<ImageGenerationPanel language="ja" onClose={() => undefined} onGenerate={onGenerate} />);
-    fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
+    const submit = screen.getByTestId('origin-image-generate-submit') as HTMLButtonElement;
+    const prompt = screen.getByTestId('origin-image-prompt');
 
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
     expect(onGenerate).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toContain('作りたい画像の内容を書いてください');
+
+    for (const blank of ['   ', '\t\n ', '　']) {
+      fireEvent.change(prompt, { target: { value: blank } });
+      expect(submit.disabled).toBe(true);
+    }
+
+    fireEvent.change(prompt, { target: { value: ' 青い鳥 ' } });
+    expect(submit.disabled).toBe(false);
+
+    fireEvent.change(prompt, { target: { value: '' } });
+    expect(submit.disabled).toBe(true);
+    expect(onGenerate).not.toHaveBeenCalled();
   });
 
   it('closes on Escape', () => {
@@ -122,6 +137,9 @@ describe('ImageGenerationPanel', () => {
 
     const view = render(<ImageGenerationPanel language="ja" onClose={() => undefined} onGenerate={() => undefined} />);
     const prompt = screen.getByTestId('origin-image-prompt');
+    // A non-empty brief keeps the submit button enabled and therefore
+    // inside the focus cycle this test walks.
+    fireEvent.change(prompt, { target: { value: '青い鳥' } });
     const close = screen.getByRole('button', { name: '閉じる' });
     const submit = screen.getByTestId('origin-image-generate-submit');
 

@@ -20,6 +20,17 @@ describe('FormattedMarkdown', () => {
     expect(container.querySelector('pre')).toBeNull();
   });
 
+  it('wraps long source URLs anywhere and drops a lone citation marker line (2026-12-17)', () => {
+    const longUrl = `https://example.com/${'a'.repeat(200)}`;
+    const { container } = render(<FormattedMarkdown text={`結論です。【1】\n- 出典: ${longUrl}\n【1】`} />);
+    const root = container.firstElementChild;
+    expect(root?.className).toContain('origin-agent-result-text');
+    expect(container.textContent).toContain(longUrl);
+    expect(container.textContent).toContain('結論です。【1】');
+    // The trailing lone marker line is gone (only the attached one remains).
+    expect(container.textContent?.match(/【1】/g)).toHaveLength(1);
+  });
+
   it('keeps model output inert (no HTML injection)', () => {
     const { container } = render(<FormattedMarkdown text={'<script>alert(1)</script>'} />);
     expect(container.querySelector('script')).toBeNull();
