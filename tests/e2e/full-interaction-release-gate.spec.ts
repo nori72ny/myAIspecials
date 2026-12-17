@@ -53,8 +53,17 @@ async function installStableWorkspaceRoutes(page: import('@playwright/test').Pag
 
 async function assertSurfaceContract(page: import('@playwright/test').Page, viewportWidth: number) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  // Geometry must be measured on the settled layout, not mid
+  // font-swap: the brand webfont arriving after first paint reflows
+  // chip/button widths, and a single-shot audit in that window
+  // misreports transient geometry as a contract defect (CI-only
+  // mobile-375 failure on PR #1827, where the font arrives later
+  // than on a warm local cache). Wait for fonts, then poll the
+  // audit until the contract holds; the contract itself is
+  // unchanged and a settled violation still fails with its detail.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
-  const audit = await page.locator('button, a[href]').evaluateAll((elements) => elements
+  const collectAudit = () => page.locator('button, a[href]').evaluateAll((elements) => elements
     .filter((element) => {
       const node = element as HTMLElement;
       // Controls inside a closed drawer/sheet are not auditable: the
@@ -116,24 +125,35 @@ async function assertSurfaceContract(page: import('@playwright/test').Page, view
       };
     }));
 
-  expect(audit.length).toBeGreaterThan(0);
-  for (const item of audit) {
-    expect(item.name, `interactive control must have an accessible name: ${JSON.stringify(item)}`).not.toBe('');
-    expect(item.left, `${item.name} left edge`).toBeGreaterThanOrEqual(item.boundsLeft);
-    expect(item.right, `${item.name} right edge`).toBeLessThanOrEqual(item.boundsRight);
-    if (viewportWidth <= 768 && item.tag === 'BUTTON') {
-      // A control that is exactly 44px by design can measure 43.999996px
-      // under a transformed ancestor (float32 ULP dust in
-      // getBoundingClientRect). The 0.01px tolerance absorbs only that
-      // measurement dust and does not change the 44px design contract
-      // itself (same treatment as the #1405 close-button audit).
-      expect(item.height, `${item.name} mobile tap height`).toBeGreaterThanOrEqual(44 - 0.01);
+  const violationsOf = (audit: Awaited<ReturnType<typeof collectAudit>>) => {
+    const violations: string[] = [];
+    if (audit.length === 0) violations.push('audit found no interactive controls');
+    for (const item of audit) {
+      if (item.name === '') violations.push(`interactive control must have an accessible name: ${JSON.stringify(item)}`);
+      if (item.left < item.boundsLeft) violations.push(`${item.name} left edge ${item.left} < ${item.boundsLeft}: ${JSON.stringify(item)}`);
+      if (item.right > item.boundsRight) violations.push(`${item.name} right edge ${item.right} > ${item.boundsRight}: ${JSON.stringify(item)}`);
+      if (viewportWidth <= 768 && item.tag === 'BUTTON') {
+        // A control that is exactly 44px by design can measure 43.999996px
+        // under a transformed ancestor (float32 ULP dust in
+        // getBoundingClientRect). The 0.01px tolerance absorbs only that
+        // measurement dust and does not change the 44px design contract
+        // itself (same treatment as the #1405 close-button audit).
+        if (item.height < 44 - 0.01) violations.push(`${item.name} mobile tap height ${item.height} < 44: ${JSON.stringify(item)}`);
+      }
+      if (item.tag === 'A') {
+        if (item.href === '') violations.push(`${item.name} link destination is empty: ${JSON.stringify(item)}`);
+        if (/^https?:/i.test(item.href) && !item.href.startsWith('https://')) violations.push(`${item.name} external link must be HTTPS: ${JSON.stringify(item)}`);
+      }
     }
-    if (item.tag === 'A') {
-      expect(item.href, `${item.name} link destination`).not.toBe('');
-      if (/^https?:/i.test(item.href)) expect(item.href.startsWith('https://'), `${item.name} external link must be HTTPS`).toBe(true);
-    }
-  }
+    return violations;
+  };
+
+  let lastViolations: string[] = [];
+  await expect.poll(async () => {
+    lastViolations = violationsOf(await collectAudit());
+    return lastViolations;
+  }, { timeout: 10_000 }).toEqual([]);
+  expect(lastViolations).toEqual([]);
 }
 
 test.describe('ORIGIN full interaction and visual-consistency release gate', () => {
