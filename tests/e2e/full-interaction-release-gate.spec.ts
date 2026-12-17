@@ -52,7 +52,12 @@ async function installStableWorkspaceRoutes(page: import('@playwright/test').Pag
 }
 
 async function assertSurfaceContract(page: import('@playwright/test').Page, viewportWidth: number) {
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  try {
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  } catch (error) {
+    console.log(`::notice title=scroll-diagnostic-${viewportWidth}::${JSON.stringify(await page.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth, document.body.scrollWidth]))}`);
+    throw error;
+  }
   // Geometry must be measured on the settled layout, not mid
   // font-swap: the brand webfont arriving after first paint reflows
   // chip/button widths, and a single-shot audit in that window
@@ -183,7 +188,6 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
 
       await page.goto('/');
       for (const surface of surfaces) {
-        if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::surface ${surface.menuLabel ?? 'home'} start`);
         if (surface.menuLabel) {
           await page.getByTestId('origin-add-menu-toggle').click();
           await page.getByRole('menuitem', { name: surface.menuLabel, exact: true }).click();
@@ -225,12 +229,17 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
       // 旧検証（見出し「詳しく調べる」の画面と「会話に戻る」）は、モード
       // バナーの出現・画面不変・「モードをやめる」による消去の検証に置き換える。
       await page.getByTestId('origin-add-menu-toggle').click();
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research add menu opened`);
       await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research menuitem clicked`);
       await expect(page.getByTestId('research-mode')).toBeVisible();
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research banner visible widths=${JSON.stringify(await page.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth]))}`);
       await expect(page.getByRole('heading', { name: '今日は何をしますか？' })).toBeVisible();
       await expect(page).not.toHaveURL(/workspace=/);
       await assertSurfaceContract(page, viewport.width);
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research audit ok`);
       await page.getByRole('button', { name: 'モードをやめる', exact: true }).click();
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research exit clicked`);
       await expect(page.getByTestId('research-mode')).toBeHidden();
     });
   }
