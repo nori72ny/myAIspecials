@@ -469,7 +469,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(tapRule).toContain('border: none;');
     expect(tapRule).toContain('background: transparent;');
     expect(tapRule).toContain('box-shadow: none;');
-    expect(tapRule).toContain('padding: 6px;');
+    expect(tapRule).toContain('padding: 6px 6px 4px;'); // 下4px: 最初のメッセージとの2px重なり解消（2026-12-17 E2E幾何）
     // タップの的は全状態で44px以上（2026-11-20 15:36）：最小寸法
     // を44pxに置き、64pxの縮小状態でも的は 76px（64＋ padding
     // 6px×2）になる。
