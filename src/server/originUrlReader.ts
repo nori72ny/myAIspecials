@@ -334,8 +334,21 @@ function defaultTransport(
         signal,
         // Pin the connection to the validated address. The hostname is
         // still used for the Host header and TLS SNI/certificate checks.
-        lookup: (_hostname, _options, callback) => {
-          callback(null, pinned.address, pinned.family);
+        // Node's happy-eyeballs path (autoSelectFamily, default on in
+        // serverless Node) calls lookup with { all: true } and expects an
+        // address array; answering with the single-address form makes the
+        // connection fail before it starts (observed on Vercel preview:
+        // every public URL returned network-error). Answer in the shape
+        // the caller asked for.
+        lookup: (_hostname, options, callback) => {
+          if ((options as { all?: boolean } | undefined)?.all) {
+            (callback as (err: null, addresses: OriginUrlResolvedAddress[]) => void)(
+              null,
+              [{ address: pinned.address, family: pinned.family }],
+            );
+          } else {
+            callback(null, pinned.address, pinned.family);
+          }
         },
         servername: isHttps && isIP(url.hostname) === 0 ? url.hostname : undefined,
         headers: {
