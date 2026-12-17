@@ -232,7 +232,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.className).toContain('min-w-0');
     expect(input.className).toContain('px-2');
     expect(composer.className).toContain('gap-1');
-    expect(add.textContent).toBe('＋');
+    // 2026-12-17 (7.4/10): bare '＋' read as unclear; visible
+    // '＋ 追加' label is the fix, not a regression.
+    expect(add.textContent).toBe('＋追加');
     // D-PR-3: the send glyph is a Lucide ArrowUp, not the '↑' text glyph.
     expect(send.textContent).toBe('');
     expect(send.querySelector('svg.lucide-arrow-up')).toBeTruthy();
@@ -306,6 +308,38 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     const chipRow = screen.getByTestId('origin-starter-chips');
     const chips = within(chipRow).getAllByRole('button');
     expect(chips.map((chip) => chip.textContent)).toEqual(['Check the news', 'Draft a proposal', 'Draw an image', 'Draft an email']);
+  });
+
+  it('shows an explicit empty notice card below the starter chips (Claude re-inspection 8.4/10)', () => {
+    render(<App language="ja" />);
+
+    // No running work and no queued requests on a fresh home: the
+    // card must say so explicitly instead of inventing content,
+    // and it sits between the chips and the composer in DOM order
+    // (the reading order at every width).
+    const notice = screen.getByTestId('origin-home-notice');
+    expect(notice.getAttribute('aria-labelledby')).toBe('origin-home-notice-heading');
+    expect(within(notice).getByRole('heading', { name: 'お知らせ' })).toBeTruthy();
+    expect(within(notice).getByText('新しいお知らせはありません')).toBeTruthy();
+    expect(within(notice).getByText('実行中の作業や、送信待ち・確認が必要なことがあるときは、ここにお知らせします。')).toBeTruthy();
+    const chips = screen.getByTestId('origin-starter-chips');
+    const input = screen.getByTestId('origin-home-request');
+    expect(chips.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('separates a stale agent summary from empty and running notices (external axis1 2026-12-17)', () => {
+    reportAgentActivity({ active: true, outcome: 'running', stepTitle: 'ウェブ調査', currentStep: 1, totalSteps: 3, updatedAt: Date.now() - 10 * 60_000 });
+    try {
+      render(<App language="ja" />);
+      const notice = screen.getByTestId('origin-home-notice');
+      expect(within(notice).getByText('古い情報')).toBeTruthy();
+      expect(within(notice).getByText('エージェントの作業状況の更新が止まっています。実行中かどうかは確認できていません。')).toBeTruthy();
+      expect(within(notice).queryByText('新しいお知らせはありません')).toBeNull();
+      expect(within(notice).queryByText('実行中')).toBeNull();
+    } finally {
+      reportAgentActivity(null);
+    }
   });
 
   it('fills the mail chip draft into the composer for editing instead of sending it (preview residual 2026-12-16)', async () => {

@@ -452,11 +452,11 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
     () => (partialSources ? null : reshapeReconstructionLanding(content, language === 'en' ? 'en' : 'ja')),
     [content, language, partialSources],
   );
-  const renderMarkdown = (text: string) => (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{
-        pre: ({ children }) => <AnswerCodeBlock language={language}>{children}</AnswerCodeBlock>,
+  // Component identities must stay stable across re-renders:
+  // an inline `pre` wrapper remounts AnswerCodeBlock on every
+  // parent render, resetting its wrap toggle (E2E 2026-12-17).
+  const markdownComponents = useMemo(() => ({
+        pre: ({ children }: { children?: ReactNode }) => <AnswerCodeBlock language={language}>{children}</AnswerCodeBlock>,
         a: ({ children, href }) => (
           <a href={href} target="_blank" rel="noreferrer noopener">{answerLinkLabel(children, href)}</a>
         ),
@@ -471,8 +471,12 @@ export default function OriginAnswerMarkdown({ content, language, onRefine, resu
         },
         table: ({ children }) => <MarkdownTableV12 language={language}>{children}</MarkdownTableV12>,
         td: ({ children }) => <td>{splitCellBreaks(children)}</td>,
-        th: ({ children }) => <th>{splitCellBreaks(children)}</th>,
-      }}
+        th: ({ children }: { children?: ReactNode }) => <th>{splitCellBreaks(children)}</th>,
+  }), [language]);
+  const renderMarkdown = (text: string) => (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={markdownComponents}
     >
       {normalizeAnswerBreaks(normalizeAnswerMath(normalizeAnswerEmphasis(repairAnswerTables(text))))}
     </ReactMarkdown>

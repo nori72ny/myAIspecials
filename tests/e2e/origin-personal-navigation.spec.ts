@@ -169,7 +169,7 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
       const send = page.getByTestId('start-request-button');
 
       await expect(input).toHaveAttribute('placeholder', 'やりたいことを、そのまま入力してください');
-      await expect(add).toHaveText('＋');
+      await expect(add).toHaveText('＋追加'); // 2026-12-17 home案B visible label
       await expect(send).toHaveText('');
       await expect(send.locator('svg')).toHaveCount(1);
       const composerBox = await composer.boundingBox();
@@ -690,6 +690,10 @@ for (const width of [390, 834, 1440]) {
     await page.goto('/');
     await page.getByTestId('origin-home-request').fill('コードを表示してください');
     await page.getByTestId('start-request-button').click();
+    // The copy button renders with the first streamed chunk; copying
+    // before the full code arrived truncated the clipboard (CI
+    // 2026-12-17). Wait for the complete code text first.
+    await expect(page.locator('.origin-answer-code pre')).toContainText(code);
     await page.getByRole('button', { name: 'コードをコピー', exact: true }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(code + '\n');
     const wrap = page.getByRole('button', { name: '折り返し', exact: true });

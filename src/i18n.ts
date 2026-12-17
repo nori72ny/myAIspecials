@@ -116,6 +116,15 @@ type Translation = {
   keyboardGuidance: string;
   homeHeading: string;
   homeDescription: string;
+  homeNoticeHeading: string;
+  homeNoticeEmpty: string;
+  homeNoticeEmptyDetail: string;
+  homeNoticeRunning: string;
+  homeNoticeQueued: string;
+  homeNoticeQueuedText: (count: number) => string;
+  homeNoticeStale: string;
+  homeNoticeStaleText: string;
+  homeNoticeMore: (count: number) => string;
   startWith: string;
   freeOnlyNotice: string;
   starterCards: readonly StarterCard[];
@@ -366,7 +375,16 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     error: 'エラーが発生しました。再度お試しください。',
     keyboardGuidance: 'Enterで送信、Shift+Enterで改行できます。',
     homeHeading: '今日は何をしますか？',
-    homeDescription: 'ふだんの言葉で頼むだけ。あとは ORIGIN が進め方を選びます。',
+    homeDescription: 'ふだんの言葉で頼むだけ。あとはORIGINのOrinが進め方を選びます。',
+    homeNoticeHeading: 'お知らせ',
+    homeNoticeEmpty: '新しいお知らせはありません',
+    homeNoticeEmptyDetail: '実行中の作業や、送信待ち・確認が必要なことがあるときは、ここにお知らせします。',
+    homeNoticeRunning: '実行中',
+    homeNoticeQueued: '送信待ち',
+    homeNoticeQueuedText: (count) => `${count}件の依頼が送信待ちです`,
+    homeNoticeStale: '古い情報',
+    homeNoticeStaleText: 'エージェントの作業状況の更新が止まっています。実行中かどうかは確認できていません。',
+    homeNoticeMore: (count) => `ほか${count}件`,
     startWith: '始め方を選ぶ',
     freeOnlyNotice: '無料で使えるAIのみを利用します。詳しくは設定をご確認ください。',
     starterCards: [
@@ -625,7 +643,16 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     error: 'Something went wrong. Please try again.',
     keyboardGuidance: 'Press Enter to send, Shift+Enter for a new line.',
     homeHeading: 'What are we working on today?',
-    homeDescription: 'Just ask in your own words. ORIGIN will choose how to proceed.',
+    homeDescription: 'Just ask in your own words. Orin, your ORIGIN companion, will choose how to proceed.',
+    homeNoticeHeading: 'Notices',
+    homeNoticeEmpty: 'No new notices',
+    homeNoticeEmptyDetail: 'Work in progress, queued requests, and anything that needs your confirmation will appear here.',
+    homeNoticeRunning: 'In progress',
+    homeNoticeQueued: 'Queued',
+    homeNoticeQueuedText: (count) => count === 1 ? '1 request is waiting to be sent' : `${count} requests are waiting to be sent`,
+    homeNoticeStale: 'Out of date',
+    homeNoticeStaleText: 'Agent work status has stopped updating, so whether it is still running is unconfirmed.',
+    homeNoticeMore: (count) => `and ${count} more`,
     startWith: 'Start with an executive workflow',
     freeOnlyNotice: 'Uses only AI options available at no cost. See Settings for details.',
     starterCards: [

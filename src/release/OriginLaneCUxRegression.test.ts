@@ -85,7 +85,10 @@ describe('ORIGIN lane C UX regression boundary', () => {
   });
 
   it('shares the tall-phone home void above the heading (preview residual 2026-12-16)', () => {
-    expect(topUi).toContain('margin-top: clamp(16px, 10dvh, 96px) !important;');
+    // 2026-12-17 home案B: raised to 13dvh/cap 112px (measured gap
+    // 134px at 390x844, E2E contract <=140px); keep in sync with
+    // OriginTopExperienceRegression.
+    expect(topUi).toContain('margin-top: clamp(16px, 13dvh, 112px) !important;');
   });
 
   it('retreats the gesture chrome behind panel, drawer and modal (Orin re-inspection P0)', () => {

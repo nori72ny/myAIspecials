@@ -18,7 +18,10 @@ export default defineConfig({
   reporter: [
     ['html', { outputFolder: 'playwright-report' }],
     ['junit', { outputFile: 'results/playwright-results.xml' }],
-    ['list']
+    ['list'],
+    // Surface failing test names as check annotations in CI so a red
+    // E2E step is diagnosable without downloading artifacts.
+    ...(process.env.CI ? [['github'] as const] : []),
   ],
   use: {
     baseURL: E2E_BASE_URL,

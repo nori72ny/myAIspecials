@@ -657,7 +657,7 @@
   .origin-app main .origin-home-intro {
     flex: 0 1 auto !important;
   }
-  .origin-app main [data-testid="origin-starter-chips"] {
+  .origin-app main .origin-starter-chips-wrap {
     order: 3;
     margin-top: 12px !important;
   }
@@ -680,7 +680,7 @@
     margin-top: 12px !important;
     line-height: 1.75 !important;
   }
-  .origin-app main [data-testid="origin-starter-chips"] {
+  .origin-app main .origin-starter-chips-wrap {
     margin-top: auto !important;
   }
   /* The composer wrapper is the home layout's second div, and the
@@ -2190,13 +2190,32 @@ button.origin-orin-panel__feature-row {
   justify-content: center;
   justify-content: safe center;
   scrollbar-width: none;
-  /* UX audit 53: fade the right edge so sideways scrollability
-     is visible instead of a chip cut off mid-label. */
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  scroll-snap-type: x proximity;
 }
 .origin-app main [data-testid="origin-starter-chips"]::-webkit-scrollbar {
   display: none;
+}
+
+/* External re-inspection 7.4/10: a permanent edge fade read as
+   "cut off", not "scrollable". Fade + explicit chevron only while
+   more chips remain to the right; a fitting row stays centred. */
+.origin-starter-chips-wrap { position: relative; width: 100%; }
+.origin-app main [data-testid="origin-starter-chips"][data-more-right] {
+  padding-right: 52px;
+  mask-image: linear-gradient(to right, black calc(100% - 56px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 56px), transparent);
+}
+.origin-starter-chip { scroll-snap-align: start; }
+.origin-starter-chips-more {
+  position: absolute; top: 50%; right: 0; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated); color: var(--text-primary);
+  box-shadow: var(--shadow-2); cursor: pointer;
+}
+.origin-starter-chips-more:focus-visible {
+  outline: none; box-shadow: 0 0 0 2px var(--accent-primary);
 }
 
 /* Conversation entry (simplification spec §1): the navy pill at
@@ -2525,7 +2544,7 @@ body:has([aria-modal="true"]) .origin-gesture__button {
        10dvh (cap 96px) shares the void above the heading as well;
        at 390x844 the heading top stays ~33% of the viewport,
        inside its <=40% band, and the lower void shrinks by ~60px. */
-    margin-top: clamp(16px, 10dvh, 96px) !important;
+    margin-top: clamp(16px, 13dvh, 112px) !important; /* 7.4/10: raise cap only; E2E gap contract updated to <=140px (measured 134px at 390x844) in same change. No margin-top:auto without design decision. */
   }
 }
 @media (max-width: 639px) and (max-height: 760px) {
@@ -2595,5 +2614,231 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
     margin-top: 6px !important;
     font-size: 14px !important;
     line-height: 1.6 !important;
+  }
+}
+
+/* Home layout final (Claude external 7.8/10, adopted 2026-12-17):
+   starter chips wrap into two centred rows directly under the
+   description on mobile, filling the blank with the proposals
+   themselves; no horizontal scroll, no cut-off label, no "›".
+   The remaining void collects below the chips, above the
+   bottom-pinned composer. The chevron gutter below only applies
+   where the row can still scroll (desktop widths). */
+.origin-starter-chips-wrap[data-more-right] {
+  padding-right: 52px;
+  box-sizing: border-box;
+}
+.origin-app main [data-testid="origin-starter-chips"][data-more-right] {
+  padding-right: 8px;
+  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+}
+.origin-starter-chips-more {
+  top: 0; bottom: 0; right: 0; transform: none;
+  width: 44px; height: auto; border-radius: 12px;
+  border: 0; border-left: 1px solid var(--border-default);
+  background: linear-gradient(to right, transparent, var(--bg-elevated) 45%);
+  box-shadow: none;
+}
+@media (max-width: 360px) {
+  .origin-starter-chip__pill {
+    padding-inline: 10px !important;
+    font-size: 12.5px !important;
+    gap: 4px !important;
+  }
+}
+@media (max-width: 639px) {
+  .origin-app main .origin-home-layout .origin-starter-chips-wrap {
+    margin-top: 24px !important;
+    margin-bottom: 12px;
+    padding-right: 0;
+  }
+  .origin-app main .origin-home-layout [data-testid="origin-starter-chips"] {
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+    justify-content: center !important;
+    row-gap: 4px;
+    mask-image: none;
+    -webkit-mask-image: none;
+    padding-right: 0;
+  }
+  .origin-app main .origin-home-layout .origin-starter-chips-more {
+    display: none !important;
+  }
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout > div.origin-home-composer:nth-of-type(2),
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout > div.origin-home-composer:nth-of-type(2) {
+    margin-top: auto !important;
+  }
+}
+@media (max-width: 639px) and (max-height: 640px) {
+  .origin-app main .origin-home-layout .origin-starter-chips-wrap {
+    margin-top: 12px !important;
+  }
+}
+
+/* Home notice card (Claude re-inspection 8.4/10, 2026-12-17): the
+   172px void below the starter chips at 390x844 (~20% of the screen,
+   the largest deduction) becomes a designed surface instead of
+   blank space. The card carries only real state (running work from
+   the same sources as the Orin panel, queued requests); with none,
+   it states so explicitly rather than inventing content. On mobile
+   the card is the layout's flexible zone (flex: 1, min-height: 0),
+   so it absorbs exactly the former void and the composer stays
+   bottom-pinned; its content is spread over the card height
+   (heading at the top, detail at the bottom) so the surface reads
+   as intentional whitespace, not an empty box. The section element
+   keeps the composer as the layout's div:nth-of-type(2), which the
+   shell rules above address. */
+.origin-home-notice {
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: left;
+}
+.origin-home-notice__heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--accent-primary);
+}
+.origin-home-notice__empty {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.origin-home-notice__detail {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.origin-home-notice__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow: visible;
+}
+.origin-home-notice__item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.origin-home-notice__label {
+  flex: none;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+.origin-home-notice__text {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+@media (max-width: 639px) {
+  /* The intro must never be the shrink victim: it is flex-1 in the
+     markup, so when the research-mode banner (or a larger font)
+     pushed the column past the viewport at 375x812, the intro
+     collapsed to 46px and clipped the heading to 6px (0px under
+     CI font metrics, failing the release gate). The notice card
+     below owns the flexible zone; the intro keeps its content
+     height and the page scrolls if the column truly overflows. */
+  .origin-app main .origin-home-layout .origin-home-intro {
+    flex: 0 0 auto !important;
+    min-height: fit-content !important;
+  }
+  .origin-app main .origin-home-layout .origin-home-notice {
+    flex: 1 1 auto;
+    /* Text-scaling guard (external axis1, 2026-12-17): at 200% root
+       font the card shrank to 51px and clipped its text
+       (scrollHeight 108). Never shrink below content; the page
+       scrolls instead. */
+    min-height: fit-content;
+    margin-top: 4px;
+    margin-bottom: 16px;
+  }
+  /* The notice card now owns the flexible zone; the composer no
+     longer needs its auto top margin to collect the void. */
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout > div.origin-home-composer:nth-of-type(2),
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout > div.origin-home-composer:nth-of-type(2) {
+    margin-top: 0 !important;
+  }
+}
+@media (min-width: 640px) {
+  /* Desktop visual order stays intro / composer / chips (spec);
+     the notice follows the chips and fills part of the void below
+     them. DOM order is intro / chips / notice / composer at every
+     width, so the reading order is width-independent. */
+  .origin-app main .origin-home-notice {
+    order: 4;
+    margin-top: 16px;
+  }
+}
+/* Short viewports (320x568, Claude re-inspection 8.4/10): all four
+   chips must be FULLY visible (bottom edge included), the notice
+   card must still fit, and the composer stays bottom-pinned — one
+   screen, no scroll, touch targets stay 44px. The height is found
+   by compression, not by clipping: the intro's top margin and
+   padding collapse, the heading/description tighten, the chips'
+   top margin shrinks, and the Orin art steps 96px -> 80px (the
+   landscape short-viewport precedent above), with the home layout
+   reclaiming the same 16px so the composer pin is unchanged. The
+   notice card compacts to heading + one explicit line; the detail
+   sentence is dropped at this height only. */
+@media (max-width: 639px) and (max-height: 640px) {
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > img,
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > video {
+    width: 80px !important;
+    height: 80px !important;
+  }
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    height: calc(100% - 92px) !important;
+  }
+  .origin-app main .origin-home-intro {
+    margin-top: 4px !important;
+    padding-block: 0 !important;
+  }
+  .origin-app main .origin-home-intro h1 {
+    font-size: 22px !important;
+    line-height: 1.3 !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 8px !important;
+    line-height: 1.5 !important;
+  }
+  .origin-app main .origin-home-layout .origin-starter-chips-wrap {
+    margin-top: 8px !important;
+    margin-bottom: 0;
+  }
+  .origin-app main .origin-home-layout .origin-home-notice {
+    margin-top: 8px;
+    /* Long input grows the composer; at 390x560 the stack overflowed
+       the viewport by ~7px (E2E 2026-12-17). The bottom margin is
+       the flexible part, so it collapses first at short heights. */
+    margin-bottom: 0;
+    padding: 8px 12px;
+    justify-content: center;
+  }
+  .origin-app main .origin-home-notice__detail {
+    display: none;
+  }
+  .origin-app main .origin-home-notice__empty {
+    font-size: 14px;
   }
 }
