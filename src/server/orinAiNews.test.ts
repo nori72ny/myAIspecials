@@ -26,8 +26,8 @@ const ARTICLES = [
 // 使わない。モックの記事取得は日時メタデータを返さないので
 // publishedAt は付かない。
 const GDELT_ITEMS = [
-  { title: "AIの新しい発表", url: "https://example.com/ai-1", source: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
-  { title: "Another AI headline", url: "https://example.org/ai-2", source: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
+  { title: "AIの新しい発表", url: "https://example.com/ai-1", source: "example.com", sourceHost: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
+  { title: "Another AI headline", url: "https://example.org/ai-2", source: "example.org", sourceHost: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
 ];
 
 function fetchReturning(...responses: OriginSearchFetchResponse[]): OriginSearchFetch {

@@ -363,6 +363,11 @@ export function augmentPlanWithAttachments(input: {
     }
     if (step.toolName === 'web_search_grounding' && !explicitResearch) return;
     if (step.toolName === 'file_writer') return;
+    // Planner-issued attachment steps (lane4 photo identification)
+    // carry no set binding; this layer re-issues bound reader/
+    // analyzer steps below, so the unbound ones are dropped here
+    // instead of duplicating the analysis.
+    if (step.toolName === 'attachment_reader' || step.toolName === 'attachment_analyzer' || step.toolName === 'attachment_reconciler') return;
     steps.push({ toolName: step.toolName, params: { ...step.params } });
     plannedSteps.push({ ...input.plannedSteps[index] });
   });

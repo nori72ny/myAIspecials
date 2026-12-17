@@ -2597,3 +2597,50 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
     line-height: 1.6 !important;
   }
 }
+
+/* Lane3 2026-12-17: text scaling 200% home + gesture header overlap.
+   Fixed height + shrinkable intro pushed heading/description out at
+   200% root font (axis1 residual). Grow-and-scroll instead: min-height
+   preserves 100% geometry (composer pin via auto margins), taller
+   content extends the layout and the scroller scrolls. No line-clamp
+   truncation of heading/description. */
+@media (max-width: 639px) {
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    height: auto !important;
+    min-height: calc(100% - 108px) !important;
+  }
+  .origin-app main .origin-home-intro { flex: 0 0 auto !important; min-height: fit-content !important; }
+  .origin-app main .origin-home-intro h1,
+  .origin-app main .origin-home-intro > p {
+    display: block !important; -webkit-line-clamp: unset !important; overflow: visible !important;
+    overflow-wrap: break-word;
+  }
+  .origin-app main .origin-home-composer textarea::placeholder { text-overflow: ellipsis; }
+}
+@media (max-width: 639px) and (max-height: 640px) {
+  /* The presence row stays 108px at short heights too, so the
+     remainder is still 100% - 108px. A 92px deduction made the
+     layout 16px taller than the scroller and pushed the composer
+     16px past the viewport bottom at 320x568 (E2E
+     mobile-composer-layout, PR #1832 CI). */
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    height: auto !important; min-height: calc(100% - 108px) !important;
+  }
+  .origin-app main .origin-home-intro > p { display: block !important; -webkit-line-clamp: unset !important; overflow: visible !important; }
+  /* Grow-and-scroll above means a long draft would otherwise grow
+     the layout and push the composer past the viewport bottom at
+     short heights (320x568 E2E: bottom 573-581px). Cap the home
+     textarea by viewport height here so the draft scrolls inside
+     the composer and the send row stays on screen; the general
+     min(176px, 32dvh) cap still governs taller screens. */
+  .origin-app main .origin-home-composer textarea,
+  .origin-app main .origin-home-composer .origin-composer__input {
+    max-height: min(176px, 24dvh) !important;
+  }
+}
+/* Gesture entry sits below the header; header text is rem-based, so a
+   px offset overlaps the history button at 200% (axis7 residual).
+   3.75rem == 60px at 100%, scales with root font. */
+.origin-gesture { top: calc(3.75rem + 12px + env(safe-area-inset-top, 0px)); }

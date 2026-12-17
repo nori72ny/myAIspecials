@@ -33,8 +33,8 @@ function scoreGoal(goal: string): ScoredTool[] {
   // when no other tool scores at all: any existing signal (code
   // 2, document 3, research 4, file 5) outranks it in the
   // fallback, and it is never strong, so it can neither join nor
-  // displace another tool's plan. A goal with no signal at all
-  // still fails closed as ambiguous.
+  // displace another tool's plan. (A goal with no signal at all
+  // now falls to the general-request step; see lane4 note below.)
   add(
     'web_search_grounding',
     1,
@@ -65,11 +65,23 @@ function scoreGoal(goal: string): ScoredTool[] {
     'verification-command',
     /\b(test|lint|typecheck|type-check|build|verify|verification)\b|テスト|型チェック|ビルド|検証/,
   );
+  // Photo direction separation (lane4 breadth, 2026-12-17): 「写真の
+  // 植物の名前を調べて」 is identification, not generation — the bare
+  // 写真 token used to route it to image_prompt_compiler. When the
+  // goal asks what a photo shows and carries no generation verb, the
+  // 写真 token does not score for image generation; the
+  // identification intent class below routes it to
+  // attachment_analyzer -> web_search_grounding instead.
+  const photoIdentification = /(?:写真|画像)(?:の|に写|に映).{0,24}(?:名前|何|なに|誰|だれ|種類|同定|調べて|教えて)/.test(value)
+    || /添付(?:写真|画像)/.test(value) && /(?:名前|何|なに|種類|調べて|教えて)/.test(value);
+  const photoGeneration = /(?:写真|画像).{0,24}(?:変えて|作って|作成|生成|描いて|編集|加工)/.test(value);
   add(
     'image_prompt_compiler',
     4,
     'visual-request',
-    /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル/,
+    photoIdentification && !photoGeneration
+      ? /\b(image|visual|banner|poster|thumbnail|illustration)\b|バナー|ポスター|サムネ|イラスト|ビジュアル/
+      : /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル/,
   );
   add(
     'document_generator',
@@ -102,6 +114,112 @@ function scoreGoal(goal: string): ScoredTool[] {
     /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}.{0,24}(?:確認|読|見せ|開|内容)/,
   );
 
+
+  // Intent-class layer (lane4 breadth, 2026-12-17). Production
+  // measurement of 24 unseen everyday requests showed half of them
+  // dying at plan time with AGENT_TOOL_SELECTION_AMBIGUOUS: the
+  // vocabulary above is noun-centred （調べ/企画書/画像…) and misses
+  // the verb side （描いて・説明して・集計して・知らせて) and daily
+  // nouns （献立・アジェンダ・水彩画…). Each class scores 3 (strong)
+  // so it can join a multi-step plan, and none of them is a bare
+  // keyword grab: every pattern names an intent, not a topic.
+  // Drawing verbs / media: 「水彩画を描いて」 is image generation
+  // even when 画像/イラスト never appears.
+  add(
+    'image_prompt_compiler',
+    3,
+    'drawing-request',
+    /描いて|描く|絵を描|水彩|油絵|スケッチ|イラスト化|\b(draw|paint|sketch)\b/,
+  );
+  // Explanation intent: 「理由を説明して」「使い方」 wants a grounded
+  // answer, routed to research like the fact-question fallback but
+  // strong enough to stand as its own step.
+  add(
+    'web_search_grounding',
+    3,
+    'explanation-request',
+    /説明して|説明してください|なぜ|どうして|理由を|仕組み|使い方|とは何|について解説|\b(explain|why|how does|how do)\b/,
+  );
+  // Current-information intent: weather / FX / local reputation are
+  // research even without the 調べ verb.
+  add(
+    'web_search_grounding',
+    3,
+    'current-info',
+    /天気|予報|為替|ドル円|何円|円相場|株価|評判|近くの.{0,12}(?:店|屋|レストラン|カフェ)|\b(weather|forecast|exchange rate)\b/,
+  );
+  // Comparison-research intent: comparing quotes/prices/availability
+  // needs external facts first （見積もり3社を比較）.
+  add(
+    'web_search_grounding',
+    3,
+    'comparison-research',
+    /(?:見積もり|見積り|料金|価格|空室|プラン).{0,24}(?:比較(?!計算)|調べて|比べ)|(?:比較(?!計算)|比べ).{0,24}(?:見積もり|見積り|料金|価格|空室)/,
+  );
+  // Aggregation / analysis intent: 集計・分析・前年比・内訳 is data
+  // work for the code interpreter, not document generation. The
+  // analysis-priority rule in planAgentToolsV3 additionally stops
+  // the file writer from capturing 「CSV…作って」 phrasings.
+  add(
+    'code_interpreter',
+    3,
+    'data-analysis',
+    /集計|分析|前年比|前年同月比|前年同期比|推移|内訳|カテゴリ別|\b(analy[sz]e|aggregate|breakdown)\b/,
+  );
+  // Calculation intent: 「10年で総支払額を比較計算」 is arithmetic
+  // over stated assumptions, not research.
+  add(
+    'code_interpreter',
+    3,
+    'calculation-request',
+    /計算して|計算する|比較計算|総支払額|合計額|いくらになる|\b(calculate|compute)\b/,
+  );
+  // Daily deliverable nouns: 献立・買い物リスト・アジェンダ・
+  // テンプレート・段取り・文面 are documents to compose.
+  add(
+    'document_generator',
+    3,
+    'daily-deliverable',
+    /献立|買い物リスト|アジェンダ|テンプレート|段取り|文面|議事録|予算案|企画案|\d+案(?:と|を|、)|メール(?:を|の)?(?:作って|作成|書いて)|\b(agenda|template|itinerary|meal plan|shopping list)\b/,
+  );
+  // Findings intent: 「不足を指摘」 after reading something wants a
+  // composed findings document, not just the read step.
+  add(
+    'document_generator',
+    3,
+    'findings-document',
+    /(?:不足|問題点|改善点|課題).{0,16}(?:指摘|まとめ|報告|洗い出)/,
+  );
+  // Automation intent: recurring notification/scheduling requests
+  // must not die as ambiguous. They route to a document step whose
+  // reason code marks the capability answer: what is and is not
+  // possible, and the alternative, stated honestly instead of a
+  // 422 (lane4 spec item 5). Execution quality of that answer is
+  // UNVERIFIED until measured on Preview.
+  add(
+    'document_generator',
+    3,
+    'automation-capability',
+    /毎朝|毎晩|毎日.{0,16}(?:知らせ|通知|送って|まとめ)|定期(?:的)?に.{0,16}(?:知らせ|通知|実行)|リマインド|通知して|知らせてほしい|自動で.{0,16}(?:知らせ|通知|実行)|\b(remind me|every morning|every day at|schedule a)\b/,
+  );
+  // Photo identification (see direction separation above): analyze
+  // the attached photo first, then ground the identification with
+  // research. When an attachment set is bound, the augmentation
+  // layer re-issues its own bound analyzer steps and drops this
+  // planner-issued one (agentAttachmentPlanning).
+  if (photoIdentification && !photoGeneration) {
+    rows.push({ toolName: 'attachment_analyzer', score: 3, reasonCode: 'photo-identification' });
+    rows.push({ toolName: 'web_search_grounding', score: 3, reasonCode: 'photo-identification-research' });
+  }
+  // Reading a named document file (README and friends) without an
+  // extension in the goal.
+  add(
+    'file_reader',
+    5,
+    'read-named-document',
+    /\b(readme|changelog|license)\b.{0,24}(?:読|確認|見|内容|指摘)|(?:読|確認).{0,24}\b(readme|changelog|license)\b/i,
+  );
+
   const bestByTool = new Map<ToolName, ScoredTool>();
   for (const row of rows) {
     const current = bestByTool.get(row.toolName);
@@ -120,7 +238,13 @@ export function selectAgentToolV3(goal: string): AgentToolPlanDecisionV3 {
   const fallback = scored.sort((a, b) => b.score - a.score)[0];
   if (fallback) return { ok: true, toolName: fallback.toolName, reasonCode: fallback.reasonCode };
 
-  return { ok: false, code: 'AGENT_TOOL_SELECTION_AMBIGUOUS' };
+  // Zero-score fallback abolition (lane4 breadth, 2026-12-17): a
+  // harmless request that matches no intent class is no longer a
+  // false abstention. It routes to the general answer step
+  // (document_generator, reasonCode 'general-request', score 1
+  // equivalent). Only an empty goal stays ambiguous.
+  if (!goal.trim()) return { ok: false, code: 'AGENT_TOOL_SELECTION_AMBIGUOUS' };
+  return { ok: true, toolName: 'document_generator', reasonCode: 'general-request' };
 }
 
 export type AgentToolStepV3 = { toolName: ToolName; reasonCode: string };
@@ -149,11 +273,11 @@ export const MAX_PLAN_STEPS = 6;
 // analyzer's grounded output is what the generative steps consume.
 const CANONICAL_STEP_ORDER: readonly ToolName[] = [
   'attachment_reader',
+  'attachment_analyzer',
   'repository_explorer',
   'file_reader',
   'web_search_grounding',
   'code_interpreter',
-  'attachment_analyzer',
   'document_generator',
   'image_prompt_compiler',
   'file_writer',
@@ -211,6 +335,19 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
     strong = strong.filter(row => row.toolName !== 'file_writer');
   }
 
+  // Analysis priority (lane4 breadth, 2026-12-17): when the goal
+  // asks to analyze/aggregate, the file writer must not capture it
+  // via 「CSV/表…作って」 — the plan is analysis first, then the
+  // report document when a deliverable is named.
+  const hasAnalysis = strong.some(row => row.toolName === 'code_interpreter' && row.reasonCode === 'data-analysis');
+  if (hasAnalysis) {
+    strong = strong.filter(row => row.toolName !== 'file_writer');
+    const wantsReport = /レポート|報告書|グラフ|資料|表[にを]|一覧|まとめ/.test(goal.normalize('NFKC'));
+    if (wantsReport && !strong.some(row => row.toolName === 'document_generator')) {
+      strong = [...strong, { toolName: 'document_generator', score: 3, reasonCode: 'analysis-report' }];
+    }
+  }
+
   if (strong.length >= 1) {
     const ordered = [...strong].sort(
       (a, b) => CANONICAL_STEP_ORDER.indexOf(a.toolName) - CANONICAL_STEP_ORDER.indexOf(b.toolName),
@@ -231,9 +368,14 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
   const fallback = [...scored].sort((a, b) => b.score - a.score)[0];
   if (fallback) return { ok: true, steps: [{ toolName: fallback.toolName, reasonCode: fallback.reasonCode }] };
 
-  return {
-    ok: false,
-    code: 'AGENT_TOOL_SELECTION_AMBIGUOUS',
-    candidates: scored.length > 0 ? scored.map(row => row.toolName) : [...CANONICAL_STEP_ORDER],
-  };
+  // Zero-score fallback abolition (see selectAgentToolV3): only an
+  // empty goal is ambiguous; anything else gets the general step.
+  if (!goal.trim()) {
+    return {
+      ok: false,
+      code: 'AGENT_TOOL_SELECTION_AMBIGUOUS',
+      candidates: [...CANONICAL_STEP_ORDER],
+    };
+  }
+  return { ok: true, steps: [{ toolName: 'document_generator', reasonCode: 'general-request' }] };
 }
