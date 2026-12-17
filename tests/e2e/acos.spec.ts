@@ -558,6 +558,16 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
   });
 
   test('switches preview viewports and presents multi-slide artifacts with keyboard navigation', async ({ page }) => {
+    // Presentation mode requests real fullscreen; in headless CI the
+    // browser then consumes Escape itself (exiting fullscreen) and
+    // page.keyboard.press('Escape') can hang until the test timeout
+    // (observed locally in full-suite runs and suspected in CI).
+    // Stub fullscreen so the keyboard path under test — the app's
+    // own keydown handler — is what receives Escape.
+    await page.addInitScript(() => {
+      Element.prototype.requestFullscreen = () => Promise.resolve();
+      document.exitFullscreen = () => Promise.resolve();
+    });
     await page.route('**/api/chat', async (route) => route.fulfill({
       status: 200,
       contentType: 'text/plain; charset=utf-8',
