@@ -161,7 +161,6 @@ async function assertSurfaceContract(page: import('@playwright/test').Page, view
     console.log(`::notice title=audit-diagnostic-${viewportWidth}::${JSON.stringify(lastViolations).slice(0, 3000)}`);
     throw error;
   }
-  console.log(`::notice title=audit-ok-${viewportWidth}::contract holds`);
   expect(lastViolations).toEqual([]);
 }
 
@@ -184,14 +183,12 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
 
       await page.goto('/');
       for (const surface of surfaces) {
-        console.log(`::notice title=step-${viewport.name}::surface ${surface.menuLabel ?? 'home'} start`);
+        if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::surface ${surface.menuLabel ?? 'home'} start`);
         if (surface.menuLabel) {
           await page.getByTestId('origin-add-menu-toggle').click();
-          console.log(`::notice title=step-${viewport.name}::add menu opened for ${surface.menuLabel}`);
           await page.getByRole('menuitem', { name: surface.menuLabel, exact: true }).click();
         }
         await expect(page.getByRole('heading', { name: surface.heading })).toBeVisible({ timeout: 15_000 });
-        console.log(`::notice title=step-${viewport.name}::heading ${surface.heading} visible`);
         await assertSurfaceContract(page, viewport.width);
 
         if (viewport.width <= 390) {
@@ -213,7 +210,6 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
         }
 
         if (surface.menuLabel) {
-          console.log(`::notice title=step-${viewport.name}::returning from ${surface.menuLabel}`);
           // 「← 会話」は PR-D で廃止。サイドバーから会話へ戻る。
           if ((await page.getByTestId('origin-sidebar').getAttribute('data-open')) !== 'true') {
             await page.getByTestId('origin-shell-header').getByTestId('sidebar-toggle').click();
@@ -221,10 +217,9 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
           await page.getByTestId('sidebar-nav-chat').click();
           await expect(page).not.toHaveURL(/workspace=/);
           await expect(page.getByTestId('origin-home-request')).toBeVisible();
-          console.log(`::notice title=step-${viewport.name}::returned from ${surface.menuLabel}`);
         }
       }
-      console.log(`::notice title=step-${viewport.name}::research mode start`);
+      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research mode start`);
 
       // 詳しく調べるは専用画面ではなくチャット内モード（2026-11-09）。
       // 旧検証（見出し「詳しく調べる」の画面と「会話に戻る」）は、モード
