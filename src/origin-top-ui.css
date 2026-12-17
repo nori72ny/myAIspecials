@@ -2751,6 +2751,17 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
   overflow-wrap: break-word;
 }
 @media (max-width: 639px) {
+  /* The intro must never be the shrink victim: it is flex-1 in the
+     markup, so when the research-mode banner (or a larger font)
+     pushed the column past the viewport at 375x812, the intro
+     collapsed to 46px and clipped the heading to 6px (0px under
+     CI font metrics, failing the release gate). The notice card
+     below owns the flexible zone; the intro keeps its content
+     height and the page scrolls if the column truly overflows. */
+  .origin-app main .origin-home-layout .origin-home-intro {
+    flex: 0 0 auto !important;
+    min-height: fit-content !important;
+  }
   .origin-app main .origin-home-layout .origin-home-notice {
     flex: 1 1 auto;
     /* Text-scaling guard (external axis1, 2026-12-17): at 200% root

@@ -51,24 +51,19 @@ async function installStableWorkspaceRoutes(page: import('@playwright/test').Pag
   }));
 }
 
-async function assertSurfaceContract(page: import('@playwright/test').Page, viewportWidth: number, diagnosticLabel?: string) {
-  try {
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-  } catch (error) {
-    console.log(`::notice title=scroll-diagnostic-${viewportWidth}::${JSON.stringify(await page.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth, document.body.scrollWidth]))}`);
-    throw error;
-  }
+async function assertSurfaceContract(page: import('@playwright/test').Page, viewportWidth: number) {
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   // Geometry must be measured on the settled layout, not mid
-  // font-swap: the brand webfont arriving after first paint reflows
-  // chip/button widths, and a single-shot audit in that window
-  // misreports transient geometry as a contract defect (CI-only
-  // mobile-375 failure on PR #1827, where the font arrives later
-  // than on a warm local cache). Wait for fonts, then poll the
-  // audit until the contract holds; the contract itself is
-  // unchanged and a settled violation still fails with its detail.
-  if (diagnosticLabel) console.log(`::notice title=audit-step-${diagnosticLabel}::scroll ok, awaiting fonts`);
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  if (diagnosticLabel) console.log(`::notice title=audit-step-${diagnosticLabel}::fonts ready`);
+  // font-swap or drawer transition: a single-shot audit in that
+  // window misreports transient geometry as a contract defect.
+  // Wait for fonts (bounded, so a hung webfont cannot hang the
+  // audit), then poll until the contract holds; the contract
+  // itself is unchanged and a settled violation still fails
+  // with its detail.
+  await page.evaluate(() => Promise.race([
+    document.fonts.ready.then(() => undefined),
+    new Promise((resolve) => { setTimeout(resolve, 3000); }),
+  ]));
 
   const collectAudit = () => page.locator('button, a[href]').evaluateAll((elements) => elements
     .filter((element) => {
@@ -156,18 +151,10 @@ async function assertSurfaceContract(page: import('@playwright/test').Page, view
   };
 
   let lastViolations: string[] = [];
-  try {
-    await expect.poll(async () => {
-      lastViolations = violationsOf(await collectAudit());
-      return lastViolations;
-    }, { timeout: 10_000 }).toEqual([]);
-  } catch (error) {
-    // Temporary CI diagnostic (PR #1827): surface the settled
-    // violations as a check annotation, since the github reporter
-    // summary does not carry the assertion detail.
-    console.log(`::notice title=audit-diagnostic-${viewportWidth}::${JSON.stringify(lastViolations).slice(0, 3000)}`);
-    throw error;
-  }
+  await expect.poll(async () => {
+    lastViolations = violationsOf(await collectAudit());
+    return lastViolations;
+  }, { timeout: 10_000 }).toEqual([]);
   expect(lastViolations).toEqual([]);
 }
 
@@ -225,7 +212,6 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
           await expect(page.getByTestId('origin-home-request')).toBeVisible();
         }
       }
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research mode start`);
 
       // 詳しく調べるは専用画面ではなくチャット内モード（2026-11-09）。
       // 旧検証（見出し「詳しく調べる」の画面と「会話に戻る」）は、モード
@@ -233,14 +219,10 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
       await page.getByTestId('origin-add-menu-toggle').click();
       await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
       await expect(page.getByTestId('research-mode')).toBeVisible();
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research banner visible widths=${JSON.stringify(await page.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth]))}`);
       await expect(page.getByRole('heading', { name: '今日は何をしますか？' })).toBeVisible();
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research heading visible`);
       await expect(page).not.toHaveURL(/workspace=/);
-      await assertSurfaceContract(page, viewport.width, viewport.name === 'mobile-375' ? 'research375' : undefined);
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research audit ok`);
+      await assertSurfaceContract(page, viewport.width);
       await page.getByRole('button', { name: 'モードをやめる', exact: true }).click();
-      if (viewport.name === 'mobile-375') console.log(`::notice title=step-${viewport.name}::research exit clicked`);
       await expect(page.getByTestId('research-mode')).toBeHidden();
     });
   }
