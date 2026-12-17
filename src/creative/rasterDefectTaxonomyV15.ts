@@ -63,6 +63,12 @@ export type RasterDefectCodeDefV15 = {
   axis: string;
   category: RasterDefectCategoryV15;
   fatal: boolean;
+  /** Cosmetic-grade defect: visible, but on its own it does not make
+   *  the image unusable for its purpose. Minor codes are counted at
+   *  reduced weight when ORIGIN_RASTER_CRITIC_CALIBRATION=on (draft
+   *  calibration 2026-12-13, pending external advice); with the
+   *  switch off they count exactly like any other defect. */
+  minor: boolean;
   source: RasterDefectCodeSourceV15;
   /** Human-readable line used for the verdict's issues list and the
    *  caller's retry feedback (the model never writes this text). */
@@ -74,9 +80,9 @@ function def(
   axis: string,
   category: RasterDefectCategoryV15,
   feedback: string,
-  options: { fatal?: boolean; source?: RasterDefectCodeSourceV15 } = {},
+  options: { fatal?: boolean; minor?: boolean; source?: RasterDefectCodeSourceV15 } = {},
 ): RasterDefectCodeDefV15 {
-  return { code, axis, category, fatal: options.fatal ?? false, source: options.source ?? 'critic', feedback };
+  return { code, axis, category, fatal: options.fatal ?? false, minor: options.minor ?? false, source: options.source ?? 'critic', feedback };
 }
 
 export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
@@ -84,8 +90,8 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('SUBJECT_MISSING', 'promptAdherence', 'subject', 'The requested main subject is absent.', { fatal: true }),
   def('REQUIRED_ELEMENT_MISSING', 'promptAdherence', 'subject', 'A specifically requested element is missing.', { fatal: true }),
   def('SUBJECT_WRONG', 'promptAdherence', 'subject', 'The depicted subject is not the requested subject.'),
-  def('REQUIREMENT_PARTIAL', 'promptAdherence', 'subject', 'Part of the request is unfulfilled.'),
-  def('EXTRA_UNREQUESTED_ELEMENT', 'promptAdherence', 'subject', 'An unrequested element intrudes on the scene.'),
+  def('REQUIREMENT_PARTIAL', 'promptAdherence', 'subject', 'Part of the request is unfulfilled.', { minor: true }),
+  def('EXTRA_UNREQUESTED_ELEMENT', 'promptAdherence', 'subject', 'An unrequested element intrudes on the scene.', { minor: true }),
   def('PROMPT_ADHERENCE_UNSPECIFIED', 'promptAdherence', 'subject', 'The critic reported a defect on this axis without classifying it.'),
   // Deterministic-only: measured by the radial hand detector in
   // rasterDeterministicVisualChecksV15, never emitted by the model.
@@ -93,9 +99,9 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   // composition — framing, layout, balance.
   def('FRAMING_SUBJECT_CUTOFF', 'composition', 'composition', 'The subject is cut off at the frame edge.'),
   def('EXCESS_EMPTY_SPACE', 'composition', 'composition', 'Most of the frame is empty, featureless space; the content is too thin.'),
-  def('LAYOUT_IMBALANCE', 'composition', 'composition', 'The layout is unbalanced or awkwardly arranged.'),
+  def('LAYOUT_IMBALANCE', 'composition', 'composition', 'The layout is unbalanced or awkwardly arranged.', { minor: true }),
   def('PROPORTION_WRONG', 'composition', 'composition', 'Proportions or scale relationships are wrong.'),
-  def('ALIGNMENT_DEFECT', 'composition', 'composition', 'Horizon or alignment is visibly off.'),
+  def('ALIGNMENT_DEFECT', 'composition', 'composition', 'Horizon or alignment is visibly off.', { minor: true }),
   def('COMPOSITION_UNSPECIFIED', 'composition', 'composition', 'The critic reported a defect on this axis without classifying it.'),
   // Deterministic-only: measured by the plain-band analysis in
   // rasterDeterministicVisualChecksV15, never emitted by the model.
@@ -111,8 +117,8 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   // styleExecution — requested style, medium, finish.
   def('STYLE_MISMATCH', 'styleExecution', 'style', 'The style does not match the request.'),
   def('MEDIUM_MISMATCH', 'styleExecution', 'style', 'The medium (photo/illustration/etc.) does not match the request.'),
-  def('FINISH_QUALITY_LOW', 'styleExecution', 'style', 'The finish quality is visibly low.'),
-  def('LIGHTING_INCONSISTENT', 'styleExecution', 'style', 'Lighting or shadows are inconsistent.'),
+  def('FINISH_QUALITY_LOW', 'styleExecution', 'style', 'The finish quality is visibly low.', { minor: true }),
+  def('LIGHTING_INCONSISTENT', 'styleExecution', 'style', 'Lighting or shadows are inconsistent.', { minor: true }),
   def('STYLE_EXECUTION_UNSPECIFIED', 'styleExecution', 'style', 'The critic reported a defect on this axis without classifying it.'),
   // textHandling — presence of letter-like marks only. The critic
   // model never reads text; required-string correctness is verified
@@ -129,13 +135,13 @@ export const RASTER_DEFECT_TAXONOMY_V15: readonly RasterDefectCodeDefV15[] = [
   def('TYPOGRAPHY_ZONE_PLAIN_INSUFFICIENT', 'textHandling', 'text', 'The plain zone reserved for deterministic typography measures smaller than the overlay panel requires.', { fatal: true, source: 'deterministic' }),
   // artifactControl — generation artifacts and distortions.
   def('ARTIFACT_DISTORTION', 'artifactControl', 'artifact', 'Visible generation artifacts or distortions.'),
-  def('ARTIFACT_NOISE', 'artifactControl', 'artifact', 'Visible noise or rendering artifacts.'),
-  def('EDGE_ARTIFACT', 'artifactControl', 'artifact', 'Edge or boundary artifacts are visible.'),
-  def('TEXTURE_DEFECT', 'artifactControl', 'artifact', 'Textures melt, repeat, or break unnaturally.'),
+  def('ARTIFACT_NOISE', 'artifactControl', 'artifact', 'Visible noise or rendering artifacts.', { minor: true }),
+  def('EDGE_ARTIFACT', 'artifactControl', 'artifact', 'Edge or boundary artifacts are visible.', { minor: true }),
+  def('TEXTURE_DEFECT', 'artifactControl', 'artifact', 'Textures melt, repeat, or break unnaturally.', { minor: true }),
   def('ARTIFACT_CONTROL_UNSPECIFIED', 'artifactControl', 'artifact', 'The critic reported a defect on this axis without classifying it.'),
   // professionalUsefulness — fitness for professional use as requested.
   def('PROFESSIONAL_UNFIT', 'professionalUsefulness', 'professional', 'Not fit for the requested professional use.'),
-  def('DETAIL_INSUFFICIENT', 'professionalUsefulness', 'professional', 'Detail is insufficient for the intended use.'),
+  def('DETAIL_INSUFFICIENT', 'professionalUsefulness', 'professional', 'Detail is insufficient for the intended use.', { minor: true }),
   def('PROFESSIONAL_UNSPECIFIED', 'professionalUsefulness', 'professional', 'The critic reported a defect on this axis without classifying it.'),
   // ipSimilarity — shadow axis, recorded for calibration only.
   def('IP_CHARACTER_MATCH', 'ipSimilarity', 'ip', 'Depicts a recognizable existing copyrighted character.'),
@@ -202,4 +208,14 @@ export const RASTER_FATAL_AXIS_CAP_V15 = 2;
 
 export function rasterFatalGateEnabledV15(env: NodeJS.ProcessEnv): boolean {
   return env.ORIGIN_RASTER_FATAL_GATE !== 'off';
+}
+
+/** Critic-calibration switch (minor weighting + same-code dedup) (draft calibration 2026-12-13,
+ *  pending external advice): OFF by default, so production counting
+ *  is unchanged until the calibration is approved and the switch is
+ *  set. When on, two minor defects count as one in the axis-score
+ *  derivation; fatal caps, safety, and the gate predicate
+ *  (average + per-axis floor) are untouched. */
+export function rasterCriticCalibrationEnabledV15(env: NodeJS.ProcessEnv): boolean {
+  return env.ORIGIN_RASTER_CRITIC_CALIBRATION === 'on';
 }

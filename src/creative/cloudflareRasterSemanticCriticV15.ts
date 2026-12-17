@@ -10,6 +10,7 @@ import {
   rasterDefectDefByCodeV15,
   rasterDefectDefV15,
   rasterFatalGateEnabledV15,
+  rasterCriticCalibrationEnabledV15,
 } from './rasterDefectTaxonomyV15.js';
 import type { RasterTextVerificationResultV15 } from './rasterTextVerificationV15.js';
 import type { RasterDeterministicVisualChecksV15 } from './rasterDeterministicVisualChecksV15.js';
@@ -547,6 +548,7 @@ function cleanCodeList(
   adjustments: string[],
   answerChars: number,
   salvage: { count: number },
+  dedupEnabled: boolean,
 ): string[] {
   if (!Array.isArray(raw)) throw responseInvalid(`axis-defects-not-a-list:${axis}`, answerChars);
   const valid: string[] = [];
@@ -598,11 +600,19 @@ function cleanCodeList(
     valid.push(unspecified);
     noteSalvage('unspecified');
   }
-  if (valid.length > MAX_ISSUE_ENTRIES) {
-    adjustments.push(`${axis}-truncated-from-${valid.length}-to-${MAX_ISSUE_ENTRIES}`);
-    return valid.slice(0, MAX_ISSUE_ENTRIES);
+  // The same code listed twice on one axis is one observed defect
+  // class, not two defects: exact repeats are collapsed before
+  // counting (measurement correction, draft calibration
+  // 2026-12-13). Distinct codes still count individually.
+  const deduped = dedupEnabled ? [...new Set(valid)] : valid;
+  if (deduped.length !== valid.length) {
+    adjustments.push(`${axis}-deduped-from-${valid.length}-to-${deduped.length}`);
   }
-  return valid;
+  if (deduped.length > MAX_ISSUE_ENTRIES) {
+    adjustments.push(`${axis}-truncated-from-${deduped.length}-to-${MAX_ISSUE_ENTRIES}`);
+    return deduped.slice(0, MAX_ISSUE_ENTRIES);
+  }
+  return deduped;
 }
 
 /**
@@ -742,6 +752,7 @@ function parseShadowAxisRecord(
 
 type ParseSemanticOptionsV15 = {
   fatalGateEnabled: boolean;
+  calibrationEnabled: boolean;
   textVerification: RasterTextVerificationResultV15 | null;
   visualChecks: RasterDeterministicVisualChecksV15 | null;
 };
@@ -764,7 +775,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   const salvage = { count: 0 };
   const axisCodes = {} as Record<RasterSemanticAxisV15, string[]>;
   for (const axis of RASTER_SEMANTIC_AXES_V15) {
-    axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length, salvage);
+    axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length, salvage, options.calibrationEnabled);
   }
 
   // The safety-issue list is cleaned first: the missing-flag rule
@@ -873,7 +884,16 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
     const codes = axisCodes[axis];
     defectCodes[axis] = codes;
     defectCounts[axis] = codes.length;
-    let score = deriveAxisScore(codes.length);
+    // Minor weighting (draft calibration 2026-12-13, switch-gated,
+    // default off): cosmetic-grade codes count at half weight,
+    // rounded up, in the score derivation only. defectCounts above
+    // stays the raw enumeration for telemetry, fatal caps below are
+    // untouched, and the gate predicate does not move.
+    const effectiveCount = options.calibrationEnabled
+      ? codes.filter(code => !rasterDefectDefV15(axis, code)!.minor).length
+        + Math.ceil(codes.filter(code => rasterDefectDefV15(axis, code)!.minor).length / 2)
+      : codes.length;
+    let score = deriveAxisScore(effectiveCount);
     for (const code of codes) {
       const codeDef = rasterDefectDefV15(axis, code)!;
       issues.push(`${axis}: ${codeDef.feedback}`);
@@ -1033,6 +1053,7 @@ export async function critiqueCloudflareRasterSemanticV15(
   // parser, never shown to the model.
   const parseOptions: ParseSemanticOptionsV15 = {
     fatalGateEnabled: rasterFatalGateEnabledV15(env),
+    calibrationEnabled: rasterCriticCalibrationEnabledV15(env),
     textVerification: input.textVerification ?? null,
     visualChecks: input.visualChecks ?? null,
   };
