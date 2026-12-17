@@ -148,9 +148,16 @@ export function extractOriginUrlsFromMessage(message: string): string[] {
     let candidate = match[0];
     // Trim trailing sentence punctuation (ASCII and Japanese) and an
     // unbalanced closing parenthesis left over from "(https://…)".
-    candidate = candidate.replace(/[.,;:!?、。・…]+$/u, "");
+    // Manual trim (no regex): a trailing-punctuation regex on user text
+    // is flagged as polynomial by CodeQL.
+    const trimPunctuation = (value: string): string => {
+      let end = value.length;
+      while (end > 0 && ".,;:!?、。・…".includes(value[end - 1] ?? "")) end -= 1;
+      return value.slice(0, end);
+    };
+    candidate = trimPunctuation(candidate);
     while (candidate.endsWith(")") && !candidate.includes("(")) {
-      candidate = candidate.slice(0, -1).replace(/[.,;:!?、。・…]+$/u, "");
+      candidate = trimPunctuation(candidate.slice(0, -1));
     }
     try {
       const parsed = new URL(candidate);
@@ -437,10 +444,19 @@ export function extractOriginHtmlText(html: string): { title: string; text: stri
   const title = titleMatch
     ? decodeOriginHtmlEntities(titleMatch[1] ?? "").replace(/\s+/g, " ").trim()
     : "";
-  let body = html
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|iframe|svg|object|embed|form|select|textarea|button|input|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<(script|style|noscript|iframe|svg|object|embed|form|select|textarea|button|input)\b[^>]*\/?>/gi, " ");
+  let body = html.replace(/<!--[\s\S]*?-->/g, " ");
+  // Repeat removal until stable: nested/overlapping tags such as
+  // "<scr<script>ipt>" can reassemble a script element after a single
+  // pass (CodeQL incomplete multi-character sanitization). The output is
+  // only ever treated as text, never rendered as HTML, but the removal
+  // itself must still be complete.
+  for (let pass = 0; pass < 10; pass += 1) {
+    const next = body
+      .replace(/<(script|style|noscript|iframe|svg|object|embed|form|select|textarea|button|input|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+      .replace(/<(script|style|noscript|iframe|svg|object|embed|form|select|textarea|button|input)\b[^>]*\/?>/gi, " ");
+    if (next === body) break;
+    body = next;
+  }
   // Prefer the main/article region when it carries substantial text.
   const mainMatch = /<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)\s*>/i.exec(body);
   if (mainMatch && (mainMatch[1] ?? "").replace(/<[^>]+>/g, "").trim().length >= 200) {
