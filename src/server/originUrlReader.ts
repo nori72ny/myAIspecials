@@ -444,18 +444,45 @@ export function extractOriginHtmlText(html: string): { title: string; text: stri
   const title = titleMatch
     ? decodeOriginHtmlEntities(titleMatch[1] ?? "").replace(/\s+/g, " ").trim()
     : "";
-  let body = html.replace(/<!--[\s\S]*?-->/g, " ");
-  // Repeat removal until stable: nested/overlapping tags such as
-  // "<scr<script>ipt>" can reassemble a script element after a single
-  // pass (CodeQL incomplete multi-character sanitization). The output is
-  // only ever treated as text, never rendered as HTML, but the removal
-  // itself must still be complete.
-  for (let pass = 0; pass < 10; pass += 1) {
-    const next = body
-      .replace(/<(script|style|noscript|iframe|svg|object|embed|form|select|textarea|button|input|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
-      .replace(/<(script|style|noscript|iframe|svg|object|embed|form|select|textarea|button|input)\b[^>]*\/?>/gi, " ");
-    if (next === body) break;
-    body = next;
+  // Drop dangerous elements with a manual tag scanner (no regex
+  // sanitization): nested/overlapping markup cannot reassemble a script
+  // element because every "<" is examined exactly once and dangerous
+  // element content is skipped wholesale. Output is only ever text.
+  const DROP_CONTENT = new Set(["script","style","noscript","iframe","svg","object","embed","form","select","textarea","button","nav","header","footer"]);
+  const DROP_TAG = new Set(["input"]);
+  let body = "";
+  {
+    let i = 0;
+    const lower = html.toLowerCase();
+    while (i < html.length) {
+      const lt = html.indexOf("<", i);
+      if (lt === -1) { body += html.slice(i); break; }
+      body += html.slice(i, lt);
+      if (lower.startsWith("<!--", lt)) {
+        const end = html.indexOf("-->", lt + 4);
+        i = end === -1 ? html.length : end + 3;
+        body += " ";
+        continue;
+      }
+      const gt = html.indexOf(">", lt);
+      if (gt === -1) { body += html.slice(lt); break; }
+      const tagInner = html.slice(lt + 1, gt).trim();
+      const closing = tagInner.startsWith("/");
+      const name = (closing ? tagInner.slice(1) : tagInner).split(/[\s/>]/)[0]?.toLowerCase() ?? "";
+      if (!closing && DROP_CONTENT.has(name) && !tagInner.endsWith("/")) {
+        const closeAt = lower.indexOf(`</${name}`, gt);
+        if (closeAt === -1) { i = html.length; }
+        else {
+          const closeGt = html.indexOf(">", closeAt);
+          i = closeGt === -1 ? html.length : closeGt + 1;
+        }
+        body += " ";
+        continue;
+      }
+      if (DROP_TAG.has(name) || DROP_CONTENT.has(name)) { body += " "; i = gt + 1; continue; }
+      body += html.slice(lt, gt + 1);
+      i = gt + 1;
+    }
   }
   // Prefer the main/article region when it carries substantial text.
   const mainMatch = /<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)\s*>/i.exec(body);
