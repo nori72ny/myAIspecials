@@ -914,9 +914,7 @@
   min-height: 44px;
   box-sizing: border-box;
   margin: 0;
-  /* Bottom padding 4px (was 6px): the sticky presence row overlapped
-     the first user message by 2px in E2E geometry (2026-12-17). */
-  padding: 6px 6px 4px;
+  padding: 6px;
   border: none;
   border-radius: 20px;
   background: transparent;
