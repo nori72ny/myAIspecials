@@ -169,7 +169,7 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
       const send = page.getByTestId('start-request-button');
 
       await expect(input).toHaveAttribute('placeholder', 'やりたいことを、そのまま入力してください');
-      await expect(add).toHaveText('＋ 追加'); // 2026-12-17 home案B visible label
+      await expect(add).toHaveText('＋追加'); // 2026-12-17 home案B visible label
       await expect(send).toHaveText('');
       await expect(send.locator('svg')).toHaveCount(1);
       const composerBox = await composer.boundingBox();
@@ -588,11 +588,9 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
     await expect(header).toContainText('ORIGIN');
     // 浮遊化（オーナー指示 2026-11-14）でオリンはヘッダー外の固定プレゼンスへ移った。
     // サイドバー導入（レイアウト段階1）で開閉ボタンが加わり、PR-D で
-    // 設定ボタンがサイドバーへ集約された。ロゴのトップ遷移ボタン
-    // （2026-12-16 オーナー指示）が加わり、ヘッダーのボタンは
-    // サイドバーを開く／ロゴ／履歴の3つ。
-    await expect(header.getByRole('button')).toHaveCount(3);
-    await expect(header.getByRole('button', { name: 'ORIGIN トップ画面へ戻る' })).toBeVisible();
+    // 設定ボタンがサイドバーへ集約されたため、ヘッダーのボタンは
+    // サイドバーを開く／履歴の2つ。
+    await expect(header.getByRole('button')).toHaveCount(2);
     // オリンはヘッダーの外（画面上部中央の浮遊プレゼンス）に1つだけ存在する。
     await expect(header.getByRole('button', { name: 'いまの作業を表示' })).toHaveCount(0);
     await expect(page.getByTestId('origin-orin-presence')).toHaveCount(1);
@@ -611,10 +609,10 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
     await page.getByTestId('start-request-button').click();
     await expect(page.getByRole('article', { name: 'ORIGINの回答' }).getByText('確認しました。', { exact: true })).toBeVisible();
     // 新しい会話はサイドバー側に集約されたため、使用後もヘッダーには
-    // 現れない（PR-D）。ヘッダーのボタンは3つのまま（オリンはヘッダー
+    // 現れない（PR-D）。ヘッダーのボタンは2つのまま（オリンはヘッダー
     // 外の浮遊プレゼンスのまま）。
     await expect(page.getByRole('button', { name: '新しい会話を始める' })).toHaveCount(0);
-    await expect(header.getByRole('button')).toHaveCount(3);
+    await expect(header.getByRole('button')).toHaveCount(2);
 
     const headerWidth = await header.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
     expect(headerWidth.scroll).toBeLessThanOrEqual(headerWidth.client);
