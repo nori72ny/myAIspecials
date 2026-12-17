@@ -37,6 +37,20 @@ function createApp(answerText: string) {
     execute,
     research,
     researchSynthesis: null,
+    // Direct URL reading (2026-12-17): a user-supplied URL is now
+    // fetched and answered from, so the reader is stubbed to the page
+    // the second case links. The gate assertion below is unchanged:
+    // the user's own URL stays in the answer (as the citation).
+    urlReader: async (url: string) => ({
+      ok: true as const,
+      requestedUrl: url,
+      finalUrl: url,
+      title: "手続き案内",
+      text: "申請手続きの案内本文です。",
+      contentType: "text/html",
+      truncated: false,
+      redirectCount: 0,
+    }),
     now: () => FIXED_NOW,
     catalogNow: () => verifiedCatalogTime,
     createRequestId: () => "origin-url-gate-test",

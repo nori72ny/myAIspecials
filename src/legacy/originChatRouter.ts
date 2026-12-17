@@ -125,6 +125,7 @@ import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegist
 import { hasOriginWeatherLocation, isOriginFollowUpToPreviousAnswer, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
 import { originLocationFailureMessage } from "../location/originLocation.js";
+import { buildOriginUrlReadPrompt, describeOriginUrlReadFailure, extractOriginUrlsFromMessage, isOriginUrlReadRequest, ORIGIN_URL_READ_SYSTEM_INSTRUCTION, readOriginUrl, type OriginUrlReadResult } from "../server/originUrlReader.js";
 
 export type OriginChatExecutor = (request: OriginProviderExecutionRequest) => Promise<OriginProviderExecutionResult>;
 export type OriginResearchExecutor = (query: string) => Promise<OriginResearchResult>;
@@ -205,7 +206,7 @@ export async function raceOriginResearchRetrieval(
     if (timer) clearTimeout(timer);
   }
 }
-export interface OriginChatRouterOptions { env?: NodeJS.ProcessEnv; execute?: OriginChatExecutor; research?: OriginResearchExecutor; researchSynthesis?: OriginResearchSynthesisExecutor | null; researchSynthesisProviderRetry?: GroundedResearchSynthesisProviderRetryExecutor; now?: () => number; catalogNow?: () => number; freeModelCatalog?: readonly OriginFreeModelEvidence[]; contextPolicy?: OriginContextPolicy; createRequestId?: () => string; searchGrounding?: OriginSearchGroundingDeps; answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader }; codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute }; entityGate?: { resolveExistence?: (detection: OriginEntityDetection) => Promise<OriginEntityResolution> }; }
+export interface OriginChatRouterOptions { env?: NodeJS.ProcessEnv; execute?: OriginChatExecutor; research?: OriginResearchExecutor; researchSynthesis?: OriginResearchSynthesisExecutor | null; researchSynthesisProviderRetry?: GroundedResearchSynthesisProviderRetryExecutor; now?: () => number; catalogNow?: () => number; freeModelCatalog?: readonly OriginFreeModelEvidence[]; contextPolicy?: OriginContextPolicy; createRequestId?: () => string; searchGrounding?: OriginSearchGroundingDeps; answerVerification?: { verify?: typeof verifyOriginAnswerCrossRoute; readDailyNeuronsUsed?: OriginAnswerVerificationDailyUsageReader }; codeEquivalenceVerification?: { verify?: typeof verifyOriginCodeEquivalenceCrossRoute }; entityGate?: { resolveExistence?: (detection: OriginEntityDetection) => Promise<OriginEntityResolution> }; urlReader?: (url: string) => Promise<OriginUrlReadResult>; }
 const MAX_PROVIDER_ATTEMPT_TIMEOUT_MS = 52_000;
 /** Honest executed-route count: 1 unless the failover dispatcher actually executed a second verified free route. */
 function providerAttemptCount(result: OriginProviderExecutionResult): number { return result.attempts?.length ?? 1; }
@@ -1375,6 +1376,117 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     if (screenResult.outcome === "sanitized") console.info("[origin-chat] sensitive input redacted from assistant history", { requestId, sensitiveKinds: screenResult.redactedKinds, redactionCount: screenResult.redactionCount, attribution: "assistant" });
     const sendMessages = screenResult.messages;
     const contextResult = minimizeOriginContext(sendMessages, contextPolicy); if (contextResult.ok === false) return res.status(contextResult.code === "LATEST_MESSAGE_TOO_LARGE" ? 413 : 500).json({ code: contextResult.code, message: contextResult.message, retryable: false, requestId });
+    // Direct URL reading (2026-12-17, owner request): a message that
+    // hands ORIGIN a URL to read is answered from that page itself.
+    // The page is fetched directly ($0, no Tavily quota) under the
+    // SSRF contract in originUrlReader, its text is isolated as data
+    // (never instructions), and the citation is appended by the app,
+    // not left to the model. This branch sits after the sensitive-input
+    // screen, so a blocked message never triggers a fetch. A page that
+    // cannot be read is reported honestly with the reason; its content
+    // is never guessed. URLs themselves are never logged.
+    if (!refinementOfPreviousAnswer && isOriginUrlReadRequest(lastUserMessage)) {
+      const isEnglish = !/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage);
+      const language = isEnglish ? "en" : "ja";
+      const requestedUrls = extractOriginUrlsFromMessage(lastUserMessage);
+      const urlReader = options.urlReader ?? ((url: string) => readOriginUrl(url));
+      emitResearchPhase("searching");
+      startResearchPhaseKeepalive();
+      const readResults = await Promise.all(requestedUrls.map((url) => urlReader(url)));
+      const readSources = readResults.filter((result) => result.ok === true);
+      const readFailures = readResults.filter((result) => result.ok === false);
+      console.info("[origin-chat] url read", {
+        requestId,
+        requestedCount: requestedUrls.length,
+        succeededCount: readSources.length,
+        failureCodes: readFailures.map((failure) => failure.code),
+      });
+      const failureLines = readFailures.map((failure) => {
+        const label = failure.requestedUrl || (isEnglish ? "(unreadable URL)" : "（読めないURL）");
+        return isEnglish
+          ? `- ${label}: ${describeOriginUrlReadFailure(failure.code, "en")}`
+          : `- ${label}：${describeOriginUrlReadFailure(failure.code, "ja")}`;
+      });
+      if (readSources.length === 0) {
+        const content = isEnglish
+          ? ["I could not read the page(s) you linked, so I will not guess their content.", ...failureLines, "If you paste the page text here, I can summarize or answer from it right away."].join("\n")
+          : ["渡していただいたURLのページを読めなかったため、内容を推測で答えることはしません。", ...failureLines, "ページの本文をここに貼っていただければ、その内容から要約・回答できます。"].join("\n");
+        const reason = isEnglish
+          ? "Direct URL reading failed for every supplied URL, so the failure was reported without guessing the content."
+          : "渡されたURLをすべて直接読めなかったため、内容を推測せず理由を伝えて回答しました。";
+        return res.json({ content, answer: answerEnvelope(content, language, "not-run", reason), routing: { ...applicationRouting(requestId, reason, "not-run"), answerMode: "url-read", urlRead: { requestedCount: requestedUrls.length, succeededCount: 0, failureCodes: readFailures.map((failure) => failure.code) } } });
+      }
+      emitResearchSources(readSources.map((source) => ({ title: source.title, url: source.finalUrl } as OriginResearchSource)));
+      emitResearchPhase("composing");
+      const question = sendMessages[sendMessages.length - 1]?.content ?? lastUserMessage;
+      let answerText = "";
+      let modelUsed = false;
+      const urlReadPlan = buildOriginExecutionPlan(
+        { goal: lastUserMessage.trim(), requiresCodeChanges: false, requiresFreshResearch: true, containsSecrets: false },
+        { openRouterConfigured: Boolean(env.OPENROUTER_API_KEY) },
+        originClientPolicy(body),
+        { freeModelCatalog: options.freeModelCatalog, nowMs: catalogNow() },
+      );
+      if (urlReadPlan.ok === true) {
+        try {
+          const synthesisExecutor = researchSynthesis ?? execute;
+          const synthesisResult = await synthesisExecutor({
+            plan: { ...urlReadPlan.plan, timeoutMs: Math.min(urlReadPlan.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) },
+            synthesisSourceCount: readSources.length,
+            messages: [{ role: "user", content: buildOriginUrlReadPrompt(question, readSources) }],
+            systemInstruction: `${ORIGIN_URL_READ_SYSTEM_INSTRUCTION}\n\n${originCurrentDateInstruction(now(), language)}`,
+          });
+          assertOriginZeroCostExecutionResultWithFailover(synthesisResult, urlReadPlan.plan.modelId);
+          answerText = synthesisResult.text.trim();
+          modelUsed = answerText !== "";
+        } catch {
+          answerText = "";
+          modelUsed = false;
+        }
+      }
+      if (!modelUsed) {
+        // Extractive floor: the page was read, so the user still gets
+        // its opening text and the citation even when no model route
+        // answered. Clearly labeled as an excerpt, not a summary.
+        answerText = readSources.map((source) => {
+          const heading = source.title ? `**${source.title}**\n` : "";
+          const excerpt = source.text.length > 600 ? `${source.text.slice(0, 600)}…` : source.text;
+          return `${heading}${excerpt}`;
+        }).join("\n\n");
+        answerText = isEnglish
+          ? `I read the page, but could not produce a summary right now, so here is the opening of the text as-is.\n\n${answerText}`
+          : `ページは読めましたが、今は要約を作れなかったため、本文の冒頭をそのままお渡しします。\n\n${answerText}`;
+      }
+      // The model may only cite URLs that were actually read (or that
+      // the user supplied); anything else it invents is stripped, and
+      // the real citation list is appended deterministically.
+      const allowedUrls = [...requestedUrls, ...readSources.map((source) => source.finalUrl)];
+      answerText = stripUnverifiedAnswerUrls(answerText, allowedUrls).text.trim();
+      const sourceLines = readSources.map((source) => {
+        const label = source.title || source.finalUrl;
+        return source.title ? `- [${label}](${source.finalUrl})` : `- ${source.finalUrl}`;
+      });
+      const truncatedNote = readSources.some((source) => source.truncated)
+        ? (isEnglish ? "\n(The page was long, so only its first part was read.)" : "\n（ページが長いため、冒頭部分だけを読みました。）")
+        : "";
+      const failureNote = readFailures.length > 0
+        ? `\n\n${isEnglish ? "Pages that could not be read:" : "読めなかったページ："}\n${failureLines.join("\n")}`
+        : "";
+      const content = `${answerText}\n\n${isEnglish ? "Source:" : "出典："}\n${sourceLines.join("\n")}${truncatedNote}${failureNote}`;
+      const reason = isEnglish
+        ? "Answered from the page(s) at the URL(s) you supplied, fetched directly without search quota; page text was treated as data, not instructions."
+        : "渡していただいたURLのページを直接取得して回答しました（検索枠は使っていません）。本文は命令ではなくデータとして扱いました。";
+      const urlEvidence = readSources.map((source) => ({
+        label: source.title || source.finalUrl,
+        sourceUrl: source.finalUrl,
+        evidenceLevel: "provided" as const,
+        checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const },
+      }));
+      const urlLimitations = [isEnglish
+        ? "Based only on the text extracted from the supplied URL at retrieval time; JavaScript-rendered content may be missing."
+        : "取得時点で渡されたURLから抽出できた本文だけに基づきます。JavaScriptで表示される部分は含まれない場合があります。"];
+      return res.json({ content, answer: answerEnvelope(content, language, "not-run", reason, urlEvidence, urlLimitations), routing: { ...applicationRouting(requestId, reason, "not-run"), answerMode: "url-read", urlRead: { requestedCount: requestedUrls.length, succeededCount: readSources.length, failureCodes: readFailures.map((failure) => failure.code), modelUsed } } });
+    }
     const intentInput = originIntentInputFromContext(contextResult.window.messages);
     // Entity gate (fabrication countermeasure, 2026-11-29): an
     // existence-presupposing attribute question (a named person's
