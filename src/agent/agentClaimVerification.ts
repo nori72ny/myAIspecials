@@ -50,6 +50,7 @@ import {
   type AgentNumericGateSummary,
   type NumericClaim,
 } from './agentNumericGate.js';
+import { isCitationMarkerOnly } from './agentCitationMarkers.js';
 
 export type AtomicClaimVerdict = 'supported' | 'contradicted' | 'insufficient' | 'not_found';
 export type AtomicClaimKind = 'numeral' | 'rank' | 'superlative';
@@ -1200,7 +1201,8 @@ export function applyClaimGateToComposedBody(
       return !isBad;
     });
     const keptContent = keptSentences.join('').trim();
-    if (keptContent.replace(/\[\d+\]/g, '').replace(/[。、\s]/g, '') === '') return;
+    // Marker-only remainder (either marker shape) carries no claim.
+    if (isCitationMarkerOnly(keptContent)) return;
     keptLines.push(marker + keptContent);
   });
 

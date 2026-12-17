@@ -17,6 +17,43 @@ export type OriginPersistedSnapshot = {
 };
 
 export type OriginStorageWriteResult = 'saved' | 'unavailable' | 'quota' | 'failed';
+
+/**
+ * User-facing status for the conversation-history store only
+ * (production defect 2026-12-17). This store
+ * ('origin-personal-local': messages / sessions / artifacts) is a
+ * different database from the agent checkpoint store
+ * ('origin-agent-checkpoints-v1': 「この端末に保存した結果」), so a
+ * failure here must never be worded as "this device cannot save /
+ * this session is memory-only" in general: the agent results can be
+ * present and readable at the same time. The wording therefore
+ * names conversation history as its subject and states that other
+ * stores are outside this notice. It also separates the reasons:
+ * after a read failure writes are deliberately withheld to protect
+ * the stored history (memory-only for the current conversation is
+ * then literally true), while after a write failure the encrypted
+ * localStorage journal may still have landed, so only "could not
+ * confirm the save" is claimed.
+ */
+export type OriginHistoryStorageStatus = 'hydrating' | 'ready' | 'read-failed' | Exclude<OriginStorageWriteResult, 'saved'>;
+
+export function originHistoryStorageStatusMessage(status: OriginHistoryStorageStatus): string | null {
+  const scope = 'この表示は会話履歴についてのもので、エージェントの保存結果など別の保存先は対象ではありません。';
+  switch (status) {
+    case 'ready':
+      return null;
+    case 'hydrating':
+      return '会話履歴の保存を準備しています。';
+    case 'read-failed':
+      return `保存済みの会話履歴を読み取れなかったため、今回の会話はメモリ上だけで続けています（保存済みの履歴は上書きしません）。${scope}`;
+    case 'quota':
+      return `端末の保存容量が不足しているため、会話履歴を保存できたことを確認できません。閉じると今回の会話が残らない場合があります。${scope}`;
+    case 'unavailable':
+    case 'failed':
+      return `会話履歴をこの端末に保存できたことを確認できません。閉じると今回の会話が残らない場合があります。${scope}`;
+  }
+}
+
 export type OriginStorageAdapter = {
   load: () => Promise<OriginPersistedSnapshot | null>;
   save: (snapshot: OriginPersistedSnapshot) => Promise<OriginStorageWriteResult>;

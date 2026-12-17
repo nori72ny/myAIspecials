@@ -542,6 +542,16 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
     expect((latestAppProps() as ImageAppProps).imagePanelSignal).toBe(1);
   });
 
+  it('tells the chat App when it is hidden so an unedited template can be cleared (lane C)', async () => {
+    render(<PersonalEditionApp />);
+    expect((latestAppProps() as { chatVisible?: boolean }).chatVisible).toBe(true);
+    runAppAction('onOpenAgent');
+    expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
+    expect((latestAppProps() as { chatVisible?: boolean }).chatVisible).toBe(false);
+    fireEvent.click(screen.getByTestId('sidebar-nav-chat'));
+    expect((latestAppProps() as { chatVisible?: boolean }).chatVisible).toBe(true);
+  });
+
   it('routes the documents entry to chat with a signal for the App (weekly #7)', async () => {
     render(<PersonalEditionApp />);
 

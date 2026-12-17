@@ -201,6 +201,9 @@ test('continues in memory after a read failure without overwriting durable histo
   await page.route('**/api/chat', route => route.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: 'メモリ上で回答を継続します。' }));
   await page.reload();
   await expect(page.getByTestId('origin-storage-status')).toContainText('メモリ上だけで続けています');
+  // The notice is about conversation history only; other on-device
+  // stores (agent saved results) are outside its scope (2026-12-17).
+  await expect(page.getByTestId('origin-storage-status')).toContainText('別の保存先は対象ではありません');
   await page.getByTestId('origin-home-request').fill('メモリで継続');
   await page.getByTestId('start-request-button').click();
   await expect(page.getByText('メモリ上で回答を継続します。', { exact: true })).toBeVisible();

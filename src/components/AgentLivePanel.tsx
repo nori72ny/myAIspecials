@@ -2,6 +2,7 @@ import { useState } from 'react';
 import OriginCatState, { type OriginCatStateKind } from './OriginCatState';
 import { safeExternalUrl } from '../research/researchReport';
 import type { AgentRunStepStateView, AgentRunView } from '../agent/agentRunClient';
+import { stripOrphanCitationMarkerLines } from '../agent/agentCitationMarkers';
 
 /**
  * エージェント実況ビュー（ライブビュー）PR-L2。
@@ -354,7 +355,9 @@ export function parseAgentAnswerArtifact(text: string): AgentAnswerArtifact | nu
   }
   return {
     title: typeof record.title === 'string' && record.title ? record.title : '作業の結果',
-    body: record.body,
+    // Saved bodies from before the gate fix can end in a lone
+    // citation marker; sweep it at display time.
+    body: stripOrphanCitationMarkerLines(record.body),
     sources,
   };
 }
@@ -375,14 +378,14 @@ export function AgentResearchSourceCards({ sources, language = 'ja' }: { sources
       ? <p className="mt-3 text-sm text-origin-muted">{ja ? '取得できた出典はありませんでした。' : 'No sources could be retrieved.'}</p>
       : <div className="mt-3 space-y-3">{sources.map((source, index) => {
         const href = safeExternalUrl(source.url);
-        return <article key={`${source.url}-${index}`} className="rounded-xl border border-origin-border p-3">
-          <h4 className="break-words text-sm font-bold">{source.title}</h4>
+        return <article key={`${source.url}-${index}`} className="origin-agent-result-text min-w-0 rounded-xl border border-origin-border p-3">
+          <h4 className="text-sm font-bold">{source.title}</h4>
           <p className="mt-1 text-[13px] text-origin-muted">
             {[source.domain, source.evidenceLevel ? (source.evidenceLevel === 'extracted' ? (ja ? '本文確認済み' : 'Full text verified') : (ja ? '検索結果の要約' : 'Search summary')) : null]
               .filter(Boolean)
               .join(' · ')}
           </p>
-          {source.excerpt && <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{source.excerpt}</p>}
+          {source.excerpt && <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{source.excerpt}</p>}
           {href
             ? <a href={href} target="_blank" rel="noreferrer" className="origin-touch-link mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-[var(--accent-primary)] underline">{ja ? '原文を開く' : 'Open source'}</a>
             : <p className="mt-2 text-[13px] font-semibold text-origin-warning">{ja ? '安全なHTTPS URLとして確認できないためリンクを無効化しました。' : 'Link disabled: not a verified HTTPS URL.'}</p>}

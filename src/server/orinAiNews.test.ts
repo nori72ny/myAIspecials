@@ -474,6 +474,21 @@ describe("selectOrinAiNewsHeadlines (re-audit 8.28: dedup and completeness)", ()
     expect(selected[0].url).toBe("https://example.com/a");
   });
 
+  it("orders headlines newest first, undated last (2026-12-17)", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("4時間前の見出しです、これは重複しません", "https://example.com/4h", "2026-12-17T02:00:00.000Z"),
+      item("日時不明の見出しです、これは重複しません", "https://example.com/undated"),
+      item("28分前の見出しです、これは重複しません", "https://example.com/28m", "2026-12-17T05:32:00.000Z"),
+      item("37分前の見出しです、これは重複しません", null, "2026-12-17T05:23:00.000Z"),
+    ]);
+    expect(selected.map((entry) => entry.url)).toEqual([
+      "https://example.com/28m",
+      null,
+      "https://example.com/4h",
+      "https://example.com/undated",
+    ]);
+  });
+
   it("ranks complete headlines first and slices to the display count", () => {
     const candidates = [
       item("見出しその1、リンクなし", null),

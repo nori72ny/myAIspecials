@@ -10,7 +10,7 @@ import PersonalEditionApp from './components/personal/PersonalEditionApp';
 import { isCreativeArtifactMetaV15, type CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import { usePersonalSettings } from './hooks/usePersonalSettings';
 import { getTranslations } from './i18n';
-import { decryptHistoryText, encryptHistoryText, isEncryptedHistoryText, migrateOriginLegacySnapshot, originIndexedDbAdapter, type OriginPersistedSnapshot, type OriginStorageWriteResult } from './lib/local/OriginIndexedDb';
+import { decryptHistoryText, encryptHistoryText, isEncryptedHistoryText, migrateOriginLegacySnapshot, originHistoryStorageStatusMessage, originIndexedDbAdapter, type OriginPersistedSnapshot, type OriginStorageWriteResult } from './lib/local/OriginIndexedDb';
 import { isResearchReportResult } from './research/researchReport';
 import { PWA_APPLY_UPDATE_EVENT, registerOriginServiceWorker } from './pwa/registerServiceWorker';
 import { installActiveContextChatBridge } from './services/activeContextChatBridge';
@@ -380,6 +380,10 @@ function PersonalReleaseRoot() {
   const deleteSession = (session: ConversationSession) => { dirtyDuringHydration.current.sessions = true; setSessions((current) => current.filter((item) => item.id !== session.id)); };
   const renameSession = (session: ConversationSession, title: string) => { const next = title.replace(/\s+/g, ' ').trim(); if (!next) return; dirtyDuringHydration.current.sessions = true; setSessions((current) => current.map((item) => (item.id === session.id ? { ...item, title: next } : item))); };
   const openSourceSession = (sessionId: string) => { const session = sessions.find((candidate) => candidate.id === sessionId); if (!session) return; restoreSession(session); setIsSettingsOpen(false); };
+  // 会話履歴ストアだけの状態表示（2026-12-17 本番欠陥）：エージェントの
+  // 保存結果は別DBのため、この表示の対象に含めない。文言の正本は
+  // originHistoryStorageStatusMessage。
+  const storageStatusMessage = originHistoryStorageStatusMessage(!isHydrated ? 'hydrating' : storageReadFailed ? 'read-failed' : storageHealth);
 
   return <>
     <FocusModeController language={settings.language} />
@@ -389,7 +393,7 @@ function PersonalReleaseRoot() {
       <SettingsModal isOpen={isSettingsOpen} focusSection={settingsFocusSection} onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} settings={settings} updateSettings={updateSettings} savedConversationCount={sessions.length} onExportHistory={exportHistory} onImportHistory={importHistory} onResetHistory={resetConversation} sourceSessionIds={new Set(sessions.map((session) => session.id))} onOpenSourceSession={openSourceSession} />
     </SettingsErrorBoundary>
     {updateReady && <div role="status" className="origin-pwa-update-notice"><span>{t.pwaUpdateNotice}</span><button type="button" className="origin-pwa-update-notice__apply" onClick={() => window.dispatchEvent(new CustomEvent(PWA_APPLY_UPDATE_EVENT))}>{t.pwaUpdateApply}</button></div>}
-    {(!isHydrated || storageHealth !== 'ready') && <p data-testid="origin-storage-status" role="status" className="sr-only">{!isHydrated ? 'この端末への保存を準備しています。' : 'この端末に保存できないため、このセッションはメモリ上だけで続けています。'}</p>}
+    {storageStatusMessage && <p data-testid="origin-storage-status" role="status" className="sr-only">{storageStatusMessage}</p>}
   </>;
 }
 

@@ -38,6 +38,7 @@ import { buildStoredAgentPlan, type StoredAgentPlan } from '../agent/agentPlanSt
 import AgentWorkspaceView, { catStateForPhase } from './AgentWorkspaceView';
 import { getAgentActivitySnapshot, reportAgentActivity } from '../agent/agentActivityStore';
 import { setSessionCredential } from '../security/sessionCredentials';
+import { clearAgentCapabilityCache } from '../agent/agentCapabilityCache';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -46,6 +47,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 afterEach(() => {
   cleanup();
+  clearAgentCapabilityCache();
   setSessionCredential('admin', '');
   setSessionCredential('coding', '');
   vi.restoreAllMocks();
@@ -129,6 +131,32 @@ describe('AgentWorkspaceView v3', () => {
     expect((screen.getByLabelText('任せたいこと') as HTMLTextAreaElement).disabled).toBe(true);
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/agent')).toBe(false);
+  });
+
+  it('opens from the cached capability without the checking wait on revisit (lane C)', async () => {
+    let statusCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') {
+        statusCalls += 1;
+        // 再訪時の裏の再確認は終わらないままにする：それでも
+        // キャッシュ済みの結果で即座に使える状態で開くこと。
+        if (statusCalls > 1) return new Promise<Response>(() => undefined);
+        return json(readyStatus());
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    first.unmount();
+
+    render(<AgentWorkspaceView />);
+    expect(screen.queryByText(/利用できるか確認しています/)).toBeNull();
+    expect(screen.getByText('エージェントを利用できます')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '文書案を作ってください' } });
+    expect((screen.getByRole('button', { name: '実行計画を作る' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('offers a retry when the status check fails and recovers on the second attempt (batch 6, 案1)', async () => {

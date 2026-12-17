@@ -89,6 +89,11 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
   };
 
   const ja = language === 'ja';
+  // Empty / whitespace-only briefs cannot generate (production defect
+  // 2026-12-17): the submit button stays disabled until the same
+  // normalized text the submit handler validates is non-empty. The
+  // handler keeps its own validation as a second line of defence.
+  const canSubmit = prompt.normalize('NFKC').trim().length > 0;
   // Availability is decided per request by the server-side free-proof
   // pipeline: it proves $0.00 cost before any inference runs and fails
   // closed when it cannot. The panel therefore does not pre-check a
@@ -142,7 +147,7 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
           </details>
           {error && <p role="alert" className="m-0 text-sm text-[var(--danger)]">{error}</p>}
           <footer className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <button type="submit" data-testid="origin-image-generate-submit" className="origin-primary-button min-h-11 rounded-xl px-5 text-sm font-semibold">{ja ? '画像を生成する' : 'Generate image'}</button>
+            <button type="submit" disabled={!canSubmit} data-testid="origin-image-generate-submit" className="origin-primary-button min-h-11 rounded-xl px-5 text-sm font-semibold">{ja ? '画像を生成する' : 'Generate image'}</button>
           </footer>
         </form>
       </section>

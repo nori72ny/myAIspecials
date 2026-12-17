@@ -246,6 +246,8 @@
 
 .origin-ultra-splash.is-leaving {
   opacity: 0;
+  /* Fading out must not block the already-displayed app beneath. */
+  pointer-events: none;
 }
 
 /* The splash lockup no longer shrinks on narrow screens (2026-11-29):

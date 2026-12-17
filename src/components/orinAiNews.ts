@@ -79,9 +79,18 @@ export function parseOrinAiNewsPayload(raw: unknown): OrinAiNewsPayload | null {
       ? entry.dateReason
       : undefined;
     items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason });
-    if (items.length >= 7) break;
   }
-  return { fetchedAt: raw.fetchedAt, items };
+  // 表示は公開日時の新しい順（本番欠陥 2026-12-17：「28分前」が
+  // 「4時間前」の後ろに来た）。サーバー側でも並べるが、古い応答や
+  // キャッシュでも逆転しないよう取込側でも保証する。日時不明は
+  // 日時ありの後ろに置き、同点は元の順序を保つ（安定ソート）。
+  // 上限7件は並べ替えた後に切る（新しい7件を残す）。
+  const publishedMs = (item: OrinAiNewsHeadline): number => {
+    const ms = item.publishedAt ? new Date(item.publishedAt).getTime() : Number.NaN;
+    return Number.isFinite(ms) ? ms : -1;
+  };
+  items.sort((a, b) => publishedMs(b) - publishedMs(a));
+  return { fetchedAt: raw.fetchedAt, items: items.slice(0, 7) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -144,14 +153,46 @@ export function orinAiNewsDigestIsFresh(updatedAt: string, now: number): boolean
   return now - updatedMs <= 7 * 24 * 60 * 60 * 1000;
 }
 
-/** ダイジェストの更新日表示（「11月25日更新」）。 */
+/**
+ * ダイジェストの更新日表示（「2026年11月25日更新」）。年を省くと
+ * 更新停止が長引いた時にいつの11月25日か読めないため、常に出す
+ * （本番欠陥 2026-12-17）。
+ */
 export function orinAiNewsDigestUpdatedText(updatedAt: string, ja: boolean): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(updatedAt);
   if (!match) return null;
+  const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return ja ? `${month}月${day}日更新` : `Updated ${EN_MONTHS[month - 1]} ${day}`;
+  return ja ? `${year}年${month}月${day}日更新` : `Updated ${EN_MONTHS[month - 1]} ${day}, ${year}`;
+}
+
+/**
+ * 更新停止中のダイジェストの明示文。古いまとめを最新扱いせず、
+ * いつ更新が止まって何日経ったかをそのまま出す（新規取得や
+ * 日付の書き換えはしない）。日付が読めない場合は経過日数を
+ * 作らず、停止の事実だけを言う。
+ */
+export function orinAiNewsDigestStaleText(updatedAt: string, now: number, ja: boolean): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(updatedAt);
+  const updatedMs = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime()
+    : Number.NaN;
+  const days = Number.isFinite(updatedMs)
+    ? Math.max(0, Math.floor((now - updatedMs) / (24 * 60 * 60 * 1000)))
+    : null;
+  const updatedText = orinAiNewsDigestUpdatedText(updatedAt, ja);
+  if (ja) {
+    const head = updatedText
+      ? `このまとめは${updatedText}で、更新が止まっています${days !== null ? `（${days}日前）` : ''}。`
+      : 'このまとめは更新が止まっています。';
+    return `${head}最新情報としては扱いません。新しい情報は上の「最新の見出し」をご覧ください。`;
+  }
+  const head = updatedText
+    ? `This digest was ${updatedText.charAt(0).toLowerCase()}${updatedText.slice(1)} and has not been updated since${days !== null ? ` (${days} days ago)` : ''}.`
+    : 'This digest has not been updated recently.';
+  return `${head} It is not treated as the latest information. See the latest headlines above for newer information.`;
 }
 
 /** 見出し層の取得時刻表示（「15:04 時点」）。 */

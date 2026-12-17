@@ -587,6 +587,12 @@
    あわせて word-break: keep-all で、日本語は文節（句読点）の
    区切りでだけ折り返す（ホームの説明文と同じ規則）。 */
 .origin-answer-markdown { line-break: strict; word-break: keep-all; overflow-wrap: break-word; }
+/* エージェント保存結果の折り返し（本番欠陥 2026-12-17）：出典 URL の
+   ような区切りの無い長い文字列は overflow-wrap: break-word では
+   min-content 幅が縮まず、grid/flex の親を押し広げて横スクロールに
+   なった。anywhere は min-content にも効くため、結果表示の面に
+   限って使う（回答面の keep-all 規則は変えない）。 */
+.origin-agent-result-text { overflow-wrap: anywhere; }
 .origin-answer-markdown > :first-child { margin-top: 0; }
 .origin-answer-markdown > :last-child { margin-bottom: 0; }
 /* Answer heading hierarchy (typography fix, owner instruction

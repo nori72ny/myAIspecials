@@ -163,6 +163,27 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.value).toContain('対象（誰向け）：');
   });
 
+  it('clears an unedited documents template when leaving chat, keeps an edited one (lane C)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toContain('テーマ：');
+
+    // 未編集のまま他画面へ遷移して戻っても、テンプレートは残らない。
+    rerender(<App language="ja" documentsSignal={1} chatVisible={false} />);
+    expect(input.value).toBe('');
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toBe('');
+
+    // 明示操作で再び入れて編集したら、遷移しても下書きとして残る。
+    rerender(<App language="ja" documentsSignal={2} chatVisible />);
+    expect(input.value).toContain('テーマ：');
+    fireEvent.change(input, { target: { value: `${input.value}新製品の紹介` } });
+    rerender(<App language="ja" documentsSignal={2} chatVisible={false} />);
+    rerender(<App language="ja" documentsSignal={2} chatVisible />);
+    expect(input.value).toContain('新製品の紹介');
+  });
+
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
     render(<App language="ja" />);
 
@@ -680,9 +701,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
       // Plan B: the panel does not pre-check the raster status endpoint
-      // (which never reports ready), so the submit button is enabled by
-      // the form alone and no status request is ever issued.
-      expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', false);
+      // (which never reports ready), so the submit button is governed
+      // by the form alone (disabled while the brief is empty) and no
+      // status request is ever issued.
+      expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', true);
       expect(fetchMock.mock.calls.some(([input]) => requestPath(input) === '/api/creative/v1.5/raster/status')).toBe(false);
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.change(screen.getByTestId('origin-image-ratio'), { target: { value: '9:16' } });
@@ -757,7 +779,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
-      expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', false);
+      expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', true);
       fireEvent.change(screen.getByTestId('origin-image-prompt'), {
         target: { value: 'test@sample.co.jp のプロフィール画像を作って' },
       });

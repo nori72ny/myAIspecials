@@ -816,7 +816,7 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
 
   const renderLocalEntry = (entry: AgentBoardLocalEntry) => {
     const expanded = expandedLocalRunId === entry.runId;
-    return <article key={entry.runId} className="rounded-xl border border-origin-border p-3">
+    return <article key={entry.runId} className="min-w-0 rounded-xl border border-origin-border p-3">
       <button type="button" onClick={() => setExpandedLocalRunId(expanded ? null : entry.runId)}
         className="flex min-h-11 w-full items-start justify-between gap-3 text-left" aria-expanded={expanded}>
         <span className="min-w-0">
@@ -828,7 +828,7 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
         <span className="shrink-0 text-[13px] font-bold">完了</span>
       </button>
       {expanded && (
-        <div className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{entry.displayText}</div>
+        <div className="origin-agent-result-text mt-2 min-w-0 whitespace-pre-wrap text-sm leading-6">{entry.displayText}</div>
       )}
     </article>;
   };

@@ -65,6 +65,32 @@ describe('boardLocalEntryDisplayText', () => {
     expect(text).toContain('https://example.com/defer');
   });
 
+  it('shows an answer envelope by its body plus sources, sweeping a lone marker (2026-12-17)', () => {
+    const longUrl = `https://example.com/${'a'.repeat(200)}`;
+    const artifact = JSON.stringify({
+      kind: 'agent-answer',
+      version: 1,
+      title: '調査結果',
+      body: '結論の本文です。【1】\n\n- 要点です。【1】\n【1】',
+      sources: [{ title: '出典記事', url: longUrl }],
+    });
+    const text = boardLocalEntryDisplayText(artifact);
+    expect(text).toContain('結論の本文です。【1】');
+    expect(text).toContain('調べた出典:');
+    expect(text).toContain(longUrl);
+    expect(text.split('\n').some((line) => line.trim() === '【1】')).toBe(false);
+  });
+
+  it('does not duplicate the source list when the body already carries one', () => {
+    const artifact = JSON.stringify({
+      kind: 'agent-answer',
+      body: '結論です。[1]\n\n出典\n- 記事 (https://example.com/a)',
+      sources: [{ title: '記事', url: 'https://example.com/a' }],
+    });
+    const text = boardLocalEntryDisplayText(artifact);
+    expect(text.split('https://example.com/a').length - 1).toBe(1);
+  });
+
   it('shows plain text artifacts verbatim', () => {
     expect(boardLocalEntryDisplayText('そのままの結果')).toBe('そのままの結果');
   });

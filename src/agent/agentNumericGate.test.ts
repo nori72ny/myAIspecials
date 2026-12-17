@@ -99,6 +99,24 @@ describe('applyNumericGateToComposedBody disposition', () => {
     expect(gate.summary.unsupportedRaws).toEqual(['約4,898 km²']);
   });
 
+  it('drops the full-width citation marker left by a dropped sentence (2026-12-17)', () => {
+    const body = [
+      '日本で一番大きい湖は琵琶湖です。【1】',
+      '',
+      '- 滋賀県にあり、日本最大の面積と貯水量を持つ湖です。【1】',
+      '- 面積は約4,898 km²です。【1】',
+      '',
+      '出典',
+      '- 琵琶湖 (https://ja.wikipedia.org/wiki/琵琶湖)',
+    ].join('\n');
+    const gate = applyNumericGateToComposedBody(body, lakeEvidence);
+    expect(gate.outcome).toBe('partial');
+    expect(gate.body).not.toContain('4,898');
+    // No line may consist of the marker alone; attached markers stay.
+    expect(gate.body.split('\n').some((line) => line.trim() === '【1】' || line.trim() === '- 【1】')).toBe(false);
+    expect(gate.body).toContain('日本で一番大きい湖は琵琶湖です。【1】');
+  });
+
   it('replaces an unsupported conclusion numeral with the honest marker (population shape)', () => {
     const body = [
       '日本の人口は約1億2,304万人です（2025年国勢調査速報）[1]。',

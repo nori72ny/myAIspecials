@@ -3,6 +3,7 @@ import {
   clearOrinAiNewsCache,
   getOrinAiNewsCache,
   orinAiNewsDigestIsFresh,
+  orinAiNewsDigestStaleText,
   orinAiNewsDigestUpdatedText,
   orinAiNewsFetchedAtText,
   orinAiNewsRelativeTime,
@@ -52,6 +53,20 @@ describe('orinAiNews payload parsing (expansion design §8.3)', () => {
     expect(parseOrinAiNewsPayload({ ok: true, fetchedAt: 'nope', items: [] })).toBeNull();
   });
 
+  it('orders headlines newest first, undated last (2026-12-17)', () => {
+    const payload = parseOrinAiNewsPayload({
+      ok: true,
+      fetchedAt: '2026-12-17T06:00:00.000Z',
+      items: [
+        { title: '4時間前', url: 'https://example.com/4h', source: 'example.com', publishedAt: '2026-12-17T02:00:00.000Z' },
+        { title: '日時なし', url: null, source: 'ITmedia' },
+        { title: '28分前', url: 'https://example.com/28m', source: 'example.com', publishedAt: '2026-12-17T05:32:00.000Z' },
+        { title: '37分前', url: 'https://example.com/37m', source: 'example.com', publishedAt: '2026-12-17T05:23:00.000Z' },
+      ],
+    });
+    expect(payload?.items.map((item) => item.title)).toEqual(['28分前', '37分前', '4時間前', '日時なし']);
+  });
+
   it('caps the list at seven headlines', () => {
     const items = Array.from({ length: 10 }, (_, index) => ({
       title: `見出し${index}`, url: `https://example${index}.com/`, source: `example${index}.com`,
@@ -88,11 +103,22 @@ describe('orinAiNews time texts', () => {
   });
 
   it('renders the digest updated date and the fetch time', () => {
-    expect(orinAiNewsDigestUpdatedText('2026-11-25', true)).toBe('11月25日更新');
-    expect(orinAiNewsDigestUpdatedText('2026-11-25', false)).toBe('Updated Nov 25');
+    expect(orinAiNewsDigestUpdatedText('2026-11-25', true)).toBe('2026年11月25日更新');
+    expect(orinAiNewsDigestUpdatedText('2026-11-25', false)).toBe('Updated Nov 25, 2026');
     expect(orinAiNewsDigestUpdatedText('25/11/2026', true)).toBeNull();
     const fetched = orinAiNewsFetchedAtText('2026-11-25T06:04:00.000Z', true);
     expect(fetched).toMatch(/^\d{2}:\d{2} 時点$/);
+  });
+});
+
+describe('orinAiNewsDigestStaleText (2026-12-17)', () => {
+  it('states the stopped date and elapsed days without claiming latest', () => {
+    const now = new Date(2026, 11, 17, 12, 0, 0).getTime();
+    const text = orinAiNewsDigestStaleText('2026-11-25', now, true);
+    expect(text).toContain('2026年11月25日更新');
+    expect(text).toContain('更新が止まっています');
+    expect(text).toContain('22日前');
+    expect(text).toContain('最新情報としては扱いません');
   });
 });
 

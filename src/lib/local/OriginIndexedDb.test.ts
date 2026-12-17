@@ -1,6 +1,6 @@
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isQuotaExceeded, migrateOriginLegacySnapshot, originIndexedDbAdapter, type OriginPersistedSnapshot, type OriginStorageAdapter } from './OriginIndexedDb';
+import { isQuotaExceeded, migrateOriginLegacySnapshot, originHistoryStorageStatusMessage, originIndexedDbAdapter, type OriginPersistedSnapshot, type OriginStorageAdapter } from './OriginIndexedDb';
 
 const snapshot: OriginPersistedSnapshot = { version: 1, messages: [{ id: 'm-1', role: 'user', content: 'persist me' }], sessions: [], artifacts: [{ id: 'a-1', content: '<main>artifact</main>' }], updatedAt: 1 };
 
@@ -68,6 +68,32 @@ describe('OriginIndexedDb migration boundary', () => {
     expect(isQuotaExceeded(new DOMException('full', 'QuotaExceededError'))).toBe(true);
     expect(isQuotaExceeded(new Error('full'))).toBe(false);
   });
+  // Production defect 2026-12-17: the history-store failure notice
+  // claimed the whole device/session was memory-only while the agent
+  // screen listed 15 results saved in its own, separate store. The
+  // notice must scope itself to conversation history and separate
+  // the reasons.
+  it('scopes the storage status message to conversation history, not the whole device', () => {
+    expect(originHistoryStorageStatusMessage('ready')).toBeNull();
+    expect(originHistoryStorageStatusMessage('hydrating')).toContain('会話履歴');
+    const readFailed = originHistoryStorageStatusMessage('read-failed') ?? '';
+    expect(readFailed).toContain('会話履歴を読み取れなかった');
+    expect(readFailed).toContain('メモリ上だけで続けています');
+    expect(readFailed).toContain('保存済みの履歴は上書きしません');
+    expect(readFailed).toContain('エージェントの保存結果など別の保存先は対象ではありません');
+    expect(readFailed).not.toContain('この端末に保存できないため、このセッションは');
+    for (const status of ['quota', 'unavailable', 'failed'] as const) {
+      const message = originHistoryStorageStatusMessage(status) ?? '';
+      expect(message).toContain('会話履歴');
+      expect(message).toContain('保存できたことを確認できません');
+      expect(message).toContain('別の保存先は対象ではありません');
+      // A failed snapshot write does not prove memory-only: the
+      // encrypted journal may still have landed.
+      expect(message).not.toContain('メモリ上だけで続けています');
+    }
+    expect(originHistoryStorageStatusMessage('quota')).toContain('保存容量が不足');
+  });
+
   it('fails closed with an explicit unavailable result when IndexedDB is absent', async () => {
     vi.stubGlobal('indexedDB', undefined);
     try {
