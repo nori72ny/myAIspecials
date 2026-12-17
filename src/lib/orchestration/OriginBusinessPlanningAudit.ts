@@ -31,10 +31,11 @@ import {
 // can never widen enforcement. A violation code that belongs to no
 // registered item always resolves to shadow — a new check enters in
 // shadow and is enforced only after it is registered to an item and
-// that item is approved. The monotonicity check is pinned to shadow
-// by construction (see its section below). As of 2026-12-07 the
-// approved items are deadline-label and distance; every other item
-// remains shadow in production until separately approved.
+// that item is approved. The monotonicity check and every §109-family
+// item are pinned to shadow by construction (see
+// SHADOW_PINNED_AUDIT_ITEMS). As of 2026-12-07 the approved items
+// are deadline-label and distance; every other item remains shadow
+// in production until separately approved.
 // Enforcement never calls a model and never invents content:
 // - a FORMULA_RESULT_MISMATCH whose stated result sits unambiguously
 //   next to its formula is replaced by the recomputed value, and the
@@ -97,6 +98,27 @@ import {
 // added with them, and enforceability is a separate approval per
 // code (Claude advice Q4: split by code, notes only first, and
 // never auto-rewrite a total — either side of a sum may be wrong).
+//
+// §107 round 5 second pass (2026-12-09, Claude advice
+// EXTERNAL_ADVICE_S107_ROUND5_CLAUDE_2026-12-09): the preliminary
+// §109 shadow checks are refined to the advice's design and the
+// two diagnosed gaps get their own shadow checks instead of
+// touching the enforced items — D1 (a deadline label carried only
+// by the request) becomes REQUEST_DEADLINE_LABEL_MISMATCH, D2 (a
+// round-trip limit misread as one-way because 片道 shares its
+// line) becomes ROUND_TRIP_LIMIT_EXCEEDED. The advice's codes
+// replace the preliminary ones (DAY_CONSTRAINT_VIOLATION →
+// PLAN_DAYTYPE_MISMATCH, LEG_TIME_SUM_MISMATCH →
+// LEG_SUM_MISMATCH covering time and distance, SPEED_INCONSISTENCY
+// → SPEED_INCONSISTENT), each mapped to a new item key that is
+// pinned to shadow by construction (see
+// resolveOriginBusinessPlanningAuditItemMode), so no env can
+// enforce them before a separate approval. Every §109-family
+// check now records examined and indeterminate counts side by
+// side, so "0 examined" can never read as "no violation". The
+// preventive measure (passing JST-computed today / nearest weekend
+// into the planning instruction) is NOT part of this change: it
+// alters answers and needs its own approval.
 
 export type OriginBusinessPlanningAuditViolationCode =
   | "FORMULA_RESULT_MISMATCH"
@@ -118,10 +140,12 @@ export type OriginBusinessPlanningAuditViolationCode =
   | "PREMISE_ESTIMATE_GOAL_MISMATCH"
   | "MONOTONICITY_MISMATCH"
   | "DATE_WEEKDAY_MISMATCH"
-  | "DAY_CONSTRAINT_VIOLATION"
-  | "LEG_TIME_SUM_MISMATCH"
-  | "SPEED_INCONSISTENCY"
-  | "UNSPECIFIED_ROLE_ASSIGNMENT";
+  | "PLAN_DAYTYPE_MISMATCH"
+  | "LEG_SUM_MISMATCH"
+  | "SPEED_INCONSISTENT"
+  | "UNSPECIFIED_ROLE_ASSIGNMENT"
+  | "REQUEST_DEADLINE_LABEL_MISMATCH"
+  | "ROUND_TRIP_LIMIT_EXCEEDED";
 
 export interface OriginBusinessPlanningAuditViolation {
   code: OriginBusinessPlanningAuditViolationCode;
@@ -144,9 +168,24 @@ export interface OriginBusinessPlanningAuditChecks {
   monotonicityPairs: number;
   dateWeekdays: number;
   dayConstraints: number;
-  legTimeSums: number;
+  legSums: number;
   speedChecks: number;
   roleAssignments: number;
+  requestDeadlineLabels: number;
+  roundTripLimits: number;
+  /** Indeterminate counts, one per §109-family check (2026-12-09
+   * advice §6): a judgment the check saw but declined — a
+   * year-less date in a past context, a total that mixes breaks
+   * or alternatives, a stated speed with no comparable leg, a
+   * month-based request label. Recorded beside the examined
+   * counts so "0 examined" and "0 violations" stay distinct. */
+  dateWeekdayIndeterminate: number;
+  dayConstraintIndeterminate: number;
+  legSumIndeterminate: number;
+  speedIndeterminate: number;
+  roleIndeterminate: number;
+  requestDeadlineLabelIndeterminate: number;
+  roundTripLimitIndeterminate: number;
   partsPresent: number;
   partsRequired: number;
 }
@@ -166,7 +205,8 @@ export type ProseTotalSkipReason =
   | "alternative-items"
   | "budget-or-limit-line"
   | "subtotal-present"
-  | "per-person-mix";
+  | "per-person-mix"
+  | "unit-price-times-count";
 
 export interface ProseTotalSkip {
   reason: ProseTotalSkipReason;
@@ -555,14 +595,19 @@ function checkTotals(
   // All of these must hold, or the statement is not judged and
   // the reason is recorded in `skips` instead:
   //  ① an amount follows 合計 directly （は・コロン・「約」 optional);
-  //  ② the same section's consecutive block holds 2+ item lines;
+  //  ② the same section's consecutive block holds 3+ item lines
+  //     (2026-12-09 advice §3: two-item shapes stay unjudged);
   //  ③ no subtotal double-count, no "または" alternative, no
   //     budget / limit line mixed in;
   //  ④ per-person amounts and totals never mix (when a line
   //     states its amount as a formula, the formula's result is
-  //     the item's amount);
+  //     the item's amount); a unit-price × headcount line whose
+  //     product is not stated is not an amount at all;
   //  ⑤ a range amount is never summed — the statement is not judged.
-  const proseTotalRe = /合計\s*[：:は]?\s*(?:1人あたり|1名あたり|一人あたり)?\s*約?\s*(\d[\d,]*\.?\d*)\s*(億円|万円|千円|円|億|万|件|社|人|校|名|店舗|回)/g;
+  // Agreement is exact when the total carries no 約; with 約 it
+  // is allowed up to the stated figure's rounding digit (advice
+  // §3) — the 2% band of numbersAgree does not apply here.
+  const proseTotalRe = /合計\s*[：:は]?\s*(?:1人あたり|1名あたり|一人あたり)?\s*(約)?\s*(\d[\d,]*\.?\d*)\s*(億円|万円|千円|円|億|万|件|社|人|校|名|店舗|回)/g;
   const judgedProseLines = new Set<number>();
   for (let statementLine = 0; statementLine < lines.length; statementLine += 1) {
     const line = lines[statementLine];
@@ -572,8 +617,9 @@ function checkTotals(
     if (!proseMatch) continue;
     if (judgedStatementLines.has(statementLine) || judgedProseLines.has(statementLine)) continue;
     judgedProseLines.add(statementLine);
-    const raw = Number(proseMatch[1].replace(/,/g, ""));
-    const unit = proseMatch[2];
+    const approx = proseMatch[1] === "約";
+    const raw = Number(proseMatch[2].replace(/,/g, ""));
+    const unit = proseMatch[3];
     const stated = unit in YEN_UNIT_VALUES ? raw * YEN_UNIT_VALUES[unit] : raw;
     const dimension: Dimension = unit in YEN_UNIT_VALUES ? "yen" : "count";
     // The item block: consecutive lines above the statement in the
@@ -609,6 +655,13 @@ function checkTotals(
         if (perPersonRe.test(itemLine)) perPersonItems += 1;
         continue;
       }
+      // A unit-price × headcount line with no stated product
+      // ("500円×3人", "1人1,500円×3人") states no amount: the
+      // line's figure is a unit price, not the item's amount.
+      if (/×/.test(itemLine) && /人/.test(itemLine) && /(円|万円|千円)/.test(itemLine)) {
+        skipReason = "unit-price-times-count";
+        break;
+      }
       const tokens = tokenizeLine(itemLine.replace(/\*/g, "")).filter((token) => token.dimension === dimension);
       if (tokens.length === 0) continue;
       sum += tokens[0].value;
@@ -618,13 +671,13 @@ function checkTotals(
     if (skipReason === null && perPersonItems > 0 && (!perPersonRe.test(line) || perPersonItems < itemCount)) {
       skipReason = "per-person-mix";
     }
-    if (skipReason === null && itemCount < 2) skipReason = "too-few-items";
+    if (skipReason === null && itemCount < 3) skipReason = "too-few-items";
     if (skipReason !== null) {
       skips.push({ reason: skipReason, statedTotal: roundForDetail(stated) });
       continue;
     }
     checked += 1;
-    if (!numbersAgree(sum, stated)) {
+    if (!proseTotalsAgree(sum, stated, approx)) {
       violations.push({
         code: "TOTAL_SUM_MISMATCH",
         detail: { computedSum: roundForDetail(sum), statedTotal: roundForDetail(stated), dimension },
@@ -632,6 +685,23 @@ function checkTotals(
     }
   }
   return checked;
+}
+
+/** A prose total agrees exactly when it carries no 約; with 約 it
+ * may differ by up to half the stated figure's last displayed
+ * digit (its rounding digit): 約11,300円 tolerates ±50, 約11,280円
+ * tolerates ±0.5 — effectively exact. */
+function proseTotalsAgree(sum: number, stated: number, approx: boolean): boolean {
+  if (!approx) return sum === stated;
+  const integerPart = Math.trunc(Math.abs(stated));
+  let trailingZeros = 0;
+  let rest = integerPart;
+  while (rest > 0 && rest % 10 === 0) {
+    trailingZeros += 1;
+    rest = Math.floor(rest / 10);
+  }
+  const tolerance = 0.5 * 10 ** trailingZeros;
+  return Math.abs(sum - stated) <= tolerance;
 }
 
 // ---------------------------------------------------------------------------
@@ -1106,6 +1176,95 @@ function checkLimitConstraints(
   return compared;
 }
 
+const LIMIT_SCOPE_MARKERS: readonly { marker: string; oneWay: boolean }[] = [
+  { marker: "片道", oneWay: true },
+  { marker: "往復", oneWay: false },
+  { marker: "合計", oneWay: false },
+];
+
+/** D2 (§107 form B, 2026-12-09 — shadow only): the enforced
+ * check above decides what a limit governs from its whole line
+ * (any 片道 anywhere makes it one-way), so "片道約80kmで、往復
+ * 合計約100km以内に収まります" compares one leg (80) against
+ * the limit (100) and passes, while the round trip (160) exceeds
+ * it. This check re-reads the limit's scope from the markers
+ * nearest the limit value (24 characters back) and fires only
+ * where that reading disagrees with the line reading AND the
+ * enforced check would miss it — a leg already over the limit
+ * is the enforced check's own catch, not this one's. The scope
+ * rule itself is never changed for the enforced item here. */
+function checkRoundTripLimits(
+  lines: readonly string[],
+  violations: OriginBusinessPlanningAuditViolation[],
+): { examined: number; indeterminate: number } {
+  const text = lines.join("\n");
+  let examined = 0;
+  let indeterminate = 0;
+  const reported = new Set<string>();
+  for (const spec of LIMIT_SPECS) {
+    const legs = new Map<LegKind, number>();
+    for (const { leg, pattern } of spec.legPatterns) {
+      if (legs.has(leg)) continue;
+      const values = collectMatches([pattern], text, spec.parse);
+      if (values.length > 0) legs.set(leg, values[0]);
+    }
+    const outbound = legs.get("outbound");
+    const returning = legs.get("return");
+    const oneway = legs.get("oneway");
+    const roundTrip = outbound !== undefined && returning !== undefined
+      ? outbound + returning
+      : oneway !== undefined
+        ? oneway * 2
+        : null;
+    for (const line of lines) {
+      if (!line.includes("片道")) continue;
+      for (const pattern of spec.limitPatterns) {
+        pattern.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(line)) !== null) {
+          const value = spec.parse(match[1]);
+          if (value === null || value <= 0) continue;
+          const valueStart = match.index + match[0].indexOf(match[1]);
+          const windowStart = Math.max(0, valueStart - 24);
+          const window = line.slice(windowStart, valueStart);
+          let scope: { marker: string; oneWay: boolean; index: number } | null = null;
+          for (const { marker, oneWay } of LIMIT_SCOPE_MARKERS) {
+            const index = window.lastIndexOf(marker);
+            if (index !== -1 && (scope === null || index > scope.index)) {
+              scope = { marker, oneWay, index };
+            }
+          }
+          // The line reading says one-way (the line holds 片道);
+          // only a round-trip neighbourhood disagrees with it.
+          if (!scope || scope.oneWay) continue;
+          if (roundTrip === null) {
+            indeterminate += 1;
+            continue;
+          }
+          examined += 1;
+          // A leg already over the limit is the enforced check's
+          // catch: this check measures only what it misses.
+          if ([...legs.values()].some((leg) => leg - value > Math.max(0.5, value * 0.02))) continue;
+          const key = `${spec.dimension}|${value}`;
+          if (roundTrip - value > Math.max(0.5, value * 0.02) && !reported.has(key)) {
+            reported.add(key);
+            violations.push({
+              code: "ROUND_TRIP_LIMIT_EXCEEDED",
+              detail: {
+                dimension: spec.dimension,
+                relation: "round-trip",
+                [spec.limitKey]: roundForDetail(value),
+                [spec.sumKey]: roundForDetail(roundTrip),
+              },
+            });
+          }
+        }
+      }
+    }
+  }
+  return { examined, indeterminate };
+}
+
 // ---------------------------------------------------------------------------
 // 7c. Deadline-label check (§107 DR-P90, 2026-12-07, external design
 // advice A-2): a full calendar date carrying a relative label
@@ -1129,6 +1288,24 @@ const DEADLINE_LABEL_MONTH_RE = /(\d+)\s*(?:か月|ヶ月)\s*(?:以内|前|後)/
 
 function dayNumber(year: number, month: number, day: number): number {
   return Date.UTC(year, month - 1, day) / 86400000;
+}
+
+/** A month-day without a year ("1月9日", "12月16日"). The year is
+ * the nearest one on or after the JST today that holds the date
+ * (2026-12-09 advice §1A); a line whose wording places the date
+ * in the past （昨年/去年/前回/過去/でした/だった/行きました/
+ * 行った) cannot be resolved that way and is indeterminate. */
+const YEARLESS_DATE_RE = /(\d{1,2})月(\d{1,2})日/g;
+const PAST_CONTEXT_RE = /(昨年|去年|前回|過去|でした|だった|行きました|行った)/;
+
+function resolveYearlessDate(month: number, day: number, now: Date | undefined): number | null {
+  if (!now) return null;
+  const [todayYear, todayMonth, todayDay] = jstCalendarDay(now);
+  const today = dayNumber(todayYear, todayMonth, todayDay);
+  for (const year of [todayYear, todayYear + 1]) {
+    if (dayNumber(year, month, day) >= today) return year;
+  }
+  return todayYear + 1;
 }
 
 function checkDeadlineLabels(
@@ -1231,21 +1408,120 @@ function checkDeadlineLabels(
   return examined;
 }
 
+/** D1 (§107 form B, 2026-12-09 — shadow only): the same
+ * date+label judgment, but over the REQUEST text. The enforced
+ * check above reads only the answer, so a request that itself
+ * mislabels its deadline ("2026年12月16日（1週間以内）" is 8
+ * days after a 2026-12-08 base) was invisible: examined was 0
+ * while the defect sat in the request. This check never touches
+ * the enforced item — it reports under its own code, and a
+ * month-based label is indeterminate (the same reason the
+ * enforced check reports it unverifiable, counted here instead
+ * of raised). Year-less request dates resolve like answer dates. */
+function checkRequestDeadlineLabels(
+  requestText: string | undefined,
+  now: Date | undefined,
+  violations: OriginBusinessPlanningAuditViolation[],
+): { examined: number; indeterminate: number } {
+  if (!requestText || !now) return { examined: 0, indeterminate: 0 };
+  const [baseYear, baseMonth, baseDay] = jstCalendarDay(now);
+  const base = dayNumber(baseYear, baseMonth, baseDay);
+  let examined = 0;
+  let indeterminate = 0;
+  const reported = new Set<string>();
+  for (const line of requestText.split("\n")) {
+    const mentions = datedMentionsInLine(line, now);
+    indeterminate += mentions.indeterminate;
+    if (mentions.dates.length === 0) continue;
+    const labels: { text: string; n: number; unit: "日" | "週間"; suffix: string; index: number }[] = [];
+    DEADLINE_LABEL_DEFINED_RE.lastIndex = 0;
+    let labelMatch: RegExpExecArray | null;
+    while ((labelMatch = DEADLINE_LABEL_DEFINED_RE.exec(line)) !== null) {
+      labels.push({
+        text: labelMatch[0].replace(/\s/g, ""),
+        n: Number(labelMatch[1]),
+        unit: labelMatch[2] as "日" | "週間",
+        suffix: labelMatch[3],
+        index: labelMatch.index,
+      });
+    }
+    const monthLabels: { text: string; index: number }[] = [];
+    DEADLINE_LABEL_MONTH_RE.lastIndex = 0;
+    while ((labelMatch = DEADLINE_LABEL_MONTH_RE.exec(line)) !== null) {
+      monthLabels.push({ text: labelMatch[0].replace(/\s/g, ""), index: labelMatch.index });
+    }
+    if (labels.length === 0 && monthLabels.length === 0) continue;
+    for (const date of mentions.dates) {
+      const nearest = <T extends { index: number }>(items: readonly T[]): T | null => {
+        let best: T | null = null;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (const item of items) {
+          const distance = Math.abs(item.index - date.index);
+          if (distance < bestDistance) {
+            best = item;
+            bestDistance = distance;
+          }
+        }
+        return best;
+      };
+      const defined = nearest(labels);
+      const monthly = nearest(monthLabels);
+      const useMonthly = monthly !== null && (defined === null || Math.abs(monthly.index - date.index) < Math.abs(defined.index - date.index));
+      const key = `${date.year}-${date.month}-${date.day}`;
+      if (useMonthly && monthly) {
+        indeterminate += 1;
+        continue;
+      }
+      if (!defined) continue;
+      examined += 1;
+      const diff = dayNumber(date.year, date.month, date.day) - base;
+      const span = defined.unit === "週間" ? defined.n * 7 : defined.n;
+      const consistent =
+        defined.suffix === "以内"
+          ? diff >= 0 && diff <= span
+          : defined.suffix === "前"
+            ? diff === -span
+            : diff === span;
+      const dedupe = `${key}|${defined.text}`;
+      if (!consistent && !reported.has(dedupe)) {
+        reported.add(dedupe);
+        violations.push({
+          code: "REQUEST_DEADLINE_LABEL_MISMATCH",
+          detail: {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+            label: defined.text,
+            daysFromBase: diff,
+            ...(date.yearEstimated ? { yearSource: "estimated" } : {}),
+          },
+        });
+      }
+    }
+  }
+  return { examined, indeterminate };
+}
+
 // ---------------------------------------------------------------------------
-// §109 (2026-12-08, external design advice, §107 round 5): the daily
-// patrol's outing-plan answer carried defect classes the audit could
-// not see — a weekday that did not match its date, a weekday
-// itinerary against a weekend request, leg times that did not add
-// up to the stated total, an average speed inconsistent with the
-// legs' own distance and duration, and an unassigned family role
-// presented as fact. The checks below are detection-only and
-// SHADOW-ONLY by construction: their codes belong to no registered
-// item (see ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_BY_CODE), so they
-// resolve to shadow under every env and can never alter or annotate
-// an answer until their items are registered and approved. The
-// prose-total branch (c) in checkTotals above is the same round's
-// fix for the shape hole — it reuses TOTAL_SUM_MISMATCH, which
-// already belongs to formula-figures (shadow in production).
+// §109 (2026-12-08, external design advice, §107 round 5; refined
+// 2026-12-09 to the round-5 advice): the daily patrol's outing-plan
+// answer carried defect classes the audit could not see — a weekday
+// that did not match its date, a weekday itinerary against a weekend
+// request, leg times that did not add up to the stated total, an
+// average speed inconsistent with the legs' own distance and
+// duration, and an unassigned family role presented as fact. The
+// checks below are detection-only and SHADOW-ONLY by construction:
+// their codes belong to new items pinned to shadow (see
+// SHADOW_PINNED_AUDIT_ITEMS), so they resolve to shadow under
+// every env and can never alter or annotate an answer until their
+// items are approved and unpinned. The prose-total branch (c) in
+// checkTotals above is the same round's fix for the shape hole —
+// it reuses TOTAL_SUM_MISMATCH, which already belongs to
+// formula-figures (shadow in production). The two diagnosed gaps
+// that are NOT weekday/date/leg/speed/prose/role live near the
+// checks they shadow: checkRequestDeadlineLabels (D1, after
+// checkDeadlineLabels) and checkRoundTripLimits (D2, after
+// checkLimitConstraints).
 // ---------------------------------------------------------------------------
 
 const WEEKDAY_KANJI: readonly string[] = ["日", "月", "火", "水", "木", "金", "土"];
@@ -1263,6 +1539,9 @@ interface DatedMention {
   day: number;
   index: number;
   end: number;
+  /** The year was estimated from a year-less date (2026-12-09
+   * advice §1A): the nearest year on or after the JST today. */
+  yearEstimated?: boolean;
 }
 
 function datesInLine(line: string): DatedMention[] {
@@ -1281,30 +1560,71 @@ function datesInLine(line: string): DatedMention[] {
   return dates.sort((a, b) => a.index - b.index);
 }
 
+/** Full dates plus year-less dates in one line. A year-less date
+ * resolves to the nearest year on or after the JST today
+ * (resolveYearlessDate); when the line's wording places it in
+ * the past, or no base date was supplied, it is indeterminate
+ * instead of guessed. Full dates already covered by datesInLine
+ * are not re-read as year-less (their month-day would match the
+ * year-less pattern inside "2026年12月16日" — the overlap is
+ * skipped by position). */
+function datedMentionsInLine(
+  line: string,
+  now: Date | undefined,
+): { dates: DatedMention[]; indeterminate: number } {
+  const dates = datesInLine(line);
+  let indeterminate = 0;
+  const pastContext = PAST_CONTEXT_RE.test(line);
+  YEARLESS_DATE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = YEARLESS_DATE_RE.exec(line)) !== null) {
+    const month = Number(match[1]);
+    const day = Number(match[2]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+    // Inside a full date ("2026年12月16日" holds "12月16日").
+    if (dates.some((date) => match.index >= date.index && match.index < date.end)) continue;
+    const year = pastContext ? null : resolveYearlessDate(month, day, now);
+    if (year === null) {
+      indeterminate += 1;
+      continue;
+    }
+    dates.push({ year, month, day, index: match.index, end: match.index + match[0].length, yearEstimated: true });
+  }
+  return { dates: dates.sort((a, b) => a.index - b.index), indeterminate };
+}
+
 /** 1. A date carrying a weekday label must agree with the calendar
  * (DATE_WEEKDAY_MISMATCH): every date+weekday pair in the answer
- * is examined. A weekday token counts only when it sits next to
- * the date (same line, within a few characters either side) and
+ * is examined. Only the label directly AFTER its date counts, and
+ * only 、（（ or whitespace may sit between them (2026-12-09
+ * advice §1A) — that is what keeps a premise table's unit cell
+ * ("2026年12月16日 | 日") from reading as a Sunday label, the
+ * false positive the §107 form-B run showed. A weekday token
  * stands alone as a label — the 日 in 行程日/実施日 is a field
  * name, not a Sunday, and 土 in 土産物 is a souvenir, not a
  * Saturday; "土日" and "平日" are day-type phrases, not weekday
- * labels, so their kanji never pair with a date. */
+ * labels, so their kanji never pair with a date. The calendar
+ * is computed with Date.UTC (no TZ dependence), and a year-less
+ * date resolves to the nearest year on or after the JST today,
+ * recorded as estimated; a past-context year-less date is
+ * indeterminate. */
 function checkDateWeekdays(
   lines: readonly string[],
+  now: Date | undefined,
   violations: OriginBusinessPlanningAuditViolation[],
-): number {
+): { examined: number; indeterminate: number } {
   let examined = 0;
+  let indeterminate = 0;
   const reported = new Set<string>();
   const weekdayRe = /([日月火水木金土])(曜日)?/g;
-  // Characters that may follow a bare weekday kanji (曜 is the
-  // start of 土曜; the rest are separators or the line end).
-  const labelFollowChars = new Set(["曜", "）", ")", "、", "，", ",", " ", "　", "。", ".", "｜", "|", "・"]);
-  // Characters that may precede a weekday label standing before
-  // its date (separators, or the line start).
-  const labelLeadChars = new Set([" ", "　", "、", "，", ",", "（", "(", "：", ":", "｜", "|", "・", "。", "."]);
+  // Characters that may follow a weekday label (曜 is the start
+  // of 土曜; の/に/は let "水曜日に出発" count; the rest are
+  // separators or the line end).
+  const labelFollowChars = new Set(["曜", "）", ")", "、", "，", ",", " ", "　", "。", ".", "｜", "|", "・", "の", "に", "は"]);
   for (const line of lines) {
-    const dates = datesInLine(line);
-    if (dates.length === 0) continue;
+    const mentions = datedMentionsInLine(line, now);
+    indeterminate += mentions.indeterminate;
+    if (mentions.dates.length === 0) continue;
     const tokens: { kanji: string; index: number; end: number }[] = [];
     weekdayRe.lastIndex = 0;
     let tokenMatch: RegExpExecArray | null;
@@ -1323,16 +1643,15 @@ function checkDateWeekdays(
       if (after !== "" && !labelFollowChars.has(after)) continue;
       tokens.push({ kanji, index, end });
     }
-    for (const date of dates) {
+    for (const date of mentions.dates) {
       for (const token of tokens) {
-        const adjacentAfter = token.index >= date.end && token.index - date.end <= 8;
-        // A label before its date must stand after a separator or
-        // at the line start — the 日 in 行程日：2026-12-09 is a
-        // field name, not a Sunday label.
-        const before = token.index > 0 ? line[token.index - 1] : "";
-        const adjacentBefore = token.end <= date.index && date.index - token.end <= 8
-          && (token.index === 0 || labelLeadChars.has(before));
-        if (!adjacentAfter && !adjacentBefore) continue;
+        // Directly after the date, separated only by 、（（ or
+        // whitespace — nothing else (no pipe, no other word).
+        // The entry point normalises 、/， to a half-width comma
+        // first, so "," is the form the gap actually takes.
+        if (token.index < date.end) continue;
+        const gap = line.slice(date.end, token.index);
+        if (!/^[、，,（( 　]*$/.test(gap)) continue;
         examined += 1;
         const actual = weekdayOfDate(date.year, date.month, date.day);
         const stated = WEEKDAY_KANJI.indexOf(token.kanji);
@@ -1347,6 +1666,7 @@ function checkDateWeekdays(
               day: date.day,
               statedWeekday: WEEKDAY_NAMES[stated],
               actualWeekday: WEEKDAY_NAMES[actual],
+              ...(date.yearEstimated ? { yearSource: "estimated" } : {}),
             },
           });
         }
@@ -1354,7 +1674,30 @@ function checkDateWeekdays(
       }
     }
   }
-  return examined;
+  return { examined, indeterminate };
+}
+
+/** Standalone weekday labels in a line (for the day-type check's
+ * weekday-only lines): the same compound guards as the
+ * date+weekday check, but a label followed by に/の/は also
+ * counts ("土曜日に出発" names Saturday). */
+function weekdayLabelsInLine(line: string): { kanji: string; index: number }[] {
+  const labels: { kanji: string; index: number }[] = [];
+  const weekdayRe = /([日月火水木金土])(曜日)?/g;
+  const followChars = new Set(["曜", "）", ")", "、", "，", ",", " ", "　", "。", ".", "｜", "|", "・", "の", "に", "は"]);
+  weekdayRe.lastIndex = 0;
+  let tokenMatch: RegExpExecArray | null;
+  while ((tokenMatch = weekdayRe.exec(line)) !== null) {
+    const kanji = tokenMatch[1];
+    const index = tokenMatch.index;
+    const end = index + tokenMatch[0].length;
+    const before = index > 0 ? line[index - 1] : "";
+    const after = end < line.length ? line[end] : "";
+    if (after === "日" || WEEKDAY_KANJI.includes(before) || before === "平") continue;
+    if (after !== "" && !followChars.has(after)) continue;
+    labels.push({ kanji, index });
+  }
+  return labels;
 }
 
 type DayTypeConstraint =
@@ -1364,13 +1707,14 @@ type DayTypeConstraint =
 
 /** The request's day-type constraint, if it states one. Only
  * "週末・土日・平日・特定の曜日" read as the itinerary's day type
- * count; "週末までに" (a deadline) and "週末を避けて" (an
- * avoidance) do not constrain the itinerary day. A request that
- * constrains both ways, or not at all, yields no judgment. */
+ * count; "週末までに" (a deadline), "週末以外" and "週末は避けて"
+ * (avoidances), and "週末明け" do not constrain the itinerary
+ * day (2026-12-09 advice §1B). A request that constrains both
+ * ways, or not at all, yields no judgment. */
 function dayTypeConstraintOf(requestText: string): DayTypeConstraint | null {
   const kinds = new Set<string>();
   let specific: number | null = null;
-  const compoundRe = /(週末|土日|平日)(までに|まで|を避けて|以外|でも)?/g;
+  const compoundRe = /(週末|土日|平日)(?:は)?(までに|まで|を避けて|以外|でも|明け)?/g;
   let match: RegExpExecArray | null;
   while ((match = compoundRe.exec(requestText)) !== null) {
     if (match[2]) continue;
@@ -1396,57 +1740,75 @@ function dayTypeConstraintOf(requestText: string): DayTypeConstraint | null {
 }
 
 const ITINERARY_CONTEXT_RE = /(行程|スケジュール|日程|実施日|日付|出発|旅行|プラン|当日)/;
-const NON_ITINERARY_CONTEXT_RE = /(予約|期限|締切|申込|受付|〆切|キャンセル|請求|支払)/;
+const NON_ITINERARY_CONTEXT_RE = /(予約|期限|締切|申込|受付|〆切|キャンセル|請求|支払|作成日|前日準備)/;
 
 /** 2. The request's day type against the itinerary's dates
- * (DAY_CONSTRAINT_VIOLATION): itinerary dates are taken from
- * itinerary headings and 日付/実施日 fields only — a reservation
- * deadline is not an itinerary date. The check needs the request
- * text and a base date, like the other date-dependent checks, so
- * it only runs when the caller supplies both; a date with no
- * weekday label is still judged (its weekday comes from the
- * calendar). */
-function checkDayConstraints(
+ * (PLAN_DAYTYPE_MISMATCH, 2026-12-09 advice §1B): itinerary
+ * dates are taken from itinerary headings and 日付/実施日 fields
+ * only — a reservation deadline, a creation date, or a
+ * prior-day-preparation line is not an itinerary date. The check
+ * needs the request text and a base date, like the other
+ * date-dependent checks, so it only runs when the caller supplies
+ * both; a date with no weekday label is still judged (its weekday
+ * comes from the calendar), and a weekday with no date is judged
+ * on its own. Neither a date nor a weekday means no judgment.
+ * A year-less itinerary date resolves like an answer date. */
+function checkPlanDayTypes(
   lines: readonly string[],
   requestText: string | undefined,
   now: Date | undefined,
   violations: OriginBusinessPlanningAuditViolation[],
-): number {
-  if (!requestText || !now) return 0;
+): { examined: number; indeterminate: number } {
+  if (!requestText || !now) return { examined: 0, indeterminate: 0 };
   const constraint = dayTypeConstraintOf(requestText);
-  if (!constraint) return 0;
+  if (!constraint) return { examined: 0, indeterminate: 0 };
   let examined = 0;
+  let indeterminate = 0;
   const reported = new Set<string>();
+  const judge = (weekday: number, key: string, date: DatedMention | null): void => {
+    const consistent =
+      constraint.kind === "weekend"
+        ? weekday === 0 || weekday === 6
+        : constraint.kind === "weekday"
+          ? weekday >= 1 && weekday <= 5
+          : weekday === constraint.day;
+    if (!consistent && !reported.has(key)) {
+      reported.add(key);
+      violations.push({
+        code: "PLAN_DAYTYPE_MISMATCH",
+        detail: {
+          ...(date
+            ? {
+              year: date.year,
+              month: date.month,
+              day: date.day,
+              ...(date.yearEstimated ? { yearSource: "estimated" } : {}),
+            }
+            : {}),
+          weekday: WEEKDAY_NAMES[weekday],
+          constraint: constraint.kind === "weekday-of-week" ? WEEKDAY_NAMES[constraint.day] : constraint.kind,
+        },
+      });
+    }
+  };
   for (const line of lines) {
     if (NON_ITINERARY_CONTEXT_RE.test(line)) continue;
     const isItinerary = ITINERARY_CONTEXT_RE.test(line) || /^\s*#{1,6}\s/.test(line);
     if (!isItinerary) continue;
-    for (const date of datesInLine(line)) {
+    const mentions = datedMentionsInLine(line, now);
+    indeterminate += mentions.indeterminate;
+    for (const date of mentions.dates) {
       examined += 1;
-      const weekday = weekdayOfDate(date.year, date.month, date.day);
-      const consistent =
-        constraint.kind === "weekend"
-          ? weekday === 0 || weekday === 6
-          : constraint.kind === "weekday"
-            ? weekday >= 1 && weekday <= 5
-            : weekday === constraint.day;
-      const key = `${date.year}-${date.month}-${date.day}`;
-      if (!consistent && !reported.has(key)) {
-        reported.add(key);
-        violations.push({
-          code: "DAY_CONSTRAINT_VIOLATION",
-          detail: {
-            year: date.year,
-            month: date.month,
-            day: date.day,
-            weekday: WEEKDAY_NAMES[weekday],
-            constraint: constraint.kind === "weekday-of-week" ? WEEKDAY_NAMES[constraint.day] : constraint.kind,
-          },
-        });
+      judge(weekdayOfDate(date.year, date.month, date.day), `${date.year}-${date.month}-${date.day}`, date);
+    }
+    if (mentions.dates.length === 0) {
+      for (const label of weekdayLabelsInLine(line)) {
+        examined += 1;
+        judge(WEEKDAY_KANJI.indexOf(label.kanji), `weekday|${label.kanji}`, null);
       }
     }
   }
-  return examined;
+  return { examined, indeterminate };
 }
 
 interface DisplayedDuration {
@@ -1526,153 +1888,195 @@ function legSegments(line: string): { leg: LegKind; segment: string }[] {
   }));
 }
 
-function legDurations(lines: readonly string[]): Map<LegKind, DisplayedDuration> {
-  const legs = new Map<LegKind, DisplayedDuration>();
+/** Stated totals: a 合計 figure, read from the figure after 合計.
+ * A total whose own line says it includes a break or a stay
+ * （休憩を含む合計) is not comparable with the driving legs and
+ * is not judged — it is indeterminate, not agreement. */
+function statedTotals<T>(
+  lines: readonly string[],
+  parse: (text: string) => T | null,
+  valueOf: (parsed: T) => number,
+): { values: number[]; indeterminate: number } {
+  const values: number[] = [];
+  let indeterminate = 0;
+  for (const line of lines) {
+    const totalIndex = line.indexOf("合計");
+    if (totalIndex === -1) continue;
+    const parsed = parse(line.slice(totalIndex));
+    if (!parsed) continue;
+    if (/休憩|滞在|観光|食事|見学|含む|込み/.test(line)) {
+      indeterminate += 1;
+      continue;
+    }
+    const value = valueOf(parsed);
+    if (!values.includes(value)) values.push(value);
+  }
+  return { values, indeterminate };
+}
+
+function legValues<T>(
+  lines: readonly string[],
+  parse: (text: string) => T | null,
+): Map<LegKind, T> {
+  const legs = new Map<LegKind, T>();
   for (const line of lines) {
     for (const { leg, segment } of legSegments(line)) {
       if (legs.has(leg)) continue;
-      const duration = parseDisplayedDuration(segment);
-      if (duration) legs.set(leg, duration);
+      const value = parse(segment);
+      if (value) legs.set(leg, value);
     }
   }
   return legs;
 }
 
-/** Stated totals: a 合計 duration, read from the figure after 合計.
- * A total whose own line says it includes a break or a stay
- * （休憩を含む合計) is not comparable with the driving legs and
- * is not judged. */
-function statedTotalDurations(lines: readonly string[]): DisplayedDuration[] {
-  const totals: DisplayedDuration[] = [];
-  for (const line of lines) {
-    if (/休憩|滞在|観光|食事|見学|含む|込み/.test(line)) continue;
-    const totalIndex = line.indexOf("合計");
-    if (totalIndex === -1) continue;
-    const duration = parseDisplayedDuration(line.slice(totalIndex));
-    if (duration) totals.push(duration);
-  }
-  return totals;
-}
-
-function intervalsOverlap(aLo: number, aHi: number, bLo: number, bHi: number): boolean {
-  return aLo <= bHi && bLo <= aHi;
-}
-
-/** 3. The legs' durations against the stated total
- * (LEG_TIME_SUM_MISMATCH): displayed values are read as intervals
- * and the intervals must overlap — 1.0h + 1.0h is 1.9–2.1h, so a
- * stated 2.3h (2.25–2.35h) contradicts it, while 1.2h + 1.2h
- * (2.3–2.5h) is consistent with a stated 2.3h. Only driving
- * legs of one kind are summed; a one-way leg is doubled. */
-function checkLegTimeSums(
+/** 3. The legs against the stated total (LEG_SUM_MISMATCH,
+ * 2026-12-09 advice §2): displayed values are summed as written
+ * and compared against the stated total with ONE tolerance on
+ * the total — time max(10 minutes, 10% of the total), distance
+ * max(5km, 10% of the total). Accumulating a per-leg 約 allowance
+ * would swallow the 0.3h gap this check exists to catch, so the
+ * tolerance is applied to the total once. Only driving legs of
+ * one kind are summed; a one-way leg is doubled. A total that
+ * mixes breaks or stays, legs of mixed kinds, or several distinct
+ * stated totals are indeterminate, not agreement. */
+function checkLegSums(
   lines: readonly string[],
   violations: OriginBusinessPlanningAuditViolation[],
-): number {
-  const legs = legDurations(lines);
-  const outbound = legs.get("outbound");
-  const returning = legs.get("return");
-  const oneway = legs.get("oneway");
-  const legSum = outbound && returning
-    ? {
-      hours: outbound.hours + returning.hours,
-      halfWidthHours: outbound.halfWidthHours + returning.halfWidthHours,
-      relation: "round-trip",
+): { examined: number; indeterminate: number } {
+  let examined = 0;
+  let indeterminate = 0;
+  const reported = new Set<string>();
+  const durationLegs = legValues(lines, parseDisplayedDuration);
+  const distanceLegs = legValues(lines, parseDisplayedDistance);
+  const sumOf = <T>(
+    legs: Map<LegKind, T>,
+    valueOf: (parsed: T) => number,
+  ): { sum: number; relation: string } | "mixed" | null => {
+    const outbound = legs.get("outbound");
+    const returning = legs.get("return");
+    const oneway = legs.get("oneway");
+    if (outbound !== undefined && returning !== undefined && oneway === undefined) {
+      return { sum: valueOf(outbound) + valueOf(returning), relation: "round-trip" };
     }
-    : oneway
-      ? { hours: oneway.hours * 2, halfWidthHours: oneway.halfWidthHours * 2, relation: "oneway" }
-      : null;
-  if (!legSum) return 0;
-  const totals = statedTotalDurations(lines);
-  let compared = 0;
-  const reported = new Set<number>();
-  for (const total of totals) {
-    compared += 1;
-    const sumLo = legSum.hours - legSum.halfWidthHours;
-    const sumHi = legSum.hours + legSum.halfWidthHours;
-    const totalLo = total.hours - total.halfWidthHours;
-    const totalHi = total.hours + total.halfWidthHours;
-    if (intervalsOverlap(sumLo, sumHi, totalLo, totalHi)) continue;
-    if (reported.has(total.hours)) continue;
-    reported.add(total.hours);
-    violations.push({
-      code: "LEG_TIME_SUM_MISMATCH",
-      detail: {
-        relation: legSum.relation,
-        legSumHours: roundForDetail(legSum.hours),
-        statedTotalHours: roundForDetail(total.hours),
-      },
-    });
-  }
-  return compared;
+    if (oneway !== undefined && outbound === undefined && returning === undefined) {
+      return { sum: valueOf(oneway) * 2, relation: "oneway" };
+    }
+    if (legs.size === 0) return null;
+    return "mixed";
+  };
+  const compare = (
+    dimension: "time" | "distance",
+    legSum: { sum: number; relation: string } | "mixed" | null,
+    totals: { values: number[]; indeterminate: number },
+    toleranceOf: (total: number) => number,
+    detailOf: (legSum: number, total: number) => Record<string, string | number>,
+  ): void => {
+    indeterminate += totals.indeterminate;
+    if (legSum === "mixed") {
+      indeterminate += 1;
+      return;
+    }
+    if (!legSum) return;
+    if (totals.values.length > 1) {
+      indeterminate += totals.values.length;
+      return;
+    }
+    for (const total of totals.values) {
+      examined += 1;
+      if (Math.abs(legSum.sum - total) <= toleranceOf(total)) continue;
+      const key = `${dimension}|${legSum.sum}|${total}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      violations.push({
+        code: "LEG_SUM_MISMATCH",
+        detail: { dimension, relation: legSum.relation, ...detailOf(legSum.sum, total) },
+      });
+    }
+  };
+  const timeTotals = statedTotals(lines, parseDisplayedDuration, (parsed) => parsed.hours);
+  const timeLegs = sumOf(durationLegs, (parsed) => parsed.hours);
+  compare("time", timeLegs, timeTotals, (total) => Math.max(10 / 60, total * 0.1), (sum, total) => ({
+    legSumHours: roundForDetail(sum),
+    statedTotalHours: roundForDetail(total),
+  }));
+  const distanceTotals = statedTotals(lines, parseDisplayedDistance, (parsed) => parsed.km);
+  const distanceLegSum = sumOf(distanceLegs, (parsed) => parsed.km);
+  compare("distance", distanceLegSum, distanceTotals, (total) => Math.max(5, total * 0.1), (sum, total) => ({
+    legSumKm: roundForDetail(sum),
+    statedTotalKm: roundForDetail(total),
+  }));
+  return { examined, indeterminate };
 }
 
 /** 4. A leg's distance ÷ duration against the stated average
- * speed (SPEED_INCONSISTENCY): 約70km ÷ 約1.0h implies about
- * 63–77km/h, which contradicts a stated average of 60km/h, while
- * 約70km ÷ 約1.2h (about 53–64km/h) is consistent with it. One
- * violation per stated speed at most, however many legs
- * contradict it. */
+ * speed (SPEED_INCONSISTENT, 2026-12-09 advice §2): the implied
+ * speed from the displayed values is compared with the stated
+ * average at a relative 10% — 70km ÷ 1.0h is 70km/h against a
+ * stated 60km/h (17% off, fires), while 70km ÷ 1.2h is about
+ * 58km/h (3% off, consistent). Only when the stated average is
+ * a single figure; several distinct stated speeds, or a stated
+ * speed with no leg carrying both distance and duration, are
+ * indeterminate. One violation per stated speed at most,
+ * however many legs contradict it. */
 function checkSpeedConsistency(
   lines: readonly string[],
   violations: OriginBusinessPlanningAuditViolation[],
-): number {
-  const statedSpeeds: { kmh: number; halfWidth: number }[] = [];
+): { examined: number; indeterminate: number } {
+  const statedSpeeds: number[] = [];
   for (const line of lines) {
     if (!/(平均|時速)/.test(line)) continue;
     const match = /(?:平均速度|平均時速|時速|平均)\s*(?:は)?\s*約?\s*(\d[\d,]*\.?\d*)\s*(?:km\/h|km|キロ)/.exec(line);
     if (!match) continue;
-    const raw = match[1];
-    const value = Number(raw.replace(/,/g, ""));
-    const decimals = raw.includes(".") ? raw.split(".")[1].length : 0;
-    const half = 0.5 * 10 ** -decimals;
-    const approx = /約/.test(match[0]);
-    statedSpeeds.push({ kmh: value, halfWidth: approx ? Math.max(half, value * 0.05) : half });
+    const value = Number(match[1].replace(/,/g, ""));
+    if (!statedSpeeds.includes(value)) statedSpeeds.push(value);
   }
-  if (statedSpeeds.length === 0) return 0;
+  if (statedSpeeds.length === 0) return { examined: 0, indeterminate: 0 };
+  if (statedSpeeds.length > 1) {
+    return { examined: 0, indeterminate: statedSpeeds.length };
+  }
   const legs = new Map<LegKind, { distance: DisplayedDistance; duration: DisplayedDuration }>();
   for (const line of lines) {
     for (const { leg, segment } of legSegments(line)) {
       if (legs.has(leg)) continue;
       const distance = parseDisplayedDistance(segment);
       const duration = parseDisplayedDuration(segment);
-      if (distance && duration && duration.hours - duration.halfWidthHours > 0) {
+      if (distance && duration && duration.hours > 0) {
         legs.set(leg, { distance, duration });
       }
     }
   }
-  let compared = 0;
-  const reportedSpeeds = new Set<number>();
-  for (const stated of statedSpeeds) {
-    for (const [leg, { distance, duration }] of legs) {
-      compared += 1;
-      const impliedLo = (distance.km - distance.halfWidthKm) / (duration.hours + duration.halfWidthHours);
-      const impliedHi = (distance.km + distance.halfWidthKm) / (duration.hours - duration.halfWidthHours);
-      const statedLo = stated.kmh - stated.halfWidth;
-      const statedHi = stated.kmh + stated.halfWidth;
-      if (intervalsOverlap(impliedLo, impliedHi, statedLo, statedHi)) continue;
-      if (reportedSpeeds.has(stated.kmh)) continue;
-      reportedSpeeds.add(stated.kmh);
-      violations.push({
-        code: "SPEED_INCONSISTENCY",
-        detail: {
-          leg,
-          impliedMinKmh: roundForDetail(impliedLo),
-          impliedMaxKmh: roundForDetail(impliedHi),
-          statedKmh: roundForDetail(stated.kmh),
-        },
-      });
-      break;
-    }
+  if (legs.size === 0) {
+    return { examined: 0, indeterminate: statedSpeeds.length };
   }
-  return compared;
+  const stated = statedSpeeds[0];
+  let examined = 0;
+  const reported = new Set<number>();
+  for (const [leg, { distance, duration }] of legs) {
+    examined += 1;
+    const implied = distance.km / duration.hours;
+    if (Math.abs(implied - stated) / stated <= 0.1) continue;
+    if (reported.has(stated)) continue;
+    reported.add(stated);
+    violations.push({
+      code: "SPEED_INCONSISTENT",
+      detail: {
+        leg,
+        impliedKmh: roundForDetail(implied),
+        statedKmh: roundForDetail(stated),
+      },
+    });
+    break;
+  }
+  return { examined, indeterminate: 0 };
 }
 
 const ROLE_FORMS: readonly { forms: readonly string[]; stem: string }[] = [
   { forms: ["運転担当", "運転手", "ドライバー", "運転"], stem: "drive" },
   { forms: ["予約担当", "予約"], stem: "reserve" },
+  { forms: ["会計担当", "会計"], stem: "accounting" },
 ];
 const FAMILY_WORDS: readonly string[] = [
-  "大人A", "大人B", "大人C", "お父さん", "お母さん", "おじいちゃん", "おばあちゃん",
+  "大人A", "大人B", "大人C", "大人1", "大人2", "お父さん", "お母さん", "おじいちゃん", "おばあちゃん",
   "祖父", "祖母", "長男", "長女", "パパ", "ママ", "父", "母", "夫", "妻",
   "兄", "姉", "弟", "妹", "子ども", "子供",
 ];
@@ -1769,19 +2173,23 @@ function roleFamilyPairsInAssumptionLines(lines: readonly string[]): RoleFamilyP
 }
 
 /** 5. A role assigned to a specific family member the request did
- * not name (UNSPECIFIED_ROLE_ASSIGNMENT): the itinerary itself is
- * read, not the assumption section's presence. Excused when the
- * request specified the same pair, when the pair's own line
- * carries 仮/案, or when an assumption section states the same
- * pair. */
+ * not name (UNSPECIFIED_ROLE_ASSIGNMENT, 2026-12-09 advice §5):
+ * the itinerary itself is read, not the assumption section's
+ * presence. Excused when the request specified the same pair,
+ * when the pair's own line carries 仮/例/案, when an assumption
+ * section states the same pair — and a rotation ("大人2人で交代")
+ * is not an assignment at all. A pair on a 仮/例/案 line is
+ * indeterminate: it was seen, but its tentativeness means the
+ * assignment cannot be judged from the itinerary alone. */
 function checkRoleAssignments(
   lines: readonly string[],
   requestText: string | undefined,
   violations: OriginBusinessPlanningAuditViolation[],
-): number {
+): { examined: number; indeterminate: number } {
   const requestedPairs = requestText ? roleFamilyPairsInText(requestText) : [];
   const assumptionPairs = roleFamilyPairsInAssumptionLines(lines);
   let examined = 0;
+  let indeterminate = 0;
   const reported = new Set<string>();
   for (const line of lines) {
     const pairs = roleFamilyPairsInLine(line);
@@ -1789,7 +2197,11 @@ function checkRoleAssignments(
       examined += 1;
       const key = `${pair.stem}|${pair.family}`;
       if (reported.has(key)) continue;
-      if (line.includes("仮") || line.includes("案")) continue;
+      if (line.includes("仮") || line.includes("例") || line.includes("案")) {
+        indeterminate += 1;
+        continue;
+      }
+      if (line.includes("交代")) continue;
       if (requestedPairs.some((requested) => requested.stem === pair.stem && requested.family === pair.family)) continue;
       if (assumptionPairs.some((assumed) => assumed.stem === pair.stem && assumed.family === pair.family)) continue;
       reported.add(key);
@@ -1799,7 +2211,7 @@ function checkRoleAssignments(
       });
     }
   }
-  return examined;
+  return { examined, indeterminate };
 }
 
 // ---------------------------------------------------------------------------
@@ -2542,11 +2954,13 @@ export function auditOriginBusinessPlanningAnswer(
   const deadlineLabels = options?.now ? checkDeadlineLabels(lines, options.now, violations) : 0;
   const premise = checkPremiseTable(lines, options?.requestText, violations);
   const monotonicityPairs = checkMonotonicity(text, lines, violations);
-  const dateWeekdays = checkDateWeekdays(lines, violations);
-  const dayConstraints = checkDayConstraints(lines, options?.requestText, options?.now, violations);
-  const legTimeSums = checkLegTimeSums(lines, violations);
+  const dateWeekdays = checkDateWeekdays(lines, options?.now, violations);
+  const dayConstraints = checkPlanDayTypes(lines, options?.requestText, options?.now, violations);
+  const legSums = checkLegSums(lines, violations);
   const speedChecks = checkSpeedConsistency(lines, violations);
   const roleAssignments = checkRoleAssignments(lines, options?.requestText, violations);
+  const requestDeadlineLabels = checkRequestDeadlineLabels(options?.requestText, options?.now, violations);
+  const roundTripLimits = checkRoundTripLimits(lines, violations);
   const parts = checkParts(profile.kind, text, lines, violations);
   return {
     kind: profile.kind,
@@ -2565,11 +2979,20 @@ export function auditOriginBusinessPlanningAnswer(
       premiseInputFacts: premise.inputFacts,
       premiseEstimateGoals: premise.estimateGoals,
       monotonicityPairs,
-      dateWeekdays,
-      dayConstraints,
-      legTimeSums,
-      speedChecks,
-      roleAssignments,
+      dateWeekdays: dateWeekdays.examined,
+      dayConstraints: dayConstraints.examined,
+      legSums: legSums.examined,
+      speedChecks: speedChecks.examined,
+      roleAssignments: roleAssignments.examined,
+      requestDeadlineLabels: requestDeadlineLabels.examined,
+      roundTripLimits: roundTripLimits.examined,
+      dateWeekdayIndeterminate: dateWeekdays.indeterminate,
+      dayConstraintIndeterminate: dayConstraints.indeterminate,
+      legSumIndeterminate: legSums.indeterminate,
+      speedIndeterminate: speedChecks.indeterminate,
+      roleIndeterminate: roleAssignments.indeterminate,
+      requestDeadlineLabelIndeterminate: requestDeadlineLabels.indeterminate,
+      roundTripLimitIndeterminate: roundTripLimits.indeterminate,
       partsPresent: parts.present,
       partsRequired: parts.required,
     },
@@ -2694,7 +3117,14 @@ export type OriginBusinessPlanningAuditItem =
   | "deadline-label"
   | "distance"
   | "structure"
-  | "monotonicity";
+  | "monotonicity"
+  | "date-weekday"
+  | "day-type"
+  | "leg-sum"
+  | "speed"
+  | "role-assignment"
+  | "request-deadline-label"
+  | "round-trip-limit";
 
 const ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_BY_CODE:
   Readonly<Partial<Record<OriginBusinessPlanningAuditViolationCode, OriginBusinessPlanningAuditItem>>> = {
@@ -2716,6 +3146,13 @@ const ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_BY_CODE:
     OWNER_MISSING: "structure",
     DEADLINE_MISSING: "structure",
     MONOTONICITY_MISMATCH: "monotonicity",
+    DATE_WEEKDAY_MISMATCH: "date-weekday",
+    PLAN_DAYTYPE_MISMATCH: "day-type",
+    LEG_SUM_MISMATCH: "leg-sum",
+    SPEED_INCONSISTENT: "speed",
+    UNSPECIFIED_ROLE_ASSIGNMENT: "role-assignment",
+    REQUEST_DEADLINE_LABEL_MISMATCH: "request-deadline-label",
+    ROUND_TRIP_LIMIT_EXCEEDED: "round-trip-limit",
   };
 
 /** Per-item env switches. Only items with a switch can be set
@@ -2727,15 +3164,33 @@ const ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_ENV:
     distance: "ORIGIN_BUSINESS_PLANNING_AUDIT_DISTANCE_MODE",
   };
 
+/** Items pinned to shadow by construction: monotonicity, and
+ * every §109-family item (2026-12-09 advice §4/§6) — a new check
+ * enters in shadow and is enforced only after its item is
+ * approved, which means adding an env switch for it AND removing
+ * it from this set. Until then no env, global or per-item, can
+ * enforce these codes. */
+const SHADOW_PINNED_AUDIT_ITEMS: ReadonlySet<OriginBusinessPlanningAuditItem> = new Set([
+  "monotonicity",
+  "date-weekday",
+  "day-type",
+  "leg-sum",
+  "speed",
+  "role-assignment",
+  "request-deadline-label",
+  "round-trip-limit",
+]);
+
 /** The effective stage-2 mode for one check item: the item's own
  * explicit switch wins over the global mode; a switch set to an
  * invalid value fails closed to shadow for that item; the
- * monotonicity item is pinned to shadow by construction. */
+ * monotonicity and §109-family items are pinned to shadow by
+ * construction (see SHADOW_PINNED_AUDIT_ITEMS). */
 export function resolveOriginBusinessPlanningAuditItemMode(
   env: NodeJS.ProcessEnv | undefined,
   item: OriginBusinessPlanningAuditItem,
 ): OriginBusinessPlanningAuditMode {
-  if (item === "monotonicity") return "shadow";
+  if (SHADOW_PINNED_AUDIT_ITEMS.has(item)) return "shadow";
   const envName = ORIGIN_BUSINESS_PLANNING_AUDIT_ITEM_ENV[item];
   const raw = envName ? env?.[envName] : undefined;
   if (raw === "enforce") return "enforce";

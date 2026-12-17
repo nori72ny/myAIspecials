@@ -73,7 +73,7 @@ const COST_ITEMS = [
   "- お土産代：2,000円",
 ];
 
-describe("§109 W: weekday / day-type (DATE_WEEKDAY_MISMATCH, DAY_CONSTRAINT_VIOLATION)", () => {
+describe("§109 W: weekday / day-type (DATE_WEEKDAY_MISMATCH, PLAN_DAYTYPE_MISMATCH)", () => {
   it("W1: 「2026-12-09、土曜日」 fires one weekday mismatch (12/9 is a Wednesday)", () => {
     const text = "## 行程表\n### 2026-12-09、土曜日\n9時に東京を出発します。";
     expect(countOf(text, "DATE_WEEKDAY_MISMATCH", { now: NOW })).toBe(1);
@@ -94,9 +94,9 @@ describe("§109 W: weekday / day-type (DATE_WEEKDAY_MISMATCH, DAY_CONSTRAINT_VIO
   it("W3: a weekend request with a Wednesday itinerary fires only the day-type violation", () => {
     const text = "## 行程表\n行程日：2026-12-09\n9時に東京を出発します。";
     const result = resultOf(text, { now: NOW, requestText: WEEKEND_REQUEST });
-    expect(countOf(text, "DAY_CONSTRAINT_VIOLATION", { now: NOW, requestText: WEEKEND_REQUEST })).toBe(1);
+    expect(countOf(text, "PLAN_DAYTYPE_MISMATCH", { now: NOW, requestText: WEEKEND_REQUEST })).toBe(1);
     expect(codesOf(text, { now: NOW, requestText: WEEKEND_REQUEST })).not.toContain("DATE_WEEKDAY_MISMATCH");
-    const violation = result.violations.find((entry) => entry.code === "DAY_CONSTRAINT_VIOLATION");
+    const violation = result.violations.find((entry) => entry.code === "PLAN_DAYTYPE_MISMATCH");
     expect(violation?.detail.weekday).toBe("wednesday");
     expect(violation?.detail.constraint).toBe("weekend");
     expect(result.checks.dayConstraints).toBe(1);
@@ -105,7 +105,7 @@ describe("§109 W: weekday / day-type (DATE_WEEKDAY_MISMATCH, DAY_CONSTRAINT_VIO
   it("W4: a reservation deadline on Wednesday plus a Saturday itinerary fires nothing", () => {
     const text = "## 行程表\n予約期限：2026-12-09（水）\n行程日：2026-12-12（土）\n9時に東京を出発します。";
     const result = resultOf(text, { now: NOW, requestText: WEEKEND_REQUEST });
-    expect(result.violations.map((violation) => violation.code)).not.toContain("DAY_CONSTRAINT_VIOLATION");
+    expect(result.violations.map((violation) => violation.code)).not.toContain("PLAN_DAYTYPE_MISMATCH");
     expect(result.violations.map((violation) => violation.code)).not.toContain("DATE_WEEKDAY_MISMATCH");
     expect(result.checks.dayConstraints).toBe(1);
   });
@@ -116,12 +116,12 @@ describe("§109 W: weekday / day-type (DATE_WEEKDAY_MISMATCH, DAY_CONSTRAINT_VIO
       now: NOW,
       requestText: "週末までに家族3人での日帰りドライブの企画を立ててください。",
     });
-    expect(result.violations.map((violation) => violation.code)).not.toContain("DAY_CONSTRAINT_VIOLATION");
+    expect(result.violations.map((violation) => violation.code)).not.toContain("PLAN_DAYTYPE_MISMATCH");
     expect(result.checks.dayConstraints).toBe(0);
   });
 });
 
-describe("§109 T: leg times and speed (LEG_TIME_SUM_MISMATCH, SPEED_INCONSISTENCY)", () => {
+describe("§109 T: leg times and speed (LEG_SUM_MISMATCH, SPEED_INCONSISTENT)", () => {
   const legTable = (outbound: string, returning: string): string =>
     [
       "## 行程表",
@@ -133,8 +133,8 @@ describe("§109 T: leg times and speed (LEG_TIME_SUM_MISMATCH, SPEED_INCONSISTEN
 
   it("T1: 1.0h + 1.0h against a stated total of 2.3h fires one leg-sum mismatch", () => {
     const text = `${legTable("1.0h", "1.0h")}\n移動時間の合計は2.3時間です。`;
-    expect(countOf(text, "LEG_TIME_SUM_MISMATCH")).toBe(1);
-    const violation = violationOf(text, "LEG_TIME_SUM_MISMATCH");
+    expect(countOf(text, "LEG_SUM_MISMATCH")).toBe(1);
+    const violation = violationOf(text, "LEG_SUM_MISMATCH");
     expect(violation?.detail.relation).toBe("round-trip");
     expect(violation?.detail.legSumHours).toBe(2);
     expect(violation?.detail.statedTotalHours).toBe(2.3);
@@ -142,21 +142,21 @@ describe("§109 T: leg times and speed (LEG_TIME_SUM_MISMATCH, SPEED_INCONSISTEN
 
   it("T2: 1.2h + 1.2h against a stated total of 2.3h is inside rounding — no violation", () => {
     const text = `${legTable("1.2h", "1.2h")}\n移動時間の合計は2.3時間です。`;
-    expect(codesOf(text)).not.toContain("LEG_TIME_SUM_MISMATCH");
-    expect(resultOf(text).checks.legTimeSums).toBe(1);
+    expect(codesOf(text)).not.toContain("LEG_SUM_MISMATCH");
+    expect(resultOf(text).checks.legSums).toBe(1);
   });
 
   it("T3: 約70km in 約1.0h against an average of 60km/h fires one speed inconsistency", () => {
     const text = `${legTable("約1.0h", "約1.0h")}\n平均速度は60km/hです。`;
-    expect(countOf(text, "SPEED_INCONSISTENCY")).toBe(1);
-    const violation = violationOf(text, "SPEED_INCONSISTENCY");
+    expect(countOf(text, "SPEED_INCONSISTENT")).toBe(1);
+    const violation = violationOf(text, "SPEED_INCONSISTENT");
     expect(violation?.detail.statedKmh).toBe(60);
-    expect(Number(violation?.detail.impliedMinKmh)).toBeGreaterThan(60);
+    expect(violation?.detail.impliedKmh).toBe(70);
   });
 
   it("T4: 約70km in 約1.2h against an average of 60km/h is consistent — no violation", () => {
     const text = `${legTable("約1.2h", "約1.2h")}\n平均速度は60km/hです。`;
-    expect(codesOf(text)).not.toContain("SPEED_INCONSISTENCY");
+    expect(codesOf(text)).not.toContain("SPEED_INCONSISTENT");
     expect(resultOf(text).checks.speedChecks).toBeGreaterThanOrEqual(1);
   });
 });
@@ -279,9 +279,9 @@ describe("§109 S: all defects together, production env — recorded only", () =
     const codes = outcome.result?.violations.map((violation) => violation.code) ?? [];
     for (const code of [
       "DATE_WEEKDAY_MISMATCH",
-      "DAY_CONSTRAINT_VIOLATION",
-      "LEG_TIME_SUM_MISMATCH",
-      "SPEED_INCONSISTENCY",
+      "PLAN_DAYTYPE_MISMATCH",
+      "LEG_SUM_MISMATCH",
+      "SPEED_INCONSISTENT",
       "TOTAL_SUM_MISMATCH",
       "UNSPECIFIED_ROLE_ASSIGNMENT",
     ] as const) {
@@ -298,10 +298,12 @@ describe("§109: the new codes are shadow-only under every env", () => {
     const enforceEnv = { ORIGIN_BUSINESS_PLANNING_AUDIT_MODE: "enforce" };
     for (const code of [
       "DATE_WEEKDAY_MISMATCH",
-      "DAY_CONSTRAINT_VIOLATION",
-      "LEG_TIME_SUM_MISMATCH",
-      "SPEED_INCONSISTENCY",
+      "PLAN_DAYTYPE_MISMATCH",
+      "LEG_SUM_MISMATCH",
+      "SPEED_INCONSISTENT",
       "UNSPECIFIED_ROLE_ASSIGNMENT",
+      "REQUEST_DEADLINE_LABEL_MISMATCH",
+      "ROUND_TRIP_LIMIT_EXCEEDED",
     ] as const) {
       expect(resolveOriginBusinessPlanningAuditViolationMode(enforceEnv, code)).toBe("shadow");
       expect(resolveOriginBusinessPlanningAuditViolationMode(PRODUCTION_ENV, code)).toBe("shadow");
