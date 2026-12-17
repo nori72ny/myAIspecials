@@ -237,8 +237,12 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
   test('captures the Orin presence shown while waiting, without changing the normal answer surface', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    // Gate the response until the waiting-state assertions finish:
+    // a fixed 700ms delay races completion under load (CI 2026-12-17).
+    let releaseChat: () => void = () => {};
+    const chatGate = new Promise<void>((resolve) => { releaseChat = resolve; });
     await page.route('**/api/chat', async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      await chatGate;
       await route.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: '処理が完了しました。' });
     });
     await page.goto('/');
@@ -274,6 +278,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
     await expect(page.getByTestId('origin-stage')).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('surface-thinking-mobile-390.png'), fullPage: true });
+    releaseChat();
     // 回答が終わるとピルだけが消え、姿は通常の96pxに戻って残る。
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0, { timeout: 15_000 });
     await expect(presence).toBeVisible();
