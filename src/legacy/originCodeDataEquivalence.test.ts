@@ -934,4 +934,29 @@ describe("applyOriginCodePatternGate", () => {
     expect(twice.repaired).toEqual([]);
     expect(once.remaining).toEqual([]);
   });
+
+  it("repair text itself never re-fires the checker (CB-12 production finding)", () => {
+    // CB-12 本番再測定で、表セルの伝搬修復文
+    // 「伝搬自体では漏洩は決まらない」がチェッカーの
+    // claim-propagation-determines-leakage に再発火した。
+    // 修復文・修復セルは全て、修復後の再検査で残存ゼロで
+    // なければならない。
+    const answer = [
+      "| 問題 | 内容 |",
+      "|------|------|",
+      "| 例外処理なし | 例外をそのまま伝搬させるため情報漏洩につながる |",
+      "| 対策 | パラメータ化で完全に防止できます |",
+      "ドライバが自動的にエスケープします。sqlite3 の execute() に DROP TABLE を入れればテーブルが削除されます。",
+      "```python",
+      "def f(conn):",
+      "    cursor = conn.execute(\"SELECT 1\")",
+      "    return cursor.fetchall()",
+      "```",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.remaining).toEqual([]);
+    expect(checkOriginCodeAnswerClaims(gate.text).violations).not.toContain(
+      "claim-propagation-determines-leakage",
+    );
+  });
 });
