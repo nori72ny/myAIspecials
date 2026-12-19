@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   assertCloudflareRasterPricingEvidenceCurrentV15,
+  CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15,
   decideCloudflareUsageReconciliationV15,
   estimateCloudflareRasterGenerationNeuronsV15,
   fetchCloudflareDailyNeuronsSnapshotV15,
@@ -11,11 +12,16 @@ import {
 
 const AUTH = { accountId: '0123456789abcdef0123456789abcdef', apiToken: `test-${'x'.repeat(40)}` };
 const NOW_IN_WINDOW = Date.parse('2026-11-27T12:00:00.000Z');
-// The pricing-evidence window is renewed on its own cycle (see
-// CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15); its tests use a timestamp
-// inside the current window, independent of the usage-date fixture
-// above.
-const EVIDENCE_NOW_IN_WINDOW = Date.parse('2026-12-15T12:00:00.000Z');
+// The pricing-evidence window is renewed on its own cycle; derive the
+// test timestamps from the evidence object itself so a renewal
+// (verifiedAt/reviewAfter advancing) does not strand fixed dates
+// outside the new window.
+const EVIDENCE_NOW_IN_WINDOW =
+  Date.parse(CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15.verifiedAt) + 1;
+const EVIDENCE_STALE_AFTER =
+  Date.parse(CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15.reviewAfter) + 1;
+const EVIDENCE_STALE_BEFORE =
+  Date.parse(CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15.verifiedAt) - 1;
 
 function graphqlBody(groups: unknown, extra: Record<string, unknown> = {}) {
   return {
@@ -37,9 +43,9 @@ describe('cloudflareRasterFreeQuotaV15 pricing evidence', () => {
   });
 
   it('fails closed when the pricing evidence is stale', () => {
-    expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(Date.parse('2026-12-25T00:00:00.000Z')))
+    expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(EVIDENCE_STALE_AFTER))
       .toThrow('RASTER_PRICING_EVIDENCE_STALE');
-    expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(Date.parse('2026-11-15T00:00:00.000Z')))
+    expect(() => assertCloudflareRasterPricingEvidenceCurrentV15(EVIDENCE_STALE_BEFORE))
       .toThrow('RASTER_PRICING_EVIDENCE_STALE');
   });
 });
