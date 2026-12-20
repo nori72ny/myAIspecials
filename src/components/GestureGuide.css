@@ -1,0 +1,188 @@
+/* Always-on gesture guide: bottom-centre glass bar above the
+   composer, below modals (guide z-39), never blocks the gesture
+   pointer. Glass numbers follow external advice (2026-12-16):
+   background ~88% opaque (readability over glassiness), blur
+   20px, 1px border, radius 22px, padding 14px, icon 20px,
+   main text 13-14px, supplement 11-12px. Item states are told
+   apart by border style + status word, never colour alone. */
+.origin-gesture-guide {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+  z-index: 39;
+  width: min(720px, calc(100vw - 32px));
+  padding: 12px 14px 14px;
+  border-radius: 22px;
+  border: 1px solid var(--border-default);
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(1.15);
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  box-shadow: var(--shadow-2);
+  color: var(--text-primary);
+  pointer-events: none;
+  animation: origin-gesture-guide-in 200ms ease-out;
+}
+@keyframes origin-gesture-guide-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .origin-gesture-guide { animation: none; }
+  .origin-gesture-guide__item { transition: none; }
+}
+.origin-gesture-guide__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.origin-gesture-guide__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+}
+.origin-gesture-guide__headline {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+}
+.origin-gesture-guide__summary {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary, var(--text-primary));
+}
+.origin-gesture-guide__controls {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.origin-gesture-guide__toggle {
+  pointer-events: auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-muted, var(--bg-elevated));
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.origin-gesture-guide__items {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.origin-gesture-guide.is-expanded .origin-gesture-guide__items {
+  grid-template-columns: repeat(3, 1fr);
+}
+.origin-gesture-guide__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 6px 7px;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  color: var(--text-primary);
+  text-align: center;
+  transition: opacity 180ms ease, background 180ms ease, border-color 180ms ease;
+}
+.origin-gesture-guide__item.is-ready {
+  background: color-mix(in srgb, var(--accent-primary) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent-primary) 50%, transparent);
+}
+.origin-gesture-guide__item.is-performing {
+  background: color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  border-color: var(--accent-primary);
+  outline: 2px solid color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  outline-offset: -2px;
+}
+.origin-gesture-guide__item.is-waiting {
+  opacity: 0.8;
+  border-style: dashed;
+  border-color: var(--border-default);
+}
+.origin-gesture-guide__item.is-paused {
+  opacity: 0.72;
+  border-color: var(--border-default);
+}
+.origin-gesture-guide__what {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.origin-gesture-guide__how {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary, var(--text-primary));
+}
+.origin-gesture-guide__status {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+}
+.origin-gesture-guide__item.is-ready .origin-gesture-guide__status,
+.origin-gesture-guide__item.is-performing .origin-gesture-guide__status {
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, transparent);
+}
+.origin-gesture-guide__condition {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary, var(--text-primary));
+}
+/* Compact: small pill, headline retained (pause/hand-loss safe). */
+.origin-gesture-guide.is-compact {
+  width: fit-content;
+  max-width: calc(100vw - 32px);
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+}
+.origin-gesture-guide.is-compact .origin-gesture-guide__headline {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Mobile: standard 3 in one row, expanded 2 columns x 3 rows. */
+@media (max-width: 640px) {
+  .origin-gesture-guide {
+    bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+    border-radius: 20px;
+    padding: 10px 12px 12px;
+  }
+  .origin-gesture-guide__items { grid-template-columns: repeat(3, 1fr); }
+  .origin-gesture-guide.is-expanded .origin-gesture-guide__items {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .origin-gesture-guide__headline { font-size: 13px; }
+  .origin-gesture-guide__what { font-size: 12px; }
+}
+/* Landscape phones: near-compact single row, never covers content. */
+@media (max-height: 480px) and (orientation: landscape) {
+  .origin-gesture-guide {
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    width: min(760px, calc(100vw - 32px));
+    padding: 8px 12px 10px;
+  }
+  .origin-gesture-guide__items,
+  .origin-gesture-guide.is-expanded .origin-gesture-guide__items {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .origin-gesture-guide__how,
+  .origin-gesture-guide__condition { display: none; }
+}
