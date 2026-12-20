@@ -109,7 +109,9 @@ export const ORIGIN_STABLE_FACTS: readonly OriginStableFact[] = [
     // statement's own footnote puts the new guideline into
     // effect on 2026-09-24. Maintained at the 2026-10-30 meeting.
     effectiveFrom: "2026-09-24",
-    effectiveUntil: null,
+    // Superseded by the 2026-12-18 decision below, applicable
+    // from the next business day, 2026-12-21.
+    effectiveUntil: "2026-12-21",
     // Confirmed first-hand on boj.or.jp on 2026-11-29 (the
     // 2026-10-30 statement: "around 1.25 percent", 8-1 vote).
     confirmedAt: "2026-11-29T05:32:00+09:00",
@@ -122,6 +124,39 @@ export const ORIGIN_STABLE_FACTS: readonly OriginStableFact[] = [
     sourceTitle: "金融政策決定会合の運営",
     sourceUrl: "https://www.boj.or.jp/mopo/mpmsche_minu/index.htm",
     supplement: "2026年9月18日の金融政策決定会合で決定され、2026年10月30日の会合でも据え置かれました。",
+    aliases: [
+      "日銀の政策金利",
+      "日銀政策金利",
+      "日本銀行の政策金利",
+      "日銀の誘導目標",
+      "政策金利",
+      "無担保コール翌日物の誘導目標",
+      "無担保コールレートの誘導目標",
+      "コールレートの誘導目標",
+      "日銀の金利",
+    ],
+  },
+  {
+    id: "boj-policy-rate",
+    claimClass: "S2",
+    displayName: "日銀の政策金利（無担保コール翌日物の誘導目標）",
+    valueText: "1.5%程度",
+    // Decided at the 2026-12-18 Monetary Policy Meeting
+    // (7-2 vote); the statement's footnote puts the new
+    // guideline into effect on the next business day,
+    // 2026-12-21.
+    effectiveFrom: "2026-12-21",
+    effectiveUntil: null,
+    // Confirmed first-hand on boj.or.jp on 2026-12-20
+    // (k261218a.pdf: "around 1.5 percent").
+    confirmedAt: "2026-12-20T08:52:00+09:00",
+    // Next meeting is 2027-01-21/22; the review deadline is
+    // its final day + 3 days, as with the predecessor.
+    reviewAfter: "2027-01-25",
+    sourcePublisher: "日本銀行",
+    sourceTitle: "金融政策決定会合の運営",
+    sourceUrl: "https://www.boj.or.jp/mopo/mpmsche_minu/index.htm",
+    supplement: "2026年12月18日の金融政策決定会合で決定され、2026年12月21日から適用されています。",
     aliases: [
       "日銀の政策金利",
       "日銀政策金利",
@@ -271,7 +306,15 @@ export function resolveOriginStableFactAnswer(message: string, nowMs: number): O
   const match = matchOriginStableFactQuestion(message);
   if (!match) return { status: "none" };
   const today = jstCivilDateString(nowMs);
-  const { fact } = match;
+  // Successor entries share the id and aliases; serve the one
+  // whose applicability period contains today. Before the
+  // first period / after the last, fall through to the
+  // matched entry so expiry reasons stay accurate.
+  const fact = ORIGIN_STABLE_FACTS.find((entry) =>
+    entry.id === match.fact.id
+    && today >= entry.effectiveFrom
+    && (entry.effectiveUntil === null || today < entry.effectiveUntil),
+  ) ?? match.fact;
   if (today < fact.effectiveFrom) return { status: "expired", fact, reason: "before-effective" };
   if (fact.effectiveUntil !== null && today >= fact.effectiveUntil) {
     return { status: "expired", fact, reason: "after-effective-until" };

@@ -11,17 +11,17 @@ import {
 
 // 2026-11-29 09:00 JST — both entries current.
 const NOW = Date.UTC(2026, 10, 29, 0, 0, 0);
-// 2026-12-22 09:00 JST — past the BOJ entry's review deadline.
-const AFTER_BOJ_REVIEW = Date.UTC(2026, 11, 22, 0, 0, 0);
+// 2027-01-26 09:00 JST — past the successor BOJ entry's review deadline.
+const AFTER_BOJ_REVIEW = Date.UTC(2027, 0, 26, 0, 0, 0);
+// 2026-12-21 09:00 JST — successor BOJ rate applies from today.
+const BOJ_SUCCESSOR_DAY = Date.UTC(2026, 11, 21, 0, 0, 0);
 // 2027-04-01 09:00 JST — past the tax entry's review deadline.
 const AFTER_TAX_REVIEW = Date.UTC(2027, 3, 1, 0, 0, 0);
 // 2019-09-30 09:00 JST — before the current tax rates applied.
 const BEFORE_TAX_EFFECTIVE = Date.UTC(2019, 8, 30, 0, 0, 0);
 
 describe("stable fact catalog invariants", () => {
-  it("keeps ids unique and periods per id non-overlapping", () => {
-    const ids = ORIGIN_STABLE_FACTS.map((fact) => fact.id);
-    expect(new Set(ids).size).toBe(ids.length);
+  it("keeps periods per id non-overlapping (successors share the id)", () => {
     for (const fact of ORIGIN_STABLE_FACTS) {
       const sameId = ORIGIN_STABLE_FACTS.filter((other) => other.id === fact.id && other !== fact);
       for (const other of sameId) {
@@ -51,11 +51,16 @@ describe("stable fact catalog invariants", () => {
     expect(tax.valueText).toContain("10%");
     expect(tax.valueText).toContain("8%");
     expect(tax.effectiveFrom).toBe("2019-10-01");
-    const boj = ORIGIN_STABLE_FACTS.find((fact) => fact.id === "boj-policy-rate")!;
-    expect(boj.valueText).toContain("1.25%");
-    expect(boj.effectiveFrom).toBe("2026-09-24");
-    // Next MPM is 2026-12-17/18; the deadline is its final day + 3.
-    expect(boj.reviewAfter).toBe("2026-12-21");
+    const bojEntries = ORIGIN_STABLE_FACTS.filter((fact) => fact.id === "boj-policy-rate");
+    expect(bojEntries).toHaveLength(2);
+    expect(bojEntries[0].valueText).toContain("1.25%");
+    expect(bojEntries[0].effectiveFrom).toBe("2026-09-24");
+    expect(bojEntries[0].effectiveUntil).toBe("2026-12-21");
+    // Decided 2026-12-18, applicable 2026-12-21; next MPM is
+    // 2027-01-21/22, so the deadline is its final day + 3.
+    expect(bojEntries[1].valueText).toContain("1.5%");
+    expect(bojEntries[1].effectiveFrom).toBe("2026-12-21");
+    expect(bojEntries[1].reviewAfter).toBe("2027-01-25");
   });
 });
 
@@ -130,6 +135,14 @@ describe("resolution and the template", () => {
     expect(resolution.answer).toContain("**1.25%程度**");
     expect(resolution.answer).toContain("日本銀行");
     expect(resolution.answer).toContain("2026年10月30日");
+  });
+
+  it("serves the successor BOJ rate from its effective date", () => {
+    const resolution = resolveOriginStableFactAnswer("日銀の政策金利は何%ですか", BOJ_SUCCESSOR_DAY);
+    expect(resolution.status).toBe("hit");
+    if (resolution.status !== "hit") return;
+    expect(resolution.answer).toContain("**1.5%程度**");
+    expect(resolution.answer).toContain("2026年12月21日");
   });
 
   it("expires instead of serving a stale value", () => {
