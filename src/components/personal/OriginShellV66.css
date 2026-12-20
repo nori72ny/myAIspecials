@@ -101,3 +101,94 @@
     min-width: 64px;
   }
 }
+
+/* 第6版（外部検査合格）: 現在地・区画折り返し・特大200%・履歴フルビュー。
+   すべて新シェル配下だけに効かせ、既定旧UIは不変。 */
+.origin-shell-v66-nav button.is-current {
+  border-color: #1d4ed8;
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+.dark .origin-shell-v66-nav button.is-current {
+  background: #142033;
+  color: #bfdbfe;
+}
+.origin-shell-v66-badge {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0;
+  white-space: normal;
+  word-break: keep-all;
+  font-size: 0.8125rem;
+}
+.origin-shell-v66-badge-segment {
+  white-space: nowrap;
+}
+.origin-shell-v66-nav button {
+  font-size: 0.8125rem;
+  min-height: 3.25rem;
+  word-break: keep-all;
+}
+/* 履歴は重ねパネルでなくフルビュー。背後のホームと二重表示しない。
+   パネルはヘッダー内DOMのままだと、ヘッダーの overflow:hidden と
+   backdrop-filter が固定配置の基準・切り取りになり、上部の細い帯へ
+   潰れる（Preview実測）。そのため body へポータルし、ここで全面配置する。
+   下部ナビはパネルより上に残し、ホーム・設定で閉じられる。 */
+.origin-history-fullview {
+  position: fixed;
+  inset: 3.5rem 0 0 0;
+  width: auto;
+  max-height: none;
+  border-radius: 0;
+  z-index: 40;
+  overflow-y: auto;
+  padding: 1rem 1rem 8.5rem;
+  background: #ffffff;
+}
+.dark .origin-history-fullview {
+  background: #0d1320;
+}
+.origin-history-fullview :is(button, input) {
+  word-break: keep-all;
+}
+.origin-shell-v66-nav {
+  position: relative;
+  z-index: 50;
+}
+/* 削除トースト（元に戻す）はナビと十分な間隔を保つ。 */
+.origin-shell-v66 [data-testid='history-delete-undo-bar'] {
+  margin-bottom: 2.75rem;
+  word-break: keep-all;
+}
+/* 比較表は両対象を1画面に。横スクロールで片側を隠さない。 */
+.origin-shell-v66 table {
+  width: 100%;
+  table-layout: fixed;
+}
+.origin-shell-v66 :is(th, td) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+/* 出典・遮断理由は単語の途中で割らない。 */
+.origin-shell-v66 [data-testid*='source'],
+.origin-shell-v66 [data-testid*='blocked'],
+.origin-shell-v66 [role='alert'] {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+/* コピーボタンは前後で幅不変（12em固定、特大では全幅）。 */
+.origin-shell-v66 [data-testid$='-copy'],
+.origin-shell-v66 [data-testid='artifact-action-copy'] {
+  width: 12em;
+  max-width: 100%;
+  justify-content: center;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .origin-shell-v66 [data-testid$='-copy'],
+  .origin-shell-v66 [data-testid='artifact-action-copy'] {
+    width: min(12em, 100%);
+  }
+}
