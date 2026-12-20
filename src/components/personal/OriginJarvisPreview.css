@@ -1,5 +1,28 @@
-/* 通常フロー配置: 固定配置で提案チップ・入力欄へ重ねない（Preview観察点の是正）。 */
-.origin-jarvis-preview{flex-shrink:0;margin:12px;max-height:40dvh;overflow:auto;padding:16px;border:1px solid var(--border-default,#d4d4d8);border-radius:16px;background:var(--surface,#fff);color:var(--text,#111);box-shadow:0 4px 16px rgb(0 0 0/.10)}
-.origin-jarvis-preview h2{margin:0 0 8px;font-size:16px}
-.origin-jarvis-preview pre{white-space:pre-wrap;font:inherit;line-height:1.6}
-.origin-jarvis-preview button{min-height:44px;margin:4px 8px 4px 0;padding:8px 14px;border-radius:10px}
+/* JARVIS 1行ステータスバー＋展開シート（3者外部意見の共通結論）。
+   通常フロー配置のみ。固定配置で見出し・提案チップ・入力欄へ重ねない。
+   緊急停止はバーに常時表示し、スクロール外へ出さない。 */
+.origin-jarvis{flex-shrink:0;margin:8px 12px 0;border:1px solid #26394f;border-radius:14px;background:#101b2d;color:#dce4ec;box-shadow:0 4px 16px rgb(16 27 45/.18)}
+.origin-jarvis__bar{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 8px 4px 14px;flex-wrap:wrap}
+.origin-jarvis__dot{width:9px;height:9px;border-radius:50%;background:#0f766e;flex-shrink:0}
+.origin-jarvis__dot.is-awaiting{background:#b45309}
+.origin-jarvis__dot.is-halted{background:#b91c1c}
+.origin-jarvis__title{font-weight:700;font-size:15px;letter-spacing:.04em}
+.origin-jarvis__status{font-size:14px;color:#a8bdd1}
+.origin-jarvis__pill{font-size:12px;padding:3px 9px;border:1px solid #26394f;border-radius:999px;color:#a8bdd1;white-space:nowrap}
+.origin-jarvis__btn{min-height:44px;padding:8px 16px;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid transparent;transition:transform .08s ease,opacity .15s ease}
+.origin-jarvis__btn:active{transform:scale(.98)}
+.origin-jarvis__btn:focus-visible{outline:2px solid #528cc4;outline-offset:2px}
+.origin-jarvis__btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+.origin-jarvis__btn--ghost{margin-left:auto;background:transparent;border-color:#26394f;color:#dce4ec}
+.origin-jarvis__btn--stop{background:#b91c1c;color:#fff;min-height:44px}
+.origin-jarvis__btn--primary{background:#1d4ed8;color:#fff;min-height:48px}
+.origin-jarvis__btn--outline{background:transparent;border-color:#528cc4;color:#dce4ec;min-height:48px}
+.origin-jarvis__sheet{max-height:50dvh;overflow:auto;padding:4px 16px 14px;border-top:1px solid #26394f}
+.origin-jarvis__lead{margin:10px 0 6px;font-size:15px;line-height:1.5}
+.origin-jarvis__steps{margin:0 0 12px;padding-left:22px;font-size:14px;line-height:1.6;color:#a8bdd1}
+.origin-jarvis__card{white-space:pre-wrap;font:inherit;font-size:15px;line-height:1.6;margin:12px 0;padding:12px 14px;border:1px solid #26394f;border-radius:12px;background:rgb(255 255 255/.04)}
+.origin-jarvis__row{display:flex;flex-wrap:wrap;gap:8px}
+.origin-jarvis__alert{margin:12px 0;font-size:15px;font-weight:600}
+.origin-jarvis__terminal{margin:0 0 12px;font-size:14px;color:#a8bdd1}
+.origin-jarvis__audit{margin:12px 0 0;font-size:12px;color:#a8bdd1}
+@media (max-width:480px){.origin-jarvis__pill{display:none}.origin-jarvis__btn--primary,.origin-jarvis__btn--outline{flex:1 1 100%}}
