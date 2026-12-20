@@ -490,8 +490,8 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // GDELT seendate is not displayed either; the stubbed article
     // fetch returns no date metadata, so no date ships.
     expect(response.body.items).toEqual([
-      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
-      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
+      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", sourceHost: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
+      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", sourceHost: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
     ]);
     // RSS failure + GDELT + one reachability check per article.
     expect(fetchSpy).toHaveBeenCalledTimes(4);

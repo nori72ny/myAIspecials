@@ -17,12 +17,12 @@ export type AgentTaskGraph = {
 const MAX_TASKS = 20;
 const MAX_TITLE = 180;
 
-export function createAgentTaskGraph(goal: string, titles: string[]): AgentTaskGraph {
+export function createAgentTaskGraph(goal: string, titles: string[], dependsOn?: readonly (readonly number[])[]): AgentTaskGraph {
   const normalizedGoal = goal.trim().slice(0, 4000);
   const bounded = titles.slice(0, MAX_TASKS).map((title, index) => ({
     id: `task-${index + 1}`,
     title: title.trim().slice(0, MAX_TITLE),
-    dependsOn: index === 0 ? [] : [`task-${index}`],
+    dependsOn: dependsOn ? (dependsOn[index] ?? []).filter((d) => d >= 0 && d < index).map((d) => `task-${d + 1}`) : index === 0 ? [] : [`task-${index}`],
     status: 'queued' as const,
     attempts: 0,
     maxAttempts: 3,
@@ -35,6 +35,12 @@ export function getNextRunnableTask(graph: AgentTaskGraph): AgentTask | undefine
     (task.status === 'queued' || (task.status === 'failed' && task.attempts < task.maxAttempts))
       && task.dependsOn.every((id) => graph.tasks.find((candidate) => candidate.id === id)?.status === 'completed'),
   );
+}
+
+export function getRunnableTasks(graph: AgentTaskGraph): AgentTask[] {
+  return graph.tasks.filter((task) =>
+    (task.status === 'queued' || (task.status === 'failed' && task.attempts < task.maxAttempts))
+      && task.dependsOn.every((id) => graph.tasks.find((c) => c.id === id)?.status === 'completed'));
 }
 
 export function markTaskRunning(graph: AgentTaskGraph, taskId: string): AgentTaskGraph {

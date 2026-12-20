@@ -1587,7 +1587,9 @@ export async function advanceAgentRun(
       });
       stepsState[index] = {
         id: `task-${index + 1}`,
-        status: executionRecord?.status ?? 'failed',
+        // Cancelled steps persist as blocked (AgentTaskStatus has no
+        // cancelled); the typed reasonCode keeps the distinction.
+        status: executionRecord?.status === 'cancelled' ? 'blocked' : executionRecord?.status ?? 'failed',
         attempts: executionRecord?.attempt ?? stepsState[index].attempts,
         ...(executionRecord?.status === 'completed'
           ? { artifactRef: `task-${index + 1}`, summary: `completed:${step.toolName}` }

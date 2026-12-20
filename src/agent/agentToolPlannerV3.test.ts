@@ -24,8 +24,13 @@ describe('Agent V3 deterministic tool planner', () => {
     });
   });
 
-  it('fails closed instead of inventing a tool for an ambiguous goal', () => {
+  it('routes a no-signal goal to the general step instead of refusing it (lane4)', () => {
     expect(selectAgentToolV3('いい感じに進めて')).toEqual({
+      ok: true,
+      toolName: 'document_generator',
+      reasonCode: 'general-request',
+    });
+    expect(selectAgentToolV3('   ')).toEqual({
       ok: false,
       code: 'AGENT_TOOL_SELECTION_AMBIGUOUS',
     });
@@ -86,14 +91,12 @@ describe('planAgentToolsV3 multi-step planning', () => {
     expect(stepsOf('package.json の中身を確認して')).toEqual(['file_reader']);
   });
 
-  it('reports ambiguity with candidates instead of a bare rejection (benchmark A5 shape)', () => {
+  it('plans a no-signal goal as a general request instead of rejecting it (lane4; was benchmark A5 ambiguity)', () => {
     const plan = planAgentToolsV3('何か面白いことをして');
-    expect(plan.ok).toBe(false);
-    if ('code' in plan) {
-      expect(plan.code).toBe('AGENT_TOOL_SELECTION_AMBIGUOUS');
-      expect(Array.isArray(plan.candidates)).toBe(true);
-      expect(plan.candidates.length).toBeGreaterThan(0);
-    }
+    expect(plan).toEqual({
+      ok: true,
+      steps: [{ toolName: 'document_generator', reasonCode: 'general-request' }],
+    });
   });
 
   it('appends a research-synthesis document step when a research goal asks to organize the findings (audit 2026-12-07)', () => {
@@ -161,22 +164,72 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     expect(stepsOf('企画書について教えてください')).toEqual(['document_generator']);
   });
 
-  it('still fails closed for a goal with no signal at all', () => {
+  it('fails closed only for an empty goal; no-signal goals get the general step (lane4)', () => {
     expect(planAgentToolsV3('いい感じに進めて')).toEqual({
-      ok: false,
-      code: 'AGENT_TOOL_SELECTION_AMBIGUOUS',
-      candidates: [
-        'attachment_reader',
-        'repository_explorer',
-        'file_reader',
-        'web_search_grounding',
-        'code_interpreter',
-        'attachment_analyzer',
-        'document_generator',
-        'image_prompt_compiler',
-        'file_writer',
-        'verification_runner',
-      ],
+      ok: true,
+      steps: [{ toolName: 'document_generator', reasonCode: 'general-request' }],
     });
+    const empty = planAgentToolsV3('   ');
+    expect(empty.ok).toBe(false);
+    if ('code' in empty) {
+      expect(empty.code).toBe('AGENT_TOOL_SELECTION_AMBIGUOUS');
+      expect(empty.candidates.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('planAgentToolsV3 breadth intent classes (lane4 unseen set, 2026-12-17)', () => {
+  const stepsOf = (goal: string) => {
+    const plan = planAgentToolsV3(goal);
+    return plan.ok ? plan.steps.map(step => step.toolName) : plan;
+  };
+
+  // The 24 unseen everyday requests measured against production on
+  // 2026-12-17 (12 sampled: 6 false abstentions, 2 misroutes).
+  // Every one must plan; none may return AMBIGUOUS.
+  it.each([
+    ['来月の家族旅行、長野の宿3軒の料金と空室を調べて比較表に', ['web_search_grounding', 'document_generator']],
+    ['引っ越し見積もり3社を比較し交渉のコツも', ['web_search_grounding', 'document_generator']],
+    ['添付写真の植物の名前と育て方を調べて', ['attachment_analyzer', 'web_search_grounding']],
+    ['今日の長野市の天気と週末の予報', ['web_search_grounding']],
+    ['1ドル何円か、直近1週間の動き', ['web_search_grounding']],
+    ['近くの評判のいい蕎麦屋を3軒', ['web_search_grounding']],
+    ['黒猫が蝶ネクタイで本を読む水彩画を描いて', ['image_prompt_compiler']],
+    ['夏祭りのポスター画像を作って', ['image_prompt_compiler']],
+    ['この写真の背景を海辺に変えて', ['image_prompt_compiler']],
+    ['毎朝7時に天気と予定をまとめて知らせる仕組みを作って', ['web_search_grounding', 'document_generator']],
+    ['このリポジトリのREADMEを読んで手順の不足を指摘', ['repository_explorer', 'file_reader', 'document_generator']],
+    ['冷蔵庫の残り物で1週間分の献立と買い物リストを作って', ['document_generator']],
+    ['売上CSVを分析して前年同月比グラフ付きレポート', ['code_interpreter', 'document_generator']],
+    ['家計簿支出をカテゴリ別集計し節約項目を分析', ['code_interpreter']],
+    ['2つの保険プランの総支払額を10年で比較計算', ['code_interpreter']],
+    ['子供の自由研究、影の長さが変わる理由を実験手順つきで説明', ['web_search_grounding']],
+    ['敬語の「ご査収ください」の正しい使い方', ['web_search_grounding']],
+    ['卵が先か鶏が先か、進化の観点で', ['document_generator']],
+    ['新商品発売記念キャンペーン企画書、ターゲットと予算配分つき', ['document_generator']],
+    ['子供の誕生日パーティーの段取りと予算案', ['document_generator']],
+    ['週末ドライブ、長野発日帰り3案と費用', ['document_generator']],
+    ['来週の会議アジェンダと議事録テンプレートを作って', ['document_generator']],
+    ['取引先へのお詫びメール文面を作って', ['document_generator']],
+    ['売上表をExcelで作って', ['file_writer']],
+  ])('plans unseen request: %s', (goal, expected) => {
+    expect(stepsOf(goal)).toEqual(expected);
+  });
+
+  it('marks the automation request with the capability reason code, never a 422', () => {
+    const plan = planAgentToolsV3('毎朝7時に天気と予定をまとめて知らせる仕組みを作って');
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.steps.some(step => step.reasonCode === 'automation-capability')).toBe(true);
+    }
+  });
+
+  it('keeps analysis ahead of the file writer for CSV phrasings', () => {
+    expect(stepsOf('売上CSVを分析して表を作って')).toEqual(['code_interpreter', 'document_generator']);
+  });
+
+  it('does not route photo identification to image generation, but keeps photo editing there', () => {
+    expect(stepsOf('この写真の植物の名前を調べて')).toEqual(['attachment_analyzer', 'web_search_grounding']);
+    expect(stepsOf('この写真を海辺の背景に変えて')).toEqual(['image_prompt_compiler']);
   });
 });

@@ -166,6 +166,10 @@ export interface OrinAiNewsHeadlineItem {
   source: string;
   /** 記事ページ自身の公開日時。記事から取れない場合は持たない。 */
   publishedAt?: string;
+  /** 記事ページ自身の更新日時（公開日時とは別。鮮度判定に使わない）。 */
+  updatedAt?: string;
+  /** 最終記事URLのホスト（出典名と実ホストの照合用。URLなしは持たない）。 */
+  sourceHost?: string;
   /** リンクが付いた／付かなかった理由。 */
   urlReason: OrinAiNewsUrlReason;
   /** 日時が付いた／付かなかった理由。 */
@@ -450,6 +454,7 @@ export async function resolveOrinAiNewsArticleUrl(
 
 export interface OrinAiNewsExtractedDate {
   publishedAt: string;
+  updatedAt?: string;
   /** 明示メタデータ由来か、本文脇の日付表示由来か。 */
   kind: "metadata" | "visible";
 }
@@ -494,14 +499,32 @@ function saneDateOnly(year: number, month: number, day: number, nowMs: number, m
  * 未来でない）を満たすものだけを使う。開催日などの未来の
  * 日付や、古い参照日付は窓で弾かれる。
  */
+export function extractArticleUpdatedAt(html: string, nowMs: number): string | null {
+  const head = html.slice(0, 512_000);
+  const jsonLd = /"dateModified"\s*:\s*"([^"]+)"/.exec(head);
+  if (jsonLd) { const iso = saneTimestamp(jsonLd[1], nowMs, 365 * DAY_MS); if (iso) return iso; }
+  for (const tagMatch of head.matchAll(/<meta[^>]*>/g)) {
+    const tag = tagMatch[0];
+    if (!tag.includes('property="article:modified_time"') && !tag.includes('itemprop="dateModified"')) continue;
+    const content = /content="([^"]+)"/.exec(tag) ?? /content='([^']+)'/.exec(tag);
+    if (!content) continue;
+    const iso = saneTimestamp(content[1], nowMs, 365 * DAY_MS);
+    if (iso) return iso;
+  }
+  return null;
+}
+
 export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNewsExtractedDate | null {
   const head = html.slice(0, 512_000);
+  const updatedAt = extractArticleUpdatedAt(html, nowMs) ?? undefined;
+  const withUpdated = (d: OrinAiNewsExtractedDate): OrinAiNewsExtractedDate =>
+    updatedAt && updatedAt !== d.publishedAt ? { ...d, updatedAt } : d;
   // 1. 明示メタデータ（JSON-LD）。
   for (const key of ["datePublished", "dateCreated"]) {
     const found = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`).exec(head);
     if (!found) continue;
     const iso = saneTimestamp(found[1], nowMs, 365 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "metadata" };
+    if (iso) return withUpdated({ publishedAt: iso, kind: "metadata" });
   }
   // 2. 明示メタデータ（meta 要素。属性順・引用符の形に依らない）。
   const metaKeys = [
@@ -520,25 +543,25 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
     const content = /content="([^"]+)"/.exec(tag) ?? /content='([^']+)'/.exec(tag);
     if (!content) continue;
     const iso = saneTimestamp(content[1], nowMs, 365 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "metadata" };
+    if (iso) return withUpdated({ publishedAt: iso, kind: "metadata" });
   }
   // 3. ラベル付き日付表示（掲載日・公開日・発表日・配信日・投稿日）。
   const labeled = /(?:掲載日|公開日|発表日|配信日|投稿日)\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?/.exec(head);
   if (labeled) {
     const iso = saneDateOnly(Number(labeled[1]), Number(labeled[2]), Number(labeled[3]), nowMs, 365 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "visible" };
+    if (iso) return withUpdated({ publishedAt: iso, kind: "visible" });
   }
   // 4. <time datetime>（鮮度の窓を絞る）。
   for (const timeMatch of head.matchAll(/<time[^>]*datetime="([^"]+)"/g)) {
     const iso = saneTimestamp(timeMatch[1], nowMs, 30 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "visible" };
+    if (iso) return withUpdated({ publishedAt: iso, kind: "visible" });
   }
   // 5. 本文脇の日付表示（YYYY年M月D日）。先頭付近で最初に
   // 現れる、鮮度の窓を満たす日付だけを使う。
   const bodyHead = html.slice(0, 200_000);
   for (const dateMatch of bodyHead.matchAll(/(\d{4})年(\d{1,2})月(\d{1,2})日/g)) {
     const iso = saneDateOnly(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3]), nowMs, 30 * DAY_MS);
-    if (iso) return { publishedAt: iso, kind: "visible" };
+    if (iso) return withUpdated({ publishedAt: iso, kind: "visible" });
   }
   return null;
 }
@@ -553,6 +576,7 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
 interface OrinAiNewsVerification {
   url: string | null;
   publishedAt?: string;
+  updatedAt?: string;
   urlReason: OrinAiNewsUrlReason;
   dateReason: OrinAiNewsDateReason;
 }
@@ -577,6 +601,7 @@ async function verifyArticleUrl(
     return {
       url,
       publishedAt: extracted.publishedAt,
+      ...(extracted.updatedAt ? { updatedAt: extracted.updatedAt } : {}),
       urlReason: "resolved",
       dateReason: extracted.kind === "metadata" ? "article-metadata" : "article-visible",
     };
@@ -637,6 +662,8 @@ async function enrichHeadlineItem(
       url: verified.url,
       source: item.source,
       ...(verified.publishedAt ? { publishedAt: verified.publishedAt } : {}),
+      ...(verified.updatedAt ? { updatedAt: verified.updatedAt } : {}),
+      ...(verified.url ? { sourceHost: safeHost(verified.url) } : {}),
       urlReason: verified.urlReason,
       dateReason: verified.dateReason,
     };
@@ -650,6 +677,10 @@ async function enrichHeadlineItem(
       dateReason: fallbackUrl ? "unreachable" : "no-url",
     };
   }
+}
+
+function safeHost(url: string): string | undefined {
+  try { return new URL(url).hostname; } catch { return undefined; }
 }
 
 /** 重複判定用のタイトル正規化（空白・句読点・括弧を落とす）。 */
@@ -670,6 +701,16 @@ function isDuplicateTitle(a: string, b: string): boolean {
   if (left === right) return true;
   const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
   return shorter.length >= 15 && longer.startsWith(shorter);
+}
+
+/** 追跡パラメータを落とした正規化URL（同一記事の転載・再配信の重複排除用）。 */
+export function canonicalNewsUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    for (const k of [...u.searchParams.keys()]) if (/^(utm_|fbclid|gclid|ref$)/.test(k)) u.searchParams.delete(k);
+    u.hash = '';
+    return u.toString();
+  } catch { return url; }
 }
 
 /** 見出しの完全さ（リンク＋日時＞リンクのみ＞日時のみ＞なし）。 */
