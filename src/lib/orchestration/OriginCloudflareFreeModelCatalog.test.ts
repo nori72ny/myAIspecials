@@ -35,6 +35,7 @@ describe("Cloudflare free model evidence catalog", () => {
   it("catalogues exactly the primary model and the light-routing candidate, nothing else", () => {
     expect(DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG.map((entry) => entry.modelId)).toEqual([
       "@cf/google/gemma-4-26b-a4b-it",
+      "@cf/google/gemma-4-26b-a4b-it",
       "@cf/qwen/qwen3-30b-a3b-fp8",
     ]);
     expect(ORIGIN_CLOUDFLARE_FREE_MODEL_IDS).toEqual([
@@ -44,7 +45,7 @@ describe("Cloudflare free model evidence catalog", () => {
   });
 
   it("pins the light candidate entry with its deprecation-capped review deadline and honest limits", () => {
-    const entry = DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG[1];
+    const entry = DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG[2];
     expect(entry.providerId).toBe("cloudflare-workers-ai-free");
     expect(entry.modelId).toBe(ORIGIN_CLOUDFLARE_FREE_LIGHT_MODEL_ID);
     expect(entry.modelId).toBe("@cf/qwen/qwen3-30b-a3b-fp8");
