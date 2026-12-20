@@ -11,7 +11,7 @@ import type { ArtifactBlock, ConversationMessage, ConversationSession, OriginIma
 import type { Settings } from '../../types';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
-import { OriginShellV66Nav, originShellV66Enabled } from './OriginShellV66';
+import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -104,8 +104,11 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   // 第66版シェル限定公開フラグ（?shell=v66 / ?shell=legacy で即時切り戻し）。
   // 既定は旧UI。背骨の導線だけを新シェル化し、回答・既存機能は従来経路のまま。
   const [shellV66] = useState(originShellV66Enabled);
+  // 第6版: 下部ナビの現在地は単一状態で持ち、サブ画面でも親タブを示す。
+  const [shellScreen, setShellScreen] = useState<OriginShellV66Screen>('home');
   const historyDrawerRef = useRef<HTMLDivElement>(null);
   const openHistoryDrawer = useCallback(() => {
+    setShellScreen('history');
     historyDrawerRef.current?.querySelector<HTMLButtonElement>('button')?.click();
   }, []);
 
@@ -365,7 +368,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>
 
-    {shellV66 && <OriginShellV66Nav isEn={isEn} onHome={handleGoHome} onHistory={openHistoryDrawer} onSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} />}
+    {shellV66 && <OriginShellV66Nav isEn={isEn} screen={shellScreen} onHome={() => { setShellScreen('home'); handleGoHome(); }} onHistory={openHistoryDrawer} onSettings={onOpenSettings ? () => { setShellScreen('settings'); handleSidebarOpenSettings(); } : undefined} />}
 
     {artifactListOpen && <div data-testid="artifact-list-panel" role="dialog" aria-modal="true" aria-label={isEn ? 'Artifacts' : '成果物'} className="origin-dialog-overlay fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center sm:p-4">
       <section className="origin-surface flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border shadow-2xl">
