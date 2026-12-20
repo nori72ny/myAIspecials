@@ -1325,7 +1325,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         if (stableFactResolution.status === "hit") {
           const content = verifyOriginStableFactAnswer(lastUserMessage, stableFactResolution.answer, now());
           const reason = "安定事実テーブルに収載された公式の値から、検索もモデルも使わずに決定的に回答しました。";
-          const stableEvidence = [{ label: `${stableFactResolution.fact.sourcePublisher}「${stableFactResolution.fact.sourceTitle}」`, sourceUrl: stableFactResolution.fact.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "passed" as const, freshness: "passed" as const, claimSupport: "passed" as const } }];
+          const stableEvidence = [{ label: `${stableFactResolution.fact.sourcePublisher}「${stableFactResolution.fact.sourceTitle}」`, sourceUrl: stableFactResolution.fact.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const } }];
           return res.json({ content, answer: answerEnvelope(content, "ja", "not-required", reason, stableEvidence), routing: { ...applicationRouting(requestId, reason), answerMode: "stable-fact" } });
         }
       } else if (stableFactMode === "shadow") {

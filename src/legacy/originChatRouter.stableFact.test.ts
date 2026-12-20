@@ -120,10 +120,10 @@ describe("stable-fact branch — mode on", () => {
   });
 });
 
-describe("stable-fact branch — shadow (the default) records and does not serve", () => {
+describe("stable-fact branch — explicit shadow records and does not serve", () => {
   it("logs the would-hit record and keeps the legacy route", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    const response = await ask(createApp(undefined), "日本の消費税率は？");
+    const response = await ask(createApp("shadow"), "日本の消費税率は？");
     expect(response.status).toBe(200);
     expect(response.body.routing.answerMode).not.toBe("stable-fact");
     const shadowCall = info.mock.calls.find(
@@ -138,8 +138,23 @@ describe("stable-fact branch — shadow (the default) records and does not serve
   });
 
   it("keeps the grounded determination in shadow", () => {
-    setMode(undefined);
+    setMode("shadow");
     expect(requiresOriginGroundedResearch("日本の消費税率は？")).toBe(true);
+  });
+});
+
+describe("stable-fact branch — default on (Preview parity, 2026-12-20)", () => {
+  it("answers the Skytree height with 634m and official evidence, no model/search", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask(createApp(undefined), "東京スカイツリーの高さは？");
+    expect(response.status).toBe(200);
+    expect(response.body.content).toContain("**634m**");
+    expect(response.body.content).toContain("https://www.tokyo-skytree.jp/about/outline/");
+    expect(response.body.routing.answerMode).toBe("stable-fact");
+    expect(response.body.answer.evidence[0].sourceUrl).toBe("https://www.tokyo-skytree.jp/about/outline/");
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
   });
 });
 
