@@ -36,7 +36,7 @@ describe("stable fact catalog invariants", () => {
     for (const fact of ORIGIN_STABLE_FACTS) {
       expect(fact.reviewAfter > fact.confirmedAt.slice(0, 10)).toBe(true);
       const host = new URL(fact.sourceUrl).hostname;
-      expect(["nta.go.jp", "www.nta.go.jp", "boj.or.jp", "www.boj.or.jp"]).toContain(host);
+      expect(["nta.go.jp", "www.nta.go.jp", "boj.or.jp", "www.boj.or.jp", "www.tokyo-skytree.jp"]).toContain(host);
       if (fact.effectiveUntil !== null) {
         // A successor must start the day this entry ends.
         expect(ORIGIN_STABLE_FACTS.some(
@@ -65,13 +65,13 @@ describe("stable fact catalog invariants", () => {
 });
 
 describe("stable fact table mode", () => {
-  it("defaults to shadow and only honors the exact off / on values", () => {
-    expect(resolveOriginStableFactTableMode(undefined)).toBe("shadow");
-    expect(resolveOriginStableFactTableMode({})).toBe("shadow");
+  it("defaults to on and only honors the exact off / shadow values", () => {
+    expect(resolveOriginStableFactTableMode(undefined)).toBe("on");
+    expect(resolveOriginStableFactTableMode({})).toBe("on");
     expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "off" })).toBe("off");
+    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "shadow" })).toBe("shadow");
     expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "on" })).toBe("on");
-    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "ON" })).toBe("shadow");
-    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "enabled" })).toBe("shadow");
+    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "ON" })).toBe("on");
   });
 });
 
@@ -158,6 +158,25 @@ describe("resolution and the template", () => {
     const fact = ORIGIN_STABLE_FACTS.find((entry) => entry.id === "boj-policy-rate")!;
     const resolution = resolveOriginStableFactAnswer("政策金利は？", NOW);
     expect(resolution.status === "hit" && resolution.answer).toBe(buildOriginStableFactAnswer(fact));
+  });
+});
+
+describe("tokyo skytree height (Preview decisive question, 2026-12-20)", () => {
+  it("matches bare height asks and serves 634m with the official source", () => {
+    for (const question of ["東京スカイツリーの高さは？", "スカイツリーの高さは何メートルですか", "東京スカイツリーの高さを教えてください"]) {
+      expect(matchOriginStableFactQuestion(question)?.fact.id, question).toBe("tokyo-skytree-height");
+    }
+    const resolution = resolveOriginStableFactAnswer("東京スカイツリーの高さは？", Date.UTC(2026, 11, 20, 5, 0, 0));
+    expect(resolution.status).toBe("hit");
+    if (resolution.status !== "hit") return;
+    expect(resolution.answer).toContain("**634m**");
+    expect(resolution.answer).toContain("https://www.tokyo-skytree.jp/about/outline/");
+  });
+
+  it("does not match deck height, comparisons, or history", () => {
+    for (const question of ["東京スカイツリーの展望台の高さは？", "東京スカイツリーと東京タワーの高さの差は？", "東京スカイツリーの高さの歴史は？"]) {
+      expect(matchOriginStableFactQuestion(question), question).toBeNull();
+    }
   });
 });
 

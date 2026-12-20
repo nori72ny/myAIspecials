@@ -1,0 +1,103 @@
+/* 第66版シェル（限定公開フラグON時のみ）。既存CSSへ積まず専用ファイル。 */
+.origin-shell-v66 {
+  background: #f8fafc;
+}
+.origin-shell-v66 .origin-header {
+  background: #ffffff;
+  border-bottom: 1px solid #64748b;
+}
+.origin-shell-v66-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: #ffffff;
+  border-top: 1px solid #64748b;
+  flex-shrink: 0;
+}
+.origin-shell-v66-nav button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 64px;
+  min-height: 52px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: #182233;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.origin-shell-v66-nav button:hover:not(:disabled) {
+  border-color: #64748b;
+  background: #f8fafc;
+}
+.origin-shell-v66-nav button:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+.origin-shell-v66-nav button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.origin-shell-v66-orin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 2px solid #1d4ed8;
+  border-radius: 999px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.origin-shell-v66-orin img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.origin-shell-v66-badge {
+  margin-left: auto;
+  padding: 6px 10px;
+  border: 1px solid #64748b;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #182233;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dark .origin-shell-v66 {
+  background: #0a1222;
+}
+.dark .origin-shell-v66-nav {
+  background: #0d1320;
+  border-top-color: #2a3a52;
+}
+.dark .origin-shell-v66-nav button {
+  color: #f2f6ff;
+}
+.dark .origin-shell-v66-badge {
+  background: #142033;
+  border-color: #2a3a52;
+  color: #f2f6ff;
+}
+/* 特大200%でも安全表示を縮小・非表示にしない。入り切らなければ折り返す。 */
+@media (max-width: 640px) {
+  .origin-shell-v66-badge {
+    order: 5;
+    flex: 1 1 100%;
+    margin-left: 0;
+    text-align: center;
+    white-space: normal;
+  }
+  .origin-shell-v66-nav button {
+    flex: 1 1 64px;
+    min-width: 64px;
+  }
+}

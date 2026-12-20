@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { PanelLeft, X } from 'lucide-react';
 import App, { HistoryDrawer } from '../../App';
 import OriginBrandLockup from '../OriginBrandLockup';
@@ -11,6 +11,7 @@ import type { ArtifactBlock, ConversationMessage, ConversationSession, OriginIma
 import type { Settings } from '../../types';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
+import { OriginShellV66Nav, originShellV66Enabled } from './OriginShellV66';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -100,6 +101,13 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     queuedRequests: [],
   });
   const isEn = settings?.language === 'en';
+  // 第66版シェル限定公開フラグ（?shell=v66 / ?shell=legacy で即時切り戻し）。
+  // 既定は旧UI。背骨の導線だけを新シェル化し、回答・既存機能は従来経路のまま。
+  const [shellV66] = useState(originShellV66Enabled);
+  const historyDrawerRef = useRef<HTMLDivElement>(null);
+  const openHistoryDrawer = useCallback(() => {
+    historyDrawerRef.current?.querySelector<HTMLButtonElement>('button')?.click();
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -249,7 +257,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     if (workspace !== 'chat') switchWorkspace('chat');
   };
 
-  return <div className="origin-personal-shell flex h-[100dvh] min-h-0 w-full overflow-hidden">
+  return <div className={`origin-personal-shell flex h-[100dvh] min-h-0 w-full overflow-hidden${shellV66 ? ' origin-shell-v66' : ''}`}>
     {/* Skip link (design fix C-2, 2026-11-27; WCAG 2.4.1): it must be
         the first focusable element in tab order, so it sits before
         the sidebar in DOM order — not after it (the previous place
@@ -283,7 +291,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           <OriginBrandLockup decorative />
         </button>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
-        <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
+        <div ref={historyDrawerRef} className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
           <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} />
         </div>
       </div>
@@ -356,6 +364,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       {workspace === 'ai-news' && <div className="h-full overflow-y-auto"><OrinAiNewsPage language={settings?.language ?? 'ja'} /></div>}
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>
+
+    {shellV66 && <OriginShellV66Nav isEn={isEn} onHome={handleGoHome} onHistory={openHistoryDrawer} onSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} />}
 
     {artifactListOpen && <div data-testid="artifact-list-panel" role="dialog" aria-modal="true" aria-label={isEn ? 'Artifacts' : '成果物'} className="origin-dialog-overlay fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center sm:p-4">
       <section className="origin-surface flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border shadow-2xl">
