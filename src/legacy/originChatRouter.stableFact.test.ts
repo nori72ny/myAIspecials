@@ -20,8 +20,8 @@ const verifiedEvidence = DEFAULT_ORIGIN_FREE_MODEL_CATALOG[0];
 const verifiedCatalogTime = Date.parse(verifiedEvidence.verifiedAt) + 1;
 // 2026-11-29 12:00 JST — both entries current.
 const NOW = Date.parse("2026-11-29T03:00:00.000Z");
-// 2026-12-22 12:00 JST — the BOJ entry's review deadline has passed.
-const AFTER_BOJ_REVIEW = Date.parse("2026-12-22T03:00:00.000Z");
+// 2027-01-26 12:00 JST — the successor BOJ entry's review deadline has passed.
+const AFTER_BOJ_REVIEW = Date.parse("2027-01-26T03:00:00.000Z");
 
 const executeMock = vi.fn().mockResolvedValue({
   text: "モデル側の回答です。",

@@ -34,8 +34,8 @@ import type { OriginChatMessage } from "./originProviderClient.js";
 
 /** Inside the stable-fact registry's evidence window. */
 const NOW_MS = Date.parse("2026-11-22T00:00:00.000Z");
-/** After the registry entry's reviewAfter (2026-12-22): fail closed. */
-const EXPIRED_MS = Date.parse("2027-01-01T00:00:00.000Z");
+/** After the registry entry's reviewAfter (2027-01-18): fail closed. */
+const EXPIRED_MS = Date.parse("2027-01-19T00:00:00.000Z");
 
 const msg = (role: "user" | "assistant", content: string): OriginChatMessage => ({
   role,
