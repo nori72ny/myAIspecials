@@ -307,9 +307,6 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       </div>
     </header>
 
-    {/* JARVIS限定パネルは通常フロー内に置き、提案チップ・入力欄へ重ねない。 */}
-    {jarvisPreview && <OriginJarvisPreviewPanel />}
-
     {/* Mobile conversation/artifact switch (lane-6 fix, 2026-12-01;
         owner report Q19-03): the original bar (2026-09-17) was two
         full-width 44px buttons in the pre-refinement button style,
@@ -378,6 +375,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>
 
+    {/* JARVIS下部ドック（外部3者統合）: 主操作は下部親指圏、通常フローで重ねない。 */}
+    {jarvisPreview && <OriginJarvisPreviewPanel />}
     {shellV66 && <OriginShellV66Nav isEn={isEn} screen={historyOpen ? 'history' : shellScreen} onHome={() => { closeHistory(); setShellScreen('home'); handleGoHome(); }} onHistory={() => handleHistoryOpenChange(!historyOpen)} onSettings={onOpenSettings ? () => { closeHistory(); setShellScreen('settings'); handleSidebarOpenSettings(); } : undefined} />}
 
     {artifactListOpen && <div data-testid="artifact-list-panel" role="dialog" aria-modal="true" aria-label={isEn ? 'Artifacts' : '成果物'} className="origin-dialog-overlay fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center sm:p-4">

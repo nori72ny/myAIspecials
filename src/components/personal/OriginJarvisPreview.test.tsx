@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 
-describe('JARVIS 1行バー＋展開シート', () => {
+describe('JARVIS 下部ドック＋ボトムシート', () => {
   it('初期は1行バーのみで、緊急停止と状態が常時見える', () => {
     render(<OriginJarvisPreviewPanel />);
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('待機中');
@@ -26,6 +26,8 @@ describe('JARVIS 1行バー＋展開シート', () => {
     render(<OriginJarvisPreviewPanel />);
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
     fireEvent.click(screen.getByTestId('origin-jarvis-start-blocked'));
+    for (const h of ['対象','影響','可逆性','根拠']) expect(screen.getByText(h)).toBeTruthy();
+    expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-awaiting');
     expect(screen.getByText('照合番号')).toBeTruthy();
     expect(screen.getByText('保存先')).toBeTruthy();
     expect(screen.getByTestId('origin-jarvis-expiry').textContent).toMatch(/あと\d+秒/);

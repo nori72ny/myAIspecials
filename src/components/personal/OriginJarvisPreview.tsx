@@ -4,8 +4,8 @@ import './OriginJarvisPreview.css';
 
 /**
  * JARVIS 読み取り専用・限定公開（?jarvis=preview のときだけ表示、既定OFF）。
- * 大パネル常時表示を廃止し、トップはステータスバー、詳細は展開シート、
- * 緊急停止はバーに常時表示。危険操作・外部送信・書き込みは実行せず、
+ * 外部3者統合の下部ドック: 主操作は下部親指圏、上部にJARVIS要素なし。
+ * 詳細・承認はドックの上へ開くボトムシート、緊急停止は常時表示で承認待ちに大型化。危険操作・外部送信・書き込みは実行せず、
  * 承認カードで fail-closed に止める。承認は画面ボタン＋表示文一致＋1回限り＋期限内のみ。
  */
 export function OriginJarvisPreviewPanel() {
@@ -40,7 +40,7 @@ export function OriginJarvisPreviewPanel() {
   }, [awaiting]);
 
   return (
-    <section data-testid="origin-jarvis-preview" aria-label="JARVIS（読み取り専用・限定公開）" className="origin-jarvis">
+    <section data-testid="origin-jarvis-preview" aria-label="JARVIS（読み取り専用・限定公開）" className={`origin-jarvis${awaiting ? ' is-awaiting' : ''}${core.halted ? ' is-halted' : ''}`}>
       <div className="origin-jarvis__bar">
         <span className={`origin-jarvis__dot is-${core.halted ? 'halted' : awaiting ? 'awaiting' : 'idle'}`} aria-hidden="true" />
         <span className="origin-jarvis__title">JARVIS</span>
@@ -80,15 +80,17 @@ export function OriginJarvisPreviewPanel() {
               <div data-testid="origin-jarvis-card" className="origin-jarvis__card">
                 <p className="origin-jarvis__card-title">この内容で進めますか？</p>
                 <dl className="origin-jarvis__grid">
-                  <dt>やること</dt>
+                  <dt>対象</dt>
                   <dd><ol className="origin-jarvis__card-steps">
                     {core.steps.map((s, i) => <li key={i}>{JARVIS_STEP_WORDING[s]}</li>)}
                   </ol></dd>
-                  <dt>触るもの</dt>
+                  <dt>影響</dt>
                   <dd>この画面の表示だけ（外部送信なし）</dd>
+                  <dt>根拠</dt>
+                  <dd>読み取り専用の計画です。外部送信・書き込みは含みません</dd>
                   <dt>保存先</dt>
                   <dd>なし（何も保存しません）</dd>
-                  <dt>戻し方</dt>
+                  <dt>可逆性</dt>
                   <dd>その場で止められます。変更は加えません</dd>
                   <dt>照合番号</dt>
                   <dd><code className="origin-jarvis__hash">{core.cardId}</code></dd>
