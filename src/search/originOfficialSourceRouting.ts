@@ -125,10 +125,12 @@
  *    layer, the retry it gates). At most one retry per question.
  *
  * Switch: ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE. Only the exact value
- * "true" enables the routing; anything else — including an unset
- * variable — is off, so production behaviour is unchanged until the
- * mode is deliberately registered (the Stage 1 common rule for new
- * switches, and the same "true"-only shape as the provider switches).
+ * "false" disables the routing; anything else — including an unset
+ * variable — is on. Default-on was adopted 2026-12-20: production
+ * registered "true" while Preview had no value (and no Tavily key),
+ * so the keyless official-page fetch never ran in Preview and the
+ * decisive question failed without an official source. The direct
+ * fetch is keyless and spends no search credit.
  * Only extracted search keywords are ever sent — the additional
  * queries are built from the grounding layer's minimized query and
  * the curated release names, so the no-raw-text discipline is
@@ -157,11 +159,11 @@ import {
 // from the routing module keep working.
 export { isRegionalOfficialSource, type OfficialMaterialSourceShape };
 
-/** Only the exact string "true" enables official-source routing. */
+/** Only the exact string "false" disables official-source routing. */
 export function resolveOriginOfficialSourceRoutingEnabled(
   env: NodeJS.ProcessEnv | undefined,
 ): boolean {
-  return env?.ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE === "true";
+  return env?.ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE !== "false";
 }
 
 /**

@@ -49,14 +49,12 @@ const LONG_EXCERPT = "これは十分な長さの抜粋テキストです。完�
 /* ------------------------------------------------------------------ */
 
 describe("resolveOriginOfficialSourceRoutingEnabled", () => {
-  it("is off unless the value is exactly \"true\" (fail closed)", () => {
-    expect(resolveOriginOfficialSourceRoutingEnabled(undefined)).toBe(false);
-    expect(resolveOriginOfficialSourceRoutingEnabled({})).toBe(false);
+  it("is on unless the value is exactly \"false\" (Preview/production parity)", () => {
+    expect(resolveOriginOfficialSourceRoutingEnabled(undefined)).toBe(true);
+    expect(resolveOriginOfficialSourceRoutingEnabled({})).toBe(true);
     expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" })).toBe(true);
-    expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "shadow" })).toBe(false);
-    expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "enforce" })).toBe(false);
-    expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "1" })).toBe(false);
-    expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "TRUE" })).toBe(false);
+    expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "false" })).toBe(false);
+    expect(resolveOriginOfficialSourceRoutingEnabled({ ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "FALSE" })).toBe(true);
   });
 });
 
@@ -451,9 +449,9 @@ describe("executeOriginSearchGrounding — official-source routing (B + C)", () 
     expect(deps.counter?.usage("tavily", NOW)).toBe(2);
   });
 
-  it("switch OFF (default): no additional search, and the official source never enters the pool", async () => {
+  it("switch OFF (explicit false): no additional search, and the official source never enters the pool", async () => {
     const { fetchImpl, calls } = officialAwareFetch();
-    const deps = makeDeps({ fetchImpl });
+    const deps = makeDeps({ fetchImpl, env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "false" } });
     const outcome = await executeOriginSearchGrounding(F06_QUESTION, deps);
     const searchCalls = calls.filter((call) => call.url.includes("api.tavily.com/search"));
     expect(searchCalls).toHaveLength(1);
@@ -1604,7 +1602,7 @@ describe("executeOriginSearchGrounding — follow-up measure A (statistical + of
       if (host === "wikipedia.org" || host.endsWith(".wikipedia.org")) return jsonResponse({ pages: [] });
       throw new Error(`unexpected URL: ${url}`);
     };
-    const deps = makeDeps({ fetchImpl });
+    const deps = makeDeps({ fetchImpl, env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "false" } });
     const outcome = groundedOf(await executeOriginSearchGrounding(F06_QUESTION, deps));
     expect(outcome.sources.some((source) => source.authorityTier === "official")).toBe(true);
     expect(calls.filter((call) => call.url.includes("api.tavily.com/extract"))).toHaveLength(0);
@@ -2246,7 +2244,7 @@ describe("executeOriginSearchGrounding — measure 5-3c (deterministic release-p
 
   it("switch OFF: no release-page fetch is attempted and no record is written", async () => {
     const { fetchImpl, calls } = releasePageAwareFetch();
-    const deps = makeDeps({ fetchImpl });
+    const deps = makeDeps({ fetchImpl, env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "false" } });
     await executeOriginSearchGrounding(F06_QUESTION, deps);
     expect(calls.every((call) => !(call.init?.body ?? "").includes("sokuhou/tsuki"))).toBe(true);
   });
@@ -2568,7 +2566,7 @@ describe("executeOriginSearchGrounding — measure 5-3c link-follow variant (B1)
 
   it("switch OFF: the index page is never fetched and no record is written", async () => {
     const { fetchImpl, calls } = linkFollowAwareFetch();
-    const deps = makeDeps({ fetchImpl });
+    const deps = makeDeps({ fetchImpl, env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "false" } });
     await executeOriginSearchGrounding(B1_QUESTION, deps);
     expect(calls.some((call) => call.url === RELEASE_INDEX_URL && !call.init?.body)).toBe(false);
     expect(calls.every((call) => !(call.init?.body ?? "").includes("newpage_76960"))).toBe(true);

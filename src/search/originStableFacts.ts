@@ -29,10 +29,13 @@
  * numbers for a table question.
  *
  * Rollout switch ORIGIN_STABLE_FACT_TABLE_MODE: "off" disables,
- * "on" serves the table, anything else (including unset) is
- * "shadow" — the match is recorded and the answer keeps its
- * legacy route. Serving ("on") changes production behaviour and
- * is enabled only by deliberate registration.
+ * "shadow" records matches without serving, anything else
+ * (including unset) serves the table. Default-on was adopted
+ * 2026-12-20 after the Preview decisive-question failure: the
+ * bundled entries are evidence-reviewed with review deadlines,
+ * and leaving serving to a production-only env registration made
+ * Preview (no Tavily/Groq keys) fall back to a slow model call
+ * with no official source for a stable facility fact.
  */
 import { originJstCivilDate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 
@@ -169,20 +172,44 @@ export const ORIGIN_STABLE_FACTS: readonly OriginStableFact[] = [
       "日銀の金利",
     ],
   },
+  {
+    id: "tokyo-skytree-height",
+    claimClass: "S1",
+    displayName: "東京スカイツリーの高さ",
+    valueText: "634m",
+    effectiveFrom: "2012-05-22",
+    effectiveUntil: null,
+    // Confirmed first-hand on the operator's official outline
+    // page on 2026-12-20 ("高さ634メートル" / "タワーの高さ
+    // 634 m"). The same page is the curated official-source
+    // release page in originOfficialSourceRouting.
+    confirmedAt: "2026-12-20T14:26:00+09:00",
+    reviewAfter: "2027-12-20",
+    sourcePublisher: "東京スカイツリー公式サイト",
+    sourceTitle: "アウトライン",
+    sourceUrl: "https://www.tokyo-skytree.jp/about/outline/",
+    supplement: "世界一の高さを誇る自立式電波塔です。",
+    aliases: [
+      "東京スカイツリーの高さ",
+      "スカイツリーの高さ",
+      "東京スカイツリー",
+      "スカイツリー",
+    ],
+  },
 ];
 
 export type OriginStableFactTableMode = "off" | "shadow" | "on";
 
-/** The rollout switch. Only the exact values "off" / "on" leave
- * the default; everything else — including unset — is "shadow",
- * so the observation the rollout depends on cannot be lost to a
- * typo, and serving is never enabled by accident. */
+/** The rollout switch. Only the exact values "off" / "shadow"
+ * leave the default; everything else — including unset — serves
+ * the table ("on"), so Preview and production answer bundled
+ * stable facts identically without an env registration. */
 export function resolveOriginStableFactTableMode(
   env: NodeJS.ProcessEnv | undefined,
 ): OriginStableFactTableMode {
   if (env?.ORIGIN_STABLE_FACT_TABLE_MODE === "off") return "off";
-  if (env?.ORIGIN_STABLE_FACT_TABLE_MODE === "on") return "on";
-  return "shadow";
+  if (env?.ORIGIN_STABLE_FACT_TABLE_MODE === "shadow") return "shadow";
+  return "on";
 }
 
 /** Normalization shared by the alias dictionary and the question:
@@ -217,8 +244,8 @@ const STABLE_FACT_LEADING_MODIFIERS: readonly string[] = [
  * them (repeatedly, both ends) nothing may remain. */
 const STABLE_FACT_FRAME_TOKENS: readonly string[] = [
   "を教えてください", "について教えて", "を教えて", "教えて",
-  "は何パーセント", "は何%", "は何", "はいくら", "はどのくらい",
-  "はどれくらい", "を知りたい", "を聞きたい", "ですか", "ますか",
+  "は何パーセント", "は何%", "は何", "はいくら", "はどのくらい", "はどれくらい", "は何メートル", "何メートル", "メートル",
+  "を知りたい", "を聞きたい", "ですか", "ますか",
   "ください", "パーセント", "は", "が", "を", "に", "何", "%", "か",
 ];
 
