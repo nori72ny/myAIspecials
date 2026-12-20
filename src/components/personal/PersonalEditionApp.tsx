@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { PanelLeft, X } from 'lucide-react';
 import App, { HistoryDrawer } from '../../App';
 import OriginBrandLockup from '../OriginBrandLockup';
@@ -106,11 +106,14 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   const [shellV66] = useState(originShellV66Enabled);
   // 第6版: 下部ナビの現在地は単一状態で持ち、サブ画面でも親タブを示す。
   const [shellScreen, setShellScreen] = useState<OriginShellV66Screen>('home');
-  const historyDrawerRef = useRef<HTMLDivElement>(null);
-  const openHistoryDrawer = useCallback(() => {
-    setShellScreen('history');
-    historyDrawerRef.current?.querySelector<HTMLButtonElement>('button')?.click();
+  // 履歴の開閉はシェルが単一状態で持つ。上部ボタン・下部タブの
+  // どちらから開いても現在地が一致し、ホーム・設定・Escで閉じる。
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const handleHistoryOpenChange = useCallback((next: boolean) => {
+    setHistoryOpen(next);
+    setShellScreen(next ? 'history' : 'home');
   }, []);
+  const closeHistory = useCallback(() => setHistoryOpen(false), []);
 
   useEffect(() => {
     const sync = () => {
@@ -294,8 +297,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           <OriginBrandLockup decorative />
         </button>
         <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
-        <div ref={historyDrawerRef} className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
-          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} />
+        <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
+          <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} open={shellV66 ? historyOpen : undefined} onOpenChange={shellV66 ? handleHistoryOpenChange : undefined} fullView={shellV66} />
         </div>
       </div>
     </header>
@@ -368,7 +371,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>
 
-    {shellV66 && <OriginShellV66Nav isEn={isEn} screen={shellScreen} onHome={() => { setShellScreen('home'); handleGoHome(); }} onHistory={openHistoryDrawer} onSettings={onOpenSettings ? () => { setShellScreen('settings'); handleSidebarOpenSettings(); } : undefined} />}
+    {shellV66 && <OriginShellV66Nav isEn={isEn} screen={historyOpen ? 'history' : shellScreen} onHome={() => { closeHistory(); setShellScreen('home'); handleGoHome(); }} onHistory={() => handleHistoryOpenChange(!historyOpen)} onSettings={onOpenSettings ? () => { closeHistory(); setShellScreen('settings'); handleSidebarOpenSettings(); } : undefined} />}
 
     {artifactListOpen && <div data-testid="artifact-list-panel" role="dialog" aria-modal="true" aria-label={isEn ? 'Artifacts' : '成果物'} className="origin-dialog-overlay fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center sm:p-4">
       <section className="origin-surface flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border shadow-2xl">

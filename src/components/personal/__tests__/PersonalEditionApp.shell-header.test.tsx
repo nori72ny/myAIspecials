@@ -108,3 +108,43 @@ describe('PersonalEditionApp shell header with the real HistoryDrawer (design ba
     frame.mockRestore();
   });
 });
+
+describe('PersonalEditionApp v66 history full view (PR #1836 Preview fix)', () => {
+  it('opens full view from both entries, syncs tab, closes via home/settings/Esc', async () => {
+    window.history.replaceState(null, '', '/?shell=v66');
+    render(<PersonalEditionApp onOpenSettings={() => undefined} />);
+
+    // 下部タブから開く: フルビューで見出し・注記・空状態が見える。
+    fireEvent.click(screen.getByTestId('origin-shell-v66-history'));
+    let drawer = await screen.findByTestId('history-drawer');
+    expect(drawer.getAttribute('data-fullview')).toBe('true');
+    // ヘッダー内DOMだと overflow:hidden + backdrop-filter で細い帯に潰れる。
+    expect(screen.getByTestId('origin-shell-header').contains(drawer)).toBe(false);
+    expect(drawer.textContent).toContain('会話や成果物をすぐ探せます。');
+    expect(drawer.textContent).toContain('過去の会話はまだありません。');
+    expect(drawer.textContent).toContain('履歴はこの端末の中だけに保存されます。');
+    expect(screen.getByTestId('origin-shell-v66-history').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByTestId('origin-shell-v66-home').getAttribute('aria-current')).toBeNull();
+
+    // ホームで閉じる。
+    fireEvent.click(screen.getByTestId('origin-shell-v66-home'));
+    expect(screen.queryByTestId('history-drawer')).toBeNull();
+    expect(screen.getByTestId('origin-shell-v66-home').getAttribute('aria-current')).toBe('page');
+
+    // 上部ボタンから開いても現在地は履歴。
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    drawer = await screen.findByTestId('history-drawer');
+    expect(screen.getByTestId('origin-shell-v66-history').getAttribute('aria-current')).toBe('page');
+
+    // Escで閉じる。
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('history-drawer')).toBeNull();
+
+    // 設定で閉じる。
+    fireEvent.click(screen.getByTestId('origin-shell-v66-history'));
+    expect(await screen.findByTestId('history-drawer')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('origin-shell-v66-settings'));
+    expect(screen.queryByTestId('history-drawer')).toBeNull();
+    expect(screen.getByTestId('origin-shell-v66-settings').getAttribute('aria-current')).toBe('page');
+  });
+});
