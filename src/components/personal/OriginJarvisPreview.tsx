@@ -15,12 +15,12 @@ export function OriginJarvisPreviewPanel() {
   const [, setTick] = useState(0);
   const [open, setOpen] = useState(false);
   const [recovery, setRecovery] = useState<string>('');
-  const [lastMs, setLastMs] = useState<number | null>(null);
+  const [samples, setSamples] = useState<number[]>([]);
   const refresh = () => setTick((t) => t + 1);
   const timed = (fn: () => void) => {
     const t0 = performance.now();
     fn();
-    setLastMs(Math.max(0, Math.round(performance.now() - t0)));
+    setSamples((prev) => [...prev.slice(-19), Math.max(0, Math.round(performance.now() - t0))]);
     refresh();
   };
   const terminal = core.terminal;
@@ -107,7 +107,7 @@ export function OriginJarvisPreviewPanel() {
               <div className="origin-jarvis__row">
                 <button type="button" data-testid="origin-jarvis-approve" disabled={!core.canApprove}
                   className="origin-jarvis__btn origin-jarvis__btn--primary"
-                  onClick={() => timed(() => core.approve('screen', core.wording ?? ''))}>
+                  onClick={() => timed(() => core.approve('screen', core.wording ?? '', core.generation))}>
                   {core.blockedSteps > 0 ? '内容を確認した（実行せず止める）' : '承認して始める'}
                 </button>
                 <button type="button" data-testid="origin-jarvis-cancel"
@@ -136,7 +136,7 @@ export function OriginJarvisPreviewPanel() {
           <p data-testid="origin-jarvis-audit" className="origin-jarvis__audit">
             {JARVIS_SAFETY_LINE}／記録 {core.audit.length}件・つながり確認 {core.verifyAudit() ? '正常' : '異常'}
             {core.auditHead && <>・最新 <code className="origin-jarvis__hash">{core.auditHead}</code></>}
-            {lastMs !== null && <>・直近の操作 {lastMs}ms</>}
+            {samples.length > 0 && <>・操作{samples.length}回 中央値{[...samples].sort((a,b)=>a-b)[Math.floor(samples.length/2)]}ms 最大{Math.max(...samples)}ms</>}・費用$0.00（外部送信0件）
             。個人情報の中身は残しません。
           </p>
         </div>

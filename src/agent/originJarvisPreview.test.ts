@@ -64,6 +64,26 @@ describe('JARVIS read-only preview gate', () => {
     expect(j.terminal?.kind).toBe('success');
   });
 
+  it('expiry, cancel and generation invalidate cards; audit carries transitions and $0 evidence', () => {
+    let now = 1000;
+    const j = new OriginJarvisPreview(() => now);
+    j.start(['read']); const gen = j.generation; const w = j.wording ?? '';
+    now += 121_000;
+    expect(j.approve('screen', w, gen)).toMatchObject({ ok: false, reason: 'CARD_EXPIRED', executed: false });
+    const j2 = new OriginJarvisPreview(() => 1000);
+    j2.start(['read']); const w2 = j2.wording ?? ''; const g2 = j2.generation;
+    j2.cancel();
+    expect(j2.approve('screen', w2, g2).ok).toBe(false);
+    j2.start(['read']);
+    expect(j2.approve('screen', j2.wording ?? '', g2)).toMatchObject({ ok: false, executed: false });
+    const j3 = new OriginJarvisPreview(() => 5000);
+    j3.start(['read']); j3.emergencyStop(); j3.emergencyStop();
+    expect(j3.audit.every((e) => e.costUsd === 0 && e.executed === false && e.atMs === 5000)).toBe(true);
+    expect(j3.audit.some((e) => e.event === 'emergency_stop' && e.to === 'halted')).toBe(true);
+    expect(j3.verifyAudit()).toBe(true);
+    expect(j3.costUsd).toBe(0);
+  });
+
   it('approval wording carries safety line and no raw refs', () => {
     const w = jarvisApprovalWording(['read', 'external']);
     expect(w).toContain('個人情報は送りません。費用は0円です。学習には使いません。');

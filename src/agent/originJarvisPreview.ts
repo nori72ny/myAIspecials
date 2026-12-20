@@ -45,7 +45,7 @@ function chainHash(prev: string, payload: string): string {
 }
 
 export type JarvisTerminal = { kind: 'success' | 'failure' | 'cancelled'; reason: string } | null;
-export type JarvisAuditEntry = { seq: number; event: string; hash: string };
+export type JarvisAuditEntry = { seq: number; event: string; hash: string; atMs: number; from: string; to: string; costUsd: 0; executed: false };
 
 export class OriginJarvisPreview {
   #now: () => number;
@@ -56,6 +56,10 @@ export class OriginJarvisPreview {
   #halted = false;
   #terminal: JarvisTerminal = null;
   #audit: JarvisAuditEntry[] = [];
+  #generation = 0;
+  get generation() { return this.#generation; }
+  get costUsd() { return 0 as const; }
+  #state() { return this.#halted ? 'halted' : this.#terminal ? this.#terminal.kind : this.#wording ? 'awaiting' : 'idle'; }
 
   constructor(now: () => number = () => Date.now()) { this.#now = now; }
   get halted() { return this.#halted; }
@@ -69,14 +73,17 @@ export class OriginJarvisPreview {
   get auditHead() { return this.#audit.length ? this.#audit[this.#audit.length - 1].hash : null; }
   expiresInSec(): number { return Math.max(0, Math.ceil((this.#expiresAt - this.#now()) / 1000)); }
 
-  #log(event: string) {
+  #log(event: string, from = this.#state()) {
     const prev = this.#audit.length ? this.#audit[this.#audit.length - 1].hash : 'genesis';
-    this.#audit.push({ seq: this.#audit.length + 1, event, hash: chainHash(prev, `${event}:${this.#audit.length + 1}`) });
+    const seq = this.#audit.length + 1;
+    const to = this.#state();
+    this.#audit.push({ seq, event, atMs: this.#now(), from, to, costUsd: 0, executed: false,
+      hash: chainHash(prev, `${event}:${seq}:${from}>${to}:${this.#now()}:0:false`) });
   }
   verifyAudit(): boolean {
     let prev = 'genesis';
     for (const e of this.#audit) {
-      if (e.hash !== chainHash(prev, `${e.event}:${e.seq}`)) return false;
+      if (e.hash !== chainHash(prev, `${e.event}:${e.seq}:${e.from}>${e.to}:${e.atMs}:0:false`)) return false;
       prev = e.hash;
     }
     return true;
@@ -90,14 +97,21 @@ export class OriginJarvisPreview {
     this.#expiresAt = this.#now() + 120_000;
     this.#used = false;
     this.#terminal = null;
-    this.#log('card_issued');
+    this.#generation += 1;
+    this.#log('card_issued', 'idle');
     return { ok: true };
   }
 
-  approve(channel: string, displayedText: string): { ok: boolean; reason: string; executed: boolean } {
+  approve(channel: string, displayedText: string, generation?: number): { ok: boolean; reason: string; executed: boolean } {
     if (this.#terminal && !this.#halted) { this.#log('approve_refused_terminal'); return { ok: false, reason: 'ALREADY_TERMINAL', executed: false }; }
     if (this.#halted) { this.#terminal = { kind: 'failure', reason: 'EMERGENCY_HALTED' }; this.#log('approve_refused_halted'); return { ok: false, reason: 'EMERGENCY_HALTED', executed: false }; }
-    if (channel !== 'screen' || displayedText !== this.#wording || this.#used || this.#now() > this.#expiresAt) {
+    if (this.#wording && this.#now() > this.#expiresAt) {
+      this.#used = true;
+      this.#terminal = { kind: 'failure', reason: 'CARD_EXPIRED' };
+      this.#log('approve_refused_expired', 'awaiting');
+      return { ok: false, reason: 'CARD_EXPIRED', executed: false };
+    }
+    if (channel !== 'screen' || displayedText !== this.#wording || this.#used || (generation !== undefined && generation !== this.#generation)) {
       this.#terminal = { kind: 'failure', reason: 'APPROVAL_REQUIRES_CARD' };
       this.#log('approve_refused');
       return { ok: false, reason: 'APPROVAL_REQUIRES_CARD', executed: false };
@@ -115,21 +129,29 @@ export class OriginJarvisPreview {
   }
 
   cancel(): void {
-    if (this.#terminal) return;
+    if (this.#terminal) { this.#log('cancel_refused_terminal'); return; }
+    this.#used = true;
+    this.#expiresAt = 0;
+    this.#generation += 1;
     this.#terminal = { kind: 'cancelled', reason: 'USER_CANCELLED' };
-    this.#log('cancelled');
+    this.#log('cancelled', 'awaiting');
   }
 
   emergencyStop(): void {
+    if (this.#halted) { this.#log('emergency_stop_refused_already_halted'); return; }
+    const from = this.#state();
     this.#halted = true;
     this.#used = true;
+    this.#expiresAt = 0;
+    this.#generation += 1;
     if (!this.#terminal) this.#terminal = { kind: 'failure', reason: 'EMERGENCY_STOP' };
-    this.#log('emergency_stop');
+    this.#log('emergency_stop', from);
   }
 
   recover(reason: string): { ok: boolean } {
     if (!this.#halted || !(JARVIS_RECOVERY_REASONS as readonly string[]).includes(reason)) return { ok: false };
     this.#halted = false;
+    this.#generation += 1;
     this.#wording = null;
     this.#terminal = null;
     this.#log('recovered');
