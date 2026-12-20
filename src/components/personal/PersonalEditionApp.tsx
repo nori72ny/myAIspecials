@@ -12,6 +12,8 @@ import type { Settings } from '../../types';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
+import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
+import { jarvisPreviewEnabled } from '../../agent/originJarvisPreview';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -104,6 +106,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   // 第66版シェル限定公開フラグ（?shell=v66 / ?shell=legacy で即時切り戻し）。
   // 既定は旧UI。背骨の導線だけを新シェル化し、回答・既存機能は従来経路のまま。
   const [shellV66] = useState(originShellV66Enabled);
+  // JARVIS 読み取り専用・限定公開（?jarvis=preview のみ、既定OFF）。
+  const [jarvisPreview] = useState(jarvisPreviewEnabled);
   // 第6版: 下部ナビの現在地は単一状態で持ち、サブ画面でも親タブを示す。
   const [shellScreen, setShellScreen] = useState<OriginShellV66Screen>('home');
   // 履歴の開閉はシェルが単一状態で持つ。上部ボタン・下部タブの
@@ -302,6 +306,9 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         </div>
       </div>
     </header>
+
+    {/* JARVIS限定パネルは通常フロー内に置き、提案チップ・入力欄へ重ねない。 */}
+    {jarvisPreview && <OriginJarvisPreviewPanel />}
 
     {/* Mobile conversation/artifact switch (lane-6 fix, 2026-12-01;
         owner report Q19-03): the original bar (2026-09-17) was two

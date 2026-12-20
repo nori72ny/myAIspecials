@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { OriginJarvisPreview, jarvisApprovalWording, resolveJarvisPreview } from './originJarvisPreview';
+
+describe('JARVIS read-only preview gate', () => {
+  it('is default OFF and only enabled by ?jarvis=preview', () => {
+    expect(resolveJarvisPreview('')).toBe(false);
+    expect(resolveJarvisPreview('?jarvis=on')).toBe(false);
+    expect(resolveJarvisPreview('?jarvis=preview')).toBe(true);
+  });
+
+  it('read-only plan approves by exact screen wording only, executing nothing external', () => {
+    const j = new OriginJarvisPreview(() => 1000);
+    expect(j.start(['read', 'transform']).ok).toBe(true);
+    expect(j.approve('voice', j.wording ?? '').ok).toBe(false);
+    const j2 = new OriginJarvisPreview(() => 1000);
+    j2.start(['read', 'transform']);
+    const res = j2.approve('screen', j2.wording ?? '');
+    expect(res).toMatchObject({ ok: true, executed: false });
+    expect(j2.terminal?.kind).toBe('success');
+    expect(j2.verifyAudit()).toBe(true);
+  });
+
+  it('blocked categories fail closed even after approval', () => {
+    for (const cat of ['write', 'external', 'irreversible', 'unknown'] as const) {
+      const j = new OriginJarvisPreview(() => 1000);
+      j.start(['read', cat]);
+      expect(j.blockedSteps).toBe(1);
+      expect(j.approve('screen', j.wording ?? '')).toMatchObject({ ok: false, reason: 'FAIL_CLOSED_CATEGORY', executed: false });
+    }
+  });
+
+  it('wording mutation, expiry and reuse are refused', () => {
+    let now = 1000;
+    const j = new OriginJarvisPreview(() => now);
+    j.start(['read']);
+    expect(j.approve('screen', `${j.wording}x`).ok).toBe(false);
+    const j2 = new OriginJarvisPreview(() => now);
+    j2.start(['read']);
+    now += 121_000;
+    expect(j2.canApprove).toBe(false);
+    expect(j2.approve('screen', j2.wording ?? '').ok).toBe(false);
+  });
+
+  it('emergency stop invalidates cards; recovery needs allowlisted reason and old card stays dead', () => {
+    const j = new OriginJarvisPreview(() => 1000);
+    j.start(['read']);
+    const old = j.wording ?? '';
+    j.emergencyStop();
+    expect(j.halted).toBe(true);
+    expect(j.approve('screen', old).ok).toBe(false);
+    expect(j.recover('適当な理由').ok).toBe(false);
+    expect(j.recover('内容を確認しました').ok).toBe(true);
+    expect(j.wording).toBeNull();
+    expect(j.verifyAudit()).toBe(true);
+  });
+
+  it('approval wording carries safety line and no raw refs', () => {
+    const w = jarvisApprovalWording(['read', 'external']);
+    expect(w).toContain('個人情報は送りません。費用は0円です。学習には使いません。');
+    expect(w).toContain('今は実行しません');
+  });
+});
