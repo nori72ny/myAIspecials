@@ -550,10 +550,10 @@ describe("supplied-value tax calculation guard (DR-P22)", () => {
     expect(result.rule).toBe("supplied-value-calculation");
   });
 
-  it("keeps a rate question on the policy route (mandatory)", () => {
+  it("serves a bare rate question from the stable-fact table (default on, 2026-12-20)", () => {
     const result = classifyOriginSearchQuestion("消費税率は何%ですか");
-    expect(result.type).toBe("policy");
-    expect(result.rule).toBe("policy-signal");
+    expect(result.type).toBe("no_search");
+    expect(result.rule).toBe("stable-fact-table");
   });
 
   it("keeps an institutional applicability question on the policy route", () => {

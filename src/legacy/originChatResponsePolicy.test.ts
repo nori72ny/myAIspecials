@@ -151,8 +151,11 @@ describe("originChatResponsePolicy", () => {
 
   // The other direction is mandatory: a question ABOUT the tax rate
   // or the institution itself stays on the grounded route.
+  it("serves the bare tax-rate question from the stable-fact table (default on)", () => {
+    expect(requiresOriginGroundedResearch("消費税率は何%ですか")).toBe(false);
+  });
+
   it.each([
-    ["消費税率は何%ですか"],
     ["最新の税率で200万円の税込を計算して"],
     ["200万円の消費税10%込みの金額を調べて教えて"],
     ["消費税10%の軽減税率の対象になる200万円の設備投資の扱いを教えて"],
