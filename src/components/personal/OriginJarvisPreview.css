@@ -1,0 +1,5 @@
+/* 通常フロー配置: 固定配置で提案チップ・入力欄へ重ねない（Preview観察点の是正）。 */
+.origin-jarvis-preview{flex-shrink:0;margin:12px;max-height:40dvh;overflow:auto;padding:16px;border:1px solid var(--border-default,#d4d4d8);border-radius:16px;background:var(--surface,#fff);color:var(--text,#111);box-shadow:0 4px 16px rgb(0 0 0/.10)}
+.origin-jarvis-preview h2{margin:0 0 8px;font-size:16px}
+.origin-jarvis-preview pre{white-space:pre-wrap;font:inherit;line-height:1.6}
+.origin-jarvis-preview button{min-height:44px;margin:4px 8px 4px 0;padding:8px 14px;border-radius:10px}
