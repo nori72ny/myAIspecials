@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
@@ -20,6 +22,16 @@ describe('JARVIS 1行バー＋展開シート', () => {
     expect(screen.getByTestId('origin-jarvis-stop')).toBeTruthy();
     fireEvent.click(screen.getByTestId('origin-jarvis-approve'));
     expect(screen.getByTestId('origin-jarvis-terminal').textContent).toContain('外部送信・書き込みはしていません');
+  });
+
+  it('右上ジェスチャーボタンと重ならない右余白を確保する', () => {
+    const css = readFileSync(
+      resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'),
+      'utf8',
+    );
+    // デスクトップ: ジェスチャー説明文168px＋余白。スマホ: 48px円形＋余白。
+    expect(css).toContain('176px + env(safe-area-inset-right,0px)');
+    expect(css).toContain('@media (max-width:639px){.origin-jarvis{margin-right:calc(72px');
   });
 
   it('緊急停止でカードが無効化され再開導線が出る', () => {

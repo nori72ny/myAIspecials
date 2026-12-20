@@ -1,7 +1,10 @@
 /* JARVIS 1行ステータスバー＋展開シート（3者外部意見の共通結論）。
    通常フロー配置のみ。固定配置で見出し・提案チップ・入力欄へ重ねない。
    緊急停止はバーに常時表示し、スクロール外へ出さない。 */
-.origin-jarvis{flex-shrink:0;margin:8px 12px 0;border:1px solid #26394f;border-radius:14px;background:#101b2d;color:#dce4ec;box-shadow:0 4px 16px rgb(16 27 45/.18)}
+/* 右上の固定ジェスチャーボタン（＋説明文、最大168px）と重ならないよう、
+   バー全体の右側にその幅＋余白を確保する。開く／閉じる・緊急停止は
+   この余白の左側に収まり、常時視認・操作できる（Preview欠陥の是正）。 */
+.origin-jarvis{flex-shrink:0;margin:8px calc(clamp(12px,2.5vw,20px) + 176px + env(safe-area-inset-right,0px)) 0 12px;border:1px solid #26394f;border-radius:14px;background:#101b2d;color:#dce4ec;box-shadow:0 4px 16px rgb(16 27 45/.18)}
 .origin-jarvis__bar{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 8px 4px 14px;flex-wrap:wrap}
 .origin-jarvis__dot{width:9px;height:9px;border-radius:50%;background:#0f766e;flex-shrink:0}
 .origin-jarvis__dot.is-awaiting{background:#b45309}
@@ -25,4 +28,7 @@
 .origin-jarvis__alert{margin:12px 0;font-size:15px;font-weight:600}
 .origin-jarvis__terminal{margin:0 0 12px;font-size:14px;color:#a8bdd1}
 .origin-jarvis__audit{margin:12px 0 0;font-size:12px;color:#a8bdd1}
+/* スマホではジェスチャーは48px円形ボタン（右12px、説明文なし）。
+   その幅＋余白だけ確保し、バーの操作部を覆わせない。 */
+@media (max-width:639px){.origin-jarvis{margin-right:calc(72px + env(safe-area-inset-right,0px))}}
 @media (max-width:480px){.origin-jarvis__pill{display:none}.origin-jarvis__btn--primary,.origin-jarvis__btn--outline{flex:1 1 100%}}
