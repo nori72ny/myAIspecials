@@ -54,6 +54,16 @@ describe('JARVIS read-only preview gate', () => {
     expect(j.verifyAudit()).toBe(true);
   });
 
+  it('double approve is refused and terminal is preserved; cardId/expiry exposed', () => {
+    const j = new OriginJarvisPreview(() => 1000);
+    j.start(['read']);
+    expect(j.cardId).toMatch(/^[0-9a-f]{8}$/);
+    expect(j.expiresInSec()).toBe(120);
+    expect(j.approve('screen', j.wording ?? '').ok).toBe(true);
+    expect(j.approve('screen', j.wording ?? '')).toMatchObject({ ok: false, reason: 'ALREADY_TERMINAL', executed: false });
+    expect(j.terminal?.kind).toBe('success');
+  });
+
   it('approval wording carries safety line and no raw refs', () => {
     const w = jarvisApprovalWording(['read', 'external']);
     expect(w).toContain('個人情報は送りません。費用は0円です。学習には使いません。');

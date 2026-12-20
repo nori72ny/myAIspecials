@@ -64,6 +64,10 @@ export class OriginJarvisPreview {
   get blockedSteps() { return this.#steps.filter((s) => BLOCKED.has(s)).length; }
   get canApprove() { return !this.#halted && !this.#terminal && !!this.#wording && !this.#used && this.#now() <= this.#expiresAt; }
   get audit() { return [...this.#audit]; }
+  get steps() { return [...this.#steps]; }
+  get cardId() { return this.#wording ? chainHash('card', this.#wording).slice(0, 8) : null; }
+  get auditHead() { return this.#audit.length ? this.#audit[this.#audit.length - 1].hash : null; }
+  expiresInSec(): number { return Math.max(0, Math.ceil((this.#expiresAt - this.#now()) / 1000)); }
 
   #log(event: string) {
     const prev = this.#audit.length ? this.#audit[this.#audit.length - 1].hash : 'genesis';
@@ -91,6 +95,7 @@ export class OriginJarvisPreview {
   }
 
   approve(channel: string, displayedText: string): { ok: boolean; reason: string; executed: boolean } {
+    if (this.#terminal && !this.#halted) { this.#log('approve_refused_terminal'); return { ok: false, reason: 'ALREADY_TERMINAL', executed: false }; }
     if (this.#halted) { this.#terminal = { kind: 'failure', reason: 'EMERGENCY_HALTED' }; this.#log('approve_refused_halted'); return { ok: false, reason: 'EMERGENCY_HALTED', executed: false }; }
     if (channel !== 'screen' || displayedText !== this.#wording || this.#used || this.#now() > this.#expiresAt) {
       this.#terminal = { kind: 'failure', reason: 'APPROVAL_REQUIRES_CARD' };

@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react';
-import { JARVIS_RECOVERY_REASONS, JARVIS_SAFETY_LINE, OriginJarvisPreview as JarvisCore } from '../../agent/originJarvisPreview';
+import { useEffect, useRef, useState } from 'react';
+import { JARVIS_RECOVERY_REASONS, JARVIS_SAFETY_LINE, JARVIS_STEP_WORDING, OriginJarvisPreview as JarvisCore } from '../../agent/originJarvisPreview';
 import './OriginJarvisPreview.css';
 
 /**
  * JARVIS 読み取り専用・限定公開（?jarvis=preview のときだけ表示、既定OFF）。
- * 3者外部意見の共通結論: 大パネル常時表示を廃止し、トップは1行ステータスバー、
- * 詳細は展開シート、緊急停止はバーに常時表示。危険操作・外部送信・書き込みは
- * 実行せず、承認カードで fail-closed に止める。
+ * 大パネル常時表示を廃止し、トップはステータスバー、詳細は展開シート、
+ * 緊急停止はバーに常時表示。危険操作・外部送信・書き込みは実行せず、
+ * 承認カードで fail-closed に止める。承認は画面ボタン＋表示文一致＋1回限り＋期限内のみ。
  */
 export function OriginJarvisPreviewPanel() {
   const coreRef = useRef<JarvisCore | null>(null);
@@ -14,7 +14,15 @@ export function OriginJarvisPreviewPanel() {
   const core = coreRef.current;
   const [, setTick] = useState(0);
   const [open, setOpen] = useState(false);
+  const [recovery, setRecovery] = useState<string>('');
+  const [lastMs, setLastMs] = useState<number | null>(null);
   const refresh = () => setTick((t) => t + 1);
+  const timed = (fn: () => void) => {
+    const t0 = performance.now();
+    fn();
+    setLastMs(Math.max(0, Math.round(performance.now() - t0)));
+    refresh();
+  };
   const terminal = core.terminal;
   const awaiting = !!core.wording && !terminal && !core.halted;
   const status = core.halted ? '停止中'
@@ -24,6 +32,12 @@ export function OriginJarvisPreviewPanel() {
     : terminal ? '停止済み'
     : '待機中';
   const expanded = open || awaiting || core.halted;
+
+  useEffect(() => {
+    if (!awaiting) return;
+    const id = setInterval(refresh, 1000);
+    return () => clearInterval(id);
+  }, [awaiting]);
 
   return (
     <section data-testid="origin-jarvis-preview" aria-label="JARVIS（読み取り専用・限定公開）" className="origin-jarvis">
@@ -37,42 +51,73 @@ export function OriginJarvisPreviewPanel() {
           onClick={() => setOpen((v) => !v)}>{expanded ? '閉じる' : '開く'}</button>
         <button type="button" data-testid="origin-jarvis-stop" disabled={core.halted}
           className="origin-jarvis__btn origin-jarvis__btn--stop"
-          onClick={() => { core.emergencyStop(); setOpen(true); refresh(); }}>
-          緊急停止
+          onClick={() => timed(() => { core.emergencyStop(); setOpen(true); })}>
+          {core.halted ? '停止中' : '緊急停止'}
         </button>
       </div>
       {expanded && (
         <div className="origin-jarvis__sheet">
           {core.halted ? (
             <>
-              <p role="alert" className="origin-jarvis__alert">緊急停止中です。承認待ちのカードはすべて無効です。</p>
-              <div className="origin-jarvis__row">
+              <p role="alert" className="origin-jarvis__alert">緊急停止中です。承認待ちのカードはすべて無効です。再開する理由を1つ選んでください。</p>
+              <div role="radiogroup" aria-label="再開する理由" className="origin-jarvis__recovery">
                 {JARVIS_RECOVERY_REASONS.map((r) => (
-                  <button key={r} type="button" className="origin-jarvis__btn origin-jarvis__btn--outline"
-                    onClick={() => { core.recover(r); refresh(); }}>{r} → 再開する</button>
+                  <label key={r} className="origin-jarvis__radio">
+                    <input type="radio" name="origin-jarvis-recovery" value={r}
+                      checked={recovery === r} onChange={() => setRecovery(r)} />
+                    <span>{r}</span>
+                  </label>
                 ))}
+              </div>
+              <div className="origin-jarvis__row">
+                <button type="button" data-testid="origin-jarvis-recover" disabled={!recovery}
+                  className="origin-jarvis__btn origin-jarvis__btn--primary"
+                  onClick={() => timed(() => { core.recover(recovery); setRecovery(''); })}>選んだ理由で再開する</button>
               </div>
             </>
           ) : awaiting ? (
             <>
-              <pre data-testid="origin-jarvis-card" className="origin-jarvis__card">{core.wording}</pre>
+              <div data-testid="origin-jarvis-card" className="origin-jarvis__card">
+                <p className="origin-jarvis__card-title">この内容で進めますか？</p>
+                <dl className="origin-jarvis__grid">
+                  <dt>やること</dt>
+                  <dd><ol className="origin-jarvis__card-steps">
+                    {core.steps.map((s, i) => <li key={i}>{JARVIS_STEP_WORDING[s]}</li>)}
+                  </ol></dd>
+                  <dt>触るもの</dt>
+                  <dd>この画面の表示だけ（外部送信なし）</dd>
+                  <dt>保存先</dt>
+                  <dd>なし（何も保存しません）</dd>
+                  <dt>戻し方</dt>
+                  <dd>その場で止められます。変更は加えません</dd>
+                  <dt>照合番号</dt>
+                  <dd><code className="origin-jarvis__hash">{core.cardId}</code></dd>
+                  <dt>承認の期限</dt>
+                  <dd data-testid="origin-jarvis-expiry">
+                    {core.canApprove ? `あと${core.expiresInSec()}秒（1回だけ使えます）` : '期限切れです。新しいカードを作り直してください'}
+                  </dd>
+                </dl>
+                <p className="origin-jarvis__card-note">
+                  {core.blockedSteps > 0
+                    ? `確認が必要な操作が${core.blockedSteps}件あります。承認しても危険な操作は実行せず、ここで止まります。`
+                    : '危険な操作は含まれていません。'}
+                  {' '}声やチャットの「はい」では承認になりません。
+                </p>
+              </div>
               <div className="origin-jarvis__row">
                 <button type="button" data-testid="origin-jarvis-approve" disabled={!core.canApprove}
                   className="origin-jarvis__btn origin-jarvis__btn--primary"
-                  onClick={() => { core.approve('screen', core.wording ?? ''); refresh(); }}>承認して始める</button>
+                  onClick={() => timed(() => core.approve('screen', core.wording ?? ''))}>
+                  {core.blockedSteps > 0 ? '内容を確認した（実行せず止める）' : '承認して始める'}
+                </button>
                 <button type="button" data-testid="origin-jarvis-cancel"
                   className="origin-jarvis__btn origin-jarvis__btn--outline"
-                  onClick={() => { core.cancel(); refresh(); }}>今回はやめる</button>
+                  onClick={() => timed(() => core.cancel())}>今回はやめる</button>
               </div>
             </>
           ) : (
             <>
-              <p className="origin-jarvis__lead">計画を確認し、あなたの承認後に進めます。承認されるまで実行しません。</p>
-              <ol className="origin-jarvis__steps">
-                <li>計画を選ぶ</li>
-                <li>内容を確認する</li>
-                <li>画面のボタンで承認する（声の「はい」は承認になりません）</li>
-              </ol>
+              <p className="origin-jarvis__lead">計画を確認し、あなたの承認後に進めます。承認されるまで実行しません。声の「はい」は承認になりません。</p>
               {terminal && <p data-testid="origin-jarvis-terminal" role="status" className="origin-jarvis__terminal">
                 {terminal.kind === 'success' ? '読み取り専用の確認が終わりました。外部送信・書き込みはしていません。'
                   : terminal.kind === 'cancelled' ? 'やめました。何も実行していません。'
@@ -81,15 +126,18 @@ export function OriginJarvisPreviewPanel() {
               <div className="origin-jarvis__row">
                 <button type="button" data-testid="origin-jarvis-start-read"
                   className="origin-jarvis__btn origin-jarvis__btn--primary"
-                  onClick={() => { core.start(['read', 'transform']); setOpen(true); refresh(); }}>読み取りだけの計画を確認する</button>
+                  onClick={() => timed(() => { core.start(['read', 'transform']); setOpen(true); })}>読み取りだけの計画を確認する</button>
                 <button type="button" data-testid="origin-jarvis-start-blocked"
                   className="origin-jarvis__btn origin-jarvis__btn--outline"
-                  onClick={() => { core.start(['read', 'external']); setOpen(true); refresh(); }}>外部送信を含む計画を確認する（実行しません）</button>
+                  onClick={() => timed(() => { core.start(['read', 'external']); setOpen(true); })}>外部送信を含む計画を確認する（実行しません）</button>
               </div>
             </>
           )}
           <p data-testid="origin-jarvis-audit" className="origin-jarvis__audit">
-            {JARVIS_SAFETY_LINE}／記録 {core.audit.length}件・改ざん検出 {core.verifyAudit() ? '正常' : '異常'}。個人情報の中身は残しません。
+            {JARVIS_SAFETY_LINE}／記録 {core.audit.length}件・つながり確認 {core.verifyAudit() ? '正常' : '異常'}
+            {core.auditHead && <>・最新 <code className="origin-jarvis__hash">{core.auditHead}</code></>}
+            {lastMs !== null && <>・直近の操作 {lastMs}ms</>}
+            。個人情報の中身は残しません。
           </p>
         </div>
       )}
