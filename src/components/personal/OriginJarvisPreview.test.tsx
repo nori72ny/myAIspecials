@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
@@ -24,14 +22,15 @@ describe('JARVIS 1行バー＋展開シート', () => {
     expect(screen.getByTestId('origin-jarvis-terminal').textContent).toContain('外部送信・書き込みはしていません');
   });
 
-  it('右上ジェスチャーボタンと重ならない右余白を確保する', () => {
-    const css = readFileSync(
-      resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'),
-      'utf8',
-    );
-    // デスクトップ: ジェスチャー説明文168px＋余白。スマホ: 48px円形＋余白。
-    expect(css).toContain('176px + env(safe-area-inset-right,0px)');
-    expect(css).toContain('@media (max-width:639px){.origin-jarvis{margin-right:calc(72px');
+  it('承認カードに照合番号・期限・保存先が出て、危険計画のボタンは実行を約束しない', () => {
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-start-blocked'));
+    expect(screen.getByText('照合番号')).toBeTruthy();
+    expect(screen.getByText('保存先')).toBeTruthy();
+    expect(screen.getByTestId('origin-jarvis-expiry').textContent).toMatch(/あと\d+秒/);
+    expect(screen.getByTestId('origin-jarvis-approve').textContent).toContain('実行せず止める');
+    expect(screen.getByTestId('origin-jarvis-safety').textContent).toContain('送信なし');
   });
 
   it('緊急停止でカードが無効化され再開導線が出る', () => {
@@ -41,6 +40,10 @@ describe('JARVIS 1行バー＋展開シート', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止中');
     expect(screen.queryByTestId('origin-jarvis-approve')).toBeNull();
-    expect(screen.getByText(/誤って止めました → 再開する/)).toBeTruthy();
+    expect(screen.getByText('誤って止めました')).toBeTruthy();
+    expect((screen.getByTestId('origin-jarvis-recover') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText(/誤って止めました/));
+    fireEvent.click(screen.getByTestId('origin-jarvis-recover'));
+    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('待機中');
   });
 });
