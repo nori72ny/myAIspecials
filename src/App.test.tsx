@@ -163,6 +163,32 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.value).toContain('対象（誰向け）：');
   });
 
+  it('clears an untouched documents template when leaving chat, but keeps an edited draft (daily patrol 2026-12-21)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toContain('テーマ：');
+    // 別画面へ移って戻っても、未編集テンプレートは残らない。
+    rerender(<App language="ja" documentsSignal={1} chatVisible={false} />);
+    expect(input.value).toBe('');
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toBe('');
+    // 書き足した下書きは別画面へ移っても消えない。
+    rerender(<App language="ja" documentsSignal={2} chatVisible />);
+    expect(input.value).toContain('テーマ：');
+    fireEvent.change(input, { target: { value: `${input.value}新商品の企画` } });
+    rerender(<App language="ja" documentsSignal={2} chatVisible={false} />);
+    expect(input.value).toContain('新商品の企画');
+  });
+
+  it('does not overwrite an existing draft with the documents template (daily patrol 2026-12-21)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '書きかけの下書き' } });
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toBe('書きかけの下書き');
+  });
+
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
     render(<App language="ja" />);
 

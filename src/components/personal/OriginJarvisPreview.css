@@ -61,3 +61,50 @@
   .origin-jarvis__sheet{max-height:46dvh}
   .origin-jarvis__actions .origin-jarvis__btn{flex:1 1 100%;white-space:normal}
 }
+
+/* 不要時は小さく目立たないミニ表示（右下148pxピル）。急に畳まず幅・
+   余白・不透明度・影・角丸を0.45秒で滑らかに遷移させる。承認待ち・
+   停止中（将来の実行中も）は is-mini にならない（コンポーネント側で
+   強制解除）。タップ領域44px維持のため全高は枠線込み46px。
+   状態・安全ピルは視覚だけ畳み、visibilityで消さない（スクリーン
+   リーダーのライブリージョンを生かす）。停止・開閉ボタンは
+   visibility:hiddenでタブ順・読み上げからも外す。 */
+.origin-jarvis{box-sizing:border-box;width:calc(100% - 24px);transition:width .45s cubic-bezier(.22,1,.36,1),margin .45s cubic-bezier(.22,1,.36,1),opacity .35s ease,box-shadow .45s ease,border-radius .45s ease,background .35s ease}
+@media (max-width:400px){.origin-jarvis{width:calc(100% - 20px)}}
+.origin-jarvis__bar{transition:min-height .45s cubic-bezier(.22,1,.36,1),padding .45s ease,gap .35s ease}
+.origin-jarvis__status,.origin-jarvis__pill{max-width:320px;transition:opacity .25s ease,transform .35s cubic-bezier(.22,1,.36,1),max-width .45s cubic-bezier(.22,1,.36,1),padding .35s ease,border-width .35s ease}
+.origin-jarvis__btn--stop,.origin-jarvis__btn--ghost{transition:opacity .25s ease,transform .35s cubic-bezier(.22,1,.36,1),max-width .45s cubic-bezier(.22,1,.36,1),padding .35s ease,visibility 0s}
+.origin-jarvis.is-mini{width:148px;margin-left:calc(100% - 160px);opacity:.9;border-radius:999px;box-shadow:0 2px 8px rgb(16 27 45/.12);background:#16263d}
+.origin-jarvis.is-mini:hover,.origin-jarvis.is-mini:focus-within{opacity:1}
+.origin-jarvis.is-mini .origin-jarvis__bar{min-height:44px;padding:0 6px 0 14px;flex-wrap:nowrap;gap:6px}
+.origin-jarvis.is-mini .origin-jarvis__status,.origin-jarvis.is-mini .origin-jarvis__pill{
+  opacity:0;max-width:0;padding-left:0;padding-right:0;overflow:hidden;transform:translateX(8px);pointer-events:none;border-width:0;white-space:nowrap}
+.origin-jarvis.is-mini .origin-jarvis__btn--stop,.origin-jarvis.is-mini [data-testid="origin-jarvis-toggle"]{
+  opacity:0;visibility:hidden;max-width:0;min-width:0;padding-left:0;padding-right:0;overflow:hidden;transform:translateX(8px);pointer-events:none;border-width:0;transition:opacity .25s ease,transform .35s cubic-bezier(.22,1,.36,1),max-width .45s cubic-bezier(.22,1,.36,1),padding .35s ease,visibility 0s .25s}
+.origin-jarvis.is-mini .origin-jarvis__title{font-size:13px;color:#c7d6e6}
+.origin-jarvis__expand{min-height:44px;margin-left:auto;border-color:transparent;color:#c7d6e6;padding:8px 10px}
+.origin-jarvis__minimize{margin-left:auto;border-color:transparent;color:#c7d6e6}
+/* 小さくボタンがある間は開閉ボタンの自動余白を消し、ボタン同士が
+   離れすぎないようにする（自動余白は小さくボタン側が担う）。 */
+.origin-jarvis__minimize ~ [data-testid="origin-jarvis-toggle"]{margin-left:0}
+/* シート開閉: 高さ（grid行）と不透明度・沈み込みを滑らかに遷移。
+   承認待ち・停止中の強制表示では entering を付けず即時表示する。 */
+.origin-jarvis__sheet-wrap{display:grid;grid-template-rows:1fr;opacity:1;transition:grid-template-rows .38s cubic-bezier(.22,1,.36,1),opacity .3s ease}
+.origin-jarvis__sheet-wrap.is-entering{grid-template-rows:0fr;opacity:0}
+.origin-jarvis__sheet-wrap.is-closing{grid-template-rows:0fr;opacity:0;transition:grid-template-rows .32s cubic-bezier(.55,0,.55,.2),opacity .28s ease}
+.origin-jarvis__sheet{min-height:0;transition:transform .38s cubic-bezier(.22,1,.36,1)}
+.origin-jarvis__sheet-wrap.is-entering .origin-jarvis__sheet,.origin-jarvis__sheet-wrap.is-closing .origin-jarvis__sheet{transform:translateY(14px)}
+@media (prefers-reduced-motion:reduce){
+  .origin-jarvis,.origin-jarvis__bar,.origin-jarvis__status,.origin-jarvis__pill,
+  .origin-jarvis__btn--stop,.origin-jarvis__btn--ghost,.origin-jarvis__sheet-wrap,.origin-jarvis__sheet{transition:none}
+}
+/* 狭幅ではバーが3段に膨らまないよう文字と余白を詰める（安全表示は消さない）。
+   ミニ化ボタン追加分をここで相殺する。 */
+@media (max-width:640px){
+  .origin-jarvis__bar{gap:5px;padding:4px 8px}
+  .origin-jarvis__title{font-size:14px}
+  .origin-jarvis__status{font-size:13px}
+  .origin-jarvis__pill{font-size:11px;padding:2px 7px}
+  .origin-jarvis__bar .origin-jarvis__btn{padding:8px 10px}
+  .origin-jarvis.is-mini .origin-jarvis__bar{padding:0 6px 0 14px}
+}

@@ -144,14 +144,16 @@ export function orinAiNewsDigestIsFresh(updatedAt: string, now: number): boolean
   return now - updatedMs <= 7 * 24 * 60 * 60 * 1000;
 }
 
-/** ダイジェストの更新日表示（「11月25日更新」）。 */
+/** ダイジェストの更新日表示（「2026年11月25日更新」）。 */
 export function orinAiNewsDigestUpdatedText(updatedAt: string, ja: boolean): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(updatedAt);
   if (!match) return null;
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return ja ? `${month}月${day}日更新` : `Updated ${EN_MONTHS[month - 1]} ${day}`;
+  // 年まで出す（日次巡回 2026-12-21）：月日だけだと、数週間前の
+  // まとめが直近のものに見える。年つきで鮮度を誤読させない。
+  return ja ? `${match[1]}年${month}月${day}日更新` : `Updated ${EN_MONTHS[month - 1]} ${day}, ${match[1]}`;
 }
 
 /** 見出し層の取得時刻表示（「15:04 時点」）。 */

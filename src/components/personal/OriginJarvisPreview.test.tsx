@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { readFileSync } from 'node:fs';
@@ -118,5 +118,101 @@ describe('JARVIS dock chip fix', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-recover'));
     expect(onRecovered).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBeNull();
+  });
+});
+
+describe('JARVIS dock minimize', () => {
+  beforeEach(() => { window.localStorage.clear(); });
+  it('小さく→ミニ表示、開く→復帰し、フォーカスが移る', () => {
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-minimize'));
+    expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-mini');
+    // 状態・安全表示はDOMに残りスクリーンリーダーへ届く
+    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('待機中');
+    expect(screen.getByTestId('origin-jarvis-safety').textContent).toContain('送信なし');
+    fireEvent.click(screen.getByTestId('origin-jarvis-expand'));
+    expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+    expect(screen.getByTestId('origin-jarvis-stop')).toBeTruthy();
+  });
+  it('承認待ち・停止中では小さくできない', async () => {
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-start-read'));
+    expect(screen.queryByTestId('origin-jarvis-minimize')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+    fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
+    await vi.waitFor(() => expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止完了'));
+    expect(screen.queryByTestId('origin-jarvis-minimize')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+  });
+  it('待機12秒で自動ミニ化するが、フォーカス中はしない', () => {
+    vi.useFakeTimers();
+    try {
+      const { unmount } = render(<OriginJarvisPreviewPanel />);
+      act(() => { vi.advanceTimersByTime(11999); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-mini');
+      unmount();
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.focus(screen.getByTestId('origin-jarvis-toggle'));
+      act(() => { vi.advanceTimersByTime(30000); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+      // ドック内へフォーカス移動しても解除されない
+      fireEvent.blur(screen.getByTestId('origin-jarvis-toggle'), { relatedTarget: screen.getByTestId('origin-jarvis-stop') });
+      fireEvent.focus(screen.getByTestId('origin-jarvis-stop'));
+      act(() => { vi.advanceTimersByTime(30000); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+      fireEvent.blur(screen.getByTestId('origin-jarvis-stop'), { relatedTarget: document.body });
+      act(() => { vi.advanceTimersByTime(12000); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-mini');
+    } finally { vi.useRealTimers(); }
+  });
+  it('シートを開いた状態から小さくすると閉じアニメ後にミニ化する', () => {
+    vi.useFakeTimers();
+    try {
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.click(screen.getByTestId('origin-jarvis-minimize'));
+      expect(screen.getByTestId('origin-jarvis-preview').className).not.toContain('is-mini');
+      act(() => { vi.advanceTimersByTime(340); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-mini');
+      expect(screen.queryByTestId('origin-jarvis-start-read')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+  it('Escapeでシートを閉じられる', () => {
+    vi.useFakeTimers();
+    try {
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      expect(screen.getByTestId('origin-jarvis-start-read')).toBeTruthy();
+      fireEvent.keyDown(screen.getByTestId('origin-jarvis-preview'), { key: 'Escape' });
+      act(() => { vi.advanceTimersByTime(340); });
+      expect(screen.queryByTestId('origin-jarvis-start-read')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+  it('reduced-motionでは待ち時間なしで即時ミニ化する', () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q.includes('reduced-motion'), media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+    try {
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.click(screen.getByTestId('origin-jarvis-minimize'));
+      expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-mini');
+      expect(screen.queryByTestId('origin-jarvis-start-read')).toBeNull();
+    } finally { window.matchMedia = original; }
+  });
+  it('CSS: ミニ幅148px・44px・滑らかな遷移・reduced-motion・SR保持', () => {
+    const cssText = readFileSync(resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'), 'utf8');
+    expect(cssText).toContain('width:148px');
+    expect(cssText).toContain('min-height:44px');
+    expect(cssText).toContain('grid-template-rows:0fr');
+    expect(cssText).toContain('prefers-reduced-motion:reduce');
+    // 状態・安全ピルはvisibilityで消さない（ライブリージョン保持）
+    const miniStatus = cssText.match(/\.origin-jarvis\.is-mini \.origin-jarvis__status[^{]*\{([^}]*)\}/);
+    expect(miniStatus?.[1]).not.toContain('visibility:hidden');
+    // 停止・開閉はタブ順から外す
+    expect(cssText).toContain('.origin-jarvis.is-mini .origin-jarvis__btn--stop');
+    expect(cssText).toContain('.origin-jarvis__minimize ~ [data-testid="origin-jarvis-toggle"]{margin-left:0}');
   });
 });
