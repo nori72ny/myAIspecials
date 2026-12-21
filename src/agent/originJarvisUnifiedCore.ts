@@ -38,7 +38,7 @@ export const JARVIS_UNIFIED_STOP_KEY = 'origin-jarvis-unified-stop-v1';
 // 声承認は本人でも不可。緊急停止は誰の声でも可。
 // iPadは移動のみ。click例外は既定OFFのまま（是非は決めない）。
 import {
-  base64UrlDecode, base64UrlEncode, bytesToHex, constantTimeEqual, hexToBytes,
+  base64UrlDecode, base64UrlEncode, constantTimeEqual, hexToBytes,
   hkdfSha256, hmacSha256, hmacSha256Hex, randomBytes, randomHex, sha256Hex, utf8,
 } from './originJarvisUnifiedCrypto';
 import { JarvisVoice, classifyPhrase } from './originJarvisUnifiedVoice';
