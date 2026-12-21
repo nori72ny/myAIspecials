@@ -1,0 +1,228 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  BrainClient, UnifiedJarvisEndpoint, derivePairing, parsePairingPayload,
+} from '../../agent/originJarvisUnifiedCore';
+import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
+import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
+
+/**
+ * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
+ * 実注入・実通信・実音声は行わない。頭脳側は同一画面内の模擬クライアントで、
+ * 署名付き搬送フレームを統一コアへ渡すだけ（dry-run記録のみ）。
+ * 承認は画面ボタン＋表示文一致のみ（声承認は本人でも不可）。
+ * 緊急停止は要求した瞬間に遮断し、搬送・ジェスチャーのackが揃うまで
+ * 「まだ停止完了ではありません」と表示し続ける。
+ * iPad click例外は既定OFFのままUIに出さない（是非は未決）。
+ */
+const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
+
+export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmergencyStop }: {
+  endpoint: UnifiedJarvisEndpoint;
+  brain: BrainClient;
+  persistStop: () => void;
+  onEmergencyStop: () => void;
+}) {
+  const [, setTick] = useState(0);
+  const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
+  const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
+  const [recovery, setRecovery] = useState('');
+  const commandSeq = useRef(0);
+  const refresh = () => setTick((t) => t + 1);
+  const state = endpoint.state();
+
+  // 模擬搬送の生存確認。途絶すればデッドマンで停止要求になる（自動再開なし）。
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (endpoint.state().link.paired && endpoint.state().stop.state === 'running') {
+        const frame = brain.buildFrame('heartbeat');
+        if (frame.ok) endpoint.receive(frame.raw);
+      }
+      endpoint.tick();
+      refresh();
+    }, 3000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const send = (type: string, fields: Record<string, unknown> = {}) => {
+    const frame = brain.buildFrame(type, fields);
+    if (!frame.ok) return frame;
+    return endpoint.receive(frame.raw);
+  };
+
+  // ペアリングは画面内模擬のみ。秘密・鍵は表示も保存もしない。
+  const ensurePaired = (): boolean => {
+    if (endpoint.state().link.paired && !endpoint.state().link.linkLost) return true;
+    const issued = endpoint.issuePairingOnScreen();
+    if (!issued.ok) { setMessage(`ペアリングを開始できませんでした（${issued.reason}）。`); return false; }
+    const secret = parsePairingPayload(issued.payload);
+    if (!secret) { setMessage('ペアリング情報を確認できませんでした。実行しません。'); return false; }
+    const brainNonce = `brain-${randomHex(8)}`;
+    const companionNonce = `companion-${randomHex(8)}`;
+    const { sas, sessionKey } = derivePairing(secret, brainNonce, companionNonce);
+    const confirmed = endpoint.confirmPairingOnScreen({ brainNonce, companionNonce, sasShownOnBrain: sas });
+    if (!confirmed.ok) { setMessage(`ペアリングを確定できませんでした（${confirmed.reason}）。`); return false; }
+    brain.attach(sessionKey, confirmed.epoch);
+    return true;
+  };
+
+  const onStart = () => {
+    const r = endpoint.screenStart();
+    setMessage(r.ok
+      ? '計画窓を開きました（5分）。計画は署名付き搬送フレームでのみ受け付けます。'
+      : `計画窓を開けませんでした（${r.reason}）。`);
+    refresh();
+  };
+
+  const onPlan = () => {
+    if (!ensurePaired()) { refresh(); return; }
+    const plan = send('plan', {
+      steps: [{
+        feature: 'jarvis', op: 'click', targetId: 'demo-confirm-button',
+        label: DEMO_LABEL, params: {},
+        annotation: { targetId: 'demo-confirm-button', label: DEMO_LABEL },
+      }],
+    });
+    if (!plan.ok) {
+      setMessage(`計画を受け付けませんでした（${plan.reason}）。先に計画窓を開いてください。`);
+      refresh();
+      return;
+    }
+    const issued = send('request_approval');
+    if (issued.ok && issued.approvalRequired) {
+      setCard({ cardId: issued.cardId, label: issued.label });
+      setMessage('承認カードを発行しました。承認は画面のボタンだけです。声の「はい」は承認になりません。');
+    } else {
+      setMessage(`承認カードを発行できませんでした（${issued.reason ?? '不明'}）。`);
+    }
+    refresh();
+  };
+
+  const onApprove = () => {
+    if (!card) return;
+    const r = endpoint.screenApprove(card.cardId, { echoLabel: card.label });
+    setMessage(r.ok
+      ? '画面で承認しました。実行は搬送フレームのcommandでのみ進みます（dry-run記録のみ）。'
+      : `承認できませんでした（${r.reason}）。`);
+    refresh();
+  };
+
+  const onExecute = () => {
+    commandSeq.current += 1;
+    const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
+    if (r.ok) setCard(null);
+    setMessage(r.ok
+      ? 'dry-runとして記録しました。実際の操作・外部送信はしていません。'
+      : `実行しませんでした（${r.reason}）。承認カードと計画窓を確認してください。`);
+    refresh();
+  };
+
+  const onStop = () => {
+    endpoint.screenEmergencyStop();
+    persistStop();
+    onEmergencyStop();
+    setCard(null);
+    setMessage('緊急停止を要求しました。搬送・ジェスチャーの確認が揃うまで停止完了とは表示しません。');
+    refresh();
+  };
+
+  const onAckGesture = () => {
+    const r = endpoint.signalGestureStopped();
+    persistStop();
+    setMessage(r.ok ? 'ジェスチャー層の停止確認を受け取りました。' : `停止確認を受け付けませんでした（${r.reason}）。`);
+    refresh();
+  };
+
+  const onAckTransport = () => {
+    if (!ensurePaired()) { refresh(); return; }
+    const r = send('stop_ack', { subsystem: 'transport' });
+    persistStop();
+    setMessage(r.ok ? '搬送層の停止確認を受け取りました。' : `停止確認を受け付けませんでした（${r.reason}）。`);
+    refresh();
+  };
+
+  const onResume = () => {
+    const r = endpoint.screenResume({ reason: recovery });
+    persistStop();
+    if (r.ok) setRecovery('');
+    setMessage(r.ok
+      ? '統一コアを再開しました。計画窓は閉じているため、改めて画面から開いてください。'
+      : `再開できませんでした（${r.reason}）。停止完了と再開理由を確認してください。`);
+    refresh();
+  };
+
+  const stop = state.stop;
+  return (
+    <div data-testid="origin-jarvis-unified" className="origin-jarvis__card">
+      <p className="origin-jarvis__card-title">統一コア（限定接続・dry-runのみ）</p>
+      <p data-testid="origin-jarvis-unified-message" role="status" className="origin-jarvis__card-note">{message}</p>
+      <dl className="origin-jarvis__grid">
+        <dt>状態</dt>
+        <dd data-testid="origin-jarvis-unified-state">
+          {stop.state === 'stop_requested' ? '緊急停止を要求中（まだ停止完了ではありません）'
+            : stop.state === 'stopped' ? '緊急停止が完了しました'
+            : state.paused ? '一時停止中（物理奪還）'
+            : state.planWindowOpen ? '計画窓が開いています' : '待機中（計画窓は閉じています）'}
+        </dd>
+        <dt>停止確認待ち</dt>
+        <dd>{stop.pendingAcks.length ? stop.pendingAcks.join('・') : 'なし'}</dd>
+        <dt>記録</dt>
+        <dd>
+          監査 {state.auditCount}件・つながり確認 {endpoint.verifyAuditChain() ? '正常' : '異常'}
+          ・dry-run実行 {state.effectCount}件・費用$0.00（実通信・実注入なし）
+        </dd>
+        <dt>承認</dt>
+        <dd>画面ボタン＋表示文一致のみ。声承認は本人でも不可。緊急停止は誰の声でも可（実音声は未接続）</dd>
+      </dl>
+      {card && stop.state === 'running' && (
+        <p data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
+          承認カード：{card.label}（期限120秒・1回限り）
+        </p>
+      )}
+      <div className="origin-jarvis__actions">
+        <button type="button" data-testid="origin-jarvis-unified-start" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onStart}>
+          画面から計画窓を開く
+        </button>
+        <button type="button" data-testid="origin-jarvis-unified-plan" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onPlan}>
+          計画と承認カードを作る（dry-run）
+        </button>
+        <button type="button" data-testid="origin-jarvis-unified-approve" disabled={!card} className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onApprove}>
+          表示文を確認して承認する
+        </button>
+        <button type="button" data-testid="origin-jarvis-unified-execute" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onExecute}>
+          実行を記録する（実際には操作しません）
+        </button>
+        <button type="button" data-testid="origin-jarvis-unified-stop" disabled={stop.state !== 'running'} className="origin-jarvis__btn origin-jarvis__btn--stop" onClick={onStop}>
+          統一コアを緊急停止
+        </button>
+        {stop.state === 'stop_requested' && (
+          <>
+            <button type="button" data-testid="origin-jarvis-unified-ack-gesture" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckGesture}>
+              ジェスチャー停止を確認（模擬）
+            </button>
+            <button type="button" data-testid="origin-jarvis-unified-ack-transport" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckTransport}>
+              搬送停止を確認（模擬）
+            </button>
+          </>
+        )}
+      </div>
+      {stop.state === 'stopped' && (
+        <>
+          <div role="radiogroup" aria-label="統一コアを再開する理由" className="origin-jarvis__recovery">
+            {JARVIS_RECOVERY_REASONS.map((r) => (
+              <label key={r} className="origin-jarvis__radio">
+                <input type="radio" name="origin-jarvis-unified-recovery" value={r}
+                  checked={recovery === r} onChange={() => setRecovery(r)} />
+                <span>{r}</span>
+              </label>
+            ))}
+          </div>
+          <button type="button" data-testid="origin-jarvis-unified-resume" disabled={!recovery}
+            className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onResume}>
+            選んだ理由で統一コアを再開する
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
