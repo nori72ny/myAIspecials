@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { JARVIS_RECOVERY_REASONS, JARVIS_SAFETY_LINE, JARVIS_STEP_WORDING, OriginJarvisPreview as JarvisCore } from '../../agent/originJarvisPreview';
+import {
+  BrainClient, JARVIS_UNIFIED_STOP_KEY, UnifiedJarvisEndpoint, jarvisUnifiedEnabled,
+} from '../../agent/originJarvisUnifiedCore';
+import { OriginJarvisUnifiedPanel } from './OriginJarvisUnifiedPanel';
 import './OriginJarvisPreview.css';
 
 /**
@@ -18,6 +22,31 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   const coreRef = useRef<JarvisCore | null>(null);
   if (!coreRef.current) coreRef.current = new JarvisCore();
   const core = coreRef.current;
+  // 統一コアは ?jarvis=preview&jarvisUnified=1 のサブフラグ配下でのみ生成する
+  // （既定OFF。OFF時は生成も表示もせず既存挙動と完全一致）。
+  const [unifiedEnabled] = useState(() => jarvisUnifiedEnabled());
+  const unifiedRef = useRef<{ endpoint: UnifiedJarvisEndpoint; brain: BrainClient } | null>(null);
+  if (unifiedEnabled && !unifiedRef.current) {
+    let restoredStopRecord: string | null = null;
+    try { restoredStopRecord = window.localStorage.getItem(JARVIS_UNIFIED_STOP_KEY); } catch { restoredStopRecord = null; }
+    const endpoint = new UnifiedJarvisEndpoint({
+      device: 'pc',
+      ...(restoredStopRecord !== null ? { restoredStopRecord } : {}),
+    });
+    // 停止記録が残っていれば既存プレビュー側も止める（停止は消えない方向へ伝播）。
+    if (endpoint.state().stop.state !== 'running' && !core.halted) core.emergencyStop();
+    // 逆向きも同じ: 既存プレビューが停止中なら統一コアも止めた状態で始める。
+    if (core.halted && endpoint.state().stop.state === 'running') {
+      endpoint.screenEmergencyStop();
+      try { window.localStorage.setItem(JARVIS_UNIFIED_STOP_KEY, endpoint.serializeStopRecord()); } catch { /* 遮断維持 */ }
+    }
+    unifiedRef.current = { endpoint, brain: new BrainClient() };
+  }
+  const unified = unifiedRef.current;
+  const persistUnifiedStop = () => {
+    if (!unified) return;
+    try { window.localStorage.setItem(JARVIS_UNIFIED_STOP_KEY, unified.endpoint.serializeStopRecord()); } catch { /* 保存不可でも遮断は維持 */ }
+  };
   const [, setTick] = useState(0);
   const [open, setOpen] = useState(false);
   // Idle minimize: manual, or automatically after 12s idle with the sheet
@@ -153,6 +182,8 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
 
 
   const onStop = () => guarded(() => {
+    // 統一コア有効時は同じ停止を統一コアへも伝播する（片方だけ止まる状態を作らない）。
+    if (unified) { unified.endpoint.screenEmergencyStop(); persistUnifiedStop(); }
     if (!core.requestEmergencyStop().ok) return;
     setOpen(true);
     refresh();
@@ -199,7 +230,13 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
       <button type="button" data-testid="origin-jarvis-recover"
         disabled={!recovery || busy || stopPhase === 'requested'}
         className="origin-jarvis__btn origin-jarvis__btn--primary"
-        onClick={() => guarded(() => { if (core.recover(recovery).ok) { setRecovery(''); onRecovered?.(); } })}>
+        onClick={() => guarded(() => {
+          if (core.recover(recovery).ok) {
+            // 統一コア側も同じ理由で再開を試みる。停止未完了なら再開せず遮断を維持する。
+            if (unified) { unified.endpoint.screenResume({ reason: recovery }); persistUnifiedStop(); }
+            setRecovery(''); onRecovered?.();
+          }
+        })}>
         選んだ理由で再開する
       </button>
     );
@@ -317,7 +354,17 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
           inert={closing && !expanded ? true : undefined}
           className={`origin-jarvis__sheet-wrap${closing && !expanded ? ' is-closing' : sheetEnter && !forcedOpen ? ' is-entering' : ' is-open'}`}>
           <div className="origin-jarvis__sheet">
-            <div className="origin-jarvis__scroll">{sheetBody}</div>
+            <div className="origin-jarvis__scroll">
+              {sheetBody}
+              {unifiedEnabled && unified && (
+                <OriginJarvisUnifiedPanel
+                  endpoint={unified.endpoint}
+                  brain={unified.brain}
+                  persistStop={persistUnifiedStop}
+                  onEmergencyStop={() => { if (!core.halted) { core.emergencyStop(); refresh(); } }}
+                />
+              )}
+            </div>
             <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>
           </div>
         </div>
