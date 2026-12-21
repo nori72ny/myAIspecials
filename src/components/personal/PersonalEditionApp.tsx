@@ -13,7 +13,7 @@ import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
-import { jarvisPreviewEnabled } from '../../agent/originJarvisPreview';
+import { jarvisDockVisible } from '../../agent/originJarvisPreview';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -107,7 +107,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   // 既定は旧UI。背骨の導線だけを新シェル化し、回答・既存機能は従来経路のまま。
   const [shellV66] = useState(originShellV66Enabled);
   // JARVIS 読み取り専用・限定公開（?jarvis=preview のみ、既定OFF）。
-  const [jarvisPreview] = useState(jarvisPreviewEnabled);
+  // 緊急停止ラッチが残る間はフラグなしでも表示し、停止が消えないようにする。
+  const [jarvisPreview] = useState(() => jarvisDockVisible());
   // 第6版: 下部ナビの現在地は単一状態で持ち、サブ画面でも親タブを示す。
   const [shellScreen, setShellScreen] = useState<OriginShellV66Screen>('home');
   // 履歴の開閉はシェルが単一状態で持つ。上部ボタン・下部タブの
