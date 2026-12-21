@@ -21,6 +21,7 @@ import { planRasterVisualRequestV15 } from './creative/rasterVisualPlannerV15';
 import { inspectRasterBlobV15 } from './creative/rasterTechnicalCriticV15';
 import { prepareRasterReferenceDataUrlV15 } from './creative/rasterReferenceEditClientV15';
 import KenBurnsVideoDialog from './creative/KenBurnsVideoDialog';
+import { buildImageWaitText, planImageRetry, RASTER_GENERATION_FAILED_MESSAGE, simplifyImagePrompt } from './creative/originImageWaitRetry';
 import type { CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import CreativeArtifactEditorV15 from './components/CreativeArtifactEditorV15';
 import { type OriginCatStateKind } from './components/OriginCatState';
@@ -1190,6 +1191,7 @@ async function fetchOriginRasterImage(
  * human message when one was provided.
  */
 const RASTER_GENERATION_FAILURE_MESSAGES: Record<string, { ja: string; en: string }> = {
+  RASTER_GENERATION_FAILED: RASTER_GENERATION_FAILED_MESSAGE,
   RASTER_GENERATION_DISABLED_ZERO_COST_POLICY: {
     ja: '無料で使えることを確認できなかったため、生成しませんでした。時間をおいて、もう一度お試しください。',
     en: 'Nothing was generated, because free use could not be confirmed. Please wait a while and try again.',
@@ -2038,6 +2040,27 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // ＝品質確認）。文言は buildImagePhaseText が組み立てる
   // （段階ごとの要約表現のみ。依頼文は埋め込まない）。
   const [imagePhase, setImagePhase] = useState<'designing' | 'drawing' | 'checking' | null>(null);
+  // 画像生成の待ち表示（2026-12-21 実測：成功12.6秒・失敗22〜36秒で
+  // 無言の待ちが長かった）。開始時刻と経過秒を持ち、文言は
+  // buildImageWaitText が「準備中→経過秒＋目安」で組み立てる。
+  const [imageStartedAt, setImageStartedAt] = useState<number | null>(null);
+  const [imageElapsedSec, setImageElapsedSec] = useState(0);
+  useEffect(() => {
+    if (imagePhase === null) {
+      setImageStartedAt(null);
+      setImageElapsedSec(0);
+      return undefined;
+    }
+    if (imageStartedAt === null) {
+      setImageStartedAt(Date.now());
+      setImageElapsedSec(0);
+      return undefined;
+    }
+    const tick = () => setImageElapsedSec(Math.max(0, Math.floor((Date.now() - imageStartedAt) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [imagePhase, imageStartedAt]);
   // オリンのプロフィールカードの開閉と、タップ時の一回性の
   // 「喜ぶ」動きの合図。
   const [workSheetOpen, setWorkSheetOpen] = useState(false);
@@ -2826,13 +2849,39 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           }
         }
         setImagePhase('drawing');
-        const response = await fetchOriginRasterImage(imageRequestText, controller.signal, {
-          referenceImageDataUrl,
-          width: pendingImageRequest?.width,
-          height: pendingImageRequest?.height,
-        });
+        // 自動再試行は1回だけ（2026-12-21 実測：成功1/3、失敗は
+        // retryable と品質ゲート却下）。retryable はそのまま、品質
+        // ゲート却下は簡略化プロンプトで再生成する。無料証明・枠・
+        // 機密系と停止操作時は再試行しない（planImageRetry が判定）。
+        let response: Response | null = null;
+        let failure: { code?: string; message?: string; retryable?: unknown; questions?: unknown } | null = null;
+        let lastRetryPlan: ReturnType<typeof planImageRetry> | null = null;
+        for (let attempt = 0; attempt <= 1; attempt += 1) {
+          const promptForAttempt = attempt === 0
+            ? imageRequestText
+            : (lastRetryPlan?.retry && lastRetryPlan.simplify ? simplifyImagePrompt(imageRequestText) : imageRequestText);
+          response = await fetchOriginRasterImage(promptForAttempt, controller.signal, {
+            referenceImageDataUrl,
+            width: pendingImageRequest?.width,
+            height: pendingImageRequest?.height,
+          });
+          if (response.ok) break;
+          failure = await response.json().catch(() => null) as { code?: string; message?: string; retryable?: unknown; questions?: unknown } | null;
+          const plan = planImageRetry(failure?.code, failure?.retryable, attempt);
+          lastRetryPlan = plan;
+          if (!plan.retry || controller.signal.aborted) break;
+          setImagePhase('designing');
+          await new Promise<void>((resolve, reject) => {
+            const timer = window.setTimeout(resolve, plan.delayMs);
+            controller.signal.addEventListener('abort', () => {
+              window.clearTimeout(timer);
+              reject(new DOMException('aborted', 'AbortError'));
+            }, { once: true });
+          });
+          setImagePhase('drawing');
+        }
+        if (!response) throw new Error('raster-response-missing');
         if (!response.ok) {
-          const failure = await response.json().catch(() => null) as { code?: string; message?: string; questions?: unknown } | null;
           if (response.status === 409 && failure?.code === 'IMAGE_REQUIREMENTS_INCOMPLETE' && Array.isArray(failure.questions)) {
             const questions = failure.questions
               .filter((question): question is string => typeof question === 'string' && Boolean(question.trim()))
@@ -3459,7 +3508,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // 画像フェーズ文：段階ごとの要約表現だけにし、依頼文は埋め
   // 込まない（2026-11-20 18:17 の実機判定）。文の組み立ては
   // buildImagePhaseText が正本。
-  const imagePhaseText = buildImagePhaseText(imagePhase ?? 'drawing', language);
+  const imagePhaseText = buildImageWaitText(imagePhase ?? 'drawing', language, imageElapsedSec);
   // 待ち表示の仕様（2026-11-13 22:03 ノリ指示で吹き出し化し、
   // 2026-11-14 の指示で作業中プレゼンスに置き換え、同日 08:59 の
   // 指示で浮遊プレゼンスに一本化）：全体画面ステージ（PR-δ1）は
