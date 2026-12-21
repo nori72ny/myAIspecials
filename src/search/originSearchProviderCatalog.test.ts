@@ -43,13 +43,13 @@ describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
     }
   });
 
-  it("records JMA as keyless with the 2026-11-27 survey window (review on 2026-12-25)", () => {
+  it("records JMA as keyless with the 2026-11-27 survey window (re-verified 2026-12-21, review on 2027-01-20)", () => {
     const jma = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.find((entry) => entry.providerId === "jma");
     expect(jma?.requiresApiKey).toBe(false);
     expect(jma?.freeCap).toBeNull();
     expect(jma?.monthlySelfCapUnits).toBeNull();
     expect(Date.parse(jma?.verifiedAt ?? "")).toBe(Date.parse("2026-11-27T00:00:00.000Z"));
-    expect(Date.parse(jma?.reviewAfter ?? "")).toBe(Date.parse("2026-12-25T00:00:00.000Z"));
+    expect(Date.parse(jma?.reviewAfter ?? "")).toBe(Date.parse("2027-01-20T11:17:00.000Z"));
     // The route is live only inside the survey window and fails closed outside it.
     expect(selectCurrentOriginSearchProviderEvidence(
       DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "jma", Date.parse("2026-11-27T12:00:00.000Z"),
@@ -58,7 +58,7 @@ describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
       DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "jma", Date.parse("2026-11-26T00:00:00.000Z"),
     )).toBeNull();
     expect(selectCurrentOriginSearchProviderEvidence(
-      DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "jma", Date.parse("2026-12-26T00:00:00.000Z"),
+      DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "jma", Date.parse("2027-01-21T00:00:00.000Z"),
     )).toBeNull();
     expect(evaluateOriginSearchProviderAccess("jma", {
       env: {},
@@ -67,13 +67,13 @@ describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
     }).enabled).toBe(true);
   });
 
-  it("records Frankfurter as keyless with the 2026-11-28 survey window (review on 2026-12-25)", () => {
+  it("records Frankfurter as keyless with the 2026-11-28 survey window (re-verified 2026-12-21, review on 2027-01-20)", () => {
     const frankfurter = DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG.find((entry) => entry.providerId === "frankfurter");
     expect(frankfurter?.requiresApiKey).toBe(false);
     expect(frankfurter?.freeCap).toBeNull();
     expect(frankfurter?.monthlySelfCapUnits).toBeNull();
     expect(Date.parse(frankfurter?.verifiedAt ?? "")).toBe(Date.parse("2026-11-27T21:39:00.000Z"));
-    expect(Date.parse(frankfurter?.reviewAfter ?? "")).toBe(Date.parse("2026-12-25T00:00:00.000Z"));
+    expect(Date.parse(frankfurter?.reviewAfter ?? "")).toBe(Date.parse("2027-01-20T11:17:00.000Z"));
     // The route is live only inside the survey window and fails closed outside it.
     expect(selectCurrentOriginSearchProviderEvidence(
       DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "frankfurter", Date.parse("2026-11-28T12:00:00.000Z"),
@@ -82,7 +82,7 @@ describe("DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG", () => {
       DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "frankfurter", Date.parse("2026-11-27T00:00:00.000Z"),
     )).toBeNull();
     expect(selectCurrentOriginSearchProviderEvidence(
-      DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "frankfurter", Date.parse("2026-12-26T00:00:00.000Z"),
+      DEFAULT_ORIGIN_SEARCH_PROVIDER_CATALOG, "frankfurter", Date.parse("2027-01-21T00:00:00.000Z"),
     )).toBeNull();
     expect(evaluateOriginSearchProviderAccess("frankfurter", {
       env: {},
