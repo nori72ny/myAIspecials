@@ -20,6 +20,20 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   const core = coreRef.current;
   const [, setTick] = useState(0);
   const [open, setOpen] = useState(false);
+  // Idle minimize: manual, or automatically after 12s idle with the sheet
+  // closed. Never while awaiting/halted (forcedOpen) — and when a real
+  // running state exists it must join forcedOpen, because the mini pill
+  // hides the emergency stop (idle read-only has nothing to stop; the
+  // stop is one tap away via 開く). Hover/focus inside blocks auto-shrink
+  // so keyboard focus is never hidden under the user.
+  const [mini, setMini] = useState(false);
+  const [hovering, setHovering] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [sheetEnter, setSheetEnter] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const expandRef = useRef<HTMLButtonElement | null>(null);
+  const minimizeRef = useRef<HTMLButtonElement | null>(null);
   const [recovery, setRecovery] = useState<string>('');
   const [samples, setSamples] = useState<number[]>([]);
   const busyRef = useRef(false);
@@ -64,6 +78,68 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   // toggle is disabled, so it can neither vanish nor compete with itself.
   const forcedOpen = awaiting || core.halted;
   const expanded = forcedOpen || open;
+  const minimized = mini && !forcedOpen && !expanded && !closing;
+  const forcedRef = useRef(forcedOpen);
+  forcedRef.current = forcedOpen;
+  const reducedMotion = () => typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) { window.clearTimeout(closeTimerRef.current); closeTimerRef.current = null; }
+  };
+  // Close the sheet with a sink animation, then optionally shrink to the
+  // mini pill. A forced state arriving mid-animation cancels both the
+  // pending shrink and the closing sheet (checked again at fire time, so
+  // a stale mini cannot resurface after the forced state ends).
+  const closeSheet = (thenMini: boolean) => {
+    clearCloseTimer();
+    setSheetEnter(false);
+    if (reducedMotion()) {
+      setClosing(false);
+      setOpen(false);
+      if (thenMini && !forcedRef.current) {
+        setMini(true);
+        requestAnimationFrame(() => expandRef.current?.focus());
+      }
+      return;
+    }
+    setClosing(true);
+    setOpen(false);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setClosing(false);
+      if (thenMini && !forcedRef.current) {
+        setMini(true);
+        requestAnimationFrame(() => expandRef.current?.focus());
+      }
+    }, 340);
+  };
+  const openSheet = () => {
+    clearCloseTimer();
+    setClosing(false);
+    setMini(false);
+    if (reducedMotion()) { setSheetEnter(false); setOpen(true); return; }
+    // Mount collapsed, then release on the next frames so the grid-row
+    // height transition actually runs instead of jumping to full height.
+    setSheetEnter(true);
+    setOpen(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => setSheetEnter(false)));
+  };
+
+  useEffect(() => {
+    if (!forcedOpen) return;
+    clearCloseTimer();
+    setClosing(false);
+    setSheetEnter(false);
+    setMini(false);
+  }, [forcedOpen]);
+  useEffect(() => () => clearCloseTimer(), []);
+  useEffect(() => {
+    if (forcedOpen || expanded || closing || hovering || focusWithin || minimized) return;
+    const id = window.setTimeout(() => setMini(true), 12000);
+    return () => window.clearTimeout(id);
+  }, [forcedOpen, expanded, closing, hovering, focusWithin, minimized, terminal]);
 
   useEffect(() => {
     if (!awaiting && !terminal) { coolingRef.current = false; setCooling(false); return; }
@@ -199,18 +275,34 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   }
 
   return (
-    <section data-testid="origin-jarvis-preview" aria-label="JARVIS（読み取り専用・限定公開）" className={`origin-jarvis${awaiting ? ' is-awaiting' : ''}${core.halted ? ' is-halted' : ''}`}>
+    <section id="origin-jarvis-dock" data-testid="origin-jarvis-preview" aria-label="JARVIS（読み取り専用・限定公開）"
+      onMouseEnter={() => setHovering(true)} onMouseLeave={() => setHovering(false)}
+      onFocus={() => setFocusWithin(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false); }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && open && !forcedOpen) closeSheet(false); }}
+      className={`origin-jarvis${awaiting ? ' is-awaiting' : ''}${core.halted ? ' is-halted' : ''}${minimized ? ' is-mini' : ''}`}>
       <div className="origin-jarvis__bar">
         <span className={`origin-jarvis__dot is-${core.halted ? 'halted' : awaiting ? 'awaiting' : 'idle'}`} aria-hidden="true" />
         <span className="origin-jarvis__title">JARVIS</span>
         <span data-testid="origin-jarvis-status" role="status" className="origin-jarvis__status">読み取り専用・{status}</span>
         <span data-testid="origin-jarvis-safety" role="status"
           className={`origin-jarvis__pill${core.safetyVerified ? '' : ' is-fault'}`}>{core.safetyPill}</span>
+        {minimized ? (
+          <button type="button" ref={expandRef} data-testid="origin-jarvis-expand" aria-expanded={false}
+            aria-controls="origin-jarvis-dock" aria-label="JARVISを開く"
+            className="origin-jarvis__btn origin-jarvis__btn--ghost origin-jarvis__expand"
+            onClick={() => { setMini(false); requestAnimationFrame(() => minimizeRef.current?.focus()); }}>開く</button>
+        ) : !forcedOpen && (
+          <button type="button" ref={minimizeRef} data-testid="origin-jarvis-minimize" aria-expanded={true}
+            aria-controls="origin-jarvis-dock" aria-label="JARVISを小さくする"
+            className="origin-jarvis__btn origin-jarvis__btn--ghost origin-jarvis__minimize"
+            onClick={() => { if (open || closing) closeSheet(true); else { setMini(true); requestAnimationFrame(() => expandRef.current?.focus()); } }}>小さく</button>
+        )}
         <button type="button" data-testid="origin-jarvis-toggle" aria-expanded={expanded}
           disabled={forcedOpen}
           title={forcedOpen ? '承認待ち・停止中は閉じられません' : undefined}
           className="origin-jarvis__btn origin-jarvis__btn--ghost"
-          onClick={() => setOpen((v) => !v)}>{forcedOpen ? '表示中' : expanded ? '閉じる' : '開く'}</button>
+          onClick={() => { if (open) closeSheet(false); else openSheet(); }}>{forcedOpen ? '表示中' : expanded ? '閉じる' : '開く'}</button>
         <button type="button" data-testid="origin-jarvis-stop"
           disabled={core.halted || busy}
           className="origin-jarvis__btn origin-jarvis__btn--stop"
@@ -220,10 +312,14 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
             : core.halted ? '停止完了' : '緊急停止'}
         </button>
       </div>
-      {expanded && (
-        <div className="origin-jarvis__sheet">
-          <div className="origin-jarvis__scroll">{sheetBody}</div>
-          <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>
+      {(expanded || closing) && (
+        <div aria-hidden={closing && !expanded ? true : undefined}
+          inert={closing && !expanded ? true : undefined}
+          className={`origin-jarvis__sheet-wrap${closing && !expanded ? ' is-closing' : sheetEnter && !forcedOpen ? ' is-entering' : ' is-open'}`}>
+          <div className="origin-jarvis__sheet">
+            <div className="origin-jarvis__scroll">{sheetBody}</div>
+            <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>
+          </div>
         </div>
       )}
     </section>

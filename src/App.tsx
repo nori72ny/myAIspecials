@@ -1981,8 +1981,8 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
 };
 
 export type OriginImagePanelAvailability = { disabled: boolean; reason: 'generating' | 'editing' | 'offline' | null };
-export type OriginPersonalAppProps = { onOpenSettings?: (section?: 'coding') => void; onOpenAgent?: () => void; onOpenCoding?: (goal?: string) => void; onOpenCreative?: (request?: string) => void; messages?: ConversationMessage[]; sessions?: readonly ConversationSession[]; artifacts?: readonly ArtifactBlock[]; onArchiveSession?: (messages: readonly ConversationMessage[]) => void; onRestoreSession?: (session: ConversationSession) => void; onMessagesChange?: (messages: ConversationMessage[]) => void; onArtifactsChange?: (artifacts: ArtifactBlock[]) => void; onDeleteSession?: (session: ConversationSession) => void; onRenameSession?: (session: ConversationSession, title: string) => void; resetSignal?: number; language?: OriginLanguage; designTheme?: OriginDesignTheme; embedded?: boolean; onToggleSidebar?: () => void; sidebarOpen?: boolean; onOrinWorkStateChange?: (state: OrinPanelWorkState) => void; imagePanelSignal?: number; onImagePanelAvailabilityChange?: (state: OriginImagePanelAvailability) => void; documentsSignal?: number; featureCatalogSignal?: number };
-export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAgent, onOpenCoding, onOpenCreative, messages: controlledMessages, sessions = [], artifacts: controlledArtifacts, onArchiveSession, onRestoreSession, onMessagesChange, onArtifactsChange, onDeleteSession, onRenameSession, resetSignal = 0, language = 'ja', designTheme = 'minimal', embedded = false, onToggleSidebar, sidebarOpen = false, onOrinWorkStateChange, imagePanelSignal, onImagePanelAvailabilityChange, documentsSignal, featureCatalogSignal }) => {
+export type OriginPersonalAppProps = { onOpenSettings?: (section?: 'coding') => void; onOpenAgent?: () => void; onOpenCoding?: (goal?: string) => void; onOpenCreative?: (request?: string) => void; messages?: ConversationMessage[]; sessions?: readonly ConversationSession[]; artifacts?: readonly ArtifactBlock[]; onArchiveSession?: (messages: readonly ConversationMessage[]) => void; onRestoreSession?: (session: ConversationSession) => void; onMessagesChange?: (messages: ConversationMessage[]) => void; onArtifactsChange?: (artifacts: ArtifactBlock[]) => void; onDeleteSession?: (session: ConversationSession) => void; onRenameSession?: (session: ConversationSession, title: string) => void; resetSignal?: number; language?: OriginLanguage; designTheme?: OriginDesignTheme; embedded?: boolean; onToggleSidebar?: () => void; sidebarOpen?: boolean; onOrinWorkStateChange?: (state: OrinPanelWorkState) => void; imagePanelSignal?: number; onImagePanelAvailabilityChange?: (state: OriginImagePanelAvailability) => void; documentsSignal?: number; featureCatalogSignal?: number; chatVisible?: boolean };
+export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAgent, onOpenCoding, onOpenCreative, messages: controlledMessages, sessions = [], artifacts: controlledArtifacts, onArchiveSession, onRestoreSession, onMessagesChange, onArtifactsChange, onDeleteSession, onRenameSession, resetSignal = 0, language = 'ja', designTheme = 'minimal', embedded = false, onToggleSidebar, sidebarOpen = false, onOrinWorkStateChange, imagePanelSignal, onImagePanelAvailabilityChange, documentsSignal, featureCatalogSignal, chatVisible = true }) => {
   const t = getTranslations(language);
   const [uncontrolledMessages, setUncontrolledMessages] = useState<ConversationMessage[]>([]);
   const [inputText, setInputText] = useState('');
@@ -3618,6 +3618,17 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // 画像項目と同じ信号型で受ける。PersonalEditionApp がチャットへ
   // 遷移してから信号を上げるため、この画面が hidden の間も要求は
   // 届く。
+  // 日次巡回 2026-12-21：資料テンプレートは未編集のまま別画面へ
+  // 移ったら入力欄から外す。チャットは hidden でマウントされた
+  // ままのため、放置すると戻った時に未編集テンプレートが残り、
+  // 誤送信や下書きと見間違える。利用者が書き足した下書き
+  // （テンプレートと完全一致しないもの）は消さない。
+  useEffect(() => {
+    if (chatVisible) return;
+    if (inputTextRef.current === DOCUMENTS_DRAFT_JA || inputTextRef.current === DOCUMENTS_DRAFT_EN) {
+      setInputText('');
+    }
+  }, [chatVisible]);
   const observedDocumentsSignal = useRef(documentsSignal);
   useEffect(() => {
     if (observedDocumentsSignal.current === documentsSignal) return;

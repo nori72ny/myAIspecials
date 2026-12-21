@@ -348,6 +348,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           resetSignal={resetSignal + newConversationSignal}
           imagePanelSignal={imagePanelSignal}
           documentsSignal={documentsSignal}
+          chatVisible={workspace === 'chat'}
           featureCatalogSignal={featureCatalogSignal}
           onImagePanelAvailabilityChange={setImagePanelAvailability}
           onOrinWorkStateChange={setOrinWorkState}
