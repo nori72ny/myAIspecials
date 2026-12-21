@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 describe('JARVIS 下部ドック＋ボトムシート', () => {
   beforeEach(() => { window.localStorage.clear(); });
@@ -97,5 +99,24 @@ describe('JARVIS dock P0 UI fixes', () => {
     fireEvent.click(approve);
     expect(screen.getByTestId('origin-jarvis-terminal').textContent).toContain('外部送信・書き込みはしていません');
     expect(screen.getByTestId('origin-jarvis-audit').textContent).toContain('記録 2件');
+  });
+});
+
+describe('JARVIS dock chip fix', () => {
+  beforeEach(() => { window.localStorage.clear(); });
+  it('シート上限はデスクトップ38dvh・狭幅46dvhで提案チップを隠さない', () => {
+    const cssText = readFileSync(resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'), 'utf8');
+    expect(cssText).toContain('max-height:38dvh');
+    expect(cssText).toContain('max-height:46dvh');
+    expect(cssText).not.toContain('max-height:62dvh');
+  });
+  it('再開成功時に親へ通知し表示条件を再判定できる', () => {
+    window.localStorage.setItem('origin-jarvis-halt-latch-v1', 'halted');
+    const onRecovered = vi.fn();
+    render(<OriginJarvisPreviewPanel onRecovered={onRecovered} />);
+    fireEvent.click(screen.getByLabelText(/誤って止めました/));
+    fireEvent.click(screen.getByTestId('origin-jarvis-recover'));
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBeNull();
   });
 });
