@@ -28,6 +28,7 @@ import { X } from 'lucide-react';
 import { buildAgentCapabilityGuide } from './orinFeatureCatalog';
 import { AGENT_GUIDE_COPY } from './agentGuideCopy';
 import { reportAgentActivity, type AgentActivityStepStatus } from '../agent/agentActivityStore';
+import { agentPartialLedgerEnabled, shadowAuditAgentReport } from '../agent/agentPartialLedger';
 import { detectSensitiveInput } from '../lib/orchestration/SensitiveInputDetector';
 
 // 状態確認の時間上限（デザイン是正バッチ6、切り分け案1）。
@@ -834,15 +835,32 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
       // view is fed into the panel as it arrives (design §5.1).
       setLiveSession({ runId: plan.runId, steps: plan.steps, auth: runAuth });
       setLiveRunView(null);
+      let lastRunView: AgentRunView | null = null;
       const outcome = await driveAgentRun(plan.runId, runAuth, controller.signal, {
         budgetMs: AGENT_RUN_SMALL_ADVANCE_BUDGET_MS,
-        onProgress: (view) => { if (view.runId === plan.runId) setLiveRunView(view); },
+        onProgress: (view) => { if (view.runId === plan.runId) { lastRunView = view; setLiveRunView(view); } },
       });
       if (outcome.kind === 'completed') {
         setArtifact(outcome.artifact ?? '実行が完了しました。');
         if (outcome.artifact) await persistCheckpoint(localRunCheckpoint(plan.runId, outcome.artifact, savedResultTitle(plan.goal)));
         setPhase('completed');
-        setLog((current) => [...current, '作業の実行と確認が完了しました。', outcome.artifact ? '結果を端末内に保存しました。' : '']);
+        // 部分成功台帳シャドウ（既定OFF、?agentLedger=preview のみ）:
+        // 報告文と台帳の矛盾を検出して記録・表示するだけ。書き換え・遮断はしない。
+        const shadow = shadowAuditAgentReport({
+          enabled: agentPartialLedgerEnabled(),
+          steps: plan.steps.map((step, index) => {
+            const state = lastRunView?.stepsState.find((item) => item.id === `task-${index + 1}`) ?? lastRunView?.stepsState[index];
+            const finishedAt = state?.liveDetail?.finishedAt;
+            return {
+              id: `task-${index + 1}`,
+              title: toolLabel(step.toolName),
+              status: state?.status === 'completed' ? 'done' : (state?.status ?? 'not-run'),
+              ...(typeof finishedAt === 'number' ? { evidence: `finishedAt:${finishedAt}` } : {}),
+            };
+          }),
+          reportText: `${outcome.artifact ?? '実行が完了しました。'}\n作業の実行と確認が完了しました。`,
+        });
+        setLog((current) => [...current, '作業の実行と確認が完了しました。', outcome.artifact ? '結果を端末内に保存しました。' : '', ...(shadow?.note ? [shadow.note] : [])]);
         setPlan(null);
         return;
       }
