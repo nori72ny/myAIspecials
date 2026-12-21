@@ -4,6 +4,7 @@ import {
   BrainClient, JARVIS_UNIFIED_STOP_KEY, UnifiedJarvisEndpoint, jarvisUnifiedEnabled,
 } from '../../agent/originJarvisUnifiedCore';
 import { OriginJarvisUnifiedPanel } from './OriginJarvisUnifiedPanel';
+import { currentJarvisDevice } from '../../agent/originJarvisDevice';
 import './OriginJarvisPreview.css';
 
 /**
@@ -25,12 +26,15 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   // 統一コアは ?jarvis=preview&jarvisUnified=1 のサブフラグ配下でのみ生成する
   // （既定OFF。OFF時は生成も表示もせず既存挙動と完全一致）。
   const [unifiedEnabled] = useState(() => jarvisUnifiedEnabled());
+  // 端末判定: 'pc'固定を廃止。判定できない端末では統一コアを生成しない
+  // （iPad/AndroidにPC能力を渡さない。UAは上限を下げる方向にだけ使う）。
+  const [unifiedDevice] = useState(() => currentJarvisDevice());
   const unifiedRef = useRef<{ endpoint: UnifiedJarvisEndpoint; brain: BrainClient } | null>(null);
-  if (unifiedEnabled && !unifiedRef.current) {
+  if (unifiedEnabled && unifiedDevice.device && !unifiedRef.current) {
     let restoredStopRecord: string | null = null;
     try { restoredStopRecord = window.localStorage.getItem(JARVIS_UNIFIED_STOP_KEY); } catch { restoredStopRecord = null; }
     const endpoint = new UnifiedJarvisEndpoint({
-      device: 'pc',
+      device: unifiedDevice.device,
       ...(restoredStopRecord !== null ? { restoredStopRecord } : {}),
     });
     // 停止記録が残っていれば既存プレビュー側も止める（停止は消えない方向へ伝播）。
@@ -360,9 +364,18 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
                 <OriginJarvisUnifiedPanel
                   endpoint={unified.endpoint}
                   brain={unified.brain}
+                  deviceResolution={unifiedDevice}
                   persistStop={persistUnifiedStop}
                   onEmergencyStop={() => { if (!core.halted) { core.emergencyStop(); refresh(); } }}
                 />
+              )}
+              {unifiedEnabled && !unified && (
+                <div data-testid="origin-jarvis-unified-blocked" className="origin-jarvis__card">
+                  <p className="origin-jarvis__card-title">統一コア（限定接続・dry-runのみ）</p>
+                  <p role="alert" className="origin-jarvis__card-note">
+                    {unifiedDevice.capabilityLabel}（{unifiedDevice.reason}）
+                  </p>
+                </div>
               )}
             </div>
             <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>
