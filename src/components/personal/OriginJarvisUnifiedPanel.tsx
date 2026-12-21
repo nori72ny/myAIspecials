@@ -3,6 +3,7 @@ import {
   BrainClient, UnifiedJarvisEndpoint, derivePairing, parsePairingPayload,
 } from '../../agent/originJarvisUnifiedCore';
 import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
+import type { JarvisDeviceResolution } from '../../agent/originJarvisDevice';
 import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
 
 /**
@@ -15,10 +16,12 @@ import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
  * iPad click例外は既定OFFのままUIに出さない（是非は未決）。
  */
 const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
+const DEMO_MOVE_LABEL = 'ポインタを移動する（dry-run・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmergencyStop }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
+  deviceResolution: JarvisDeviceResolution;
   persistStop: () => void;
   onEmergencyStop: () => void;
 }) {
@@ -76,13 +79,19 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
 
   const onPlan = () => {
     if (!ensurePaired()) { refresh(); return; }
-    const plan = send('plan', {
-      steps: [{
-        feature: 'jarvis', op: 'click', targetId: 'demo-confirm-button',
-        label: DEMO_LABEL, params: {},
-        annotation: { targetId: 'demo-confirm-button', label: DEMO_LABEL },
-      }],
-    });
+    // iPadは移動のみ: click計画そのものを出さない（例外の是非は未決・既定OFF）。
+    const step = deviceResolution.device === 'ipad'
+      ? {
+          feature: 'jarvis', op: 'pointer_move', targetId: 'demo-pointer',
+          label: DEMO_MOVE_LABEL, params: { to: { x: 0, y: 0 } },
+          annotation: { targetId: 'demo-pointer', label: DEMO_MOVE_LABEL },
+        }
+      : {
+          feature: 'jarvis', op: 'click', targetId: 'demo-confirm-button',
+          label: DEMO_LABEL, params: {},
+          annotation: { targetId: 'demo-confirm-button', label: DEMO_LABEL },
+        };
+    const plan = send('plan', { steps: [step] });
     if (!plan.ok) {
       setMessage(`計画を受け付けませんでした（${plan.reason}）。先に計画窓を開いてください。`);
       refresh();
@@ -92,6 +101,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
     if (issued.ok && issued.approvalRequired) {
       setCard({ cardId: issued.cardId, label: issued.label });
       setMessage('承認カードを発行しました。承認は画面のボタンだけです。声の「はい」は承認になりません。');
+    } else if (issued.ok && !issued.approvalRequired) {
+      setCard(null);
+      setMessage('移動のみの計画を受け付けました。承認カードは不要です。実行はdry-run記録のみです。');
     } else {
       setMessage(`承認カードを発行できませんでした（${issued.reason ?? '不明'}）。`);
     }
@@ -157,6 +169,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
       <p className="origin-jarvis__card-title">統一コア（限定接続・dry-runのみ）</p>
       <p data-testid="origin-jarvis-unified-message" role="status" className="origin-jarvis__card-note">{message}</p>
       <dl className="origin-jarvis__grid">
+        <dt>端末</dt>
+        <dd data-testid="origin-jarvis-unified-device">{deviceResolution.capabilityLabel}</dd>
         <dt>状態</dt>
         <dd data-testid="origin-jarvis-unified-state">
           {stop.state === 'stop_requested' ? '緊急停止を要求中（まだ停止完了ではありません）'
