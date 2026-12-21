@@ -14,7 +14,7 @@ import './OriginJarvisPreview.css';
  * 危険操作・外部送信・書き込みは実行せず、承認カードで fail-closed に止める。
  * 承認は画面ボタン＋表示文一致＋1回限り＋期限内のみ。二重押しはロックする。
  */
-export function OriginJarvisPreviewPanel() {
+export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => void } = {}) {
   const coreRef = useRef<JarvisCore | null>(null);
   if (!coreRef.current) coreRef.current = new JarvisCore();
   const core = coreRef.current;
@@ -123,7 +123,7 @@ export function OriginJarvisPreviewPanel() {
       <button type="button" data-testid="origin-jarvis-recover"
         disabled={!recovery || busy || stopPhase === 'requested'}
         className="origin-jarvis__btn origin-jarvis__btn--primary"
-        onClick={() => guarded(() => { if (core.recover(recovery).ok) setRecovery(''); })}>
+        onClick={() => guarded(() => { if (core.recover(recovery).ok) { setRecovery(''); onRecovered?.(); } })}>
         選んだ理由で再開する
       </button>
     );
