@@ -48,3 +48,16 @@
 
 .origin-jarvis.is-awaiting .origin-jarvis__btn--stop{min-height:56px;flex:1 1 auto}
 @media (prefers-reduced-motion:reduce){.origin-jarvis__btn{transition:none}}
+
+/* P0修正: シートはスクロール領域＋固定アクション行。承認／取消は
+   初期表示で必ず見え、カード本文だけがスクロールする。 */
+.origin-jarvis__sheet{display:flex;flex-direction:column;max-height:38dvh;overflow:hidden}
+.origin-jarvis__scroll{overflow-y:auto;min-height:0;flex:1 1 auto}
+.origin-jarvis__actions{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;border-top:1px solid #3a5578;background:#101b2d}
+.origin-jarvis__actions .origin-jarvis__btn{flex:1 1 0}
+.origin-jarvis__pill.is-fault{border-color:#f59e0b;color:#fde68a;background:rgb(245 158 11/.12)}
+.origin-jarvis__btn--ghost:disabled{opacity:.7;cursor:default}
+@media (max-width:640px){
+  .origin-jarvis__sheet{max-height:46dvh}
+  .origin-jarvis__actions .origin-jarvis__btn{flex:1 1 100%;white-space:normal}
+}

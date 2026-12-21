@@ -1,8 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 describe('JARVIS 下部ドック＋ボトムシート', () => {
+  beforeEach(() => { window.localStorage.clear(); });
   it('初期は1行バーのみで、緊急停止と状態が常時見える', () => {
     render(<OriginJarvisPreviewPanel />);
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('待機中');
@@ -10,7 +13,7 @@ describe('JARVIS 下部ドック＋ボトムシート', () => {
     expect(screen.queryByTestId('origin-jarvis-start-read')).toBeNull();
   });
 
-  it('開くと説明と計画ボタン、承認待ちではカードと承認ボタンが出る', () => {
+  it('開くと説明と計画ボタン、承認待ちではカードと承認ボタンが出る', async () => {
     render(<OriginJarvisPreviewPanel />);
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
     expect(screen.getByText(/承認されるまで実行しません/)).toBeTruthy();
@@ -18,6 +21,9 @@ describe('JARVIS 下部ドック＋ボトムシート', () => {
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('承認待ち');
     expect(screen.getByTestId('origin-jarvis-card')).toBeTruthy();
     expect(screen.getByTestId('origin-jarvis-stop')).toBeTruthy();
+    // 誤承認防止: カード表示直後は承認が無効、350ms後に有効
+    expect((screen.getByTestId('origin-jarvis-approve') as HTMLButtonElement).disabled).toBe(true);
+    await vi.waitFor(() => expect((screen.getByTestId('origin-jarvis-approve') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId('origin-jarvis-approve'));
     expect(screen.getByTestId('origin-jarvis-terminal').textContent).toContain('外部送信・書き込みはしていません');
   });
@@ -33,19 +39,84 @@ describe('JARVIS 下部ドック＋ボトムシート', () => {
     expect(screen.getByTestId('origin-jarvis-expiry').textContent).toMatch(/あと\d+秒/);
     expect(screen.getByTestId('origin-jarvis-approve').textContent).toContain('実行せず止める');
     expect(screen.getByTestId('origin-jarvis-safety').textContent).toContain('送信なし');
+    // P0: 承認文が自己矛盾しない（外部送信計画に「含みません」と言わない）
+    expect(screen.getByTestId('origin-jarvis-card').textContent).toContain('実行できません');
+    expect(screen.getByTestId('origin-jarvis-card').textContent).not.toContain('外部送信・書き込みは含みません');
+    // P0: 承認／取消はスクロール領域外の固定行にあり初期表示で見える
+    const actions = screen.getByTestId('origin-jarvis-actions');
+    expect(actions.contains(screen.getByTestId('origin-jarvis-approve'))).toBe(true);
+    expect(actions.contains(screen.getByTestId('origin-jarvis-cancel'))).toBe(true);
+    expect(actions.closest('.origin-jarvis__scroll')).toBeNull();
+    // P0: シート競合防止（承認待ちは閉じられない）
+    expect((screen.getByTestId('origin-jarvis-toggle') as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('緊急停止でカードが無効化され再開導線が出る', () => {
+  it('緊急停止でカードが無効化され再開導線が出る', async () => {
     render(<OriginJarvisPreviewPanel />);
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
     fireEvent.click(screen.getByTestId('origin-jarvis-start-blocked'));
     fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
-    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止中');
+    // P0: 要求中と停止完了を区別する
+    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
+    await vi.waitFor(() => expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止完了'));
+    // P0: 再読込・フラグ落ちでも消えないようラッチが残る
+    expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBe('halted');
     expect(screen.queryByTestId('origin-jarvis-approve')).toBeNull();
     expect(screen.getByText('誤って止めました')).toBeTruthy();
     expect((screen.getByTestId('origin-jarvis-recover') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByLabelText(/誤って止めました/));
     fireEvent.click(screen.getByTestId('origin-jarvis-recover'));
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('待機中');
+    expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBeNull();
+  });
+});
+
+describe('JARVIS dock P0 UI fixes', () => {
+  beforeEach(() => { window.localStorage.clear(); });
+
+  it('停止ラッチが残っていれば初期表示から停止完了で再開できる', () => {
+    window.localStorage.setItem('origin-jarvis-halt-latch-v1', 'halted');
+    render(<OriginJarvisPreviewPanel />);
+    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止完了');
+    expect(screen.getByText('誤って止めました')).toBeTruthy();
+  });
+
+  it('安全ピルは保存領域が壊れていると安全を主張しない', () => {
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    try {
+      render(<OriginJarvisPreviewPanel />);
+      expect(screen.getByTestId('origin-jarvis-safety').textContent).toContain('安全状態を確認できません');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('承認の二重押しでも終端は1回だけ', async () => {
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-start-read'));
+    const approve = screen.getByTestId('origin-jarvis-approve');
+    await vi.waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    expect(screen.getByTestId('origin-jarvis-terminal').textContent).toContain('外部送信・書き込みはしていません');
+    expect(screen.getByTestId('origin-jarvis-audit').textContent).toContain('記録 2件');
+  });
+});
+
+describe('JARVIS dock chip fix', () => {
+  beforeEach(() => { window.localStorage.clear(); });
+  it('シート上限はデスクトップ38dvh・狭幅46dvhで提案チップを隠さない', () => {
+    const cssText = readFileSync(resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'), 'utf8');
+    expect(cssText).toContain('max-height:38dvh');
+    expect(cssText).toContain('max-height:46dvh');
+    expect(cssText).not.toContain('max-height:62dvh');
+  });
+  it('再開成功時に親へ通知し表示条件を再判定できる', () => {
+    window.localStorage.setItem('origin-jarvis-halt-latch-v1', 'halted');
+    const onRecovered = vi.fn();
+    render(<OriginJarvisPreviewPanel onRecovered={onRecovered} />);
+    fireEvent.click(screen.getByLabelText(/誤って止めました/));
+    fireEvent.click(screen.getByTestId('origin-jarvis-recover'));
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBeNull();
   });
 });

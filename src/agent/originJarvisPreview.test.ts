@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OriginJarvisPreview, jarvisApprovalWording, resolveJarvisPreview } from './originJarvisPreview';
+import { OriginJarvisPreview, jarvisApprovalWording, jarvisCardFacts, jarvisDockVisible, readJarvisHaltLatch, resolveJarvisPreview, type JarvisStorageLike } from './originJarvisPreview';
 
 describe('JARVIS read-only preview gate', () => {
   it('is default OFF and only enabled by ?jarvis=preview', () => {
@@ -79,7 +79,8 @@ describe('JARVIS read-only preview gate', () => {
     const j3 = new OriginJarvisPreview(() => 5000);
     j3.start(['read']); j3.emergencyStop(); j3.emergencyStop();
     expect(j3.audit.every((e) => e.costUsd === 0 && e.executed === false && e.atMs === 5000)).toBe(true);
-    expect(j3.audit.some((e) => e.event === 'emergency_stop' && e.to === 'halted')).toBe(true);
+    expect(j3.audit.some((e) => e.event === 'emergency_stop_confirmed' && e.to === 'halted')).toBe(true);
+    expect(j3.audit.some((e) => e.event === 'emergency_stop_requested' && e.to === 'stop_requested')).toBe(true);
     expect(j3.verifyAudit()).toBe(true);
     expect(j3.costUsd).toBe(0);
   });
@@ -88,5 +89,104 @@ describe('JARVIS read-only preview gate', () => {
     const w = jarvisApprovalWording(['read', 'external']);
     expect(w).toContain('個人情報は送りません。費用は0円です。学習には使いません。');
     expect(w).toContain('今は実行しません');
+  });
+});
+
+describe('JARVIS dock P0 fixes (external re-inspection)', () => {
+  const mem = (): JarvisStorageLike & { map: Map<string, string> } => {
+    const map = new Map<string, string>();
+    return { map, getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); }, removeItem: (k) => { map.delete(k); } };
+  };
+  const broken = (): JarvisStorageLike => ({
+    getItem: () => { throw new Error('blocked'); },
+    setItem: () => { throw new Error('blocked'); },
+    removeItem: () => { throw new Error('blocked'); },
+  });
+
+  it('card facts never contradict the plan (blocked vs read-only)', () => {
+    const blocked = jarvisCardFacts(['read', 'external']);
+    expect(blocked.title).toContain('実行できません');
+    expect(blocked.impact).toContain('実行しません');
+    expect(blocked.basis).not.toContain('含みません');
+    expect(blocked.approveLabel).toContain('実行せず止める');
+    const read = jarvisCardFacts(['read', 'transform']);
+    expect(read.title).toContain('読み取りだけ');
+    expect(read.approveLabel).not.toContain('始める');
+    const w = jarvisApprovalWording(['read', 'external']);
+    expect(w).toContain(blocked.title);
+    expect(w).not.toContain('この内容で進めますか');
+  });
+
+  it('emergency stop persists across reload and flag drop; recovery clears it', () => {
+    const storage = mem();
+    const j = new OriginJarvisPreview({ now: () => 1000, storage });
+    j.start(['read']);
+    j.emergencyStop();
+    expect(j.stopPhase).toBe('confirmed');
+    expect(readJarvisHaltLatch(storage)).toBe('halted');
+    expect(jarvisDockVisible('', storage)).toBe(true); // flag dropped: dock stays
+    expect(jarvisDockVisible('', mem())).toBe(false); // default OFF otherwise
+    const reloaded = new OriginJarvisPreview({ now: () => 2000, storage });
+    expect(reloaded.halted).toBe(true);
+    expect(reloaded.stopPhase).toBe('confirmed');
+    expect(reloaded.start(['read']).ok).toBe(false);
+    expect(reloaded.recover('内容を確認しました').ok).toBe(true);
+    expect(readJarvisHaltLatch(storage)).toBe('clear');
+    expect(jarvisDockVisible('', storage)).toBe(false);
+  });
+
+  it('stop request and confirmation are distinct; unpersistable stop is unconfirmed', () => {
+    const storage = mem();
+    const j = new OriginJarvisPreview({ now: () => 1000, storage });
+    j.start(['read']);
+    expect(j.requestEmergencyStop()).toMatchObject({ ok: true, phase: 'requested' });
+    expect(j.approve('screen', j.wording ?? '').ok).toBe(false);
+    expect(j.recover('内容を確認しました').ok).toBe(false);
+    expect(j.confirmEmergencyStop()).toMatchObject({ ok: true, phase: 'confirmed' });
+
+    const j2 = new OriginJarvisPreview({ now: () => 1000, storage: broken() });
+    j2.start(['read']);
+    j2.requestEmergencyStop();
+    expect(j2.confirmEmergencyStop()).toMatchObject({ ok: false, phase: 'unconfirmed' });
+    expect(j2.halted).toBe(true);
+    expect(j2.safetyVerified).toBe(false);
+    expect(j2.safetyPill).toContain('確認できません');
+  });
+
+  it('safety pill only asserts safety when verifiable', () => {
+    const ok = new OriginJarvisPreview({ now: () => 1000, storage: mem() });
+    expect(ok.safetyPill).toContain('送信なし');
+    const fault = new OriginJarvisPreview({ now: () => 1000, storage: broken() });
+    expect(fault.latchState).toBe('unknown');
+    expect(fault.safetyPill).toContain('安全状態を確認できません');
+  });
+
+  it('one active card, terminal exactly once, expiry exactly once', () => {
+    let now = 1000;
+    const j = new OriginJarvisPreview({ now: () => now, storage: mem() });
+    j.start(['read']);
+    expect(j.start(['read', 'external'])).toMatchObject({ ok: false, reason: 'CARD_ACTIVE' });
+    expect(j.blockedSteps).toBe(0);
+    j.cancel(); j.cancel();
+    expect(j.approve('screen', j.wording ?? '').ok).toBe(false);
+    expect(j.terminalTransitions).toBe(1);
+    expect(j.terminal?.kind).toBe('cancelled');
+
+    const j2 = new OriginJarvisPreview({ now: () => now, storage: mem() });
+    j2.start(['read']);
+    now += 121_000;
+    expect(j2.expireIfNeeded()).toBe(true);
+    expect(j2.expireIfNeeded()).toBe(false);
+    expect(j2.terminalTransitions).toBe(1);
+    expect(j2.start(['read']).ok).toBe(true); // fresh card after expiry
+  });
+
+  it('recovery refuses when the latch cannot be cleared', () => {
+    const storage = mem();
+    const j = new OriginJarvisPreview({ now: () => 1000, storage });
+    j.emergencyStop();
+    storage.removeItem = () => { throw new Error('blocked'); };
+    expect(j.recover('内容を確認しました')).toMatchObject({ ok: false, reason: 'LATCH_CLEAR_FAILED' });
+    expect(j.halted).toBe(true);
   });
 });
