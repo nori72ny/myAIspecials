@@ -78,12 +78,18 @@ describe('gesture integration wiring', () => {
     expect(ev2.map((e) => e.type)).not.toContain('drop');
   });
 
-  it('allowlist: explicit attribute only, safety labels denied even when marked', () => {
+  it('allowlist: explicit attribute only, structural safety declaration decides (not display text)', () => {
     // Unmarked interactive elements are default-denied (audit fix).
     expect(gestureTargetAllowed(el(['button'], { type: 'button' }, '開く'))).toBe(false);
     expect(isGestureSafetyTarget(el(['button'], { type: 'button' }, '開く'))).toBe(true);
     expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button' }, '開く'))).toBe(true);
-    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button' }, '購入する'))).toBe(false);
+    // Display text never decides (2026-12-22): caption wording
+    // neither blocks a marked safe control nor saves a denied one.
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button' }, '送信済みを表示'))).toBe(true);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button', 'data-gesture-action': 'pay' }, '進む'))).toBe(false);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button', 'data-gesture-safety': 'deny' }, '進む'))).toBe(false);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button', 'data-gesture-action': 'navigate' }, '削除済み一覧'))).toBe(true);
+    expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'button', 'data-gesture-action': 'unknown-kind' }, '開く'))).toBe(false);
     expect(gestureTargetAllowed(el(['[data-gesture-allow]', 'button'], { type: 'submit' }, '開く'))).toBe(false);
     expect(gestureTargetAllowed(el([], {}, 'ただのdiv'))).toBe(false);
     expect(gestureTargetAllowed(el(['[data-gesture-target]'], {}, 'フォルダ'))).toBe(true);

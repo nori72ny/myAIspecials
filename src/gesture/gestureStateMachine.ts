@@ -102,7 +102,18 @@ export function createGesture(profile: GestureProfile = {}) {
     return s.fist === 'all' || s.fist === 'partial' ? s.fist : 'none';
   }
 
+  let lastGoodT = 0;
   function step(raw: GestureSample): GestureEvent[] {
+    // Non-finite sample = tracking loss (2026-12-22 fix: NaN d
+    // poisoned dFiltered permanently; NaN x/y froze velocity and
+    // anchor math). Never let it enter filter/trail state.
+    if (!Number.isFinite(raw.t) || !Number.isFinite(raw.d)
+      || !Number.isFinite(raw.x) || !Number.isFinite(raw.y)) {
+      return step({ ...raw, t: Number.isFinite(raw.t) ? raw.t : lastGoodT,
+        d: 1, x: lastDragPos?.x ?? anchor?.x ?? 0, y: lastDragPos?.y ?? anchor?.y ?? 0,
+        tracked: false, targetId: 'none', candidate: undefined });
+    }
+    lastGoodT = raw.t;
     const s = {
       tracked: true, targetId: 'A', safety: false,
       anchorTargetGone: false, permissionRevoked: false, ...raw,
@@ -314,7 +325,7 @@ export function createGesture(profile: GestureProfile = {}) {
       snapCandidateId = null;
       ev.push({ type: 'candidate', t: s.t, candidateId: null });
     }
-    if ((state === 'grabbed' || state === 'dragging') && s.candidate && !isOpen) {
+    if ((state === 'grabbed' || state === 'dragging') && s.candidate) {
       const c = s.candidate;
       if (c.safety) {
         if (snapCandidateId !== null) { snapCandidateId = null; ev.push({ type: 'candidate', t: s.t, candidateId: null }); }
@@ -338,7 +349,18 @@ export function createGesture(profile: GestureProfile = {}) {
           x: pos.x, y: pos.y, targetId: s.targetId, safety: s.safety,
           candidateId: snapCandidateId,
         };
-      } else offSamples++;
+      } else {
+        offSamples++;
+        // Drop-target revalidation (2026-12-22 fix): position
+        // stays frozen against release jitter, but target /
+        // safety / candidate track the pointer through the
+        // confirm window, so moving onto a safety target (or
+        // off the candidate) after first OFF-exceed cannot
+        // commit a stale drop.
+        frozen.targetId = s.targetId;
+        frozen.safety = s.safety;
+        frozen.candidateId = snapCandidateId;
+      }
       if (s.t - offSince < P.offConfirmMs * confirmScale || offSamples < P.minConfirmSamples) return ev;
 
       // RELEASE confirmed.

@@ -124,7 +124,7 @@ function CopyButton({ text, language, label, variant = 'text' }: { text: string;
   // 画面には出さず読み上げにだけ残す。'text' はコードブロックの
   // ツールバー用で従来どおり文字付きボタンのまま。
   return <span className="origin-copy-control">
-    <button type="button" data-gesture-allow="copy" aria-label={variant === 'icon' ? label : undefined} className={variant === 'icon' ? 'origin-answer-action-icon' : undefined} onClick={async () => {
+    <button type="button" data-gesture-allow="copy" data-gesture-action="copy" aria-label={variant === 'icon' ? label : undefined} className={variant === 'icon' ? 'origin-answer-action-icon' : undefined} onClick={async () => {
       try {
         await navigator.clipboard.writeText(text);
         setStatus('copied');
@@ -148,7 +148,7 @@ function AnswerCodeBlock({ children, language }: { children: ReactNode; language
     <div className="origin-answer-code-toolbar">
       <span>{codeLanguage}</span>
       <div>
-        <button type="button" data-gesture-allow="code-wrap-toggle" aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText aria-hidden="true" size={14} strokeWidth={2.1} />{language === 'en' ? 'Wrap lines' : '折り返し'}</button>
+        <button type="button" data-gesture-allow="code-wrap-toggle" data-gesture-action="toggle" aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText aria-hidden="true" size={14} strokeWidth={2.1} />{language === 'en' ? 'Wrap lines' : '折り返し'}</button>
         <CopyButton text={code} language={language} label={language === 'en' ? 'Copy code' : 'コードをコピー'} />
       </div>
     </div>
