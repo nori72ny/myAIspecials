@@ -99,6 +99,12 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // on 2026-12-16 (PR #1821); exact dependency-only lockfile blob
     // after review of the five-entry lockfile delta.
     'a2cae6cecb34a22de28ce876afd43b794f54caa9',
+    // 2026-12-22 js-yaml 3.15.2 -> 3.15.3 (dev transitive via
+    // @istanbuljs/load-nyc-config) for GHSA-2xrw-5p2q-h55j (High);
+    // exact dependency-only lockfile blob after review of the
+    // single-entry lockfile delta. CI npm audit target not yet
+    // confirmed to be js-yaml.
+    'b5e6e70b107317d2bb09db9b3cd5f71d059597f5',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
