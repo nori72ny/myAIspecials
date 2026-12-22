@@ -34,6 +34,7 @@ export type JarvisVoiceOutcome = {
 //  7. 連続失敗でロック（総当たり対策）。復帰は画面操作のみ。
 // 費用$0 / 外部送信なし / 学習なし / 保持なし。実音声・実機は未検証。
 import { randomIntBelow, sha256Hex } from './originJarvisUnifiedCrypto';
+import { isEmergencyStopUtterance } from './originJarvisEmergencyStop';
 
 export const POLICY = Object.freeze({
   costUsd: 0, externalSend: false, learning: false, rawAudioRetained: false,
@@ -75,13 +76,12 @@ export const normalizePhrase = (s: unknown): string => String(s ?? '')
   .toLowerCase().replace(/[\s、。,.!！?？・ー~〜「」]/g, '')
   .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 
-const STOP_PHRASES = new Set(['とめて', '止めて', 'ストップ', 'stop', 'きんきゅうていし', '緊急停止', 'やめて']);
 const APPROVE_PHRASES = new Set(['しょうにん', '承認', 'ok', 'オーケー', 'いいよ', 'やって', '実行して']);
 const WAKE = new Set(['はいおりん', 'ハイオリン', 'hiorin']);
 const BYE = new Set(['ばいばいおりん', 'バイバイオリン', 'byeorin']);
 export const classifyPhrase = (text: unknown): string => {
   const n = normalizePhrase(text);
-  if (STOP_PHRASES.has(n)) return 'emergency_stop';
+  if (isEmergencyStopUtterance(text)) return 'emergency_stop';
   if (WAKE.has(n)) return 'wake';
   if (BYE.has(n)) return 'bye';
   if (APPROVE_PHRASES.has(n)) return 'approve_attempt';
