@@ -14,6 +14,7 @@ import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { jarvisDockVisible } from '../../agent/originJarvisPreview';
+import { JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -154,6 +155,13 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   };
 
   const toggleSidebar = useCallback(() => setSidebarOpen((value) => !value), []);
+  // JARVISガイドがサイドバー内の対象（設定）を示すとき、閉じたサイドバーを
+  // 開いて対象を見える状態にする（対象自体は押さない）。
+  useEffect(() => {
+    const open = () => setSidebarOpen(true);
+    window.addEventListener(JARVIS_OPEN_SIDEBAR_EVENT, open);
+    return () => window.removeEventListener(JARVIS_OPEN_SIDEBAR_EVENT, open);
+  }, []);
   // ドロワー方式（1,024px 未満）では行き先を選んだらドロワーを閉じる。
   // プッシュ式（PC）では開いたままにする。
   const closeSidebarIfOverlay = useCallback(() => {

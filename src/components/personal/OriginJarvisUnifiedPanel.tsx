@@ -9,6 +9,7 @@ import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisG
 import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPlacement';
 import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
 import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
+import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -76,6 +77,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     });
   }
   useEffect(() => () => voiceRef.current?.dispose(), []);
+  const guidePlanRef = useRef<((requestText: string, autoExecute: boolean) => void) | null>(null);
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const request = (e as CustomEvent<{ request?: string }>).detail?.request ?? '';
+      setGuideRequest(request);
+      guidePlanRef.current?.(request, true);
+    };
+    window.addEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
+    return () => window.removeEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
+  }, []);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
 
@@ -181,11 +192,11 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   // ガイド配線（2026-12-22）: 依頼文→決定的計画→署名フレーム→実行で
   // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
   // 成功と言わず、その旨を表示する。
-  const onGuidePlan = () => {
+  const onGuidePlan = (requestText: string = guideRequest, autoExecute = false) => {
     clearAnnotation();
     const device = deviceResolution.device;
     if (!device) { showGuideFeedback('端末を判定できないため、ガイド計画を作りません。次の手：画面を再読み込みして、もう一度聞いてください。'); refresh(); return; }
-    const planned = planJarvisGuide(guideRequest, device);
+    const planned = planJarvisGuide(requestText, device);
     if (planned.ok === false) { setGuideStep(null); showGuideFeedback(planned.message); refresh(); return; }
     if (!endpoint.state().planWindowOpen) {
       const started = endpoint.screenStart();
@@ -202,8 +213,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     const issued = send('request_approval');
     if (issued.ok && !issued.approvalRequired) {
       setCard(null);
-      setGuideStep(planned.step);
-      showGuideFeedback(`${planned.spoken}「実行を記録する」で画面に示します。`);
+      if (autoExecute) {
+        // メイン入力経由は追加ボタンなしで示す（dry-run記録＋注釈のみ）。
+        commandSeq.current += 1;
+        const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
+        if (r.ok) applyGuideEffect(planned.step);
+        else showGuideFeedback(`実行しませんでした（${r.reason}）。次の手：もう一度聞いてください。`);
+      } else {
+        setGuideStep(planned.step);
+        showGuideFeedback(`${planned.spoken}「実行を記録する」で画面に示します。`);
+      }
     } else {
       setGuideStep(null);
       showGuideFeedback(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。次の手：場所の聞き方に変えて、もう一度聞いてください。例：「履歴はどこ？」`);
@@ -211,7 +230,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     refresh();
   };
 
-  const applyGuideEffect = (step: JarvisGuideStep) => {
+  guidePlanRef.current = onGuidePlan;
+
+  const applyGuideEffect = (step: JarvisGuideStep, retried = false) => {
     if (step.op === 'scroll') {
       clearAnnotation();
       const deltaY = Number(step.params.deltaY ?? 0);
@@ -240,6 +261,15 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       .map((id) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`))
       .find((candidate): candidate is HTMLElement => candidate !== null && isShown(candidate));
     if (!el) {
+      // 設定等が閉じたサイドバー内にある場合は開いてから一度だけ示し直す。
+      // 開くとパネルに覆われる問題は、注釈(z-90)がサイドバー(z-50)より
+      // 前に出るため解消する。対象自体は押さない。
+      if (!retried && (step.targetId === 'sidebar-settings')) {
+        window.dispatchEvent(new Event(JARVIS_OPEN_SIDEBAR_EVENT));
+        showGuideFeedback('設定はサイドバーの中にあります。サイドバーを開いて示します。');
+        window.setTimeout(() => applyGuideEffect(step, true), 400);
+        return;
+      }
       clearAnnotation();
       showGuideFeedback(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。次の手：サイドバーを開くなど画面の状態を変えて、もう一度聞いてください。`);
       return;
@@ -369,7 +399,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           placeholder="例：履歴はどこ？"
           autoComplete="off"
         />
-        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onGuidePlan}>
+        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={() => onGuidePlan()}>
           ガイド計画を作る
         </button>
       </div>

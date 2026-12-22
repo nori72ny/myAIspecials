@@ -1,0 +1,20 @@
+// メイン入力欄 → JARVISガイドへの橋渡し（2026-12-22 Preview実測の修正）。
+// jarvisUnified=1 のとき、場所案内・押す依頼・スクロール依頼だけを
+// チャット送信（サーバー）へ流さず、同一画面内のガイドへ渡す。
+// 通常の質問は横取りしない。外部送信・保存なし・費用$0。
+export const JARVIS_GUIDE_REQUEST_EVENT = 'origin-jarvis-guide-request';
+export const JARVIS_OPEN_SIDEBAR_EVENT = 'origin-jarvis-open-sidebar';
+
+const TARGET_WORDS = ['設定', '履歴', 'サイドバー', 'メニュー', 'トップ', 'ホーム', 'ロゴ', 'マイク', '音声入力', '緊急停止'];
+
+export function isJarvisGuideRequest(raw: unknown): boolean {
+  const text = String(raw ?? '').trim();
+  if (!text || text.length > 60) return false;
+  if (/スクロール/.test(text)) return true;
+  if (!TARGET_WORDS.some((w) => text.includes(w))) return false;
+  return /どこ|場所|押して|示して|教えて/.test(text);
+}
+
+export function dispatchJarvisGuideRequest(request: string): void {
+  window.dispatchEvent(new CustomEvent(JARVIS_GUIDE_REQUEST_EVENT, { detail: { request } }));
+}
