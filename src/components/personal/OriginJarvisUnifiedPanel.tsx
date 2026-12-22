@@ -39,6 +39,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
   const [recovery, setRecovery] = useState('');
   const [guideRequest, setGuideRequest] = useState('');
+  // ガイド依頼の結果は入力欄の直下にも常時出す。パネル上部の message だけだと
+  // 入力位置から遠く、拒否が無言の無反応に見える（2026-12-22 Preview実測）。
+  // seq を key にして同じ依頼の繰り返しでも再表示（アニメーション）される。
+  const [guideFeedback, setGuideFeedback] = useState<{ seq: number; text: string } | null>(null);
+  const guideFeedbackSeq = useRef(0);
+  const showGuideFeedback = (text: string) => {
+    guideFeedbackSeq.current += 1;
+    setGuideFeedback({ seq: guideFeedbackSeq.current, text });
+    setMessage(text);
+  };
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
   const [annotation, setAnnotation] = useState<{
     label: string; top: number; left: number; width: number; height: number;
@@ -174,18 +184,18 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const onGuidePlan = () => {
     clearAnnotation();
     const device = deviceResolution.device;
-    if (!device) { setMessage('端末を判定できないため、ガイド計画を作りません。'); refresh(); return; }
+    if (!device) { showGuideFeedback('端末を判定できないため、ガイド計画を作りません。次の手：画面を再読み込みして、もう一度聞いてください。'); refresh(); return; }
     const planned = planJarvisGuide(guideRequest, device);
-    if (planned.ok === false) { setGuideStep(null); setMessage(planned.message); refresh(); return; }
+    if (planned.ok === false) { setGuideStep(null); showGuideFeedback(planned.message); refresh(); return; }
     if (!endpoint.state().planWindowOpen) {
       const started = endpoint.screenStart();
-      if (!started.ok) { setMessage(`計画窓を開けませんでした（${started.reason}）。`); refresh(); return; }
+      if (!started.ok) { showGuideFeedback(`計画窓を開けませんでした（${started.reason}）。次の手：「画面から計画窓を開く」を押してから、もう一度聞いてください。`); refresh(); return; }
     }
     if (!ensurePaired()) { refresh(); return; }
     const plan = send('plan', { steps: [planned.step] });
     if (!plan.ok) {
       setGuideStep(null);
-      setMessage(`ガイド計画を受け付けませんでした（${plan.reason}）。`);
+      showGuideFeedback(`ガイド計画を受け付けませんでした（${plan.reason}）。次の手：緊急停止中でないか確認し、もう一度聞いてください。`);
       refresh();
       return;
     }
@@ -193,10 +203,10 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (issued.ok && !issued.approvalRequired) {
       setCard(null);
       setGuideStep(planned.step);
-      setMessage(`${planned.spoken}「実行を記録する」で画面に示します。`);
+      showGuideFeedback(`${planned.spoken}「実行を記録する」で画面に示します。`);
     } else {
       setGuideStep(null);
-      setMessage(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。`);
+      showGuideFeedback(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。次の手：場所の聞き方に変えて、もう一度聞いてください。例：「履歴はどこ？」`);
     }
     refresh();
   };
@@ -206,7 +216,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       clearAnnotation();
       const deltaY = Number(step.params.deltaY ?? 0);
       if (typeof window.scrollBy === 'function') window.scrollBy({ top: deltaY, behavior: 'smooth' });
-      setMessage(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
+      showGuideFeedback(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
       return;
     }
     // 同じ行き先の代替 testid（例: 設定はサイドバー／新規画面の下部ナビ）も
@@ -231,7 +241,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       .find((candidate): candidate is HTMLElement => candidate !== null && isShown(candidate));
     if (!el) {
       clearAnnotation();
-      setMessage(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。`);
+      showGuideFeedback(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。次の手：サイドバーを開くなど画面の状態を変えて、もう一度聞いてください。`);
       return;
     }
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -270,7 +280,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     });
     if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
     annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
-    setMessage(`${step.label}を画面に示しました。押していません。`);
+    showGuideFeedback(`${step.label}を画面に示しました。押していません。示されたボタンをご自身で押してください。`);
   };
 
   const onStop = () => {
@@ -363,6 +373,15 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           ガイド計画を作る
         </button>
       </div>
+      {guideFeedback && (
+        <p
+          key={guideFeedback.seq}
+          data-testid="origin-jarvis-guide-feedback"
+          role="status"
+          aria-live="polite"
+          className="origin-jarvis__guide-feedback"
+        >{guideFeedback.text}</p>
+      )}
       {annotation && (
         <div
           data-testid="origin-jarvis-guide-annotation"
