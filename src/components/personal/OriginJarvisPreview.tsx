@@ -6,6 +6,7 @@ import {
 import { OriginJarvisUnifiedPanel } from './OriginJarvisUnifiedPanel';
 import { currentJarvisDevice } from '../../agent/originJarvisDevice';
 import './OriginJarvisPreview.css';
+import { JARVIS_GUIDE_REQUEST_EVENT } from '../../agent/originJarvisGuideBridge';
 
 /**
  * JARVIS 読み取り専用・限定公開（?jarvis=preview のときだけ表示、既定OFF。
@@ -77,6 +78,12 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   const [cooling, setCooling] = useState(false);
   const coolingRef = useRef(false);
   const refresh = () => setTick((t) => t + 1);
+  // メイン入力からのガイド依頼でドックを開き、結果が見える状態にする。
+  useEffect(() => {
+    const handler = () => { setMini(false); setOpen(true); };
+    window.addEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
+    return () => window.removeEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
+  }, []);
 
   // Double-press lock: the first press wins synchronously; repeats in the
   // same tick (approve/cancel/start/stop) are ignored, not queued.
