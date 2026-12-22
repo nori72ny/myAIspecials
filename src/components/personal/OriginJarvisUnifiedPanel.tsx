@@ -3,7 +3,9 @@ import {
   BrainClient, UnifiedJarvisEndpoint, derivePairing, parsePairingPayload,
 } from '../../agent/originJarvisUnifiedCore';
 import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
+import type { JarvisDeviceResolution } from '../../agent/originJarvisDevice';
 import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
+import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisGuidePlanner';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -15,10 +17,12 @@ import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
  * iPad click例外は既定OFFのままUIに出さない（是非は未決）。
  */
 const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
+const DEMO_MOVE_LABEL = 'ポインタを移動する（dry-run・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmergencyStop }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
+  deviceResolution: JarvisDeviceResolution;
   persistStop: () => void;
   onEmergencyStop: () => void;
 }) {
@@ -26,6 +30,20 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
   const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
   const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
   const [recovery, setRecovery] = useState('');
+  const [guideRequest, setGuideRequest] = useState('');
+  const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
+  const [annotation, setAnnotation] = useState<{
+    label: string; top: number; left: number; width: number; height: number;
+    labelLeft: number; labelWidth: number; labelAbove: boolean;
+  } | null>(null);
+  const annotationTimer = useRef<number | null>(null);
+  // 注釈は「今の案内」だけを示す。新しい依頼・未対応・停止では
+  // 前回の注釈を残さない（残ると別の場所を指しているように見える）。
+  const clearAnnotation = () => {
+    if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
+    annotationTimer.current = null;
+    setAnnotation(null);
+  };
   const commandSeq = useRef(0);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
@@ -76,13 +94,19 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
 
   const onPlan = () => {
     if (!ensurePaired()) { refresh(); return; }
-    const plan = send('plan', {
-      steps: [{
-        feature: 'jarvis', op: 'click', targetId: 'demo-confirm-button',
-        label: DEMO_LABEL, params: {},
-        annotation: { targetId: 'demo-confirm-button', label: DEMO_LABEL },
-      }],
-    });
+    // iPadは移動のみ: click計画そのものを出さない（例外の是非は未決・既定OFF）。
+    const step = deviceResolution.device === 'ipad'
+      ? {
+          feature: 'jarvis', op: 'pointer_move', targetId: 'demo-pointer',
+          label: DEMO_MOVE_LABEL, params: { to: { x: 0, y: 0 } },
+          annotation: { targetId: 'demo-pointer', label: DEMO_MOVE_LABEL },
+        }
+      : {
+          feature: 'jarvis', op: 'click', targetId: 'demo-confirm-button',
+          label: DEMO_LABEL, params: {},
+          annotation: { targetId: 'demo-confirm-button', label: DEMO_LABEL },
+        };
+    const plan = send('plan', { steps: [step] });
     if (!plan.ok) {
       setMessage(`計画を受け付けませんでした（${plan.reason}）。先に計画窓を開いてください。`);
       refresh();
@@ -92,6 +116,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
     if (issued.ok && issued.approvalRequired) {
       setCard({ cardId: issued.cardId, label: issued.label });
       setMessage('承認カードを発行しました。承認は画面のボタンだけです。声の「はい」は承認になりません。');
+    } else if (issued.ok && !issued.approvalRequired) {
+      setCard(null);
+      setMessage('移動のみの計画を受け付けました。承認カードは不要です。実行はdry-run記録のみです。');
     } else {
       setMessage(`承認カードを発行できませんでした（${issued.reason ?? '不明'}）。`);
     }
@@ -110,11 +137,87 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
   const onExecute = () => {
     commandSeq.current += 1;
     const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
-    if (r.ok) setCard(null);
-    setMessage(r.ok
-      ? 'dry-runとして記録しました。実際の操作・外部送信はしていません。'
-      : `実行しませんでした（${r.reason}）。承認カードと計画窓を確認してください。`);
+    if (r.ok) {
+      setCard(null);
+      if (guideStep) { const step = guideStep; setGuideStep(null); applyGuideEffect(step); }
+      else setMessage('dry-runとして記録しました。実際の操作・外部送信はしていません。');
+    } else {
+      setMessage(`実行しませんでした（${r.reason}）。承認カードと計画窓を確認してください。`);
+    }
     refresh();
+  };
+
+  // ガイド配線（2026-12-22）: 依頼文→決定的計画→署名フレーム→実行で
+  // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
+  // 成功と言わず、その旨を表示する。
+  const onGuidePlan = () => {
+    clearAnnotation();
+    const device = deviceResolution.device;
+    if (!device) { setMessage('端末を判定できないため、ガイド計画を作りません。'); refresh(); return; }
+    const planned = planJarvisGuide(guideRequest, device);
+    if (planned.ok === false) { setGuideStep(null); setMessage(planned.message); refresh(); return; }
+    if (!endpoint.state().planWindowOpen) {
+      const started = endpoint.screenStart();
+      if (!started.ok) { setMessage(`計画窓を開けませんでした（${started.reason}）。`); refresh(); return; }
+    }
+    if (!ensurePaired()) { refresh(); return; }
+    const plan = send('plan', { steps: [planned.step] });
+    if (!plan.ok) {
+      setGuideStep(null);
+      setMessage(`ガイド計画を受け付けませんでした（${plan.reason}）。`);
+      refresh();
+      return;
+    }
+    const issued = send('request_approval');
+    if (issued.ok && !issued.approvalRequired) {
+      setCard(null);
+      setGuideStep(planned.step);
+      setMessage(`${planned.spoken}「実行を記録する」で画面に示します。`);
+    } else {
+      setGuideStep(null);
+      setMessage(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。`);
+    }
+    refresh();
+  };
+
+  const applyGuideEffect = (step: JarvisGuideStep) => {
+    if (step.op === 'scroll') {
+      clearAnnotation();
+      const deltaY = Number(step.params.deltaY ?? 0);
+      if (typeof window.scrollBy === 'function') window.scrollBy({ top: deltaY, behavior: 'smooth' });
+      setMessage(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
+      return;
+    }
+    const el = document.querySelector<HTMLElement>(`[data-testid="${step.targetId}"]`);
+    if (!el) {
+      clearAnnotation();
+      setMessage(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。`);
+      return;
+    }
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const rect = el.getBoundingClientRect();
+    // ラベル幅は対象要素の幅に引きずらせない（狭い対象で縦帯になる）。
+    // 固定の読みやすい幅にし、画面の左右端へはみ出さないよう寄せる。
+    // 下に置くと画面下へ出る対象では上側へ出す。
+    const viewportWidth = window.innerWidth || 360;
+    const viewportHeight = window.innerHeight || 640;
+    const labelWidth = Math.max(160, Math.min(280, viewportWidth - 16));
+    const boxLeft = Math.max(0, rect.left - 4);
+    const labelViewportLeft = Math.min(
+      Math.max(8, rect.left),
+      Math.max(8, viewportWidth - labelWidth - 8),
+    );
+    setAnnotation({
+      label: step.label,
+      top: Math.max(0, rect.top - 4), left: boxLeft,
+      width: Math.max(24, rect.width + 8), height: Math.max(24, rect.height + 8),
+      labelLeft: labelViewportLeft - boxLeft,
+      labelWidth,
+      labelAbove: rect.bottom + 72 > viewportHeight && rect.top > 72,
+    });
+    if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
+    annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
+    setMessage(`${step.label}を画面に示しました。押していません。`);
   };
 
   const onStop = () => {
@@ -122,6 +225,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
     persistStop();
     onEmergencyStop();
     setCard(null);
+    setGuideStep(null);
+    clearAnnotation();
     setMessage('緊急停止を要求しました。搬送・ジェスチャーの確認が揃うまで停止完了とは表示しません。');
     refresh();
   };
@@ -157,6 +262,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
       <p className="origin-jarvis__card-title">統一コア（限定接続・dry-runのみ）</p>
       <p data-testid="origin-jarvis-unified-message" role="status" className="origin-jarvis__card-note">{message}</p>
       <dl className="origin-jarvis__grid">
+        <dt>端末</dt>
+        <dd data-testid="origin-jarvis-unified-device">{deviceResolution.capabilityLabel}</dd>
         <dt>状態</dt>
         <dd data-testid="origin-jarvis-unified-state">
           {stop.state === 'stop_requested' ? '緊急停止を要求中（まだ停止完了ではありません）'
@@ -178,6 +285,39 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, persistStop, onEmerg
         <p data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
           承認カード：{card.label}（期限120秒・1回限り）
         </p>
+      )}
+      <div className="origin-jarvis__guide-form">
+        <label className="origin-jarvis__card-note" htmlFor="origin-jarvis-guide-request">
+          場所を聞く（ガイドのみ・押しません）
+        </label>
+        <input
+          id="origin-jarvis-guide-request"
+          data-testid="origin-jarvis-guide-request"
+          className="origin-jarvis__guide-input"
+          value={guideRequest}
+          onChange={(e) => setGuideRequest(e.target.value)}
+          placeholder="例：履歴はどこ？"
+          autoComplete="off"
+        />
+        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onGuidePlan}>
+          ガイド計画を作る
+        </button>
+      </div>
+      {annotation && (
+        <div
+          data-testid="origin-jarvis-guide-annotation"
+          className="origin-jarvis__annotation"
+          role="status"
+          style={{ top: annotation.top, left: annotation.left, width: annotation.width, height: annotation.height }}
+        >
+          <span
+            data-testid="origin-jarvis-guide-annotation-label"
+            className={annotation.labelAbove
+              ? 'origin-jarvis__annotation-label origin-jarvis__annotation-label--above'
+              : 'origin-jarvis__annotation-label'}
+            style={{ left: annotation.labelLeft, width: annotation.labelWidth }}
+          >{annotation.label}</span>
+        </div>
       )}
       <div className="origin-jarvis__actions">
         <button type="button" data-testid="origin-jarvis-unified-start" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onStart}>

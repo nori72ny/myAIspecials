@@ -16,8 +16,8 @@ import {
   ORIGIN_OVHCLOUD_FREE_MODEL_ID,
 } from "../lib/orchestration/OriginOvhcloudFreeModelCatalog";
 
-const NOW_MS = Date.parse("2026-11-27T12:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2026-12-26T00:00:00.000Z");
+const NOW_MS = Date.parse("2026-12-22T12:00:00.000Z");
+const AFTER_REVIEW_MS = Date.parse("2027-01-21T00:00:00.000Z");
 const enabledEnv = { ORIGIN_OVH_FAILOVER_ENABLED: "true" } as NodeJS.ProcessEnv;
 
 const catalogEntry = DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG[0];

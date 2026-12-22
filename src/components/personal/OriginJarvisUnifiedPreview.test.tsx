@@ -5,8 +5,56 @@ import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 // 統一コア配線: 既定OFFでは一切表示されず、
 // ?jarvis=preview&jarvisUnified=1 のときだけ計画窓・承認・停止・監査が出る。
 describe('JARVIS統一コア限定接続', () => {
-  beforeEach(() => { window.localStorage.clear(); });
+  const setDeviceSignals = (userAgent: string, platform: string, maxTouchPoints: number) => {
+    Object.defineProperty(window.navigator, 'userAgent', { value: userAgent, configurable: true });
+    Object.defineProperty(window.navigator, 'platform', { value: platform, configurable: true });
+    Object.defineProperty(window.navigator, 'maxTouchPoints', { value: maxTouchPoints, configurable: true });
+  };
+  beforeEach(() => {
+    window.localStorage.clear();
+    setDeviceSignals(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+      'Win32', 0,
+    );
+  });
   afterEach(() => { window.history.replaceState(null, '', '/'); });
+
+  it('iPad判定では移動のみ表示で、click承認カードは出ず移動dry-runだけ進む', () => {
+    setDeviceSignals(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15',
+      'MacIntel', 5,
+    );
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    expect(screen.getByTestId('origin-jarvis-unified-device').textContent).toContain('移動と読み取りのみ');
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('移動のみの計画');
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('dry-runとして記録');
+  });
+
+  it('判定できない端末では統一コアを開始せず理由を表示する', () => {
+    setDeviceSignals('SomeBot/1.0', '', 0);
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    expect(screen.queryByTestId('origin-jarvis-unified')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-blocked').textContent).toContain('device_unknown');
+  });
+
+  it('Android判定ではコード実行不可を表示する', () => {
+    setDeviceSignals(
+      'Mozilla/5.0 (Linux; Android 14; Pixel 9a) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
+      'Linux armv8l', 5,
+    );
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    expect(screen.getByTestId('origin-jarvis-unified-device').textContent).toContain('コード実行はできません');
+  });
 
   it('既定OFF（フラグなし／previewのみ）では統一コアを表示しない', () => {
     window.history.replaceState(null, '', '/?jarvis=preview');
@@ -85,5 +133,77 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('緊急停止が完了しました');
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('開けませんでした');
+  });
+
+  it('ガイド配線: 依頼文「履歴はどこ？」→計画→実行で実在要素へ注釈が出て、押さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    let clicks = 0;
+    render(
+      <>
+        <button type="button" data-testid="history-drawer-toggle" onClick={() => { clicks += 1; }}>履歴</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('押しはしません');
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('履歴の場所を示す');
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('押していません');
+    expect(clicks).toBe(0);
+  });
+
+  it('ガイド配線: 知らない対象・不可逆依頼は計画を作らず見える形で断る', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '天気予報はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('まだ案内できません');
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: 'メールを送信して' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('実行しません');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+  });
+
+  it('ガイド注釈: 狭い右端の対象でもラベルは縦帯にならず、未対応の依頼で前回注釈が消える', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(
+      <>
+        <button type="button" data-testid="history-drawer-toggle">履歴</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    const target = screen.getByTestId('history-drawer-toggle');
+    target.getBoundingClientRect = () => ({
+      x: 980, y: 10, top: 10, left: 980, right: 1010, bottom: 40,
+      width: 30, height: 30, toJSON: () => ({}),
+    }) as DOMRect;
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    const label = screen.getByTestId('origin-jarvis-guide-annotation-label');
+    // 対象幅30pxに引きずられず読みやすい固定幅。右端では左へ寄せて画面内に収める
+    expect(label.style.width).toBe('280px');
+    expect(label.style.left).toBe('-240px');
+    // 未対応の依頼では前回の注釈を残さない
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('まだ案内できません');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+  });
+
+  it('ガイド配線: 対象が画面に無ければ成功と言わない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('見つかりませんでした');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 });

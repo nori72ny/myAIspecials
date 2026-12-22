@@ -172,15 +172,15 @@ export default function OrinRemainingPage({
     return (
       <li key={row.id}>
         {row.agentLink && onOpenAgent ? (
-          <button type="button" data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} onClick={onOpenAgent} className="origin-orin-panel__row-button">
+          <button type="button" data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} data-gesture-action="navigate" onClick={onOpenAgent} className="origin-orin-panel__row-button">
             {body}
           </button>
         ) : row.chatLink && onOpenChat ? (
-          <button type="button" data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} onClick={onOpenChat} className="origin-orin-panel__row-button">
+          <button type="button" data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} data-gesture-action="navigate" onClick={onOpenChat} className="origin-orin-panel__row-button">
             {body}
           </button>
         ) : (
-          <div data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} className="origin-orin-panel__row-static">
+          <div data-testid="origin-remaining-row" data-gesture-target={`remaining-${sectionKey}:${row.id}`} data-gesture-action="reorder" className="origin-orin-panel__row-static">
             {body}
           </div>
         )}
@@ -221,7 +221,7 @@ export default function OrinRemainingPage({
             <div className="mt-3 flex justify-center">
               <button
                 type="button"
-                data-testid="origin-remaining-open-settings" data-gesture-allow="open-settings"
+                data-testid="origin-remaining-open-settings" data-gesture-allow="open-settings" data-gesture-action="open"
                 onClick={() => onOpenSettings('admin')}
                 className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold"
               >
