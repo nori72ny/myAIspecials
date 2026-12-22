@@ -5,6 +5,7 @@ import {
 import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
 import type { JarvisDeviceResolution } from '../../agent/originJarvisDevice';
 import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
+import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisGuidePlanner';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -29,6 +30,10 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
   const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
   const [recovery, setRecovery] = useState('');
+  const [guideRequest, setGuideRequest] = useState('');
+  const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
+  const [annotation, setAnnotation] = useState<{ label: string; top: number; left: number; width: number; height: number } | null>(null);
+  const annotationTimer = useRef<number | null>(null);
   const commandSeq = useRef(0);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
@@ -122,11 +127,70 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const onExecute = () => {
     commandSeq.current += 1;
     const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
-    if (r.ok) setCard(null);
-    setMessage(r.ok
-      ? 'dry-runとして記録しました。実際の操作・外部送信はしていません。'
-      : `実行しませんでした（${r.reason}）。承認カードと計画窓を確認してください。`);
+    if (r.ok) {
+      setCard(null);
+      if (guideStep) { const step = guideStep; setGuideStep(null); applyGuideEffect(step); }
+      else setMessage('dry-runとして記録しました。実際の操作・外部送信はしていません。');
+    } else {
+      setMessage(`実行しませんでした（${r.reason}）。承認カードと計画窓を確認してください。`);
+    }
     refresh();
+  };
+
+  // ガイド配線（2026-12-22）: 依頼文→決定的計画→署名フレーム→実行で
+  // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
+  // 成功と言わず、その旨を表示する。
+  const onGuidePlan = () => {
+    const device = deviceResolution.device;
+    if (!device) { setMessage('端末を判定できないため、ガイド計画を作りません。'); refresh(); return; }
+    const planned = planJarvisGuide(guideRequest, device);
+    if (planned.ok === false) { setGuideStep(null); setMessage(planned.message); refresh(); return; }
+    if (!endpoint.state().planWindowOpen) {
+      const started = endpoint.screenStart();
+      if (!started.ok) { setMessage(`計画窓を開けませんでした（${started.reason}）。`); refresh(); return; }
+    }
+    if (!ensurePaired()) { refresh(); return; }
+    const plan = send('plan', { steps: [planned.step] });
+    if (!plan.ok) {
+      setGuideStep(null);
+      setMessage(`ガイド計画を受け付けませんでした（${plan.reason}）。`);
+      refresh();
+      return;
+    }
+    const issued = send('request_approval');
+    if (issued.ok && !issued.approvalRequired) {
+      setCard(null);
+      setGuideStep(planned.step);
+      setMessage(`${planned.spoken}「実行を記録する」で画面に示します。`);
+    } else {
+      setGuideStep(null);
+      setMessage(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。`);
+    }
+    refresh();
+  };
+
+  const applyGuideEffect = (step: JarvisGuideStep) => {
+    if (step.op === 'scroll') {
+      const deltaY = Number(step.params.deltaY ?? 0);
+      if (typeof window.scrollBy === 'function') window.scrollBy({ top: deltaY, behavior: 'smooth' });
+      setMessage(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
+      return;
+    }
+    const el = document.querySelector<HTMLElement>(`[data-testid="${step.targetId}"]`);
+    if (!el) {
+      setMessage(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。`);
+      return;
+    }
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const rect = el.getBoundingClientRect();
+    setAnnotation({
+      label: step.label,
+      top: Math.max(0, rect.top - 4), left: Math.max(0, rect.left - 4),
+      width: Math.max(24, rect.width + 8), height: Math.max(24, rect.height + 8),
+    });
+    if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
+    annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
+    setMessage(`${step.label}を画面に示しました。押していません。`);
   };
 
   const onStop = () => {
@@ -134,6 +198,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     persistStop();
     onEmergencyStop();
     setCard(null);
+    setGuideStep(null);
+    setAnnotation(null);
     setMessage('緊急停止を要求しました。搬送・ジェスチャーの確認が揃うまで停止完了とは表示しません。');
     refresh();
   };
@@ -192,6 +258,33 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         <p data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
           承認カード：{card.label}（期限120秒・1回限り）
         </p>
+      )}
+      <div className="origin-jarvis__guide-form">
+        <label className="origin-jarvis__card-note" htmlFor="origin-jarvis-guide-request">
+          場所を聞く（ガイドのみ・押しません）
+        </label>
+        <input
+          id="origin-jarvis-guide-request"
+          data-testid="origin-jarvis-guide-request"
+          className="origin-jarvis__guide-input"
+          value={guideRequest}
+          onChange={(e) => setGuideRequest(e.target.value)}
+          placeholder="例：履歴はどこ？"
+          autoComplete="off"
+        />
+        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onGuidePlan}>
+          ガイド計画を作る
+        </button>
+      </div>
+      {annotation && (
+        <div
+          data-testid="origin-jarvis-guide-annotation"
+          className="origin-jarvis__annotation"
+          role="status"
+          style={{ top: annotation.top, left: annotation.left, width: annotation.width, height: annotation.height }}
+        >
+          <span className="origin-jarvis__annotation-label">{annotation.label}</span>
+        </div>
       )}
       <div className="origin-jarvis__actions">
         <button type="button" data-testid="origin-jarvis-unified-start" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onStart}>
