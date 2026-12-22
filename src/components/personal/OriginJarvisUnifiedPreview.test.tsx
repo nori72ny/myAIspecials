@@ -190,7 +190,7 @@ describe('JARVIS統一コア限定接続', () => {
     expect(label.style.width).toBe('280px');
     expect(label.style.left).toBe('-240px');
     // 未対応の依頼では前回の注釈を残さない
-    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定はどこ？' } });
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '天気予報はどこ？' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('まだ案内できません');
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
@@ -236,6 +236,53 @@ describe('JARVIS統一コア限定接続', () => {
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
     }
+  });
+
+  it('ガイド配線: 「設定はどこ？」でサイドバーの設定へ注釈が出て、押さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    let clicks = 0;
+    render(
+      <>
+        <button type="button" data-testid="sidebar-settings" onClick={() => { clicks += 1; }}>設定</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('設定の場所を示します');
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+    expect(clicks).toBe(0);
+  });
+
+  it('ガイド配線: サイドバーが画面外なら新規画面の下部ナビ設定を示す', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(
+      <>
+        <button type="button" data-testid="sidebar-settings">設定</button>
+        <button type="button" data-testid="origin-shell-v66-settings">設定</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    const offscreen = screen.getByTestId('sidebar-settings');
+    offscreen.getBoundingClientRect = () => ({
+      x: -232, y: 600, top: 600, left: -232, right: -32, bottom: 644,
+      width: 200, height: 44, toJSON: () => ({}),
+    }) as DOMRect;
+    const nav = screen.getByTestId('origin-shell-v66-settings');
+    nav.getBoundingClientRect = () => ({
+      x: 200, y: 700, top: 700, left: 200, right: 280, bottom: 744,
+      width: 80, height: 44, toJSON: () => ({}),
+    }) as DOMRect;
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    const box = screen.getByTestId('origin-jarvis-guide-annotation');
+    expect(box.textContent).toContain('設定の場所を示す');
+    // 注釈枠は下部ナビ（left 200）の位置に付く
+    expect(box.style.left).toBe('196px');
   });
 
   it('ガイド配線: 対象が画面に無ければ成功と言わない', () => {
