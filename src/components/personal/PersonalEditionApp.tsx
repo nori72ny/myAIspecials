@@ -14,7 +14,7 @@ import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { jarvisDockVisible } from '../../agent/originJarvisPreview';
-import { JARVIS_MINIMIZE_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
+import { JARVIS_CLOSE_SIDEBAR_EVENT, JARVIS_MINIMIZE_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -172,7 +172,12 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
       if (window.innerWidth < 1024) setSidebarOpen(false);
     };
     window.addEventListener(JARVIS_MINIMIZE_EVENT, closeIfOverlay);
-    return () => window.removeEventListener(JARVIS_MINIMIZE_EVENT, closeIfOverlay);
+    // 設定以外のガイドでも同じく閉じる（履歴・拒否文がぼかしに覆われない）。
+    window.addEventListener(JARVIS_CLOSE_SIDEBAR_EVENT, closeIfOverlay);
+    return () => {
+      window.removeEventListener(JARVIS_MINIMIZE_EVENT, closeIfOverlay);
+      window.removeEventListener(JARVIS_CLOSE_SIDEBAR_EVENT, closeIfOverlay);
+    };
   }, []);
   // ドロワー方式（1,024px 未満）では行き先を選んだらドロワーを閉じる。
   // プッシュ式（PC）では開いたままにする。
