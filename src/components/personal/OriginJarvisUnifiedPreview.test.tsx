@@ -465,6 +465,44 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.getByTestId('origin-jarvis-guide-feedback').parentElement).toBe(document.body);
   });
 
+  // 2026-12-23 本番実測の再現: 通常質問でシートが縮小（パネル再マウント）した後の
+  // 「設定はどこ？」再送が id_conflict で失敗し、強調が出なかった。
+  it('メイン入力: 縮小後の「設定はどこ？」再送でも毎回注釈が出て、内部コード名を出さない', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(
+        <>
+          <button type="button" data-testid="sidebar-settings">設定</button>
+          <button type="button" data-testid="history-drawer-toggle">履歴</button>
+          <OriginJarvisPreviewPanel />
+        </>,
+      );
+      act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+      expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+      act(() => { dispatchJarvisGuideRequest('履歴はどこ？'); });
+      expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('履歴の場所を示す');
+      // 通常質問相当: シート縮小で統一パネルがアンマウントされる
+      act(() => { dispatchJarvisMinimize(); });
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(screen.queryByTestId('origin-jarvis-unified')).toBeNull();
+      // 再送1回目・2回目とも強調が出る
+      act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+      expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).not.toContain('id_conflict');
+      act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+      expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).not.toContain('id_conflict');
+      // 注釈は6秒では消えず、10秒で消える（視認時間の確保）
+      act(() => { vi.advanceTimersByTime(6000); });
+      expect(screen.queryByTestId('origin-jarvis-guide-annotation')).not.toBeNull();
+      act(() => { vi.advanceTimersByTime(4000); });
+      expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('通常質問の合図でシートが小さくなり、回答を覆わない', () => {
     vi.useFakeTimers();
     try {

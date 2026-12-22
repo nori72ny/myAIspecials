@@ -74,6 +74,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     setAnnotation(null);
   };
   const commandSeq = useRef(0);
+  // コマンドIDはパネル再マウントをまたいでも一意にする。シート縮小で
+  // パネルが作り直されると連番が0に戻り、永続する統一コア側の実行済みIDと
+  // 衝突して id_conflict になる（2026-12-23本番実測）。ランダム部で防ぐ。
+  const nextCommandId = () => {
+    commandSeq.current += 1;
+    return `ui-dry-run-${randomHex(8)}-${commandSeq.current}`;
+  };
   const [voiceState, setVoiceState] = useState<JarvisVoiceWiringState>('idle');
   const [voiceMessage, setVoiceMessage] = useState('声の聞き取りは止まっています。');
   const voiceRef = useRef<JarvisVoiceWiring | null>(null);
@@ -188,14 +195,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   };
 
   const onExecute = () => {
-    commandSeq.current += 1;
-    const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
+    const r = send('command', { commandId: nextCommandId() });
     if (r.ok) {
       setCard(null);
       if (guideStep) { const step = guideStep; setGuideStep(null); applyGuideEffect(step); }
       else setMessage('dry-runとして記録しました。実際の操作・外部送信はしていません。');
     } else {
-      setMessage(`実行しませんでした（${r.reason}）。承認カードと計画窓を確認してください。`);
+      setMessage('実行しませんでした。承認カードと計画窓を確認してください。');
     }
     refresh();
   };
@@ -218,13 +224,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (planned.step.targetId !== 'sidebar-settings') dispatchJarvisCloseSidebar();
     if (!endpoint.state().planWindowOpen) {
       const started = endpoint.screenStart();
-      if (!started.ok) { showGuideFeedback(`計画窓を開けませんでした（${started.reason}）。次の手：「画面から計画窓を開く」を押してから、もう一度聞いてください。`); refresh(); return; }
+      if (!started.ok) { showGuideFeedback('計画窓を開けませんでした。次の手：「画面から計画窓を開く」を押してから、もう一度聞いてください。'); refresh(); return; }
     }
     if (!ensurePaired()) { refresh(); return; }
     const plan = send('plan', { steps: [planned.step] });
     if (!plan.ok) {
       setGuideStep(null);
-      showGuideFeedback(`ガイド計画を受け付けませんでした（${plan.reason}）。次の手：緊急停止中でないか確認し、もう一度聞いてください。`);
+      showGuideFeedback('ガイド計画を受け付けませんでした。次の手：緊急停止中でないか確認し、もう一度聞いてください。');
       refresh();
       return;
     }
@@ -233,17 +239,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       setCard(null);
       if (autoExecute) {
         // メイン入力経由は追加ボタンなしで示す（dry-run記録＋注釈のみ）。
-        commandSeq.current += 1;
-        const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
+        const r = send('command', { commandId: nextCommandId() });
         if (r.ok) applyGuideEffect(planned.step);
-        else showGuideFeedback(`実行しませんでした（${r.reason}）。次の手：もう一度聞いてください。`);
+        else showGuideFeedback('示せませんでした。次の手：もう一度聞いてください。');
       } else {
         setGuideStep(planned.step);
         showGuideFeedback(`${planned.spoken}「実行を記録する」で画面に示します。`);
       }
     } else {
       setGuideStep(null);
-      showGuideFeedback(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。次の手：場所の聞き方に変えて、もう一度聞いてください。例：「履歴はどこ？」`);
+      showGuideFeedback('ガイド計画を進められませんでした。次の手：場所の聞き方に変えて、もう一度聞いてください。例：「履歴はどこ？」');
     }
     refresh();
   };
@@ -329,7 +334,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       labelWidth: placement.width,
     });
     if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
-    annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
+    annotationTimer.current = window.setTimeout(() => setAnnotation(null), 10000);
     showGuideFeedback(`${step.label}を画面に示しました。押していません。示されたボタンをご自身で押してください。`);
   };
 
