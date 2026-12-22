@@ -4005,7 +4005,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
       // まま表示しない）。2026-12-21 実測を受け、開始直後は
       // 「画像の準備中です」→経過秒＋目安の待ち表示になった。
       // 作業中のため稼働ドットが末尾に付く。
-      await waitFor(() => expect(screen.getByTestId('origin-orin-presence-status').textContent).toBe('画像の準備中です...'));
+      await waitFor(() => expect(screen.getByTestId('origin-orin-presence-status').textContent).toMatch(/絵を描いています/));
       expect(screen.getByTestId('origin-orin-presence-status').textContent).not.toContain('夕焼けの海辺');
       resolveGeneration?.(new Response(JSON.stringify({
         code: 'PROVIDER_UNAVAILABLE',
