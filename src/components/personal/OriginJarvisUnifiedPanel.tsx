@@ -9,7 +9,7 @@ import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisG
 import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPlacement';
 import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
 import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
-import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
+import { JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -26,7 +26,7 @@ import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../age
 const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（dry-run・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
@@ -34,6 +34,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   onEmergencyStop: () => void;
   /** テスト用の差し替え口。本番はブラウザ標準の音声認識を使う。 */
   createVoiceRecognition?: SpeechRecognitionFactory;
+  /**
+   * メイン入力からのガイド依頼（親が保持）。このパネルはシート表示中だけ
+   * マウントされるため、イベント直接受信だと閉状態の初回依頼が消える。
+   * 表示後に seq ごとに1回だけ消費する。
+   */
+  pendingGuideRequest?: { seq: number; request: string } | null;
+  onGuideRequestConsumed?: (seq: number) => void;
 }) {
   const [, setTick] = useState(0);
   const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
@@ -48,7 +55,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const showGuideFeedback = (text: string) => {
     guideFeedbackSeq.current += 1;
     setGuideFeedback({ seq: guideFeedbackSeq.current, text });
-    setMessage(text);
+    // 同じ文をパネル上部にも出すと重複表示になる（2026-12-23本番実測）。
+    // 理由と次の手は入力欄直下の1か所だけにし、上部は短い状態文にする。
+    setMessage('ガイドの結果は、場所を聞く欄の下に表示しています。');
   };
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
   const [annotation, setAnnotation] = useState<{
@@ -78,15 +87,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   }
   useEffect(() => () => voiceRef.current?.dispose(), []);
   const guidePlanRef = useRef<((requestText: string, autoExecute: boolean) => void) | null>(null);
+  const handledGuideSeq = useRef(0);
   useEffect(() => {
-    const handler = (e: Event) => {
-      const request = (e as CustomEvent<{ request?: string }>).detail?.request ?? '';
-      setGuideRequest(request);
-      guidePlanRef.current?.(request, true);
-    };
-    window.addEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
-    return () => window.removeEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
-  }, []);
+    if (!pendingGuideRequest || handledGuideSeq.current === pendingGuideRequest.seq) return;
+    handledGuideSeq.current = pendingGuideRequest.seq;
+    setGuideRequest(pendingGuideRequest.request);
+    guidePlanRef.current?.(pendingGuideRequest.request, true);
+    onGuideRequestConsumed?.(pendingGuideRequest.seq);
+    // onGuideRequestConsumed は親の安定した消去処理として扱う（seq照合あり）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingGuideRequest]);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
 
