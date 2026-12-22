@@ -168,6 +168,34 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
+  it('ガイド注釈: 狭い右端の対象でもラベルは縦帯にならず、未対応の依頼で前回注釈が消える', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(
+      <>
+        <button type="button" data-testid="history-drawer-toggle">履歴</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    const target = screen.getByTestId('history-drawer-toggle');
+    target.getBoundingClientRect = () => ({
+      x: 980, y: 10, top: 10, left: 980, right: 1010, bottom: 40,
+      width: 30, height: 30, toJSON: () => ({}),
+    }) as DOMRect;
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    const label = screen.getByTestId('origin-jarvis-guide-annotation-label');
+    // 対象幅30pxに引きずられず読みやすい固定幅。右端では左へ寄せて画面内に収める
+    expect(label.style.width).toBe('280px');
+    expect(label.style.left).toBe('-240px');
+    // 未対応の依頼では前回の注釈を残さない
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定はどこ？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('まだ案内できません');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+  });
+
   it('ガイド配線: 対象が画面に無ければ成功と言わない', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(<OriginJarvisPreviewPanel />);

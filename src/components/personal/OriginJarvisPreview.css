@@ -113,4 +113,5 @@
 .origin-jarvis__guide-input::placeholder{color:#9db8d2}
 .origin-jarvis__guide-input:focus-visible{outline:3px solid #7db3e8;outline-offset:2px}
 .origin-jarvis__annotation{position:fixed;z-index:90;pointer-events:none;border:3px solid #2dd4bf;border-radius:12px;box-shadow:0 0 0 4px rgb(45 212 191/.25)}
-.origin-jarvis__annotation-label{position:absolute;left:-3px;top:calc(100% + 6px);max-width:80vw;padding:6px 10px;border-radius:8px;background:#0f2a3d;color:#e6eef7;font-size:14px;font-weight:600;line-height:1.4;white-space:normal}
+.origin-jarvis__annotation-label{position:absolute;top:calc(100% + 6px);box-sizing:border-box;min-width:160px;max-width:calc(100vw - 16px);padding:6px 10px;border:1px solid #2dd4bf;border-radius:8px;background:#0f2a3d;color:#e6eef7;font-size:14px;font-weight:600;line-height:1.4;white-space:normal;overflow-wrap:anywhere;box-shadow:0 4px 16px rgb(0 0 0/.35)}
+.origin-jarvis__annotation-label--above{top:auto;bottom:calc(100% + 6px)}

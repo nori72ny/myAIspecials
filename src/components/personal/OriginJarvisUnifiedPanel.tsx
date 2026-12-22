@@ -32,8 +32,18 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const [recovery, setRecovery] = useState('');
   const [guideRequest, setGuideRequest] = useState('');
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
-  const [annotation, setAnnotation] = useState<{ label: string; top: number; left: number; width: number; height: number } | null>(null);
+  const [annotation, setAnnotation] = useState<{
+    label: string; top: number; left: number; width: number; height: number;
+    labelLeft: number; labelWidth: number; labelAbove: boolean;
+  } | null>(null);
   const annotationTimer = useRef<number | null>(null);
+  // 注釈は「今の案内」だけを示す。新しい依頼・未対応・停止では
+  // 前回の注釈を残さない（残ると別の場所を指しているように見える）。
+  const clearAnnotation = () => {
+    if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
+    annotationTimer.current = null;
+    setAnnotation(null);
+  };
   const commandSeq = useRef(0);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
@@ -141,6 +151,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
   // 成功と言わず、その旨を表示する。
   const onGuidePlan = () => {
+    clearAnnotation();
     const device = deviceResolution.device;
     if (!device) { setMessage('端末を判定できないため、ガイド計画を作りません。'); refresh(); return; }
     const planned = planJarvisGuide(guideRequest, device);
@@ -171,6 +182,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
 
   const applyGuideEffect = (step: JarvisGuideStep) => {
     if (step.op === 'scroll') {
+      clearAnnotation();
       const deltaY = Number(step.params.deltaY ?? 0);
       if (typeof window.scrollBy === 'function') window.scrollBy({ top: deltaY, behavior: 'smooth' });
       setMessage(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
@@ -178,15 +190,30 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     }
     const el = document.querySelector<HTMLElement>(`[data-testid="${step.targetId}"]`);
     if (!el) {
+      clearAnnotation();
       setMessage(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。`);
       return;
     }
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     const rect = el.getBoundingClientRect();
+    // ラベル幅は対象要素の幅に引きずらせない（狭い対象で縦帯になる）。
+    // 固定の読みやすい幅にし、画面の左右端へはみ出さないよう寄せる。
+    // 下に置くと画面下へ出る対象では上側へ出す。
+    const viewportWidth = window.innerWidth || 360;
+    const viewportHeight = window.innerHeight || 640;
+    const labelWidth = Math.max(160, Math.min(280, viewportWidth - 16));
+    const boxLeft = Math.max(0, rect.left - 4);
+    const labelViewportLeft = Math.min(
+      Math.max(8, rect.left),
+      Math.max(8, viewportWidth - labelWidth - 8),
+    );
     setAnnotation({
       label: step.label,
-      top: Math.max(0, rect.top - 4), left: Math.max(0, rect.left - 4),
+      top: Math.max(0, rect.top - 4), left: boxLeft,
       width: Math.max(24, rect.width + 8), height: Math.max(24, rect.height + 8),
+      labelLeft: labelViewportLeft - boxLeft,
+      labelWidth,
+      labelAbove: rect.bottom + 72 > viewportHeight && rect.top > 72,
     });
     if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
     annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
@@ -199,7 +226,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     onEmergencyStop();
     setCard(null);
     setGuideStep(null);
-    setAnnotation(null);
+    clearAnnotation();
     setMessage('緊急停止を要求しました。搬送・ジェスチャーの確認が揃うまで停止完了とは表示しません。');
     refresh();
   };
@@ -283,7 +310,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           role="status"
           style={{ top: annotation.top, left: annotation.left, width: annotation.width, height: annotation.height }}
         >
-          <span className="origin-jarvis__annotation-label">{annotation.label}</span>
+          <span
+            data-testid="origin-jarvis-guide-annotation-label"
+            className={annotation.labelAbove
+              ? 'origin-jarvis__annotation-label origin-jarvis__annotation-label--above'
+              : 'origin-jarvis__annotation-label'}
+            style={{ left: annotation.labelLeft, width: annotation.labelWidth }}
+          >{annotation.label}</span>
         </div>
       )}
       <div className="origin-jarvis__actions">
