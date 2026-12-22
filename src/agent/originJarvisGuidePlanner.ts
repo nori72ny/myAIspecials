@@ -67,10 +67,19 @@ export function planJarvisGuide(rawRequest: unknown, device: JarvisGuideDevice):
   // 場所案内なので許可リスト側で受ける（押す依頼は下で断る）。
   const asksWhere = /どこ|場所|教えて|示して/.test(request);
   if (IRREVERSIBLE.some((w) => request.includes(w)) && !asksWhere) {
+    // 拒否は理由と次の手を必ずセットで返す（無言失敗・理由なし拒否の禁止）。
+    // 対象が分かれば「◯◯はどこ？」への言い換えを具体的に示す。
+    const target = TARGETS.find((t) => t.keywords.some((k) => request.includes(k)));
     return {
       ok: false, kind: 'refused',
-      message: '送信・削除・購入・押す操作は、まだJARVISでは実行しません。場所の案内だけできます。'
-        + EXAMPLES,
+      message: target
+        ? `「${target.name}」は押せません。JARVISは読み取り専用のガイドのみで、`
+          + '送信・削除・購入・押す操作は実行しません。'
+          + `次の手：「${target.name}はどこ？」と聞けば場所を示します。`
+          + '示されたボタンをご自身で押してください。'
+        : 'その操作は実行しません。JARVISは読み取り専用のガイドのみで、'
+          + '送信・削除・購入・押す操作はできません。'
+          + '次の手：場所を聞いてください。' + EXAMPLES,
     };
   }
   const scrollDown = /下.*スクロール|スクロール.*下|下へ|下に進/.test(request);

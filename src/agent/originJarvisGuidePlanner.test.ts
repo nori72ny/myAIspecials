@@ -51,6 +51,23 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
     },
   );
 
+  it('「設定を押して」は理由と次の手（言い換え案内）を必ず返す', () => {
+    const plan = planJarvisGuide('設定を押して', 'pc');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) {
+      expect(plan.kind).toBe('refused');
+      expect(plan.message).toContain('「設定」は押せません');
+      expect(plan.message).toContain('読み取り専用');
+      expect(plan.message).toContain('次の手：「設定はどこ？」');
+      expect(plan.message).toContain('ご自身で押してください');
+    }
+    const generic = planJarvisGuide('メールを送信して', 'pc');
+    if (generic.ok === false) {
+      expect(generic.message).toContain('実行しません');
+      expect(generic.message).toContain('次の手');
+    }
+  });
+
   it('知らない対象は捏造せず例を添えて断る', () => {
     const plan = planJarvisGuide('天気予報のボタンはどこ？', 'pc');
     expect(plan.ok).toBe(false);

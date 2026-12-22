@@ -117,3 +117,8 @@
 /* パネルボタン重なり修正: 長い文言ボタンは折り返し、均等幅で潰れて
    文字が隣へはみ出さないよう最小幅を持たせて行を分ける。 */
 .origin-jarvis__actions .origin-jarvis__btn,.origin-jarvis__row .origin-jarvis__btn{flex:1 1 200px;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4;text-align:center}
+/* ガイド結果の常時フィードバック: 入力欄直下に理由と次の手を出す。
+   同じ依頼の繰り返しでも key 変更で再アニメーションし、無反応に見せない。 */
+.origin-jarvis__guide-feedback{margin:10px 0 0;padding:10px 12px;border:1px solid #7db3e8;border-left:4px solid #2dd4bf;border-radius:10px;background:rgb(45 212 191/.12);color:#e6eef7;font-size:15px;line-height:1.6;animation:origin-jarvis-feedback-in .25s ease-out}
+@keyframes origin-jarvis-feedback-in{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.origin-jarvis__guide-feedback{animation:none}}

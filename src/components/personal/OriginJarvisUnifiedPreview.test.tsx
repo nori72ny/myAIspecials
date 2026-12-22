@@ -168,6 +168,30 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
+  it('ガイド拒否: 「設定を押して」は入力欄直下に理由と次の手を常時表示し、押さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    let clicks = 0;
+    render(
+      <>
+        <button type="button" data-testid="sidebar-settings" onClick={() => { clicks += 1; }}>設定</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定を押して' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+    expect(feedback.getAttribute('role')).toBe('status');
+    expect(feedback.textContent).toContain('「設定」は押せません');
+    expect(feedback.textContent).toContain('次の手：「設定はどこ？」');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+    expect(clicks).toBe(0);
+    // 同じ依頼を繰り返してもフィードバックは消えず再表示される（無言無反応にしない）
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('押せません');
+    expect(clicks).toBe(0);
+  });
+
   it('ガイド注釈: 狭い右端の対象でもラベルは縦帯にならず、未対応の依頼で前回注釈が消える', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(
