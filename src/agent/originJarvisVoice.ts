@@ -7,13 +7,14 @@
 // - progress / result are spoken as short summaries
 // No audio is retained, nothing is sent externally here, cost $0.
 
+import { isEmergencyStopUtterance } from './originJarvisEmergencyStop';
+
 export type JarvisVoiceIntent =
   | 'wake' | 'sleep' | 'emergency_stop' | 'approve_attempt'
   | 'cancel' | 'request' | 'unknown';
 
 const WAKE = ['ハイ、オリン', 'はい、オリン', 'ハイ オリン', 'はい オリン', 'ジャービス', 'jarvis'];
 const SLEEP = ['バイバイ、オリン', 'ばいばい、オリン', 'バイバイ オリン'];
-const STOP = ['緊急停止', '止めて', 'とめて', 'ストップ', 'やめて', '中止して', 'キャンセルして止めて'];
 const APPROVE = ['はい', 'うん', '承認', '進めて', 'お願いします進めて', 'オッケー', 'ok', '了解'];
 const CANCEL = ['やめる', '今回はやめる', 'キャンセル'];
 
@@ -25,7 +26,7 @@ export function classifyJarvisVoice(raw: string): JarvisVoiceIntent {
   const s = norm(raw);
   if (!s) return 'unknown';
   // Stop wins over everything: fail-safe direction.
-  if (s.includes('緊急停止') || STOP.some((p) => s === norm(p) || s.endsWith(`、${norm(p)}`) || s.endsWith(` ${norm(p)}`))) return 'emergency_stop';
+  if (isEmergencyStopUtterance(raw)) return 'emergency_stop';
   if (SLEEP.some((p) => s.includes(norm(p)))) return 'sleep';
   if (WAKE.some((p) => s === norm(p))) return 'wake';
   if (CANCEL.some((p) => s === norm(p))) return 'cancel';
