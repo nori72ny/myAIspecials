@@ -114,6 +114,17 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // dependency-only lockfile blob after review of the
     // two-entry lockfile delta.
     'd97159ea93c327aaf39fc4cbf1ba24da90b0dd8c',
+    // 2026-12-23 es-toolkit 1.48.1 -> 1.53.1 (production transitive
+    // via recharts) for GHSA-mc5p-3gj7-h877 / CVE-2026-144776
+    // (High, CVSS 8.1; vulnerable >=1.26.0 <1.53.1) and hono
+    // 4.13.18 -> 4.13.26 (production transitive via
+    // @modelcontextprotocol/sdk) for GHSA-fchq-xxfc-3c5m /
+    // CVE-2026-154431 (Low, CVSS 3.7; vulnerable <4.13.26), both
+    // advisories published 2026-12-23 and confirmed as the CI
+    // production dependency audit failures on PR #1862. Exact
+    // dependency-only lockfile blob after review of the
+    // two-entry lockfile delta.
+    '38ce7c9eec7f89c5fab5ea322edf2a32bf15237d',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
