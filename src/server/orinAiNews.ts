@@ -115,10 +115,10 @@ import {
 } from "../search/originSearchProviders.js";
 
 /** 固定クエリ（利用者の情報は一切含まない。従来のエンドポイントから移設）。 */
-export const ORIN_AI_NEWS_QUERY = "人工知能 OR 生成AI OR 大規模言語モデル OR \"artificial intelligence\" OR \"large language model\"";
+export const ORIN_AI_NEWS_QUERY = "(Gemini OR ChatGPT OR Claude OR Llama OR OpenAI OR Anthropic OR \"Meta AI\") (\"new model\" OR \"new version\" OR \"new feature\" OR release OR launch OR introduces)";
 /** 主系ソース（公開 RSS、鍵不要・固定クエリのみ）。 */
 export const ORIN_AI_NEWS_RSS_URL = "https://news.google.com/rss/search"
-  + `?q=${encodeURIComponent("人工知能 OR 生成AI OR 大規模言語モデル")}&hl=ja&gl=JP&ceid=JP:ja`;
+  + `?q=${encodeURIComponent("(Gemini OR ChatGPT OR Claude OR Llama OR OpenAI OR Anthropic OR Meta AI) (新バージョン OR 新モデル OR 新機能 OR 発表 OR 公開 OR リリース OR アップデート)")}&hl=ja&gl=JP&ceid=JP:ja`;
 export const ORIN_AI_NEWS_RSS_TIMEOUT_MS = 10_000;
 /** 表示する見出し数。 */
 export const ORIN_AI_NEWS_DISPLAY_COUNT = 7;
@@ -158,7 +158,14 @@ export type OrinAiNewsDateReason =
   | "no-metadata"
   | "no-url";
 
+/** 選定区分（2026-12-23方針：新バージョン・新機能をメイン表示）。 */
+export type OrinAiNewsCategory = "new-version" | "new-feature" | "spec-change" | "other";
+
 export interface OrinAiNewsHeadlineItem {
+  /** 選定区分。画面は新バージョン／新機能の別を表示する。 */
+  category: OrinAiNewsCategory;
+  /** 対象企業・モデル系統（見出しから判定できた場合のみ）。 */
+  vendor?: string;
   title: string;
   /** 記事そのものの URL。解決できなかった中継 URL の見出しは null（画面はリンクにしない）。 */
   url: string | null;
@@ -585,6 +592,62 @@ async function verifyArticleUrl(
   }
 }
 
+
+/**
+ * 見出しの選定区分と対象系統（2026-12-23、ノリさん方針）。
+ * ベンチマーク対象（Google/Gemini、OpenAI/ChatGPT、
+ * Anthropic/Claude、Meta/Llama）の新バージョン・新モデル・
+ * 新機能をメインにし、提携・導入事例・市況・解説は後順位に
+ * する。判定は見出しと出典名の文字列だけによる決定的な
+ * 分類で、本文を読んでいない以上、区分は「見出し上の別」
+ * として表示する（捏造しない）。
+ */
+const ORIN_AI_NEWS_VENDORS: readonly { vendor: string; pattern: RegExp; benchmark: boolean }[] = [
+  { vendor: "Google / Gemini", pattern: /gemini|google|グーグル/i, benchmark: true },
+  { vendor: "OpenAI / ChatGPT", pattern: /chatgpt|openai|gpt[- ]?\d/i, benchmark: true },
+  { vendor: "Anthropic / Claude", pattern: /claude|anthropic|アンソロピック/i, benchmark: true },
+  { vendor: "Meta / Llama", pattern: /llama|meta ai|\bmeta\b|メタ/i, benchmark: true },
+  { vendor: "Microsoft / Copilot", pattern: /copilot|microsoft|マイクロソフト/i, benchmark: false },
+  { vendor: "xAI / Grok", pattern: /grok|xai/i, benchmark: false },
+  { vendor: "Apple", pattern: /apple intelligence|アップル/i, benchmark: false },
+];
+
+const NEW_VERSION_PATTERN =
+  /新バージョン|新モデル|未公開モデル|次世代|最新モデル|正式版|メジャーアップデート|前世代の(?:\d+倍|倍)|性能が(?:\d+倍|倍)|new (?:model|version)|next[- ]generation|(?:gpt|gemini|claude|llama)[- ]?\d+(?:\.\d+)?/i;
+const RELEASE_PATTERN =
+  /発表|公開|リリース|登場|ローンチ|提供開始|配信開始|一部(?:企業|ユーザー|顧客)に提供|提供を(?:開始|拡大)|launch(?:es|ed)?|releas(?:e|es|ed)|introduc(?:e|es|ed)|unveil(?:s|ed)?|announc(?:e|es|ed)/i;
+const NEW_FEATURE_PATTERN =
+  /新機能|新プログラム|新サービス|機能追加|機能を(?:追加|搭載)|対応開始|利用可能に|使えるように|アップデート|new feature|adds? (?:a |the )?(?:new )?feature|now available|rolling out/i;
+const SPEC_CHANGE_PATTERN =
+  /憲法を?改訂|憲法改訂|協働ルール|基盤ルール|行動原則|安全基準を?改訂|利用規約を?改訂|ポリシー(?:を)?(?:改訂|変更|新設)|ルールを新設|constitution|collaboration rules/i;
+const DEMOTE_PATTERN =
+  /提携|導入事例|導入を決定|株価|決算|投資|買収|資金調達|解説|とは[？?]|使い方|比較|ランキング|調査|アンケート|セミナー|株価|時価総額|訴訟|規制|ガイドライン/i;
+
+export interface OrinAiNewsClassification {
+  category: OrinAiNewsCategory;
+  vendor?: string;
+  /** 選定順位の基礎点（区分×ベンチマーク対象）。 */
+  priority: number;
+}
+
+export function classifyOrinAiNewsHeadline(title: string, source: string): OrinAiNewsClassification {
+  const text = `${title} ${source}`;
+  const found = ORIN_AI_NEWS_VENDORS.find((entry) => entry.pattern.test(text));
+  const demoted = DEMOTE_PATTERN.test(title);
+  let category: OrinAiNewsCategory = "other";
+  if (!demoted && (NEW_VERSION_PATTERN.test(title) || (RELEASE_PATTERN.test(title) && found))) {
+    category = "new-version";
+  } else if (!demoted && SPEC_CHANGE_PATTERN.test(title) && found?.benchmark) {
+    // ベンチマーク先の憲法・協働ルール等の基盤仕様変更もメイン対象。
+    category = "spec-change";
+  } else if (!demoted && NEW_FEATURE_PATTERN.test(title)) {
+    category = "new-feature";
+  }
+  const base = category === "new-version" ? 200 : category === "new-feature" || category === "spec-change" ? 100 : 0;
+  const priority = base + (found?.benchmark ? 20 : found ? 5 : 0) - (demoted ? 50 : 0);
+  return { category, ...(found ? { vendor: found.vendor } : {}), priority };
+}
+
 /**
  * 見出し1件の解決＋到達確認＋日時取得。解決（中継ページ・
  * 復号）と到達確認（記事ページ）はそれぞれ独立した期限を
@@ -622,7 +685,8 @@ async function enrichHeadlineItem(
       }
     }
     if (!url) {
-      return { title: item.title, url: null, source: item.source, urlReason: "unresolved", dateReason: "no-url" };
+      const cls = classifyOrinAiNewsHeadline(item.title, item.source);
+      return { title: item.title, url: null, source: item.source, category: cls.category, ...(cls.vendor ? { vendor: cls.vendor } : {}), urlReason: "unresolved", dateReason: "no-url" };
     }
     const verifyController = new AbortController();
     const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
@@ -632,20 +696,26 @@ async function enrichHeadlineItem(
     } finally {
       clearTimeout(verifyTimer);
     }
+    const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
       url: verified.url,
       source: item.source,
+      category: cls.category,
+      ...(cls.vendor ? { vendor: cls.vendor } : {}),
       ...(verified.publishedAt ? { publishedAt: verified.publishedAt } : {}),
       urlReason: verified.urlReason,
       dateReason: verified.dateReason,
     };
   } catch {
     const fallbackUrl = item.url && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
+    const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
       url: fallbackUrl,
       source: item.source,
+      category: cls.category,
+      ...(cls.vendor ? { vendor: cls.vendor } : {}),
       urlReason: fallbackUrl ? "resolved" : "unresolved",
       dateReason: fallbackUrl ? "unreachable" : "no-url",
     };
@@ -698,7 +768,12 @@ export function selectOrinAiNewsHeadlines(
     }
   });
   return kept
-    .sort((a, b) => completenessScore(b.item) - completenessScore(a.item) || a.index - b.index)
+    .sort((a, b) =>
+      classifyOrinAiNewsHeadline(b.item.title, b.item.source).priority
+        - classifyOrinAiNewsHeadline(a.item.title, a.item.source).priority
+      || completenessScore(b.item) - completenessScore(a.item)
+      || (Date.parse(b.item.publishedAt ?? "") || 0) - (Date.parse(a.item.publishedAt ?? "") || 0)
+      || a.index - b.index)
     .slice(0, displayCount)
     .map((entry) => entry.item);
 }

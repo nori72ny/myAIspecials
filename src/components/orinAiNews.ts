@@ -26,6 +26,10 @@ export interface OrinAiNewsHeadline {
   urlReason?: string;
   /** 日時が付いた／付かなかった理由（サーバーの理由コード）。 */
   dateReason?: string;
+  /** 選定区分（2026-12-23方針）。古い応答では undefined。 */
+  category?: 'new-version' | 'new-feature' | 'spec-change' | 'other';
+  /** 対象企業・モデル系統（判定できた場合のみ）。 */
+  vendor?: string;
 }
 
 const URL_REASONS = new Set(['resolved', 'unresolved', 'gone']);
@@ -78,7 +82,11 @@ export function parseOrinAiNewsPayload(raw: unknown): OrinAiNewsPayload | null {
     const dateReason = typeof entry.dateReason === 'string' && DATE_REASONS.has(entry.dateReason)
       ? entry.dateReason
       : undefined;
-    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason });
+    const category = entry.category === 'new-version' || entry.category === 'new-feature' || entry.category === 'spec-change' || entry.category === 'other'
+      ? entry.category
+      : undefined;
+    const vendor = typeof entry.vendor === 'string' && entry.vendor.trim() ? entry.vendor.trim() : undefined;
+    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason, category, vendor });
     if (items.length >= 7) break;
   }
   return { fetchedAt: raw.fetchedAt, items };

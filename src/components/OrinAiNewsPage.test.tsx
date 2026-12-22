@@ -106,9 +106,9 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     expect(page.textContent).not.toContain('主要トピックのまとめ');
     // 更新停止の注意は古い項目を読む前に目に入る位置（見出し直下）。
     const staleNote = screen.getByTestId('origin-ai-news-digest-stale');
-    const firstDigestTitle = page.querySelector('.origin-orin-panel__news-title');
-    expect(firstDigestTitle).toBeTruthy();
-    expect(staleNote.compareDocumentPosition(firstDigestTitle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 2026-12-23方針：最新の見出しが前回のまとめより前に出る。
+    const latestHeading = within(page).getByText('最新の見出し');
+    expect(latestHeading.compareDocumentPosition(staleNote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(page.textContent).not.toContain('今週のまとめ');
     expect(page.textContent).not.toContain('週に一度のまとめ');
     expect(page.textContent).toContain('11月25日更新');
@@ -182,5 +182,19 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('OrinAiNewsPage category badge (2026-12-23)', () => {
+  it('shows new-version badge with vendor', async () => {
+    stubFetch(() => new Response(JSON.stringify({
+      ok: true,
+      fetchedAt: new Date().toISOString(),
+      items: [{ title: 'Gemini 5を発表', url: 'https://example.com/n', source: 'ITmedia', category: 'new-version', vendor: 'Google / Gemini', publishedAt: new Date().toISOString() }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    render(<OrinAiNewsPage language="ja" />);
+    expect(await screen.findByTestId('origin-ai-news-category')).toBeTruthy();
+    expect(screen.getByTestId('origin-ai-news-category').textContent).toContain('新バージョン');
+    expect(screen.getByTestId('origin-ai-news-category').textContent).toContain('Google / Gemini');
   });
 });
