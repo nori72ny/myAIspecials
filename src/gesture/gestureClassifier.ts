@@ -68,11 +68,16 @@ export const PINCH_HOLD_MS = 100;
 export const HAND_LOST_GRACE_MS = 150;
 export const HAND_CONFIDENCE_MIN = 0.7;
 
+export function landmarksFinite(landmarks: readonly HandLandmark[]): boolean {
+  return landmarks.length >= 21
+    && landmarks.every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+}
+
 export function normalizedPinchRatio(
   landmarks: readonly HandLandmark[],
   fingertip: number,
 ): number {
-  if (landmarks.length < 21) return Number.POSITIVE_INFINITY;
+  if (!landmarksFinite(landmarks)) return Number.POSITIVE_INFINITY;
   const handSize = distance(landmarks[WRIST] as HandLandmark, landmarks[9] as HandLandmark);
   if (handSize <= 0) return Number.POSITIVE_INFINITY;
   return distance(landmarks[THUMB_TIP] as HandLandmark, landmarks[fingertip] as HandLandmark) / handSize;
@@ -93,7 +98,7 @@ function fingerExtended(landmarks: readonly HandLandmark[], tip: number, pip: nu
 /** Flexed (not extended) flags for index/middle/ring/pinky.
  * The state machine uses all-flexed for fist-pause detection. */
 export function flexedFingers(landmarks: readonly HandLandmark[]): boolean[] {
-  if (landmarks.length < 21) return [false, false, false, false];
+  if (!landmarksFinite(landmarks)) return [false, false, false, false];
   return FINGERS.map((finger) => !fingerExtended(landmarks, finger.tip, finger.pip));
 }
 
@@ -107,7 +112,9 @@ export function flexedFingers(landmarks: readonly HandLandmark[]): boolean[] {
  * two fingers up = scroll, fist = pause/resume tracking.
  */
 export function classifyGesturePose(landmarks: readonly HandLandmark[]): GesturePose {
-  if (landmarks.length < 21) return 'other';
+  // NaN comparisons are all false, which used to read as
+  // all-flexed = closed-fist (pause). Malformed = 'other'.
+  if (!landmarksFinite(landmarks)) return 'other';
   const extended = FINGERS.map((finger) => fingerExtended(landmarks, finger.tip, finger.pip));
   const thumb = landmarks[THUMB_TIP] as HandLandmark;
   const indexPinch = normalizedPinchRatio(landmarks, 8) < PINCH_ENTER_RATIO;
@@ -156,7 +163,8 @@ export class GesturePointerMapper {
 
   /** Center-region mapped screen px, unfiltered. */
   pushRaw(landmarks: readonly HandLandmark[], viewport: GestureViewport): { x: number; y: number } | undefined {
-    if (landmarks.length < 21) return undefined;
+    if (!landmarksFinite(landmarks)) return undefined;
+    if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return undefined;
     const tip = landmarks[8] as HandLandmark;
     const span = this.regionMax - this.regionMin;
     const mapAxis = (value: number): number =>
@@ -232,6 +240,10 @@ export class GestureDebouncer {
 
   push(landmarks: readonly HandLandmark[], nowMs: number): GestureAction | undefined {
     if (this.suppressed) return undefined;
+    if (!Number.isFinite(nowMs) || !landmarksFinite(landmarks)) {
+      this.current = undefined; this.wristTrail = []; this.scrollAnchorY = undefined;
+      return undefined;
+    }
     const pose = landmarks.length >= 21 ? classifyGesturePose(landmarks) : 'other';
     const inCooldown = nowMs - this.lastFiredAtMs < this.cooldownMs;
 

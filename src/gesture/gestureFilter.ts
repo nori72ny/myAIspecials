@@ -28,11 +28,18 @@ export class OneEuroFilter2D {
 
   step(sample: { t: number; x: number; y: number }): GesturePoint {
     const { t, x, y } = sample;
+    // Non-finite samples never enter state (2026-12-22 fix: one
+    // NaN landmark used to poison prev forever). Hold last good
+    // point; before any good sample, report origin without
+    // seeding state so the next finite sample starts clean.
+    if (!Number.isFinite(t) || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return this.prev ? { x: this.prev.x, y: this.prev.y } : { x: 0, y: 0 };
+    }
     if (!this.prev) {
       this.prev = { t, x, y, dx: 0, dy: 0 };
       return { x, y };
     }
-    const dt = Math.max(1, t - this.prev.t) / 1000;
+    const dt = Math.max(1, Math.abs(t - this.prev.t)) / 1000;
     const aD = alphaFor(this.dcutoff, dt);
     const dx = aD * ((x - this.prev.x) / dt) + (1 - aD) * this.prev.dx;
     const dy = aD * ((y - this.prev.y) / dt) + (1 - aD) * this.prev.dy;
