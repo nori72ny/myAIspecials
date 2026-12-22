@@ -49,6 +49,8 @@ import { appendVoiceTranscript, formatVoiceElapsed } from './voice/voiceTranscri
 import { voiceSpeech } from './voice/voiceSpeech';
 import VoiceConversationBar, { VoiceConversationEntry } from './components/VoiceConversationBar';
 import GestureControl from './components/GestureControl';
+import { jarvisUnifiedEnabled } from './agent/originJarvisUnifiedCore';
+import { dispatchJarvisGuideRequest, dispatchJarvisMinimize, isJarvisGuideRequest } from './agent/originJarvisGuideBridge';
 import { useGestureListOrder } from './gesture/useGestureListOrder';
 import ImageLightbox from './components/ImageLightbox';
 import { setVoiceConversationUtteranceHandler, voiceConversation } from './voice/voiceConversation';
@@ -2508,6 +2510,16 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     const sendAttachments = attachmentSnapshot ?? attachments;
     const preservesComposer = attachmentSnapshot !== undefined;
     if (!text.trim() && !sendAttachments.length) return;
+    // JARVISガイド接続（限定フラグ内のみ）: 場所案内等はサーバーへ送らず
+    // 同一画面のガイドへ渡す。従来はメイン入力からつながらず汎用エラーだった。
+    if (jarvisUnifiedEnabled() && sendAttachments.length === 0 && !refinementOfPreviousAnswer && isJarvisGuideRequest(text)) {
+      if (textToSend === undefined && attachmentSnapshot === undefined) { setInputText(''); setAttachments([]); }
+      dispatchJarvisGuideRequest(text.trim());
+      return;
+    }
+    // 通常質問では、開いたままのJARVISシートが回答を覆わないよう小さくする
+    // （2026-12-23本番実測: 回答は出ていたがパネルの下で見えなかった）。
+    if (jarvisUnifiedEnabled()) dispatchJarvisMinimize();
     // 資料テンプレートの空欄送信ガード（プレビュー残課題
     // 2026-12-16）：テーマが空のまま送ると、作る内容が無い依頼が
     // 生成経路へ入り、汎用エラーと再試行の繰り返しになっていた。
