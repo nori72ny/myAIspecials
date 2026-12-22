@@ -351,6 +351,9 @@ test('計画検証: 注釈不一致・スコープ外・本文密輸・過大計
   assert.match(s.send('plan', { steps: badAnnotation }).reason, /annotation_target_mismatch/);
   assert.match(s.send('plan', { steps: [step('run_code', 'x', '実行', {}, 'jarvis')] }).reason, /out_of_scope/);
   assert.match(s.send('plan', { steps: [step('type_text', 'x', '入力', { text: '秘密の本文' })] }).reason, /unexpected_params/);
+  // annotate の代替 testid は安全なID形式だけ許可し、本文密輸は拒否する
+  assert.match(s.send('plan', { steps: [step('annotate', 'a', '注釈', { fallbackTargetIds: ['秘密の本文'] })] }).reason, /invalid_annotate_params/);
+  assert.match(s.send('plan', { steps: [step('annotate', 'a', '注釈', { text: '秘密の本文' })] }).reason, /invalid_annotate_params/);
   assert.equal(s.send('plan', { steps: [] }).reason, 'empty_plan');
   const many = Array.from({ length: UNIFIED_POLICY.maxPlanSteps + 1 }, () => step('annotate', 'a', '注釈'));
   assert.equal(s.send('plan', { steps: many }).reason, 'plan_too_many_steps');
@@ -358,6 +361,7 @@ test('計画検証: 注釈不一致・スコープ外・本文密輸・過大計
   assert.match(s.send('plan', { steps: smuggled }).reason, /step_unexpected_field/);
   assert.equal(s.ep.state().planVersion, 0);
   assert.equal(s.ep.state().effectCount, 0);
+  assert.equal(s.send('plan', { steps: [step('annotate', 'sidebar-settings', '設定の場所を示す（押しません）', { fallbackTargetIds: ['origin-shell-v66-settings'] })] }).ok, true);
 });
 
 test('ガイド系は承認不要だが計画窓が閉じたら実行しない。不可逆はカウントダウン必須', () => {

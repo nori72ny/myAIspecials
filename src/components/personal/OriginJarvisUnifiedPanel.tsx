@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BrainClient, UnifiedJarvisEndpoint, derivePairing, parsePairingPayload,
 } from '../../agent/originJarvisUnifiedCore';
@@ -6,10 +7,17 @@ import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
 import type { JarvisDeviceResolution } from '../../agent/originJarvisDevice';
 import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
 import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisGuidePlanner';
+import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPlacement';
+import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
+import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
+import { JARVIS_OPEN_SIDEBAR_EVENT, dispatchJarvisCloseSidebar } from '../../agent/originJarvisGuideBridge';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
- * 実注入・実通信・実音声は行わない。頭脳側は同一画面内の模擬クライアントで、
+ * 実注入・実通信は行わない。音声は最小配線のみ: 画面ボタンでブラウザ音声認識を
+ * 開始し、緊急停止だけ誰の声でも統一コアへ渡す。通常指示は本人声照合モデル
+ * 未接続のため声ゲートで拒否される（本人確認できたふりはしない）。
+ * 頭脳側は同一画面内の模擬クライアントで、
  * 署名付き搬送フレームを統一コアへ渡すだけ（dry-run記録のみ）。
  * 承認は画面ボタン＋表示文一致のみ（声承認は本人でも不可）。
  * 緊急停止は要求した瞬間に遮断し、搬送・ジェスチャーのackが揃うまで
@@ -19,22 +27,43 @@ import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisG
 const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（dry-run・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
   persistStop: () => void;
   onEmergencyStop: () => void;
+  /** テスト用の差し替え口。本番はブラウザ標準の音声認識を使う。 */
+  createVoiceRecognition?: SpeechRecognitionFactory;
+  /**
+   * メイン入力からのガイド依頼（親が保持）。このパネルはシート表示中だけ
+   * マウントされるため、イベント直接受信だと閉状態の初回依頼が消える。
+   * 表示後に seq ごとに1回だけ消費する。
+   */
+  pendingGuideRequest?: { seq: number; request: string } | null;
+  onGuideRequestConsumed?: (seq: number) => void;
 }) {
   const [, setTick] = useState(0);
   const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
   const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
   const [recovery, setRecovery] = useState('');
   const [guideRequest, setGuideRequest] = useState('');
+  // ガイド依頼の結果は入力欄の直下にも常時出す。パネル上部の message だけだと
+  // 入力位置から遠く、拒否が無言の無反応に見える（2026-12-22 Preview実測）。
+  // seq を key にして同じ依頼の繰り返しでも再表示（アニメーション）される。
+  const [guideFeedback, setGuideFeedback] = useState<{ seq: number; text: string } | null>(null);
+  const guideFeedbackSeq = useRef(0);
+  const showGuideFeedback = (text: string) => {
+    guideFeedbackSeq.current += 1;
+    setGuideFeedback({ seq: guideFeedbackSeq.current, text });
+    // 同じ文をパネル上部にも出すと重複表示になる（2026-12-23本番実測）。
+    // 理由と次の手は入力欄直下の1か所だけにし、上部は短い状態文にする。
+    setMessage('ガイドの結果を画面上部のカードに表示しています。');
+  };
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
   const [annotation, setAnnotation] = useState<{
     label: string; top: number; left: number; width: number; height: number;
-    labelLeft: number; labelWidth: number; labelAbove: boolean;
+    labelLeft: number; labelTop: number; labelWidth: number;
   } | null>(null);
   const annotationTimer = useRef<number | null>(null);
   // 注釈は「今の案内」だけを示す。新しい依頼・未対応・停止では
@@ -45,6 +74,30 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     setAnnotation(null);
   };
   const commandSeq = useRef(0);
+  const [voiceState, setVoiceState] = useState<JarvisVoiceWiringState>('idle');
+  const [voiceMessage, setVoiceMessage] = useState('声の聞き取りは止まっています。');
+  const voiceRef = useRef<JarvisVoiceWiring | null>(null);
+  if (!voiceRef.current) {
+    voiceRef.current = new JarvisVoiceWiring({
+      endpoint,
+      ...(createVoiceRecognition ? { createRecognition: createVoiceRecognition } : {}),
+      persistStop,
+      onEmergencyStop: () => { setCard(null); onEmergencyStop(); },
+      onUpdate: (s, m) => { setVoiceState(s); setVoiceMessage(m); },
+    });
+  }
+  useEffect(() => () => voiceRef.current?.dispose(), []);
+  const guidePlanRef = useRef<((requestText: string, autoExecute: boolean) => void) | null>(null);
+  const handledGuideSeq = useRef(0);
+  useEffect(() => {
+    if (!pendingGuideRequest || handledGuideSeq.current === pendingGuideRequest.seq) return;
+    handledGuideSeq.current = pendingGuideRequest.seq;
+    setGuideRequest(pendingGuideRequest.request);
+    guidePlanRef.current?.(pendingGuideRequest.request, true);
+    onGuideRequestConsumed?.(pendingGuideRequest.seq);
+    // onGuideRequestConsumed は親の安定した消去処理として扱う（seq照合あり）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingGuideRequest]);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
 
@@ -150,74 +203,134 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   // ガイド配線（2026-12-22）: 依頼文→決定的計画→署名フレーム→実行で
   // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
   // 成功と言わず、その旨を表示する。
-  const onGuidePlan = () => {
+  const onGuidePlan = (requestText: string = guideRequest, autoExecute = false) => {
     clearAnnotation();
     const device = deviceResolution.device;
-    if (!device) { setMessage('端末を判定できないため、ガイド計画を作りません。'); refresh(); return; }
-    const planned = planJarvisGuide(guideRequest, device);
-    if (planned.ok === false) { setGuideStep(null); setMessage(planned.message); refresh(); return; }
+    if (!device) { showGuideFeedback('端末を判定できないため、ガイド計画を作りません。次の手：画面を再読み込みして、もう一度聞いてください。'); refresh(); return; }
+    const planned = planJarvisGuide(requestText, device);
+    if (planned.ok === false) {
+      // 拒否・未対応では自動開放したサイドバー／ぼかしを残さない。
+      dispatchJarvisCloseSidebar();
+      setGuideStep(null); showGuideFeedback(planned.message); refresh(); return;
+    }
+    // 設定案内中だけサイドバーを開いたままにする（閉じると対象が消える）。
+    // 履歴など外の対象では閉じて、対象とカードをぼかしの外で鮮明にする。
+    if (planned.step.targetId !== 'sidebar-settings') dispatchJarvisCloseSidebar();
     if (!endpoint.state().planWindowOpen) {
       const started = endpoint.screenStart();
-      if (!started.ok) { setMessage(`計画窓を開けませんでした（${started.reason}）。`); refresh(); return; }
+      if (!started.ok) { showGuideFeedback(`計画窓を開けませんでした（${started.reason}）。次の手：「画面から計画窓を開く」を押してから、もう一度聞いてください。`); refresh(); return; }
     }
     if (!ensurePaired()) { refresh(); return; }
     const plan = send('plan', { steps: [planned.step] });
     if (!plan.ok) {
       setGuideStep(null);
-      setMessage(`ガイド計画を受け付けませんでした（${plan.reason}）。`);
+      showGuideFeedback(`ガイド計画を受け付けませんでした（${plan.reason}）。次の手：緊急停止中でないか確認し、もう一度聞いてください。`);
       refresh();
       return;
     }
     const issued = send('request_approval');
     if (issued.ok && !issued.approvalRequired) {
       setCard(null);
-      setGuideStep(planned.step);
-      setMessage(`${planned.spoken}「実行を記録する」で画面に示します。`);
+      if (autoExecute) {
+        // メイン入力経由は追加ボタンなしで示す（dry-run記録＋注釈のみ）。
+        commandSeq.current += 1;
+        const r = send('command', { commandId: `ui-dry-run-${commandSeq.current}` });
+        if (r.ok) applyGuideEffect(planned.step);
+        else showGuideFeedback(`実行しませんでした（${r.reason}）。次の手：もう一度聞いてください。`);
+      } else {
+        setGuideStep(planned.step);
+        showGuideFeedback(`${planned.spoken}「実行を記録する」で画面に示します。`);
+      }
     } else {
       setGuideStep(null);
-      setMessage(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。`);
+      showGuideFeedback(`ガイド計画を進められませんでした（${issued.reason ?? '承認が必要な計画です'}）。次の手：場所の聞き方に変えて、もう一度聞いてください。例：「履歴はどこ？」`);
     }
     refresh();
   };
 
-  const applyGuideEffect = (step: JarvisGuideStep) => {
+  guidePlanRef.current = onGuidePlan;
+
+  const applyGuideEffect = (step: JarvisGuideStep, retried = false) => {
     if (step.op === 'scroll') {
       clearAnnotation();
       const deltaY = Number(step.params.deltaY ?? 0);
       if (typeof window.scrollBy === 'function') window.scrollBy({ top: deltaY, behavior: 'smooth' });
-      setMessage(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
+      showGuideFeedback(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
       return;
     }
-    const el = document.querySelector<HTMLElement>(`[data-testid="${step.targetId}"]`);
+    // 同じ行き先の代替 testid（例: 設定はサイドバー／新規画面の下部ナビ）も
+    // 候補にし、画面内に表示されている最初の要素を示す。サイドバーが閉じて
+    // 画面外へ退避している要素へ注釈を付けない。
+    const fallbackIds = Array.isArray(step.params.fallbackTargetIds)
+      ? step.params.fallbackTargetIds.filter((v): v is string => typeof v === 'string')
+      : [];
+    const isShown = (candidate: HTMLElement) => {
+      const style = window.getComputedStyle(candidate);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const r = candidate.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        if (r.right <= 0 || r.bottom <= 0) return false;
+        if (r.left >= (window.innerWidth || r.left + 1)) return false;
+        if (r.top >= (window.innerHeight || r.top + 1)) return false;
+      }
+      return true;
+    };
+    const el = [step.targetId, ...fallbackIds]
+      .map((id) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`))
+      .find((candidate): candidate is HTMLElement => candidate !== null && isShown(candidate));
     if (!el) {
+      // 設定等が閉じたサイドバー内にある場合は開いてから一度だけ示し直す。
+      // 注釈はbody直下ポータル(z-90)でサイドバー(z-60)より前面に出るため、
+      // 開いたサイドバー内の設定ボタン自体の強調も隠れない。対象は押さない。
+      if (!retried && (step.targetId === 'sidebar-settings')) {
+        window.dispatchEvent(new Event(JARVIS_OPEN_SIDEBAR_EVENT));
+        showGuideFeedback('設定はサイドバーの中にあります。サイドバーを開いて示します。');
+        window.setTimeout(() => applyGuideEffect(step, true), 400);
+        return;
+      }
       clearAnnotation();
-      setMessage(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。`);
+      showGuideFeedback(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。次の手：サイドバーを開くなど画面の状態を変えて、もう一度聞いてください。`);
       return;
     }
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    // 座標は配置が安定してから測る。smoothスクロール直後に測ると
+    // 移動中の矩形で注釈枠がずれるため、即時スクロールで確定させる。
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'auto' });
     const rect = el.getBoundingClientRect();
     // ラベル幅は対象要素の幅に引きずらせない（狭い対象で縦帯になる）。
-    // 固定の読みやすい幅にし、画面の左右端へはみ出さないよう寄せる。
-    // 下に置くと画面下へ出る対象では上側へ出す。
+    // 配置は純関数で決め、固定配置のジェスチャー要素へ重ならない候補を
+    // 選ぶ（履歴注釈がジェスチャーボタンへ少し重なる残欠陥の修正）。
     const viewportWidth = window.innerWidth || 360;
     const viewportHeight = window.innerHeight || 640;
-    const labelWidth = Math.max(160, Math.min(280, viewportWidth - 16));
+    const obstacles = Array.from(
+      document.querySelectorAll<HTMLElement>('.origin-gesture, .origin-gesture__button'),
+    )
+      .filter((o) => o !== el && !o.contains(el) && !el.contains(o))
+      .filter((o) => {
+        const style = window.getComputedStyle(o);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      })
+      .map((o) => o.getBoundingClientRect())
+      .filter((o) => o.width > 0 && o.height > 0);
+    const placement = placeJarvisAnnotationLabel({
+      target: rect,
+      viewportWidth,
+      viewportHeight,
+      labelText: step.label,
+      obstacles,
+    });
     const boxLeft = Math.max(0, rect.left - 4);
-    const labelViewportLeft = Math.min(
-      Math.max(8, rect.left),
-      Math.max(8, viewportWidth - labelWidth - 8),
-    );
+    const boxTop = Math.max(0, rect.top - 4);
     setAnnotation({
       label: step.label,
-      top: Math.max(0, rect.top - 4), left: boxLeft,
+      top: boxTop, left: boxLeft,
       width: Math.max(24, rect.width + 8), height: Math.max(24, rect.height + 8),
-      labelLeft: labelViewportLeft - boxLeft,
-      labelWidth,
-      labelAbove: rect.bottom + 72 > viewportHeight && rect.top > 72,
+      labelLeft: placement.left - boxLeft,
+      labelTop: placement.top - boxTop,
+      labelWidth: placement.width,
     });
     if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
     annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
-    setMessage(`${step.label}を画面に示しました。押していません。`);
+    showGuideFeedback(`${step.label}を画面に示しました。押していません。示されたボタンをご自身で押してください。`);
   };
 
   const onStop = () => {
@@ -279,8 +392,15 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           ・dry-run実行 {state.effectCount}件・費用$0.00（実通信・実注入なし）
         </dd>
         <dt>承認</dt>
-        <dd>画面ボタン＋表示文一致のみ。声承認は本人でも不可。緊急停止は誰の声でも可（実音声は未接続）</dd>
+        <dd>画面ボタン＋表示文一致のみ。声承認は本人でも不可。緊急停止は誰の声でも可</dd>
+        <dt>声</dt>
+        <dd data-testid="origin-jarvis-unified-voice-state">{voiceMessage}</dd>
       </dl>
+      <p className="origin-jarvis__card-note">
+        ブラウザの音声認識を使います（ブラウザによっては提供元のサーバーで認識されます）。
+        ORIGINのサーバーへ音声・文字起こしは送らず、保存もしません。費用$0.00。
+        通常の声指示は本人声の照合モデルが未接続のため受け付けません。
+      </p>
       {card && stop.state === 'running' && (
         <p data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
           承認カード：{card.label}（期限120秒・1回限り）
@@ -299,11 +419,26 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           placeholder="例：履歴はどこ？"
           autoComplete="off"
         />
-        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onGuidePlan}>
+        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={() => onGuidePlan()}>
           ガイド計画を作る
         </button>
       </div>
-      {annotation && (
+      {/* 案内カードと注釈は body 直下へ出す（2026-12-23 Preview 854px実測）。
+          ドック (.origin-jarvis, z-56) の中にあると、その重なり文脈に
+          閉じ込められ、カード z-95・注釈 z-90 でもサイドバー (z-60) の
+          下に沈んで断片しか見えなかった。body直下なら表示層の数値どおり
+          スクリム (z-55)・サイドバー (z-60) より前面に出る。 */}
+      {guideFeedback && createPortal(
+        <p
+          key={guideFeedback.seq}
+          data-testid="origin-jarvis-guide-feedback"
+          role="status"
+          aria-live="polite"
+          className="origin-jarvis__guide-feedback"
+        >{guideFeedback.text}</p>,
+        document.body,
+      )}
+      {annotation && createPortal(
         <div
           data-testid="origin-jarvis-guide-annotation"
           className="origin-jarvis__annotation"
@@ -312,14 +447,24 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         >
           <span
             data-testid="origin-jarvis-guide-annotation-label"
-            className={annotation.labelAbove
-              ? 'origin-jarvis__annotation-label origin-jarvis__annotation-label--above'
-              : 'origin-jarvis__annotation-label'}
-            style={{ left: annotation.labelLeft, width: annotation.labelWidth }}
+            className="origin-jarvis__annotation-label"
+            style={{ left: annotation.labelLeft, top: annotation.labelTop, width: annotation.labelWidth }}
           >{annotation.label}</span>
-        </div>
+        </div>,
+        document.body,
       )}
       <div className="origin-jarvis__actions">
+        {voiceState === 'listening' ? (
+          <button type="button" data-testid="origin-jarvis-unified-voice-stop" className="origin-jarvis__btn origin-jarvis__btn--outline"
+            onClick={() => { voiceRef.current?.stopListening(); refresh(); }}>
+            声の聞き取りを止める
+          </button>
+        ) : (
+          <button type="button" data-testid="origin-jarvis-unified-voice-start" className="origin-jarvis__btn origin-jarvis__btn--outline"
+            onClick={() => { voiceRef.current?.start(); refresh(); }}>
+            声で聞き取る（「止めて」で緊急停止）
+          </button>
+        )}
         <button type="button" data-testid="origin-jarvis-unified-start" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onStart}>
           画面から計画窓を開く
         </button>

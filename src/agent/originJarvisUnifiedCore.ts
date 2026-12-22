@@ -137,6 +137,16 @@ function validateParams(op, params) {
     case 'scroll':
       return only(['deltaY']) && Number.isFinite(p.deltaY) && p.deltaY !== 0
         && Math.abs(p.deltaY) <= 5_000 ? null : 'invalid_scroll_params';
+    case 'annotate': {
+      // 同じ行き先の代替 testid だけを許可（例: 設定はサイドバー／下部ナビ）。
+      // 本文や任意文字列の密輸は許さない。
+      if (keys.length === 0) return null;
+      const ids = p.fallbackTargetIds;
+      const valid = only(['fallbackTargetIds']) && Array.isArray(ids)
+        && ids.length >= 1 && ids.length <= 4
+        && ids.every((id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id));
+      return valid ? null : 'invalid_annotate_params';
+    }
     default:
       return keys.length === 0 ? null : `unexpected_params:${op}`;
   }

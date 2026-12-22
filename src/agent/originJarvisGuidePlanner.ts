@@ -28,6 +28,8 @@ type GuideTarget = {
   targetId: string;
   name: string;
   keywords: string[];
+  // 同じ行き先が画面構成で別 testid になる場合の代替（表示中の方を示す）。
+  fallbackTargetIds?: string[];
 };
 
 // 実在確認済み（PersonalEditionApp / App の data-testid、2026-12-22 実読）。
@@ -37,16 +39,22 @@ const TARGETS: GuideTarget[] = [
   { targetId: 'history-drawer-toggle', name: '履歴', keywords: ['履歴'] },
   { targetId: 'voice-input-button', name: '音声入力のマイク', keywords: ['マイク', '音声入力', '声で入力'] },
   { targetId: 'origin-jarvis-stop', name: '緊急停止ボタン', keywords: ['緊急停止'] },
+  // 設定は既定画面ではサイドバー下部、新規画面（shell v66）では下部ナビ。
+  {
+    targetId: 'sidebar-settings', name: '設定', keywords: ['設定'],
+    fallbackTargetIds: ['origin-shell-v66-settings'],
+  },
 ];
 
 const IRREVERSIBLE = ['送信して', '送って', '削除', '消して', '購入', '買って', '注文', '実行して', '押して'];
-const EXAMPLES = '例：「履歴はどこ？」「サイドバーを教えて」「下にスクロールして」';
+const EXAMPLES = '例：「履歴はどこ？」「設定はどこ？」「下にスクロールして」';
 
 function annotateStep(target: GuideTarget): JarvisGuideStep {
   const label = `${target.name}の場所を示す（押しません）`;
   return {
     feature: 'jarvis', op: 'annotate', targetId: target.targetId, label,
-    params: {}, annotation: { targetId: target.targetId, label },
+    params: target.fallbackTargetIds ? { fallbackTargetIds: target.fallbackTargetIds } : {},
+    annotation: { targetId: target.targetId, label },
   };
 }
 
@@ -59,10 +67,19 @@ export function planJarvisGuide(rawRequest: unknown, device: JarvisGuideDevice):
   // 場所案内なので許可リスト側で受ける（押す依頼は下で断る）。
   const asksWhere = /どこ|場所|教えて|示して/.test(request);
   if (IRREVERSIBLE.some((w) => request.includes(w)) && !asksWhere) {
+    // 拒否は理由と次の手を必ずセットで返す（無言失敗・理由なし拒否の禁止）。
+    // 対象が分かれば「◯◯はどこ？」への言い換えを具体的に示す。
+    const target = TARGETS.find((t) => t.keywords.some((k) => request.includes(k)));
     return {
       ok: false, kind: 'refused',
-      message: '送信・削除・購入・押す操作は、まだJARVISでは実行しません。場所の案内だけできます。'
-        + EXAMPLES,
+      message: target
+        ? `「${target.name}」は押せません。JARVISは読み取り専用のガイドのみで、`
+          + '送信・削除・購入・押す操作は実行しません。'
+          + `次の手：「${target.name}はどこ？」と聞けば場所を示します。`
+          + '示されたボタンをご自身で押してください。'
+        : 'その操作は実行しません。JARVISは読み取り専用のガイドのみで、'
+          + '送信・削除・購入・押す操作はできません。'
+          + '次の手：場所を聞いてください。' + EXAMPLES,
     };
   }
   const scrollDown = /下.*スクロール|スクロール.*下|下へ|下に進/.test(request);

@@ -6,6 +6,7 @@ import {
 import { OriginJarvisUnifiedPanel } from './OriginJarvisUnifiedPanel';
 import { currentJarvisDevice } from '../../agent/originJarvisDevice';
 import './OriginJarvisPreview.css';
+import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_MINIMIZE_EVENT } from '../../agent/originJarvisGuideBridge';
 
 /**
  * JARVIS 読み取り専用・限定公開（?jarvis=preview のときだけ表示、既定OFF。
@@ -71,12 +72,41 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   const [samples, setSamples] = useState<number[]>([]);
   const busyRef = useRef(false);
   const busy = false;
+  // メイン入力からのガイド依頼の保持（2026-12-23 本番実測の修正）。
+  // 統一パネルはシートが開いている間だけマウントされるため、シート閉状態で
+  // イベントを直接送ると受け手がおらず初回依頼が無言で消えていた
+  // （Enter／送信ボタン共通経路。2回目はシートが開いているため正常に見えた）。
+  // 常時マウントされるこの親が依頼を保持し、統一パネルが表示された後に
+  // 1回だけ消費させる。シートを閉じたら未消費の依頼は破棄し、後で開いた
+  // ときに古い依頼を再生しない。
+  const [pendingGuideRequest, setPendingGuideRequest] = useState<{ seq: number; request: string } | null>(null);
+  const pendingGuideSeq = useRef(0);
   // Mis-tap guard: for 350ms after a card appears, approve/cancel ignore
   // presses, so a double-tap on the start button (same spot) cannot
   // instantly approve the card it just opened.
   const [cooling, setCooling] = useState(false);
   const coolingRef = useRef(false);
   const refresh = () => setTick((t) => t + 1);
+  // メイン入力からのガイド依頼でドックを開き、結果が見える状態にする。
+  // 依頼文は保持して統一パネルへ渡す（閉状態の初回でも消えない）。
+  // 閉じるアニメーション中なら取り消してから開く。
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const request = (e as CustomEvent<{ request?: string }>).detail?.request ?? '';
+      pendingGuideSeq.current += 1;
+      setPendingGuideRequest({ seq: pendingGuideSeq.current, request });
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setClosing(false);
+      setSheetEnter(false);
+      setMini(false);
+      setOpen(true);
+    };
+    window.addEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
+    return () => window.removeEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
+  }, []);
 
   // Double-press lock: the first press wins synchronously; repeats in the
   // same tick (approve/cancel/start/stop) are ignored, not queued.
@@ -127,6 +157,8 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   // a stale mini cannot resurface after the forced state ends).
   const closeSheet = (thenMini: boolean) => {
     clearCloseTimer();
+    // 未消費のガイド依頼は閉じると破棄する（再表示時の古い依頼の再生防止）。
+    setPendingGuideRequest(null);
     setSheetEnter(false);
     if (reducedMotion()) {
       setClosing(false);
@@ -159,6 +191,20 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     setOpen(true);
     requestAnimationFrame(() => requestAnimationFrame(() => setSheetEnter(false)));
   };
+
+  // 通常質問の送信ではシートを小さくし、回答がパネルに覆われないようにする。
+  // 承認待ち・停止中（forcedOpen）は安全表示を消さないため小さくしない。
+  useEffect(() => {
+    const handler = () => {
+      if (forcedRef.current) return;
+      if (open || closing) closeSheet(true);
+      else setMini(true);
+    };
+    window.addEventListener(JARVIS_MINIMIZE_EVENT, handler);
+    return () => window.removeEventListener(JARVIS_MINIMIZE_EVENT, handler);
+    // closeSheet は現在の状態を閉じ込めるため open/closing で張り替える。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, closing]);
 
   useEffect(() => {
     if (!forcedOpen) return;
@@ -367,6 +413,10 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
                   deviceResolution={unifiedDevice}
                   persistStop={persistUnifiedStop}
                   onEmergencyStop={() => { if (!core.halted) { core.emergencyStop(); refresh(); } }}
+                  pendingGuideRequest={pendingGuideRequest}
+                  onGuideRequestConsumed={(seq) => {
+                    setPendingGuideRequest((current) => (current?.seq === seq ? null : current));
+                  }}
                 />
               )}
               {unifiedEnabled && !unified && (
