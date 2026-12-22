@@ -51,7 +51,7 @@ export default function SpeakAnswerButton({ messageId, text, language, variant =
   return (
     <button
       type="button"
-      data-testid={`speak-answer-button-${messageId}`} data-gesture-allow="speak-answer"
+      data-testid={`speak-answer-button-${messageId}`} data-gesture-allow="speak-answer" data-gesture-action="play"
       aria-label={language === 'ja' ? (isActive ? '読み上げを止める' : 'この回答を読み上げる') : (isActive ? 'Stop reading' : 'Read this answer aloud')}
       aria-pressed={isActive}
       onClick={() => {

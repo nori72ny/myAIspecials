@@ -87,7 +87,7 @@ export default function OriginSidebar({
         key={mode}
         type="button"
         data-testid={`sidebar-nav-${mode}`}
-        data-gesture-target={`nav:${mode}`}
+        data-gesture-target={`nav:${mode}`} data-gesture-action="navigate"
         aria-current={active ? 'page' : undefined}
         onClick={() => onNavigate(mode)}
         className={`${
@@ -104,7 +104,7 @@ export default function OriginSidebar({
       {open && (
         <button
           type="button"
-          data-testid="sidebar-scrim" data-gesture-allow="sidebar-scrim-close"
+          data-testid="sidebar-scrim" data-gesture-allow="sidebar-scrim-close" data-gesture-action="close"
           aria-hidden="true"
           tabIndex={-1}
           onClick={onClose}
@@ -125,7 +125,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-logo-home"
-            data-gesture-allow="logo-home"
+            data-gesture-allow="logo-home" data-gesture-action="navigate"
             aria-label={isEn ? 'ORIGIN back to top' : 'ORIGIN トップ画面へ戻る'}
             title={isEn ? 'Back to top' : 'トップ画面へ戻る'}
             onClick={onGoHome ?? onNewConversation}
@@ -135,7 +135,7 @@ export default function OriginSidebar({
           </button>
           <button
             type="button"
-            data-testid="sidebar-close" data-gesture-allow="sidebar-close"
+            data-testid="sidebar-close" data-gesture-allow="sidebar-close" data-gesture-action="close"
             aria-label={isEn ? 'Close sidebar' : 'サイドバーを閉じる'}
             onClick={onClose}
             // Desktop keeps ONE sidebar toggle (external evaluation
@@ -154,7 +154,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-new-conversation"
-            data-gesture-target="nav:new-conversation"
+            data-gesture-target="nav:new-conversation" data-gesture-action="navigate"
             onClick={onNewConversation}
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -172,7 +172,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-image"
-            data-gesture-target="nav:image"
+            data-gesture-target="nav:image" data-gesture-action="navigate"
             disabled={imageDisabled}
             title={imageDisabledTitle}
             onClick={onOpenImagePanel}
@@ -187,7 +187,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-documents"
-            data-gesture-target="nav:documents"
+            data-gesture-target="nav:documents" data-gesture-action="navigate"
             onClick={onOpenDocuments}
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -200,7 +200,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-artifacts"
-            data-gesture-target="nav:artifacts"
+            data-gesture-target="nav:artifacts" data-gesture-action="navigate"
             onClick={onOpenArtifacts}
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -215,7 +215,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-feature-catalog"
-            data-gesture-target="nav:feature-catalog"
+            data-gesture-target="nav:feature-catalog" data-gesture-action="navigate"
             onClick={onOpenFeatureCatalog}
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
@@ -228,7 +228,7 @@ export default function OriginSidebar({
           <button
             type="button"
             data-testid="sidebar-settings"
-            data-gesture-target="nav:settings"
+            data-gesture-target="nav:settings" data-gesture-action="navigate"
             onClick={onOpenSettings}
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >

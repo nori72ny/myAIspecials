@@ -161,7 +161,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
           </button>
           <button
             type="button"
-            data-testid="voice-conversation-stop" data-gesture-allow="voice-conversation-stop"
+            data-testid="voice-conversation-stop" data-gesture-allow="voice-conversation-stop" data-gesture-action="close"
             aria-label={ja ? '会話を終える' : 'End conversation'}
             onClick={() => controller.stopConversation()}
             className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-2 text-sm font-semibold"

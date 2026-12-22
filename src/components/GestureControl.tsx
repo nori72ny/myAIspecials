@@ -449,7 +449,7 @@ export default function GestureControl() {
         <button
           type="button"
           className="origin-gesture__status"
-          data-gesture-allow="undo-drop"
+          data-gesture-allow="undo-drop" data-gesture-action="undo"
           onClick={() => {
             window.dispatchEvent(new CustomEvent('orin-gesture-drop-undo', { detail: undoDrop }));
             setUndoDrop(null);

@@ -151,7 +151,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
         <ul className="origin-orin-panel__rows">
           {digestItems.map((item) => (
             <li key={item.sourceUrl}>
-              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} className="origin-orin-panel__news-row">
+              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} data-gesture-safety="deny" data-gesture-action="navigate" className="origin-orin-panel__news-row">
                 <span className="origin-orin-panel__news-title">{ja ? item.title.ja : item.title.en}</span>
                 <span className="origin-orin-panel__news-summary origin-ai-news-page__summary">{ja ? item.summary.ja : item.summary.en}</span>
                 <span className="origin-orin-panel__news-source">
@@ -188,7 +188,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
             </p>
             <button
               type="button"
-              data-testid="origin-ai-news-retry" data-gesture-allow="news-retry"
+              data-testid="origin-ai-news-retry" data-gesture-allow="news-retry" data-gesture-action="retry"
               onClick={() => setReloadKey((key) => key + 1)}
               className="origin-secondary-button mt-2 inline-flex min-h-11 items-center px-3 text-sm font-semibold"
             >
@@ -219,7 +219,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
               return (
                 <li key={`${headline.title}-${index}`}>
                   {headline.url ? (
-                    <a href={headline.url} target="_blank" rel="noopener noreferrer" data-gesture-target={`news-headline:${headline.url}`} className="origin-orin-panel__news-row">
+                    <a href={headline.url} target="_blank" rel="noopener noreferrer" data-gesture-target={`news-headline:${headline.url}`} data-gesture-safety="deny" data-gesture-action="navigate" className="origin-orin-panel__news-row">
                       {row}
                     </a>
                   ) : (
