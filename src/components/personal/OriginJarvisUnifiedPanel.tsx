@@ -6,10 +6,16 @@ import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
 import type { JarvisDeviceResolution } from '../../agent/originJarvisDevice';
 import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
 import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisGuidePlanner';
+import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPlacement';
+import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
+import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
- * 実注入・実通信・実音声は行わない。頭脳側は同一画面内の模擬クライアントで、
+ * 実注入・実通信は行わない。音声は最小配線のみ: 画面ボタンでブラウザ音声認識を
+ * 開始し、緊急停止だけ誰の声でも統一コアへ渡す。通常指示は本人声照合モデル
+ * 未接続のため声ゲートで拒否される（本人確認できたふりはしない）。
+ * 頭脳側は同一画面内の模擬クライアントで、
  * 署名付き搬送フレームを統一コアへ渡すだけ（dry-run記録のみ）。
  * 承認は画面ボタン＋表示文一致のみ（声承認は本人でも不可）。
  * 緊急停止は要求した瞬間に遮断し、搬送・ジェスチャーのackが揃うまで
@@ -19,12 +25,14 @@ import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisG
 const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（dry-run・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
   persistStop: () => void;
   onEmergencyStop: () => void;
+  /** テスト用の差し替え口。本番はブラウザ標準の音声認識を使う。 */
+  createVoiceRecognition?: SpeechRecognitionFactory;
 }) {
   const [, setTick] = useState(0);
   const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
@@ -34,7 +42,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
   const [annotation, setAnnotation] = useState<{
     label: string; top: number; left: number; width: number; height: number;
-    labelLeft: number; labelWidth: number; labelAbove: boolean;
+    labelLeft: number; labelTop: number; labelWidth: number;
   } | null>(null);
   const annotationTimer = useRef<number | null>(null);
   // 注釈は「今の案内」だけを示す。新しい依頼・未対応・停止では
@@ -45,6 +53,19 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     setAnnotation(null);
   };
   const commandSeq = useRef(0);
+  const [voiceState, setVoiceState] = useState<JarvisVoiceWiringState>('idle');
+  const [voiceMessage, setVoiceMessage] = useState('声の聞き取りは止まっています。');
+  const voiceRef = useRef<JarvisVoiceWiring | null>(null);
+  if (!voiceRef.current) {
+    voiceRef.current = new JarvisVoiceWiring({
+      endpoint,
+      ...(createVoiceRecognition ? { createRecognition: createVoiceRecognition } : {}),
+      persistStop,
+      onEmergencyStop: () => { setCard(null); onEmergencyStop(); },
+      onUpdate: (s, m) => { setVoiceState(s); setVoiceMessage(m); },
+    });
+  }
+  useEffect(() => () => voiceRef.current?.dispose(), []);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
 
@@ -197,23 +218,36 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     const rect = el.getBoundingClientRect();
     // ラベル幅は対象要素の幅に引きずらせない（狭い対象で縦帯になる）。
-    // 固定の読みやすい幅にし、画面の左右端へはみ出さないよう寄せる。
-    // 下に置くと画面下へ出る対象では上側へ出す。
+    // 配置は純関数で決め、固定配置のジェスチャー要素へ重ならない候補を
+    // 選ぶ（履歴注釈がジェスチャーボタンへ少し重なる残欠陥の修正）。
     const viewportWidth = window.innerWidth || 360;
     const viewportHeight = window.innerHeight || 640;
-    const labelWidth = Math.max(160, Math.min(280, viewportWidth - 16));
+    const obstacles = Array.from(
+      document.querySelectorAll<HTMLElement>('.origin-gesture, .origin-gesture__button'),
+    )
+      .filter((o) => o !== el && !o.contains(el) && !el.contains(o))
+      .filter((o) => {
+        const style = window.getComputedStyle(o);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      })
+      .map((o) => o.getBoundingClientRect())
+      .filter((o) => o.width > 0 && o.height > 0);
+    const placement = placeJarvisAnnotationLabel({
+      target: rect,
+      viewportWidth,
+      viewportHeight,
+      labelText: step.label,
+      obstacles,
+    });
     const boxLeft = Math.max(0, rect.left - 4);
-    const labelViewportLeft = Math.min(
-      Math.max(8, rect.left),
-      Math.max(8, viewportWidth - labelWidth - 8),
-    );
+    const boxTop = Math.max(0, rect.top - 4);
     setAnnotation({
       label: step.label,
-      top: Math.max(0, rect.top - 4), left: boxLeft,
+      top: boxTop, left: boxLeft,
       width: Math.max(24, rect.width + 8), height: Math.max(24, rect.height + 8),
-      labelLeft: labelViewportLeft - boxLeft,
-      labelWidth,
-      labelAbove: rect.bottom + 72 > viewportHeight && rect.top > 72,
+      labelLeft: placement.left - boxLeft,
+      labelTop: placement.top - boxTop,
+      labelWidth: placement.width,
     });
     if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
     annotationTimer.current = window.setTimeout(() => setAnnotation(null), 6000);
@@ -279,8 +313,15 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           ・dry-run実行 {state.effectCount}件・費用$0.00（実通信・実注入なし）
         </dd>
         <dt>承認</dt>
-        <dd>画面ボタン＋表示文一致のみ。声承認は本人でも不可。緊急停止は誰の声でも可（実音声は未接続）</dd>
+        <dd>画面ボタン＋表示文一致のみ。声承認は本人でも不可。緊急停止は誰の声でも可</dd>
+        <dt>声</dt>
+        <dd data-testid="origin-jarvis-unified-voice-state">{voiceMessage}</dd>
       </dl>
+      <p className="origin-jarvis__card-note">
+        ブラウザの音声認識を使います（ブラウザによっては提供元のサーバーで認識されます）。
+        ORIGINのサーバーへ音声・文字起こしは送らず、保存もしません。費用$0.00。
+        通常の声指示は本人声の照合モデルが未接続のため受け付けません。
+      </p>
       {card && stop.state === 'running' && (
         <p data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
           承認カード：{card.label}（期限120秒・1回限り）
@@ -312,14 +353,23 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         >
           <span
             data-testid="origin-jarvis-guide-annotation-label"
-            className={annotation.labelAbove
-              ? 'origin-jarvis__annotation-label origin-jarvis__annotation-label--above'
-              : 'origin-jarvis__annotation-label'}
-            style={{ left: annotation.labelLeft, width: annotation.labelWidth }}
+            className="origin-jarvis__annotation-label"
+            style={{ left: annotation.labelLeft, top: annotation.labelTop, width: annotation.labelWidth }}
           >{annotation.label}</span>
         </div>
       )}
       <div className="origin-jarvis__actions">
+        {voiceState === 'listening' ? (
+          <button type="button" data-testid="origin-jarvis-unified-voice-stop" className="origin-jarvis__btn origin-jarvis__btn--outline"
+            onClick={() => { voiceRef.current?.stopListening(); refresh(); }}>
+            声の聞き取りを止める
+          </button>
+        ) : (
+          <button type="button" data-testid="origin-jarvis-unified-voice-start" className="origin-jarvis__btn origin-jarvis__btn--outline"
+            onClick={() => { voiceRef.current?.start(); refresh(); }}>
+            声で聞き取る（「止めて」で緊急停止）
+          </button>
+        )}
         <button type="button" data-testid="origin-jarvis-unified-start" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onStart}>
           画面から計画窓を開く
         </button>

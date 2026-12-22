@@ -196,6 +196,48 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
+  it('ガイド注釈: 390pxで履歴注釈がジェスチャーボタンへ重ならない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    try {
+      render(
+        <>
+          <button type="button" data-testid="history-drawer-toggle">履歴</button>
+          <div className="origin-gesture">
+            <button type="button" className="origin-gesture__button">ジェスチャー</button>
+          </div>
+          <OriginJarvisPreviewPanel />
+        </>,
+      );
+      const mockRect = (el: Element, left: number, top: number, width: number, height: number) => {
+        (el as HTMLElement).getBoundingClientRect = () => ({
+          x: left, y: top, top, left, right: left + width, bottom: top + height,
+          width, height, toJSON: () => ({}),
+        }) as DOMRect;
+      };
+      // 実画面の幾何: 履歴はヘッダー右端、ジェスチャーは top:72px の48px円
+      mockRect(screen.getByTestId('history-drawer-toggle'), 292, 6, 82, 44);
+      mockRect(document.querySelector('.origin-gesture')!, 330, 72, 48, 48);
+      mockRect(document.querySelector('.origin-gesture__button')!, 330, 72, 48, 48);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+      const box = screen.getByTestId('origin-jarvis-guide-annotation');
+      const label = screen.getByTestId('origin-jarvis-guide-annotation-label');
+      const labelLeft = parseFloat(box.style.left) + parseFloat(label.style.left);
+      const labelTop = parseFloat(box.style.top) + parseFloat(label.style.top);
+      const labelWidth = parseFloat(label.style.width);
+      // ジェスチャー（330..378 × 72..120）と交わらないこと
+      expect(labelLeft + labelWidth).toBeLessThanOrEqual(330 - 4);
+      expect(labelLeft).toBeGreaterThanOrEqual(8);
+      expect(labelTop).toBe(60);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+    }
+  });
+
   it('ガイド配線: 対象が画面に無ければ成功と言わない', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(<OriginJarvisPreviewPanel />);
