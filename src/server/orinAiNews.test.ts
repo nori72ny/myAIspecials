@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  classifyOrinAiNewsHeadline,
   createOrinAiNewsService,
   extractArticlePublishedAt,
   normalizeOrinAiNewsSource,
@@ -26,8 +27,8 @@ const ARTICLES = [
 // 使わない。モックの記事取得は日時メタデータを返さないので
 // publishedAt は付かない。
 const GDELT_ITEMS = [
-  { title: "AIの新しい発表", url: "https://example.com/ai-1", source: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
-  { title: "Another AI headline", url: "https://example.org/ai-2", source: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
+  { title: "AIの新しい発表", url: "https://example.com/ai-1", source: "example.com", category: "other" as const, urlReason: "resolved", dateReason: "no-metadata" },
+  { title: "Another AI headline", url: "https://example.org/ai-2", source: "example.org", category: "other" as const, urlReason: "resolved", dateReason: "no-metadata" },
 ];
 
 function fetchReturning(...responses: OriginSearchFetchResponse[]): OriginSearchFetch {
@@ -48,9 +49,10 @@ const RSS_ITEMS = [
 // Q7-03: テスト用の fetch は署名情報のある中継ページを返さない
 // ため、中継 URL は解決できず url: null・日時なしで出るのが契約
 // （RSS の pubDate は索引時刻のため表示に使わない）。
-const RSS_ITEMS_UNRESOLVED = RSS_ITEMS.map((item) => ({
-  ...item, url: null, urlReason: "unresolved", dateReason: "no-url",
-}));
+const RSS_ITEMS_UNRESOLVED = [
+  { ...RSS_ITEMS[0], url: null, category: "new-version", urlReason: "unresolved", dateReason: "no-url" },
+  { ...RSS_ITEMS[1], url: null, category: "other", urlReason: "unresolved", dateReason: "no-url" },
+];
 
 function rssResponse(xml: string = RSS_XML, status = 200): OriginSearchFetchResponse {
   return {
@@ -75,7 +77,8 @@ describe("createOrinAiNewsService (ai-news headline outlet fix, 2026-11-25; RSS 
     expect(fetchImpl).toHaveBeenCalledTimes(5);
     const calledUrl = String(vi.mocked(fetchImpl).mock.calls[0][0]);
     expect(calledUrl).toContain("news.google.com/rss");
-    expect(decodeURIComponent(calledUrl)).toContain("人工知能");
+    expect(decodeURIComponent(calledUrl)).toContain("Gemini");
+    expect(decodeURIComponent(calledUrl)).toContain("新バージョン");
   });
 
   it("decodes redirector links to article URLs and nulls the ones without a signature (Q7-03, decode since 2026-12-12)", async () => {
@@ -458,6 +461,7 @@ describe("selectOrinAiNewsHeadlines (re-audit 8.28: dedup and completeness)", ()
       title,
       url,
       source: "出典",
+      category: "other" as const,
       ...(publishedAt ? { publishedAt } : {}),
       urlReason: url ? "resolved" as const : "unresolved" as const,
       dateReason: publishedAt ? "article-metadata" as const : "no-metadata" as const,
@@ -526,5 +530,47 @@ describe("decode retry and reason codes (re-audit 8.28)", () => {
     ]);
     expect(result.items.map((entry) => entry.urlReason)).toEqual(["resolved", "resolved"]);
     expect(result.items.map((entry) => entry.dateReason)).toEqual(["no-metadata", "no-metadata"]);
+  });
+});
+
+describe("classifyOrinAiNewsHeadline (2026-12-23: new version / new feature first)", () => {
+  it("classifies benchmark new models and new features, demotes general news", () => {
+    expect(classifyOrinAiNewsHeadline("Google、Gemini 5を発表", "ITmedia"))
+      .toMatchObject({ category: "new-version", vendor: "Google / Gemini" });
+    expect(classifyOrinAiNewsHeadline("ChatGPTに新機能、音声で操作可能に", "Impress Watch"))
+      .toMatchObject({ category: "new-feature", vendor: "OpenAI / ChatGPT" });
+    expect(classifyOrinAiNewsHeadline("Anthropic、Claudeの新バージョンを公開", "日経"))
+      .toMatchObject({ category: "new-version", vendor: "Anthropic / Claude" });
+    expect(classifyOrinAiNewsHeadline("生成AI導入事例、自治体で提携発表", "地方紙").category).toBe("other");
+    expect(classifyOrinAiNewsHeadline("AI関連株が上昇、決算を好感", "市況").category).toBe("other");
+    // 2026-12-23にノリさんが示した例の型（真偽は出典照合が前提。
+    // ここでは見出し上の分類だけを検証する）。
+    expect(classifyOrinAiNewsHeadline(
+      "OpenAI、未公開モデル『GPT-Ada』を一部企業に提供｜新プログラム『Voyager』、半導体設計で前世代の倍以上",
+      "CRYPTO TIMES",
+    )).toMatchObject({ category: "new-version", vendor: "OpenAI / ChatGPT" });
+    // 2026-12-23追加例の型：憲法改訂・協働ルール新設は仕様変更。
+    expect(classifyOrinAiNewsHeadline(
+      "アンソロピック、Claude憲法を改訂　AI同士の協働ルールを新設、不正は人間に報告",
+      "ビジネス+IT",
+    )).toMatchObject({ category: "spec-change", vendor: "Anthropic / Claude" });
+  });
+
+  it("selects new-version and new-feature headlines before general ones", () => {
+    const mk = (title: string) => ({
+      title, url: "https://example.com/x", source: "出典", category: "other" as const,
+      publishedAt: "2026-12-23T00:00:00.000Z",
+      urlReason: "resolved" as const, dateReason: "article-metadata" as const,
+    });
+    const selected = selectOrinAiNewsHeadlines([
+      mk("生成AIの導入事例が広がる"),
+      mk("ChatGPTに新機能を追加"),
+      mk("Google、Gemini 5を発表"),
+    ], 3);
+    expect(selected.map((e) => e.title)).toEqual([
+      "Google、Gemini 5を発表",
+      "ChatGPTに新機能を追加",
+      "生成AIの導入事例が広がる",
+    ]);
   });
 });

@@ -123,8 +123,8 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
   const hasLinkedHeadline = newsState.kind === 'ready'
     && newsState.payload.items.some((headline) => headline.url !== null);
   const introText = ja
-    ? `AIの大切な動きを、${digestFresh ? '週に一度のまとめ' : '前回のまとめ'}と最新の見出しでお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
-    : `The important moves in AI, in ${digestFresh ? 'a weekly digest' : 'the previous digest'} and the latest headlines.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`;
+    ? `ベンチマーク対象AIの新バージョン・新機能を中心に、最新の見出しと${digestFresh ? '週に一度のまとめ' : '前回のまとめ'}でお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
+    : `New versions and new features from benchmark AI providers first, in the latest headlines and ${digestFresh ? 'a weekly digest' : 'the previous digest'}.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`;
 
   return (
     <div data-testid="origin-ai-news-page" className="origin-ai-news-page mx-auto w-full max-w-[var(--content-reading)] px-4 py-6 sm:px-6">
@@ -132,38 +132,6 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
       <p className="origin-muted m-0 mt-2 text-sm leading-[1.7]">
         {introText}
       </p>
-
-      <section className="origin-orin-panel__section">
-        <h2 className="origin-orin-panel__section-title">
-          {digestFresh
-            ? (ja ? '今週のまとめ' : 'This week in AI')
-            // 日次巡回 2026-12-21：鮮度切れのまとめは「前回のまとめ」と
-            // 名乗り、見出し自体で当日の内容でないことを示す。
-            : (ja ? '前回のまとめ' : 'Previous digest')}
-        </h2>
-        {!digestFresh && (
-          <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
-            {ja
-              ? 'このまとめは更新が止まっています。新しい情報は下の「最新の見出し」をご覧ください。'
-              : 'This digest has not been updated recently. See the latest headlines below for newer information.'}
-          </p>
-        )}
-        <ul className="origin-orin-panel__rows">
-          {digestItems.map((item) => (
-            <li key={item.sourceUrl}>
-              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} data-gesture-safety="deny" data-gesture-action="navigate" className="origin-orin-panel__news-row">
-                <span className="origin-orin-panel__news-title">{ja ? item.title.ja : item.title.en}</span>
-                <span className="origin-orin-panel__news-summary origin-ai-news-page__summary">{ja ? item.summary.ja : item.summary.en}</span>
-                <span className="origin-orin-panel__news-source">
-                  {item.sourceName}
-                  <ExternalLink aria-hidden="true" size={12} />
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-        {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
-      </section>
 
       <section className="origin-orin-panel__section">
         <div className="origin-orin-panel__news-head">
@@ -210,6 +178,17 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
                 <>
                   <span className="origin-orin-panel__news-title">{headline.title}</span>
                   <span className="origin-orin-panel__news-meta">
+                    {(headline.category === 'new-version' || headline.category === 'new-feature' || headline.category === 'spec-change') && (
+                      <strong data-testid="origin-ai-news-category">
+                        {headline.category === 'new-version'
+                          ? (ja ? '新バージョン' : 'New version')
+                          : headline.category === 'spec-change'
+                            ? (ja ? '仕様変更' : 'Spec change')
+                            : (ja ? '新機能' : 'New feature')}
+                        {headline.vendor ? `（${headline.vendor}）` : ''}
+                        {' ・ '}
+                      </strong>
+                    )}
                     {headline.source}
                     {relative && <>{' ・ '}{relative}</>}
                     {missingNote && <>{' ・ '}{missingNote}</>}
@@ -235,6 +214,38 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
           </ul>
         )}
       </section>
+      <section className="origin-orin-panel__section">
+        <h2 className="origin-orin-panel__section-title">
+          {digestFresh
+            ? (ja ? '今週のまとめ' : 'This week in AI')
+            // 日次巡回 2026-12-21：鮮度切れのまとめは「前回のまとめ」と
+            // 名乗り、見出し自体で当日の内容でないことを示す。
+            : (ja ? '前回のまとめ' : 'Previous digest')}
+        </h2>
+        {!digestFresh && (
+          <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
+            {ja
+              ? 'このまとめは更新が止まっています。新しい情報は上の「最新の見出し」をご覧ください。'
+              : 'This digest has not been updated recently. See the latest headlines above for newer information.'}
+          </p>
+        )}
+        <ul className="origin-orin-panel__rows">
+          {digestItems.map((item) => (
+            <li key={item.sourceUrl}>
+              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" data-gesture-target={`news:${item.sourceUrl}`} data-gesture-safety="deny" data-gesture-action="navigate" className="origin-orin-panel__news-row">
+                <span className="origin-orin-panel__news-title">{ja ? item.title.ja : item.title.en}</span>
+                <span className="origin-orin-panel__news-summary origin-ai-news-page__summary">{ja ? item.summary.ja : item.summary.en}</span>
+                <span className="origin-orin-panel__news-source">
+                  {item.sourceName}
+                  <ExternalLink aria-hidden="true" size={12} />
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
+      </section>
+
     </div>
   );
 }
