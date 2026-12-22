@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PERSONAL_SETTINGS } from '../../../hooks/usePersonalSettings';
 import PersonalEditionApp from '../PersonalEditionApp';
+import { dispatchJarvisMinimize } from '../../../agent/originJarvisGuideBridge';
 
 type MockAppProps = Record<string, unknown> & {
   onOpenAgent?: () => void;
@@ -444,6 +445,35 @@ describe('PersonalEditionApp sidebar shell (layout stage 1)', () => {
 
     fireEvent.click(screen.getByTestId('sidebar-settings'));
     expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it('closes the overlay sidebar on a normal-question minimize signal so the answer is not blurred', () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true });
+    try {
+      render(<PersonalEditionApp />);
+      toggleSidebarFromChat();
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(true);
+      act(() => { dispatchJarvisMinimize(); });
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(false);
+      expect(screen.getByTestId('origin-sidebar').getAttribute('aria-hidden')).toBe('true');
+      expect(screen.queryByTestId('sidebar-scrim')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+    }
+  });
+
+  it('keeps the push-style sidebar open on minimize at desktop widths', () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    try {
+      render(<PersonalEditionApp />);
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(true);
+      act(() => { dispatchJarvisMinimize(); });
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(true);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+    }
   });
 
   it('closes with the in-sidebar close button', () => {
