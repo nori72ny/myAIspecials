@@ -14,7 +14,7 @@ import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { jarvisDockVisible } from '../../agent/originJarvisPreview';
-import { JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
+import { JARVIS_MINIMIZE_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
 const CreativePanel = lazy(() => import('../CreativePanelV15'));
@@ -161,6 +161,18 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     const open = () => setSidebarOpen(true);
     window.addEventListener(JARVIS_OPEN_SIDEBAR_EVENT, open);
     return () => window.removeEventListener(JARVIS_OPEN_SIDEBAR_EVENT, open);
+  }, []);
+  // 通常質問の送信（JARVIS_MINIMIZE_EVENT）では、ドロワー方式の
+  // サイドバーとスクリムのぼかしが回答を覆わないよう閉じる
+  // （2026-12-23 Preview実測）。プッシュ式（1024px以上）はぼかしが
+  // ないため開いたままにする。承認待ち・停止中の安全表示はドック側が
+  // 保持し、この開閉では消えない。
+  useEffect(() => {
+    const closeIfOverlay = () => {
+      if (window.innerWidth < 1024) setSidebarOpen(false);
+    };
+    window.addEventListener(JARVIS_MINIMIZE_EVENT, closeIfOverlay);
+    return () => window.removeEventListener(JARVIS_MINIMIZE_EVENT, closeIfOverlay);
   }, []);
   // ドロワー方式（1,024px 未満）では行き先を選んだらドロワーを閉じる。
   // プッシュ式（PC）では開いたままにする。

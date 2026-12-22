@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { dispatchJarvisGuideRequest, dispatchJarvisMinimize, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 // 統一コア配線: 既定OFFでは一切表示されず、
 // ?jarvis=preview&jarvisUnified=1 のときだけ計画窓・承認・停止・監査が出る。
@@ -407,6 +409,27 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('「設定」は押せません');
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent).not.toContain('押せません');
     expect(screen.getAllByText(/「設定」は押せません/)).toHaveLength(1);
+  });
+
+  // 2026-12-23 Preview実測: サイドバー／スクリムのぼかしが案内文・拒否文を
+  // 覆って読めなかった。表示層の順序（スクリム55 < ドック56 < サイドバー60
+  // < 注釈90 < フィードバック95）を固定する。
+  it('案内・拒否文は最前面の固定表示で、ドックはスクリムより前面・サイドバーより背面', () => {
+    const cssText = readFileSync(resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'), 'utf8');
+    expect(cssText).toContain('.origin-jarvis{position:relative;z-index:56}');
+    const feedbackRule = cssText.match(/\.origin-jarvis__guide-feedback\{[^}]*\}/)?.[0] ?? '';
+    expect(feedbackRule).toContain('position:fixed');
+    expect(feedbackRule).toContain('z-index:95');
+    expect(feedbackRule).toContain('pointer-events:none');
+    expect(feedbackRule).toContain('width:min(300px,calc(100vw - 24px))');
+    // 実画面でも拒否文はそのクラスで1か所だけ出る
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    act(() => { dispatchJarvisGuideRequest('設定を押して'); });
+    const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+    expect(feedback.className).toContain('origin-jarvis__guide-feedback');
+    expect(feedback.textContent).toContain('次の手');
+    expect(screen.getAllByTestId('origin-jarvis-guide-feedback')).toHaveLength(1);
   });
 
   it('通常質問の合図でシートが小さくなり、回答を覆わない', () => {
