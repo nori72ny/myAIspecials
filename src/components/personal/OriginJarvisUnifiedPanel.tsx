@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BrainClient, UnifiedJarvisEndpoint, derivePairing, parsePairingPayload,
 } from '../../agent/originJarvisUnifiedCore';
@@ -9,7 +10,7 @@ import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisG
 import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPlacement';
 import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
 import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
-import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
+import { JARVIS_OPEN_SIDEBAR_EVENT, dispatchJarvisCloseSidebar } from '../../agent/originJarvisGuideBridge';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -26,7 +27,7 @@ import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../age
 const DEMO_LABEL = '確認ボタンを押す（dry-run・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（dry-run・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
@@ -34,6 +35,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   onEmergencyStop: () => void;
   /** テスト用の差し替え口。本番はブラウザ標準の音声認識を使う。 */
   createVoiceRecognition?: SpeechRecognitionFactory;
+  /**
+   * メイン入力からのガイド依頼（親が保持）。このパネルはシート表示中だけ
+   * マウントされるため、イベント直接受信だと閉状態の初回依頼が消える。
+   * 表示後に seq ごとに1回だけ消費する。
+   */
+  pendingGuideRequest?: { seq: number; request: string } | null;
+  onGuideRequestConsumed?: (seq: number) => void;
 }) {
   const [, setTick] = useState(0);
   const [message, setMessage] = useState('統一コアは待機中です。まず画面から計画窓を開いてください。');
@@ -48,7 +56,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const showGuideFeedback = (text: string) => {
     guideFeedbackSeq.current += 1;
     setGuideFeedback({ seq: guideFeedbackSeq.current, text });
-    setMessage(text);
+    // 同じ文をパネル上部にも出すと重複表示になる（2026-12-23本番実測）。
+    // 理由と次の手は入力欄直下の1か所だけにし、上部は短い状態文にする。
+    setMessage('ガイドの結果を画面上部のカードに表示しています。');
   };
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
   const [annotation, setAnnotation] = useState<{
@@ -78,15 +88,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   }
   useEffect(() => () => voiceRef.current?.dispose(), []);
   const guidePlanRef = useRef<((requestText: string, autoExecute: boolean) => void) | null>(null);
+  const handledGuideSeq = useRef(0);
   useEffect(() => {
-    const handler = (e: Event) => {
-      const request = (e as CustomEvent<{ request?: string }>).detail?.request ?? '';
-      setGuideRequest(request);
-      guidePlanRef.current?.(request, true);
-    };
-    window.addEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
-    return () => window.removeEventListener(JARVIS_GUIDE_REQUEST_EVENT, handler);
-  }, []);
+    if (!pendingGuideRequest || handledGuideSeq.current === pendingGuideRequest.seq) return;
+    handledGuideSeq.current = pendingGuideRequest.seq;
+    setGuideRequest(pendingGuideRequest.request);
+    guidePlanRef.current?.(pendingGuideRequest.request, true);
+    onGuideRequestConsumed?.(pendingGuideRequest.seq);
+    // onGuideRequestConsumed は親の安定した消去処理として扱う（seq照合あり）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingGuideRequest]);
   const refresh = () => setTick((t) => t + 1);
   const state = endpoint.state();
 
@@ -197,7 +208,14 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     const device = deviceResolution.device;
     if (!device) { showGuideFeedback('端末を判定できないため、ガイド計画を作りません。次の手：画面を再読み込みして、もう一度聞いてください。'); refresh(); return; }
     const planned = planJarvisGuide(requestText, device);
-    if (planned.ok === false) { setGuideStep(null); showGuideFeedback(planned.message); refresh(); return; }
+    if (planned.ok === false) {
+      // 拒否・未対応では自動開放したサイドバー／ぼかしを残さない。
+      dispatchJarvisCloseSidebar();
+      setGuideStep(null); showGuideFeedback(planned.message); refresh(); return;
+    }
+    // 設定案内中だけサイドバーを開いたままにする（閉じると対象が消える）。
+    // 履歴など外の対象では閉じて、対象とカードをぼかしの外で鮮明にする。
+    if (planned.step.targetId !== 'sidebar-settings') dispatchJarvisCloseSidebar();
     if (!endpoint.state().planWindowOpen) {
       const started = endpoint.screenStart();
       if (!started.ok) { showGuideFeedback(`計画窓を開けませんでした（${started.reason}）。次の手：「画面から計画窓を開く」を押してから、もう一度聞いてください。`); refresh(); return; }
@@ -262,8 +280,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       .find((candidate): candidate is HTMLElement => candidate !== null && isShown(candidate));
     if (!el) {
       // 設定等が閉じたサイドバー内にある場合は開いてから一度だけ示し直す。
-      // 開くとパネルに覆われる問題は、注釈(z-90)がサイドバー(z-50)より
-      // 前に出るため解消する。対象自体は押さない。
+      // 注釈はbody直下ポータル(z-90)でサイドバー(z-60)より前面に出るため、
+      // 開いたサイドバー内の設定ボタン自体の強調も隠れない。対象は押さない。
       if (!retried && (step.targetId === 'sidebar-settings')) {
         window.dispatchEvent(new Event(JARVIS_OPEN_SIDEBAR_EVENT));
         showGuideFeedback('設定はサイドバーの中にあります。サイドバーを開いて示します。');
@@ -274,7 +292,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       showGuideFeedback(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。次の手：サイドバーを開くなど画面の状態を変えて、もう一度聞いてください。`);
       return;
     }
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    // 座標は配置が安定してから測る。smoothスクロール直後に測ると
+    // 移動中の矩形で注釈枠がずれるため、即時スクロールで確定させる。
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'auto' });
     const rect = el.getBoundingClientRect();
     // ラベル幅は対象要素の幅に引きずらせない（狭い対象で縦帯になる）。
     // 配置は純関数で決め、固定配置のジェスチャー要素へ重ならない候補を
@@ -403,16 +423,22 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           ガイド計画を作る
         </button>
       </div>
-      {guideFeedback && (
+      {/* 案内カードと注釈は body 直下へ出す（2026-12-23 Preview 854px実測）。
+          ドック (.origin-jarvis, z-56) の中にあると、その重なり文脈に
+          閉じ込められ、カード z-95・注釈 z-90 でもサイドバー (z-60) の
+          下に沈んで断片しか見えなかった。body直下なら表示層の数値どおり
+          スクリム (z-55)・サイドバー (z-60) より前面に出る。 */}
+      {guideFeedback && createPortal(
         <p
           key={guideFeedback.seq}
           data-testid="origin-jarvis-guide-feedback"
           role="status"
           aria-live="polite"
           className="origin-jarvis__guide-feedback"
-        >{guideFeedback.text}</p>
+        >{guideFeedback.text}</p>,
+        document.body,
       )}
-      {annotation && (
+      {annotation && createPortal(
         <div
           data-testid="origin-jarvis-guide-annotation"
           className="origin-jarvis__annotation"
@@ -424,7 +450,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
             className="origin-jarvis__annotation-label"
             style={{ left: annotation.labelLeft, top: annotation.labelTop, width: annotation.labelWidth }}
           >{annotation.label}</span>
-        </div>
+        </div>,
+        document.body,
       )}
       <div className="origin-jarvis__actions">
         {voiceState === 'listening' ? (

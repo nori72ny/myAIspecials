@@ -1,6 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
+import { dispatchJarvisGuideRequest, dispatchJarvisMinimize, JARVIS_CLOSE_SIDEBAR_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 // 統一コア配線: 既定OFFでは一切表示されず、
 // ?jarvis=preview&jarvisUnified=1 のときだけ計画窓・承認・停止・監査が出る。
@@ -147,11 +150,11 @@ describe('JARVIS統一コア限定接続', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
     fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('押しはしません');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('押しはしません');
     expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
     expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('履歴の場所を示す');
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('押していません');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('押していません');
     expect(clicks).toBe(0);
   });
 
@@ -161,10 +164,10 @@ describe('JARVIS統一コア限定接続', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
     fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '天気予報はどこ？' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('まだ案内できません');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('まだ案内できません');
     fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: 'メールを送信して' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('実行しません');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('実行しません');
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
@@ -216,7 +219,7 @@ describe('JARVIS統一コア限定接続', () => {
     // 未対応の依頼では前回の注釈を残さない
     fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '天気予報はどこ？' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('まだ案内できません');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('まだ案内できません');
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
@@ -274,7 +277,7 @@ describe('JARVIS統一コア限定接続', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
     fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定はどこ？' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('設定の場所を示します');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('設定の場所を示します');
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
     expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
     expect(clicks).toBe(0);
@@ -309,6 +312,85 @@ describe('JARVIS統一コア限定接続', () => {
     expect(box.style.left).toBe('196px');
   });
 
+  // 2026-12-23 本番実測の再現: メイン入力の初回「設定はどこ？」が無反応。
+  // Enterと送信ボタンはどちらも同じ handleSend→dispatch 経路なので、
+  // ここでは dispatch そのものをシート閉状態（統一パネル未マウント）から送る。
+  it('メイン入力: シート閉状態の初回「設定はどこ？」でも注釈と案内が出て、押さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    let clicks = 0;
+    render(
+      <>
+        <button type="button" data-testid="sidebar-settings" onClick={() => { clicks += 1; }}>設定</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    // シートは閉じたまま（統一パネルは未マウント）
+    expect(screen.queryByTestId('origin-jarvis-unified')).toBeNull();
+    act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+    expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('押していません');
+    expect(clicks).toBe(0);
+    // 2回目（シート開状態）も同じく処理される
+    act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+    expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+    expect(clicks).toBe(0);
+  });
+
+  it('メイン入力: シート閉状態の初回「設定を押して」は拒否理由と次の手が出る', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    expect(screen.queryByTestId('origin-jarvis-unified')).toBeNull();
+    act(() => { dispatchJarvisGuideRequest('設定を押して'); });
+    const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+    expect(feedback.textContent).toContain('「設定」は押せません');
+    expect(feedback.textContent).toContain('次の手：「設定はどこ？」');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+  });
+
+  it('メイン入力: シート開状態の「設定はどこ？」も注釈が出る（切り分け用）', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(
+      <>
+        <button type="button" data-testid="sidebar-settings">設定</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+    expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+  });
+
+  it('メイン入力: 初回依頼でサイドバーが閉じていれば開いてから示す（400ms再試行）', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      let sidebarOpen = false;
+      const onOpenSidebar = () => {
+        sidebarOpen = true;
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.dataset.testid = 'sidebar-settings';
+        el.textContent = '設定';
+        document.body.appendChild(el);
+      };
+      window.addEventListener(JARVIS_OPEN_SIDEBAR_EVENT, onOpenSidebar);
+      try {
+        render(<OriginJarvisPreviewPanel />);
+        act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+        expect(sidebarOpen).toBe(true);
+        expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent)
+          .toContain('サイドバーを開いて示します');
+        act(() => { vi.advanceTimersByTime(400); });
+        expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+      } finally {
+        window.removeEventListener(JARVIS_OPEN_SIDEBAR_EVENT, onOpenSidebar);
+        document.querySelector('[data-testid="sidebar-settings"]')?.remove();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ガイド配線: 対象が画面に無ければ成功と言わない', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(<OriginJarvisPreviewPanel />);
@@ -316,7 +398,87 @@ describe('JARVIS統一コア限定接続', () => {
     fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴はどこ？' } });
     fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('見つかりませんでした');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('見つかりませんでした');
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+  });
+
+  it('拒否文は最前面カードの1か所だけに出て、シート内と重複しない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    act(() => { dispatchJarvisGuideRequest('設定を押して'); });
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('「設定」は押せません');
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).not.toContain('押せません');
+    expect(screen.getAllByText(/「設定」は押せません/)).toHaveLength(1);
+  });
+
+  // 2026-12-23 Preview実測（854×1851）: カード z-95・注釈 z-90 でも、
+  // ドック (z-56) の重なり文脈の中ではサイドバー (z-60) の下に沈み、
+  // 断片しか見えなかった。body直下ポータル＋サイドバー回避配置を固定する。
+  it('854px幅: 案内カードはサイドバー領域と重ならず、カード・注釈はbody直下で最前面', () => {
+    const cssText = readFileSync(resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'), 'utf8');
+    expect(cssText).toContain('.origin-jarvis{position:relative;z-index:56}');
+    const feedbackRule = cssText.match(/\.origin-jarvis__guide-feedback\{[^}]*\}/)?.[0] ?? '';
+    expect(feedbackRule).toContain('position:fixed');
+    expect(feedbackRule).toContain('top:68px');
+    expect(feedbackRule).toContain('z-index:95');
+    expect(feedbackRule).toContain('pointer-events:none');
+    // 640px以上の配置計算: 左244px・幅320px上限。
+    // 854px幅では 244〜564px に収まり、サイドバー幅232pxと重ならず、
+    // 右端854pxの内側で全文が読める。
+    const wideRule = cssText.match(/@media \(min-width:640px\)\{\s*\.origin-jarvis__guide-feedback\{([^}]*)\}/)?.[1] ?? '';
+    expect(wideRule).toContain('left:244px');
+    expect(wideRule).toContain('width:min(320px,calc(100vw - 256px))');
+    const sidebarWidth = 232;
+    const cardLeft = 244;
+    const cardWidth = Math.min(320, 854 - 256);
+    expect(cardLeft).toBeGreaterThanOrEqual(sidebarWidth);
+    expect(cardLeft + cardWidth).toBeLessThanOrEqual(854);
+    // 注釈の表示層はサイドバー(z-60)・スクリム(z-55)より前面
+    const annotationRule = cssText.match(/\.origin-jarvis__annotation\{[^}]*\}/)?.[0] ?? '';
+    expect(annotationRule).toContain('z-index:90');
+    // 実DOMでもカード・注釈はドックの外（body直下）にあり、拒否文は1か所だけ
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(
+      <>
+        <button type="button" data-testid="sidebar-settings">設定</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    let closeCount = 0;
+    const onClose = () => { closeCount += 1; };
+    window.addEventListener(JARVIS_CLOSE_SIDEBAR_EVENT, onClose);
+    act(() => { dispatchJarvisGuideRequest('設定はどこ？'); });
+    // 設定案内中はサイドバーを開いたままにする（閉じると対象が消える）
+    expect(closeCount).toBe(0);
+    const annotation = screen.getByTestId('origin-jarvis-guide-annotation');
+    expect(annotation.parentElement).toBe(document.body);
+    expect(annotation.closest('.origin-jarvis')).toBeNull();
+    const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+    expect(feedback.parentElement).toBe(document.body);
+    expect(feedback.closest('.origin-jarvis')).toBeNull();
+    act(() => { dispatchJarvisGuideRequest('設定を押して'); });
+    // 拒否では自動開放サイドバー／ぼかしを閉じる合図が出る
+    expect(closeCount).toBe(1);
+    window.removeEventListener(JARVIS_CLOSE_SIDEBAR_EVENT, onClose);
+    expect(screen.getAllByTestId('origin-jarvis-guide-feedback')).toHaveLength(1);
+    expect(screen.getAllByText(/「設定」は押せません/)).toHaveLength(1);
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').parentElement).toBe(document.body);
+  });
+
+  it('通常質問の合図でシートが小さくなり、回答を覆わない', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      expect(screen.getByTestId('origin-jarvis-unified')).toBeTruthy();
+      act(() => { dispatchJarvisMinimize(); });
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(screen.getByTestId('origin-jarvis-preview').className).toContain('is-mini');
+      expect(screen.queryByTestId('origin-jarvis-unified')).toBeNull();
+      expect(screen.getByTestId('origin-jarvis-expand')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

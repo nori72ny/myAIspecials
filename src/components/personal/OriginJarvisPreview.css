@@ -117,8 +117,23 @@
 /* パネルボタン重なり修正: 長い文言ボタンは折り返し、均等幅で潰れて
    文字が隣へはみ出さないよう最小幅を持たせて行を分ける。 */
 .origin-jarvis__actions .origin-jarvis__btn,.origin-jarvis__row .origin-jarvis__btn{flex:1 1 200px;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4;text-align:center}
-/* ガイド結果の常時フィードバック: 入力欄直下に理由と次の手を出す。
-   同じ依頼の繰り返しでも key 変更で再アニメーションし、無反応に見せない。 */
-.origin-jarvis__guide-feedback{margin:10px 0 0;padding:10px 12px;border:1px solid #7db3e8;border-left:4px solid #2dd4bf;border-radius:10px;background:rgb(45 212 191/.12);color:#e6eef7;font-size:15px;line-height:1.6;animation:origin-jarvis-feedback-in .25s ease-out}
+/* 覆い欠陥修正（2026-12-23 Preview実測）: ドロワー方式ではスクリム
+   (z-55・ぼかし) とサイドバー (z-60) が通常フローのドックより前面に
+   あり、案内文がぼかしの背後で読めなかった。ドック自体はスクリムより
+   前面・サイドバーより背面 (z-56) に置き、設定ボタン等の対象は
+   サイドバー側で見えて押せるままにする。 */
+.origin-jarvis{position:relative;z-index:56}
+/* ガイド結果の常時フィードバック: 理由と次の手は最前面の固定表示で出す
+   (z-95、注釈z-90より前面。body直下へポータルするので数値どおり効く)。
+   配置はヘッダー (56px) の下・サイドバー (幅232px) を避けた領域内:
+   640px以上では左244pxから幅320pxまで（854px幅では244〜564pxで、
+   サイドバー232pxと右上のジェスチャーボタン・履歴ボタンのどちらにも
+   重ならない）。狭幅では右寄せで全文が読める幅を保つ。
+   pointer-events:none で下の対象はそのまま押せる。同じ依頼の繰り返し
+   でも key 変更で再アニメーションし、無反応に見せない。 */
+.origin-jarvis__guide-feedback{position:fixed;top:68px;right:12px;z-index:95;width:min(320px,calc(100vw - 24px));margin:0;padding:10px 12px;border:1px solid #7db3e8;border-left:4px solid #2dd4bf;border-radius:10px;background:#0f2a3d;color:#e6eef7;font-size:15px;line-height:1.6;pointer-events:none;box-shadow:0 8px 24px rgb(0 0 0/.4);animation:origin-jarvis-feedback-in .25s ease-out}
+@media (min-width:640px){
+  .origin-jarvis__guide-feedback{left:244px;right:auto;width:min(320px,calc(100vw - 256px))}
+}
 @keyframes origin-jarvis-feedback-in{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.origin-jarvis__guide-feedback{animation:none}}
