@@ -209,7 +209,26 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       setMessage(`${step.label}を実行しました。外部送信・書き込みはしていません。`);
       return;
     }
-    const el = document.querySelector<HTMLElement>(`[data-testid="${step.targetId}"]`);
+    // 同じ行き先の代替 testid（例: 設定はサイドバー／新規画面の下部ナビ）も
+    // 候補にし、画面内に表示されている最初の要素を示す。サイドバーが閉じて
+    // 画面外へ退避している要素へ注釈を付けない。
+    const fallbackIds = Array.isArray(step.params.fallbackTargetIds)
+      ? step.params.fallbackTargetIds.filter((v): v is string => typeof v === 'string')
+      : [];
+    const isShown = (candidate: HTMLElement) => {
+      const style = window.getComputedStyle(candidate);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const r = candidate.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        if (r.right <= 0 || r.bottom <= 0) return false;
+        if (r.left >= (window.innerWidth || r.left + 1)) return false;
+        if (r.top >= (window.innerHeight || r.top + 1)) return false;
+      }
+      return true;
+    };
+    const el = [step.targetId, ...fallbackIds]
+      .map((id) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`))
+      .find((candidate): candidate is HTMLElement => candidate !== null && isShown(candidate));
     if (!el) {
       clearAnnotation();
       setMessage(`「${step.label}」の対象が今の画面に見つかりませんでした。示せていません。`);

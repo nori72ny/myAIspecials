@@ -28,6 +28,8 @@ type GuideTarget = {
   targetId: string;
   name: string;
   keywords: string[];
+  // 同じ行き先が画面構成で別 testid になる場合の代替（表示中の方を示す）。
+  fallbackTargetIds?: string[];
 };
 
 // 実在確認済み（PersonalEditionApp / App の data-testid、2026-12-22 実読）。
@@ -37,16 +39,22 @@ const TARGETS: GuideTarget[] = [
   { targetId: 'history-drawer-toggle', name: '履歴', keywords: ['履歴'] },
   { targetId: 'voice-input-button', name: '音声入力のマイク', keywords: ['マイク', '音声入力', '声で入力'] },
   { targetId: 'origin-jarvis-stop', name: '緊急停止ボタン', keywords: ['緊急停止'] },
+  // 設定は既定画面ではサイドバー下部、新規画面（shell v66）では下部ナビ。
+  {
+    targetId: 'sidebar-settings', name: '設定', keywords: ['設定'],
+    fallbackTargetIds: ['origin-shell-v66-settings'],
+  },
 ];
 
 const IRREVERSIBLE = ['送信して', '送って', '削除', '消して', '購入', '買って', '注文', '実行して', '押して'];
-const EXAMPLES = '例：「履歴はどこ？」「サイドバーを教えて」「下にスクロールして」';
+const EXAMPLES = '例：「履歴はどこ？」「設定はどこ？」「下にスクロールして」';
 
 function annotateStep(target: GuideTarget): JarvisGuideStep {
   const label = `${target.name}の場所を示す（押しません）`;
   return {
     feature: 'jarvis', op: 'annotate', targetId: target.targetId, label,
-    params: {}, annotation: { targetId: target.targetId, label },
+    params: target.fallbackTargetIds ? { fallbackTargetIds: target.fallbackTargetIds } : {},
+    annotation: { targetId: target.targetId, label },
   };
 }
 

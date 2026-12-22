@@ -9,6 +9,8 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
     ['トップに戻るロゴはどこ', 'origin-logo-home'],
     ['マイクはどこ？', 'voice-input-button'],
     ['緊急停止ボタンの場所を教えて', 'origin-jarvis-stop'],
+    ['設定はどこ？', 'sidebar-settings'],
+    ['設定の場所を教えて', 'sidebar-settings'],
   ])('「%s」は %s の annotate 計画になる（押さない）', (request, targetId) => {
     const plan = planJarvisGuide(request, 'pc');
     expect(plan.ok).toBe(true);
@@ -17,6 +19,14 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
     expect(plan.step.targetId).toBe(targetId);
     expect(plan.step.annotation).toEqual({ targetId, label: plan.step.label });
     expect(plan.step.label).toContain('押しません');
+  });
+
+  it('設定は新規画面の下部ナビを代替対象に持つ（表示中の方を示す）', () => {
+    const plan = planJarvisGuide('設定はどこ？', 'pc');
+    expect(plan.ok).toBe(true);
+    if (plan.ok === false) return;
+    expect(plan.step.params).toEqual({ fallbackTargetIds: ['origin-shell-v66-settings'] });
+    expect(plan.spoken).toContain('設定の場所を示します');
   });
 
   it('iPadでも annotate は計画できる', () => {
@@ -33,7 +43,7 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
     if (ipad.ok === false) expect(ipad.kind).toBe('device');
   });
 
-  it.each(['メールを送信して', 'このファイルを削除して', 'これを買って', 'ボタンを押して'])(
+  it.each(['メールを送信して', 'このファイルを削除して', 'これを買って', 'ボタンを押して', '設定を押して'])(
     '不可逆・実行系「%s」は計画にせず断る', (request) => {
       const plan = planJarvisGuide(request, 'pc');
       expect(plan.ok).toBe(false);
@@ -51,9 +61,12 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
   });
 
   it('複数対象は勝手に選ばず聞き返す', () => {
-    const plan = planJarvisGuide('履歴とサイドバーはどこ？', 'pc');
+    const plan = planJarvisGuide('設定と履歴はどこ？', 'pc');
     expect(plan.ok).toBe(false);
     if (plan.ok === false) expect(plan.kind).toBe('ambiguous');
+    const plan2 = planJarvisGuide('履歴とサイドバーはどこ？', 'pc');
+    expect(plan2.ok).toBe(false);
+    if (plan2.ok === false) expect(plan2.kind).toBe('ambiguous');
   });
 
   it('空依頼は断る', () => {
