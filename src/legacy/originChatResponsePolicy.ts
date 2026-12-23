@@ -15,7 +15,7 @@ import {
   originJstCivilDate,
   originWeekdayOfCivilDate,
 } from "../lib/orchestration/OriginDateWeekdayVerification.js";
-import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginSuppliedValueCalculation, matchesOriginStablePhysicalAttributeQuestion, matchesOriginSuperlativeNameQuestion } from "../search/originSearchClassifier.js";
+import { classifyOriginSearchQuestion, detectOriginHighRiskCategory, isOriginGenerativeCreationRequest, isOriginSuppliedValueCalculation, matchesOriginStablePhysicalAttributeQuestion, matchesOriginSuperlativeNameQuestion } from "../search/originSearchClassifier.js";
 import { parseOriginDeterministicCalculationQuestion } from "../search/originDeterministicCalculationAnswer.js";
 import { parseOriginDeterministicNumericQuestion } from "../search/originDeterministicNumericAnswer.js";
 import { parseOriginDeterministicFinanceProbabilityQuestion } from "../search/originDeterministicFinanceProbabilityAnswer.js";
@@ -373,6 +373,14 @@ export function matchesOriginOfficialPriceQuestion(message: string): boolean {
   if (
     isTransformOnlyRequest(message)
     || isHypotheticalFreshnessFailureRequest(message)
+    // Generative-creation requests (2026-12-23 unseen-set measurement):
+    // the classifier already returns no_search for these, but the tail
+    // branches below scan the raw message and would re-promote on the
+    // signal vocabulary inside the creation request (e.g. English
+    // "write a story about today's news" is vetoed inside the
+    // predicate itself; "write a haiku about the news" is not a fact
+    // demand). The predicate's vetoes keep factual neighbours grounded.
+    || isOriginGenerativeCreationRequest(message)
     || (isStablePricingConceptRequest(message) && !hasExplicitExternalFreshnessIntent(message))
     || isStableEnglishTopicExplanationRequest(message)
     || isSuppliedPriceArithmeticRequest(message)
@@ -717,6 +725,12 @@ export function requiresOriginCurrentInformation(message: string): boolean {
   if (
     isTransformOnlyRequest(message)
     || isHypotheticalFreshnessFailureRequest(message)
+    // Generative-creation requests (2026-12-23 unseen-set measurement):
+    // the classifier already returns no_search for these, but the tail
+    // branches below scan the raw message and would re-promote on the
+    // signal vocabulary inside the creation request. The predicate's
+    // vetoes keep factual neighbours grounded.
+    || isOriginGenerativeCreationRequest(message)
     || (isStablePricingConceptRequest(message) && !hasExplicitExternalFreshnessIntent(message))
     || isStableEnglishTopicExplanationRequest(message)
     || isSuppliedPriceArithmeticRequest(message)
