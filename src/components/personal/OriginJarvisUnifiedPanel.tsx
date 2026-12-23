@@ -219,6 +219,11 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       dispatchJarvisCloseSidebar();
       setGuideStep(null); showGuideFeedback(planned.message); refresh(); return;
     }
+    if (planned.kind === 'answer') {
+      // 決定的な直接回答（計算・日付時刻等）は計画・承認を介さずその場で答える（外部送信なし・費用$0）。
+      dispatchJarvisCloseSidebar();
+      setGuideStep(null); showGuideFeedback(planned.message); refresh(); return;
+    }
     // 設定案内中だけサイドバーを開いたままにする（閉じると対象が消える）。
     // 履歴など外の対象では閉じて、対象とカードをぼかしの外で鮮明にする。
     if (planned.step.targetId !== 'sidebar-settings') dispatchJarvisCloseSidebar();
@@ -413,7 +418,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       )}
       <div className="origin-jarvis__guide-form">
         <label className="origin-jarvis__card-note" htmlFor="origin-jarvis-guide-request">
-          場所を聞く（ガイドのみ・押しません）
+          場所・計算・日付時刻を聞く（ガイドのみ・押しません）
         </label>
         <input
           id="origin-jarvis-guide-request"
@@ -421,7 +426,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           className="origin-jarvis__guide-input"
           value={guideRequest}
           onChange={(e) => setGuideRequest(e.target.value)}
-          placeholder="例：履歴はどこ？"
+          placeholder="例：履歴はどこ？／23×17は？／今日は何曜日？"
           autoComplete="off"
         />
         <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={() => onGuidePlan()}>

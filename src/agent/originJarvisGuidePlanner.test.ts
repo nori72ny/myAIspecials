@@ -14,7 +14,7 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
   ])('「%s」は %s の annotate 計画になる（押さない）', (request, targetId) => {
     const plan = planJarvisGuide(request, 'pc');
     expect(plan.ok).toBe(true);
-    if (plan.ok === false) return;
+    if (plan.ok === false || plan.kind === 'answer') return;
     expect(plan.step.op).toBe('annotate');
     expect(plan.step.targetId).toBe(targetId);
     expect(plan.step.annotation).toEqual({ targetId, label: plan.step.label });
@@ -24,7 +24,7 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
   it('設定は新規画面の下部ナビを代替対象に持つ（表示中の方を示す）', () => {
     const plan = planJarvisGuide('設定はどこ？', 'pc');
     expect(plan.ok).toBe(true);
-    if (plan.ok === false) return;
+    if (plan.ok === false || plan.kind === 'answer') return;
     expect(plan.step.params).toEqual({ fallbackTargetIds: ['origin-shell-v66-settings'] });
     expect(plan.spoken).toContain('設定の場所を示します');
   });
@@ -37,7 +37,7 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
   it('下スクロールは scroll 計画、iPadでは見える形で断る', () => {
     const pc = planJarvisGuide('下にスクロールして', 'pc');
     expect(pc.ok).toBe(true);
-    if (pc.ok) expect(pc.step.params).toEqual({ deltaY: 600 });
+    if (pc.ok && pc.kind !== 'answer') expect(pc.step.params).toEqual({ deltaY: 600 });
     const ipad = planJarvisGuide('下にスクロールして', 'ipad');
     expect(ipad.ok).toBe(false);
     if (ipad.ok === false) expect(ipad.kind).toBe('device');
@@ -84,6 +84,73 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
     const plan2 = planJarvisGuide('履歴とサイドバーはどこ？', 'pc');
     expect(plan2.ok).toBe(false);
     if (plan2.ok === false) expect(plan2.kind).toBe('ambiguous');
+  });
+
+  it.each([
+    ['23×17はいくつですか', '391'],
+    ['1234円に消費税10%を加えると何円ですか', '1,357'],
+  ])('計算質問「%s」は場所案内と誤認せず答える', (request, expected) => {
+    const plan = planJarvisGuide(request, 'pc');
+    expect(plan.ok).toBe(true);
+    if (plan.ok && plan.kind === 'answer') expect(plan.message).toContain(expected);
+    else throw new Error('answer kind expected');
+  });
+
+  // 固定時刻: 2026-12-23T12:59:41Z = 日本時間 2026年12月23日（水曜日）21:59
+  const fixedNow = new Date('2026-12-23T12:59:41Z');
+
+  it.each([
+    ['今日は何曜日ですか', '今日は2026年12月23日（水曜日）です'],
+    ['今日は何日？', '今日は2026年12月23日（水曜日）です'],
+    ['明日は何曜日？', '明日は2026年12月24日（木曜日）です'],
+    ['昨日は何日でしたか', '昨日は2026年12月22日（火曜日）です'],
+    ['今何時ですか', '今は日本時間で21:59です'],
+    ['現在の時刻を教えて', '今は日本時間で21:59です'],
+  ])('日付・時刻「%s」は日本時間で直接答える', (request, expected) => {
+    const plan = planJarvisGuide(request, 'pc', { now: fixedNow });
+    expect(plan.ok).toBe(true);
+    if (plan.ok && plan.kind === 'answer') expect(plan.message).toContain(expected);
+    else throw new Error('answer kind expected');
+  });
+
+  it.each([
+    ['こんにちは', 'JARVISガイドです'],
+    ['ありがとうございます', 'どういたしまして'],
+    ['元気ですか？', '元気です'],
+    ['あなたは誰ですか', 'ORIGINのJARVISガイドです'],
+    ['何ができますか', 'できることは3つです'],
+    ['使い方を教えて', 'できることは3つです'],
+  ])('通常質問「%s」は直接答える', (request, expected) => {
+    const plan = planJarvisGuide(request, 'pc', { now: fixedNow });
+    expect(plan.ok).toBe(true);
+    if (plan.ok && plan.kind === 'answer') expect(plan.message).toContain(expected);
+    else throw new Error('answer kind expected');
+  });
+
+  it('文脈依存の時刻質問は現在時刻で答えずメイン入力欄へ案内する', () => {
+    const plan = planJarvisGuide('会議は何時ですか', 'pc', { now: fixedNow });
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) {
+      expect(plan.kind).toBe('chat');
+      expect(plan.message).not.toContain('21:59');
+    }
+  });
+
+  it('対象語を含む質問は直接回答より場所案内を優先する', () => {
+    const plan = planJarvisGuide('設定の使い方を教えて', 'pc', { now: fixedNow });
+    expect(plan.ok).toBe(true);
+    if (plan.ok && plan.kind !== 'answer') expect(plan.step.targetId).toBe('sidebar-settings');
+    else throw new Error('guide kind expected');
+  });
+
+  it('計算・日付以外の通常質問は場所の断り文にせずメイン入力欄へ案内する', () => {
+    const plan = planJarvisGuide('今日のニュースを教えて', 'pc');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) {
+      expect(plan.kind).toBe('chat');
+      expect(plan.message).toContain('メイン入力欄');
+      expect(plan.message).not.toContain('その場所は');
+    }
   });
 
   it('空依頼は断る', () => {
