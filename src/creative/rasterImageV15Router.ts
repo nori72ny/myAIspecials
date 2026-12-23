@@ -12,6 +12,7 @@ import { rasterVisualTemplatesV15 } from './rasterVisualTemplatesV15.js';
 import { candidatePolicyForRasterRequestV15 } from './rasterTechnicalCriticV15.js';
 import {
   generateCloudflareRasterImageFreeProofV15,
+  CloudflareRasterCandidatesRejectedErrorV15,
   CloudflareRasterUsageReconciliationErrorV15,
 } from './cloudflareRasterFreeGenerationV15.js';
 
@@ -463,6 +464,19 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
         });
       }
       const code = error instanceof Error ? error.message : 'RASTER_GENERATION_FAILED';
+      // Candidate diagnostics + failure attestation (2026-12-23): the
+      // client retry gate reads the three attestation fields and only
+      // retries the generic code when all are explicitly true. The
+      // diagnostics let a final failure be attributed from the response
+      // alone. Identifiers and numbers only.
+      const rejectionExtra = error instanceof CloudflareRasterCandidatesRejectedErrorV15
+        ? {
+          candidateDiagnostics: error.candidateDiagnostics,
+          genericCauseAttestedTransient: error.attestation.genericCauseAttestedTransient,
+          freeProofVerified: error.attestation.freeProofVerified,
+          priceEvidenceFresh: error.attestation.priceEvidenceFresh,
+        }
+        : undefined;
       if (code === 'RASTER_STRUCTURAL_CRITIC_REJECTED' || code === 'RASTER_SEMANTIC_CRITIC_REJECTED') {
         return fail(
           res,
@@ -470,10 +484,18 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
           code,
           '生成された画像が品質ゲートを通過しなかったため、配信しませんでした。',
           false,
+          rejectionExtra,
         );
       }
       const safeCode = /^[A-Z0-9_]{3,80}$/.test(code) ? code : 'RASTER_GENERATION_FAILED';
-      return fail(res, 503, safeCode, undefined, NON_RETRYABLE_GENERATION_CODES.has(safeCode) ? false : undefined);
+      return fail(
+        res,
+        503,
+        safeCode,
+        undefined,
+        NON_RETRYABLE_GENERATION_CODES.has(safeCode) ? false : undefined,
+        rejectionExtra,
+      );
     }
   };
 
