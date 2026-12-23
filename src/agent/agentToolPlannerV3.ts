@@ -16,11 +16,17 @@ function scoreGoal(goal: string): ScoredTool[] {
     if (includes(value, pattern)) rows.push({ toolName, score, reasonCode });
   };
 
+  // Round 4 unseen probe (6/20 exact): competitor comparison is
+  // research, logo is visual work, and common deliverable nouns
+  // (下書き/構成案/謝罪文/台本/行程/契約書/仕様書/手順書/比較表)
+  // plus data work (グラフ化/前年比/推移予測) and DB/API design
+  // scored zero. Added as taxonomy, scoped where a bare word
+  // (予測) would capture weather questions.
   add(
     'web_search_grounding',
     4,
     'current-research',
-    /\b(search|research|look\s*up|latest|current|news|fact[- ]?check|web)\b|調べ|検索|最新|ニュース|出典|ファクトチェック|ウェブ/,
+    /\b(search|research|look\s*up|latest|current|news|fact[- ]?check|web)\b|調べ|検索|最新|ニュース|出典|ファクトチェック|ウェブ|競合|他社.{0,12}比較/,
   );
   // Fact-question fallback (external comparison, 2026-12-10): a
   // bare question (「日本で一番大きい湖はどこですか」) or an
@@ -45,7 +51,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'repository_explorer',
     4,
     'repository-overview',
-    /\b(repository|repo|codebase|project\s+structure|file\s+tree)\b|リポジトリ|コードベース|ディレクトリ構成|ファイル一覧|プロジェクト構成/,
+    /\b(repository|repo|codebase|project\s+structure|file\s+tree)\b|リポジトリ|コードベース|ディレクトリ構成|フォルダ構成|ファイル一覧|プロジェクト構成/,
   );
   add(
     'file_reader',
@@ -57,7 +63,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'file_writer',
     5,
     'write-specific-file',
-    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新))|(?:(?:作成|作って|作り|追加|編集|修正|更新).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|表|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))/i,
+    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|表|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))/i,
   );
   add(
     'verification_runner',
@@ -69,19 +75,79 @@ function scoreGoal(goal: string): ScoredTool[] {
     'image_prompt_compiler',
     4,
     'visual-request',
-    /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル/,
+    /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ/,
   );
+  // Schedule tables (日程表/予定表/工程表/スケジュール表, round 3) are
+  // composed document deliverables, not file artifacts: without this
+  // the file-writer's generic 表…作成 pattern captured them. Explicit
+  // file tables (売上表/一覧表) stay file writes via EXPLICIT_FILE_INTENT.
   add(
     'document_generator',
     3,
     'document-request',
-    /\b(document|report|proposal|memo|brief|draft|write[- ]?up)\b|文書|ドキュメント|レポート|報告書|提案書|企画書|メモ|文章|資料/,
+    /\b(document|report|proposal|memo|brief|draft|write[- ]?up)\b|文書|ドキュメント|レポート|報告書|提案書|企画書|メモ|文章|資料|日程表|予定表|工程表|スケジュール表|下書き|構成案|謝罪文|台本|行程|契約書|仕様書|手順書|比較表|文字起こし/,
+  );
+  // Intent-verb taxonomy (unseen-task probe 2026-12-23, 4/20 exact):
+  // the planner scored document *nouns* (レポート/提案書) but not the
+  // common document *work* verbs, so plain requests — 翻訳, 議事録,
+  // 校正, 要約, リスト作成, 一覧化 — scored zero and the plan failed
+  // closed as ambiguous (入口なし, the largest failure class at 6/19
+  // planner-level cases). Same for numeric work verbs (検算/集計/計算/
+  // 分析), which belong to the code interpreter's deterministic
+  // computation. Scored 3 (strong) like document-request: they name
+  // a concrete deliverable, and they compose with research/file steps
+  // in canonical order instead of displacing them. 要点 is deliberately
+  // excluded — it stays an organize-intent marker so research goals
+  // keep the research-synthesis reason code.
+  add(
+    'document_generator',
+    3,
+    'document-work',
+    /翻訳|議事録|校正|書き直し|書き直して|要約|一覧に(?:して|まとめ)|リストを?(?:作って|作り|作成)|\b(?:translate|proofread|summarize|minutes)\b/,
+  );
+  // Material summarization (unseen-task probe 2026-12-23 round 3,
+  // 9/20 exact): 要点 stays an organize-intent marker for research
+  // goals, but when the goal names source material — 論文/記事/文献 —
+  // and asks for its 要点/ポイント, the deliverable is a composed
+  // document, not a web search and not an ambiguous refusal
+  // (「論文の要点をまとめて」 scored zero; 「論文を読んで要点を教えて」
+  // fell to the fact-question fallback). Scoped to material nouns so
+  // 「調べて要点を整理」 keeps the research-synthesis path. The same
+  // round: explaining a mechanism/system (仕組みを説明して) is a
+  // composed explanation, also document work.
+  add(
+    'document_generator',
+    3,
+    'material-summary',
+    /(?:論文|記事|文献|書籍).{0,24}(?:要点|ポイント|まとめ|整理|要約)|(?:仕組み|制度|料金体系|仕様)を(?:説明|解説)/,
+  );
+  add(
+    'code_interpreter',
+    3,
+    'numeric-work',
+    /検算|集計|計算|分析|グラフに(?:して|し)|前年比|増減率|構成比|(?:売上|在庫|需要|推移|データ).{0,16}予測|\b(?:calculate|aggregate|analyze|analyse)\b/,
   );
   add(
     'code_interpreter',
     2,
     'code-analysis',
     /\b(code|script|function|bug|debug|algorithm|typescript|javascript|python)\b|コード|スクリプト|関数|バグ|デバッグ|アルゴリズム|実装/,
+  );
+  // Code *work* verbs (unseen-task probe 2026-12-23 round 2, 5/20
+  // exact): a bare code noun scores 2, so 「バグを修正してテストして」
+  // planned verification only — the actual fix step fell out of the
+  // plan whenever a strong step (verification 5, document 3) was
+  // present (11/20 cases). When a code noun pairs with a work verb
+  // (修正/直して/改善/見直し/レビュー/説明/方針/原因), or the goal
+  // says デバッグ outright, the code step is a concrete deliverable
+  // and scores 3 (strong) so it composes in canonical order before
+  // verification/document steps. A code noun as mere topic
+  // (「コードを調べて要点を整理」) stays score 2 and does not join.
+  add(
+    'code_interpreter',
+    3,
+    'code-work',
+    /デバッグ|(?:データベース|API|システム).{0,16}設計|(?:コード|スクリプト|関数|バグ|不具合|アルゴリズム|実装|エラー).{0,20}(?:修正|直して|直す|改善|見直し|見直して|レビュー|説明|方針|原因|対応)|(?:修正|改善|見直し).{0,20}(?:コード|スクリプト|関数|バグ|不具合|アルゴリズム)|\b(?:debug|fix\s+(?:the\s+)?(?:bug|code)|code\s+review)\b/i,
   );
   // Code *generation* is a strong signal on its own: without it, a request
   // like 「CSVを読み込んで平均を計算するPythonコードを作成してください」 is
@@ -92,6 +158,19 @@ function scoreGoal(goal: string): ScoredTool[] {
     4,
     'code-generation',
     /(?:(?:コード(?!レビュー|ネーム)|スクリプト|プログラム|関数).{0,30}(?:作成|作って|作り|書いて|書く|生成|実装|開発))|(?:(?:作成|作って|書いて|生成|実装).{0,30}(?:コード(?!レビュー|ネーム)|スクリプト|プログラム))|(?:\b(?:write|create|generate|implement)\b.{0,32}\b(?:code|script|function|program)\b)/,
+  );
+  // System building (unseen-task probe 2026-12-23 round 3): building a
+  // mechanism/system/app/tool — 仕組みを作って, システムを構築して,
+  // アプリを作って — is code work, but none of those nouns scored, so
+  // the plan failed closed as ambiguous. The verb must directly take
+  // the build noun as its object (を), so 「仕組み作りの資料を作って」
+  // stays a document request; noun-verb compounds (アプリ作成) count
+  // for system/app/tool but not 仕組み作り.
+  add(
+    'code_interpreter',
+    3,
+    'system-build',
+    /(?:仕組み|システム|アプリ|ツール)を(?:作って|作り|作成|構築|開発|実装)|(?:システム|アプリ|ツール)(?:作成|構築|開発)/,
   );
   // Reading a file named explicitly in the goal (「notes.txtの内容を確認して」)
   // is a file-reader request even when the words ファイル/ソース never appear.
@@ -160,7 +239,7 @@ const CANONICAL_STEP_ORDER: readonly ToolName[] = [
   'verification_runner',
 ];
 
-const DOCUMENT_INTENT_PATTERN = /ドキュメント|文書|レポート|報告書|提案書|企画書|議事録|メモ|資料|\b(document|report|proposal|memo|brief)\b/i;
+const DOCUMENT_INTENT_PATTERN = /ドキュメント|文書|レポート|報告書|提案書|企画書|議事録|メモ|資料|日程表|予定表|工程表|スケジュール表|\b(document|report|proposal|memo|brief)\b/i;
 
 /**
  * Organize / synthesize intent (external audit 2026-12-07, agent item):
