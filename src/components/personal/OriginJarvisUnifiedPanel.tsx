@@ -6,7 +6,7 @@ import {
 import { randomHex } from '../../agent/originJarvisUnifiedCrypto';
 import type { JarvisDeviceResolution } from '../../agent/originJarvisDevice';
 import { JARVIS_RECOVERY_REASONS } from '../../agent/originJarvisPreview';
-import { planJarvisGuide, type JarvisGuideStep } from '../../agent/originJarvisGuidePlanner';
+import { planJarvisGuide, type JarvisGuideChoice, type JarvisGuideStep } from '../../agent/originJarvisGuidePlanner';
 import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPlacement';
 import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
 import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
@@ -51,11 +51,22 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   // ガイド依頼の結果は入力欄の直下にも常時出す。パネル上部の message だけだと
   // 入力位置から遠く、拒否が無言の無反応に見える（2026-12-22 Preview実測）。
   // seq を key にして同じ依頼の繰り返しでも再表示（アニメーション）される。
-  const [guideFeedback, setGuideFeedback] = useState<{ seq: number; text: string } | null>(null);
+  const [guideFeedback, setGuideFeedback] = useState<{
+    seq: number; text: string; choices?: JarvisGuideChoice[]; replayRequest?: string;
+  } | null>(null);
   const guideFeedbackSeq = useRef(0);
-  const showGuideFeedback = (text: string) => {
+  // 「もう一度枠表示」の再発火先（直近ガイド依頼。拒否時は場所案内への言い換え）。
+  const guideReplayRef = useRef<string>('');
+  const showGuideFeedback = (
+    text: string,
+    options?: { choices?: JarvisGuideChoice[]; replayRequest?: string },
+  ) => {
     guideFeedbackSeq.current += 1;
-    setGuideFeedback({ seq: guideFeedbackSeq.current, text });
+    setGuideFeedback({
+      seq: guideFeedbackSeq.current, text,
+      choices: options?.choices,
+      replayRequest: options?.replayRequest ?? guideReplayRef.current,
+    });
     // 同じ文をパネル上部にも出すと重複表示になる（2026-12-23本番実測）。
     // 理由と次の手は入力欄直下の1か所だけにし、上部は短い状態文にする。
     setMessage('ガイドの結果を画面上部のカードに表示しています。');
@@ -73,6 +84,42 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     annotationTimer.current = null;
     setAnnotation(null);
   };
+  // 無言ゼロ: 送信直後に「確認しています…」＋停止ボタンを出し、同期処理でも
+  // 状態遷移が見えるよう最低350ms表示してから消す。処理中は送信を無効化し
+  // 連打を受け付けない。万一完了しなければ5秒でタイムアウト文言を出す。
+  const [guideProcessing, setGuideProcessing] = useState(false);
+  const guideProcessingRef = useRef(false);
+  const guideProcessingTimers = useRef<{ done: number | null; watchdog: number | null }>({
+    done: null, watchdog: null,
+  });
+  const clearGuideProcessingTimers = () => {
+    if (guideProcessingTimers.current.done !== null) window.clearTimeout(guideProcessingTimers.current.done);
+    if (guideProcessingTimers.current.watchdog !== null) window.clearTimeout(guideProcessingTimers.current.watchdog);
+    guideProcessingTimers.current = { done: null, watchdog: null };
+  };
+  const finishGuideProcessing = () => {
+    clearGuideProcessingTimers();
+    guideProcessingRef.current = false;
+    setGuideProcessing(false);
+  };
+  const startGuideProcessing = () => {
+    clearGuideProcessingTimers();
+    guideProcessingRef.current = true;
+    setGuideProcessing(true);
+    guideProcessingTimers.current.done = window.setTimeout(finishGuideProcessing, 350);
+    guideProcessingTimers.current.watchdog = window.setTimeout(() => {
+      if (!guideProcessingRef.current) return;
+      finishGuideProcessing();
+      showGuideFeedback(
+        '確認に時間がかかっています。操作は実行されていません。'
+        + '次の手：「案内を消す」で閉じて、もう一度短く聞いてください。',
+      );
+    }, 5000);
+  };
+  useEffect(() => () => {
+    clearGuideProcessingTimers();
+    if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
+  }, []);
   const commandSeq = useRef(0);
   // コマンドIDはパネル再マウントをまたいでも一意にする。シート縮小で
   // パネルが作り直されると連番が0に戻り、永続する統一コア側の実行済みIDと
@@ -194,6 +241,15 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     refresh();
   };
 
+  // 承認カードの主ボタン「やめる（実行しない）」。カードを消し、
+  // 未実行であることを明示する。承認は画面ボタンだけのまま。
+  const onCancelApproval = () => {
+    setCard(null);
+    setGuideStep(null);
+    setMessage('中止しました。操作は実行されていません。');
+    refresh();
+  };
+
   const onExecute = () => {
     const r = send('command', { commandId: nextCommandId() });
     if (r.ok) {
@@ -209,15 +265,42 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   // ガイド配線（2026-12-22）: 依頼文→決定的計画→署名フレーム→実行で
   // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
   // 成功と言わず、その旨を表示する。
+  const lastGuideRequestRef = useRef('');
   const onGuidePlan = (requestText: string = guideRequest, autoExecute = false) => {
+    // 連打対策: 処理中（350ms）の同一依頼の手動再送は受け付けない
+    // （送信ボタンも無効化する）。別の依頼と、メイン入力経由の再送
+    // （autoExecute・1枠更新）は従来どおり毎回処理する。
+    if (guideProcessingRef.current && !autoExecute && requestText === lastGuideRequestRef.current) return;
+    lastGuideRequestRef.current = requestText;
+    startGuideProcessing();
+    guideReplayRef.current = requestText;
     clearAnnotation();
     const device = deviceResolution.device;
     if (!device) { showGuideFeedback('端末を判定できないため、ガイド計画を作りません。次の手：画面を再読み込みして、もう一度聞いてください。'); refresh(); return; }
-    const planned = planJarvisGuide(requestText, device);
+    let planned: ReturnType<typeof planJarvisGuide>;
+    try {
+      planned = planJarvisGuide(requestText, device);
+    } catch {
+      // 例外受け皿: 無言にせず、次の手つきで返す。操作は実行していない。
+      dispatchJarvisCloseSidebar();
+      setGuideStep(null);
+      showGuideFeedback(
+        '確認中に問題が起きました。操作は実行されていません。'
+        + '次の手：もう一度聞くか、例のように短く言い換えてください。例：「履歴はどこ？」',
+      );
+      refresh();
+      return;
+    }
     if (planned.ok === false) {
       // 拒否・未対応では自動開放したサイドバー／ぼかしを残さない。
       dispatchJarvisCloseSidebar();
-      setGuideStep(null); showGuideFeedback(planned.message); refresh(); return;
+      setGuideStep(null);
+      if (planned.guideRequest) guideReplayRef.current = planned.guideRequest;
+      showGuideFeedback(planned.message, {
+        choices: planned.choices,
+        replayRequest: planned.guideRequest ?? requestText,
+      });
+      refresh(); return;
     }
     if (planned.kind === 'answer') {
       // 決定的な直接回答（計算・日付時刻等）は計画・承認を介さずその場で答える（外部送信なし・費用$0）。
@@ -256,6 +339,37 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       showGuideFeedback('ガイド計画を進められませんでした。次の手：場所の聞き方に変えて、もう一度聞いてください。例：「履歴はどこ？」');
     }
     refresh();
+  };
+
+  // 質問例チップ・2択チップ: タップで入力欄へ入れてそのまま実行する。
+  const onGuideChip = (requestText: string) => {
+    if (guideProcessingRef.current && requestText === lastGuideRequestRef.current) return;
+    setGuideRequest(requestText);
+    onGuidePlan(requestText, true);
+  };
+  // 「もう一度枠表示」: 直近ガイドを再実行して枠を再発火する
+  // （拒否時は場所案内への言い換えを実行する）。
+  const onGuideReplay = () => {
+    const replay = guideFeedback?.replayRequest || guideReplayRef.current;
+    if (!replay || guideProcessingRef.current) return;
+    setGuideRequest(replay);
+    onGuidePlan(replay, true);
+  };
+  // 「案内を消す」: フィードバックと注釈を消す。
+  const onGuideDismiss = () => {
+    setGuideFeedback(null);
+    setGuideStep(null);
+    clearAnnotation();
+  };
+  // 処理中の停止: 表示を止め、未実行であることを明示する。
+  const onGuideProcessingStop = () => {
+    finishGuideProcessing();
+    clearAnnotation();
+    setGuideStep(null);
+    showGuideFeedback(
+      '確認を中止しました。操作は実行されていません。'
+      + '次の手：もう一度聞くか、下の質問例から選んでください。',
+    );
   };
 
   guidePlanRef.current = onGuidePlan;
@@ -382,7 +496,17 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const stop = state.stop;
   return (
     <div data-testid="origin-jarvis-unified" className="origin-jarvis__card">
-      <p className="origin-jarvis__card-title">統一コア（限定接続・dry-runのみ）</p>
+      <p className="origin-jarvis__card-title">JARVIS（プレビュー・限定公開）</p>
+      <p data-testid="origin-jarvis-readonly-status" className="origin-jarvis__card-note">
+        {stop.state === 'running'
+          ? (state.planWindowOpen ? '読み取り専用・計画窓が開いています' : '読み取り専用・待機中')
+          : '読み取り専用・緊急停止中'}
+        {'／送信なし・0円・学習なし'}
+      </p>
+      <p className="origin-jarvis__card-note">
+        画面内の場所の案内と簡単な質問に答えます。<br />
+        ボタンの自動操作や外部アプリ・端末全体の操作はしません。
+      </p>
       <p data-testid="origin-jarvis-unified-message" role="status" className="origin-jarvis__card-note">{message}</p>
       <dl className="origin-jarvis__grid">
         <dt>端末</dt>
@@ -412,10 +536,23 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         通常の声指示は本人声の照合モデルが未接続のため受け付けません。
       </p>
       {card && stop.state === 'running' && (
-        <p data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
-          承認カード：{card.label}（期限120秒・1回限り）
-        </p>
+        <div data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
+          <p>承認カード：{card.label}（期限120秒・1回限り）</p>
+          <button type="button" data-testid="origin-jarvis-unified-cancel"
+            className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onCancelApproval}>
+            やめる（実行しない）
+          </button>
+        </div>
       )}
+      <div className="origin-jarvis__guide-chips" aria-label="質問例">
+        {['履歴はどこ？', '設定はどこ？', '何ができる？', '23×17はいくつですか'].map((example) => (
+          <button key={example} type="button" data-testid="origin-jarvis-guide-chip"
+            className="origin-jarvis__guide-chip" disabled={guideProcessing}
+            onClick={() => onGuideChip(example)}>
+            {example}
+          </button>
+        ))}
+      </div>
       <div className="origin-jarvis__guide-form">
         <label className="origin-jarvis__card-note" htmlFor="origin-jarvis-guide-request">
           場所・計算・日付時刻を聞く（ガイドのみ・押しません）
@@ -429,9 +566,21 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           placeholder="例：履歴はどこ？／23×17は？／今日は何曜日？"
           autoComplete="off"
         />
-        <button type="button" data-testid="origin-jarvis-guide-plan" className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={() => onGuidePlan()}>
+        {/* 連打対策は同一依頼のデバウンス（onGuidePlan側）。別依頼を
+            すぐ送れるようボタン自体は無効化しない。 */}
+        <button type="button" data-testid="origin-jarvis-guide-plan" aria-disabled={guideProcessing}
+          className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={() => onGuidePlan()}>
           ガイド計画を作る
         </button>
+        {guideProcessing && (
+          <p data-testid="origin-jarvis-guide-processing" role="status" className="origin-jarvis__card-note">
+            確認しています…
+            <button type="button" data-testid="origin-jarvis-guide-processing-stop"
+              className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onGuideProcessingStop}>
+              止める
+            </button>
+          </p>
+        )}
       </div>
       {/* 案内カードと注釈は body 直下へ出す（2026-12-23 Preview 854px実測）。
           ドック (.origin-jarvis, z-56) の中にあると、その重なり文脈に
@@ -439,13 +588,37 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           下に沈んで断片しか見えなかった。body直下なら表示層の数値どおり
           スクリム (z-55)・サイドバー (z-60) より前面に出る。 */}
       {guideFeedback && createPortal(
-        <p
+        <div
           key={guideFeedback.seq}
           data-testid="origin-jarvis-guide-feedback"
           role="status"
           aria-live="polite"
           className="origin-jarvis__guide-feedback"
-        >{guideFeedback.text}</p>,
+        >
+          <span>{guideFeedback.text}</span>
+          {guideFeedback.choices && guideFeedback.choices.length > 0 && (
+            <span className="origin-jarvis__guide-choices">
+              {guideFeedback.choices.map((choice) => (
+                <button key={choice.label} type="button" data-testid="origin-jarvis-guide-choice"
+                  className="origin-jarvis__guide-chip" disabled={guideProcessing}
+                  onClick={() => onGuideChip(choice.request)}>
+                  {choice.label}
+                </button>
+              ))}
+            </span>
+          )}
+          <span className="origin-jarvis__guide-feedback-actions">
+            <button type="button" data-testid="origin-jarvis-guide-replay"
+              className="origin-jarvis__guide-chip" disabled={guideProcessing}
+              onClick={onGuideReplay}>
+              もう一度枠表示
+            </button>
+            <button type="button" data-testid="origin-jarvis-guide-dismiss"
+              className="origin-jarvis__guide-chip" onClick={onGuideDismiss}>
+              案内を消す
+            </button>
+          </span>
+        </div>,
         document.body,
       )}
       {annotation && createPortal(
@@ -481,7 +654,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         <button type="button" data-testid="origin-jarvis-unified-plan" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onPlan}>
           計画と承認カードを作る（dry-run）
         </button>
-        <button type="button" data-testid="origin-jarvis-unified-approve" disabled={!card} className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onApprove}>
+        <button type="button" data-testid="origin-jarvis-unified-approve" disabled={!card} className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onApprove}>
           表示文を確認して承認する
         </button>
         <button type="button" data-testid="origin-jarvis-unified-execute" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onExecute}>

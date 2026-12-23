@@ -157,4 +157,111 @@ describe('JARVISガイド計画（依頼文→実在要素の案内のみ）', (
     expect(planJarvisGuide('  ', 'pc').ok).toBe(false);
     expect(planJarvisGuide(null, 'pc').ok).toBe(false);
   });
+
+  // Antigravity検査（2026-12-24）の境界5件。
+  it.each(['設定ファイルとは？', '履歴書の書き方'])(
+    '複合語・一般質問「%s」は場所案内にせずメイン入力欄へ案内する', (request) => {
+      const plan = planJarvisGuide(request, 'pc');
+      expect(plan.ok).toBe(false);
+      if (plan.ok === false) {
+        expect(plan.kind).toBe('chat');
+        expect(plan.message).toContain('メイン入力欄');
+      }
+    },
+  );
+
+  it('複合文「23×17を計算して設定にメモして」は計算回答＋メモ不可の理由と次の手を返す', () => {
+    const plan = planJarvisGuide('23×17を計算して設定にメモして', 'pc');
+    expect(plan.ok).toBe(true);
+    if (plan.ok && plan.kind === 'answer') {
+      expect(plan.message).toContain('391');
+      expect(plan.message).toContain('「設定にメモする」部分はできません');
+      expect(plan.message).toContain('読み取り専用');
+      expect(plan.message).toContain('次の手：「設定はどこ？」');
+      expect(plan.message).toContain('ご自身で設定を開いてメモしてください');
+    } else throw new Error('answer kind expected');
+  });
+
+  it.each([
+    ['履歴見たい', '履歴'],
+    ['設定変えたい', '設定'],
+  ])('迷う依頼「%s」は2択確認（choices）を返す', (request, name) => {
+    const plan = planJarvisGuide(request, 'pc');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) {
+      expect(plan.kind).toBe('ambiguous');
+      expect(plan.choices).toEqual([
+        { label: `${name}の場所を示す`, request: `${name}はどこ？` },
+        { label: `${name}について質問する`, request: `${name}について質問したい` },
+      ]);
+    }
+    // 2択の行き先も決定的に処理できる（場所案内／一般質問）。
+    const guide = planJarvisGuide(`${name}はどこ？`, 'pc');
+    expect(guide.ok).toBe(true);
+    const chat = planJarvisGuide(`${name}について質問したい`, 'pc');
+    expect(chat.ok).toBe(false);
+    if (chat.ok === false) expect(chat.kind).toBe('chat');
+  });
+
+  // 拒否5パターン: すべて結論→理由→次の手の形。
+  it.each([
+    ['設定を押して', '「設定」は押せません'],
+    ['設定を開いて', '「設定」は開けません'],
+    ['履歴を消して', '「履歴」は消せません'],
+    ['LINEを開いて', '「LINE」は開けません'],
+    ['あれやって', '特定できないため'],
+    ['いい感じにして', '特定できないため'],
+  ])('拒否「%s」は結論→理由→次の手で返す', (request, conclusion) => {
+    const plan = planJarvisGuide(request, 'pc');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) {
+      expect(plan.kind).toBe('refused');
+      expect(plan.message).toContain(conclusion);
+      expect(plan.message).toContain('読み取り専用');
+      expect(plan.message).toContain('次の手：');
+      // 結論が理由より前、理由が次の手より前にあること。
+      expect(plan.message.indexOf(conclusion)).toBeLessThan(plan.message.indexOf('読み取り専用'));
+      expect(plan.message.indexOf('読み取り専用')).toBeLessThan(plan.message.indexOf('次の手：'));
+    }
+  });
+
+  it('曖昧依頼は2択の例（choices）も返す', () => {
+    const plan = planJarvisGuide('あれやって', 'pc');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) expect(plan.choices?.length).toBe(2);
+  });
+
+  it('拒否対象の場所案内への言い換え（guideRequest）を返す', () => {
+    const plan = planJarvisGuide('設定を開いて', 'pc');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === false) expect(plan.guideRequest).toBe('設定はどこ？');
+  });
+
+  // 異常系: 空・空白・判定不能・長文。
+  it('異常系: 空・空白は empty、判定不能は次の手つき、長文は too_long', () => {
+    for (const input of ['', '   ', null, undefined]) {
+      const plan = planJarvisGuide(input, 'pc');
+      expect(plan.ok).toBe(false);
+      if (plan.ok === false) {
+        expect(plan.kind).toBe('empty');
+        expect(plan.message).toContain('履歴はどこ？');
+      }
+    }
+    const unknown = planJarvisGuide('天気予報のボタンはどこ？', 'pc');
+    expect(unknown.ok).toBe(false);
+    if (unknown.ok === false) {
+      expect(unknown.kind).toBe('unknown');
+      expect(unknown.message).toContain('次の手');
+    }
+    const long = planJarvisGuide('あ'.repeat(201), 'pc');
+    expect(long.ok).toBe(false);
+    if (long.ok === false) {
+      expect(long.kind).toBe('too_long');
+      expect(long.message).toContain('長すぎます');
+      expect(long.message).toContain('短く言い換えてください');
+    }
+    // ちょうど200文字は長文ガードに当たらない。
+    const boundary = planJarvisGuide('あ'.repeat(200), 'pc');
+    if (boundary.ok === false) expect(boundary.kind).not.toBe('too_long');
+  });
 });
