@@ -301,6 +301,7 @@ describe('SettingsModalLegacy section contents', () => {
       '表示言語',
       '明るさ（ライト／ダーク）',
       '見た目のテーマ',
+      'まろすけの見た目',
       '会話履歴',
       'あなたについて',
       'オリンの声',
