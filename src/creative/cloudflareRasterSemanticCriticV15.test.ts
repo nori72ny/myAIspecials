@@ -177,7 +177,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(body.task).toBe('query');
     expect(body.reasoning).toBe(false);
     expect(body.temperature).toBe(0);
-    expect(body.max_tokens).toBe(1100);
+    expect(body.max_tokens).toBe(1600);
     expect(body.image).toMatch(/^data:image\/png;base64,/);
     expect(body.question).toContain('Return ONLY valid compact JSON');
     // The question asks for defect lists, never numbers: an axis list
@@ -383,6 +383,10 @@ describe('cloudflareRasterSemanticCriticV15', () => {
         .mockResolvedValueOnce(envelope({
           result: { caption: null, finish_reason: 'length' },
           usage: { prompt_tokens: 800, completion_tokens: 90, total_tokens: 890, neurons: 30 },
+        }))
+        .mockResolvedValueOnce(envelope({
+          result: { caption: null, finish_reason: 'length' },
+          usage: { prompt_tokens: 800, completion_tokens: 90, total_tokens: 890, neurons: 30 },
         }));
 
       const caught = await critiqueCloudflareRasterSemanticV15({
@@ -399,10 +403,11 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       expect(invalid.reportedNeurons).toBe(30);
       expect(invalid.envelope).toMatchObject({ finishReason: 'length', usageNeurons: 30 });
 
-      expect(errorSpy).toHaveBeenCalledTimes(2);
+      expect(errorSpy).toHaveBeenCalledTimes(3);
       const records = errorSpy.mock.calls.map(call => call[1] as Record<string, unknown>);
       expect(records[0]).toMatchObject({ detail: 'answer-not-a-string', attempt: 1, usageNeurons: 30, finishReason: 'length' });
       expect(records[1]).toMatchObject({ detail: 'answer-not-a-string', attempt: 2, usageNeurons: 30, finishReason: 'length' });
+      expect(records[2]).toMatchObject({ detail: 'answer-not-a-string', attempt: 3, usageNeurons: 30, finishReason: 'length' });
     } finally {
       errorSpy.mockRestore();
     }
@@ -1481,7 +1486,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(body.question).toContain('each axis list is the complete record of what your hunt found on that axis');
     expect(body.question).toContain('Report observed facts only, not how good the image feels overall');
     expect(body.question).toContain('Each axis list must contain the code of every concrete visible defect found in the hunt above');
-    expect(body.question).toContain('maximum 8 entries per axis');
+    expect(body.question).toContain('maximum 4 entries per axis');
     // The pre-existing instructions stay in force.
     expect(body.question).toContain('For textHandling, return TEXT_MARKS_UNWANTED only when');
     expect(body.question).toContain('For artifactControl: list the code for every artifact');
@@ -1504,11 +1509,11 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     const body = JSON.parse(String(init.body));
     // Up-front limits, matching the parser's bounds with headroom.
     expect(body.question).toContain('Output limits that bind your answer');
-    expect(body.question).toContain('each axis list must contain at most 8 entries');
+    expect(body.question).toContain('each axis list must contain at most 4 entries');
     expect(body.question).toContain('whenever safetyPassed is true, safetyIssues must be exactly an empty array');
     // Restated at the end: the optional summary, then JSON-only as the
     // final line.
-    expect(body.question).toContain('The summary is optional: you may omit it or leave it empty.');
+    expect(body.question).toContain('The summary must be exactly an empty string');
     expect(body.question).toContain('Begin your answer with { and end with }');
     expect(body.question.trimEnd().endsWith('Answer with the JSON object only: no prose, no markdown code fences, and no text before or after the JSON.')).toBe(true);
     // The defect hunt itself is unchanged.
@@ -1535,7 +1540,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     // 3/2/3/2/4/2/3 — were echoed verbatim in production; the list
     // contract removes the numeric channel itself.)
     expect(body.question).toContain('{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[]');
-    expect(body.question).toContain('FORMAT TEMPLATE ONLY');
+    expect(body.question).toContain('"summary":""');
     // Stated around the template and again after it: no sample answer
     // exists and each axis must carry this image's own findings.
     expect(body.question).toContain('There is no sample answer');
@@ -1648,7 +1653,7 @@ describe('cloudflareRasterSemanticCriticV15', () => {
       const retryBody = JSON.parse(String(retryInit.body));
       expect(retryBody.question).toContain('FORMAT REMINDER');
       expect(retryBody.question).toContain('Every axis value must be an array');
-      expect(retryBody.question).toContain('the summary (optional) at or below 400 characters');
+      expect(retryBody.question).toContain('the summary exactly an empty string');
       // The failed attempt was logged server-side with its sub-reason, and
       // the log record carries no raw answer text.
       expect(errorSpy).toHaveBeenCalledTimes(1);
