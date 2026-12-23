@@ -144,6 +144,8 @@ describe("originChatResponsePolicy", () => {
     ["200万円の商品の税込価格と、その内訳を表で教えて"],
     ["2,000,000円の商品を買いました。消費税10%で税込総額はいくらですか。内訳も計算してください"],
     ["200万円の10%はいくらですか"],
+    ["1234円に消費税10%を加えると何円ですか"],
+    ["1234円に10%を加えると何円ですか"],
   ])("keeps supplied-value calculation out of grounded research (DR-P22): %s", (message) => {
     expect(requiresOriginCurrentInformation(message)).toBe(false);
     expect(requiresOriginGroundedResearch(message)).toBe(false);

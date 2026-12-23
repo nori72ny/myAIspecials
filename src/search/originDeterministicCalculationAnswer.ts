@@ -191,12 +191,12 @@ function roundYen(value: number): { result: number; rounded: boolean } {
 /* Tax constructions                                                   */
 /* ------------------------------------------------------------------ */
 
-function taxIncluded(amountYen: number, amountSurface: string, rate: ParsedRate): OriginDeterministicCalculationQuestion {
+function taxIncluded(amountYen: number, amountSurface: string, rate: ParsedRate, leadSurface?: string): OriginDeterministicCalculationQuestion {
   const { result, rounded } = roundYen((amountYen * (100 + rate.percent)) / 100);
   return {
     kind: "tax-included",
     language: "ja",
-    leadSurface: `${amountSurface}の消費税${rate.surface}込みの金額`,
+    leadSurface: leadSurface ?? `${amountSurface}の消費税${rate.surface}込みの金額`,
     resultYen: result,
     rounded,
   };
@@ -220,14 +220,32 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     return taxIncluded(amountYen, `${a1[1].replace(/\s+/g, "")}円`, rateFromMatch(a1, 2, 3));
   }
   // A2: 「200万円に消費税10%を加えた金額は？」 / 「200万円に10%の消費税を加えた金額は？」
+  // Conditional verb forms are the same whole-question calculation:
+  // 「1234円に消費税10%を加えると何円ですか」 (daily patrol
+  // 2026-12-23) previously matched no construction — the verb was
+  // 加えると, not 加えた, and the result cue was 何円, not 金額は —
+  // so it fell to grounded research and abstained over unrelated
+  // sources. 足す / 上乗せする conditional and past forms join it.
   const a2 = core.match(new RegExp(
-    `^${AMOUNT_TOKEN}\\s*円\\s*に(?:消費税${RATE_TOKEN}|${RATE_TOKEN}の消費税)を加えた(?:金額|価格|合計|総額)?${TAIL}$`,
+    `^${AMOUNT_TOKEN}\\s*円\\s*に(?:消費税${RATE_TOKEN}|${RATE_TOKEN}の消費税)を(?:加えた|加えると|加えたら|足した|足すと|足したら|上乗せした|上乗せすると|上乗せしたら)(?:金額|価格|合計|総額)?${TAIL}$`,
   ));
   if (a2) {
     const amountYen = parseYenAmountToken(a2[1]);
     if (amountYen === null) return null;
     const rate = a2[2] !== undefined ? rateFromMatch(a2, 2, 3) : rateFromMatch(a2, 4, 5);
     return taxIncluded(amountYen, `${a2[1].replace(/\s+/g, "")}円`, rate);
+  }
+  // A3: the same addition without naming the tax:
+  // 「1234円に10%を加えると何円ですか」 / 「5000円の10%増しは何円ですか」.
+  const a3 = core.match(new RegExp(
+    `^${AMOUNT_TOKEN}\\s*円\\s*(?:に${RATE_TOKEN}を(?:加えた|加えると|加えたら|足した|足すと|足したら|上乗せした|上乗せすると|上乗せしたら)|の${RATE_TOKEN}(?:増し|増|アップ))(?:金額|価格|合計|総額)?${TAIL}$`,
+  ));
+  if (a3) {
+    const amountYen = parseYenAmountToken(a3[1]);
+    if (amountYen === null) return null;
+    const rate = a3[2] !== undefined ? rateFromMatch(a3, 2, 3) : rateFromMatch(a3, 4, 5);
+    const amountSurface = `${a3[1].replace(/\s+/g, "")}円`;
+    return taxIncluded(amountYen, amountSurface, rate, `${amountSurface}に${rate.surface}を加えた金額`);
   }
   // B1: 「税込220万円（消費税10%込み）の税抜金額は？」
   const b1 = core.match(new RegExp(
