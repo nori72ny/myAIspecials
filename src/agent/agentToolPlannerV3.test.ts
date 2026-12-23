@@ -246,6 +246,9 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     expect(stepsOf('2割引の金額はいくらですか')).toEqual(['code_interpreter']);
     expect(stepsOf('Convert 50 EUR to JPY')).toEqual(['code_interpreter']);
     expect(stepsOf('Make a chart of weekly signups')).toEqual(['code_interpreter']);
+    // Bare "chart" as a noun modifier is not a chart request
+    // (attachment-bound K8s goal, CI PR #1885).
+    expect(stepsOf('The Deployment started flapping after a routine chart-value change. Write a report.')).toEqual(['document_generator']);
     expect(stepsOf('設定ファイルの内容を見せてください')).toEqual(['file_reader']);
     expect(stepsOf('この文章を校正してファイルに保存してください')).toEqual(['document_generator', 'file_writer']);
   });

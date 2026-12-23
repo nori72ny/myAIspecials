@@ -131,7 +131,10 @@ function scoreGoal(goal: string): ScoredTool[] {
     'code_interpreter',
     3,
     'numeric-work',
-    /検算|集計|計算|分析|グラフに(?:して|し)|前年比|増減率|構成比|平均|中央値|換算|差額|割合|合計を?出|(?:割引|税込|税抜).{0,16}(?:いくら|金額|価格)|(?:売上|在庫|需要|推移|データ).{0,16}予測|\b(?:calculate|aggregate|analyze|analyse|convert|chart|graph)\b/,
+    // chart/graph/convert need a creation or unit context: bare
+    // nouns fired on "chart-value change" in an attachment-bound
+    // K8s goal and inserted a code step (CI, PR #1885).
+    /検算|集計|計算|分析|グラフに(?:して|し)|前年比|増減率|構成比|平均|中央値|換算|差額|割合|合計を?出|(?:割引|税込|税抜).{0,16}(?:いくら|金額|価格)|(?:売上|在庫|需要|推移|データ).{0,16}予測|\b(?:calculate|aggregate|analyze|analyse)\b|\b(?:make|create|draw|plot|generate)\b.{0,24}\b(?:chart|graph)\b|\b(?:chart|graph)\s+of\b|\bconvert\b.{0,24}\b(?:eur|jpy|usd|gbp|cny|krw|kg|km|miles?|celsius|fahrenheit)\b/,
   );
   add(
     'code_interpreter',
