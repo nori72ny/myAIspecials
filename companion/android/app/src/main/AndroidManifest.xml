@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal permissions by design:
+     - NO android.permission.INTERNET: video/landmarks cannot leave device.
+     - NO SYSTEM_ALERT_WINDOW (removed 2026-12-17): no overlay window is
+       created anywhere in this app (verified by source grep: no
+       WindowManager / TYPE_APPLICATION_OVERLAY / canDrawOverlays use).
+       Re-add only together with a real pointer-overlay implementation
+       and its own review; do not declare it in advance.
+     - AccessibilityService with canRetrieveWindowContent=false:
+       screen content of other apps is never read. Only the foreground
+       package name (window-state event metadata) is used, to block
+       dispatch while permission/installer/own-app windows are shown
+       (self-approval prevention; mitigation, not a guarantee).
+     - CAMERA / FOREGROUND_SERVICE / FOREGROUND_SERVICE_CAMERA are
+       declared before the camera pipeline is wired, so the setup flow
+       (permission request + foreground-service start) can be verified
+       on a real device first. If camera integration is abandoned,
+       remove all three together. FOREGROUND_SERVICE_CAMERA is required
+       for the camera foreground-service type on Android 14+.
+     - POST_NOTIFICATIONS (added fix2): without it the foreground
+       service notification may not appear in the shade on Android 13+,
+       leaving the user with no visible "running" signal or stop path.
+       This makes 4 declared permissions; the trade-off (visible
+       running state vs one more permission) is recorded in REPORT.md.
+     - User must enable the service manually in Settings. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="jp.origin.gesturecompanion">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 2-app separation (案A): only an app signed with the same key as
+         this injector may send bridge commands. The bridge app declares
+         this permission; any other app (incl. browsers) cannot obtain it.
+         Install order matters: install this injector BEFORE the bridge,
+         otherwise the custom permission is not yet defined. -->
+    <permission android:name="jp.origin.gesturecompanion.permission.COMMAND"
+        android:protectionLevel="signature" />
+    <application android:label="ORIGIN ジェスチャー相棒（注入）"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.App">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- ORIGIN web button -> companion, custom scheme.
+                 Any site can invoke this, so MainActivity must NOT auto-arm:
+                 "start" only shows the in-app confirmation. "stop" disarms. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="origingesture" android:host="start" />
+                <data android:scheme="origingesture" android:host="stop" />
+                <data android:scheme="origingesture" android:host="status" />
+            </intent-filter>
+            <!-- Verified App Links (https). Needs
+                 https://origin-personal.vercel.app/.well-known/assetlinks.json
+                 naming jp.origin.gesturecompanion + signing SHA-256.
+                 Do NOT mix custom schemes into this filter (breaks verify).
+                 UNVERIFIED until the signing fingerprint + file exist. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https"
+                    android:host="origin-personal.vercel.app"
+                    android:pathPrefix="/gesture-companion/" />
+            </intent-filter>
+        </activity>
+        <!-- Bridge entry point: explicit component only (no intent-filter),
+             signature-permission gated. start only opens the confirmation
+             screen (never auto-arms); stop disarms immediately. -->
+        <activity android:name=".BridgeCommandActivity" android:exported="true"
+            android:permission="jp.origin.gesturecompanion.permission.COMMAND"
+            android:excludeFromRecents="true" android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <service android:name=".GestureAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config" />
+        </service>
+        <service android:name=".CameraForegroundService"
+            android:foregroundServiceType="camera" android:exported="false" />
+    </application>
+</manifest>

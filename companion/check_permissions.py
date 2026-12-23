@@ -1,0 +1,120 @@
+"""Permission gate for the 2-app companion (案A), runnable without
+Gradle/Android SDK. Mirrors the Gradle verifyPermissions /
+verifyMergedPermissions tasks (same comment-stripping, same exact
+allowlist) so L1 (source) and L2 (merged) can be checked anywhere.
+
+Profiles:
+  injector  jp.origin.gesturecompanion  - NO INTERNET, ever.
+  bridge    jp.origin.jarvisbridge      - INTERNET + signature command
+                                          permission only; no camera /
+                                          accessibility / overlay / mic.
+
+Usage:
+  python3 check_permissions.py                 # both source manifests
+  python3 check_permissions.py --merged-injector PATH --merged-bridge PATH
+Exit 1 on any mismatch (fail closed).
+"""
+import argparse
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+PROFILES = {
+    "injector": {
+        "manifest": "android/app/src/main/AndroidManifest.xml",
+        "allowed": {
+            "android.permission.CAMERA",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_CAMERA",
+            "android.permission.POST_NOTIFICATIONS",
+        },
+        "forbidden": {
+            "android.permission.INTERNET",
+            "android.permission.SYSTEM_ALERT_WINDOW",
+        },
+    },
+    "bridge": {
+        "manifest": "android/bridge/src/main/AndroidManifest.xml",
+        "allowed": {
+            "android.permission.INTERNET",
+            "jp.origin.gesturecompanion.permission.COMMAND",
+        },
+        "forbidden": {
+            "android.permission.CAMERA",
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.BIND_ACCESSIBILITY_SERVICE",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_CAMERA",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.RECORD_AUDIO",
+        },
+    },
+}
+
+
+def strip_comments(text):
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def declared_permissions(manifest_text):
+    text = strip_comments(manifest_text)
+    return set(re.findall(
+        r'<uses-permission(?:-sdk-23)?\b[^>]*android:name="([^"]+)"', text))
+
+
+def check(profile, manifest_text):
+    spec = PROFILES[profile]
+    declared = declared_permissions(manifest_text)
+    problems = []
+    for perm in sorted(declared & spec["forbidden"]):
+        problems.append(f"{profile}: forbidden permission declared: {perm}")
+    if declared != spec["allowed"]:
+        problems.append(
+            f"{profile}: declared {sorted(declared)} "
+            f"!= allowed {sorted(spec['allowed'])}")
+    # Structural separation beyond permissions:
+    body = strip_comments(manifest_text)
+    if profile == "bridge":
+        if ("AccessibilityService" in body
+                or "BIND_ACCESSIBILITY_SERVICE" in body
+                or "accessibilityservice" in body.lower()):
+            problems.append("bridge: accessibility service declared")
+        if "foregroundServiceType" in body:
+            problems.append("bridge: foreground service declared")
+    if profile == "injector":
+        if 'android:protectionLevel="signature"' not in body:
+            problems.append("injector: signature command permission missing")
+        if "BridgeCommandActivity" not in body:
+            problems.append("injector: BridgeCommandActivity missing")
+    return problems
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--merged-injector")
+    ap.add_argument("--merged-bridge")
+    args = ap.parse_args(argv)
+    problems = []
+    for profile, spec in PROFILES.items():
+        path = os.path.join(HERE, spec["manifest"])
+        problems += check(profile, open(path).read())
+        merged = getattr(args, f"merged_{profile}")
+        if merged:
+            problems += [f"merged {p}" for p in
+                         check(profile, open(merged).read())]
+    if problems:
+        for p in problems:
+            print(f"FAIL: {p}")
+        return 1
+    print("OK: injector permissions exactly "
+          f"{sorted(PROFILES['injector']['allowed'])} (no INTERNET)")
+    print("OK: bridge permissions exactly "
+          f"{sorted(PROFILES['bridge']['allowed'])} "
+          "(no camera/accessibility/overlay/mic)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
