@@ -9,7 +9,13 @@ type ScoredTool = { toolName: ToolName; score: number; reasonCode: string };
 const includes = (value: string, pattern: RegExp): boolean => pattern.test(value);
 
 function scoreGoal(goal: string): ScoredTool[] {
-  const value = goal.normalize('NFKC').toLowerCase();
+  // Negated clauses (unseen probe 2026-12-23 round 5): 「検索しないで」
+  // and 「画像は不要」 name a tool only to exclude it; scoring the raw
+  // goal planned the excluded step. Drop each clause up to its
+  // negation marker before scoring. The clause is bounded by sentence
+  // punctuation so a later positive request in the same goal survives.
+  const value = goal.normalize('NFKC').toLowerCase()
+    .replace(/[^、。,.!?？！]{0,24}?(?:しないで|使わないで|は不要|不要です|なしで|抜きで)/g, ' ');
   const rows: ScoredTool[] = [];
 
   const add = (toolName: ToolName, score: number, reasonCode: string, pattern: RegExp) => {
@@ -26,7 +32,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'web_search_grounding',
     4,
     'current-research',
-    /\b(search|research|look\s*up|latest|current|news|fact[- ]?check|web)\b|調べ|検索|最新|ニュース|出典|ファクトチェック|ウェブ|競合|他社.{0,12}比較/,
+    /\b(search|research|look\s*up|latest|current|news|fact[- ]?check|web)\b|調べ|検索|最新|ニュース|出典|ファクトチェック|ウェブ|競合|他社.{0,12}比較|(?:料金|価格|プラン|製品|サービス).{0,12}比較/,
   );
   // Fact-question fallback (external comparison, 2026-12-10): a
   // bare question (「日本で一番大きい湖はどこですか」) or an
@@ -57,13 +63,13 @@ function scoreGoal(goal: string): ScoredTool[] {
     'file_reader',
     5,
     'read-specific-file',
-    /(?:\b(read|open|inspect|show)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:読|開|確認|表示))|(?:(?:読|開|確認|表示).{0,24}(?:ファイル|ソース))/,
+    /(?:\b(read|open|inspect|show)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:読|開|確認|表示|見せ|内容))|(?:(?:読|開|確認|表示|見せ).{0,24}(?:ファイル|ソース))/,
   );
   add(
     'file_writer',
     5,
     'write-specific-file',
-    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|表|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))/i,
+    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|(?<!比較|日程|予定|工程|スケジュール)表(?!現|示|情|面)|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))|(?:(?:ファイル|ドキュメント).{0,16}(?:保存|書き出し|出力))/i,
   );
   add(
     'verification_runner',
@@ -75,7 +81,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'image_prompt_compiler',
     4,
     'visual-request',
-    /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ/,
+    /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ|アイコン|図解|表紙デザイン/,
   );
   // Schedule tables (日程表/予定表/工程表/スケジュール表, round 3) are
   // composed document deliverables, not file artifacts: without this
@@ -85,7 +91,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'document_generator',
     3,
     'document-request',
-    /\b(document|report|proposal|memo|brief|draft|write[- ]?up)\b|文書|ドキュメント|レポート|報告書|提案書|企画書|メモ|文章|資料|日程表|予定表|工程表|スケジュール表|下書き|構成案|謝罪文|台本|行程|契約書|仕様書|手順書|比較表|文字起こし/,
+    /\b(document|report|proposal|memo|brief|draft|write[- ]?up)\b|文書|ドキュメント|レポート|報告書|提案書|企画書|メモ|文章|資料|日程表|予定表|工程表|スケジュール表|下書き|構成案|謝罪文|台本|行程|契約書|仕様書|手順書|比較表|文字起こし|お礼状|案内文|挨拶文|faq|日報|週報|月報|マニュアル|原稿|文面/,
   );
   // Intent-verb taxonomy (unseen-task probe 2026-12-23, 4/20 exact):
   // the planner scored document *nouns* (レポート/提案書) but not the
@@ -125,13 +131,16 @@ function scoreGoal(goal: string): ScoredTool[] {
     'code_interpreter',
     3,
     'numeric-work',
-    /検算|集計|計算|分析|グラフに(?:して|し)|前年比|増減率|構成比|(?:売上|在庫|需要|推移|データ).{0,16}予測|\b(?:calculate|aggregate|analyze|analyse)\b/,
+    // chart/graph/convert need a creation or unit context: bare
+    // nouns fired on "chart-value change" in an attachment-bound
+    // K8s goal and inserted a code step (CI, PR #1885).
+    /検算|集計|計算|分析|グラフに(?:して|し)|前年比|増減率|構成比|平均|中央値|換算|差額|割合|合計を?出|(?:割引|税込|税抜).{0,16}(?:いくら|金額|価格)|(?:売上|在庫|需要|推移|データ).{0,16}予測|\b(?:calculate|aggregate|analyze|analyse)\b|\b(?:make|create|draw|plot|generate)\b.{0,24}\b(?:chart|graph)\b|\b(?:chart|graph)\s+of\b|\bconvert\b.{0,24}\b(?:eur|jpy|usd|gbp|cny|krw|kg|km|miles?|celsius|fahrenheit)\b/,
   );
   add(
     'code_interpreter',
     2,
     'code-analysis',
-    /\b(code|script|function|bug|debug|algorithm|typescript|javascript|python)\b|コード|スクリプト|関数|バグ|デバッグ|アルゴリズム|実装/,
+    /\b(code|script|function|bug|debug|algorithm|typescript|javascript|python)\b|コード|スクリプト|関数|バグ|デバッグ|アルゴリズム|実装|正規表現|SQL|クエリ/,
   );
   // Code *work* verbs (unseen-task probe 2026-12-23 round 2, 5/20
   // exact): a bare code noun scores 2, so 「バグを修正してテストして」
@@ -157,7 +166,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'code_interpreter',
     4,
     'code-generation',
-    /(?:(?:コード(?!レビュー|ネーム)|スクリプト|プログラム|関数).{0,30}(?:作成|作って|作り|書いて|書く|生成|実装|開発))|(?:(?:作成|作って|書いて|生成|実装).{0,30}(?:コード(?!レビュー|ネーム)|スクリプト|プログラム))|(?:\b(?:write|create|generate|implement)\b.{0,32}\b(?:code|script|function|program)\b)/,
+    /(?:(?:コード(?!レビュー|ネーム)|スクリプト|プログラム|関数|正規表現|SQL|クエリ).{0,30}(?:作成|作って|作り|書いて|書く|生成|実装|開発))|(?:(?:作成|作って|書いて|生成|実装).{0,30}(?:コード(?!レビュー|ネーム)|スクリプト|プログラム|正規表現|クエリ))|(?:\b(?:write|create|generate|implement)\b.{0,32}\b(?:code|script|function|program)\b)/,
   );
   // System building (unseen-task probe 2026-12-23 round 3): building a
   // mechanism/system/app/tool — 仕組みを作って, システムを構築して,

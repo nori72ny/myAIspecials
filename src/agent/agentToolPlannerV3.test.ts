@@ -230,6 +230,36 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     expect(stepsOf('明日の天気を予測して教えて')).toEqual(['web_search_grounding']);
   });
 
+  it('plans round-5 deliverable/numeric/visual work (unseen probe 4/24 -> 24/24)', () => {
+    expect(stepsOf('取引先へのお礼状を書いてください')).toEqual(['document_generator']);
+    expect(stepsOf('イベントの案内文を作成してください')).toEqual(['document_generator']);
+    expect(stepsOf('よくある質問のFAQを作成してください')).toEqual(['document_generator']);
+    expect(stepsOf('今日の日報を書いてください')).toEqual(['document_generator']);
+    expect(stepsOf('点数の平均と中央値を出してください')).toEqual(['code_interpreter']);
+    expect(stepsOf('キロをマイルに換算してください')).toEqual(['code_interpreter']);
+    expect(stepsOf('予算との差額を出してください')).toEqual(['code_interpreter']);
+    expect(stepsOf('メールアドレスの正規表現を作ってください')).toEqual(['code_interpreter']);
+    expect(stepsOf('集計用のSQLクエリを書いてください')).toEqual(['code_interpreter']);
+    expect(stepsOf('各社のプラン料金を比較してください')).toEqual(['web_search_grounding', 'document_generator']);
+    expect(stepsOf('アプリのアイコンを作ってください')).toEqual(['image_prompt_compiler']);
+    expect(stepsOf('手順の図解を作ってください')).toEqual(['image_prompt_compiler']);
+    expect(stepsOf('2割引の金額はいくらですか')).toEqual(['code_interpreter']);
+    expect(stepsOf('Convert 50 EUR to JPY')).toEqual(['code_interpreter']);
+    expect(stepsOf('Make a chart of weekly signups')).toEqual(['code_interpreter']);
+    // Bare "chart" as a noun modifier is not a chart request
+    // (attachment-bound K8s goal, CI PR #1885).
+    expect(stepsOf('The Deployment started flapping after a routine chart-value change. Write a report.')).toEqual(['document_generator']);
+    expect(stepsOf('設定ファイルの内容を見せてください')).toEqual(['file_reader']);
+    expect(stepsOf('この文章を校正してファイルに保存してください')).toEqual(['document_generator', 'file_writer']);
+  });
+
+  it('does not plan a tool the goal explicitly excludes (round 5)', () => {
+    expect(stepsOf('検索しないで、文章だけ直してください')).toEqual(['document_generator']);
+    expect(stepsOf('画像は不要です。レポートだけ作ってください')).toEqual(['document_generator']);
+    // A positive request after the excluded clause still plans.
+    expect(stepsOf('画像は不要です。最新ニュースを調べてください')).toEqual(['web_search_grounding']);
+  });
+
   it('still fails closed for a goal with no signal at all', () => {
     expect(planAgentToolsV3('いい感じに進めて')).toEqual({
       ok: false,
