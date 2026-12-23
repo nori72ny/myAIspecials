@@ -171,6 +171,38 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
+  it('ガイド入力欄の計算質問「23×17はいくつですか」は391と答え、注釈・承認を出さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '23×17はいくつですか' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('391');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+  });
+
+  it('ガイド入力欄の通常質問「何ができますか」は直接答え、注釈・承認を出さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '何ができますか' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('できることは3つです');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+  });
+
+  it('ガイド入力欄の「今日は何曜日？」は曜日を直接答える', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '今日は何曜日？' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toMatch(/今日は\d{4}年\d{1,2}月\d{1,2}日（[日月火水木金土]曜日）です/);
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+  });
+
   it('ガイド拒否: 「設定を押して」は入力欄直下に理由と次の手を常時表示し、押さない', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     let clicks = 0;

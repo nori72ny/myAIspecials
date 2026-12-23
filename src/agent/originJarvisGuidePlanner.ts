@@ -8,6 +8,15 @@
 // - 複数対象に当たる依頼は勝手に選ばず、聞き返す。
 // - iPadは annotate のみ（scroll は統一コアの端末能力で不可のため断る）。
 // 費用$0・外部送信なし・学習なし・保存なし。既定OFFの統一コア配下でのみ使う。
+// 通常質問のうち決定的に解ける計算は、場所案内と誤認せずその場で答える
+// （2026-12-23本番実測: ガイド入力欄で「23×17はいくつですか」が場所案内の
+// 断り文になった）。日付・曜日・時刻・挨拶・使い方・自己紹介も端末内で
+// 決定的に答える（外部送信なし）。それ以外の通常質問はメイン入力欄へ
+// 案内し、無言にしない。推測が要る質問はここでは答えない。
+import {
+  buildOriginDeterministicCalculationAnswer,
+  parseOriginDeterministicCalculationQuestion,
+} from '../search/originDeterministicCalculationAnswer.js';
 
 export type JarvisGuideDevice = 'pc' | 'android' | 'ipad';
 
@@ -22,7 +31,8 @@ export type JarvisGuideStep = {
 
 export type JarvisGuidePlan =
   | { ok: true; kind: 'guide' | 'scroll'; step: JarvisGuideStep; spoken: string }
-  | { ok: false; kind: 'empty' | 'unknown' | 'ambiguous' | 'refused' | 'device'; message: string };
+  | { ok: true; kind: 'answer'; spoken: string; message: string }
+  | { ok: false; kind: 'empty' | 'unknown' | 'ambiguous' | 'refused' | 'device' | 'chat'; message: string };
 
 type GuideTarget = {
   targetId: string;
@@ -58,7 +68,65 @@ function annotateStep(target: GuideTarget): JarvisGuideStep {
   };
 }
 
-export function planJarvisGuide(rawRequest: unknown, device: JarvisGuideDevice): JarvisGuidePlan {
+// 日本時間の日付・時刻を決定的に整形する（端末のタイムゾーンに依存しない）。
+function formatJstDate(now: Date, dayOffset: number): string {
+  const parts = new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric',
+  }).formatToParts(now);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  const base = new Date(Date.UTC(get('year'), get('month') - 1, get('day') + dayOffset));
+  const weekday = new Intl.DateTimeFormat('ja-JP', { timeZone: 'UTC', weekday: 'long' }).format(base);
+  return `${base.getUTCFullYear()}年${base.getUTCMonth() + 1}月${base.getUTCDate()}日（${weekday}）`;
+}
+
+function formatJstTime(now: Date): string {
+  return new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo', hour: 'numeric', minute: '2-digit', hour12: false,
+  }).format(now);
+}
+
+// 場所案内の対象を含まない通常質問のうち、端末内で確実に答えられるものだけ。
+// 「会議は何時ですか」のような文脈依存の質問は答えず、メイン入力欄へ案内する。
+function directAnswer(request: string, now: Date): string | null {
+  if (/^(こんにちは|こんばんは|おはよう(ございます)?|やあ|ハロー)[。！!？?]*$/.test(request)) {
+    return `こんにちは。JARVISガイドです。${EXAMPLES}のように聞いてください。計算や日付・時刻も答えられます。`;
+  }
+  if (/^(ありがとう(ございます)?|助かりました|サンキュー)[。！!]*$/.test(request)) {
+    return 'どういたしまして。他にも場所の案内、計算、日付・時刻をお手伝いできます。';
+  }
+  if (/元気(ですか|？|\?)/.test(request)) {
+    return '元気です。場所の案内、計算、日付・時刻ならすぐ答えます。何をお手伝いしましょうか。';
+  }
+  if (/(あなた|君|きみ)は(誰|だれ)|名前は(何|なん)|何者/.test(request)) {
+    return 'ORIGINのJARVISガイドです。画面内の場所を示したり、計算や日付・時刻に答えたりします。ボタンは押さず、送信・削除などの実行もしません。';
+  }
+  if (/何ができ|できること|使い方|どう使|ヘルプ|help/i.test(request)) {
+    return 'できることは3つです。①場所の案内（例：「履歴はどこ？」「設定はどこ？」）'
+      + '②計算（例：「23×17はいくつですか」）③日付・曜日・時刻（例：「今日は何曜日？」「今何時？」）。'
+      + 'ボタンは押さず、送信・削除・購入などの実行もしません。調べものや文章作成は画面下のメイン入力欄から送ってください。';
+  }
+  // 時刻は「今／現在」が明示された場合か、単独の「何時？」だけに答える。
+  if (/(今|現在).*(何時|時刻)|^何時(ですか)?[？?]?$/.test(request)) {
+    return `今は日本時間で${formatJstTime(now)}です（${formatJstDate(now, 0)}）。`;
+  }
+  const dayOffset = /明日|あした|あす/.test(request) ? 1
+    : /昨日|きのう/.test(request) ? -1
+    : /今日|きょう|本日/.test(request) ? 0 : null;
+  if (dayOffset !== null && /(何日|何曜日|曜日|日付)/.test(request)) {
+    const label = dayOffset === 1 ? '明日' : dayOffset === -1 ? '昨日' : '今日';
+    return `${label}は${formatJstDate(now, dayOffset)}です。`;
+  }
+  if (/何曜日/.test(request)) {
+    return `今日は${formatJstDate(now, 0)}です。`;
+  }
+  return null;
+}
+
+export function planJarvisGuide(
+  rawRequest: unknown,
+  device: JarvisGuideDevice,
+  options?: { now?: Date },
+): JarvisGuidePlan {
   const request = String(rawRequest ?? '').trim();
   if (!request) {
     return { ok: false, kind: 'empty', message: `依頼が空です。${EXAMPLES}` };
@@ -82,6 +150,13 @@ export function planJarvisGuide(rawRequest: unknown, device: JarvisGuideDevice):
           + '次の手：場所を聞いてください。' + EXAMPLES,
     };
   }
+  // 決定的計算は場所案内より先に答える（対象語を含んでも計算が主題）。
+  // 解析できない計算・通常質問はここでは答えず、下の通常経路へ落とす。
+  const calculation = parseOriginDeterministicCalculationQuestion(request);
+  if (calculation) {
+    const answer = buildOriginDeterministicCalculationAnswer(calculation);
+    return { ok: true, kind: 'answer', spoken: answer, message: answer };
+  }
   const scrollDown = /下.*スクロール|スクロール.*下|下へ|下に進/.test(request);
   const scrollUp = /上.*スクロール|スクロール.*上|上へ|上に戻/.test(request);
   if (scrollDown || scrollUp) {
@@ -103,6 +178,23 @@ export function planJarvisGuide(rawRequest: unknown, device: JarvisGuideDevice):
   }
   const matched = TARGETS.filter((t) => t.keywords.some((k) => request.includes(k)));
   if (matched.length === 0) {
+    // 場所を聞いていない通常質問のうち、端末内で確実に答えられるものは
+    // その場で答える（日付・時刻・挨拶・使い方・自己紹介）。
+    if (!/どこ|場所/.test(request)) {
+      const answer = directAnswer(request, options?.now ?? new Date());
+      if (answer) return { ok: true, kind: 'answer', spoken: answer, message: answer };
+    }
+    // それ以外の通常質問を「その場所は…」と断らない。
+    // メイン入力欄（通常チャット）へ具体的に案内する。
+    if (!/どこ|場所|ボタン|画面/.test(request)) {
+      return {
+        ok: false, kind: 'chat',
+        message: 'その質問は、画面下のメイン入力欄から送ると回答します。'
+          + 'この欄では場所の案内、計算（例：「23×17はいくつですか」）、'
+          + '日付・時刻（例：「今日は何曜日？」）ができます。'
+          + EXAMPLES,
+      };
+    }
     return {
       ok: false, kind: 'unknown',
       message: 'その場所はまだ案内できません。知らない対象は示しません。' + EXAMPLES,
