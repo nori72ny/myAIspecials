@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   generateCloudflareRasterImageFreeProofV15,
+  CloudflareRasterCandidatesRejectedErrorV15,
   CloudflareRasterUsageReconciliationErrorV15,
 } from './cloudflareRasterFreeGenerationV15';
 import { CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15 } from './cloudflareRasterFreeQuotaV15';
@@ -451,6 +452,87 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       ]);
       // Identifiers only: the prompt never reaches the record.
       expect(JSON.stringify(selectionRecords[0])).not.toContain('静かな湖と朝焼け');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('attests a generic failure as transient only with a coded network cause on every attempt', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const state = baseState();
+      const inner = dispatchFetch(state);
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).includes('/ai/run/@cf/black-forest-labs/flux-')) {
+          const failure = new TypeError('fetch failed');
+          (failure as { cause?: unknown }).cause = Object.assign(
+            new Error('read ECONNRESET'),
+            { code: 'ECONNRESET' },
+          );
+          throw failure;
+        }
+        return inner(url, init);
+      });
+      const error = await generateCloudflareRasterImageFreeProofV15(
+        INPUT, ENV, fetchMock as unknown as typeof fetch, { now: NOW_IN_WINDOW },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+      const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
+      expect(rejected.message).toBe('RASTER_GENERATION_FAILED');
+      expect(rejected.attestation).toEqual({
+        genericCauseAttestedTransient: true,
+        freeProofVerified: true,
+        priceEvidenceFresh: true,
+      });
+      expect(rejected.candidateDiagnostics).toEqual([
+        { index: 0, retried: false, gate: 'none', semanticScore: null, errorCode: 'RASTER_GENERATION_FAILED', errorDetail: 'TypeError:ECONNRESET' },
+        { index: 1, retried: true, gate: 'none', semanticScore: null, errorCode: 'RASTER_GENERATION_FAILED', errorDetail: 'TypeError:ECONNRESET' },
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not attest a generic failure whose sub-reason has no coded transient cause', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const state = baseState();
+      const inner = dispatchFetch(state);
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).includes('/ai/run/@cf/black-forest-labs/flux-')) {
+          throw new TypeError('fetch failed');
+        }
+        return inner(url, init);
+      });
+      const error = await generateCloudflareRasterImageFreeProofV15(
+        INPUT, ENV, fetchMock as unknown as typeof fetch, { now: NOW_IN_WINDOW },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+      const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
+      expect(rejected.attestation.genericCauseAttestedTransient).toBe(false);
+      expect(rejected.candidateDiagnostics[0]?.errorDetail).toBe('TypeError');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('carries per-candidate gate and score diagnostics on a semantic rejection', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const state = baseState({ criticAnswer: FAILING_CRITIC_ANSWER });
+      const fetchMock = dispatchFetch(state);
+      const error = await generateCloudflareRasterImageFreeProofV15(
+        INPUT, ENV, fetchMock as unknown as typeof fetch, { now: NOW_IN_WINDOW },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+      const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
+      expect(rejected.message).toBe('RASTER_SEMANTIC_CRITIC_REJECTED');
+      expect(rejected.attestation.genericCauseAttestedTransient).toBe(false);
+      expect(rejected.candidateDiagnostics).toEqual([
+        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
+        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
+      ]);
+      expect(JSON.stringify(rejected.candidateDiagnostics)).not.toContain('SUBJECT_WRONG');
     } finally {
       errorSpy.mockRestore();
     }
