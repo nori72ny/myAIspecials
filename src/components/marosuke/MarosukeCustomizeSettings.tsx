@@ -11,6 +11,7 @@ import {
   saveMarosukeCustomize,
   type MarosukeCustomize,
 } from './marosukeCustomize';
+import './MarosukeCustomizeSettings.css';
 
 /**
  * まろすけの見た目を選ぶ設定（試作）。
@@ -31,6 +32,13 @@ export default function MarosukeCustomizeSettings() {
   const reset = () => {
     setValue(resetMarosukeCustomize(typeof window === 'undefined' ? null : window.localStorage));
   };
+
+  const labelOf = <T extends string>(
+    options: ReadonlyArray<{ id: T; label: string }>,
+    current: T,
+  ): string => options.find((option) => option.id === current)?.label ?? current;
+
+  const summary = `体の色：${labelOf(MAROSUKE_BODY_OPTIONS, value.body)}／表情：${labelOf(MAROSUKE_EXPRESSION_OPTIONS, value.expression)}／小物：${labelOf(MAROSUKE_ACCESSORY_OPTIONS, value.accessory)}`;
 
   const group = <T extends string>(
     legend: string,
@@ -60,9 +68,12 @@ export default function MarosukeCustomizeSettings() {
     <section aria-labelledby="marosuke-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5">
       <h3 id="marosuke-heading" className="text-sm font-bold">{MAROSUKE_NAME}の見た目</h3>
       <p className="origin-muted text-[13px] leading-5">色・表情・小物を選べます。選んだ見た目はこの端末だけに保存されます。呼びかけは「ハイ、まろすけ」でも「ハイ、オリン」でも使えます。</p>
-      <div className="flex items-center gap-3">
-        <MarosukeCharacter customize={value} size={96} />
-        <p className="text-sm font-bold">{MAROSUKE_NAME}</p>
+      <div data-testid="marosuke-preview" className="marosuke-preview">
+        <MarosukeCharacter customize={value} size={64} />
+        <div>
+          <p className="text-sm font-bold">{MAROSUKE_NAME}</p>
+          <p aria-live="polite" className="origin-muted text-[12px] leading-4">{summary}</p>
+        </div>
       </div>
       {group('体の色', MAROSUKE_BODY_OPTIONS, value.body, (body) => update({ body }))}
       {group('星結晶の色', MAROSUKE_ACCENT_OPTIONS, value.crystal, (crystal) => update({ crystal }))}
