@@ -41,6 +41,7 @@ import { getAgentActivitySnapshot, isAgentActivityFresh, subscribeAgentActivity 
 import { fetchGroundedResearch, researchFailureMessage, type ResearchReportResult } from './research/researchReport';
 import { ingestCompletedChatTurn } from './services/activeContextDecisionIngestion';
 import { ORIGIN_UNGROUNDED_ASSERTION_FALLBACK_EN, ORIGIN_UNGROUNDED_ASSERTION_FALLBACK_JA } from './legacy/originChatResponsePolicy';
+import { recordCodeGateShadow } from './legacy/originCodeBlockSanityGate';
 import { ResearchMessageView, ResearchReaderOverlay } from './components/personal/ResearchReportView';
 import { recoveryEstimateSentence } from './utils/recoveryEstimate';
 import { useVoiceInput } from './hooks/useVoiceInput';
@@ -3512,6 +3513,9 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
       // same ingestion entry. Ingestion is fire-and-forget, performs no
       // network requests, and is fail-safe by design, so it can never
       // affect the chat exchange.
+      // Code sanity gate shadow (default OFF, ?codeGate=preview only):
+      // counts only, on-device, never alters the delivered answer.
+      try { recordCodeGateShadow(fullText, window.location.search, window.localStorage); } catch { /* observation only */ }
       void ingestCompletedChatTurn({
         userText: text,
         answerText: StreamArtifactParser.parse(fullText).conversationalText,
