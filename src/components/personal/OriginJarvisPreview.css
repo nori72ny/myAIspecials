@@ -137,3 +137,16 @@
 }
 @keyframes origin-jarvis-feedback-in{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.origin-jarvis__guide-feedback{animation:none}}
+/* 質問例チップ（Antigravity改善 2026-12-24）: スマホ2×2・タップ44px以上。
+   広い画面では4個を1行に並べる。 */
+.origin-jarvis__guide-chips{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:12px 0 0}
+@media (min-width:640px){.origin-jarvis__guide-chips{grid-template-columns:repeat(4,1fr)}}
+.origin-jarvis__guide-chip{min-height:48px;min-width:44px;padding:8px 12px;border-radius:999px;border:1px solid #7db3e8;background:transparent;color:#e6eef7;font-size:14px;font-weight:600;cursor:pointer;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.origin-jarvis__guide-chip:active{transform:scale(.98)}
+.origin-jarvis__guide-chip:focus-visible{outline:3px solid #7db3e8;outline-offset:2px}
+.origin-jarvis__guide-chip:disabled{opacity:.55;cursor:not-allowed;transform:none}
+@media (prefers-reduced-motion:reduce){.origin-jarvis__guide-chip{transition:none}}
+/* フィードバックカード内の2択チップと[もう一度枠表示][案内を消す]。
+   カード本体は pointer-events:none のまま、ボタンだけ操作可能にする。 */
+.origin-jarvis__guide-choices,.origin-jarvis__guide-feedback-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.origin-jarvis__guide-feedback .origin-jarvis__guide-chip{pointer-events:auto;flex:1 1 120px}

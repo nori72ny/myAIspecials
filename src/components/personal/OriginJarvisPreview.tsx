@@ -421,7 +421,8 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
               )}
               {unifiedEnabled && !unified && (
                 <div data-testid="origin-jarvis-unified-blocked" className="origin-jarvis__card">
-                  <p className="origin-jarvis__card-title">統一コア（限定接続・dry-runのみ）</p>
+                  <p className="origin-jarvis__card-title">JARVIS（プレビュー・限定公開）</p>
+                  <p className="origin-jarvis__card-note">読み取り専用・待機中／送信なし・0円・学習なし</p>
                   <p role="alert" className="origin-jarvis__card-note">
                     {unifiedDevice.capabilityLabel}（{unifiedDevice.reason}）
                   </p>

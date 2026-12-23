@@ -551,4 +551,154 @@ describe('JARVIS統一コア限定接続', () => {
       vi.useRealTimers();
     }
   });
+
+  // Antigravity改善（2026-12-24）: 初期表示・チップ・2択・拒否ボタン・
+  // 承認カードの「やめる」・処理中表示と連打対策。
+  it('初期表示: 見出し・読み取り専用・安心表示・役割2行・質問例チップ4個', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    const panel = screen.getByTestId('origin-jarvis-unified');
+    expect(panel.textContent).toContain('JARVIS（プレビュー・限定公開）');
+    expect(screen.getByTestId('origin-jarvis-readonly-status').textContent)
+      .toContain('読み取り専用・待機中');
+    expect(panel.textContent).toContain('送信なし・0円・学習なし');
+    expect(panel.textContent).toContain('画面内の場所の案内と簡単な質問に答えます');
+    expect(panel.textContent).toContain('ボタンの自動操作や外部アプリ・端末全体の操作はしません');
+    const chips = screen.getAllByTestId('origin-jarvis-guide-chip');
+    expect(chips.map((c) => c.textContent)).toEqual([
+      '履歴はどこ？', '設定はどこ？', '何ができる？', '23×17はいくつですか',
+    ]);
+    // スマホ2×2・タップ44px以上はCSSで固定する。
+    const cssText = readFileSync(resolve(process.cwd(), 'src/components/personal/OriginJarvisPreview.css'), 'utf8');
+    expect(cssText).toContain('.origin-jarvis__guide-chips{display:grid;grid-template-columns:repeat(2,1fr)');
+    expect(cssText).toContain('.origin-jarvis__guide-chip{min-height:48px;min-width:44px');
+    // チップはタップで入力・実行される。
+    fireEvent.click(chips[2]!);
+    expect((screen.getByTestId('origin-jarvis-guide-request') as HTMLInputElement).value).toBe('何ができる？');
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('できることは3つです');
+  });
+
+  it('質問例チップ「履歴はどこ？」で注釈が出て、押さない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    let clicks = 0;
+    render(
+      <>
+        <button type="button" data-testid="history-drawer-toggle" onClick={() => { clicks += 1; }}>履歴</button>
+        <OriginJarvisPreviewPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getAllByTestId('origin-jarvis-guide-chip')[0]!);
+    expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('履歴の場所を示す');
+    expect(clicks).toBe(0);
+  });
+
+  it('2択確認: 「履歴見たい」で選択肢チップが出て、選ぶと場所を示す', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(
+        <>
+          <button type="button" data-testid="history-drawer-toggle">履歴</button>
+          <OriginJarvisPreviewPanel />
+        </>,
+      );
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '履歴見たい' } });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      const choices = screen.getAllByTestId('origin-jarvis-guide-choice');
+      expect(choices.map((c) => c.textContent)).toEqual(['履歴の場所を示す', '履歴について質問する']);
+      act(() => { vi.advanceTimersByTime(350); });
+      fireEvent.click(choices[0]!);
+      expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('履歴の場所を示す');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('拒否フィードバック: [もう一度枠表示]で場所を示し、[案内を消す]で消える', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      let clicks = 0;
+      render(
+        <>
+          <button type="button" data-testid="sidebar-settings" onClick={() => { clicks += 1; }}>設定</button>
+          <OriginJarvisPreviewPanel />
+        </>,
+      );
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '設定を押して' } });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('「設定」は押せません');
+      expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+      act(() => { vi.advanceTimersByTime(350); });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-replay'));
+      expect(screen.getByTestId('origin-jarvis-guide-annotation').textContent).toContain('設定の場所を示す');
+      expect(clicks).toBe(0);
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-dismiss'));
+      expect(screen.queryByTestId('origin-jarvis-guide-feedback')).toBeNull();
+      expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('承認カード: 「やめる（実行しない）」が主ボタンで、押すと未実行表示になる', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-card')).toBeTruthy();
+    const cancel = screen.getByTestId('origin-jarvis-unified-cancel');
+    expect(cancel.textContent).toContain('やめる（実行しない）');
+    expect(cancel.className).toContain('origin-jarvis__btn--primary');
+    fireEvent.click(cancel);
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+      .toBe('中止しました。操作は実行されていません。');
+    expect((screen.getByTestId('origin-jarvis-unified-approve') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('無言ゼロ: 処理中表示＋停止ボタン、連打は無効化、完了で消える', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '何ができますか' } });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      expect(screen.getByTestId('origin-jarvis-guide-processing').textContent).toContain('確認しています…');
+      expect(screen.getByTestId('origin-jarvis-guide-processing-stop')).toBeTruthy();
+      const submit = screen.getByTestId('origin-jarvis-guide-plan') as HTMLButtonElement;
+      expect(submit.getAttribute('aria-disabled')).toBe('true');
+      // 連打してもフィードバックは1枠のまま。
+      fireEvent.click(submit);
+      expect(screen.getAllByTestId('origin-jarvis-guide-feedback')).toHaveLength(1);
+      act(() => { vi.advanceTimersByTime(350); });
+      expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
+      expect(submit.getAttribute('aria-disabled')).toBe('false');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('無言ゼロ: 処理中の停止で未実行の文言が出る', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: '何ができますか' } });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-processing-stop'));
+      expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent)
+        .toContain('確認を中止しました。操作は実行されていません');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
