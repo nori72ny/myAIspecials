@@ -97,6 +97,39 @@ function parsePlanAttachments(value: unknown): AgentPlanAttachments | undefined 
   return { fileCount: record.fileCount, totalChars: record.totalChars, files };
 }
 
+// Plan failures keep their HTTP status and server code (2026-12-23
+// triage): collapsing every refusal into one generic line hid whether
+// the cause was rate limiting, an ambiguous goal, an unconfigured
+// server, or a non-JSON error page, and left nothing to diagnose from.
+// Only a safe token code is echoed — never free text from the body.
+const SAFE_PLAN_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,79}$/;
+
+export function agentPlanFailureMessage(status: number, code?: string, limitKind?: string): string {
+  const safeCode = code && SAFE_PLAN_ERROR_CODE.test(code) ? code : undefined;
+  const detail = safeCode ? `（${status} / ${safeCode}）` : `（${status}）`;
+  if (safeCode === 'AGENT_ATTACHMENT_TOO_LARGE') {
+    return limitKind === 'chunks'
+      ? '添付データの量が上限を超えています。ファイルを減らすか、分割してご依頼ください。'
+      : '添付データが多すぎて、一度に処理できる計画に収まりませんでした。ファイルを減らすか、分割してご依頼ください。';
+  }
+  if (status === 429 || safeCode === 'CHAT_RATE_LIMITED') {
+    return `依頼が集中しています。少し待ってから、もう一度お試しください。${detail}`;
+  }
+  if (safeCode === 'AGENT_TOOL_SELECTION_AMBIGUOUS' || safeCode === 'AGENT_MULTI_TOOL_PLAN_REQUIRED') {
+    return `何を作る計画か特定できませんでした。対象と成果物を具体的に書いて、もう一度お試しください。${detail}`;
+  }
+  if (safeCode === 'INVALID_AGENT_GOAL') {
+    return `依頼内容を確認できませんでした。内容をご確認のうえ、もう一度お試しください。${detail}`;
+  }
+  if (status === 503 || safeCode === 'AGENT_APPROVAL_NOT_CONFIGURED') {
+    return `今はエージェントを利用できません。時間をおいて、もう一度お試しください。${detail}`;
+  }
+  if (status >= 500 || safeCode === 'AGENT_PLAN_INTERNAL_ERROR' || safeCode === 'AGENT_PLAN_NON_JSON_RESPONSE' || safeCode === 'AGENT_PLAN_INVALID_RESPONSE') {
+    return `サーバー側で問題が起きました。依頼内容の問題ではありません。時間をおいて、もう一度お試しください。${detail}`;
+  }
+  return `計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。${detail}`;
+}
+
 // 'held' and 'recorded' are the runs-path end states (PR-D2/D3): the
 // work now lives in the durable record on the task board, not in this
 // screen's stateless execution.
@@ -656,12 +689,11 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
     setPhase('planning');
     setLog(['実行計画を作っています。']);
     setArtifact('計画を作成しています…');
-    // A plan-time refusal the user can act on: an oversize
-    // attachment set is refused with AGENT_ATTACHMENT_TOO_LARGE
-    // (plan-time, with the reason attached — see the 422 body),
-    // and the generic "could not create a plan" line below would
-    // hide that reason. Keep the plain-language reason in this
-    // variable so the catch block can show it instead.
+    // A plan-time refusal the user can act on must not collapse
+    // into the generic "could not create a plan" line: the status
+    // and code decide the plain-language reason (see
+    // agentPlanFailureMessage), kept here so the catch block can
+    // show it instead.
     let planFailureReason: string | undefined;
     try {
       const response = await fetch('/api/agent/v3/plan', {
@@ -677,14 +709,24 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
         body: JSON.stringify({ goal: trimmed, ...(attachmentSetId ? { attachmentSetId } : {}) }),
         signal: controller.signal,
       });
-      const data = await response.json() as Partial<AgentPlan> & { ok?: boolean; code?: string; limitKind?: string; steps?: Array<{ toolName?: unknown; params?: unknown }>; attachments?: unknown };
-      if (!response.ok || data.ok !== true || typeof data.runId !== 'string' || typeof data.planToken !== 'string' || !Array.isArray(data.plan) || !isAgentTool(data.selectedTool) || !data.params || typeof data.params !== 'object' || Array.isArray(data.params)) {
-        if (data.code === 'AGENT_ATTACHMENT_TOO_LARGE') {
-          planFailureReason = data.limitKind === 'chunks'
-            ? '添付データの量が上限を超えています。ファイルを減らすか、分割してご依頼ください。'
-            : '添付データが多すぎて、一度に処理できる計画に収まりませんでした。ファイルを減らすか、分割してご依頼ください。';
-        }
-        throw new Error(data.code ?? 'AGENT_PLAN_FAILED');
+      // A non-JSON body (an HTML error page from a stale deploy or
+      // a proxy) is a server-side failure, not a bad request: keep
+      // the status and say so instead of letting response.json()
+      // throw into the generic line.
+      let data: (Partial<AgentPlan> & { ok?: boolean; code?: string; limitKind?: string; steps?: Array<{ toolName?: unknown; params?: unknown }>; attachments?: unknown }) | null = null;
+      try {
+        data = await response.json() as typeof data;
+      } catch {
+        planFailureReason = agentPlanFailureMessage(response.status, 'AGENT_PLAN_NON_JSON_RESPONSE');
+        throw new Error('AGENT_PLAN_NON_JSON_RESPONSE');
+      }
+      if (!data || typeof data !== 'object' || !response.ok || data.ok !== true || typeof data.runId !== 'string' || typeof data.planToken !== 'string' || !Array.isArray(data.plan) || !isAgentTool(data.selectedTool) || !data.params || typeof data.params !== 'object' || Array.isArray(data.params)) {
+        planFailureReason = agentPlanFailureMessage(
+          response.status,
+          data && typeof data.code === 'string' ? data.code : response.ok ? 'AGENT_PLAN_INVALID_RESPONSE' : undefined,
+          data && typeof data.limitKind === 'string' ? data.limitKind : undefined,
+        );
+        throw new Error(data && typeof data.code === 'string' ? data.code : 'AGENT_PLAN_FAILED');
       }
       const parsedSteps: AgentToolStep[] = Array.isArray(data.steps)
         ? data.steps
@@ -723,7 +765,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
     } catch (error) {
       if ((error as Error).name !== 'AbortError') {
         setPhase('failed');
-        setLog((current) => [...current, planFailureReason ?? '計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。']);
+        setLog((current) => [...current, planFailureReason ?? '通信に失敗しました。接続をご確認のうえ、もう一度お試しください。']);
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;

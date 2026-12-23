@@ -35,7 +35,7 @@ vi.mock('../agent/agentPlanStore', async (importActual) => {
 });
 import { buildStoredAgentPlan, type StoredAgentPlan } from '../agent/agentPlanStore';
 
-import AgentWorkspaceView, { catStateForPhase } from './AgentWorkspaceView';
+import AgentWorkspaceView, { agentPlanFailureMessage, catStateForPhase } from './AgentWorkspaceView';
 import { getAgentActivitySnapshot, reportAgentActivity } from '../agent/agentActivityStore';
 import { setSessionCredential } from '../security/sessionCredentials';
 
@@ -262,6 +262,49 @@ describe('AgentWorkspaceView v3', () => {
 
     await screen.findByText('添付データが多すぎて、一度に処理できる計画に収まりませんでした。ファイルを減らすか、分割してご依頼ください。');
     expect(screen.queryByText('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。')).toBeNull();
+  });
+
+  // 2026-12-23 triage: plan refusals used to collapse into one
+  // generic line, hiding the status/code that distinguishes rate
+  // limiting, an ambiguous goal, an unconfigured server and a
+  // non-JSON error page. Each cause now shows its own reason with
+  // the status and code preserved.
+  it.each([
+    ['rate limited', () => json({ ok: false, code: 'CHAT_RATE_LIMITED' }, 429),
+      '依頼が集中しています。少し待ってから、もう一度お試しください。（429 / CHAT_RATE_LIMITED）'],
+    ['ambiguous goal', () => json({ ok: false, code: 'AGENT_TOOL_SELECTION_AMBIGUOUS' }, 422),
+      '何を作る計画か特定できませんでした。対象と成果物を具体的に書いて、もう一度お試しください。（422 / AGENT_TOOL_SELECTION_AMBIGUOUS）'],
+    ['not configured', () => json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' }, 503),
+      '今はエージェントを利用できません。時間をおいて、もう一度お試しください。（503 / AGENT_APPROVAL_NOT_CONFIGURED）'],
+    ['non-JSON error page', () => new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'Content-Type': 'text/html' } }),
+      'サーバー側で問題が起きました。依頼内容の問題ではありません。時間をおいて、もう一度お試しください。（502 / AGENT_PLAN_NON_JSON_RESPONSE）'],
+    ['internal error', () => json({ ok: false, code: 'AGENT_PLAN_INTERNAL_ERROR' }, 500),
+      'サーバー側で問題が起きました。依頼内容の問題ではありません。時間をおいて、もう一度お試しください。（500 / AGENT_PLAN_INTERNAL_ERROR）'],
+  ])('shows the plan failure reason for %s instead of the generic line', async (_label, planReply, expected) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      if (url === '/api/agent/v3/plan') return planReply();
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '競合比較の資料を作って' } });
+    fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
+
+    await screen.findByText(expected);
+    expect(screen.queryByText('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。')).toBeNull();
+  });
+
+  it('keeps unknown plan failures generic but preserves a safe status/code, and never echoes unsafe codes', () => {
+    expect(agentPlanFailureMessage(409, 'AGENT_ATTACHMENT_SET_NOT_OPEN'))
+      .toBe('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。（409 / AGENT_ATTACHMENT_SET_NOT_OPEN）');
+    expect(agentPlanFailureMessage(400, 'not a code <script>'))
+      .toBe('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。（400）');
+    expect(agentPlanFailureMessage(201, 'AGENT_PLAN_INVALID_RESPONSE'))
+      .toContain('サーバー側で問題が起きました');
   });
 
   it('shows the plan once on the left and keeps the results panel empty while approval is pending', async () => {

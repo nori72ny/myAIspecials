@@ -151,6 +151,42 @@ describe('agent orchestrator v3', () => {
     expect(limited.headers['retry-after']).toBeDefined();
   });
 
+  it('answers an unexpected /plan exception as a JSON 500 with a code, never the HTML error page', async () => {
+    // The signing secret reads fine for the configured check, then
+    // throws when the plan capability is issued — an infrastructure
+    // failure mid-handler. Before the try/catch this surfaced as
+    // Express's default HTML 500, which the browser collapsed into
+    // a generic plan failure with no status or code.
+    let secretReads = 0;
+    const flakyEnv = {} as NodeJS.ProcessEnv;
+    Object.defineProperty(flakyEnv, 'ORIGIN_AGENT_APPROVAL_SECRET', {
+      get() {
+        secretReads += 1;
+        if (secretReads > 1) {
+          const failure = new Error('secret store detail must not leak');
+          (failure as Error & { code?: string }).code = 'E_PLAN_BOOM';
+          throw failure;
+        }
+        return env.ORIGIN_AGENT_APPROVAL_SECRET;
+      },
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await request(appFor(flakyEnv, { consume: async () => true }))
+        .post('/api/agent/v3/plan')
+        .send({ goal: '競合比較の資料を作って' });
+      expect(response.status).toBe(500);
+      expect(response.headers['content-type']).toContain('application/json');
+      expect(response.body).toEqual({ ok: false, code: 'AGENT_PLAN_INTERNAL_ERROR' });
+      // Name/code only in the log: no goal text, no error message.
+      expect(errorSpy).toHaveBeenCalledWith('ORIGIN_AGENT_PLAN_FAILED', { name: 'Error', code: 'E_PLAN_BOOM' });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('競合比較');
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('must not leak');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('uses a dedicated operator credential without exposing or accepting the signing key', async () => {
     const dedicatedEnv = {
       ORIGIN_AGENT_APPROVAL_SECRET: 's'.repeat(48),
