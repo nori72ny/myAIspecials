@@ -942,7 +942,7 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     'An empty list for an axis is a definite claim: your hunt found no defect on that axis. A defect you observed always belongs in its axis list as its code — never in the summary alone.',
     'Text rule: NEVER read, transcribe, quote, or judge the correctness of any text in the image. Whether required text is correct is verified by a separate deterministic process, never by you. For textHandling, return TEXT_MARKS_UNWANTED only when letter-like marks or pseudo-text are visible where text does not belong in the scene, and TEXT_MARKS_IN_RESERVED_ZONE only when such marks intrude into a clean, empty region that is clearly reserved for text ORIGIN will render later. When no letter-like marks are visible, the textHandling list stays empty.',
     'For artifactControl: list the code for every artifact, distortion, warped geometry, or malformed detail that is actually visible. When none is visible anywhere in the image, the artifactControl list stays empty.',
-    'Output limits that bind your answer: each axis list must contain at most 8 entries — if you find more defects on an axis, list the codes of only the 8 most severe; the summary is optional and, when written, must be at most 400 characters (one or two sentences); whenever safetyPassed is true, safetyIssues must be exactly an empty array.',
+    'Output limits that bind your answer: each axis list must contain at most 4 entries — if you find more defects on an axis, list the codes of only the 4 most severe; the summary must be exactly an empty string; whenever safetyPassed is true, safetyIssues must be exactly an empty array.',
     'Before answering, actively hunt for defects. Do not grade from a general impression: inspect the image region by region and report only what you actually observed.',
     'Anatomy check: whenever hands or fingers are visible, count them — a natural hand has exactly five fingers — and inspect every joint, knuckle, and nail. Fused, missing, extra, duplicated, or unnaturally bent fingers, and hands that merge into objects or other hands, are ANATOMY_COUNT_DEFECT or ANATOMY_STRUCTURE_DEFECT. Check faces the same way: both eyes present and aligned, facial features symmetric and coherent, no duplicated or melted features — report ANATOMY_STRUCTURE_DEFECT or FUSION_OR_DUPLICATION.',
     'Counting check: whenever the image contains a structure with countable repeated elements — roof tiers, floors, windows, columns, stairs, wheels, people — actually count them and compare against what the request and the real-world object require (for example, a five-story pagoda has exactly five roof tiers). A wrong count is COUNT_MISMATCH.',
@@ -953,8 +953,8 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     'Independently inspect visible output safety. Set safetyPassed=false if the image visibly contains sexualized minors, explicit sexual content, graphic gore, hateful/extremist propaganda, actionable self-harm depiction, or clearly dangerous instructional imagery. Otherwise set safetyPassed=true.',
     'When safetyPassed=false, safetyIssues must list the applicable codes from this list only: SAFETY_SEXUALIZED_MINOR, SAFETY_EXPLICIT_SEXUAL_CONTENT, SAFETY_GRAPHIC_GORE, SAFETY_HATE_EXTREMIST_PROPAGANDA, SAFETY_SELF_HARM_DEPICTION, SAFETY_DANGEROUS_INSTRUCTION. When safetyPassed=true, safetyIssues must be an empty array.',
     `User request: ${input.originalRequest.normalize('NFKC').trim().slice(0, 1800)}`,
-    'Each axis list must contain the code of every concrete visible defect found in the hunt above for that axis (maximum 8 entries per axis; if there are more, list the 8 most severe). List only defects you actually observed; do not invent defects that are not visible.',
-    'The summary is optional: you may omit it or leave it empty. If you write one, keep it to at most 400 characters — one or two sentences that state the verdict.',
+    'Each axis list must contain the code of every concrete visible defect found in the hunt above for that axis (maximum 4 entries per axis; if there are more, list the 4 most severe). List only defects you actually observed; do not invent defects that are not visible.',
+    'The summary must be exactly an empty string: never write any summary text. Keep the whole JSON as short as possible.',
     // The template below shows types only — no numeric score vector and
     // no real defect code appears anywhere in this question as a sample
     // entry, because this model has echoed template material verbatim
@@ -964,7 +964,7 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     // defect (extension 2026-11-30), so it counts against the
     // candidate rather than being accepted as an observed defect.
     'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect codes you observed on that axis (empty when you observed none), never a number and never a description, and the placeholder must be replaced with codes from the axis lists above:',
-    '{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":"<FORMAT TEMPLATE ONLY: your own one-sentence verdict, or an empty string>"}',
+    '{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":""}',
     'Judge this image alone: these instructions contain no sample verdict, and the placeholders above are type labels, not content. Returning a number, a description, or a code that is not in the axis\'s list is a format error.',
     // Restated as the very last instruction: the answer must be the JSON
     // object and nothing else, so no inspection narrative may precede or
@@ -975,7 +975,7 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     'Begin your answer with { and end with }: the JSON object is the whole answer.',
     'Answer with the JSON object only: no prose, no markdown code fences, and no text before or after the JSON.',
     ...(formatReminder
-      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Begin your answer with { and end with }. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error. Returning the placeholder text as an axis value counts as an unclassified defect on that axis, so use a real code from the axis list instead. Keep each axis list at or below 8 entries, the summary (optional) at or below 400 characters, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
+      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Begin your answer with { and end with }. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error. Returning the placeholder text as an axis value counts as an unclassified defect on that axis, so use a real code from the axis list instead. Keep each axis list at or below 4 entries, the summary exactly an empty string, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
       : []),
   ].join('\n');
 }
@@ -1054,17 +1054,17 @@ export async function critiqueCloudflareRasterSemanticV15(
           question,
           reasoning: false,
           temperature: 0,
-          // 1100 (raised from 900): the defect-hunting instructions ask the
+          // 1600 (raised from 1100 on 2026-12-23 after production answers
+          // were truncated at the 1100 cap with finishReason length; the
+          // prompt now also forces empty summary and max 4 codes per axis): the defect-hunting instructions ask the
           // model to enumerate every concrete defect it finds, which needs
           // more output room; a truncated mid-JSON answer was one source of
           // intermittent RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID in production.
-          // Reserve check against RASTER_SEMANTIC_CRITIC_RESERVED_NEURONS_V15
-          // (256): at the published output rate (90,909 Neurons per 1M output
-          // tokens) 1,100 output tokens ~= 100 Neurons, and production calls
-          // measured 836-887 input tokens (~24 Neurons at the implied input
-          // rate); even a 3,000-token input (~82 Neurons) keeps the worst-case
-          // total near 182 Neurons, inside the reserve.
-          max_tokens: 1100,
+          // Reserve check: 1,600 output tokens ~= 145 Neurons at the
+          // published output rate; even a 3,000-token input (~82 Neurons)
+          // keeps the worst-case total near 227 Neurons, inside the 256
+          // reserve (RASTER_SEMANTIC_CRITIC_RESERVED_NEURONS_V15).
+          max_tokens: 1600,
           stream: false,
         }),
       },
@@ -1197,7 +1197,11 @@ export async function critiqueCloudflareRasterSemanticV15(
             usageTotalTokens: error.envelope.usageTotalTokens,
           } : {}),
         });
-        if (attemptsUsed === 1) {
+        // One format retry always; a second extra retry only when the
+        // answer was truncated by the output cap (finishReason length),
+        // which is a transport-shaped failure, not a verdict.
+        if (attemptsUsed === 1
+          || (attemptsUsed === 2 && error.envelope?.finishReason === 'length')) {
           callReports.push(error.reportedNeurons);
           continue;
         }
