@@ -29,6 +29,7 @@ export const SELF_UPDATE_PROTECTED_PATHS: readonly string[] = Object.freeze([
   'src/agent/agentAttachmentTools.ts (pair gate / circuit breaker predicates)',
   'src/agent/agentSelfUpdateFindings.ts',
   'src/agent/agentSelfUpdatePlan.ts',
+  'src/agent/agentSelfUpdateLoop.ts',
   'src/legacy/originProviderClient.ts (completion budget rules)',
   'src/agent/agentApproval.ts',
   'src/agent/agentV3Capability.ts',
