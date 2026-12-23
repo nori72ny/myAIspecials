@@ -349,6 +349,14 @@ export class VoiceConversationController {
   private sessionId = 0;
   private sessionKind: SessionKind | null = null;
   private accumulatedFinal = '';
+  /** The latest interim (not yet finalized) segment of the current
+   * turn. Some recognizers — Android Chrome in particular — can end
+   * a session having only ever reported interim text, or with a
+   * trailing segment still interim; finalizeTurn promotes this
+   * instead of discarding what the owner said. Cleared whenever a
+   * final result supersedes it, so it can never duplicate text a
+   * final result already delivered. */
+  private lastInterim = '';
   private seedText = '';
   private emptyRestarts = 0;
   /** True once the current speaking phase has actually been observed
@@ -706,14 +714,25 @@ export class VoiceConversationController {
     // A session that hears anything proves the audio path works;
     // the start-retry budget starts fresh from here.
     this.turnStartRetries = 0;
-    if (finalText) this.accumulatedFinal += finalText;
+    if (finalText) {
+      this.accumulatedFinal += finalText;
+      // The final result supersedes the interim segment it
+      // finalized; only an interim segment reported after it is a
+      // trailing segment finalizeTurn may still need.
+      this.lastInterim = '';
+    }
+    if (interimText) this.lastInterim = interimText;
     const heard = `${this.seedText}${this.accumulatedFinal}`;
     this.setState({ interimText: interimText ? `${heard}${interimText}` : heard });
   }
 
   private finalizeTurn(): void {
-    const text = `${this.seedText}${this.accumulatedFinal}`.trim();
+    // Promote a trailing interim segment the recognizer never
+    // finalized (see lastInterim): the owner said it, and treating
+    // the turn as silence would discard their words.
+    const text = `${this.seedText}${this.accumulatedFinal}${this.lastInterim}`.trim();
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = '';
     this.setState({ interimText: '' });
     if (this.state.mode !== 'on') return;
@@ -772,6 +791,7 @@ export class VoiceConversationController {
     this.clearPendingTimer();
     this.turnStartRetries = 0;
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = seed;
     this.setState({ phase: 'listening', interimText: seed, notice: null });
     this.beginTurnSession();
@@ -1003,6 +1023,7 @@ export class VoiceConversationController {
     this.stopSession();
     this.speech().stop();
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = '';
     this.setState({ mode: 'off', wakeWaiting: false, phase: 'idle', interimText: '', notice: null });
     // While the owner's wake-waiting preference is on, ending a
@@ -1096,6 +1117,7 @@ export class VoiceConversationController {
     if (this.state.mode !== 'on') return;
     if (this.sessionKind === 'turn') this.stopSession();
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = '';
     this.setState({ phase: 'thinking', interimText: '' });
     this.progressPhase = 'long-wait';

@@ -297,6 +297,41 @@ describe('VoiceConversationController turn-taking', () => {
     expect(ctx.controller.getState().phase).toBe('thinking');
   });
 
+  it('keeps the last interim transcript when recognition ends without a final result', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: false, transcript: '明日の天気' }]);
+    recognition.emitResult([{ isFinal: false, transcript: '明日の天気は？' }]);
+    recognition.emitEnd();
+    // Android recognizers can end a session having only ever
+    // reported interim text; discarding it reads as the owner
+    // never having spoken.
+    expect(ctx.sent).toEqual(['明日の天気は？']);
+    expect(ctx.controller.getState().turnsUsedToday).toBe(1);
+  });
+
+  it('appends a trailing interim segment after a final one without duplicating it', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: false, transcript: '明日' }]);
+    recognition.emitResult([{ isFinal: true, transcript: '明日の' }]);
+    recognition.emitResult([{ isFinal: false, transcript: '天気は？' }]);
+    recognition.emitEnd();
+    expect(ctx.sent).toEqual(['明日の天気は？']);
+  });
+
+  it('does not duplicate interim text that a final result superseded', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: false, transcript: '明日の天気' }]);
+    recognition.emitResult([{ isFinal: true, transcript: '明日の天気は？' }]);
+    recognition.emitEnd();
+    expect(ctx.sent).toEqual(['明日の天気は？']);
+  });
+
   it('speaks the summary of the final answer once the send is confirmed', () => {
     const ctx = setup();
     driveTurnToSpeaking(ctx);
