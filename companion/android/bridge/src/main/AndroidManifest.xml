@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bridge app (2-app separation, 案A): the ONLY app of the pair that may
+     talk to ORIGIN. It must never hold camera / accessibility / overlay /
+     microphone capability, so it structurally cannot see the screen or
+     the user's hands. Conversely the injector (jp.origin.gesturecompanion)
+     has NO android.permission.INTERNET and cannot send anything out.
+     INTERNET is declared before the ORIGIN link is wired so the
+     permission table is fixed and reviewable now; OriginLink is
+     fail-closed (no socket code) until endpoint + auth are approved.
+     Removing INTERNET until wiring is an acceptable stricter variant. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="jp.origin.jarvisbridge">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission
+        android:name="jp.origin.gesturecompanion.permission.COMMAND" />
+    <application android:label="ORIGIN JARVIS橋渡し"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.App">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
