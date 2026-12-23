@@ -107,8 +107,11 @@ export function extractTranscripts(event: SpeechRecognitionEventLike): Extracted
   return { finalText, interimText };
 }
 
-/** The owner's wake phrase (2026-11-23): 「ハイ、オリン」. */
-export const WAKE_PHRASE = 'ハイ、オリン';
+/** Primary wake phrase after the 2026-12-23 rename: 「ハイ、まろすけ」.
+ * The former 「ハイ、オリン」 stays accepted during the transition so
+ * habit and recognition differences never lock the owner out. */
+export const WAKE_PHRASE = 'ハイ、まろすけ';
+export const WAKE_PHRASES = [WAKE_PHRASE, 'ハイ、オリン'] as const;
 
 /**
  * Normalizes heard text for wake-phrase matching: full/half width
@@ -124,7 +127,7 @@ export function normalizeHeardText(text: string): string {
     .toLowerCase();
 }
 
-const NORMALIZED_WAKE_PHRASE = normalizeHeardText(WAKE_PHRASE);
+const NORMALIZED_WAKE_PHRASES = WAKE_PHRASES.map((phrase) => normalizeHeardText(phrase));
 
 export interface WakePhraseMatch {
   matched: boolean;
@@ -142,12 +145,17 @@ export interface WakePhraseMatch {
  */
 export function matchWakePhrase(heard: string): WakePhraseMatch {
   const normalized = normalizeHeardText(heard);
-  const at = normalized.indexOf(NORMALIZED_WAKE_PHRASE);
+  let at = -1;
+  let matchedLength = 0;
+  for (const phrase of NORMALIZED_WAKE_PHRASES) {
+    const found = normalized.indexOf(phrase);
+    if (found >= 0 && (at < 0 || found < at)) { at = found; matchedLength = phrase.length; }
+  }
   if (at < 0) return { matched: false, remainder: '' };
   // Map the normalized end position back onto the original string:
   // normalization only removes or folds characters, so walking the
   // original while counting normalized characters finds the cut.
-  const endNormalized = at + NORMALIZED_WAKE_PHRASE.length;
+  const endNormalized = at + matchedLength;
   let counted = 0;
   let cut = heard.length;
   for (let index = 0; index < heard.length; index += 1) {
@@ -162,11 +170,11 @@ export function matchWakePhrase(heard: string): WakePhraseMatch {
   return { matched: true, remainder };
 }
 
-/** The owner's end phrase (2026-11-27, corrected 21:50):
- * 「バイバイ、オリン」. */
-export const END_PHRASE = 'バイバイ、オリン';
+/** Primary end phrase after the rename; former phrase stays accepted. */
+export const END_PHRASE = 'バイバイ、まろすけ';
+export const END_PHRASES = [END_PHRASE, 'バイバイ、オリン'] as const;
 
-const NORMALIZED_END_PHRASE = normalizeHeardText(END_PHRASE);
+const NORMALIZED_END_PHRASES = END_PHRASES.map((phrase) => normalizeHeardText(phrase));
 
 /**
  * Short farewells that may follow the end phrase without turning
@@ -188,8 +196,12 @@ const END_PHRASE_TRAILING_GREETINGS = ['ありがとう', 'またね', 'おや�
 export function matchEndPhrase(heard: string): boolean {
   const normalized = normalizeHeardText(heard);
   if (!normalized) return false;
-  if (normalized === NORMALIZED_END_PHRASE) return true;
-  if (!normalized.startsWith(NORMALIZED_END_PHRASE)) return false;
-  const remainder = normalized.slice(NORMALIZED_END_PHRASE.length);
-  return END_PHRASE_TRAILING_GREETINGS.includes(remainder);
+  for (const phrase of NORMALIZED_END_PHRASES) {
+    if (normalized === phrase) return true;
+    if (normalized.startsWith(phrase)) {
+      const remainder = normalized.slice(phrase.length);
+      if (END_PHRASE_TRAILING_GREETINGS.includes(remainder)) return true;
+    }
+  }
+  return false;
 }

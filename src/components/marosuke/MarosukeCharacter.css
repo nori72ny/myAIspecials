@@ -1,0 +1,58 @@
+/* まろすけの動き。transform/opacity のみ（合成のみで性能劣化なし）。
+   周期の違う層を重ね、機械的な等速運動に見えないようにする。 */
+.marosuke-root { overflow: visible; }
+.marosuke-float { animation: marosuke-float var(--mk-float-ms, 4200ms) ease-in-out infinite; transform-origin: 50px 58px; }
+.marosuke-tilt { animation: marosuke-tilt var(--mk-tilt-ms, 5200ms) ease-in-out infinite; transform-origin: 50px 72px; }
+.marosuke-breath { animation: marosuke-breath var(--mk-breath-ms, 3600ms) ease-in-out infinite; transform-origin: 50px 90px; }
+.marosuke-gaze { animation: marosuke-gaze 6400ms ease-in-out infinite; }
+.marosuke-blink { animation: marosuke-blink 4700ms ease-in-out infinite; transform-origin: 50px 54px; }
+.marosuke-accessory { animation: marosuke-float var(--mk-float-ms, 4200ms) ease-in-out infinite; animation-delay: var(--mk-lag-ms, 180ms); transform-origin: 50px 58px; }
+.marosuke-glow { animation: marosuke-glow var(--mk-glow-ms, 3600ms) ease-in-out infinite; transform-origin: 50px 30px; }
+.marosuke-core-glow { animation: marosuke-glow var(--mk-glow-ms, 3600ms) ease-in-out infinite; animation-delay: 240ms; transform-origin: 50px 78px; }
+
+@keyframes marosuke-float {
+  0%, 100% { transform: translateY(0); }
+  38% { transform: translateY(calc(var(--mk-float-amp, 1.6) * -1px)); }
+  72% { transform: translateY(calc(var(--mk-float-amp, 1.6) * 0.45px)); }
+}
+@keyframes marosuke-tilt {
+  0%, 100% { transform: rotate(calc(var(--mk-tilt-deg, 1.2) * -1deg)); }
+  46% { transform: rotate(calc(var(--mk-tilt-deg, 1.2) * 1deg)); }
+  78% { transform: rotate(calc(var(--mk-tilt-deg, 1.2) * -0.35deg)); }
+}
+@keyframes marosuke-breath {
+  0%, 100% { transform: scale(1, 1); }
+  42% { transform: scale(1.012, 0.988); }
+  68% { transform: scale(0.996, 1.006); }
+}
+@keyframes marosuke-gaze {
+  0%, 100% { transform: translate(calc(var(--mk-gaze-x, 0) * 1.6px), calc(var(--mk-gaze-y, 0) * 1.4px)); }
+  30% { transform: translate(calc(var(--mk-gaze-x, 0) * 2.4px), calc(var(--mk-gaze-y, 0) * 1.8px)); }
+  62% { transform: translate(calc(var(--mk-gaze-x, 0) * 0.8px), calc(var(--mk-gaze-y, 0) * 1px)); }
+}
+@keyframes marosuke-blink {
+  0%, 91%, 100% { transform: scaleY(1); }
+  94% { transform: scaleY(0.08); }
+  97% { transform: scaleY(1); }
+}
+@keyframes marosuke-glow {
+  0%, 100% { opacity: 0.72; transform: scale(0.96); }
+  45% { opacity: 1; transform: scale(1.06); }
+}
+
+/* 完了は一度だけ跳ねる。エラーはうなだれる。緊急停止は完全に止まる。 */
+.marosuke-root[data-activity='complete'] .marosuke-float { animation: marosuke-hop 900ms cubic-bezier(.34,1.56,.64,1) 1; }
+@keyframes marosuke-hop {
+  0% { transform: translateY(0) scale(1, 1); }
+  30% { transform: translateY(-5px) scale(0.97, 1.04); }
+  58% { transform: translateY(0) scale(1.04, 0.94); }
+  80% { transform: translateY(-1.6px) scale(0.99, 1.01); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+.marosuke-root[data-activity='error'] .marosuke-tilt { transform: rotate(4deg) translateY(1.5px); animation: none; }
+.marosuke-root[data-activity='emergency-stop'] * { animation: none !important; }
+.marosuke-root[data-activity='emergency-stop'] { filter: saturate(0.35); }
+
+@media (prefers-reduced-motion: reduce) {
+  .marosuke-root * { animation: none !important; }
+}
