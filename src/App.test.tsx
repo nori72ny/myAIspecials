@@ -4000,11 +4000,12 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
       fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
-      // 描画中のピルは作業の要約（絵を描いています）だけを出し、
-      // 依頼文そのものは決して含まない（2026-11-20 18:17 の実機
-      // 判定：入力した文字をそのまま表示しない）。作業中のため
-      // 稼働ドットが末尾に付く。
-      await waitFor(() => expect(screen.getByTestId('origin-orin-presence-status').textContent).toBe('絵を描いています...'));
+      // 描画中のピルは作業の要約だけを出し、依頼文そのものは決して
+      // 含まない（2026-11-20 18:17 の実機判定：入力した文字をその
+      // まま表示しない）。2026-12-21 実測を受け、開始直後は
+      // 「画像の準備中です」→経過秒＋目安の待ち表示になった。
+      // 作業中のため稼働ドットが末尾に付く。
+      await waitFor(() => expect(screen.getByTestId('origin-orin-presence-status').textContent).toMatch(/絵を描いています/));
       expect(screen.getByTestId('origin-orin-presence-status').textContent).not.toContain('夕焼けの海辺');
       resolveGeneration?.(new Response(JSON.stringify({
         code: 'PROVIDER_UNAVAILABLE',
