@@ -866,6 +866,82 @@ return "named_entity_event";
 return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Generative-creation requests (search false-fire reduction,          */
+/* 2026-12-23 unseen-set measurement: 14/22 no-search requests fired)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A request to CREATE something — a haiku, a menu, a story outline, an
+ * outfit idea, a checklist — or to explain a technique （書き方・見方）.
+ * Such requests routinely carry signal vocabulary （今日の夕飯, 最新の
+ * ファッション, ニュースレター, 人口の多い都市を舞台にした小説,
+ * 株価チャートの見方) that the signal routes below read as a demand
+ * for current external facts, sending a purely generative request
+ * down the grounded path where it can only fetch unrelated sources
+ * and abstain. The shape is a conjunction, never a bare verb: a
+ * creation artifact (or a technique noun) together with a creation /
+ * explanation verb.
+ *
+ * Vetoes keep every genuinely factual neighbour grounded: an explicit
+ * research demand, a value question, a comparison request, a
+ * high-risk category, a freshness marker modifying a factual noun
+ * （今日の天気に合わせたコーディネート, 今日のニュースを題材に俳句),
+ * a source-based creation （最新の動向を踏まえて提案して), and a
+ * future-release demand. The institutional veto applies to the
+ * technique shape only （年金制度の仕組み・申請のやり方 keep their
+ * grounded route), because a creation artifact about an institution
+ * （税金を題材にした俳句） still needs no source.
+ */
+const CREATION_ARTIFACT =
+  /(?:俳句|短歌|詩|物語|小説|あらすじ|献立|レシピ|コーディネート|感想文|チェックリスト|デザイン案|キャッチコピー|スローガン|ネーミング|タイトル案|企画案|アイデア|旅行先|遊び|書き出し|世界観|夢占い)/;
+const CREATION_VERB =
+  /(?:考えて|書いて|作って|提案して|出して|にして|教えて|説明して|見直す|改善する|どういう意味)/;
+const TECHNIQUE_NOUN =
+  /(?:書き方|見方|読み方|作り方|やり方|使い方|進め方|過ごし方|始め方)/;
+const TECHNIQUE_INSTITUTION_VETO =
+  /(?:年金|税金|税率|保険|手当|給付|制度|申請|確定申告|年末調整|nisa|ideco)/i;
+const CREATION_FACT_VETO =
+  /(?:調べて|検索して|出典|根拠を示|裏付け|いくら|何円|何パーセント|誰ですか|発売予定|リリース予定|を基に|をもとに|を踏まえ|に基づいて)/;
+const CREATION_FRESH_FACTUAL_NOUN =
+  /(?:最新|現在|今日|直近|今月|今年)の?[^。\n]{0,12}(?:ニュース|価格|料金|株価|天気|人口|制度|バージョン|結果|相場|レート|情報|動向|首相|金利|税率|物価|賃金)/;
+
+export function isOriginGenerativeCreationRequest(message: string): boolean {
+  const text = (message ?? "").normalize("NFKC").trim();
+  if (!text) return false;
+  if (CREATION_FACT_VETO.test(text)) return false;
+  if (CREATION_FRESH_FACTUAL_NOUN.test(text)) return false;
+  if (isOriginComparisonRequest(text)) return false;
+  if (detectOriginHighRiskCategory(text) !== null) return false;
+  // Creation artifact + creation verb, in either order within a
+  // bounded window （献立を3つ考えて / アイデアを出して /
+  // 気持ちを俳句にして / 夢占い的にはどういう意味).
+  const artifact = CREATION_ARTIFACT.exec(text);
+  if (artifact) {
+    const window = text.slice(
+      Math.max(0, artifact.index - 24),
+      artifact.index + artifact[0].length + 24,
+    );
+    if (CREATION_VERB.test(window)) return true;
+  }
+  // Technique explanation （ニュースレターの書き方を教えて /
+  // 株価チャートの見方を説明して / 夜の過ごし方を提案して),
+  // unless the technique is an institutional procedure.
+  if (
+    TECHNIQUE_NOUN.test(text)
+    && /(?:教えて|説明して|提案して|改善)/.test(text)
+    && !TECHNIQUE_INSTITUTION_VETO.test(text)
+  ) return true;
+  // English creation shape ("write a short story", "suggest menu
+  // ideas"); the fact vetoes above already ran, and a freshness word
+  // tied to a factual noun keeps the grounded route.
+  if (
+    /\b(?:write|compose|create|propose|suggest)\b[^.\n]{0,40}\b(?:story|poem|haiku|menu|itinerary|ideas?|checklist)\b/i.test(text)
+    && !/\b(?:latest|current|today'?s)\b[^.\n]{0,24}\b(?:news|price|weather|version|results?)\b/i.test(text)
+  ) return true;
+  return false;
+}
+
 export function classifyOriginSearchQuestion(message: string): OriginSearchClassification {
 const text = (message?? "").normalize("NFKC").trim();
 const done = (
@@ -882,6 +958,11 @@ rule,
 
 if (!text) return done("no_search", "empty");
 if (isTransformOnlyRequest(text)) return done("no_search", "transform-only");
+// Generative-creation requests (see isOriginGenerativeCreationRequest):
+// placed before every signal route, because the false fires came from
+// the signal vocabulary inside the creation request itself. The
+// predicate's vetoes keep factual neighbours on their signal routes.
+if (isOriginGenerativeCreationRequest(text)) return done("no_search", "generative-creation");
 if (isDeterministicCalculation(text)) return done("no_search", "deterministic-calculation");
 // A deterministic DATE question (follow-up measure 1,
 // ANSWER_FOLLOWUP_DIAGNOSIS_2026-11-26): the answer is a pure function

@@ -883,3 +883,32 @@ describe("comparison requests (register §100, Tavily migration 2026-12-06)", ()
     expect(extractOriginUnnamedEnumeration("普通の質問です")).toBeNull();
   });
 });
+
+describe("generative-creation requests (search false-fire reduction)", () => {
+  it("does not search for creation requests carrying signal vocabulary", () => {
+    for (const question of [
+      "今日の夕飯の献立を3つ考えて",
+      "今の気持ちを短い俳句にして",
+      "ニュースレターの書き方を教えて",
+      "人口の多い都市を舞台にした短編小説のあらすじを考えて",
+      "株価チャートの見方を初心者向けに説明して",
+      "最新のファッションを取り入れたコーディネート案を考えて",
+      "台風の日に家で楽しめる遊びを提案して",
+      "write a haiku about the moon",
+    ]) {
+      const result = classifyOriginSearchQuestion(question);
+      expect(result.type, question).toBe("no_search");
+      expect(result.rule, question).toBe("generative-creation");
+    }
+  });
+
+  it("keeps factual neighbours of creation shapes on their signal routes", () => {
+    expect(classifyOriginSearchQuestion("今日の天気に合わせたコーディネートを提案して").type).toBe("weather");
+    expect(classifyOriginSearchQuestion("今日のニュースを題材に俳句を書いて").type).toBe("news");
+    expect(classifyOriginSearchQuestion("最新のAI動向を踏まえて企画案を考えて").type).toBe("fresh_general");
+    expect(classifyOriginSearchQuestion("競合3社の料金を比較した表を作って").type).toBe("comparison");
+    expect(classifyOriginSearchQuestion("年金制度の申請のやり方を教えて").type).toBe("policy");
+    expect(classifyOriginSearchQuestion("最新のiPhoneの価格を調べて表を作って").type).toBe("price_spec");
+    expect(classifyOriginSearchQuestion("人口の多い都市のランキングを教えて").type).toBe("policy");
+  });
+});
