@@ -187,6 +187,26 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     fireEvent.change(input, { target: { value: '書きかけの下書き' } });
     rerender(<App language="ja" documentsSignal={1} chatVisible />);
     expect(input.value).toBe('書きかけの下書き');
+    // 無言で終わると資料ボタンが無反応に見える（2026-12-23）。
+    // 下書きを残した通知と、後ろへ追加する選択肢が必ず見える。
+    const notice = screen.getByTestId('documents-draft-notice');
+    expect(notice.textContent).toContain('入力中の文章を残しました');
+    fireEvent.click(screen.getByTestId('documents-draft-append'));
+    expect(input.value).toContain('書きかけの下書き');
+    expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(input.value).toContain('テーマ：');
+    expect(screen.queryByTestId('documents-draft-notice')).toBeNull();
+  });
+
+  it('dismissing the documents draft notice keeps the existing draft untouched (2026-12-23)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '別の書きかけ' } });
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(screen.getByTestId('documents-draft-notice')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('documents-draft-dismiss'));
+    expect(screen.queryByTestId('documents-draft-notice')).toBeNull();
+    expect(input.value).toBe('別の書きかけ');
   });
 
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
