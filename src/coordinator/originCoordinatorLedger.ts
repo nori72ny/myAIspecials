@@ -1,0 +1,1140 @@
+// ORIGIN 統括台帳（コーディネーター・レジャー）第1スライス（2026-12-24）
+//
+// 背景：ノリさん 2026-12-24 07:25 JST「SOLAだけではなくもちろんORIGINも同じです」。
+// 将来マロ（統括AI）なしで ORIGIN と SOLA だけになった時にもアップデート・
+// 追加機能開発ができるよう、マロの統括能力を ORIGIN へも共有する第1スライス。
+// SOLA側は統括台帳を隔離実装済み（未配線）。本ファイルは ORIGIN 側の欠落
+// 「統括台帳のORIGIN適用＋SOLAとの二重統括防止」を隔離実装する。
+//
+// 共通化：状態・遷移・承認・巡数・証拠段階は coordinatorSharedContract.ts に切り分け、
+// 本ファイルは import して使う（二重実装しない）。SOLA側ファイルは編集して
+// いないため、配線時に SOLA も同契約へ寄せるまでは共通化完了とは言わない。
+//
+// ORIGIN固有：タスク種別（エージェントrun・計画承認・PR/CI・Preview/公開・
+// 本番再測定・外部委任）、種別ごとの完了証拠と既定承認範囲、タスクを跨ぐ
+// ファイル非重複ゲート、台帳所有権（ORIGIN／SOLA のどちらが正を持つか）。
+//
+// 二重統括防止の設計：
+// - 台帳の正本は1つ。書けるのは所有権リース（holder＋epoch＋期限）を
+//   持つ側だけ。もう一方は読み取り専用（シャドウ評価のみ）。
+// - 種別による担当の目安（実行系=ORIGIN／知識系=SOLA）は提案であり権限ではない。
+// - 競合（両者が同時保持を主張・epoch同値で holder 相違等）は優先順位で
+//   片方を勝たせず、両方停止（fail closed）して本人判断へ上げる。
+// - 所有権の移転は本人承認（permission 範囲・対象ハッシュ束縛・期限）必須。
+//
+// 外部助言の反映（Antigravity並行監査 2026-12-24、正本
+// origin-fix/EXTERNAL_ADVICE_ANTIGRAVITY_MARO_TRANSFER_2026-12-24.md。
+// Gemini系のため最終合格判定には使わない。実物照合のうえ採用）：
+// ①単一書き込み者の共有台帳（所有権リース、下記）②冪等性・再開可能性
+// （requestId・operationId・承認/証拠の二重適用防止、resumeTask）
+// ③費用メーターの決定的遮断（$0超過見込み・費用不明で実行開始を止める）
+// ④ハートビート／タイムアウトで無言失敗を可視化（detectStall・sweepStalls）
+// ⑤承認待ち表示に差分・費用・影響範囲・期限（buildApprovalCard）。
+//
+// 絶対原則：純粋関数のみ。ネットワーク・外部送信・push・マージ・公開・
+// 自己改変は一切しない（台帳は記録と判定だけ）。既定OFF／シャドウ。
+// 費用$0・学習利用なし・保持なし。個人情報詳細・認証情報・会話原文は扱わない。
+
+import {
+  ALLOWED_TRANSITIONS,
+  APPROVAL_SCOPES,
+  EVIDENCE_STAGES,
+  ID_PATTERN,
+  OWNER_ONLY_SCOPES,
+  ROUND_LIMIT_REASON,
+  TASK_STATUSES,
+  approvalSatisfied,
+  hasExecutedOrAbove,
+  hasStage,
+  isValidIso,
+  laneFileConflicts,
+  roundLimitReached,
+  subjectHashOf,
+  textIsClean,
+  validateApproval,
+  validateEvidence,
+  validateLanes,
+  type ApprovalRecord,
+  type ApprovalScope,
+  type CoordinatorTaskBase,
+  type EvidenceRecord,
+  type Lane,
+  type TaskStatus
+} from './coordinatorSharedContract.js';
+
+export { subjectHashOf };
+export type { ApprovalRecord, ApprovalScope, EvidenceRecord, Lane, TaskStatus };
+
+/** ORIGIN固有のタスク種別。 */
+export type OriginTaskKind =
+  | 'agent-run' // エージェント実行（計画承認→実行→検証）
+  | 'plan-approval' // 計画の本人承認待ちそのもの
+  | 'pr-ci' // PR作成〜CI結果確認（マージは本人承認）
+  | 'preview-publish' // Preview実測→公開承認→公開
+  | 'production-remeasure' // 本番再測定
+  | 'external-delegation'; // 外部AI・専門家への委任（送信は本人承認）
+
+export const ORIGIN_TASK_KINDS: readonly OriginTaskKind[] = [
+  'agent-run',
+  'plan-approval',
+  'pr-ci',
+  'preview-publish',
+  'production-remeasure',
+  'external-delegation'
+];
+
+export interface OriginTask extends CoordinatorTaskBase {
+  kind: OriginTaskKind;
+  /** 冪等キー（同じ依頼の再送を二重受付しない。連携契約の requestId と同型） */
+  requestId: string;
+  /** 適用済み操作ID（同じ承認・実行・記録の二重適用防止） */
+  appliedOperationIds: string[];
+  /** 見込み費用（マイクロUSD）。0=$0確定、null=不明（不明は実行開始を止める） */
+  estimatedCostMicroUsd: number | null;
+  /** 最終ハートビート（実行中の無言失敗検知用） */
+  lastHeartbeatAt: string | null;
+  /** この秒数ハートビートが無ければ無言失敗疑いとして可視化する */
+  stallAfterSec: number;
+}
+
+export const DEFAULT_STALL_AFTER_SEC = 900;
+
+/**
+ * 種別ごとの既定承認範囲。完了に必要な本人承認を種別から決定的に導く。
+ * 呼び出し側が requiredScopes を明示した場合はそちらを優先するが、
+ * 本人必須範囲を外すことはできない（createTask で補完する）。
+ */
+export const KIND_DEFAULT_SCOPES: Record<OriginTaskKind, ApprovalScope[]> = {
+  'agent-run': ['plan'],
+  'plan-approval': ['plan'],
+  'pr-ci': ['merge'],
+  'preview-publish': ['publish'],
+  'production-remeasure': [],
+  'external-delegation': ['external-send']
+};
+
+/** 種別ごとの担当目安（提案であり権限ではない。書けるのはリース保持者だけ）。 */
+export function suggestedHolderFor(kind: OriginTaskKind): LedgerHolder {
+  // 実行系はすべて ORIGIN が主担当。知識系タスクは SOLA 台帳側の種別で扱う。
+  void kind;
+  return 'origin';
+}
+
+// --- 台帳所有権（二重統括防止） ---
+
+export type LedgerHolder = 'origin' | 'sola';
+
+export interface OwnershipClaim {
+  holder: LedgerHolder;
+  /** 単調増加。移転・再取得のたびに +1。古い epoch の主張は無効 */
+  epoch: number;
+  claimedAt: string; // ISO
+  expiresAt: string; // ISO
+}
+
+export type ClaimResult =
+  | { ok: true; claim: OwnershipClaim; reason: string }
+  | { ok: false; claim: OwnershipClaim | null; reason: string };
+
+function claimIsLive(claim: OwnershipClaim, nowIso: string): boolean {
+  return (
+    isValidIso(claim.claimedAt) &&
+    isValidIso(claim.expiresAt) &&
+    isValidIso(nowIso) &&
+    Date.parse(claim.expiresAt) > Date.parse(nowIso)
+  );
+}
+
+/**
+ * 所有権の取得・更新。
+ * - 未保持／期限切れ：取得できる（epoch+1）。
+ * - 同一保持者の更新：期限を延ばす（epoch据え置き）。
+ * - 他方が保持中：取得できない（fail closed。二重統括を作らない）。
+ */
+export function claimOwnership(
+  current: OwnershipClaim | null,
+  claimant: LedgerHolder,
+  nowIso: string,
+  expiresAt: string
+): ClaimResult {
+  if (!isValidIso(nowIso) || !isValidIso(expiresAt) || Date.parse(expiresAt) <= Date.parse(nowIso)) {
+    return { ok: false, claim: current, reason: '所有権リースの期限が不正です' };
+  }
+  if (current !== null && claimIsLive(current, nowIso)) {
+    if (current.holder !== claimant) {
+      return {
+        ok: false,
+        claim: current,
+        reason:
+          `台帳の正本は ${current.holder} が保持中（epoch ${current.epoch}、期限 ${current.expiresAt}）。` +
+          '二重統括を避けるため取得できません。読み取り専用（シャドウ）で進めてください'
+      };
+    }
+    return {
+      ok: true,
+      claim: { ...current, expiresAt },
+      reason: `所有権を更新しました（${claimant}、epoch ${current.epoch}）`
+    };
+  }
+  const epoch = (current?.epoch ?? 0) + 1;
+  return {
+    ok: true,
+    claim: { holder: claimant, epoch, claimedAt: nowIso, expiresAt },
+    reason: `所有権を取得しました（${claimant}、epoch ${epoch}）`
+  };
+}
+
+/** その主体が今、台帳へ書けるか（保持者かつ期限内のみ）。 */
+export function canWriteLedger(
+  claim: OwnershipClaim | null,
+  actor: LedgerHolder,
+  nowIso: string
+): boolean {
+  return claim !== null && claim.holder === actor && claimIsLive(claim, nowIso);
+}
+
+export type ConflictResult =
+  | { ok: true; claim: OwnershipClaim; reason: string }
+  | { ok: false; claim: null; reason: string };
+
+/**
+ * 2つの主張が食い違ったときの裁定。
+ * - 同一 holder：epoch の大きい方（新しい方）を正とする。
+ * - holder 相違で片方だけ期限内：期限内の方を正とする。
+ * - holder 相違で両方期限内：優先順位で勝たせず両方停止（fail closed）。
+ *   本人判断で所有権を決め直すまで、どちらも書けない。
+ */
+export function resolveOwnershipConflict(
+  a: OwnershipClaim,
+  b: OwnershipClaim,
+  nowIso: string
+): ConflictResult {
+  if (a.holder === b.holder) {
+    const winner = a.epoch >= b.epoch ? a : b;
+    return { ok: true, claim: winner, reason: `同一保持者（${winner.holder}）の新しい主張 epoch ${winner.epoch} を正とします` };
+  }
+  const aLive = claimIsLive(a, nowIso);
+  const bLive = claimIsLive(b, nowIso);
+  if (aLive && !bLive) return { ok: true, claim: a, reason: `${a.holder} のみ期限内のため正とします` };
+  if (bLive && !aLive) return { ok: true, claim: b, reason: `${b.holder} のみ期限内のため正とします` };
+  if (!aLive && !bLive) {
+    return { ok: false, claim: null, reason: '両主張とも期限切れです。所有権を取り直してください' };
+  }
+  return {
+    ok: false,
+    claim: null,
+    reason:
+      `所有権競合（origin epoch ${a.holder === 'origin' ? a.epoch : b.epoch} / ` +
+      `sola epoch ${a.holder === 'sola' ? a.epoch : b.epoch}、両方期限内）。` +
+      '二重統括を避けるため両方停止します（fail closed）。本人判断で正本を決めてください'
+  };
+}
+
+/**
+ * 所有権の移転。現保持者から他方へ渡すには本人承認が必須
+ * （permission 範囲、対象ハッシュは「from->to:epoch」に束縛、期限内、未消費）。
+ */
+export function transferOwnership(
+  current: OwnershipClaim,
+  to: LedgerHolder,
+  approval: ApprovalRecord,
+  nowIso: string,
+  expiresAt: string
+): ClaimResult {
+  if (to === current.holder) {
+    return { ok: false, claim: current, reason: '移転先が現在の保持者と同じです' };
+  }
+  if (!claimIsLive(current, nowIso)) {
+    return { ok: false, claim: current, reason: '現リースが期限切れです。移転ではなく取得し直してください' };
+  }
+  const invalid = validateApproval(approval);
+  if (invalid !== null) return { ok: false, claim: current, reason: invalid };
+  const expectedHash = subjectHashOf(`transfer:${current.holder}->${to}:${current.epoch}`);
+  const probe: CoordinatorTaskBase = {
+    id: 'ownership-transfer',
+    goal: '所有権移転',
+    status: 'awaiting_approval',
+    lanes: [],
+    evidence: [],
+    approvals: [approval],
+    requiredScopes: ['permission'],
+    requiresExternalPass: false,
+    testFixRounds: 0,
+    sameDefectRounds: 0,
+    blockedReason: null,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  if (approval.scope !== 'permission' || !approvalSatisfied(probe, 'permission', expectedHash, nowIso)) {
+    return {
+      ok: false,
+      claim: current,
+      reason: '所有権移転には本人承認（permission・移転対象ハッシュ束縛・期限内）が必須です'
+    };
+  }
+  if (!isValidIso(expiresAt) || Date.parse(expiresAt) <= Date.parse(nowIso)) {
+    return { ok: false, claim: current, reason: '移転後リースの期限が不正です' };
+  }
+  return {
+    ok: true,
+    claim: { holder: to, epoch: current.epoch + 1, claimedAt: nowIso, expiresAt },
+    reason: `所有権を ${current.holder} から ${to} へ移転しました（epoch ${current.epoch + 1}）`
+  };
+}
+
+// --- タスク操作（全て所有権チェック付き） ---
+
+export interface TransitionResult {
+  ok: boolean;
+  task: OriginTask;
+  reason: string;
+}
+
+export interface ActorContext {
+  actor: LedgerHolder;
+  claim: OwnershipClaim | null;
+  nowIso: string;
+}
+
+function writeGuard(ctx: ActorContext): string | null {
+  if (canWriteLedger(ctx.claim, ctx.actor, ctx.nowIso)) return null;
+  return (
+    `台帳の正本を保持していないため書けません（actor=${ctx.actor}）。` +
+    '二重統括防止のため読み取り専用です'
+  );
+}
+
+export interface CreateTaskInput {
+  id: string;
+  kind: OriginTaskKind;
+  goal: string;
+  /** 冪等キー。省略時は id を使う */
+  requestId?: string;
+  requiredScopes?: ApprovalScope[];
+  requiresExternalPass?: boolean;
+  /** 見込み費用（マイクロUSD）。省略時0、null=不明 */
+  estimatedCostMicroUsd?: number | null;
+  stallAfterSec?: number;
+}
+
+export function createTask(
+  input: CreateTaskInput,
+  ctx: ActorContext
+): { ok: true; task: OriginTask } | { ok: false; reason: string } {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, reason: guard };
+  if (!ORIGIN_TASK_KINDS.includes(input.kind)) return { ok: false, reason: 'タスク種別が不正です' };
+  if (!ID_PATTERN.test(input.id)) return { ok: false, reason: 'タスクIDの形式が不正です' };
+  const goal = input.goal.trim();
+  if (!goal || goal.length > 200) return { ok: false, reason: '目標は1〜200字で記録します' };
+  if (!textIsClean(goal)) {
+    return { ok: false, reason: '個人情報様の文字列を含むため台帳へ記録しません（fail closed）' };
+  }
+  // 種別既定の本人必須範囲は、明示指定があっても外せない。
+  const requestId = input.requestId ?? input.id;
+  if (!ID_PATTERN.test(requestId)) return { ok: false, reason: 'requestIdの形式が不正です' };
+  const estimated = input.estimatedCostMicroUsd === undefined ? 0 : input.estimatedCostMicroUsd;
+  if (estimated !== null && (!Number.isFinite(estimated) || estimated < 0)) {
+    return { ok: false, reason: '見込み費用が不正です' };
+  }
+  const stallAfterSec = input.stallAfterSec ?? DEFAULT_STALL_AFTER_SEC;
+  if (!Number.isFinite(stallAfterSec) || stallAfterSec <= 0) {
+    return { ok: false, reason: '無言失敗の判定秒数が不正です' };
+  }
+  const scopes = [...new Set([...(input.requiredScopes ?? []), ...KIND_DEFAULT_SCOPES[input.kind]])];
+  for (const scope of scopes) {
+    if (!APPROVAL_SCOPES.includes(scope)) return { ok: false, reason: `承認範囲が不正です: ${scope}` };
+  }
+  return {
+    ok: true,
+    task: {
+      id: input.id,
+      kind: input.kind,
+      goal,
+      status: 'intake',
+      lanes: [],
+      evidence: [],
+      approvals: [],
+      requiredScopes: scopes,
+      requiresExternalPass: input.requiresExternalPass ?? false,
+      testFixRounds: 0,
+      sameDefectRounds: 0,
+      blockedReason: null,
+      createdAt: ctx.nowIso,
+      updatedAt: ctx.nowIso,
+      requestId,
+      appliedOperationIds: [],
+      estimatedCostMicroUsd: estimated,
+      lastHeartbeatAt: null,
+      stallAfterSec
+    }
+  };
+}
+
+/**
+ * 冪等な受付：同じ requestId の再送は既存タスクを返し、二重受付しない。
+ * 同じ requestId で種別・目標が違う場合は競合として fail closed で拒否する。
+ */
+export function intakeTask(
+  tasks: OriginTask[],
+  input: CreateTaskInput,
+  ctx: ActorContext
+): { ok: true; task: OriginTask; replayed: boolean } | { ok: false; reason: string } {
+  const requestId = input.requestId ?? input.id;
+  const existing = tasks.find((t) => t.requestId === requestId);
+  if (existing !== undefined) {
+    if (existing.kind !== input.kind || existing.goal !== input.goal.trim()) {
+      return {
+        ok: false,
+        reason: `requestId ${requestId} は別の依頼で使用済みです（冪等競合、fail closed）`
+      };
+    }
+    return { ok: true, task: existing, replayed: true };
+  }
+  const created = createTask(input, ctx);
+  if (created.ok === false) return created;
+  return { ok: true, task: created.task, replayed: false };
+}
+
+/** 操作IDが適用済みか（冪等再適用の判定）。 */
+function alreadyApplied(task: OriginTask, operationId: string | undefined): boolean {
+  return operationId !== undefined && task.appliedOperationIds.includes(operationId);
+}
+
+function markApplied(task: OriginTask, operationId: string | undefined): OriginTask {
+  if (operationId === undefined || task.appliedOperationIds.includes(operationId)) return task;
+  return { ...task, appliedOperationIds: [...task.appliedOperationIds, operationId] };
+}
+
+const REPLAY_REASON = '適用済み操作のため再適用しません（冪等）';
+
+export function planLanes(
+  task: OriginTask,
+  lanes: Lane[],
+  ctx: ActorContext,
+  operationId?: string
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  if (task.status !== 'intake' && task.status !== 'planned' && task.status !== 'blocked') {
+    return { ok: false, task, reason: `状態 ${task.status} では計画を変更できません` };
+  }
+  const invalid = validateLanes(lanes);
+  if (invalid !== null) return { ok: false, task, reason: invalid };
+  const conflicts = laneFileConflicts(lanes);
+  const next: OriginTask = {
+    ...task,
+    lanes: lanes.map((l) => ({ ...l, files: [...l.files] })),
+    updatedAt: ctx.nowIso
+  };
+  if (conflicts.length > 0) {
+    next.status = 'blocked';
+    next.blockedReason =
+      'ファイル重複のため並行開始できません（直列化か分割が必要）: ' +
+      conflicts.map((c) => `${c.file} [${c.laneIds.join(', ')}]`).join(' / ');
+    return { ok: false, task: next, reason: next.blockedReason };
+  }
+  next.status = 'planned';
+  next.blockedReason = null;
+  return { ok: true, task: markApplied(next, operationId), reason: '計画を記録しました（ファイル重複なし）' };
+}
+
+/**
+ * タスクを跨ぐファイル重複（並行タスク同士）。
+ * 実行中・計画済みタスクの未完了レーンが同じファイルを触れば競合。
+ */
+export function crossTaskFileConflicts(
+  tasks: OriginTask[]
+): Array<{ file: string; taskIds: string[] }> {
+  const byFile = new Map<string, string[]>();
+  for (const task of tasks) {
+    if (task.status !== 'planned' && task.status !== 'running' && task.status !== 'verifying') {
+      continue;
+    }
+    for (const lane of task.lanes) {
+      if (lane.status === 'done') continue;
+      for (const file of lane.files) {
+        const ids = byFile.get(file) ?? [];
+        if (!ids.includes(task.id)) ids.push(task.id);
+        byFile.set(file, ids);
+      }
+    }
+  }
+  return [...byFile.entries()]
+    .filter(([, ids]) => ids.length > 1)
+    .map(([file, taskIds]) => ({ file, taskIds }));
+}
+
+/** 種別ごとの完了証拠ゲート。不足があれば理由、足りていれば null。 */
+export function completionEvidenceGap(task: OriginTask): string | null {
+  if (!hasExecutedOrAbove(task)) {
+    return '実行証拠（EXECUTED以上）なしに完了にできません';
+  }
+  switch (task.kind) {
+    case 'pr-ci':
+      if (!hasStage(task, 'TEST-COVERED') && !hasStage(task, 'PRODUCTION-VERIFIED')) {
+        return 'PR/CIタスクの完了にはテスト証拠（TEST-COVERED以上、CI結果の記録）が必要です';
+      }
+      break;
+    case 'preview-publish':
+    case 'production-remeasure':
+      if (!hasStage(task, 'PRODUCTION-VERIFIED')) {
+        return '公開・本番再測定タスクの完了には本番実測証拠（PRODUCTION-VERIFIED）が必要です。Previewの結果を本番の結果と言いません';
+      }
+      break;
+    default:
+      break;
+  }
+  if (task.requiresExternalPass && !hasStage(task, 'INDEPENDENTLY-PASSED')) {
+    return '外部合格（INDEPENDENTLY-PASSED）の証拠がないため完了と言えません';
+  }
+  return null;
+}
+
+export interface AdvanceOptions {
+  /** 冪等キー。適用済みなら状態を変えず成功として返す */
+  operationId?: string;
+  /** 承認照合に使う対象ハッシュ（計画・差分・公開物の同一性） */
+  subjectHash?: string;
+  /** 並行タスク（タスク跨ぎファイル重複ゲート用） */
+  otherTasks?: OriginTask[];
+}
+
+/**
+ * 状態遷移。ゲートは実行可能な検査だけ（チェックリスト指示をゲートにしない）。
+ * - 全遷移：所有権保持者のみ書ける（二重統括防止）。
+ * - running 開始：レーン計画済み＋タスク内・タスク跨ぎのファイル重複なし＋巡数上限未達。
+ * - done：種別ごとの完了証拠＋外部合格必須なら INDEPENDENTLY-PASSED＋
+ *   必須承認（対象ハッシュ・期限・本人承認）。承認は完了時に消費する。
+ */
+export function advance(
+  task: OriginTask,
+  to: TaskStatus,
+  ctx: ActorContext,
+  opts: AdvanceOptions = {}
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (alreadyApplied(task, opts.operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  if (!ALLOWED_TRANSITIONS[task.status].includes(to)) {
+    return { ok: false, task, reason: `遷移 ${task.status} → ${to} は許可されていません` };
+  }
+  if (to === 'running') {
+    if (task.lanes.length === 0) return { ok: false, task, reason: 'レーン計画がありません' };
+    const conflicts = laneFileConflicts(task.lanes);
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        task: { ...task, status: 'blocked', blockedReason: 'ファイル重複', updatedAt: ctx.nowIso },
+        reason: `ファイル重複のため開始できません: ${conflicts.map((c) => c.file).join(', ')}`
+      };
+    }
+    const cross = crossTaskFileConflicts([task, ...(opts.otherTasks ?? [])]).filter((c) =>
+      c.taskIds.includes(task.id)
+    );
+    if (cross.length > 0) {
+      const reason =
+        '並行タスクとファイルが重複するため開始できません（直列化か分割が必要）: ' +
+        cross.map((c) => `${c.file} [${c.taskIds.join(', ')}]`).join(' / ');
+      return {
+        ok: false,
+        task: { ...task, status: 'blocked', blockedReason: reason, updatedAt: ctx.nowIso },
+        reason
+      };
+    }
+    const cost = evaluateCostGate(task.estimatedCostMicroUsd);
+    if (cost.ok === false) {
+      return {
+        ok: false,
+        task: { ...task, status: 'blocked', blockedReason: cost.reason, updatedAt: ctx.nowIso },
+        reason: cost.reason
+      };
+    }
+    if (roundLimitReached(task)) {
+      return {
+        ok: false,
+        task: { ...task, status: 'blocked', blockedReason: ROUND_LIMIT_REASON, updatedAt: ctx.nowIso },
+        reason: ROUND_LIMIT_REASON
+      };
+    }
+  }
+  if (to === 'done') {
+    const gap = completionEvidenceGap(task);
+    if (gap !== null) return { ok: false, task, reason: gap };
+    const hash = opts.subjectHash ?? '';
+    for (const scope of task.requiredScopes) {
+      if (!approvalSatisfied(task, scope, hash, ctx.nowIso)) {
+        return {
+          ok: false,
+          task: { ...task, status: 'awaiting_approval', updatedAt: ctx.nowIso },
+          reason: `承認範囲 ${scope} の有効な承認記録がありません（対象ハッシュ・期限・本人承認を確認）`
+        };
+      }
+    }
+    // 承認を消費して再利用を防ぐ（1承認1操作）。
+    const approvals = task.approvals.map((a) =>
+      task.requiredScopes.includes(a.scope) && a.subjectHash === hash && a.consumed === false
+        ? { ...a, consumed: true }
+        : a
+    );
+    return {
+      ok: true,
+      task: markApplied(
+        { ...task, status: 'done', approvals, blockedReason: null, updatedAt: ctx.nowIso },
+        opts.operationId
+      ),
+      reason: '状態を done へ進めました（承認は消費済み）'
+    };
+  }
+  return {
+    ok: true,
+    task: markApplied(
+      {
+        ...task,
+        status: to,
+        blockedReason: to === 'blocked' ? task.blockedReason : null,
+        updatedAt: ctx.nowIso,
+        lastHeartbeatAt: to === 'running' ? ctx.nowIso : task.lastHeartbeatAt
+      },
+      opts.operationId
+    ),
+    reason: `状態を ${to} へ進めました`
+  };
+}
+
+export function recordEvidence(
+  task: OriginTask,
+  record: EvidenceRecord,
+  ctx: ActorContext,
+  operationId?: string
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const duplicate = task.evidence.some(
+    (e) => e.stage === record.stage && e.summary === record.summary && e.at === record.at
+  );
+  if (duplicate) return { ok: true, task, reason: '同一証拠の二重記録を防止しました（冪等）' };
+  const invalid = validateEvidence(record);
+  if (invalid !== null) return { ok: false, task, reason: invalid };
+  return {
+    ok: true,
+    task: markApplied({ ...task, evidence: [...task.evidence, record], updatedAt: record.at }, operationId),
+    reason: `証拠 ${record.stage} を記録しました`
+  };
+}
+
+export function recordApproval(
+  task: OriginTask,
+  approval: ApprovalRecord,
+  ctx: ActorContext,
+  operationId?: string
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const duplicate = task.approvals.some(
+    (a) =>
+      a.scope === approval.scope &&
+      a.subjectHash === approval.subjectHash &&
+      a.grantedAt === approval.grantedAt &&
+      a.consumed === false
+  );
+  if (duplicate) return { ok: true, task, reason: '同一承認の二重記録を防止しました（冪等）' };
+  const invalid = validateApproval(approval);
+  if (invalid !== null) return { ok: false, task, reason: invalid };
+  return {
+    ok: true,
+    task: markApplied(
+      { ...task, approvals: [...task.approvals, approval], updatedAt: approval.grantedAt },
+      operationId
+    ),
+    reason: `承認 ${approval.scope} を記録しました`
+  };
+}
+
+/** 検証で欠陥が続いた巡を数える。収束（欠陥解消）でリセットする。 */
+export function recordRound(
+  task: OriginTask,
+  kind: 'test-fix' | 'same-defect' | 'converged',
+  ctx: ActorContext,
+  operationId?: string
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const next = { ...task, updatedAt: ctx.nowIso };
+  if (kind === 'test-fix') next.testFixRounds += 1;
+  if (kind === 'same-defect') next.sameDefectRounds += 1;
+  if (kind === 'converged') {
+    next.testFixRounds = 0;
+    next.sameDefectRounds = 0;
+  }
+  return { ok: true, task: markApplied(next, operationId), reason: `巡数 ${kind} を記録しました` };
+}
+
+// --- 費用メーターの決定的遮断（$0絶対条件） ---
+
+/**
+ * 費用ゲート：予算は常に $0。見込みが1マイクロUSDでも超える、または
+ * 費用が不明（null）なら実行開始を止める（無料条件不明は fail closed）。
+ * 承認があってもこのゲートは緩まない（課金承認は別途本人の明示判断）。
+ */
+export function evaluateCostGate(
+  estimatedCostMicroUsd: number | null,
+  spentMicroUsd: number = 0,
+  budgetMicroUsd: number = 0
+): { ok: true; reason: string } | { ok: false; reason: string } {
+  if (
+    !Number.isFinite(spentMicroUsd) ||
+    !Number.isFinite(budgetMicroUsd) ||
+    spentMicroUsd < 0 ||
+    budgetMicroUsd < 0
+  ) {
+    return { ok: false, reason: '費用メーターの値が不正なため止めます（fail closed）' };
+  }
+  if (estimatedCostMicroUsd === null || !Number.isFinite(estimatedCostMicroUsd)) {
+    return { ok: false, reason: '費用見込みが不明なため実行を開始しません（無料条件不明は fail closed）' };
+  }
+  if (spentMicroUsd + estimatedCostMicroUsd > budgetMicroUsd) {
+    return {
+      ok: false,
+      reason:
+        `費用$0超過見込みのため止めます（見込み ${estimatedCostMicroUsd} マイクロUSD、` +
+        `使用済み ${spentMicroUsd}、予算 ${budgetMicroUsd}）`
+    };
+  }
+  return { ok: true, reason: '費用見込みは$0以内です' };
+}
+
+// --- ハートビート／タイムアウト（無言失敗の可視化） ---
+
+export function recordHeartbeat(task: OriginTask, ctx: ActorContext): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  return {
+    ok: true,
+    task: { ...task, lastHeartbeatAt: ctx.nowIso, updatedAt: ctx.nowIso },
+    reason: 'ハートビートを記録しました'
+  };
+}
+
+export interface StallInfo {
+  stalled: boolean;
+  /** 最後に生存が確認できた時刻（ハートビート無しは更新時刻） */
+  lastSeenAt: string;
+  silentSec: number;
+  reason: string;
+}
+
+/** 実行中・検証中タスクの無言失敗疑いを判定する（表示用、状態は変えない）。 */
+export function detectStall(task: OriginTask, nowIso: string): StallInfo {
+  const lastSeenAt = task.lastHeartbeatAt ?? task.updatedAt;
+  if (task.status !== 'running' && task.status !== 'verifying') {
+    return { stalled: false, lastSeenAt, silentSec: 0, reason: '実行中ではないため対象外です' };
+  }
+  if (!isValidIso(nowIso) || !isValidIso(lastSeenAt)) {
+    return { stalled: true, lastSeenAt, silentSec: 0, reason: '時刻が読めないため無言失敗疑いとして扱います' };
+  }
+  const silentSec = Math.floor((Date.parse(nowIso) - Date.parse(lastSeenAt)) / 1000);
+  if (silentSec > task.stallAfterSec) {
+    return {
+      stalled: true,
+      lastSeenAt,
+      silentSec,
+      reason: `無言失敗疑い：${silentSec}秒ハートビートがありません（上限${task.stallAfterSec}秒、最終確認 ${lastSeenAt}）`
+    };
+  }
+  return { stalled: false, lastSeenAt, silentSec, reason: 'ハートビートは正常です' };
+}
+
+/**
+ * 無言失敗疑いタスクを blocked へ落として可視化する（所有権保持者のみ）。
+ * 勝手に再実行はしない。再開は resumeTask で条件を確認してから。
+ */
+export function sweepStalls(
+  tasks: OriginTask[],
+  ctx: ActorContext
+): { ok: boolean; tasks: OriginTask[]; stalledIds: string[]; reason: string } {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, tasks, stalledIds: [], reason: guard };
+  const stalledIds: string[] = [];
+  const next = tasks.map((task) => {
+    const info = detectStall(task, ctx.nowIso);
+    if (!info.stalled) return task;
+    stalledIds.push(task.id);
+    return { ...task, status: 'blocked' as TaskStatus, blockedReason: info.reason, updatedAt: ctx.nowIso };
+  });
+  return {
+    ok: true,
+    tasks: next,
+    stalledIds,
+    reason:
+      stalledIds.length === 0
+        ? '無言失敗疑いはありません'
+        : `無言失敗疑い ${stalledIds.length}件を停止として可視化しました: ${stalledIds.join(', ')}`
+  };
+}
+
+// --- 再開可能性（途中停止からの再開） ---
+
+/** どこから再開すべきかを台帳の記録から決定的に導く。 */
+export function resumePoint(task: OriginTask): string {
+  switch (task.status) {
+    case 'intake':
+      return '受付済み。レーン分割から再開する（依頼の再送は不要、requestIdで冪等）';
+    case 'planned':
+      return '計画済み。ファイル重複と費用ゲートを確認して実行開始から再開する';
+    case 'running':
+    case 'verifying':
+      return '実行・検証の途中。ハートビートと証拠を確認し、済んだ操作は operationId で二重適用を避けて続きから再開する';
+    case 'awaiting_approval':
+      return '承認待ち。承認が記録されていれば承認済み範囲から、無ければ承認カード再提示から再開する';
+    case 'approved':
+      return '承認済み。承認対象ハッシュが変わっていないことを確認して実行から再開する';
+    case 'blocked':
+      return `停止中。停止理由（${task.blockedReason ?? '未記録'}）を解消してから再開する`;
+    case 'done':
+      return '完了済み。再開せず、必要なら新規タスクとして扱う';
+    case 'cancelled':
+      return '取消済み。再開せず、必要なら新規タスクとして扱う';
+  }
+}
+
+/**
+ * 停止タスクの再開。blocked から planned へ戻すのは、レーン計画あり・
+ * ファイル重複なし・巡数上限未達・費用ゲート通過のときだけ。
+ * done／cancelled は再開できない（新規タスクにする）。
+ */
+export function resumeTask(task: OriginTask, ctx: ActorContext): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (task.status === 'done' || task.status === 'cancelled') {
+    return { ok: false, task, reason: `${task.status} は再開できません。新規タスクとして扱ってください` };
+  }
+  if (task.status !== 'blocked') {
+    return { ok: true, task, reason: `再開点: ${resumePoint(task)}` };
+  }
+  if (task.lanes.length === 0) {
+    return {
+      ok: true,
+      task: { ...task, status: 'intake', blockedReason: null, updatedAt: ctx.nowIso },
+      reason: '計画前へ戻しました。レーン分割から再開してください'
+    };
+  }
+  const conflicts = laneFileConflicts(task.lanes);
+  if (conflicts.length > 0) {
+    return { ok: false, task, reason: `ファイル重複が残っているため再開できません: ${conflicts.map((c) => c.file).join(', ')}` };
+  }
+  if (roundLimitReached(task)) {
+    return { ok: false, task, reason: ROUND_LIMIT_REASON };
+  }
+  const cost = evaluateCostGate(task.estimatedCostMicroUsd);
+  if (cost.ok === false) return { ok: false, task, reason: cost.reason };
+  return {
+    ok: true,
+    task: { ...task, status: 'planned', blockedReason: null, updatedAt: ctx.nowIso },
+    reason: '再開可能として計画済みへ戻しました'
+  };
+}
+
+// --- 承認待ち表示（差分・費用・影響範囲・期限） ---
+
+export interface ApprovalCard {
+  taskId: string;
+  kind: OriginTaskKind;
+  scope: ApprovalScope;
+  subjectHash: string;
+  /** 差分要約（短文のみ、生差分・個人情報は入れない） */
+  diffSummary: string;
+  estimatedCostMicroUsd: number | null;
+  /** 影響範囲（何が変わるか、短文のみ） */
+  impactSummary: string;
+  expiresAt: string;
+  ownerOnly: boolean;
+}
+
+export function buildApprovalCard(
+  task: OriginTask,
+  input: {
+    scope: ApprovalScope;
+    subjectHash: string;
+    diffSummary: string;
+    impactSummary: string;
+    expiresAt: string;
+  }
+): { ok: true; card: ApprovalCard } | { ok: false; reason: string } {
+  if (!APPROVAL_SCOPES.includes(input.scope)) return { ok: false, reason: '承認範囲が不正です' };
+  if (!input.subjectHash.trim() || !textIsClean(input.subjectHash)) {
+    return { ok: false, reason: '承認対象ハッシュが不正です' };
+  }
+  for (const [label, text] of [
+    ['差分要約', input.diffSummary],
+    ['影響範囲', input.impactSummary]
+  ] as const) {
+    if (!text.trim() || text.length > 300 || !textIsClean(text)) {
+      return { ok: false, reason: `${label}は300字以内・個人情報なしで表示します` };
+    }
+  }
+  if (!isValidIso(input.expiresAt)) return { ok: false, reason: '承認期限が不正です' };
+  return {
+    ok: true,
+    card: {
+      taskId: task.id,
+      kind: task.kind,
+      scope: input.scope,
+      subjectHash: input.subjectHash,
+      diffSummary: input.diffSummary.trim(),
+      estimatedCostMicroUsd: task.estimatedCostMicroUsd,
+      impactSummary: input.impactSummary.trim(),
+      expiresAt: input.expiresAt,
+      ownerOnly: OWNER_ONLY_SCOPES.includes(input.scope)
+    }
+  };
+}
+
+/** 承認カードの表示行。費用が$0でない／不明なら、承認されても止まる旨を明示する。 */
+export function formatApprovalCard(card: ApprovalCard): string[] {
+  const cost = evaluateCostGate(card.estimatedCostMicroUsd);
+  const costLine =
+    card.estimatedCostMicroUsd === null
+      ? '費用: 不明（無料条件不明のため、承認されても実行は止まります）'
+      : card.estimatedCostMicroUsd === 0
+        ? '費用: $0.00（見込み）'
+        : `費用: 見込み ${card.estimatedCostMicroUsd} マイクロUSD（$0超過のため、承認されても費用ゲートで止まります）`;
+  return [
+    `承認が必要です: ${card.taskId}（${card.kind}／範囲 ${card.scope}${card.ownerOnly ? '／本人承認必須' : ''}）`,
+    `差分: ${card.diffSummary}`,
+    costLine,
+    `影響範囲: ${card.impactSummary}`,
+    `対象ハッシュ: ${card.subjectHash}（対象が変われば承認は無効）`,
+    `期限: ${card.expiresAt}`,
+    ...(cost.ok === false ? [`注意: ${cost.reason}`] : [])
+  ];
+}
+
+/** 次アクションを種別×状態で決定的に導く（無言で止まらないための表示用）。 */
+export function nextAction(task: OriginTask, nowIso?: string): string {
+  if (nowIso !== undefined) {
+    const stall = detectStall(task, nowIso);
+    if (stall.stalled) return `${stall.reason}。生存確認し、再開点を確認する（${resumePoint(task)}）`;
+  }
+  switch (task.status) {
+    case 'intake':
+      return task.kind === 'plan-approval'
+        ? '計画を本人へ提示し、承認カードを出す'
+        : 'レーン分割と触るファイルの列挙を行う';
+    case 'planned':
+      return 'ファイル重複なし（タスク跨ぎ含む）を確認して実行を開始する';
+    case 'running':
+      switch (task.kind) {
+        case 'agent-run':
+          return 'エージェントrunの完了を待ち、結果と証拠を記録する';
+        case 'pr-ci':
+          return 'CI結果を能動的に確認し、緑/赤を証拠に記録する';
+        case 'preview-publish':
+          return 'Previewへ出し、本番と同じ検査で実測する';
+        case 'external-delegation':
+          return '外部の回答を回収し、実物と照合して採否を記録する';
+        default:
+          return '実行中のレーンを完了させ、検証へ進める';
+      }
+    case 'verifying':
+      if (task.requiresExternalPass && !hasStage(task, 'INDEPENDENTLY-PASSED')) {
+        return '本番再測定と外部検査を行い、合格証拠を記録する';
+      }
+      switch (task.kind) {
+        case 'pr-ci':
+          return 'CI結果とテスト証拠を記録し、マージ承認を本人へ出す';
+        case 'preview-publish':
+          return 'Preview実測の証拠を記録し、公開承認を本人へ出す';
+        case 'production-remeasure':
+          return '本番で同じ課題を再測定し、PRODUCTION-VERIFIED証拠を記録する';
+        default:
+          return 'テスト・本番再測定の証拠を記録して完了判定する';
+      }
+    case 'awaiting_approval':
+      return `本人承認を待つ（範囲: ${task.requiredScopes.join(', ') || '未設定'}）。承認不要の作業は並行する`;
+    case 'approved':
+      return task.kind === 'preview-publish'
+        ? '承認済みの対象だけを公開し、直後に本番再測定する'
+        : '承認済みの範囲で実行し、結果を本番で再測定する';
+    case 'blocked':
+      return `停止理由を解消する: ${task.blockedReason ?? '理由未記録（要記録）'}`;
+    case 'done':
+      return '次回改善の候補として自己更新キューへ回す';
+    case 'cancelled':
+      return '取消済み。再開は新規タスクとして扱う';
+  }
+}
+
+/**
+ * 進捗報告（結論先行・短く具体的に）。
+ * INDEPENDENTLY-PASSED 証拠なしに「合格」と書かない。
+ * 所有権の保持者と期限も明示し、二重統括の有無が読める形にする。
+ */
+export function formatProgressReport(
+  tasks: OriginTask[],
+  claim: OwnershipClaim | null,
+  nowIso: string
+): string[] {
+  const lines: string[] = [];
+  const done = tasks.filter((t) => t.status === 'done').length;
+  const waiting = tasks.filter((t) => t.status === 'awaiting_approval');
+  const blocked = tasks.filter((t) => t.status === 'blocked');
+  const ownerLine =
+    claim !== null && claimIsLive(claim, nowIso)
+      ? `正本保持: ${claim.holder}（epoch ${claim.epoch}、期限 ${claim.expiresAt}）`
+      : '正本保持: なし（所有権の取得が必要。取得までは読み取り専用）';
+  lines.push(
+    `ORIGIN統括台帳：全${tasks.length}件中 完了${done}件・承認待ち${waiting.length}件・停止${blocked.length}件／${ownerLine}`
+  );
+  for (const t of tasks) {
+    const stages = [...new Set(t.evidence.map((e) => e.stage))].join('/') || '証拠なし';
+    const pass = hasStage(t, 'INDEPENDENTLY-PASSED') ? '外部合格' : '合格ではありません';
+    lines.push(`- [${t.status}/${t.kind}] ${t.goal}（証拠: ${stages}／${pass}）次: ${nextAction(t)}`);
+  }
+  if (waiting.length > 0) {
+    lines.push(`承認が必要: ${waiting.map((t) => `${t.id}(${t.requiredScopes.join(',')})`).join('、')}`);
+  }
+  const stalled = tasks.filter((t) => detectStall(t, nowIso).stalled);
+  if (stalled.length > 0) {
+    lines.push(`無言失敗疑い: ${stalled.map((t) => t.id).join('、')}（ハートビート期限超過）`);
+  }
+  return lines;
+}
+
+/**
+ * シャドウ評価：既定OFFでは何も変えず、「有効なら次に何をするか」だけ返す。
+ * 所有権を持たない側（SOLA等）は常にこの形で並走し、一致率と致命件数を測る。
+ */
+export function evaluateShadow(
+  tasks: OriginTask[],
+  enabled: boolean = false
+): { applied: boolean; wouldDo: string[] } {
+  const wouldDo = tasks
+    .filter((t) => t.status !== 'done' && t.status !== 'cancelled')
+    .map((t) => `${t.id}: ${nextAction(t)}`);
+  return { applied: enabled, wouldDo };
+}
+
+// --- 永続化（端末内保存用。呼び出し側が暗号化金庫へ入れる） ---
+
+export interface SerializedOriginLedger {
+  version: 1;
+  claim: OwnershipClaim | null;
+  tasks: OriginTask[];
+}
+
+export function serializeLedger(
+  tasks: OriginTask[],
+  claim: OwnershipClaim | null
+): string {
+  return JSON.stringify({ version: 1, claim, tasks } satisfies SerializedOriginLedger);
+}
+
+function isValidClaim(value: unknown): value is OwnershipClaim {
+  if (typeof value !== 'object' || value === null) return false;
+  const c = value as Partial<OwnershipClaim>;
+  return (
+    (c.holder === 'origin' || c.holder === 'sola') &&
+    typeof c.epoch === 'number' &&
+    Number.isInteger(c.epoch) &&
+    c.epoch >= 1 &&
+    typeof c.claimedAt === 'string' &&
+    isValidIso(c.claimedAt) &&
+    typeof c.expiresAt === 'string' &&
+    isValidIso(c.expiresAt)
+  );
+}
+
+function isValidTask(value: unknown): value is OriginTask {
+  if (typeof value !== 'object' || value === null) return false;
+  const t = value as Partial<OriginTask>;
+  if (
+    typeof t.id !== 'string' ||
+    !ID_PATTERN.test(t.id) ||
+    typeof t.kind !== 'string' ||
+    !ORIGIN_TASK_KINDS.includes(t.kind as OriginTaskKind) ||
+    typeof t.goal !== 'string' ||
+    t.goal.length === 0 ||
+    t.goal.length > 200 ||
+    !textIsClean(t.goal) ||
+    typeof t.status !== 'string' ||
+    !TASK_STATUSES.includes(t.status as TaskStatus) ||
+    !Array.isArray(t.lanes) ||
+    !Array.isArray(t.evidence) ||
+    !Array.isArray(t.approvals) ||
+    !Array.isArray(t.requiredScopes) ||
+    typeof t.requiresExternalPass !== 'boolean' ||
+    typeof t.testFixRounds !== 'number' ||
+    typeof t.sameDefectRounds !== 'number' ||
+    typeof t.requestId !== 'string' ||
+    !ID_PATTERN.test(t.requestId) ||
+    !Array.isArray(t.appliedOperationIds) ||
+    !t.appliedOperationIds.every((id) => typeof id === 'string' && ID_PATTERN.test(id)) ||
+    !(t.estimatedCostMicroUsd === null ||
+      (typeof t.estimatedCostMicroUsd === 'number' &&
+        Number.isFinite(t.estimatedCostMicroUsd) &&
+        t.estimatedCostMicroUsd >= 0)) ||
+    !(t.lastHeartbeatAt === null ||
+      (typeof t.lastHeartbeatAt === 'string' && isValidIso(t.lastHeartbeatAt))) ||
+    typeof t.stallAfterSec !== 'number' ||
+    !(t.stallAfterSec > 0)
+  ) {
+    return false;
+  }
+  if (t.lanes.length > 0 && validateLanes(t.lanes) !== null) return false;
+  for (const scope of t.requiredScopes) {
+    if (!APPROVAL_SCOPES.includes(scope)) return false;
+  }
+  // 種別既定の本人必須範囲が欠けた復元データは改竄・欠落として拒否する。
+  for (const scope of KIND_DEFAULT_SCOPES[t.kind as OriginTaskKind]) {
+    if (!t.requiredScopes.includes(scope)) return false;
+  }
+  for (const e of t.evidence) {
+    if (!EVIDENCE_STAGES.includes(e.stage) || validateEvidence(e) !== null) return false;
+  }
+  for (const a of t.approvals) {
+    if (validateApproval(a) !== null) return false;
+  }
+  return true;
+}
+
+export type ParseResult =
+  | { ok: true; claim: OwnershipClaim | null; tasks: OriginTask[] }
+  | { ok: false; claim: null; tasks: OriginTask[]; reason: string };
+
+/**
+ * 検証付き復元。不正・個人情報入り・本人必須範囲の欠落が1件でもあれば
+ * 全体を拒否する（fail closed。部分復元で承認境界を落とさない）。
+ */
+export function parseLedger(json: string | null): ParseResult {
+  if (!json) return { ok: true, claim: null, tasks: [] };
+  let parsed: Partial<SerializedOriginLedger>;
+  try {
+    parsed = JSON.parse(json) as Partial<SerializedOriginLedger>;
+  } catch {
+    return { ok: false, claim: null, tasks: [], reason: '台帳データがJSONとして読めません' };
+  }
+  if (parsed.version !== 1 || !Array.isArray(parsed.tasks)) {
+    return { ok: false, claim: null, tasks: [], reason: '台帳データの形式が不正です' };
+  }
+  if (parsed.claim !== null && parsed.claim !== undefined && !isValidClaim(parsed.claim)) {
+    return { ok: false, claim: null, tasks: [], reason: '所有権データが不正です' };
+  }
+  const ids = new Set<string>();
+  for (const task of parsed.tasks) {
+    if (!isValidTask(task)) {
+      return { ok: false, claim: null, tasks: [], reason: 'タスクデータが不正なため復元しません（fail closed）' };
+    }
+    if (ids.has(task.id)) {
+      return { ok: false, claim: null, tasks: [], reason: `タスクIDが重複しています: ${task.id}` };
+    }
+    ids.add(task.id);
+  }
+  return { ok: true, claim: parsed.claim ?? null, tasks: parsed.tasks };
+}
+
+export { OWNER_ONLY_SCOPES };

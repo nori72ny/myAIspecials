@@ -7,6 +7,7 @@ import SplashScreen from './components/SplashScreen';
 import FocusModeController from './components/FocusModeController';
 import { resolveOriginCatSeason } from './components/OriginCatState';
 import PersonalEditionApp from './components/personal/PersonalEditionApp';
+import CoordinatorLedgerShadow from './coordinator/CoordinatorLedgerShadow';
 import { isCreativeArtifactMetaV15, type CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import { usePersonalSettings } from './hooks/usePersonalSettings';
 import { getTranslations } from './i18n';
@@ -393,4 +394,4 @@ function PersonalReleaseRoot() {
   </>;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><PersonalReleaseRoot /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><PersonalReleaseRoot /><CoordinatorLedgerShadow /></StrictMode>);
