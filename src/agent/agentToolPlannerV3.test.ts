@@ -112,6 +112,22 @@ describe('planAgentToolsV3 multi-step planning', () => {
   it('does not append a synthesis step to a non-research goal with organize wording', () => {
     expect(stepsOf('リポジトリの構成を整理して')).toEqual(['repository_explorer']);
   });
+
+  // Intent-verb taxonomy (unseen-task probe 2026-12-23): document and
+  // numeric work verbs used to score zero and fail closed as ambiguous.
+  it.each([
+    ['会議の録音を文字起こしして議事録を作ってください', ['document_generator']],
+    ['英語のメールを日本語に翻訳してください', ['document_generator']],
+    ['契約書のリスク条項を洗い出して一覧にしてください', ['document_generator']],
+    ['この表計算シートの合計が合っているか検算してください', ['code_interpreter']],
+    ['プロジェクトのフォルダ構成を見せてください', ['repository_explorer']],
+    ['設定ファイルのポート番号を8080に変更してください', ['file_writer']],
+    ['来週の天気を調べて、旅行の持ち物リストを作ってください', ['web_search_grounding', 'document_generator']],
+    ['README.mdを読んで要約してください', ['file_reader', 'document_generator']],
+    ['アンケート結果を集計して円グラフの画像を作ってください', ['code_interpreter', 'image_prompt_compiler']],
+  ])('plans a work-verb goal instead of reporting ambiguity: %s', (goal, steps) => {
+    expect(stepsOf(goal)).toEqual(steps);
+  });
 });
 
 describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-10)', () => {
@@ -159,6 +175,59 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     // score-1 fact-question fallback.
     expect(stepsOf('このコードは何ですか')).toEqual(['code_interpreter']);
     expect(stepsOf('企画書について教えてください')).toEqual(['document_generator']);
+  });
+
+  it('keeps the code step when a work verb pairs with a code noun (round 2)', () => {
+    // Weak code signal (2) used to fall out whenever a strong step
+    // was present: 「バグを修正してテストして」 planned verification only.
+    expect(stepsOf('バグを修正してテストしてください')).toEqual(['code_interpreter', 'verification_runner']);
+    expect(stepsOf('デバッグして検証してください')).toEqual(['code_interpreter', 'verification_runner']);
+    expect(stepsOf('コードの速度を改善してテストしてください')).toEqual(['code_interpreter', 'verification_runner']);
+    expect(stepsOf('バグ修正のレポートを作成してください')).toEqual(['code_interpreter', 'document_generator']);
+    expect(stepsOf('関数の説明を資料にまとめてください')).toEqual(['code_interpreter', 'document_generator']);
+    // A code noun as mere topic does not join the plan.
+    expect(stepsOf('コードを調べて要点を整理してください')).toEqual(['web_search_grounding', 'document_generator']);
+    expect(stepsOf('テストを実行してください')).toEqual(['verification_runner']);
+  });
+
+  it('plans material summarization as document work (round 3)', () => {
+    // 論文/文献の要点 used to score zero (入口なし) or fall to the
+    // fact-question fallback; research organize intent is unchanged.
+    expect(stepsOf('この論文の要点をまとめてください')).toEqual(['document_generator']);
+    expect(stepsOf('文献のポイントを整理してください')).toEqual(['document_generator']);
+    expect(stepsOf('論文を読んで要点を教えてください')).toEqual(['document_generator']);
+    expect(stepsOf('この仕組みを説明してください')).toEqual(['document_generator']);
+    expect(stepsOf('年金制度について調べて、要点を整理してください')).toEqual(['web_search_grounding', 'document_generator']);
+  });
+
+  it('plans schedule tables as documents, not file writes (round 3)', () => {
+    expect(stepsOf('日程表を作成してください')).toEqual(['document_generator']);
+    expect(stepsOf('来月の予定表を作ってください')).toEqual(['document_generator']);
+    expect(stepsOf('工程表を作成してください')).toEqual(['document_generator']);
+    // Explicit file/table artifacts stay file writes.
+    expect(stepsOf('売上表を作成してください')).toEqual(['file_writer']);
+    expect(stepsOf('一覧表を作成してください')).toEqual(['file_writer']);
+  });
+
+  it('plans system building as code work (round 3)', () => {
+    expect(stepsOf('予約の仕組みを作ってください')).toEqual(['code_interpreter']);
+    expect(stepsOf('通知システムを構築してください')).toEqual(['code_interpreter']);
+    expect(stepsOf('家計簿アプリを作ってください')).toEqual(['code_interpreter']);
+    // A document about building a mechanism stays a document request.
+    expect(stepsOf('仕組み作りの資料を作ってください')).toEqual(['document_generator']);
+  });
+
+  it('plans round-4 deliverable/data/visual work (unseen probe 6/20 -> 20/20)', () => {
+    expect(stepsOf('競合他社の料金を比較表にまとめて')).toEqual(['web_search_grounding', 'document_generator']);
+    expect(stepsOf('メールの下書きを作って')).toEqual(['document_generator']);
+    expect(stepsOf('顧客への謝罪文を書いて')).toEqual(['document_generator']);
+    expect(stepsOf('アンケート結果をグラフにして')).toEqual(['code_interpreter']);
+    expect(stepsOf('在庫の推移を予測して')).toEqual(['code_interpreter']);
+    expect(stepsOf('ロゴの案を3つ出して')).toEqual(['image_prompt_compiler']);
+    expect(stepsOf('データベースの設計をして')).toEqual(['code_interpreter']);
+    expect(stepsOf('バックアップの手順書を作って')).toEqual(['document_generator']);
+    // Weather prediction is a fact question, not data work.
+    expect(stepsOf('明日の天気を予測して教えて')).toEqual(['web_search_grounding']);
   });
 
   it('still fails closed for a goal with no signal at all', () => {
