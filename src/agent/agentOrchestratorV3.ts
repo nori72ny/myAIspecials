@@ -492,6 +492,22 @@ function logAgentAttachmentStoreFailure(operation: string, error: unknown): void
 }
 
 /**
+ * Records an unexpected /plan failure for production triage, under
+ * the same name/code-only policy as the run-store failure log: the
+ * goal text and the error message are never logged. Without this
+ * record (and the JSON 500 the handler answers with) an unexpected
+ * exception surfaced only as Express's default HTML error page,
+ * which the browser collapsed into a generic plan failure with no
+ * status or code to diagnose from (2026-12-23 triage).
+ */
+function logAgentPlanFailure(error: unknown): void {
+  console.error('ORIGIN_AGENT_PLAN_FAILED', {
+    name: safeRunStoreErrorField(error, 'name'),
+    code: safeRunStoreErrorField(error, 'code'),
+  });
+}
+
+/**
  * The document-envelope fields an artifact list entry may surface
  * (artifact retrieval, design AGENT_ARTIFACT_RETRIEVAL_2026-11-23
  * §3.3): the metadata the generator declared about the entity the
@@ -675,6 +691,18 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
   });
 
   router.post('/api/agent/v3/plan', agentV3RateLimitGuard, agentV3RateLimiter, async (req, res) => {
+    try {
+      await handlePlanRequest(req, res);
+    } catch (error) {
+      logAgentPlanFailure(error);
+      if (!res.headersSent) {
+        return res.status(500).json({ ok: false, code: 'AGENT_PLAN_INTERNAL_ERROR' });
+      }
+      return undefined;
+    }
+  });
+
+  async function handlePlanRequest(req: express.Request, res: express.Response) {
     if (!v3CapabilityConfigured(env)) return res.status(503).json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' });
     const goal = req.body?.goal;
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 4000) return res.status(400).json({ ok: false, code: 'INVALID_AGENT_GOAL' });
@@ -774,7 +802,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
         },
       } : {}),
     });
-  });
+  }
 
   /**
    * Shared approval issuance for both authorization modes. The plan
