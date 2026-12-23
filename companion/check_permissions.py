@@ -33,6 +33,9 @@ PROFILES = {
         "forbidden": {
             "android.permission.INTERNET",
             "android.permission.SYSTEM_ALERT_WINDOW",
+            # Voice emergency stop is designed but NOT wired; adding a
+            # microphone is a separate approval (see CAMERA_WIRING.md).
+            "android.permission.RECORD_AUDIO",
         },
     },
     "bridge": {

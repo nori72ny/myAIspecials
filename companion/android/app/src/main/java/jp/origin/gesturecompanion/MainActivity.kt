@@ -38,10 +38,11 @@ class MainActivity : Activity() {
             // fix2 wording: a pointer that does not read the screen
             // cannot distinguish purchase/delete/approval buttons from
             // other buttons. Never claim they "cannot be executed".
-            text = "ORIGIN ジェスチャー相棒\n映像は端末外へ送りません。" +
-                "\n画面内容を読み取らないため、購入・削除・承認のボタンと他のボタンを区別できません。" +
-                "重要な画面ではジェスチャーを終了し、指で操作してください。" +
-                "\n対応: たたく／つかんで移動／両手で広げる・小さくする（開始を押した間だけ有効）"
+            text = "ORIGIN ジェスチャー相棒（移動のみ）\n映像は端末外へ送りません。" +
+                "\n現在の段階では手でポインタを動かす表示だけです。クリック・送信・削除はしません。" +
+                "\n手検出モデルは未同梱のため、現在はポインタが動きません（カメラ確認と緊急停止の確認用）。" +
+                "\n緊急停止: 下の終了ボタン／通知の「緊急停止」／画面OFF。声での停止はまだ使えません。" +
+                "\n重要な画面ではジェスチャーを終了し、指で操作してください。"
         })
         layout.addView(status)
         layout.addView(Button(this).apply {
@@ -49,8 +50,8 @@ class MainActivity : Activity() {
             setOnClickListener { armIfPermitted() }
         })
         layout.addView(Button(this).apply {
-            text = "ジェスチャーを終了する"
-            setOnClickListener { disarm("手動で終了しました") }
+            text = "緊急停止（ジェスチャーを終了する）"
+            setOnClickListener { disarm("緊急停止しました", EmergencyStopSource.IN_APP_BUTTON) }
         })
         layout.addView(Button(this).apply {
             text = "ユーザー補助設定を開く"
@@ -91,7 +92,8 @@ class MainActivity : Activity() {
             "start" -> status.text =
                 "ORIGINから開始が求められました。自動では開始しません。" +
                 "よければ「ジェスチャーを開始する」を押してください。"
-            "stop" -> disarm("ORIGINから終了が求められ、停止しました")
+            "stop" -> disarm("ORIGINから終了が求められ、停止しました",
+                EmergencyStopSource.DEEP_LINK)
             "status" -> status.text = permissionSummary()
             else -> status.text = permissionSummary()
         }
@@ -137,11 +139,15 @@ class MainActivity : Activity() {
         }
         CompanionState.arm(SystemClock.uptimeMillis())
         startForegroundService(Intent(this, CameraForegroundService::class.java))
-        status.text = "開始しました（カメラ配線は統合時に接続・実機未検証）"
+        status.text = "開始しました（移動のみ・手検出モデル未同梱のためポインタはまだ動きません。実機未検証）"
     }
 
-    private fun disarm(message: String) {
-        CompanionState.disarm()
+    private fun disarm(
+        message: String,
+        source: EmergencyStopSource = EmergencyStopSource.IN_APP_BUTTON,
+    ) {
+        CompanionState.disarm(source)
+        GestureAccessibilityService.instance?.hidePointer()
         stopService(Intent(this, CameraForegroundService::class.java))
         status.text = message
     }

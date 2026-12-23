@@ -49,14 +49,14 @@ class GestureAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         if (instance === this) instance = null
-        CompanionState.disarm() // fail safe
+        CompanionState.disarm(EmergencyStopSource.ACCESSIBILITY_INTERRUPT)
         hidePointer()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
-        CompanionState.disarm() // fail safe
+        CompanionState.disarm(EmergencyStopSource.ACCESSIBILITY_INTERRUPT)
         hidePointer()
         super.onDestroy()
     }
@@ -76,7 +76,7 @@ class GestureAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        CompanionState.disarm() // fail safe: stop immediately
+        CompanionState.disarm(EmergencyStopSource.ACCESSIBILITY_INTERRUPT)
         hidePointer()
     }
 
@@ -131,6 +131,12 @@ class GestureAccessibilityService : AccessibilityService() {
     private fun screenHeightPx(): Int = resources.displayMetrics.heightPixels
 
     private fun dispatch(strokes: List<StrokePlan>): Boolean {
+        // MOVE-ONLY hard gate (2026-12-23 camera wiring slice): tap /
+        // drag / pinch dispatch is refused while MOVE_ONLY is true,
+        // even if a future caller appears. The hand may only move the
+        // pointer dot (showPointer). Lifting this gate is a separate
+        // approved slice; see CompanionState.MOVE_ONLY.
+        if (CompanionState.MOVE_ONLY) return false
         if (!CompanionState.armed || CompanionState.dispatchBlocked) return false
         val builder = GestureDescription.Builder()
         for (stroke in strokes) {
