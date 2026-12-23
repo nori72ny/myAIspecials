@@ -44,4 +44,17 @@ describe('marosukeCustomize', () => {
     fireEvent.click(screen.getByRole('button', { name: '初期の見た目に戻す' }));
     expect(screen.getByTestId('marosuke-character').getAttribute('data-body')).toBe('pearl');
   });
+
+  it('プレビューは節内 sticky 固定用クラスを持ち、選択サマリーが小物変更と初期化に追従する', () => {
+    render(<MarosukeCustomizeSettings />);
+    const preview = screen.getByTestId('marosuke-preview');
+    expect(preview.classList.contains('marosuke-preview')).toBe(true);
+    expect(preview.textContent).toContain('小物：なし');
+    fireEvent.click(screen.getByRole('button', { name: '光の輪' }));
+    expect(screen.getByTestId('marosuke-character').getAttribute('data-accessory')).toBe('ring');
+    expect(screen.getByTestId('marosuke-preview').textContent).toContain('小物：光の輪');
+    fireEvent.click(screen.getByRole('button', { name: '初期の見た目に戻す' }));
+    expect(screen.getByTestId('marosuke-character').getAttribute('data-accessory')).toBe('none');
+    expect(screen.getByTestId('marosuke-preview').textContent).toContain('小物：なし');
+  });
 });
