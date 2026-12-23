@@ -18,6 +18,7 @@ import { loadRasterAssetV15, saveRasterAssetV15 } from './creative/localRasterHi
 import { composeRasterTypographyOverlayV15 } from './creative/localRasterTypographyV15';
 import { generateLocalCanvasRasterV15 } from './creative/localRasterCanvasV15';
 import { planRasterVisualRequestV15 } from './creative/rasterVisualPlannerV15';
+import { applyOriginImageStyle } from './creative/originImageStyle';
 import { inspectRasterBlobV15 } from './creative/rasterTechnicalCriticV15';
 import { prepareRasterReferenceDataUrlV15 } from './creative/rasterReferenceEditClientV15';
 import {
@@ -1103,7 +1104,7 @@ export const isExplicitLocalProceduralImageRequest = (input: string): boolean =>
 export const isDirectImageGenerationRequest = (input: string): boolean => {
   const normalized = input.trim();
   if (!normalized) return false;
-  const visualNoun = '(?:画像|イラスト|写真|絵|ポスター|バナー|サムネ(?:イル)?|ロゴ|アイコン|壁紙|アート|キービジュアル)';
+  const visualNoun = '(?:画像|イラスト|マンガ|漫画|水彩画|写真|絵|ポスター|バナー|サムネ(?:イル)?|ロゴ|アイコン|壁紙|アート|キービジュアル)';
   if (new RegExp(`${visualNoun}.{0,36}(?:作って|作成して|生成して|描いて|描画して|お願い|ほしい|欲しい)`, 'u').test(normalized)) return true;
   if (new RegExp(`(?:作って|作成して|生成して|描いて|描画して).{0,36}${visualNoun}`, 'u').test(normalized)) return true;
   if (/\b(?:generate|create|make|draw|render|design)\b.{0,50}\b(?:image|picture|illustration|poster|banner|thumbnail|logo|icon|wallpaper|artwork|key visual)\b/i.test(normalized)) return true;
@@ -2892,7 +2893,8 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
         imageLedgerStarted = true;
         let response: Response;
         let imageAttempt = 0;
-        let attemptPrompt = imageRequestText;
+        const styledImageRequestText = applyOriginImageStyle(imageRequestText);
+        let attemptPrompt = styledImageRequestText;
         for (;;) {
           const attemptStartedAt = Date.now();
           imageLedgerAttempts += 1;
@@ -2953,7 +2955,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           if (retryPlan.retry === true) {
             imageAttempt += 1;
             if (retryPlan.simplify) {
-              attemptPrompt = simplifyImagePrompt(imageRequestText, language);
+              attemptPrompt = simplifyImagePrompt(styledImageRequestText, language);
               setImageRetrySimplified(true);
             }
             setImageRetrying(true);

@@ -90,6 +90,16 @@ describe('ImageGenerationPanel', () => {
     expect(onGenerate).toHaveBeenCalledWith('青い鳥', 1024, 1024);
   });
 
+  it('applies the selected manga style deterministically', () => {
+    const onGenerate = vi.fn();
+    render(<ImageGenerationPanel language="ja" onClose={() => undefined} onGenerate={onGenerate} />);
+    fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '少女と猫' } });
+    fireEvent.change(screen.getByTestId('origin-image-style'), { target: { value: 'manga' } });
+    fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
+    expect(onGenerate.mock.calls[0][0]).toContain('original manga-style illustration');
+    expect(onGenerate.mock.calls[0][0]).toContain('no existing franchise characters');
+  });
+
   it('closes only via the × button (no duplicate Cancel button)', () => {
     const onClose = vi.fn();
     render(<ImageGenerationPanel language="ja" onClose={onClose} onGenerate={() => undefined} />);

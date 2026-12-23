@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, X } from 'lucide-react';
+import { applyOriginImageStyle, type OriginImageStyleChoice } from '../creative/originImageStyle';
 
 type ImageRatio = '1:1' | '16:9' | '9:16' | '4:5' | '3:2' | '2:3';
 type ImageResolution = '1024' | '1536';
@@ -25,6 +26,7 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
   const [prompt, setPrompt] = useState('');
   const [ratio, setRatio] = useState<ImageRatio>('1:1');
   const [resolution, setResolution] = useState<ImageResolution>('1024');
+  const [style, setStyle] = useState<OriginImageStyleChoice>('auto');
   const [error, setError] = useState('');
   const dialogRef = useRef<HTMLElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -85,7 +87,7 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
       setError(language === 'ja' ? '作りたい画像は2,000文字以内にしてください。' : 'Keep the image description within 2,000 characters.');
       return;
     }
-    onGenerate(value, dimensions.width, dimensions.height);
+    onGenerate(applyOriginImageStyle(value, style), dimensions.width, dimensions.height);
   };
 
   const ja = language === 'ja';
@@ -118,6 +120,16 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
           <label className="grid gap-2 text-sm font-medium">
             {ja ? '作りたい画像' : 'Image brief'}
             <textarea ref={promptRef} data-testid="origin-image-prompt" value={prompt} onChange={(event) => { setPrompt(event.target.value); setError(''); }} maxLength={2000} rows={4} placeholder={ja ? '例：夕暮れの海辺、映画のワンシーンのような光、人物なし' : 'Example: a quiet beach at sunset, cinematic lighting, no people'} className="origin-input min-h-28 w-full resize-none rounded-2xl border border-[var(--border-default)] bg-transparent p-3 text-base leading-6" />
+          </label>
+          <label className="grid gap-2 text-sm font-medium">
+            {ja ? '画風' : 'Style'}
+            <select data-testid="origin-image-style" value={style} onChange={(event) => setStyle(event.target.value as OriginImageStyleChoice)} className="origin-input min-h-11 rounded-xl border border-[var(--border-default)] bg-transparent px-3 text-base">
+              <option value="auto">{ja ? 'おまかせ（依頼文から判定）' : 'Auto (from your request)'}</option>
+              <option value="photo">{ja ? '写真風' : 'Photorealistic'}</option>
+              <option value="illustration">{ja ? 'イラスト風' : 'Illustration'}</option>
+              <option value="manga">{ja ? 'マンガ風' : 'Manga'}</option>
+              <option value="watercolor">{ja ? '水彩風' : 'Watercolor'}</option>
+            </select>
           </label>
           <details data-testid="origin-image-advanced-settings">
             <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold">{ja ? '詳細設定' : 'Advanced settings'}<ChevronRight className="origin-image-advanced-settings__chevron ml-auto h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" /></summary>
