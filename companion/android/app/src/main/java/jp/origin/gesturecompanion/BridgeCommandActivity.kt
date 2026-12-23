@@ -26,7 +26,8 @@ class BridgeCommandActivity : Activity() {
         if (valid) {
             when (command) {
                 BridgeProtocol.CMD_STOP -> {
-                    CompanionState.disarm()
+                    CompanionState.disarm(EmergencyStopSource.BRIDGE_COMMAND)
+                    GestureAccessibilityService.instance?.hidePointer()
                     stopService(Intent(this, CameraForegroundService::class.java))
                 }
                 BridgeProtocol.CMD_START, BridgeProtocol.CMD_STATUS -> {

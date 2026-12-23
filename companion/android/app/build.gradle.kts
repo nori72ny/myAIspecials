@@ -45,7 +45,7 @@ dependencies {
 // prerequisite of assembleDebug. UNVERIFIED until Gradle actually runs
 // (no JDK/Android SDK in the prep environment).
 val allowedPermissions = setOf("android.permission.CAMERA", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_CAMERA", "android.permission.POST_NOTIFICATIONS")
-val forbiddenPermissions = setOf("android.permission.INTERNET", "android.permission.SYSTEM_ALERT_WINDOW")
+val forbiddenPermissions = setOf("android.permission.INTERNET", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.RECORD_AUDIO")
 
 fun declaredPermissions(manifestText: String): Set<String> {
     val noComments = manifestText.replace(

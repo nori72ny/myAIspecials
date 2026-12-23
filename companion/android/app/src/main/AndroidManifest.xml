@@ -11,12 +11,17 @@
        package name (window-state event metadata) is used, to block
        dispatch while permission/installer/own-app windows are shown
        (self-approval prevention; mitigation, not a guarantee).
-     - CAMERA / FOREGROUND_SERVICE / FOREGROUND_SERVICE_CAMERA are
-       declared before the camera pipeline is wired, so the setup flow
-       (permission request + foreground-service start) can be verified
-       on a real device first. If camera integration is abandoned,
-       remove all three together. FOREGROUND_SERVICE_CAMERA is required
-       for the camera foreground-service type on Android 14+.
+     - CAMERA / FOREGROUND_SERVICE / FOREGROUND_SERVICE_CAMERA serve
+       the Camera2 pipeline (CameraPipeline, move-only pointer).
+       The hand-landmark model is NOT bundled yet (hold: licence /
+       telemetry audit + separate approval, see CAMERA_WIRING.md), so
+       frames are dropped by the fail-closed engine and the pointer
+       cannot move until that slice lands. FOREGROUND_SERVICE_CAMERA
+       is required for the camera foreground-service type on
+       Android 14+.
+     - NO android.permission.RECORD_AUDIO: voice emergency stop is
+       designed (EmergencyStopPolicy, anyone may stop) but no
+       microphone is wired. Adding it is a separate approval.
      - POST_NOTIFICATIONS (added fix2): without it the foreground
        service notification may not appear in the shade on Android 13+,
        leaving the user with no visible "running" signal or stop path.
