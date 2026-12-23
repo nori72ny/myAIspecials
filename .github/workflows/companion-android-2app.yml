@@ -1,0 +1,61 @@
+# 雛形（未導入・未実行）。導入は承認後 .github/workflows/ へ置く。
+# 2アプリ分離（案A）: :app=注入（INTERNETなし）/ :bridge=橋渡し（INTERNETあり、
+# カメラ・ユーザー補助なし）。両APKとも L1（ソース）→L2（merged）→L3（APK実物）
+# の権限検査を通らないと artifact にならない。
+# $0条件: 手動起動のみ、secretsなし、debug APKのみ（実機検証用・配布不可）、保持7日。
+# A2（gradlew未同梱）対策: CIで Gradle 8.9 を入れて wrapper を生成してから使う。
+# リポジトリへ wrapper を同梱できたら生成ステップは削除してよい。
+name: companion-android-2app
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: L1 source permission check (both apps) + unit tests
+        working-directory: companion
+        run: |
+          python3 check_permissions.py
+          python3 -m unittest discover -s tests -v
+      - name: Install Gradle 8.9 and generate wrapper (A2 workaround)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build both debug APKs (L2 merged-manifest gate inside)
+        working-directory: companion/android
+        run: |
+          gradle wrapper --gradle-version 8.9
+          ./gradlew :app:assembleDebug :bridge:assembleDebug --no-daemon
+      - name: L3 APK permission dumps (injector must have no INTERNET)
+        run: |
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
+          INJ=$(find companion/android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          BRG=$(find companion/android/bridge/build/outputs/apk/debug -name '*.apk' | head -1)
+          "$AAPT2" dump permissions "$INJ" | tee injector-permissions.txt
+          "$AAPT2" dump permissions "$BRG" | tee bridge-permissions.txt
+          if grep -q "android.permission.INTERNET" injector-permissions.txt; then
+            echo "FAIL: injector APK has INTERNET"; exit 1
+          fi
+          if grep -Eq "android.permission.(CAMERA|RECORD_AUDIO|SYSTEM_ALERT_WINDOW)" bridge-permissions.txt; then
+            echo "FAIL: bridge APK has a sensing/overlay permission"; exit 1
+          fi
+          sha256sum "$INJ" "$BRG" | tee apk-sha256.txt
+          echo "git sha: $GITHUB_SHA" >> apk-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-android-2app-debug-${{ github.sha }}
+          path: |
+            companion/android/app/build/outputs/apk/debug/*.apk
+            companion/android/bridge/build/outputs/apk/debug/*.apk
+            injector-permissions.txt
+            bridge-permissions.txt
+            apk-sha256.txt
+          retention-days: 7
