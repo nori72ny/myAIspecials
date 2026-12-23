@@ -42,6 +42,26 @@ describe("parseOriginDeterministicCalculationQuestion — tax constructions", ()
       .toBe("200万円の消費税10%込みの金額は、2,200,000円（220万円）です。");
   });
 
+  it("accepts conditional addition forms (daily patrol 2026-12-23 abstention)", () => {
+    expect(answerFor("1234円に消費税10%を加えると何円ですか"))
+      .toBe("1234円の消費税10%込みの金額は、1,357円です（円未満は四捨五入しました）。");
+    expect(answerFor("1234円に10%の消費税を加えたら何円ですか"))
+      .toBe("1234円の消費税10%込みの金額は、1,357円です（円未満は四捨五入しました）。");
+    expect(answerFor("5000円に消費税8%を足すといくらですか"))
+      .toBe("5000円の消費税8%込みの金額は、5,400円です。");
+    expect(answerFor("5000円に消費税8%を上乗せすると何円ですか"))
+      .toBe("5000円の消費税8%込みの金額は、5,400円です。");
+  });
+
+  it("accepts percent addition without naming the tax (unseen shapes)", () => {
+    expect(answerFor("1234円に10%を加えると何円ですか"))
+      .toBe("1234円に10%を加えた金額は、1,357円です（円未満は四捨五入しました）。");
+    expect(answerFor("5000円の10%増しは何円ですか"))
+      .toBe("5000円に10%を加えた金額は、5,500円です。");
+    expect(answerFor("800円に2割を足したら何円ですか"))
+      .toBe("800円に2割を加えた金額は、960円です。");
+  });
+
   it("handles composite magnitude amounts", () => {
     expect(answerFor("1億2000万円の消費税10%込みの金額は？"))
       .toBe("1億2000万円の消費税10%込みの金額は、132,000,000円（13,200万円）です。");

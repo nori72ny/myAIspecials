@@ -126,7 +126,7 @@ function isSuppliedPriceArithmeticRequest(message: string): boolean {
   // before.
   const calculation = /計算|計算式|\b(?:calculate|compute|arithmetic)\b/i.test(message)
     || /(?:元の値段|元の価格|元値|売値|定価|原価).{0,4}いくら/.test(message)
-    || /(?:いくらですか|いくらでしょう)/.test(message);
+    || /(?:いくらですか|いくらでしょう|何円ですか|何円でしょう)/.test(message);
   return suppliedAmount && suppliedPercentage && calculation;
 }
 
