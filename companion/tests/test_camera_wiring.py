@@ -174,18 +174,15 @@ class KotlinWiringStructure(unittest.TestCase):
         state = read(PKG + "CompanionState.kt")
         self.assertIn("const val MOVE_ONLY: Boolean = true", state)
 
-    def test_model_not_bundled_fail_closed(self):
+    def test_model_bundled_fail_closed(self):
+        # Model-bundling slice 2026-12-23: bundled + hash-pinned,
+        # Unavailable remains the fail-closed fallback. Detailed
+        # audit assertions live in test_model_bundling.py.
         text = read(PKG + "HandLandmarkEngine.kt")
-        self.assertIn("const val MODEL_BUNDLED = false", text)
+        self.assertIn("const val MODEL_BUNDLED = true", text)
         self.assertIn("UnavailableHandLandmarkEngine", text)
-        self.assertIn("model-not-bundled", text)
         service = read(PKG + "CameraForegroundService.kt")
-        self.assertIn("UnavailableHandLandmarkEngine()", service)
-        # No model asset / runtime dependency snuck in.
-        self.assertNotIn("mediapipe", read(
-            "android/app/build.gradle.kts").lower())
-        assets = os.path.join(ROOT, "android/app/src/main/assets")
-        self.assertFalse(os.path.isdir(assets) and os.listdir(assets))
+        self.assertIn("MediaPipeHandLandmarkEngine(this)", service)
 
     def test_no_microphone_permission(self):
         for rel in ("android/app/src/main/AndroidManifest.xml",
@@ -225,7 +222,8 @@ class KotlinWiringStructure(unittest.TestCase):
 
     def test_honest_user_wording(self):
         text = read(PKG + "MainActivity.kt")
-        for phrase in ("移動のみ", "未同梱", "クリック・送信・削除はしません",
+        for phrase in ("移動のみ", "同梱済み", "実機未検証",
+                       "クリック・送信・削除はしません",
                        "声での停止はまだ使えません"):
             self.assertIn(phrase, text, phrase)
 

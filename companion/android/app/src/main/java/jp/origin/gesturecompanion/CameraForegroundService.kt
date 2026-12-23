@@ -23,8 +23,8 @@ import android.os.SystemClock
  * pointer -> emergency stop (camera wiring slice, 2026-12-23).
  *
  * Wiring: CameraPipeline (Camera2, front camera, latest frame only)
- * -> HandLandmarkEngine (currently UnavailableHandLandmarkEngine:
- * model NOT bundled, hold) -> MoveOnlyController (pure) ->
+ * -> HandLandmarkEngine (MediaPipeHandLandmarkEngine, bundled model;
+ * fail-closed Unavailable fallback inside) -> MoveOnlyController ->
  * GestureAccessibilityService.showPointer/hidePointer. There is no
  * call to tap/drag/pinch/dispatch anywhere in this path, and
  * dispatch itself is hard-gated by CompanionState.MOVE_ONLY.
@@ -39,10 +39,11 @@ import android.os.SystemClock
  * (EmergencyStopPolicy: anyone may stop, no speaker check) but NOT
  * wired: no RECORD_AUDIO permission in this slice.
  *
- * Because the model is not bundled, the expected behaviour today is:
- * camera opens, frames are dropped, the pointer never appears, and
- * the idle watchdog disarms after IDLE_DISARM_MS. UNVERIFIED on
- * Pixel 9a (build, camera open, notification action, idle disarm).
+ * If the engine cannot initialise (asset hash mismatch, linkage
+ * failure) it stays Unavailable: frames are dropped, the pointer
+ * never appears, and the idle watchdog disarms after IDLE_DISARM_MS.
+ * UNVERIFIED on Pixel 9a (build, detection, mirror/rotation,
+ * latency, notification action, idle disarm).
  */
 class CameraForegroundService : Service(), CameraPipeline.Listener {
 
@@ -113,7 +114,8 @@ class CameraForegroundService : Service(), CameraPipeline.Listener {
             .setContentText(
                 "手でポインタを動かすだけです。クリック・送信・削除はしません。" +
                     "映像は端末外へ送りません。" +
-                    if (ModelBundlingGate.MODEL_BUNDLED) ""
+                    if (ModelBundlingGate.MODEL_BUNDLED)
+                        "手検出は端末内だけで行います（実機未検証）。"
                     else "手検出モデル未同梱のため、現在ポインタは動きません。")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentIntent(openApp)
@@ -153,8 +155,9 @@ class CameraForegroundService : Service(), CameraPipeline.Listener {
                 mirrorX = true, // front camera; UNVERIFIED on device
             )
         }
-        // Model bundling is held: fail-closed engine, no hand detection.
-        engine = UnavailableHandLandmarkEngine()
+        // Bundled on-device engine; internally fail-closed to
+        // Unavailable if the asset hash or runtime init fails.
+        engine = MediaPipeHandLandmarkEngine(this)
         pipeline = CameraPipeline(this, this).also { it.start() }
     }
 
@@ -169,7 +172,7 @@ class CameraForegroundService : Service(), CameraPipeline.Listener {
             handler.post { emergencyStop(EmergencyStopSource.CAMERA_ERROR) }
             return
         }
-        // Model not bundled / unavailable: no hands, no movement.
+        // Engine unavailable: no hands, no movement.
         // Idle watchdog will disarm; this is the held state.
         val hands = if (result is LandmarkResult.Hands) {
             result.hands

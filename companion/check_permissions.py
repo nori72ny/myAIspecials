@@ -30,8 +30,13 @@ PROFILES = {
             "android.permission.FOREGROUND_SERVICE_CAMERA",
             "android.permission.POST_NOTIFICATIONS",
         },
+        "required_removals": {
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE",
+        },
         "forbidden": {
             "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE",
             "android.permission.SYSTEM_ALERT_WINDOW",
             # Voice emergency stop is designed but NOT wired; adding a
             # microphone is a separate approval (see CAMERA_WIRING.md).
@@ -61,13 +66,36 @@ def strip_comments(text):
     return re.sub(r"<!--.*?-->", "", text, flags=re.S)
 
 
-def declared_permissions(manifest_text):
+def _permission_entries(manifest_text):
+    """(declared, removed) permission name sets.
+
+    tools:node="remove" entries strip library permissions at manifest
+    merge time; they are not declarations. The injector source
+    manifest is REQUIRED to carry removals for the network
+    permissions (defence against future dependency merges).
+    """
     text = strip_comments(manifest_text)
-    return set(re.findall(
-        r'<uses-permission(?:-sdk-23)?\b[^>]*android:name="([^"]+)"', text))
+    declared, removed = set(), set()
+    for tag in re.findall(r'<uses-permission(?:-sdk-23)?\b[^>]*>', text):
+        m = re.search(r'android:name="([^"]+)"', tag)
+        if not m:
+            continue
+        if 'tools:node="remove"' in tag:
+            removed.add(m.group(1))
+        else:
+            declared.add(m.group(1))
+    return declared, removed
 
 
-def check(profile, manifest_text):
+def declared_permissions(manifest_text):
+    return _permission_entries(manifest_text)[0]
+
+
+def removed_permissions(manifest_text):
+    return _permission_entries(manifest_text)[1]
+
+
+def check(profile, manifest_text, require_removals=True):
     spec = PROFILES[profile]
     declared = declared_permissions(manifest_text)
     problems = []
@@ -77,6 +105,16 @@ def check(profile, manifest_text):
         problems.append(
             f"{profile}: declared {sorted(declared)} "
             f"!= allowed {sorted(spec['allowed'])}")
+    # Source manifests only: merged output drops the remove entries,
+    # and check() is also used for merged manifests, so the caller
+    # passes require_removals=False there via check_merged().
+    if require_removals and spec.get("required_removals"):
+        missing = spec["required_removals"] - removed_permissions(
+            manifest_text)
+        if missing:
+            problems.append(
+                f"{profile}: missing tools:node=remove for "
+                f"{sorted(missing)}")
     # Structural separation beyond permissions:
     body = strip_comments(manifest_text)
     if profile == "bridge":
@@ -106,7 +144,8 @@ def main(argv=None):
         merged = getattr(args, f"merged_{profile}")
         if merged:
             problems += [f"merged {p}" for p in
-                         check(profile, open(merged).read())]
+                         check(profile, open(merged).read(),
+                               require_removals=False)]
     if problems:
         for p in problems:
             print(f"FAIL: {p}")

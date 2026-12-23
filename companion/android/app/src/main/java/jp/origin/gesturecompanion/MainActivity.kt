@@ -40,7 +40,7 @@ class MainActivity : Activity() {
             // other buttons. Never claim they "cannot be executed".
             text = "ORIGIN ジェスチャー相棒（移動のみ）\n映像は端末外へ送りません。" +
                 "\n現在の段階では手でポインタを動かす表示だけです。クリック・送信・削除はしません。" +
-                "\n手検出モデルは未同梱のため、現在はポインタが動きません（カメラ確認と緊急停止の確認用）。" +
+                "\n手検出モデル同梱済み（端末内処理のみ・実機未検証）。動かない場合は緊急停止で終了してください。" +
                 "\n緊急停止: 下の終了ボタン／通知の「緊急停止」／画面OFF。声での停止はまだ使えません。" +
                 "\n重要な画面ではジェスチャーを終了し、指で操作してください。"
         })
@@ -139,7 +139,7 @@ class MainActivity : Activity() {
         }
         CompanionState.arm(SystemClock.uptimeMillis())
         startForegroundService(Intent(this, CameraForegroundService::class.java))
-        status.text = "開始しました（移動のみ・手検出モデル未同梱のためポインタはまだ動きません。実機未検証）"
+        status.text = "開始しました（移動のみ・手検出は端末内処理。実機未検証）"
     }
 
     private fun disarm(

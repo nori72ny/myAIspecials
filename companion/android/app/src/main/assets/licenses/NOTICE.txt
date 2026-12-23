@@ -1,0 +1,21 @@
+ORIGIN gesture companion - third-party notices
+
+Hand landmark model: hand_landmarker.task
+  MediaPipe Hand Landmarker (full, float16, version 1), unmodified.
+  Copyright Google LLC. Licensed under the Apache License, Version 2.0
+  (see Apache-2.0.txt in this directory).
+  Source: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+  SHA-256: fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
+  Size: 7819105 bytes. Model card: "Model Card Hand Tracking
+  (Lite/Full) with Fairness" (Oct 2021), Apache License 2.0.
+
+Runtime: com.google.mediapipe:tasks-vision / tasks-core 1.5.0 and
+transitive dependencies (LiteRT, Guava, Flogger, protobuf-javalite,
+AndroidX annotation). Copyright Google LLC / respective authors.
+Licensed under the Apache License, Version 2.0.
+
+Telemetry note: the upstream MediaPipe Tasks metrics transport
+(com.google.android.datatransport) is NOT bundled. It is excluded in
+build.gradle.kts and replaced by local no-network stand-in classes
+that drop metrics in-process. This app declares no INTERNET
+permission; camera frames and landmarks never leave the device.

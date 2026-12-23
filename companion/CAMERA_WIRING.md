@@ -7,7 +7,7 @@
 
 ```
 前面カメラ (CameraPipeline, Camera2, YUV最新フレームのみ, 約15fps間引き)
-  -> HandLandmarkEngine.detect()   ※現在は Unavailable（モデル未同梱）
+  -> HandLandmarkEngine.detect()   ※同梱済み（MODEL_BUNDLING.md参照）
   -> MoveOnlyController.feed()     ※純ロジック、出力は移動/非表示/緊急停止のみ
   -> GestureAccessibilityService.showPointer()/hidePointer()
 ```
@@ -42,25 +42,14 @@
   音声を保存・送信しないこと、部分結果での停止遅延、誤受付/誤拒否の測定、
   マイク使用中表示、前台サービスタイプ（microphone）追加の審査。
 
-## モデル同梱の保留条件
+## モデル同梱（2026-12-23 実施、詳細は MODEL_BUNDLING.md）
 
-候補（手ランドマークモデル、報告値 7.8MB・Apache-2.0。本作業では未検証）は
-同梱していない。`ModelBundlingGate.MODEL_BUNDLED = false`、
-エンジンは fail-closed（手なし扱い→ポインタは動かず、無手タイムアウトで停止）。
-
-同梱を判断する前に必要な確認（別承認単位）：
-1. モデルファイルの正確な名前・版・入手元（公式）・SHA-256・実サイズ、
-   ライセンス本文の同梱要否。
-2. ランタイム依存（候補ライブラリ名・版・ライセンス・ネイティブライブラリ・
-   推移的依存）と、統合後マニフェストの権限差分
-   （INTERNET 等が増えたら不採用。既存の権限ゲートが落とす）。
-3. telemetry / データ収集：既定で何が有効か、初期化だけで送信しないか、
-   無効化方法、ネットワークコード・送信先の監査。
-4. オフライン実証：機内モード等で動作し、通信が発生しないことの実測
-   （会社PCは使わない）。
-5. Pixel 9a 実測：検出精度・左右/鏡像・回転、遅延、fps、発熱、電池、
-   照明条件、誤検出時の挙動（最悪でもポインタ非表示に留まること）。
-6. APKサイズ増分と ABI 構成、費用$0・学習利用なしの維持確認。
+MediaPipe Hand Landmarker（full、float16、v1、Apache-2.0、
+7,819,105 bytes、SHA-256固定）＋ tasks-vision 1.5.0 を同梱。
+公式メトリクス送信（datatransport）は除外し無送信スタンドインへ
+置換、INTERNET / ACCESS_NETWORK_STATE はマニフェスト除去宣言＋
+権限ゲート必須化。初期化失敗・ハッシュ不一致は fail-closed。
+コンパイル（CI）・Pixel 9a 実機・オフライン実測は未検証。
 
 ## 未確認（UNVERIFIED）
 
