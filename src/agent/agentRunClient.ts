@@ -155,6 +155,7 @@ type AgentRunResponse = {
   status?: string;
   artifact?: string;
   run?: unknown;
+  retryAfterMs?: number;
 };
 
 // Wiring design §4.5: a recorded run is driven with bounded advance
@@ -164,6 +165,20 @@ type AgentRunResponse = {
 const RUN_ADVANCE_MAX_CALLS = 10;
 const RUN_ADVANCE_TOTAL_LIMIT_MS = 5 * 60 * 1000;
 const RUN_ADVANCE_RETRY_DELAY_MS = 1500;
+// Transient drive failures (2026-12-23 triage): the shared POST rate
+// limiter (burst 8 across plan/approval/create/advance) answers a
+// fast multi-step drive with a retryable 429, and a serverless
+// timeout or a transient store failure answers with a network error
+// or 5xx. None of those mean the recorded run failed — but the drive
+// used to throw on all of them, and a browser-approved run has no
+// other driver (board re-drive is operator-only, workspace polling
+// is read-only), so the run was orphaned mid-flight and never
+// completed. Transient retries therefore ride inside the same total
+// time cap without consuming the advance-call budget, bounded so a
+// genuinely down server still ends the drive.
+const RUN_ADVANCE_MAX_TRANSIENT_RETRIES = 6;
+const RUN_ADVANCE_BUSY_RETRY_DELAY_MS = 5000;
+const RUN_ADVANCE_RETRY_AFTER_MAX_MS = 30_000;
 
 function runAuthHeaders(auth: AgentRunAuth): HeadersInit {
   return auth.kind === 'operator'
@@ -171,7 +186,7 @@ function runAuthHeaders(auth: AgentRunAuth): HeadersInit {
     : { 'Content-Type': 'application/json' };
 }
 
-function waitForAdvanceRetry(signal: AbortSignal): Promise<void> {
+function waitForAdvanceRetry(signal: AbortSignal, delayMs: number = RUN_ADVANCE_RETRY_DELAY_MS): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new DOMException('The operation was aborted.', 'AbortError'));
@@ -184,7 +199,7 @@ function waitForAdvanceRetry(signal: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', onAbort);
       resolve();
-    }, RUN_ADVANCE_RETRY_DELAY_MS);
+    }, delayMs);
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -263,22 +278,37 @@ export const AGENT_RUN_SMALL_ADVANCE_BUDGET_MS = 10_000;
  */
 export async function driveAgentRun(runId: string, auth: AgentRunAuth, signal: AbortSignal, options: AgentRunDriveOptions = {}): Promise<AgentRunDriveOutcome> {
   const startedAt = Date.now();
+  let transientRetries = 0;
+  let nextDelayMs = RUN_ADVANCE_RETRY_DELAY_MS;
   for (let call = 1; call <= RUN_ADVANCE_MAX_CALLS; call += 1) {
-    if (call > 1) {
+    if (call > 1 || transientRetries > 0) {
       if (Date.now() - startedAt >= RUN_ADVANCE_TOTAL_LIMIT_MS) return { kind: 'recorded' };
-      await waitForAdvanceRetry(signal);
+      await waitForAdvanceRetry(signal, nextDelayMs);
+      nextDelayMs = RUN_ADVANCE_RETRY_DELAY_MS;
     }
-    const response = await fetch(`/api/agent/v3/runs/${encodeURIComponent(runId)}/advance`, {
-      method: 'POST',
-      headers: runAuthHeaders(auth),
-      cache: 'no-store',
-      body: JSON.stringify({
-        ...(auth.kind === 'browser' ? { planToken: auth.planToken } : {}),
-        ...(options.budgetMs !== undefined ? { budgetMs: options.budgetMs } : {}),
-      }),
-      signal,
-    });
-    if (response.status === 503) return { kind: 'store_unavailable' };
+    let response: Response;
+    try {
+      response = await fetch(`/api/agent/v3/runs/${encodeURIComponent(runId)}/advance`, {
+        method: 'POST',
+        headers: runAuthHeaders(auth),
+        cache: 'no-store',
+        body: JSON.stringify({
+          ...(auth.kind === 'browser' ? { planToken: auth.planToken } : {}),
+          ...(options.budgetMs !== undefined ? { budgetMs: options.budgetMs } : {}),
+        }),
+        signal,
+      });
+    } catch (error) {
+      // A wire failure (serverless timeout, connection reset) does not
+      // fail the recorded run: the advance may even have completed
+      // server-side, and the next advance reports that state. Retry
+      // within the transient bound; aborts stay aborts.
+      if ((error as Error).name === 'AbortError' || signal.aborted) throw error;
+      if (transientRetries >= RUN_ADVANCE_MAX_TRANSIENT_RETRIES) throw error;
+      transientRetries += 1;
+      call -= 1;
+      continue;
+    }
     const data = await response.json().catch(() => ({})) as AgentRunResponse;
     // Live view (PR-L2): every advance response carries the run view;
     // hand it to the caller's progress feed before the outcome
@@ -289,8 +319,37 @@ export async function driveAgentRun(runId: string, auth: AgentRunAuth, signal: A
     if (response.status === 200 && data.ok === true && data.status === 'completed') {
       return { kind: 'completed', artifact: typeof data.artifact === 'string' ? data.artifact : undefined };
     }
+    if (response.status === 429 && transientRetries < RUN_ADVANCE_MAX_TRANSIENT_RETRIES) {
+      // Retryable rate/concurrency limit from the shared POST limiter:
+      // honor the server's retry hint (clamped) and drive on. The run
+      // itself is untouched by a 429 — no step executed.
+      const hintedMs = typeof data.retryAfterMs === 'number' && Number.isFinite(data.retryAfterMs)
+        ? data.retryAfterMs
+        : Number(response.headers.get('Retry-After')) * 1000;
+      nextDelayMs = Math.min(
+        RUN_ADVANCE_RETRY_AFTER_MAX_MS,
+        Math.max(250, Number.isFinite(hintedMs) && hintedMs > 0 ? hintedMs : RUN_ADVANCE_RETRY_DELAY_MS),
+      );
+      transientRetries += 1;
+      call -= 1;
+      continue;
+    }
+    if (response.status >= 500 && transientRetries < RUN_ADVANCE_MAX_TRANSIENT_RETRIES) {
+      // Transient server/store failure: bounded retry, then the
+      // original outcome below (503 store_unavailable / throw).
+      transientRetries += 1;
+      call -= 1;
+      continue;
+    }
+    if (response.status === 503) return { kind: 'store_unavailable' };
     if (response.status === 202) {
       if (data.status === 'held' || data.code === 'AGENT_RUN_QUOTA_EXHAUSTED' || data.code === 'AGENT_RUN_RATE_LIMITED') return { kind: 'held' };
+      // Another driver holds the claim (or the write lock): wait
+      // longer between polls so the bounded call budget is not spent
+      // inside one lease window.
+      if (data.code === 'AGENT_RUN_DRIVER_BUSY' || data.code === 'AGENT_RUN_WRITE_LOCK_BUSY') {
+        nextDelayMs = RUN_ADVANCE_BUSY_RETRY_DELAY_MS;
+      }
       continue;
     }
     if (response.status === 409) {

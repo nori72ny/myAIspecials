@@ -136,3 +136,41 @@ describe('fetchAgentRunView (PR-L2)', () => {
     await expect(fetchAgentRunView('run-1', { kind: 'operator', credential: 'key' }, new AbortController().signal)).resolves.toBeNull();
   });
 });
+
+describe('driveAgentRun transient failures (2026-12-23 triage)', () => {
+  it('retries a retryable 429 from the shared POST limiter and completes', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return json({ code: 'CHAT_RATE_LIMITED', retryable: true, retryAfterMs: 250 }, 429);
+      return json({ ok: true, status: 'completed', artifact: 'done' });
+    }));
+    const outcome = await driveAgentRun('run-1', { kind: 'browser', planToken: 'tok' }, new AbortController().signal);
+    expect(outcome).toEqual({ kind: 'completed', artifact: 'done' });
+    expect(calls).toBe(2);
+  });
+
+  it('retries a wire failure and a transient 503, then completes', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('fetch failed');
+      if (calls === 2) return json({ ok: false, code: 'AGENT_RUN_QUOTA_USAGE_UNAVAILABLE' }, 503);
+      return json({ ok: true, status: 'completed', artifact: 'done' });
+    }));
+    const outcome = await driveAgentRun('run-1', { kind: 'browser', planToken: 'tok' }, new AbortController().signal);
+    expect(outcome).toEqual({ kind: 'completed', artifact: 'done' });
+    expect(calls).toBe(3);
+  });
+
+  it('gives up as store_unavailable after the bounded 503 retries', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      return json({ ok: false, code: 'AGENT_RUN_STORE_UNAVAILABLE' }, 503);
+    }));
+    const outcome = await driveAgentRun('run-1', { kind: 'browser', planToken: 'tok' }, new AbortController().signal);
+    expect(outcome).toEqual({ kind: 'store_unavailable' });
+    expect(calls).toBe(7);
+  }, 30_000);
+});
