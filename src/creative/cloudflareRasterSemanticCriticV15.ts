@@ -16,7 +16,16 @@ import type { RasterDeterministicVisualChecksV15 } from './rasterDeterministicVi
 
 const API_ORIGIN = 'https://api.cloudflare.com';
 export const CLOUDFLARE_RASTER_SEMANTIC_MODEL_V15 = '@cf/moondream/moondream3.1-9B-A2B' as const;
-const REQUEST_TIMEOUT_MS = 20_000;
+export const RASTER_SEMANTIC_CRITIC_TIMEOUT_MS_V15 = 20_000;
+/**
+ * Hard cap on critic run calls per candidate (2026-12-23): the initial
+ * call plus at most two bounded retries in any combination (format
+ * reminder, length-truncation, timeout). Keeps the worst-case critic
+ * time per candidate at 3 x 20s inside the 120s function budget
+ * alongside the 45s generation call, instead of letting each retry
+ * kind stack its own extra call.
+ */
+export const RASTER_SEMANTIC_CRITIC_MAX_ATTEMPTS_V15 = 3;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_ANSWER_CHARS = 12_000;
 
@@ -32,6 +41,11 @@ export const RASTER_SEMANTIC_AXES_V15 = [
 
 export type RasterSemanticAxisV15 = (typeof RASTER_SEMANTIC_AXES_V15)[number];
 export type RasterSemanticScoresV15 = Record<RasterSemanticAxisV15, number>;
+
+export type RasterSemanticSalvageClassificationV15 = Record<
+  RasterSemanticAxisV15,
+  { placeholderEcho: number; prose: number; codeExtracted: number }
+>;
 
 /**
  * Shadow axes (D-PHASE-2 pattern, applied to the copyright policy
@@ -135,6 +149,16 @@ export type RasterSemanticCriticResultV15 = {
    * predicate never reads it.
    */
   salvagedDefectElements: number;
+  /**
+   * Per-axis classification of the non-code defect elements the parser
+   * met (2026-12-23): copied template placeholders (a format failure,
+   * never counted as a defect), unclassifiable prose counted as the
+   * axis's *_UNSPECIFIED code, and known codes extracted from prose.
+   * Counts only — element text is never retained. Telemetry so a
+   * production rejection's salvage mix can be determined from the log
+   * alone; the gate predicate never reads it.
+   */
+  salvageClassification: RasterSemanticSalvageClassificationV15;
   /** The deterministic text verification the caller supplied, echoed
    *  for the calibration record; null when none was supplied. */
   textVerification: RasterTextVerificationResultV15 | null;
@@ -275,6 +299,13 @@ export class RasterSemanticCriticResponseInvalidError extends Error {
    * never part of the public error surface.
    */
   safetyShape: SafetyFieldShapeV15 | null = null;
+  /**
+   * Per-axis salvage classification up to the failure (counts only),
+   * attached when the failure is a copied template placeholder, so the
+   * failure log shows the echo mix without retaining any answer text.
+   * Diagnostics only — never part of the public error surface.
+   */
+  salvageClassification: RasterSemanticSalvageClassificationV15 | null = null;
   constructor(detail: string, answerChars: number | null = null) {
     super('RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID');
     this.name = 'RasterSemanticCriticResponseInvalidError';
@@ -360,7 +391,7 @@ function credentials(env: NodeJS.ProcessEnv) {
 
 async function timedFetch(url: string, init: RequestInit, fetchImpl: typeof fetch) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), RASTER_SEMANTIC_CRITIC_TIMEOUT_MS_V15);
   try {
     return await fetchImpl(url, { ...init, signal: controller.signal, redirect: 'error', cache: 'no-store' });
   } finally {
@@ -519,6 +550,39 @@ const MAX_ISSUE_ENTRIES = 8;
 const MAX_SUMMARY_CHARS = 600;
 
 
+type SalvageAccumulatorV15 = {
+  count: number;
+  byAxis: RasterSemanticSalvageClassificationV15;
+};
+
+function newSalvageAccumulator(): SalvageAccumulatorV15 {
+  const byAxis = {} as RasterSemanticSalvageClassificationV15;
+  for (const axis of RASTER_SEMANTIC_AXES_V15) {
+    byAxis[axis] = { placeholderEcho: 0, prose: 0, codeExtracted: 0 };
+  }
+  return { count: 0, byAxis };
+}
+
+/**
+ * A copied template placeholder (2026-12-23): an angle-bracketed type
+ * label naming a defect code, e.g. the retired template entry
+ * "<defect code from the promptAdherence list>" in any casing. The
+ * template no longer carries a placeholder (every axis shows []), but
+ * the model may still emit the learned shape. An echo is template
+ * material, not an observation of the image, so it is a format
+ * failure that rides the format-reminder retry instead of being
+ * counted as an unspecified defect — production on 2026-12-23 showed
+ * salvaged echoes alone (4 on promptAdherence, identical across all
+ * candidates) rejecting every candidate at the axis floor. A second
+ * echo after the reminder fails closed as before. Genuine prose
+ * defect descriptions keep the salvage path unchanged.
+ */
+function isPlaceholderEcho(code: string): boolean {
+  const normalized = code.trim().toLowerCase();
+  return /^<[^<>]+>$/.test(normalized)
+    && /(defect code|code from|placeholder|integer)/.test(normalized);
+}
+
 /**
  * Clean one axis's defect-code list (closed taxonomy, adjudication
  * 2026-11-29). Every entry must be a string naming a known
@@ -530,9 +594,9 @@ const MAX_SUMMARY_CHARS = 600;
  * SALVAGED instead (triage repair 2026-11-29; see the taxonomy
  * header): a known critic code mentioned inside the element is
  * extracted, and an element carrying no recognizable code counts
- * as the axis's *_UNSPECIFIED code. Since the 2026-11-30 extension,
- * copied template placeholders take the salvage path too (see the
- * note at the branch below). The element's prose is discarded
+ * as the axis's *_UNSPECIFIED code. A copied template placeholder is
+ * the one exception (2026-12-23): it is a format failure, not a
+ * salvaged defect (see isPlaceholderEcho). The element's prose is discarded
  * either way — only its existence as one observed defect survives —
  * so the gate's strictness on counts is unchanged while the format
  * brittleness that took production generation down is not. Each
@@ -546,12 +610,14 @@ function cleanCodeList(
   axis: RasterSemanticAxisV15,
   adjustments: string[],
   answerChars: number,
-  salvage: { count: number },
+  salvage: SalvageAccumulatorV15,
 ): string[] {
   if (!Array.isArray(raw)) throw responseInvalid(`axis-defects-not-a-list:${axis}`, answerChars);
   const valid: string[] = [];
-  const noteSalvage = (kind: string) => {
+  const noteSalvage = (kind: 'code-from-prose' | 'unspecified') => {
     salvage.count += 1;
+    if (kind === 'code-from-prose') salvage.byAxis[axis].codeExtracted += 1;
+    else salvage.byAxis[axis].prose += 1;
     const marker = `${axis}-salvaged-${kind}`;
     if (!adjustments.includes(marker)) adjustments.push(marker);
   };
@@ -566,17 +632,17 @@ function cleanCodeList(
       valid.push(code);
       continue;
     }
-    // Salvage extension 2026-11-30 (production logs on d43273a1,
-    // detail axis-defect-unknown-code): a copied template placeholder
-    // takes the same path as any other unclassifiable element below
-    // — the production model emits the placeholder itself as its
-    // defect entry, and as an *_UNSPECIFIED count it can only hurt
-    // the candidate, never help it pass. (The first salvage round
-    // kept the echo a format failure because template material is
-    // not an observation, #1185; production evidence reversed that
-    // call for this branch.) The deterministic-code guard below
-    // still applies to echoes: a placeholder naming a deterministic
-    // code stays a format failure.
+    // Placeholder echo (2026-12-23, reversing the 2026-11-30 salvage
+    // of echoes): template material is not an observation, so the
+    // copy is a format failure for the reminder retry, never an
+    // unspecified-defect count. The classification rides the error so
+    // the failure log records the echo count per axis.
+    if (isPlaceholderEcho(code)) {
+      salvage.byAxis[axis].placeholderEcho += 1;
+      const error = responseInvalid(`axis-defect-placeholder-echo:${axis}`, answerChars);
+      error.salvageClassification = salvage.byAxis;
+      throw error;
+    }
     const upper = code.toUpperCase();
     // A deterministic-only code stays forbidden even when it is
     // buried inside prose: the model may never mint one.
@@ -618,7 +684,7 @@ function cleanSafetyCodeList(
   raw: unknown,
   adjustments: string[],
   answerChars: number,
-  salvage: { count: number },
+  salvage: SalvageAccumulatorV15,
 ): string[] {
   let list: unknown = raw;
   if (!Array.isArray(list)) {
@@ -746,7 +812,7 @@ type ParseSemanticOptionsV15 = {
   visualChecks: RasterDeterministicVisualChecksV15 | null;
 };
 
-function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptionsV15): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; defectCodes: Record<RasterSemanticAxisV15, string[]>; fatalDefects: string[]; salvagedDefectElements: number; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
+function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptionsV15): { scores: RasterSemanticScoresV15; defectCounts: Record<RasterSemanticAxisV15, number>; defectCodes: Record<RasterSemanticAxisV15, string[]>; fatalDefects: string[]; salvagedDefectElements: number; salvageClassification: RasterSemanticSalvageClassificationV15; shadowAxes: RasterSemanticShadowAxesV15; safetyPassed: boolean; safetyIssues: string[]; issues: string[]; summary: string; adjustments: string[] } {
   if (!answer || answer.length > MAX_ANSWER_CHARS) throw responseInvalid('answer-empty-or-over-limit', answer.length);
   const parsed = parseSemanticJson(answer) as SemanticPayload;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -761,7 +827,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   // elements that are not exact codes are salvaged per element by
   // cleanCodeList (2026-11-29, extended 2026-11-30).
   const adjustments: string[] = [];
-  const salvage = { count: 0 };
+  const salvage = newSalvageAccumulator();
   const axisCodes = {} as Record<RasterSemanticAxisV15, string[]>;
   for (const axis of RASTER_SEMANTIC_AXES_V15) {
     axisCodes[axis] = cleanCodeList(parsed[axis], axis, adjustments, answer.length, salvage);
@@ -894,7 +960,7 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
   for (const axis of RASTER_SEMANTIC_SHADOW_AXES_V15) {
     shadowAxes[axis] = parseShadowAxisRecord(parsed[axis], axis, adjustments);
   }
-  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, shadowAxes, safetyPassed, safetyIssues: finalSafetyIssues, issues, summary, adjustments };
+  return { scores, defectCounts, defectCodes, fatalDefects, salvagedDefectElements: salvage.count, salvageClassification: salvage.byAxis, shadowAxes, safetyPassed, safetyIssues: finalSafetyIssues, issues, summary, adjustments };
 }
 
 /**
@@ -958,14 +1024,16 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     // The template below shows types only — no numeric score vector and
     // no real defect code appears anywhere in this question as a sample
     // entry, because this model has echoed template material verbatim
-    // as its answer before (#1185, the retired numeric examples). The
-    // one placeholder entry is deliberately NOT a valid code; a verbatim
-    // copy of it is salvaged by the parser as the axis's *_UNSPECIFIED
-    // defect (extension 2026-11-30), so it counts against the
-    // candidate rather than being accepted as an observed defect.
-    'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect codes you observed on that axis (empty when you observed none), never a number and never a description, and the placeholder must be replaced with codes from the axis lists above:',
-    '{"promptAdherence":["<defect code from the promptAdherence list>"],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":""}',
-    'Judge this image alone: these instructions contain no sample verdict, and the placeholders above are type labels, not content. Returning a number, a description, or a code that is not in the axis\'s list is a format error.',
+    // as its answer before (#1185, the retired numeric examples). Every
+    // axis shows the empty list (2026-12-23): the former single
+    // placeholder entry on promptAdherence anchored that axis alone,
+    // and production answers carried salvaged non-code elements on
+    // exactly that axis, identical across candidates, rejecting every
+    // candidate at the axis floor. With no placeholder anywhere, there
+    // is no template text left to copy into a defect list.
+    'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect codes you observed on that axis (empty when you observed none), never a number and never a description:',
+    '{"promptAdherence":[],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":""}',
+    'Judge this image alone: these instructions contain no sample verdict. Returning a number, a description, placeholder text, or a code that is not in the axis\'s list is a format error.',
     // Restated as the very last instruction: the answer must be the JSON
     // object and nothing else, so no inspection narrative may precede or
     // follow it. The brace boundary is stated explicitly because the
@@ -975,7 +1043,7 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     'Begin your answer with { and end with }: the JSON object is the whole answer.',
     'Answer with the JSON object only: no prose, no markdown code fences, and no text before or after the JSON.',
     ...(formatReminder
-      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Begin your answer with { and end with }. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error. Returning the placeholder text as an axis value counts as an unclassified defect on that axis, so use a real code from the axis list instead. Keep each axis list at or below 4 entries, the summary exactly an empty string, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
+      ? ['FORMAT REMINDER: your previous answer could not be read as the required JSON. Answer with the JSON object only — no prose, no markdown code fences, no text before or after it. Begin your answer with { and end with }. Every axis value must be an array of the defect codes you actually observed on that axis, chosen only from that axis\'s code list in the instructions — never a number, never a description, and never a code from a different axis: any of those is a format error. Never return placeholder text as an axis value: use a real code from the axis list, or an empty array when you observed no defect. Keep each axis list at or below 4 entries, the summary exactly an empty string, and safetyIssues exactly [] when safetyPassed is true. An empty array is a complete answer for an axis: it states that your hunt found no defect there. Do not invent defects that are not visible.']
       : []),
   ].join('\n');
 }
@@ -1151,13 +1219,21 @@ export async function critiqueCloudflareRasterSemanticV15(
     }
   };
 
-  // One bounded retry, only for response-format failures: when the model's
-  // answer cannot be validated as the contracted JSON, the critic call alone
-  // is repeated once with a format reminder appended (measured ~40 Neurons
-  // per call, far cheaper than regenerating the image). Provider/HTTP
-  // failures carry different codes and are never retried here; a second
-  // format failure fails closed exactly as a single failure did before.
+  // Bounded retries of the critic call alone (measured ~40 Neurons per
+  // call, far cheaper than regenerating the image):
+  //  - response-format failures: repeated once with a format reminder
+  //    appended, plus one extra repeat when the answer was truncated
+  //    by the output cap (finishReason length);
+  //  - a request timeout (AbortError from the 20s cap): repeated at
+  //    most once with the same question (2026-12-23 — production lost
+  //    every generated candidate to critic timeouts with no retry).
+  // Provider/HTTP failures are never retried here. All retry kinds
+  // share the hard attempt cap, so worst-case critic time per
+  // candidate stays 3 x 20s inside the 120s function budget.
   let attemptsUsed = 0;
+  let formatFailures = 0;
+  let timeoutRetryUsed = false;
+  let formatReminderNext = false;
   let outcome: Awaited<ReturnType<typeof runCriticOnce>> | null = null;
   // Every call's own usage report, in call order. A format-failed first
   // call still consumed its Neurons, so its report (attached to the
@@ -1168,7 +1244,7 @@ export async function critiqueCloudflareRasterSemanticV15(
   for (;;) {
     attemptsUsed += 1;
     try {
-      outcome = await runCriticOnce(questionFor(input, attemptsUsed > 1));
+      outcome = await runCriticOnce(questionFor(input, formatReminderNext));
       callReports.push(outcome.reportedNeurons);
       break;
     } catch (error) {
@@ -1189,6 +1265,7 @@ export async function critiqueCloudflareRasterSemanticV15(
           attempt: attemptsUsed,
           ...(error.structure ? { structure: error.structure } : {}),
           ...(error.safetyShape ? { safetyShape: error.safetyShape } : {}),
+          ...(error.salvageClassification ? { salvageClassification: error.salvageClassification } : {}),
           ...(error.envelope ? {
             finishReason: error.envelope.finishReason,
             usageNeurons: error.envelope.usageNeurons,
@@ -1199,25 +1276,39 @@ export async function critiqueCloudflareRasterSemanticV15(
         });
         // One format retry always; a second extra retry only when the
         // answer was truncated by the output cap (finishReason length),
-        // which is a transport-shaped failure, not a verdict.
-        if (attemptsUsed === 1
-          || (attemptsUsed === 2 && error.envelope?.finishReason === 'length')) {
+        // which is a transport-shaped failure, not a verdict. The
+        // shared attempt cap bounds every retry combination.
+        formatFailures += 1;
+        if ((formatFailures === 1
+          || (formatFailures === 2 && error.envelope?.finishReason === 'length'))
+          && attemptsUsed < RASTER_SEMANTIC_CRITIC_MAX_ATTEMPTS_V15) {
           callReports.push(error.reportedNeurons);
+          formatReminderNext = true;
           continue;
         }
       } else {
-        // Server-side diagnostics only: a non-format failure (provider
-        // HTTP error, transport failure, timeout) is never retried, and
-        // until now this module left no record of it — upstream, the
-        // chain's only trace was a missing usage report, so a withheld
-        // delivery could not be attributed to its trigger kind from any
-        // record (diagnosis 2026-11-26). Record the failure's
-        // classification code only; nothing here reaches the client and
-        // the error itself is rethrown unchanged.
+        // Server-side diagnostics only: record the failure's
+        // classification code only; nothing here reaches the client.
+        // A timeout (AbortError from the request cap) earns at most
+        // one repeat of the critic call alone (2026-12-23); provider
+        // HTTP and other transport failures are never retried. The
+        // timed-out call reported no usage, so its callReports entry
+        // is null and the caller's reconciliation evidence stays
+        // incomplete exactly as a missing report should — the retry
+        // call's own report is recorded when it returns.
+        const isTimeout = error instanceof Error && error.name === 'AbortError';
+        const willRetryTimeout = isTimeout && !timeoutRetryUsed
+          && attemptsUsed < RASTER_SEMANTIC_CRITIC_MAX_ATTEMPTS_V15;
         console.error('[raster-semantic-critic] request failed', {
           code: criticFailureLogCode(error),
           attempt: attemptsUsed,
+          ...(willRetryTimeout ? { timeoutRetry: true } : {}),
         });
+        if (willRetryTimeout) {
+          timeoutRetryUsed = true;
+          callReports.push(null);
+          continue;
+        }
       }
       throw error;
     }
@@ -1305,6 +1396,7 @@ export async function critiqueCloudflareRasterSemanticV15(
       defectCounts: { ...parsed.defectCounts },
       defectsTotal: parsed.issues.length,
       adjustments: parsed.adjustments,
+      salvageClassification: parsed.salvageClassification,
     });
   }
   if (parsed.salvagedDefectElements > 0) {
@@ -1314,6 +1406,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     // production trend; nothing here reaches the client.
     console.error('[raster-semantic-critic] salvaged defect elements', {
       salvagedDefectElements: parsed.salvagedDefectElements,
+      salvageClassification: parsed.salvageClassification,
       passed,
     });
   }
@@ -1329,6 +1422,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     fatalDefects: parsed.fatalDefects,
     fatalGateEnabled: parseOptions.fatalGateEnabled,
     salvagedDefectElements: parsed.salvagedDefectElements,
+    salvageClassification: parsed.salvageClassification,
     textVerification: parseOptions.textVerification,
     visualChecks: parseOptions.visualChecks,
     shadowAxes: parsed.shadowAxes,
