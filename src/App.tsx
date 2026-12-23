@@ -20,6 +20,17 @@ import { generateLocalCanvasRasterV15 } from './creative/localRasterCanvasV15';
 import { planRasterVisualRequestV15 } from './creative/rasterVisualPlannerV15';
 import { inspectRasterBlobV15 } from './creative/rasterTechnicalCriticV15';
 import { prepareRasterReferenceDataUrlV15 } from './creative/rasterReferenceEditClientV15';
+import {
+  RASTER_GENERATION_FAILED_MESSAGE,
+  buildImageWaitText,
+  createImageRetryGate,
+  imageAttemptLedger,
+  planImageRetry,
+  shouldMarkGenericUnattested,
+  simplifyImagePrompt,
+  type OriginImageOutcome,
+  type OriginImageRetryGate,
+} from './creative/originImageWaitRetry';
 import KenBurnsVideoDialog from './creative/KenBurnsVideoDialog';
 import type { CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import CreativeArtifactEditorV15 from './components/CreativeArtifactEditorV15';
@@ -1192,6 +1203,7 @@ async function fetchOriginRasterImage(
  * human message when one was provided.
  */
 const RASTER_GENERATION_FAILURE_MESSAGES: Record<string, { ja: string; en: string }> = {
+  RASTER_GENERATION_FAILED: RASTER_GENERATION_FAILED_MESSAGE,
   RASTER_GENERATION_DISABLED_ZERO_COST_POLICY: {
     ja: '無料で使えることを確認できなかったため、生成しませんでした。時間をおいて、もう一度お試しください。',
     en: 'Nothing was generated, because free use could not be confirmed. Please wait a while and try again.',
@@ -2040,6 +2052,21 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // ＝品質確認）。文言は buildImagePhaseText が組み立てる
   // （段階ごとの要約表現のみ。依頼文は埋め込まない）。
   const [imagePhase, setImagePhase] = useState<'designing' | 'drawing' | 'checking' | null>(null);
+  // 画像待ちの経過秒と自動再試行中フラグ（無言の待ち対策。
+  // 段階が変わっても経過は画像処理全体で数える）。
+  const [imageWaitElapsedSec, setImageWaitElapsedSec] = useState(0);
+  const [imageRetrying, setImageRetrying] = useState(false);
+  // 簡略化して再生成中である事実の表示用（終了時に必ず戻す）。
+  const [imageRetrySimplified, setImageRetrySimplified] = useState(false);
+  const imageActive = imagePhase !== null;
+  useEffect(() => {
+    if (!imageActive) { setImageWaitElapsedSec(0); return; }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setImageWaitElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [imageActive]);
   // オリンのプロフィールカードの開閉と、タップ時の一回性の
   // 「喜ぶ」動きの合図。
   const [workSheetOpen, setWorkSheetOpen] = useState(false);
@@ -2119,6 +2146,8 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // 画像自動再試行ゲート（停止3経路から stop() で無効化する）。
+  const imageRetryGateRef = useRef<OriginImageRetryGate | null>(null);
   const rasterObjectUrls = useRef(new Set<string>());
   const rasterHydratingIds = useRef(new Set<string>());
   const rasterSessionBlobs = useRef(new Map<string, Blob>());
@@ -2423,7 +2452,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   }, []);
   const updateMessages = (updater: (current: ConversationMessage[]) => ConversationMessage[]) => { const next = updater(messagesRef.current); messagesRef.current = next; setUncontrolledMessages(next); onMessagesChange?.(next); return next; };
   const updateArtifacts = (updater: (current: ArtifactBlock[]) => ArtifactBlock[]) => { const next = updater([...artifacts]); setUncontrolledArtifacts(next); onArtifactsChange?.(next); return next; };
-  const resetConversation = () => { onArchiveSession?.(messagesRef.current); voiceSpeech.stop(); cancelAnswerReplay(); abortRef.current?.abort(); abortRef.current = null; pendingImageRequestRef.current = null; restoredFailureDraftRef.current = null; rasterSessionBlobs.current.clear(); setIsImageGenerationPanelOpen(false); setMotionImage(null); setExpandedImage(null); setImageEditTarget(null); setResearchMode(false); setResearchRun(null); setResearchReader(null); setIsLoading(false); setInputText(''); setAttachments([]); setAttachmentError(''); setIsSafeWaiting(false); setFailedChatRequest(null); setActiveArtifact(null); setIsWorkspaceOpen(false); setImagePhase(null); setWorkSheetOpen(false); setLastCompletedWork(null); updateMessages(() => []); };
+  const resetConversation = () => { onArchiveSession?.(messagesRef.current); voiceSpeech.stop(); cancelAnswerReplay(); imageRetryGateRef.current?.stop(); abortRef.current?.abort(); abortRef.current = null; pendingImageRequestRef.current = null; restoredFailureDraftRef.current = null; rasterSessionBlobs.current.clear(); setIsImageGenerationPanelOpen(false); setMotionImage(null); setExpandedImage(null); setImageEditTarget(null); setResearchMode(false); setResearchRun(null); setResearchReader(null); setIsLoading(false); setInputText(''); setAttachments([]); setAttachmentError(''); setIsSafeWaiting(false); setFailedChatRequest(null); setActiveArtifact(null); setIsWorkspaceOpen(false); setImagePhase(null); setImageRetrying(false); setImageRetrySimplified(false); setWorkSheetOpen(false); setLastCompletedWork(null); updateMessages(() => []); };
   useEffect(() => { if (observedResetSignal.current === resetSignal) return; observedResetSignal.current = resetSignal; resetConversation(); }, [resetSignal]);
   // サイドバーの画像項目（シェル側）からの「開く」要求は、resetSignal と
   // 同じ「信号を変えて反応させる」型で受ける（デザイン是正バッチ6、
@@ -2670,7 +2699,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     setStreamSources([]);
     setImagePhase(null);
     const interruptedArtifact = interruptCurrent ? activeArtifact : null;
-    if (interruptCurrent) abortRef.current?.abort();
+    if (interruptCurrent) { imageRetryGateRef.current?.stop(); abortRef.current?.abort(); }
     const attachmentMessage = sendAttachments.map((attachment) => attachment.kind === 'image' ? `\n\n[${attachment.name}: ${attachment.content}]` : `\n\n[${attachment.name}]\n${attachment.content}`).join('');
     const displayText = interruptCurrent ? `⚡ ${language === 'ja' ? '修正を指示' : 'Change requested'}: ${text.trim()}` : text.trim();
     // 部分着地の再試行（統括裁定）：質問は会話に再追加せず、内部で
@@ -2746,6 +2775,18 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     // Set once the plain chat exchange (not the image path) has started, so
     // the shared catch block only offers chat retries for chat failures.
     let chatExchangeStarted = false;
+    // 画像台帳（B案・分母つき記録）。サーバー生成経路に入ったときだけ
+    // 開始し、結末は各return直前＋外側catchで1回だけ記録する。
+    let imageLedgerStarted = false;
+    let imageLedgerAttempts = 0;
+    let imageOutcomeRecorded = false;
+    let imageRetryGate: OriginImageRetryGate | null = null;
+    const recordImageOutcomeOnce = (outcome: OriginImageOutcome) => {
+      if (!imageLedgerStarted || imageOutcomeRecorded) return;
+      imageOutcomeRecorded = true;
+      const attemptCount = imageLedgerAttempts >= 2 ? 2 : 1;
+      imageAttemptLedger.recordOutcome(outcome, attemptCount);
+    };
     try {
       const shouldGenerateImage = !interruptCurrent
         && sendAttachments.length === 0
@@ -2838,14 +2879,93 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           }
         }
         setImagePhase('drawing');
-        const response = await fetchOriginRasterImage(imageRequestText, controller.signal, {
-          referenceImageDataUrl,
-          width: pendingImageRequest?.width,
-          height: pendingImageRequest?.height,
-        });
-        if (!response.ok) {
-          const failure = await response.json().catch(() => null) as { code?: string; message?: string; questions?: unknown } | null;
-          if (response.status === 409 && failure?.code === 'IMAGE_REQUIREMENTS_INCOMPLETE' && Array.isArray(failure.questions)) {
+        // 自動再試行は最大1回（planImageRetry が正本・B案: 許可リスト
+        // 方式で、汎用コードはサーバー証明が揃うまで再試行しない）。
+        // 再試行中は2回目であること（簡略化時はその事実も）を表示し、
+        // 無言で二重に待たせない。台帳はここから開始する（ローカル
+        // Canvas等の非サーバー経路は分母に入れない）。
+        const gate = createImageRetryGate();
+        imageRetryGate = gate;
+        imageRetryGateRef.current = gate;
+        imageAttemptLedger.recordRequest();
+        imageLedgerStarted = true;
+        let response: Response;
+        let imageAttempt = 0;
+        let attemptPrompt = imageRequestText;
+        for (;;) {
+          const attemptStartedAt = Date.now();
+          imageLedgerAttempts += 1;
+          try {
+            response = await fetchOriginRasterImage(attemptPrompt, controller.signal, {
+              referenceImageDataUrl,
+              width: pendingImageRequest?.width,
+              height: pendingImageRequest?.height,
+            });
+          } catch (fetchError) {
+            // 例外時も試行を記録して分母を崩さない（結末は外側catch）。
+            imageAttemptLedger.recordAttempt({
+              durationSec: (Date.now() - attemptStartedAt) / 1000,
+            });
+            throw fetchError;
+          }
+          if (response.ok) {
+            imageAttemptLedger.recordAttempt({
+              durationSec: (Date.now() - attemptStartedAt) / 1000,
+            });
+            break;
+          }
+          const failure = await response.json().catch(() => null) as {
+            code?: unknown;
+            message?: string;
+            questions?: unknown;
+            retryable?: unknown;
+            genericCauseAttestedTransient?: unknown;
+            freeProofVerified?: unknown;
+            priceEvidenceFresh?: unknown;
+          } | null;
+          const failureCode = typeof failure?.code === 'string' ? failure.code : undefined;
+          const retryPlan = planImageRetry(failureCode, failure?.retryable, imageAttempt, {
+            prompt: imageRequestText,
+            hasReferenceImage: Boolean(referenceImageDataUrl),
+            context: {
+              userStopped: gate.isStopped(),
+              questionFlow: response.status === 409,
+              httpStatus: response.status,
+              // 証明欄はサーバーが明示trueで返したときだけ渡す
+              // （クライアント側でtrueを固定書きしない）。
+              genericCauseAttestedTransient: failure?.genericCauseAttestedTransient === true,
+              freeProofVerified: failure?.freeProofVerified === true,
+              priceEvidenceFresh: failure?.priceEvidenceFresh === true,
+            },
+          });
+          imageAttemptLedger.recordAttempt({
+            code: failureCode,
+            durationSec: (Date.now() - attemptStartedAt) / 1000,
+            // B案測定: 旧方式なら再試行していた分だけ印を付ける。
+            genericUnattested: shouldMarkGenericUnattested(retryPlan, failure?.retryable),
+          });
+          if (controller.signal.aborted || gate.isStopped()) {
+            const abortError = new Error('aborted');
+            abortError.name = 'AbortError';
+            throw abortError;
+          }
+          if (retryPlan.retry === true) {
+            imageAttempt += 1;
+            if (retryPlan.simplify) {
+              attemptPrompt = simplifyImagePrompt(imageRequestText, language);
+              setImageRetrySimplified(true);
+            }
+            setImageRetrying(true);
+            await new Promise((resolve) => { window.setTimeout(resolve, retryPlan.delayMs); });
+            // 遅延中の停止・二重実行でも2回目は実行されない。
+            if (controller.signal.aborted || !gate.tryConsume()) {
+              const abortError = new Error('aborted');
+              abortError.name = 'AbortError';
+              throw abortError;
+            }
+            continue;
+          }
+          if (response.status === 409 && failureCode === 'IMAGE_REQUIREMENTS_INCOMPLETE' && Array.isArray(failure.questions)) {
             const questions = failure.questions
               .filter((question): question is string => typeof question === 'string' && Boolean(question.trim()))
               .slice(0, 3);
@@ -2867,6 +2987,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
                   : `画像を作る前に、仕上がりに大きく関わる点だけ聞きます。\n\n${questions.map((question, index) => `${index + 1}. ${question}`).join('\n')}`,
                 deliveryState: 'verified',
               }]);
+              recordImageOutcomeOnce('question_flow');
               return;
             }
           }
@@ -2878,9 +2999,15 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           // the server's human message when it sent one (the error body
           // echoes the raw code as the message when it has none, and a raw
           // code is never shown to the user).
-          const mappedFailure = rasterGenerationFailureMessage(failure?.code, language);
-          const serverMessage = failure?.message && failure.message !== failure?.code ? failure.message : null;
-          appendFailure(mappedFailure ?? serverMessage ?? unavailable);
+          const mappedFailure = rasterGenerationFailureMessage(failureCode, language);
+          const serverMessage = failure?.message && failure.message !== failureCode ? failure.message : null;
+          const failureText = mappedFailure ?? serverMessage ?? unavailable;
+          appendFailure(imageAttempt > 0
+            ? (language === 'en'
+              ? `${failureText} (I already retried once automatically.)`
+              : `${failureText}（自動でもう一度試しましたが、うまくいきませんでした）`)
+            : failureText);
+          recordImageOutcomeOnce('final_failure');
           return;
         }
 
@@ -2944,6 +3071,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           appendFailure(language === 'en'
             ? 'The edited image was identical to the original, so it was not shown. Please try editing it again.'
             : '編集結果が元の画像と変わらなかったため、表示を止めました。もう一度編集してください。');
+          recordImageOutcomeOnce('final_failure');
           return;
         }
 
@@ -2953,6 +3081,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           appendFailure(language === 'en'
             ? 'The image did not pass the quality check, so it was neither shown nor saved. Please try again.'
             : 'できた画像が品質チェックを通らなかったため、表示も保存もせずに破棄しました。もう一度お試しください。');
+          recordImageOutcomeOnce('final_failure');
           return;
         }
 
@@ -2997,6 +3126,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
             appendFailure(language === 'en'
               ? 'The image with text added did not pass the quality check, so it was neither shown nor saved. Please try again.'
               : '文字を入れた後の画像が品質チェックを通らなかったため、表示も保存もせずに破棄しました。もう一度お試しください。');
+            recordImageOutcomeOnce('final_failure');
             return;
           }
         }
@@ -3101,6 +3231,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
           deliveryState: 'verified',
           image,
         }]);
+        recordImageOutcomeOnce(imageAttempt > 0 ? 'retry_success' : 'first_success');
         return;
       }
 
@@ -3387,6 +3518,12 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
         userMessageId: userMessage.id,
       });
     } catch (error) {
+      // 画像経路の例外（停止・検証失敗・通信断）の結末を1回だけ記録。
+      recordImageOutcomeOnce(
+        (error as DOMException).name === 'AbortError' || controller.signal.aborted
+          ? 'aborted'
+          : 'final_failure',
+      );
       if ((error as DOMException).name !== 'AbortError') {
         // Cause-split failure display (PKG-2): the busy notice is only for
         // server-reported transient provider states (handled above); an
@@ -3402,6 +3539,9 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
       setStreamPhase(null);
       setStreamSources([]);
       setImagePhase(null);
+      setImageRetrying(false);
+      setImageRetrySimplified(false);
+      if (imageRetryGateRef.current === imageRetryGate) imageRetryGateRef.current = null;
       if (pendingImageRequestRef.current === null) setImageEditTarget(null);
       if (abortRef.current === controller) { abortRef.current = null; setIsLoading(false); isLoadingRef.current = false; if (!controller.signal.aborted) scheduleQueueDrain(); }
     }
@@ -3471,7 +3611,10 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // 画像フェーズ文：段階ごとの要約表現だけにし、依頼文は埋め
   // 込まない（2026-11-20 18:17 の実機判定）。文の組み立ては
   // buildImagePhaseText が正本。
-  const imagePhaseText = buildImagePhaseText(imagePhase ?? 'drawing', language);
+  const imagePhaseText = buildImageWaitText(imagePhase ?? 'drawing', language, imageWaitElapsedSec, {
+    retrying: imageRetrying,
+    simplified: imageRetrySimplified,
+  });
   // 待ち表示の仕様（2026-11-13 22:03 ノリ指示で吹き出し化し、
   // 2026-11-14 の指示で作業中プレゼンスに置き換え、同日 08:59 の
   // 指示で浮遊プレゼンスに一本化）：全体画面ステージ（PR-δ1）は
@@ -3934,7 +4077,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     {/* 「作る」はオーナー決定（2026-11-12）で「+」メニューから隠した（機能は残す・可逆）。
         パネル本体と、会話で明示した依頼から開く経路（isDirectCreativeWorkspaceRequest）は残っている。 */}
   </div>
-</details><span aria-hidden="true" className="flex-1" />{voiceInput.availability === 'available' && <button type="button" data-testid="voice-input-button" aria-label={t.voiceInput} title={t.voiceInput} onClick={voiceInput.pressMic} disabled={isOffline || voiceInput.phase === 'transcribing'} className={`inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center rounded-full transition hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50 ${voiceInput.phase === 'recording' ? 'text-[var(--danger)]' : ''}`}><Mic aria-hidden="true" size={20} strokeWidth={2} /></button>}{isLoading ? <><button type="button" data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button><button type="button" data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => abortRef.current?.abort()} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0" aria-describedby="origin-chat-guidance"><Square aria-hidden="true" fill="currentColor" size={18} /></button></> : <button type="button" data-testid={messages.length ? 'send-request-button' : 'start-request-button'} aria-label={messages.length ? t.sendRequest : t.startRequest} title={messages.length ? t.sendRequest : t.startRequest} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button>}</div></div>{isAttaching && <p data-testid="origin-attachment-loading" role="status" className="origin-muted mt-2 text-[13px]">{t.attachmentLoading}</p>}{attachments.length > 0 && <div className="origin-muted mt-2 flex flex-wrap gap-2 text-[13px]"><span className="sr-only">{t.attachedFiles}</span>{attachments.map((attachment, index) => <span key={`${attachment.name}-${index}`} data-testid="origin-attachment-chip" className="origin-surface-muted flex h-11 max-w-full items-center gap-2 rounded-[var(--radius-control)] pl-2.5 pr-1"><span className="min-w-0 truncate">{t.attach}: {attachment.name}</span><span className="shrink-0">{attachment.kind === 'image' ? t.attachmentKindImage : t.attachmentKindText} · {formatAttachmentBytes(attachment.bytes)}</span><button type="button" onClick={() => setAttachments((current) => current.filter((_, currentIndex) => currentIndex !== index))} aria-label={`${t.removeAttachment}: ${attachment.name}`} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-3 text-sm"><X aria-hidden="true" size={18} /></button></span>)}</div>}{attachmentError && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2"><p data-testid={isSafeWaiting ? "origin-safe-waiting-state" : undefined} role="alert" aria-live={isSafeWaiting ? "assertive" : undefined} className="text-sm text-[var(--danger)]">{attachmentError}</p>{failedChatRequest && !isLoading && !isOffline && <button type="button" data-testid="chat-retry-button" onClick={handleRetryFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? 'もう一度試す' : 'Try again'}</button>}{failedChatRequest && !isLoading && <button type="button" data-testid="chat-edit-failed-button" onClick={handleEditFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? '内容を編集' : 'Edit request'}</button>}</div>}<p id="origin-chat-guidance" className="sr-only">{t.keyboardGuidance}{t.dropFiles}</p></>;
+</details><span aria-hidden="true" className="flex-1" />{voiceInput.availability === 'available' && <button type="button" data-testid="voice-input-button" aria-label={t.voiceInput} title={t.voiceInput} onClick={voiceInput.pressMic} disabled={isOffline || voiceInput.phase === 'transcribing'} className={`inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center rounded-full transition hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50 ${voiceInput.phase === 'recording' ? 'text-[var(--danger)]' : ''}`}><Mic aria-hidden="true" size={20} strokeWidth={2} /></button>}{isLoading ? <><button type="button" data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button><button type="button" data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => { imageRetryGateRef.current?.stop(); abortRef.current?.abort(); }} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0" aria-describedby="origin-chat-guidance"><Square aria-hidden="true" fill="currentColor" size={18} /></button></> : <button type="button" data-testid={messages.length ? 'send-request-button' : 'start-request-button'} aria-label={messages.length ? t.sendRequest : t.startRequest} title={messages.length ? t.sendRequest : t.startRequest} onClick={() => void handleSend()} disabled={(!inputText.trim() && !attachments.length)} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed" aria-describedby="origin-chat-guidance"><ArrowUp aria-hidden="true" size={20} strokeWidth={2} /></button>}</div></div>{isAttaching && <p data-testid="origin-attachment-loading" role="status" className="origin-muted mt-2 text-[13px]">{t.attachmentLoading}</p>}{attachments.length > 0 && <div className="origin-muted mt-2 flex flex-wrap gap-2 text-[13px]"><span className="sr-only">{t.attachedFiles}</span>{attachments.map((attachment, index) => <span key={`${attachment.name}-${index}`} data-testid="origin-attachment-chip" className="origin-surface-muted flex h-11 max-w-full items-center gap-2 rounded-[var(--radius-control)] pl-2.5 pr-1"><span className="min-w-0 truncate">{t.attach}: {attachment.name}</span><span className="shrink-0">{attachment.kind === 'image' ? t.attachmentKindImage : t.attachmentKindText} · {formatAttachmentBytes(attachment.bytes)}</span><button type="button" onClick={() => setAttachments((current) => current.filter((_, currentIndex) => currentIndex !== index))} aria-label={`${t.removeAttachment}: ${attachment.name}`} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-3 text-sm"><X aria-hidden="true" size={18} /></button></span>)}</div>}{attachmentError && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2"><p data-testid={isSafeWaiting ? "origin-safe-waiting-state" : undefined} role="alert" aria-live={isSafeWaiting ? "assertive" : undefined} className="text-sm text-[var(--danger)]">{attachmentError}</p>{failedChatRequest && !isLoading && !isOffline && <button type="button" data-testid="chat-retry-button" onClick={handleRetryFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? 'もう一度試す' : 'Try again'}</button>}{failedChatRequest && !isLoading && <button type="button" data-testid="chat-edit-failed-button" onClick={handleEditFailedChat} className="origin-secondary-button inline-flex min-h-11 items-center px-3 text-sm font-semibold">{language === 'ja' ? '内容を編集' : 'Edit request'}</button>}</div>}<p id="origin-chat-guidance" className="sr-only">{t.keyboardGuidance}{t.dropFiles}</p></>;
   return <div className={`origin-app flex ${embedded ? "h-full w-full" : "h-[100dvh] w-screen"} overflow-hidden font-sans`}><main id="origin-main" tabIndex={-1} className={`relative flex h-full min-w-0 flex-1 flex-col overflow-hidden${workSheetOpen ? ' origin-main--orin-panel-open' : ''}`}>{/* 埋め込み形（本番の表示経路）ではヘッダーはシェル（PersonalEditionApp）が全画面で描画する（デザイン是正バッチ6、仕様A）。この画面自身のヘッダーは単独表示のときだけ出す。 */}{!embedded && <HeaderV12 className="origin-header flex min-h-14 items-center justify-between px-3 backdrop-blur-md sm:px-4">
   <div className="flex w-full items-center gap-2">
     {onToggleSidebar && <button type="button" data-testid="sidebar-toggle" aria-label={sidebarOpen ? (language === 'ja' ? 'サイドバーを閉じる' : 'Close sidebar') : (language === 'ja' ? 'サイドバーを開く' : 'Open sidebar')} aria-expanded={sidebarOpen} onClick={onToggleSidebar} className="origin-secondary-button inline-flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center whitespace-nowrap px-0 text-sm font-semibold"><PanelLeft aria-hidden="true" size={18} strokeWidth={1.9} /></button>}
