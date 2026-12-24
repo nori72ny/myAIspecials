@@ -70,15 +70,33 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     }
   }, [availability, supported, controller]);
 
-  if (availability !== 'available' || !supported) return null;
-
   const ja = language === 'ja';
   const { mode, phase, wakeWaiting, interimText, notice } = state;
+
+  // The wake/end guide line is always visible above the composer
+  // (2026-12-24 Preview finding: gating it on availability/support
+  // hid it entirely in environments where conversation cannot
+  // start, so the phrases were nowhere on the top screen). Only
+  // the controls stay fail-closed; the guide itself starts
+  // nothing. Japanese and English phrases are shown together.
+  const guide = (
+    <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
+      <p data-testid="voice-conversation-guide" className="origin-muted m-0">
+        {ja
+          ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
+          : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}
+      </p>
+    </div>
+  );
+
+  if (availability !== 'available' || !supported) return guide;
 
   const noticeText = notice === 'daily-limit'
     ? (ja ? '今日の会話の上限に達しました' : 'You have reached today’s conversation limit')
     : notice === 'unsupported'
       ? (ja ? 'このブラウザでは会話を使えません' : 'Conversation is not available in this browser')
+      : notice === 'local-unavailable'
+        ? (ja ? '端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません。対応ブラウザで日本語の音声認識パックを導入してから、もう一度お試しください' : 'On-device speech recognition could not be confirmed, so conversation and wake-phrase standby will not start. Install the Japanese on-device recognition pack in a supported browser, then try again')
       : notice === 'permission-denied'
         ? (ja ? 'マイクの使用が許可されませんでした。ブラウザの設定でマイクを許可してください' : 'Microphone access was not allowed. Please allow the microphone in your browser settings')
         : notice === 'failed'
@@ -113,8 +131,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
       <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
         <p data-testid="voice-conversation-guide" className="origin-muted m-0">
           {ja
-            ? '呼びかけ待受ONで「ハイ、まろすけ」と言うと開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）'
-            : 'With wake waiting on, say "Hi, Marosuke" to start; during the conversation, say "Bye-bye, Marosuke" to end ("Hi, Orin" also works)'}
+            ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
+            : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}
         </p>
         {noticeRow}
       </div>

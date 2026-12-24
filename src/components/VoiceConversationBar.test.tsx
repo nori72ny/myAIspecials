@@ -57,10 +57,11 @@ function healthFetch(enabled: boolean) {
   }) as unknown as typeof fetch;
 }
 
-function makeController(recognitionSupported = true) {
+function makeController(recognitionSupported = true, checkLocalRecognition?: () => Promise<boolean>) {
   const speech = new FakeSpeech();
   const controller = new VoiceConversationController({
     createRecognition: recognitionSupported ? () => new FakeRecognition() : () => null,
+    checkLocalRecognition,
     speech,
     storage: () => null,
     now: () => new Date(2026, 10, 25, 12, 0, 0).getTime(),
@@ -86,18 +87,27 @@ afterEach(() => {
 });
 
 describe('VoiceConversationBar', () => {
-  it('renders nothing while the voice-output switch is off', async () => {
+  it('keeps the wake/end guide visible while the voice-output switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
     const { controller } = makeController();
     render(<VoiceConversationBar language="ja" controller={controller} />);
-    expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
+    // Controls stay fail-closed, but the guide line itself is
+    // always on the top screen, Japanese and English together.
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「ハイ、まろすけ」（Hi, Marosuke）');
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「バイバイ、まろすけ」（Bye-bye, Marosuke）');
+    expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
+    expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
   });
 
-  it('renders nothing when the browser cannot recognize speech', async () => {
+  it('keeps the wake/end guide visible when the browser cannot recognize speech', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller } = makeController(false);
     render(<VoiceConversationBar language="ja" controller={controller} />);
-    expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「ハイ、まろすけ」（Hi, Marosuke）');
+    expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });
 
   it('shows a single 「まろすけと会話」 entry button that starts the conversation at once', async () => {
@@ -130,7 +140,7 @@ describe('VoiceConversationBar', () => {
     const { controller } = makeController();
     render(<VoiceConversationBar language="ja" controller={controller} />);
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toBe('呼びかけ待受ONで「ハイ、まろすけ」と言うと開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）');
+      .toBe('呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）');
   });
 
   it('tells the owner while listening that 「バイバイ、まろすけ」 ends the conversation', async () => {
@@ -155,6 +165,21 @@ describe('VoiceConversationBar', () => {
     expect(speech.spoken).toEqual([]);
     expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、まろすけ」と呼びかけてください（「ハイ、オリン」でも使えます）');
     controller.setWakeWaiting(false);
+    controller.stopConversation();
+  });
+
+  it('explains instead of starting when on-device recognition is unconfirmed', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const { controller } = makeController(true, async () => false);
+    render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('voice-conversation-start'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(controller.getState().notice).toBe('local-unavailable');
+    expect(screen.getByTestId('voice-conversation-notice').textContent)
+      .toContain('端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません');
     controller.stopConversation();
   });
 

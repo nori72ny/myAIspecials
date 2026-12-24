@@ -5,7 +5,7 @@ import { createAgentOrchestratorV3Router, type AgentRunConsumptionStore } from '
 import { approvalDigest } from './agentApproval.js';
 import { issueApprovalCapability, issuePlanCapability } from './agentV3Capability.js';
 
-const env = { ORIGIN_AGENT_APPROVAL_SECRET: 'x'.repeat(40) };
+const env = { ORIGIN_AGENT_APPROVAL_SECRET: 'x'.repeat(40), ORIGIN_BROWSER_APPROVAL_ENABLED: 'true' };
 
 function appFor(testEnv: NodeJS.ProcessEnv = env, store?: AgentRunConsumptionStore) {
   const app = express();
@@ -242,6 +242,7 @@ describe('agent orchestrator v3', () => {
     const malformed = {
       ORIGIN_AGENT_APPROVAL_SECRET: 's'.repeat(48),
       ORIGIN_AGENT_OPERATOR_SECRET: 'short',
+      ORIGIN_BROWSER_APPROVAL_ENABLED: 'true',
     };
     const store: AgentRunConsumptionStore = { consume: async () => true };
     const app = appFor(malformed, store);
@@ -719,5 +720,54 @@ describe('plannedStepsForGoal research-synthesis wiring (audit 2026-12-07)', () 
     ]);
     expect(steps[0]?.params).not.toHaveProperty('synthesisSource');
     expect(steps[0]?.params).not.toHaveProperty('contentFromStep');
+  });
+});
+
+describe('browser approval default-off (unauthenticated-chain fix)', () => {
+  const disabledEnv = { ORIGIN_AGENT_APPROVAL_SECRET: 'x'.repeat(40), APP_URL: 'https://example.test' };
+  const store: AgentRunConsumptionStore = { consume: async () => true };
+  const forgedOrigin = { Origin: 'https://example.test' };
+
+  it('blocks the plan -> browser-approval chain for a forged Origin header', async () => {
+    const app = appFor(disabledEnv, store);
+    const plan = await request(app).post('/api/agent/v3/plan').send({ goal: 'Inspect repository structure' });
+    expect(plan.status).toBe(201);
+
+    const approval = await request(app).post('/api/agent/v3/browser-approval')
+      .set(forgedOrigin)
+      .send({ runId: plan.body.runId, planToken: plan.body.planToken, steps: plan.body.steps, confirm: true });
+    expect(approval.status).toBe(503);
+    expect(approval.body.code).toBe('AGENT_BROWSER_APPROVAL_DISABLED');
+    expect(approval.body.approvalToken).toBeUndefined();
+
+    const status = await request(app).get('/api/agent/v3/status');
+    expect(status.body.browserApprovalEnabled).toBe(false);
+  });
+
+  it('does not let a previously minted browser approval execute while disabled', async () => {
+    const app = appFor(disabledEnv, store);
+    const plan = await request(app).post('/api/agent/v3/plan').send({ goal: 'Inspect repository structure' });
+    expect(plan.status).toBe(201);
+    const steps = plan.body.steps as Array<{ toolName: 'repository_explorer'; params: Record<string, unknown> }>;
+    const operation = { action: 'execute' as const, runId: plan.body.runId as string, toolName: steps[0].toolName, params: steps[0].params };
+    const browserApproval = issueApprovalCapability(
+      operation.runId, approvalDigest(operation), disabledEnv, Date.now(), 'browser',
+    ).token;
+    const result = await request(app).post('/api/agent/v3/execute')
+      .set(forgedOrigin)
+      .send({ runId: plan.body.runId, steps, approvalToken: browserApproval });
+    expect(result.status).toBe(401);
+    expect(result.body.code).toBe('AGENT_AUTHENTICATION_REQUIRED');
+  });
+
+  it('keeps the operator-credential approval path working while disabled', async () => {
+    const app = appFor(disabledEnv, store);
+    const plan = await request(app).post('/api/agent/v3/plan').send({ goal: 'Inspect repository structure' });
+    expect(plan.status).toBe(201);
+    const approval = await request(app).post('/api/agent/v3/approval')
+      .set('Authorization', `Bearer ${disabledEnv.ORIGIN_AGENT_APPROVAL_SECRET}`)
+      .send({ runId: plan.body.runId, planToken: plan.body.planToken, steps: plan.body.steps });
+    expect(approval.status).toBe(201);
+    expect(approval.body.authMode).toBe('operator');
   });
 });

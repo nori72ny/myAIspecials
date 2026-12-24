@@ -99,7 +99,30 @@ export default function VoiceOutputSettings({ language }: Props) {
     return voiceSpeech.subscribeVoices(() => setVoices(voiceSpeech.listJapaneseVoices()));
   }, []);
 
-  if (!sectionVisible) return null;
+  // The heading stays findable even when this device/browser
+  // cannot offer voice settings (2026-12-24 Preview finding: the
+  // whole section vanished, so 「まろすけの声」 was nowhere in
+  // settings). Controls remain fail-closed; only the heading and
+  // the reason are shown, never a fake choice.
+  if (!sectionVisible) {
+    return (
+      <section
+        aria-labelledby="orin-voice-heading"
+        data-testid="orin-voice-section"
+        className="space-y-3 border-t border-[var(--border-default)] pt-5"
+      >
+        <h3 id="orin-voice-heading" className="flex items-center gap-2 text-sm font-bold">
+          <Volume2 className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+          {ja ? 'まろすけの声' : "Marosuke's voice"}
+        </h3>
+        <p className="origin-muted text-[13px] leading-5" role="status">
+          {ja
+            ? 'この端末・ブラウザでは、声の設定を使えません。読み上げに対応した端末・ブラウザで開くと、ここで声を選べます。'
+            : 'Voice settings are not available on this device or browser. Open ORIGIN on a device or browser with speech output to choose a voice here.'}
+        </p>
+      </section>
+    );
+  }
 
   const effectiveURI = selectedURI && voices.some((voice) => voice.voiceURI === selectedURI)
     ? selectedURI

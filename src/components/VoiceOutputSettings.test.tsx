@@ -76,11 +76,15 @@ afterEach(() => {
 });
 
 describe('VoiceOutputSettings', () => {
-  it('renders nothing while the voice-output switch is off', async () => {
+  it('keeps the 「まろすけの声」 heading findable with the reason while the switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
-    const { container } = render(<VoiceOutputSettings language="ja" />);
-    expect(container.firstChild).toBeNull();
-    expect(screen.queryByTestId('orin-voice-section')).toBeNull();
+    render(<VoiceOutputSettings language="ja" />);
+    expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'まろすけの声' })).toBeTruthy();
+    expect(screen.getByTestId('orin-voice-section').textContent)
+      .toContain('この端末・ブラウザでは、声の設定を使えません');
+    // No fake choices while unavailable.
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 
   it('lists Japanese voices as Orin candidates with gender labels, on-device first', async () => {

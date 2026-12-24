@@ -2206,12 +2206,10 @@ button.origin-orin-panel__feature-row {
 }
 .origin-app main [data-testid="origin-starter-chips"] {
   justify-content: center;
-  justify-content: safe center;
-  scrollbar-width: none;
-  /* UX audit 53: fade the right edge so sideways scrollability
-     is visible instead of a chip cut off mid-label. */
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  /* 2026-12-24 Preview finding: the sideways-scrolling row read
+     as a chip cut off at the right edge. The row now wraps, so
+     every chip is fully visible without scrolling. */
+  flex-wrap: wrap;
 }
 .origin-app main [data-testid="origin-starter-chips"]::-webkit-scrollbar {
   display: none;

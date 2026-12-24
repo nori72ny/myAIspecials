@@ -37,9 +37,14 @@ class FakeSynthesis {
 
 class FakeRecognition {
   static instances: FakeRecognition[] = [];
+  // Local-only gate (2026-12-24): the fake models a browser whose
+  // on-device Japanese pack is ready, so sessions may start.
+  static async available(): Promise<string> { return 'available'; }
+  static async install(): Promise<boolean> { return true; }
   lang = '';
   continuous = false;
   interimResults = false;
+  processLocally = false;
   onresult: ((event: unknown) => void) | null = null;
   onend: (() => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
