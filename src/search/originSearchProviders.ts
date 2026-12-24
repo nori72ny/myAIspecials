@@ -10,7 +10,10 @@
  * a URL, a log line, or a returned value.
  */
 import type { OriginSearchProviderId } from "./originSearchProviderCatalog.js";
+import { isSafeHttpsUrl } from "./originSafeHttpsUrl.js";
 import { originSuperlativeNameCategory, originSuperlativeRetrievalQueries } from "./originSearchClassifier.js";
+
+export { isSafeHttpsUrl } from "./originSafeHttpsUrl.js";
 
 export interface OriginSearchFetchResponse {
   ok: boolean;
@@ -48,6 +51,8 @@ export type OriginSearchFetch = (
     headers?: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    /** SSRF対策で redirect を手動追随する経路（originSafeHttpsUrl）が使う。 */
+    redirect?: "error" | "follow" | "manual";
   },
 ) => Promise<OriginSearchFetchResponse>;
 
@@ -103,25 +108,6 @@ export function originDomainOf(url: string): string {
     return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
   } catch {
     return "";
-  }
-}
-
-export function isSafeHttpsUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return false;
-    const hostname = url.hostname.toLowerCase();
-    if (hostname === "localhost" || hostname.endsWith(".localhost")) return false;
-    // IP literals are never legitimate citation/extract targets here, and
-    // they are the canonical way to aim a URL at loopback / link-local /
-    // private addresses (SSRF). The URL parser has already normalized
-    // integer and hex IPv4 spellings to dotted-quad form, so a digits-and-
-    // dots hostname is an IPv4 literal; a colon means an IPv6 literal.
-    // (Security audit 2026-11-08, defense-in-depth.)
-    if (/^[0-9.]+$/.test(hostname) || hostname.includes(":")) return false;
-    return true;
-  } catch {
-    return false;
   }
 }
 

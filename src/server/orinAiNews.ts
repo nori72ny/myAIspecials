@@ -113,6 +113,11 @@ import {
   searchGdeltHeadlines,
   type OriginSearchFetch,
 } from "../search/originSearchProviders.js";
+import {
+  fetchWithSafeHttpsRedirects,
+  isSafeHttpsUrl,
+  OriginUnsafeUrlError,
+} from "../search/originSafeHttpsUrl.js";
 
 /** 固定クエリ（利用者の情報は一切含まない。従来のエンドポイントから移設）。 */
 export const ORIN_AI_NEWS_QUERY = "(Gemini OR ChatGPT OR Claude OR Llama OR OpenAI OR Anthropic OR \"Meta AI\") (\"new model\" OR \"new version\" OR \"new feature\" OR release OR launch OR introduces)";
@@ -248,13 +253,9 @@ function unescapeXmlText(raw: string): string {
     .trim();
 }
 
-function isSafeHttpsUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+// URL安全判定は originSafeHttpsUrl へ1本化した（2026-12-24 SSRF是正）。
+// 旧実装は https 判定のみで、IPリテラル・localhost・資格情報付きURLが
+// 記事URLとして素通りし、verifyArticleUrl が直接取得していた。
 
 /**
  * 出典名の正規化（再監査 2026-12-12）。NFKC で全角・半角を
@@ -406,14 +407,17 @@ export async function resolveOrinAiNewsArticleUrl(
   signal: AbortSignal,
 ): Promise<string | null> {
   const articleId = extractRedirectorArticleId(url);
-  if (!articleId) return null;
+  if (!articleId || !isSafeHttpsUrl(url)) return null;
   try {
-    const page = await fetchImpl(url, {
+    const page = await fetchWithSafeHttpsRedirects(fetchImpl, url, {
       headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
       signal,
     });
     const finalUrl = typeof page.url === "string" ? page.url : "";
-    if (finalUrl && isSafeHttpsUrl(finalUrl) && !isOrinAiNewsRedirectorUrl(finalUrl)) {
+    // 注入fetchが内部で辿った場合の多重防御: 最終URLが安全でなければ
+    // そのページの署名情報も使わない。
+    if (finalUrl && !isSafeHttpsUrl(finalUrl)) return null;
+    if (finalUrl && !isOrinAiNewsRedirectorUrl(finalUrl)) {
       return finalUrl;
     }
     if (!page.ok) return null;
@@ -435,7 +439,7 @@ export async function resolveOrinAiNewsArticleUrl(
     const body = new URLSearchParams({
       "f.req": JSON.stringify([[["Fbv4je", JSON.stringify(payload), null, "generic"]]]),
     }).toString();
-    const response = await fetchImpl(ORIN_AI_NEWS_DECODE_ENDPOINT, {
+    const response = await fetchWithSafeHttpsRedirects(fetchImpl, ORIN_AI_NEWS_DECODE_ENDPOINT, {
       method: "POST",
       headers: {
         "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT,
@@ -570,24 +574,38 @@ async function verifyArticleUrl(
   signal: AbortSignal,
   nowMs: number,
 ): Promise<OrinAiNewsVerification> {
+  // 安全でない記事URLは取得もリンク表示もしない（SSRF遮断。
+  // 通信失敗時の「リンクは保つ」扱いとは分ける）。
+  if (!isSafeHttpsUrl(url)) {
+    return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+  }
   try {
-    const response = await fetchImpl(url, {
+    const response = await fetchWithSafeHttpsRedirects(fetchImpl, url, {
       headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
       signal,
     });
+    // redirect 先は hop ごとに検査済み。注入fetchが内部で辿った
+    // 場合に備え、最終URLも検査し、安全なら正規URLとして使う。
+    const finalUrl = typeof response.url === "string" && response.url ? response.url : url;
+    if (!isSafeHttpsUrl(finalUrl)) {
+      return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+    }
     if (response.status === 404 || response.status === 410) {
       return { url: null, urlReason: "gone", dateReason: "no-url" };
     }
-    if (!response.ok) return { url, urlReason: "resolved", dateReason: "blocked" };
+    if (!response.ok) return { url: finalUrl, urlReason: "resolved", dateReason: "blocked" };
     const extracted = extractArticlePublishedAt(await response.text(), nowMs);
-    if (!extracted) return { url, urlReason: "resolved", dateReason: "no-metadata" };
+    if (!extracted) return { url: finalUrl, urlReason: "resolved", dateReason: "no-metadata" };
     return {
-      url,
+      url: finalUrl,
       publishedAt: extracted.publishedAt,
       urlReason: "resolved",
       dateReason: extracted.kind === "metadata" ? "article-metadata" : "article-visible",
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof OriginUnsafeUrlError) {
+      return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+    }
     return { url, urlReason: "resolved", dateReason: "unreachable" };
   }
 }
@@ -708,7 +726,7 @@ async function enrichHeadlineItem(
       dateReason: verified.dateReason,
     };
   } catch {
-    const fallbackUrl = item.url && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
+    const fallbackUrl = item.url && isSafeHttpsUrl(item.url) && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
     const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
@@ -812,8 +830,10 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
   let inflight: Promise<OrinAiNewsResult> | null = null;
 
   const fetchOnce = async (): Promise<OrinAiNewsResult> => {
+    const rawFetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
     const sources = await searchGdeltHeadlines(ORIN_AI_NEWS_QUERY, {
-      fetchImpl: deps.fetchImpl,
+      // 固定endpointでも redirect 先は hop ごとに再検査する。
+      fetchImpl: (url, init) => fetchWithSafeHttpsRedirects(rawFetchImpl, url, init),
       timeoutMs,
     });
     // 代替ソースでも到達確認と日時の取得元は主系と同じにする
@@ -855,7 +875,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
     const timer = setTimeout(() => controller.abort(), rssTimeoutMs);
     let text: string;
     try {
-      const response = await fetchImpl(ORIN_AI_NEWS_RSS_URL, {
+      const response = await fetchWithSafeHttpsRedirects(fetchImpl, ORIN_AI_NEWS_RSS_URL, {
         headers: { "User-Agent": "ORIGIN-Personal/1.0 (https://origin-personal.vercel.app; ai-news)" },
         signal: controller.signal,
       });
@@ -865,6 +885,9 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       text = await response.text();
     } catch (error) {
       if (error instanceof OrinAiNewsUnavailableError) throw error;
+      if (error instanceof OriginUnsafeUrlError) {
+        throw new OrinAiNewsUnavailableError({ code: "rss-unsafe-redirect" });
+      }
       if (controller.signal.aborted) throw new OrinAiNewsUnavailableError({ code: "rss-timeout" });
       throw new OrinAiNewsUnavailableError({ code: "rss-network" });
     } finally {
