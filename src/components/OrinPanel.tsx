@@ -48,8 +48,8 @@ import { useOrinPanelRuns } from './useOrinPanelRuns';
  * 入口の約束（ファイルでお渡し）と実体を一致させる。サイドバー
  * 経由（App の documentsSignal）もこの正本を使う。
  */
-export const DOCUMENTS_DRAFT_JA = '企画資料を作成し、PPTXファイルで渡してください。\nテーマ：\n対象（誰向け）：\n目的：\n入れたい内容：';
-export const DOCUMENTS_DRAFT_EN = 'Create a proposal document and hand it over as a PPTX file.\nTheme: \nAudience: \nPurpose: \nPoints to include: ';
+export const DOCUMENTS_DRAFT_JA = '企画資料を作成し、PPTXファイルで渡してください。足りない点があれば、作る前に不足だけ聞き返してください。\nテーマ：';
+export const DOCUMENTS_DRAFT_EN = 'Create a proposal document and hand it over as a PPTX file. If anything is missing, ask only about what is missing before you start.\nTheme: ';
 
 /**
  * オリンパネル（第1段：設計 ORIN_PANEL_DESIGN_2026-11-24、
@@ -583,7 +583,7 @@ export default function OrinPanel({
   const emptyActions: Array<{ id: OrinFeatureAction; label: string }> = [
     ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'オリンにおまかせ' : 'Delegate to the agent' }] : []),
     ...(onOpenCoding ? [{ id: 'coding' as const, label: ja ? 'コードを書く・直す' : 'Write or fix code' }] : []),
-    ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? '画像を作る' : 'Create images' }] : []),
+    ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? 'カード・ポスターを作る' : 'Create cards and posters' }] : []),
   ];
   // ページ切り替えの方向はタブのインデックス比較で決める（拡張設計 §3.3）。
   const selectTab = (next: OrinPanelTab) => {

@@ -179,7 +179,7 @@ export default function OriginSidebar({
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm disabled:cursor-not-allowed"
           >
             <ImagePlus aria-hidden="true" size={18} strokeWidth={1.9} />
-            {isEn ? 'Image' : '画像'}
+            {isEn ? 'Generate an image' : '画像を生成'}
           </button>
           {/* 資料（週次品質検査 第3回 欠陥#7）：画像と同じ操作行。画面
               ではないため選択状態は付けない。押すとチャットへ移り、
