@@ -116,9 +116,9 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     : phase === 'thinking'
         ? (ja ? '考え中です' : 'Thinking…')
         : phase === 'speaking'
-          ? (ja ? 'オリンが話しています' : 'Orin is speaking')
+          ? (ja ? 'まろすけが話しています' : 'Marosuke is speaking')
           : wakeWaiting
-            ? (ja ? '「ハイ、オリン」と呼びかけてください' : 'Say "Hi, Orin" to start')
+            ? (ja ? '「ハイ、まろすけ」と呼びかけてください（「ハイ、オリン」でも使えます）' : 'Say "Hi, Marosuke" to start ("Hi, Orin" also works)')
             : (ja ? '待機中です' : 'Standing by');
 
   const mainLabel = phase === 'listening'
@@ -174,7 +174,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
         <p data-testid="voice-conversation-interim" className="origin-muted m-0 mt-1 truncate text-sm">{interimText}</p>
       )}
       {phase === 'listening' && !interimText && (
-        <p className="origin-muted m-0 mt-1 text-sm">{ja ? '終わるときは「バイバイ、オリン」と言ってください' : 'Say "Bye-bye, Orin" to end'}</p>
+        <p className="origin-muted m-0 mt-1 text-sm">{ja ? '終わるときは「バイバイ、まろすけ」と言ってください（「バイバイ、オリン」でも使えます）' : 'Say "Bye-bye, Marosuke" to end ("Bye-bye, Orin" also works)'}</p>
       )}
       {noticeRow}
     </div>
@@ -212,8 +212,8 @@ export function VoiceConversationEntry({ language, controller = voiceConversatio
     <button
       type="button"
       data-testid="voice-conversation-start"
-      aria-label={ja ? 'オリンと会話' : 'Talk with Orin'}
-      title={ja ? 'オリンと声で会話する' : 'Talk with Orin by voice'}
+      aria-label={ja ? 'まろすけと会話' : 'Talk with Marosuke'}
+      title={ja ? 'まろすけと声で会話する' : 'Talk with Marosuke by voice'}
       onClick={() => controller.pressMainButton()}
       className="origin-conversation-entry"
     >

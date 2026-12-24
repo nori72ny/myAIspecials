@@ -100,15 +100,15 @@ describe('VoiceConversationBar', () => {
     expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
   });
 
-  it('shows a single 「オリンと会話」 entry button that starts the conversation at once', async () => {
+  it('shows a single 「まろすけと会話」 entry button that starts the conversation at once', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
     render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
     const start = screen.getByTestId('voice-conversation-start');
     // Top-screen simplification (2026-11-29, spec §1): the entry is
     // the composer's navy pill — visible label 「会話」, with the
-    // full 「オリンと会話」 carried as its accessible name.
-    expect(start.getAttribute('aria-label')).toBe('オリンと会話');
+    // full 「まろすけと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('まろすけと会話');
     expect(start.textContent).toContain('会話');
     expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
 
@@ -116,7 +116,7 @@ describe('VoiceConversationBar', () => {
     expect(controller.getState().mode).toBe('on');
     // Orin opens: the greeting is spoken before any listening.
     expect(speech.spoken).toHaveLength(1);
-    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('オリンが話しています');
+    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('まろすけが話しています');
 
     await finishOpening(speech);
     expect(controller.getState().phase).toBe('listening');
@@ -125,7 +125,7 @@ describe('VoiceConversationBar', () => {
     controller.stopConversation();
   });
 
-  it('tells the owner while listening that 「バイバイ、オリン」 ends the conversation', async () => {
+  it('tells the owner while listening that 「バイバイ、まろすけ」 ends the conversation', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
     render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
@@ -145,7 +145,7 @@ describe('VoiceConversationBar', () => {
     expect(controller.getState().wakeWaiting).toBe(true);
     expect(controller.getState().phase).toBe('idle');
     expect(speech.spoken).toEqual([]);
-    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、オリン」と呼びかけてください');
+    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、まろすけ」と呼びかけてください（「ハイ、オリン」でも使えます）');
     controller.setWakeWaiting(false);
     controller.stopConversation();
   });

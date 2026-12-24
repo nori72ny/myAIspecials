@@ -254,7 +254,7 @@ export default function SettingsModalLegacy({
                   ['marosuke-heading', settings.language === 'ja' ? 'まろすけの見た目' : 'Marosuke appearance'],
                   ['history-heading', t.historyHeading],
                   ['personal-heading', t.personal.heading],
-                  ['orin-voice-heading', settings.language === 'ja' ? 'オリンの声' : "Orin's voice"],
+                  ['orin-voice-heading', settings.language === 'ja' ? 'まろすけの声' : "Marosuke's voice"],
                   ['location-heading', settings.language === 'ja' ? '現在地' : 'Current location'],
                   ['coding-execution-heading', settings.language === 'ja' ? 'コード実行' : 'Code execution'],
                   ['safety-heading', t.safetyHeading],

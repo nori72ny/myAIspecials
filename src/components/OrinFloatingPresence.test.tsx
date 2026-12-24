@@ -189,7 +189,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // 名前は円盤の横の吹き出しタグに出す（2026-11-24 オーナー
     // 指示。2026-11-15 の「姿の下の名前テキストは出さない」は
     // 撤回された）。表記は言語によらず英字「Orin」で常時表示。
-    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('まろすけ');
     // 状態テキストは作業中だけ。待機中は出ない。
     expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull();
     // 枠なし方式（2026-11-20 12:06）：台座も窓枠も付けない。
@@ -198,20 +198,20 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // 円盤の中のオリン：通常時（待機・未スクロール）は絵96px
     // （2026-11-20 18:17 の実機判定で顔が読める大きさへ拡大し、
     // 2026-11-28 の実機判定でさらに拡大）。
-    const cat = screen.getByTestId('origin-cat-state');
-    expect(cat.tagName).toBe('IMG');
-    expect((cat as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}px`);
-    expect((cat as HTMLElement).style.height).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}px`);
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.tagName.toLowerCase()).toBe('svg');
+    expect(cat.getAttribute('width')).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}`);
+    expect(cat.getAttribute('height')).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}`);
     expect(ORIN_PRESENCE_CAT_SIZE_PX).toBe(96);
     expect(presence.contains(cat)).toBe(true);
     expect(cat.parentElement?.classList.contains('origin-orin-presence__disc')).toBe(true);
     // 待機中はオリンだけの形（is-idle）になり、
     // 自動縮小（is-compact）はまだ発火していない。
-    const tap = screen.getByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const tap = screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' });
     expect(tap.classList.contains('is-idle')).toBe(true);
     expect(tap.classList.contains('is-compact')).toBe(false);
     // 待機中は絵に静かな呼吸が付く。
-    expect(cat.classList.contains('origin-cat-breathe')).toBe(true);
+    expect(cat.getAttribute('data-activity')).toBe('idle');
   });
 
   it('unifies avatar, name and status in one speech bubble (lane C, 2026-12-16)', () => {
@@ -219,22 +219,22 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // 待機中：吹き出しは名前だけを持ち、has-status は付かない。
     const bubble = screen.getByTestId('origin-orin-presence-bubble');
     expect(bubble.classList.contains('has-status')).toBe(false);
-    expect(within(bubble).getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(within(bubble).getByTestId('origin-orin-presence-name').textContent).toBe('まろすけ');
     expect(within(bubble).queryByTestId('origin-orin-presence-status')).toBeNull();
     // 作業中：同じ吹き出しの中に名前と状態文が入り、状態ドットが
     // 稼働中表示になる。アバターは吹き出しの外（枠なしのまま）。
     rerender(<OrinFloatingPresence {...props} text="回答を準備しています…" state="thinking" active />);
     const workingBubble = screen.getByTestId('origin-orin-presence-bubble');
     expect(workingBubble.classList.contains('has-status')).toBe(true);
-    expect(within(workingBubble).getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(within(workingBubble).getByTestId('origin-orin-presence-name').textContent).toBe('まろすけ');
     expect(within(workingBubble).getByTestId('origin-orin-presence-status').textContent).toContain('回答を準備しています');
     expect(workingBubble.querySelector('.origin-orin-presence__state-dot.is-active')).not.toBeNull();
-    expect(workingBubble.contains(screen.getByTestId('origin-cat-state'))).toBe(false);
+    expect(workingBubble.contains(screen.getByTestId('marosuke-character'))).toBe(false);
   });
 
-  it('shows the same Orin name tag in the English locale (the tag text is always "Orin")', () => {
+  it('shows the Marosuke name tag in the English locale', () => {
     renderPresence({ language: 'en' });
-    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Marosuke');
     expect(screen.getByTestId('origin-orin-presence')).toBeTruthy();
   });
 
@@ -247,37 +247,37 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(root.classList.contains('is-docked')).toBe(true);
     expect(root.getAttribute('data-docked')).toBe('true');
     // ドックしても名前タグは常に出る。
-    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('まろすけ');
   });
 
   it('plays the one-shot joy motion on the art when the tap joy signal fires', () => {
     const { props, rerender } = renderPresence();
     // 合図が無ければ喜ぶ動きは付かない。
-    expect(screen.getByTestId('origin-cat-state').parentElement?.classList.contains('origin-cat-joy')).toBe(false);
+    expect(screen.getByTestId('marosuke-character').parentElement?.classList.contains('origin-cat-joy')).toBe(false);
     rerender(<OrinFloatingPresence {...props} joySignal={1} />);
-    expect(screen.getByTestId('origin-cat-state').parentElement?.classList.contains('origin-cat-joy')).toBe(true);
+    expect(screen.getByTestId('marosuke-character').parentElement?.classList.contains('origin-cat-joy')).toBe(true);
   });
 
   it('shows the status text below the disc while working, and shrinks the art to the compact size (2026-11-20 10:10 auto-shrink; text moved below 2026-11-21)', () => {
     const { props, rerender } = renderPresence();
-    const idleCat = screen.getByTestId('origin-cat-state');
-    expect((idleCat as HTMLElement).style.width).toBe('96px');
+    const idleCat = screen.getByTestId('marosuke-character');
+    expect(idleCat.getAttribute('width')).toBe('96');
     rerender(<OrinFloatingPresence {...props} text="回答を準備しています…" state="thinking" />);
     // 状態テキストは段階文をそのまま円盤の下に出す（中心軸は待機時と固定）。
     expect(screen.getByTestId('origin-orin-presence-status').textContent).toBe('回答を準備しています…');
     // 作業中は自動縮小が発火し、絵は64pxになる（テキストは常に見える）。
-    const cat = screen.getByTestId('origin-cat-state');
+    const cat = screen.getByTestId('marosuke-character');
     expect(cat).toBe(idleCat);
     expect(ORIN_PRESENCE_CAT_SIZE_COMPACT_PX).toBe(64);
-    expect((cat as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}px`);
-    expect((cat as HTMLElement).style.height).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}px`);
+    expect(cat.getAttribute('width')).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}`);
+    expect(cat.getAttribute('height')).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}`);
     // 名前タグは作業中（64px の縮小状態）でも常に出て読める。
-    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(screen.getByTestId('origin-orin-presence-name').textContent).toBe('まろすけ');
     // テキストが出ている間はオリンだけの形ではなく、呼吸も付けない。
-    const tap = screen.getByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const tap = screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' });
     expect(tap.classList.contains('is-idle')).toBe(false);
     expect(tap.classList.contains('is-compact')).toBe(true);
-    expect(cat.classList.contains('origin-cat-breathe')).toBe(false);
+    expect(cat.getAttribute('data-activity')).toBe('thinking');
   });
 
   it('keeps the full idle size: scroll state no longer shrinks the presence (P4, 2026-11-23)', () => {
@@ -285,10 +285,10 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // P4 改訂：プレゼンスは通常フロー内の行になり、スクロールで
     // 縮むことも薄くなることもなくなった。待機中は常に 96px で、
     // is-compact は付かず、円盤に is-scrolling も付かない。
-    const cat = screen.getByTestId('origin-cat-state');
-    expect((cat as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}px`);
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.getAttribute('width')).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}`);
     expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull();
-    const tap = screen.getByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const tap = screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' });
     expect(tap.classList.contains('is-idle')).toBe(true);
     expect(tap.classList.contains('is-compact')).toBe(false);
     expect(cat.parentElement?.classList.contains('is-scrolling')).toBe(false);
@@ -298,21 +298,21 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     renderPresence({ text: '回答を準備しています…', state: 'thinking' });
     // 作業中は、状態テキストは隠さず絵だけが小さい。
     expect(screen.getByTestId('origin-orin-presence-status').textContent).toBe('回答を準備しています…');
-    expect((screen.getByTestId('origin-cat-state') as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}px`);
+    expect(screen.getByTestId('marosuke-character').getAttribute('width')).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}`);
   });
 
-  it('moves while working: the working state uses the motion video asset', () => {
+  it('moves while working: the working state maps to the marosuke coding motion', () => {
     renderPresence({ text: '描いています', state: 'working' });
-    const cat = screen.getByTestId('origin-cat-state');
-    expect(cat.tagName).toBe('VIDEO');
-    expect(cat.getAttribute('data-state')).toBe('working');
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.tagName.toLowerCase()).toBe('svg');
+    expect(cat.getAttribute('data-activity')).toBe('coding');
   });
 
-  it('moves while searching: the searching state uses the look-around video asset', () => {
+  it('moves while searching: the searching state maps to the marosuke searching motion', () => {
     renderPresence({ text: '最新の情報を調べています…', state: 'searching', active: true });
-    const cat = screen.getByTestId('origin-cat-state');
-    expect(cat.tagName).toBe('VIDEO');
-    expect(cat.getAttribute('data-state')).toBe('searching');
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.tagName.toLowerCase()).toBe('svg');
+    expect(cat.getAttribute('data-activity')).toBe('searching');
   });
 
   it('shows blinking dots after the working text so the text itself shows Orin is running (2026-11-20 18:17)', () => {
@@ -355,7 +355,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     const { props, rerender } = renderPresence({ text: '回答を準備しています…', state: 'thinking' });
     act(() => { vi.advanceTimersByTime(50); });
     // テキスト表示中は自動縮小で64px。
-    expect((screen.getByTestId('origin-cat-state') as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}px`);
+    expect(screen.getByTestId('marosuke-character').getAttribute('width')).toBe(`${ORIN_PRESENCE_CAT_SIZE_COMPACT_PX}`);
     rerender(<OrinFloatingPresence {...props} text={null} state="idle" />);
     // フェードアウトの間テキストは残り、尺が過ぎたらテキストだけが消える。
     expect(screen.queryByTestId('origin-orin-presence-status')).not.toBeNull();
@@ -364,9 +364,9 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // 姿は残り、絵は通常の96pxに戻る。オリンだけの形に戻り、
     // 自動縮小も解ける。
     expect(screen.getByTestId('origin-orin-presence')).toBeTruthy();
-    const cat = screen.getByTestId('origin-cat-state');
-    expect((cat as HTMLElement).style.width).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}px`);
-    const tap = screen.getByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.getAttribute('width')).toBe(`${ORIN_PRESENCE_CAT_SIZE_PX}`);
+    const tap = screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' });
     expect(tap.classList.contains('is-idle')).toBe(true);
     expect(tap.classList.contains('is-compact')).toBe(false);
   });
@@ -378,9 +378,9 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     rerender(<OrinFloatingPresence {...props} text="描いています" />);
     const pill = screen.getByTestId('origin-orin-presence-status');
     expect((pill as HTMLElement).style.opacity).toBe('1');
-    const cat = screen.getByTestId('origin-cat-state');
-    expect(cat.tagName).toBe('IMG');
-    expect(cat.getAttribute('data-state')).toBe('working');
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.tagName.toLowerCase()).toBe('svg');
+    expect(cat.getAttribute('data-activity')).toBe('coding');
     rerender(<OrinFloatingPresence {...props} text={null} />);
     expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull();
     // reduced-motion でも姿は残る。
@@ -396,10 +396,10 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     const onOpenWorkSheet = vi.fn();
     const { props, rerender } = renderPresence({ onOpenWorkSheet });
     // 待機中：「いまの作業を表示」はこのタップ対象ただ1つ。
-    expect(screen.getAllByRole('button', { name: 'Orin（いまの作業を表示）' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'まろすけ（いまの作業を表示）' })).toHaveLength(1);
     rerender(<OrinFloatingPresence {...props} text="回答を準備しています…" state="thinking" />);
     // 作業中もただ1つ（ヘッダー側の同名ボタンは廃止した）。
-    const controls = screen.getAllByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const controls = screen.getAllByRole('button', { name: 'まろすけ（いまの作業を表示）' });
     expect(controls).toHaveLength(1);
     expect(screen.getByTestId('origin-orin-presence').contains(controls[0])).toBe(true);
     fireEvent.click(controls[0]);

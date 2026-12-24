@@ -87,7 +87,7 @@ describe('VoiceOutputSettings', () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     render(<VoiceOutputSettings language="ja" />);
     expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'オリンの声' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'まろすけの声' })).toBeTruthy();
 
     const kyoko = screen.getByTestId('orin-voice-option-kyoko-uri');
     const ichiro = screen.getByTestId('orin-voice-option-ichiro-uri');
@@ -110,7 +110,7 @@ describe('VoiceOutputSettings', () => {
 
     fireEvent.click(screen.getByTestId('orin-voice-preview-button'));
     expect(synthesis.spoken).toHaveLength(1);
-    expect(synthesis.spoken[0]?.text).toContain('オリンです');
+    expect(synthesis.spoken[0]?.text).toContain('まろすけです');
     expect(synthesis.spoken[0]?.voice?.voiceURI).toBe('ichiro-uri');
     expect(screen.getByTestId('orin-voice-preview-button').textContent).toContain('停止');
 

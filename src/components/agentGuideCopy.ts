@@ -8,9 +8,9 @@
  */
 export const AGENT_GUIDE_COPY = {
   /** サイドバーの表示名（候補）。 */
-  sidebarLabel: { ja: 'オリンにおまかせ', en: 'Leave it to Orin' },
+  sidebarLabel: { ja: 'まろすけにおまかせ', en: 'Leave it to Marosuke' },
   /** 画面見出し（候補）。 */
-  heading: { ja: 'オリンにおまかせ', en: 'Leave it to Orin' },
+  heading: { ja: 'まろすけにおまかせ', en: 'Leave it to Marosuke' },
   /** 見出し直下に常時表示する短文。承認前に作業を始めないことを含む。 */
   intro: {
     ja: '任せたいことを書くと、まず計画を作ります。確認して承認すると、調べる・まとめる・文書にする作業を進めて結果をお渡しします。承認するまで作業は始めません。',

@@ -304,7 +304,7 @@ describe('SettingsModalLegacy section contents', () => {
       'まろすけの見た目',
       '会話履歴',
       'あなたについて',
-      'オリンの声',
+      'まろすけの声',
       '現在地',
       'コード実行',
       '安全と費用',

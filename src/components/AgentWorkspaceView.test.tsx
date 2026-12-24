@@ -196,7 +196,7 @@ describe('AgentWorkspaceView v3', () => {
     render(<AgentWorkspaceView />);
     await screen.findByText('エージェントを利用できます');
     // 見出し（名前候補）と、承認前に作業を始めない旨の短文が常時出る。
-    expect(screen.getByRole('heading', { name: 'オリンにおまかせ' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'まろすけにおまかせ' })).toBeTruthy();
     expect(screen.getByText(/承認するまで作業は始めません/)).toBeTruthy();
     // 「使い方」詳細に再開方法と個人情報の注意が含まれる。
     expect(screen.getByText('使い方')).toBeTruthy();
@@ -220,7 +220,7 @@ describe('AgentWorkspaceView v3', () => {
     render(<AgentWorkspaceView />);
     await screen.findByText('エージェントを利用できます');
     // 見出しは正本のウェイト階層（700まで）に従い、900（font-black）は使わない。
-    const heading = screen.getByRole('heading', { name: 'オリンにおまかせ' });
+    const heading = screen.getByRole('heading', { name: 'まろすけにおまかせ' });
     expect(heading.className).toContain('font-bold');
     expect(heading.className).not.toContain('font-black');
     // 主ボタンの無効時は正本（index.css の :disabled 仕様）に任せ、
@@ -777,7 +777,7 @@ describe('AgentWorkspaceView v3', () => {
     expect(screen.getByText('保留中')).toBeTruthy();
     // PR-L2: the live panel shows its own cat next to the panel
     // headline, so the phase cat is scoped to the status row.
-    expect(within(screen.getByRole('status')).getByTestId('origin-cat-state').getAttribute('data-state')).toBe('waiting');
+    expect(within(screen.getByRole('status')).getByTestId('marosuke-character').getAttribute('data-activity')).toBe('idle');
     expect(saveCheckpointToIndexedDB).not.toHaveBeenCalled();
   });
 
@@ -979,10 +979,9 @@ describe('AgentWorkspaceView v3', () => {
     // 静止画だったが、2026-11-29 のオーナー実機指摘で動画化。
     // 専用素材が無い間は working の動画）。
     await waitFor(() => {
-      const panelCat = within(panel).getByTestId('origin-cat-state');
-      expect(panelCat.getAttribute('data-state')).toBe('making');
-      expect(panelCat.tagName).toBe('VIDEO');
-      expect(panelCat.getAttribute('src')).toBe('/brand/origin-cat-working.webm');
+      const panelCat = within(panel).getByTestId('marosuke-character');
+      expect(panelCat.getAttribute('data-activity')).toBe('drawing');
+      expect(panelCat.tagName.toLowerCase()).toBe('svg');
     });
 
     // Completion: the delivered artifact is the research sources
@@ -1214,9 +1213,9 @@ describe('catStateForPhase', () => {
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
 
     await screen.findByText('まだ実行していません · 承認待ち');
-    const cat = screen.getByTestId('origin-cat-state');
-    expect(cat.getAttribute('data-state')).toBe('waiting');
-    expect(cat.tagName).toBe('IMG');
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.getAttribute('data-activity')).toBe('idle');
+    expect(cat.tagName.toLowerCase()).toBe('svg');
     // 状態別の絵も透過化されたため、他の配置と同じく台座（円盤）なしで
     // 透過絵そのままを出す。
     expect(cat.closest('[data-testid="origin-cat-pedestal"]')).toBeNull();

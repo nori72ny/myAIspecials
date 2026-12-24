@@ -128,7 +128,7 @@ import { readAlterEgoEnabled } from '../hooks/usePersonalSettings';
 export const VOICE_CONVERSATION_OPENING_ID = 'orin-conversation-opening';
 /** The fixed opening line Orin speaks when conversation mode
  * starts. A greeting only — no claims, no chat content. */
-export const ORIN_CONVERSATION_OPENING_TEXT = 'こんにちは、オリンです。何をお手伝いしましょうか？';
+export const ORIN_CONVERSATION_OPENING_TEXT = 'こんにちは、まろすけです。何をお手伝いしましょうか？';
 
 /** Playback id for the closing line, mirroring the opening's, so
  * it never looks like an answer is being read. */
