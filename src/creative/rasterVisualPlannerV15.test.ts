@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { applyOriginImageStyle, type OriginImageStyle } from './originImageStyle';
 import { planRasterVisualRequestV15 } from './rasterVisualPlannerV15';
 
 describe('rasterVisualPlannerV15', () => {
@@ -177,4 +178,83 @@ describe('rasterVisualPlannerV15', () => {
     expect(plan.compiledPrompt).toContain('Keep all product branding generic and original');
   });
 
+});
+
+describe('purpose classification input separation 2026-12-24 (G0)', () => {
+  // Fixed 12 samples from IMAGE_G0_PURPOSE_TRIAGE.md §4: purpose and
+  // typography are decided by the request plus the selected style,
+  // never by directive/guidance wording.
+  const fixed12: readonly { style: OriginImageStyle; request: string; purpose: string }[] = [
+    { style: 'photo', request: '夕焼けの海と灯台を描いて', purpose: 'photograph' },
+    { style: 'illustration', request: '森の中の小さな家を描いて', purpose: 'illustration' },
+    { style: 'watercolor', request: '桜並木の川沿いの道を描いて', purpose: 'illustration' },
+    { style: 'anime', request: '星空を見上げる少女を描いて', purpose: 'illustration' },
+    { style: 'chibi', request: 'ちびキャラのパンダを描いて', purpose: 'illustration' },
+    { style: 'oil', request: 'ひまわり畑を描いて', purpose: 'illustration' },
+    { style: 'render3d', request: '丸いロボットキャラクターを描いて', purpose: 'illustration' },
+    { style: 'flat', request: '明るいリビングルームを描いて', purpose: 'illustration' },
+    { style: 'lineart', request: '自転車を描いて', purpose: 'illustration' },
+    { style: 'fantasy', request: '光る森と鹿を描いて', purpose: 'illustration' },
+    { style: 'retro', request: '温泉街の夕景を描いて', purpose: 'illustration' },
+    { style: 'minimal', request: '山と太陽だけの風景を描いて', purpose: 'illustration' },
+  ];
+
+  it('classifies the fixed 12 styled samples to the expected purpose without typography', () => {
+    for (const { style, request, purpose } of fixed12) {
+      const plan = planRasterVisualRequestV15(applyOriginImageStyle(request, style), { width: 1024, height: 1024 });
+      expect(plan.purpose).toBe(purpose);
+      expect(plan.requiresDeterministicTypography).toBe(false);
+      expect(plan.compiledPrompt).not.toContain('origin-image-style');
+      expect(plan.originalRequest).not.toContain('origin-image-style');
+    }
+  });
+
+  it('keeps purpose unchanged when directive/guidance wording is replaced', () => {
+    for (const { style, request, purpose } of fixed12) {
+      const replaced = applyOriginImageStyle(request, style)
+        .split(/\n{2,}/)
+        .map((paragraph) => {
+          if (/^Style:/.test(paragraph)) {
+            return 'Style: reflections shading cartoon restrained logos poster artwork advertisement product';
+          }
+          if (/^Composition:/.test(paragraph)) {
+            return 'Composition: clean product hero shot, no brand logos, poster typography';
+          }
+          return paragraph;
+        })
+        .join('\n\n');
+      const plan = planRasterVisualRequestV15(replaced, { width: 1024, height: 1024 });
+      expect(plan.purpose).toBe(purpose);
+      expect(plan.requiresDeterministicTypography).toBe(false);
+    }
+  });
+
+  it('does not let negated mentions select a purpose', () => {
+    expect(planRasterVisualRequestV15('ロゴなしで風景を描いて').purpose).toBe('illustration');
+    expect(planRasterVisualRequestV15('no logos, draw a mountain landscape').purpose).toBe('illustration');
+    expect(planRasterVisualRequestV15('広告っぽくなく風景を描いて').purpose).toBe('illustration');
+    expect(planRasterVisualRequestV15('ポスターではなく風景を描いて').purpose).toBe('illustration');
+  });
+
+  it('does not let partial-word traps select a purpose', () => {
+    const plan = planRasterVisualRequestV15(
+      '山と太陽だけの風景を描いて\n\nStyle: reflections shading cartoon restrained logos poster artwork',
+    );
+    expect(plan.purpose).toBe('illustration');
+    expect(plan.requiresDeterministicTypography).toBe(false);
+  });
+
+  it('still honours explicit purpose requests', () => {
+    expect(planRasterVisualRequestV15('猫とリボンのロゴを作って').purpose).toBe('logo');
+    expect(planRasterVisualRequestV15('logo design for a coffee shop').purpose).toBe('logo');
+    expect(planRasterVisualRequestV15('香水ボトルの商品写真').purpose).toBe('product');
+    expect(planRasterVisualRequestV15('EC用の商品画像を作って').purpose).toBe('product');
+    expect(planRasterVisualRequestV15('革バッグの物撮り').purpose).toBe('product');
+    expect(planRasterVisualRequestV15('音楽コンサートのポスターを作って').purpose).toBe('poster');
+    expect(planRasterVisualRequestV15('夏セールの広告バナーを作って').purpose).toBe('advertisement');
+    expect(planRasterVisualRequestV15('advertisement for a summer sale').purpose).toBe('advertisement');
+    expect(planRasterVisualRequestV15('設定画面のアイコンを作って').purpose).toBe('icon');
+    expect(planRasterVisualRequestV15('UI画面のモックを作って').purpose).toBe('ui-visual');
+    expect(planRasterVisualRequestV15('リサイクルの図解を作って').purpose).toBe('infographic');
+  });
 });
