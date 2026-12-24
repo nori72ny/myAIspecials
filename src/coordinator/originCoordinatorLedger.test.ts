@@ -2,7 +2,12 @@ import { it as test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   advance,
+  bindApproval,
   buildApprovalCard,
+  canTransition,
+  canonicalApprovalSubject,
+  canonicalSubjectText,
+  fencingTokenOf,
   canWriteLedger,
   claimOwnership,
   createTask,
@@ -25,13 +30,17 @@ import {
   resumeTask,
   serializeLedger,
   subjectHashOf,
+  subjectHashOfCanonical,
   sweepStalls,
+  TRANSITION_TABLE,
   transferOwnership,
+  updateResumeCheckpoint,
   type ActorContext,
   type Lane,
   type OriginTask,
   type OwnershipClaim
 } from './originCoordinatorLedger.js';
+import { isCoordinatorLedgerShadowEnabled } from './CoordinatorLedgerShadow.js';
 
 const NOW = '2026-12-24T08:00:00+09:00';
 const LATER = '2026-12-31T08:00:00+09:00';
@@ -520,4 +529,184 @@ test('証拠：個人情報様の要約は記録しない', () => {
     ctx()
   );
   assert.equal(r.ok, false);
+});
+
+// --- 外部検査指摘の敵対的テスト（2026-12-24） ---
+
+test('敵対：ゾンビ書き込み拒否（旧epoch＋currentClaim新epoch、自身の期限内でも）', () => {
+  const oldClaim: OwnershipClaim = { holder: 'origin', epoch: 1, claimedAt: NOW, expiresAt: LATER };
+  const newClaim: OwnershipClaim = { holder: 'origin', epoch: 2, claimedAt: NOW, expiresAt: LATER };
+  assert.equal(fencingTokenOf(newClaim), 'origin:2');
+  const zombie = ctx({ claim: oldClaim, currentClaim: newClaim });
+  // 旧リース自体は期限内だが、現在の正本と epoch が違うため書けない。
+  assert.equal(createTask({ id: 'task-z', kind: 'agent-run', goal: 'zombie' }, zombie).ok, false);
+  const t = makeTask();
+  assert.equal(advance(t, 'planned', zombie).ok, false);
+  assert.equal(planLanes(t, [lane('lane-a', ['src/a.ts'])], zombie).ok, false);
+  assert.equal(recordHeartbeat(t, zombie).ok, false);
+  // 現在の正本と一致する主張は書ける。
+  const current = ctx({ claim: newClaim, currentClaim: newClaim });
+  assert.equal(createTask({ id: 'task-ok', kind: 'agent-run', goal: 'current' }, current).ok, true);
+  // currentClaim が null（正本なし）指定でも主張だけでは書けない。
+  assert.equal(
+    createTask({ id: 'task-z2', kind: 'agent-run', goal: 'zombie' }, ctx({ claim: oldClaim, currentClaim: null })).ok,
+    false
+  );
+});
+
+test('敵対：承認二重開始拒否（bind後、別operationIdのbind／doneは不可、同一は冪等）', () => {
+  const c = ctx();
+  let t = toVerifying(makeTask({ id: 'task-pr', kind: 'pr-ci', goal: 'PRを出す' }), c);
+  t = recordEvidence(t, { stage: 'EXECUTED', summary: 'CI実行', at: NOW }, c).task;
+  t = recordEvidence(t, { stage: 'TEST-COVERED', summary: 'CI全緑', at: NOW }, c).task;
+  const hash = subjectHashOf('pr-v1');
+  t = recordApproval(
+    t,
+    { scope: 'merge', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    c
+  ).task;
+  const bound = bindApproval(t, 'merge', hash, 'op-merge-a', c);
+  assert.equal(bound.ok, true);
+  t = bound.task;
+  assert.equal(t.approvals[0].boundOperationId, 'op-merge-a');
+  assert.equal(t.approvals[0].boundAt, NOW);
+  // 同一 operationId の再束縛は冪等。
+  assert.equal(bindApproval(t, 'merge', hash, 'op-merge-a', c).ok, true);
+  // 別 operationId の束縛（＝二重開始）は拒否。
+  assert.equal(bindApproval(t, 'merge', hash, 'op-merge-b', c).ok, false);
+  // 別 operationId の done も、操作未指定の done も承認を満たせない。
+  assert.equal(advance(t, 'done', c, { subjectHash: hash, operationId: 'op-merge-b' }).ok, false);
+  assert.equal(advance(t, 'done', c, { subjectHash: hash }).ok, false);
+  // 束縛先の操作だけが完了でき、承認は消費される。
+  const done = advance(t, 'done', c, { subjectHash: hash, operationId: 'op-merge-a' });
+  assert.equal(done.ok, true);
+  assert.equal(done.task.approvals[0].consumed, true);
+});
+
+test('敵対：束縛情報が不完全な承認記録は拒否（片方だけ・不正時刻・ID形式）', () => {
+  const t = makeTask({ id: 'task-pr', kind: 'pr-ci', goal: 'PRを出す' });
+  const baseApproval = {
+    scope: 'merge' as const,
+    subjectHash: subjectHashOf('pr'),
+    grantedBy: 'owner' as const,
+    grantedAt: NOW,
+    expiresAt: LATER,
+    consumed: false
+  };
+  assert.equal(recordApproval(t, { ...baseApproval, boundAt: NOW }, ctx()).ok, false);
+  assert.equal(recordApproval(t, { ...baseApproval, boundOperationId: 'op-1' }, ctx()).ok, false);
+  assert.equal(
+    recordApproval(t, { ...baseApproval, boundAt: 'not-a-date', boundOperationId: 'op-1' }, ctx()).ok,
+    false
+  );
+  assert.equal(
+    recordApproval(t, { ...baseApproval, boundAt: NOW, boundOperationId: 'bad id!' }, ctx()).ok,
+    false
+  );
+  assert.equal(
+    recordApproval(t, { ...baseApproval, boundAt: NOW, boundOperationId: 'op-1' }, ctx()).ok,
+    true
+  );
+});
+
+test('敵対：delete／lease-reclaim／self-update-apply は本人必須（統括承認は無効・done不可）', () => {
+  const c = ctx();
+  let t = toVerifying(
+    makeTask({ id: 'task-del', kind: 'production-remeasure', goal: '削除する', requiredScopes: ['delete'] }),
+    c
+  );
+  for (const scope of ['delete', 'lease-reclaim', 'self-update-apply'] as const) {
+    const bad = recordApproval(
+      t,
+      { scope, subjectHash: subjectHashOf('target'), grantedBy: 'coordinator', grantedAt: NOW, expiresAt: LATER, consumed: false },
+      c
+    );
+    assert.equal(bad.ok, false, scope);
+  }
+  t = recordEvidence(t, { stage: 'PRODUCTION-VERIFIED', summary: '本番確認', at: NOW }, c).task;
+  // 統括承認を直接埋め込んだ改竄データでも done にはできない。
+  const forged: OriginTask = {
+    ...t,
+    approvals: [
+      {
+        scope: 'delete',
+        subjectHash: subjectHashOf('target'),
+        grantedBy: 'coordinator',
+        grantedAt: NOW,
+        expiresAt: LATER,
+        consumed: false
+      }
+    ]
+  };
+  assert.equal(advance(forged, 'done', c, { subjectHash: subjectHashOf('target') }).ok, false);
+  const ownerApproved = recordApproval(
+    t,
+    { scope: 'delete', subjectHash: subjectHashOf('target'), grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    c
+  ).task;
+  assert.equal(advance(ownerApproved, 'done', c, { subjectHash: subjectHashOf('target') }).ok, true);
+});
+
+test('敵対：resumeCheckpoint は単調増加のみ（巻き戻し・負・小数拒否、同値は冪等）', () => {
+  const c = ctx();
+  let t = makeTask();
+  assert.equal(t.resumeCheckpoint, 0);
+  t = updateResumeCheckpoint(t, 5, c, 'op-cp-5').task;
+  assert.equal(t.resumeCheckpoint, 5);
+  assert.equal(updateResumeCheckpoint(t, 3, c).ok, false);
+  assert.equal(updateResumeCheckpoint(t, 5, c).ok, true);
+  assert.equal(updateResumeCheckpoint(t, -1, c).ok, false);
+  assert.equal(updateResumeCheckpoint(t, 5.5, c).ok, false);
+  assert.equal(updateResumeCheckpoint(t, Number.NaN, c).ok, false);
+  // 復元データの負・非整数チェックポイントも全体拒否。
+  for (const bad of [-1, 1.5]) {
+    const poisoned = JSON.stringify({ version: 1, claim: null, tasks: [{ ...t, resumeCheckpoint: bad }] });
+    assert.equal(parseLedger(poisoned).ok, false, String(bad));
+  }
+  const back = parseLedger(serializeLedger([t], originClaim()));
+  if (back.ok === false) throw new Error(back.reason);
+  assert.equal(back.tasks[0].resumeCheckpoint, 5);
+});
+
+test('敵対：費用はマイクロUSD整数のみ（小数は作成・ゲートとも fail closed）', () => {
+  assert.equal(createTask({ id: 'task-f', kind: 'agent-run', goal: 'x', estimatedCostMicroUsd: 0.5 }, ctx()).ok, false);
+  assert.equal(createTask({ id: 'task-f', kind: 'agent-run', goal: 'x', estimatedCostMicroUsd: -1 }, ctx()).ok, false);
+  assert.equal(evaluateCostGate(0.5).ok, false);
+  assert.equal(evaluateCostGate(0, 0.5, 0).ok, false);
+  assert.equal(evaluateCostGate(0, 0, 0.5).ok, false);
+  assert.equal(evaluateCostGate(-1).ok, false);
+  assert.equal(evaluateCostGate(0, 0, 0).ok, true);
+});
+
+test('敵対：承認ハッシュ正規化（CRLF・末尾空白・末尾改行で同一、内容違いで相違）', () => {
+  const lf = 'line1\nline2\n';
+  const crlf = 'line1  \r\nline2\t\r\n\r\n';
+  const noTrailing = 'line1\nline2';
+  assert.equal(canonicalSubjectText(crlf), lf);
+  assert.equal(subjectHashOfCanonical(crlf), subjectHashOfCanonical(lf));
+  assert.equal(subjectHashOfCanonical(noTrailing), subjectHashOfCanonical(lf));
+  assert.notEqual(subjectHashOfCanonical('line1\nline3\n'), subjectHashOfCanonical(lf));
+  assert.notEqual(subjectHashOfCanonical('line1\n line2\n'), subjectHashOfCanonical(lf));
+  // レコードはキー順の差異で同一、値の差異で相違。
+  const a = canonicalApprovalSubject({ scope: 'merge', target: 'pr-1' });
+  const b = canonicalApprovalSubject({ target: 'pr-1', scope: 'merge' });
+  assert.equal(a, b);
+  assert.notEqual(canonicalApprovalSubject({ scope: 'merge', target: 'pr-2' }), a);
+});
+
+test('敵対：遷移表は凍結され、canTransition が表どおりに判定する', () => {
+  assert.equal(Object.isFrozen(TRANSITION_TABLE), true);
+  assert.equal(Object.isFrozen(TRANSITION_TABLE.running), true);
+  assert.equal(canTransition('running', 'verifying'), true);
+  assert.equal(canTransition('running', 'done'), false);
+  assert.equal(canTransition('done', 'running'), false);
+  assert.equal(canTransition('intake', 'done'), false);
+});
+
+test('敵対：シャドウは coordinatorLedger=shadow がちょうど1回のときだけ有効（重複は無効）', () => {
+  assert.equal(isCoordinatorLedgerShadowEnabled('?coordinatorLedger=shadow'), true);
+  assert.equal(isCoordinatorLedgerShadowEnabled('?coordinatorLedger=shadow&coordinatorLedger=shadow'), false);
+  assert.equal(isCoordinatorLedgerShadowEnabled('?coordinatorLedger=shadow&coordinatorLedger=off'), false);
+  assert.equal(isCoordinatorLedgerShadowEnabled('?coordinatorLedger=off'), false);
+  assert.equal(isCoordinatorLedgerShadowEnabled(''), false);
 });

@@ -1,17 +1,14 @@
 // 統括台帳 共通契約（ORIGIN・SOLA 共有ベース）第1スライス（2026-12-24）
 //
-// 位置づけ：SOLA側統括台帳（maro-sola-transfer-2026-12-24/coordinator-slice/
-// coordinatorLedger.ts、470行・テスト16/16・未配線）と ORIGIN側台帳で
-// 二重実装しないための共通契約。状態・遷移・承認・巡数・証拠段階・
-// ファイル非重複・個人情報様文字列の拒否はここに一本化する想定であり、
-// ORIGIN側（originCoordinatorLedger.ts）は本契約を import して使う。
-// SOLA側ファイルは本スライスでは一切編集していない（配線時に本契約へ
-// 寄せるのが次の承認事項。寄せ終わるまでは「共通化できた」と言わない）。
-//
-// 既知の差異（配線時に統一する）：
-// - テスト修正巡数の上限判定。SOLA現行は testFixRounds > 3 で停止、
-//   本契約は >= 3（3巡使い切ったら停止）で、より厳しい側に寄せた。
-// - 承認範囲に ORIGIN固有の 'merge' / 'plan' を追加した（SOLA側は未使用でよい）。
+// 位置づけ：台帳の正は ORIGIN 側1つ。SOLA は本契約を仕様流用する読み取り側で、
+// 二重統括を作らない（SOLAは常に読み取り専用。書けるのはORIGINがリース保持中の
+// ときだけ。競合は両方停止 fail closed）。本ファイルのコード部は SOLA 側
+// coordinatorSharedContract.ts と同一に保つ（ヘッダのみ差異）。
+// 既知差異の統一：テスト修正巡数は >= 3 で停止（厳しい側）、承認範囲に
+// 'merge' / 'plan' / 'delete' / 'lease-reclaim' / 'self-update-apply' を含む
+// （いずれも本人必須）。認証情報様文字列も fail closed で拒否する。
+// 外部検査指摘（2026-12-24）の反映：承認の操作束縛（boundAt/boundOperationId）、
+// 承認対象の正規化ハッシュ、凍結した状態遷移表、resumeCheckpoint。
 //
 // 絶対原則：純粋関数のみ。ネットワーク・外部送信・自己改変・自動公開はしない。
 // 費用$0・学習利用なし・保持なし。個人情報詳細・認証情報・会話原文は扱わない。
@@ -64,7 +61,10 @@ export type ApprovalScope =
   | 'billing'
   | 'permission'
   | 'host-allowlist'
-  | 'external-send';
+  | 'external-send'
+  | 'delete' // 削除（本人のみ）
+  | 'lease-reclaim' // リース強制回収（本人のみ）
+  | 'self-update-apply'; // 自己更新の適用（本人のみ）
 
 export const APPROVAL_SCOPES: readonly ApprovalScope[] = [
   'implementation',
@@ -74,12 +74,16 @@ export const APPROVAL_SCOPES: readonly ApprovalScope[] = [
   'billing',
   'permission',
   'host-allowlist',
-  'external-send'
+  'external-send',
+  'delete',
+  'lease-reclaim',
+  'self-update-apply'
 ];
 
 /**
  * 本人承認が必須の範囲。統括（ORIGIN／SOLA自身）の承認では代替できない。
- * 公開・課金・権限・外部送信・マージ・計画実行・許可ホスト拡張。
+ * 公開・課金・権限・外部送信・マージ・計画実行・許可ホスト拡張・削除・
+ * リース強制回収・自己更新適用。
  */
 export const OWNER_ONLY_SCOPES: readonly ApprovalScope[] = [
   'plan',
@@ -88,7 +92,10 @@ export const OWNER_ONLY_SCOPES: readonly ApprovalScope[] = [
   'billing',
   'permission',
   'host-allowlist',
-  'external-send'
+  'external-send',
+  'delete',
+  'lease-reclaim',
+  'self-update-apply'
 ];
 
 export interface Lane {
@@ -114,6 +121,10 @@ export interface ApprovalRecord {
   grantedAt: string; // ISO
   expiresAt: string; // ISO
   consumed: boolean;
+  /** 承認を特定の操作開始へ束縛した時刻（未束縛は null／省略） */
+  boundAt?: string | null;
+  /** 束縛先の操作ID。束縛済み承認は別操作では使えない（二重開始防止） */
+  boundOperationId?: string | null;
 }
 
 /** ORIGIN・SOLA 共通のタスク基底。製品固有項目は各台帳が拡張する。 */
@@ -133,6 +144,8 @@ export interface CoordinatorTaskBase {
   /** 同じ欠陥が続いた巡数（収束しなければ方法転換） */
   sameDefectRounds: number;
   blockedReason: string | null;
+  /** 再開チェックポイント（単調増加のみ。巻き戻し禁止） */
+  resumeCheckpoint?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -167,6 +180,34 @@ export function subjectHashOf(text: string): string {
   return `h${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
+/**
+ * 承認対象テキストの正規化：CRLF／CR→LF、各行末尾の空白除去、
+ * 末尾改行はちょうど1つに統一する（空テキストは空のまま）。
+ * 改行コードや行末空白だけの差で承認ハッシュが変わらないようにする。
+ */
+export function canonicalSubjectText(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/[ \t\f\v]+$/, ''));
+  const body = lines.join('\n').replace(/\n+$/, '');
+  return body === '' ? '' : `${body}\n`;
+}
+
+/** 正規化済みテキストの承認ハッシュ。 */
+export function subjectHashOfCanonical(text: string): string {
+  return subjectHashOf(canonicalSubjectText(text));
+}
+
+/**
+ * 承認対象レコードの正規形：キーを昇順に並べ、各値を正規化したJSON。
+ * キー順・改行コード・行末空白だけの差では同じ正規形になる。
+ */
+export function canonicalApprovalSubject(record: Record<string, string>): string {
+  const sorted: Record<string, string> = {};
+  for (const key of Object.keys(record).sort()) {
+    sorted[key] = canonicalSubjectText(record[key]);
+  }
+  return JSON.stringify(sorted);
+}
+
 /** 並行レーンのファイル重複を検出する。重なれば開始させない（P0）。 */
 export function laneFileConflicts(lanes: Lane[]): Array<{ file: string; laneIds: string[] }> {
   const byFile = new Map<string, string[]>();
@@ -183,17 +224,25 @@ export function laneFileConflicts(lanes: Lane[]): Array<{ file: string; laneIds:
     .map(([file, laneIds]) => ({ file, laneIds }));
 }
 
-export const ALLOWED_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
-  intake: ['planned', 'cancelled'],
-  planned: ['running', 'blocked', 'cancelled'],
-  running: ['verifying', 'awaiting_approval', 'blocked', 'cancelled'],
-  verifying: ['running', 'awaiting_approval', 'blocked', 'done', 'cancelled'],
-  awaiting_approval: ['approved', 'blocked', 'cancelled'],
-  approved: ['running', 'verifying', 'done', 'blocked', 'cancelled'],
-  blocked: ['planned', 'running', 'cancelled'],
-  done: [],
-  cancelled: []
-};
+/** 状態遷移表（凍結）。遷移可否はこの表だけで決める。 */
+export const TRANSITION_TABLE: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = Object.freeze({
+  intake: Object.freeze(['planned', 'cancelled'] as const),
+  planned: Object.freeze(['running', 'blocked', 'cancelled'] as const),
+  running: Object.freeze(['verifying', 'awaiting_approval', 'blocked', 'cancelled'] as const),
+  verifying: Object.freeze(['running', 'awaiting_approval', 'blocked', 'done', 'cancelled'] as const),
+  awaiting_approval: Object.freeze(['approved', 'blocked', 'cancelled'] as const),
+  approved: Object.freeze(['running', 'verifying', 'done', 'blocked', 'cancelled'] as const),
+  blocked: Object.freeze(['planned', 'running', 'cancelled'] as const),
+  done: Object.freeze([] as const),
+  cancelled: Object.freeze([] as const)
+});
+
+/** 互換用エイリアス（正は TRANSITION_TABLE）。 */
+export const ALLOWED_TRANSITIONS = TRANSITION_TABLE;
+
+export function canTransition(from: TaskStatus, to: TaskStatus): boolean {
+  return TRANSITION_TABLE[from]?.includes(to) ?? false;
+}
 
 export function hasStage(task: CoordinatorTaskBase, stage: EvidenceStage): boolean {
   return task.evidence.some((e) => e.stage === stage);
@@ -210,13 +259,15 @@ export function hasExecutedOrAbove(task: CoordinatorTaskBase): boolean {
 
 /**
  * 承認が有効か：範囲・対象ハッシュ一致、未消費、期限内、
- * 本人必須範囲は grantedBy='owner' のみ。
+ * 本人必須範囲は grantedBy='owner' のみ。操作へ束縛済み（bound）の承認は
+ * 同じ operationId のときだけ満たし、別操作（未指定含む）では満たさない。
  */
 export function approvalSatisfied(
   task: CoordinatorTaskBase,
   scope: ApprovalScope,
   subjectHash: string,
-  nowIso: string
+  nowIso: string,
+  operationId?: string
 ): boolean {
   if (!isValidIso(nowIso)) return false;
   const now = Date.parse(nowIso);
@@ -227,7 +278,8 @@ export function approvalSatisfied(
       a.consumed === false &&
       isValidIso(a.expiresAt) &&
       Date.parse(a.expiresAt) > now &&
-      (OWNER_ONLY_SCOPES.includes(scope) ? a.grantedBy === 'owner' : true)
+      (OWNER_ONLY_SCOPES.includes(scope) ? a.grantedBy === 'owner' : true) &&
+      (!a.boundOperationId || a.boundOperationId === operationId)
   );
 }
 
@@ -281,6 +333,30 @@ export function validateApproval(approval: ApprovalRecord): string | null {
   }
   if (Date.parse(approval.expiresAt) <= Date.parse(approval.grantedAt)) {
     return '承認の期限が不正です';
+  }
+  const hasBoundAt = approval.boundAt !== undefined && approval.boundAt !== null;
+  const hasBoundOperation =
+    approval.boundOperationId !== undefined && approval.boundOperationId !== null;
+  if (hasBoundAt !== hasBoundOperation) {
+    return '承認の束縛情報（boundAt／boundOperationId）が不整合です';
+  }
+  if (hasBoundAt && hasBoundOperation) {
+    if (typeof approval.boundAt !== 'string' || !isValidIso(approval.boundAt)) {
+      return '承認の束縛時刻が不正です';
+    }
+    if (
+      Date.parse(approval.boundAt) < Date.parse(approval.grantedAt) ||
+      Date.parse(approval.boundAt) >= Date.parse(approval.expiresAt)
+    ) {
+      return '承認の束縛時刻が承認期間の外です';
+    }
+    if (
+      typeof approval.boundOperationId !== 'string' ||
+      !ID_PATTERN.test(approval.boundOperationId) ||
+      !textIsClean(approval.boundOperationId)
+    ) {
+      return '承認の束縛先操作IDが不正です';
+    }
   }
   return null;
 }

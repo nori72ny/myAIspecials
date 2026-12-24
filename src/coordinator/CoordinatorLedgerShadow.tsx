@@ -14,7 +14,10 @@ import { useState } from 'react';
 import { DEFAULT_STALL_AFTER_SEC, ORIGIN_TASK_KINDS } from './originCoordinatorLedger.js';
 
 export function isCoordinatorLedgerShadowEnabled(search: string): boolean {
-  return new URLSearchParams(search).get('coordinatorLedger') === 'shadow';
+  // coordinatorLedger パラメータがちょうど1回で値 shadow のときだけ有効。
+  // 重複パラメータ（値が同じでも）は曖昧なため無効（fail closed）。
+  const values = new URLSearchParams(search).getAll('coordinatorLedger');
+  return values.length === 1 && values[0] === 'shadow';
 }
 
 export default function CoordinatorLedgerShadow() {
@@ -47,6 +50,7 @@ export default function CoordinatorLedgerShadow() {
           width: 'fit-content',
           maxWidth: 'min(240px, 60vw)',
           borderRadius: 999,
+          minHeight: 42,
           padding: '6px 12px',
           fontSize: 12,
           lineHeight: 1.4,
@@ -56,7 +60,7 @@ export default function CoordinatorLedgerShadow() {
           cursor: 'pointer',
         }}
       >
-        統括台帳シャドウ 0件 {expanded ? '▲' : '▼'}
+        統括台帳シャドウ 未接続 0件 {expanded ? '▲' : '▼'}
       </button>
       {expanded ? (
         <div
@@ -73,6 +77,7 @@ export default function CoordinatorLedgerShadow() {
           }}
         >
           <p className="font-bold text-slate-900" style={{ margin: 0 }}>統括台帳シャドウ（記録のみ）</p>
+          <p style={{ margin: 0 }}>状態：未接続／停止中・実データ未接続</p>
           <p style={{ margin: 0 }}>タスク 0件／種別 {ORIGIN_TASK_KINDS.length}種</p>
           <p style={{ margin: 0 }}>単一書き込み者：ORIGIN（競合時は両方停止・fail closed）</p>
           <p style={{ margin: 0 }}>無言検知：{DEFAULT_STALL_AFTER_SEC}秒／送信・保存・費用なし</p>

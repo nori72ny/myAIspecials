@@ -36,7 +36,6 @@
 // 費用$0・学習利用なし・保持なし。個人情報詳細・認証情報・会話原文は扱わない。
 
 import {
-  ALLOWED_TRANSITIONS,
   APPROVAL_SCOPES,
   EVIDENCE_STAGES,
   ID_PATTERN,
@@ -44,12 +43,16 @@ import {
   ROUND_LIMIT_REASON,
   TASK_STATUSES,
   approvalSatisfied,
+  canTransition,
+  canonicalApprovalSubject,
+  canonicalSubjectText,
   hasExecutedOrAbove,
   hasStage,
   isValidIso,
   laneFileConflicts,
   roundLimitReached,
   subjectHashOf,
+  subjectHashOfCanonical,
   textIsClean,
   validateApproval,
   validateEvidence,
@@ -62,7 +65,14 @@ import {
   type TaskStatus
 } from './coordinatorSharedContract.js';
 
-export { subjectHashOf };
+export {
+  canTransition,
+  canonicalApprovalSubject,
+  canonicalSubjectText,
+  subjectHashOf,
+  subjectHashOfCanonical
+};
+export { TRANSITION_TABLE } from './coordinatorSharedContract.js';
 export type { ApprovalRecord, ApprovalScope, EvidenceRecord, Lane, TaskStatus };
 
 /** ORIGIN固有のタスク種別。 */
@@ -259,6 +269,7 @@ export function transferOwnership(
     approvals: [approval],
     requiredScopes: ['permission'],
     requiresExternalPass: false,
+    resumeCheckpoint: 0,
     testFixRounds: 0,
     sameDefectRounds: 0,
     blockedReason: null,
@@ -294,9 +305,35 @@ export interface ActorContext {
   actor: LedgerHolder;
   claim: OwnershipClaim | null;
   nowIso: string;
+  /**
+   * 現在の正本リース（fencing用）。指定時は ctx.claim の holder／epoch が
+   * これと一致しない書き込みを拒否する。自身のリースが期限内でも、古い
+   * epoch のゾンビ書き込みは通さない。未指定（undefined）は従来判定のみ。
+   */
+  currentClaim?: OwnershipClaim | null;
+}
+
+/** fencingトークン（保持者＋epoch）。古いトークンの書き込みは拒否される。 */
+export function fencingTokenOf(claim: OwnershipClaim): string {
+  return `${claim.holder}:${claim.epoch}`;
 }
 
 function writeGuard(ctx: ActorContext): string | null {
+  if (ctx.currentClaim !== undefined) {
+    const current = ctx.currentClaim;
+    if (
+      current === null ||
+      ctx.claim === null ||
+      ctx.claim.holder !== current.holder ||
+      ctx.claim.epoch !== current.epoch
+    ) {
+      return (
+        '古い所有権（fencingトークン不一致）のため書けません。' +
+        `現在の正本は ${current === null ? 'なし' : fencingTokenOf(current)}、` +
+        `主張は ${ctx.claim === null ? 'なし' : fencingTokenOf(ctx.claim)} です（ゾンビ書き込み拒否）`
+      );
+    }
+  }
   if (canWriteLedger(ctx.claim, ctx.actor, ctx.nowIso)) return null;
   return (
     `台帳の正本を保持していないため書けません（actor=${ctx.actor}）。` +
@@ -334,8 +371,9 @@ export function createTask(
   const requestId = input.requestId ?? input.id;
   if (!ID_PATTERN.test(requestId)) return { ok: false, reason: 'requestIdの形式が不正です' };
   const estimated = input.estimatedCostMicroUsd === undefined ? 0 : input.estimatedCostMicroUsd;
-  if (estimated !== null && (!Number.isFinite(estimated) || estimated < 0)) {
-    return { ok: false, reason: '見込み費用が不正です' };
+  // 費用はマイクロUSD最小単位の整数のみ。小数は fail closed で拒否する。
+  if (estimated !== null && (!Number.isInteger(estimated) || estimated < 0)) {
+    return { ok: false, reason: '見込み費用が不正です（マイクロUSD整数のみ）' };
   }
   const stallAfterSec = input.stallAfterSec ?? DEFAULT_STALL_AFTER_SEC;
   if (!Number.isFinite(stallAfterSec) || stallAfterSec <= 0) {
@@ -357,6 +395,7 @@ export function createTask(
       approvals: [],
       requiredScopes: scopes,
       requiresExternalPass: input.requiresExternalPass ?? false,
+      resumeCheckpoint: 0,
       testFixRounds: 0,
       sameDefectRounds: 0,
       blockedReason: null,
@@ -517,7 +556,7 @@ export function advance(
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
   if (alreadyApplied(task, opts.operationId)) return { ok: true, task, reason: REPLAY_REASON };
-  if (!ALLOWED_TRANSITIONS[task.status].includes(to)) {
+  if (!canTransition(task.status, to)) {
     return { ok: false, task, reason: `遷移 ${task.status} → ${to} は許可されていません` };
   }
   if (to === 'running') {
@@ -564,19 +603,33 @@ export function advance(
     if (gap !== null) return { ok: false, task, reason: gap };
     const hash = opts.subjectHash ?? '';
     for (const scope of task.requiredScopes) {
-      if (!approvalSatisfied(task, scope, hash, ctx.nowIso)) {
+      // 束縛済み承認は束縛先の操作（operationId）でしか満たせない。
+      if (!approvalSatisfied(task, scope, hash, ctx.nowIso, opts.operationId)) {
         return {
           ok: false,
           task: { ...task, status: 'awaiting_approval', updatedAt: ctx.nowIso },
-          reason: `承認範囲 ${scope} の有効な承認記録がありません（対象ハッシュ・期限・本人承認を確認）`
+          reason: `承認範囲 ${scope} の有効な承認記録がありません（対象ハッシュ・期限・本人承認・束縛先操作を確認）`
         };
       }
     }
-    // 承認を消費して再利用を防ぐ（1承認1操作）。
-    const approvals = task.approvals.map((a) =>
-      task.requiredScopes.includes(a.scope) && a.subjectHash === hash && a.consumed === false
-        ? { ...a, consumed: true }
-        : a
+    // 承認を消費して再利用を防ぐ（1承認1操作、範囲ごとに1件）。
+    // 別操作へ束縛済みの承認は消費しない（同一操作または未束縛のみ）。
+    const consumedIndexes = new Set<number>();
+    for (const scope of task.requiredScopes) {
+      const index = task.approvals.findIndex(
+        (a, i) =>
+          !consumedIndexes.has(i) &&
+          a.scope === scope &&
+          a.subjectHash === hash &&
+          a.consumed === false &&
+          (a.boundOperationId === undefined ||
+            a.boundOperationId === null ||
+            a.boundOperationId === opts.operationId)
+      );
+      if (index >= 0) consumedIndexes.add(index);
+    }
+    const approvals = task.approvals.map((a, i) =>
+      consumedIndexes.has(i) ? { ...a, consumed: true } : a
     );
     return {
       ok: true,
@@ -674,6 +727,120 @@ export function recordRound(
   return { ok: true, task: markApplied(next, operationId), reason: `巡数 ${kind} を記録しました` };
 }
 
+/**
+ * 承認を特定の操作へ原子的に束縛する（二重開始防止）。
+ * 有効な未束縛承認を boundAt=ctx.nowIso で束縛し、以後その承認は
+ * 同じ operationId の完了でしか満たせない。別 operationId で既に
+ * 束縛済みなら拒否し、同一 operationId の再束縛は冪等に成功する。
+ * operationId は束縛先そのものなので適用済み操作としては記録しない
+ * （同じ operationId の advance done を冪等再生で潰さないため）。
+ */
+export function bindApproval(
+  task: OriginTask,
+  scope: ApprovalScope,
+  subjectHash: string,
+  operationId: string,
+  ctx: ActorContext
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (!APPROVAL_SCOPES.includes(scope)) return { ok: false, task, reason: '承認範囲が不正です' };
+  if (!subjectHash.trim() || !textIsClean(subjectHash)) {
+    return { ok: false, task, reason: '承認の対象ハッシュが不正です' };
+  }
+  if (!ID_PATTERN.test(operationId)) {
+    return { ok: false, task, reason: '束縛先操作IDの形式が不正です' };
+  }
+  if (!isValidIso(ctx.nowIso)) return { ok: false, task, reason: '束縛時刻が不正です' };
+  const candidates = task.approvals
+    .map((approval, index) => ({ approval, index }))
+    .filter(
+      ({ approval }) =>
+        approval.scope === scope &&
+        approval.subjectHash === subjectHash &&
+        approval.consumed === false &&
+        validateApproval(approval) === null &&
+        Date.parse(approval.expiresAt) > Date.parse(ctx.nowIso)
+    );
+  const alreadyBound = candidates.find(
+    ({ approval }) => approval.boundOperationId === operationId
+  );
+  if (alreadyBound !== undefined) {
+    return { ok: true, task, reason: '同一操作へ束縛済みのため再束縛しません（冪等）' };
+  }
+  const unbound = candidates.find(
+    ({ approval }) => approval.boundOperationId === undefined || approval.boundOperationId === null
+  );
+  if (unbound === undefined) {
+    const boundToOther = candidates.some(
+      ({ approval }) =>
+        approval.boundOperationId !== undefined && approval.boundOperationId !== null
+    );
+    return {
+      ok: false,
+      task,
+      reason: boundToOther
+        ? '承認は別の操作へ束縛済みのため二重開始できません（fail closed）'
+        : `承認範囲 ${scope} の有効な未束縛承認がありません（対象ハッシュ・期限・本人承認を確認）`
+    };
+  }
+  if (Date.parse(ctx.nowIso) < Date.parse(unbound.approval.grantedAt)) {
+    return { ok: false, task, reason: '束縛時刻が承認時刻より前です' };
+  }
+  const approvals = task.approvals.map((approval, index) =>
+    index === unbound.index
+      ? { ...approval, boundAt: ctx.nowIso, boundOperationId: operationId }
+      : approval
+  );
+  return {
+    ok: true,
+    task: { ...task, approvals, updatedAt: ctx.nowIso },
+    reason: `承認 ${scope} を操作 ${operationId} へ束縛しました`
+  };
+}
+
+/**
+ * 再開チェックポイントの更新（単調増加のみ）。
+ * 現在値未満への巻き戻しは拒否し、同値は冪等に成功する。
+ * 負数・小数は fail closed で拒否する。
+ */
+export function updateResumeCheckpoint(
+  task: OriginTask,
+  checkpoint: number,
+  ctx: ActorContext,
+  operationId?: string
+): TransitionResult {
+  const guard = writeGuard(ctx);
+  if (guard !== null) return { ok: false, task, reason: guard };
+  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  if (!Number.isInteger(checkpoint) || checkpoint < 0) {
+    return { ok: false, task, reason: '再開チェックポイントは0以上の整数のみです（fail closed）' };
+  }
+  const current = task.resumeCheckpoint ?? 0;
+  if (!Number.isInteger(current) || current < 0) {
+    return { ok: false, task, reason: '現在の再開チェックポイントが不正です（fail closed）' };
+  }
+  if (checkpoint < current) {
+    return {
+      ok: false,
+      task,
+      reason: `再開チェックポイントは巻き戻せません（現在 ${current}、指定 ${checkpoint}）`
+    };
+  }
+  if (checkpoint === current) {
+    return {
+      ok: true,
+      task: markApplied(task, operationId),
+      reason: '再開チェックポイントは現在値と同じです（冪等）'
+    };
+  }
+  return {
+    ok: true,
+    task: markApplied({ ...task, resumeCheckpoint: checkpoint, updatedAt: ctx.nowIso }, operationId),
+    reason: `再開チェックポイントを ${checkpoint} へ進めました`
+  };
+}
+
 // --- 費用メーターの決定的遮断（$0絶対条件） ---
 
 /**
@@ -686,15 +853,20 @@ export function evaluateCostGate(
   spentMicroUsd: number = 0,
   budgetMicroUsd: number = 0
 ): { ok: true; reason: string } | { ok: false; reason: string } {
+  // 費用は全てマイクロUSD最小単位の整数のみ。小数は fail closed で止める。
   if (
-    !Number.isFinite(spentMicroUsd) ||
-    !Number.isFinite(budgetMicroUsd) ||
+    !Number.isInteger(spentMicroUsd) ||
+    !Number.isInteger(budgetMicroUsd) ||
     spentMicroUsd < 0 ||
     budgetMicroUsd < 0
   ) {
-    return { ok: false, reason: '費用メーターの値が不正なため止めます（fail closed）' };
+    return { ok: false, reason: '費用メーターの値が不正なため止めます（マイクロUSD整数のみ、fail closed）' };
   }
-  if (estimatedCostMicroUsd === null || !Number.isFinite(estimatedCostMicroUsd)) {
+  if (
+    estimatedCostMicroUsd === null ||
+    !Number.isInteger(estimatedCostMicroUsd) ||
+    estimatedCostMicroUsd < 0
+  ) {
     return { ok: false, reason: '費用見込みが不明なため実行を開始しません（無料条件不明は fail closed）' };
   }
   if (spentMicroUsd + estimatedCostMicroUsd > budgetMicroUsd) {
@@ -1074,9 +1246,13 @@ function isValidTask(value: unknown): value is OriginTask {
     !ID_PATTERN.test(t.requestId) ||
     !Array.isArray(t.appliedOperationIds) ||
     !t.appliedOperationIds.every((id) => typeof id === 'string' && ID_PATTERN.test(id)) ||
+    !(t.resumeCheckpoint === undefined ||
+      (typeof t.resumeCheckpoint === 'number' &&
+        Number.isInteger(t.resumeCheckpoint) &&
+        t.resumeCheckpoint >= 0)) ||
     !(t.estimatedCostMicroUsd === null ||
       (typeof t.estimatedCostMicroUsd === 'number' &&
-        Number.isFinite(t.estimatedCostMicroUsd) &&
+        Number.isInteger(t.estimatedCostMicroUsd) &&
         t.estimatedCostMicroUsd >= 0)) ||
     !(t.lastHeartbeatAt === null ||
       (typeof t.lastHeartbeatAt === 'string' && isValidIso(t.lastHeartbeatAt))) ||
