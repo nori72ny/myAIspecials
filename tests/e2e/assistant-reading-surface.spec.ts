@@ -360,6 +360,11 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // てくる（消え去らないことの確認）。
     await scroller.evaluate((el) => { el.scrollTop = 120; });
     await expect(presence).toHaveAttribute('data-docked', 'true');
+    // ドック状態のレイアウトが落ち着くまで待ってから測る
+    // （最下部側と同じく絵の寸法と帯の高さ自体を poll する。
+    // 属性だけを見て即測ると、縮小前の108pxを掴む競合がある）。
+    await expect.poll(async () => catImage.evaluate((el) => getComputedStyle(el).width)).toBe('40px');
+    await expect.poll(async () => (await presence.boundingBox())?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(56);
     const presenceMidScroll = await presence.boundingBox();
     expect(presenceMidScroll).not.toBeNull();
     expect(Math.abs(presenceMidScroll!.y - (scrollerBox!.y + 8))).toBeLessThanOrEqual(2);
