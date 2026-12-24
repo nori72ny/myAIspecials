@@ -134,6 +134,63 @@ export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.en
   };
 }
 
+/**
+ * 配線第1スライス（セキュリティP0、2026-12-21）: CSRF/Origin検証を
+ * POST以外の変更系メソッド（PUT/PATCH/DELETE等）にも広げる単一
+ * チョークポイント。既定OFF（ORIGIN_CSRF_ALL_METHODS が 1/true/on の
+ * ときだけ有効）で、OFF時は即 next() し既存挙動と完全一致する。
+ * ON時もJSON必須は課さない（音声raw本文等を壊さないため）。
+ * Origin欠落は単独では通過（非ブラウザ・サーバー間連携を壊さない）が、
+ * Sec-Fetch-Site: cross-site を伴う欠落はブラウザ発の越境として塞ぐ。
+ * 判定はすべて完全一致（部分文字列照合なし）。
+ */
+export function requireSafeOriginCsrfAllMethods(env: NodeJS.ProcessEnv = process.env) {
+  const flag = (env.ORIGIN_CSRF_ALL_METHODS ?? "").trim().toLowerCase();
+  const enabled = flag === "1" || flag === "true" || flag === "on";
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!enabled) {
+      next();
+      return;
+    }
+    const method = req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      next();
+      return;
+    }
+    const rawOrigin = req.get("origin");
+    if (!rawOrigin) {
+      if ((req.get("sec-fetch-site") ?? "").trim().toLowerCase() === "cross-site") {
+        jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
+        return;
+      }
+      next();
+      return;
+    }
+    const requestOrigin = safeOrigin(rawOrigin);
+    if (!requestOrigin) {
+      jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
+      return;
+    }
+    const configuredOrigin = safeOrigin(env.APP_URL);
+    if (configuredOrigin && requestOrigin === configuredOrigin) {
+      next();
+      return;
+    }
+    const originUrl = new URL(requestOrigin);
+    const requestHost = req.get("host");
+    const isLocalhost = originUrl.hostname === "localhost"
+      || originUrl.hostname === "127.0.0.1"
+      || originUrl.hostname === "[::1]";
+    const schemeOk = originUrl.protocol === "https:"
+      || (originUrl.protocol === "http:" && isLocalhost);
+    if (requestHost && originUrl.host === requestHost && schemeOk) {
+      next();
+      return;
+    }
+    jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
+  };
+}
+
 export function createOriginChatRateLimiter(now: () => number = Date.now, methods: readonly string[] = ["POST"]) {
   const buckets = new Map<string, RateBucket>();
   return (req: Request, res: Response, next: NextFunction): void => {
