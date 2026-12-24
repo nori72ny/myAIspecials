@@ -44,6 +44,8 @@ export default function CoordinatorLedgerShadow() {
       <button
         type="button"
         aria-expanded={expanded}
+        aria-controls="coordinator-ledger-shadow-detail"
+        aria-label="統括台帳シャドウ表示（未接続）"
         onClick={() => setExpanded((value) => !value)}
         className="border border-slate-300 bg-white text-slate-700 shadow-lg"
         style={{
@@ -64,7 +66,9 @@ export default function CoordinatorLedgerShadow() {
       </button>
       {expanded ? (
         <div
-          role="status"
+          id="coordinator-ledger-shadow-detail"
+          role="region"
+          aria-label="統括台帳シャドウ詳細"
           className="rounded-2xl border border-slate-300 bg-white text-slate-700 shadow-lg"
           style={{
             width: 'fit-content',

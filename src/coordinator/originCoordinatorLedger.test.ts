@@ -710,3 +710,184 @@ test('敵対：シャドウは coordinatorLedger=shadow がちょうど1回の�
   assert.equal(isCoordinatorLedgerShadowEnabled('?coordinatorLedger=off'), false);
   assert.equal(isCoordinatorLedgerShadowEnabled(''), false);
 });
+
+// --- 外部再検査残課題（2026-12-24） ---
+
+test('再検査1：実行時actor検証（未知actor・SOLA名乗り・actor偽装を全て拒否）', () => {
+  const claim = originClaim();
+  const unknown = { actor: 'evil', claim, nowIso: NOW } as unknown as ActorContext;
+  assert.equal(createTask({ id: 'task-u', kind: 'agent-run', goal: '検証' }, unknown).ok, false);
+  const solaClaim: OwnershipClaim = { holder: 'sola', epoch: 1, claimedAt: NOW, expiresAt: LATER };
+  // SOLAを名乗る書込み（リースはORIGIN保持）
+  assert.equal(
+    createTask({ id: 'task-u', kind: 'agent-run', goal: '検証' }, { actor: 'sola', claim, nowIso: NOW }).ok,
+    false
+  );
+  // actor偽装（actor=originだがリース保持者はsola）
+  const forged = createTask(
+    { id: 'task-u', kind: 'agent-run', goal: '検証' },
+    { actor: 'origin', claim: solaClaim, nowIso: NOW }
+  );
+  assert.equal(forged.ok, false);
+  if (forged.ok === false) assert.match(forged.reason, /actor偽装/);
+  // 未知actorの所有権取得・移転先も拒否
+  assert.equal(claimOwnership(null, 'evil' as never, NOW, LATER).ok, false);
+  const approval = {
+    scope: 'permission' as const,
+    subjectHash: subjectHashOf('transfer:origin->sola:1'),
+    grantedBy: 'owner' as const,
+    grantedAt: NOW,
+    expiresAt: LATER,
+    consumed: false
+  };
+  assert.equal(transferOwnership(claim, 'evil' as never, approval, NOW, LATER).ok, false);
+  // epoch不正（0・小数）のリースは保持中とみなさない
+  assert.equal(canWriteLedger({ ...claim, epoch: 0 }, 'origin', NOW), false);
+  assert.equal(canWriteLedger({ ...claim, epoch: 1.5 }, 'origin', NOW), false);
+});
+
+test('再検査2：承認nonce一回性（不一致・未提示・再利用・期限切れを拒否）', () => {
+  const c = ctx();
+  let t = toVerifying(makeTask(), c);
+  t = recordEvidence(t, { stage: 'EXECUTED', summary: '実行済み', at: NOW }, c).task;
+  const hash = subjectHashOfCanonical('plan-v1');
+  const approval = {
+    scope: 'plan' as const,
+    subjectHash: hash,
+    grantedBy: 'owner' as const,
+    grantedAt: NOW,
+    expiresAt: LATER,
+    consumed: false,
+    nonce: 'nonce-0001'
+  };
+  t = recordApproval(t, approval, c).task;
+  // nonce再利用（別対象でも同じnonceは記録不可）
+  assert.equal(
+    recordApproval(t, { ...approval, subjectHash: subjectHashOfCanonical('other') }, c).ok,
+    false
+  );
+  // nonce不一致・未提示のbindは拒否、正しいnonceのみ束縛できる
+  assert.equal(bindApproval(t, 'plan', hash, 'op-1', c, 'nonce-9999').ok, false);
+  assert.equal(bindApproval(t, 'plan', hash, 'op-1', c).ok, false);
+  const bound = bindApproval(t, 'plan', hash, 'op-1', c, 'nonce-0001');
+  assert.equal(bound.ok, true);
+  t = bound.task;
+  // 完了もnonce提示必須
+  assert.equal(advance(t, 'done', c, { operationId: 'op-1', subjectHash: hash }).ok, false);
+  assert.equal(
+    advance(t, 'done', c, { operationId: 'op-1', subjectHash: hash, approvalNonce: 'nonce-9999' }).ok,
+    false
+  );
+  const done = advance(t, 'done', c, {
+    operationId: 'op-1',
+    subjectHash: hash,
+    approvalNonce: 'nonce-0001'
+  });
+  assert.equal(done.ok, true);
+  assert.equal(done.task.approvals[0].consumed, true);
+  // 期限切れ承認はbindも完了も不可
+  let t2 = toVerifying(makeTask({ id: 'task-2' }), c);
+  t2 = recordEvidence(t2, { stage: 'EXECUTED', summary: '実行済み', at: NOW }, c).task;
+  t2 = recordApproval(
+    t2,
+    { ...approval, grantedAt: EXPIRED, expiresAt: NOW, nonce: 'nonce-0002' },
+    c
+  ).task;
+  assert.equal(bindApproval(t2, 'plan', hash, 'op-2', c, 'nonce-0002').ok, false);
+  assert.equal(
+    advance(t2, 'done', c, { operationId: 'op-2', subjectHash: hash, approvalNonce: 'nonce-0002' }).ok,
+    false
+  );
+});
+
+test('再検査3：fencingは全書込み経路で照合される（旧epochは全経路拒否）', () => {
+  const c = ctx();
+  const stale: ActorContext = {
+    actor: 'origin',
+    claim: originClaim(),
+    currentClaim: { holder: 'origin', epoch: 2, claimedAt: NOW, expiresAt: LATER },
+    nowIso: NOW
+  };
+  const t = toVerifying(makeTask(), c);
+  const hash = subjectHashOfCanonical('plan-v1');
+  const results: Array<[string, boolean]> = [
+    ['createTask', createTask({ id: 'task-s', kind: 'agent-run', goal: '検証' }, stale).ok],
+    ['intakeTask', intakeTask([], { id: 'task-s', kind: 'agent-run', goal: '検証' }, stale).ok],
+    ['planLanes', planLanes(t, [lane('lane-b', ['src/b.ts'])], stale).ok],
+    ['advance', advance(t, 'blocked', stale).ok],
+    ['recordEvidence', recordEvidence(t, { stage: 'EXECUTED', summary: 'x', at: NOW }, stale).ok],
+    [
+      'recordApproval',
+      recordApproval(
+        t,
+        { scope: 'plan', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+        stale
+      ).ok
+    ],
+    ['recordRound', recordRound(t, 'test-fix', stale).ok],
+    ['bindApproval', bindApproval(t, 'plan', hash, 'op-s', stale).ok],
+    ['updateResumeCheckpoint', updateResumeCheckpoint(t, 1, stale).ok],
+    ['recordHeartbeat', recordHeartbeat(t, stale).ok],
+    ['sweepStalls', sweepStalls([t], stale).ok],
+    ['resumeTask', resumeTask({ ...t, status: 'blocked' }, stale).ok]
+  ];
+  for (const [name, ok] of results) assert.equal(ok, false, `${name} が旧epochで通った`);
+});
+
+test('再検査4：bindApproval競合は先勝ちで線形化される（後続の別操作bind拒否）', () => {
+  const c = ctx();
+  let t = toVerifying(makeTask(), c);
+  const hash = subjectHashOfCanonical('plan-v1');
+  t = recordApproval(
+    t,
+    { scope: 'plan', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    c
+  ).task;
+  const first = bindApproval(t, 'plan', hash, 'op-a', c);
+  assert.equal(first.ok, true);
+  // 最新状態への競合bind（別操作）は拒否、同一操作は冪等
+  assert.equal(bindApproval(first.task, 'plan', hash, 'op-b', c).ok, false);
+  assert.equal(bindApproval(first.task, 'plan', hash, 'op-a', c).ok, true);
+});
+
+test('再検査5：ハッシュUnicode正規化・キー順序不変・費用境界値', () => {
+  // NFD（分解形）とNFC（合成形）は同じ正規形・同じハッシュ
+  assert.equal(canonicalSubjectText('か\u3099'), canonicalSubjectText('が'));
+  assert.equal(subjectHashOfCanonical('e\u0301'), subjectHashOfCanonical('\u00e9'));
+  assert.equal(
+    canonicalApprovalSubject({ b: '2', a: '1' }),
+    canonicalApprovalSubject({ a: '1', b: '2' })
+  );
+  assert.equal(
+    canonicalApprovalSubject({ 'e\u0301': 'x' }),
+    canonicalApprovalSubject({ '\u00e9': 'x' })
+  );
+  assert.notEqual(subjectHashOfCanonical('が'), subjectHashOfCanonical('か'));
+  // 費用境界：0は通過、1マイクロUSDは予算0で遮断、予算ちょうどは通過、+1は遮断
+  assert.equal(evaluateCostGate(0, 0, 0).ok, true);
+  assert.equal(evaluateCostGate(1, 0, 0).ok, false);
+  assert.equal(evaluateCostGate(100, 900, 1000).ok, true);
+  assert.equal(evaluateCostGate(101, 900, 1000).ok, false);
+  assert.equal(evaluateCostGate(Number.MAX_SAFE_INTEGER + 1, 0, 0).ok, false);
+});
+
+test('再検査6：遷移表は全状態×全イベント（9×9）で網羅判定される', () => {
+  const statuses = Object.keys(TRANSITION_TABLE) as Array<keyof typeof TRANSITION_TABLE>;
+  assert.equal(statuses.length, 9);
+  let allowed = 0;
+  for (const from of statuses) {
+    for (const to of statuses) {
+      const expected = TRANSITION_TABLE[from].includes(to);
+      assert.equal(canTransition(from, to), expected, `${from}->${to}`);
+      if (expected) allowed += 1;
+      // advanceでも禁止遷移は理由付きで拒否される（許可遷移は別ゲートで落ちてもよい）
+      const t = { ...makeTask(), status: from };
+      const r = advance(t, to, ctx());
+      if (!expected) {
+        assert.equal(r.ok, false, `${from}->${to} が通った`);
+        assert.match(r.reason, /許可されていません/);
+      }
+    }
+  }
+  assert.equal(allowed, 25);
+});

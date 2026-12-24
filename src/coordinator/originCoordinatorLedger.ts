@@ -48,6 +48,7 @@ import {
   canonicalSubjectText,
   hasExecutedOrAbove,
   hasStage,
+  isKnownActor,
   isValidIso,
   laneFileConflicts,
   roundLimitReached,
@@ -148,6 +149,9 @@ export type ClaimResult =
 
 function claimIsLive(claim: OwnershipClaim, nowIso: string): boolean {
   return (
+    isKnownActor(claim.holder) &&
+    Number.isSafeInteger(claim.epoch) &&
+    claim.epoch >= 1 &&
     isValidIso(claim.claimedAt) &&
     isValidIso(claim.expiresAt) &&
     isValidIso(nowIso) &&
@@ -167,6 +171,9 @@ export function claimOwnership(
   nowIso: string,
   expiresAt: string
 ): ClaimResult {
+  if (!isKnownActor(claimant)) {
+    return { ok: false, claim: current, reason: '未知actorのため所有権を取得できません（実行時actor検証、fail closed）' };
+  }
   if (!isValidIso(nowIso) || !isValidIso(expiresAt) || Date.parse(expiresAt) <= Date.parse(nowIso)) {
     return { ok: false, claim: current, reason: '所有権リースの期限が不正です' };
   }
@@ -249,8 +256,12 @@ export function transferOwnership(
   to: LedgerHolder,
   approval: ApprovalRecord,
   nowIso: string,
-  expiresAt: string
+  expiresAt: string,
+  nonce?: string
 ): ClaimResult {
+  if (!isKnownActor(to)) {
+    return { ok: false, claim: current, reason: '未知actorへは所有権を移転できません（実行時actor検証、fail closed）' };
+  }
   if (to === current.holder) {
     return { ok: false, claim: current, reason: '移転先が現在の保持者と同じです' };
   }
@@ -276,7 +287,7 @@ export function transferOwnership(
     createdAt: nowIso,
     updatedAt: nowIso
   };
-  if (approval.scope !== 'permission' || !approvalSatisfied(probe, 'permission', expectedHash, nowIso)) {
+  if (approval.scope !== 'permission' || !approvalSatisfied(probe, 'permission', expectedHash, nowIso, undefined, nonce)) {
     return {
       ok: false,
       claim: current,
@@ -319,6 +330,12 @@ export function fencingTokenOf(claim: OwnershipClaim): string {
 }
 
 function writeGuard(ctx: ActorContext): string | null {
+  if (!isKnownActor(ctx.actor)) {
+    return '未知actorのため書けません（実行時actor検証、fail closed）';
+  }
+  if (ctx.claim !== null && ctx.claim.holder !== ctx.actor) {
+    return `actor偽装のため書けません（actor=${ctx.actor}、リース保持者=${ctx.claim.holder}、fail closed）`;
+  }
   if (ctx.currentClaim !== undefined) {
     const current = ctx.currentClaim;
     if (
@@ -538,6 +555,8 @@ export interface AdvanceOptions {
   subjectHash?: string;
   /** 並行タスク（タスク跨ぎファイル重複ゲート用） */
   otherTasks?: OriginTask[];
+  /** nonce付き承認の提示nonce（不一致・未提示では完了できない） */
+  approvalNonce?: string;
 }
 
 /**
@@ -604,7 +623,7 @@ export function advance(
     const hash = opts.subjectHash ?? '';
     for (const scope of task.requiredScopes) {
       // 束縛済み承認は束縛先の操作（operationId）でしか満たせない。
-      if (!approvalSatisfied(task, scope, hash, ctx.nowIso, opts.operationId)) {
+      if (!approvalSatisfied(task, scope, hash, ctx.nowIso, opts.operationId, opts.approvalNonce)) {
         return {
           ok: false,
           task: { ...task, status: 'awaiting_approval', updatedAt: ctx.nowIso },
@@ -624,7 +643,8 @@ export function advance(
           a.consumed === false &&
           (a.boundOperationId === undefined ||
             a.boundOperationId === null ||
-            a.boundOperationId === opts.operationId)
+            a.boundOperationId === opts.operationId) &&
+          (!a.nonce || a.nonce === opts.approvalNonce)
       );
       if (index >= 0) consumedIndexes.add(index);
     }
@@ -692,9 +712,13 @@ export function recordApproval(
       a.scope === approval.scope &&
       a.subjectHash === approval.subjectHash &&
       a.grantedAt === approval.grantedAt &&
+      (a.nonce ?? null) === (approval.nonce ?? null) &&
       a.consumed === false
   );
   if (duplicate) return { ok: true, task, reason: '同一承認の二重記録を防止しました（冪等）' };
+  if (approval.nonce && task.approvals.some((a) => a.nonce === approval.nonce)) {
+    return { ok: false, task, reason: '承認nonceの再利用は拒否します（一回性、fail closed）' };
+  }
   const invalid = validateApproval(approval);
   if (invalid !== null) return { ok: false, task, reason: invalid };
   return {
@@ -740,7 +764,8 @@ export function bindApproval(
   scope: ApprovalScope,
   subjectHash: string,
   operationId: string,
-  ctx: ActorContext
+  ctx: ActorContext,
+  nonce?: string
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
@@ -759,6 +784,7 @@ export function bindApproval(
         approval.scope === scope &&
         approval.subjectHash === subjectHash &&
         approval.consumed === false &&
+        (!approval.nonce || approval.nonce === nonce) &&
         validateApproval(approval) === null &&
         Date.parse(approval.expiresAt) > Date.parse(ctx.nowIso)
     );
@@ -855,8 +881,8 @@ export function evaluateCostGate(
 ): { ok: true; reason: string } | { ok: false; reason: string } {
   // 費用は全てマイクロUSD最小単位の整数のみ。小数は fail closed で止める。
   if (
-    !Number.isInteger(spentMicroUsd) ||
-    !Number.isInteger(budgetMicroUsd) ||
+    !Number.isSafeInteger(spentMicroUsd) ||
+    !Number.isSafeInteger(budgetMicroUsd) ||
     spentMicroUsd < 0 ||
     budgetMicroUsd < 0
   ) {
@@ -864,7 +890,7 @@ export function evaluateCostGate(
   }
   if (
     estimatedCostMicroUsd === null ||
-    !Number.isInteger(estimatedCostMicroUsd) ||
+    !Number.isSafeInteger(estimatedCostMicroUsd) ||
     estimatedCostMicroUsd < 0
   ) {
     return { ok: false, reason: '費用見込みが不明なため実行を開始しません（無料条件不明は fail closed）' };

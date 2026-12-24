@@ -121,6 +121,8 @@ export interface ApprovalRecord {
   grantedAt: string; // ISO
   expiresAt: string; // ISO
   consumed: boolean;
+  /** 一回性nonce。記録された承認は同じnonce提示でのみ使え、再利用は拒否する */
+  nonce?: string | null;
   /** 承認を特定の操作開始へ束縛した時刻（未束縛は null／省略） */
   boundAt?: string | null;
   /** 束縛先の操作ID。束縛済み承認は別操作では使えない（二重開始防止） */
@@ -164,6 +166,11 @@ export function textIsClean(text: string): boolean {
   return !PERSONAL_PATTERN.test(text);
 }
 
+/** 実行時actor検証：型を迂回した未知actor・偽装文字列を拒否する。 */
+export function isKnownActor(value: unknown): value is 'origin' | 'sola' {
+  return value === 'origin' || value === 'sola';
+}
+
 export function isValidIso(text: string): boolean {
   return typeof text === 'string' && text.length >= 10 && !Number.isNaN(Date.parse(text));
 }
@@ -186,7 +193,7 @@ export function subjectHashOf(text: string): string {
  * 改行コードや行末空白だけの差で承認ハッシュが変わらないようにする。
  */
 export function canonicalSubjectText(text: string): string {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/[ \t\f\v]+$/, ''));
+  const lines = text.normalize('NFC').replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/[ \t\f\v]+$/, ''));
   const body = lines.join('\n').replace(/\n+$/, '');
   return body === '' ? '' : `${body}\n`;
 }
@@ -203,7 +210,7 @@ export function subjectHashOfCanonical(text: string): string {
 export function canonicalApprovalSubject(record: Record<string, string>): string {
   const sorted: Record<string, string> = {};
   for (const key of Object.keys(record).sort()) {
-    sorted[key] = canonicalSubjectText(record[key]);
+    sorted[key.normalize('NFC')] = canonicalSubjectText(record[key]);
   }
   return JSON.stringify(sorted);
 }
@@ -267,7 +274,8 @@ export function approvalSatisfied(
   scope: ApprovalScope,
   subjectHash: string,
   nowIso: string,
-  operationId?: string
+  operationId?: string,
+  nonce?: string
 ): boolean {
   if (!isValidIso(nowIso)) return false;
   const now = Date.parse(nowIso);
@@ -279,7 +287,9 @@ export function approvalSatisfied(
       isValidIso(a.expiresAt) &&
       Date.parse(a.expiresAt) > now &&
       (OWNER_ONLY_SCOPES.includes(scope) ? a.grantedBy === 'owner' : true) &&
-      (!a.boundOperationId || a.boundOperationId === operationId)
+      (!a.boundOperationId || a.boundOperationId === operationId) &&
+      // nonce付き承認は同じnonce提示でのみ有効（未提示・不一致は無効）
+      (!a.nonce || a.nonce === nonce)
   );
 }
 
@@ -327,6 +337,15 @@ export function validateApproval(approval: ApprovalRecord): string | null {
   }
   if (OWNER_ONLY_SCOPES.includes(approval.scope) && approval.grantedBy !== 'owner') {
     return `承認範囲 ${approval.scope} は本人承認必須で、統括の承認では代替できません`;
+  }
+  if (
+    approval.nonce !== undefined &&
+    approval.nonce !== null &&
+    (typeof approval.nonce !== 'string' ||
+      !ID_PATTERN.test(approval.nonce) ||
+      !textIsClean(approval.nonce))
+  ) {
+    return '承認nonceの形式が不正です';
   }
   if (!isValidIso(approval.grantedAt) || !isValidIso(approval.expiresAt)) {
     return '承認の時刻が不正です';
