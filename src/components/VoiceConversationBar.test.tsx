@@ -125,6 +125,14 @@ describe('VoiceConversationBar', () => {
     controller.stopConversation();
   });
 
+  it('shows the wake/end phrases as the main display while idle (2026-12-24 display fix)', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const { controller } = makeController();
+    render(<VoiceConversationBar language="ja" controller={controller} />);
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toBe('呼びかけ待受ONで「ハイ、まろすけ」と言うと開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）');
+  });
+
   it('tells the owner while listening that 「バイバイ、まろすけ」 ends the conversation', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();

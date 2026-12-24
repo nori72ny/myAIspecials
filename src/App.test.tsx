@@ -3634,7 +3634,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     // 1行出す（パネル設計 §4.5、2026-11-24。旧カードの空状態廃止
     // とは別判断）。名前表記は「Orin」に統一（同日の統括裁定）。
     expect(within(sheet).getByTestId('origin-orin-panel-empty').textContent).toBe('いまは作業していません');
-    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('まろすけ');
+    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('まろすけ / Marosuke');
   });
 
   it('shows the agent plan steps (not just the current step) in the work sheet', () => {
@@ -3761,7 +3761,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // タップの「喜ぶ」動きを見せる。
     fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
     const card = screen.getByTestId('origin-orin-panel');
-    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('まろすけ');
+    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('まろすけ / Marosuke');
     const presence = screen.getByTestId('origin-orin-presence');
     expect(presence.querySelector('.origin-cat-joy')).not.toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: '閉じる' }));

@@ -615,11 +615,16 @@ export default function OrinPanel({
           <span data-testid="origin-orin-profile-art" className="inline-flex">
             <MarosukePresence state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
           </span>
-          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">{ja ? 'まろすけ' : 'Marosuke'}</h2>
+          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">{ja ? 'まろすけ / Marosuke' : 'Marosuke'}</h2>
           <p data-testid="origin-orin-profile-intro" className="m-0 mt-2 max-w-xs text-sm leading-[1.6]">
             {ja
               ? 'こんにちは、まろすけです。調べものや資料づくりなど、やりたいことを伝えてください。'
               : "Hi, I'm Marosuke. Tell me what you'd like to do — looking things up, making documents, and more."}
+          </p>
+          <p data-testid="origin-orin-voice-guide" className="origin-muted m-0 mt-2 max-w-xs text-sm leading-[1.6]">
+            {ja
+              ? '声では、呼びかけ待受ONで「ハイ、まろすけ」と言うと開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）。'
+              : 'By voice: with wake waiting on, say "Hi, Marosuke" to start; during the conversation, say "Bye-bye, Marosuke" to end ("Hi, Orin" also works).'}
           </p>
         </div>
         <div className="origin-orin-panel__tabs">

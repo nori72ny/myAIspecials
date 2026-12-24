@@ -101,11 +101,21 @@ export default function VoiceConversationBar({ language, controller = voiceConve
 
   if (mode === 'off') {
     // The idle entry moved into the composer's action row
-    // (VoiceConversationEntry); above the composer only a pending
-    // notice (daily limit, permission, failure) still surfaces.
-    if (!noticeText) return null;
+    // (VoiceConversationEntry). Above the composer, one muted line
+    // keeps the wake/end phrases visible as the main display
+    // (owner rename 2026-12-23: 「ハイ、まろすけ」 starts when wake
+    // waiting is armed, 「バイバイ、まろすけ」 ends the conversation;
+    // the former 「ハイ、オリン」 stays accepted as a secondary
+    // note), plus any pending notice (daily limit, permission,
+    // failure). Recognition accepts both phrase pairs
+    // (voiceSpeechRecognition WAKE_PHRASES / END_PHRASES).
     return (
       <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
+        <p data-testid="voice-conversation-guide" className="origin-muted m-0">
+          {ja
+            ? '呼びかけ待受ONで「ハイ、まろすけ」と言うと開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）'
+            : 'With wake waiting on, say "Hi, Marosuke" to start; during the conversation, say "Bye-bye, Marosuke" to end ("Hi, Orin" also works)'}
+        </p>
         {noticeRow}
       </div>
     );

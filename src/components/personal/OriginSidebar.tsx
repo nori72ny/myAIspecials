@@ -163,7 +163,10 @@ export default function OriginSidebar({
           </button>
         </div>
 
-        <nav aria-label={isEn ? 'Switch screen' : '画面切り替え'} className="mt-4 flex flex-col gap-1 px-3">
+        <nav aria-label={isEn ? 'Switch screen' : '画面切り替え'} className="mt-2 flex flex-col gap-1 px-3">
+          {/* UI/UX P1：11項目を「作業」5件と「見る・探す」4件に
+              グループ化し、項目を隠さずに探しやすくする。 */}
+          <div aria-hidden="true" className="origin-sidebar-group-label">{isEn ? 'Work' : '作業'}</div>
           {NAV_ITEMS.slice(0, 3).map(renderNavItem)}
           {/* 画像（仕様B）：作業の入口としてコードの次に置く操作行。
               画面ではないため選択状態（aria-current／origin-nav-active）
@@ -194,6 +197,7 @@ export default function OriginSidebar({
             <FileText aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Make documents' : '資料を作る'}
           </button>
+          <div aria-hidden="true" className="origin-sidebar-group-label">{isEn ? 'Look up' : '見る・探す'}</div>
           {/* 成果物（外部検査P0、2026-12-16）：資料を作るの直後に
               置く操作行。押すと成果物の一覧を開き、選んだ成果物を
               ワークスペースで開ける。 */}
