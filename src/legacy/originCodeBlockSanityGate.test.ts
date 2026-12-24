@@ -93,3 +93,144 @@ describe("code gate shadow wiring", () => {
     for (const a of clean) expect(inspectOriginCodeBlockSanity(a).findings).toEqual([]);
   });
 });
+
+describe("code gate third unseen set (2026-12-23 night)", () => {
+  // Measured before the fix: 8/15 clean answers false-flagged and
+  // an unclosed block comment missed. None copied from prior sets.
+  const clean = [
+    "```ts\n/* (未閉鎖の説明 */\nconst a = 1;\n```",
+    "```ts\nconst re = /\\(/;\n```",
+    "```ts\nconst re = /}/;\n```",
+    "```bash\ncase \"$x\" in\n  a) echo A ;;\n  *) echo other ;;\nesac\n```",
+    "```bash\ncase \"$x\" in\n  (a|b) echo AB ;;\nesac\n```",
+    "```python\ns = '''(未閉鎖'''\nprint(s)\n```",
+    "```ts\nconst label = \"TODOリスト\";\n```",
+    "````md\n```ts\nconst a = 1;\n```\n````",
+    "~~~ts\nconst a = 1;\n~~~",
+    "```html\n<!-- ( -->\n<p>hi</p>\n```",
+    "```css\n#main { color: red; }\n```",
+    "```python\nx = 10 // 3\nprint(x)\n```",
+    "```ts\nconst a = x / 2; const b = (a + 1);\n```",
+    "```tsx\nexport const A = () => (\n  <div>{1 + 2}</div>\n);\n```",
+  ];
+  const defective: { answer: string; kind: string }[] = [
+    { answer: "```ts\n/* 説明\nconst a = 1;\n```", kind: "bracket-imbalance" },
+    { answer: "```ts\nfunction f() { doThing(...); }\n```", kind: "placeholder-left" },
+    { answer: "~~~ts\nconst a = {\n~~~", kind: "bracket-imbalance" },
+    { answer: "```ts\nconst a = 1;", kind: "unclosed-fence" },
+    { answer: "```html\n<!-- 説明\n<p>hi</p>\n```", kind: "bracket-imbalance" },
+  ];
+  it("does not flag clean tricky answers", () => {
+    for (const answer of clean) {
+      expect(inspectOriginCodeBlockSanity(answer).findings, answer).toEqual([]);
+    }
+  });
+  it("still detects defective answers with the expected kind", () => {
+    for (const { answer, kind } of defective) {
+      expect(
+        inspectOriginCodeBlockSanity(answer).findings.some((f) => f.kind === kind),
+        answer,
+      ).toBe(true);
+    }
+  });
+  it("counts a nested four-backtick block as one block", () => {
+    expect(inspectOriginCodeBlockSanity("````md\n```ts\nconst a = 1;\n```\n````").blockCount).toBe(1);
+  });
+});
+
+describe("code gate external-review boundary set (2026-12-24)", () => {
+  // External review measured 39/47 everyday clean answers flagged
+  // and commented-out omissions missed. Reproduced before the fix:
+  // 32/39 clean flagged, 7/7 defects missed, shadow JSON corrupted.
+  const clean = [
+    // Language aliases must normalise to their comment/regex rules.
+    "```typescript\n// (説明\nconst a = 1;\n```",
+    "```typescript\n/* (説明 */\nconst a = 1;\n```",
+    "```javascript\nconst re = /\\(/;\n```",
+    "```golang\ns := `C:\\`\nfmt.Println(s)\n```",
+    "```csharp\nvar s = @\"C:\\\";\n```",
+    "```c++\n// (x\nint a = 1;\n```",
+    "```c#\n// (x\nint a = 1;\n```",
+    "```mts\nconst re = /}/;\n```",
+    "```cts\nconst re = /}/;\n```",
+    // TODO/FIXME are case-sensitive: identifiers are not leftovers.
+    "```ts\ninterface Todo { id: number }\n```",
+    "```css\n.todo-list { color: red; }\n```",
+    "```ts\nconst t = Todo();\n```",
+    // JSX text, fragments, self-closing and consecutive closers.
+    "```tsx\nexport const A = () => <p>Don't worry</p>;\n```",
+    "```tsx\nexport const A = () => <>\n  <p>hi</p>\n</>\n```",
+    "```tsx\nexport const A = () => <img\n  src=\"x.png\"\n/>\n```",
+    "```tsx\nexport function A() {\n  return <div><span>hi</span></div>\n}\n```",
+    // Template interpolation stays code, literal text is masked.
+    "```ts\nconst s = `合計 ${ { a: 1 }.a } 円`;\n```",
+    "```ts\nconst s = `${'}'} ${`内側 ${1}`}`;\n```",
+    // Shell expansions, paths, same-line case, quoted backslash.
+    "```bash\necho ${#arr[@]}\n```",
+    "```bash\necho $#\n```",
+    "```bash\ncp a .\n```",
+    "```bash\nmkdir -p dist/\n```",
+    "```bash\ncase \"$x\" in a) echo A;; b) echo B;; esac\n```",
+    "```bash\ncase \"$x\" in\n  a) echo A ;;\n  b|c) echo BC ;;\nesac\n```",
+    "```bash\necho 'C:\\'\n```",
+    // SQL comments and non-backslash strings.
+    "```sql\n-- (説明\nSELECT 1;\n```",
+    "```sql\n/* (説明 */\nSELECT 'C:\\';\n```",
+    // Rust lifetimes and raw strings.
+    "```rust\nfn f<'a>(x: &'a str) -> &'a str { x }\n```",
+    "```rust\nlet s = r#\"}\"#;\n```",
+    // Go/PowerShell/C# trailing-backslash strings.
+    "```go\ns := `C:\\`\n```",
+    "```powershell\n$s = \"C:\\\"\n```",
+    "```cs\nvar s = @\"C:\\\";\n```",
+    // Python stub idioms and bare return.
+    "```python\nfrom typing import Protocol\nclass P(Protocol):\n    def f(self) -> int: ...\n```",
+    "```python\ndef f():\n    return\n```",
+    "```ts\nlet i = 0;\ni++\n```",
+    // Non-code blocks: content brackets/TODO are not defects.
+    "```diff\n- const a = {\n+ const a = 1;\n```",
+    "```text\nTODO: (未閉鎖の説明\n```",
+    "```md\n# TODO リスト (説明\n```",
+    "```log\nERROR (timeout TODO\n```",
+    "```mermaid\ngraph TD\n  A[TODO (x] --> B\n```",
+  ];
+  const defective: { answer: string; kind: string }[] = [
+    { answer: "```typescript\n/* 説明\nconst a = 1;\n```", kind: "bracket-imbalance" },
+    { answer: "```javascript\n/* 説明\nconst a = 1;\n```", kind: "bracket-imbalance" },
+    { answer: "```sql\n/* 説明\nSELECT 1;\n```", kind: "bracket-imbalance" },
+    { answer: "```ts\nfunction f() {\n  // ...\n}\n```", kind: "placeholder-left" },
+    { answer: "```python\ndef f():\n    # ...\n    pass\n```", kind: "placeholder-left" },
+    { answer: "```ts\n// ... existing code ...\nconst a = 1;\n```", kind: "placeholder-left" },
+    { answer: "```ts\n// 省略\nconst a = 1;\n```", kind: "placeholder-left" },
+  ];
+  it("does not flag everyday clean answers", () => {
+    for (const answer of clean) {
+      expect(inspectOriginCodeBlockSanity(answer).findings, answer).toEqual([]);
+    }
+  });
+  it("detects unclosed comments and commented-out omissions", () => {
+    for (const { answer, kind } of defective) {
+      expect(
+        inspectOriginCodeBlockSanity(answer).findings.some((f) => f.kind === kind),
+        answer,
+      ).toBe(true);
+    }
+  });
+  it("recovers from corrupted shadow JSON instead of concatenating", () => {
+    for (const raw of ["null", "[]", '"hi"', '{"answers":"1"}', '{"answers":1e999}']) {
+      const store = new Map<string, string>([["origin-code-gate-shadow-v1", raw]]);
+      const storage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+      };
+      const result = recordCodeGateShadow(
+        "```ts\nconst a = 1;\n```",
+        "?codeGate=preview",
+        storage,
+      );
+      expect(result.recorded, raw).toBe(true);
+      expect(JSON.parse(store.get("origin-code-gate-shadow-v1") as string), raw)
+        .toEqual({ answers: 1, blocks: 1 });
+    }
+  });
+});
