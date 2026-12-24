@@ -61,6 +61,29 @@ export function isUncertifiedDispatchArtifact(artifact: string): boolean {
     && envelope.completionCertified === false;
 }
 
+/**
+ * The job id named by an uncertified dispatch receipt, or null when
+ * the artifact is not such a receipt or names no usable job. The
+ * advancer parks the run as held on this dependency (stage 1,
+ * 2026-12-24) instead of failing it: dispatch succeeded and the job
+ * is running elsewhere, so the honest state is "not finished yet",
+ * never 完了 and never 失敗. A receipt without a job id cannot be
+ * tracked, so it stays on the fail-closed path.
+ */
+export function uncertifiedDispatchJobId(artifact: string): string | null {
+  if (!isUncertifiedDispatchArtifact(artifact)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(artifact);
+  } catch {
+    return null;
+  }
+  const envelope = parsed as Record<string, unknown>;
+  const jobId = envelope.jobId;
+  if (typeof jobId !== 'string' || jobId.length === 0 || jobId.length > 128) return null;
+  return jobId;
+}
+
 function detectIssues(artifact: string, toolName: ToolName): VerificationIssue[] {
   if (isUncertifiedDispatchArtifact(artifact)) return ['uncertified'];
   const issues: VerificationIssue[] = [];
