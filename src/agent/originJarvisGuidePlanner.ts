@@ -17,6 +17,10 @@ import {
   buildOriginDeterministicCalculationAnswer,
   parseOriginDeterministicCalculationQuestion,
 } from '../search/originDeterministicCalculationAnswer.js';
+import {
+  JARVIS_GUIDE_EMPTY_MESSAGE, JARVIS_GUIDE_EXAMPLES,
+  jarvisGuideTooLongMessage, jarvisRefusalMessage,
+} from './originJarvisMessages';
 
 export type JarvisGuideDevice = 'pc' | 'android' | 'ipad';
 
@@ -70,7 +74,7 @@ const TARGETS: GuideTarget[] = [
 const IRREVERSIBLE = ['送信して', '送って', '削除', '消して', '購入', '買って', '注文', '実行して', '押して'];
 // 「開いて」等の操作代行も拒否する（場所案内へ落とさない）。
 const OPERATION_DELEGATION = ['開いて', '開け', '起動して', '立ち上げて', 'タップして', 'クリックして'];
-const EXAMPLES = '例：「履歴はどこ？」「設定はどこ？」「下にスクロールして」';
+const EXAMPLES = JARVIS_GUIDE_EXAMPLES;
 export const JARVIS_GUIDE_MAX_LENGTH = 200;
 // 複合語は対象キーワードの一部として拾わない（一般質問として扱う）。
 const COMPOUND_WORDS = ['設定ファイル', '履歴書'];
@@ -84,11 +88,7 @@ function matchedTargets(request: string): GuideTarget[] {
 }
 
 // 拒否は「結論→理由→次の手」の形に固定する（Antigravity検査 2026-12-24）。
-function refusalMessage(conclusion: string, nextStep: string): string {
-  return `${conclusion}JARVISは読み取り専用のガイドのみで、`
-    + 'ボタンの自動操作や外部アプリ・端末全体の操作、送信・削除・購入は実行しません。'
-    + `次の手：${nextStep}`;
-}
+const refusalMessage = jarvisRefusalMessage;
 
 function annotateStep(target: GuideTarget): JarvisGuideStep {
   const label = `${target.name}の場所を示す（押しません）`;
@@ -258,15 +258,13 @@ export function planJarvisGuide(
 ): JarvisGuidePlan {
   const request = String(rawRequest ?? '').trim();
   if (!request) {
-    return { ok: false, kind: 'empty', message: `依頼が空です。${EXAMPLES}` };
+    return { ok: false, kind: 'empty', message: JARVIS_GUIDE_EMPTY_MESSAGE };
   }
   // 長文ガード: 無言にせず、短く言い換えるよう次の手を添えて返す。
   if (request.length > JARVIS_GUIDE_MAX_LENGTH) {
     return {
       ok: false, kind: 'too_long',
-      message: `依頼が長すぎます（${request.length}文字）。この欄では${JARVIS_GUIDE_MAX_LENGTH}文字以内で受け付けます。`
-        + '次の手：1つの依頼に絞って短く言い換えてください。' + EXAMPLES
-        + '長い質問は画面下のメイン入力欄から送ってください。',
+      message: jarvisGuideTooLongMessage(request.length, JARVIS_GUIDE_MAX_LENGTH),
     };
   }
   // 曖昧依頼は意図不明として推測実行せず、2択の例で次の手を示す。
@@ -356,4 +354,3 @@ export function planJarvisGuide(
   };
 }
 
-export const JARVIS_GUIDE_EXAMPLES = EXAMPLES;

@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
+import { OriginJarvisUnifiedPanel } from './OriginJarvisUnifiedPanel';
+import { BrainClient, UnifiedJarvisEndpoint } from '../../agent/originJarvisUnifiedCore';
+import { createJarvisProcessingGuard } from '../../agent/originJarvisProcessingGuard';
+import { JARVIS_GUIDE_TIMEOUT_MESSAGE } from '../../agent/originJarvisMessages';
 import { dispatchJarvisGuideRequest, dispatchJarvisMinimize, JARVIS_CLOSE_SIDEBAR_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -36,7 +40,7 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('移動のみの計画');
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('dry-runとして記録');
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('実行を記録しました');
   });
 
   it('判定できない端末では統一コアを開始せず理由を表示する', () => {
@@ -90,13 +94,12 @@ describe('JARVIS統一コア限定接続', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
     expect(screen.getByTestId('origin-jarvis-unified-card').textContent).toContain('承認カード');
 
-    // 承認前の実行は拒否される
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('実行しませんでした');
+    // 承認前は実行ボタン自体が無効（外部指摘）。コア側拒否は単体テストで固定。
+    expect((screen.getByTestId('origin-jarvis-unified-execute') as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-approve'));
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('dry-runとして記録');
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent).toContain('実行を記録しました');
     expect(screen.getByTestId('origin-jarvis-unified').textContent).toContain('つながり確認 正常');
   });
 
@@ -696,7 +699,7 @@ describe('JARVIS統一コア限定接続', () => {
       fireEvent.click(screen.getByTestId('origin-jarvis-guide-processing-stop'));
       expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
       expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent)
-        .toContain('確認を中止しました。操作は実行されていません');
+        .toContain('以降の表示を止めました');
     } finally {
       vi.useRealTimers();
     }
@@ -720,10 +723,47 @@ describe('JARVIS統一コア限定接続', () => {
       .toBe('中止しました。操作は実行されていません。');
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
       .toContain('中止しました（実行していません）');
+    // 中止後は実行ボタンが無効で、押しても実行されない（外部指摘）。
+    expect((screen.getByTestId('origin-jarvis-unified-execute') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
-    expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
-      .toContain('実行しませんでした');
     expect(screen.getByTestId('origin-jarvis-unified').textContent)
-      .toContain('dry-run実行 0件');
+      .toContain('実行記録 0件');
+  });
+
+  // タイムアウト描画（外部指摘）: watchdog発火時に文言が実DOMへ描画され、
+  // 「案内を消す」が押せること。同期処理では通常発火しないため、
+  // ガード注入で完了申告なしの状態を決定的に作る。
+  it('タイムアウト: 文言が実DOMに描画され「案内を消す」が押せる', () => {
+    vi.useFakeTimers();
+    try {
+      const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });
+      render(
+        <OriginJarvisUnifiedPanel
+          endpoint={endpoint}
+          brain={new BrainClient()}
+          deviceResolution={{ device: 'pc', reason: 'test', capabilityLabel: 'PC判定（テスト）' }}
+          persistStop={() => {}}
+          onEmergencyStop={() => {}}
+          createGuideGuard={(options) => {
+            const guard = createJarvisProcessingGuard(options);
+            // 完了申告が来ない処理を模す: begin直後にcompleteを無効化する。
+            return { ...guard, complete: () => false };
+          }}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+        target: { value: '履歴はどこ？' },
+      });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      act(() => { vi.advanceTimersByTime(5000); });
+      const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+      expect(feedback.textContent).toContain(JARVIS_GUIDE_TIMEOUT_MESSAGE.split('\n')[0]);
+      const dismiss = screen.getByTestId('origin-jarvis-guide-dismiss') as HTMLButtonElement;
+      expect(dismiss.disabled).toBe(false);
+      fireEvent.click(dismiss);
+      expect(screen.queryByTestId('origin-jarvis-guide-feedback')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
