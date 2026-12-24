@@ -27,8 +27,14 @@ function scoreGoal(goal: string): ScoredTool[] {
     // Noun exclusion (画像は不要 / 出典なしで) drops only the noun
     // phrase attached to the marker, so an earlier positive topic in
     // the same clause (最新のニュースを出典なしでまとめて) survives.
-    .replace(/[^、。,.!?？！を]{1,16}?(?:は不要|不要です|は要らない|要りません|は省いて|を省いて|は除いて|を除いて)/g, ' ')
-    .replace(/[^、。,.!?？！を はがにの]{1,6}?(?:なしで|抜きで)/g, ' ');
+    .replace(/[^、。,.!?？！を]{1,16}?(?:は不要|不要です|は要らない|要りません|は省いて|を省いて|は除いて|を除いて|は省略して|を省略して|は飛ばして|を飛ばして)/g, ' ')
+    .replace(/[^、。,.!?？！を はがにの]{1,6}?(?:なしで|抜きで)/g, ' ')
+    // Verb-stem negation (画像は作らなくていい / 調べなくて大丈夫)
+    // and contrast exclusion (画像ではなく文章で) name a tool only
+    // to exclude it; drop the excluded clause prefix / noun phrase
+    // so the surviving positive request is what gets planned.
+    .replace(/[^、。,.!?？！]*?(?:なくて(?:いい|よい|大丈夫|結構|構わない)|なくても(?:いい|よい|大丈夫|結構|構わない))/g, ' ')
+    .replace(/[^、。,.!?？！を]{1,16}?(?:ではなく|じゃなくて|でなく)/g, ' ');
   const rows: ScoredTool[] = [];
 
   const add = (toolName: ToolName, score: number, reasonCode: string, pattern: RegExp) => {
@@ -84,11 +90,16 @@ function scoreGoal(goal: string): ScoredTool[] {
     'write-specific-file',
     /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|(?<!比較|日程|予定|工程|スケジュール)表(?!現|示|情|面)|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))|(?:(?:ファイル|ドキュメント).{0,16}(?:保存|書き出し|出力))/i,
   );
+  // Verification is a step only when an operation actually runs it
+  // (テストを実行して / テストして / ビルドが通るか確認して). A bare
+  // noun as material or topic (テスト結果をまとめて / 検証結果の
+  // レポート) must not add a verification step beside the real
+  // deliverable.
   add(
     'verification_runner',
     5,
     'verification-command',
-    /\b(test|lint|typecheck|type-check|build|verify|verification)\b|テスト|型チェック|ビルド|検証/,
+    /\b(?:run|execute)\b.{0,24}\b(?:tests?|lint|typecheck|build|verification)\b|\b(?:tests?|lint|typecheck|build|verification)\b.{0,16}\b(?:run|execute|pass|check)\b|(?:テスト|型チェック|ビルド|検証)(?:と(?:テスト|型チェック|ビルド|検証))?(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|通して|して|ください)|(?:実行|走らせ|回して).{0,16}(?:テスト|型チェック|ビルド|検証)/,
   );
   add(
     'image_prompt_compiler',
@@ -200,7 +211,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'file_reader',
     5,
     'read-named-file',
-    /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}.{0,24}(?:確認|読|見せ|開|内容)/,
+    /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}[^、。,.!?？！]{0,24}(?:確認|読|見せ|開|内容)/,
   );
 
   // Intent-frame entrance (2026-12-25, AGENT_NEXT_SLICE): the scored
@@ -213,7 +224,9 @@ function scoreGoal(goal: string): ScoredTool[] {
   // A step is created only when a frame completes; a noun that is
   // mere topic or modifier does not become a step, and a vague
   // object (何か / いい感じ) stays ambiguous.
-  const clauses = value.split(/[、。,.!?？！\n]+/).filter(clause => clause.trim().length > 0);
+  // Clause boundaries are sentence punctuation; a dot inside a
+  // named file (config.yaml) is not a boundary.
+  const clauses = value.split(/[、。!?？！\n]+|,\s+|\.\s+/).filter(clause => clause.trim().length > 0);
   const VAGUE_OBJECT = /何か|なにか|いい感じ|適当|面白いこと|すごいもの|何でも|なんでも|よさそうなもの/;
   const NON_DOCUMENT_OBJECT = /コード|スクリプト|プログラム|関数|正規表現|クエリ|画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|ファイル|csv|システム|アプリ|ツール|仕組み|表(?!現|情)|一覧表|グラフ/;
   for (const clause of clauses) {
@@ -250,14 +263,18 @@ function scoreGoal(goal: string): ScoredTool[] {
       rows.push({ toolName: 'web_search_grounding', score: 4, reasonCode: 'research-frame' });
     }
   }
-  // File role relation: an explicit named file anywhere in the goal
-  // plus a read or write operation anywhere binds by role, not by
-  // the old 24-character proximity window.
+  // File role relation: an explicit named file binds to a read or
+  // write operation by role inside the same clause (or an anaphoric
+  // そのファイル clause), not by the old 24-character proximity
+  // window and not by an unrelated operation in another clause —
+  // 「config.yamlを修正して、結果を確認して」 is one write step,
+  // not reader + writer.
   const hasNamedFile = /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}/.test(value);
-  if (hasNamedFile && /読|開|確認|内容|中身|見せ|チェック/.test(value)) {
+  const fileClauses = clauses.filter(clause => /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}|そのファイル|このファイル|同ファイル/.test(clause));
+  if (fileClauses.some(clause => /読|開|確認|内容|中身|見せ|チェック/.test(clause))) {
     rows.push({ toolName: 'file_reader', score: 5, reasonCode: 'read-named-file-frame' });
   }
-  if (hasNamedFile && /保存|書き|更新|修正|編集|追加|作成|上書き/.test(value)) {
+  if (fileClauses.some(clause => /保存|書き|更新|修正|編集|追加|作成|上書き/.test(clause))) {
     rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'write-named-file-frame' });
   }
   // Explicit save destination / export format without the word
@@ -421,6 +438,32 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
   // job whose result nobody reads. Code steps with a real code reason
   // (code-generation / code-work) stay.
   if (strong.some(row => row.toolName === 'document_generator' && row.reasonCode === 'numeric-table')) {
+    strong = strong.filter(row => !(row.toolName === 'code_interpreter' && row.reasonCode === 'numeric-work'));
+  }
+
+  // Same-object step consolidation (fix2, 2026-12-25): one clause,
+  // one deliverable. A table-format document step already includes
+  // the deterministic calculation, so 「売上を集計して表形式で
+  // まとめて」 is one document step, not code + document. An
+  // explanation beside another strong step (「コードを修正して
+  // 変更内容を説明して」) is the final report of that work, not a
+  // separate document deliverable; a standalone explanation stays
+  // document work, and research + explanation still gains the
+  // synthesis document step below via the organize intent.
+  if (strong.some(row => row.toolName === 'document_generator' && row.reasonCode === 'table-format-frame')) {
+    strong = strong.filter(row => !(row.toolName === 'code_interpreter' && row.reasonCode === 'numeric-work'));
+  }
+  if (strong.length > 1
+    && strong.some(row => row.toolName === 'document_generator' && row.reasonCode === 'explanation-frame')) {
+    strong = strong.filter(row => !(row.toolName === 'document_generator' && row.reasonCode === 'explanation-frame'));
+  }
+  // 分析 as a modifier of a document noun (分析レポートを作って /
+  // 分析結果をまとめて) is the document's topic, not a separate
+  // computation step, unless a calculation verb is also present.
+  if (strong.some(row => row.toolName === 'document_generator')
+    && strong.some(row => row.toolName === 'code_interpreter' && row.reasonCode === 'numeric-work')
+    && /分析(?:レポート|報告書|結果|資料|文書)/.test(goal.normalize('NFKC'))
+    && !/計算|集計|検算|換算/.test(goal.normalize('NFKC'))) {
     strong = strong.filter(row => !(row.toolName === 'code_interpreter' && row.reasonCode === 'numeric-work'));
   }
 

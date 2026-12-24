@@ -295,6 +295,16 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     ['画像生成の仕組みを説明してください', ['document_generator']],
     ['テストの書き方を説明してください', ['document_generator']],
     ['検索エンジンの仕組みを解説してください', ['document_generator']],
+    // Fix2 consolidation: one clause, one deliverable.
+    ['売上を集計して表形式でまとめてください', ['document_generator']],
+    ['コードを修正して変更内容を説明してください', ['code_interpreter']],
+    ['テスト結果を整理してレポートを作ってください', ['document_generator']],
+    ['競合の分析レポートを作ってください', ['web_search_grounding', 'document_generator']],
+    // File role binds inside its clause only.
+    ['config.yamlを修正して、結果を確認してください', ['file_writer']],
+    // Verb-stem negation and contrast exclusion drop the excluded tool.
+    ['画像は作らなくていいので、文章で説明してください', ['document_generator']],
+    ['画像ではなく文章でまとめてください', ['document_generator']],
   ])('plans by intent frame: %s', (goal, steps) => {
     expect(stepsOf(goal)).toEqual(steps);
   });
