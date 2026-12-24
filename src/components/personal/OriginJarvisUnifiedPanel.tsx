@@ -11,6 +11,10 @@ import { placeJarvisAnnotationLabel } from '../../agent/originJarvisAnnotationPl
 import { JarvisVoiceWiring, type JarvisVoiceWiringState } from '../../agent/originJarvisVoiceWiring';
 import type { SpeechRecognitionFactory } from '../../voice/voiceSpeechRecognition';
 import { JARVIS_OPEN_SIDEBAR_EVENT, dispatchJarvisCloseSidebar } from '../../agent/originJarvisGuideBridge';
+import {
+  createJarvisProcessingGuard, JARVIS_GUIDE_TIMEOUT_MESSAGE,
+  type JarvisProcessingGuard,
+} from '../../agent/originJarvisProcessingGuard';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -85,39 +89,38 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     setAnnotation(null);
   };
   // 無言ゼロ: 送信直後に「確認しています…」＋停止ボタンを出し、同期処理でも
-  // 状態遷移が見えるよう最低350ms表示してから消す。処理中は送信を無効化し
-  // 連打を受け付けない。万一完了しなければ5秒でタイムアウト文言を出す。
+  // 状態遷移が見えるよう最低350ms表示してから消す。処理中は連打を受け付け
+  // ない。5秒watchdogは処理完了の申告（completeGuideProcessing）でのみ解除
+  // され、最低表示時間の経過では解除されない（旧実装は350msタイマーが
+  // watchdogを消去し、タイムアウト文言が到達不能だった。純粋ガードへ分離）。
   const [guideProcessing, setGuideProcessing] = useState(false);
   const guideProcessingRef = useRef(false);
-  const guideProcessingTimers = useRef<{ done: number | null; watchdog: number | null }>({
-    done: null, watchdog: null,
-  });
-  const clearGuideProcessingTimers = () => {
-    if (guideProcessingTimers.current.done !== null) window.clearTimeout(guideProcessingTimers.current.done);
-    if (guideProcessingTimers.current.watchdog !== null) window.clearTimeout(guideProcessingTimers.current.watchdog);
-    guideProcessingTimers.current = { done: null, watchdog: null };
-  };
-  const finishGuideProcessing = () => {
-    clearGuideProcessingTimers();
-    guideProcessingRef.current = false;
-    setGuideProcessing(false);
-  };
-  const startGuideProcessing = () => {
-    clearGuideProcessingTimers();
+  const guideGuardRef = useRef<JarvisProcessingGuard | null>(null);
+  if (!guideGuardRef.current) {
+    guideGuardRef.current = createJarvisProcessingGuard({
+      onSettle: () => {
+        guideProcessingRef.current = false;
+        setGuideProcessing(false);
+      },
+      onTimeout: () => {
+        guideProcessingRef.current = false;
+        setGuideProcessing(false);
+        clearAnnotation();
+        setGuideStep(null);
+        showGuideFeedback(JARVIS_GUIDE_TIMEOUT_MESSAGE);
+      },
+    });
+  }
+  const startGuideProcessing = (): number => {
     guideProcessingRef.current = true;
     setGuideProcessing(true);
-    guideProcessingTimers.current.done = window.setTimeout(finishGuideProcessing, 350);
-    guideProcessingTimers.current.watchdog = window.setTimeout(() => {
-      if (!guideProcessingRef.current) return;
-      finishGuideProcessing();
-      showGuideFeedback(
-        '確認に時間がかかっています。操作は実行されていません。'
-        + '次の手：「案内を消す」で閉じて、もう一度短く聞いてください。',
-      );
-    }, 5000);
+    return guideGuardRef.current!.begin();
+  };
+  const completeGuideProcessing = (generation: number) => {
+    guideGuardRef.current!.complete(generation);
   };
   useEffect(() => () => {
-    clearGuideProcessingTimers();
+    guideGuardRef.current?.dispose();
     if (annotationTimer.current !== null) window.clearTimeout(annotationTimer.current);
   }, []);
   const commandSeq = useRef(0);
@@ -241,12 +244,20 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     refresh();
   };
 
-  // 承認カードの主ボタン「やめる（実行しない）」。カードを消し、
-  // 未実行であることを明示する。承認は画面ボタンだけのまま。
+  // 承認カードの主ボタン「やめる（実行しない）」。表示を消すだけでなく
+  // 統一コアの画面専用キャンセルAPIでカードを失効させ cancelled へ移す。
+  // 承認後でも、後から実行ボタンを押しても実行できない。失敗したら
+  // 未実行と言わず、カードを残して次の手を出す。
   const onCancelApproval = () => {
-    setCard(null);
-    setGuideStep(null);
-    setMessage('中止しました。操作は実行されていません。');
+    if (!card) return;
+    const r = endpoint.screenCancelApproval(card.cardId);
+    if (r.ok) {
+      setCard(null);
+      setGuideStep(null);
+      setMessage('中止しました。操作は実行されていません。');
+    } else {
+      setMessage(`中止できませんでした（${r.reason ?? '不明'}）。実行はせず、緊急停止も使えます。`);
+    }
     refresh();
   };
 
@@ -266,13 +277,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   // 実在要素へ注釈を出す。押す操作はしない。対象が画面に無ければ
   // 成功と言わず、その旨を表示する。
   const lastGuideRequestRef = useRef('');
-  const onGuidePlan = (requestText: string = guideRequest, autoExecute = false) => {
-    // 連打対策: 処理中（350ms）の同一依頼の手動再送は受け付けない
-    // （送信ボタンも無効化する）。別の依頼と、メイン入力経由の再送
-    // （autoExecute・1枠更新）は従来どおり毎回処理する。
-    if (guideProcessingRef.current && !autoExecute && requestText === lastGuideRequestRef.current) return;
-    lastGuideRequestRef.current = requestText;
-    startGuideProcessing();
+  const runGuidePlan = (requestText: string, autoExecute: boolean) => {
     guideReplayRef.current = requestText;
     clearAnnotation();
     const device = deviceResolution.device;
@@ -341,6 +346,22 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     refresh();
   };
 
+  const onGuidePlan = (requestText: string = guideRequest, autoExecute = false) => {
+    // 連打対策: 処理中（最低表示350ms含む）の同一依頼の手動再送は受け付け
+    // ない。別の依頼と、メイン入力経由の再送（autoExecute・1枠更新）は
+    // 従来どおり毎回処理する。
+    if (guideProcessingRef.current && !autoExecute && requestText === lastGuideRequestRef.current) return;
+    lastGuideRequestRef.current = requestText;
+    const generation = startGuideProcessing();
+    try {
+      runGuidePlan(requestText, autoExecute);
+    } finally {
+      // 完了申告はここだけ。例外・拒否・直接回答の全経路で申告され、
+      // 申告が無いままならwatchdogがタイムアウト文言を出す。
+      completeGuideProcessing(generation);
+    }
+  };
+
   // 質問例チップ・2択チップ: タップで入力欄へ入れてそのまま実行する。
   const onGuideChip = (requestText: string) => {
     if (guideProcessingRef.current && requestText === lastGuideRequestRef.current) return;
@@ -363,7 +384,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   };
   // 処理中の停止: 表示を止め、未実行であることを明示する。
   const onGuideProcessingStop = () => {
-    finishGuideProcessing();
+    guideGuardRef.current?.cancel();
+    guideProcessingRef.current = false;
+    setGuideProcessing(false);
     clearAnnotation();
     setGuideStep(null);
     showGuideFeedback(
@@ -516,6 +539,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           {stop.state === 'stop_requested' ? '緊急停止を要求中（まだ停止完了ではありません）'
             : stop.state === 'stopped' ? '緊急停止が完了しました'
             : state.paused ? '一時停止中（物理奪還）'
+            : state.phase === 'cancelled' ? '中止しました（実行していません）'
             : state.planWindowOpen ? '計画窓が開いています' : '待機中（計画窓は閉じています）'}
         </dd>
         <dt>停止確認待ち</dt>

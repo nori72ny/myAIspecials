@@ -688,3 +688,85 @@ test('配線追加: 統一コアは ?jarvis=preview 配下のサブフラグで�
   expect(resolveJarvisUnified('?jarvis=preview&jarvisUnified=1')).toBe(true);
   expect(resolveJarvisUnified('?jarvis=preview&jarvisUnified=0')).toBe(false);
 });
+
+// --- 残欠陥②修正（2026-12-24）: 承認「やめる」の画面専用キャンセル ---
+test('残欠陥②: 承認前にやめるとcancelledになり、実行・承認・カード再発行が全て拒否される', () => {
+  const s = setup();
+  const card = plannedClick(s);
+  const r = s.ep.screenCancelApproval(card.cardId);
+  assert.equal(r.ok, true);
+  assert.equal(r.phase, 'cancelled');
+  assert.equal(r.executed, false);
+  assert.equal(r.cancelledAfterApproval, false);
+  assert.equal(s.ep.state().phase, 'cancelled');
+  assert.equal(s.ep.state().pendingCard, null);
+  assert.equal(s.send('command', { commandId: 'cmd-after-cancel' }).ok, false);
+  assert.equal(s.ep.screenApprove(card.cardId, { echoLabel: '「保存」を押す' }).ok, false);
+  assert.equal(s.send('request_approval').ok, false);
+  assert.equal(s.ep.state().effectCount, 0);
+  // 二重キャンセルは拒否（状態はcancelledのまま）。
+  assert.equal(s.ep.screenCancelApproval(card.cardId).ok, false);
+  assert.equal(s.ep.state().phase, 'cancelled');
+});
+
+test('残欠陥②回帰: 承認後にやめても実行できない（旧欠陥は表示削除のみで実行可能だった）', () => {
+  const s = setup();
+  const card = plannedClick(s);
+  assert.equal(s.ep.screenApprove(card.cardId, { echoLabel: '「保存」を押す' }).ok, true);
+  const r = s.ep.screenCancelApproval(card.cardId);
+  assert.equal(r.ok, true);
+  assert.equal(r.cancelledAfterApproval, true);
+  const cmd = s.send('command', { commandId: 'cmd-approved-then-cancelled' });
+  assert.equal(cmd.ok, false);
+  assert.equal(s.ep.state().effectCount, 0);
+  assert.equal(s.ep.report().executed, 0);
+  assert.equal(s.ep.verifyAuditChain(), true);
+  assert.ok(s.ep.auditLog().some(
+    (e: any) => e.event === 'approval_cancelled_on_screen' && e.code === 'after_approval'));
+});
+
+test('残欠陥②: キャンセルは画面ボタンのみ。声・ジェスチャー・搬送・別カードでは状態が変わらない', () => {
+  const s = setup();
+  const card = plannedClick(s);
+  for (const channel of ['voice', 'gesture', 'transport']) {
+    assert.equal(s.ep.screenCancelApproval(card.cardId, { channel }).reason, 'cancel_screen_only');
+  }
+  assert.equal(s.ep.screenCancelApproval('card-does-not-exist').ok, false);
+  // 搬送フレームにキャンセル型は存在しない。
+  assert.equal(s.ep.receive(JSON.stringify({ type: 'cancel_approval', cardId: card.cardId })).ok, false);
+  assert.equal(s.ep.state().phase, 'awaiting_approval');
+  assert.equal(s.ep.state().pendingCard, card.cardId);
+  // 正規の画面キャンセルはその後も効く。
+  assert.equal(s.ep.screenCancelApproval(card.cardId).ok, true);
+});
+
+test('残欠陥②: cancelledからは新規計画＋新規カード＋画面承認でのみ再び実行できる', () => {
+  const s = setup();
+  const card = plannedClick(s);
+  s.ep.screenApprove(card.cardId, { echoLabel: '「保存」を押す' });
+  assert.equal(s.ep.screenCancelApproval(card.cardId).ok, true);
+  // 同じ計画のままでは実行できないが、新規計画は受け付ける。
+  assert.equal(s.send('plan', { steps: CLICK() }).ok, true);
+  const card2 = s.send('request_approval');
+  assert.equal(card2.approvalRequired, true);
+  assert.notEqual(card2.cardId, card.cardId);
+  // 新カードも承認前は実行できず、画面承認後にのみ実行できる。
+  assert.equal(s.send('command', { commandId: 'cmd-replan-early' }).ok, false);
+  assert.equal(s.ep.screenApprove(card2.cardId, { echoLabel: '「保存」を押す' }).ok, true);
+  assert.equal(s.send('command', { commandId: 'cmd-replan' }).ok, true);
+  assert.equal(s.ep.state().effectCount, 1);
+});
+
+test('残欠陥②: 実行済みカードはキャンセルできず、緊急停止の誰の声でも可は不変', () => {
+  const s = setup();
+  const card = plannedClick(s);
+  s.ep.screenApprove(card.cardId, { echoLabel: '「保存」を押す' });
+  assert.equal(s.send('command', { commandId: 'cmd-done' }).ok, true);
+  assert.equal(s.ep.screenCancelApproval(card.cardId).ok, false);
+  assert.equal(s.ep.state().effectCount, 1);
+  // 緊急停止は同意・本人確認なしの声でも即遮断（既存設計を壊さない）。
+  const stop = s.ep.voiceInput({ text: '止めて' });
+  assert.equal(stop.ok, true);
+  assert.equal(stop.action, 'emergency_stop');
+  assert.equal(s.ep.state().stop.state, 'stop_requested');
+});
