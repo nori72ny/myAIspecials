@@ -14,7 +14,7 @@ import { issueApprovalCapability, verifyApprovalCapability } from './agentV3Capa
 
 const SECRET = 'test-only-'.repeat(5);
 const env = { ORIGIN_AGENT_APPROVAL_SECRET: SECRET };
-const browserEnv = { ...env, APP_URL: 'https://example.test' };
+const browserEnv = { ...env, APP_URL: 'https://example.test', ORIGIN_BROWSER_APPROVAL_ENABLED: 'true' };
 const ORIGIN = { Origin: 'https://example.test' };
 const OPERATOR_BINDING = createHash('sha256').update('origin.agent.runs.owner.operator.v1').digest('hex');
 const GOAL = 'Create a sales report.';
