@@ -236,6 +236,9 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     expect(stepsOf('よくある質問のFAQを作成してください')).toEqual(['document_generator']);
     expect(stepsOf('今日の日報を書いてください')).toEqual(['document_generator']);
     expect(stepsOf('点数の平均と中央値を出してください')).toEqual(['code_interpreter']);
+    // Production run defect (2026-12-24): inline series + 表にまとめて
+    // is a document table, not a coding-job dispatch.
+    expect(stepsOf('2025年の月別売上データ（1月120万円、2月95万円、3月140万円、4月110万円）から、合計と平均と前月比を表にまとめてください')).toEqual(['document_generator']);
     expect(stepsOf('キロをマイルに換算してください')).toEqual(['code_interpreter']);
     expect(stepsOf('予算との差額を出してください')).toEqual(['code_interpreter']);
     expect(stepsOf('メールアドレスの正規表現を作ってください')).toEqual(['code_interpreter']);

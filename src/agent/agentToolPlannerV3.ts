@@ -1,3 +1,4 @@
+import { isInlineNumericTableGoal } from './agentNumericTable.js';
 import type { ToolName } from './toolRegistry.js';
 
 export type AgentToolPlanDecisionV3 =
@@ -190,6 +191,18 @@ function scoreGoal(goal: string): ScoredTool[] {
     /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}.{0,24}(?:確認|読|見せ|開|内容)/,
   );
 
+  // Inline numeric table (production run defect, 2026-12-24): a goal
+  // carrying its own labeled series and asking for 合計/平均/前月比を
+  // 表にまとめて scored only numeric-work (平均) and planned a single
+  // code_interpreter step — which merely dispatches a V14 coding job,
+  // so the run completed with a dispatch record and no table. The
+  // deliverable is a composed table over data already in the goal,
+  // computed deterministically by the document step (agentNumericTable);
+  // planAgentToolsV3 drops the numeric-work code step it displaces.
+  if (isInlineNumericTableGoal(goal)) {
+    rows.push({ toolName: 'document_generator', score: 4, reasonCode: 'numeric-table' });
+  }
+
   const bestByTool = new Map<ToolName, ScoredTool>();
   for (const row of rows) {
     const current = bestByTool.get(row.toolName);
@@ -297,6 +310,15 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
   const hasCodeGeneration = strong.some(row => row.toolName === 'code_interpreter');
   if (hasCodeGeneration && hasWriter) {
     strong = strong.filter(row => row.toolName !== 'file_writer');
+  }
+
+  // Inline numeric table (see scoreGoal): the document step computes
+  // 合計/平均/前月比 deterministically from the series in the goal, so
+  // a numeric-work code step beside it would only dispatch a coding
+  // job whose result nobody reads. Code steps with a real code reason
+  // (code-generation / code-work) stay.
+  if (strong.some(row => row.toolName === 'document_generator' && row.reasonCode === 'numeric-table')) {
+    strong = strong.filter(row => !(row.toolName === 'code_interpreter' && row.reasonCode === 'numeric-work'));
   }
 
   if (strong.length >= 1) {

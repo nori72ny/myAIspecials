@@ -33,4 +33,27 @@ describe('verifyAndSelfFixArtifact binary deliverable envelopes (R-2)', () => {
     expect(result.ok).toBe(true);
     expect(result.artifact.length).toBe(120_000);
   });
+
+  // Production run defect (2026-12-24): a dispatched coding job
+  // (completionCertified: false) passed verification and the run
+  // reported 完了 with no deliverable. It must fail closed, and the
+  // repair rerun must not dispatch a second job.
+  it('refuses an uncertified dispatched coding job without re-running the tool', async () => {
+    const receipt = JSON.stringify({
+      kind: 'coding-job',
+      jobId: 'job-1',
+      targetKey: 'origin:self',
+      status: 'dispatched',
+      completionCertified: false,
+    });
+    let reruns = 0;
+    const result = await verifyAndSelfFixArtifact(receipt, 'code_interpreter', async () => {
+      reruns += 1;
+      return { ok: true, tool: 'code_interpreter', artifact: receipt, message: 'dispatched again' };
+    });
+    expect(result.ok).toBe(false);
+    expect(result.issues).toContain('uncertified');
+    expect(result.artifact).toBe(receipt);
+    expect(reruns).toBe(0);
+  });
 });
