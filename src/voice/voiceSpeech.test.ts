@@ -248,7 +248,7 @@ describe('VoiceSpeechController', () => {
     const { controller, synthesis } = makeController();
     expect(controller.preview('ichiro-uri')).toBe(true);
     expect(synthesis.spoken).toHaveLength(1);
-    expect(synthesis.spoken[0]?.text).toContain('オリンです');
+    expect(synthesis.spoken[0]?.text).toContain('まろすけです');
     expect(synthesis.spoken[0]?.voice?.voiceURI).toBe('ichiro-uri');
     synthesis.spoken[0]?.onend?.();
     expect(controller.getActiveId()).toBeNull();
