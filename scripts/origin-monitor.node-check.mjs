@@ -64,3 +64,21 @@ test("ログ用サニタイズ: 秘密様・改行注入を落とす", () => {
   }));
   assert.ok(!report.includes("b=c"));
 });
+
+import { fetchWorkflowRuns } from "./origin-monitor.mjs";
+
+test("真因再現: 全体50件に対象が無いと no_runs、対象単体取得では失敗runを検出", async () => {
+  const others = Array.from({length:50},(_,i)=>({name:`Other ${i}`,conclusion:"success",status:"completed",createdAt:"2026-12-24T10:00:00Z"}));
+  const r1 = evaluateMonitor({ now:"2026-12-24T10:09:52Z", workflowRuns: others });
+  assert.ok(r1.findings.some(f=>f.code==="workflow_no_runs"));
+  let url="";
+  const runs = await fetchWorkflowRuns({ repo:"nori72ny/myAIspecials", token:"x", fetchImpl: async(u)=>{url=u; return {ok:true,json:async()=>({workflow_runs:[{name:"Verify free model evidence",conclusion:"failure",status:"completed",created_at:"2026-12-24T06:11:08Z"}]})};} });
+  assert.ok(url.includes("/actions/workflows/verify-free-model.yml/runs?per_page=5&status=completed"));
+  const r2 = evaluateMonitor({ now:"2026-12-24T10:09:52Z", workflowRuns: runs });
+  assert.ok(r2.findings.some(f=>f.code==="workflow_failed"));
+});
+
+test("直近完了runが36時間より古ければ stale で fail", () => {
+  const r = evaluateMonitor({ now:"2026-12-24T10:00:00Z", workflowRuns:[{name:"Verify free model evidence",conclusion:"success",status:"completed",createdAt:"2026-12-22T00:00:00Z"}] });
+  assert.ok(r.findings.some(f=>f.code==="workflow_stale"));
+});
