@@ -79,6 +79,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     ? (ja ? '今日の会話の上限に達しました' : 'You have reached today’s conversation limit')
     : notice === 'unsupported'
       ? (ja ? 'このブラウザでは会話を使えません' : 'Conversation is not available in this browser')
+      : notice === 'local-unavailable'
+        ? (ja ? '端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません。対応ブラウザで日本語の音声認識パックを導入してから、もう一度お試しください' : 'On-device speech recognition could not be confirmed, so conversation and wake-phrase standby will not start. Install the Japanese on-device recognition pack in a supported browser, then try again')
       : notice === 'permission-denied'
         ? (ja ? 'マイクの使用が許可されませんでした。ブラウザの設定でマイクを許可してください' : 'Microphone access was not allowed. Please allow the microphone in your browser settings')
         : notice === 'failed'

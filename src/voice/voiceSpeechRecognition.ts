@@ -10,12 +10,13 @@
  * transcript is handed to the caller, which places it in the
  * composer for the owner to review and send themselves.
  *
- * Honest platform note (also in the design's benchmark-gap section):
- * on desktop Chrome the browser's recognition is backed by the
- * browser vendor's servers, not by on-device models; that is the
- * browser's own processing, exactly like the desktop-Chrome caveat
- * the design records for speechSynthesis voices. ORIGIN adds no
- * retention of its own on either side.
+ * Local-only rule (owner decision 2026-12-24): recognition may
+ * start only when on-device processing is forced and confirmed
+ * (`processLocally === true` read back, plus the Japanese language
+ * pack reported available). Where that cannot be confirmed the
+ * factory returns null and no session opens — fail closed, so
+ * surrounding speech is never handed to a browser vendor's server
+ * by the wake-phrase standby or any other route through here.
  */
 
 export interface SpeechRecognitionAlternativeLike {
@@ -41,6 +42,9 @@ export interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  /** On-device processing request (Chrome/Edge 139+). Absent where
+   * the browser cannot force local recognition. */
+  processLocally?: boolean;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onend: (() => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
@@ -51,23 +55,102 @@ export interface SpeechRecognitionLike {
 
 export type SpeechRecognitionFactory = () => SpeechRecognitionLike | null;
 
+interface SpeechRecognitionConstructorLike {
+  new (): SpeechRecognitionLike;
+  available?: (options: { langs: string[]; processLocally: boolean }) => Promise<string>;
+  install?: (options: { langs: string[]; processLocally: boolean }) => Promise<boolean>;
+}
+
 interface SpeechRecognitionWindow {
   SpeechRecognition?: unknown;
   webkitSpeechRecognition?: unknown;
 }
 
-/** The browser's recognition constructor, or null when the browser
- * has none (Firefox, older browsers). Never throws. */
-export function createBrowserSpeechRecognition(): SpeechRecognitionLike | null {
+function browserRecognitionConstructor(): SpeechRecognitionConstructorLike | null {
   if (typeof window === 'undefined') return null;
   const candidate = window as unknown as SpeechRecognitionWindow;
   const ctor = candidate.SpeechRecognition ?? candidate.webkitSpeechRecognition;
-  if (typeof ctor !== 'function') return null;
+  return typeof ctor === 'function' ? (ctor as SpeechRecognitionConstructorLike) : null;
+}
+
+/** Whether this browser has a recognition constructor at all,
+ * regardless of local-only support. Lets the surface keep its entry
+ * visible so pressing it can explain why recognition will not
+ * start, instead of silently disappearing. */
+export function browserSpeechRecognitionPresent(): boolean {
+  return browserRecognitionConstructor() !== null;
+}
+
+/**
+ * A recognizer with on-device processing forced, or null when the
+ * browser has none OR local processing cannot be confirmed
+ * (no `processLocally`, or the assignment does not read back true).
+ * Fail closed: a null here must never be retried into a server-side
+ * session. Never throws.
+ */
+export function createBrowserSpeechRecognition(): SpeechRecognitionLike | null {
+  const ctor = browserRecognitionConstructor();
+  if (!ctor) return null;
   try {
-    return new (ctor as new () => SpeechRecognitionLike)();
+    const recognition = new ctor();
+    if (!('processLocally' in recognition)) return null;
+    recognition.processLocally = true;
+    if (recognition.processLocally !== true) return null;
+    return recognition;
   } catch {
     return null;
   }
+}
+
+export type LocalRecognitionAvailability =
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable'
+  | 'unsupported';
+
+/**
+ * Whether the Japanese on-device language pack is ready. Anything
+ * other than 'available' means a session must not start yet:
+ * 'downloadable'/'downloading' may become ready via install (user
+ * gesture), the rest will not on this browser/device.
+ */
+export async function localJapaneseRecognitionAvailability(): Promise<LocalRecognitionAvailability> {
+  const ctor = browserRecognitionConstructor();
+  if (!ctor || typeof ctor.available !== 'function') return 'unsupported';
+  try {
+    const status = await ctor.available({ langs: ['ja-JP'], processLocally: true });
+    return status === 'available' || status === 'downloadable' || status === 'downloading'
+      ? status
+      : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/** Asks the browser to install the Japanese on-device pack. Needs a
+ * user gesture; resolves false when it cannot. Never throws. */
+export async function installLocalJapaneseRecognition(): Promise<boolean> {
+  const ctor = browserRecognitionConstructor();
+  if (!ctor || typeof ctor.install !== 'function') return false;
+  try {
+    return (await ctor.install({ langs: ['ja-JP'], processLocally: true })) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The full local-only gate used before any session opens: pack
+ * available now, or downloadable and install succeeds and a recheck
+ * confirms 'available'. Everything else is false (do not start).
+ */
+export async function ensureLocalJapaneseRecognition(): Promise<boolean> {
+  const status = await localJapaneseRecognitionAvailability();
+  if (status === 'available') return true;
+  if (status !== 'downloadable' && status !== 'downloading') return false;
+  if (!(await installLocalJapaneseRecognition())) return false;
+  return (await localJapaneseRecognitionAvailability()) === 'available';
 }
 
 export function speechRecognitionSupported(factory: SpeechRecognitionFactory = createBrowserSpeechRecognition): boolean {

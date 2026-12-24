@@ -130,6 +130,7 @@ function setup(extraDeps: {
   conversationTone?: () => VoiceConversationTone | null;
   wakeWaitingPreferred?: () => boolean;
   onWakeWaitingChange?: (enabled: boolean) => void;
+  checkLocalRecognition?: () => Promise<boolean>;
 } = {}) {
   const recognitions: FakeRecognition[] = [];
   const speech = new FakeSpeech();
@@ -551,6 +552,39 @@ describe('VoiceConversationController caps and failures', () => {
     controller.startConversation();
     expect(controller.getState().mode).toBe('off');
     expect(controller.getState().notice).toBe('unsupported');
+  });
+
+  it('does not start any session when local recognition is unconfirmed', async () => {
+    const ctx = setup({ checkLocalRecognition: async () => false });
+    ctx.controller.setWakeWaiting(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    ctx.speech.finishPlayback();
+    ctx.scheduler.fireByMs(VOICE_CONVERSATION_NEXT_TURN_DELAY_MS);
+    expect(ctx.recognitions.every((recognition) => !recognition.started)).toBe(true);
+    expect(ctx.controller.getState().notice).toBe('local-unavailable');
+    expect(ctx.controller.getState().wakeWaiting).toBe(false);
+  });
+
+  it('starts listening once local recognition is confirmed', async () => {
+    const ctx = setup({ checkLocalRecognition: async () => true, startStyle: 'listen' });
+    ctx.controller.startConversation();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctx.controller.getState().phase).toBe('listening');
+    expect(ctx.recognitions.some((recognition) => recognition.started)).toBe(true);
+    expect(ctx.controller.getState().notice).toBeNull();
+  });
+
+  it('disarms with local-unavailable on language-not-supported instead of retrying', async () => {
+    const ctx = setup({ checkLocalRecognition: async () => true, startStyle: 'listen' });
+    ctx.controller.startConversation();
+    await Promise.resolve();
+    await Promise.resolve();
+    ctx.recognitions.at(-1)!.emitError('language-not-supported');
+    expect(ctx.controller.getState().notice).toBe('local-unavailable');
+    expect(ctx.controller.getState().wakeWaiting).toBe(false);
+    expect(ctx.controller.getState().phase).toBe('idle');
   });
 
   it('ends the conversation on microphone permission denial', () => {
