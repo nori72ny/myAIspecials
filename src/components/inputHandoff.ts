@@ -55,4 +55,5 @@ export const ENTRY_LABELS = {
   image: { ja: '画像を生成', en: 'Generate an image' },
   creative: { ja: 'カード・ポスターを作る', en: 'Create cards and posters' },
   coding: { ja: 'コード', en: 'Code' },
+  documents: { ja: '資料を作る', en: 'Make documents' },
 } as const;

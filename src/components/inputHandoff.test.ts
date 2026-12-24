@@ -51,14 +51,24 @@ describe('入口名＝到達先名（命名統一）', () => {
   });
 });
 
+describe('候補チップ名＝入口名（残り不一致の是正）', () => {
+  it('画像・資料チップ名がサイドバー入口名と一致する', () => {
+    const labels = getTranslations('ja').starterChips.map((chip) => chip.label);
+    expect(labels).toContain(ENTRY_LABELS.image.ja);
+    expect(labels).toContain(ENTRY_LABELS.documents.ja);
+    expect(labels).not.toContain('画像を描く');
+    expect(labels).not.toContain('企画書を作る');
+  });
+});
+
 describe('チップ挙動統一（企画書は即送信せず、資料入口と同じ下書き）', () => {
-  it('企画書チップは送信前編集で、資料テンプレートと同一文', () => {
+  it('資料チップは送信前編集で、資料テンプレートと同一文', () => {
     const ja = getTranslations('ja');
-    const chip = ja.starterChips.find((candidate) => candidate.label === '企画書を作る');
+    const chip = ja.starterChips.find((candidate) => candidate.label === '資料を作る');
     expect(chip?.editBeforeSend).toBe(true);
     expect(chip?.prompt).toBe(DOCUMENTS_DRAFT_JA);
     const en = getTranslations('en');
-    const enChip = en.starterChips.find((candidate) => candidate.label === 'Draft a proposal');
+    const enChip = en.starterChips.find((candidate) => candidate.label === 'Make documents');
     expect(enChip?.editBeforeSend).toBe(true);
     expect(enChip?.prompt).toBe(DOCUMENTS_DRAFT_EN);
   });
