@@ -75,6 +75,8 @@ test('Personal 2.0 preserves the release settings dialog and SHA control', async
 
   const dialog = page.getByRole('dialog', { name: /設定|Settings/i });
   await expect(dialog).toBeVisible();
+  // UI/UX P1-3: 技術情報（リリースID）は「連携・安全」タブにある。
+  await dialog.getByTestId('settings-tab-connection').click();
   await dialog.getByText('技術情報', { exact: true }).click();
   await expect(dialog.getByTestId('release-sha-value')).toContainText(`${E2E_RELEASE_SHA.slice(0, 12)}…`);
   await dialog.getByRole('button', { name: /全文を表示|Show full ID/i }).click();
