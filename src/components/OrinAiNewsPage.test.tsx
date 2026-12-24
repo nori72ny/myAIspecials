@@ -82,9 +82,9 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     expect(screen.getByTestId('origin-ai-news-page').textContent).toContain('今週のまとめ');
   });
 
-  it('relabels a stale digest and drops the weekly claim (external audit 2026-12-11)', async () => {
-    // updatedAt 2026-11-25 から15日後。古い同梱データを「今週」
-    // と言わず、固定の解説として出す（項目自体は残す）。
+  it('hides a stale digest entirely instead of keeping its warning note (UI/UX P0 2026-12-24)', async () => {
+    // updatedAt 2026-11-25 から15日後。古い同梱データと注意書きを
+    // 最新情報の画面に残さず、最新の見出しだけを出す。
     vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 10, 12, 0, 0).getTime());
     stubFetch((url) => {
       if (url.includes('/api/orin/ai-news')) {
@@ -99,23 +99,12 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     render(<OrinAiNewsPage language="ja" />);
     const page = screen.getByTestId('origin-ai-news-page');
     expect(await within(page).findByText('テスト見出し')).toBeTruthy();
-    // 日次巡回 2026-12-21：鮮度切れは「前回のまとめ」と名乗り、
-    // 年つき更新日で当日の内容でないことを示す。
-    expect(page.textContent).toContain('前回のまとめ');
-    expect(page.textContent).toContain('2026年11月25日更新');
-    expect(page.textContent).not.toContain('主要トピックのまとめ');
-    // 更新停止の注意は古い項目を読む前に目に入る位置（見出し直下）。
-    const staleNote = screen.getByTestId('origin-ai-news-digest-stale');
-    // 2026-12-23方針：最新の見出しが前回のまとめより前に出る。
-    const latestHeading = within(page).getByText('最新の見出し');
-    expect(latestHeading.compareDocumentPosition(staleNote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(page.textContent).not.toContain('前回のまとめ');
     expect(page.textContent).not.toContain('今週のまとめ');
     expect(page.textContent).not.toContain('週に一度のまとめ');
-    expect(page.textContent).toContain('11月25日更新');
-    // 古いままであることを明示し、最新の見出しへ誘導する
-    // （プレビュー残課題 2026-12-16：11月25日更新が古いまま
-    // 「今日のまとめ」のように見えた）。
-    expect(screen.getByTestId('origin-ai-news-digest-stale').textContent).toContain('更新が止まっています');
+    expect(page.textContent).not.toContain('11月25日更新');
+    expect(page.textContent).not.toContain('更新が止まっています');
+    expect(screen.queryByTestId('origin-ai-news-digest-stale')).toBeNull();
   });
 
   it('does not promise linked headlines when every url is null (external audit 2026-12-11)', async () => {

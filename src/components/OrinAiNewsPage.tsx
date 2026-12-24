@@ -122,9 +122,13 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
   const digestFresh = orinAiNewsDigestIsFresh(ORIN_AI_NEWS_DIGEST.updatedAt, now);
   const hasLinkedHeadline = newsState.kind === 'ready'
     && newsState.payload.items.some((headline) => headline.url !== null);
+  // UI/UX P0（2026-12-24）：鮮度切れの同梱まとめ（2026-11-25保存
+  // データ）は、注意書き付きで残さず表示自体をやめる。古い内容と
+  // 「更新が止まっています」の注意書きが最新情報の画面に残り続け、
+  // 信頼を損ねていた。鮮度内（7日以内）のときだけ今週のまとめを出す。
   const introText = ja
-    ? `ベンチマーク対象AIの新バージョン・新機能を中心に、最新の見出しと${digestFresh ? '週に一度のまとめ' : '前回のまとめ'}でお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
-    : `New versions and new features from benchmark AI providers first, in the latest headlines and ${digestFresh ? 'a weekly digest' : 'the previous digest'}.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`;
+    ? `ベンチマーク対象AIの新バージョン・新機能を中心に、最新の見出し${digestFresh ? 'と週に一度のまとめ' : ''}でお伝えします。${hasLinkedHeadline ? 'リンクのある見出しは、出典元でそのまま読めます。' : ''}`
+    : `New versions and new features from benchmark AI providers first, in the latest headlines${digestFresh ? ' and a weekly digest' : ''}.${hasLinkedHeadline ? ' Linked headlines open at their source.' : ''}`;
 
   return (
     <div data-testid="origin-ai-news-page" className="origin-ai-news-page mx-auto w-full max-w-[var(--content-reading)] px-4 py-6 sm:px-6">
@@ -214,21 +218,11 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
           </ul>
         )}
       </section>
+      {digestFresh && (
       <section className="origin-orin-panel__section">
         <h2 className="origin-orin-panel__section-title">
-          {digestFresh
-            ? (ja ? '今週のまとめ' : 'This week in AI')
-            // 日次巡回 2026-12-21：鮮度切れのまとめは「前回のまとめ」と
-            // 名乗り、見出し自体で当日の内容でないことを示す。
-            : (ja ? '前回のまとめ' : 'Previous digest')}
+          {ja ? '今週のまとめ' : 'This week in AI'}
         </h2>
-        {!digestFresh && (
-          <p data-testid="origin-ai-news-digest-stale" role="status" className="origin-orin-panel__row-sub">
-            {ja
-              ? 'このまとめは更新が止まっています。新しい情報は上の「最新の見出し」をご覧ください。'
-              : 'This digest has not been updated recently. See the latest headlines above for newer information.'}
-          </p>
-        )}
         <ul className="origin-orin-panel__rows">
           {digestItems.map((item) => (
             <li key={item.sourceUrl}>
@@ -245,6 +239,7 @@ export default function OrinAiNewsPage({ language }: { language: OriginLanguage 
         </ul>
         {digestUpdatedText && <p className="origin-orin-panel__news-updated">{digestUpdatedText}</p>}
       </section>
+      )}
 
     </div>
   );
