@@ -380,6 +380,19 @@ describe("article verification and date unification (re-audit 2026-12-12)", () =
     expect(result.items.map((item) => item.publishedAt)).toEqual([undefined, undefined]);
   });
 
+  it("nulls the link when the article redirects to a private address (SSRF hop re-check, 2026-12-24)", async () => {
+    const service = serviceWithArticleResponse({
+      ok: false,
+      status: 302,
+      text: async () => "",
+      headers: { get: (name: string) => (name === "location" ? "https://169.254.169.254/latest/meta-data/" : null) },
+    });
+    const result = await service.getHeadlines();
+    // 通信失敗と違い、遮断した遷移先へのリンクは残さない。
+    expect(result.items.map((item) => item.url)).toEqual([null, null]);
+    expect(result.items.map((item) => item.urlReason)).toEqual(["unresolved", "unresolved"]);
+  });
+
   it("uses the article's own published date, not the RSS index time", async () => {
     const service = serviceWithArticleResponse({
       ok: true,
