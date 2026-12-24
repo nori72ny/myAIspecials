@@ -231,6 +231,7 @@ class UnifiedCore {
       planWindowOpen: this.#now() < this.#planWindowUntil,
       challengePending: this.#challengePending,
       pendingCard: this.#pendingCard ? this.#pendingCard.cardId : null,
+      pendingCardApproved: this.#pendingCard ? this.#pendingCard.approvedByScreen === true : false,
       stop: this.stopSnapshot(),
       ipadClickException: Object.freeze({
         active: this.ipadExceptionActive,

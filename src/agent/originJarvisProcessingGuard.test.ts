@@ -164,6 +164,16 @@ describe('JARVIS処理ガード', () => {
     expect(h.pending()).toBe(0);
   });
 
+  test('dispose後のbeginは拒否し、タイマーを張らない（外部指摘）', () => {
+    const h = harness();
+    h.guard.begin();
+    h.guard.dispose();
+    expect(() => h.guard.begin()).toThrow('jarvis_processing_guard_disposed');
+    expect(h.pending()).toBe(0);
+    h.advance(10_000);
+    expect(h.events).toEqual([]);
+  });
+
   test('不正な設定値は生成時に拒否する（fail-closed）', () => {
     expect(() => createJarvisProcessingGuard({ watchdogMs: 0 })).toThrow();
     expect(() => createJarvisProcessingGuard({ watchdogMs: Number.NaN })).toThrow();

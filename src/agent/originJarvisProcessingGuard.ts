@@ -20,9 +20,7 @@
 
 export const JARVIS_GUIDE_MIN_DISPLAY_MS = 350;
 export const JARVIS_GUIDE_WATCHDOG_MS = 5000;
-export const JARVIS_GUIDE_TIMEOUT_MESSAGE =
-  '確認に時間がかかっています。操作は実行されていません。'
-  + '次の手：「案内を消す」で閉じて、もう一度短く聞いてください。';
+export { JARVIS_GUIDE_TIMEOUT_MESSAGE } from './originJarvisMessages';
 
 export type JarvisProcessingState =
   | 'idle' | 'processing' | 'settling' | 'timed_out' | 'cancelled';
@@ -91,11 +89,13 @@ export function createJarvisProcessingGuard(
 
   return {
     begin() {
+      // dispose後の再利用は設計バグとして拒否する（外部指摘）。
+      // アンマウント後に同じガードで処理中表示を復活させない。
+      if (disposed) throw new Error('jarvis_processing_guard_disposed');
       generation += 1;
       const gen = generation;
       clearWatchdog();
       clearSettle();
-      disposed = false;
       state = 'processing';
       startedAt = now();
       watchdogTimer = setTimer(() => {
