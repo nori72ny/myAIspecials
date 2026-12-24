@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { agentRunResultTitle, composeAgentResearchRunResult, executeToolWithPermission, extractAgentResearchFallbackResult, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
-import { verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
+import { isUncertifiedDispatchArtifact, verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
 import { verifyBeforeReportingCompletion } from './completionVerificationGate.js';
 import { saveCheckpoint } from './checkpointManager.js';
 import { assertCanReportCompleted } from './taskExecutionGate.js';
@@ -1571,7 +1571,13 @@ export async function advanceAgentRun(
           ? 'TOOL_EXECUTION_BLOCKED'
           : executionRecord.toolFailureMessage !== undefined
             ? toolFailureCodeFromMessage(executionRecord.toolFailureMessage)
-            : 'ARTIFACT_VERIFICATION_FAILED';
+            : executionRecord.artifact && isUncertifiedDispatchArtifact(executionRecord.artifact)
+              // Dispatched is not done (2026-12-24): name the state
+              // instead of a generic verification failure, so the
+              // run never reports 完了 for an uncertified job and
+              // the reason stays visible rather than silent.
+              ? 'AGENT_CODING_JOB_NOT_CERTIFIED'
+              : 'ARTIFACT_VERIFICATION_FAILED';
       // Live-view detail (PR-L1): built fail-soft from what this step
       // actually did, and written with the same progress update as the
       // step state itself — a live-detail problem can never cost the

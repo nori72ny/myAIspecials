@@ -12,6 +12,7 @@ import { AgentRunSession } from './agentRunContract.js';
 import { approvalDigest, type AgentApprovalOperation } from './agentApproval.js';
 import { issueApprovalCapability, issuePlanCapability, latestApprovalExpiryForPlan, PLAN_TTL_MS, v3CapabilityConfigured, verifyApprovalCapability, verifyPlanCapability, type AgentApprovalAuthModeV3 } from './agentV3Capability.js';
 import { planAgentToolsV3, type AgentToolStepV3 } from './agentToolPlannerV3.js';
+import { buildNumericTableMarkdown, isInlineNumericTableGoal } from './agentNumericTable.js';
 import { agentOperatorAuthorizationModeV3, agentOperatorConfiguredV3, authenticateAgentOperatorV3 } from './agentOperatorAuthV3.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import { advanceAgentRun, resolveStepParams, textualArtifactOf } from './agentRunAdvancer.js';
@@ -383,12 +384,20 @@ function generatedParams(toolName: ToolName, goal: string, options?: { contentFr
         : /xlsx|\bexcel\b/i.test(normalized) ? 'xlsx'
           : /\bcsv\b/i.test(normalized) ? 'csv'
             : 'markdown';
+    // Inline numeric table (production run defect, 2026-12-24): the
+    // goal carries the series, so the table body is computed
+    // deterministically here and rides as the document content —
+    // never the brief/outline boilerplate, which would present
+    // template prose as if the 合計/平均/前月比 had been worked out.
+    const numericTable = !fenced && isInlineNumericTableGoal(normalized)
+      ? buildNumericTableMarkdown(normalized)
+      : null;
     return {
-      title: extractDocumentTitle(normalized),
+      title: numericTable ? (/売上/.test(normalized) ? '月別売上表' : '数値表') : extractDocumentTitle(normalized),
       format,
       brief: normalized,
       outline: specOutline.length > 0 ? specOutline : documentOutlineFor(normalized),
-      ...(fenced ? { content: fenced } : {}),
+      ...(fenced ? { content: fenced } : numericTable ? { content: numericTable } : {}),
     };
   }
   if (toolName === 'code_interpreter') {
