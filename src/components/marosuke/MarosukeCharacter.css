@@ -1,6 +1,6 @@
 /* まろすけの動き。transform/opacity のみ（合成のみで性能劣化なし）。
    周期の違う層を重ね、機械的な等速運動に見えないようにする。 */
-.marosuke-root { overflow: visible; }
+.marosuke-root { display: block; overflow: visible; }
 .marosuke-float { animation: marosuke-float var(--mk-float-ms, 4200ms) ease-in-out infinite; transform-origin: 50px 58px; }
 .marosuke-tilt { animation: marosuke-tilt var(--mk-tilt-ms, 5200ms) ease-in-out infinite; transform-origin: 50px 72px; }
 .marosuke-breath { animation: marosuke-breath var(--mk-breath-ms, 3600ms) ease-in-out infinite; transform-origin: 50px 90px; }

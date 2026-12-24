@@ -161,7 +161,7 @@ const refuse = (reason, extra = {}) => Object.freeze({ ok: false, reason, ...ext
 class UnifiedCore {
   device: string;
   #now; #voice;
-  #phase = 'idle'; // idle|started|planned|awaiting_approval|reported|stopped
+  #phase = 'idle'; // idle|started|planned|awaiting_approval|cancelled|reported|stopped
   #paused = false; #pauseReason = null;
   #steps = []; #cursor = 0; #planVersion = 0;
   #pendingCard = null; #cardSeq = 0;
@@ -231,6 +231,7 @@ class UnifiedCore {
       planWindowOpen: this.#now() < this.#planWindowUntil,
       challengePending: this.#challengePending,
       pendingCard: this.#pendingCard ? this.#pendingCard.cardId : null,
+      pendingCardApproved: this.#pendingCard ? this.#pendingCard.approvedByScreen === true : false,
       stop: this.stopSnapshot(),
       ipadClickException: Object.freeze({
         active: this.ipadExceptionActive,
@@ -337,7 +338,11 @@ class UnifiedCore {
     if (blocked) return refuse(blocked, { stop: this.stopSnapshot() });
     if (this.#challengePending) return refuse('voice_challenge_pending');
     this.#planWindowUntil = this.#now() + UNIFIED_POLICY.planWindowMs;
-    if (this.#phase === 'idle' || this.#phase === 'reported') this.#phase = 'started';
+    if (this.#phase === 'cancelled') {
+      // 中止した計画は破棄する。再開は新しい計画・新しい承認カードから。
+      this.#steps = []; this.#cursor = 0; this.#pendingCard = null; this.#results = [];
+      this.#phase = 'started';
+    } else if (this.#phase === 'idle' || this.#phase === 'reported') this.#phase = 'started';
     this.#log('screen_start_plan_window_opened');
     return Object.freeze({ ok: true, planWindowOpen: true, planWindowUntil: this.#planWindowUntil });
   }
@@ -388,7 +393,9 @@ class UnifiedCore {
       this.#log('plan_refused', 'plan_window_closed_owner_voice_or_screen_required');
       return refuse('plan_window_closed_owner_voice_or_screen_required');
     }
-    if (!['started', 'planned', 'awaiting_approval', 'reported'].includes(this.#phase)) {
+    // cancelled からの新規計画は可（中止した計画の実行・再承認は不可で、
+    // 新計画には新しい承認カードと画面承認が改めて必要）。
+    if (!['started', 'planned', 'awaiting_approval', 'cancelled', 'reported'].includes(this.#phase)) {
       return refuse(`cannot_plan_in_phase:${this.#phase}`);
     }
     const err = this.#validateSteps(steps);
@@ -480,6 +487,33 @@ class UnifiedCore {
     card.approvedByScreen = true;
     this.#log('approval_granted', 'screen_button_label_matched');
     return Object.freeze({ ok: true, cardId: card.cardId, approvedBy: 'screen_button' });
+  }
+
+  // --- 画面キャンセル（承認カードの「やめる」。画面ボタンのみ） ---------
+  // 欠陥修正（2026-12-24）: 旧UIはカード表示を消すだけで、承認済みカードが
+  // コアに残り、後から command を送れば実行できてしまった。本APIはカードを
+  // 失効させ中間状態 cancelled へ移す。cancelled では実行・承認・承認カード
+  // 再発行の全てを拒否し、進むには新規計画＋新規カード＋画面承認が要る。
+  // 声・ジェスチャー・搬送経由のキャンセル入口は存在しない（承認と同じく
+  // 画面ボタン限定。緊急停止だけは誰の声でも可のまま変えない）。
+  screenCancelApproval(cardId: string, { channel = 'screen' }: { channel?: string } = {}): any {
+    if (channel !== 'screen') { this.#log('approval_cancel_refused', 'cancel_screen_only'); return refuse('cancel_screen_only'); }
+    const blocked = this.#blockedReason();
+    if (blocked) return refuse(blocked);
+    const card = this.#pendingCard;
+    if (!card || card.cardId !== cardId) return refuse('card_not_pending_or_stale_plan');
+    if (card.planVersion !== this.#planVersion || card.stepIndex !== this.#cursor) {
+      return refuse('card_stale_plan_version');
+    }
+    if (card.used) return refuse('card_already_used');
+    const afterApproval = card.approvedByScreen === true;
+    this.#pendingCard = null;
+    this.#phase = 'cancelled';
+    this.#log('approval_cancelled_on_screen', afterApproval ? 'after_approval' : 'before_approval');
+    return Object.freeze({
+      ok: true, cardId: card.cardId, phase: this.#phase, executed: false,
+      cancelledAfterApproval: afterApproval,
+    });
   }
 
   // --- 実行（搬送フレームの command のみ。対象・操作の上書き不可） -----
@@ -824,6 +858,7 @@ export class UnifiedJarvisEndpoint {
   voiceInput(input: { text?: string; sample?: unknown; serverAsr?: boolean }) { return this.#core.voiceInput(input); }
   screenStart(opts?: { channel?: string }) { return this.#core.screenStart(opts); }
   screenApprove(cardId: string, opts?: { channel?: string; echoLabel?: string }) { return this.#core.screenApprove(cardId, opts); }
+  screenCancelApproval(cardId: string, opts?: { channel?: string }) { return this.#core.screenCancelApproval(cardId, opts); }
   screenResume(opts?: { channel?: string; reason?: string }) { return this.#core.screenResume(opts); }
   screenEmergencyStop() {
     const r = this.#core.requestStop('screen');

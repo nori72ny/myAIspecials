@@ -808,3 +808,47 @@ describe('agent v3 resume of attachment-bound held runs (resume attachment suppo
     expect(getSetSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('coding-job hold resume guard (stage 1, 2026-12-24)', () => {
+  it('refuses to resume a run held on a dispatched coding job, so it cannot dispatch twice', async () => {
+    const runStore = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const app = appFor(env, consumptionStore, runStore);
+    const plan = await createQueuedRun(app);
+
+    const held = await holdOperator(app, plan.runId, {
+      reason: 'dependency_wait',
+      resumeCondition: { kind: 'dependency', targetKind: 'coding_job', targetId: 'job-stage1-0001' },
+    });
+    expect(held.status).toBe(200);
+    expect(held.body.run.hold.resumeCondition).toMatchObject({ targetKind: 'coding_job', targetId: 'job-stage1-0001' });
+
+    const resumed = await resumeOperator(app, plan.runId);
+    expect(resumed.status).toBe(409);
+    expect(resumed.body.code).toBe('AGENT_RUN_CODING_JOB_PENDING');
+    expect(resumed.body.codingJob).toEqual({ jobId: 'job-stage1-0001' });
+    expect((await runStore.get(plan.runId, OPERATOR_BINDING))?.status).toBe('held');
+
+    const advanced = await advanceOperator(app, plan.runId);
+    expect(advanced.status).toBe(409);
+    expect(advanced.body.code).toBe('AGENT_RUN_HELD');
+    expect((await runStore.get(plan.runId, OPERATOR_BINDING))?.status).toBe('held');
+  });
+
+  it('still resumes a dependency hold that is not a coding job', async () => {
+    const runStore = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const app = appFor(env, consumptionStore, runStore);
+    const plan = await createQueuedRun(app);
+
+    const held = await holdOperator(app, plan.runId, {
+      reason: 'dependency_wait',
+      resumeCondition: { kind: 'dependency', targetKind: 'run', targetId: 'run-other-123456' },
+    });
+    expect(held.status).toBe(200);
+
+    const resumed = await resumeOperator(app, plan.runId);
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.status).toBe('awaiting_approval');
+  });
+});

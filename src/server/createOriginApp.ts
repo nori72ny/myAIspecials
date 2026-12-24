@@ -6,7 +6,7 @@ import { createOriginResearchRouter } from "../legacy/originResearchRouter.js";
 import { executeOriginSynthesisWithFailover } from "../legacy/originProviderFailover.js";
 import { createOriginLegacyProviderBoundaryRouter } from "../legacy/originLegacyProviderBoundaryGuard.js";
 import { resolveOriginCodeTaskRoutingMode } from "../legacy/originChatResponsePolicy.js";
-import { applyOriginSecurityHeaders, createOriginChatRateLimiter, createOriginRequestId, requireSafeOriginChatRequest } from "./originSecurity.js";
+import { applyOriginSecurityHeaders, createOriginChatRateLimiter, createOriginRequestId, requireSafeOriginChatRequest, requireSafeOriginCsrfAllMethods } from "./originSecurity.js";
 import { createAgentOrchestratorRouter } from "../agent/agentOrchestrator.js";
 import { createAgentOrchestratorV3Router } from "../agent/agentOrchestratorV3.js";
 import { createAgentInteropV1Router } from "../agent/agentInteropV1.js";
@@ -43,6 +43,8 @@ export function createOriginApp(
   app.disable("x-powered-by");
   if (env.NODE_ENV === "production") app.set("trust proxy", 1);
   app.use(applyOriginSecurityHeaders(env));
+  // 配線第1スライス（既定OFF）: ON時のみ変更系全メソッドへOrigin検証。
+  app.use("/api", requireSafeOriginCsrfAllMethods(env));
   app.use("/api/chat", requireSafeOriginChatRequest(env), createOriginChatRateLimiter());
   // The research route consumes the same external search quota as chat, so it
   // gets the same Origin gate as every other provider-consuming route

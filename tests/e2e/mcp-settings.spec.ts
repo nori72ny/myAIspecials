@@ -9,6 +9,8 @@ test('MCP settings hides the integration entry while the backend is unconfigured
   await page.goto('/');
   await page.getByTestId('sidebar-toggle').click();
   await page.getByTestId('sidebar-settings').click();
+  // UI/UX P1-3: 外部サービス連携は「連携・安全」タブにある。
+  await page.getByTestId('settings-tab-connection').click();
   await expect(page.getByRole('dialog')).toBeVisible();
   // UI監査 #26：MCP項目は未設定時は表示されない（「準備中」への行き止まり
   // を出さない）。構成済みの場合に項目が現れることは後続テストが固定する。
@@ -50,6 +52,8 @@ test('MCP settings performs owner login and logout without retaining the passwor
   await page.goto('/');
   await page.getByTestId('sidebar-toggle').click();
   await page.getByTestId('sidebar-settings').click();
+  // UI/UX P1-3: 外部サービス連携は「連携・安全」タブにある。
+  await page.getByTestId('settings-tab-connection').click();
   await page.getByText('外部サービス連携（設定・状態確認）', { exact: true }).click();
   await page.getByRole('button', { name: '外部サービス連携', exact: true }).click();
   await expect(page.getByText(/オーナー認証が必要/)).toBeVisible();
@@ -98,6 +102,8 @@ test('MCP settings handles register, check and disconnect with a simulated authe
   await page.goto('/');
   await page.getByTestId('sidebar-toggle').click();
   await page.getByTestId('sidebar-settings').click();
+  // UI/UX P1-3: 外部サービス連携は「連携・安全」タブにある。
+  await page.getByTestId('settings-tab-connection').click();
   await page.getByText('外部サービス連携（設定・状態確認）', { exact: true }).click();
   await page.getByRole('button', { name: '外部サービス連携', exact: true }).click();
   await page.getByLabel('接続するサービス').selectOption('docs');
@@ -122,6 +128,8 @@ test('MCP settings starts reviewed OAuth without rendering service credentials',
   await page.goto('/');
   await page.getByTestId('sidebar-toggle').click();
   await page.getByTestId('sidebar-settings').click();
+  // UI/UX P1-3: 外部サービス連携は「連携・安全」タブにある。
+  await page.getByTestId('settings-tab-connection').click();
   await page.getByText('外部サービス連携（設定・状態確認）', { exact: true }).click();
   await page.getByRole('button', { name: '外部サービス連携', exact: true }).click();
   await page.getByLabel('接続するサービス').selectOption('docs');

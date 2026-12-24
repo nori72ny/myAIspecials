@@ -1,0 +1,37 @@
+# $0監視ワークフロー（マージで日次schedule開始。通知配達の実測が必須条件）
+# 根拠: SCHEDULE_ZERO_COST_CHECK_2026-12-24.md
+# - ORIGIN公開リポジトリ + standard runner のみ（larger runner禁止）で $0
+# - artifact/cache を出さない。ログに個人情報・秘密を出さない（公開ログのため）
+# - Vercel Cron は学習オプトアウト未確認のため使わない
+# - 異常時はジョブ失敗（赤）で可視化。通知配達の実測は配線時の必須条件
+# スクリプト: scripts/origin-monitor.mjs / テスト: scripts/origin-monitor.node-check.mjs
+name: Origin foundation monitor
+
+on:
+  schedule:
+    # 毎日 00:17 UTC = 09:17 JST（毎正時を避ける。高負荷時の遅延・ドロップ対策）
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: origin-foundation-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest # standard runner のみ
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check evidence deadlines and watched workflows
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/origin-monitor.mjs
+        # artifact アップロードなし。判定スクリプトが異常時に exit 1 でジョブを赤くする

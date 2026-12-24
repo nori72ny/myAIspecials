@@ -12,6 +12,7 @@ import { AgentRunSession } from './agentRunContract.js';
 import { approvalDigest, type AgentApprovalOperation } from './agentApproval.js';
 import { issueApprovalCapability, issuePlanCapability, latestApprovalExpiryForPlan, PLAN_TTL_MS, v3CapabilityConfigured, verifyApprovalCapability, verifyPlanCapability, type AgentApprovalAuthModeV3 } from './agentV3Capability.js';
 import { planAgentToolsV3, type AgentToolStepV3 } from './agentToolPlannerV3.js';
+import { buildNumericTableMarkdown, isInlineNumericTableGoal } from './agentNumericTable.js';
 import { agentOperatorAuthorizationModeV3, agentOperatorConfiguredV3, authenticateAgentOperatorV3 } from './agentOperatorAuthV3.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import { advanceAgentRun, resolveStepParams, textualArtifactOf } from './agentRunAdvancer.js';
@@ -383,12 +384,20 @@ function generatedParams(toolName: ToolName, goal: string, options?: { contentFr
         : /xlsx|\bexcel\b/i.test(normalized) ? 'xlsx'
           : /\bcsv\b/i.test(normalized) ? 'csv'
             : 'markdown';
+    // Inline numeric table (production run defect, 2026-12-24): the
+    // goal carries the series, so the table body is computed
+    // deterministically here and rides as the document content —
+    // never the brief/outline boilerplate, which would present
+    // template prose as if the 合計/平均/前月比 had been worked out.
+    const numericTable = !fenced && isInlineNumericTableGoal(normalized)
+      ? buildNumericTableMarkdown(normalized)
+      : null;
     return {
-      title: extractDocumentTitle(normalized),
+      title: numericTable ? (/売上/.test(normalized) ? '月別売上表' : '数値表') : extractDocumentTitle(normalized),
       format,
       brief: normalized,
       outline: specOutline.length > 0 ? specOutline : documentOutlineFor(normalized),
-      ...(fenced ? { content: fenced } : {}),
+      ...(fenced ? { content: fenced } : numericTable ? { content: numericTable } : {}),
     };
   }
   if (toolName === 'code_interpreter') {
@@ -1488,6 +1497,13 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
         // the at_time resume condition for the window's recovery, and
         // the same instant is reported here as retryAt.
         return res.status(202).json({ ok: true, protocolVersion: 3, runId, status: 'held', advanced: false, code: 'AGENT_RUN_RATE_LIMITED', rateLimit: { retryAt: new Date(outcome.retryAt).toISOString() }, run: view, ...runEnvelope });
+      case 'coding_job_dispatched':
+        // Coding-job dispatch hold (stage 1, 2026-12-24): the step
+        // dispatched a V14 coding job and the run is held on that
+        // dependency — 実行中（コード画面で確認）, not a failure and
+        // not a completion. The job id is not a secret and is named
+        // so the user can find the job on the code screen.
+        return res.status(202).json({ ok: true, protocolVersion: 3, runId, status: 'held', advanced: true, code: 'AGENT_RUN_CODING_JOB_DISPATCHED', codingJob: { jobId: outcome.jobId }, run: view, ...runEnvelope });
       case 'write_lock_busy':
         // Writer lock (PR 1-E): another run currently holds the
         // repository write lock. The write step waits in the queue —
@@ -1789,6 +1805,18 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     }
     if (record.status !== 'held') {
       return res.status(409).json({ ok: false, code: 'AGENT_RUN_NOT_HELD', runId, run: publicAgentRunView(record), ...runEnvelope });
+    }
+
+    // Double-dispatch guard (stage 1, 2026-12-24): a run held on a
+    // dispatched coding job must not re-enter the resume flow —
+    // re-planning and re-approving would queue the same step again
+    // and dispatch a second job for the same request. The run stays
+    // held until result collection (stage 2) or cancellation; the
+    // job id is named so the user can check it on the code screen.
+    if (record.hold?.reason === 'dependency_wait'
+      && record.hold.resumeCondition.kind === 'dependency'
+      && record.hold.resumeCondition.targetKind === 'coding_job') {
+      return res.status(409).json({ ok: false, code: 'AGENT_RUN_CODING_JOB_PENDING', runId, codingJob: { jobId: record.hold.resumeCondition.targetId }, run: publicAgentRunView(record), ...runEnvelope });
     }
 
     // Attachment-aware re-plan (design AGENT_RESUME_ATTACHMENT_
