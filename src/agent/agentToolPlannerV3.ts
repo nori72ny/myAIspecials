@@ -15,8 +15,20 @@ function scoreGoal(goal: string): ScoredTool[] {
   // goal planned the excluded step. Drop each clause up to its
   // negation marker before scoring. The clause is bounded by sentence
   // punctuation so a later positive request in the same goal survives.
+  // Intent-frame slice (2026-12-25): the negation scope is the whole
+  // clause, not a 24-character window — a long excluded clause
+  // (「ウェブ検索や外部の最新情報の確認は一切しないでください」)
+  // used to survive scoring and plan the excluded step. The clause
+  // stays bounded by sentence punctuation, so a later positive
+  // request in the same goal still survives.
   const value = goal.normalize('NFKC').toLowerCase()
-    .replace(/[^、。,.!?？！]{0,24}?(?:しないで|使わないで|は不要|不要です|なしで|抜きで)/g, ' ');
+    // Verb negation excludes its whole clause prefix.
+    .replace(/[^、。,.!?？！]*?(?:しないで|使わないで|しなくて(?:いい|よい|結構)|入れないで)/g, ' ')
+    // Noun exclusion (画像は不要 / 出典なしで) drops only the noun
+    // phrase attached to the marker, so an earlier positive topic in
+    // the same clause (最新のニュースを出典なしでまとめて) survives.
+    .replace(/[^、。,.!?？！を]{1,16}?(?:は不要|不要です|は要らない|要りません|は省いて|を省いて|は除いて|を除いて)/g, ' ')
+    .replace(/[^、。,.!?？！を はがにの]{1,6}?(?:なしで|抜きで)/g, ' ');
   const rows: ScoredTool[] = [];
 
   const add = (toolName: ToolName, score: number, reasonCode: string, pattern: RegExp) => {
@@ -190,6 +202,97 @@ function scoreGoal(goal: string): ScoredTool[] {
     'read-named-file',
     /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}.{0,24}(?:確認|読|見せ|開|内容)/,
   );
+
+  // Intent-frame entrance (2026-12-25, AGENT_NEXT_SLICE): the scored
+  // taxonomy above only fires on known nouns/verbs, so an unknown
+  // deliverable name, a material transformation, a table-format
+  // output, or a file named far from its operation scored zero and
+  // the plan failed closed (入口なし, 6/41). The frames below bind
+  // roles inside each clause — object/material + operation +
+  // output form / save destination — instead of adding vocabulary.
+  // A step is created only when a frame completes; a noun that is
+  // mere topic or modifier does not become a step, and a vague
+  // object (何か / いい感じ) stays ambiguous.
+  const clauses = value.split(/[、。,.!?？！\n]+/).filter(clause => clause.trim().length > 0);
+  const VAGUE_OBJECT = /何か|なにか|いい感じ|適当|面白いこと|すごいもの|何でも|なんでも|よさそうなもの/;
+  const NON_DOCUMENT_OBJECT = /コード|スクリプト|プログラム|関数|正規表現|クエリ|画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|ファイル|csv|システム|アプリ|ツール|仕組み|表(?!現|情)|一覧表|グラフ/;
+  for (const clause of clauses) {
+    // Unknown concrete deliverable: 「対象を作って/書いて/まとめて/
+    // 用意して」 is document work unless the same clause explicitly
+    // names code, image, file, system building, or table form.
+    const deliverable = clause.match(/([^\s]{2,40}?)(?:を|の案を|案を)(?:作って|作り|作成して|作成|書いて|書く|まとめて|まとめ|用意して|用意|準備して|準備|仕上げて|下書きして)/);
+    if (deliverable && !VAGUE_OBJECT.test(deliverable[1]) && !NON_DOCUMENT_OBJECT.test(clause)) {
+      rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'deliverable-frame' });
+    }
+    // Material transformation without a deliverable noun:
+    // 「決定事項を抽出して」「文章を添削して」.
+    if (/(?:抽出|添削|推敲|言い換え|抜き出し|洗い出し)(?:して|し|する)?/.test(clause)
+      && !NON_DOCUMENT_OBJECT.test(clause)) {
+      rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'material-transform' });
+    }
+    // Table/list output form is a composed document deliverable
+    // (deterministic calculation inside the document step), unless
+    // an explicit file artifact or save destination is named.
+    if (/(?:表形式|表に|表として|一覧で|一覧として|リスト形式|箇条書きで).{0,16}(?:まとめ|示|見せ|出し|整理|並べ)/.test(clause)
+      && !/ファイル|csv|保存|一覧表|売上表/.test(clause)) {
+      rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'table-format-frame' });
+    }
+    // Explanation deliverable: 「書き方を説明して」「違いを解説して」
+    // is composed document work unless the object is code itself
+    // (code-work owns that) or an image/file operation is explicit.
+    if (/(?:説明|解説)(?:して|し|する)/.test(clause)
+      && !/コード|スクリプト|関数|バグ|エラー/.test(clause)) {
+      rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'explanation-frame' });
+    }
+    // Research frame: investigation verbs and gathering external
+    // material, beyond the 調べ/検索 taxonomy.
+    if (/調査(?:して|し|する)|リサーチ|(?:事例|情報|動向|トレンド|ニュース)を(?:集めて|拾って|把握して)/.test(clause)) {
+      rows.push({ toolName: 'web_search_grounding', score: 4, reasonCode: 'research-frame' });
+    }
+  }
+  // File role relation: an explicit named file anywhere in the goal
+  // plus a read or write operation anywhere binds by role, not by
+  // the old 24-character proximity window.
+  const hasNamedFile = /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}/.test(value);
+  if (hasNamedFile && /読|開|確認|内容|中身|見せ|チェック/.test(value)) {
+    rows.push({ toolName: 'file_reader', score: 5, reasonCode: 'read-named-file-frame' });
+  }
+  if (hasNamedFile && /保存|書き|更新|修正|編集|追加|作成|上書き/.test(value)) {
+    rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'write-named-file-frame' });
+  }
+  // Explicit save destination / export format without the word
+  // ファイル: 「pdfとして出力して」「結果を保存しておいて」.
+  if (/(?:pdf|csv|excel|テキスト|マークダウン|md)(?:形式)?(?:として|で)?(?:保存|出力|書き出し)/.test(value)
+    || /(?:に|へ|として)保存(?:して|しておいて|する)/.test(value)) {
+    rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'save-destination-frame' });
+  }
+  // Attachment as explicit read material: 「添付の表を見て集計して」.
+  if (/添付/.test(value) && /読|見|確認|開|集計|分析/.test(value)) {
+    rows.push({ toolName: 'file_reader', score: 5, reasonCode: 'read-attachment-frame' });
+  }
+
+  // Topic-noun suppression (intent-frame slice): a tool noun that is
+  // only the topic of an explanation — 「画像生成の仕組みを説明して」
+  // 「テストの書き方を説明して」「検索エンジンの仕組みを解説して」
+  // — must not become a step beside the document step. The row is
+  // dropped only when no operation verb actually takes that noun as
+  // its object, so real image/verification/research/file work stays.
+  const explanationTopic = /(?:説明|解説|教えて|とは|仕組み|基本|歴史|違い|書き方)/.test(value);
+  if (explanationTopic) {
+    const imageOperated = /(?:画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解).{0,16}(?:を|の案を).{0,12}(?:作って|作成|生成|描いて|デザイン|出して)/.test(value);
+    const verificationOperated = /(?:テスト|型チェック|ビルド|検証).{0,16}(?:実行|走らせ|回して|かけて|して)/.test(value)
+      && !/(?:テスト|型チェック|ビルド|検証)の(?:書き方|仕組み|基本|歴史|違い)/.test(value);
+    const researchOperated = /調べ|検索して|最新|ニュース|出典|調査(?:して|し)|リサーチ/.test(value);
+    const fileOperated = /ファイル.{0,16}(?:を|に)(?:保存|作成|作って|書き|読|開|確認)/.test(value);
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const row = rows[index];
+      if (row.toolName === 'image_prompt_compiler' && !imageOperated) rows.splice(index, 1);
+      else if (row.toolName === 'verification_runner' && !verificationOperated) rows.splice(index, 1);
+      else if (row.toolName === 'web_search_grounding' && row.reasonCode === 'current-research' && !researchOperated) rows.splice(index, 1);
+      else if ((row.toolName === 'file_writer' || row.toolName === 'file_reader') && !fileOperated
+        && !hasNamedFile && !/添付/.test(value)) rows.splice(index, 1);
+    }
+  }
 
   // Inline numeric table (production run defect, 2026-12-24): a goal
   // carrying its own labeled series and asking for 合計/平均/前月比を

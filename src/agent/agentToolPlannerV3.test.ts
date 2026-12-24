@@ -263,6 +263,47 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     expect(stepsOf('画像は不要です。最新ニュースを調べてください')).toEqual(['web_search_grounding']);
   });
 
+  // Intent-frame entrance (2026-12-25): unknown deliverable names,
+  // material transformation, table-format output, file role binding,
+  // long negation clauses, and topic nouns must plan by role
+  // binding, not by vocabulary membership.
+  it.each([
+    // Unknown concrete deliverable + creation verb -> document.
+    ['引っ越しの段取りをまとめてください', ['document_generator']],
+    ['面接の想定問答を用意してください', ['document_generator']],
+    ['旅行のしおりを作ってください', ['document_generator']],
+    ['新商品のキャッチコピーを書いてください', ['document_generator']],
+    ['会議のアジェンダを作ってください', ['document_generator']],
+    // Material transformation without a deliverable noun.
+    ['この議事メモから決定事項を抽出してください', ['document_generator']],
+    ['この文章を添削してください', ['document_generator']],
+    // Table/list output form -> document, not a coding dispatch.
+    ['月ごとの売上を表形式でまとめてください', ['document_generator']],
+    ['店舗別の売上を一覧で見せてください', ['document_generator']],
+    ['店舗A 120万円、店舗B 95万円、店舗C 140万円の合計と平均を表にまとめてください', ['document_generator']],
+    // Research frame verbs.
+    ['競合の新製品を調査してください', ['web_search_grounding']],
+    ['業界の最新動向をまとめてください', ['web_search_grounding', 'document_generator']],
+    // File role binding beyond the old proximity window.
+    ['config.yaml の中身を、他の作業を始める前にまず最初に確認してください', ['file_reader']],
+    ['結果をPDFとして出力してください', ['file_writer']],
+    ['添付の表を見て集計してください', ['file_reader', 'code_interpreter']],
+    // Long negation clause: only the excluded step drops.
+    ['ウェブ検索や外部の最新情報の確認は一切しないでください。手元の文章を校正してください', ['document_generator']],
+    ['最新のニュースを出典なしでまとめてください', ['web_search_grounding', 'document_generator']],
+    // Topic nouns do not become steps beside the document step.
+    ['画像生成の仕組みを説明してください', ['document_generator']],
+    ['テストの書き方を説明してください', ['document_generator']],
+    ['検索エンジンの仕組みを解説してください', ['document_generator']],
+  ])('plans by intent frame: %s', (goal, steps) => {
+    expect(stepsOf(goal)).toEqual(steps);
+  });
+
+  it('keeps a truly vague deliverable ambiguous instead of inventing a plan', () => {
+    expect(planAgentToolsV3('何か面白いものを作ってください').ok).toBe(false);
+    expect(planAgentToolsV3('いい感じのものを作ってください').ok).toBe(false);
+  });
+
   it('still fails closed for a goal with no signal at all', () => {
     expect(planAgentToolsV3('いい感じに進めて')).toEqual({
       ok: false,

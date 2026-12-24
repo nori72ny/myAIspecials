@@ -30,34 +30,59 @@ const MAX_SERIES_ENTRIES = 36;
 const LABELED_VALUE_PATTERN =
   /(\d{4}年\d{1,2}月|\d{1,2}月|第[1-4]四半期|\d{4}年度|\d{4}年)\s*(?:は|が|:|：)?\s*(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(万円|億円|千円|円|件|人|%|％|台|個|点)?/g;
 
+// Named-label series (intent-frame slice, 2026-12-25): 「店舗A
+// 120万円、店舗B 95万円、店舗C 140万円」 carries the same inline
+// data as a period series, but only period labels parsed, so the
+// goal fell back to a numeric-work code step. A named label must
+// carry an explicit unit (a bare number after a noun is too
+// ambiguous to ingest), must not be a summary word, and must not
+// overlap a period-label match.
+const NAMED_LABELED_VALUE_PATTERN =
+  /([^\s、。,.：:はがをにの（）()]{2,12}?)(?:は|：|:)?\s*(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(万円|億円|千円|円|件|人|%|％|台|個|点)/g;
+const NON_SERIES_LABEL = /合計|平均|前月|前年|増減|推移|データ|ください|して|から|まで|より|月$|年$|日$/;
+
 export function parseInlineNumericSeries(goal: string): NumericSeries | null {
   const normalized = goal.normalize('NFKC');
   const entries: NumericSeriesEntry[] = [];
   const byLabel = new Map<string, number>();
   let unit: string | null = null;
-  for (const match of normalized.matchAll(LABELED_VALUE_PATTERN)) {
-    const label = match[1];
-    const value = Number(match[2].replace(/,/g, ''));
-    if (!Number.isFinite(value)) return null;
-    const entryUnit = (match[3] ?? '').replace('％', '%');
+  const periodSpans: Array<[number, number]> = [];
+  const ingest = (label: string, rawValue: string, rawUnit: string | undefined): boolean => {
+    const value = Number(rawValue.replace(/,/g, ''));
+    if (!Number.isFinite(value)) return false;
+    const entryUnit = (rawUnit ?? '').replace('％', '%');
     if (unit === null) unit = entryUnit;
-    else if (entryUnit !== '' && unit !== '' && entryUnit !== unit) return null;
+    else if (entryUnit !== '' && unit !== '' && entryUnit !== unit) return false;
     else if (unit === '' && entryUnit !== '') unit = entryUnit;
     const existing = byLabel.get(label);
-    if (existing !== undefined) {
-      if (existing !== value) return null;
-      continue;
-    }
+    if (existing !== undefined) return existing === value;
     byLabel.set(label, value);
     entries.push({ label, value });
-    if (entries.length > MAX_SERIES_ENTRIES) return null;
+    return entries.length <= MAX_SERIES_ENTRIES;
+  };
+  for (const match of normalized.matchAll(LABELED_VALUE_PATTERN)) {
+    periodSpans.push([match.index, match.index + match[0].length]);
+    if (!ingest(match[1], match[2], match[3])) return null;
+  }
+  if (entries.length < 2) {
+    // Only fall through to named labels when no period series
+    // formed; mixing the two label kinds in one table is ambiguous.
+    entries.length = 0;
+    byLabel.clear();
+    unit = null;
+    for (const match of normalized.matchAll(NAMED_LABELED_VALUE_PATTERN)) {
+      const label = match[1];
+      if (NON_SERIES_LABEL.test(label)) continue;
+      if (periodSpans.some(([start, end]) => match.index < end && match.index + match[0].length > start)) continue;
+      if (!ingest(label, match[2], match[3])) return null;
+    }
   }
   if (entries.length < 2) return null;
   return { entries, unit: unit ?? '' };
 }
 
-const TABLE_INTENT_PATTERN = /表に(?:まとめ|して|し)|表で(?:まとめ|示)|一覧表|テーブルに(?:まとめ|して)/;
-const NUMERIC_ASK_PATTERN = /合計|平均|前月比|前年比|増減|推移/;
+const TABLE_INTENT_PATTERN = /表に(?:まとめ|して|し)|表で(?:まとめ|示)|表形式|表として|一覧表|一覧で(?:まとめ|示|見せ)|テーブルに(?:まとめ|して)/;
+const NUMERIC_ASK_PATTERN = /合計|平均|前月比|前年比|増減|推移|構成比|割合/;
 
 /** True when the goal asks for a table over numeric data it carries. */
 export function isInlineNumericTableGoal(goal: string): boolean {
@@ -96,8 +121,9 @@ export function buildNumericTableMarkdown(goal: string): string | null {
   const showChange = wantsChange || (!wantsTotal && !wantsAverage && !wantsChange);
 
   const valueHeading = series.unit ? `値（${series.unit}）` : '値';
+  const labelHeading = series.entries.every(entry => /月|四半期|年度|年$/.test(entry.label)) ? '期間' : '項目';
   const lines: string[] = [
-    showChange ? `| 期間 | ${valueHeading} | 前月比 |` : `| 期間 | ${valueHeading} |`,
+    showChange ? `| ${labelHeading} | ${valueHeading} | 前月比 |` : `| ${labelHeading} | ${valueHeading} |`,
     showChange ? '| --- | ---: | ---: |' : '| --- | ---: |',
   ];
   series.entries.forEach((entry, index) => {
