@@ -151,7 +151,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     const presence = page.getByTestId('origin-orin-presence');
     await expect(presence).toBeVisible();
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
-    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
+    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('まろすけ');
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0);
     await expect(presence).toHaveCSS('position', 'sticky');
     // スクローラの最初の要素子であること（行の位置の固定）。
@@ -740,6 +740,8 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/);
     await page.getByRole('button', { name: 'English' }).click();
     await expect(page.getByRole('heading', { name: 'What are we working on today?' })).toBeVisible();
+    // UI/UX P1-3: history controls live in the Conversation tab.
+    await settingsDialog.getByTestId('settings-tab-conversation').click();
     await expect(settingsDialog.getByRole('button', { name: 'Export' })).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Import' })).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Start new' })).toBeVisible();

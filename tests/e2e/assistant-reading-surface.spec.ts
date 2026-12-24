@@ -78,9 +78,11 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     const presence = page.getByTestId('origin-orin-presence');
     await expect(presence).toBeVisible();
     await expect(presence.locator('[data-testid="origin-cat-pedestal"]')).toHaveCount(0);
-    const presenceCatImage = presence.locator('img[data-testid="origin-cat-state"]');
+    const presenceCatImage = presence.locator('svg[data-testid="marosuke-character"]');
     await expect(presenceCatImage).toBeVisible();
-    expect(await presenceCatImage.getAttribute('src')).toMatch(/\/brand\/origin-cat(-[a-z]+)?\.webp/);
+    // 既定キャラクターは星雫のまろすけ（2026-12-24切替）。旧猫の
+    // 画像・動画は出ない。
+    await expect(presence.locator('[data-testid="origin-cat-state"]')).toHaveCount(0);
     const presenceCatStyle = await presenceCatImage.evaluate((element) => {
       const style = getComputedStyle(element);
       return {
@@ -98,7 +100,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // 付いてくる形）として復活した。ここは静止時の確認。
     expect(presenceCatStyle.width).toBe('96px');
     expect(presenceCatStyle.height).toBe('96px');
-    expect(presenceCatStyle.borderRadius).toBe('999px');
+    expect(presenceCatStyle.borderRadius).toBe('0px');
     // 枠なし（2026-11-20 12:06）：タップ対象は窓パネルではなく、
     // 背景・枠・影を持たない。残るのは円盤とテキストだけ。
     const tapButton = presence.locator('button');
@@ -259,7 +261,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     await expect(presence).not.toContainText('思考中の状態を確認');
     await expect(presence.getByTestId('origin-orin-presence-dots')).toBeVisible();
     // 作業中は自動縮小で猫が64pxになる（状態テキストは見えたまま）。
-    const catDuring = presence.locator('img[data-testid="origin-cat-state"]');
+    const catDuring = presence.locator('svg[data-testid="marosuke-character"]');
     await expect(catDuring).toBeVisible();
     await expect.poll(async () => catDuring.evaluate((el) => getComputedStyle(el).width)).toBe('64px');
     // 縮小状態でもタップの的は44px以上（64px＋パディング6px×2
@@ -271,13 +273,13 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // 名前タグは作業中（64px の縮小状態）でも常時出る
     // （2026-11-24 オーナー指示）。
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
-    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
+    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('まろすけ');
     await expect(page.getByTestId('origin-stage')).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('surface-thinking-mobile-390.png'), fullPage: true });
     // 回答が終わるとピルだけが消え、姿は通常の96pxに戻って残る。
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0, { timeout: 15_000 });
     await expect(presence).toBeVisible();
-    const catAfter = presence.locator('img[data-testid="origin-cat-state"]');
+    const catAfter = presence.locator('svg[data-testid="marosuke-character"]');
     await expect(catAfter).toBeVisible();
     await expect.poll(async () => catAfter.evaluate((el) => getComputedStyle(el).width)).toBe('96px');
     await expect(page.locator('.origin-chat-assistant').last()).toContainText('処理が完了しました。');
@@ -301,7 +303,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
 
     const presence = page.getByTestId('origin-orin-presence');
     const disc = presence.locator('.origin-orin-presence__disc');
-    const catImage = presence.locator('img[data-testid="origin-cat-state"]');
+    const catImage = presence.locator('svg[data-testid="marosuke-character"]');
     const scroller = page.locator('.origin-chat-scroll');
     const firstArticle = page.locator('.origin-conversation-log article').first();
     // 配置の来歴：浮遊＋スクロール中フェード 0.35（2026-11-20
