@@ -496,6 +496,15 @@
   transition: background-color 140ms ease, color 140ms ease;
 }
 .origin-sidebar-item:hover:not(:disabled) { background: var(--bg-surface-muted); color: var(--text-primary); }
+/* UI/UX P1: sidebar group labels (11 items grouped 5 + 4 so the eye
+   finds "work" vs "look up" without hiding owner-required entries). */
+.origin-sidebar-group-label {
+  padding: 16px 12px 4px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
 /* Disabled primary actions keep a readable glyph: --text-secondary on
    --bg-surface-muted measures ~5.9:1, while the enabled state stays
    unmistakable (accent background with on-accent glyph). Do not re-add a
