@@ -572,6 +572,19 @@ export type AgentRunStepState = {
    * AGENT_RUN_RATE_LIMIT_HOLD_MAX_PER_STEP against it at park time.
    */
   rateLimitHolds?: number;
+  /**
+   * The V14 coding job this step dispatched (stage 1, 2026-12-24).
+   * Set exactly when the step's tool returned an uncertified dispatch
+   * receipt: the step is `blocked` with errorCode
+   * AGENT_CODING_JOB_NOT_CERTIFIED and the run is held on the
+   * dependency. The id rides the step state (not only the hold) so
+   * the advancer's double-dispatch guard still recognizes the step
+   * if the run is ever queued again with its step state carried
+   * over — re-executing it would dispatch a second job for the same
+   * request. Optional and additive: older records read back
+   * unchanged.
+   */
+  codingJobId?: string;
 };
 
 export type AgentRunHoldReason =
@@ -1659,7 +1672,7 @@ export function normalizeAgentRunStepsState(stepsState: AgentRunStepState[] | un
   const seen = new Set<string>();
   const normalized = stepsState.map((step) => {
     if (!isPlainObject(step)) throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
-    const { id, status, attempts, artifactRef, summary, errorCode, liveDetail, rateLimitHolds } = step as Record<string, unknown>;
+    const { id, status, attempts, artifactRef, summary, errorCode, liveDetail, rateLimitHolds, codingJobId } = step as Record<string, unknown>;
     if (typeof id !== 'string' || !STEP_ID_PATTERN.test(id) || seen.has(id)) throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
     seen.add(id);
     if (typeof status !== 'string' || !STEP_STATUSES.has(status)) throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
@@ -1694,6 +1707,12 @@ export function normalizeAgentRunStepsState(stepsState: AgentRunStepState[] | un
         throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
       }
       normalizedStep.rateLimitHolds = Number(rateLimitHolds);
+    }
+    if (codingJobId !== undefined) {
+      if (typeof codingJobId !== 'string' || codingJobId.length === 0 || codingJobId.length > 128) {
+        throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
+      }
+      normalizedStep.codingJobId = codingJobId;
     }
     return normalizedStep;
   });

@@ -1776,3 +1776,86 @@ describe('advanceAgentRun answer composition for research-final runs (2026-12-09
     expect(record?.stepsState[0]?.liveDetail?.composedResult).toBeUndefined();
   });
 });
+
+describe('coding-job dispatch hold (stage 1, 2026-12-24)', () => {
+  const receipt = (jobId?: string) => JSON.stringify({
+    kind: 'coding-job',
+    ...(jobId ? { jobId } : {}),
+    status: 'dispatched',
+    completionCertified: false,
+  });
+
+  it('parks the run held on the dispatched job instead of failing or completing it', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const runTool = makeRunTool({ code_interpreter: receipt('job-stage1-0001') });
+    const seeded = await seedRun(store, [{ toolName: 'code_interpreter', params: { instruction: 'Fix the parser.' } }]);
+
+    // No verifyArtifact stub: the real verifier must still refuse the
+    // uncertified receipt (虚偽完了防止は緩めない).
+    const outcome = await advanceAgentRun({ runStore: store, consumptionStore, runTool }, seeded, 'driver-alpha-01');
+
+    expect(outcome).toMatchObject({ kind: 'coding_job_dispatched', jobId: 'job-stage1-0001' });
+    expect(runTool).toHaveBeenCalledTimes(1);
+    const record = await store.get(RUN_ID, OWNER);
+    expect(record?.status).toBe('held');
+    expect(record?.hold).toMatchObject({
+      reason: 'dependency_wait',
+      resumeCondition: { kind: 'dependency', targetKind: 'coding_job', targetId: 'job-stage1-0001' },
+    });
+    expect(record?.stepsState[0]).toMatchObject({
+      status: 'blocked',
+      errorCode: 'AGENT_CODING_JOB_NOT_CERTIFIED',
+      codingJobId: 'job-stage1-0001',
+    });
+
+    // A held run is never advanced again from here.
+    const again = await advanceAgentRun({ runStore: store, consumptionStore, runTool }, record!, 'driver-alpha-02');
+    expect(again.kind).toBe('not_runnable');
+    expect(runTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('never re-executes a step that already dispatched a job (double-dispatch guard)', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const runTool = makeRunTool({ code_interpreter: receipt('job-stage1-second') });
+    const created = await store.create({
+      runId: RUN_ID,
+      ownerBinding: OWNER,
+      goal: 'Advancer test goal',
+      status: 'queued',
+      plan: [{ toolName: 'code_interpreter', params: { instruction: 'Fix the parser.' }, dependsOn: [] }],
+      planDigest: createHash('sha256').update(`plan:${RUN_ID}`).digest('hex'),
+      stepsState: [{
+        id: 'task-1',
+        status: 'blocked',
+        attempts: 1,
+        errorCode: 'AGENT_CODING_JOB_NOT_CERTIFIED',
+        codingJobId: 'job-stage1-0001',
+      }],
+      expiresAt: Date.now() + DAY_MS,
+    });
+    expect(created).not.toBeNull();
+
+    const outcome = await advanceAgentRun({ runStore: store, consumptionStore, runTool }, created!, 'driver-alpha-01');
+
+    expect(outcome).toMatchObject({ kind: 'coding_job_dispatched', jobId: 'job-stage1-0001' });
+    expect(runTool).not.toHaveBeenCalled();
+    const record = await store.get(RUN_ID, OWNER);
+    expect(record?.status).toBe('held');
+    expect(record?.hold?.resumeCondition).toMatchObject({ targetKind: 'coding_job', targetId: 'job-stage1-0001' });
+    expect(record?.stepsState[0]?.codingJobId).toBe('job-stage1-0001');
+  });
+
+  it('keeps the fail-closed path for a dispatch receipt naming no job', async () => {
+    const store = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const runTool = makeRunTool({ code_interpreter: receipt() });
+    const seeded = await seedRun(store, [{ toolName: 'code_interpreter', params: { instruction: 'Fix the parser.' } }]);
+
+    const outcome = await advanceAgentRun({ runStore: store, consumptionStore, runTool }, seeded, 'driver-alpha-01');
+
+    expect(outcome).toMatchObject({ kind: 'failed', errorCode: 'AGENT_CODING_JOB_NOT_CERTIFIED' });
+    expect((await store.get(RUN_ID, OWNER))?.status).toBe('failed');
+  });
+});

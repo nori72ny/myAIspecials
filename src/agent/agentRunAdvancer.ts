@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { agentRunResultTitle, composeAgentResearchRunResult, executeToolWithPermission, extractAgentResearchFallbackResult, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
-import { isUncertifiedDispatchArtifact, verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
+import { isUncertifiedDispatchArtifact, uncertifiedDispatchJobId, verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
 import { verifyBeforeReportingCompletion } from './completionVerificationGate.js';
 import { saveCheckpoint } from './checkpointManager.js';
 import { assertCanReportCompleted } from './taskExecutionGate.js';
@@ -130,6 +130,14 @@ import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
  *   bound the step fails terminally with the provider's code, exactly
  *   as with the switch OFF. Parse and coverage verification are never
  *   touched: the hold changes only what a rate limit DOES to a run.
+ * - The coding-job dispatch hold (stage 1, 2026-12-24): a step whose
+ *   tool dispatched a V14 coding job and returned the uncertified
+ *   receipt parks the run as `held` (reason `dependency_wait`,
+ *   dependency on the job) instead of failing it — dispatch is
+ *   neither a verified completion nor a failure. The step is
+ *   `blocked` carrying the job id, and no advance ever re-executes
+ *   it, so the same request cannot dispatch twice. Result
+ *   collection into the run is a later stage.
  */
 
 export const AGENT_RUN_ADVANCE_DEFAULT_BUDGET_MS = 100_000;
@@ -1078,6 +1086,7 @@ export type AdvanceAgentRunOutcome =
   | { kind: 'failed'; record: AgentRunRecord; errorCode: string }
   | { kind: 'held'; record: AgentRunRecord; provider: string; resetAt: number }
   | { kind: 'rate_limited'; record: AgentRunRecord; retryAt: number }
+  | { kind: 'coding_job_dispatched'; record: AgentRunRecord; jobId: string }
   | { kind: 'write_lock_busy'; record: AgentRunRecord; holderRunId: string | null; lockExpiresAt: number | null }
   | { kind: 'progress'; record: AgentRunRecord }
   | { kind: 'busy'; record: AgentRunRecord }
@@ -1263,6 +1272,51 @@ export async function advanceAgentRun(
     return { kind: 'rate_limited', record: finished, retryAt };
   };
 
+  /**
+   * Coding-job dispatch hold (stage 1, 2026-12-24): a step whose tool
+   * dispatched a V14 coding job and returned the uncertified receipt
+   * parks the run as `held` on that dependency instead of failing it.
+   * The job is running elsewhere; the honest state is "not finished
+   * yet" (実行中（コード画面で確認）), never 完了 — the verifier's
+   * uncertified refusal is untouched — and never the terminal 失敗
+   * the user saw while the job was in fact running. Collecting the
+   * job's result into the run is stage 2; until then the hold's
+   * dependency condition names the job, the resume endpoint refuses
+   * to re-plan a coding-job hold, and the step itself is `blocked`
+   * carrying the job id so no later advance can re-execute it and
+   * dispatch a second job for the same request. The step's quota
+   * charge was already journaled with the execution's progress
+   * write; parking writes only the step state, so nothing is
+   * charged twice.
+   */
+  const parkCodingJobStep = async (
+    index: number,
+    jobId: string,
+    liveDetail: AgentRunStepLiveDetail | undefined,
+  ): Promise<AdvanceAgentRunOutcome> => {
+    stepsState[index] = {
+      id: `task-${index + 1}`,
+      status: 'blocked',
+      attempts: stepsState[index].attempts,
+      errorCode: 'AGENT_CODING_JOB_NOT_CERTIFIED',
+      codingJobId: jobId,
+      ...(liveDetail ? { liveDetail } : {}),
+    };
+    if (!await runStore.updateProgress(record.runId, driverId, { stepsState })) {
+      return { kind: 'busy', record: { ...record, stepsState } };
+    }
+    const hold: AgentRunHold = {
+      reason: 'dependency_wait',
+      resumeCondition: { kind: 'dependency', targetKind: 'coding_job', targetId: jobId },
+      heldSince: now(),
+      resumeAttempts: record.priorResumeAttempts === null ? 0 : record.priorResumeAttempts + 1,
+    };
+    await releaseWriteLock();
+    const finished = await runStore.finish(record.runId, driverId, 'held', hold);
+    if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
+    return { kind: 'coding_job_dispatched', record: finished, jobId };
+  };
+
   // Replay protection: exactly one reservation per run lifetime, shared with
   // the legacy execute path. The ledger journal lets a resumed advance tell
   // "already reserved by an earlier advance" apart from "reserved by the
@@ -1416,6 +1470,18 @@ export async function advanceAgentRun(
     for (let index = startIndex; index >= 0 && index < plan.length; index += 1) {
       currentStepIndex = index;
       const step = plan[index];
+      // Double-dispatch guard (stage 1, 2026-12-24): a step that
+      // already dispatched a coding job is never executed again, by
+      // any path that queues the run with its step state carried
+      // over. The resume endpoint refuses coding-job holds first;
+      // this is the advancer-side backstop, and it re-parks the run
+      // on the same job instead of dispatching a second one.
+      const dispatchedState = stepsState[index];
+      if (dispatchedState.status === 'blocked'
+        && dispatchedState.errorCode === 'AGENT_CODING_JOB_NOT_CERTIFIED'
+        && dispatchedState.codingJobId) {
+        return parkCodingJobStep(index, dispatchedState.codingJobId, dispatchedState.liveDetail);
+      }
       const elapsed = now() - startedAt;
       if (index > startIndex) {
         // Chunk boundary: stop between steps when the budget is spent, but
@@ -1549,6 +1615,9 @@ export async function advanceAgentRun(
         attempts: stepStateBeforeExecution.attempts,
         ...(stepStateBeforeExecution.rateLimitHolds
           ? { rateLimitHolds: stepStateBeforeExecution.rateLimitHolds }
+          : {}),
+        ...(stepStateBeforeExecution.codingJobId
+          ? { codingJobId: stepStateBeforeExecution.codingJobId }
           : {}),
         ...(startLiveDetail ? { liveDetail: startLiveDetail } : {}),
       };
@@ -1694,6 +1763,15 @@ export async function advanceAgentRun(
           && executionRecord?.toolExecuted) {
           const parked = await tryParkRateLimitedStep(index, stepStateBeforeExecution, liveDetail);
           if (parked) return parked;
+        }
+        // Coding-job dispatch hold (stage 1, 2026-12-24): the tool
+        // executed and dispatched a job whose completion is not
+        // certified. That is neither a verified completion nor a
+        // failure — park held on the job. A receipt naming no job
+        // cannot be tracked and keeps the fail-closed path.
+        if (failureCode === 'AGENT_CODING_JOB_NOT_CERTIFIED' && executionRecord?.toolExecuted) {
+          const jobId = executionRecord.artifact ? uncertifiedDispatchJobId(executionRecord.artifact) : null;
+          if (jobId) return parkCodingJobStep(index, jobId, liveDetail);
         }
         return failRun(failureCode);
       }
