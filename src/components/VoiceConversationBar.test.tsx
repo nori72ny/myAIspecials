@@ -57,10 +57,11 @@ function healthFetch(enabled: boolean) {
   }) as unknown as typeof fetch;
 }
 
-function makeController(recognitionSupported = true) {
+function makeController(recognitionSupported = true, checkLocalRecognition?: () => Promise<boolean>) {
   const speech = new FakeSpeech();
   const controller = new VoiceConversationController({
     createRecognition: recognitionSupported ? () => new FakeRecognition() : () => null,
+    checkLocalRecognition,
     speech,
     storage: () => null,
     now: () => new Date(2026, 10, 25, 12, 0, 0).getTime(),
@@ -147,6 +148,21 @@ describe('VoiceConversationBar', () => {
     expect(speech.spoken).toEqual([]);
     expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、オリン」と呼びかけてください');
     controller.setWakeWaiting(false);
+    controller.stopConversation();
+  });
+
+  it('explains instead of starting when on-device recognition is unconfirmed', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const { controller } = makeController(true, async () => false);
+    render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('voice-conversation-start'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(controller.getState().notice).toBe('local-unavailable');
+    expect(screen.getByTestId('voice-conversation-notice').textContent)
+      .toContain('端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません');
     controller.stopConversation();
   });
 

@@ -1,5 +1,7 @@
 import {
+  browserSpeechRecognitionPresent,
   createBrowserSpeechRecognition,
+  ensureLocalJapaneseRecognition,
   extractTranscripts,
   matchEndPhrase,
   matchWakePhrase,
@@ -214,7 +216,7 @@ const MAX_EMPTY_RESTARTS = 5;
 export const VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS: readonly number[] = [400, 1000, 2000];
 
 export type VoiceConversationPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
-export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'permission-denied' | 'failed';
+export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'local-unavailable' | 'permission-denied' | 'failed';
 
 export interface VoiceConversationState {
   mode: 'off' | 'on';
@@ -258,6 +260,12 @@ export const DEFAULT_VOICE_CONVERSATION_STYLE: VoiceConversationStyleProfile = {
 
 export interface VoiceConversationDeps {
   createRecognition?: SpeechRecognitionFactory;
+  /** Local-only gate checked before any session opens (owner
+   * decision 2026-12-24): resolves true only when on-device
+   * Japanese recognition is confirmed ready. Defaults to the real
+   * browser check; when a recognition factory is injected (tests)
+   * the gate is skipped unless this is also provided. */
+  checkLocalRecognition?: () => Promise<boolean>;
   speech?: VoiceConversationSpeech;
   buildSummary?: (finalAnswerText: string) => string;
   storage?: () => VoiceStorageLike | null;
@@ -389,6 +397,11 @@ export class VoiceConversationController {
    * WAKE_RETRY_DELAYS_MS backoff and resets whenever a wake
    * session ends normally or hears anything. */
   private wakeRetryCount = 0;
+  /** Local-only gate cache: 'unknown' until the first check
+   * resolves. A user-initiated start resets 'unavailable' so a
+   * language pack installed in the meantime is picked up. */
+  private localGate: 'unknown' | 'available' | 'unavailable' = 'unknown';
+  private localGateCheckInFlight = false;
   private progressTimer: unknown = null;
   private progressCount = 0;
   private progressPhase: VoiceProgressPhase = 'long-wait';
@@ -423,6 +436,57 @@ export class VoiceConversationController {
     } catch {
       return null;
     }
+  }
+
+  /** Notice for a null recognizer: 'local-unavailable' when the
+   * browser has recognition but on-device processing could not be
+   * confirmed (the session must not start), plain 'unsupported'
+   * when there is no recognizer at all. */
+  private unavailableNotice(): VoiceConversationNotice {
+    if (!this.deps.createRecognition && browserSpeechRecognitionPresent()) {
+      return 'local-unavailable';
+    }
+    return 'unsupported';
+  }
+
+  private localGateApplies(): boolean {
+    return !this.deps.createRecognition || !!this.deps.checkLocalRecognition;
+  }
+
+  /**
+   * Runs the local-only availability check once, then re-opens the
+   * session kind that was waiting on it — but only if the surface
+   * still wants that session (mode on, nothing already listening).
+   * On failure the reason surfaces as a notice and standby disarms
+   * instead of retrying into a recognizer that must not start.
+   * The stored wake preference is left alone: a later load (or a
+   * user-initiated start, which resets the gate) rechecks.
+   */
+  private runLocalGateCheck(kind: SessionKind): void {
+    if (this.localGateCheckInFlight) return;
+    this.localGateCheckInFlight = true;
+    const check = this.deps.checkLocalRecognition ?? ensureLocalJapaneseRecognition;
+    void check()
+      .catch(() => false)
+      .then((ready) => {
+        this.localGateCheckInFlight = false;
+        if (this.disposed) return;
+        this.localGate = ready ? 'available' : 'unavailable';
+        if (!ready) {
+          this.setState({
+            wakeWaiting: false,
+            phase: this.state.phase === 'listening' ? 'idle' : this.state.phase,
+            notice: 'local-unavailable',
+          });
+          return;
+        }
+        if (this.state.mode !== 'on' || this.recognition) return;
+        if (kind === 'wake' && this.state.wakeWaiting && this.state.phase === 'idle') {
+          this.beginSession('wake');
+        } else if (kind === 'turn' && this.state.phase === 'listening') {
+          this.beginTurnSession();
+        }
+      });
   }
 
   private storage(): VoiceStorageLike | null {
@@ -518,10 +582,15 @@ export class VoiceConversationController {
     this.listeners.forEach((listener) => listener());
   }
 
-  /** True when this device/browser can hold a voice conversation at
-   * all (recognition exists and speech synthesis exists). */
+  /** True when the conversation entry should be offered: a
+   * recognizer exists (even if local-only processing will turn out
+   * unconfirmable — pressing the entry then explains why instead
+   * of the entry silently vanishing) and speech synthesis exists. */
   supported(): boolean {
-    return this.createRecognition() !== null && this.speech().supported();
+    const recognitionPresent = this.deps.createRecognition
+      ? this.createRecognition() !== null
+      : browserSpeechRecognitionPresent();
+    return recognitionPresent && this.speech().supported();
   }
 
   // -- Daily cap ----------------------------------------------------------
@@ -579,11 +648,23 @@ export class VoiceConversationController {
    * decides about retries, for wake sessions the failure is
    * surfaced exactly as before.
    */
-  private beginSession(kind: SessionKind): 'started' | 'unavailable' | 'failed' {
+  private beginSession(kind: SessionKind): 'started' | 'unavailable' | 'failed' | 'pending' {
+    // Local-only gate (2026-12-24): no session — wake standby
+    // included — opens until on-device Japanese recognition is
+    // confirmed. 'pending' means the async check is running and
+    // will re-open this session kind itself if it passes.
+    if (this.localGateApplies() && this.localGate !== 'available') {
+      if (this.localGate === 'unavailable') {
+        this.setState({ wakeWaiting: false, notice: 'local-unavailable' });
+        return 'unavailable';
+      }
+      this.runLocalGateCheck(kind);
+      return 'pending';
+    }
     const recognition = this.preparedFirstRecognition ?? this.createRecognition();
     this.preparedFirstRecognition = null;
     if (!recognition) {
-      this.setState({ notice: 'unsupported' });
+      this.setState({ notice: this.unavailableNotice() });
       return 'unavailable';
     }
     this.stopSession();
@@ -677,6 +758,16 @@ export class VoiceConversationController {
   private handleRecognitionError(error: string, kind: SessionKind): void {
     if (error === 'aborted') return; // we stopped it ourselves
     if (error === 'no-speech') return; // onend drives what happens next
+    if (error === 'language-not-supported') {
+      // The on-device Japanese pack is not actually ready despite
+      // the gate (or was removed): do not retry-loop, and never
+      // fall back to server-side recognition. A user-initiated
+      // start rechecks (and may install) from scratch.
+      this.localGate = 'unavailable';
+      this.stopSession();
+      this.setState({ wakeWaiting: false, phase: 'idle', notice: 'local-unavailable' });
+      return;
+    }
     if (error === 'not-allowed' || error === 'service-not-allowed') {
       this.stopSession();
       this.setState({ mode: 'off', wakeWaiting: false, phase: 'idle', notice: 'permission-denied' });
@@ -931,11 +1022,17 @@ export class VoiceConversationController {
 
   startConversation(): void {
     if (this.state.mode === 'on') return;
+    // A user-initiated start rechecks the local-only gate: a
+    // language pack installed since the last failure counts.
+    if (this.localGate === 'unavailable') this.localGate = 'unknown';
+    if (this.localGateApplies() && this.localGate === 'unknown') {
+      this.runLocalGateCheck('turn');
+    }
     // The support probe instance is not thrown away: it becomes the
     // first session's recognizer.
     const probe = this.createRecognition();
     if (probe === null || !this.speech().supported()) {
-      this.setState({ notice: 'unsupported' });
+      this.setState({ notice: probe === null ? this.unavailableNotice() : 'unsupported' });
       return;
     }
     if (this.state.dailyLimitReached) {
@@ -1097,6 +1194,10 @@ export class VoiceConversationController {
       this.setState({ notice: 'daily-limit' });
       return;
     }
+    // Turning standby on is a user gesture: recheck the local-only
+    // gate (and let install run under that gesture) instead of
+    // staying disarmed from an earlier failure.
+    if (this.localGate === 'unavailable') this.localGate = 'unknown';
     this.deps.onWakeWaitingChange?.(true);
     this.wakeRetryCount = 0;
     this.setState({ wakeWaiting: true, notice: null });

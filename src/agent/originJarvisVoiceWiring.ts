@@ -6,8 +6,8 @@
 // - 入力はブラウザ標準の音声認識（Web Speech API、既存
 //   voice/voiceSpeechRecognition を再利用）。ORIGINサーバーへ音声・
 //   文字起こしは送らず、保存もしない。費用$0。
-//   ※ブラウザによっては認識がブラウザ提供元のサーバーで行われる
-//     （既存モジュールの注記どおり）。その旨は画面にも表示する。
+//   ※端末内処理（processLocally＋日本語パック）を確認できない環境
+//     では開始しない（2026-12-24決定、fail-closed）。理由は画面に表示する。
 // - 緊急停止だけは誰の声でも即座に統一コアへ渡す（途中経過の認識でも
 //   止める方向に倒す）。停止要求後は聞き取りを止め、停止記録の保存と
 //   既存プレビュー側への伝播を呼び出し側コールバックで行う。
@@ -19,7 +19,9 @@
 //   する。常時マイクONにはしない。エラー・終了はすべて可視メッセージ
 //   に変換する（無言失敗なし）。
 import {
+  browserSpeechRecognitionPresent,
   createBrowserSpeechRecognition,
+  ensureLocalJapaneseRecognition,
   extractTranscripts,
   type SpeechRecognitionFactory,
   type SpeechRecognitionLike,
@@ -34,6 +36,8 @@ export interface JarvisVoiceWiringDeps {
   /** 統一コアの入口。voiceInput だけを使う（直接実行・承認の入口は無い）。 */
   endpoint: { voiceInput: (input: { text?: string }) => any };
   createRecognition?: SpeechRecognitionFactory;
+  /** 端末内認識ゲート（2026-12-24決定）。trueが確認できるまで聞き取りを開始しない。テストでfactoryを差し替えた場合は省略時にゲートも省略する。 */
+  checkLocalRecognition?: () => Promise<boolean>;
   /** 緊急停止要求の直後に呼ぶ（停止記録の保存など）。 */
   persistStop?: () => void;
   /** 緊急停止要求の直後に呼ぶ（既存プレビュー側への伝播など）。 */
@@ -61,6 +65,8 @@ export class JarvisVoiceWiring {
   #recognition: SpeechRecognitionLike | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #active = false;
+  #localGate: 'unknown' | 'available' | 'unavailable' = 'unknown';
+  #localGateCheckInFlight = false;
 
   constructor(deps: JarvisVoiceWiringDeps) {
     this.#deps = deps;
@@ -72,9 +78,32 @@ export class JarvisVoiceWiring {
     this.#deps.onUpdate?.(state, message);
   }
 
-  /** 画面ボタンから呼ぶ。対応ブラウザでなければ可視で知らせて終わる。 */
+  /** 画面ボタンから呼ぶ。対応ブラウザでなければ可視で知らせて終わる。
+   * 端末内処理を確認できない環境では開始しない（2026-12-24決定）。
+   * 確認中は可視メッセージを出し、確認できたらそのまま聞き取りへ進む。 */
   start(): boolean {
     if (this.#active) return true;
+    const gateApplies = !this.#deps.createRecognition || !!this.#deps.checkLocalRecognition;
+    if (gateApplies && this.#localGate !== 'available') {
+      if (this.#localGate === 'unavailable') this.#localGate = 'unknown';
+      if (!this.#localGateCheckInFlight) {
+        this.#localGateCheckInFlight = true;
+        const check = this.#deps.checkLocalRecognition ?? ensureLocalJapaneseRecognition;
+        void check()
+          .catch(() => false)
+          .then((ready) => {
+            this.#localGateCheckInFlight = false;
+            this.#localGate = ready ? 'available' : 'unavailable';
+            if (ready) {
+              if (!this.#active) this.start();
+            } else {
+              this.#emit('unsupported', '端末内での音声認識を確認できないため、聞き取りを開始しません。対応ブラウザで日本語の音声認識パックを導入してから、もう一度お試しください。画面の緊急停止ボタンは使えます。');
+            }
+          });
+      }
+      this.#emit('idle', '端末内で音声認識できるか確認しています。確認できるまで聞き取りは開始しません。');
+      return false;
+    }
     let recognition: SpeechRecognitionLike | null = null;
     try {
       recognition = (this.#deps.createRecognition ?? createBrowserSpeechRecognition)();
@@ -82,7 +111,9 @@ export class JarvisVoiceWiring {
       recognition = null;
     }
     if (!recognition) {
-      this.#emit('unsupported', 'このブラウザでは音声認識が使えません。画面の緊急停止ボタンを使ってください。');
+      this.#emit('unsupported', !this.#deps.createRecognition && browserSpeechRecognitionPresent()
+        ? '端末内での音声認識を確認できないため、聞き取りを開始しません。対応ブラウザで日本語の音声認識パックを導入してから、もう一度お試しください。画面の緊急停止ボタンは使えます。'
+        : 'このブラウザでは音声認識が使えません。画面の緊急停止ボタンを使ってください。');
       return false;
     }
     this.#recognition = recognition;
