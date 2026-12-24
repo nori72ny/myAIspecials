@@ -8,7 +8,13 @@ export const DEFAULT_DEADLINES = [
   { id: "main-route-image-price-evidence", label: "主経路・画像価格証拠", dueDate: "2026-12-31" },
 ];
 
-export const DEFAULT_WATCHED_WORKFLOWS = ["Verify free model evidence"];
+// 監視対象は名前だけでなくワークフローファイル名で特定する。
+// 真因（2026-12-24 run#1）: 全ワークフロー直近50件取得では、93ワークフロー・高頻度pushのため
+// 約4時間前の対象runが50件の外へ押し出され「完了runが見つからない」になった。
+// 対象ワークフロー単体のrunsエンドポイントで取得すれば押し出しは起きない。
+export const DEFAULT_WATCHED_WORKFLOWS = [
+  { name: "Verify free model evidence", file: "verify-free-model.yml" },
+];
 
 const DAY_MS = 86_400_000;
 
@@ -70,13 +76,16 @@ export function evaluateMonitor({
   } else if (!Array.isArray(workflowRuns)) {
     findings.push({ level: "fail", code: "runs_invalid", message: "ワークフロー実行結果の形式が不正" });
   } else {
-    for (const name of watchedWorkflows) {
+    for (const watched of watchedWorkflows) {
+      const name = typeof watched === "string" ? watched : watched?.name;
       const runs = workflowRuns
         .filter((r) => r && r.name === name && r.status === "completed")
         .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
       const safeName = sanitizeForLog(name);
       if (runs.length === 0) {
         findings.push({ level: "fail", code: "workflow_no_runs", message: `${safeName}: 完了runが見つからない` });
+      } else if (!Number.isFinite(Date.parse(runs[0].createdAt || "")) || nowMs - Date.parse(runs[0].createdAt) > 36 * 3_600_000) {
+        findings.push({ level: "fail", code: "workflow_stale", message: `${safeName}: 直近完了runが36時間より古い（schedule停止の疑い）` });
       } else if (runs[0].conclusion !== "success") {
         findings.push({
           level: "fail",
@@ -99,16 +108,22 @@ export function formatReport(result) {
 }
 
 // --- CLI（GitHub Actions内でのみ想定。隔離実行では --runs-json で合成入力） ---
-async function fetchWorkflowRuns({ repo, token, fetchImpl = fetch }) {
-  const res = await fetchImpl(
-    `https://api.github.com/repos/${repo}/actions/runs?per_page=50`,
-    { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } },
-  );
-  if (!res.ok) throw new Error(`runs fetch failed: HTTP ${res.status}`);
-  const body = await res.json();
-  return (body.workflow_runs ?? []).map((r) => ({
-    name: r.name, conclusion: r.conclusion, status: r.status, createdAt: r.created_at,
-  }));
+export async function fetchWorkflowRuns({ repo, token, watchedWorkflows = DEFAULT_WATCHED_WORKFLOWS, fetchImpl = fetch }) {
+  const all = [];
+  for (const watched of watchedWorkflows) {
+    const file = typeof watched === "string" ? null : watched?.file;
+    if (!file || !/^[A-Za-z0-9._-]+\.ya?ml$/.test(file)) throw new Error("watched workflow file invalid");
+    const res = await fetchImpl(
+      `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(file)}/runs?per_page=5&status=completed`,
+      { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } },
+    );
+    if (!res.ok) throw new Error(`runs fetch failed: HTTP ${res.status}`);
+    const body = await res.json();
+    for (const r of body.workflow_runs ?? []) {
+      all.push({ name: r.name, conclusion: r.conclusion, status: r.status, createdAt: r.created_at });
+    }
+  }
+  return all;
 }
 
 async function main(argv = process.argv.slice(2), env = process.env) {
