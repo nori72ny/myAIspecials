@@ -210,7 +210,13 @@ export function subjectHashOfCanonical(text: string): string {
 export function canonicalApprovalSubject(record: Record<string, string>): string {
   const sorted: Record<string, string> = {};
   for (const key of Object.keys(record).sort()) {
-    sorted[key.normalize('NFC')] = canonicalSubjectText(record[key]);
+    const normalizedKey = key.normalize('NFC');
+    const value = canonicalSubjectText(record[key]);
+    // NFC正規化で別キーが衝突し値が違う場合は、片方を黙って落とさず拒否する。
+    if (normalizedKey in sorted && sorted[normalizedKey] !== value) {
+      throw new Error(`承認対象キーがUnicode正規化で衝突しています: ${normalizedKey}`);
+    }
+    sorted[normalizedKey] = value;
   }
   return JSON.stringify(sorted);
 }
@@ -239,7 +245,7 @@ export const TRANSITION_TABLE: Readonly<Record<TaskStatus, readonly TaskStatus[]
   verifying: Object.freeze(['running', 'awaiting_approval', 'blocked', 'done', 'cancelled'] as const),
   awaiting_approval: Object.freeze(['approved', 'blocked', 'cancelled'] as const),
   approved: Object.freeze(['running', 'verifying', 'done', 'blocked', 'cancelled'] as const),
-  blocked: Object.freeze(['planned', 'running', 'cancelled'] as const),
+  blocked: Object.freeze(['intake', 'planned', 'running', 'cancelled'] as const),
   done: Object.freeze([] as const),
   cancelled: Object.freeze([] as const)
 });
@@ -288,8 +294,12 @@ export function approvalSatisfied(
       Date.parse(a.expiresAt) > now &&
       (OWNER_ONLY_SCOPES.includes(scope) ? a.grantedBy === 'owner' : true) &&
       (!a.boundOperationId || a.boundOperationId === operationId) &&
-      // nonce付き承認は同じnonce提示でのみ有効（未提示・不一致は無効）
-      (!a.nonce || a.nonce === nonce)
+      // 保護操作（本人必須範囲）はnonce必須。nonceなし承認は通らない。
+      // nonceは本人確認そのものではない。署名検証は実データ接続前の
+      // 次スライス条件（証拠バンドルに明記）で、本スライスは一回性のみ担保する。
+      (OWNER_ONLY_SCOPES.includes(scope)
+        ? typeof a.nonce === 'string' && a.nonce.length > 0 && a.nonce === nonce
+        : !a.nonce || a.nonce === nonce)
   );
 }
 
@@ -339,6 +349,12 @@ export function validateApproval(approval: ApprovalRecord): string | null {
     return `承認範囲 ${approval.scope} は本人承認必須で、統括の承認では代替できません`;
   }
   if (
+    OWNER_ONLY_SCOPES.includes(approval.scope) &&
+    (approval.nonce === undefined || approval.nonce === null || approval.nonce === '')
+  ) {
+    return `承認範囲 ${approval.scope} は保護操作のため一回性nonceが必須です（nonceなし承認は通しません）`;
+  }
+  if (
     approval.nonce !== undefined &&
     approval.nonce !== null &&
     (typeof approval.nonce !== 'string' ||
@@ -379,6 +395,33 @@ export function validateApproval(approval: ApprovalRecord): string | null {
   }
   return null;
 }
+
+/** 費用上限は絶対条件$0.00のため定数0。非0の予算・見込み・使用済みは全拒否する。 */
+export const COST_BUDGET_MICRO_USD = 0;
+
+/**
+ * 保持（永続化）許可リスト：保存してよいのはID・列挙値・数値・時刻・
+ * ハッシュのみ。本文・自由記述（目標文、証拠要約、レーン役割・ファイル名、
+ * 停止理由）は保存せず、ハッシュへ置き換える。直列化はこの許可リストの
+ * 射影だけを出し、許可リスト外フィールドは落とす。
+ */
+export const RETAINED_TASK_FIELDS: readonly string[] = Object.freeze([
+  'id', 'kind', 'goalHash', 'status', 'lanes', 'evidence', 'approvals',
+  'requiredScopes', 'requiresExternalPass', 'testFixRounds', 'sameDefectRounds',
+  'blockedReasonHash', 'resumeCheckpoint', 'createdAt', 'updatedAt',
+  'requestId', 'appliedOperationIds', 'estimatedCostMicroUsd',
+  'lastHeartbeatAt', 'stallAfterSec'
+]);
+export const RETAINED_LANE_FIELDS: readonly string[] = Object.freeze([
+  'id', 'status', 'fileHashes'
+]);
+export const RETAINED_EVIDENCE_FIELDS: readonly string[] = Object.freeze([
+  'stage', 'summaryHash', 'at'
+]);
+export const RETAINED_APPROVAL_FIELDS: readonly string[] = Object.freeze([
+  'scope', 'subjectHash', 'grantedBy', 'grantedAt', 'expiresAt', 'consumed',
+  'nonce', 'boundAt', 'boundOperationId'
+]);
 
 /** 証拠記録の共通検証。問題があれば理由文字列、なければ null。 */
 export function validateEvidence(record: EvidenceRecord): string | null {

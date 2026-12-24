@@ -129,7 +129,7 @@ test('所有権：移転は本人承認（permission・対象束縛）必須', (
   const wrongHash = transferOwnership(
     claim,
     'sola',
-    { scope: 'permission', subjectHash: subjectHashOf('other'), grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'permission', subjectHash: subjectHashOf('other'), grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     NOW,
     LATER
   );
@@ -137,9 +137,10 @@ test('所有権：移転は本人承認（permission・対象束縛）必須', (
   const good = transferOwnership(
     claim,
     'sola',
-    { scope: 'permission', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'permission', subjectHash: hash, grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     NOW,
-    LATER
+    LATER,
+    'nonce-test-1'
   );
   if (good.ok === false) throw new Error(good.reason);
   assert.equal(good.claim.holder, 'sola');
@@ -189,7 +190,7 @@ test('承認：マージ・公開・計画・外部送信は本人承認必須�
   }
   const good = recordApproval(
     t,
-    { scope: 'merge', subjectHash: subjectHashOf('c'), grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'merge', subjectHash: subjectHashOf('c'), grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     ctx()
   );
   assert.equal(good.ok, true);
@@ -201,7 +202,8 @@ test('計画：タスク内ファイル重複は blocked', () => {
   const t = makeTask();
   const r = planLanes(t, [lane('lane-a', ['src/App.tsx']), lane('lane-b', ['src/App.tsx'])], ctx());
   assert.equal(r.ok, false);
-  assert.equal(r.task.status, 'blocked');
+  assert.equal(r.task.status, 'intake'); // 拒否時は台帳不変
+  assert.deepEqual(r.task, t);
 });
 
 test('開始：並行タスク跨ぎのファイル重複でも開始できない', () => {
@@ -214,7 +216,8 @@ test('開始：並行タスク跨ぎのファイル重複でも開始できな�
   assert.equal(crossTaskFileConflicts([a, b]).length, 1);
   const r = advance(b, 'running', c, { otherTasks: [a] });
   assert.equal(r.ok, false);
-  assert.equal(r.task.status, 'blocked');
+  assert.equal(r.task.status, 'planned'); // 拒否時は台帳不変
+  assert.deepEqual(r.task, b);
   assert.match(r.reason, /並行タスク/);
 });
 
@@ -245,13 +248,13 @@ test('完了：PR/CIはテスト証拠＋マージ本人承認（対象束縛）
   t = recordEvidence(t, { stage: 'TEST-COVERED', summary: 'CI全緑14件', at: NOW }, c).task;
   t = recordApproval(
     t,
-    { scope: 'merge', subjectHash: subjectHashOf('pr-v1'), grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'merge', subjectHash: subjectHashOf('pr-v1'), grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     c
   ).task;
-  const changed = advance(t, 'done', c, { subjectHash: subjectHashOf('pr-v2') });
+  const changed = advance(t, 'done', c, { subjectHash: subjectHashOf('pr-v2'), approvalNonce: 'nonce-test-1' });
   assert.equal(changed.ok, false);
-  assert.equal(changed.task.status, 'awaiting_approval');
-  const same = advance(t, 'done', c, { subjectHash: subjectHashOf('pr-v1') });
+  assert.equal(changed.task.status, 'verifying'); // 拒否時は台帳不変
+  const same = advance(t, 'done', c, { subjectHash: subjectHashOf('pr-v1'), approvalNonce: 'nonce-test-1' });
   assert.equal(same.ok, true);
   assert.equal(same.task.approvals[0].consumed, true);
 });
@@ -278,6 +281,7 @@ test('承認：期限切れ承認は無効', () => {
       scope: 'merge',
       subjectHash: subjectHashOf('pr'),
       grantedBy: 'owner',
+      nonce: 'nonce-test-1',
       grantedAt: '2026-12-01T08:00:00+09:00',
       expiresAt: '2026-12-08T08:00:00+09:00',
       consumed: false
@@ -295,7 +299,7 @@ test('巡数上限：テスト修正3巡・同欠陥2巡で再実行を止め方
   for (let i = 0; i < 3; i++) t = recordRound(t, 'test-fix', c, `op-fix-${i}`).task;
   const r = advance(t, 'running', c);
   assert.equal(r.ok, false);
-  assert.equal(r.task.status, 'blocked');
+  assert.equal(r.task.status, 'verifying'); // 拒否時は台帳不変
   assert.match(r.reason, /方法転換/);
 
   let t2 = toVerifying(makeTask({ id: 'task-2', goal: '別件' }), c);
@@ -350,6 +354,7 @@ test('冪等：同一承認・同一証拠の二重記録を防止する', () =>
     scope: 'merge' as const,
     subjectHash: subjectHashOf('pr'),
     grantedBy: 'owner' as const,
+    nonce: 'nonce-test-1',
     grantedAt: NOW,
     expiresAt: LATER,
     consumed: false
@@ -366,8 +371,10 @@ test('冪等：同一承認・同一証拠の二重記録を防止する', () =>
 test('再開：blocked は条件を満たせば planned へ戻り、done は再開できない', () => {
   const c = ctx();
   let t = makeTask();
-  t = planLanes(t, [lane('lane-a', ['src/App.tsx']), lane('lane-b', ['src/App.tsx'])], c).task;
-  assert.equal(t.status, 'blocked');
+  const conflict = planLanes(t, [lane('lane-a', ['src/App.tsx']), lane('lane-b', ['src/App.tsx'])], c);
+  assert.equal(conflict.ok, false);
+  assert.deepEqual(conflict.task, t); // 拒否時は台帳不変
+  t = { ...t, lanes: [lane('lane-a', ['src/App.tsx']), lane('lane-b', ['src/App.tsx'])], status: 'blocked' as const };
   assert.equal(resumeTask(t, c).ok, false); // 重複が残っている
   t = planLanes(t, [lane('lane-a', ['src/a.ts']), lane('lane-b', ['src/b.ts'])], c).task;
   assert.equal(t.status, 'planned');
@@ -387,13 +394,14 @@ test('費用：$0超過見込み・費用不明は遮断、$0確定のみ通過'
   assert.equal(evaluateCostGate(0, 1, 0).ok, false);
 });
 
-test('費用：見込み>0／不明のタスクは実行開始で blocked になる', () => {
+test('費用：見込み>0／不明のタスクは実行開始を拒否し台帳不変', () => {
   const c = ctx();
   let paid = makeTask({ id: 'task-paid', goal: '有料見込み', estimatedCostMicroUsd: 100 }, c);
   paid = planLanes(paid, [lane('lane-a', ['src/a.ts'])], c).task;
   const r = advance(paid, 'running', c);
   assert.equal(r.ok, false);
-  assert.equal(r.task.status, 'blocked');
+  assert.equal(r.task.status, 'planned');
+  assert.deepEqual(r.task, paid);
   assert.match(r.reason, /費用\$0超過/);
 
   let unknown = makeTask({ id: 'task-unk', goal: '費用不明', estimatedCostMicroUsd: null }, c);
@@ -562,23 +570,23 @@ test('敵対：承認二重開始拒否（bind後、別operationIdのbind／done
   const hash = subjectHashOf('pr-v1');
   t = recordApproval(
     t,
-    { scope: 'merge', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'merge', subjectHash: hash, grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     c
   ).task;
-  const bound = bindApproval(t, 'merge', hash, 'op-merge-a', c);
+  const bound = bindApproval(t, 'merge', hash, 'op-merge-a', c, 'nonce-test-1');
   assert.equal(bound.ok, true);
   t = bound.task;
   assert.equal(t.approvals[0].boundOperationId, 'op-merge-a');
   assert.equal(t.approvals[0].boundAt, NOW);
   // 同一 operationId の再束縛は冪等。
-  assert.equal(bindApproval(t, 'merge', hash, 'op-merge-a', c).ok, true);
+  assert.equal(bindApproval(t, 'merge', hash, 'op-merge-a', c, 'nonce-test-1').ok, true);
   // 別 operationId の束縛（＝二重開始）は拒否。
-  assert.equal(bindApproval(t, 'merge', hash, 'op-merge-b', c).ok, false);
+  assert.equal(bindApproval(t, 'merge', hash, 'op-merge-b', c, 'nonce-test-1').ok, false);
   // 別 operationId の done も、操作未指定の done も承認を満たせない。
-  assert.equal(advance(t, 'done', c, { subjectHash: hash, operationId: 'op-merge-b' }).ok, false);
-  assert.equal(advance(t, 'done', c, { subjectHash: hash }).ok, false);
+  assert.equal(advance(t, 'done', c, { subjectHash: hash, operationId: 'op-merge-b', approvalNonce: 'nonce-test-1' }).ok, false);
+  assert.equal(advance(t, 'done', c, { subjectHash: hash, approvalNonce: 'nonce-test-1' }).ok, false);
   // 束縛先の操作だけが完了でき、承認は消費される。
-  const done = advance(t, 'done', c, { subjectHash: hash, operationId: 'op-merge-a' });
+  const done = advance(t, 'done', c, { subjectHash: hash, operationId: 'op-merge-a', approvalNonce: 'nonce-test-1' });
   assert.equal(done.ok, true);
   assert.equal(done.task.approvals[0].consumed, true);
 });
@@ -589,6 +597,7 @@ test('敵対：束縛情報が不完全な承認記録は拒否（片方だけ�
     scope: 'merge' as const,
     subjectHash: subjectHashOf('pr'),
     grantedBy: 'owner' as const,
+    nonce: 'nonce-test-1',
     grantedAt: NOW,
     expiresAt: LATER,
     consumed: false
@@ -641,10 +650,10 @@ test('敵対：delete／lease-reclaim／self-update-apply は本人必須（統�
   assert.equal(advance(forged, 'done', c, { subjectHash: subjectHashOf('target') }).ok, false);
   const ownerApproved = recordApproval(
     t,
-    { scope: 'delete', subjectHash: subjectHashOf('target'), grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'delete', subjectHash: subjectHashOf('target'), grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     c
   ).task;
-  assert.equal(advance(ownerApproved, 'done', c, { subjectHash: subjectHashOf('target') }).ok, true);
+  assert.equal(advance(ownerApproved, 'done', c, { subjectHash: subjectHashOf('target'), approvalNonce: 'nonce-test-1' }).ok, true);
 });
 
 test('敵対：resumeCheckpoint は単調増加のみ（巻き戻し・負・小数拒否、同値は冪等）', () => {
@@ -736,6 +745,7 @@ test('再検査1：実行時actor検証（未知actor・SOLA名乗り・actor偽
     scope: 'permission' as const,
     subjectHash: subjectHashOf('transfer:origin->sola:1'),
     grantedBy: 'owner' as const,
+    nonce: 'nonce-test-1',
     grantedAt: NOW,
     expiresAt: LATER,
     consumed: false
@@ -820,7 +830,7 @@ test('再検査3：fencingは全書込み経路で照合される（旧epochは�
       'recordApproval',
       recordApproval(
         t,
-        { scope: 'plan', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+        { scope: 'plan', subjectHash: hash, grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
         stale
       ).ok
     ],
@@ -840,14 +850,14 @@ test('再検査4：bindApproval競合は先勝ちで線形化される（後続�
   const hash = subjectHashOfCanonical('plan-v1');
   t = recordApproval(
     t,
-    { scope: 'plan', subjectHash: hash, grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+    { scope: 'plan', subjectHash: hash, grantedBy: 'owner', nonce: 'nonce-test-1', grantedAt: NOW, expiresAt: LATER, consumed: false },
     c
   ).task;
-  const first = bindApproval(t, 'plan', hash, 'op-a', c);
+  const first = bindApproval(t, 'plan', hash, 'op-a', c, 'nonce-test-1');
   assert.equal(first.ok, true);
   // 最新状態への競合bind（別操作）は拒否、同一操作は冪等
-  assert.equal(bindApproval(first.task, 'plan', hash, 'op-b', c).ok, false);
-  assert.equal(bindApproval(first.task, 'plan', hash, 'op-a', c).ok, true);
+  assert.equal(bindApproval(first.task, 'plan', hash, 'op-b', c, 'nonce-test-1').ok, false);
+  assert.equal(bindApproval(first.task, 'plan', hash, 'op-a', c, 'nonce-test-1').ok, true);
 });
 
 test('再検査5：ハッシュUnicode正規化・キー順序不変・費用境界値', () => {
@@ -863,11 +873,12 @@ test('再検査5：ハッシュUnicode正規化・キー順序不変・費用境
     canonicalApprovalSubject({ '\u00e9': 'x' })
   );
   assert.notEqual(subjectHashOfCanonical('が'), subjectHashOfCanonical('か'));
-  // 費用境界：0は通過、1マイクロUSDは予算0で遮断、予算ちょうどは通過、+1は遮断
+  // 費用境界：上限は定数$0。0のみ通過、非0予算・見込み・使用済みは全拒否
   assert.equal(evaluateCostGate(0, 0, 0).ok, true);
   assert.equal(evaluateCostGate(1, 0, 0).ok, false);
-  assert.equal(evaluateCostGate(100, 900, 1000).ok, true);
-  assert.equal(evaluateCostGate(101, 900, 1000).ok, false);
+  assert.equal(evaluateCostGate(100, 900, 1000).ok, false);
+  assert.equal(evaluateCostGate(0, 0, 1000).ok, false);
+  assert.equal(evaluateCostGate(0, 1, 0).ok, false);
   assert.equal(evaluateCostGate(Number.MAX_SAFE_INTEGER + 1, 0, 0).ok, false);
 });
 
@@ -889,5 +900,172 @@ test('再検査6：遷移表は全状態×全イベント（9×9）で網羅判�
       }
     }
   }
-  assert.equal(allowed, 25);
+  assert.equal(allowed, 26);
+});
+
+// --- Claude再々検査（2026-12-24）A〜F ---
+
+test('再々B：保護操作はnonceなし承認が通らない（記録・束縛・完了・移転）', () => {
+  const c = ctx();
+  let t = toVerifying(makeTask({ id: 'task-pr', kind: 'pr-ci', goal: 'PRを出す' }), c);
+  t = recordEvidence(t, { stage: 'TEST-COVERED', summary: 'CI全緑', at: NOW }, c).task;
+  const hash = subjectHashOf('pr-v1');
+  const noNonce = {
+    scope: 'merge' as const, subjectHash: hash, grantedBy: 'owner' as const,
+    grantedAt: NOW, expiresAt: LATER, consumed: false
+  };
+  assert.equal(recordApproval(t, noNonce, c).ok, false);
+  // 改竄で直接埋め込んでも束縛・完了は通らない
+  const forged: OriginTask = { ...t, approvals: [noNonce] };
+  assert.equal(bindApproval(forged, 'merge', hash, 'op-x', c).ok, false);
+  assert.equal(advance(forged, 'done', c, { subjectHash: hash }).ok, false);
+  assert.equal(
+    transferOwnership(originClaim(), 'sola',
+      { scope: 'permission', subjectHash: subjectHashOf('transfer:origin->sola:1'), grantedBy: 'owner', grantedAt: NOW, expiresAt: LATER, consumed: false },
+      NOW, LATER).ok,
+    false
+  );
+});
+
+test('再々C：未来epoch・同キー異内容・証拠/ラウンド再送不増・NFC衝突・費用異常値', () => {
+  const c = ctx();
+  // 未来epoch拒否
+  const future: ActorContext = {
+    actor: 'origin',
+    claim: { holder: 'origin', epoch: 5, claimedAt: NOW, expiresAt: LATER },
+    currentClaim: { holder: 'origin', epoch: 2, claimedAt: NOW, expiresAt: LATER },
+    nowIso: NOW
+  };
+  const fr = createTask({ id: 'task-future', kind: 'agent-run', goal: '検証' }, future);
+  assert.equal(fr.ok, false);
+  if (fr.ok === false) assert.match(fr.reason, /未来epoch/);
+  // intake同キー異内容（費用・外部合格・範囲違い）拒否
+  const first = intakeTask([], { id: 'task-1', kind: 'agent-run', goal: '検証', requestId: 'req-c' }, c);
+  if (first.ok === false) throw new Error(first.reason);
+  assert.equal(intakeTask([first.task], { id: 'task-1', kind: 'agent-run', goal: '検証', requestId: 'req-c', estimatedCostMicroUsd: 5 }, c).ok, false);
+  assert.equal(intakeTask([first.task], { id: 'task-1', kind: 'agent-run', goal: '検証', requestId: 'req-c', requiresExternalPass: true }, c).ok, false);
+  assert.equal(intakeTask([first.task], { id: 'task-1', kind: 'agent-run', goal: '検証', requestId: 'req-c', requiredScopes: ['delete'] }, c).ok, false);
+  // 証拠・ラウンド再送で増えない／同操作ID異内容は競合拒否
+  let t = makeTask();
+  t = recordEvidence(t, { stage: 'EXECUTED', summary: '実行', at: NOW }, c, 'op-ev').task;
+  const evReplay = recordEvidence(t, { stage: 'EXECUTED', summary: '実行', at: NOW }, c, 'op-ev');
+  assert.equal(evReplay.task.evidence.length, 1);
+  assert.equal(recordEvidence(t, { stage: 'EXECUTED', summary: '別内容', at: NOW }, c, 'op-ev').ok, false);
+  t = recordRound(t, 'test-fix', c, 'op-rd').task;
+  assert.equal(recordRound(t, 'test-fix', c, 'op-rd').task.testFixRounds, 1);
+  assert.equal(recordRound(t, 'same-defect', c, 'op-rd').ok, false);
+  // NFC衝突（別キーが正規化で衝突し値が違う）は拒否、同じ値なら同一
+  assert.throws(() => canonicalApprovalSubject({ 'e\u0301': 'x', '\u00e9': 'y' }), /衝突/);
+  assert.equal(
+    canonicalApprovalSubject({ 'e\u0301': 'x', '\u00e9': 'x' }),
+    canonicalApprovalSubject({ '\u00e9': 'x' })
+  );
+  // 費用異常値
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0.5]) {
+    assert.equal(evaluateCostGate(bad).ok, false, String(bad));
+    assert.equal(createTask({ id: 'task-bad', kind: 'agent-run', goal: 'x', estimatedCostMicroUsd: bad }, c).ok, false, String(bad));
+  }
+  assert.equal(evaluateCostGate(undefined as never).ok, false);
+  assert.equal(evaluateCostGate(0, Number.NaN, 0).ok, false);
+});
+
+test('再々D：費用上限は定数0・保持は許可リスト射影（自由記述を保存しない）', async () => {
+  const { COST_BUDGET_MICRO_USD, RETAINED_TASK_FIELDS } = await import('./coordinatorSharedContract.js');
+  assert.equal(COST_BUDGET_MICRO_USD, 0);
+  assert.equal(evaluateCostGate(0, 0, 1).ok, false);
+  let t = makeTask({ id: 'task-pr', kind: 'pr-ci', goal: '秘密の目標文テキスト' });
+  t = planLanes(t, [lane('lane-a', ['src/secret-file.ts'])], ctx()).task;
+  t = recordEvidence(t, { stage: 'EXECUTED', summary: '証拠の自由記述テキスト', at: NOW }, ctx()).task;
+  const json = serializeLedger([t], originClaim());
+  assert.ok(!json.includes('秘密の目標文テキスト'));
+  assert.ok(!json.includes('証拠の自由記述テキスト'));
+  assert.ok(!json.includes('secret-file'));
+  assert.ok(!json.includes('"goal":'));
+  assert.ok(!json.includes('"summary":'));
+  const parsed = JSON.parse(json) as { version: number; tasks: Array<Record<string, unknown>> };
+  assert.equal(parsed.version, 2);
+  for (const key of Object.keys(parsed.tasks[0])) {
+    assert.ok(RETAINED_TASK_FIELDS.includes(key), `許可リスト外: ${key}`);
+  }
+  const back = parseLedger(json);
+  if (back.ok === false) throw new Error(back.reason);
+  assert.match(back.tasks[0].goal, /^goal:h[0-9a-f]{16}$/);
+  assert.equal(back.tasks[0].evidence[0].stage, 'EXECUTED');
+  // 旧形式（自由記述入り）は復元拒否
+  assert.equal(parseLedger(JSON.stringify({ version: 1, claim: null, tasks: [t] })).ok, false);
+});
+
+test('再々E：全状態×12書込みで拒否時不変・終端不変・900秒境界・時計巻き戻り', () => {
+  const c = ctx();
+  const statuses = Object.keys(TRANSITION_TABLE) as Array<keyof typeof TRANSITION_TABLE>;
+  const hash = subjectHashOf('subject');
+  for (const status of statuses) {
+    const base: OriginTask = {
+      ...makeTask(),
+      status,
+      lanes: [lane('lane-a', ['src/a.ts'])],
+      evidence: [{ stage: 'EXECUTED', summary: '実行', at: NOW }],
+      approvals: [{
+        scope: 'plan', subjectHash: hash, grantedBy: 'owner', nonce: 'nonce-e',
+        grantedAt: NOW, expiresAt: LATER, consumed: false
+      }],
+      lastHeartbeatAt: NOW
+    };
+    const writes: Array<[string, { ok: boolean; task: OriginTask }]> = [
+      ['planLanes', planLanes(base, [lane('lane-b', ['src/b.ts'])], c)],
+      ['advance', advance(base, 'blocked', c)],
+      ['recordEvidence', recordEvidence(base, { stage: 'TEST-COVERED', summary: 't', at: NOW }, c)],
+      ['recordApproval', recordApproval(base, { scope: 'implementation', subjectHash: hash, grantedBy: 'coordinator', grantedAt: NOW, expiresAt: LATER, consumed: false }, c)],
+      ['bindApproval', bindApproval(base, 'plan', hash, 'op-e', c, 'nonce-e')],
+      ['updateResumeCheckpoint', updateResumeCheckpoint(base, 9, c)],
+      ['recordRound', recordRound(base, 'test-fix', c)],
+      ['recordHeartbeat', recordHeartbeat(base, c)],
+      ['resumeTask', resumeTask(base, c)]
+    ];
+    for (const [name, r] of writes) {
+      if (!r.ok) assert.deepEqual(r.task, base, `${status}/${name} 拒否時に変化した`);
+      if (status === 'done' || status === 'cancelled') {
+        assert.equal(r.ok, false, `${status}/${name} 終端で通った`);
+        assert.deepEqual(r.task, base);
+      }
+    }
+    // create/intake/sweep（残り3経路）
+    assert.equal(createTask({ id: 'task-e', kind: 'agent-run', goal: '検証' }, c).ok, true);
+    const intake = intakeTask([base], { id: base.id, kind: 'agent-run', goal: base.goal, requestId: base.requestId }, c);
+    assert.equal(intake.ok, true);
+    const swept = sweepStalls([base], ctx({ nowIso: '2026-12-24T09:00:00+09:00' }));
+    if (status === 'running' || status === 'verifying') {
+      assert.equal(swept.tasks[0].status, 'blocked'); // 遷移表 running/verifying→blocked 経由
+    } else {
+      assert.deepEqual(swept.tasks[0], base, `${status}/sweep`);
+    }
+  }
+  // 証拠＋有効承認なし完了不可（承認なし・証拠なし・nonce未提示）
+  let t = toVerifying(makeTask(), c);
+  assert.equal(advance(t, 'done', c, { subjectHash: hash, approvalNonce: 'nonce-e' }).ok, false);
+  t = recordEvidence(t, { stage: 'EXECUTED', summary: '実行', at: NOW }, c).task;
+  assert.equal(advance(t, 'done', c, { subjectHash: hash }).ok, false);
+  // 900秒境界 899/900/901 と時計巻き戻り
+  let run = makeTask();
+  run = planLanes(run, [lane('lane-a', ['src/a.ts'])], c).task;
+  run = advance(run, 'running', c).task;
+  assert.equal(detectStall(run, '2026-12-24T08:14:59+09:00').stalled, false); // 899秒
+  assert.equal(detectStall(run, '2026-12-24T08:15:00+09:00').stalled, false); // 900秒
+  assert.equal(detectStall(run, '2026-12-24T08:15:01+09:00').stalled, true); // 901秒
+  const rollback = detectStall(run, '2026-12-24T07:59:59+09:00');
+  assert.equal(rollback.stalled, true);
+  assert.match(rollback.reason, /巻き戻り/);
+  // resume は遷移表経由（blocked→intake/planned のみ）
+  const blockedNoLane: OriginTask = { ...makeTask(), status: 'blocked', lanes: [] };
+  assert.equal(resumeTask(blockedNoLane, c).task.status, 'intake');
+  assert.equal(canTransition('blocked', 'intake'), true);
+});
+
+test('再々F：ピル44px・Escで閉じる・フォーカス表示（ソース検査）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync('src/coordinator/CoordinatorLedgerShadow.tsx', 'utf8');
+  assert.match(src, /minHeight: 44/);
+  assert.match(src, /event\.key === 'Escape'/);
+  assert.match(src, /outline: focused/);
+  assert.match(src, /maxWidth: 'min\(240px, 60vw\)'/);
 });

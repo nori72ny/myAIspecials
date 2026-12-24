@@ -22,11 +22,15 @@ export function isCoordinatorLedgerShadowEnabled(search: string): boolean {
 
 export default function CoordinatorLedgerShadow() {
   const [expanded, setExpanded] = useState(false);
+  const [focused, setFocused] = useState(false);
   if (typeof window === 'undefined') return null;
   if (!isCoordinatorLedgerShadowEnabled(window.location.search)) return null;
   return (
     <div
       data-testid="coordinator-ledger-shadow"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setExpanded(false);
+      }}
       style={{
         // 配置はユーティリティクラスに依存せずインラインで固定する。
         position: 'fixed',
@@ -47,12 +51,14 @@ export default function CoordinatorLedgerShadow() {
         aria-controls="coordinator-ledger-shadow-detail"
         aria-label="統括台帳シャドウ表示（未接続）"
         onClick={() => setExpanded((value) => !value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         className="border border-slate-300 bg-white text-slate-700 shadow-lg"
         style={{
           width: 'fit-content',
           maxWidth: 'min(240px, 60vw)',
           borderRadius: 999,
-          minHeight: 42,
+          minHeight: 44,
           padding: '6px 12px',
           fontSize: 12,
           lineHeight: 1.4,
@@ -60,6 +66,8 @@ export default function CoordinatorLedgerShadow() {
           overflow: 'hidden',
           textOverflow: 'ellipsis',
           cursor: 'pointer',
+          outline: focused ? '2px solid currentColor' : 'none',
+          outlineOffset: 2,
         }}
       >
         統括台帳シャドウ 未接続 0件 {expanded ? '▲' : '▼'}

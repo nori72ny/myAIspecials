@@ -37,6 +37,7 @@
 
 import {
   APPROVAL_SCOPES,
+  COST_BUDGET_MICRO_USD,
   EVIDENCE_STAGES,
   ID_PATTERN,
   OWNER_ONLY_SCOPES,
@@ -193,6 +194,9 @@ export function claimOwnership(
       reason: `所有権を更新しました（${claimant}、epoch ${current.epoch}）`
     };
   }
+  if (current !== null && (!Number.isSafeInteger(current.epoch) || current.epoch >= Number.MAX_SAFE_INTEGER)) {
+    return { ok: false, claim: current, reason: '所有権epochが上限のため取得できません（fail closed）' };
+  }
   const epoch = (current?.epoch ?? 0) + 1;
   return {
     ok: true,
@@ -339,6 +343,18 @@ function writeGuard(ctx: ActorContext): string | null {
   if (ctx.currentClaim !== undefined) {
     const current = ctx.currentClaim;
     if (
+      current !== null &&
+      ctx.claim !== null &&
+      ctx.claim.holder === current.holder &&
+      Number.isSafeInteger(ctx.claim.epoch) &&
+      Number.isSafeInteger(current.epoch) &&
+      ctx.claim.epoch > current.epoch
+    ) {
+      return (
+        `未来epoch（主張 ${ctx.claim.epoch} > 正本 ${current.epoch}）のため書けません（fail closed）`
+      );
+    }
+    if (
       current === null ||
       ctx.claim === null ||
       ctx.claim.holder !== current.holder ||
@@ -439,7 +455,17 @@ export function intakeTask(
   const requestId = input.requestId ?? input.id;
   const existing = tasks.find((t) => t.requestId === requestId);
   if (existing !== undefined) {
-    if (existing.kind !== input.kind || existing.goal !== input.goal.trim()) {
+    const sameScopes =
+      JSON.stringify([...(input.requiredScopes ?? [])].sort()) ===
+      JSON.stringify(existing.requiredScopes.filter((sc) => !KIND_DEFAULT_SCOPES[existing.kind].includes(sc)).sort());
+    if (
+      existing.kind !== input.kind ||
+      existing.goal !== input.goal.trim() ||
+      (input.requiresExternalPass ?? false) !== existing.requiresExternalPass ||
+      (input.estimatedCostMicroUsd === undefined ? 0 : input.estimatedCostMicroUsd) !==
+        existing.estimatedCostMicroUsd ||
+      (input.requiredScopes !== undefined && !sameScopes)
+    ) {
       return {
         ok: false,
         reason: `requestId ${requestId} は別の依頼で使用済みです（冪等競合、fail closed）`
@@ -452,17 +478,56 @@ export function intakeTask(
   return { ok: true, task: created.task, replayed: false };
 }
 
-/** 操作IDが適用済みか（冪等再適用の判定）。 */
-function alreadyApplied(task: OriginTask, operationId: string | undefined): boolean {
-  return operationId !== undefined && task.appliedOperationIds.includes(operationId);
+/**
+ * 操作ID＋内容指紋で冪等判定する。同じ操作IDで内容が違う再送は競合拒否。
+ * 記録形式は `operationId.内容ハッシュ`（旧形式の素のoperationIdも再生扱い）。
+ */
+function operationEntry(operationId: string, payload: string): string {
+  return `${operationId}.${subjectHashOf(payload)}`;
 }
 
-function markApplied(task: OriginTask, operationId: string | undefined): OriginTask {
-  if (operationId === undefined || task.appliedOperationIds.includes(operationId)) return task;
-  return { ...task, appliedOperationIds: [...task.appliedOperationIds, operationId] };
+type OperationState = 'new' | 'replay' | 'conflict';
+
+function operationState(
+  task: OriginTask,
+  operationId: string | undefined,
+  payload: string
+): OperationState {
+  if (operationId === undefined) return 'new';
+  const entry = operationEntry(operationId, payload);
+  if (task.appliedOperationIds.includes(entry)) return 'replay';
+  if (
+    task.appliedOperationIds.some(
+      (id) => id === operationId || id.startsWith(`${operationId}.`)
+    )
+  ) {
+    // 素のoperationId（旧形式）は内容不明のため再生として扱う。
+    return task.appliedOperationIds.includes(operationId) ? 'replay' : 'conflict';
+  }
+  return 'new';
+}
+
+function markApplied(
+  task: OriginTask,
+  operationId: string | undefined,
+  payload: string = ''
+): OriginTask {
+  if (operationId === undefined) return task;
+  const entry = operationEntry(operationId, payload);
+  if (task.appliedOperationIds.includes(entry)) return task;
+  return { ...task, appliedOperationIds: [...task.appliedOperationIds, entry] };
 }
 
 const REPLAY_REASON = '適用済み操作のため再適用しません（冪等）';
+const OPERATION_CONFLICT_REASON =
+  '同じ操作IDで内容が違う再送のため拒否します（冪等競合、fail closed）';
+
+/** 終端状態（done／cancelled）は不変。書込みは全て拒否する。 */
+function terminalGuard(task: OriginTask): string | null {
+  return task.status === 'done' || task.status === 'cancelled'
+    ? `終端状態 ${task.status} は不変のため書き換えできません（新規タスクとして扱ってください）`
+    : null;
+}
 
 export function planLanes(
   task: OriginTask,
@@ -472,7 +537,10 @@ export function planLanes(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
-  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const payload = `plan:${JSON.stringify(lanes)}`;
+  const op = operationState(task, operationId, payload);
+  if (op === 'replay') return { ok: true, task, reason: REPLAY_REASON };
+  if (op === 'conflict') return { ok: false, task, reason: OPERATION_CONFLICT_REASON };
   if (task.status !== 'intake' && task.status !== 'planned' && task.status !== 'blocked') {
     return { ok: false, task, reason: `状態 ${task.status} では計画を変更できません` };
   }
@@ -485,15 +553,18 @@ export function planLanes(
     updatedAt: ctx.nowIso
   };
   if (conflicts.length > 0) {
-    next.status = 'blocked';
-    next.blockedReason =
-      'ファイル重複のため並行開始できません（直列化か分割が必要）: ' +
-      conflicts.map((c) => `${c.file} [${c.laneIds.join(', ')}]`).join(' / ');
-    return { ok: false, task: next, reason: next.blockedReason };
+    // 拒否時は台帳不変（blocked化は呼び出し側が遷移表経由で明示する）。
+    return {
+      ok: false,
+      task,
+      reason:
+        'ファイル重複のため並行開始できません（直列化か分割が必要）: ' +
+        conflicts.map((c) => `${c.file} [${c.laneIds.join(', ')}]`).join(' / ')
+    };
   }
   next.status = 'planned';
   next.blockedReason = null;
-  return { ok: true, task: markApplied(next, operationId), reason: '計画を記録しました（ファイル重複なし）' };
+  return { ok: true, task: markApplied(next, operationId, payload), reason: '計画を記録しました（ファイル重複なし）' };
 }
 
 /**
@@ -574,7 +645,10 @@ export function advance(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
-  if (alreadyApplied(task, opts.operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const payload = `advance:->${to}:${opts.subjectHash ?? ''}`;
+  const op = operationState(task, opts.operationId, payload);
+  if (op === 'replay') return { ok: true, task, reason: REPLAY_REASON };
+  if (op === 'conflict') return { ok: false, task, reason: OPERATION_CONFLICT_REASON };
   if (!canTransition(task.status, to)) {
     return { ok: false, task, reason: `遷移 ${task.status} → ${to} は許可されていません` };
   }
@@ -584,7 +658,7 @@ export function advance(
     if (conflicts.length > 0) {
       return {
         ok: false,
-        task: { ...task, status: 'blocked', blockedReason: 'ファイル重複', updatedAt: ctx.nowIso },
+        task,
         reason: `ファイル重複のため開始できません: ${conflicts.map((c) => c.file).join(', ')}`
       };
     }
@@ -595,27 +669,11 @@ export function advance(
       const reason =
         '並行タスクとファイルが重複するため開始できません（直列化か分割が必要）: ' +
         cross.map((c) => `${c.file} [${c.taskIds.join(', ')}]`).join(' / ');
-      return {
-        ok: false,
-        task: { ...task, status: 'blocked', blockedReason: reason, updatedAt: ctx.nowIso },
-        reason
-      };
+      return { ok: false, task, reason };
     }
     const cost = evaluateCostGate(task.estimatedCostMicroUsd);
-    if (cost.ok === false) {
-      return {
-        ok: false,
-        task: { ...task, status: 'blocked', blockedReason: cost.reason, updatedAt: ctx.nowIso },
-        reason: cost.reason
-      };
-    }
-    if (roundLimitReached(task)) {
-      return {
-        ok: false,
-        task: { ...task, status: 'blocked', blockedReason: ROUND_LIMIT_REASON, updatedAt: ctx.nowIso },
-        reason: ROUND_LIMIT_REASON
-      };
-    }
+    if (cost.ok === false) return { ok: false, task, reason: cost.reason };
+    if (roundLimitReached(task)) return { ok: false, task, reason: ROUND_LIMIT_REASON };
   }
   if (to === 'done') {
     const gap = completionEvidenceGap(task);
@@ -626,8 +684,8 @@ export function advance(
       if (!approvalSatisfied(task, scope, hash, ctx.nowIso, opts.operationId, opts.approvalNonce)) {
         return {
           ok: false,
-          task: { ...task, status: 'awaiting_approval', updatedAt: ctx.nowIso },
-          reason: `承認範囲 ${scope} の有効な承認記録がありません（対象ハッシュ・期限・本人承認・束縛先操作を確認）`
+          task,
+          reason: `承認範囲 ${scope} の有効な承認記録がありません（対象ハッシュ・期限・本人承認・nonce・束縛先操作を確認）`
         };
       }
     }
@@ -655,7 +713,8 @@ export function advance(
       ok: true,
       task: markApplied(
         { ...task, status: 'done', approvals, blockedReason: null, updatedAt: ctx.nowIso },
-        opts.operationId
+        opts.operationId,
+        payload
       ),
       reason: '状態を done へ進めました（承認は消費済み）'
     };
@@ -670,7 +729,8 @@ export function advance(
         updatedAt: ctx.nowIso,
         lastHeartbeatAt: to === 'running' ? ctx.nowIso : task.lastHeartbeatAt
       },
-      opts.operationId
+      opts.operationId,
+      payload
     ),
     reason: `状態を ${to} へ進めました`
   };
@@ -684,7 +744,12 @@ export function recordEvidence(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
-  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const payload = `evidence:${JSON.stringify(record)}`;
+  const op = operationState(task, operationId, payload);
+  if (op === 'replay') return { ok: true, task, reason: REPLAY_REASON };
+  if (op === 'conflict') return { ok: false, task, reason: OPERATION_CONFLICT_REASON };
+  const terminal = terminalGuard(task);
+  if (terminal !== null) return { ok: false, task, reason: terminal };
   const duplicate = task.evidence.some(
     (e) => e.stage === record.stage && e.summary === record.summary && e.at === record.at
   );
@@ -693,7 +758,7 @@ export function recordEvidence(
   if (invalid !== null) return { ok: false, task, reason: invalid };
   return {
     ok: true,
-    task: markApplied({ ...task, evidence: [...task.evidence, record], updatedAt: record.at }, operationId),
+    task: markApplied({ ...task, evidence: [...task.evidence, record], updatedAt: record.at }, operationId, payload),
     reason: `証拠 ${record.stage} を記録しました`
   };
 }
@@ -706,7 +771,12 @@ export function recordApproval(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
-  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const payload = `approval:${JSON.stringify(approval)}`;
+  const op = operationState(task, operationId, payload);
+  if (op === 'replay') return { ok: true, task, reason: REPLAY_REASON };
+  if (op === 'conflict') return { ok: false, task, reason: OPERATION_CONFLICT_REASON };
+  const terminal = terminalGuard(task);
+  if (terminal !== null) return { ok: false, task, reason: terminal };
   const duplicate = task.approvals.some(
     (a) =>
       a.scope === approval.scope &&
@@ -725,7 +795,8 @@ export function recordApproval(
     ok: true,
     task: markApplied(
       { ...task, approvals: [...task.approvals, approval], updatedAt: approval.grantedAt },
-      operationId
+      operationId,
+      payload
     ),
     reason: `承認 ${approval.scope} を記録しました`
   };
@@ -740,7 +811,12 @@ export function recordRound(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
-  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const payload = `round:${kind}`;
+  const op = operationState(task, operationId, payload);
+  if (op === 'replay') return { ok: true, task, reason: REPLAY_REASON };
+  if (op === 'conflict') return { ok: false, task, reason: OPERATION_CONFLICT_REASON };
+  const terminal = terminalGuard(task);
+  if (terminal !== null) return { ok: false, task, reason: terminal };
   const next = { ...task, updatedAt: ctx.nowIso };
   if (kind === 'test-fix') next.testFixRounds += 1;
   if (kind === 'same-defect') next.sameDefectRounds += 1;
@@ -748,7 +824,7 @@ export function recordRound(
     next.testFixRounds = 0;
     next.sameDefectRounds = 0;
   }
-  return { ok: true, task: markApplied(next, operationId), reason: `巡数 ${kind} を記録しました` };
+  return { ok: true, task: markApplied(next, operationId, payload), reason: `巡数 ${kind} を記録しました` };
 }
 
 /**
@@ -769,6 +845,8 @@ export function bindApproval(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
+  const terminal = terminalGuard(task);
+  if (terminal !== null) return { ok: false, task, reason: terminal };
   if (!APPROVAL_SCOPES.includes(scope)) return { ok: false, task, reason: '承認範囲が不正です' };
   if (!subjectHash.trim() || !textIsClean(subjectHash)) {
     return { ok: false, task, reason: '承認の対象ハッシュが不正です' };
@@ -838,7 +916,12 @@ export function updateResumeCheckpoint(
 ): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
-  if (alreadyApplied(task, operationId)) return { ok: true, task, reason: REPLAY_REASON };
+  const payload = `checkpoint:${checkpoint}`;
+  const op = operationState(task, operationId, payload);
+  if (op === 'replay') return { ok: true, task, reason: REPLAY_REASON };
+  if (op === 'conflict') return { ok: false, task, reason: OPERATION_CONFLICT_REASON };
+  const terminal = terminalGuard(task);
+  if (terminal !== null) return { ok: false, task, reason: terminal };
   if (!Number.isInteger(checkpoint) || checkpoint < 0) {
     return { ok: false, task, reason: '再開チェックポイントは0以上の整数のみです（fail closed）' };
   }
@@ -856,13 +939,13 @@ export function updateResumeCheckpoint(
   if (checkpoint === current) {
     return {
       ok: true,
-      task: markApplied(task, operationId),
+      task: markApplied(task, operationId, payload),
       reason: '再開チェックポイントは現在値と同じです（冪等）'
     };
   }
   return {
     ok: true,
-    task: markApplied({ ...task, resumeCheckpoint: checkpoint, updatedAt: ctx.nowIso }, operationId),
+    task: markApplied({ ...task, resumeCheckpoint: checkpoint, updatedAt: ctx.nowIso }, operationId, payload),
     reason: `再開チェックポイントを ${checkpoint} へ進めました`
   };
 }
@@ -877,8 +960,12 @@ export function updateResumeCheckpoint(
 export function evaluateCostGate(
   estimatedCostMicroUsd: number | null,
   spentMicroUsd: number = 0,
-  budgetMicroUsd: number = 0
+  budgetMicroUsd: number = COST_BUDGET_MICRO_USD
 ): { ok: true; reason: string } | { ok: false; reason: string } {
+  // 費用上限は絶対条件$0.00の定数0。非0予算を渡しても緩まない（全拒否）。
+  if (budgetMicroUsd !== COST_BUDGET_MICRO_USD) {
+    return { ok: false, reason: '費用上限は定数$0.00です。非0の予算は受け付けません（fail closed）' };
+  }
   // 費用は全てマイクロUSD最小単位の整数のみ。小数は fail closed で止める。
   if (
     !Number.isSafeInteger(spentMicroUsd) ||
@@ -911,6 +998,8 @@ export function evaluateCostGate(
 export function recordHeartbeat(task: OriginTask, ctx: ActorContext): TransitionResult {
   const guard = writeGuard(ctx);
   if (guard !== null) return { ok: false, task, reason: guard };
+  const terminal = terminalGuard(task);
+  if (terminal !== null) return { ok: false, task, reason: terminal };
   return {
     ok: true,
     task: { ...task, lastHeartbeatAt: ctx.nowIso, updatedAt: ctx.nowIso },
@@ -936,6 +1025,14 @@ export function detectStall(task: OriginTask, nowIso: string): StallInfo {
     return { stalled: true, lastSeenAt, silentSec: 0, reason: '時刻が読めないため無言失敗疑いとして扱います' };
   }
   const silentSec = Math.floor((Date.parse(nowIso) - Date.parse(lastSeenAt)) / 1000);
+  if (silentSec < 0) {
+    return {
+      stalled: true,
+      lastSeenAt,
+      silentSec,
+      reason: `時計の巻き戻りを検知しました（現在 ${nowIso} < 最終確認 ${lastSeenAt}）。無言失敗疑いとして扱います`
+    };
+  }
   if (silentSec > task.stallAfterSec) {
     return {
       stalled: true,
@@ -960,7 +1057,7 @@ export function sweepStalls(
   const stalledIds: string[] = [];
   const next = tasks.map((task) => {
     const info = detectStall(task, ctx.nowIso);
-    if (!info.stalled) return task;
+    if (!info.stalled || !canTransition(task.status, 'blocked')) return task;
     stalledIds.push(task.id);
     return { ...task, status: 'blocked' as TaskStatus, blockedReason: info.reason, updatedAt: ctx.nowIso };
   });
@@ -1015,6 +1112,9 @@ export function resumeTask(task: OriginTask, ctx: ActorContext): TransitionResul
     return { ok: true, task, reason: `再開点: ${resumePoint(task)}` };
   }
   if (task.lanes.length === 0) {
+    if (!canTransition(task.status, 'intake')) {
+      return { ok: false, task, reason: `遷移 ${task.status} → intake は許可されていません` };
+    }
     return {
       ok: true,
       task: { ...task, status: 'intake', blockedReason: null, updatedAt: ctx.nowIso },
@@ -1030,6 +1130,9 @@ export function resumeTask(task: OriginTask, ctx: ActorContext): TransitionResul
   }
   const cost = evaluateCostGate(task.estimatedCostMicroUsd);
   if (cost.ok === false) return { ok: false, task, reason: cost.reason };
+  if (!canTransition(task.status, 'planned')) {
+    return { ok: false, task, reason: `遷移 ${task.status} → planned は許可されていません` };
+  }
   return {
     ok: true,
     task: { ...task, status: 'planned', blockedReason: null, updatedAt: ctx.nowIso },
@@ -1220,16 +1323,62 @@ export function evaluateShadow(
 // --- 永続化（端末内保存用。呼び出し側が暗号化金庫へ入れる） ---
 
 export interface SerializedOriginLedger {
-  version: 1;
+  version: 2;
   claim: OwnershipClaim | null;
-  tasks: OriginTask[];
+  tasks: Array<Record<string, unknown>>;
 }
 
+/**
+ * 保持許可リスト射影：保存してよいのはID・列挙値・数値・時刻・ハッシュのみ。
+ * 本文・自由記述（目標文・証拠要約・レーン役割／ファイル名・停止理由）は
+ * 保存せずハッシュへ置き換える。許可リスト外フィールドは落とす。
+ * 復元は射影からの再構成で、自由記述は戻らない（保持しない設計）。
+ */
 export function serializeLedger(
   tasks: OriginTask[],
   claim: OwnershipClaim | null
 ): string {
-  return JSON.stringify({ version: 1, claim, tasks } satisfies SerializedOriginLedger);
+  const projected = tasks.map((t) => ({
+    id: t.id,
+    kind: t.kind,
+    goalHash: subjectHashOf(t.goal),
+    status: t.status,
+    lanes: t.lanes.map((l) => ({
+      id: l.id,
+      status: l.status,
+      fileHashes: l.files.map((f) => subjectHashOf(f))
+    })),
+    evidence: t.evidence.map((e) => ({
+      stage: e.stage,
+      summaryHash: subjectHashOf(e.summary),
+      at: e.at
+    })),
+    approvals: t.approvals.map((a) => ({
+      scope: a.scope,
+      subjectHash: a.subjectHash,
+      grantedBy: a.grantedBy,
+      grantedAt: a.grantedAt,
+      expiresAt: a.expiresAt,
+      consumed: a.consumed,
+      nonce: a.nonce ?? null,
+      boundAt: a.boundAt ?? null,
+      boundOperationId: a.boundOperationId ?? null
+    })),
+    requiredScopes: [...t.requiredScopes],
+    requiresExternalPass: t.requiresExternalPass,
+    testFixRounds: t.testFixRounds,
+    sameDefectRounds: t.sameDefectRounds,
+    blockedReasonHash: t.blockedReason === null ? null : subjectHashOf(t.blockedReason),
+    resumeCheckpoint: t.resumeCheckpoint ?? 0,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+    requestId: t.requestId,
+    appliedOperationIds: [...t.appliedOperationIds],
+    estimatedCostMicroUsd: t.estimatedCostMicroUsd,
+    lastHeartbeatAt: t.lastHeartbeatAt,
+    stallAfterSec: t.stallAfterSec
+  }));
+  return JSON.stringify({ version: 2, claim, tasks: projected } satisfies SerializedOriginLedger);
 }
 
 function isValidClaim(value: unknown): value is OwnershipClaim {
@@ -1238,7 +1387,7 @@ function isValidClaim(value: unknown): value is OwnershipClaim {
   return (
     (c.holder === 'origin' || c.holder === 'sola') &&
     typeof c.epoch === 'number' &&
-    Number.isInteger(c.epoch) &&
+    Number.isSafeInteger(c.epoch) &&
     c.epoch >= 1 &&
     typeof c.claimedAt === 'string' &&
     isValidIso(c.claimedAt) &&
@@ -1247,61 +1396,111 @@ function isValidClaim(value: unknown): value is OwnershipClaim {
   );
 }
 
-function isValidTask(value: unknown): value is OriginTask {
-  if (typeof value !== 'object' || value === null) return false;
-  const t = value as Partial<OriginTask>;
+const HASH_PATTERN = /^h[0-9a-f]{16}$/;
+
+/** 保持許可リスト射影の検証と再構成。自由記述はハッシュ表示へ置き換わる。 */
+function restoreTask(value: unknown): OriginTask | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const t = value as Record<string, unknown>;
+  const lanesRaw = t.lanes;
+  const evidenceRaw = t.evidence;
+  const approvalsRaw = t.approvals;
   if (
-    typeof t.id !== 'string' ||
-    !ID_PATTERN.test(t.id) ||
-    typeof t.kind !== 'string' ||
-    !ORIGIN_TASK_KINDS.includes(t.kind as OriginTaskKind) ||
-    typeof t.goal !== 'string' ||
-    t.goal.length === 0 ||
-    t.goal.length > 200 ||
-    !textIsClean(t.goal) ||
-    typeof t.status !== 'string' ||
-    !TASK_STATUSES.includes(t.status as TaskStatus) ||
-    !Array.isArray(t.lanes) ||
-    !Array.isArray(t.evidence) ||
-    !Array.isArray(t.approvals) ||
+    typeof t.id !== 'string' || !ID_PATTERN.test(t.id) ||
+    typeof t.kind !== 'string' || !ORIGIN_TASK_KINDS.includes(t.kind as OriginTaskKind) ||
+    typeof t.goalHash !== 'string' || !HASH_PATTERN.test(t.goalHash) ||
+    typeof t.status !== 'string' || !TASK_STATUSES.includes(t.status as TaskStatus) ||
+    !Array.isArray(lanesRaw) || !Array.isArray(evidenceRaw) || !Array.isArray(approvalsRaw) ||
     !Array.isArray(t.requiredScopes) ||
     typeof t.requiresExternalPass !== 'boolean' ||
-    typeof t.testFixRounds !== 'number' ||
-    typeof t.sameDefectRounds !== 'number' ||
-    typeof t.requestId !== 'string' ||
-    !ID_PATTERN.test(t.requestId) ||
+    typeof t.testFixRounds !== 'number' || !Number.isInteger(t.testFixRounds) || t.testFixRounds < 0 ||
+    typeof t.sameDefectRounds !== 'number' || !Number.isInteger(t.sameDefectRounds) || t.sameDefectRounds < 0 ||
+    !(t.blockedReasonHash === null || (typeof t.blockedReasonHash === 'string' && HASH_PATTERN.test(t.blockedReasonHash))) ||
+    typeof t.resumeCheckpoint !== 'number' || !Number.isInteger(t.resumeCheckpoint) || t.resumeCheckpoint < 0 ||
+    typeof t.createdAt !== 'string' || !isValidIso(t.createdAt) ||
+    typeof t.updatedAt !== 'string' || !isValidIso(t.updatedAt) ||
+    typeof t.requestId !== 'string' || !ID_PATTERN.test(t.requestId) ||
     !Array.isArray(t.appliedOperationIds) ||
-    !t.appliedOperationIds.every((id) => typeof id === 'string' && ID_PATTERN.test(id)) ||
-    !(t.resumeCheckpoint === undefined ||
-      (typeof t.resumeCheckpoint === 'number' &&
-        Number.isInteger(t.resumeCheckpoint) &&
-        t.resumeCheckpoint >= 0)) ||
+    !t.appliedOperationIds.every(
+      (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,63}(\.h[0-9a-f]{16})?$/.test(id)
+    ) ||
     !(t.estimatedCostMicroUsd === null ||
       (typeof t.estimatedCostMicroUsd === 'number' &&
-        Number.isInteger(t.estimatedCostMicroUsd) &&
+        Number.isSafeInteger(t.estimatedCostMicroUsd) &&
         t.estimatedCostMicroUsd >= 0)) ||
     !(t.lastHeartbeatAt === null ||
       (typeof t.lastHeartbeatAt === 'string' && isValidIso(t.lastHeartbeatAt))) ||
-    typeof t.stallAfterSec !== 'number' ||
-    !(t.stallAfterSec > 0)
+    typeof t.stallAfterSec !== 'number' || !Number.isFinite(t.stallAfterSec) || !(t.stallAfterSec > 0)
   ) {
-    return false;
+    return null;
   }
-  if (t.lanes.length > 0 && validateLanes(t.lanes) !== null) return false;
-  for (const scope of t.requiredScopes) {
-    if (!APPROVAL_SCOPES.includes(scope)) return false;
+  for (const scope of t.requiredScopes as unknown[]) {
+    if (!APPROVAL_SCOPES.includes(scope as ApprovalScope)) return null;
   }
-  // 種別既定の本人必須範囲が欠けた復元データは改竄・欠落として拒否する。
   for (const scope of KIND_DEFAULT_SCOPES[t.kind as OriginTaskKind]) {
-    if (!t.requiredScopes.includes(scope)) return false;
+    if (!(t.requiredScopes as unknown[]).includes(scope)) return null;
   }
-  for (const e of t.evidence) {
-    if (!EVIDENCE_STAGES.includes(e.stage) || validateEvidence(e) !== null) return false;
+  const lanes: Lane[] = [];
+  for (const raw of lanesRaw) {
+    if (typeof raw !== 'object' || raw === null) return null;
+    const l = raw as Record<string, unknown>;
+    if (
+      typeof l.id !== 'string' || !ID_PATTERN.test(l.id) ||
+      !['pending', 'running', 'done', 'blocked'].includes(l.status as string) ||
+      !Array.isArray(l.fileHashes) || l.fileHashes.length === 0 ||
+      !l.fileHashes.every((h) => typeof h === 'string' && HASH_PATTERN.test(h))
+    ) return null;
+    lanes.push({
+      id: l.id,
+      role: '(保持対象外)',
+      files: (l.fileHashes as string[]).map((h) => `file:${h}`),
+      status: l.status as Lane['status']
+    });
   }
-  for (const a of t.approvals) {
-    if (validateApproval(a) !== null) return false;
+  const evidence: EvidenceRecord[] = [];
+  for (const raw of evidenceRaw) {
+    if (typeof raw !== 'object' || raw === null) return null;
+    const e = raw as Record<string, unknown>;
+    if (
+      typeof e.stage !== 'string' || !EVIDENCE_STAGES.includes(e.stage as EvidenceRecord['stage']) ||
+      typeof e.summaryHash !== 'string' || !HASH_PATTERN.test(e.summaryHash) ||
+      typeof e.at !== 'string' || !isValidIso(e.at)
+    ) return null;
+    evidence.push({
+      stage: e.stage as EvidenceRecord['stage'],
+      summary: `summary:${e.summaryHash}`,
+      at: e.at
+    });
   }
-  return true;
+  const approvals: ApprovalRecord[] = [];
+  for (const raw of approvalsRaw) {
+    if (typeof raw !== 'object' || raw === null) return null;
+    const a = raw as unknown as ApprovalRecord;
+    if (validateApproval(a) !== null) return null;
+    approvals.push(a);
+  }
+  return {
+    id: t.id,
+    kind: t.kind as OriginTaskKind,
+    goal: `goal:${t.goalHash}`,
+    status: t.status as TaskStatus,
+    lanes,
+    evidence,
+    approvals,
+    requiredScopes: t.requiredScopes as ApprovalScope[],
+    requiresExternalPass: t.requiresExternalPass,
+    testFixRounds: t.testFixRounds,
+    sameDefectRounds: t.sameDefectRounds,
+    blockedReason: t.blockedReasonHash === null ? null : `reason:${t.blockedReasonHash as string}`,
+    resumeCheckpoint: t.resumeCheckpoint,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+    requestId: t.requestId,
+    appliedOperationIds: t.appliedOperationIds as string[],
+    estimatedCostMicroUsd: t.estimatedCostMicroUsd as number | null,
+    lastHeartbeatAt: t.lastHeartbeatAt as string | null,
+    stallAfterSec: t.stallAfterSec
+  };
 }
 
 export type ParseResult =
@@ -1309,8 +1508,8 @@ export type ParseResult =
   | { ok: false; claim: null; tasks: OriginTask[]; reason: string };
 
 /**
- * 検証付き復元。不正・個人情報入り・本人必須範囲の欠落が1件でもあれば
- * 全体を拒否する（fail closed。部分復元で承認境界を落とさない）。
+ * 検証付き復元（保持許可リスト射影のみ）。不正が1件でもあれば全体を
+ * 拒否する（fail closed。部分復元で承認境界を落とさない）。
  */
 export function parseLedger(json: string | null): ParseResult {
   if (!json) return { ok: true, claim: null, tasks: [] };
@@ -1320,23 +1519,26 @@ export function parseLedger(json: string | null): ParseResult {
   } catch {
     return { ok: false, claim: null, tasks: [], reason: '台帳データがJSONとして読めません' };
   }
-  if (parsed.version !== 1 || !Array.isArray(parsed.tasks)) {
+  if (parsed.version !== 2 || !Array.isArray(parsed.tasks)) {
     return { ok: false, claim: null, tasks: [], reason: '台帳データの形式が不正です' };
   }
   if (parsed.claim !== null && parsed.claim !== undefined && !isValidClaim(parsed.claim)) {
     return { ok: false, claim: null, tasks: [], reason: '所有権データが不正です' };
   }
   const ids = new Set<string>();
-  for (const task of parsed.tasks) {
-    if (!isValidTask(task)) {
+  const tasks: OriginTask[] = [];
+  for (const raw of parsed.tasks) {
+    const task = restoreTask(raw);
+    if (task === null) {
       return { ok: false, claim: null, tasks: [], reason: 'タスクデータが不正なため復元しません（fail closed）' };
     }
     if (ids.has(task.id)) {
       return { ok: false, claim: null, tasks: [], reason: `タスクIDが重複しています: ${task.id}` };
     }
     ids.add(task.id);
+    tasks.push(task);
   }
-  return { ok: true, claim: parsed.claim ?? null, tasks: parsed.tasks };
+  return { ok: true, claim: parsed.claim ?? null, tasks };
 }
 
-export { OWNER_ONLY_SCOPES };
+export { COST_BUDGET_MICRO_USD, OWNER_ONLY_SCOPES };
