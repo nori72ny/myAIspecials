@@ -8,7 +8,7 @@ import { InMemoryAgentRunStore } from './agentRunStoreMemory.fixture.js';
 
 const SECRET = 'test-only-'.repeat(5);
 const env = { ORIGIN_AGENT_APPROVAL_SECRET: SECRET };
-const browserEnv = { ...env, APP_URL: 'https://example.test' };
+const browserEnv = { ...env, APP_URL: 'https://example.test', ORIGIN_BROWSER_APPROVAL_ENABLED: 'true' };
 const ORIGIN = { Origin: 'https://example.test' };
 const OPERATOR_BINDING = createHash('sha256').update('origin.agent.runs.owner.operator.v1').digest('hex');
 
@@ -420,5 +420,46 @@ describe('agent v3 durable runs API', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe('browser run creation default-off (unauthenticated-chain fix)', () => {
+  it('refuses browser-mode run creation with a forged Origin header while disabled', async () => {
+    const runStore = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const disabledEnv = { ...env, APP_URL: 'https://example.test' };
+    const app = appFor(disabledEnv, consumptionStore, runStore);
+    const plan = await planDocument(app);
+    const created = await request(app).post('/api/agent/v3/runs')
+      .set(ORIGIN)
+      .send({ runId: plan.runId, goal: 'Create a sales report.', planToken: plan.planToken, approvalToken: 'forged', steps: plan.steps });
+    expect(created.status).toBe(401);
+    expect(created.body.code).toBe('AGENT_AUTHENTICATION_REQUIRED');
+  });
+
+  it('refuses browser read and advance of a pre-existing run while disabled', async () => {
+    const runStore = new InMemoryAgentRunStore();
+    const { store: consumptionStore } = makeConsumptionStore();
+    const enabledApp = appFor(browserEnv, consumptionStore, runStore);
+    const plan = await planDocument(enabledApp);
+    const approval = await request(enabledApp).post('/api/agent/v3/browser-approval')
+      .set(ORIGIN)
+      .send({ runId: plan.runId, planToken: plan.planToken, steps: plan.steps, confirm: true });
+    expect(approval.status).toBe(201);
+    const created = await request(enabledApp).post('/api/agent/v3/runs')
+      .set(ORIGIN)
+      .send({ runId: plan.runId, goal: 'Create a sales report.', planToken: plan.planToken, approvalToken: approval.body.approvalToken, steps: plan.steps });
+    expect(created.status).toBe(201);
+
+    const disabledApp = appFor({ ...env, APP_URL: 'https://example.test' }, consumptionStore, runStore);
+    const read = await request(disabledApp).get(`/api/agent/v3/runs/${plan.runId}`)
+      .set(ORIGIN)
+      .set('x-agent-plan-token', plan.planToken);
+    expect(read.status).toBe(401);
+    const advanced = await request(disabledApp).post(`/api/agent/v3/runs/${plan.runId}/advance`)
+      .set(ORIGIN)
+      .send({ planToken: plan.planToken });
+    expect(advanced.status).toBe(401);
+    expect(advanced.body.code).toBe('AGENT_AUTHENTICATION_REQUIRED');
   });
 });

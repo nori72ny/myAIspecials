@@ -23,6 +23,7 @@ const SECRET = 'test-only-'.repeat(5);
 const env = {
   ORIGIN_AGENT_APPROVAL_SECRET: SECRET,
   ORIGIN_AGENT_ATTACHMENTS_ENABLED: 'true',
+  ORIGIN_BROWSER_APPROVAL_ENABLED: 'true',
   APP_URL: 'https://example.test',
 } as NodeJS.ProcessEnv;
 const offEnv = {

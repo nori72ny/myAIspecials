@@ -13,7 +13,7 @@ import { approvalDigest, type AgentApprovalOperation } from './agentApproval.js'
 import { issueApprovalCapability, issuePlanCapability, latestApprovalExpiryForPlan, PLAN_TTL_MS, v3CapabilityConfigured, verifyApprovalCapability, verifyPlanCapability, type AgentApprovalAuthModeV3 } from './agentV3Capability.js';
 import { planAgentToolsV3, type AgentToolStepV3 } from './agentToolPlannerV3.js';
 import { buildNumericTableMarkdown, isInlineNumericTableGoal } from './agentNumericTable.js';
-import { agentOperatorAuthorizationModeV3, agentOperatorConfiguredV3, authenticateAgentOperatorV3 } from './agentOperatorAuthV3.js';
+import { agentOperatorAuthorizationModeV3, agentOperatorConfiguredV3, authenticateAgentOperatorV3, browserApprovalEnabledV3 } from './agentOperatorAuthV3.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import { advanceAgentRun, resolveStepParams, textualArtifactOf } from './agentRunAdvancer.js';
 import { evaluateAgentRunPiggyback, type AgentRunPiggybackSummary, type AgentRunReplanOutcome, type AgentRunReplanPort } from './agentRunPiggybackEvaluation.js';
@@ -673,7 +673,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
       ready: approvalSigningConfigured && operatorAuthenticationConfigured && replayProtectionConfigured,
       approvalSigningConfigured,
       replayProtectionConfigured,
-      browserApprovalEnabled: approvalSigningConfigured && replayProtectionConfigured,
+      browserApprovalEnabled: browserApprovalEnabledV3(env) && approvalSigningConfigured && replayProtectionConfigured,
       // File-input foundation (F3, design §1.3): the agent screen
       // renders its attachment UI only when the server switch is on,
       // so a disabled feature is never shown as if it existed.
@@ -863,14 +863,20 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
   /**
    * Browser approval: the human approves the exact plan in their own
    * same-origin browser session. No operator credential is involved; the
-   * authorization evidence is (1) a same-origin Origin header, which only a
-   * page served from this origin can produce in a browser, (2) possession of
-   * the HMAC-signed plan capability, and (3) an explicit confirm flag. The
-   * issued approval capability is short-lived, bound to the exact operation
-   * digest, marked authMode 'browser', and still single-use through the
-   * shared replay-consumption store at execution time.
+   * authorization evidence is (1) a same-origin Origin header, (2)
+   * possession of the HMAC-signed plan capability, and (3) an explicit
+   * confirm flag. An Origin header is forgeable by any non-browser
+   * client, so this evidence is not authentication: the endpoint is
+   * disabled unless ORIGIN_BROWSER_APPROVAL_ENABLED=true (see
+   * browserApprovalEnabledV3), and browser-mode execute/runs creation
+   * are gated on the same switch so a previously minted browser
+   * approval cannot be spent while it is off. The issued approval
+   * capability is short-lived, bound to the exact operation digest,
+   * marked authMode 'browser', and still single-use through the shared
+   * replay-consumption store at execution time.
    */
   router.post('/api/agent/v3/browser-approval', agentV3RateLimitGuard, agentV3RateLimiter, (req, res) => {
+    if (!browserApprovalEnabledV3(env)) return res.status(503).json({ ok: false, code: 'AGENT_BROWSER_APPROVAL_DISABLED' });
     if (!v3CapabilityConfigured(env)) return res.status(503).json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' });
     if (!isSameOriginBrowserRequest(req, env)) return res.status(403).json({ ok: false, code: 'AGENT_BROWSER_ORIGIN_REQUIRED' });
     if (req.body?.confirm !== true) return res.status(400).json({ ok: false, code: 'AGENT_CONFIRMATION_REQUIRED' });
@@ -931,7 +937,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     // endpoint (authMode 'browser'); the modes never substitute for each
     // other, and every other request shape keeps the historical failures.
     const operatorAuthenticated = agentOperatorConfiguredV3(env) && authenticateAgentOperatorV3(req, env);
-    const browserEligible = !operatorAuthenticated && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
+    const browserEligible = !operatorAuthenticated && browserApprovalEnabledV3(env) && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
     if (!operatorAuthenticated && !browserEligible) {
       if (!agentOperatorConfiguredV3(env)) return res.status(503).json({ ok: false, code: 'AGENT_OPERATOR_AUTH_NOT_CONFIGURED' });
       return res.status(401).json({ ok: false, code: 'AGENT_AUTHENTICATION_REQUIRED' });
@@ -1119,7 +1125,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     if (agentOperatorConfiguredV3(env) && authenticateAgentOperatorV3(req, env)) {
       return { auth: { mode: 'operator', ownerBinding: OPERATOR_RUN_OWNER_BINDING } };
     }
-    if (v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env)) {
+    if (browserApprovalEnabledV3(env) && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env)) {
       if (typeof planToken !== 'string' || !planToken) return { status: 403, code: 'AGENT_PLAN_CAPABILITY_INVALID' };
       const plan = verifyPlanCapability(planToken, env, Date.now());
       if (!plan || (runId !== undefined && plan.runId !== runId)) return { status: 403, code: 'AGENT_PLAN_CAPABILITY_INVALID' };
@@ -1262,7 +1268,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     const steps = parseStepInputs((req.body ?? {}) as Record<string, unknown>);
     if (!steps) return res.status(400).json({ ok: false, code: 'INVALID_AGENT_EXECUTION_STEPS' });
     const operatorAuthenticated = agentOperatorConfiguredV3(env) && authenticateAgentOperatorV3(req, env);
-    const browserEligible = !operatorAuthenticated && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
+    const browserEligible = !operatorAuthenticated && browserApprovalEnabledV3(env) && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
     if (!operatorAuthenticated && !browserEligible) {
       if (!agentOperatorConfiguredV3(env)) return res.status(503).json({ ok: false, code: 'AGENT_OPERATOR_AUTH_NOT_CONFIGURED' });
       return res.status(401).json({ ok: false, code: 'AGENT_AUTHENTICATION_REQUIRED' });
