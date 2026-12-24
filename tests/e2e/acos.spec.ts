@@ -740,6 +740,8 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/);
     await page.getByRole('button', { name: 'English' }).click();
     await expect(page.getByRole('heading', { name: 'What are we working on today?' })).toBeVisible();
+    // UI/UX P1-3: history controls live in the Conversation tab.
+    await settingsDialog.getByTestId('settings-tab-conversation').click();
     await expect(settingsDialog.getByRole('button', { name: 'Export' })).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Import' })).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Start new' })).toBeVisible();
