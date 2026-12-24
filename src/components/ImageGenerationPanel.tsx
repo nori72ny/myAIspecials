@@ -129,6 +129,18 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
               <option value="illustration">{ja ? 'イラスト風' : 'Illustration'}</option>
               <option value="manga">{ja ? 'マンガ風' : 'Manga'}</option>
               <option value="watercolor">{ja ? '水彩風' : 'Watercolor'}</option>
+              <option value="anime">{ja ? 'アニメ風' : 'Anime'}</option>
+              <option value="chibi">{ja ? 'ちびキャラ' : 'Chibi'}</option>
+              <option value="ukiyoe">{ja ? '浮世絵風' : 'Ukiyo-e'}</option>
+              <option value="pixel">{ja ? 'ピクセルアート' : 'Pixel art'}</option>
+              <option value="oil">{ja ? '油彩風' : 'Oil painting'}</option>
+              <option value="render3d">{ja ? '3Dレンダー' : '3D render'}</option>
+              <option value="flat">{ja ? 'フラットデザイン' : 'Flat design'}</option>
+              <option value="lineart">{ja ? '線画' : 'Line art'}</option>
+              <option value="cinematic">{ja ? 'シネマティック' : 'Cinematic'}</option>
+              <option value="fantasy">{ja ? '幻想的' : 'Fantasy'}</option>
+              <option value="retro">{ja ? 'レトロ風' : 'Retro'}</option>
+              <option value="minimal">{ja ? 'ミニマル' : 'Minimal'}</option>
             </select>
           </label>
           <details data-testid="origin-image-advanced-settings">
