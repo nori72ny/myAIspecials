@@ -46,6 +46,18 @@
      its own plain white (.origin-ultra-splash) and the dark theme
      overrides both tokens. */
   --bg-primary: oklch(0.97 0.010 85);
+  /* Spacing tokens (UI/UX P1-8 stage 1, 2026-12-24): 8px grid
+     with a 4px half-step. Stage 1 only replaces values already
+     on the grid in origin-top-ui.css (orin selectors excluded
+     for PR #1896 serialization), so rendering is unchanged.
+     Off-grid absorption and rem unification are later stages. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
 }
 
 /* Ensure central heading and description are crisp dark slate against white canvas. */
