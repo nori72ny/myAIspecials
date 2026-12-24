@@ -17,6 +17,12 @@ function renderSettings(onClose = vi.fn()) {
   ) };
 }
 
+// UI/UX P1-3: settings are grouped into 3 category tabs; controls in a
+// non-selected panel are hidden, so tests open the tab like a user would.
+function openSettingsTab(name: '見た目' | '会話' | '連携・安全') {
+  fireEvent.click(screen.getByRole('tab', { name }));
+}
+
 function mockHealth(payload: unknown, ok = true) {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
     ok,
@@ -70,6 +76,7 @@ describe('SettingsModal layout (evaluation fix batch 2)', () => {
     // 窮屈さの解消：最大幅は 660px（w-full でモバイル幅には収まる）。
     expect(content.className).toContain('max-w-[660px]');
     expect(content.className).toContain('w-full');
+    openSettingsTab('会話');
     // 履歴の操作ボタンは文言が最後まで読める（basis はコンテンツ幅の
     // flex-[1_1_auto] で、nowrap は付けない。長い文言はボタン内で
     // 折り返し、行はボタン単位で折り返す flex-wrap）。
@@ -90,6 +97,7 @@ describe('SettingsModal release identity', () => {
 
     expect(await screen.findByText('0123456789ab…')).toBeTruthy();
     expect(screen.queryByText(RELEASE_SHA)).toBeNull();
+    openSettingsTab('連携・安全');
 
     fireEvent.click(screen.getByRole('button', { name: '全文を表示' }));
     expect(screen.getByText(RELEASE_SHA)).toBeTruthy();
@@ -106,6 +114,7 @@ describe('SettingsModal release identity', () => {
 
     renderSettings();
     await screen.findByText('0123456789ab…');
+    openSettingsTab('連携・安全');
     fireEvent.click(screen.getByRole('button', { name: 'コピー' }));
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'コピー済み' })).toBeTruthy());
@@ -121,6 +130,7 @@ describe('SettingsModal release identity', () => {
 
     renderSettings();
     await screen.findByText('0123456789ab…');
+    openSettingsTab('連携・安全');
     fireEvent.click(screen.getByRole('button', { name: 'コピー' }));
 
     expect(await screen.findByText('リリースIDをコピーできませんでした。')).toBeTruthy();
@@ -229,6 +239,7 @@ describe('SettingsModal appearance and history actions', () => {
     );
 
     await screen.findByText('0123456789ab…');
+    openSettingsTab('会話');
     expect(screen.getByText('このブラウザーの会話は現在 3 件です。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '現在の会話を書き出す' }));
     fireEvent.click(screen.getByRole('button', { name: '新しく始める' }));

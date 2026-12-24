@@ -242,25 +242,91 @@ describe('SettingsModalLegacy key sections (design batch 6)', () => {
   });
 });
 
-// --- Section contents (P2, 週次品質検査 第2回 欠陥#5、2026-11-30) -------------
-// 縦に長いモーダルで目的の節へ直接移動できる目次。
+// --- Category tabs (UI/UX P1-3, 2026-12-24) -------------------------------
+// 設定を「見た目／会話／連携・安全」の3分類タブに整理する。従来の
+// 目次チップ列はタブへ置き換え、項目・挙動・保存は変えない。
 
-describe('SettingsModalLegacy section contents', () => {
-  it('offers contents buttons that scroll to each section heading', async () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+describe('SettingsModalLegacy category tabs (UI/UX P1-3)', () => {
+  it('opens on the appearance tab and classifies every section into the 3 panels', async () => {
     await renderModal();
-    const nav = screen.getByRole('navigation', { name: '設定の目次' });
-    const codingButton = Array.from(nav.querySelectorAll('button')).find((button) => button.textContent === 'コード実行');
-    expect(codingButton).toBeTruthy();
-    fireEvent.click(codingButton!);
-    expect(scrollIntoView).toHaveBeenCalled();
-    const personalButton = Array.from(nav.querySelectorAll('button')).find((button) => button.textContent === 'あなたについて');
-    expect(personalButton).toBeTruthy();
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['見た目', '会話', '連携・安全']);
+    expect(screen.getByRole('tab', { name: '見た目' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: '会話' }).getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tab', { name: '連携・安全' }).getAttribute('aria-selected')).toBe('false');
+
+    const appearance = document.getElementById('settings-panel-appearance')!;
+    const conversation = document.getElementById('settings-panel-conversation')!;
+    const connection = document.getElementById('settings-panel-connection')!;
+    expect(appearance.hidden).toBe(false);
+    expect(conversation.hidden).toBe(true);
+    expect(connection.hidden).toBe(true);
+    // 分類のみで項目は1件も消えていない（非表示パネルもDOMに残る）。
+    for (const id of ['language-heading', 'appearance-heading', 'design-theme-heading', 'marosuke-heading']) {
+      expect(appearance.querySelector(`#${id}`)).toBeTruthy();
+    }
+    for (const id of ['history-heading', 'personal-heading']) {
+      expect(conversation.querySelector(`#${id}`)).toBeTruthy();
+    }
+    for (const id of ['location-heading', 'coding-execution-heading', 'safety-heading']) {
+      expect(connection.querySelector(`#${id}`)).toBeTruthy();
+    }
+    expect(connection.querySelector('[data-testid="release-identity"]')).toBeTruthy();
   });
 
-  it('omits the voice entry from the contents while the voice section cannot render (audit ⑦/X-06)', async () => {
-    // 目次と本体の同期：声の節が出ない環境では、目次にも出さない。
+  it('switches panels on tab click without unmounting the other panels', async () => {
+    await renderModal();
+    fireEvent.click(screen.getByRole('tab', { name: '会話' }));
+    expect(screen.getByRole('tab', { name: '会話' }).getAttribute('aria-selected')).toBe('true');
+    expect(document.getElementById('settings-panel-conversation')!.hidden).toBe(false);
+    expect(document.getElementById('settings-panel-appearance')!.hidden).toBe(true);
+    // 非表示でもマウント維持：入力中の状態がタブ切替で失われない。
+    expect(document.getElementById('language-heading')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '連携・安全' }));
+    expect(document.getElementById('settings-panel-connection')!.hidden).toBe(false);
+    expect(screen.getByLabelText('実行キー')).toBeTruthy();
+  });
+
+  it('moves between tabs with Arrow keys, Home and End (roving tabindex)', async () => {
+    await renderModal();
+    const appearanceTab = screen.getByRole('tab', { name: '見た目' });
+    const conversationTab = screen.getByRole('tab', { name: '会話' });
+    const connectionTab = screen.getByRole('tab', { name: '連携・安全' });
+    expect(appearanceTab.tabIndex).toBe(0);
+    expect(conversationTab.tabIndex).toBe(-1);
+    appearanceTab.focus();
+    fireEvent.keyDown(appearanceTab, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(conversationTab);
+    expect(conversationTab.getAttribute('aria-selected')).toBe('true');
+    expect(conversationTab.tabIndex).toBe(0);
+    fireEvent.keyDown(conversationTab, { key: 'End' });
+    expect(document.activeElement).toBe(connectionTab);
+    fireEvent.keyDown(connectionTab, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(appearanceTab);
+    fireEvent.keyDown(appearanceTab, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(connectionTab);
+    fireEvent.keyDown(connectionTab, { key: 'Home' });
+    expect(document.activeElement).toBe(appearanceTab);
+    expect(document.getElementById('settings-panel-appearance')!.hidden).toBe(false);
+  });
+
+  it('opens on the connection tab when opened from the key guidance (focusSection)', async () => {
+    render(
+      <SettingsModalLegacy
+        isOpen
+        onClose={() => undefined}
+        settings={settings}
+        updateSettings={() => undefined}
+        focusSection="coding"
+      />,
+    );
+    expect(screen.getByRole('tab', { name: '連携・安全' }).getAttribute('aria-selected')).toBe('true');
+    expect(document.getElementById('settings-panel-connection')!.hidden).toBe(false);
+    const input = await screen.findByLabelText('実行キー');
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('keeps the voice section out of the conversation panel while it cannot render (audit ⑦/X-06)', async () => {
     await act(async () => {
       await refreshVoiceOutputAvailability(vi.fn(async () => ({
         ok: true,
@@ -269,49 +335,10 @@ describe('SettingsModalLegacy section contents', () => {
       })) as unknown as typeof fetch);
     });
     await renderModal();
-    const nav = screen.getByRole('navigation', { name: '設定の目次' });
-    const labels = Array.from(nav.querySelectorAll('button')).map((button) => button.textContent);
-    expect(labels).not.toContain('オリンの声');
     expect(screen.queryByTestId('orin-voice-section')).toBeNull();
-  });
-
-  it('includes the visual theme section in the contents, in section order (Q18-02)', async () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
-    // 声の節が出る環境（スイッチ確認済み＋読み上げ対応）を用意し、
-    // 目次が本体の全節と一致することを確かめる（監査⑦/X-06）。
-    vi.stubGlobal('speechSynthesis', {
-      getVoices: () => [],
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    });
-    await act(async () => {
-      await refreshVoiceOutputAvailability(vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        json: async () => ({ status: 'ok', voiceOutputEnabled: true }),
-      })) as unknown as typeof fetch);
-    });
-    await renderModal();
-    const nav = screen.getByRole('navigation', { name: '設定の目次' });
-    const labels = Array.from(nav.querySelectorAll('button')).map((button) => button.textContent);
-    // The index mirrors the section order in the modal body; the
-    // design-theme section sits right after the appearance section.
-    expect(labels).toEqual([
-      '表示言語',
-      '明るさ（ライト／ダーク）',
-      '見た目のテーマ',
-      'まろすけの見た目',
-      '会話履歴',
-      'あなたについて',
-      'オリンの声',
-      '現在地',
-      'コード実行',
-      '安全と費用',
-    ]);
-    const themeIndex = labels.indexOf('見た目のテーマ');
-    fireEvent.click(Array.from(nav.querySelectorAll('button'))[themeIndex]);
-    expect(scrollIntoView).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: '会話' }));
+    expect(document.getElementById('settings-panel-conversation')!.hidden).toBe(false);
+    expect(screen.queryByTestId('orin-voice-section')).toBeNull();
   });
 });
 
