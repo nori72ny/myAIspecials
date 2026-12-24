@@ -2090,6 +2090,23 @@ button.origin-orin-panel__feature-row {
   overflow: visible;
 }
 
+/* AI news low-contrast fix (UI/UX P0, 2026-12-24): the page's meta,
+   source, summary and updated lines were 13px in --text-secondary and
+   read as thin pale grey on the warm paper background. On this page
+   only, step them up to 14px in a primary-leaning mix (still clearly
+   secondary to the 15px titles, but comfortably above 4.5:1 in both
+   themes because the mix starts from --text-primary). */
+.origin-ai-news-page .origin-muted,
+.origin-ai-news-page .origin-orin-panel__row-meta,
+.origin-ai-news-page .origin-orin-panel__row-sub,
+.origin-ai-news-page .origin-orin-panel__news-meta,
+.origin-ai-news-page .origin-orin-panel__news-source,
+.origin-ai-news-page .origin-orin-panel__news-summary,
+.origin-ai-news-page .origin-orin-panel__news-updated {
+  color: color-mix(in oklch, var(--text-primary) 76%, var(--bg-primary));
+  font-size: 14px;
+}
+
 /* No conversation clearance is needed any more: the Orin presence
    is a band in the normal flow under the header (see above), so the
    conversation column starts directly below it and scrolling can
