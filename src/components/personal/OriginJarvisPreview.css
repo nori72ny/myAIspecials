@@ -150,3 +150,44 @@
    カード本体は pointer-events:none のまま、ボタンだけ操作可能にする。 */
 .origin-jarvis__guide-choices,.origin-jarvis__guide-feedback-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .origin-jarvis__guide-feedback .origin-jarvis__guide-chip{pointer-events:auto;flex:1 1 120px}
+
+/* 外部再検査第2回（2026-12-25）: 狭幅レイアウト・UI引き算・結果固定。
+   シート高さは入力欄を守りつつ本文が見える62dvh上限。統一パネルは
+   header/body(スクロール)/footer(結果＋中止・承認・実行固定)構造で、
+   結果文言がスクロールで画面外へ消えない。 */
+.origin-jarvis__sheet{max-height:min(62dvh,640px)}
+@media (max-width:640px){.origin-jarvis__sheet{max-height:min(78dvh,640px)}.origin-jarvis__unified{height:min(calc(78dvh - 32px),608px)}.origin-jarvis__unified-footer-actions .origin-jarvis__btn{flex:1 1 0;padding:8px 6px;font-size:13px}}
+.origin-jarvis__unified{display:flex;flex-direction:column;height:min(calc(62dvh - 32px),608px);margin:8px 0;box-sizing:border-box}
+.origin-jarvis__unified-header{flex:0 0 auto}
+.origin-jarvis__unified-header .origin-jarvis__card-title{margin-bottom:2px}
+.origin-jarvis__unified-header .origin-jarvis__card-note{margin-top:0}
+.origin-jarvis__unified-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
+.origin-jarvis__unified-footer{flex:0 0 auto;border-top:1px solid #3a5578;padding-top:8px;margin-top:8px;background:transparent}
+.origin-jarvis__unified-result{margin:0 0 8px;font-size:14px;line-height:1.6;color:#e6eef7}
+.origin-jarvis__unified-footer-actions{display:flex;flex-wrap:wrap;gap:8px}
+.origin-jarvis__unified-footer-actions .origin-jarvis__btn{flex:1 1 140px;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4;text-align:center}
+.origin-jarvis__details{margin:12px 0 0;border:1px solid #3a5578;border-radius:10px;padding:0 12px}
+.origin-jarvis__details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:600;color:#dce9f7}
+.origin-jarvis__details .origin-jarvis__actions{border-top:none;padding-bottom:12px}
+/* バーは1行固定。狭幅では安全ピルを畳み、状態文は省略表示にする。
+   閉じるボタンと緊急停止の間隔は16px以上（誤タップ防止）。 */
+.origin-jarvis__bar{flex-wrap:nowrap}
+.origin-jarvis__status{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.origin-jarvis__bar .origin-jarvis__btn--stop{margin-left:8px}
+@media (max-width:640px){
+  .origin-jarvis__bar .origin-jarvis__btn{padding:8px 8px}
+  .origin-jarvis__bar .origin-jarvis__btn--stop{margin-left:11px}
+}
+@media (max-width:359px){
+  .origin-jarvis__pill{display:none}
+  .origin-jarvis__status{font-size:12px}
+}
+@media (max-width:640px){
+  .origin-jarvis__unified{height:min(calc(78dvh - 32px),608px)}
+  .origin-jarvis__unified-footer-actions .origin-jarvis__btn{flex:1 1 0;padding:8px 6px;font-size:13px}
+}
+@media (max-width:480px){
+  /* バー1行を守る: 状態文は読み上げ用に残して視覚だけ畳む */
+  .origin-jarvis__status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .origin-jarvis__bar .origin-jarvis__btn{font-size:13px}
+}
