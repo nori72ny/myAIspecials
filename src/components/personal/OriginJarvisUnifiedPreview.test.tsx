@@ -701,4 +701,29 @@ describe('JARVIS統一コア限定接続', () => {
       vi.useRealTimers();
     }
   });
+
+  // 残欠陥②回帰（2026-12-24）: 承認後に「やめる」を押したら、
+  // 後から実行ボタンを押しても実行できない（旧欠陥は表示削除のみ）。
+  it('承認カード: 承認後にやめると、実行ボタンを押しても実行されない', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
+    expect(screen.getByTestId('origin-jarvis-unified-card')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-approve'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+      .toContain('画面で承認しました');
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-cancel'));
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+      .toBe('中止しました。操作は実行されていません。');
+    expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
+      .toContain('中止しました（実行していません）');
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+      .toContain('実行しませんでした');
+    expect(screen.getByTestId('origin-jarvis-unified').textContent)
+      .toContain('dry-run実行 0件');
+  });
 });
