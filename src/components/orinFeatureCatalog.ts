@@ -232,10 +232,10 @@ export function buildOrinFeatureCatalog(health: OrinFeatureHealth): OrinFeatureG
         {
           id: 'image',
           icon: 'image',
-          name: { ja: '画像を作る', en: 'Create images' },
+          name: { ja: 'カード・ポスターを作る', en: 'Create cards and posters' },
           description: {
-            ja: 'イラスト・画像の生成ができます。編集・別案・動画化もできます。',
-            en: 'Generates illustrations and images, with editing, variations and animation.',
+            ja: 'カードやポスターのデザインを作成できます。イラスト・写真の画像生成は「画像を生成」からどうぞ。',
+            en: 'Creates card and poster designs. For illustrations and photos, use Generate an image.',
           },
           status: 'ready',
           action: 'creative',

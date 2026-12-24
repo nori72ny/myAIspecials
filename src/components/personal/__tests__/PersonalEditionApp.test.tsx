@@ -308,7 +308,7 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     expect(pill).toBeTruthy();
     expect(pill!.className).toContain('h-9');
     expect(pill!.className).toContain('rounded-full');
-    expect(pill!.className).toContain('text-[13px]');
+    expect(pill!.className).toContain('text-sm');
 
     fireEvent.click(artifact);
     expect(artifact.getAttribute('aria-selected')).toBe('true');

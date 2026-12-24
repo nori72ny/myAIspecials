@@ -160,7 +160,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     // 経路に入る依頼文＋埋めるだけの項目が入る。
     expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
     expect(input.value).toContain('テーマ：');
-    expect(input.value).toContain('対象（誰向け）：');
+    expect(input.value).toContain('不足だけ聞き返してください');
   });
 
   it('clears an untouched documents template when leaving chat, but keeps an edited draft (daily patrol 2026-12-21)', () => {
@@ -446,7 +446,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(menu.hasAttribute('open')).toBe(true);
     expect(screen.getByRole('menu', { name: '追加機能' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
     const imagePanel = screen.getByTestId('origin-image-generation-panel');
     expect(imagePanel).toBeTruthy();
     fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺、映画的な光' } });
@@ -724,7 +724,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       // Plan B: the panel does not pre-check the raster status endpoint
       // (which never reports ready), so the submit button is enabled by
       // the form alone and no status request is ever issued.
@@ -763,7 +763,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -802,7 +802,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', false);
       fireEvent.change(screen.getByTestId('origin-image-prompt'), {
         target: { value: 'test@sample.co.jp のプロフィール画像を作って' },
@@ -847,7 +847,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -875,7 +875,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -4017,7 +4017,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
       // 描画中のピルは作業の要約だけを出し、依頼文そのものは決して

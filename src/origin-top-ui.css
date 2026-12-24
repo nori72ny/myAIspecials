@@ -252,7 +252,7 @@
   color: var(--text-primary);
 }
 .origin-add-menu__description {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 16px;
   color: var(--text-secondary);
 }
@@ -1532,7 +1532,7 @@
    The underline indicator measures the button width at runtime,
    so it follows the wider labelled buttons without a code change. */
 .origin-orin-panel__tab-label {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
@@ -1615,7 +1615,7 @@
 .origin-orin-panel__section-title {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.5;
@@ -1659,14 +1659,14 @@
   margin-left: auto;
   flex: none;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
 }
 .origin-orin-panel__row-sub {
   display: block;
   margin: 2px 0 0 16px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1674,7 +1674,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--accent-primary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.6;
 }
@@ -1682,7 +1682,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1690,7 +1690,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--accent-primary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.6;
 }
@@ -1711,7 +1711,7 @@
   gap: 6px;
   padding: 3px 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .origin-orin-panel__step-index {
@@ -1738,7 +1738,7 @@
 .origin-orin-panel__step-status {
   margin-left: auto;
   flex: none;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 /* Remaining-requests rows (expansion design §7): rows that
@@ -1850,7 +1850,7 @@
 .origin-orin-panel__empty-sub {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
   text-align: center;
@@ -1912,7 +1912,7 @@ button.origin-orin-panel__feature-row {
 }
 .origin-orin-panel__feature-label {
   margin-left: 8px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .origin-orin-panel__feature-label.is-partial {
@@ -1929,7 +1929,7 @@ button.origin-orin-panel__feature-row {
      wraps in full; row heights vary instead. */
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1962,7 +1962,7 @@ button.origin-orin-panel__feature-row {
   overflow: hidden;
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1973,14 +1973,14 @@ button.origin-orin-panel__feature-row {
   gap: 4px;
   margin-top: 4px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.5;
 }
 .origin-orin-panel__news-updated {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
 }
 .origin-orin-panel__news-head {
@@ -2247,7 +2247,7 @@ button.origin-orin-panel__feature-row {
   border-radius: 999px;
   background: var(--accent-strong);
   color: var(--text-on-accent);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   transition: background-color 140ms ease;
 }
@@ -2329,7 +2329,7 @@ button.origin-orin-panel__feature-row {
   border: 1px solid var(--border-default);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   box-shadow: var(--shadow-2);
   transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
@@ -2366,7 +2366,7 @@ button.origin-orin-panel__feature-row {
 .origin-gesture__caption {
   max-width: 168px;
   text-align: right;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
   color: var(--text-secondary);
 }
@@ -2401,7 +2401,7 @@ button.origin-orin-panel__feature-row {
 .origin-gesture__pose {
   margin-top: 6px;
   text-align: center;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -2413,7 +2413,7 @@ button.origin-orin-panel__feature-row {
   border: 1px solid var(--border-default);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
   box-shadow: var(--shadow-2);
 }

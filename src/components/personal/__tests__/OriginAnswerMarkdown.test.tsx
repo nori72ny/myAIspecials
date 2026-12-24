@@ -509,7 +509,7 @@ describe('answer actions icon row (audit 2026-12-05)', () => {
     expect(pillLabelRule).toContain('border-radius: 999px');
     expect(pillLabelRule).toContain('height: 32px');
     expect(pillLabelRule).toContain('background: transparent');
-    expect(pillLabelRule).toContain('font-size: 13px');
+    expect(pillLabelRule).toContain('font-size: 14px');
     // 旧仕様の名残がないこと：等幅ピル（flex: 1 1 0）と
     // モバイル2列（639px の flex-basis 50%）は除去済み。
     expect(css).not.toContain('.origin-answer-refinements button { flex: 1 1 0;');

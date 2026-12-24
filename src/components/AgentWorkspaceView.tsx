@@ -361,15 +361,18 @@ function phaseLabel(phase: Phase): string {
  */
 function planStatusBadge(phase: Phase): { text: string; className: string } {
   if (phase === 'executing' || phase === 'recorded') {
-    return { text: '実行しています', className: 'text-[13px] font-bold text-origin-success' };
+    return { text: '実行しています', className: 'text-sm font-bold text-origin-success' };
   }
-  if (phase === 'completed') return { text: '実行が終わりました', className: 'text-[13px] font-bold text-origin-muted' };
-  if (phase === 'failed') return { text: '実行が止まりました', className: 'text-[13px] font-bold text-origin-muted' };
-  if (phase === 'held') return { text: '実行は保留中です', className: 'text-[13px] font-bold text-origin-muted' };
-  return { text: 'まだ実行していません · 承認待ち', className: 'text-[13px] font-bold text-origin-warning' };
+  if (phase === 'completed') return { text: '実行が終わりました', className: 'text-sm font-bold text-origin-muted' };
+  if (phase === 'failed') return { text: '実行が止まりました', className: 'text-sm font-bold text-origin-muted' };
+  if (phase === 'held') return { text: '実行は保留中です', className: 'text-sm font-bold text-origin-muted' };
+  return { text: 'まだ実行していません · 承認待ち', className: 'text-sm font-bold text-origin-warning' };
 }
 
-export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: {
+export default function AgentWorkspaceView({ initialGoal = '', onGoalChange, onOpenSettings, language = 'ja' }: {
+  /** ホーム文・前回の下書きの引き継ぎ（UI/UX P0）。シェルが保持する。 */
+  initialGoal?: string;
+  onGoalChange?: (goal: string) => void;
   /** 「これまでの作業」の権限なし表示からの「設定を開く」導線（Q6-05）。 */
   onOpenSettings?: (section?: 'coding' | 'admin') => void;
   language?: 'ja' | 'en';
@@ -378,7 +381,12 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
   // （見出し・ラベル・主要ボタン）を対象とし、実行ログ本文の
   // 多言語化は別途の全面対応に残す。
   const ja = language !== 'en';
-  const [goal, setGoal] = useState('');
+  const [goal, setGoalState] = useState(() => initialGoal.trim().slice(0, 4000));
+  // 編集のたびにシェルへ書き戻し、画面を離れても下書きが消えない
+  // ようにする。上書き確認で置き換えた場合（initialGoal の変化）も
+  // ここで反映する。
+  const setGoal = (value: string) => { setGoalState(value); onGoalChange?.(value); };
+  useEffect(() => { setGoalState((current) => (current === initialGoal ? current : initialGoal)); }, [initialGoal]);
   const [capability, setCapability] = useState<AgentCapability | null>(null);
   const [checkingCapability, setCheckingCapability] = useState(true);
   const [plan, setPlan] = useState<AgentPlan | null>(null);
@@ -490,7 +498,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             attachments: stored.attachments,
           });
           setBoardPlanToken(stored.planToken);
-          setGoal(stored.goal);
+          if (!initialGoal.trim()) setGoal(stored.goal);
           setPhase('awaiting_approval');
           setLog((current) => [...current, '承認待ちの計画を復元しました。内容を確認して承認してください。']);
           return;
@@ -1034,9 +1042,9 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             即送信・即計画作成はしない。 */}
         <div className="mt-4 flex flex-wrap gap-2" aria-label={ja ? '依頼の例' : 'Example requests'}>
           {(ja ? AGENT_GUIDE_COPY.exampleChips.ja : AGENT_GUIDE_COPY.exampleChips.en).map((chip) => (
-            <button key={chip} type="button" onClick={() => setGoal(chip)}
+            <button key={chip} type="button" onClick={() => setGoal(goal.trim() && goal.trim() !== chip ? `${goal.trimEnd()}\n${chip}` : chip)}
               disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
-              className="origin-secondary-button min-h-11 rounded-full px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+              className="origin-secondary-button min-h-11 rounded-full px-3 py-2 text-left text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
               {chip}
             </button>
           ))}
@@ -1050,7 +1058,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
 
         {capability?.attachmentsEnabled && <div className="mt-3">
           <span className="block text-sm font-bold">{ja ? '添付データ' : 'Attached data'}</span>
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">作業に使うデータを添付できます。テキスト形式のファイルを{MAX_AGENT_ATTACHMENT_FILES}件まで、合計{MAX_AGENT_ATTACHMENT_TOTAL_CHARS.toLocaleString()}文字まで。添付したデータも、計画の承認の対象になります。</p>
+          <p className="mt-1 text-sm leading-5 text-origin-muted">作業に使うデータを添付できます。テキスト形式のファイルを{MAX_AGENT_ATTACHMENT_FILES}件まで、合計{MAX_AGENT_ATTACHMENT_TOTAL_CHARS.toLocaleString()}文字まで。添付したデータも、計画の承認の対象になります。</p>
           <input ref={attachmentInputRef} type="file" multiple accept=".txt,.csv,.tsv,.md,.json,text/*" className="hidden" aria-label={ja ? '添付ファイルを選ぶ' : 'Choose files to attach'}
             onChange={(event) => {
               const selected = Array.from(event.target.files ?? []);
@@ -1071,7 +1079,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
                   className="flex h-9 w-9 items-center justify-center rounded-full text-origin-muted disabled:cursor-not-allowed disabled:opacity-50"><X aria-hidden="true" size={14} /></button>
               </li>)}
             </ul>
-            <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '取り消すと、添付したファイルはすべて削除されます。' : 'Removing deletes all attached files.'}</p>
+            <p className="mt-1 text-sm leading-5 text-origin-muted">{ja ? '取り消すと、添付したファイルはすべて削除されます。' : 'Removing deletes all attached files.'}</p>
           </>}
           {attachmentError && <p role="alert" className="mt-2 text-[13px] font-semibold leading-5 text-origin-warning">{attachmentError}</p>}
         </div>}
@@ -1086,13 +1094,13 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             {buildAgentCapabilityGuide().map((item) => (
               <li key={item.id}>
                 <p className="text-sm font-semibold">{ja ? item.name.ja : item.name.en}</p>
-                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
+                <p className="mt-0.5 text-sm leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
                 {item.requiresAttachments && !capability?.attachmentsEnabled && (
-                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
+                  <p className="mt-0.5 text-sm leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
                 )}
-                <button type="button" onClick={() => setGoal(item.example.ja)}
+                <button type="button" onClick={() => setGoal(goal.trim() && goal.trim() !== item.example.ja ? `${goal.trimEnd()}\n${item.example.ja}` : item.example.ja)}
                   disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
-                  className="origin-secondary-button mt-1 min-h-11 w-full px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+                  className="origin-secondary-button mt-1 min-h-11 w-full px-3 py-2 text-left text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
                   {ja ? `タップして入力：${item.example.ja}` : `Tap to fill: ${item.example.en}`}
                 </button>
               </li>
@@ -1137,7 +1145,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             2026-11-30 (weekly inspection defect #3): every disabled
             state names its reason here, not only the empty goal. */}
         {planButtonHint && (
-          <p id="agent-plan-button-hint" className="mt-2 text-[13px] leading-5 text-origin-muted">{planButtonHint}</p>
+          <p id="agent-plan-button-hint" className="mt-2 text-sm leading-5 text-origin-muted">{planButtonHint}</p>
         )}
 
         {plan && <section className="mt-4 rounded-xl border border-origin-border p-3" aria-label="実行計画">
@@ -1146,16 +1154,16 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             <span className={planBadge.className}>{planBadge.text}</span>
           </div>
           <ol className="mt-2 space-y-2 text-sm">{plan.plan.map((step, index) => <li key={step.id} className="flex gap-2">
-            <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-origin-brand-soft text-[13px] font-bold text-origin-brand">{index + 1}</span>
+            <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-origin-brand-soft text-sm font-bold text-origin-brand">{index + 1}</span>
             <span>{step.title}</span>
           </li>)}</ol>
 
-          <p className="mt-4 block text-[13px] font-bold text-origin-muted">行う作業</p>
+          <p className="mt-4 block text-sm font-bold text-origin-muted">行う作業</p>
           <div aria-label="行う作業" className="mt-1 min-h-11 w-full rounded-xl border border-origin-border bg-origin-surface-muted px-3 py-3 text-sm font-semibold">
             {plan.steps.map((step) => toolLabel(step.toolName)).join(' → ')}
           </div>
-          {plan.attachments && <p className="mt-2 text-[13px] leading-5 text-origin-muted">添付データ: {plan.attachments.fileCount}件（{plan.attachments.files.map((file) => file.name).join('、')}、合計{plan.attachments.totalChars.toLocaleString()}文字）。このデータも承認の対象です。</p>}
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">承認すると、上に表示された作業だけを行います。内容を変えたいときは、計画をやめて作り直してください。</p>
+          {plan.attachments && <p className="mt-2 text-sm leading-5 text-origin-muted">添付データ: {plan.attachments.fileCount}件（{plan.attachments.files.map((file) => file.name).join('、')}、合計{plan.attachments.totalChars.toLocaleString()}文字）。このデータも承認の対象です。</p>}
+          <p className="mt-1 text-sm leading-5 text-origin-muted">承認すると、上に表示された作業だけを行います。内容を変えたいときは、計画をやめて作り直してください。</p>
           {!plannedParamsReady && <p role="alert" className="mt-2 text-[13px] font-semibold leading-5 text-origin-warning">場所や対象など、必要な情報が足りません。依頼文に足して、計画を作り直してください。</p>}
 
           <div className="mt-3 grid grid-cols-2 gap-2">
@@ -1173,7 +1181,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             説明する進み具合の置き場所と重なっていた。枠は最初の
             記録が出た時点で現れる。 */}
         {log.length > 0 && (
-          <div className="mt-4 max-h-36 overflow-auto rounded-xl border border-origin-border bg-origin-surface p-3 text-[13px] leading-5 text-origin-muted" aria-label="実行履歴">
+          <div className="mt-4 max-h-36 overflow-auto rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-5 text-origin-muted" aria-label="実行履歴">
             {log.filter(Boolean).map((line, index) => <div key={`${index}-${line}`}>{line}</div>)}
           </div>
         )}

@@ -8,7 +8,7 @@
  */
 export const AGENT_GUIDE_COPY = {
   /** サイドバーの表示名（候補）。 */
-  sidebarLabel: { ja: 'おまかせ', en: 'Delegate' },
+  sidebarLabel: { ja: 'オリンにおまかせ', en: 'Leave it to Orin' },
   /** 画面見出し（候補）。 */
   heading: { ja: 'オリンにおまかせ', en: 'Leave it to Orin' },
   /** 見出し直下に常時表示する短文。承認前に作業を始めないことを含む。 */

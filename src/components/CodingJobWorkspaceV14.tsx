@@ -198,6 +198,11 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
   const onGoalChangeRef = useRef(onGoalChange);
   useEffect(() => { onGoalChangeRef.current = onGoalChange; }, [onGoalChange]);
   useEffect(() => () => { onGoalChangeRef.current?.(goalRef.current); }, []);
+  // 上書き確認で置き換えた引き継ぎ文（initialGoal の変化）を反映する
+  // （UI/UX P0）。編集中の自分の変更は goalRef と一致するため戻らない。
+  useEffect(() => {
+    if (initialGoal !== undefined && initialGoal !== goalRef.current) setGoal(initialGoal.trim().slice(0, 4000));
+  }, [initialGoal]);
   const [capability, setCapability] = useState<CapabilityResponse | null>(null);
   const [job, setJob] = useState<CodingJobRecord | null>(null);
   const [result, setResult] = useState<CodingJobResult | null>(null);
