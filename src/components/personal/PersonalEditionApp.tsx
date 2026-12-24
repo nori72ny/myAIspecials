@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { PanelLeft, X } from 'lucide-react';
 import App, { HistoryDrawer } from '../../App';
 import OriginBrandLockup from '../OriginBrandLockup';
@@ -11,6 +11,7 @@ import type { ArtifactBlock, ConversationMessage, ConversationSession, OriginIma
 import type { Settings } from '../../types';
 import type { OriginWorkspaceModeV31 } from './OriginWorkspaceModeV31';
 import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
+import { resolveInputHandoff, withAttachmentNames } from '../inputHandoff';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { jarvisDockVisible } from '../../agent/originJarvisPreview';
@@ -83,6 +84,13 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   // 離れて戻っても内容が消えないようにする。画面側は離脱時に最新の
   // 依頼文を onGoalChange で書き戻し、送信が受理されたら空になる。
   const [codingInitialGoal, setCodingInitialGoal] = useState('');
+  // おまかせ画面の依頼文もシェルが保持する（UI/UX P0）。画面を
+  // 離れて戻っても下書きが消えず、ホーム文は無条件に引き継ぐ。
+  const [agentInitialGoal, setAgentInitialGoal] = useState('');
+  // チャットの現在の下書き（サイドバー遷移時の引き継ぎ材料）。
+  const chatDraftRef = useRef<{ text: string; attachmentNames: string[] }>({ text: '', attachmentNames: [] });
+  // 行き先に別の下書きがあるときの上書き確認（無警告上書き禁止）。
+  const [pendingHandoff, setPendingHandoff] = useState<{ target: 'agent' | 'coding'; incoming: string } | null>(null);
   // 「作る」は専用画面ではなく、会話のそばに開くパネルになった
   // （画面構成の移行・第3段）。null = 閉じている、文字列 = その依頼で開く。
   const [creativePanelRequest, setCreativePanelRequest] = useState<string | null>(null);
@@ -141,17 +149,34 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     setWorkspace(next);
   };
 
+  const chatDraftText = () => withAttachmentNames(chatDraftRef.current.text, chatDraftRef.current.attachmentNames, isEn ? 'en' : 'ja');
+  const applyHandoff = (target: 'agent' | 'coding', incoming: string) => {
+    const current = target === 'agent' ? agentInitialGoal : codingInitialGoal;
+    const decision = resolveInputHandoff(current, incoming);
+    if (decision.action === 'fill') {
+      if (target === 'agent') setAgentInitialGoal(decision.value); else setCodingInitialGoal(decision.value);
+      setPendingHandoff(null);
+    } else if (decision.action === 'confirm-overwrite') {
+      setPendingHandoff({ target, incoming: decision.incoming });
+    } else {
+      setPendingHandoff(null);
+    }
+  };
   const openCodingWorkspace = (goal?: string) => {
-    // 引き継ぎ文が渡されたときだけ下書きを置き換える。引数なしの
-    // 画面遷移（+メニューやオリンパネル経由）では、保持中の下書きを
-    // 消さない（UIUX 状態保持 2026-11-27）。
-    if (goal !== undefined) setCodingInitialGoal(goal.trim().slice(0, 4000));
+    // 入力引き継ぎ無条件化（UI/UX P0）：引数なしの遷移でも現在の
+    // チャット下書きを運ぶ。行き先の下書きと違う場合は確認を出す。
+    applyHandoff('coding', goal ?? chatDraftText());
     switchWorkspace('coding');
+  };
+  const openAgentWorkspace = (goal?: string) => {
+    applyHandoff('agent', goal ?? chatDraftText());
+    switchWorkspace('agent');
   };
 
   // 「作る」は画面遷移ではなく、会話のそばにパネルを開く（項目名は維持）。
   const openCreativePanel = (request?: string) => {
-    setCreativePanelRequest(request?.trim().slice(0, 4000) ?? '');
+    // ホーム文を無条件に引き継ぐ（UI/UX P0）。
+    setCreativePanelRequest((request ?? chatDraftText()).trim().slice(0, 4000));
   };
 
   const toggleSidebar = useCallback(() => setSidebarOpen((value) => !value), []);
@@ -185,7 +210,10 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setSidebarOpen(false);
   }, []);
   const handleSidebarNavigate = (mode: OriginWorkspaceModeV31) => {
-    switchWorkspace(mode);
+    // サイドバーからでも現在の下書きを引き継ぐ（UI/UX P0）。
+    if (mode === 'agent') openAgentWorkspace();
+    else if (mode === 'coding') openCodingWorkspace();
+    else switchWorkspace(mode);
     closeSidebarIfOverlay();
   };
   const handleSidebarNewConversation = () => {
@@ -326,8 +354,8 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         >
           <OriginBrandLockup decorative />
         </button>
-        <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
-        <div className="ml-auto flex items-center gap-1 whitespace-nowrap sm:gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap sm:gap-2">
           <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} open={shellV66 ? historyOpen : undefined} onOpenChange={shellV66 ? handleHistoryOpenChange : undefined} fullView={shellV66} />
         </div>
       </div>
@@ -348,18 +376,26 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         semantics are unchanged. */}
     {workspace === 'chat' && (selectedArtifact ?? latestArtifact) && <div className="flex shrink-0 justify-center border-b px-3 py-1 md:hidden">
       <div role="tablist" aria-label="モバイルChat表示" className="inline-flex">
-        <button type="button" data-gesture-allow="tab:conversation" data-gesture-action="navigate" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>会話</span></button>
-        <button type="button" data-gesture-allow="tab:artifact" data-gesture-action="navigate" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>成果物</span></button>
+        <button type="button" data-gesture-allow="tab:conversation" data-gesture-action="navigate" role="tab" aria-selected={mobileSurface === 'conversation'} onClick={() => setMobileSurface('conversation')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-sm font-semibold ${mobileSurface === 'conversation' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>会話</span></button>
+        <button type="button" data-gesture-allow="tab:artifact" data-gesture-action="navigate" role="tab" aria-selected={mobileSurface === 'artifact'} onClick={() => setMobileSurface('artifact')} className="flex h-11 min-h-11 items-center justify-center px-0.5"><span className={`inline-flex h-9 items-center rounded-full border px-4 text-sm font-semibold ${mobileSurface === 'artifact' ? 'origin-primary-button border-transparent' : 'border-[var(--border-default)] text-[var(--text-secondary)]'}`}>成果物</span></button>
       </div>
     </div>}
 
+    {pendingHandoff && (workspace === pendingHandoff.target) && <div data-testid="origin-handoff-confirm" role="alert" className="origin-surface-muted flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-sm sm:px-4">
+      <span className="min-w-0 font-semibold">{isEn ? 'You have a different draft here. Replace it with the text you wrote in chat?' : 'この画面には別の下書きがあります。チャットで書いた文章に置き換えますか？'}</span>
+      <span className="flex shrink-0 gap-2">
+        <button type="button" data-testid="origin-handoff-replace" onClick={() => { if (pendingHandoff.target === 'agent') setAgentInitialGoal(pendingHandoff.incoming); else setCodingInitialGoal(pendingHandoff.incoming); setPendingHandoff(null); }} className="origin-primary-button min-h-11 px-3 text-sm font-semibold">{isEn ? 'Replace' : '置き換える'}</button>
+        <button type="button" data-testid="origin-handoff-keep" onClick={() => setPendingHandoff(null)} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{isEn ? 'Keep current draft' : '今の下書きを残す'}</button>
+      </span>
+    </div>}
     <div className="min-h-0 flex-1 overflow-hidden">
       <div className="h-full min-h-0" hidden={workspace !== 'chat'}>
         <App
           embedded
           onOpenSettings={onOpenSettings}
-          onOpenAgent={() => switchWorkspace('agent')}
+          onOpenAgent={openAgentWorkspace}
           onOpenCoding={openCodingWorkspace}
+          onComposerDraftChange={(draft) => { chatDraftRef.current = draft; }}
           onOpenCreative={openCreativePanel}
           messages={messages}
           sessions={effectiveSessions}
@@ -396,10 +432,10 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         onArtifactRevision={handleArtifactRevision}
       />}
 
-      {workspace === 'agent' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading…' : 'おまかせを読み込んでいます…'}</p>}><AgentWorkspace onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
+      {workspace === 'agent' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading…' : 'おまかせを読み込んでいます…'}</p>}><AgentWorkspace initialGoal={agentInitialGoal} onGoalChange={setAgentInitialGoal} onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
       {workspace === 'coding' && <div className="h-full overflow-y-auto"><Suspense fallback={<p role="status">{settings?.language === 'en' ? 'Loading the code screen…' : 'コード画面を読み込んでいます…'}</p>}><CodingJobWorkspace initialGoal={codingInitialGoal} onGoalChange={setCodingInitialGoal} onOpenSettings={onOpenSettings} language={settings?.language ?? 'ja'} /></Suspense></div>}
       {workspace === 'ai-news' && <div className="h-full overflow-y-auto"><OrinAiNewsPage language={settings?.language ?? 'ja'} /></div>}
-      {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => switchWorkspace('agent')} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
+      {workspace === 'remaining' && <div className="h-full overflow-y-auto"><OrinRemainingPage language={settings?.language ?? 'ja'} foregroundItems={orinWorkState.foregroundItems} agentFallbackItem={orinWorkState.agentFallbackItem} queuedRequests={orinWorkState.queuedRequests} onOpenAgent={() => openAgentWorkspace()} onOpenChat={() => switchWorkspace('chat')} onOpenSettings={onOpenSettings} /></div>}
     </div>
 
     {/* JARVIS下部ドック（外部3者統合）: 主操作は下部親指圏、通常フローで重ねない。 */}
@@ -411,14 +447,14 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-4">
           <div>
             <h2 className="m-0 text-base font-bold">{isEn ? 'Artifacts' : '成果物'}</h2>
-            <p className="origin-muted m-0 mt-1 text-[13px]">{isEn ? 'Documents and pages you made on this device.' : 'この端末で作った資料やページです。'}</p>
+            <p className="origin-muted m-0 mt-1 text-sm">{isEn ? 'Documents and pages you made on this device.' : 'この端末で作った資料やページです。'}</p>
           </div>
           <button type="button" data-testid="artifact-list-close" aria-label={isEn ? 'Close artifacts' : '成果物を閉じる'} onClick={() => setArtifactListOpen(false)} className="origin-secondary-button origin-close-button shrink-0"><X aria-hidden="true" size={18} /></button>
         </div>
         {artifacts.length > 0 ? <div className="grid min-h-0 gap-2 overflow-y-auto p-4">
           {[...artifacts].reverse().map((artifact, index) => <button key={artifact.id} type="button" data-testid={`artifact-list-item-${index}`} onClick={() => handleOpenArtifact(artifact)} className="origin-secondary-button min-h-11 min-w-0 px-3 py-2 text-left">
             <span className="block truncate text-sm font-semibold">{artifact.title}</span>
-            <span className="origin-muted mt-1 block truncate text-[13px]">{isEn ? 'Open artifact' : '成果物を開く'}</span>
+            <span className="origin-muted mt-1 block truncate text-sm">{isEn ? 'Open artifact' : '成果物を開く'}</span>
           </button>)}
         </div> : <div className="grid gap-3 p-5">
           <p className="origin-muted m-0 text-sm leading-6">{isEn ? 'No artifacts yet. Ask in chat, or start from "Make documents" and the finished file will appear here.' : '成果物はまだありません。チャットで頼むか、「資料を作る」から始めると、できあがったファイルがここに並びます。'}</p>

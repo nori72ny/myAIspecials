@@ -160,7 +160,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     // 経路に入る依頼文＋埋めるだけの項目が入る。
     expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
     expect(input.value).toContain('テーマ：');
-    expect(input.value).toContain('対象（誰向け）：');
+    expect(input.value).toContain('不足だけ聞き返してください');
   });
 
   it('clears an untouched documents template when leaving chat, but keeps an edited draft (daily patrol 2026-12-21)', () => {
@@ -332,7 +332,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     const chipRow = screen.getByTestId('origin-starter-chips');
     const chips = within(chipRow).getAllByRole('button');
-    expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを調べる', '企画書を作る', '画像を描く', 'メールの下書き']);
+    expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを調べる', '資料を作る', '画像を生成', 'メールの下書き']);
     for (const chip of chips) {
       // Top-screen simplification (2026-11-29, spec §3): the visible
       // pill stays a 36px pill in one row (h-9), carried by an inner
@@ -351,7 +351,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     const chipRow = screen.getByTestId('origin-starter-chips');
     const chips = within(chipRow).getAllByRole('button');
-    expect(chips.map((chip) => chip.textContent)).toEqual(['Check the news', 'Draft a proposal', 'Draw an image', 'Draft an email']);
+    expect(chips.map((chip) => chip.textContent)).toEqual(['Check the news', 'Make documents', 'Generate an image', 'Draft an email']);
   });
 
   it('fills the mail chip draft into the composer for editing instead of sending it (preview residual 2026-12-16)', async () => {
@@ -381,6 +381,42 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('does not send or overwrite a draft when a starter chip is pressed (UI/UX P0)', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(<App language="ja" />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '書きかけの文章' } });
+      fireEvent.click(screen.getByRole('button', { name: 'ニュースを調べる' }));
+      // 即送信せず、書きかけも消さず、確認を出す
+      expect(input.value).toBe('書きかけの文章');
+      expect(screen.getByTestId('starter-chip-draft-notice')).toBeTruthy();
+      const chatCalls = fetchMock.mock.calls.filter(([input2]) => requestPath(input2) === '/api/chat');
+      expect(chatCalls).toHaveLength(0);
+      // 追記する：両方残る
+      fireEvent.click(screen.getByTestId('starter-chip-append'));
+      expect(input.value).toContain('書きかけの文章');
+      expect(input.value).toContain('今日の主なニュース');
+      expect(screen.queryByTestId('starter-chip-draft-notice')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('starter chip confirmation can keep or replace the draft (UI/UX P0)', () => {
+    render(<App language="ja" />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '残したい下書き' } });
+    fireEvent.click(screen.getByRole('button', { name: '画像を生成' }));
+    fireEvent.click(screen.getByTestId('starter-chip-keep'));
+    expect(input.value).toBe('残したい下書き');
+    fireEvent.click(screen.getByRole('button', { name: '画像を生成' }));
+    fireEvent.click(screen.getByTestId('starter-chip-replace'));
+    expect(input.value).toContain('緑の多い公園');
+    expect(input.value).not.toContain('残したい下書き');
   });
 
   it('opens renderable artifacts in preview first and exposes source only on demand', () => {
@@ -446,7 +482,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(menu.hasAttribute('open')).toBe(true);
     expect(screen.getByRole('menu', { name: '追加機能' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
     const imagePanel = screen.getByTestId('origin-image-generation-panel');
     expect(imagePanel).toBeTruthy();
     fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺、映画的な光' } });
@@ -724,7 +760,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       // Plan B: the panel does not pre-check the raster status endpoint
       // (which never reports ready), so the submit button is enabled by
       // the form alone and no status request is ever issued.
@@ -763,7 +799,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -802,7 +838,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', false);
       fireEvent.change(screen.getByTestId('origin-image-prompt'), {
         target: { value: 'test@sample.co.jp のプロフィール画像を作って' },
@@ -847,7 +883,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -875,7 +911,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -4017,7 +4053,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
       // 描画中のピルは作業の要約だけを出し、依頼文そのものは決して

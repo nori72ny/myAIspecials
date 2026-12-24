@@ -329,8 +329,9 @@
      2026-11-21): screen heading 28px/600 (mobile 24px), heading 20px,
      section heading 17px/700, small heading / label 14px/600, UI text
      14px (500 labels, 600 buttons / active), body 16px/1.7, answer
-     markdown 16px/1.75, meta 13px/400 in --text-secondary. 12.5px and
-     12px are outside the scale: 13px is the floor for secondary text.
+     markdown 16px/1.75, meta 14px/400 in --text-secondary (raised from 13px,
+     UI/UX P0 2026-12-24). 13px and below are outside the scale:
+     14px is the floor for secondary text.
      Weights are fixed by role: 500 = UI labels, 600 = buttons / active /
      small headings, 700 = headings. No other weight is used: 900
      (font-black) is outside the scale and is not used anywhere,
@@ -898,7 +899,7 @@ body:has([data-testid="artifact-live-steering"]) .origin-pwa-update-notice {
 .origin-answer-refinements { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0; }
 .origin-verification { max-width: 52rem; margin-inline: auto; }
 /* Answer actions, row 2 (audit 2026-12-05): conditional refinement
-   pills — transparent, 1px border, fully rounded, 13px, and 32px
+   pills — transparent, 1px border, fully rounded, 14px, and 32px
    tall to the eye. The button element itself is 44px tall: the
    release gate (full-interaction-release-gate.spec.ts) audits every
    BUTTON's own bounding height at 44px, so a 32px button fails even
@@ -909,7 +910,7 @@ body:has([data-testid="artifact-live-steering"]) .origin-pwa-update-notice {
    answer qualifies for (see selectAnswerRefinementOptions in
    OriginAnswerMarkdown). */
 .origin-answer-actions .origin-answer-refinements button { flex: 0 0 auto; min-width: 0; min-height: 44px; height: 44px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
-.origin-answer-actions .origin-answer-refinements button .origin-answer-refinement-label { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: inherit; font-size: 13px; white-space: nowrap; }
+.origin-answer-actions .origin-answer-refinements button .origin-answer-refinement-label { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: inherit; font-size: 14px; white-space: nowrap; }
 .origin-answer-actions .origin-answer-refinements button:hover { color: var(--text-primary); }
 .origin-answer-actions .origin-answer-refinements button:hover .origin-answer-refinement-label { background: var(--accent-soft); }
 

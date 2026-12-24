@@ -316,9 +316,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('.origin-orin-presence.is-docked');
   });
 
-  it('keeps secondary text at the 13px floor in the add menu and the Orin name tag (K-18)', () => {
+  it('keeps secondary text at the 14px floor in the add menu and the Orin name tag (K-18, UI/UX P0 2026-12-24)', () => {
     const descriptionRule = topUi.match(/\.origin-add-menu__description \{[^}]*\}/)?.[0] ?? '';
-    expect(descriptionRule).toContain('font-size: 13px;');
+    expect(descriptionRule).toContain('font-size: 14px;');
     const nameRule = topUi.match(/\.origin-orin-presence__name \{[^}]*\}/)?.[0] ?? '';
     // 一体吹き出し（レーンC、2026-12-16）：名前は吹き出し内の
     // 見出しとして 14px/700 のブランド書体になり、余白は

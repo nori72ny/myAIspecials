@@ -9,6 +9,12 @@ type Props = {
   language: 'ja' | 'en';
   onClose: () => void;
   onGenerate: (prompt: string, width: number, height: number) => void;
+  /** ホーム文・前回の下書きの引き継ぎ（UI/UX P0）。 */
+  initialPrompt?: string;
+  /** 引き継ぎ文が既存の下書きと違うときの上書き確認対象。 */
+  pendingPrompt?: string | null;
+  onPromptChange?: (prompt: string) => void;
+  onResolvePendingPrompt?: (replace: boolean) => void;
 };
 
 const RATIOS: readonly ImageRatio[] = ['1:1', '16:9', '9:16', '4:5', '3:2', '2:3'];
@@ -22,8 +28,10 @@ const RATIO_LABELS_JA: Record<ImageRatio, string> = {
   '2:3': '2:3（縦長）',
 };
 
-export default function ImageGenerationPanel({ language, onClose, onGenerate }: Props) {
-  const [prompt, setPrompt] = useState('');
+export default function ImageGenerationPanel({ language, onClose, onGenerate, initialPrompt = '', pendingPrompt = null, onPromptChange, onResolvePendingPrompt }: Props) {
+  const [prompt, setPrompt] = useState(initialPrompt);
+  // 上書き確認で「置き換える」を選んだら、引き継ぎ文を反映する。
+  useEffect(() => { if (!pendingPrompt) setPrompt(initialPrompt); }, [initialPrompt, pendingPrompt]);
   const [ratio, setRatio] = useState<ImageRatio>('1:1');
   const [resolution, setResolution] = useState<ImageResolution>('1024');
   const [style, setStyle] = useState<OriginImageStyleChoice>('auto');
@@ -117,9 +125,17 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
             !important overrides) and the sheet surface stays the only
             background. */}
         <form onSubmit={submit} className="grid gap-4 rounded-none! border-none! bg-transparent! shadow-none!">
+          {pendingPrompt && <div data-testid="origin-image-handoff-confirm" role="alert" className="origin-surface-muted grid gap-2 rounded-xl px-3 py-2 text-sm">
+            <span className="font-semibold">{ja ? 'チャットで書いた文章があります。今の下書きを置き換えますか？' : 'You wrote text in chat. Replace the current draft with it?'}</span>
+            <span className="origin-muted break-words">{pendingPrompt}</span>
+            <span className="flex flex-wrap gap-2">
+              <button type="button" data-testid="origin-image-handoff-replace" onClick={() => onResolvePendingPrompt?.(true)} className="origin-primary-button min-h-11 px-3 text-sm font-semibold">{ja ? '置き換える' : 'Replace'}</button>
+              <button type="button" data-testid="origin-image-handoff-keep" onClick={() => onResolvePendingPrompt?.(false)} className="origin-secondary-button min-h-11 px-3 text-sm font-semibold">{ja ? '今の下書きを残す' : 'Keep current draft'}</button>
+            </span>
+          </div>}
           <label className="grid gap-2 text-sm font-medium">
             {ja ? '作りたい画像' : 'Image brief'}
-            <textarea ref={promptRef} data-testid="origin-image-prompt" value={prompt} onChange={(event) => { setPrompt(event.target.value); setError(''); }} maxLength={2000} rows={4} placeholder={ja ? '例：夕暮れの海辺、映画のワンシーンのような光、人物なし' : 'Example: a quiet beach at sunset, cinematic lighting, no people'} className="origin-input min-h-28 w-full resize-none rounded-2xl border border-[var(--border-default)] bg-transparent p-3 text-base leading-6" />
+            <textarea ref={promptRef} data-testid="origin-image-prompt" value={prompt} onChange={(event) => { setPrompt(event.target.value); onPromptChange?.(event.target.value); setError(''); }} maxLength={2000} rows={4} placeholder={ja ? '例：夕暮れの海辺、映画のワンシーンのような光、人物なし' : 'Example: a quiet beach at sunset, cinematic lighting, no people'} className="origin-input min-h-28 w-full resize-none rounded-2xl border border-[var(--border-default)] bg-transparent p-3 text-base leading-6" />
           </label>
           <label className="grid gap-2 text-sm font-medium">
             {ja ? '画風' : 'Style'}
@@ -161,7 +177,7 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate }: 
                   </select>
                 </label>
               </div>
-              <p data-testid="origin-image-dimensions" className="origin-muted m-0 text-[13px] tabular-nums">{dimensions.width} × {dimensions.height}px · {ratio}</p>
+              <p data-testid="origin-image-dimensions" className="origin-muted m-0 text-sm tabular-nums">{dimensions.width} × {dimensions.height}px · {ratio}</p>
             </div>
           </details>
           {error && <p role="alert" className="m-0 text-sm text-[var(--danger)]">{error}</p>}
