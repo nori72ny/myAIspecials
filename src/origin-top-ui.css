@@ -67,7 +67,7 @@
   color: var(--text-primary) !important;
   box-shadow: var(--shadow-1) !important;
 }
-/* The textarea itself carries no outline (ComposerV12 strips it
+/* The textarea itself carries no outline (OriginComposer strips it
    so the box reads as one surface), so this container ring is
    the composer's focus indicator. It must be unmistakable for
    keyboard users (external audit, 2026-12-11: the earlier 14%

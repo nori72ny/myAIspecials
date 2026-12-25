@@ -1,0 +1,45 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { createRef } from 'react';
+import OriginComposer from './OriginComposer';
+
+describe('OriginComposer (P1-7 第1段 共通入力部品)', () => {
+  it('値・placeholder・aria・maxLength・disabledをそのまま描画する', () => {
+    render(<OriginComposer aria-label="依頼" placeholder="書いてください" value="下書き" maxLength={4000} disabled onChange={() => {}} />);
+    const el = screen.getByLabelText('依頼') as HTMLTextAreaElement;
+    expect(el.value).toBe('下書き');
+    expect(el.placeholder).toBe('書いてください');
+    expect(el.maxLength).toBe(4000);
+    expect(el.disabled).toBe(true);
+    expect(el.dataset.originComposer).toBe('shared');
+  });
+
+  it('onChangeとIME変換コールバックを呼び出し側へ渡す', () => {
+    const onChange = vi.fn();
+    const onCompositionStart = vi.fn();
+    const onCompositionEnd = vi.fn();
+    render(<OriginComposer aria-label="依頼" value="" onChange={onChange} onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd} />);
+    const el = screen.getByLabelText('依頼');
+    fireEvent.change(el, { target: { value: 'あ' } });
+    fireEvent.compositionStart(el);
+    fireEvent.compositionEnd(el);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onCompositionStart).toHaveBeenCalledTimes(1);
+    expect(onCompositionEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('refがtextarea実体を指す（フォーカス制御の互換）', () => {
+    const ref = createRef<HTMLTextAreaElement>();
+    render(<OriginComposer ref={ref} aria-label="依頼" value="" onChange={() => {}} />);
+    expect(ref.current).toBe(screen.getByLabelText('依頼'));
+  });
+
+  it('autoResize指定時は高さをmin〜maxへ収める', () => {
+    const { rerender } = render(<OriginComposer aria-label="依頼" value="短い" onChange={() => {}} autoResize={{ min: 44, max: 176 }} />);
+    const el = screen.getByLabelText('依頼') as HTMLTextAreaElement;
+    expect(parseInt(el.style.height, 10)).toBeGreaterThanOrEqual(44);
+    expect(parseInt(el.style.height, 10)).toBeLessThanOrEqual(176);
+    rerender(<OriginComposer aria-label="依頼" value={'長'.repeat(500)} onChange={() => {}} autoResize={{ min: 44, max: 176 }} />);
+    expect(parseInt(el.style.height, 10)).toBeLessThanOrEqual(176);
+  });
+});

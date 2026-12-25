@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, X } from 'lucide-react';
 import { applyOriginImageStyle, type OriginImageStyleChoice } from '../creative/originImageStyle';
+import OriginComposer from './OriginComposer';
 
 type ImageRatio = '1:1' | '16:9' | '9:16' | '4:5' | '3:2' | '2:3';
 type ImageResolution = '1024' | '1536';
@@ -135,7 +136,7 @@ export default function ImageGenerationPanel({ language, onClose, onGenerate, in
           </div>}
           <label className="grid gap-2 text-sm font-medium">
             {ja ? '作りたい画像' : 'Image brief'}
-            <textarea ref={promptRef} data-testid="origin-image-prompt" value={prompt} onChange={(event) => { setPrompt(event.target.value); onPromptChange?.(event.target.value); setError(''); }} maxLength={2000} rows={4} placeholder={ja ? '例：夕暮れの海辺、映画のワンシーンのような光、人物なし' : 'Example: a quiet beach at sunset, cinematic lighting, no people'} className="origin-input min-h-28 w-full resize-none rounded-2xl border border-[var(--border-default)] bg-transparent p-3 text-base leading-6" />
+            <OriginComposer autoResize={{ min: 112, max: 176 }} ref={promptRef} data-testid="origin-image-prompt" value={prompt} onChange={(event) => { setPrompt(event.target.value); onPromptChange?.(event.target.value); setError(''); }} maxLength={2000} rows={4} placeholder={ja ? '例：夕暮れの海辺、映画のワンシーンのような光、人物なし' : 'Example: a quiet beach at sunset, cinematic lighting, no people'} className="origin-input min-h-28 w-full resize-none rounded-2xl border border-[var(--border-default)] bg-transparent p-3 text-base leading-6" />
           </label>
           <label className="grid gap-2 text-sm font-medium">
             {ja ? '画風' : 'Style'}
