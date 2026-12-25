@@ -1,0 +1,66 @@
+import { createHash } from "node:crypto";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { createOriginApp } from "./createOriginApp.js";
+
+const PASSPHRASE = "test-only-generated-passphrase-0123456789";
+function env(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return {
+    ORIGIN_OWNER_AUTH_ENABLED: "true", APP_URL: "http://127.0.0.1",
+    ORIGIN_OWNER_SESSION_SECRET: "test-only-signing-secret-0123456789abcdef",
+    ORIGIN_OWNER_PASSPHRASE_SHA256: createHash("sha256").update(PASSPHRASE).digest("hex"),
+    ...overrides,
+  } as NodeJS.ProcessEnv;
+}
+const ORIGIN = "http://127.0.0.1";
+
+describe("owner session router (shadow, default OFF)", () => {
+  it("disabled by default: login/status fail closed with 503", async () => {
+    const app = createOriginApp({} as NodeJS.ProcessEnv);
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_DISABLED");
+    const status = await request(app).get("/api/owner/session/status");
+    expect(status.status).toBe(503);
+    expect(status.body.authenticated).toBe(false);
+  });
+  it("enabled but unconfigured: 503 OWNER_AUTH_NOT_CONFIGURED", async () => {
+    const app = createOriginApp({ ORIGIN_OWNER_AUTH_ENABLED: "true" } as NodeJS.ProcessEnv);
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_NOT_CONFIGURED");
+  });
+  it("cross-origin login is blocked; wrong passphrase is a single 401 code", async () => {
+    const app = createOriginApp(env());
+    const cross = await request(app).post("/api/owner/session/login").set("Origin", "https://evil.example").send({ passphrase: PASSPHRASE });
+    expect(cross.status).toBe(403);
+    const wrong = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.code).toBe("OWNER_AUTH_FAILED");
+  });
+  it("login issues __Host- cookie; status reflects it; logout expires it", async () => {
+    const app = createOriginApp(env());
+    const before = await request(app).get("/api/owner/session/status");
+    expect(before.body.authenticated).toBe(false);
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(200);
+    expect(login.body.authenticated).toBe(true);
+    expect(typeof login.body.csrfToken).toBe("string");
+    const setCookie = String(login.headers["set-cookie"]);
+    expect(setCookie).toContain("__Host-origin-owner=");
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+    const cookie = setCookie.split(";")[0];
+    const status = await request(app).get("/api/owner/session/status").set("Cookie", cookie);
+    expect(status.body.authenticated).toBe(true);
+    expect(status.body.freshAuth).toBe(true);
+    const logout = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie).send({});
+    expect(logout.status).toBe(200);
+    expect(String(logout.headers["set-cookie"])).toContain("Max-Age=0");
+  });
+  it("tampered cookie is unauthenticated", async () => {
+    const app = createOriginApp(env());
+    const status = await request(app).get("/api/owner/session/status").set("Cookie", "__Host-origin-owner=abc.def");
+    expect(status.body.authenticated).toBe(false);
+  });
+});
