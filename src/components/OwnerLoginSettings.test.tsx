@@ -39,6 +39,24 @@ describe('OwnerLoginSettings (S5)', () => {
     expect((screen.getByLabelText('パスフレーズ') as HTMLInputElement).value).toBe('');
   });
 
+  it('shows recovery guidance and shadow-phase note while signed out', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(200, { ok: true, authenticated: false })));
+    render(<OwnerLoginSettings language="ja" />);
+    expect(await screen.findByText(/この画面からは復旧できません/)).toBeTruthy();
+    expect(screen.getByText(/通常の利用に影響はありません/)).toBeTruthy();
+  });
+
+  it('shows a plain rate-limit notice on 429', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/status')
+      ? jsonResponse(200, { ok: true, authenticated: false })
+      : jsonResponse(429, { ok: false, code: 'OWNER_AUTH_RATE_LIMITED' })));
+    render(<OwnerLoginSettings language="ja" />);
+    const input = await screen.findByLabelText('パスフレーズ');
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ログインする' }));
+    await waitFor(() => expect(screen.getByText(/試行が多すぎます/)).toBeTruthy());
+  });
+
   it('shows a plain error on a wrong passphrase (401) and stays signed out', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/status')
       ? jsonResponse(200, { ok: true, authenticated: false })

@@ -89,6 +89,38 @@ describe("ownerSessionAuth (shadow)", () => {
     expect(verifyOwnerCsrfToken(config, "sid-0123456789abcdef", token)).toBe(true);
     expect(verifyOwnerCsrfToken(config, "other-sid-0123456789", token)).toBe(false);
   });
+  it("switch rejects look-alike values (default OFF proof)", () => {
+    for (const v of ["TRUE", " true", "true ", "1", "yes", "on", ""]) {
+      expect(ownerAuthShadowEnabled(env({ ORIGIN_OWNER_AUTH_ENABLED: v }))).toBe(false);
+    }
+  });
+  it("config rejects invalid previous secret and uppercase hash", () => {
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_SESSION_SECRET_PREVIOUS: "short" }))).toBeNull();
+    const upper = env().ORIGIN_OWNER_PASSPHRASE_SCRYPT!.toUpperCase();
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: upper }))).toBeNull();
+    expect(readOwnerAuthConfig(env({ ORIGIN_INTEROP_SECRET: SIGNING }))).toBeNull();
+    expect(readOwnerAuthConfig(env({ ORIGIN_AGENT_APPROVAL_SECRET: SIGNING }))).toBeNull();
+  });
+  it("passphrase rejects non-string, empty and oversized input", () => {
+    const config = readOwnerAuthConfig(env())!;
+    expect(verifyOwnerPassphrase(config, "")).toBe(false);
+    expect(verifyOwnerPassphrase(config, 12345)).toBe(false);
+    expect(verifyOwnerPassphrase(config, null)).toBe(false);
+    expect(verifyOwnerPassphrase(config, "x".repeat(513))).toBe(false);
+  });
+  it("token rejects malformed, future-issued and over-absolute-cap payloads", () => {
+    const config = readOwnerAuthConfig(env())!;
+    const { token } = issueOwnerSession(config, NOW);
+    expect(verifyOwnerSession(config, "no-dot", NOW)).toBeNull();
+    expect(verifyOwnerSession(config, "a.b.c", NOW)).toBeNull();
+    expect(verifyOwnerSession(config, "x".repeat(2049), NOW)).toBeNull();
+    expect(verifyOwnerSession(config, token, NOW - 60_000)).toBeNull();
+  });
+  it("cookie reader rejects empty and oversized values", () => {
+    expect(readOwnerSessionCookie("__Host-origin-owner=")).toBeUndefined();
+    expect(readOwnerSessionCookie(`__Host-origin-owner=${"x".repeat(2049)}`)).toBeUndefined();
+    expect(readOwnerSessionCookie("other=1")).toBeUndefined();
+  });
   it("cookie attributes and duplicate rejection", () => {
     const cookie = serializeOwnerSessionCookie("abc.def", 604800);
     expect(cookie).toContain("__Host-origin-owner=abc.def");

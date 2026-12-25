@@ -8,7 +8,7 @@ type OwnerAuthState =
   | { kind: 'loading' }
   | { kind: 'disabled' }
   | { kind: 'unauthenticated' }
-  | { kind: 'authenticated'; expiresAt?: number }
+  | { kind: 'authenticated'; expiresAt?: number; absoluteExpiresAt?: number }
   | { kind: 'error'; message: string };
 
 async function readPayload(response: Response): Promise<Record<string, unknown>> {
@@ -32,7 +32,7 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
       if (response.status === 503) { setState({ kind: 'disabled' }); return; }
       if (!response.ok) { setState({ kind: 'error', message: ja ? 'ログイン状態を確認できませんでした。' : 'Could not check sign-in status.' }); return; }
       setState(payload.authenticated === true
-        ? { kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined }
+        ? { kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined, absoluteExpiresAt: typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : undefined }
         : { kind: 'unauthenticated' });
     } catch {
       setState({ kind: 'error', message: ja ? 'ログイン状態を確認できませんでした。通信を確認してください。' : 'Could not check sign-in status. Check your connection.' });
@@ -55,9 +55,10 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
       setPassphrase('');
       if (response.status === 503) { setState({ kind: 'disabled' }); return; }
       if (response.status === 401) { setNotice(ja ? 'パスフレーズが違います。' : 'Incorrect passphrase.'); setState({ kind: 'unauthenticated' }); return; }
+      if (response.status === 403) { setNotice(ja ? 'この画面からはログインできません。ORIGINの画面を開き直してください。' : 'Sign-in is not allowed from this page. Reopen ORIGIN and try again.'); return; }
       if (response.status === 429) { setNotice(ja ? '試行が多すぎます。少し待ってからもう一度お試しください。' : 'Too many attempts. Wait a moment and try again.'); return; }
       if (!response.ok || payload.authenticated !== true) { setNotice(ja ? 'ログインできませんでした。' : 'Sign-in failed.'); return; }
-      setState({ kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined });
+      setState({ kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined, absoluteExpiresAt: typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : undefined });
       setNotice(ja ? 'ログインしました。' : 'Signed in.');
     } catch {
       setPassphrase('');
@@ -117,6 +118,11 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
           <button type="button" disabled={!passphrase || busy} onClick={() => void login()} className="origin-primary-button min-h-11 rounded-xl px-4 text-sm font-semibold disabled:opacity-50">
             {busy ? (ja ? 'ログインしています…' : 'Signing in…') : (ja ? 'ログインする' : 'Sign in')}
           </button>
+          <p className="origin-muted text-[13px] leading-5">
+            {ja
+              ? 'パスフレーズを忘れた場合、この画面からは復旧できません（本人以外が再発行できないためです）。再発行はサーバー設定の管理者が新しいパスフレーズのハッシュへ差し替える形で行います。なお現在の影配線の間は、ログインしなくても通常の利用に影響はありません。'
+              : 'If you forget the passphrase, it cannot be recovered from this screen. Reissue is done by the server administrator replacing the stored hash. During the current shadow phase, normal use is unaffected without signing in.'}
+          </p>
         </div>
       )}
       {state.kind === 'authenticated' && (
@@ -124,6 +130,7 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
           <p role="status" className="text-sm font-semibold">
             {ja ? 'ログイン中です。' : 'You are signed in.'}
             {state.expiresAt ? ` ${ja ? '有効期限' : 'Expires'}: ${new Date(state.expiresAt).toLocaleString(ja ? 'ja-JP' : 'en-US')}` : ''}
+            {state.absoluteExpiresAt ? `（${ja ? '再ログイン期限' : 'Re-sign-in by'}: ${new Date(state.absoluteExpiresAt).toLocaleString(ja ? 'ja-JP' : 'en-US')}）` : ''}
           </p>
           <button type="button" disabled={busy} onClick={() => void logout()} className="origin-secondary-button min-h-11 rounded-xl px-4 text-sm font-semibold disabled:opacity-50">
             {busy ? (ja ? 'ログアウトしています…' : 'Signing out…') : (ja ? 'ログアウトする' : 'Sign out')}

@@ -58,6 +58,46 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(logout.status).toBe(200);
     expect(String(logout.headers["set-cookie"])).toContain("Max-Age=0");
   });
+  it("disabled: logout also fails closed and existing routes are unchanged", async () => {
+    const app = createOriginApp({} as NodeJS.ProcessEnv);
+    const logout = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).send({});
+    expect(logout.status).toBe(503);
+    expect(logout.body.code).toBe("OWNER_AUTH_DISABLED");
+    const health = await request(app).get("/health");
+    expect(health.status).toBe(200);
+  });
+  it("enabled but unconfigured: status is 503, never authenticated", async () => {
+    const app = createOriginApp({ ORIGIN_OWNER_AUTH_ENABLED: "true" } as NodeJS.ProcessEnv);
+    const status = await request(app).get("/api/owner/session/status");
+    expect(status.status).toBe(503);
+    expect(status.body.authenticated).toBe(false);
+  });
+  it("missing or non-string passphrase is the same single 401 code", async () => {
+    const app = createOriginApp(env());
+    for (const body of [{}, { passphrase: 123 }, { passphrase: "" }]) {
+      const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send(body);
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("OWNER_AUTH_FAILED");
+      expect(res.headers["set-cookie"]).toBeUndefined();
+    }
+  });
+  it("cross-origin logout is blocked; duplicate cookie is unauthenticated", async () => {
+    const app = createOriginApp(env());
+    const cross = await request(app).post("/api/owner/session/logout").set("Origin", "https://evil.example").send({});
+    expect(cross.status).toBe(403);
+    const dup = await request(app).get("/api/owner/session/status")
+      .set("Cookie", "__Host-origin-owner=a.b; __Host-origin-owner=c.d");
+    expect(dup.body.authenticated).toBe(false);
+  });
+  it("login is rate limited after repeated attempts", async () => {
+    const app = createOriginApp(env());
+    let last = 0;
+    for (let i = 0; i < 6; i += 1) {
+      const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
+      last = res.status;
+    }
+    expect(last).toBe(429);
+  });
   it("tampered cookie is unauthenticated", async () => {
     const app = createOriginApp(env());
     const status = await request(app).get("/api/owner/session/status").set("Cookie", "__Host-origin-owner=abc.def");
