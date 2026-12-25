@@ -502,7 +502,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.queryByTestId('research-mode')).toBeNull();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'オリンにおまかせ' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'まろすけにおまかせ' }));
     expect(onOpenAgent).toHaveBeenCalledOnce();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
@@ -666,8 +666,8 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       // オリンの状態ピルが一文で表し、会話内に1行表示は置かない。
       // 旧吹き出しは出ない。
       expect(screen.queryByTestId('origin-orin-bubble')).toBeNull();
-      const presenceCat = within(presence).getByTestId('origin-cat-state');
-      expect(presenceCat.getAttribute('data-state')).toBe('searching');
+      const presenceCat = within(presence).getByTestId('marosuke-character');
+      expect(presenceCat.getAttribute('data-activity')).toBe('searching');
       // ヘッダーにオリンは置かない（浮遊プレゼンスに一本化）。
       expect(screen.queryByTestId('origin-header-orin')).toBeNull();
       expect(document.querySelector('.origin-header [data-testid="origin-cat-state"]')).toBeNull();
@@ -808,10 +808,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       // オーナー実機指摘で動画化。専用素材が無い間は working の動画）。
       const presence = await screen.findByTestId('origin-orin-presence');
       await waitFor(() => {
-        const presenceCat = within(presence).getByTestId('origin-cat-state');
-        expect(presenceCat.getAttribute('data-state')).toBe('making');
-        expect(presenceCat.tagName).toBe('VIDEO');
-        expect(presenceCat.getAttribute('src')).toBe('/brand/origin-cat-working.webm');
+        const presenceCat = within(presence).getByTestId('marosuke-character');
+        expect(presenceCat.getAttribute('data-activity')).toBe('drawing');
+        expect(presenceCat.tagName.toLowerCase()).toBe('svg');
       });
 
       resolveGeneration?.(new Response(JSON.stringify({
@@ -1290,7 +1289,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     expect(homeInput.value).toBe('送信していない下書き');
     // オリンパネルの開閉では消えない（パネルは App の内側に描かれ、
     // 入力欄の状態には触れない）。
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
     expect(screen.getByTestId('origin-orin-panel')).toBeTruthy();
     fireEvent.click(within(screen.getByTestId('origin-orin-panel')).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByTestId('origin-orin-panel')).toBeNull();
@@ -3588,10 +3587,10 @@ describe('cat visibility on the top screen and while generating (owner request 2
     // 2026-11-20 12:06：台座も窓枠も付けず、円盤だけが浮く）。
     // 待機中の姿は季節で差し替わる（冬＝雪景色、1月1日〜10日＝お正月）。
     // ここでは「プレゼンスに猫が1体だけ」の確認が目的なので、季節版も含める。
-    const idleSrcs = ['/brand/origin-cat.webp', '/brand/origin-cat-winter.webp', '/brand/origin-cat-newyear.webp', '/brand/origin-cat-christmas.webp'];
-    const brandCats = screen.getAllByTestId('origin-cat-state').filter((node) => idleSrcs.includes(node.getAttribute('src') ?? ''));
+    const brandCats = screen.getAllByTestId('marosuke-character');
     expect(brandCats).toHaveLength(1);
-    expect(brandCats[0].tagName).toBe('IMG');
+    expect(brandCats[0].tagName.toLowerCase()).toBe('svg');
+    expect(screen.queryByTestId('origin-cat-state')).toBeNull();
     expect(brandCats[0].closest('[data-testid="origin-cat-pedestal"]')).toBeNull();
     expect(brandCats[0].closest('[data-testid="origin-orin-presence"]')).not.toBeNull();
   });
@@ -3607,15 +3606,15 @@ describe('cat visibility on the top screen and while generating (owner request 2
     // 上部中央のオリンの状態ピルが一文で表す。名前タグ「Orin」は
     // 作業中も円盤の横に出続ける（2026-11-24 オーナー指示）。
     expect(presence.textContent).toContain('回答を準備しています');
-    expect(within(presence).getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(within(presence).getByTestId('origin-orin-presence-name').textContent).toBe('まろすけ');
     expect(screen.queryByTestId('origin-orin-bubble')).toBeNull();
     expect(screen.queryByTestId('origin-thinking')).toBeNull();
     // 状態はプレゼンスのオリンが表す。送信中はタイピング動画で
     // 実際に動く（2026-11-20 18:17：静止画では稼働中か分からない
     // という実機判定を受けた対応。台座なし）。
-    const presenceCat = within(presence).getByTestId('origin-cat-state');
-    expect(presenceCat.tagName).toBe('VIDEO');
-    expect(presenceCat.getAttribute('data-state')).toBe('working');
+    const presenceCat = within(presence).getByTestId('marosuke-character');
+    expect(presenceCat.tagName.toLowerCase()).toBe('svg');
+    expect(presenceCat.getAttribute('data-activity')).toBe('coding');
     expect(presenceCat.closest('[data-testid="origin-cat-pedestal"]')).toBeNull();
     // ヘッダーにオリンは置かない（浮遊プレゼンスに一本化）。
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
@@ -3629,13 +3628,13 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
 
   it('opens from the floating presence and shows the profile plus the empty work state while nothing is in progress', () => {
     render(<App language="ja" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
     const sheet = screen.getByTestId('origin-orin-panel');
     // パネルではタブ画面の空状態として「いまは作業していません」を
     // 1行出す（パネル設計 §4.5、2026-11-24。旧カードの空状態廃止
     // とは別判断）。名前表記は「Orin」に統一（同日の統括裁定）。
     expect(within(sheet).getByTestId('origin-orin-panel-empty').textContent).toBe('いまは作業していません');
-    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('Orin');
+    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('まろすけ / Marosuke');
   });
 
   it('shows the agent plan steps (not just the current step) in the work sheet', () => {
@@ -3654,7 +3653,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     });
     try {
       render(<App language="ja" onOpenAgent={vi.fn()} />);
-      fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+      fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
       const sheet = screen.getByTestId('origin-orin-panel');
       // 一覧が引けない環境では共有ストアの要約が項目になり、進捗は
       // %＋n/m 併記で出る。ステップ列は開くと見える（設計 §4.1）。
@@ -3686,7 +3685,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     fireEvent.click(screen.getByTestId('start-request-button'));
     await screen.findByTestId('origin-orin-presence');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
     const sheet = screen.getByTestId('origin-orin-panel');
     expect(within(sheet).getByText('回答を準備しています')).toBeTruthy();
     expect(sheet.textContent).toContain('作業中');
@@ -3699,7 +3698,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     expect(await screen.findByText('シート確認の回答')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
     const reopened = screen.getByTestId('origin-orin-panel');
     expect(within(reopened).getByText('質問への回答')).toBeTruthy();
     expect(reopened.textContent).toContain('完了');
@@ -3725,8 +3724,8 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     expect(screen.queryByTestId('origin-research-progress')).toBeNull();
     // 状態はプレゼンスの大きなオリンが表し、ヘッダーにオリンは置かない。
     // 送信中はタイピング動画（working）で稼働を見せる（2026-11-20 18:17）。
-    const presenceCat = within(presence).getByTestId('origin-cat-state');
-    expect(presenceCat.getAttribute('data-state')).toBe('working');
+    const presenceCat = within(presence).getByTestId('marosuke-character');
+    expect(presenceCat.getAttribute('data-activity')).toBe('coding');
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
     expect(document.querySelector('.origin-header [data-testid="origin-cat-state"]')).toBeNull();
   });
@@ -3739,12 +3738,12 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // （ヘッダー側の同名ボタンは廃止した。PR #1253 のマージ結果で
     // 起きた同名操作の二重化に対する回帰テスト）。
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Orin（いまの作業を表示）' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'まろすけ（いまの作業を表示）' })).toHaveLength(1);
     fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '単一操作の確認' } });
     fireEvent.click(screen.getByTestId('start-request-button'));
     await screen.findByTestId('origin-orin-presence-status');
     // 作業中もただ1つで、それはプレゼンスの中にある。
-    const controls = screen.getAllByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const controls = screen.getAllByRole('button', { name: 'まろすけ（いまの作業を表示）' });
     expect(controls).toHaveLength(1);
     expect(screen.getByTestId('origin-orin-presence').contains(controls[0])).toBe(true);
   });
@@ -3760,9 +3759,9 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // いたが、新仕様（2026-11-15、Muse アプリのアバタータップ式）は
     // 中央カード／下部シートで重ならないため、プレゼンスは残したまま
     // タップの「喜ぶ」動きを見せる。
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
     const card = screen.getByTestId('origin-orin-panel');
-    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('Orin');
+    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('まろすけ / Marosuke');
     const presence = screen.getByTestId('origin-orin-presence');
     expect(presence.querySelector('.origin-cat-joy')).not.toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: '閉じる' }));
@@ -3792,16 +3791,16 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     await waitFor(() => expect(screen.getByTestId('origin-orin-presence').textContent).toContain('できました'));
     await waitFor(() => expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull(), { timeout: 5000 });
     const presence = screen.getByTestId('origin-orin-presence');
-    expect((within(presence).getByTestId('origin-cat-state') as HTMLElement).style.width).toBe('96px');
+    expect(within(presence).getByTestId('marosuke-character').getAttribute('width')).toBe('96');
   });
 
   it('places Orin at the head of the scroll content so it scrolls away with the conversation (K-01, 2026-11-24)', async () => {
     const { container } = render(<App language="ja" />);
     const presence = await screen.findByTestId('origin-orin-presence');
-    const cat = within(presence).getByTestId('origin-cat-state') as HTMLElement;
+    const cat = within(presence).getByTestId('marosuke-character') as HTMLElement;
     const disc = cat.parentElement as HTMLElement;
     // 待機中は通常の96px（2026-11-28 の実機判定で拡大）。薄くもなっていない。
-    expect(cat.style.width).toBe('96px');
+    expect(cat.getAttribute('width')).toBe('96');
     expect(disc.classList.contains('is-scrolling')).toBe(false);
     const scroller = container.querySelector('.origin-chat-scroll') as HTMLElement;
     expect(scroller).toBeTruthy();
@@ -3819,12 +3818,12 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     fireEvent.scroll(scroller);
     // スクロールしても、絵は縮まず薄くもならない（浮遊前提の
     // 自動縮小・フェードは P4 で廃止済み。K-01 でも維持する）。
-    await waitFor(() => expect(cat.style.width).toBe('96px'));
+    await waitFor(() => expect(cat.getAttribute('width')).toBe('96'));
     expect(disc.classList.contains('is-scrolling')).toBe(false);
     // 先頭に戻っても同じ大きさのまま。
     scrollTop = 0;
     fireEvent.scroll(scroller);
-    await waitFor(() => expect(cat.style.width).toBe('96px'));
+    await waitFor(() => expect(cat.getAttribute('width')).toBe('96'));
     expect(disc.classList.contains('is-scrolling')).toBe(false);
   });
 
@@ -3965,7 +3964,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
       const pill = await screen.findByTestId('origin-orin-presence-status');
       expect(pill.textContent).toBe('ウェブで調べる...');
       expect(within(pill).getByTestId('origin-orin-presence-dots')).toBeTruthy();
-      expect(within(screen.getByTestId('origin-orin-presence')).getByTestId('origin-cat-state').getAttribute('data-state')).toBe('working');
+      expect(within(screen.getByTestId('origin-orin-presence')).getByTestId('marosuke-character').getAttribute('data-activity')).toBe('coding');
       // ステップが進むとピルの文も切り替わる。
       act(() => {
         reportAgentActivity({
@@ -4032,7 +4031,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     try {
       render(<App language="ja" />);
       expect((await screen.findByTestId('origin-orin-presence-status')).textContent).toBe('文書を作る...');
-      fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+      fireEvent.click(screen.getByRole('button', { name: 'まろすけ（いまの作業を表示）' }));
       expect(screen.getByTestId('origin-orin-panel')).toBeTruthy();
       await waitFor(() => expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull(), { timeout: 5000 });
     } finally {

@@ -96,7 +96,7 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
     await expect(page.getByTestId('origin-add-menu-toggle')).toBeVisible();
     await expect(page.getByRole('menu', { name: '追加機能' })).toBeHidden();
     await page.getByTestId('origin-add-menu-toggle').click();
-    for (const label of ['ファイルを添付', '詳しく調べる', 'オリンにおまかせ', 'コード']) {
+    for (const label of ['ファイルを添付', '詳しく調べる', 'まろすけにおまかせ', 'コード']) {
       await expect(page.getByRole('menuitem', { name: label, exact: true })).toBeVisible();
     }
     await expect(page.getByRole('menuitem', { name: '詳細', exact: true })).toHaveCount(0);
@@ -208,9 +208,9 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
       await expect(page.getByTestId('research-mode')).toBeHidden();
 
       await page.getByTestId('origin-add-menu-toggle').click();
-      await page.getByRole('menuitem', { name: 'オリンにおまかせ', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'まろすけにおまかせ', exact: true }).click();
       await expect(page).toHaveURL(/workspace=agent/);
-      await expect(page.getByRole('heading', { name: 'オリンにおまかせ' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'まろすけにおまかせ' })).toBeVisible();
       await expect(page.getByLabel('任せたいこと', { exact: true })).toBeEditable();
       await noOverflow();
       if ((await page.getByTestId('origin-sidebar').getAttribute('data-open')) !== 'true') {

@@ -231,7 +231,7 @@ export function resolveVoiceSpeechRateStep(rate: number): VoiceSpeechRateStep {
 }
 
 /** Spoken when the owner previews a voice in settings. */
-export const ORIN_VOICE_PREVIEW_TEXT = 'こんにちは、オリンです。この声でお話ししますね。';
+export const ORIN_VOICE_PREVIEW_TEXT = 'こんにちは、まろすけです。この声でお話ししますね。';
 
 /** The synthetic playback id used for settings previews, so a preview
  * never looks like an answer is being read. */

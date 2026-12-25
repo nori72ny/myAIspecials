@@ -151,7 +151,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     const presence = page.getByTestId('origin-orin-presence');
     await expect(presence).toBeVisible();
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
-    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
+    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('まろすけ');
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0);
     await expect(presence).toHaveCSS('position', 'sticky');
     // スクローラの最初の要素子であること（行の位置の固定）。

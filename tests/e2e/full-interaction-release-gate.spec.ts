@@ -146,7 +146,7 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
       // 各ワークスペースへはURL直指定ではなくアプリ内メニューから入る。
       const surfaces = [
         { menuLabel: null, heading: '今日は何をしますか？' },
-        { menuLabel: 'オリンにおまかせ', heading: 'オリンにおまかせ' },
+        { menuLabel: 'まろすけにおまかせ', heading: 'まろすけにおまかせ' },
         { menuLabel: 'コード', heading: 'コードを作る・直す' },
         // 「作る」はオーナー決定（2026-11-12）で「+」メニューから隠したため、
         // メニュー経由の対象面には含めない（パネル自体の検証は

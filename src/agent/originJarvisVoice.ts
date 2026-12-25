@@ -13,8 +13,8 @@ export type JarvisVoiceIntent =
   | 'wake' | 'sleep' | 'emergency_stop' | 'approve_attempt'
   | 'cancel' | 'request' | 'unknown';
 
-const WAKE = ['ハイ、オリン', 'はい、オリン', 'ハイ オリン', 'はい オリン', 'ジャービス', 'jarvis'];
-const SLEEP = ['バイバイ、オリン', 'ばいばい、オリン', 'バイバイ オリン'];
+const WAKE = ['ハイ、まろすけ', 'はい、まろすけ', 'ハイ まろすけ', 'はい まろすけ', 'ハイ、オリン', 'はい、オリン', 'ハイ オリン', 'はい オリン', 'ジャービス', 'jarvis'];
+const SLEEP = ['バイバイ、まろすけ', 'ばいばい、まろすけ', 'バイバイ まろすけ', 'バイバイ、オリン', 'ばいばい、オリン', 'バイバイ オリン'];
 const APPROVE = ['はい', 'うん', '承認', '進めて', 'お願いします進めて', 'オッケー', 'ok', '了解'];
 const CANCEL = ['やめる', '今回はやめる', 'キャンセル'];
 
@@ -85,7 +85,7 @@ export class OriginJarvisVoiceSession {
     }
     if (intent === 'request') {
       if (this.#state !== 'listening' && this.#state !== 'awaiting_approval') {
-        return [{ type: 'speak', text: 'まず「ハイ、オリン」と呼びかけてください。' }];
+        return [{ type: 'speak', text: 'まず「ハイ、まろすけ」と呼びかけてください。「ハイ、オリン」でも使えます。' }];
       }
       this.#turns += 1;
       this.#state = 'awaiting_approval';

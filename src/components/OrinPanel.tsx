@@ -17,7 +17,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import OriginCatState, { ORIGIN_CAT_SEASON_FULL_SRC, resolveOriginCatSeason } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import type { OriginLanguage } from '../i18n';
 import {
   getVoiceOutputAvailability,
@@ -292,11 +292,6 @@ export default function OrinPanel({
   }, [open, tab, language]);
 
   if (!open) return null;
-  const season = resolveOriginCatSeason(new Date());
-  // 完成イラストがある季節（冬・お正月）だけカード内に図版を出す。
-  // クリスマスは完成イラストを用意しないため、この値が無い間は
-  // 図版を出さず、待機姿の差し替え（上のプロフィール絵）だけが効く。
-  const seasonFullSrc = season !== null ? ORIGIN_CAT_SEASON_FULL_SRC[season] : undefined;
   const runsReady = runsState.kind === 'ready';
   const groups = runsReady ? runsState.groups : null;
 
@@ -581,7 +576,7 @@ export default function OrinPanel({
   // （文言もカタログと同一）で、進捗データは使わない。開ける
   // 画面だけを出す（ハンドラが無いものは出さない）。
   const emptyActions: Array<{ id: OrinFeatureAction; label: string }> = [
-    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'オリンにおまかせ' : 'Delegate to the agent' }] : []),
+    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'まろすけにおまかせ' : 'Delegate to the agent' }] : []),
     ...(onOpenCoding ? [{ id: 'coding' as const, label: ja ? 'コードを書く・直す' : 'Write or fix code' }] : []),
     ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? 'カード・ポスターを作る' : 'Create cards and posters' }] : []),
   ];
@@ -603,7 +598,7 @@ export default function OrinPanel({
           <ChevronLeft aria-hidden="true" size={20} />
           {ja ? '戻る' : 'Back'}
         </button>
-        <span className="text-sm font-bold">Orin</span>
+        <span className="text-sm font-bold">{ja ? 'まろすけ' : 'Marosuke'}</span>
         <span aria-hidden="true" className="w-16" />
       </div>
       <button
@@ -618,32 +613,22 @@ export default function OrinPanel({
       <div className="origin-orin-panel__scroll">
         <div className="flex flex-col items-center px-2 text-center">
           <span data-testid="origin-orin-profile-art" className="inline-flex">
-            <OriginCatState state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
+            <MarosukePresence state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
           </span>
-          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">Orin</h2>
+          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">{ja ? 'まろすけ / Marosuke' : 'Marosuke'}</h2>
           <p data-testid="origin-orin-profile-intro" className="m-0 mt-2 max-w-xs text-sm leading-[1.6]">
             {ja
-              ? 'こんにちは、オリンです。調べものや資料づくりなど、やりたいことを伝えてください。'
-              : "Hi, I'm Orin. Tell me what you'd like to do — looking things up, making documents, and more."}
+              ? 'こんにちは、まろすけです。調べものや資料づくりなど、やりたいことを伝えてください。'
+              : "Hi, I'm Marosuke. Tell me what you'd like to do — looking things up, making documents, and more."}
           </p>
-          {seasonFullSrc !== undefined && (
-            <figure data-testid="origin-orin-profile-season" className="m-0 mt-4">
-              <img
-                src={seasonFullSrc}
-                alt=""
-                draggable={false}
-                className="h-auto w-full max-w-[300px] rounded-2xl"
-              />
-              <figcaption className="origin-muted mt-2 text-[13px]">
-                {season === 'winter'
-                  ? (ja ? '雪景色のオリン' : 'Orin in a snowy scene')
-                  : (ja ? 'お正月のオリン' : 'Orin for the New Year')}
-              </figcaption>
-            </figure>
-          )}
+          <p data-testid="origin-orin-voice-guide" className="origin-muted m-0 mt-2 max-w-xs text-sm leading-[1.6]">
+            {ja
+              ? '声では、呼びかけ待受ONで「ハイ、まろすけ」と言うと開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）。'
+              : 'By voice: with wake waiting on, say "Hi, Marosuke" to start; during the conversation, say "Bye-bye, Marosuke" to end ("Hi, Orin" also works).'}
+          </p>
         </div>
         <div className="origin-orin-panel__tabs">
-          <div className="origin-orin-panel__tabs-inner" role="tablist" aria-label={ja ? 'オリンのパネル' : "Orin's panel"}>
+          <div className="origin-orin-panel__tabs-inner" role="tablist" aria-label={ja ? 'まろすけのパネル' : "Marosuke's panel"}>
             {ORIN_PANEL_TABS.map((tabId, index) => {
               const TabIcon = TAB_ICONS[tabId];
               return (

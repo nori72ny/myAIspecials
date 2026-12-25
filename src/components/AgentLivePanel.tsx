@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import OriginCatState, { type OriginCatStateKind } from './OriginCatState';
+import { type OriginCatStateKind } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import { safeExternalUrl } from '../research/researchReport';
 import type { AgentRunStepStateView, AgentRunView } from '../agent/agentRunClient';
 
@@ -196,7 +197,7 @@ export default function AgentLivePanel({ steps, runView, statusHint, catState, l
 
   return <section aria-label={ja ? 'いまの作業' : 'Current work'} className="p-4">
     <div className="flex items-center gap-2">
-      <OriginCatState state={catState} size={40} />
+      <MarosukePresence state={catState} size={40} />
       <h3 className="text-sm font-bold">{ja ? 'いまの作業' : 'Current work'}</h3>
       <span className="text-sm font-semibold">{headline}</span>
     </div>

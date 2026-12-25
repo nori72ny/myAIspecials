@@ -77,8 +77,8 @@ export const normalizePhrase = (s: unknown): string => String(s ?? '')
   .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 
 const APPROVE_PHRASES = new Set(['しょうにん', '承認', 'ok', 'オーケー', 'いいよ', 'やって', '実行して']);
-const WAKE = new Set(['はいおりん', 'ハイオリン', 'hiorin']);
-const BYE = new Set(['ばいばいおりん', 'バイバイオリン', 'byeorin']);
+const WAKE = new Set(['はいまろすけ', 'ハイマロスケ', 'himarosuke', 'はいおりん', 'ハイオリン', 'hiorin']);
+const BYE = new Set(['ばいばいまろすけ', 'バイバイマロスケ', 'byemarosuke', 'ばいばいおりん', 'バイバイオリン', 'byeorin']);
 export const classifyPhrase = (text: unknown): string => {
   const n = normalizePhrase(text);
   if (isEmergencyStopUtterance(text)) return 'emergency_stop';
@@ -179,7 +179,7 @@ export class JarvisVoice {
     this.#template = Array.from({ length: POLICY.embeddingDim }, (_, i) =>
       usable.reduce((s, x) => s + x.embedding[i], 0) / usable.length);
     this.#failures = 0; this.state = 'idle'; this.#log('enrolled', `n=${usable.length}`);
-    return this.#out('enrolled', '声の登録が完了しました。「ハイ、オリン」で開始できます。', { ok: true });
+    return this.#out('enrolled', '声の登録が完了しました。「ハイ、まろすけ」で開始できます。「ハイ、オリン」でも使えます。', { ok: true });
   }
 
   // --- 本人照合（二段境界＋リプレイ検出） -------------------------------
@@ -254,7 +254,7 @@ export class JarvisVoice {
     if (!this.#consent || !this.enrolled)
       return this.#out('not_ready', '声の同意と登録が済むまで待機できません。設定を確認してください。');
     if (this.state === 'idle') { this.state = 'armed'; this.#log('armed'); }
-    return this.#out('armed', '「ハイ、オリン」と話しかけてください。', { ok: true });
+    return this.#out('armed', '「ハイ、まろすけ」と話しかけてください。「ハイ、オリン」でも使えます。', { ok: true });
   }
 
   #acceptUtterance(kind, input) {
@@ -357,7 +357,7 @@ export class JarvisVoice {
     if ((this.state === 'listening' || this.state === 'thinking')
         && this.lastActivityAt !== null && now - this.lastActivityAt > POLICY.sessionIdleMs) {
       this.state = 'armed'; this.sessionStartedAt = null; this.#log('session_idle_ended');
-      return this.#out('session_ended_idle', 'しばらく操作がなかったため会話を終了しました。「ハイ、オリン」で再開できます。', { ok: true });
+      return this.#out('session_ended_idle', 'しばらく操作がなかったため会話を終了しました。「ハイ、まろすけ」で再開できます。「ハイ、オリン」でも使えます。', { ok: true });
     }
     return this.#out('tick_ok', '', { ok: true });
   }

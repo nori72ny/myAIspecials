@@ -118,8 +118,8 @@ describe('App voice conversation (VC-2)', () => {
     const start = await screen.findByTestId('voice-conversation-start');
     // Top-screen simplification (2026-11-29, spec §1): the entry is
     // the composer's navy pill — visible label 「会話」, with the
-    // full 「オリンと会話」 carried as its accessible name.
-    expect(start.getAttribute('aria-label')).toBe('オリンと会話');
+    // full 「まろすけと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('まろすけと会話');
     expect(start.textContent).toContain('会話');
     fireEvent.click(start);
 
@@ -127,7 +127,7 @@ describe('App voice conversation (VC-2)', () => {
     // microphone opens.
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
     });
@@ -165,7 +165,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(5);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
       // The fixed acknowledgment lands the moment the turn is
@@ -209,7 +209,7 @@ describe('App voice conversation (VC-2)', () => {
     fireEvent.click(await screen.findByTestId('voice-conversation-start'));
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
     });
@@ -231,7 +231,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(5);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
       // The fixed acknowledgment lands when the turn is accepted
@@ -263,7 +263,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(8);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
       expect(ORIN_CONVERSATION_ACK_PHRASES).toContain(texts[2]);
@@ -318,7 +318,7 @@ describe('App voice conversation (VC-2)', () => {
       fireEvent.click(await screen.findByTestId('voice-conversation-start'));
       await waitFor(() => {
         expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、まろすけです。',
           '何をお手伝いしましょうか？',
         ]);
       });
@@ -340,7 +340,7 @@ describe('App voice conversation (VC-2)', () => {
         const texts = synthesis.spoken.map((utterance) => utterance.text);
         expect(texts).toHaveLength(5);
         expect(texts.slice(0, 2)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、まろすけです。',
           '何をお手伝いしましょうか？',
         ]);
         // The fixed acknowledgment lands when the turn is
@@ -371,7 +371,7 @@ describe('App voice conversation (VC-2)', () => {
         const texts = synthesis.spoken.map((utterance) => utterance.text);
         expect(texts).toHaveLength(8);
         expect(texts.slice(0, 2)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、まろすけです。',
           '何をお手伝いしましょうか？',
         ]);
         expect(ORIN_CONVERSATION_ACK_PHRASES).toContain(texts[2]);
@@ -440,7 +440,7 @@ describe('App voice conversation (VC-2)', () => {
     fireEvent.click(await screen.findByTestId('voice-conversation-start'));
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
     });
@@ -462,7 +462,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(5);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
       // The fixed acknowledgment lands when the turn is accepted
@@ -508,7 +508,7 @@ describe('App voice conversation (VC-2)', () => {
       fireEvent.click(await screen.findByTestId('voice-conversation-start'));
       await waitFor(() => {
         expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、まろすけです。',
           '何をお手伝いしましょうか？',
         ]);
       });
@@ -537,7 +537,7 @@ describe('App voice conversation (VC-2)', () => {
       const heldTexts = synthesis.spoken.map((utterance) => utterance.text);
       expect(heldTexts).toHaveLength(3);
       expect(heldTexts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、まろすけです。',
         '何をお手伝いしましょうか？',
       ]);
       expect(ORIN_CONVERSATION_ACK_PHRASES).toContain(heldTexts[2]);

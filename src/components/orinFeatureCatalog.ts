@@ -199,7 +199,7 @@ export function buildOrinFeatureCatalog(health: OrinFeatureHealth): OrinFeatureG
         {
           id: 'agent',
           icon: 'bot',
-          name: { ja: 'オリンにおまかせ', en: 'Delegate to the agent' },
+          name: { ja: 'まろすけにおまかせ', en: 'Delegate to the agent' },
           description: health.attachments
             ? {
               ja: '調べる・まとめる・文書にする作業を任せられます。ファイルの添付もできます。',
