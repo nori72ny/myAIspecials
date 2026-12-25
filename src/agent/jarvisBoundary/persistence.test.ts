@@ -26,7 +26,7 @@ function issue(g: JarvisIpcGate, nowMs: number) {
   const r = g.issueApprovalToken({ source: ApprovalSourceEnum.UI_BUTTON,
     actionId: OriginActionEnum.CLICK_SLOT, targetSlotId: AllowedSlotEnum.SLOT_CONFIRM,
     riskTier: RiskTierEnum.BLUE, nowMs });
-  if (!r.ok) throw new Error(r.code);
+  if (r.ok === false) throw new Error(r.code);
   return r.value;
 }
 
@@ -41,7 +41,7 @@ describe("restart persistence (design C hybrid)", () => {
     expect(g2.rearm(ApprovalSourceEnum.UI_BUTTON, T + 2000).ok).toBe(true);
     const r = g2.authorizeAndExecute({ rawDecision: decision(T + 2000), screen, approvalToken: token, nowMs: T + 2000 });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("APPROVAL_EXPIRED"); // epoch mismatch
+    if (r.ok === false) expect(r.code).toBe("APPROVAL_EXPIRED"); // epoch mismatch
   });
 
   it("P2 used token stays replay-blocked after restart (used IDs persisted)", () => {
@@ -66,7 +66,7 @@ describe("restart persistence (design C hybrid)", () => {
     const now = T + 16_000;
     const r = g2.authorizeAndExecute({ rawDecision: decision(now), screen, approvalToken: issue(g2, now), nowMs: now });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("RATE_LIMIT_EXCEEDED");
+    if (r.ok === false) expect(r.code).toBe("RATE_LIMIT_EXCEEDED");
   });
 
   it("P4 cooldown survives restart", () => {
@@ -76,7 +76,7 @@ describe("restart persistence (design C hybrid)", () => {
     const g2 = armedGate(store, T + 500);
     const r = g2.authorizeAndExecute({ rawDecision: decision(T + 500), screen, approvalToken: issue(g2, T + 500), nowMs: T + 500 });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("COOLDOWN_ACTIVE");
+    if (r.ok === false) expect(r.code).toBe("COOLDOWN_ACTIVE");
   });
 
   it("P5 corrupt store fails closed DISARMED, never silently resets", () => {
@@ -103,7 +103,7 @@ describe("restart persistence (design C hybrid)", () => {
     const g2 = armedGate(store, T); // clock set back before restart
     const r = g2.authorizeAndExecute({ rawDecision: decision(T), screen, approvalToken: issue(g2, T), nowMs: T });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("CLOCK_ROLLBACK");
+    if (r.ok === false) expect(r.code).toBe("CLOCK_ROLLBACK");
     void g1;
   });
 });
@@ -123,7 +123,7 @@ describe("save-failure fail-closed (no silent swallow / reset)", () => {
     store.failSave = true;
     const r = g.rearm(ApprovalSourceEnum.UI_BUTTON, T);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("PERSISTENCE_ERROR");
+    if (r.ok === false) expect(r.code).toBe("PERSISTENCE_ERROR");
     expect(g.getState().armState).toBe(ArmStateEnum.DISARMED);
     expect(g.getState().persistenceError).toBe(true);
     expect(g.getState().persistenceErrorDetail).toBe("PERSISTENCE_SAVE_FAILED");
@@ -140,7 +140,7 @@ describe("save-failure fail-closed (no silent swallow / reset)", () => {
     store.failSave = true;
     const r = g.authorizeAndExecute({ rawDecision: decision(T), screen, approvalToken: token, nowMs: T });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("PERSISTENCE_ERROR");
+    if (r.ok === false) expect(r.code).toBe("PERSISTENCE_ERROR");
     expect(g.getState().armState).toBe(ArmStateEnum.DISARMED);
     expect(g.getState().recentActionsInWindow).toBe(1); // retained, not reset to 0
     expect(g.getAuditLog().some((a) => a.reasonCode === "PERSISTENCE_SAVE_FAILED_DISARMED")).toBe(true);
@@ -156,7 +156,7 @@ describe("save-failure fail-closed (no silent swallow / reset)", () => {
       actionId: OriginActionEnum.CLICK_SLOT, targetSlotId: AllowedSlotEnum.SLOT_CONFIRM,
       riskTier: RiskTierEnum.BLUE, nowMs: T });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe("PERSISTENCE_ERROR");
+    if (r.ok === false) expect(r.code).toBe("PERSISTENCE_ERROR");
     expect(g.getState().epoch).toBeGreaterThan(epochBefore);
     expect(g.getState().armState).toBe(ArmStateEnum.DISARMED);
   });

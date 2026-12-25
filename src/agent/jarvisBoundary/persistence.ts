@@ -64,6 +64,6 @@ export function parsePersistedGateState(raw: string): PersistedGateState {
   return {
     version: 1, epoch: o.epoch, tokenSeq: o.tokenSeq,
     usedApprovalIds: [...o.usedApprovalIds], actionTimestamps: [...o.actionTimestamps],
-    lastActionAtMs: o.lastActionAtMs, lastClockMs: o.lastClockMs, lastDisarmReason: o.lastDisarmReason,
+    lastActionAtMs: o.lastActionAtMs as number | null, lastClockMs: o.lastClockMs as number, lastDisarmReason: o.lastDisarmReason as string | null,
   };
 }

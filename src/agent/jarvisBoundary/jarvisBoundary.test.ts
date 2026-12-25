@@ -96,7 +96,7 @@ describe("1. IPC Boundary Schema & Remote Execution Prohibition", () => {
   it("T02: rejects arbitrary coordinates (x, y) injection", () => {
     const res = validateOriginDecision(makeDecision({ x: 540, y: 1200 }), BASE_TIME);
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("FORBIDDEN_KEY");
       expect(res.disarmed).toBe(true);
     }
@@ -116,7 +116,7 @@ describe("1. IPC Boundary Schema & Remote Execution Prohibition", () => {
     ]) {
       const res = validateOriginDecision(makeDecision(extra), BASE_TIME);
       expect(res.ok).toBe(false);
-      if (!res.ok) {
+      if (res.ok === false) {
         expect(res.code).toBe("FORBIDDEN_KEY");
         expect(res.disarmed).toBe(true);
       }
@@ -126,7 +126,7 @@ describe("1. IPC Boundary Schema & Remote Execution Prohibition", () => {
   it("T04: rejects unknown actionId enum (arbitrary action string)", () => {
     const res = validateOriginDecision(makeDecision({ actionId: "TAP_COORDINATES" }), BASE_TIME);
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("INVALID_ENUM");
       expect(res.disarmed).toBe(true);
     }
@@ -138,7 +138,7 @@ describe("1. IPC Boundary Schema & Remote Execution Prohibition", () => {
       BASE_TIME,
     );
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("INVALID_ENUM");
       expect(res.disarmed).toBe(true);
     }
@@ -153,7 +153,7 @@ describe("1. IPC Boundary Schema & Remote Execution Prohibition", () => {
     });
     const res = validateOriginDecision(protoPayload, BASE_TIME);
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("PROTOTYPE_POLLUTION");
       expect(res.disarmed).toBe(true);
     }
@@ -435,7 +435,7 @@ describe("3. Denylist Hard Stop (All 7 Categories + Missing Package + FLAG_SECUR
       nowMs: BASE_TIME,
     });
     expect(tokenRes.ok).toBe(true);
-    if (!tokenRes.ok) return;
+    if (tokenRes.ok === false) return;
 
     const res = gate.authorizeAndExecute({
       rawDecision: makeDecision(),
@@ -457,7 +457,7 @@ describe("3. Denylist Hard Stop (All 7 Categories + Missing Package + FLAG_SECUR
       nowMs: BASE_TIME,
     });
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("DENYLIST_BLOCKED");
       expect(res.disarmed).toBe(true);
     }
@@ -488,7 +488,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
         nowMs: BASE_TIME,
       });
       expect(res.ok).toBe(false);
-      if (!res.ok) {
+      if (res.ok === false) {
         expect(res.code).toBe("APPROVAL_SOURCE_REJECTED");
       }
     }
@@ -512,7 +512,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("APPROVAL_REQUIRED");
       expect(res.disarmed).toBe(true);
     }
@@ -567,7 +567,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(tok.ok).toBe(true);
-    if (!tok.ok) return;
+    if (tok.ok === false) return;
 
     const res = gate.authorizeAndExecute({
       rawDecision: makeDecision({ expectedRiskTier: RiskTierEnum.BLUE }),
@@ -576,7 +576,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("RISK_TIER_MISMATCH");
       expect(res.disarmed).toBe(true);
     }
@@ -591,7 +591,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(tok.ok).toBe(true);
-    if (!tok.ok) return;
+    if (tok.ok === false) return;
 
     const first = gate.authorizeAndExecute({
       rawDecision: makeDecision(),
@@ -608,7 +608,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME + COOLDOWN_MS,
     });
     expect(replay.ok).toBe(false);
-    if (!replay.ok) {
+    if (replay.ok === false) {
       expect(replay.code).toBe("APPROVAL_REPLAYED");
       expect(replay.disarmed).toBe(true);
     }
@@ -623,7 +623,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(tok.ok).toBe(true);
-    if (!tok.ok) return;
+    if (tok.ok === false) return;
 
     const res = gate.authorizeAndExecute({
       rawDecision: makeDecision({ targetSlotId: AllowedSlotEnum.SLOT_CONFIRM }),
@@ -632,7 +632,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok === false) {
       expect(res.code).toBe("APPROVAL_MISMATCH");
       expect(res.disarmed).toBe(true);
     }
@@ -647,7 +647,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(t1.ok).toBe(true);
-    if (!t1.ok) return;
+    if (t1.ok === false) return;
 
     expect(
       gate.authorizeAndExecute({
@@ -666,7 +666,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME + 1499,
     });
     expect(t2.ok).toBe(true);
-    if (!t2.ok) return;
+    if (t2.ok === false) return;
 
     const tooSoon = gate.authorizeAndExecute({
       rawDecision: makeDecision({ nonce: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, BASE_TIME + 1499),
@@ -675,7 +675,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME + 1499,
     });
     expect(tooSoon.ok).toBe(false);
-    if (!tooSoon.ok) expect(tooSoon.code).toBe("COOLDOWN_ACTIVE");
+    if (tooSoon.ok === false) expect(tooSoon.code).toBe("COOLDOWN_ACTIVE");
 
     const okAt1500 = gate.authorizeAndExecute({
       rawDecision: makeDecision({ nonce: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, BASE_TIME + 1500),
@@ -697,7 +697,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
         nowMs: now,
       });
       expect(tok.ok).toBe(true);
-      if (!tok.ok) return;
+      if (tok.ok === false) return;
 
       const exec = gate.authorizeAndExecute({
         rawDecision: makeDecision({ nonce: `${i.toString(16).padStart(32, "0")}` }, now),
@@ -717,7 +717,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: now,
     });
     expect(eleventhTok.ok).toBe(true);
-    if (!eleventhTok.ok) return;
+    if (eleventhTok.ok === false) return;
 
     const eleventh = gate.authorizeAndExecute({
       rawDecision: makeDecision({ nonce: "cccccccccccccccccccccccccccccccc" }, now),
@@ -726,7 +726,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: now,
     });
     expect(eleventh.ok).toBe(false);
-    if (!eleventh.ok) {
+    if (eleventh.ok === false) {
       expect(eleventh.code).toBe("RATE_LIMIT_EXCEEDED");
       expect(eleventh.disarmed).toBe(true);
     }
@@ -747,7 +747,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME + 4000,
     });
     expect(rollback.ok).toBe(false);
-    if (!rollback.ok) {
+    if (rollback.ok === false) {
       expect(rollback.code).toBe("CLOCK_ROLLBACK");
       expect(rollback.disarmed).toBe(true);
     }
@@ -762,7 +762,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME,
     });
     expect(tok.ok).toBe(true);
-    if (!tok.ok) return;
+    if (tok.ok === false) return;
 
     const ret = gate.triggerEmergencyStop(EmergencyStopSourceEnum.VOICE_ANY_SPEAKER, BASE_TIME + 10);
     expect(ret).toBeUndefined(); // synchronous void
@@ -781,7 +781,7 @@ describe("4. Approval Enforcement, Rate Limit, Cooldown, and Emergency Stop", ()
       nowMs: BASE_TIME + 30,
     });
     expect(useOld.ok).toBe(false);
-    if (!useOld.ok) expect(useOld.code).toBe("APPROVAL_EXPIRED");
+    if (useOld.ok === false) expect(useOld.code).toBe("APPROVAL_EXPIRED");
   });
 
   it("T30: arbitrary coordinate injection through JarvisIpcGate disarms the system", () => {

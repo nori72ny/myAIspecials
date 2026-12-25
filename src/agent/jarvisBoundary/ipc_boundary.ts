@@ -1210,7 +1210,7 @@ export class JarvisIpcGate {
 
       // 3. Validate ORIGIN decision schema strictly (bans coords/url/free text/unknown keys)
       const parsed = validateOriginDecision(rawDecision, nowMs);
-      if (!parsed.ok) {
+      if (parsed.ok === false) {
         return this.failClosed(parsed.code, parsed.message, nowMs, OriginActionEnum.NO_OP, AllowedSlotEnum.NONE, RiskTierEnum.RED, parsed.disarmed);
       }
       const decision = parsed.value;
