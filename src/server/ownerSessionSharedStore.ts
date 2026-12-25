@@ -1,0 +1,140 @@
+import { Pool } from "pg";
+
+/**
+ * 本物認証の共有ストア（失効レジストリ＋ログイン試行レート制限）。
+ * サーバーレスの複数インスタンス間で共有するため、既存の無料Postgres基盤
+ * （MCP接続ストアと同じ POSTGRES_URL / DATABASE_URL / SUPABASE_DB_URL）を
+ * 使う。新規課金・新規サービス追加はない。テーブルは
+ * supabase/migrations/20261225200000_origin_owner_session_store.sql。
+ * 保存するのは sid のSHA-256ハッシュと期限、試行キーのハッシュと回数のみ。
+ * パスフレーズ・Cookie値・IPアドレス平文は保存しない。
+ * ストア障害時は例外を投げ、呼び出し側が503で fail-closed にする。
+ */
+export interface OwnerSessionSharedStore {
+  readonly kind: "postgres" | "memory";
+  /** sidハッシュを期限まで失効登録する。期限前の削除はしない。 */
+  revoke(sidHash: string, expiresAtMs: number): Promise<void>;
+  isRevoked(sidHash: string, nowMs: number): Promise<boolean>;
+  /** 原子的に1回数え、上限以内なら true。超過なら false。 */
+  hitLoginAttempt(keyHash: string, limit: number, windowMs: number, nowMs: number): Promise<boolean>;
+}
+
+export interface OwnerSqlExecutor {
+  query<T extends Record<string, unknown> = Record<string, unknown>>(
+    text: string,
+    values?: readonly unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+}
+
+const SID_HASH = /^[0-9a-f]{64}$/;
+const KEY_HASH = /^[0-9a-f]{64}$/;
+
+export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
+  readonly kind = "postgres" as const;
+  constructor(private readonly database: OwnerSqlExecutor) {}
+
+  async revoke(sidHash: string, expiresAtMs: number): Promise<void> {
+    if (!SID_HASH.test(sidHash) || !Number.isFinite(expiresAtMs)) throw new Error("OWNER_STORE_INVALID");
+    try {
+      // 期限切れ行だけ掃除し、未期限の失効情報は容量都合で削除しない。
+      await this.database.query(
+        "delete from public.origin_owner_revoked_sessions where expires_at <= now()",
+      );
+      await this.database.query(
+        `insert into public.origin_owner_revoked_sessions (sid_hash, expires_at)
+         values ($1, $2::timestamptz)
+         on conflict (sid_hash) do update set expires_at = greatest(public.origin_owner_revoked_sessions.expires_at, excluded.expires_at)`,
+        [sidHash, new Date(expiresAtMs).toISOString()],
+      );
+    } catch {
+      throw new Error("OWNER_STORE_UNAVAILABLE");
+    }
+  }
+
+  async isRevoked(sidHash: string, nowMs: number): Promise<boolean> {
+    if (!SID_HASH.test(sidHash)) return true; // 形式不正は fail-closed
+    try {
+      const result = await this.database.query<{ sid_hash: string }>(
+        `select sid_hash from public.origin_owner_revoked_sessions
+         where sid_hash = $1 and expires_at > $2::timestamptz limit 1`,
+        [sidHash, new Date(nowMs).toISOString()],
+      );
+      return result.rows.length > 0;
+    } catch {
+      throw new Error("OWNER_STORE_UNAVAILABLE");
+    }
+  }
+
+  async hitLoginAttempt(keyHash: string, limit: number, windowMs: number, nowMs: number): Promise<boolean> {
+    if (!KEY_HASH.test(keyHash) || !Number.isSafeInteger(limit) || limit < 1) throw new Error("OWNER_STORE_INVALID");
+    const windowStart = Math.floor(nowMs / windowMs) * windowMs;
+    try {
+      const result = await this.database.query<{ attempt_count: number }>(
+        `insert into public.origin_owner_login_attempts (key_hash, window_start, attempt_count)
+         values ($1, $2::timestamptz, 1)
+         on conflict (key_hash, window_start)
+         do update set attempt_count = public.origin_owner_login_attempts.attempt_count + 1
+         returning attempt_count`,
+        [keyHash, new Date(windowStart).toISOString()],
+      );
+      const count = Number(result.rows[0]?.attempt_count);
+      if (!Number.isSafeInteger(count) || count < 1) throw new Error("OWNER_STORE_UNAVAILABLE");
+      return count <= limit;
+    } catch (error) {
+      if (error instanceof Error && error.message === "OWNER_STORE_UNAVAILABLE") throw error;
+      throw new Error("OWNER_STORE_UNAVAILABLE");
+    }
+  }
+}
+
+/** テスト・単一インスタンス用。複数ルーターへ同一実体を渡すと共有を再現できる。 */
+export class InMemoryOwnerSessionStore implements OwnerSessionSharedStore {
+  readonly kind = "memory" as const;
+  private revoked = new Map<string, number>();
+  private attempts = new Map<string, number>();
+  async revoke(sidHash: string, expiresAtMs: number): Promise<void> {
+    const current = this.revoked.get(sidHash);
+    this.revoked.set(sidHash, current === undefined ? expiresAtMs : Math.max(current, expiresAtMs));
+  }
+  async isRevoked(sidHash: string, nowMs: number): Promise<boolean> {
+    const exp = this.revoked.get(sidHash);
+    return exp !== undefined && exp > nowMs;
+  }
+  async hitLoginAttempt(keyHash: string, limit: number, windowMs: number, nowMs: number): Promise<boolean> {
+    const windowStart = Math.floor(nowMs / windowMs) * windowMs;
+    const key = `${keyHash}:${windowStart}`;
+    const count = (this.attempts.get(key) ?? 0) + 1;
+    this.attempts.set(key, count);
+    return count <= limit;
+  }
+}
+
+function resolveDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {
+  for (const name of ["POSTGRES_URL", "DATABASE_URL", "SUPABASE_DB_URL"] as const) {
+    const value = env[name]?.trim();
+    if (!value) continue;
+    try {
+      const url = new URL(value);
+      if ((url.protocol === "postgres:" || url.protocol === "postgresql:") && url.hostname) return value;
+    } catch { /* 次の候補へ */ }
+  }
+  return undefined;
+}
+
+/** DB接続が構成済みなら共有ストアを返す。未構成なら undefined（呼び出し側で判断）。 */
+export function createOwnerSessionStoreFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): PostgresOwnerSessionStore | undefined {
+  const connectionString = resolveDatabaseUrl(env);
+  if (!connectionString) return undefined;
+  const pool = new Pool({
+    connectionString, max: 2, idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 3_000, allowExitOnIdle: true,
+  });
+  return new PostgresOwnerSessionStore(pool);
+}
+
+/** 必須化段階で共有ストアを必須にするスイッチ。正確な 'true' のみ有効。 */
+export function ownerSharedStoreRequired(env: NodeJS.ProcessEnv): boolean {
+  return env.ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE === "true";
+}
