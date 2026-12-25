@@ -144,6 +144,13 @@ test.describe('agent attachment flow (F3)', () => {
     await expect(page.locator('html')).toHaveAttribute('data-origin-storage-state', 'ready');
     await page.getByTestId('origin-add-menu-toggle').click();
     await page.getByRole('menuitem', { name: 'まろすけにおまかせ', exact: true }).click();
+    // P1-7第2段：メニュー選択はモードチップ付与のみ。依頼文を書いて
+    // 送信して初めておまかせ画面へ遷移する。
+    await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+    await expect(page.getByTestId('composer-mode-chip')).toContainText('まろすけにおまかせ');
+    await expect(page).not.toHaveURL(/workspace=/);
+    await page.getByTestId('origin-home-request').fill('各行を分類してレポートを作成してください');
+    await page.getByTestId('start-request-button').click();
     await expect(page).toHaveURL(/workspace=agent/);
     await expect(page.getByRole('heading', { name: 'まろすけにおまかせ' })).toBeVisible();
 

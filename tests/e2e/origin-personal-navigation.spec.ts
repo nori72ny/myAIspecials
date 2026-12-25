@@ -48,6 +48,12 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
     await page.getByTestId('origin-home-request').fill('保存前の相談メモ');
     await page.getByTestId('origin-add-menu-toggle').click();
     await page.getByRole('menuitem', { name: 'コード', exact: true }).click();
+    // P1-7第2段：メニュー選択はモードチップ付与のみ。送信で遷移する。
+    await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+    await expect(page.getByTestId('composer-mode-chip')).toContainText('コード');
+    await expect(page).not.toHaveURL(/workspace=/);
+    await expect(page.getByTestId('origin-home-request')).toHaveValue('保存前の相談メモ');
+    await page.getByTestId('start-request-button').click();
     await expect(page).toHaveURL(/workspace=coding/);
     // キー入力は設定の「コード実行」へ移ったため、この画面には無い（PR-D）。
     // 状態表示は1文に統合され、未準備では「今は利用できません」だけが出る。
@@ -74,6 +80,12 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
     await expect(page.getByTestId('origin-home-request')).toBeVisible();
     await page.getByTestId('origin-add-menu-toggle').click();
     await page.getByRole('menuitem', { name: 'コード', exact: true }).click();
+    await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+    // リロード直後はURLにworkspace=codingが残っていてもトップ表示が
+    // 正本のため、ここではURL不変を主張せず、送信でコード画面の
+    // 内容（下の状態表示）へ入ることを検証する。
+    await page.getByTestId('origin-home-request').fill('保存前の相談メモ');
+    await page.getByTestId('start-request-button').click();
     await expect(page).toHaveURL(/workspace=coding/);
     // キー入力は設定の「コード実行」へ移ったため、この画面には無い（PR-D）。
     // 状態表示は1文に統合され、未準備では「今は利用できません」だけが出る。
@@ -195,20 +207,26 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
       expect(addMenuBox!.y).toBeGreaterThanOrEqual(0);
       expect(addMenuBox!.y + addMenuBox!.height).toBeLessThanOrEqual(width <= 390 ? (width === 320 ? 568 : 844) : 900);
       await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
-      // リサーチは専用画面へ遷移せず、チャット内のモードになる
-      // （画面構成の見直し 2026-11-09）。旧検証（workspace=research への
-      // 遷移・専用見出し・専用入力欄・「会話に戻る」）は、モード表示と
-      // チャット入力欄の継続利用、「モードをやめる」での復帰に置き換える。
+      // リサーチは専用画面へ遷移せず、単一入力欄のモードチップになる
+      // （P1-7第2段）。モードチップ表示とチャット入力欄の継続利用、
+      // 「モードを外す」での復帰を検証する。
       await expect(page).not.toHaveURL(/workspace=/);
-      await expect(page.getByTestId('research-mode')).toBeVisible();
+      await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+      await expect(page.getByTestId('composer-mode-chip')).toContainText('詳しく調べる');
       await expect(page.getByRole('heading', { name: '今日は何をしますか？' })).toBeVisible();
       await expect(input).toBeEditable();
       await noOverflow();
-      await page.getByRole('button', { name: 'モードをやめる', exact: true }).click();
-      await expect(page.getByTestId('research-mode')).toBeHidden();
+      await page.getByRole('button', { name: 'モードを外す', exact: true }).click();
+      await expect(page.getByTestId('composer-mode-chip')).toHaveCount(0);
 
       await page.getByTestId('origin-add-menu-toggle').click();
       await page.getByRole('menuitem', { name: 'まろすけにおまかせ', exact: true }).click();
+      // メニュー選択はモードチップ付与のみ。依頼文を書いて送信で遷移する。
+      await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+      await expect(page.getByTestId('composer-mode-chip')).toContainText('まろすけにおまかせ');
+      await expect(page).not.toHaveURL(/workspace=/);
+      await input.fill('競合を調べてまとめてください');
+      await send.click();
       await expect(page).toHaveURL(/workspace=agent/);
       await expect(page.getByRole('heading', { name: 'まろすけにおまかせ' })).toBeVisible();
       await expect(page.getByLabel('任せたいこと', { exact: true })).toBeEditable();
@@ -220,6 +238,11 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
 
       await page.getByTestId('origin-add-menu-toggle').click();
       await page.getByRole('menuitem', { name: 'コード', exact: true }).click();
+      await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+      await expect(page.getByTestId('composer-mode-chip')).toContainText('コード');
+      await expect(page).not.toHaveURL(/workspace=/);
+      await input.fill('集計スクリプトを作ってください');
+      await send.click();
       await expect(page).toHaveURL(/workspace=coding/);
       await expect(page.getByRole('heading', { name: 'コードを作る・直す' })).toBeVisible();
       await expect(page.getByLabel('作りたいもの・直したいこと', { exact: true })).toBeEditable();
@@ -650,8 +673,14 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
 
     // コード画面へ移動し、統一ヘッダー（バッチ6、仕様A）の履歴から
     // 復元すると、チャット画面へ戻ってその会話が開く。
+    // P1-7第2段：メニュー選択はモードチップ付与のみ、送信で遷移する。
     await page.getByTestId('origin-add-menu-toggle').click();
     await page.getByRole('menuitem', { name: 'コード', exact: true }).click();
+    await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+    await expect(page).not.toHaveURL(/workspace=/);
+    // 新しい会話の直後はホーム入力欄（origin-home-request）が正本。
+    await page.getByTestId('origin-home-request').fill('集計スクリプトを作ってください');
+    await page.getByTestId('start-request-button').click();
     await expect(page).toHaveURL(/workspace=coding/);
     await expect(page.getByTestId('origin-shell-header')).toBeVisible();
     await page.getByTestId('history-drawer-toggle').click();
