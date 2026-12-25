@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { createRef } from 'react';
+import React, { createRef } from 'react';
 import OriginComposer from './OriginComposer';
 
 describe('OriginComposer (P1-7 第1段 共通入力部品)', () => {

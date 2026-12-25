@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useRef, type TextareaHTMLAttributes } from 'react';
+import React, { forwardRef, useEffect, useRef, type TextareaHTMLAttributes } from 'react';
 
 /**
  * UI/UX P1-7 第1段：主入力4本（チャット／オリンにおまかせ／コード／

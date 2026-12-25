@@ -48,6 +48,7 @@ import { recordCodeGateShadow } from './legacy/originCodeBlockSanityGate';
 import { ResearchMessageView, ResearchReaderOverlay } from './components/personal/ResearchReportView';
 import { recoveryEstimateSentence } from './utils/recoveryEstimate';
 import { useVoiceInput } from './hooks/useVoiceInput';
+import { useIsOffline } from './hooks/useOnlineStatus';
 import { readAlterEgoEnabled } from './hooks/usePersonalSettings';
 import { appendVoiceTranscript, formatVoiceElapsed } from './voice/voiceTranscribeClient';
 import { voiceSpeech } from './voice/voiceSpeech';
@@ -1762,7 +1763,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   const [exportError, setExportError] = useState(false);
   const [isDiffInspectorOpen, setIsDiffInspectorOpen] = useState(false);
   const [steeringPrompt, setSteeringPrompt] = useState('');
-  const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine);
+  const isOffline = useIsOffline();
   const workspaceRef = useRef<HTMLElement>(null);
   const previewRef = useRef<HTMLIFrameElement>(null);
   const codeEditorRef = useRef<HTMLTextAreaElement>(null);
@@ -1770,7 +1771,6 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   const setLastKnownGood = (snapshot: ArtifactBlock | null) => { if (snapshot === null || cleanLoadConfirmed.current) setLastKnownGoodState(snapshot); };
   useEffect(() => { const updateFullscreen = () => { const active = document.fullscreenElement === workspaceRef.current; setIsFullscreen(active); if (!active) setIsPresentation(false); }; document.addEventListener('fullscreenchange', updateFullscreen); return () => document.removeEventListener('fullscreenchange', updateFullscreen); }, []);
   useEffect(() => { cleanLoadConfirmed.current = false; setActiveTab(artifactPrefersPreview(artifact) ? 'preview' : 'code'); setCopied(false); setShared(false); setIsPresentation(false); setPresentationSlideIndex(0); setPreviewViewport('fluid'); setIsDirectEditing(false); setSandboxError(null); setLastKnownGood(null); setIsExportMenuOpen(false); setIsDetailsMenuOpen(false); }, [artifact?.id]);
-  useEffect(() => { const update = () => setIsOffline(!navigator.onLine); window.addEventListener('online', update); window.addEventListener('offline', update); return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); }; }, []);
   useEffect(() => { if (!isDirectEditing) setWorkingContent(artifact?.content ?? ''); }, [artifact?.content, artifact?.id, isDirectEditing]);
   const syntaxResult = useMemo(() => analyzeArtifactSyntax(workingContent, artifact?.language ?? ''), [artifact?.language, workingContent]);
   const isSandboxRenderable = Boolean(artifact && (artifact.type === 'html' || artifact.language === 'html' || artifact.language === 'svg'));
@@ -2107,7 +2107,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     const timer = window.setTimeout(() => setHeaderDoneCue(false), 2600);
     return () => window.clearTimeout(timer);
   }, [isLoading, language]);
-  const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine);
+  const isOffline = useIsOffline();
   // Ref twin of isOffline for the send pipeline: handleSend can be invoked
   // from the queue drain in the same tick as an online/offline transition,
   // before the render that carries the new state has committed, so the
@@ -2383,7 +2383,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
     }
     return () => { cancelled = true; };
   }, [messages]);
-  useEffect(() => { const update = () => { const offline = !navigator.onLine; isOfflineRef.current = offline; setIsOffline(offline); }; window.addEventListener('online', update); window.addEventListener('offline', update); return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); }; }, []);
+  useEffect(() => { isOfflineRef.current = isOffline; }, [isOffline]);
   const updateQueue = (updater: (current: QueuedChatRequest[]) => QueuedChatRequest[]) => { const next = updater(queuedRequestsRef.current); queuedRequestsRef.current = next; setQueuedRequests(next); return next; };
   // Removes the durable outbox copy of a queue entry, if it has one. Called
   // from every path that takes an entry out of the queue (drain, send-now,
@@ -2469,7 +2469,7 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
       if (!fresh.length) return;
       fresh.forEach((entry) => outboxEntryIdsRef.current.add(entry.id));
       updateQueue((current) => [...current, ...fresh.map((entry) => ({ id: entry.id, text: entry.text, attachments: [] as Attachment[] }))]);
-      if (typeof navigator !== 'undefined' && navigator.onLine) scheduleQueueDrain();
+      if (!isOfflineRef.current) scheduleQueueDrain();
     }).catch(() => { /* The outbox is a safety net; failing to read it must not block chat. */ });
     return () => { active = false; };
     // Mount-only restore; queue helpers are stable component-scope closures.
@@ -2479,13 +2479,19 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // outbox's flush trigger. The drain itself decides whether a send can
   // start right now and stops on its own when it cannot.
   useEffect(() => {
-    const flush = () => { if (typeof navigator !== 'undefined' && navigator.onLine) scheduleQueueDrain(); };
+    const flush = () => { if (!isOfflineRef.current) scheduleQueueDrain(); };
     const onVisibility = () => { if (document.visibilityState === 'visible') flush(); };
     window.addEventListener('online', flush);
     document.addEventListener('visibilitychange', onVisibility);
     return () => { window.removeEventListener('online', flush); document.removeEventListener('visibilitychange', onVisibility); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 疎通確認でオフラインが解除された場合（navigator が false のままの
+  // 誤判定を含む）も送信待ちを流す。
+  useEffect(() => {
+    if (!isOffline) scheduleQueueDrain();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOffline]);
   const updateMessages = (updater: (current: ConversationMessage[]) => ConversationMessage[]) => { const next = updater(messagesRef.current); messagesRef.current = next; setUncontrolledMessages(next); onMessagesChange?.(next); return next; };
   const updateArtifacts = (updater: (current: ArtifactBlock[]) => ArtifactBlock[]) => { const next = updater([...artifacts]); setUncontrolledArtifacts(next); onArtifactsChange?.(next); return next; };
   const resetConversation = () => { onArchiveSession?.(messagesRef.current); voiceSpeech.stop(); cancelAnswerReplay(); imageRetryGateRef.current?.stop(); abortRef.current?.abort(); abortRef.current = null; pendingImageRequestRef.current = null; restoredFailureDraftRef.current = null; rasterSessionBlobs.current.clear(); setIsImageGenerationPanelOpen(false); setMotionImage(null); setExpandedImage(null); setImageEditTarget(null); setResearchMode(false); setResearchRun(null); setResearchReader(null); setIsLoading(false); setInputText(''); setAttachments([]); setAttachmentError(''); setIsSafeWaiting(false); setFailedChatRequest(null); setActiveArtifact(null); setIsWorkspaceOpen(false); setImagePhase(null); setImageRetrying(false); setImageRetrySimplified(false); setWorkSheetOpen(false); setLastCompletedWork(null); updateMessages(() => []); };
