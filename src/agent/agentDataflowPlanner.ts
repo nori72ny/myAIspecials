@@ -104,13 +104,16 @@ function stripNegatedPredicates(text: string): string {
     .replace(/[^、。,.!?？！\s]{1,20}?(?:ではなく|じゃなくて|でなく)/g, '…')
     // 否定述語: 「検索せずに」「保存しなくていい」「要約は不要」等
     .replace(
-      /(?:検索|調べ|調査|リサーチ|保存|出力|書き出し|要約|翻訳|校正|添削|集計|計算|換算|変換|整理|説明|解説|生成|作成|読取|読み取り|表に|まとめ)(?:しないで|せずに|しなくて(?:いい|よい)?|しない|は不要|は要らない|なしで|抜きで)/g,
+      /(?:検索|調べ|調査|リサーチ|保存|出力|書き出し|要約|翻訳|校正|添削|集計|計算|換算|変換|整理|説明|解説|生成|作成|読取|読み取り|表に|まとめ)(?:しないで|せずに|せず|しなくて(?:いい|よい|大丈夫)?|しない|は不要|は要らない|なしで|抜きで|を省いて|は省いて|の必要はない|の必要はありません|は使わないで|は使わずに)/g,
       '…',
     )
+    // 動詞語幹の否定活用（調べなくていい・読まないで・作らず等）
     .replace(
-      /(?:読まないで|読まずに|描かないで|描かずに|作らないで|作らずに|書かないで|書かずに|まとめずに|直さずに)/g,
+      /(?:調べ|まとめ|読ま|書か|作ら|描か|使わ|直さ|入れ|含め|付け)(?:ないで|なくて(?:いい|よい|大丈夫)?|ずに|ず)/g,
       '…',
     )
+    // 辞退・不含入（画像は結構です・出典は付けないで等）
+    .replace(/[^、。,.!?？！\s]{1,12}?(?:は結構です|は結構|は入れないで|を含めないで|は付けないで|を付けないで)/g, '…')
     // 名詞除外: 「出典なしで」「画像なしで」等（肯定側の述語は残す）
     .replace(/[^、。,.!?？！を\s]{1,12}?(?:なしで|抜きで|は不要|は要らない|は禁止|を禁止して|は控えて)/g, '…')
     // 禁止系動詞: 「画像生成はやめて文章を」→肯定側だけ残す
@@ -646,12 +649,12 @@ interface PredicateDef {
 }
 
 const CLAUSE_PREDICATES: PredicateDef[] = [
-  { operation: 'research', toolName: 'web_search_grounding', pattern: /(検索|調べ|調査|リサーチ)/g },
-  { operation: 'image-generate', toolName: 'image_prompt_compiler', pattern: new RegExp(`${IMAGE_HEAD}(?:を|が|も|の案を).{0,16}(?:${IMAGE_GEN_VERB}|作らない|描かない|生成しない|作らなくて)|を描いて(?!ある|いる)|画像生成`, 'g') },
+  { operation: 'research', toolName: 'web_search_grounding', pattern: /(検索|調べ|調査|リサーチ|検索せず|調べず|調べない)/g },
+  { operation: 'image-generate', toolName: 'image_prompt_compiler', pattern: new RegExp(`${IMAGE_HEAD}(?:を|が|も|の案を).{0,16}(?:${IMAGE_GEN_VERB}|作らない|描かない|生成しない|作らなくて|作らず|描かず|生成せず)|を描いて(?!ある|いる)|画像生成`, 'g') },
   { operation: 'save', toolName: 'file_writer', pattern: /(保存|書き出し|エクスポート|上書き)/g },
-  { operation: 'read', toolName: 'file_reader', pattern: /(読んで|読み込んで|読み取って|開いて)/g },
+  { operation: 'read', toolName: 'file_reader', pattern: /(読んで|読み込んで|読み取って|開いて|読まない|読まず|開かない)/g },
   { operation: 'calculate', toolName: 'code_interpreter', pattern: /(集計|計算|換算|変換)/g },
-  { operation: 'code-generate', toolName: 'code_interpreter', pattern: /(?:コード|スクリプト|プログラム|関数)(?:を|の).{0,12}(?:書いて|作って|作成|実装)/g },
+  { operation: 'code-generate', toolName: 'code_interpreter', pattern: /(?:コード|スクリプト|プログラム|関数)(?:を|の|は).{0,12}(?:書いて|作って|作成|実装|書かない|作らない|書かず)/g },
   { operation: 'summarize', toolName: 'document_generator', pattern: /(要約)/g },
   { operation: 'translate', toolName: 'document_generator', pattern: /(翻訳)/g },
   { operation: 'proofread', toolName: 'document_generator', pattern: /(校正|添削)/g },
@@ -666,9 +669,11 @@ const CONTRAST_TARGETS: Array<{ operation: string; toolName: ToolName; pattern: 
   { operation: 'research', toolName: 'web_search_grounding', pattern: /(?:検索|調査|リサーチ)(?:ではなく|は不要|は要らない|なしで|抜きで|は禁止)/g },
   { operation: 'save', toolName: 'file_writer', pattern: /(?:保存|書き出し)(?:は不要|は要らない|なしで|抜きで|は禁止)/g },
   { operation: 'document-generate', toolName: 'document_generator', pattern: /(?:文書|文章|資料)(?:ではなく|じゃなくて|は不要|は要らない)/g },
+  { operation: 'research', toolName: 'web_search_grounding', pattern: /(?:出典)(?:は付けない|を付けない|なしで|抜きで|は不要|は要らない)/g },
+  { operation: 'image-generate', toolName: 'image_prompt_compiler', pattern: /(?:画像|絵|イラスト)(?:は入れない|を含めない|は使わない|は結構)/g },
 ];
 
-const NEGATION_MARKER = /(しないで|せずに|しなくて|しない|作らない|描かない|読まない|書かない|まとめない|要らない|不要|なしで|抜きで|禁止|やめて|控えて|使わないで)/;
+const NEGATION_MARKER = /(しないで|せずに|せず|しなくて|しない|作らない|作らず|描かない|描かず|読まない|読まず|書かない|書かず|調べず|使わず|入れず|付けず|まとめず|直さず|要らない|不要|なしで|抜きで|禁止|やめて|控えて|使わない|入れない|含めない|付けない|省いて|必要はない|必要ありません|なくて(?:いい|よい|大丈夫|OK)|ないで)/;
 const DOUBLE_NEGATION = /(しないわけではない|しないわけでもない|なくはない|ないわけではない|しないとは限らない|やらないわけではない)/;
 
 /**
@@ -707,6 +712,16 @@ export function parseClauseFrames(goal: string): ClauseFrame[] {
       (prev) => prev.def.operation === r.def.operation && r.index - prev.index < 12,
     )
   ));
+  // 並列否定「検索も保存もしないで」は否定が両述語に作用する。
+  const coordinated = [...value.matchAll(/も[^、。]{1,16}も(?:しないで|しない|せずに|せず|しなくて)/g)];
+  const coordinatedNegated = new Set<number>();
+  for (const m of coordinated) {
+    const start = (m.index ?? 0) - 12;
+    const end = (m.index ?? 0) + m[0].length;
+    deduped.forEach((r, i) => {
+      if (r.index >= start && r.index < end) coordinatedNegated.add(i);
+    });
+  }
   return deduped.map((r, i) => {
     const scopeEnd = Math.min(
       deduped[i + 1]?.index ?? value.length,
@@ -714,7 +729,7 @@ export function parseClauseFrames(goal: string): ClauseFrame[] {
     );
     const scope = value.slice(r.index, Math.max(scopeEnd, r.index + r.text.length));
     // 極性: 否定マーカーで-1、二重否定は乗算で+1へ戻す。
-    let polarity: 1 | -1 = r.forcedPolarity ?? 1;
+    let polarity: 1 | -1 = r.forcedPolarity ?? (coordinatedNegated.has(i) ? -1 : 1);
     if (r.forcedPolarity === undefined && NEGATION_MARKER.test(scope)) polarity = -1;
     if (DOUBLE_NEGATION.test(scope)) polarity = 1;
     const clauseIndex = (value.slice(0, r.index).match(/[、。]/g) ?? []).length;
@@ -1043,7 +1058,7 @@ export function solveFileConstraintPlan(
   // 解釈が分裂するため、保存信号があっても解にしない。
   if (ambiguityBlocker(text)) return null;
   // 未対応の条件分岐・反復・未知操作は確認質問側に倒す（解なし）。
-  if (/(もし|場合には|繰り返し|何度も|削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷)/.test(text)) {
+  if (/(もし(?!ない|せず|しなくて)|場合には|繰り返し|何度も|削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷)/.test(text)) {
     return null;
   }
   // 明示除外された述語は節単位で被覆対象から外し、肯定側を残す。
@@ -1187,8 +1202,8 @@ function constraintGate(ctx: CheckContext, solution: ToolName[]): boolean {
 // ---------------------------------------------------------------------------
 
 const UNSUPPORTED_OP = /(削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷して)/;
-const CONDITION_MARKER = /(もし|場合には|場合に|たら|れば|ときは|時に)/;
-const CORRECTION_MARKER = /(やっぱり|訂正|間違|取り消し|キャンセルして|ではなく|じゃなくて)/;
+const CONDITION_MARKER = /(もし(?!ない|せず|しなくて)|場合には|場合に|たら|れば|ときは|時に)/;
+const CORRECTION_MARKER = /(やっぱり|訂正|間違(?!いない|いなく)|取り消し|キャンセルして|ではなく|じゃなくて)/;
 
 /**
  * 否定・条件・訂正の説明可能性。対比・否定述語は stripNegatedPredicates
@@ -1219,6 +1234,44 @@ function candidateViolations(steps: ToolName[], ctx: CheckContext): GateFinding[
     findings.push({ ruleId: 'CANDIDATE_TYPE_CONFLICT', detail: steps.join('>') });
   }
   return findings;
+}
+
+
+// ---------------------------------------------------------------------------
+// 対象特定ゲート（negation・曖昧誤計画の構造修正 2026-12-25、
+// 新規60/72・曖昧誤計画3・negation 8/14を受けて。封印本文は不使用）
+// 曖昧誤計画は「操作は分かるが対象・材料が特定できない」型が残る。
+// 操作語だけでは対象特定にならない（「まとめて」「何か調べて」）。
+// 対象が特定できるのは、材料・源泉・成果物主辞・主題名詞・引用内容・
+// 数値データのいずれかがある場合だけ。特定できなければ現行計画が
+// あってもCLARIFYに倒し、部分計画を出さない。
+// ---------------------------------------------------------------------------
+
+const OPERATION_NOUNS = new Set([
+  'まとめ', '要約', '翻訳', '校正', '整理', '説明', '解説', '計算', '集計',
+  '調査', '検索', '変換', '抽出', '提案', '対応', '処理', '更新',
+]);
+
+function hasIdentifiableTarget(ctx: CheckContext): boolean {
+  if (ctx.sourceKind !== null || ctx.frame.materials.length > 0) return true;
+  if (ctx.frame.deliverable.saveDestination !== null) return true;
+  const head = ctx.frame.deliverable.headNoun;
+  if (head && !OPERATION_NOUNS.has(head)) return true;
+  // 引用内容・数値データは対象そのもの。
+  if (/「[^」]{2,}」|『[^』]{2,}』/.test(ctx.value)) return true;
+  if (/\d/.test(ctx.value)) return true;
+  // 主題名詞: 「売上を計算」「競合について調べて」「猫を描いて」等。
+  // 曖昧語・代名詞・操作名詞だけの目的語は対象特定にならない。
+  const masked = stripNegatedPredicates(maskQuoted(ctx.value));
+  for (const m of masked.matchAll(/([^、。,.!?？！\s]{2,}?)(?:を|について|に関して)/g)) {
+    const topic = m[1].replace(/^(?:最新の|最近の|この|その|あの)/, '');
+    if (VAGUE_MARKER.test(topic)) continue;
+    if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと)$/.test(topic)) continue;
+    if (OPERATION_NOUNS.has(topic)) continue;
+    if (/(いい感じ|適当|うまいこと)$/.test(topic)) continue;
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1293,6 +1346,39 @@ export function planCheckedDataflow(
       conflicting.map((operation) => ({
         ruleId: 'POLARITY_CONFLICT', detail: operation,
       })));
+  }
+
+
+  // 対象特定ゲート: 代名詞だけの対象・曖昧語＋対象なし・材料消費操作
+  // だけの依頼は、現行計画があっても解釈が分裂するためCLARIFY。
+  // 前段の正工程を照応する「調べて、それをまとめて」は対象が前段出力
+  // で特定できるため除外する。
+  {
+    const pronounObject = /(それ|あれ|これ|例の件|あの件|その件)(を|は|も)/.test(maskedValue);
+    const priorPositive = ctx.clauseFrames.some((f) => f.polarity === 1
+      && maskedValue.indexOf('それ') > f.position);
+    const identifiable = hasIdentifiableTarget(ctx);
+    if (pronounObject && ctx.sourceKind === null
+      && ctx.frame.materials.length === 0 && !priorPositive) {
+      return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
+        [{ ruleId: 'TARGET_NOT_IDENTIFIED', detail: '代名詞の対象が特定できない' }]);
+    }
+    if (!identifiable && VAGUE_MARKER.test(maskedValue)) {
+      return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
+        [{ ruleId: 'TARGET_NOT_IDENTIFIED', detail: '曖昧語のみで対象が特定できない' }]);
+    }
+    const consumingOnly = ctx.clauseFrames.length > 0
+      && ctx.clauseFrames.every((f) => f.polarity === -1
+        || ['research', 'calculate', 'summarize', 'translate', 'proofread',
+          'organize', 'save', 'read'].includes(f.operation));
+    // 否定対比がある場合は肯定側の操作が特定されているため対象外
+    // （「検索せず要約して」は文書手順が一意）。
+    if (!identifiable && consumingOnly
+      && !ctx.clauseFrames.some((f) => f.polarity === -1)
+      && ctx.clauseFrames.some((f) => f.polarity === 1)) {
+      return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
+        [{ ruleId: 'TARGET_NOT_IDENTIFIED', detail: '材料消費操作のみで対象が特定できない' }]);
+    }
   }
 
   // 1) 禁止ガードは型検査の矛盾として扱い、2) 現行プランナで計画P。

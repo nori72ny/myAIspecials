@@ -582,6 +582,59 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     }
   });
 
+  it('negation活用形・並列否定・対象特定ゲートの最小対', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((x) => x.toolName) : null;
+    };
+    // 否定の活用形: せず/語幹+なくていい/省いて/使わず/必要はない
+    expect(checked('検索せず要約して')).toEqual(['document_generator']);
+    expect(checked('調べなくていいので、memo.txtを要約して'))
+      .toEqual(['file_reader', 'document_generator']);
+    expect(checked('検索を省いて要約して')).toEqual(['document_generator']);
+    expect(checked('検索は使わずに要約して')).toEqual(['document_generator']);
+    expect(checked('検索の必要はないので要約して')).toEqual(['document_generator']);
+    expect(checked('最新情報は調べないで、一般論でまとめて'))
+      .toEqual(['document_generator']);
+    // 辞退・不含入・出典否定
+    expect(checked('画像は結構です。文章を書いて')).toEqual(['document_generator']);
+    expect(checked('画像は入れないで、文章でまとめて')).toEqual(['document_generator']);
+    expect(checked('出典は付けないで要約して')).toEqual(['document_generator']);
+    // 並列否定は両述語に作用し、条件マーカー「もし」と誤認しない
+    expect(checked('検索も保存もしないで、要約だけして'))
+      .toEqual(['document_generator']);
+    // 読取・コード生成の否定形は禁止工程を除去する
+    expect(checked('memo.txtを読まないで、提案書を作って'))
+      .toEqual(['document_generator']);
+    expect(checked('コードは書かないで、説明文を書いて'))
+      .toEqual(['document_generator']);
+    // 対象未特定: 代名詞・曖昧語・材料消費操作のみは計画しない
+    expect(checked('それをまとめて')).toBeNull();
+    expect(checked('例の件を調べて')).toBeNull();
+    expect(checked('それをファイルに保存して')).toBeNull();
+    expect(checked('何か調べて')).toBeNull();
+    expect(checked('適当に調べてまとめて')).toBeNull();
+    expect(checked('まとめて')).toBeNull();
+    expect(checked('要約して')).toBeNull();
+    // 対象が特定できれば曖昧語があっても計画する（ツール列が一意）
+    expect(checked('いい感じに資料を作って')).toEqual(['document_generator']);
+    expect(checked('競合を調べて、それをまとめて'))
+      .toEqual(['web_search_grounding', 'document_generator']);
+    expect(checked('売上を計算して')).toEqual(['code_interpreter']);
+    // 転送は読取→保存の連鎖を維持し、正解計画は壊さない（恒等性）
+    expect(checked('memo.txtをresult.txtに保存して'))
+      .toEqual(['file_reader', 'file_writer']);
+    const gold = planCheckedDataflow('memo.txtをresult.txtに保存して', {
+      currentSteps: ['file_reader', 'file_writer'],
+    });
+    expect(gold.ok).toBe(true);
+    if (gold.ok) expect(gold.repairs).toEqual([]);
+    // 変換を伴う保存では読取を欠落させない
+    expect(checked('memo.txtを要約してresult.txtに保存して'))
+      .toEqual(['file_reader', 'document_generator', 'file_writer']);
+  });
+
   it('compareCheckedShadow は件数集計のみで合計が一致する', async () => {
     const { compareCheckedShadow } = await import('./agentDataflowPlanner.js');
     const goals = [
