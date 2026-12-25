@@ -48,6 +48,19 @@
          the injector keeps exactly the 4 allowed permissions. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
         tools:node="remove" />
+    <!-- Transitive library permissions (WorkManager / AndroidX via
+         tasks-vision) merged in at build time; none is used by this
+         app (no WakeLock acquisition, no boot receiver, platform
+         registerReceiver only - no ContextCompat dynamic-receiver
+         permission needed). Strip them so the merged manifest keeps
+         exactly the 4 allowed permissions (run #4, 2026-12-25). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"
+        tools:node="remove" />
+    <uses-permission android:name="android.permission.WAKE_LOCK"
+        tools:node="remove" />
+    <uses-permission
+        android:name="jp.origin.gesturecompanion.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove" />
     <!-- 2-app separation (案A): only an app signed with the same key as
          this injector may send bridge commands. The bridge app declares
          this permission; any other app (incl. browsers) cannot obtain it.

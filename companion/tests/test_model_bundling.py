@@ -116,7 +116,11 @@ class PermissionImpact(unittest.TestCase):
             cp.removed_permissions(text),
             {"android.permission.INTERNET",
              "android.permission.ACCESS_NETWORK_STATE",
-             "android.permission.FOREGROUND_SERVICE_DATA_SYNC"})
+             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+             "android.permission.RECEIVE_BOOT_COMPLETED",
+             "android.permission.WAKE_LOCK",
+             "jp.origin.gesturecompanion."
+             "DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"})
         self.assertNotIn("android.permission.INTERNET",
                          cp.declared_permissions(text))
 

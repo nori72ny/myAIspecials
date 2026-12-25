@@ -34,6 +34,10 @@ PROFILES = {
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            # Transitive WorkManager/AndroidX permissions; unused here.
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.WAKE_LOCK",
+            "jp.origin.gesturecompanion.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         },
         "forbidden": {
             "android.permission.INTERNET",
@@ -43,6 +47,9 @@ PROFILES = {
             # Voice emergency stop is designed but NOT wired; adding a
             # microphone is a separate approval (see CAMERA_WIRING.md).
             "android.permission.RECORD_AUDIO",
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.WAKE_LOCK",
+            "jp.origin.gesturecompanion.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         },
     },
     "bridge": {
