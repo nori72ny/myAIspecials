@@ -113,20 +113,22 @@
      same reason (2.05:1 -> ~3.0:1 on the dark ground). */
   --border-default: oklch(0.88 0.010 85);
   --border-strong: oklch(0.64 0.010 258);
-  /* Accent is derived from the logo navy (#182d5f). Text-on-accent
-     on --accent-primary measures ~10:1 (was 5.31:1 on the retired
-     blue-violet), so the former "bold labels of 14px or larger"
-     restriction on white-on-primary text no longer applies.
-     --accent-hover is darker still (~12.2:1). */
-  --accent-primary: oklch(0.375 0.075 260);
-  --accent-hover: oklch(0.325 0.075 260);
-  --accent-strong: oklch(0.30 0.07 260);
+  /* Accent separation (owner decision 2026-12-26): ORIGIN wears deep
+     teal #0F766E, SOLA deep indigo #3730A3, so the two apps are
+     distinguishable at a glance. White text on --accent-primary
+     measures 5.47:1, cream (--brand-cream) on it 4.90:1, and
+     --accent-primary on the page ground 5.15:1 — all above the
+     4.5:1 text floor. --accent-hover #115E59 is darker (7.58:1
+     with white), --accent-strong #134E4A darker still (9.48:1). */
+  --accent-primary: #0F766E;
+  --accent-hover: #115E59;
+  --accent-strong: #134E4A;
   /* Selection wash (top-screen simplification spec §5): the pale
-     navy layer a selected row wears — sidebar active item, badges,
+     teal layer a selected row wears — sidebar active item, badges,
      pressed answer tools. --accent-strong text on it stays well
      above 9:1. */
-  --accent-soft: oklch(0.93 0.030 262);
-  --accent-border: oklch(0.85 0.02 260);
+  --accent-soft: #CCFBF1;
+  --accent-border: #5EEAD4;
   /* User bubbles: a single flat tone with dark text (design
      redesign D-PR-1). The lavender gradient and the bubble border
      are retired; --bubble-to is kept equal to --bubble-from
@@ -137,8 +139,8 @@
      from the answer. The bubble now wears the established
      selection wash (--accent-soft), clearly distinct from the
      page while staying in the same quiet register. */
-  --bubble-from: oklch(0.93 0.030 262);
-  --bubble-to: oklch(0.93 0.030 262);
+  --bubble-from: #CCFBF1;
+  --bubble-to: #CCFBF1;
   /* Same warm black as --text-primary (typography fix 2026-11-28):
      the bubble sits on the reading surface, so its text follows the
      surface temperature. */
@@ -186,9 +188,10 @@
      / selected buttons wear the same navy under every design theme
      (the luxury theme otherwise pulls the primary hue into the
      terracotta band) and the logo cream can ride the hover surfaces.
-     --brand-navy ≒ #2F4C81, --brand-cream ≒ #F7F2E7. */
-  --brand-navy: oklch(0.42 0.095 262);
-  --brand-navy-hover: oklch(0.365 0.095 262);
+     --brand-navy is now the ORIGIN teal #0F766E (token name kept
+     for compatibility), --brand-cream ≒ #F7F2E7. */
+  --brand-navy: #0F766E;
+  --brand-navy-hover: #115E59;
   --brand-cream: oklch(0.965 0.02 85);
   /* Panel motion (design refinement 2026-11-17): one decelerating
      curve for the sidebar / drawer and its scrim — fast start, long
@@ -259,12 +262,12 @@
   --text-on-accent: oklch(0.99 0.003 250);
   --border-default: oklch(0.55 0.033 225 / 0.86);
   --border-strong: oklch(0.64 0.052 230);
-  --accent-primary: oklch(0.52 0.095 262);
-  --accent-hover: oklch(0.46 0.09 262);
-  --accent-strong: oklch(0.42 0.095 262);
-  --accent-soft: oklch(0.93 0.04 255 / 0.92);
-  --accent-border: oklch(0.78 0.06 255);
-  --accent-glow: oklch(0.76 0.12 238 / 0.34);
+  --accent-primary: #0F766E;
+  --accent-hover: #115E59;
+  --accent-strong: #134E4A;
+  --accent-soft: oklch(0.93 0.04 185 / 0.92);
+  --accent-border: oklch(0.78 0.06 185);
+  --accent-glow: oklch(0.76 0.12 185 / 0.34);
   --bubble-from: oklch(0.955 0.012 248);
   --bubble-to: oklch(0.94 0.015 252);
   --bubble-text: oklch(0.24 0.028 240);
@@ -285,12 +288,12 @@
   --text-on-accent: oklch(0.17 0.03 258);
   --border-default: oklch(0.60 0.052 240 / 0.85);
   --border-strong: oklch(0.55 0.071 230);
-  --accent-primary: oklch(0.81 0.10 255);
-  --accent-hover: oklch(0.87 0.085 255);
-  --accent-strong: oklch(0.81 0.10 255);
-  --accent-soft: oklch(0.31 0.07 258 / 0.9);
-  --accent-border: oklch(0.50 0.09 255);
-  --accent-glow: oklch(0.79 0.12 232 / 0.32);
+  --accent-primary: oklch(0.81 0.10 185);
+  --accent-hover: oklch(0.87 0.085 185);
+  --accent-strong: oklch(0.81 0.10 185);
+  --accent-soft: oklch(0.31 0.07 185 / 0.9);
+  --accent-border: oklch(0.50 0.09 185);
+  --accent-glow: oklch(0.79 0.12 185 / 0.32);
   --bubble-from: oklch(0.95 0.012 248 / 0.97);
   --bubble-to: oklch(0.935 0.015 252 / 0.97);
   --bubble-text: oklch(0.24 0.028 240);
@@ -988,18 +991,18 @@ a[href]:focus-visible {
   --text-on-accent: oklch(0.16 0.03 270);
   --border-default: oklch(0.34 0.012 260);
   --border-strong: oklch(0.51 0.012 260);
-  --accent-primary: oklch(0.78 0.06 260);
-  --accent-hover: oklch(0.86 0.08 262);
-  --accent-strong: oklch(0.82 0.09 262);
-  --accent-soft: oklch(0.30 0.07 265);
-  --accent-border: oklch(0.48 0.09 262);
+  --accent-primary: #5EEAD4;
+  --accent-hover: #99F6E4;
+  --accent-strong: #5EEAD4;
+  --accent-soft: #134E4A;
+  --accent-border: #2DD4BF;
   /* Dark user bubbles sit on a dark surface with primary text
      (design redesign D-PR-1); the light lavender bubble is retired.
      P6 (2026-11-30): aligned with the dark selection wash
      (--accent-soft) for the same reason as the light theme — a
      clearer step from the page background. */
-  --bubble-from: oklch(0.30 0.07 265);
-  --bubble-to: oklch(0.30 0.07 265);
+  --bubble-from: #134E4A;
+  --bubble-to: #134E4A;
   --bubble-text: #edf2ff;
   --success: oklch(0.78 0.09 258);
   --warning: oklch(0.79 0.11 70);

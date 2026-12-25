@@ -96,9 +96,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(auditCss).not.toContain('--accent-hover:');
     expect(auditCss).not.toContain('--accent-soft:');
     expect(auditCss).not.toContain('.origin-primary-button');
-    expect(indexCss).toContain('--accent-primary: oklch(0.375 0.075 260);');
-    expect(indexCss).toContain('--accent-hover: oklch(0.325 0.075 260);');
-    expect(indexCss).toContain('--accent-border: oklch(0.85 0.02 260);');
+    expect(indexCss).toContain('--accent-primary: #0F766E;');
+    expect(indexCss).toContain('--accent-hover: #115E59;');
+    expect(indexCss).toContain('--accent-border: #5EEAD4;');
   });
 
   it('locks the canonical Release 2 composer instead of the superseded flagship treatment', () => {
@@ -403,8 +403,8 @@ describe('ORIGIN top experience regression boundary', () => {
     // 週次品質検査 第2回 欠陥#7：吹き出しの色が地の色とほぼ同明度で
     // 回答との区別が付かなかった。選択色トーン（--accent-soft と
     // 同値）を正本とする。
-    expect(indexCss).toContain('--bubble-from: oklch(0.93 0.030 262);');
-    expect(indexCss).toContain('--bubble-from: oklch(0.30 0.07 265);');
+    expect(indexCss).toContain('--bubble-from: #CCFBF1;');
+    expect(indexCss).toContain('--bubble-from: #134E4A;');
     expect(indexCss).not.toContain('--bubble-from: oklch(0.958 0.003 258);');
   });
 
