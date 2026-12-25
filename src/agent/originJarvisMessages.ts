@@ -33,3 +33,23 @@ export const JARVIS_GUIDE_TIMEOUT_MESSAGE =
 
 export const JARVIS_EXECUTE_RECORDED_MESSAGE =
   '実行を記録しました。実際の操作・外部送信はしていません。';
+
+/** 枠表示の完了文。対象名の「〜を示す（押しません）」形を自然文へ直す。 */
+export function jarvisGuideShownMessage(label: string): string {
+  const place = label
+    .replace(/（押しません）$/, '')
+    .replace(/を示す$/, '')
+    .trim();
+  const subject = place ? `${place}を` : '';
+  return `${subject}枠で示しました。押していません。ご自身で押してください。`;
+}
+
+export const JARVIS_CLOSED_CANCEL_MESSAGE =
+  '閉じたため承認を取り消しました。操作は実行されていません。';
+
+export const JARVIS_REQUEST_CHANGED_CANCEL_MESSAGE =
+  '依頼が変わったため承認を取り消しました。操作は実行されていません。';
+
+export const JARVIS_VOICE_NOT_READY_MESSAGE =
+  '声の指示はまだ使えません（本人確認の仕組みが未接続のため）。'
+  + '緊急停止だけは誰の声でも使えます。';

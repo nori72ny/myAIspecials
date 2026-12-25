@@ -107,11 +107,13 @@ describe('JARVIS統一コア限定接続', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(<OriginJarvisPreviewPanel />);
     fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-stop'));
+    // 赤い緊急停止は下部バーの1個だけ（パネル内ボタンは廃止、外部指摘）。
+    expect(screen.queryByTestId('origin-jarvis-unified-stop')).toBeNull();
+    fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
       .toContain('まだ停止完了ではありません');
     // 既存プレビュー側へも停止が伝播する
-    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止完了');
+    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
     expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('stop_requested');
 
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-gesture'));
@@ -123,8 +125,9 @@ describe('JARVIS統一コア限定接続', () => {
 
     const resume = screen.getByTestId('origin-jarvis-unified-resume') as HTMLButtonElement;
     expect(resume.disabled).toBe(true);
-    const radios = screen.getAllByRole('radio');
-    // 統一コア側の再開理由（後半のラジオ群）を選ぶ
+    const radios = document.querySelectorAll<HTMLInputElement>(
+      'input[name="origin-jarvis-unified-recovery"]',
+    );
     fireEvent.click(radios[radios.length - 1]);
     expect(resume.disabled).toBe(false);
     fireEvent.click(resume);
@@ -565,7 +568,9 @@ describe('JARVIS統一コア限定接続', () => {
     expect(panel.textContent).toContain('JARVIS（プレビュー・限定公開）');
     expect(screen.getByTestId('origin-jarvis-readonly-status').textContent)
       .toContain('読み取り専用・待機中');
-    expect(panel.textContent).toContain('送信なし・0円・学習なし');
+    // 安全表示は下部バーのピル1か所だけ（重複解消、外部指摘）
+    expect(screen.getByTestId('origin-jarvis-safety').textContent).toContain('送信なし・0円・学習なし');
+    expect(panel.textContent).not.toContain('送信なし・0円・学習なし');
     expect(panel.textContent).toContain('画面内の場所の案内と簡単な質問に答えます');
     expect(panel.textContent).toContain('ボタンの自動操作や外部アプリ・端末全体の操作はしません');
     const chips = screen.getAllByTestId('origin-jarvis-guide-chip');
