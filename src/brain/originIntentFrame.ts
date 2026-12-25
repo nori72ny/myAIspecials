@@ -73,7 +73,7 @@ const DELEGATE = /(任せる|おまかせ|決めて|選んで)/;
 // 「アイコン生成スクリプト」はコード。ファイル名内の名詞は除く。
 const HEAD_NOUNS: Array<{ type: IntentDeliverableType; pattern: RegExp }> = [
   { type: 'code', pattern: /(スクリプト|プログラム|コード|関数|アプリ|api|sql|クエリ)/i },
-  { type: 'image', pattern: /(画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ|ポスター)/ },
+  { type: 'image', pattern: /(画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ|ポスター|バナー|サムネイル|風景画|肖像画)/ },
   { type: 'table', pattern: /(表|一覧|リスト|csv|スプレッドシート)/i },
   { type: 'document', pattern: /(文案|文章|レポート|報告書|提案書|企画書|議事録|メモ|資料|文書|ドキュメント|メール文|下書き|台本|手順書|仕様書|契約書|要約|まとめ)/ },
   { type: 'file', pattern: /(ファイル|フォルダ)/ },
@@ -125,6 +125,16 @@ export function parseIntentFrame(
         deliverableType = row.type;
         headNoun = m[0];
       }
+    }
+  }
+  // 強述語「〜を描いて」は視覚主辞が無くても画像成果物が一意
+  // （描いてある＝描写済み、グラフ・表は除く）。
+  if (deliverableType === 'unknown') {
+    const strongDraw = masked.match(/([^、。,.!?？！\s]{1,24})を描いて(?!ある|いる)/);
+    if (strongDraw && !/(グラフ|チャート|表|文章|文書)$/.test(strongDraw[1])) {
+      deliverableType = 'image';
+      headNoun = strongDraw[1];
+      reasonCodes.push('DELIVERABLE_STRONG_DRAW');
     }
   }
   if (blocking && deliverableType !== 'unknown') {

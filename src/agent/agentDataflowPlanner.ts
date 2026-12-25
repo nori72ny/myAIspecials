@@ -70,6 +70,99 @@ const OPERATION_TOOL: Record<OperationType, ToolName> = {
 
 const VAGUE_ONLY = /^(?:何か|いい感じに?|適当に?|うまいこと|よしなに|なんとか)(?:して|やって|お願い)?[。．\s]*$/;
 
+// ---------------------------------------------------------------------------
+// 曖昧誤計画0・negation・image弱点の構造修正（2026-12-25、制約解採用で
+// 曖昧誤計画0→1・negation 4/9・image 4/7を受けて。封印本文は不使用）
+// 曖昧境界3条件（実行依頼・対象特定・解釈がすべて同じツール列）を
+// 制約解採用にも適用する。曖昧語・抽象操作だけで具体的な変換述語が
+// 無い依頼は、保存・読取の信号があっても計画しない（解釈が分裂する）。
+// 否定は節単位で除外し肯定側を残す。画像は主辞判定・阻害述語を
+// 維持したまま視覚主辞と強述語「描いて」の入口を広げる。
+// ---------------------------------------------------------------------------
+
+const VAGUE_MARKER = /(いい感じ|いい具合|何か|適当|うまいこと|よしなに|なんとか)/;
+const ABSTRACT_TRANSFORM = /(更新して|対応して|処理して|やっておいて|片付けて|進めておいて|直しておいて)/;
+const IMAGE_HEAD = '(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ|ポスター|バナー|サムネイル|風景画|肖像画)';
+const IMAGE_GEN_VERB = '(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)';
+
+/** 引用・コード内は命令でなくデータとしてマスクする。 */
+function maskQuoted(text: string): string {
+  return text
+    .replace(/「[^」]*」/g, '「…」')
+    .replace(/『[^』]*』/g, '『…』')
+    .replace(/"[^"]*"/g, '"…"')
+    .replace(/`[^`]*`/g, '`…`');
+}
+
+/**
+ * 否定・除外された述語だけを節単位で取り除き、肯定側を残す。
+ * 対比（XではなくY）はX側だけを除き、Yを残す。
+ */
+function stripNegatedPredicates(text: string): string {
+  return text
+    // 対比除外: 「画像ではなく文章で」→「文章で」
+    .replace(/[^、。,.!?？！\s]{1,20}?(?:ではなく|じゃなくて|でなく)/g, '…')
+    // 否定述語: 「検索せずに」「保存しなくていい」「要約は不要」等
+    .replace(
+      /(?:検索|調べ|調査|リサーチ|保存|出力|書き出し|要約|翻訳|校正|添削|集計|計算|換算|変換|整理|説明|解説|生成|作成|読取|読み取り|表に|まとめ)(?:しないで|せずに|しなくて(?:いい|よい)?|しない|は不要|は要らない|なしで|抜きで)/g,
+      '…',
+    )
+    .replace(
+      /(?:読まないで|読まずに|描かないで|描かずに|作らないで|作らずに|書かないで|書かずに|まとめずに|直さずに)/g,
+      '…',
+    )
+    // 名詞除外: 「出典なしで」「画像なしで」等（肯定側の述語は残す）
+    .replace(/[^、。,.!?？！を\s]{1,12}?(?:なしで|抜きで|は不要|は要らない)/g, '…');
+}
+
+/**
+ * 画像生成述語の位置。主辞が視覚成果物で生成述語を伴う場合と、
+ * 強述語「〜を描いて」（描いてある＝描写済みは除く）の場合だけ。
+ * 「ポスターの文案」「アイコン生成スクリプト」「画像の作り方」は
+ * 主辞が文書・コード・説明であり画像にしない（阻害述語・修飾）。
+ */
+function imagePredicatePos(text: string): number {
+  const masked = stripNegatedPredicates(maskQuoted(text));
+  const headRe = new RegExp(
+    `${IMAGE_HEAD}(?:を|が|も|の案を).{0,16}${IMAGE_GEN_VERB}`,
+  );
+  const headMatch = masked.match(headRe);
+  if (headMatch?.index !== undefined) {
+    const after = masked.slice(headMatch.index);
+    // 主辞の後ろに文書・コード主辞が続く場合はそちらが成果物。
+    if (!new RegExp(`^${IMAGE_HEAD}の(?:文案|文章|説明文|タイトル|キャッチコピー|作り方)`).test(after)
+      && !new RegExp(`^${IMAGE_HEAD}(?:生成)?(?:スクリプト|プログラム|コード)`).test(after)) {
+      return headMatch.index;
+    }
+  }
+  const strong = masked.match(/[^、。,.!?？！\s]{1,24}を描いて(?!ある|いる|ほしいとは)/);
+  if (strong?.index !== undefined
+    && !/(グラフ|チャート|表|文章|文書)を描いて/.test(strong[0])) {
+    return strong.index;
+  }
+  const wish = masked.match(/描いて(?:ほしい|欲しい|ください)/);
+  return wish?.index ?? -1;
+}
+
+/** 具体的な変換述語（読取・保存だけでは変換を特定できない）。 */
+function hasConcreteTransform(text: string): boolean {
+  const masked = stripNegatedPredicates(maskQuoted(text));
+  return /(調べ|検索して|調査して|リサーチ|集計|計算|換算|変換|合計を|平均を|要約|翻訳|校正|添削|抽出|整理|まとめて|書き直し|比較して|表にして|表形式|一覧にして|説明して|解説して)/.test(masked)
+    || /(?:提案書|報告書|レポート|議事録|企画書|文書|文章|文案|資料|メモ|下書き|手順書|仕様書)(?:を|の案を).{0,12}(?:作って|作成|書いて|用意|考えて)/.test(masked)
+    || /(?:コード|スクリプト|プログラム|関数)(?:を|の).{0,12}(?:書いて|作って|作成|実装)/.test(masked)
+    || imagePredicatePos(masked) >= 0;
+}
+
+/**
+ * 曖昧境界の阻害要因: 曖昧語・抽象操作があり具体的な変換述語が
+ * 無ければ、解釈がツール列で分裂するため計画しない。
+ */
+function ambiguityBlocker(text: string): boolean {
+  const masked = maskQuoted(text);
+  if (!VAGUE_MARKER.test(masked) && !ABSTRACT_TRANSFORM.test(masked)) return false;
+  return !hasConcreteTransform(masked);
+}
+
 function node(
   id: string,
   operation: OperationType,
@@ -455,7 +548,7 @@ const TOOL_SIGNATURE: Record<ToolName, ToolSignature> = {
     inputs: 'any', output: 'image',
     // 主辞が視覚成果物で生成述語を伴う場合だけ直接根拠とする
     // （「ポスターの文案」のポスターは修飾であり根拠にしない）。
-    direct: /(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて|画像生成/,
+    direct: /(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ|ポスター|バナー|サムネイル|風景画|肖像画)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|を描いて(?!ある|いる)|画像生成/,
     excludedWords: ['画像', '絵', 'イラスト'],
   },
   file_writer: {
@@ -512,8 +605,12 @@ function buildContext(goal: string, hasAttachment: boolean): CheckContext {
   const frame = parseIntentFrame(value, { hasAttachment });
   const excludedTools = new Set<ToolName>();
   for (const [toolName, sig] of Object.entries(TOOL_SIGNATURE) as Array<[ToolName, ToolSignature]>) {
+    // 除外範囲は節単位で限定する: 除外名詞が手順語そのものか
+    // 近い複合（画像生成等）の場合だけ禁止し、修飾として含むだけの
+    // 長い名詞句では肯定側の手順まで禁止しない。
     if (frame.constraints.exclusions.some((e) => sig.excludedWords.some(
-      (w) => e.includes(w) || w.includes(e),
+      (w) => e === w
+        || ((e.startsWith(w) || e.endsWith(w)) && e.length - w.length <= 2),
     ))) excludedTools.add(toolName);
   }
   const attachmentMention = /添付/.test(value);
@@ -524,8 +621,9 @@ function buildContext(goal: string, hasAttachment: boolean): CheckContext {
   const materialPorts: PortType[] = ['request-text'];
   if (sourceKind === 'file') materialPorts.push('file-content');
   if (sourceKind === 'attachment') materialPorts.push('attachment-content');
-  const explicitSave = !/(保存しない|保存せず|保存は不要)/.test(value)
-    && /(保存して|保存する|保存し|上書き|書き出し|書き出して|エクスポート|ファイルに(?:記録|書いて|書き込)|(?:に|へ)出力して)/.test(value);
+  const explicitSave = /(保存して|保存する|保存し(?!ない|なく|せず|ません)|上書き|書き出し(?!せず|しない)|書き出して|エクスポート|ファイルに(?:記録|書いて|書き込)|(?:に|へ)出力して)/.test(
+    stripNegatedPredicates(maskQuoted(value)),
+  );
   const displayOnly = /(画面に(?:表示|出して|見せて)|表示して|見せて)/.test(value) && !explicitSave;
   return {
     value, frame, hasAttachment, excludedTools, materialPorts,
@@ -661,7 +759,8 @@ interface RequiredStep { toolName: ToolName; position: number; reason: string }
 const CONSUMING_VERB = /(読|開|要約|翻訳|校正|添削|整理|集計|計算|変換|確認|内容|中身|比較|抽出|まとめて|チェック|見て|分析)/;
 
 function requiredChain(ctx: CheckContext): RequiredStep[] {
-  const { value } = ctx;
+  // 否定された述語は必須連鎖に入れず、肯定側だけを残す。
+  const value = stripNegatedPredicates(maskQuoted(ctx.value));
   const required: RequiredStep[] = [];
   const add = (toolName: ToolName, position: number, reason: string) => {
     if (ctx.excludedTools.has(toolName)) return;
@@ -710,7 +809,7 @@ function requiredChain(ctx: CheckContext): RequiredStep[] {
     add('document_generator', explainPos, 'explain-transform');
   }
 
-  const imagePos = find(/(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて/);
+  const imagePos = imagePredicatePos(value);
   if (imagePos >= 0) add('image_prompt_compiler', imagePos, 'image-generation');
 
   const verifyPos = find(/(?:テスト|型チェック|ビルド|検証)(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|して)/);
@@ -757,20 +856,16 @@ export function solveFileConstraintPlan(
   let text = String(goal ?? '').normalize('NFKC').trim();
   if (!text || VAGUE_ONLY.test(text)) return null;
   // 引用・コード内はデータとしてマスク（中の命令語を述語にしない）。
-  text = text
-    .replace(/「[^」]*」/g, '「…」')
-    .replace(/『[^』]*』/g, '『…』')
-    .replace(/"[^"]*"/g, '"…"')
-    .replace(/`[^`]*`/g, '`…`');
+  text = maskQuoted(text);
+  // 曖昧境界: 曖昧語・抽象操作だけで具体的な変換述語が無ければ
+  // 解釈が分裂するため、保存信号があっても解にしない。
+  if (ambiguityBlocker(text)) return null;
   // 未対応の条件分岐・反復・未知操作は確認質問側に倒す（解なし）。
   if (/(もし|場合には|繰り返し|何度も|削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷)/.test(text)) {
     return null;
   }
-  // 明示除外された述語は被覆対象から外す（除外自体が対応）。
-  text = text.replace(
-    /(検索|調べ|調査|保存|要約|翻訳|校正|集計|計算|変換)(?:しないで|せずに|は不要|しなくて|しない)/g,
-    '…',
-  );
+  // 明示除外された述語は節単位で被覆対象から外し、肯定側を残す。
+  text = stripNegatedPredicates(text);
 
   const namedFiles = [...text.matchAll(FILE_NAME_RE)].map((m) => m[0]);
   const sinkNamed = namedFiles.filter((name) => new RegExp(
@@ -788,7 +883,7 @@ export function solveFileConstraintPlan(
   const sourceKind: 'attachment' | 'file' | null = attachmentSource
     ? 'attachment' : fileSource ? 'file' : null;
 
-  const explicitSave = /(保存して|保存する|保存し|上書き|書き出し|書き出して|エクスポート|ファイルに(?:記録|書いて|書き込)|(?:に|へ)出力して)/.test(text);
+  const explicitSave = /(保存して|保存する|保存し(?!ない|なく|せず|ません)|上書き|書き出し(?!せず|しない)|書き出して|エクスポート|ファイルに(?:記録|書いて|書き込)|(?:に|へ)出力して)/.test(text);
   const displayOnly = /(画面に(?:表示|出して|見せて)|表示して|見せて)/.test(text) && !explicitSave;
   // file系の信号が無ければ対象外（現行計画に触らない）。
   if (!sourceKind && !explicitSave && !displayOnly && namedFiles.length === 0) return null;
@@ -809,7 +904,7 @@ export function solveFileConstraintPlan(
   const explainPos = pos(/(説明して|解説して)/);
   const docGenPos = pos(/(?:提案書|報告書|レポート|議事録|企画書|文書|文章|文案|資料|メモ|下書き|手順書|仕様書)(?:を|の案を).{0,12}(?:作って|作成|書いて|用意|考えて)/);
   const codeGenPos = pos(/(?:コード|スクリプト|プログラム|関数)(?:を|の).{0,12}(?:書いて|作って|作成|実装)/);
-  const imagePos = pos(/(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて/);
+  const imagePos = imagePredicatePos(text);
   const verifyPos = pos(/(?:テスト|型チェック|ビルド|検証)(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|して)/);
   const readPos = pos(/(読んで|読み込んで|読み取って|開いて|内容を確認|中身を見|確認して)/);
 
@@ -874,6 +969,29 @@ function constraintFrames(
   return { solution, equivalents };
 }
 
+
+/**
+ * 制約解採用の曖昧境界3条件:
+ * ①実行依頼（具体的な変換述語、または源泉→保存の転送が明示）
+ * ②対象特定（主辞・材料・源泉・保存先のいずれかが特定）
+ * ③解釈一意（分岐低・曖昧語/抽象操作の阻害なし・解が唯一）
+ * 満たさなければ制約解を採用しない（曖昧誤計画を構造的に0へ）。
+ */
+function constraintGate(ctx: CheckContext, solution: ToolName[]): boolean {
+  if (!solution.length || ambiguityBlocker(ctx.value)) return false;
+  const transfer = ctx.sourceKind !== null && ctx.explicitSave;
+  const executable = hasConcreteTransform(ctx.value) || transfer
+    || /(読んで|読み込んで|読み取って|開いて)/.test(stripNegatedPredicates(maskQuoted(ctx.value)));
+  if (!executable) return false;
+  const targetSpecified = ctx.frame.deliverable.headNoun !== null
+    || ctx.frame.materials.length > 0
+    || ctx.frame.constraints.targetSpecified
+    || ctx.sourceKind !== null
+    || ctx.explicitSave;
+  if (!targetSpecified) return false;
+  return ctx.frame.branching === 'low';
+}
+
 /**
  * 検査・修復器としての入口（シャドウ専用）。
  * options.currentSteps は測定・テスト用の注入（省略時は現行プランナ）。
@@ -897,6 +1015,12 @@ export function planCheckedDataflow(
     return ambiguous(['NO_OP', 'SPLIT'], [], []);
   }
 
+  // 曖昧境界: 曖昧語・抽象操作だけで具体的な変換述語が無ければ、
+  // 現行計画があっても解釈が分裂するため計画しない。
+  if (ambiguityBlocker(ctx.value)) {
+    return ambiguous(['NO_OP', 'SPLIT'], [], []);
+  }
+
   // 1) 禁止ガードは型検査の矛盾として扱い、2) 現行プランナで計画P。
   const current = options.currentSteps
     ? { ok: options.currentSteps.length > 0, steps: options.currentSteps.map(
@@ -911,7 +1035,7 @@ export function planCheckedDataflow(
   //    かつ曖昧境界3条件を満たすときだけ採用する。
   if (!steps.length) {
     const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
-    if (constraint) {
+    if (constraint && constraintGate(ctx, constraint.solution)) {
       return {
         ok: true,
         steps: constraint.solution.map((toolName) => ({
@@ -983,7 +1107,7 @@ export function planCheckedDataflow(
   // 制約解析: 全述語被覆・解唯一のときだけ、被覆欠落が証明できる
   // 現行計画を置き換える。被覆が足りていれば触らない（恒等性維持）。
   const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
-  if (constraint) {
+  if (constraint && constraintGate(ctx, constraint.solution)) {
     const missingCoverage = constraint.solution.some((toolName) => {
       const equivalents = constraint.equivalents.get(toolName) ?? [toolName];
       return !steps.some((step) => equivalents.includes(step));

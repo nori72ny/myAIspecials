@@ -361,6 +361,66 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     }
   });
 
+  it('曖昧境界: 曖昧語・抽象操作だけでは保存信号があっても計画しない（最小対）', async () => {
+    const { planCheckedDataflow, solveFileConstraintPlan } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((x) => x.toolName) : null;
+    };
+    // 曖昧誤計画の型: 変換が特定できないのに reader→writer を作らない
+    expect(checked('添付、いい感じにして保存して')).toBeNull();
+    expect(checked('memo.txtをいい感じにして保存して')).toBeNull();
+    expect(checked('資料を更新して保存して')).toBeNull();
+    expect(checked('memo.txtを対応して保存して')).toBeNull();
+    expect(checked('何かmemo.txtに保存して')).toBeNull();
+    expect(solveFileConstraintPlan('添付、いい感じにして保存して')).toBeNull();
+    // 具体的な変換述語があれば曖昧語があっても解釈は一意
+    expect(checked('いい感じのポスターを作って')).toEqual(['image_prompt_compiler']);
+    expect(checked('memo.txtを要約してresult.txtに保存して'))
+      .toEqual(['file_reader', 'document_generator', 'file_writer']);
+    // 源泉→保存の転送は対象特定・解釈一意として計画する
+    expect(checked('memo.txtをresult.txtに保存して'))
+      .toEqual(['file_reader', 'file_writer']);
+  });
+
+  it('negation: 除外は節単位で限定し肯定側を残す（最小対）', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((x) => x.toolName) : null;
+    };
+    expect(checked('検索せずに添付を要約して'))
+      .toEqual(['attachment_reader', 'document_generator']);
+    expect(checked('検索なしで添付を要約して'))
+      .toEqual(['attachment_reader', 'document_generator']);
+    expect(checked('要約せずにmemo.txtを翻訳して'))
+      .toEqual(['file_reader', 'document_generator']);
+    expect(checked('memo.txtを要約して保存しなくていい'))
+      .toEqual(['file_reader', 'document_generator']);
+    expect(checked('保存は不要、memo.txtを要約して'))
+      .toEqual(['file_reader', 'document_generator']);
+    // 対比除外は除外側だけを落とし肯定側を残す
+    expect(checked('画像ではなく文章でまとめて')).toEqual(['document_generator']);
+    expect(checked('文書ではなく星空の絵を描いて')).toEqual(['image_prompt_compiler']);
+  });
+
+  it('image: 主辞判定・阻害述語を維持し入口を広げる（最小対）', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((x) => x.toolName) : null;
+    };
+    expect(checked('サムネイルを用意して')).toEqual(['image_prompt_compiler']);
+    expect(checked('バナーをデザインして')).toEqual(['image_prompt_compiler']);
+    expect(checked('ポスターを作って')).toEqual(['image_prompt_compiler']);
+    expect(checked('夕焼けの風景を描いて')).toEqual(['image_prompt_compiler']);
+    // 主辞が文書・コード・説明の場合は画像にしない
+    expect(checked('ポスターの文案を作って')).toEqual(['document_generator']);
+    expect(checked('アイコン生成スクリプトを書いて')).toEqual(['code_interpreter']);
+    expect(checked('画像の作り方を説明して')).not.toContain('image_prompt_compiler');
+    expect(checked('絵に描いてある内容を説明して')).not.toContain('image_prompt_compiler');
+  });
+
   it('compareCheckedShadow は件数集計のみで合計が一致する', async () => {
     const { compareCheckedShadow } = await import('./agentDataflowPlanner.js');
     const goals = [
