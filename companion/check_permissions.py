@@ -33,10 +33,12 @@ PROFILES = {
         "required_removals": {
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
         },
         "forbidden": {
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
             "android.permission.SYSTEM_ALERT_WINDOW",
             # Voice emergency stop is designed but NOT wired; adding a
             # microphone is a separate approval (see CAMERA_WIRING.md).

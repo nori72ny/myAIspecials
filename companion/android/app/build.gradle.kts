@@ -65,7 +65,7 @@ dependencies {
 // prerequisite of assembleDebug. UNVERIFIED until Gradle actually runs
 // (no JDK/Android SDK in the prep environment).
 val allowedPermissions = setOf("android.permission.CAMERA", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_CAMERA", "android.permission.POST_NOTIFICATIONS")
-val forbiddenPermissions = setOf("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.RECORD_AUDIO")
+val forbiddenPermissions = setOf("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.FOREGROUND_SERVICE_DATA_SYNC", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.RECORD_AUDIO")
 
 fun declaredPermissions(manifestText: String): Set<String> {
     val noComments = manifestText.replace(
@@ -114,7 +114,8 @@ fun checkManifestPermissions(label: String, manifestText: String) {
 // manifests no longer contain the remove entries, hence source-only.)
 val requiredRemovals = setOf(
     "android.permission.INTERNET",
-    "android.permission.ACCESS_NETWORK_STATE")
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC")
 
 fun checkRequiredRemovals(manifestText: String) {
     val removed = removedPermissions(manifestText)
