@@ -365,7 +365,7 @@ export type RejectReasonCode =
   | 'TYPE_CONFLICT' | 'UNLINKED_REF' | 'REPAIR_LIMIT';
 
 export interface RepairOperation {
-  kind: 'remove-extra' | 'replace' | 'complete-missing';
+  kind: 'remove-extra' | 'replace' | 'complete-missing' | 'reorder';
   toolName: ToolName;
   replacedWith?: ToolName;
   reason: RejectReasonCode;
@@ -452,7 +452,7 @@ const TOOL_SIGNATURE: Record<ToolName, ToolSignature> = {
     inputs: 'any', output: 'image',
     // 主辞が視覚成果物で生成述語を伴う場合だけ直接根拠とする
     // （「ポスターの文案」のポスターは修飾であり根拠にしない）。
-    direct: /(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて|画像生成/,
+    direct: /(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて|画像生成/,
     excludedWords: ['画像', '絵', 'イラスト'],
   },
   file_writer: {
@@ -491,6 +491,17 @@ interface CheckContext {
   excludedTools: Set<ToolName>;
   /** 材料として利用可能なポート（依頼文・名前付きファイル・添付）。 */
   materialPorts: PortType[];
+  /**
+   * 源泉の種類（file弱点の構造修正 2026-12-25）:
+   * 「添付」言及・添付有無は attachment、「この/そのファイル」等の
+   * 指示参照と名前付きファイルは file。言及自体が参照の束縛であり、
+   * 実在確認は実行側の責務として計画では材料として扱う。
+   */
+  sourceKind: 'attachment' | 'file' | null;
+  /** 保存先・保存操作の明示（終端シンクの根拠）。 */
+  explicitSave: boolean;
+  /** 画面表示のみの明示（保存シンクを付けない根拠）。 */
+  displayOnly: boolean;
 }
 
 function buildContext(goal: string, hasAttachment: boolean): CheckContext {
@@ -502,10 +513,33 @@ function buildContext(goal: string, hasAttachment: boolean): CheckContext {
       (w) => e.includes(w) || w.includes(e),
     ))) excludedTools.add(toolName);
   }
+  const attachmentMention = /添付/.test(value);
+  const deicticFile = /(?:この|その|あの)(?:ファイル|文書|資料)/.test(value);
+  const namedFile = frame.materials.some((m) => m.kind === 'named-file');
+  const sourceKind: CheckContext['sourceKind'] = hasAttachment || attachmentMention
+    ? 'attachment' : namedFile || deicticFile ? 'file' : null;
   const materialPorts: PortType[] = ['request-text'];
-  if (frame.materials.some((m) => m.kind === 'named-file')) materialPorts.push('file-content');
-  if (hasAttachment) materialPorts.push('attachment-content');
-  return { value, frame, hasAttachment, excludedTools, materialPorts };
+  if (sourceKind === 'file') materialPorts.push('file-content');
+  if (sourceKind === 'attachment') materialPorts.push('attachment-content');
+  const explicitSave = !/(保存しない|保存せず|保存は不要)/.test(value)
+    && /(保存して|保存する|保存し|上書き|書き出し|書き出して|エクスポート|ファイルに(?:記録|書いて|書き込)|(?:に|へ)出力して)/.test(value);
+  const displayOnly = /(画面に(?:表示|出して|見せて)|表示して|見せて)/.test(value) && !explicitSave;
+  return {
+    value, frame, hasAttachment, excludedTools, materialPorts,
+    sourceKind, explicitSave, displayOnly,
+  };
+}
+
+/**
+ * 直接根拠: 語句に加え、源泉参照（名前付き/指示ファイル・添付）と
+ * 保存明示も根拠とする。源泉を消費する読取を余分と誤判定しない。
+ */
+function hasDirectEvidence(toolName: ToolName, ctx: CheckContext): boolean {
+  if (TOOL_SIGNATURE[toolName].direct.test(ctx.value)) return true;
+  if (toolName === 'file_reader' && ctx.sourceKind === 'file') return true;
+  if (toolName === 'attachment_reader' && ctx.sourceKind === 'attachment') return true;
+  if (toolName === 'file_writer' && ctx.explicitSave) return true;
+  return false;
 }
 
 /**
@@ -517,7 +551,9 @@ export function checkPlanTypes(
   ctx: CheckContext,
 ): CheckedStepVerdict[] {
   const available = new Set<PortType>(ctx.materialPorts);
-  const deliverablePort = DELIVERABLE_PORT[ctx.frame.deliverable.type];
+  const deliverablePort = ctx.frame.deliverable.type === 'file'
+    && ctx.sourceKind !== null && !ctx.explicitSave
+    ? null : DELIVERABLE_PORT[ctx.frame.deliverable.type];
   return steps.map((toolName, index) => {
     const sig = TOOL_SIGNATURE[toolName];
     const reasons: RejectReasonCode[] = [];
@@ -546,7 +582,7 @@ export function checkPlanTypes(
         const supplierEvidence = sig.inputs.some((p) => (PORT_SUPPLIER[p] ?? [])
           .some((t) => TOOL_SIGNATURE[t].direct.test(ctx.value)
             || (t === 'file_reader' && ctx.materialPorts.includes('file-content'))
-            || (t === 'attachment_reader' && ctx.hasAttachment)));
+            || (t === 'attachment_reader' && ctx.sourceKind === 'attachment')));
         if (needsMaterial || supplierEvidence) {
           input = 'conflict';
           reasons.push(ctx.value.includes('添付') || /そのファイル|このファイル/.test(ctx.value)
@@ -563,13 +599,19 @@ export function checkPlanTypes(
     });
     const isLast = index === steps.length - 1;
     if (!consumedLater && !isLast) {
-      output = output === 'conflict' ? 'conflict' : 'unknown';
-      if (!sig.direct.test(ctx.value)) reasons.push('NO_OUTPUT');
+      // 出力が後段で未使用かつ直接根拠も無い手順は余分として矛盾。
+      // 直接根拠がある手順は不明に留め、落とさない。
+      if (!hasDirectEvidence(toolName, ctx)) {
+        output = 'conflict';
+        reasons.push('NO_OUTPUT');
+      } else if (output !== 'conflict') {
+        output = 'unknown';
+      }
     }
     if (isLast && deliverablePort && sig.output !== deliverablePort
       && !(deliverablePort === 'table' && sig.output === 'document')
       && sig.output !== 'saved-file' && sig.output !== 'verification-result'
-      && !sig.direct.test(ctx.value)) {
+      && !hasDirectEvidence(toolName, ctx)) {
       // 最終成果物の型が主辞と食い違い、直接根拠も無い手順は矛盾。
       output = 'conflict';
       reasons.push('TYPE_CONFLICT');
@@ -597,6 +639,169 @@ function ambiguityGate(ctx: CheckContext): { ok: boolean; reasons: RejectReasonC
     && ctx.frame.deliverable.type !== 'unknown';
   if (!unique) reasons.push('SPLIT');
   return { ok: reasons.length === 0, reasons };
+}
+
+
+// ---------------------------------------------------------------------------
+// file連鎖・composite弱点の構造修正（2026-12-25、封印file 2/12・
+// composite 1/5・欠落6→8を受けて。封印本文は不使用、自作最小対で検証）
+// 節ごとの操作フレームから「必須連鎖」を導出し、現行計画と照合する。
+// 連鎖は 源泉（添付/ファイル読取）→ 変換（意味/機械/調査/生成）→
+// 終端（保存シンク）の生産者-消費者関係で決まり、語彙の積み増しでは
+// ない。明示根拠のある手順だけを必須とし、画面表示のみでは保存を
+// 付けず、保存明示では終端を欠落させない。節間照応（「それを〜」）は
+// 前段出力を消費する変換として同じ連鎖に接続する。
+// ---------------------------------------------------------------------------
+
+interface RequiredStep { toolName: ToolName; position: number; reason: string }
+
+const CONSUMING_VERB = /(読|開|要約|翻訳|校正|添削|整理|集計|計算|変換|確認|内容|中身|比較|抽出|まとめて|チェック|見て|分析)/;
+
+function requiredChain(ctx: CheckContext): RequiredStep[] {
+  const { value } = ctx;
+  const required: RequiredStep[] = [];
+  const add = (toolName: ToolName, position: number, reason: string) => {
+    if (ctx.excludedTools.has(toolName)) return;
+    if (!required.some((r) => r.toolName === toolName)) {
+      required.push({ toolName, position, reason });
+    }
+  };
+  const find = (pattern: RegExp): number => {
+    const m = value.match(pattern);
+    return m?.index ?? -1;
+  };
+
+  // 源泉: 材料を消費する操作がある場合だけ読取を必須にする。
+  // 名前付きファイルが保存先（sink）だけの場合は源泉にしない。
+  const sinkOnly = ctx.sourceKind === 'file'
+    && ctx.frame.fileRoles.length > 0
+    && ctx.frame.fileRoles.every((r) => r.role === 'sink');
+  if (ctx.sourceKind && !sinkOnly && CONSUMING_VERB.test(value)) {
+    add(ctx.sourceKind === 'attachment' ? 'attachment_reader' : 'file_reader',
+      0, 'source-material');
+  }
+
+  const researchPos = find(/(調べ|検索して|調査して|リサーチ)/);
+  if (researchPos >= 0) add('web_search_grounding', researchPos, 'explicit-research');
+
+  const mechanicalPos = find(/(集計|計算|換算|変換)/);
+  if (mechanicalPos >= 0 && (ctx.sourceKind !== null || ctx.explicitSave
+    || /(表|合計|平均)/.test(value))) {
+    add('code_interpreter', mechanicalPos, 'mechanical-transform');
+  }
+  const codeGenPos = find(/(?:コード|スクリプト|プログラム|関数)(?:を|の).{0,12}(?:書いて|作って|作成|実装)/);
+  if (codeGenPos >= 0) add('code_interpreter', codeGenPos, 'code-generation');
+
+  const semanticPos = find(/(要約|翻訳|校正|添削|抽出|整理|まとめて|書き直し|比較して)/);
+  if (semanticPos >= 0) add('document_generator', semanticPos, 'semantic-transform');
+  const docGenPos = find(/(?:提案書|報告書|レポート|議事録|企画書|文書|文章|文案|資料|メモ|下書き|手順書|仕様書)(?:を|の案を).{0,12}(?:作って|作成|書いて|用意|考えて)/);
+  if (docGenPos >= 0) add('document_generator', docGenPos, 'document-generation');
+  // 表形式の成果物は、機械変換が無い場合だけ文書手順で担う。
+  const tablePos = find(/(表にして|表形式|一覧にして|リストにして)/);
+  if (tablePos >= 0 && !required.some((r) => r.toolName === 'code_interpreter')) {
+    add('document_generator', tablePos, 'table-deliverable');
+  }
+  // 調査・材料の説明は変換手順を要する（単独の質問回答には付けない）。
+  const explainPos = find(/(説明して|解説して)/);
+  if (explainPos >= 0 && (researchPos >= 0 || ctx.sourceKind !== null)) {
+    add('document_generator', explainPos, 'explain-transform');
+  }
+
+  const imagePos = find(/(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて/);
+  if (imagePos >= 0) add('image_prompt_compiler', imagePos, 'image-generation');
+
+  const verifyPos = find(/(?:テスト|型チェック|ビルド|検証)(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|して)/);
+  if (verifyPos >= 0) add('verification_runner', verifyPos, 'explicit-verify');
+
+  // 終端シンク: 保存明示がある場合だけ。画面表示のみでは付けない。
+  if (ctx.explicitSave && !ctx.displayOnly) {
+    add('file_writer', value.length, 'explicit-save-sink');
+  }
+
+  // 節の出現順に並べ、源泉を先頭・終端を末尾に固定する。
+  return required.sort((a, b) => {
+    const rank = (r: RequiredStep) => r.toolName === 'attachment_reader'
+      || r.toolName === 'file_reader' ? -1 : r.toolName === 'file_writer' ? 1 : 0;
+    return rank(a) - rank(b) || a.position - b.position;
+  });
+}
+
+/** 必須手順が既存手順で充足されているか（代替ツール含む）。 */
+function requiredSatisfied(toolName: ToolName, steps: ToolName[]): boolean {
+  if (steps.includes(toolName)) return true;
+  if (toolName === 'document_generator') {
+    return steps.includes('attachment_analyzer')
+      || steps.includes('attachment_reconciler');
+  }
+  return false;
+}
+
+/**
+ * 必須連鎖との照合: 誤った読取種別の置換、表示のみ保存の除去、
+ * 欠落した源泉/変換/終端の補完を行う。現行計画と必須連鎖に
+ * 重なりが無い場合は、誤手順の置換を優先して補完しない
+ * （欠落補完で誤手順を温存しないため）。
+ */
+function reconcileChain(
+  steps: ToolName[],
+  ctx: CheckContext,
+): { steps: ToolName[]; repairs: RepairOperation[] } {
+  const required = requiredChain(ctx);
+  const repairs: RepairOperation[] = [];
+  let current = [...steps];
+  const MAX_CHAIN_REPAIRS = 3;
+
+  // 読取種別の置換: 源泉が添付なら attachment_reader、ファイルなら file_reader。
+  const readerTool: ToolName | null = ctx.sourceKind === 'attachment'
+    ? 'attachment_reader' : ctx.sourceKind === 'file' ? 'file_reader' : null;
+  const wrongReader: ToolName | null = readerTool === 'attachment_reader'
+    ? 'file_reader' : readerTool === 'file_reader' ? 'attachment_reader' : null;
+  if (readerTool && wrongReader && current.includes(wrongReader)
+    && !current.includes(readerTool) && repairs.length < MAX_CHAIN_REPAIRS) {
+    current = current.map((s) => (s === wrongReader ? readerTool : s));
+    repairs.push({
+      kind: 'replace', toolName: wrongReader, replacedWith: readerTool,
+      reason: 'UNLINKED_REF',
+    });
+  }
+
+  // 画面表示のみで保存明示が無い計画の保存手順は終端矛盾として外す。
+  if (ctx.displayOnly && current.includes('file_writer') && current.length > 1
+    && repairs.length < MAX_CHAIN_REPAIRS) {
+    current = current.filter((s) => s !== 'file_writer');
+    repairs.push({ kind: 'remove-extra', toolName: 'file_writer', reason: 'NO_OUTPUT' });
+  }
+
+  const overlaps = required.some((r) => requiredSatisfied(r.toolName, current));
+  if (overlaps) {
+    for (const req of required) {
+      if (repairs.length >= MAX_CHAIN_REPAIRS) break;
+      if (requiredSatisfied(req.toolName, current)) continue;
+      // 必須連鎖の順序位置へ挿入する（源泉は先頭、終端は末尾）。
+      const reqIndex = required.indexOf(req);
+      const insertAt = current.findIndex((s) => {
+        const idx = required.findIndex((r) => r.toolName === s);
+        return idx > reqIndex;
+      });
+      current = insertAt >= 0
+        ? [...current.slice(0, insertAt), req.toolName, ...current.slice(insertAt)]
+        : [...current, req.toolName];
+      repairs.push({
+        kind: 'complete-missing', toolName: req.toolName, reason: 'NO_INPUT',
+      });
+    }
+    // 手順集合が必須連鎖と一致する場合は節順へ並べ替える（composite順序）。
+    const requiredTools = required.map((r) => r.toolName);
+    if (current.length === requiredTools.length
+      && requiredTools.every((t) => current.includes(t))
+      && current.join('>') !== requiredTools.join('>')) {
+      current = requiredTools;
+      repairs.push({
+        kind: 'reorder', toolName: requiredTools[0], reason: 'SPLIT',
+      });
+    }
+  }
+  return { steps: current, repairs };
 }
 
 /**
@@ -634,6 +839,21 @@ export function planCheckedDataflow(
   // 3) Pが空ならフォールバック: データフロー型が全充足かつ候補唯一、
   //    かつ曖昧境界3条件を満たすときだけ採用する。
   if (!steps.length) {
+    // 現行が空でも、源泉→変換→終端の必須連鎖が明示根拠で
+    // 2手順以上閉じる場合は連鎖を採用する（composite入口なし対策）。
+    const chain = requiredChain(ctx);
+    if (chain.length >= 2 && ctx.frame.branching === 'low') {
+      const chainSteps = chain.map((r) => r.toolName);
+      const verdicts = checkPlanTypes(chainSteps, ctx);
+      if (!hasConflict(verdicts)) {
+        return {
+          ok: true,
+          steps: chain.map((r) => ({ toolName: r.toolName, reasonCode: r.reason })),
+          source: 'dataflow-fallback', repairs: [], verdicts,
+          shadowOnly: true, defaultOff: true, costJpy: 0,
+        };
+      }
+    }
     const gate = ambiguityGate(ctx);
     const fallback = planDataflow(ctx.value, { hasAttachment: ctx.hasAttachment });
     if (gate.ok && fallback.ok
@@ -661,7 +881,18 @@ export function planCheckedDataflow(
     return ambiguous([...reasons], [], []);
   }
 
-  // 4) 型検査。矛盾なしならP採用（不明無視）。
+  // 4) 必須連鎖との照合（file連鎖・composite欠落の補完）→ 型検査。
+  //    矛盾なしなら採用（不明無視）。
+  const reconciled = reconcileChain(steps, ctx);
+  steps = reconciled.steps;
+  for (const repair of reconciled.repairs) {
+    if (repair.kind === 'complete-missing') {
+      reasonByTool.set(repair.toolName, 'dataflow-chain-complete');
+    }
+    if (repair.kind === 'replace' && repair.replacedWith) {
+      reasonByTool.set(repair.replacedWith, 'dataflow-chain-replace');
+    }
+  }
   let verdicts = checkPlanTypes(steps, ctx);
   if (!hasConflict(verdicts)) {
     return {
@@ -669,16 +900,18 @@ export function planCheckedDataflow(
       steps: steps.map((toolName) => ({
         toolName, reasonCode: reasonByTool.get(toolName) ?? 'current-plan',
       })),
-      source: 'current', repairs: [], verdicts,
+      source: reconciled.repairs.length ? 'current-repaired' : 'current',
+      repairs: reconciled.repairs, verdicts,
       shadowOnly: true, defaultOff: true, costJpy: 0,
     };
   }
 
-  // 5) 修復: 余分除去 → 置換 → 欠落補完。最大2操作、状態再訪で打ち切り。
-  const repairs: RepairOperation[] = [];
+  // 5) 修復: 余分除去 → 置換 → 欠落補完。連鎖照合と合わせて最大3操作、
+  //    状態再訪で打ち切る。
+  const repairs: RepairOperation[] = [...reconciled.repairs];
   const visited = new Set<string>([steps.join('>')]);
   while (hasConflict(verdicts)) {
-    if (repairs.length >= 2) {
+    if (repairs.length >= 3) {
       return ambiguous(
         [...new Set<RejectReasonCode>([
           ...verdicts.flatMap((v) => v.rejectReasons), 'REPAIR_LIMIT',
@@ -707,7 +940,7 @@ export function planCheckedDataflow(
       return laterSig.inputs !== 'any' && laterSig.inputs.includes(targetSig.output);
     });
     const removable = !outputUsed
-      && (!targetSig.direct.test(ctx.value)
+      && (!hasDirectEvidence(target, ctx)
         || ctx.excludedTools.has(target)
         || steps.indexOf(target) !== conflictIndex);
     if (removable && steps.length > 1) {
@@ -721,8 +954,8 @@ export function planCheckedDataflow(
     // 材料ポート（添付・名前付きファイル）がある場合、候補はその材料を
     // 消費するツールだけに限る。材料を無視する生成手順は代替・供給に
     // ならない（添付要約で document_generator が競合しないため）。
-    const materialPort = ctx.hasAttachment ? 'attachment-content'
-      : ctx.materialPorts.includes('file-content') ? 'file-content' : null;
+    const materialPort = ctx.sourceKind === 'attachment' ? 'attachment-content'
+      : ctx.sourceKind === 'file' ? 'file-content' : null;
     const consumesMaterial = (toolName: ToolName): boolean => {
       if (!materialPort) return true;
       const sig = TOOL_SIGNATURE[toolName];
@@ -774,7 +1007,7 @@ export function planCheckedDataflow(
           if (!consumesMaterial(supplier)) return false;
           const evidence = TOOL_SIGNATURE[supplier].direct.test(ctx.value)
             || (supplier === 'file_reader' && ctx.materialPorts.includes('file-content'))
-            || (supplier === 'attachment_reader' && ctx.hasAttachment);
+            || (supplier === 'attachment_reader' && ctx.sourceKind === 'attachment');
           const supplierSig = TOOL_SIGNATURE[supplier];
           const inputOk = supplierSig.inputs === 'any'
             || supplierSig.inputs.some((p) => availableBefore.has(p));

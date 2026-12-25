@@ -261,17 +261,18 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(plan.rejectReasons).toContain('NO_INPUT');
   });
 
-  it('修復は最大2操作で打ち切る', async () => {
+  it('修復は最大3操作で打ち切る', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
     const plan = planCheckedDataflow('提案書を作って', {
       currentSteps: [
-        'image_prompt_compiler', 'image_prompt_compiler', 'image_prompt_compiler',
+        'image_prompt_compiler', 'image_prompt_compiler',
+        'image_prompt_compiler', 'image_prompt_compiler',
       ],
     });
     expect(plan.ok).toBe(false);
     if (plan.ok === true) return;
     expect(plan.rejectReasons).toContain('REPAIR_LIMIT');
-    expect(plan.repairs.length).toBeLessThanOrEqual(2);
+    expect(plan.repairs.length).toBeLessThanOrEqual(3);
   });
 
   it('現行が空なら全充足かつ候補唯一のときだけフォールバック採用', async () => {
@@ -319,5 +320,81 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
       result.agreement + result.checkedOnly + result.currentOnly
       + result.bothAmbiguous + result.disagreement,
     ).toBe(goals.length);
+  });
+});
+
+describe('file chain / composite reconciliation (2026-12-25)', () => {
+  const checked = async (goal: string, options?: { hasAttachment?: boolean }) => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow(goal, options);
+    return plan.ok ? plan.steps.map((s) => s.toolName) : null;
+  };
+
+  it('読み取り→集計→保存の終端欠落を補完する', async () => {
+    expect(await checked('data.csvを読み込んで集計して表にしてresult.csvに保存して'))
+      .toEqual(['file_reader', 'code_interpreter', 'file_writer']);
+  });
+
+  it('節間照応「それを」で源泉と終端を接続する', async () => {
+    expect(await checked('sales.csvを集計して、それを表にして、それを保存して'))
+      .toEqual(['file_reader', 'code_interpreter', 'file_writer']);
+  });
+
+  it('同一ファイル上書きは源泉読取を補完する', async () => {
+    expect(await checked('notes.mdを校正して同じファイルに上書きして'))
+      .toEqual(['file_reader', 'document_generator', 'file_writer']);
+  });
+
+  it('添付は attachment_reader、名前付きファイルは file_reader', async () => {
+    expect(await checked('添付を要約してファイルに保存して', { hasAttachment: true }))
+      .toEqual(['attachment_reader', 'document_generator', 'file_writer']);
+    expect(await checked('添付ファイルを読んで翻訳して'))
+      .toEqual(['attachment_reader', 'document_generator']);
+    expect(await checked('memo.txtを読んで要約してsummary.mdに保存して'))
+      .toEqual(['file_reader', 'document_generator', 'file_writer']);
+  });
+
+  it('指示参照ファイルは材料として束縛し読取を落とさない', async () => {
+    expect(await checked('このファイルを要約して画面に表示して'))
+      .toEqual(['file_reader', 'document_generator']);
+  });
+
+  it('保存先明示と画面表示のみを区別する', async () => {
+    expect(await checked('議事録を作ってファイルに保存して'))
+      .toEqual(['document_generator', 'file_writer']);
+    expect(await checked('議事録を作って画面に出して'))
+      .toEqual(['document_generator']);
+    expect(await checked('data.csvを変換して画面に表示して'))
+      .toEqual(['file_reader', 'code_interpreter']);
+  });
+
+  it('機械変換の連鎖欠落を補完する', async () => {
+    expect(await checked('input.jsonを変換してoutput.jsonに書き出して'))
+      .toEqual(['file_reader', 'code_interpreter', 'file_writer']);
+  });
+
+  it('複数成果物の欠落（画像）を補完する', async () => {
+    expect(await checked('資料を調べて要約して、画像も作って'))
+      .toEqual(['web_search_grounding', 'document_generator', 'image_prompt_compiler']);
+  });
+
+  it('compositeは節順に並べ替える（検証→まとめ）', async () => {
+    expect(await checked('コードを書いてテストを実行して、結果をまとめて'))
+      .toEqual(['code_interpreter', 'verification_runner', 'document_generator']);
+  });
+
+  it('添付集計→画像→保存の連鎖を閉じる', async () => {
+    expect(await checked('添付の表を集計してグラフ画像を作って保存して', { hasAttachment: true }))
+      .toEqual(['attachment_reader', 'code_interpreter', 'image_prompt_compiler', 'file_writer']);
+  });
+
+  it('転送（読んで保存）は変換を足さない', async () => {
+    expect(await checked('memo.txtを読んでそのままファイルに保存して'))
+      .toEqual(['file_reader', 'file_writer']);
+  });
+
+  it('除外された成果物は補完しない', async () => {
+    expect(await checked('画像は不要で提案書を作って保存して'))
+      .toEqual(['document_generator', 'file_writer']);
   });
 });
