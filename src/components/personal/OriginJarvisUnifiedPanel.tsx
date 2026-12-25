@@ -20,6 +20,7 @@ import {
   JARVIS_GUIDE_TIMEOUT_MESSAGE, JARVIS_REQUEST_CHANGED_CANCEL_MESSAGE,
   JARVIS_VOICE_NOT_READY_MESSAGE, jarvisGuideShownMessage,
 } from '../../agent/originJarvisMessages';
+import { jarvisGuideDelayMs } from '../../agent/originJarvisGuideDelay';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -165,7 +166,18 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const completeGuideProcessing = (generation: number) => {
     guideGuardRef.current!.complete(generation);
   };
+  // J13検証用遅延注入（専用クエリ時のみ・既定無効・1回限り消費）。
+  // クエリなしでは0で通常経路と完全に同じ。遅延中も緊急停止・処理停止は
+  // 即時有効で、タイムアウト・停止後に遅れて来た完了は実行も表示上書きも
+  // しない（世代・状態照合で無効化する）。
+  const guideDelayRemainingRef = useRef<number | null>(null);
+  if (guideDelayRemainingRef.current === null) {
+    guideDelayRemainingRef.current = jarvisGuideDelayMs();
+  }
+  const guideDelayTimer = useRef<number | null>(null);
+  const [guideDelayActive, setGuideDelayActive] = useState(false);
   useEffect(() => () => {
+    if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
     guideGuardRef.current?.dispose();
     if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
     // 画面からカードが消えるなら承認も失効させる（fail-closed）。
@@ -407,18 +419,38 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (guideProcessingRef.current && !autoExecute && requestText === lastGuideRequestRef.current) return;
     lastGuideRequestRef.current = requestText;
     const generation = startGuideProcessing();
-    try {
-      runGuidePlan(requestText, autoExecute);
-    } catch {
-      clearAnnotation();
-      dispatchJarvisCloseSidebar();
-      setGuideStep(null);
-      showGuideFeedback('確認中に問題が起きました。表示が途中の可能性があります。次の手：画面を確認して、もう一度聞いてください。');
-    } finally {
-      // 完了申告はここだけ。例外・拒否・直接回答の全経路で申告され、
-      // 申告が無いままならwatchdogがタイムアウト文言を出す。
-      completeGuideProcessing(generation);
+    const executeGuidePlan = () => {
+      try {
+        runGuidePlan(requestText, autoExecute);
+      } catch {
+        clearAnnotation();
+        dispatchJarvisCloseSidebar();
+        setGuideStep(null);
+        showGuideFeedback('確認中に問題が起きました。表示が途中の可能性があります。次の手：画面を確認して、もう一度聞いてください。');
+      } finally {
+        // 完了申告はここだけ。例外・拒否・直接回答の全経路で申告され、
+        // 申告が無いままならwatchdogがタイムアウト文言を出す。
+        completeGuideProcessing(generation);
+      }
+    };
+    const delayMs = guideDelayRemainingRef.current ?? 0;
+    if (delayMs > 0) {
+      // 1回限り消費して失効させる。以後の依頼は通常経路に戻る。
+      guideDelayRemainingRef.current = 0;
+      setGuideDelayActive(true);
+      guideDelayTimer.current = window.setTimeout(() => {
+        guideDelayTimer.current = null;
+        setGuideDelayActive(false);
+        // 遅れた完了は無効: watchdog発火（timed_out）・処理停止
+        // （cancelled）・緊急停止後のいずれでも、実行も表示上書きも
+        // しない。タイムアウト文言・停止表示をそのまま残す。
+        if (guideGuardRef.current?.state() !== 'processing') return;
+        if (endpoint.state().stop.state !== 'running') return;
+        executeGuidePlan();
+      }, delayMs);
+      return;
     }
+    executeGuidePlan();
   };
 
   // 質問例チップ・2択チップ: タップで入力欄へ入れてそのまま実行する。
@@ -446,6 +478,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   };
   // 処理中の停止: 表示を止め、未実行であることを明示する。
   const onGuideProcessingStop = () => {
+    if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
+    guideDelayTimer.current = null;
+    setGuideDelayActive(false);
     guideGuardRef.current?.cancel();
     guideProcessingRef.current = false;
     setGuideProcessing(false);
@@ -620,6 +655,14 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (prevStopStateRef.current === stop.state) return;
     prevStopStateRef.current = stop.state;
     if (stop.state !== 'running') {
+      // 処理中に緊急停止したら、watchdog・検証用遅延も止める。止めないと
+      // 停止表示の上に後からタイムアウト文言が重なる（Preview実測で再現）。
+      if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
+      guideDelayTimer.current = null;
+      setGuideDelayActive(false);
+      guideGuardRef.current?.cancel();
+      guideProcessingRef.current = false;
+      setGuideProcessing(false);
       setCard(null);
       setGuideStep(null);
       setGuideFeedback(null);
@@ -683,7 +726,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           </button>
           {guideProcessing && (
             <p data-testid="origin-jarvis-guide-processing" role="status" className="origin-jarvis__card-note">
-              確認しています…（下の「止める」で表示を止められます）
+              確認しています…{guideDelayActive ? '（検証用に遅延中です）' : ''}（下の「止める」で表示を止められます）
             </p>
           )}
         </div>
