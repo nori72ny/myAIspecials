@@ -305,6 +305,22 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     // Verb-stem negation and contrast exclusion drop the excluded tool.
     ['画像は作らなくていいので、文章で説明してください', ['document_generator']],
     ['画像ではなく文章でまとめてください', ['document_generator']],
+    // Fix3 file-write priority: explicit save owns its clause.
+    ['結果を表形式でまとめてファイルに保存してください', ['file_writer']],
+    ['議事録をファイルに保存してください', ['file_writer']],
+    ['メモをPDFで出力してください', ['file_writer']],
+    ['この文章を校正してファイルに保存してください', ['document_generator', 'file_writer']],
+    ['メモをファイルに書いてください', ['file_writer']],
+    ['一覧をエクスポートしてください', ['file_writer']],
+    ['結果を保存しておいてください', ['file_writer']],
+    // ず-negation drops only the excluded operation.
+    ['画像を作らずに文章で説明してください', ['document_generator']],
+    ['検索せずに手元の文章を要約してください', ['document_generator']],
+    // Image needs an explicit visual operation, not a topic noun.
+    ['写真の整理方法を説明してください', ['document_generator']],
+    ['ポスターを作ってください', ['image_prompt_compiler']],
+    // Unknown deliverable with a thinking verb is document work.
+    ['キャッチコピーを考えてください', ['document_generator']],
   ])('plans by intent frame: %s', (goal, steps) => {
     expect(stepsOf(goal)).toEqual(steps);
   });

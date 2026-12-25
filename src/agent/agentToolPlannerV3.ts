@@ -34,7 +34,11 @@ function scoreGoal(goal: string): ScoredTool[] {
     // to exclude it; drop the excluded clause prefix / noun phrase
     // so the surviving positive request is what gets planned.
     .replace(/[^、。,.!?？！]*?(?:なくて(?:いい|よい|大丈夫|結構|構わない)|なくても(?:いい|よい|大丈夫|結構|構わない))/g, ' ')
-    .replace(/[^、。,.!?？！を]{1,16}?(?:ではなく|じゃなくて|でなく)/g, ' ');
+    .replace(/[^、。,.!?？！を]{1,16}?(?:ではなく|じゃなくて|でなく)/g, ' ')
+    // ず-negation (画像を作らずに文章で / 検索せずに要約だけ):
+    // the excluded operation and its clause prefix drop, the
+    // surviving positive request after it stays.
+    .replace(/[^、。,.!?？！]*?(?:せずに|作らずに|調べずに|使わずに|入れずに|含めずに|書かずに|保存せずに)/g, ' ');
   const rows: ScoredTool[] = [];
 
   const add = (toolName: ToolName, score: number, reasonCode: string, pattern: RegExp) => {
@@ -88,7 +92,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'file_writer',
     5,
     'write-specific-file',
-    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|(?<!比較|日程|予定|工程|スケジュール)表(?!現|示|情|面)|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))|(?:(?:ファイル|ドキュメント).{0,16}(?:保存|書き出し|出力))/i,
+    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え|書いて|書き込|記録|保存|書き出し|出力|エクスポート))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え|書いて|書き込|記録).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|(?<!比較|日程|予定|工程|スケジュール)表(?!現|示|情|面)|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))|(?:(?:ファイル|ドキュメント).{0,16}(?:保存|書き出し|出力))/i,
   );
   // Verification is a step only when an operation actually runs it
   // (テストを実行して / テストして / ビルドが通るか確認して). A bare
@@ -101,11 +105,15 @@ function scoreGoal(goal: string): ScoredTool[] {
     'verification-command',
     /\b(?:run|execute)\b.{0,24}\b(?:tests?|lint|typecheck|build|verification)\b|\b(?:tests?|lint|typecheck|build|verification)\b.{0,16}\b(?:run|execute|pass|check)\b|(?:テスト|型チェック|ビルド|検証)(?:と(?:テスト|型チェック|ビルド|検証))?(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|通して|して|ください)|(?:実行|走らせ|回して).{0,16}(?:テスト|型チェック|ビルド|検証)/,
   );
+  // An image step needs an explicit visual operation, not a bare
+  // topic noun: 「写真の整理方法を教えて」 is not image generation.
+  // The operation may precede or follow the noun, and a bare
+  // request form (〜が欲しい / 〜をお願い) counts as the operation.
   add(
     'image_prompt_compiler',
     4,
     'visual-request',
-    /\b(image|visual|banner|poster|thumbnail|illustration|photo)\b|画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ|アイコン|図解|表紙デザイン/,
+    /(?:画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ|アイコン|図解|表紙デザイン).{0,24}(?:作って|作り|作成|生成|描いて|描く|デザイン|出して|編集|加工|変換|変えて|欲しい|ください|お願い)|(?:作って|作成|生成|描いて|デザイン).{0,24}(?:画像|バナー|ポスター|サムネ|イラスト|写真|ロゴ|アイコン|図解)|画像プロンプト|\b(?:create|generate|draw|design)\b.{0,32}\b(?:image|visual|banner|poster|thumbnail|illustration|photo|logo|icon)\b|\b(?:image|banner|poster|thumbnail|illustration|logo|icon)\b.{0,24}\b(?:please|create|generate|draw|design)\b/i,
   );
   // Schedule tables (日程表/予定表/工程表/スケジュール表, round 3) are
   // composed document deliverables, not file artifacts: without this
@@ -227,20 +235,20 @@ function scoreGoal(goal: string): ScoredTool[] {
   // Clause boundaries are sentence punctuation; a dot inside a
   // named file (config.yaml) is not a boundary.
   const clauses = value.split(/[、。!?？！\n]+|,\s+|\.\s+/).filter(clause => clause.trim().length > 0);
-  const VAGUE_OBJECT = /何か|なにか|いい感じ|適当|面白いこと|すごいもの|何でも|なんでも|よさそうなもの/;
+  const VAGUE_OBJECT = /何か|なにか|いい感じ|適当|面白い(?:こと|もの)|すごい(?:もの|こと)|何でも|なんでも|よさそうなもの|良いもの|いいもの|何かしら|何となく|なんとなく/;
   const NON_DOCUMENT_OBJECT = /コード|スクリプト|プログラム|関数|正規表現|クエリ|画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|ファイル|csv|システム|アプリ|ツール|仕組み|表(?!現|情)|一覧表|グラフ/;
   for (const clause of clauses) {
     // Unknown concrete deliverable: 「対象を作って/書いて/まとめて/
     // 用意して」 is document work unless the same clause explicitly
     // names code, image, file, system building, or table form.
-    const deliverable = clause.match(/([^\s]{2,40}?)(?:を|の案を|案を)(?:作って|作り|作成して|作成|書いて|書く|まとめて|まとめ|用意して|用意|準備して|準備|仕上げて|下書きして)/);
+    const deliverable = clause.match(/([^\s]{2,40}?)(?:を|の案を|案を)(?:作って|作り|作成して|作成|書いて|書く|まとめて|まとめ|用意して|用意|準備して|準備|仕上げて|下書きして|考えて|提案して)/);
     if (deliverable && !VAGUE_OBJECT.test(deliverable[1]) && !NON_DOCUMENT_OBJECT.test(clause)) {
       rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'deliverable-frame' });
     }
     // Material transformation without a deliverable noun:
     // 「決定事項を抽出して」「文章を添削して」.
     if (/(?:抽出|添削|推敲|言い換え|抜き出し|洗い出し)(?:して|し|する)?/.test(clause)
-      && !NON_DOCUMENT_OBJECT.test(clause)) {
+      && !NON_DOCUMENT_OBJECT.test(clause) && !VAGUE_OBJECT.test(clause)) {
       rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'material-transform' });
     }
     // Table/list output form is a composed document deliverable
@@ -254,7 +262,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     // is composed document work unless the object is code itself
     // (code-work owns that) or an image/file operation is explicit.
     if (/(?:説明|解説)(?:して|し|する)/.test(clause)
-      && !/コード|スクリプト|関数|バグ|エラー/.test(clause)) {
+      && !/コード|スクリプト|関数|バグ|エラー/.test(clause) && !VAGUE_OBJECT.test(clause)) {
       rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'explanation-frame' });
     }
     // Research frame: investigation verbs and gathering external
@@ -279,8 +287,13 @@ function scoreGoal(goal: string): ScoredTool[] {
   }
   // Explicit save destination / export format without the word
   // ファイル: 「pdfとして出力して」「結果を保存しておいて」.
-  if (/(?:pdf|csv|excel|テキスト|マークダウン|md)(?:形式)?(?:として|で)?(?:保存|出力|書き出し)/.test(value)
-    || /(?:に|へ|として)保存(?:して|しておいて|する)/.test(value)) {
+  if (/(?:pdf|csv|excel|テキスト|マークダウン|md)(?:形式)?(?:として|で)?(?:保存|出力|書き出し|エクスポート)/.test(value)
+    || /(?:に|へ|として)保存(?:して|しておいて|する)/.test(value)
+    // A bare explicit save/export operation is a file write even
+    // without a named destination: 「結果を保存しておいて」
+    // 「一覧をエクスポートして」. Negated saves were stripped above.
+    || /(?:を|も)(?:保存|書き出し|エクスポート)(?:して|しておいて|する)/.test(value)
+    || /(?:保存|エクスポート)(?:しておいて|してください)/.test(value)) {
     rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'save-destination-frame' });
   }
   // Attachment as explicit read material: 「添付の表を見て集計して」.
@@ -430,6 +443,33 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
   const hasCodeGeneration = strong.some(row => row.toolName === 'code_interpreter');
   if (hasCodeGeneration && hasWriter) {
     strong = strong.filter(row => row.toolName !== 'file_writer');
+  }
+
+  // File-write priority (fix3, 2026-12-25): an explicit file save /
+  // write operation owns its clause. A generic document frame
+  // (deliverable / table-format / explanation / material transform)
+  // beside it is the content being written, not a second step —
+  // 「結果を表形式でまとめてファイルに保存して」 is one writer step.
+  // A concrete document work step in its own right (校正して
+  // ファイルに保存 / 提案書を作成して保存) stays two steps.
+  const GENERIC_DOCUMENT_REASONS = new Set([
+    'deliverable-frame', 'table-format-frame', 'explanation-frame', 'material-transform',
+  ]);
+  if (hasWriter
+    && strong.some(row => row.toolName === 'document_generator' && GENERIC_DOCUMENT_REASONS.has(row.reasonCode))) {
+    strong = strong.filter(row => !(row.toolName === 'document_generator' && GENERIC_DOCUMENT_REASONS.has(row.reasonCode)));
+  }
+  // Saving an existing document object without creating or
+  // transforming it (議事録をファイルに保存して / メモをPDFで
+  // 出力して) is a file write only; the document noun names the
+  // material, not a generation step. Creation/transformation
+  // verbs before the save keep the document step.
+  if (hasWriter
+    && strong.some(row => row.toolName === 'document_generator')
+    && /(?:を|の内容を)(?:ファイル|[^、。,.!?？！\s]{0,24}\.[a-z0-9_-]{1,12}|pdf|csv|excel|テキスト|マークダウン)(?:に|へ|として|で)(?:保存|出力|書き出し|エクスポート|書いて|書き込|記録)/.test(goal.normalize('NFKC').toLowerCase())
+    && (!/(?:作って|作り|作成|書いて|校正|翻訳|要約|まとめて|書き直し|添削|抽出)/.test(goal.normalize('NFKC'))
+      || /ファイル(?:に|へ)(?:書いて|書き込|記録)/.test(goal.normalize('NFKC')))) {
+    strong = strong.filter(row => row.toolName !== 'document_generator');
   }
 
   // Inline numeric table (see scoreGoal): the document step computes
