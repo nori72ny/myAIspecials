@@ -43,7 +43,7 @@ export const ORIGIN_CF_PROOF_TOKEN_ENV = "ORIGIN_CF_PROOF_TOKEN" as const;
 export const ORIGIN_CF_AI_TOKEN_ENV = "ORIGIN_CF_AI_TOKEN" as const;
 
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
-const MAX_CF_REQUEST_TIMEOUT_MS = 52_000;
+const MAX_CF_REQUEST_TIMEOUT_MS = 90_000; // wait separation 2026-12-25: sole-route long generations need >52s; function limit is 120s
 const PROOF_REQUEST_TIMEOUT_MS = 10_000;
 // Published Workers AI rates for @cf/google/gemma-4-26b-a4b-it (Neurons per 1M tokens),
 // rechecked 2026-11-06 against the official pricing page. Used only to record an estimated
