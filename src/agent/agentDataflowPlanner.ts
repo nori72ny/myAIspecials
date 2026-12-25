@@ -365,7 +365,7 @@ export type RejectReasonCode =
   | 'TYPE_CONFLICT' | 'UNLINKED_REF' | 'REPAIR_LIMIT';
 
 export interface RepairOperation {
-  kind: 'remove-extra' | 'replace' | 'complete-missing' | 'reorder';
+  kind: 'remove-extra' | 'replace' | 'complete-missing' | 'reorder' | 'constraint-replace';
   toolName: ToolName;
   replacedWith?: ToolName;
   reason: RejectReasonCode;
@@ -382,7 +382,7 @@ export type CheckedDataflowPlan =
   | {
       ok: true;
       steps: Array<{ toolName: ToolName; reasonCode: string }>;
-      source: 'current' | 'current-repaired' | 'dataflow-fallback';
+      source: 'current' | 'current-repaired' | 'dataflow-fallback' | 'constraint';
       repairs: RepairOperation[];
       verdicts: CheckedStepVerdict[];
       /** 連鎖照合はログのみ（修復発火条件から除外、2026-12-25縮小）。 */
@@ -729,6 +729,151 @@ function requiredChain(ctx: CheckContext): RequiredStep[] {
   });
 }
 
+// ---------------------------------------------------------------------------
+// file弱点の制約解析（外部助言 Claude 2026-12-25、file 4/12を受けて）
+// 「計画を作って直す」のではなく、要求を述語枠に分解し、全述語が
+// ちょうど1操作か明示除外に対応し、解が唯一のときだけ計画を出す。
+// 引用・コード内文字列は命令でなくデータとしてマスクする。
+// 節の順序制約（てから/た後/前に）を位置で表し、照応は型が合う
+// 先行出力が唯一の場合だけ解決する。被覆できない述語・未知操作・
+// 条件分岐があれば解なし（触らない）。現行計画へは、述語被覆の
+// 欠落が証明できる場合だけ置き換え、正しい計画は壊さない。
+// ---------------------------------------------------------------------------
+
+interface PredicateFrame {
+  toolName: ToolName;
+  position: number;
+  /** 被覆判定で等価とみなすツール（analyzer等を壊さないため）。 */
+  equivalents: ToolName[];
+}
+
+const FILE_NAME_RE = /[\w.-]+\.(?:txt|md|csv|tsv|json|docx?|xlsx?|pdf|png|jpe?g|ya?ml|ts|js|py)\b/gi;
+
+export function solveFileConstraintPlan(
+  goal: string,
+  options: { hasAttachment?: boolean } = {},
+): ToolName[] | null {
+  void options;
+  let text = String(goal ?? '').normalize('NFKC').trim();
+  if (!text || VAGUE_ONLY.test(text)) return null;
+  // 引用・コード内はデータとしてマスク（中の命令語を述語にしない）。
+  text = text
+    .replace(/「[^」]*」/g, '「…」')
+    .replace(/『[^』]*』/g, '『…』')
+    .replace(/"[^"]*"/g, '"…"')
+    .replace(/`[^`]*`/g, '`…`');
+  // 未対応の条件分岐・反復・未知操作は確認質問側に倒す（解なし）。
+  if (/(もし|場合には|繰り返し|何度も|削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷)/.test(text)) {
+    return null;
+  }
+  // 明示除外された述語は被覆対象から外す（除外自体が対応）。
+  text = text.replace(
+    /(検索|調べ|調査|保存|要約|翻訳|校正|集計|計算|変換)(?:しないで|せずに|は不要|しなくて|しない)/g,
+    '…',
+  );
+
+  const namedFiles = [...text.matchAll(FILE_NAME_RE)].map((m) => m[0]);
+  const sinkNamed = namedFiles.filter((name) => new RegExp(
+    `${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:に|へ)(?:保存|書き出し|出力|記録)`,
+  ).test(text));
+  const sourceNamed = namedFiles.filter((name) => !sinkNamed.includes(name));
+  // 添付の存在だけでは源泉にしない。言及が参照の束縛になる。
+  const attachmentSource = /添付/.test(text);
+  const deicticSource = /(?:この|その|あの)(?:ファイル|文書|資料|表)/.test(text);
+  const withoutAttachmentFile = text.replace(/添付ファイル/g, '添付');
+  const genericFileSource = /(?:ファイル|資料)(?:を|の内容|の中身)/.test(withoutAttachmentFile)
+    && !/(?:ファイル|資料)に保存/.test(withoutAttachmentFile);
+  const fileSource = sourceNamed.length > 0 || deicticSource || genericFileSource;
+  if (attachmentSource && fileSource) return null; // 源泉が一意でない
+  const sourceKind: 'attachment' | 'file' | null = attachmentSource
+    ? 'attachment' : fileSource ? 'file' : null;
+
+  const explicitSave = /(保存して|保存する|保存し|上書き|書き出し|書き出して|エクスポート|ファイルに(?:記録|書いて|書き込)|(?:に|へ)出力して)/.test(text);
+  const displayOnly = /(画面に(?:表示|出して|見せて)|表示して|見せて)/.test(text) && !explicitSave;
+  // file系の信号が無ければ対象外（現行計画に触らない）。
+  if (!sourceKind && !explicitSave && !displayOnly && namedFiles.length === 0) return null;
+
+  const frames: PredicateFrame[] = [];
+  const addFrame = (toolName: ToolName, position: number, equivalents: ToolName[] = [toolName]) => {
+    if (position < 0) return;
+    if (!frames.some((f) => f.toolName === toolName)) {
+      frames.push({ toolName, position, equivalents });
+    }
+  };
+  const pos = (pattern: RegExp): number => text.match(pattern)?.index ?? -1;
+
+  const researchPos = pos(/(調べ|検索して|調査して|リサーチ)/);
+  const mechanicalPos = pos(/(集計|計算|換算|変換|合計を|平均を)/);
+  const semanticPos = pos(/(要約|翻訳|校正|添削|抽出|整理|まとめて|書き直し|比較して|誤字を直|直して)/);
+  const tablePos = pos(/(表にして|表形式|一覧にして|リストにして)/);
+  const explainPos = pos(/(説明して|解説して)/);
+  const docGenPos = pos(/(?:提案書|報告書|レポート|議事録|企画書|文書|文章|文案|資料|メモ|下書き|手順書|仕様書)(?:を|の案を).{0,12}(?:作って|作成|書いて|用意|考えて)/);
+  const codeGenPos = pos(/(?:コード|スクリプト|プログラム|関数)(?:を|の).{0,12}(?:書いて|作って|作成|実装)/);
+  const imagePos = pos(/(?:画像|絵|イラスト|写真|壁紙|似顔絵|挿絵|表紙|アイコン|ロゴ)(?:を|が|も|の案を).{0,16}(?:作って|作成|生成|描いて|用意|考えて|ほしい|欲しい|デザイン)|描いて/);
+  const verifyPos = pos(/(?:テスト|型チェック|ビルド|検証)(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|して)/);
+  const readPos = pos(/(読んで|読み込んで|読み取って|開いて|内容を確認|中身を見|確認して)/);
+
+  const hasTransform = [researchPos, mechanicalPos, semanticPos, tablePos,
+    explainPos, docGenPos, codeGenPos, imagePos].some((p) => p >= 0);
+  // 照応「それを」は型が合う先行出力が唯一の場合だけ解決する。
+  if (/(それを|その結果を)/.test(text) && !sourceKind && researchPos < 0) return null;
+
+  if (sourceKind && (readPos >= 0 || hasTransform || explicitSave)) {
+    const reader = sourceKind === 'attachment' ? 'attachment_reader' : 'file_reader';
+    frames.push({ toolName: reader, position: -1, equivalents: [reader] });
+  }
+  addFrame('web_search_grounding', researchPos);
+  if (mechanicalPos >= 0) addFrame('code_interpreter', mechanicalPos);
+  if (codeGenPos >= 0) addFrame('code_interpreter', codeGenPos);
+  const documentEquivalents: ToolName[] = [
+    'document_generator', 'attachment_analyzer', 'attachment_reconciler',
+  ];
+  if (semanticPos >= 0) addFrame('document_generator', semanticPos, documentEquivalents);
+  if (docGenPos >= 0) addFrame('document_generator', docGenPos, documentEquivalents);
+  // 表形式は機械変換があれば出力形式にすぎず、無ければ文書手順で担う。
+  if (tablePos >= 0 && mechanicalPos < 0) {
+    addFrame('document_generator', tablePos, documentEquivalents);
+  }
+  if (explainPos >= 0) {
+    if (!sourceKind && researchPos < 0) return null;
+    addFrame('document_generator', explainPos, documentEquivalents);
+  }
+  addFrame('image_prompt_compiler', imagePos);
+  if (explicitSave && !displayOnly) addFrame('file_writer', text.length);
+  addFrame('verification_runner', verifyPos === -1 ? -1 : text.length + 1);
+
+  if (!frames.length) return null;
+  // 読取だけ・保存だけの転送も解になるが、材料なし保存は解にしない。
+  if (explicitSave && !sourceKind && !hasTransform) return null;
+
+  const rank = (f: PredicateFrame): number => (
+    f.toolName === 'attachment_reader' || f.toolName === 'file_reader' ? -1
+      : f.toolName === 'file_writer' ? 1
+        : f.toolName === 'verification_runner' ? 2 : 0);
+  // 「前に」は出現順と実行順が逆になるため変換手順の順序を反転する。
+  const reverseTransforms = /前に/.test(text);
+  const ordered = [...frames].sort((a, b) => rank(a) - rank(b)
+    || (reverseTransforms && rank(a) === 0 && rank(b) === 0
+      ? b.position - a.position : a.position - b.position));
+  return ordered.map((f) => f.toolName);
+}
+
+/** 制約解の述語枠（被覆欠落の証明用に内部で再計算する）。 */
+function constraintFrames(
+  goal: string,
+  hasAttachment: boolean,
+): { solution: ToolName[]; equivalents: Map<ToolName, ToolName[]> } | null {
+  const solution = solveFileConstraintPlan(goal, { hasAttachment });
+  if (!solution) return null;
+  const equivalents = new Map<ToolName, ToolName[]>();
+  for (const toolName of solution) {
+    equivalents.set(toolName, toolName === 'document_generator'
+      ? ['document_generator', 'attachment_analyzer', 'attachment_reconciler']
+      : [toolName]);
+  }
+  return { solution, equivalents };
+}
+
 /**
  * 検査・修復器としての入口（シャドウ専用）。
  * options.currentSteps は測定・テスト用の注入（省略時は現行プランナ）。
@@ -765,6 +910,20 @@ export function planCheckedDataflow(
   // 3) Pが空ならフォールバック: データフロー型が全充足かつ候補唯一、
   //    かつ曖昧境界3条件を満たすときだけ採用する。
   if (!steps.length) {
+    const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
+    if (constraint) {
+      return {
+        ok: true,
+        steps: constraint.solution.map((toolName) => ({
+          toolName, reasonCode: 'constraint-unique-solution',
+        })),
+        source: 'constraint',
+        repairs: [],
+        verdicts: checkPlanTypes(constraint.solution, ctx),
+        chainLog: requiredChain(ctx).map((r) => r.toolName),
+        shadowOnly: true, defaultOff: true, costJpy: 0,
+      };
+    }
     const gate = ambiguityGate(ctx);
     const fallback = planDataflow(ctx.value, { hasAttachment: ctx.hasAttachment });
     if (gate.ok && fallback.ok
@@ -819,6 +978,39 @@ export function planCheckedDataflow(
   //     直せない矛盾として確認質問（計画なし）にする。
   if (steps.some((t) => ctx.excludedTools.has(t))) {
     return ambiguous(['NO_OP'], [], verdicts);
+  }
+
+  // 制約解析: 全述語被覆・解唯一のときだけ、被覆欠落が証明できる
+  // 現行計画を置き換える。被覆が足りていれば触らない（恒等性維持）。
+  const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
+  if (constraint) {
+    const missingCoverage = constraint.solution.some((toolName) => {
+      const equivalents = constraint.equivalents.get(toolName) ?? [toolName];
+      return !steps.some((step) => equivalents.includes(step));
+    });
+    const samePlan = steps.length === constraint.solution.length
+      && steps.every((step, i) => step === constraint.solution[i]);
+    // 保存述語が無い（引用内・画面表示のみを含む）のに保存シンクが
+    // ある場合も、根拠なし操作として証明できる。
+    const extraSink = steps.includes('file_writer')
+      && !constraint.solution.includes('file_writer');
+    if ((missingCoverage || extraSink) && !samePlan) {
+      return {
+        ok: true,
+        steps: constraint.solution.map((toolName) => ({
+          toolName, reasonCode: 'constraint-unique-solution',
+        })),
+        source: 'constraint',
+        repairs: [{
+          kind: 'constraint-replace',
+          toolName: constraint.solution[0],
+          reason: 'NO_INPUT',
+        }],
+        verdicts: checkPlanTypes(constraint.solution, ctx),
+        chainLog,
+        shadowOnly: true, defaultOff: true, costJpy: 0,
+      };
+    }
   }
 
   // (b) 逆転候補: 入力が未充足の消費者 i と、その入力を供給する

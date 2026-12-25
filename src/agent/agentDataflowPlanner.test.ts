@@ -176,12 +176,11 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(plan.repairs).toEqual([]);
   });
 
-  it('縮小: 余分・置換・補完は行わず現行計画を壊さない', async () => {
+  it('縮小: 被覆欠落が証明できない余分・置換は触らず現行計画を壊さない', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
     const cases: Array<[string, string[]]> = [
       ['提案書を作って', ['document_generator', 'image_prompt_compiler']],
       ['ポスターの文案を作って', ['image_prompt_compiler']],
-      ['添付を要約して', ['attachment_analyzer']],
       ['提案書を作って', ['file_reader']],
     ];
     for (const [goal, steps] of cases) {
@@ -287,16 +286,18 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     }
   });
 
-  it('連鎖照合はログのみ: chainLogに記録し計画は変えない', async () => {
+  it('連鎖照合はログのみ、保存述語の被覆欠落は制約解析で補う', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
     const plan = planCheckedDataflow('data.csvを読み込んで集計して表にしてresult.csvに保存して', {
       currentSteps: ['file_reader', 'code_interpreter'],
     });
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.steps.map((x) => x.toolName)).toEqual(['file_reader', 'code_interpreter']);
+    expect(plan.steps.map((x) => x.toolName)).toEqual([
+      'file_reader', 'code_interpreter', 'file_writer',
+    ]);
+    expect(plan.source).toBe('constraint');
     expect(plan.chainLog).toContain('file_writer');
-    expect(plan.repairs).toEqual([]);
   });
 
   it('三値判定を手順ごとに返す', async () => {
@@ -308,6 +309,55 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     for (const verdict of plan.verdicts) {
       expect(['satisfied', 'unknown', 'conflict']).toContain(verdict.input);
       expect(['satisfied', 'unknown', 'conflict']).toContain(verdict.output);
+    }
+  });
+
+  it('制約解析: file述語被覆の欠落だけ置き換える（最小対）', async () => {
+    const { planCheckedDataflow, solveFileConstraintPlan } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((s) => s.toolName) : null;
+    };
+    // 源泉の種類: 添付と名前付きファイルで reader が変わる
+    expect(checked('添付を集計して表にして')).toEqual(['attachment_reader', 'code_interpreter']);
+    expect(checked('sales.csvを集計して表にして')).toEqual(['file_reader', 'code_interpreter']);
+    // 出力先: 保存明示で writer、画面表示のみでは付けない
+    expect(checked('memo.txtを読んで要約してresult.txtに保存して'))
+      .toEqual(['file_reader', 'document_generator', 'file_writer']);
+    expect(checked('memo.txtを読んで要約して画面に表示して'))
+      .toEqual(['file_reader', 'document_generator']);
+    // 引用内はデータ: 「保存して」「削除して」を述語にしない
+    expect(checked('memo.txtに「保存して」と書いてある内容を要約して'))
+      .toEqual(['file_reader', 'document_generator']);
+    expect(checked('「削除して」という文をmemo.txtから翻訳して'))
+      .toEqual(['file_reader', 'document_generator']);
+    // 保存先だけの名前付きファイルは源泉にしない
+    expect(checked('提案書を作ってproposal.pdfに保存して'))
+      .toEqual(['document_generator', 'file_writer']);
+    // 未知操作・曖昧は解なしで触らない
+    expect(solveFileConstraintPlan('memo.txtを削除して')).toBeNull();
+    expect(solveFileConstraintPlan('何かいい感じにして')).toBeNull();
+    // file信号が無ければ対象外
+    expect(solveFileConstraintPlan('提案書を作って')).toBeNull();
+  });
+
+  it('制約解析: 被覆が足りた正解計画は壊さない（恒等性）', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const gold: Array<[string, string[]]> = [
+      ['添付を要約して', ['attachment_reader', 'attachment_analyzer']],
+      ['memo.txtを読んで要約して', ['file_reader', 'document_generator']],
+      ['data.csvを集計して表にして', ['file_reader', 'code_interpreter']],
+      ['議事録を作ってファイルに保存して', ['document_generator', 'file_writer']],
+      ['提案書を作って', ['document_generator']],
+    ];
+    for (const [goal, steps] of gold) {
+      const plan = planCheckedDataflow(goal, {
+        hasAttachment: true, currentSteps: steps as never,
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      expect(plan.steps.map((x) => x.toolName)).toEqual(steps);
+      expect(plan.repairs).toEqual([]);
     }
   });
 
