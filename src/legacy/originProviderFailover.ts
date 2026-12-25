@@ -881,6 +881,35 @@ function isDirectChatDispatch(request: OriginProviderExecutionRequest): boolean 
 }
 
 /**
+ * Whether the Groq route can actually serve this dispatch: configured
+ * (API key present) AND its free-model evidence is current, proven by
+ * the same route-plan construction the route itself runs. A configured
+ * route whose evidence has expired is skipped before execution on
+ * every dispatch (evidence-stale), so it must not hold the Cloudflare
+ * reserve, the 25s Cloudflare attempt cap, the circuit-open skip, or
+ * the Groq-first order: while it cannot serve, Cloudflare is the
+ * serving route and keeps the full remaining total budget
+ * (2026-12-25 timeout structure fix). The Groq attempt itself is
+ * still entered and recorded as an evidence-stale skip, so attempt
+ * evidence is unchanged.
+ */
+function groqRouteEffective(
+  request: OriginProviderExecutionRequest,
+  env: NodeJS.ProcessEnv,
+  options?: OriginProviderFailoverOptions,
+): boolean {
+  if (!isOriginGroqRouteConfigured(env)) return false;
+  const planResult = buildOriginGroqRoutePlan(
+    { ...request.plan, timeoutMs: Math.max(request.plan.timeoutMs, ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS) },
+    {
+      groqFreeModelCatalog: options?.groqCatalog,
+      nowMs: options?.nowMs,
+    },
+  );
+  return planResult.ok === true;
+}
+
+/**
  * Whether the Groq-first order governs this dispatch: the Groq route
  * exists, and either the dispatch is a direct chat dispatch under
  * the owner switch (S-1), or the caller forced the order through
@@ -890,7 +919,7 @@ function isDirectChatDispatch(request: OriginProviderExecutionRequest): boolean 
  * exactly.
  */
 function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: NodeJS.ProcessEnv, options?: OriginProviderFailoverOptions): boolean {
-  if (!isOriginGroqRouteConfigured(env)) return false;
+  if (!groqRouteEffective(request, env, options)) return false;
   if (options?.forceGroqFirstOrder === true) return true;
   return isOriginGroqFirstEnabled(env)
     && isDirectChatDispatch(request);
@@ -898,7 +927,8 @@ function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: Nod
 
 /**
  * The slice of the remaining budget the second route may consume. While the
- * third (Groq) route is configured, the reserve for that route is subtracted so
+ * third (Groq) route is effective (configured with current evidence; see
+ * groqRouteEffective), the reserve for that route is subtracted so
  * the third route always starts with at least the reserve left (PKG-4 PR-1);
  * earlier routes that finish sooner leave the third route more than the reserve.
  * Without a configured third route the second route keeps the full remainder.
@@ -917,7 +947,7 @@ function cloudflareSliceMs(request: OriginProviderExecutionRequest, options: Ori
     const attemptBudgetMs = Math.max(1, options.cloudflareAttemptBudgetMs ?? ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS);
     return Math.min(remainingMs, attemptBudgetMs);
   }
-  if (!isOriginGroqRouteConfigured(env)) return remainingMs;
+  if (!groqRouteEffective(request, env, options)) return remainingMs;
   const reserveMs = Math.max(0, options.groqReserveMs ?? ORIGIN_GROQ_ROUTE_RESERVE_MS);
   const attemptBudgetMs = Math.max(1, options.cloudflareAttemptBudgetMs ?? ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS);
   return Math.min(remainingMs - reserveMs, attemptBudgetMs);
@@ -1852,7 +1882,7 @@ async function failOverStreamFromCloudflareRoute(
     },
   };
   const circuit = cloudflareCircuitOpen(options);
-  if (circuit && isOriginGroqRouteConfigured(env)) {
+  if (circuit && groqRouteEffective(request, env, options)) {
     const skipped = cloudflareAttemptEvidence("skipped", {
       skipReason: ORIGIN_CLOUDFLARE_CIRCUIT_SKIP_REASON,
       errorCode: circuit.errorCode,
@@ -1975,7 +2005,7 @@ async function failOverFromCloudflareRoute(
   skippedFallbackError: () => OriginProviderError,
 ): Promise<OriginProviderExecutionResult> {
   const circuit = cloudflareCircuitOpen(options);
-  if (circuit && isOriginGroqRouteConfigured(env)) {
+  if (circuit && groqRouteEffective(request, env, options)) {
     const skipped = cloudflareAttemptEvidence("skipped", {
       skipReason: ORIGIN_CLOUDFLARE_CIRCUIT_SKIP_REASON,
       errorCode: circuit.errorCode,
