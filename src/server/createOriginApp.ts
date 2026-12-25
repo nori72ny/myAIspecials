@@ -31,6 +31,7 @@ import { createMcpManagementRouter, type McpManagementDependencies } from "../mc
 import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscribeRouter.js";
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
+import type { OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
 
 const FULL_GIT_SHA = /^[0-9a-f]{40}$/i;
@@ -38,7 +39,7 @@ export function resolveOriginReleaseSha(env: NodeJS.ProcessEnv = process.env): s
 
 export function createOriginApp(
   env: NodeJS.ProcessEnv = process.env,
-  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router } = {},
+  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router; ownerSessionStore?: OwnerSessionSharedStore } = {},
 ): Express {
   const app = express();
   app.disable("x-powered-by");
@@ -107,7 +108,7 @@ export function createOriginApp(
   // rejected 415 first). The voice route is a single exact path and the
   // router enforces the same-origin rule itself.
   // 本物認証の影配線（既定OFF、必須化しない）。既存経路の受理条件は不変。
-  app.use(createOwnerSessionRouter(env));
+  app.use(createOwnerSessionRouter(env, integrations.ownerSessionStore));
   app.use(createOriginVoiceTranscribeRouter(env));
   // The code delegation is one shared instance for the v3 router and
   // the interop router, so an interop run's code steps delegate through

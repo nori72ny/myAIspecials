@@ -160,21 +160,21 @@ export function verifyOwnerSession(
  */
 const revokedSids = new Map<string, number>();
 const MAX_REVOKED = 10_000;
-function sidHash(sid: string): string {
+export function ownerSidHash(sid: string): string {
   return createHash("sha256").update(`origin.owner.revoked.v1:${sid}`).digest("hex");
 }
-export function revokeOwnerSession(payload: OwnerSessionPayload, now: number): void {
+export function revokeOwnerSession(payload: OwnerSessionPayload, now: number): boolean {
   for (const [key, exp] of revokedSids) if (exp <= now) revokedSids.delete(key);
-  if (revokedSids.size >= MAX_REVOKED) {
-    const oldest = revokedSids.keys().next().value;
-    if (oldest !== undefined) revokedSids.delete(oldest);
-  }
-  revokedSids.set(sidHash(payload.sid), payload.exp);
+  // 期限前の失効情報を容量都合で削除しない（削除するとリプレイが再有効化する）。
+  // 満杯なら false を返し、呼び出し側が fail-closed（503）にする。
+  if (!revokedSids.has(ownerSidHash(payload.sid)) && revokedSids.size >= MAX_REVOKED) return false;
+  revokedSids.set(ownerSidHash(payload.sid), payload.exp);
+  return true;
 }
 export function isOwnerSessionRevoked(sid: string, now: number): boolean {
-  const exp = revokedSids.get(sidHash(sid));
+  const exp = revokedSids.get(ownerSidHash(sid));
   if (exp === undefined) return false;
-  if (exp <= now) { revokedSids.delete(sidHash(sid)); return false; }
+  if (exp <= now) { revokedSids.delete(ownerSidHash(sid)); return false; }
   return true;
 }
 /** スライディング更新要否: 残りがTTLの半分未満で、絶対上限内なら更新する。 */

@@ -10,7 +10,8 @@
   各端末の初回にパスフレーズを入力し、以後はセッション Cookie で保持する
   （2026-12-25 10:03 オーナー承認: 生成秘密を保管・各端末初回入力、セッション 7 日／上限 30 日）。
 - サーバーが保持するのはパスフレーズの scrypt ハッシュのみ
-  （固定ソルト `origin.owner.passphrase.v1`、N=16384, r=8, p=1、64 バイト、hex 128 文字）。
+  （ランダムソルト付き v2 形式 `scrypt$v2$N=131072,r=8,p=1$<salt>$<hash>`、
+  64 バイト。固定ソルトの旧形式は受理しない）。
   平文はサーバー・リポジトリ・ログのどこにも置かない。照合は `timingSafeEqual`。
 - 入力の上限 512 文字。空・非文字列・上限超過は単一コード `OWNER_AUTH_FAILED`（401）で、
   失敗理由を区別して返さない（列挙防止）。
@@ -20,7 +21,7 @@
 - Cookie 名 `__Host-origin-owner`、属性 `Path=/; HttpOnly; Secure; SameSite=Strict`。
   `__Host-` 接頭辞の要件（Secure・Path=/・Domain なし）を満たす。
 - トークンは `base64url(payload).base64url(HMAC-SHA256)`。payload は
-  `{v:1, kind:"owner-session", sid, iat, authAt, exp}`。sid は 16 バイト乱数。
+  `{v:1, kind:"owner-session", sid, iat, authAt, exp, epoch}`。sid は 16 バイト乱数。
 - 有効期間: スライディング 7 日、初回認証（authAt）から絶対上限 30 日。
   更新しても authAt は維持され、上限を超えた更新は拒否される。
 - 検証は署名・形式・sid 長・時刻（exp、未来 iat/authAt は 30 秒の時計ずれ許容のみ）・
@@ -51,15 +52,16 @@
   `'TRUE'`・`' true'`・`'true '`・`'1'`・`'yes'`・`'on'`・空・未設定はすべて無効
   （テストで固定）。
 - 有効でも秘密 2 件（`ORIGIN_OWNER_SESSION_SECRET` 32 バイト以上、
-  `ORIGIN_OWNER_PASSPHRASE_SCRYPT` 小文字 hex 128 文字）が揃わなければ
+  `ORIGIN_OWNER_PASSPHRASE_SCRYPT` v2 形式）が揃わなければ
   503 `OWNER_AUTH_NOT_CONFIGURED` で fail-closed。旧鍵が不正形式でも同様。
 - 鍵分離: セッション秘密が operator／approval／interop の各秘密と一致したら
   構成不正として 503（流用禁止をコードで強制）。
 - 無効時: login／logout／status は 503 `OWNER_AUTH_DISABLED`、authenticated は false。
   既存経路は不変（テストで `/health` 200 を確認）。画面は節と理由を常時表示し、
   無言失敗にしない。
-- レート制限: login 5 回／分、status・logout 60 回／分。超過は 429
-  `OWNER_AUTH_RATE_LIMITED`。画面は平易な文言で案内する。
+- レート制限: login は IP 別 5 回／分＋全体 10 回／分を共有ストアで数える。
+  status・logout は 60 回／分。超過は 429 `OWNER_AUTH_RATE_LIMITED`。
+  画面は平易な文言で案内する。
 
 ## 5. 締め出し防止・復旧導線
 
@@ -98,6 +100,8 @@
   未確認のまま必須化判断はしない。
 - 実機（Pixel 9a・iPad Air）での往復、モバイル幅、外部検査の合格は未了。
 - 必須化後の認可（S3/S4）・CSRF ゲート同時 ON・監視／ログの実運用は未実装。
+- 共有ストアの実DB（マイグレーション適用後の本番相当環境）での往復は未確認。
+  テストは注入ストアとSQLモックで固定した。
 
 ## 7. 切り戻し手順
 
@@ -149,3 +153,32 @@
   保護対象 API への CSRF 実検証は必須化（S3/S4）段階で適用する。
 - 未確認のまま: Preview 実測 (c)〜(e)、実機、外部再々検査。
   (c)〜(e) は v2 形式での Preview 再登録後に実施する。
+
+## 10. 外部再々検査への対応: 共有ストア化と証拠整合（2026-12-25 20:02 承認分）
+
+外部再々検査（ChatGPT）総合 7.8/10 不合格への対応。合格とは言わない。
+
+- 共有ストア実装: `src/server/ownerSessionSharedStore.ts`。既存の無料
+  Postgres 基盤（MCP 接続ストアと同じ `POSTGRES_URL` / `DATABASE_URL` /
+  `SUPABASE_DB_URL`、新規課金・新規サービスなし）へ、失効レジストリ
+  （sid の SHA-256 ハッシュ＋期限）とログイン試行カウンタ
+  （キーhash＋固定窓、原子 upsert）を移した。マイグレーションは
+  `supabase/migrations/20261225200000_origin_owner_session_store.sql`
+  （RLS 有効、service_role のみ、平文・Cookie値・IP平文は保存しない）。
+  マイグレーションの実DB適用は本書の範囲外で、必須化前に適用・確認する。
+- 容量問題の解消: 期限前の失効情報は削除しない（掃除は期限切れのみ）。
+  プロセス内レジストリも満杯時は最古を消さず、記録できなければ
+  logout は 503 で fail-closed（成功と言わない）。
+- 障害時: ストア障害は login／logout／status とも 503
+  `OWNER_AUTH_STORE_UNAVAILABLE`（fail-closed）。
+- 必須化条件: `ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE='true'` では
+  Postgres 共有ストアが無い限り 503。必須化（S3/S4）時にこのスイッチを
+  ON にすることを必須条件とする。DB 未構成の影配線ではプロセス内
+  ストアに落ちる（単一インスタンス限定であることを明記）。
+- テスト追加: 共有ストア単体（期限・原子カウント・SQL・障害時）、
+  2 インスタンス間で logout→別インスタンスでリプレイ拒否、全体上限
+  11 回目 429、ストア障害・必須スイッチ不足で 503。
+- 証拠整合: 本書の旧記述（固定ソルト・N=16384・hex 形式・レート制限の
+  旧仕様・payload 項目）を現行実装へ全面整合した。
+- 未確認のまま: Preview 実測 (c)〜(e)、実DB往復、実機、外部再検査、
+  重要 API への認可・再認証適用（S3/S4）。

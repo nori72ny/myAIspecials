@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { hashOwnerPassphrase } from "./ownerSessionAuth.js";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createOriginApp } from "./createOriginApp.js";
+import { InMemoryOwnerSessionStore, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 
 const PASSPHRASE = "test-only-generated-passphrase-0123456789";
 const STORED_HASH = hashOwnerPassphrase(PASSPHRASE, Buffer.alloc(16, 7));
@@ -120,5 +122,42 @@ describe("owner session router (shadow, default OFF)", () => {
     const app = createOriginApp(env());
     const status = await request(app).get("/api/owner/session/status").set("Cookie", "__Host-origin-owner=abc.def");
     expect(status.body.authenticated).toBe(false);
+  });
+  it("shared store: logout on one instance revokes replay on another", { timeout: 60_000 }, async () => {
+    const store = new InMemoryOwnerSessionStore();
+    const appA = createOriginApp(env(), { ownerSessionStore: store });
+    const appB = createOriginApp(env(), { ownerSessionStore: store });
+    const login = await request(appA).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    const cookie = String(login.headers["set-cookie"]).split(";")[0];
+    const logout = await request(appA).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie)
+      .set("x-origin-csrf", login.body.csrfToken).send({});
+    expect(logout.status).toBe(200);
+    const replay = await request(appB).get("/api/owner/session/status").set("Cookie", cookie);
+    expect(replay.body.authenticated).toBe(false);
+  });
+  it("shared store: global login limit counts across instances (11th is 429)", { timeout: 60_000 }, async () => {
+    const store = new InMemoryOwnerSessionStore();
+    const globalKey = createHash("sha256").update("origin.owner.attempt.v1:global:owner-login").digest("hex");
+    const now = Date.now();
+    for (let i = 0; i < 10; i += 1) await store.hitLoginAttempt(globalKey, 10, 60_000, now);
+    const appB = createOriginApp(env(), { ownerSessionStore: store });
+    const res = await request(appB).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
+    expect(res.status).toBe(429);
+  });
+  it("store failure and missing required shared store fail closed with 503", { timeout: 60_000 }, async () => {
+    const broken: OwnerSessionSharedStore = {
+      kind: "postgres",
+      async revoke() { throw new Error("down"); },
+      async isRevoked() { throw new Error("down"); },
+      async hitLoginAttempt() { throw new Error("down"); },
+    };
+    const app = createOriginApp(env(), { ownerSessionStore: broken });
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_STORE_UNAVAILABLE");
+    const required = createOriginApp(env({ ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE: "true" }));
+    const blocked = await request(required).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(blocked.status).toBe(503);
+    expect(blocked.body.code).toBe("OWNER_AUTH_STORE_UNAVAILABLE");
   });
 });
