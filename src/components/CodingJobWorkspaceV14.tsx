@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import OriginAgentActionProgressV31 from './personal/OriginAgentActionProgressV31';
 import OriginCodingWorkspaceV31 from './personal/OriginCodingWorkspaceV31';
 import { getSessionCredential, useSessionCredential } from '../security/sessionCredentials';
+import OriginComposer from './OriginComposer';
 
 // 状態確認の時間上限（デザイン是正バッチ6、切り分け案1）。応答が
 // 滞留しても「確認中」のまま固まらず、上限で「今は利用できません」
@@ -422,7 +423,7 @@ export default function CodingJobWorkspaceV14({ initialGoal, onOpenSettings, onG
 
       <section className="origin-workspace rounded-2xl p-4">
         <label htmlFor="coding-goal" className="block text-sm font-bold">{ja ? '作りたいもの・直したいこと' : 'What to build or fix'}</label>
-        <textarea
+        <OriginComposer autoResize={{ min: 128, max: 176 }}
           id="coding-goal"
           value={goal}
           onChange={event => setGoal(event.target.value)}

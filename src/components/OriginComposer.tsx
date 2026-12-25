@@ -1,0 +1,45 @@
+import React, { forwardRef, useEffect, useRef, type TextareaHTMLAttributes } from 'react';
+
+/**
+ * UI/UX P1-7 第1段：主入力4本（チャット／オリンにおまかせ／コード／
+ * 画像パネル）の共通入力部品。状態と送信処理は各画面側に残し、
+ * ここは描画・IME変換中の高さ固定・自動リサイズだけを担う。
+ * 送信キー・引き継ぎ・上書き確認・取消の挙動は呼び出し側のまま変えない。
+ */
+export type OriginComposerProps = TextareaHTMLAttributes<HTMLTextAreaElement> & {
+  /** 指定すると値に応じて min〜max px で自動リサイズする（IME変換中は固定）。 */
+  autoResize?: { min: number; max: number };
+};
+
+const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
+  function OriginComposer({ autoResize, className, style, onCompositionStart, onCompositionEnd, value, ...props }, ref) {
+    const innerRef = useRef<HTMLTextAreaElement | null>(null);
+    const composingRef = useRef(false);
+
+    useEffect(() => {
+      if (!autoResize || composingRef.current || !innerRef.current) return;
+      const el = innerRef.current;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(Math.max(el.scrollHeight, autoResize.min), autoResize.max)}px`;
+    }, [value, autoResize]);
+
+    return (
+      <textarea
+        {...props}
+        value={value}
+        ref={(el) => {
+          innerRef.current = el;
+          if (typeof ref === 'function') ref(el);
+          else if (ref) (ref as { current: HTMLTextAreaElement | null }).current = el;
+        }}
+        data-origin-composer="shared"
+        onCompositionStart={(event) => { composingRef.current = true; onCompositionStart?.(event); }}
+        onCompositionEnd={(event) => { composingRef.current = false; onCompositionEnd?.(event); }}
+        className={[className, 'resize-none outline-none focus:outline-none'].filter(Boolean).join(' ')}
+        style={style}
+      />
+    );
+  },
+);
+
+export default OriginComposer;

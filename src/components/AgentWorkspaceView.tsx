@@ -28,6 +28,7 @@ import {
 import { X } from 'lucide-react';
 import { buildAgentCapabilityGuide } from './orinFeatureCatalog';
 import { AGENT_GUIDE_COPY } from './agentGuideCopy';
+import OriginComposer from './OriginComposer';
 import { reportAgentActivity, type AgentActivityStepStatus } from '../agent/agentActivityStore';
 import { agentPartialLedgerEnabled, shadowAuditAgentReport } from '../agent/agentPartialLedger';
 import { detectSensitiveInput } from '../lib/orchestration/SensitiveInputDetector';
@@ -1052,7 +1053,7 @@ export default function AgentWorkspaceView({ initialGoal = '', onGoalChange, onO
         </div>
 
         <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">{ja ? '任せたいこと' : 'What to delegate'}</label>
-        <textarea id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
+        <OriginComposer autoResize={{ min: 112, max: 176 }} id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
           disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
           placeholder={ja ? '例：このテーマを調べて要点をまとめ、文書案を作ってください' : 'Example: Research this topic, summarize the key points, and draft a document'}
           className="mt-2 min-h-28 w-full resize-none rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-6 outline-none focus:ring-2 focus:ring-origin-brand disabled:cursor-not-allowed disabled:opacity-70" />
