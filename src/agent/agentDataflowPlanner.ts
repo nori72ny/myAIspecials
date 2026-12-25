@@ -462,6 +462,21 @@ export interface RepairOperation {
   toolName: ToolName;
   replacedWith?: ToolName;
   reason: RejectReasonCode;
+  /** 発火規則ID（規則ごとの改善・破壊件数の記録用、必須）。 */
+  ruleId: string;
+}
+
+/**
+ * 出力3値（外部助言 Claude 2026-12-25 採用）:
+ * PLAN=計画確定 / CLARIFY=確認質問（曖昧・未説明の否定/条件/訂正・
+ * 直せない違反）/ UNSUPPORTED=対応操作の語彙外。
+ */
+export type PlanDisposition = 'PLAN' | 'CLARIFY' | 'UNSUPPORTED';
+
+/** 名前のある違反・所見。規則ID必須で、規則単位の無効化・条件絞りを可能にする。 */
+export interface GateFinding {
+  ruleId: string;
+  detail: string;
 }
 
 export interface CheckedStepVerdict {
@@ -480,6 +495,8 @@ export type CheckedDataflowPlan =
       verdicts: CheckedStepVerdict[];
       /** 連鎖照合はログのみ（修復発火条件から除外、2026-12-25縮小）。 */
       chainLog: ToolName[];
+      disposition: 'PLAN';
+      findings: GateFinding[];
       shadowOnly: true;
       defaultOff: true;
       costJpy: 0;
@@ -491,6 +508,8 @@ export type CheckedDataflowPlan =
       repairs: RepairOperation[];
       verdicts: CheckedStepVerdict[];
       chainLog: ToolName[];
+      disposition: 'CLARIFY' | 'UNSUPPORTED';
+      findings: GateFinding[];
       shadowOnly: true;
       defaultOff: true;
       costJpy: 0;
@@ -992,6 +1011,53 @@ function constraintGate(ctx: CheckContext, solution: ToolName[]): boolean {
   return ctx.frame.branching === 'low';
 }
 
+
+// ---------------------------------------------------------------------------
+// 曖昧境界ゲート（外部助言 Claude 2026-12-25、曖昧誤計画1件残存・
+// 既存file後退を受けて。封印本文は不使用）
+// 出力3値 PLAN/CLARIFY/UNSUPPORTED。入力全体の被覆が必須で、否定・
+// 条件・訂正が未説明なら計画しない。拒否した手順は後段で復活させない。
+// ゲート: 曖昧該当→CLARIFY / P0違反なし→P0そのまま（findings空なら
+// 再構築しない）/ P0に名前のある違反がありP1唯一・全被覆・違反なし
+// →P1 / P0違反ありP1条件不足→CLARIFY / P0なしP1唯一→P1 /
+// それ以外→P0。「良さそう」で上書きしない。
+// ---------------------------------------------------------------------------
+
+const UNSUPPORTED_OP = /(削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷して)/;
+const CONDITION_MARKER = /(もし|場合には|場合に|たら|れば|ときは|時に)/;
+const CORRECTION_MARKER = /(やっぱり|訂正|間違|取り消し|キャンセルして|ではなく|じゃなくて)/;
+
+/**
+ * 否定・条件・訂正の説明可能性。対比・否定述語は stripNegatedPredicates
+ * と除外集合で説明済み。条件分岐と訂正（対比以外）は未説明として残る。
+ */
+function unexplainedFindings(ctx: CheckContext): GateFinding[] {
+  const findings: GateFinding[] = [];
+  const masked = maskQuoted(ctx.value);
+  if (CONDITION_MARKER.test(masked)) {
+    findings.push({ ruleId: 'UNEXPLAINED_CONDITION', detail: '条件分岐が未説明のため計画しない' });
+  }
+  const correction = masked.match(CORRECTION_MARKER);
+  if (correction && !/(ではなく|じゃなくて)/.test(correction[0])) {
+    findings.push({ ruleId: 'UNEXPLAINED_CORRECTION', detail: '訂正が未説明のため計画しない' });
+  }
+  return findings;
+}
+
+/** P1候補の違反検査: 除外手順の復活と型矛盾があれば違反。 */
+function candidateViolations(steps: ToolName[], ctx: CheckContext): GateFinding[] {
+  const findings: GateFinding[] = [];
+  for (const toolName of steps) {
+    if (ctx.excludedTools.has(toolName)) {
+      findings.push({ ruleId: 'EXCLUDED_TOOL_REVIVAL', detail: toolName });
+    }
+  }
+  if (hasConflict(checkPlanTypes(steps, ctx))) {
+    findings.push({ ruleId: 'CANDIDATE_TYPE_CONFLICT', detail: steps.join('>') });
+  }
+  return findings;
+}
+
 /**
  * 検査・修復器としての入口（シャドウ専用）。
  * options.currentSteps は測定・テスト用の注入（省略時は現行プランナ）。
@@ -1005,20 +1071,39 @@ export function planCheckedDataflow(
     rejectReasons: RejectReasonCode[],
     repairs: RepairOperation[],
     verdicts: CheckedStepVerdict[],
+    disposition: 'CLARIFY' | 'UNSUPPORTED' = 'CLARIFY',
+    findings: GateFinding[] = [],
   ): CheckedDataflowPlan => ({
     ok: false, code: 'CHECKED_PLAN_AMBIGUOUS', rejectReasons, repairs,
     verdicts, chainLog: requiredChain(ctx).map((r) => r.toolName),
+    disposition, findings,
     shadowOnly: true, defaultOff: true, costJpy: 0,
   });
 
   if (!ctx.value || VAGUE_ONLY.test(ctx.value)) {
-    return ambiguous(['NO_OP', 'SPLIT'], [], []);
+    return ambiguous(['NO_OP', 'SPLIT'], [], [], 'CLARIFY',
+      [{ ruleId: 'AMBIGUOUS_INPUT', detail: '対象・操作が特定できない' }]);
   }
 
   // 曖昧境界: 曖昧語・抽象操作だけで具体的な変換述語が無ければ、
   // 現行計画があっても解釈が分裂するため計画しない。
   if (ambiguityBlocker(ctx.value)) {
-    return ambiguous(['NO_OP', 'SPLIT'], [], []);
+    return ambiguous(['NO_OP', 'SPLIT'], [], [], 'CLARIFY',
+      [{ ruleId: 'AMBIGUOUS_INPUT', detail: '曖昧語・抽象操作のみで変換が特定できない' }]);
+  }
+
+  // 語彙外操作だけの依頼は UNSUPPORTED。対応操作と混ざる場合は
+  // 入力全体を被覆できないため CLARIFY（部分計画を出さない）。
+  if (UNSUPPORTED_OP.test(maskQuoted(ctx.value))) {
+    const partial = hasConcreteTransform(ctx.value);
+    return ambiguous(['NO_OP'], [], [], partial ? 'CLARIFY' : 'UNSUPPORTED',
+      [{ ruleId: 'UNSUPPORTED_OPERATION', detail: '対応操作の語彙外を含む' }]);
+  }
+
+  // 否定・条件・訂正が未説明なら計画しない（被覆必須）。
+  const unexplained = unexplainedFindings(ctx);
+  if (unexplained.length) {
+    return ambiguous(['SPLIT'], [], [], 'CLARIFY', unexplained);
   }
 
   // 1) 禁止ガードは型検査の矛盾として扱い、2) 現行プランナで計画P。
@@ -1035,7 +1120,8 @@ export function planCheckedDataflow(
   //    かつ曖昧境界3条件を満たすときだけ採用する。
   if (!steps.length) {
     const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
-    if (constraint && constraintGate(ctx, constraint.solution)) {
+    if (constraint && constraintGate(ctx, constraint.solution)
+      && candidateViolations(constraint.solution, ctx).length === 0) {
       return {
         ok: true,
         steps: constraint.solution.map((toolName) => ({
@@ -1043,6 +1129,7 @@ export function planCheckedDataflow(
         })),
         source: 'constraint',
         repairs: [],
+        disposition: 'PLAN', findings: [],
         verdicts: checkPlanTypes(constraint.solution, ctx),
         chainLog: requiredChain(ctx).map((r) => r.toolName),
         shadowOnly: true, defaultOff: true, costJpy: 0,
@@ -1051,6 +1138,7 @@ export function planCheckedDataflow(
     const gate = ambiguityGate(ctx);
     const fallback = planDataflow(ctx.value, { hasAttachment: ctx.hasAttachment });
     if (gate.ok && fallback.ok
+      && candidateViolations(fallback.steps.map((s) => s.toolName), ctx).length === 0
       && fallback.candidates.length > 1
       && fallback.candidates[0].score > fallback.candidates[1].score
       && fallback.candidates[0].label === 'dataflow-plan') {
@@ -1060,6 +1148,7 @@ export function planCheckedDataflow(
         steps: fallback.steps,
         source: 'dataflow-fallback',
         repairs: [],
+        disposition: 'PLAN', findings: [],
         verdicts: checkPlanTypes(fbSteps, ctx),
         chainLog: requiredChain(ctx).map((r) => r.toolName),
         shadowOnly: true, defaultOff: true, costJpy: 0,
@@ -1088,6 +1177,7 @@ export function planCheckedDataflow(
   const verdicts = checkPlanTypes(steps, ctx);
   const okPlan = (
     finalSteps: ToolName[], repairs: RepairOperation[],
+    findings: GateFinding[] = [],
   ): CheckedDataflowPlan => ({
     ok: true,
     steps: finalSteps.map((toolName) => ({
@@ -1095,30 +1185,69 @@ export function planCheckedDataflow(
     })),
     source: repairs.length ? 'current-repaired' : 'current',
     repairs, verdicts: checkPlanTypes(finalSteps, ctx), chainLog,
+    disposition: 'PLAN', findings,
     shadowOnly: true, defaultOff: true, costJpy: 0,
   });
 
-  // (a) 明示除外の違反は証明可能だが、削除・置換は捨てた修復のため
-  //     直せない矛盾として確認質問（計画なし）にする。
+  // 制約解析P1: 全述語被覆・解唯一のときだけ候補になる。
+  const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
+  const constraintUsable = constraint !== null
+    && constraintGate(ctx, constraint.solution)
+    && candidateViolations(constraint.solution, ctx).length === 0;
+
+  // (a) 明示除外の違反（名前のある違反）: P1が唯一・全被覆・違反なし
+  //     ならP1、条件不足ならCLARIFY。除外手順は後段で復活させない。
   if (steps.some((t) => ctx.excludedTools.has(t))) {
-    return ambiguous(['NO_OP'], [], verdicts);
+    const findings: GateFinding[] = steps
+      .filter((t) => ctx.excludedTools.has(t))
+      .map((t) => ({ ruleId: 'EXCLUDED_TOOL_PRESENT', detail: t }));
+    if (constraint && constraintUsable) {
+      return {
+        ok: true,
+        steps: constraint.solution.map((toolName) => ({
+          toolName, reasonCode: 'constraint-unique-solution',
+        })),
+        source: 'constraint',
+        repairs: [{
+          kind: 'constraint-replace',
+          toolName: constraint.solution[0],
+          reason: 'NO_OP',
+          ruleId: 'EXCLUDED_TOOL_PRESENT',
+        }],
+        verdicts: checkPlanTypes(constraint.solution, ctx),
+        chainLog, disposition: 'PLAN', findings,
+        shadowOnly: true, defaultOff: true, costJpy: 0,
+      };
+    }
+    return ambiguous(['NO_OP'], [], verdicts, 'CLARIFY', findings);
   }
 
-  // 制約解析: 全述語被覆・解唯一のときだけ、被覆欠落が証明できる
-  // 現行計画を置き換える。被覆が足りていれば触らない（恒等性維持）。
-  const constraint = constraintFrames(ctx.value, ctx.hasAttachment);
-  if (constraint && constraintGate(ctx, constraint.solution)) {
+  // 制約解析: 被覆欠落が証明できる現行計画だけ置き換える。
+  // 被覆が足りていれば触らない（恒等性維持）。
+  if (constraint && constraintUsable) {
     const missingCoverage = constraint.solution.some((toolName) => {
       const equivalents = constraint.equivalents.get(toolName) ?? [toolName];
       return !steps.some((step) => equivalents.includes(step));
     });
     const samePlan = steps.length === constraint.solution.length
       && steps.every((step, i) => step === constraint.solution[i]);
-    // 保存述語が無い（引用内・画面表示のみを含む）のに保存シンクが
-    // ある場合も、根拠なし操作として証明できる。
+    // 保存シンクの余分は、画面表示のみ・保存否定が明示された場合だけ
+    // 証明可能とする（既存file後退を受けて条件を狭めた。保存述語の
+    // 言い換えを取りこぼしただけの正解計画を壊さない）。
+    const saveNegated = /(保存しなくて|保存しない|保存は不要|保存せず)/.test(maskQuoted(ctx.value));
+    // 保存語が引用内だけにある場合も述語でないことが証明できる。
+    const saveQuotedOnly = /保存|書き出し/.test(ctx.value)
+      && !/保存|書き出し/.test(maskQuoted(ctx.value));
     const extraSink = steps.includes('file_writer')
-      && !constraint.solution.includes('file_writer');
+      && !constraint.solution.includes('file_writer')
+      && (ctx.displayOnly || saveNegated || saveQuotedOnly);
     if ((missingCoverage || extraSink) && !samePlan) {
+      const findings: GateFinding[] = [
+        ...(missingCoverage
+          ? [{ ruleId: 'COVERAGE_MISSING', detail: constraint.solution.join('>') }] : []),
+        ...(extraSink
+          ? [{ ruleId: 'EXTRA_SINK', detail: 'file_writer' }] : []),
+      ];
       return {
         ok: true,
         steps: constraint.solution.map((toolName) => ({
@@ -1129,9 +1258,10 @@ export function planCheckedDataflow(
           kind: 'constraint-replace',
           toolName: constraint.solution[0],
           reason: 'NO_INPUT',
+          ruleId: findings[0].ruleId,
         }],
         verdicts: checkPlanTypes(constraint.solution, ctx),
-        chainLog,
+        chainLog, disposition: 'PLAN', findings,
         shadowOnly: true, defaultOff: true, costJpy: 0,
       };
     }
@@ -1160,7 +1290,8 @@ export function planCheckedDataflow(
   }
   if (candidates.length === 0) return okPlan(steps, []);
   if (candidates.length > 1) {
-    return ambiguous(['SPLIT', 'REPAIR_LIMIT'], [], verdicts);
+    return ambiguous(['SPLIT', 'REPAIR_LIMIT'], [], verdicts, 'CLARIFY',
+      [{ ruleId: 'INVERSION_NOT_UNIQUE', detail: `候補${candidates.length}件` }]);
   }
   const { from, to } = candidates[0];
   const repaired = [...steps];
@@ -1178,10 +1309,12 @@ export function planCheckedDataflow(
     }
     return false;
   })();
-  if (stillInverted) return ambiguous(['SPLIT'], [], verdicts);
+  if (stillInverted) return ambiguous(['SPLIT'], [], verdicts, 'CLARIFY',
+    [{ ruleId: 'INVERSION_UNRESOLVED', detail: producer }]);
   return okPlan(repaired, [{
     kind: 'reorder', toolName: producer, reason: 'UNLINKED_REF',
-  }]);
+    ruleId: 'CONSUMER_PRODUCER_INVERSION',
+  }], [{ ruleId: 'CONSUMER_PRODUCER_INVERSION', detail: producer }]);
 }
 
 /**

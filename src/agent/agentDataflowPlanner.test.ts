@@ -421,6 +421,94 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(checked('絵に描いてある内容を説明して')).not.toContain('image_prompt_compiler');
   });
 
+
+  it('出力3値ゲート: 未説明の条件・訂正はCLARIFY、語彙外はUNSUPPORTED（最小対）', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    // 条件分岐が未説明なら現行計画があっても計画しない
+    const conditional = planCheckedDataflow('もしmemo.txtがあれば要約して', {
+      currentSteps: ['file_reader', 'document_generator'],
+    });
+    expect(conditional.ok).toBe(false);
+    expect(conditional.disposition).toBe('CLARIFY');
+    expect(conditional.findings.map((f) => f.ruleId)).toContain('UNEXPLAINED_CONDITION');
+    // 訂正が未説明なら計画しない。対比（ではなく）は説明済みで計画する
+    const correction = planCheckedDataflow('やっぱりmemo.txtを要約して', {
+      currentSteps: ['file_reader', 'document_generator'],
+    });
+    expect(correction.ok).toBe(false);
+    expect(correction.disposition).toBe('CLARIFY');
+    expect(correction.findings.map((f) => f.ruleId)).toContain('UNEXPLAINED_CORRECTION');
+    const contrast = planCheckedDataflow('画像ではなく文章でまとめて');
+    expect(contrast.ok).toBe(true);
+    expect(contrast.disposition).toBe('PLAN');
+    // 語彙外操作だけはUNSUPPORTED、対応操作と混ざればCLARIFY（部分計画なし）
+    const unsupported = planCheckedDataflow('memo.txtを削除して');
+    expect(unsupported.ok).toBe(false);
+    expect(unsupported.disposition).toBe('UNSUPPORTED');
+    const partial = planCheckedDataflow('memo.txtを要約して削除して');
+    expect(partial.ok).toBe(false);
+    expect(partial.disposition).toBe('CLARIFY');
+    // 引用内の語彙外語はデータであり阻害しない
+    const quoted = planCheckedDataflow('「削除して」という文をmemo.txtから翻訳して');
+    expect(quoted.ok).toBe(true);
+    expect(quoted.disposition).toBe('PLAN');
+  });
+
+  it('ゲート: 除外違反はP1唯一・全被覆・違反なしのときだけ置換し復活させない', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    // P0に除外手順（検索）があり、制約解P1が唯一で除外を含まなければP1
+    const replaced = planCheckedDataflow('検索せずにmemo.txtを要約してresult.txtに保存して', {
+      currentSteps: ['web_search_grounding', 'file_reader', 'document_generator', 'file_writer'],
+    });
+    expect(replaced.ok).toBe(true);
+    if (!replaced.ok) return;
+    expect(replaced.steps.map((x) => x.toolName)).toEqual([
+      'file_reader', 'document_generator', 'file_writer',
+    ]);
+    expect(replaced.findings.map((f) => f.ruleId)).toContain('EXCLUDED_TOOL_PRESENT');
+    expect(replaced.repairs[0]?.ruleId).toBe('EXCLUDED_TOOL_PRESENT');
+    // P1条件不足（制約解なし）ならCLARIFYで、除外手順を復活させない
+    const clarify = planCheckedDataflow('検索せずに文章でまとめて', {
+      currentSteps: ['web_search_grounding', 'document_generator'],
+    });
+    expect(clarify.ok).toBe(false);
+    expect(clarify.disposition).toBe('CLARIFY');
+  });
+
+  it('ゲート: findings空ならP0をそのまま返し再構築しない（恒等性・性質）', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const gold: Array<[string, string[]]> = [
+      ['memo.txtを読んで要約して', ['file_reader', 'document_generator']],
+      // 保存述語の言い換えを取りこぼしても、表示のみ・保存否定が
+      // 明示されなければ保存シンク付き正解計画を壊さない（条件絞り）
+      ['memo.txtを読んで要約してファイルに残して', ['file_reader', 'document_generator', 'file_writer']],
+      ['提案書を作って', ['document_generator']],
+    ];
+    for (const [goal, steps] of gold) {
+      const plan = planCheckedDataflow(goal, { currentSteps: steps as never });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      expect(plan.steps.map((x) => x.toolName)).toEqual(steps);
+      expect(plan.repairs).toEqual([]);
+      expect(plan.findings).toEqual([]);
+      expect(plan.disposition).toBe('PLAN');
+    }
+    // 性質: PLANなら除外手順を含まず、全repairに規則IDがある
+    const goals = [
+      'memo.txtを要約してresult.txtに保存して',
+      '検索せずにmemo.txtを要約してresult.txtに保存して',
+      '夕焼けの風景を描いて',
+      'data.csvを集計して表にしてresult.csvに保存して',
+    ];
+    for (const goal of goals) {
+      const plan = planCheckedDataflow(goal);
+      if (!plan.ok) continue;
+      expect(plan.disposition).toBe('PLAN');
+      for (const repair of plan.repairs) expect(repair.ruleId.length).toBeGreaterThan(0);
+      for (const finding of plan.findings) expect(finding.ruleId.length).toBeGreaterThan(0);
+    }
+  });
+
   it('compareCheckedShadow は件数集計のみで合計が一致する', async () => {
     const { compareCheckedShadow } = await import('./agentDataflowPlanner.js');
     const goals = [
