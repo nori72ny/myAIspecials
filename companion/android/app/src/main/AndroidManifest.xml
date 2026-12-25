@@ -13,12 +13,15 @@
        (self-approval prevention; mitigation, not a guarantee).
      - CAMERA / FOREGROUND_SERVICE / FOREGROUND_SERVICE_CAMERA serve
        the Camera2 pipeline (CameraPipeline, move-only pointer).
-       The hand-landmark model is NOT bundled yet (hold: licence /
-       telemetry audit + separate approval, see CAMERA_WIRING.md), so
-       frames are dropped by the fail-closed engine and the pointer
-       cannot move until that slice lands. FOREGROUND_SERVICE_CAMERA
-       is required for the camera foreground-service type on
-       Android 14+.
+       The hand-landmark model IS bundled (2026-12-23, Apache-2.0,
+       SHA-256 pinned; see MODEL_BUNDLING.md). The MediaPipe metrics
+       transport is excluded in Gradle and replaced by no-network
+       stand-ins; the tools:node="remove" entries below additionally
+       strip INTERNET / ACCESS_NETWORK_STATE if any future dependency
+       declares them, and the permission gate requires those removal
+       entries while forbidding real declarations.
+       FOREGROUND_SERVICE_CAMERA is required for the camera
+       foreground-service type on Android 14+.
      - NO android.permission.RECORD_AUDIO: voice emergency stop is
        designed (EmergencyStopPolicy, anyone may stop) but no
        microphone is wired. Adding it is a separate approval.
@@ -29,11 +32,35 @@
        running state vs one more permission) is recorded in REPORT.md.
      - User must enable the service manually in Settings. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     package="jp.origin.gesturecompanion">
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Defence in depth: never let a library merge network access in. -->
+    <uses-permission android:name="android.permission.INTERNET"
+        tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
+
+    <!-- litert-api (tasks-vision transitive) declares this; strip it so
+         the injector keeps exactly the 4 allowed permissions. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+        tools:node="remove" />
+    <!-- Transitive library permissions (WorkManager / AndroidX via
+         tasks-vision) merged in at build time; none is used by this
+         app (no WakeLock acquisition, no boot receiver, platform
+         registerReceiver only - no ContextCompat dynamic-receiver
+         permission needed). Strip them so the merged manifest keeps
+         exactly the 4 allowed permissions (run #4, 2026-12-25). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"
+        tools:node="remove" />
+    <uses-permission android:name="android.permission.WAKE_LOCK"
+        tools:node="remove" />
+    <uses-permission
+        android:name="jp.origin.gesturecompanion.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove" />
     <!-- 2-app separation (案A): only an app signed with the same key as
          this injector may send bridge commands. The bridge app declares
          this permission; any other app (incl. browsers) cannot obtain it.
