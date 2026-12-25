@@ -546,9 +546,12 @@ describe('App voice conversation (VC-2)', () => {
     }
   });
 
-  it('shows no conversation bar when the switch is off', async () => {
+  it('shows only the wake/end guide, no conversation controls, when the switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(installFetch(false)); });
     render(<App language="ja" />);
-    expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「ハイ、まろすけ」（Hi, Marosuke）');
+    expect(screen.queryByTestId('voice-conversation-start')).toBeNull();
+    expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });
 });
