@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { hashOwnerPassphrase } from "./ownerSessionAuth.js";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createOriginApp } from "./createOriginApp.js";
 import { InMemoryOwnerSessionStore, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 
@@ -16,6 +16,19 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
   } as NodeJS.ProcessEnv;
 }
 const ORIGIN = "http://127.0.0.1";
+
+/**
+ * レート制限は60秒固定窓（分境界でリセット）のため、実時刻のまま
+ * 試行すると境界跨ぎでカウンタが戻り、429期待が401になる（フレーク）。
+ * 実効時刻を窓中央へ寄せて固定し、境界跨ぎを決定的に排除する。
+ * 戻り値の関数で必ず復元すること。
+ */
+function pinClockToWindowMiddle(): () => void {
+  const realNow = Date.now.bind(Date);
+  const offset = Math.floor(realNow() / 60_000) * 60_000 + 30_000 - realNow();
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+  return () => spy.mockRestore();
+}
 
 describe("owner session router (shadow, default OFF)", () => {
   it("disabled by default: login/status fail closed with 503", async () => {
@@ -97,13 +110,18 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(dup.body.authenticated).toBe(false);
   });
   it("login is rate limited after repeated attempts", { timeout: 60_000 }, async () => {
-    const app = createOriginApp(env());
-    let last = 0;
-    for (let i = 0; i < 6; i += 1) {
-      const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
-      last = res.status;
+    const restore = pinClockToWindowMiddle();
+    try {
+      const app = createOriginApp(env());
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
+        statuses.push(res.status);
+      }
+      expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
+    } finally {
+      restore();
     }
-    expect(last).toBe(429);
   });
   it("logout without CSRF token is 403 and session stays valid", { timeout: 60_000 }, async () => {
     const app = createOriginApp(env());
@@ -136,13 +154,18 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(replay.body.authenticated).toBe(false);
   });
   it("shared store: global login limit counts across instances (11th is 429)", { timeout: 60_000 }, async () => {
-    const store = new InMemoryOwnerSessionStore();
-    const globalKey = createHash("sha256").update("origin.owner.attempt.v1:global:owner-login").digest("hex");
-    const now = Date.now();
-    for (let i = 0; i < 10; i += 1) await store.hitLoginAttempt(globalKey, 10, 60_000, now);
-    const appB = createOriginApp(env(), { ownerSessionStore: store });
-    const res = await request(appB).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
-    expect(res.status).toBe(429);
+    const restore = pinClockToWindowMiddle();
+    try {
+      const store = new InMemoryOwnerSessionStore();
+      const globalKey = createHash("sha256").update("origin.owner.attempt.v1:global:owner-login").digest("hex");
+      const now = Date.now();
+      for (let i = 0; i < 10; i += 1) await store.hitLoginAttempt(globalKey, 10, 60_000, now);
+      const appB = createOriginApp(env(), { ownerSessionStore: store });
+      const res = await request(appB).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
+      expect(res.status).toBe(429);
+    } finally {
+      restore();
+    }
   });
   it("store failure and missing required shared store fail closed with 503", { timeout: 60_000 }, async () => {
     const broken: OwnerSessionSharedStore = {
