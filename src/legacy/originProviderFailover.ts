@@ -104,8 +104,10 @@ import {
  * ORIGIN_CHAT_TOTAL_BUDGET_MS: the primary attempt budget runs inside it, and the
  * Cloudflare route (plan proof + inference) is raced against the time remaining when
  * it starts and aborted when the total expires. Worst-case dispatch is therefore the
- * total budget itself (45s), and even a grounded chat request (grounding ~8s +
- * dispatch 45s) stays far inside the 120s function limit. Composition at the total:
+ * total budget itself (90s since 2026-12-25 wait separation: the sole
+ * Cloudflare route's long generations exceeded 45s while the function
+ * limit is 120s; streaming is the UI default so the wait is not silent,
+ * and firstDeltaMs is logged on success and failure). Composition at the total:
  * a fast primary failure (~1s) leaves the proof (~1s typical, 10s worst for a single
  * read) and inference the remaining ~34-44s, well above observed generation times;
  * a hanging primary consumes its 8s first, still leaving ~27s+ for the second route.
@@ -320,11 +322,11 @@ export const ORIGIN_PRIMARY_ATTEMPT_BUDGET_MS = 8_000;
  * than this. Enforced by the dispatcher with real elapsed time (the injectable
  * nowMs clock exists for evidence freshness, not for timers).
  */
-export const ORIGIN_CHAT_TOTAL_BUDGET_MS = 45_000;
+export const ORIGIN_CHAT_TOTAL_BUDGET_MS = 90_000;
 /** How long the primary is skipped after a rate-limit or timeout failure. */
 export const ORIGIN_PRIMARY_CIRCUIT_COOLDOWN_MS = 300_000;
-/** Timeout given to the Cloudflare route plan; the Cloudflare client caps inference at its own 52s maximum. */
-export const ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS = 52_000;
+/** Timeout given to the Cloudflare route plan; the Cloudflare client caps inference at its own 90s maximum (wait separation 2026-12-25). */
+export const ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS = 90_000;
 /**
  * Time kept free at the end of the total budget for the third (Groq) route while
  * that route is configured (PKG-4 PR-1). The second route's bounded race is capped
