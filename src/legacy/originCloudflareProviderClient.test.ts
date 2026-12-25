@@ -440,7 +440,7 @@ describe("executeOriginCloudflareProvider", () => {
     const inferenceBody = JSON.parse(String(inferenceInit.body)) as { messages: Array<{ role: string; content: string }>; max_tokens: number };
     expect(inferenceBody.messages[0]).toEqual({ role: "system", content: "安全に回答してください。" });
     expect(inferenceBody.messages[1]).toEqual({ role: "user", content: "確認してください" });
-    expect(inferenceBody.max_tokens).toBe(4096);
+    expect(inferenceBody.max_tokens).toBe(2560);
   });
 
   it("floors the completion budget for marked analyzer chunk calls only (AGENT_BASEL_BUDGET_FLOOR_DESIGN_2026-11-27)", async () => {
@@ -505,19 +505,19 @@ describe("executeOriginCloudflareProvider", () => {
   it("flags the result as truncated when completion tokens reach the requested budget", async () => {
     const fetchMock = fullFetch(async () => cloudflareJson({
       response: "確認結果です。",
-      usage: { prompt_tokens: 100, completion_tokens: 4096 },
+      usage: { prompt_tokens: 100, completion_tokens: 2560 },
     }));
     const result = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS });
     expect(result.truncated).toBe(true);
     const calls = fetchMock.mock.calls as Array<[string, RequestInit?]>;
     const inferenceBody = JSON.parse(String(calls[3][1]?.body)) as { max_tokens: number };
-    expect(inferenceBody.max_tokens).toBe(4096);
+    expect(inferenceBody.max_tokens).toBe(2560);
   });
 
   it("does not flag truncation when completion tokens stay below the requested budget", async () => {
     const fetchMock = fullFetch(async () => cloudflareJson({
       response: "確認結果です。",
-      usage: { prompt_tokens: 100, completion_tokens: 4095 },
+      usage: { prompt_tokens: 100, completion_tokens: 2559 },
     }));
     const result = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS });
     expect(result.truncated).toBeUndefined();
@@ -758,7 +758,7 @@ describe("executeOriginCloudflareProviderStream", () => {
     const fetchMock = streamFetch(async (init) => {
       const body = JSON.parse(String(init?.body));
       expect(body.stream).toBe(true);
-      expect(body.max_tokens).toBe(4096);
+      expect(body.max_tokens).toBe(2560);
       return sseResponse([
         cfEvent({ response: "第2" }),
         cfEvent({ response: "経路の" }),

@@ -148,8 +148,8 @@ describe("executeOriginGroqProvider", () => {
     expect(headers.Authorization).toBe(`Bearer ${SYNTHETIC_KEY}`);
     const body = JSON.parse(String(init.body)) as { model: string; max_tokens: number; messages: Array<{ role: string; content: string }> };
     expect(body.model).toBe(ORIGIN_GROQ_FREE_MODEL_ID);
-    // taskType "review" budgets 4,096 completion tokens; the small input leaves it uncapped.
-    expect(body.max_tokens).toBe(4096);
+    // taskType "review" budgets 2,560 completion tokens (generation-amount contract); the small input leaves it uncapped.
+    expect(body.max_tokens).toBe(2560);
     expect(body.messages[0].role).toBe("system");
     expect(body.messages[1]).toEqual({ role: "user", content: "確認してください" });
   });
@@ -1192,9 +1192,10 @@ describe("Groq deck completion-budget floor (DOCUMENT_WAVE2 unit 3)", () => {
   it("leaves a small deck request's payload shape otherwise unchanged", async () => {
     const standard = await captureBody(request);
     const deck = await captureBody({ ...request, deckRequest: true });
-    // taskType "review" already budgets 4,096 and the input is small:
-    // the floor changes nothing.
-    expect(deck.max_tokens).toBe(standard.max_tokens);
+    // taskType "review" budgets 2,560 (generation-amount contract);
+    // the deck floor raises it to 4,096, messages unchanged.
+    expect(standard.max_tokens).toBe(2_560);
+    expect(deck.max_tokens).toBe(4_096);
     expect(deck.messages).toEqual(standard.messages);
   });
 });

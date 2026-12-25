@@ -322,11 +322,22 @@ export const ORIGIN_PRIMARY_ATTEMPT_BUDGET_MS = 8_000;
  * than this. Enforced by the dispatcher with real elapsed time (the injectable
  * nowMs clock exists for evidence freshness, not for timers).
  */
-export const ORIGIN_CHAT_TOTAL_BUDGET_MS = 90_000;
+export const ORIGIN_CHAT_TOTAL_BUDGET_MS = 105_000;
 /** How long the primary is skipped after a rate-limit or timeout failure. */
 export const ORIGIN_PRIMARY_CIRCUIT_COOLDOWN_MS = 300_000;
 /** Timeout given to the Cloudflare route plan; the Cloudflare client caps inference at its own 90s maximum (wait separation 2026-12-25). */
-export const ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS = 90_000;
+export const ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS = 100_000;
+/**
+ * Time reserved at the end of the total budget for verification and
+ * response shaping (generation-amount contract 2026-12-25): total
+ * 105s inside the 120s function limit, route cap 100s, and extra-
+ * generation verification runs only while at least this much of the
+ * total budget remains; otherwise it is recorded as not run.
+ */
+export const ORIGIN_VERIFICATION_RESERVE_MS = 15_000;
+export function originVerificationBudgetAvailable(startedAtMs: number, nowMs: number): boolean {
+  return nowMs - startedAtMs <= ORIGIN_CHAT_TOTAL_BUDGET_MS - ORIGIN_VERIFICATION_RESERVE_MS;
+}
 /**
  * Time kept free at the end of the total budget for the third (Groq) route while
  * that route is configured (PKG-4 PR-1). The second route's bounded race is capped

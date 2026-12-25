@@ -82,7 +82,8 @@ describe("answer-length budgets (items 2, 3, 6)", () => {
   it("raises explanation/comparison types to 6,144 only on an explicit detail request (item 3)", () => {
     for (const taskType of ["review", "research", "ux", "architecture"] as const) {
       expect(originRequestCompletionBudget(requestWith(taskType, "詳しく教えてください"))).toBe(ORIGIN_DETAIL_REQUEST_BUDGET_TOKENS);
-      expect(originRequestCompletionBudget(requestWith(taskType, "教えてください"))).toBe(4_096);
+      // review base is 2,560 under the generation-amount contract.
+      expect(originRequestCompletionBudget(requestWith(taskType, "教えてください"))).toBe(taskType === "review" ? 2_560 : 4_096);
     }
     // Short factual types stay put even when detail is asked for.
     expect(originRequestCompletionBudget(requestWith("current-information", "詳しく教えてください"))).toBe(4_096);
@@ -280,7 +281,7 @@ describe("Cloudflare raised budgets at the send (items 3, 6)", () => {
     return (JSON.parse(String(inferenceCall?.[1]?.body)) as { max_tokens: number }).max_tokens;
   };
 
-  it("sends 6,144 for an explicit detail request and 4,096 without one (item 3)", async () => {
+  it("sends 6,144 for an explicit detail request and 2,560 without one (item 3, generation-amount contract)", async () => {
     await expect(captureCfMaxTokens({
       plan: cfPlan("review"),
       messages: [{ role: "user", content: "詳しく教えてください" }],
@@ -290,7 +291,7 @@ describe("Cloudflare raised budgets at the send (items 3, 6)", () => {
       plan: cfPlan("review"),
       messages: [{ role: "user", content: "教えてください" }],
       systemInstruction: "安全に回答してください。",
-    })).resolves.toBe(4_096);
+    })).resolves.toBe(2_560);
   });
 
   it("sends 6,144 for a rich-source synthesis and 4,096 for a thin one (item 6)", async () => {
