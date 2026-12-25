@@ -176,120 +176,127 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(plan.repairs).toEqual([]);
   });
 
-  it('余分除去: 出力未使用かつ直接語句なしの手順だけ外す', async () => {
+  it('縮小: 余分・置換・補完は行わず現行計画を壊さない', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('提案書を作って', {
-      currentSteps: ['document_generator', 'image_prompt_compiler'],
-    });
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
-    expect(plan.source).toBe('current-repaired');
-    expect(plan.repairs).toHaveLength(1);
-    expect(plan.repairs[0].kind).toBe('remove-extra');
+    const cases: Array<[string, string[]]> = [
+      ['提案書を作って', ['document_generator', 'image_prompt_compiler']],
+      ['ポスターの文案を作って', ['image_prompt_compiler']],
+      ['添付を要約して', ['attachment_analyzer']],
+      ['提案書を作って', ['file_reader']],
+    ];
+    for (const [goal, steps] of cases) {
+      const plan = planCheckedDataflow(goal, {
+        hasAttachment: true, currentSteps: steps as never,
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      expect(plan.steps.map((x) => x.toolName)).toEqual(steps);
+      expect(plan.repairs).toEqual([]);
+    }
   });
 
-  it('直接語句がある手順は余分として外さない', async () => {
-    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('提案書を作って、星空の絵を描いて', {
-      currentSteps: ['document_generator', 'image_prompt_compiler'],
-    });
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    expect(plan.steps.map((s) => s.toolName)).toEqual([
-      'document_generator', 'image_prompt_compiler',
-    ]);
-    expect(plan.repairs).toEqual([]);
-  });
-
-  it('禁止ガード: 除外された検索手順は除去する', async () => {
+  it('禁止ガード: 明示除外手順は削除せず計画なし（確認質問）', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
     const plan = planCheckedDataflow('検索しないで文章でまとめて', {
       currentSteps: ['web_search_grounding', 'document_generator'],
     });
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
-    expect(plan.repairs[0].kind).toBe('remove-extra');
+    expect(plan.ok).toBe(false);
+    if (plan.ok === true) return;
+    expect(plan.rejectReasons).toContain('NO_OP');
+    expect(plan.repairs).toEqual([]);
   });
 
-  it('置換修復: 文案は画像でなく文書へ、代替が1つのときだけ', async () => {
-    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('ポスターの文案を作って', {
-      currentSteps: ['image_prompt_compiler'],
-    });
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
-    expect(plan.repairs).toHaveLength(1);
-    expect(plan.repairs[0].kind).toBe('replace');
-    expect(plan.repairs[0].replacedWith).toBe('document_generator');
-  });
-
-  it('欠落補完: 添付解析の前に添付読取を補う', async () => {
+  it('順序入替だけ残す: 生産者が唯一で逆転している場合', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
     const plan = planCheckedDataflow('添付を要約して', {
       hasAttachment: true,
-      currentSteps: ['attachment_analyzer'],
+      currentSteps: ['attachment_analyzer', 'attachment_reader'],
     });
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.steps.map((s) => s.toolName)).toEqual([
+    expect(plan.steps.map((x) => x.toolName)).toEqual([
       'attachment_reader', 'attachment_analyzer',
     ]);
-    expect(plan.repairs[0].kind).toBe('complete-missing');
+    expect(plan.repairs).toHaveLength(1);
+    expect(plan.repairs[0].kind).toBe('reorder');
   });
 
-  it('材料なし読み取りは代替1つで置換修復する', async () => {
+  it('最小対: 明示順序がある場合は入替しない', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('提案書を作って', {
-      currentSteps: ['file_reader'],
+    const plan = planCheckedDataflow('要約してから添付を読んで', {
+      hasAttachment: true,
+      currentSteps: ['attachment_analyzer', 'attachment_reader'],
     });
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
-    expect(plan.repairs[0].kind).toBe('replace');
+    expect(plan.steps.map((x) => x.toolName)).toEqual([
+      'attachment_analyzer', 'attachment_reader',
+    ]);
+    expect(plan.repairs).toEqual([]);
   });
 
-  it('直せない矛盾は計画なしで棄却理由コードを残す', async () => {
+  it('最小対: 同じ型の生産者が2個なら発火しない', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('あれをやって', {
-      currentSteps: ['file_reader'],
+    const plan = planCheckedDataflow('結果を保存して', {
+      currentSteps: ['file_writer', 'document_generator', 'code_interpreter'],
     });
-    expect(plan.ok).toBe(false);
-    if (plan.ok === true) return;
-    expect(plan.rejectReasons).toContain('NO_INPUT');
+    // file_writer入力は document/code 両方で充足しうるため候補は唯一でない。
+    // 触らず現行計画を保持するか、計画なしのどちらかで、修復はしない。
+    expect(plan.repairs).toEqual([]);
+    if (plan.ok) {
+      expect(plan.steps.map((x) => x.toolName)).toEqual([
+        'file_writer', 'document_generator', 'code_interpreter',
+      ]);
+    }
   });
 
-  it('修復は最大3操作で打ち切る', async () => {
+  it('恒等性: 正解計画は repair(gold)==gold', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('提案書を作って', {
-      currentSteps: [
-        'image_prompt_compiler', 'image_prompt_compiler',
-        'image_prompt_compiler', 'image_prompt_compiler',
-      ],
+    const gold: Array<[string, string[]]> = [
+      ['提案書を作って', ['document_generator']],
+      ['memo.txtを読んで要約して', ['file_reader', 'document_generator']],
+      ['添付を要約して', ['attachment_reader', 'attachment_analyzer']],
+      ['最新の競合を調べてまとめて', ['web_search_grounding', 'document_generator']],
+      ['議事録を作ってファイルに保存して', ['document_generator', 'file_writer']],
+      ['星空の絵を描いて', ['image_prompt_compiler']],
+      ['検索しないで文章でまとめて', ['document_generator']],
+      ['data.csvを集計して表にして', ['file_reader', 'code_interpreter']],
+    ];
+    for (const [goal, steps] of gold) {
+      const plan = planCheckedDataflow(goal, {
+        hasAttachment: true, currentSteps: steps as never,
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      expect(plan.steps.map((x) => x.toolName)).toEqual(steps);
+      expect(plan.repairs).toEqual([]);
+    }
+  });
+
+  it('変異: 順序を壊した計画は元に戻るか棄権し、別計画にしない', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('添付を要約して保存して', {
+      hasAttachment: true,
+      currentSteps: ['file_writer', 'attachment_reader', 'attachment_analyzer'],
     });
-    expect(plan.ok).toBe(false);
-    if (plan.ok === true) return;
-    expect(plan.rejectReasons).toContain('REPAIR_LIMIT');
-    expect(plan.repairs.length).toBeLessThanOrEqual(3);
+    if (plan.ok) {
+      expect([...plan.steps.map((x) => x.toolName)].sort()).toEqual(
+        ['attachment_analyzer', 'attachment_reader', 'file_writer'],
+      );
+      expect(plan.repairs.length).toBeLessThanOrEqual(1);
+    }
   });
 
-  it('現行が空なら全充足かつ候補唯一のときだけフォールバック採用', async () => {
+  it('連鎖照合はログのみ: chainLogに記録し計画は変えない', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('提案書を作って', { currentSteps: [] });
+    const plan = planCheckedDataflow('data.csvを読み込んで集計して表にしてresult.csvに保存して', {
+      currentSteps: ['file_reader', 'code_interpreter'],
+    });
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.source).toBe('dataflow-fallback');
-    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
-  });
-
-  it('曖昧境界3条件を満たさなければフォールバックしない', async () => {
-    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow('何かいい感じにして', { currentSteps: [] });
-    expect(plan.ok).toBe(false);
-    if (plan.ok === true) return;
-    expect(plan.rejectReasons.length).toBeGreaterThan(0);
+    expect(plan.steps.map((x) => x.toolName)).toEqual(['file_reader', 'code_interpreter']);
+    expect(plan.chainLog).toContain('file_writer');
+    expect(plan.repairs).toEqual([]);
   });
 
   it('三値判定を手順ごとに返す', async () => {
@@ -320,81 +327,5 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
       result.agreement + result.checkedOnly + result.currentOnly
       + result.bothAmbiguous + result.disagreement,
     ).toBe(goals.length);
-  });
-});
-
-describe('file chain / composite reconciliation (2026-12-25)', () => {
-  const checked = async (goal: string, options?: { hasAttachment?: boolean }) => {
-    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    const plan = planCheckedDataflow(goal, options);
-    return plan.ok ? plan.steps.map((s) => s.toolName) : null;
-  };
-
-  it('読み取り→集計→保存の終端欠落を補完する', async () => {
-    expect(await checked('data.csvを読み込んで集計して表にしてresult.csvに保存して'))
-      .toEqual(['file_reader', 'code_interpreter', 'file_writer']);
-  });
-
-  it('節間照応「それを」で源泉と終端を接続する', async () => {
-    expect(await checked('sales.csvを集計して、それを表にして、それを保存して'))
-      .toEqual(['file_reader', 'code_interpreter', 'file_writer']);
-  });
-
-  it('同一ファイル上書きは源泉読取を補完する', async () => {
-    expect(await checked('notes.mdを校正して同じファイルに上書きして'))
-      .toEqual(['file_reader', 'document_generator', 'file_writer']);
-  });
-
-  it('添付は attachment_reader、名前付きファイルは file_reader', async () => {
-    expect(await checked('添付を要約してファイルに保存して', { hasAttachment: true }))
-      .toEqual(['attachment_reader', 'document_generator', 'file_writer']);
-    expect(await checked('添付ファイルを読んで翻訳して'))
-      .toEqual(['attachment_reader', 'document_generator']);
-    expect(await checked('memo.txtを読んで要約してsummary.mdに保存して'))
-      .toEqual(['file_reader', 'document_generator', 'file_writer']);
-  });
-
-  it('指示参照ファイルは材料として束縛し読取を落とさない', async () => {
-    expect(await checked('このファイルを要約して画面に表示して'))
-      .toEqual(['file_reader', 'document_generator']);
-  });
-
-  it('保存先明示と画面表示のみを区別する', async () => {
-    expect(await checked('議事録を作ってファイルに保存して'))
-      .toEqual(['document_generator', 'file_writer']);
-    expect(await checked('議事録を作って画面に出して'))
-      .toEqual(['document_generator']);
-    expect(await checked('data.csvを変換して画面に表示して'))
-      .toEqual(['file_reader', 'code_interpreter']);
-  });
-
-  it('機械変換の連鎖欠落を補完する', async () => {
-    expect(await checked('input.jsonを変換してoutput.jsonに書き出して'))
-      .toEqual(['file_reader', 'code_interpreter', 'file_writer']);
-  });
-
-  it('複数成果物の欠落（画像）を補完する', async () => {
-    expect(await checked('資料を調べて要約して、画像も作って'))
-      .toEqual(['web_search_grounding', 'document_generator', 'image_prompt_compiler']);
-  });
-
-  it('compositeは節順に並べ替える（検証→まとめ）', async () => {
-    expect(await checked('コードを書いてテストを実行して、結果をまとめて'))
-      .toEqual(['code_interpreter', 'verification_runner', 'document_generator']);
-  });
-
-  it('添付集計→画像→保存の連鎖を閉じる', async () => {
-    expect(await checked('添付の表を集計してグラフ画像を作って保存して', { hasAttachment: true }))
-      .toEqual(['attachment_reader', 'code_interpreter', 'image_prompt_compiler', 'file_writer']);
-  });
-
-  it('転送（読んで保存）は変換を足さない', async () => {
-    expect(await checked('memo.txtを読んでそのままファイルに保存して'))
-      .toEqual(['file_reader', 'file_writer']);
-  });
-
-  it('除外された成果物は補完しない', async () => {
-    expect(await checked('画像は不要で提案書を作って保存して'))
-      .toEqual(['document_generator', 'file_writer']);
   });
 });

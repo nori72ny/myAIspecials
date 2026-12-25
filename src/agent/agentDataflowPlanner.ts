@@ -385,6 +385,8 @@ export type CheckedDataflowPlan =
       source: 'current' | 'current-repaired' | 'dataflow-fallback';
       repairs: RepairOperation[];
       verdicts: CheckedStepVerdict[];
+      /** 連鎖照合はログのみ（修復発火条件から除外、2026-12-25縮小）。 */
+      chainLog: ToolName[];
       shadowOnly: true;
       defaultOff: true;
       costJpy: 0;
@@ -395,6 +397,7 @@ export type CheckedDataflowPlan =
       rejectReasons: RejectReasonCode[];
       repairs: RepairOperation[];
       verdicts: CheckedStepVerdict[];
+      chainLog: ToolName[];
       shadowOnly: true;
       defaultOff: true;
       costJpy: 0;
@@ -726,84 +729,6 @@ function requiredChain(ctx: CheckContext): RequiredStep[] {
   });
 }
 
-/** 必須手順が既存手順で充足されているか（代替ツール含む）。 */
-function requiredSatisfied(toolName: ToolName, steps: ToolName[]): boolean {
-  if (steps.includes(toolName)) return true;
-  if (toolName === 'document_generator') {
-    return steps.includes('attachment_analyzer')
-      || steps.includes('attachment_reconciler');
-  }
-  return false;
-}
-
-/**
- * 必須連鎖との照合: 誤った読取種別の置換、表示のみ保存の除去、
- * 欠落した源泉/変換/終端の補完を行う。現行計画と必須連鎖に
- * 重なりが無い場合は、誤手順の置換を優先して補完しない
- * （欠落補完で誤手順を温存しないため）。
- */
-function reconcileChain(
-  steps: ToolName[],
-  ctx: CheckContext,
-): { steps: ToolName[]; repairs: RepairOperation[] } {
-  const required = requiredChain(ctx);
-  const repairs: RepairOperation[] = [];
-  let current = [...steps];
-  const MAX_CHAIN_REPAIRS = 3;
-
-  // 読取種別の置換: 源泉が添付なら attachment_reader、ファイルなら file_reader。
-  const readerTool: ToolName | null = ctx.sourceKind === 'attachment'
-    ? 'attachment_reader' : ctx.sourceKind === 'file' ? 'file_reader' : null;
-  const wrongReader: ToolName | null = readerTool === 'attachment_reader'
-    ? 'file_reader' : readerTool === 'file_reader' ? 'attachment_reader' : null;
-  if (readerTool && wrongReader && current.includes(wrongReader)
-    && !current.includes(readerTool) && repairs.length < MAX_CHAIN_REPAIRS) {
-    current = current.map((s) => (s === wrongReader ? readerTool : s));
-    repairs.push({
-      kind: 'replace', toolName: wrongReader, replacedWith: readerTool,
-      reason: 'UNLINKED_REF',
-    });
-  }
-
-  // 画面表示のみで保存明示が無い計画の保存手順は終端矛盾として外す。
-  if (ctx.displayOnly && current.includes('file_writer') && current.length > 1
-    && repairs.length < MAX_CHAIN_REPAIRS) {
-    current = current.filter((s) => s !== 'file_writer');
-    repairs.push({ kind: 'remove-extra', toolName: 'file_writer', reason: 'NO_OUTPUT' });
-  }
-
-  const overlaps = required.some((r) => requiredSatisfied(r.toolName, current));
-  if (overlaps) {
-    for (const req of required) {
-      if (repairs.length >= MAX_CHAIN_REPAIRS) break;
-      if (requiredSatisfied(req.toolName, current)) continue;
-      // 必須連鎖の順序位置へ挿入する（源泉は先頭、終端は末尾）。
-      const reqIndex = required.indexOf(req);
-      const insertAt = current.findIndex((s) => {
-        const idx = required.findIndex((r) => r.toolName === s);
-        return idx > reqIndex;
-      });
-      current = insertAt >= 0
-        ? [...current.slice(0, insertAt), req.toolName, ...current.slice(insertAt)]
-        : [...current, req.toolName];
-      repairs.push({
-        kind: 'complete-missing', toolName: req.toolName, reason: 'NO_INPUT',
-      });
-    }
-    // 手順集合が必須連鎖と一致する場合は節順へ並べ替える（composite順序）。
-    const requiredTools = required.map((r) => r.toolName);
-    if (current.length === requiredTools.length
-      && requiredTools.every((t) => current.includes(t))
-      && current.join('>') !== requiredTools.join('>')) {
-      current = requiredTools;
-      repairs.push({
-        kind: 'reorder', toolName: requiredTools[0], reason: 'SPLIT',
-      });
-    }
-  }
-  return { steps: current, repairs };
-}
-
 /**
  * 検査・修復器としての入口（シャドウ専用）。
  * options.currentSteps は測定・テスト用の注入（省略時は現行プランナ）。
@@ -819,7 +744,8 @@ export function planCheckedDataflow(
     verdicts: CheckedStepVerdict[],
   ): CheckedDataflowPlan => ({
     ok: false, code: 'CHECKED_PLAN_AMBIGUOUS', rejectReasons, repairs,
-    verdicts, shadowOnly: true, defaultOff: true, costJpy: 0,
+    verdicts, chainLog: requiredChain(ctx).map((r) => r.toolName),
+    shadowOnly: true, defaultOff: true, costJpy: 0,
   });
 
   if (!ctx.value || VAGUE_ONLY.test(ctx.value)) {
@@ -839,21 +765,6 @@ export function planCheckedDataflow(
   // 3) Pが空ならフォールバック: データフロー型が全充足かつ候補唯一、
   //    かつ曖昧境界3条件を満たすときだけ採用する。
   if (!steps.length) {
-    // 現行が空でも、源泉→変換→終端の必須連鎖が明示根拠で
-    // 2手順以上閉じる場合は連鎖を採用する（composite入口なし対策）。
-    const chain = requiredChain(ctx);
-    if (chain.length >= 2 && ctx.frame.branching === 'low') {
-      const chainSteps = chain.map((r) => r.toolName);
-      const verdicts = checkPlanTypes(chainSteps, ctx);
-      if (!hasConflict(verdicts)) {
-        return {
-          ok: true,
-          steps: chain.map((r) => ({ toolName: r.toolName, reasonCode: r.reason })),
-          source: 'dataflow-fallback', repairs: [], verdicts,
-          shadowOnly: true, defaultOff: true, costJpy: 0,
-        };
-      }
-    }
     const gate = ambiguityGate(ctx);
     const fallback = planDataflow(ctx.value, { hasAttachment: ctx.hasAttachment });
     if (gate.ok && fallback.ok
@@ -867,6 +778,7 @@ export function planCheckedDataflow(
         source: 'dataflow-fallback',
         repairs: [],
         verdicts: checkPlanTypes(fbSteps, ctx),
+        chainLog: requiredChain(ctx).map((r) => r.toolName),
         shadowOnly: true, defaultOff: true, costJpy: 0,
       };
     }
@@ -881,179 +793,79 @@ export function planCheckedDataflow(
     return ambiguous([...reasons], [], []);
   }
 
-  // 4) 必須連鎖との照合（file連鎖・composite欠落の補完）→ 型検査。
-  //    矛盾なしなら採用（不明無視）。
-  const reconciled = reconcileChain(steps, ctx);
-  steps = reconciled.steps;
-  for (const repair of reconciled.repairs) {
-    if (repair.kind === 'complete-missing') {
-      reasonByTool.set(repair.toolName, 'dataflow-chain-complete');
-    }
-    if (repair.kind === 'replace' && repair.replacedWith) {
-      reasonByTool.set(repair.replacedWith, 'dataflow-chain-replace');
-    }
-  }
-  let verdicts = checkPlanTypes(steps, ctx);
-  if (!hasConflict(verdicts)) {
-    return {
-      ok: true,
-      steps: steps.map((toolName) => ({
-        toolName, reasonCode: reasonByTool.get(toolName) ?? 'current-plan',
-      })),
-      source: reconciled.repairs.length ? 'current-repaired' : 'current',
-      repairs: reconciled.repairs, verdicts,
-      shadowOnly: true, defaultOff: true, costJpy: 0,
-    };
-  }
-
-  // 5) 修復: 余分除去 → 置換 → 欠落補完。連鎖照合と合わせて最大3操作、
-  //    状態再訪で打ち切る。
-  const repairs: RepairOperation[] = [...reconciled.repairs];
-  const visited = new Set<string>([steps.join('>')]);
-  while (hasConflict(verdicts)) {
-    if (repairs.length >= 3) {
-      return ambiguous(
-        [...new Set<RejectReasonCode>([
-          ...verdicts.flatMap((v) => v.rejectReasons), 'REPAIR_LIMIT',
-        ])],
-        repairs, verdicts,
-      );
-    }
-    const conflictIndex = verdicts.findIndex(
-      (v) => v.input === 'conflict' || v.output === 'conflict',
-    );
-    const target = steps[conflictIndex];
-    const targetSig = TOOL_SIGNATURE[target];
-    const availableBefore = new Set<PortType>(ctx.materialPorts);
-    for (const prior of steps.slice(0, conflictIndex)) {
-      availableBefore.add(TOOL_SIGNATURE[prior].output);
-    }
-    const nextStep = steps[conflictIndex + 1];
-    const nextInputs = nextStep ? TOOL_SIGNATURE[nextStep].inputs : null;
-    let repaired: ToolName[] | null = null;
-    let operation: RepairOperation | null = null;
-
-    // 5a) 余分除去: 出力が後段で未使用かつ直接語句なしの場合だけ。
-    //     禁止手順・重複手順も直接根拠なしとして除去できる。
-    const outputUsed = steps.slice(conflictIndex + 1).some((later) => {
-      const laterSig = TOOL_SIGNATURE[later];
-      return laterSig.inputs !== 'any' && laterSig.inputs.includes(targetSig.output);
-    });
-    const removable = !outputUsed
-      && (!hasDirectEvidence(target, ctx)
-        || ctx.excludedTools.has(target)
-        || steps.indexOf(target) !== conflictIndex);
-    if (removable && steps.length > 1) {
-      repaired = steps.filter((_, i) => i !== conflictIndex);
-      operation = {
-        kind: 'remove-extra', toolName: target,
-        reason: verdicts[conflictIndex].rejectReasons[0] ?? 'NO_OUTPUT',
-      };
-    }
-
-    // 材料ポート（添付・名前付きファイル）がある場合、候補はその材料を
-    // 消費するツールだけに限る。材料を無視する生成手順は代替・供給に
-    // ならない（添付要約で document_generator が競合しないため）。
-    const materialPort = ctx.sourceKind === 'attachment' ? 'attachment-content'
-      : ctx.sourceKind === 'file' ? 'file-content' : null;
-    const consumesMaterial = (toolName: ToolName): boolean => {
-      if (!materialPort) return true;
-      const sig = TOOL_SIGNATURE[toolName];
-      return sig.inputs !== 'any' && sig.inputs.includes(materialPort);
-    };
-
-    // 5b) 置換: 現段が矛盾し、代替が1つだけ全充足の場合だけ。
-    //     入力欠落だけの矛盾で欠落ポートが生産可能な場合は、手順自体は
-    //      wanted として欠落補完（5c）を優先し、置換しない。材料ポート
-    //     自体が無い手順は実行不能なので置換の対象になる。
-    const verdict = verdicts[conflictIndex];
-    const missingMaterialInput = targetSig.inputs !== 'any'
-      && targetSig.inputs.some((port) => (port === 'file-content'
-        || port === 'attachment-content') && !availableBefore.has(port));
-    const replaceEligible = verdict.output === 'conflict'
-      || ctx.excludedTools.has(target)
-      || steps.indexOf(target) !== conflictIndex
-      || missingMaterialInput;
-    if (!repaired && replaceEligible) {
-      const deliverablePort = DELIVERABLE_PORT[ctx.frame.deliverable.type];
-      const alternatives = (Object.keys(TOOL_SIGNATURE) as ToolName[]).filter((alt) => {
-        if (alt === target || ctx.excludedTools.has(alt)) return false;
-        if (!consumesMaterial(alt)) return false;
-        const altSig = TOOL_SIGNATURE[alt];
-        if (!altSig.direct.test(ctx.value)) return false;
-        const inputOk = altSig.inputs === 'any'
-          || altSig.inputs.some((p) => availableBefore.has(p));
-        if (!inputOk) return false;
-        if (nextInputs && nextInputs !== 'any') return nextInputs.includes(altSig.output);
-        return deliverablePort === null || altSig.output === deliverablePort
-          || (deliverablePort === 'table' && altSig.output === 'document');
-      });
-      if (alternatives.length === 1) {
-        repaired = steps.map((s, i) => (i === conflictIndex ? alternatives[0] : s));
-        operation = {
-          kind: 'replace', toolName: target, replacedWith: alternatives[0],
-          reason: verdicts[conflictIndex].rejectReasons[0] ?? 'TYPE_CONFLICT',
-        };
-        reasonByTool.set(alternatives[0], 'dataflow-repair-replace');
-      }
-    }
-
-    // 5c) 欠落補完: 必須入力欠落・供給ツール1つ・根拠が本文にある場合だけ。
-    if (!repaired && targetSig.inputs !== 'any') {
-      const missingPorts = targetSig.inputs.filter((p) => !availableBefore.has(p));
-      const suppliers = [...new Set(missingPorts.flatMap((p) => PORT_SUPPLIER[p] ?? []))]
-        .filter((supplier) => {
-          if (supplier === target || ctx.excludedTools.has(supplier)) return false;
-          if (!consumesMaterial(supplier)) return false;
-          const evidence = TOOL_SIGNATURE[supplier].direct.test(ctx.value)
-            || (supplier === 'file_reader' && ctx.materialPorts.includes('file-content'))
-            || (supplier === 'attachment_reader' && ctx.sourceKind === 'attachment');
-          const supplierSig = TOOL_SIGNATURE[supplier];
-          const inputOk = supplierSig.inputs === 'any'
-            || supplierSig.inputs.some((p) => availableBefore.has(p));
-          return evidence && inputOk;
-        });
-      if (suppliers.length === 1) {
-        repaired = [
-          ...steps.slice(0, conflictIndex), suppliers[0], ...steps.slice(conflictIndex),
-        ];
-        operation = {
-          kind: 'complete-missing', toolName: suppliers[0],
-          reason: verdicts[conflictIndex].rejectReasons[0] ?? 'NO_INPUT',
-        };
-        reasonByTool.set(suppliers[0], 'dataflow-repair-complete');
-      }
-    }
-
-    if (!repaired || !operation) {
-      // 直せない矛盾は計画なし。棄却理由コードを残す。
-      return ambiguous(
-        [...new Set(verdicts.flatMap((v) => v.rejectReasons))],
-        repairs, verdicts,
-      );
-    }
-    if (visited.has(repaired.join('>'))) {
-      return ambiguous(
-        [...new Set<RejectReasonCode>([
-          ...verdicts.flatMap((v) => v.rejectReasons), 'REPAIR_LIMIT',
-        ])],
-        repairs, verdicts,
-      );
-    }
-    visited.add(repaired.join('>'));
-    repairs.push(operation);
-    steps = repaired;
-    verdicts = checkPlanTypes(steps, ctx);
-  }
-
-  return {
+  // 4) 修復器の縮小（外部助言 Claude 2026-12-25、既存35→34の後退を受けて）:
+  //    連鎖照合は発火条件から外し chainLog 記録のみ。
+  //    UNKNOWN では一切触らない。VIOLATED は契約と明示情報から誤りが
+  //    証明できる場合だけ: (a) 明示除外された手順の存在、
+  //    (b) 消費者が生産者より前にあり入力が空の引数になっている逆転。
+  //    残す修復は順序入替だけ（空引数への唯一接続＝生産者を前へ）。
+  //    操作の追加・削除・置換、既存接続の付け替えは捨てる。
+  //    候補がちょうど1個のときだけ適用し、最大1回。
+  const chainLog = requiredChain(ctx).map((r) => r.toolName);
+  const verdicts = checkPlanTypes(steps, ctx);
+  const okPlan = (
+    finalSteps: ToolName[], repairs: RepairOperation[],
+  ): CheckedDataflowPlan => ({
     ok: true,
-    steps: steps.map((toolName) => ({
+    steps: finalSteps.map((toolName) => ({
       toolName, reasonCode: reasonByTool.get(toolName) ?? 'current-plan',
     })),
-    source: 'current-repaired', repairs, verdicts,
+    source: repairs.length ? 'current-repaired' : 'current',
+    repairs, verdicts: checkPlanTypes(finalSteps, ctx), chainLog,
     shadowOnly: true, defaultOff: true, costJpy: 0,
-  };
+  });
+
+  // (a) 明示除外の違反は証明可能だが、削除・置換は捨てた修復のため
+  //     直せない矛盾として確認質問（計画なし）にする。
+  if (steps.some((t) => ctx.excludedTools.has(t))) {
+    return ambiguous(['NO_OP'], [], verdicts);
+  }
+
+  // (b) 逆転候補: 入力が未充足の消費者 i と、その入力を供給する
+  //     生産者 j>i。文面に明示順序（てから/た後/前に）がある場合は
+  //     文面順序と矛盾しうるため触らない。
+  const explicitOrder = /(てから|た後|たあと|前に|先に)/.test(ctx.value);
+  const candidates: Array<{ from: number; to: number }> = [];
+  if (!explicitOrder) {
+    const available = new Set<PortType>(ctx.materialPorts);
+    steps.forEach((toolName, i) => {
+      const sig = TOOL_SIGNATURE[toolName];
+      if (sig.inputs !== 'any' && !sig.inputs.some((port) => available.has(port))) {
+        const producers = steps
+          .map((later, j) => ({ later, j }))
+          .filter(({ later, j }) => j > i
+            && sig.inputs !== 'any'
+            && (sig.inputs as PortType[]).includes(TOOL_SIGNATURE[later].output));
+        // 同じ型の生産者が2個以上なら唯一でないため発火しない。
+        if (producers.length === 1) candidates.push({ from: producers[0].j, to: i });
+      }
+      available.add(sig.output);
+    });
+  }
+  if (candidates.length === 0) return okPlan(steps, []);
+  if (candidates.length > 1) {
+    return ambiguous(['SPLIT', 'REPAIR_LIMIT'], [], verdicts);
+  }
+  const { from, to } = candidates[0];
+  const repaired = [...steps];
+  const [producer] = repaired.splice(from, 1);
+  repaired.splice(to, 0, producer);
+  // 新しい証明可能な違反（除外・逆転）が増える場合は適用しない。
+  const stillInverted = (() => {
+    const available = new Set<PortType>(ctx.materialPorts);
+    for (let i = 0; i < repaired.length; i += 1) {
+      const sig = TOOL_SIGNATURE[repaired[i]];
+      if (sig.inputs !== 'any' && !sig.inputs.some((port) => available.has(port))
+        && repaired.slice(i + 1).some((later) => (sig.inputs as PortType[])
+          .includes(TOOL_SIGNATURE[later].output))) return true;
+      available.add(sig.output);
+    }
+    return false;
+  })();
+  if (stillInverted) return ambiguous(['SPLIT'], [], verdicts);
+  return okPlan(repaired, [{
+    kind: 'reorder', toolName: producer, reason: 'UNLINKED_REF',
+  }]);
 }
 
 /**
