@@ -2370,7 +2370,13 @@ button.origin-orin-panel__feature-row {
   50% { transform: scale(1.35); }
 }
 .origin-gesture__caption {
+  /* 背景を持たせ、背後の入力欄等の文字と重なって読めなくならない
+     （外部再検査第3回）。操作は奪わない。 */
   max-width: 168px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  pointer-events: none;
   text-align: right;
   font-size: 14px;
   line-height: 1.45;

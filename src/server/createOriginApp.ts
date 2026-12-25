@@ -30,6 +30,7 @@ import { createImageGatewayEvalPreflightRouter } from "../creative/imageGatewayE
 import { createMcpManagementRouter, type McpManagementDependencies } from "../mcp/mcpManagementRouter.js";
 import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscribeRouter.js";
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
+import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
 
 const FULL_GIT_SHA = /^[0-9a-f]{40}$/i;
@@ -140,6 +141,12 @@ export function createOriginApp(
     // this reads true — the same fail-closed status shape as the
     // agent status' attachmentsEnabled (F3).
     voiceOutputEnabled: voiceOutputEnabled(env),
+    // Voice input: the composer microphone renders only when this
+    // reads true. Publishing the switch here lets the client probe
+    // availability with this GET instead of an empty-body POST to
+    // /api/voice/transcribe at every startup (external reinspection
+    // round 3: the empty POST surfaced as a recurring HTTP 400).
+    voiceTranscribeEnabled: isOriginVoiceTranscribeEnabled(env),
     // CB-1 observability: the resolved code-task routing mode, so
     // an observation window can confirm from outside that the
     // switch value reached this instance exactly (anything other

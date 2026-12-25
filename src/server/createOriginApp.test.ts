@@ -124,6 +124,7 @@ describe("createOriginApp provider isolation", () => {
       service: "acos-2",
       releaseSha: "d128f5dcc826d4dfae83f7b004f38af1dad9bc14",
       voiceOutputEnabled: false,
+      voiceTranscribeEnabled: false,
       codeTaskRoutingMode: "off",
       freeOnly: true,
       paidFallbackEnabled: false,
@@ -142,6 +143,18 @@ describe("createOriginApp provider isolation", () => {
 
     expect(enabled.body.voiceOutputEnabled).toBe(true);
     expect(truthy.body.voiceOutputEnabled).toBe(false);
+  });
+
+  it("reports voiceTranscribeEnabled only when the exact switch value is set", async () => {
+    const enabled = await request(createOriginApp({
+      ORIGIN_VOICE_TRANSCRIBE_ENABLED: "true",
+    })).get("/api/health");
+    const truthy = await request(createOriginApp({
+      ORIGIN_VOICE_TRANSCRIBE_ENABLED: "1",
+    })).get("/api/health");
+
+    expect(enabled.body.voiceTranscribeEnabled).toBe(true);
+    expect(truthy.body.voiceTranscribeEnabled).toBe(false);
   });
 
   it("reports codeTaskRoutingMode only for the exact switch values", async () => {

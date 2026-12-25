@@ -94,8 +94,8 @@ describe('JARVIS統一コア限定接続', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
     expect(screen.getByTestId('origin-jarvis-unified-card').textContent).toContain('承認カード');
 
-    // 承認前は実行ボタン自体が無効（外部指摘）。コア側拒否は単体テストで固定。
-    expect((screen.getByTestId('origin-jarvis-unified-execute') as HTMLButtonElement).disabled).toBe(true);
+    // 承認前は実行ボタンを出さない（第3回指摘・2ボタン化）。
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
 
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-approve'));
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
@@ -692,7 +692,7 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
       .toBe('中止しました。操作は実行されていません。');
-    expect((screen.getByTestId('origin-jarvis-unified-approve') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('origin-jarvis-unified-approve')).toBeNull();
   });
 
   it('無言ゼロ: 処理中表示＋停止ボタン、連打は無効化、完了で消える', () => {
@@ -753,9 +753,8 @@ describe('JARVIS統一コア限定接続', () => {
       .toBe('中止しました。操作は実行されていません。');
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
       .toContain('中止しました（実行していません）');
-    // 中止後は実行ボタンが無効で、押しても実行されない（外部指摘）。
-    expect((screen.getByTestId('origin-jarvis-unified-execute') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    // 中止後は実行ボタン自体が消え、実行されない（第3回指摘・2ボタン化）。
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified').textContent)
       .toContain('実行記録 0件');
   });

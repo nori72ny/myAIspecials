@@ -129,9 +129,18 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   const awaiting = core.awaiting;
   const facts = core.cardFacts;
   const stopPhase = core.stopPhase;
-  const status = stopPhase === 'requested' ? '停止を要求中'
-    : stopPhase === 'unconfirmed' ? '停止未確認'
-    : core.halted ? '停止完了'
+  // 停止表示の単一真実源（外部再検査第3回 P0）: 親コアと統一コアの
+  // どちらかが停止要求中なら、バーも「要求中」と出し、片方だけ
+  // 「停止完了」と出さない。両方完了して初めて「停止完了」。
+  const unifiedStopState = unified ? unified.endpoint.state().stop.state : 'running';
+  const combinedStopPhase = (stopPhase === 'requested' || unifiedStopState === 'stop_requested')
+    ? 'requested'
+    : stopPhase === 'unconfirmed' ? 'unconfirmed'
+    : (core.halted || unifiedStopState === 'stopped') ? 'halted'
+    : 'running';
+  const status = combinedStopPhase === 'requested' ? '停止を要求中（まだ停止完了ではありません）'
+    : combinedStopPhase === 'unconfirmed' ? '停止未確認'
+    : combinedStopPhase === 'halted' ? '停止完了'
     : awaiting ? '承認待ち'
     : terminal?.kind === 'success' ? '完了'
     : terminal?.kind === 'cancelled' ? '取消済み'
@@ -139,7 +148,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     : '待機中';
   // Single sheet: while awaiting or halted the sheet is forced open and the
   // toggle is disabled, so it can neither vanish nor compete with itself.
-  const forcedOpen = awaiting || core.halted;
+  const forcedOpen = awaiting || combinedStopPhase !== 'running';
   const expanded = forcedOpen || open;
   const minimized = mini && !forcedOpen && !expanded && !closing;
   const forcedRef = useRef(forcedOpen);
@@ -254,13 +263,13 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
 
   let sheetBody: React.ReactNode = null;
   let sheetActions: React.ReactNode = null;
-  if (core.halted) {
+  if (combinedStopPhase !== 'running') {
     sheetBody = (
       <>
         <p role="alert" className="origin-jarvis__alert">
-          {stopPhase === 'requested'
+          {combinedStopPhase === 'requested'
             ? '緊急停止を要求しています。カードの無効化と停止の記録を確認するまで、停止完了とは表示しません。'
-            : stopPhase === 'unconfirmed'
+            : combinedStopPhase === 'unconfirmed'
               ? '緊急停止中ですが、停止の記録を保存できませんでした。再読み込みすると停止が消えるおそれがあります。承認待ちのカードは無効です。再開する理由を1つ選んでください。'
               : '緊急停止が完了しました。承認待ちのカードはすべて無効です。再開する理由を1つ選んでください。'}
         </p>
@@ -278,7 +287,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     );
     sheetActions = (
       <button type="button" data-testid="origin-jarvis-recover"
-        disabled={!recovery || busy || stopPhase === 'requested'}
+        disabled={!recovery || busy || combinedStopPhase === 'requested'}
         className="origin-jarvis__btn origin-jarvis__btn--primary"
         onClick={() => guarded(() => {
           if (core.recover(recovery).ok) {
@@ -383,9 +392,9 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
       onFocus={() => setFocusWithin(true)}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false); }}
       onKeyDown={(e) => { if (e.key === 'Escape' && open && !forcedOpen) closeSheet(false); }}
-      className={`origin-jarvis${awaiting ? ' is-awaiting' : ''}${core.halted ? ' is-halted' : ''}${minimized ? ' is-mini' : ''}`}>
+      className={`origin-jarvis${awaiting ? ' is-awaiting' : ''}${combinedStopPhase !== 'running' ? ' is-halted' : ''}${minimized ? ' is-mini' : ''}`}>
       <div className="origin-jarvis__bar">
-        <span className={`origin-jarvis__dot is-${core.halted ? 'halted' : awaiting ? 'awaiting' : 'idle'}`} aria-hidden="true" />
+        <span className={`origin-jarvis__dot is-${combinedStopPhase !== 'running' ? 'halted' : awaiting ? 'awaiting' : 'idle'}`} aria-hidden="true" />
         <span className="origin-jarvis__title">JARVIS</span>
         <span data-testid="origin-jarvis-status" role="status" className="origin-jarvis__status">読み取り専用・{status}</span>
         <span data-testid="origin-jarvis-safety" role="status"
@@ -407,12 +416,12 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
           className="origin-jarvis__btn origin-jarvis__btn--ghost"
           onClick={() => { if (open) closeSheet(false); else openSheet(); }}>{forcedOpen ? '表示中' : expanded ? '閉じる' : '開く'}</button>
         <button type="button" data-testid="origin-jarvis-stop"
-          disabled={core.halted || busy}
+          disabled={combinedStopPhase !== 'running' || busy}
           className="origin-jarvis__btn origin-jarvis__btn--stop"
           onClick={onStop}>
-          {stopPhase === 'requested' ? '停止を要求中…'
-            : stopPhase === 'unconfirmed' ? '停止未確認'
-            : core.halted ? '停止完了' : '緊急停止'}
+          {combinedStopPhase === 'requested' ? '停止を要求中…'
+            : combinedStopPhase === 'unconfirmed' ? '停止未確認'
+            : combinedStopPhase === 'halted' ? '停止完了' : '緊急停止'}
         </button>
       </div>
       {(expanded || closing) && (
@@ -428,6 +437,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
                   deviceResolution={unifiedDevice}
                   persistStop={persistUnifiedStop}
                   onEmergencyStop={() => { if (!core.halted) { core.emergencyStop(); refresh(); } }}
+                  onStopStateChange={refresh}
                   pendingGuideRequest={pendingGuideRequest}
                   onGuideRequestConsumed={(seq) => {
                     setPendingGuideRequest((current) => (current?.seq === seq ? null : current));

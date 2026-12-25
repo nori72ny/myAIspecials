@@ -70,7 +70,8 @@ function makeFetch(behavior: FetchBehavior) {
   const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
     const body = init?.body as Blob | undefined;
     if (!body || body.size === 0) {
-      return jsonResponse({ ok: false, code: behavior.probeCode ?? 'VOICE_AUDIO_EMPTY' }, 400);
+      // Availability probe is GET /api/health now (no empty POST).
+      return jsonResponse({ status: 'ok', voiceTranscribeEnabled: behavior.probeCode !== 'VOICE_TRANSCRIBE_DISABLED' });
     }
     transcribeCalls += 1;
     if (behavior.transcribe) return behavior.transcribe(transcribeCalls);
