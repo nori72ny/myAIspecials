@@ -1,4 +1,5 @@
-import express, { type Request, type Router } from "express";
+import express, { type Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
 import {
   OWNER_SESSION_TTL_MS,
@@ -20,23 +21,20 @@ import {
  * login/logout/status が働く。それ以外は503で fail-closed。
  * 既存経路の受理条件は一切変えない（必須化はS3/S4の別段階）。
  */
-const LOGIN_WINDOW_MS = 60_000;
-const LOGIN_LIMIT = 5;
 
 export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): Router {
   const router = express.Router();
-  const attempts = new Map<string, number[]>();
+  const loginRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });
+    },
+  });
 
-  function loginRateLimited(req: Request, now: number): boolean {
-    const key = req.ip ?? "unknown";
-    const recent = (attempts.get(key) ?? []).filter((at) => now - at < LOGIN_WINDOW_MS);
-    recent.push(now);
-    attempts.set(key, recent);
-    if (attempts.size > 10_000) attempts.clear();
-    return recent.length > LOGIN_LIMIT;
-  }
-
-  router.post("/api/owner/session/login", (req, res) => {
+  router.post("/api/owner/session/login", loginRateLimitGuard, (req, res) => {
     if (!ownerAuthShadowEnabled(env)) {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_DISABLED" });
       return;
@@ -51,10 +49,6 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
       return;
     }
     const now = Date.now();
-    if (loginRateLimited(req, now)) {
-      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });
-      return;
-    }
     const presented = (req.body as { passphrase?: unknown } | undefined)?.passphrase;
     if (!verifyOwnerPassphrase(config, presented)) {
       res.status(401).json({ ok: false, code: "OWNER_AUTH_FAILED" });
@@ -71,7 +65,17 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
     });
   });
 
-  router.post("/api/owner/session/logout", (req, res) => {
+  const sessionRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });
+    },
+  });
+
+  router.post("/api/owner/session/logout", sessionRateLimitGuard, (req, res) => {
     if (!ownerAuthShadowEnabled(env)) {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_DISABLED" });
       return;
@@ -84,7 +88,7 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
     res.status(200).json({ ok: true, authenticated: false });
   });
 
-  router.get("/api/owner/session/status", (req, res) => {
+  router.get("/api/owner/session/status", sessionRateLimitGuard, (req, res) => {
     if (!ownerAuthShadowEnabled(env)) {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_DISABLED", authenticated: false });
       return;
