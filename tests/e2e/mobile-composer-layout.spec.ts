@@ -197,7 +197,10 @@ test.describe('mobile composer layout', () => {
     // (asserted with slack) and the row staying a single line,
     // while the intro group keeps them below itself in order.
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(chipsBox!.y);
-    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(16);
+    // The always-visible wake/end guide line (2026-12-24 Preview
+    // finding) sits between the chips and the composer: its
+    // two-line height at 390px is part of this gap by design.
+    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(72);
     expect(chipsBox!.height).toBeLessThanOrEqual(48);
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
