@@ -166,7 +166,8 @@ export interface OriginProviderRoutingEvidence { requestedModel: string; servedM
  * value is never carried as text.
  */
 export interface OriginRateLimitSnapshot { limitRequests?: number; remainingRequests?: number; limitTokens?: number; remainingTokens?: number; resetRequestsSeconds?: number; resetTokensSeconds?: number; }
-export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
+export type OriginProviderEmptyResponseShape = "result-missing" | "response-empty" | "choices-empty" | "content-empty" | "content-non-string" | "stream-no-done" | "stream-empty";
+export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; }
 /**
  * One model-level attempt inside a single route whose client rotates
  * between models internally (PR-A observation, design
@@ -202,7 +203,7 @@ export type OriginProviderErrorCode = "PROVIDER_NOT_CONFIGURED" | "PROVIDER_POLI
  * models, the signature of a completion budget spent entirely on reasoning).
  */
 export type OriginProviderStreamFailure = "no-done" | "no-model" | "empty-content";
-export interface OriginProviderDiagnostic { upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportFailure?: "timeout" | "network"; transportRequestCount?: number; failoverAttempts?: readonly OriginProviderAttemptEvidence[]; streamFailure?: OriginProviderStreamFailure; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number;rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
+export interface OriginProviderDiagnostic { upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportFailure?: "timeout" | "network"; transportRequestCount?: number; failoverAttempts?: readonly OriginProviderAttemptEvidence[]; streamFailure?: OriginProviderStreamFailure; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
 
 function safeProviderMessage(code: OriginProviderErrorCode): string {
   switch (code) {
@@ -258,6 +259,12 @@ export interface OriginProviderAttemptDiagnostic {
   rateLimitHit?: boolean;
   rateLimit?: OriginRateLimitSnapshot;
   modelAttempts?: readonly OriginProviderModelAttemptEvidence[];
+  finishReason?: string;
+  usagePromptTokens?: number;
+  usageCompletionTokens?: number;
+  usageReasoningTokens?: number;
+  completionLimitReached?: boolean;
+  emptyResponseShape?: OriginProviderEmptyResponseShape;
 }
 
 export interface OriginProviderFailureDiagnostic {
@@ -271,6 +278,8 @@ export interface OriginProviderFailureDiagnostic {
   usagePromptTokens?: number;
   usageCompletionTokens?: number;
   usageReasoningTokens?: number;
+  completionLimitReached?: boolean;
+  emptyResponseShape?: OriginProviderEmptyResponseShape;
   rateLimit?: OriginRateLimitSnapshot;
   failoverAttempts: OriginProviderAttemptDiagnostic[];
 }
@@ -339,6 +348,10 @@ function safeOriginStreamFailure(value: unknown): OriginProviderStreamFailure | 
     : undefined;
 }
 
+const ORIGIN_PROVIDER_EMPTY_SHAPE_SET: ReadonlySet<string> = new Set(["result-missing", "response-empty", "choices-empty", "content-empty", "content-non-string", "stream-no-done", "stream-empty"]);
+export function safeOriginEmptyResponseShape(value: unknown): OriginProviderEmptyResponseShape | undefined {
+  return typeof value === "string" && ORIGIN_PROVIDER_EMPTY_SHAPE_SET.has(value) ? value as OriginProviderEmptyResponseShape : undefined;
+}
 function safeUsageTokenCount(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 10_000_000 ? Number(value) : undefined;
 }
@@ -457,6 +470,17 @@ function summarizeOriginProviderAttempt(attempt: OriginProviderAttemptEvidence):
   if (typeof attempt.rateLimitHit === "boolean") summary.rateLimitHit = attempt.rateLimitHit;
   const rateLimit = summarizeOriginRateLimitSnapshot(attempt.rateLimit);
   if (rateLimit) summary.rateLimit = rateLimit;
+  const finishReason = safeOriginFinishReason(attempt.finishReason);
+  if (finishReason) summary.finishReason = finishReason;
+  const usagePromptTokens = safeUsageTokenCount(attempt.usagePromptTokens);
+  if (usagePromptTokens !== undefined) summary.usagePromptTokens = usagePromptTokens;
+  const usageCompletionTokens = safeUsageTokenCount(attempt.usageCompletionTokens);
+  if (usageCompletionTokens !== undefined) summary.usageCompletionTokens = usageCompletionTokens;
+  const usageReasoningTokens = safeUsageTokenCount(attempt.usageReasoningTokens);
+  if (usageReasoningTokens !== undefined) summary.usageReasoningTokens = usageReasoningTokens;
+  if (typeof attempt.completionLimitReached === "boolean") summary.completionLimitReached = attempt.completionLimitReached;
+  const emptyResponseShape = safeOriginEmptyResponseShape(attempt.emptyResponseShape);
+  if (emptyResponseShape) summary.emptyResponseShape = emptyResponseShape;
   const modelAttempts = summarizeOriginProviderModelAttempts(attempt.modelAttempts);
   if (modelAttempts) summary.modelAttempts = modelAttempts;
   return summary;
@@ -536,6 +560,9 @@ export function buildOriginProviderFailureDiagnostic(error: OriginProviderError)
   if (usageCompletionTokens !== undefined) summary.usageCompletionTokens = usageCompletionTokens;
   const usageReasoningTokens = safeUsageTokenCount(diagnostic?.usageReasoningTokens);
   if (usageReasoningTokens !== undefined) summary.usageReasoningTokens = usageReasoningTokens;
+  if (typeof diagnostic?.completionLimitReached === "boolean") summary.completionLimitReached = diagnostic.completionLimitReached;
+  const emptyResponseShape = safeOriginEmptyResponseShape(diagnostic?.emptyResponseShape);
+  if (emptyResponseShape) summary.emptyResponseShape = emptyResponseShape;
   const rateLimit = summarizeOriginRateLimitSnapshot(diagnostic?.rateLimit);
   if (rateLimit) summary.rateLimit = rateLimit;
   if (Array.isArray(diagnostic?.failoverAttempts)) {
