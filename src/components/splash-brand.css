@@ -116,11 +116,11 @@
 }
 
 .origin-ribbon-wordmark__letter--navy {
-  color: #182d5f;
+  color: #134E4A;
 }
 
 .origin-ribbon-wordmark__letter--slate {
-  color: #4f6c9b;
+  color: #0F766E;
 }
 
 .origin-ribbon-wordmark__bow {
@@ -130,7 +130,7 @@
   width: .88em;
   height: auto;
   transform: translateX(-50%);
-  fill: #182d5f;
+  fill: #134E4A;
   pointer-events: none;
 }
 
