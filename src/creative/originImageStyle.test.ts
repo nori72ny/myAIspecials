@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { applyOriginImageGenreGuidance, applyOriginImageStyle, detectOriginImageGenre, detectOriginImageStyle } from './originImageStyle';
+import {
+  applyOriginImageGenreGuidance,
+  applyOriginImageStyle,
+  detectOriginImageGenre,
+  detectOriginImageStyle,
+  extractOriginImageClassificationInput,
+  type OriginImageStyle,
+} from './originImageStyle';
 
 describe('originImageStyle', () => {
   it('detects styles from Japanese and English requests', () => {
@@ -158,5 +165,83 @@ describe('Antigravity genre/taste advice 2026-12-24', () => {
     expect(detectOriginImageGenre('花のパターン')).toBe('pattern');
     expect(applyOriginImageStyle('フラットデザインでコーヒーのロゴを描いて')).toContain('no text or letters by default');
     expect(applyOriginImageStyle('フラットデザインでリサイクルの図解を描いて')).toContain('no readable text');
+  });
+});
+
+describe('classification input separation 2026-12-24 (G0)', () => {
+  // Fixed 12 samples from IMAGE_G0_PURPOSE_TRIAGE.md §4. Genre is
+  // classified from the request text plus the selected style only;
+  // directive/guidance wording must never decide it.
+  const fixed12: readonly { style: OriginImageStyle; request: string; genre: string }[] = [
+    { style: 'photo', request: '夕焼けの海と灯台を描いて', genre: 'landscape' },
+    { style: 'illustration', request: '森の中の小さな家を描いて', genre: 'landscape' },
+    { style: 'watercolor', request: '桜並木の川沿いの道を描いて', genre: 'season' },
+    { style: 'anime', request: '星空を見上げる少女を描いて', genre: 'person' },
+    { style: 'chibi', request: 'ちびキャラのパンダを描いて', genre: 'animal' },
+    { style: 'oil', request: 'ひまわり畑を描いて', genre: 'landscape' },
+    { style: 'render3d', request: '丸いロボットキャラクターを描いて', genre: 'character' },
+    { style: 'flat', request: '明るいリビングルームを描いて', genre: 'interior' },
+    { style: 'lineart', request: '自転車を描いて', genre: 'vehicle' },
+    { style: 'fantasy', request: '光る森と鹿を描いて', genre: 'fantasy' },
+    { style: 'retro', request: '温泉街の夕景を描いて', genre: 'city' },
+    { style: 'minimal', request: '山と太陽だけの風景を描いて', genre: 'landscape' },
+  ];
+
+  it('classifies the fixed 12 samples to the expected genre', () => {
+    for (const { style, request, genre } of fixed12) {
+      expect(detectOriginImageGenre(request, style)).toBe(genre);
+      const styled = applyOriginImageStyle(request, style);
+      const classification = extractOriginImageClassificationInput(styled);
+      expect(classification.requestText).toBe(request);
+      expect(classification.style).toBe(style);
+      expect(detectOriginImageGenre(classification.requestText, classification.style)).toBe(genre);
+    }
+  });
+
+  it('keeps classification unchanged when directive/guidance wording is replaced', () => {
+    for (const { style, request, genre } of fixed12) {
+      const styled = applyOriginImageStyle(request, style);
+      const replaced = styled
+        .split(/\n{2,}/)
+        .map((paragraph) => {
+          if (/^Style:/.test(paragraph)) {
+            return 'Style: reflections shading cartoon restrained logos poster artwork advertisement product';
+          }
+          if (/^Composition:/.test(paragraph)) {
+            return 'Composition: clean product hero shot, no brand logos, poster typography';
+          }
+          return paragraph;
+        })
+        .join('\n\n');
+      const classification = extractOriginImageClassificationInput(replaced);
+      expect(classification.requestText).toBe(request);
+      expect(classification.style).toBe(style);
+      expect(detectOriginImageGenre(classification.requestText, classification.style)).toBe(genre);
+    }
+  });
+
+  it('does not let negated or partial-word mentions select a genre', () => {
+    expect(detectOriginImageGenre('ロゴなしで風景を描いて')).toBe('landscape');
+    expect(detectOriginImageGenre('no logos, a mountain landscape')).toBe('landscape');
+    expect(detectOriginImageGenre('ポスターではなく風景を描いて')).toBe('landscape');
+    expect(detectOriginImageGenre('reflections and shading over a forest')).toBe('landscape');
+    expect(detectOriginImageGenre('a cartoonish restrained scene')).toBeNull();
+  });
+
+  it('still detects explicit utility genres from the request itself', () => {
+    expect(detectOriginImageGenre('コーヒーのロゴを描いて')).toBe('logo');
+    expect(detectOriginImageGenre('商品写真として革バッグ')).toBe('ecommerce');
+    expect(detectOriginImageGenre('EC用の商品画像')).toBe('ecommerce');
+    expect(detectOriginImageGenre('ラーメンのポスターを描いて')).toBe('poster');
+    expect(detectOriginImageGenre('設定のアイコン')).toBe('icon');
+    expect(detectOriginImageGenre('リサイクルの図解を描いて')).toBe('diagram');
+  });
+
+  it('applying a style stays idempotent including the style marker', () => {
+    for (const { style, request } of fixed12) {
+      const once = applyOriginImageStyle(request, style);
+      expect(applyOriginImageStyle(once, style)).toBe(once);
+      expect(applyOriginImageStyle(once, 'auto')).toBe(once);
+    }
   });
 });

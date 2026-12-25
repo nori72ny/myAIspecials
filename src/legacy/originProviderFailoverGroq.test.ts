@@ -709,6 +709,64 @@ describe("second-route circuit breaker and attempt cap (speed wave 1, 2026-11-16
     expect(result.attempts?.[1]?.durationMs).toBeLessThan(1_000);
   });
 
+  // 2026-12-25 timeout structure fix: a configured Groq route whose
+  // evidence has expired (reviewAfter 2026-12-17) cannot serve, so it
+  // holds neither the reserve nor the attempt cap nor the Groq-first
+  // order nor the circuit-open skip; Cloudflare keeps the full budget.
+  const STALE_NOW_MS = Date.parse("2026-12-25T12:00:00.000Z");
+
+  it("gives the second route the full remaining budget while Groq evidence is stale", async () => {
+    const cloudflareExecute = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return cloudflareSuccessResult();
+    });
+    const groqExecute = groqOk();
+    const result = await executeOriginProviderWithFailover(request, bothEnv, fetch, {
+      nowMs: STALE_NOW_MS, cloudflareExecute, groqExecute,
+      totalBudgetMs: 1_200, groqReserveMs: 500, cloudflareAttemptBudgetMs: 300,
+    });
+    // Slower than the 300ms attempt cap and past total-minus-reserve
+    // (700ms) headroom, yet it serves: no reserve or cap is held for a
+    // route that would only skip as evidence-stale.
+    expect(result.text).toBe("第2経路の回答です。");
+    expect(groqExecute).not.toHaveBeenCalled();
+    expect(result.attempts).toHaveLength(2);
+  });
+
+  it("does not apply the Groq-first order while Groq evidence is stale", async () => {
+    const directChatRequest: OriginProviderExecutionRequest = { ...request, groqSystemInstruction: "経路3専用の短縮指示です。" };
+    const cloudflareExecute = vi.fn(async () => cloudflareSuccessResult());
+    const groqExecute = groqOk();
+    const result = await executeOriginProviderWithFailover(directChatRequest, bothEnv, fetch, {
+      nowMs: STALE_NOW_MS, cloudflareExecute, groqExecute, forceGroqFirstOrder: true,
+    });
+    expect(result.text).toBe("第2経路の回答です。");
+    expect(groqExecute).not.toHaveBeenCalled();
+    // Normal order: route-stopped skip, then Cloudflare. No Groq attempt
+    // is entered ahead of Cloudflare.
+    expect(result.attempts).toHaveLength(2);
+    expect(result.attempts?.[1]).toMatchObject({ providerId: "cloudflare-workers-ai-free", outcome: "succeeded" });
+  });
+
+  it("does not circuit-skip the second route while Groq evidence is stale", async () => {
+    const cloudflareExecute = vi.fn(async () => { throw new OriginProviderError("PROVIDER_TIMEOUT", "無料AIがタイムアウトしました。", 504, true, undefined, { transportRequestCount: 4 }); });
+    const groqExecute = groqOk();
+    const options = { cloudflareExecute, groqExecute };
+    await executeOriginProviderWithFailover(request, bothEnv, fetch, { ...options, nowMs: STALE_NOW_MS })
+      .catch((caught: unknown) => caught);
+    await executeOriginProviderWithFailover(request, bothEnv, fetch, { ...options, nowMs: STALE_NOW_MS + 1_000 })
+      .catch((caught: unknown) => caught);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(2);
+    // Breaker is open, but the only later route cannot serve, so the
+    // second route still runs instead of being skipped into a dead end.
+    const third = await executeOriginProviderWithFailover(request, bothEnv, fetch, { ...options, nowMs: STALE_NOW_MS + 2_000 })
+      .catch((caught: unknown) => caught);
+    expect(cloudflareExecute).toHaveBeenCalledTimes(3);
+    const attempts = (third as OriginProviderError).diagnostic?.failoverAttempts;
+    expect(attempts?.some((attempt) => attempt.skipReason === ORIGIN_CLOUDFLARE_CIRCUIT_SKIP_REASON)).toBe(false);
+    expect(attempts?.[2]).toMatchObject({ providerId: "groq-free", outcome: "skipped", skipReason: "evidence-stale" });
+  });
+
   it("opens after two consecutive second-route timeouts and skips the route while open", async () => {
     const cloudflareExecute = cloudflareTimeout();
     const groqExecute = groqOk();

@@ -31,6 +31,22 @@ describe('agentNumericTable', () => {
     expect(table).toContain('| **平均** | **116.25** |');
   });
 
+  it('parses a named-label series and renders it as 項目 rows', () => {
+    const goal = '店舗A 120万円、店舗B 95万円、店舗C 140万円の合計と平均を表形式でまとめてください';
+    expect(isInlineNumericTableGoal(goal)).toBe(true);
+    expect(parseInlineNumericSeries(goal)).toEqual({
+      unit: '万円',
+      entries: [
+        { label: '店舗A', value: 120 },
+        { label: '店舗B', value: 95 },
+        { label: '店舗C', value: 140 },
+      ],
+    });
+    const table = buildNumericTableMarkdown(goal);
+    expect(table).toContain('| 項目 | 値（万円） |');
+    expect(table).toContain('| **合計** | **355** |');
+  });
+
   it('fails closed on ambiguous series instead of inventing rows', () => {
     expect(parseInlineNumericSeries('1月120万円だけ')).toBeNull();
     expect(parseInlineNumericSeries('1月120万円、1月130万円')).toBeNull();

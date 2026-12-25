@@ -68,7 +68,7 @@ describe('JARVIS統一コア 音声最小配線（画面）', () => {
     act(() => recognition.hear('予定を教えて'));
     expect(endpoint.state().planWindowOpen).toBe(false);
     expect(screen.getByTestId('origin-jarvis-unified-voice-state').textContent)
-      .toContain('本人声の照合モデルが未接続');
+      .toContain('声の指示はまだ使えません');
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-voice-stop'));
     expect(screen.getByTestId('origin-jarvis-unified-voice-state').textContent)
       .toContain('止めました');

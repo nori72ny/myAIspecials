@@ -263,6 +263,108 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     expect(stepsOf('画像は不要です。最新ニュースを調べてください')).toEqual(['web_search_grounding']);
   });
 
+  // Intent-frame entrance (2026-12-25): unknown deliverable names,
+  // material transformation, table-format output, file role binding,
+  // long negation clauses, and topic nouns must plan by role
+  // binding, not by vocabulary membership.
+  it.each([
+    // Unknown concrete deliverable + creation verb -> document.
+    ['引っ越しの段取りをまとめてください', ['document_generator']],
+    ['面接の想定問答を用意してください', ['document_generator']],
+    ['旅行のしおりを作ってください', ['document_generator']],
+    ['新商品のキャッチコピーを書いてください', ['document_generator']],
+    ['会議のアジェンダを作ってください', ['document_generator']],
+    // Material transformation without a deliverable noun.
+    ['この議事メモから決定事項を抽出してください', ['document_generator']],
+    ['この文章を添削してください', ['document_generator']],
+    // Table/list output form -> document, not a coding dispatch.
+    ['月ごとの売上を表形式でまとめてください', ['document_generator']],
+    ['店舗別の売上を一覧で見せてください', ['document_generator']],
+    ['店舗A 120万円、店舗B 95万円、店舗C 140万円の合計と平均を表にまとめてください', ['document_generator']],
+    // Research frame verbs.
+    ['競合の新製品を調査してください', ['web_search_grounding']],
+    ['業界の最新動向をまとめてください', ['web_search_grounding', 'document_generator']],
+    // File role binding beyond the old proximity window.
+    ['config.yaml の中身を、他の作業を始める前にまず最初に確認してください', ['file_reader']],
+    ['結果をPDFとして出力してください', ['file_writer']],
+    ['添付の表を見て集計してください', ['file_reader', 'code_interpreter']],
+    // Long negation clause: only the excluded step drops.
+    ['ウェブ検索や外部の最新情報の確認は一切しないでください。手元の文章を校正してください', ['document_generator']],
+    ['最新のニュースを出典なしでまとめてください', ['web_search_grounding', 'document_generator']],
+    // Topic nouns do not become steps beside the document step.
+    ['画像生成の仕組みを説明してください', ['document_generator']],
+    ['テストの書き方を説明してください', ['document_generator']],
+    ['検索エンジンの仕組みを解説してください', ['document_generator']],
+    // Fix2 consolidation: one clause, one deliverable.
+    ['売上を集計して表形式でまとめてください', ['document_generator']],
+    ['コードを修正して変更内容を説明してください', ['code_interpreter']],
+    ['テスト結果を整理してレポートを作ってください', ['document_generator']],
+    ['競合の分析レポートを作ってください', ['web_search_grounding', 'document_generator']],
+    // File role binds inside its clause only.
+    ['config.yamlを修正して、結果を確認してください', ['file_writer']],
+    // Verb-stem negation and contrast exclusion drop the excluded tool.
+    ['画像は作らなくていいので、文章で説明してください', ['document_generator']],
+    ['画像ではなく文章でまとめてください', ['document_generator']],
+    // Fix3 file-write priority: explicit save owns its clause.
+    ['結果を表形式でまとめてファイルに保存してください', ['file_writer']],
+    ['議事録をファイルに保存してください', ['file_writer']],
+    ['メモをPDFで出力してください', ['file_writer']],
+    ['この文章を校正してファイルに保存してください', ['document_generator', 'file_writer']],
+    ['メモをファイルに書いてください', ['file_writer']],
+    ['一覧をエクスポートしてください', ['file_writer']],
+    ['結果を保存しておいてください', ['file_writer']],
+    // ず-negation drops only the excluded operation.
+    ['画像を作らずに文章で説明してください', ['document_generator']],
+    ['検索せずに手元の文章を要約してください', ['document_generator']],
+    // Image needs an explicit visual operation, not a topic noun.
+    ['写真の整理方法を説明してください', ['document_generator']],
+    ['ポスターを作ってください', ['image_prompt_compiler']],
+    // Unknown deliverable with a thinking verb is document work.
+    ['キャッチコピーを考えてください', ['document_generator']],
+    // Fix4 image entrance: deliverable noun + generation verb.
+    ['猫の絵を描いてください', ['image_prompt_compiler']],
+    ['スマホの壁紙を用意してください', ['image_prompt_compiler']],
+    ['アイコン画像がほしいです', ['image_prompt_compiler']],
+    ['ロゴ案を考えてください', ['image_prompt_compiler']],
+    ['似顔絵を描き直してください', ['image_prompt_compiler']],
+    ['画像は不要なので文章で説明してください', ['document_generator']],
+    // Fix4 file chain: reader + transform + writer stays three steps.
+    ['data.csvを読んで要約してsummary.mdに保存してください', ['file_reader', 'document_generator', 'file_writer']],
+    ['添付ファイルの内容をまとめて保存してください', ['file_reader', 'document_generator', 'file_writer']],
+    ['notes.txtの中身を見て、要点を抽出して保存してください', ['file_reader', 'document_generator', 'file_writer']],
+    // Existing document save only is a writer step, no document extra.
+    ['議事録を保存してください', ['file_writer']],
+    ['資料を出力してください', ['file_writer']],
+    ['提案書を作成して保存してください', ['document_generator', 'file_writer']],
+    // Append / write-in is a file write entrance.
+    ['log.txtに追記してください', ['file_writer']],
+    ['ファイルの中身を見てください', ['file_reader']],
+    // Fix5 minimal pairs (external advice): head noun decides.
+    ['ポスターの文案を作ってください', ['document_generator']],
+    ['ポスターを作ってください', ['image_prompt_compiler']],
+    ['アイコン生成スクリプトを作ってください', ['code_interpreter']],
+    ['アイコンを作ってください', ['image_prompt_compiler']],
+    // Blocking predicates never generate an image.
+    ['ロゴの作り方を説明してください', ['document_generator']],
+    ['似た画像を探してください', ['web_search_grounding']],
+    // Nouns inside a file name are material, not a deliverable.
+    ['メモ.txtを読んでください', ['file_reader']],
+    ['提案書.pdfを保存してください', ['file_writer']],
+    // Transfer is reader + writer; mechanical conversion adds code.
+    ['data.csvをbackup.csvにコピーしてください', ['file_reader', 'file_writer']],
+    ['data.csvをjson形式に変換して保存してください', ['file_reader', 'code_interpreter', 'file_writer']],
+    // Explicit calculation is not displaced into research.
+    ['店舗Aと店舗Bの売上を比較して差額を計算してください', ['code_interpreter']],
+    ['競合の最新料金を調べて比較してください', ['web_search_grounding', 'document_generator']],
+  ])('plans by intent frame: %s', (goal, steps) => {
+    expect(stepsOf(goal)).toEqual(steps);
+  });
+
+  it('keeps a truly vague deliverable ambiguous instead of inventing a plan', () => {
+    expect(planAgentToolsV3('何か面白いものを作ってください').ok).toBe(false);
+    expect(planAgentToolsV3('いい感じのものを作ってください').ok).toBe(false);
+  });
+
   it('still fails closed for a goal with no signal at all', () => {
     expect(planAgentToolsV3('いい感じに進めて')).toEqual({
       ok: false,

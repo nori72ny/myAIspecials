@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   JARVIS_GUIDE_EMPTY_MESSAGE, JARVIS_GUIDE_TIMEOUT_MESSAGE,
-  jarvisGuideTooLongMessage, jarvisRefusalMessage,
+  jarvisGuideShownMessage, jarvisGuideTooLongMessage, jarvisRefusalMessage,
 } from './originJarvisMessages';
 import { planJarvisGuide } from './originJarvisGuidePlanner';
 import { JARVIS_GUIDE_TIMEOUT_MESSAGE as GUARD_TIMEOUT } from './originJarvisProcessingGuard';
@@ -40,5 +40,10 @@ describe('JARVIS文言の単一化', () => {
       expect(message).not.toContain('dry-run');
     }
     expect(GUARD_TIMEOUT).toBe(JARVIS_GUIDE_TIMEOUT_MESSAGE);
+  });
+
+  it('枠表示の完了文は自然文で固定される（外部指摘）', () => {
+    expect(jarvisGuideShownMessage('設定の場所を示す（押しません）'))
+      .toBe('設定の場所を枠で示しました。押していません。ご自身で押してください。');
   });
 });

@@ -162,6 +162,7 @@ class UnifiedCore {
   device: string;
   #now; #voice;
   #phase = 'idle'; // idle|started|planned|awaiting_approval|cancelled|reported|stopped
+  #cancelReason = null; // screen_cancel|closed|request_changed（失効理由の表示用）
   #paused = false; #pauseReason = null;
   #steps = []; #cursor = 0; #planVersion = 0;
   #pendingCard = null; #cardSeq = 0;
@@ -226,7 +227,7 @@ class UnifiedCore {
   snapshot(link) {
     return Object.freeze({
       device: this.device, voiceState: this.#voice.state,
-      phase: this.#phase, paused: this.#paused, pauseReason: this.#pauseReason,
+      phase: this.#phase, cancelReason: this.#cancelReason, paused: this.#paused, pauseReason: this.#pauseReason,
       planVersion: this.#planVersion, cursor: this.#cursor, stepCount: this.#steps.length,
       planWindowOpen: this.#now() < this.#planWindowUntil,
       challengePending: this.#challengePending,
@@ -413,6 +414,7 @@ class UnifiedCore {
     this.#pendingCard = null;
     this.#planVersion += 1;
     this.#phase = 'planned';
+    this.#cancelReason = null;
     this.#log('plan_accepted', `steps:${steps.length}:v${this.#planVersion}`);
     return Object.freeze({
       ok: true, phase: this.#phase, planVersion: this.#planVersion,
@@ -496,7 +498,7 @@ class UnifiedCore {
   // 再発行の全てを拒否し、進むには新規計画＋新規カード＋画面承認が要る。
   // 声・ジェスチャー・搬送経由のキャンセル入口は存在しない（承認と同じく
   // 画面ボタン限定。緊急停止だけは誰の声でも可のまま変えない）。
-  screenCancelApproval(cardId: string, { channel = 'screen' }: { channel?: string } = {}): any {
+  screenCancelApproval(cardId: string, { channel = 'screen', reason = 'screen_cancel' }: { channel?: string; reason?: string } = {}): any {
     if (channel !== 'screen') { this.#log('approval_cancel_refused', 'cancel_screen_only'); return refuse('cancel_screen_only'); }
     const blocked = this.#blockedReason();
     if (blocked) return refuse(blocked);
@@ -509,7 +511,8 @@ class UnifiedCore {
     const afterApproval = card.approvedByScreen === true;
     this.#pendingCard = null;
     this.#phase = 'cancelled';
-    this.#log('approval_cancelled_on_screen', afterApproval ? 'after_approval' : 'before_approval');
+    this.#cancelReason = ['closed', 'request_changed'].includes(reason) ? reason : 'screen_cancel';
+    this.#log('approval_cancelled_on_screen', (afterApproval ? 'after_approval' : 'before_approval') + (this.#cancelReason === 'screen_cancel' ? '' : `:${this.#cancelReason}`));
     return Object.freeze({
       ok: true, cardId: card.cardId, phase: this.#phase, executed: false,
       cancelledAfterApproval: afterApproval,
@@ -858,7 +861,7 @@ export class UnifiedJarvisEndpoint {
   voiceInput(input: { text?: string; sample?: unknown; serverAsr?: boolean }) { return this.#core.voiceInput(input); }
   screenStart(opts?: { channel?: string }) { return this.#core.screenStart(opts); }
   screenApprove(cardId: string, opts?: { channel?: string; echoLabel?: string }) { return this.#core.screenApprove(cardId, opts); }
-  screenCancelApproval(cardId: string, opts?: { channel?: string }) { return this.#core.screenCancelApproval(cardId, opts); }
+  screenCancelApproval(cardId: string, opts?: { channel?: string; reason?: string }) { return this.#core.screenCancelApproval(cardId, opts); }
   screenResume(opts?: { channel?: string; reason?: string }) { return this.#core.screenResume(opts); }
   screenEmergencyStop() {
     const r = this.#core.requestStop('screen');

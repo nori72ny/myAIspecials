@@ -49,7 +49,7 @@ export interface JarvisVoiceWiringDeps {
 }
 
 const REFUSAL_MESSAGES: Record<string, string> = {
-  not_ready: '本人声の照合モデルが未接続のため、通常の声指示は受け付けません。緊急停止だけは誰の声でも使えます。',
+  not_ready: '声の指示はまだ使えません（本人確認の仕組みが未接続のため）。緊急停止だけは誰の声でも使えます。',
   voice_approval_forbidden: '承認は声ではできません。画面のボタンを押してください。',
   emergency_stopped: '緊急停止中です。再開は画面から理由を選んで行ってください。',
   emergency_stop_requested_not_completed: '緊急停止を要求中です。まだ停止完了ではありません。',
@@ -165,7 +165,7 @@ export class JarvisVoiceWiring {
       this.#teardown();
       this.#emit('idle', '聞き取りの上限（5分）に達したため止めました。必要なときはもう一度押してください。');
     }, maxMs);
-    this.#emit('listening', '聞き取り中です。「止めて」と言うと誰の声でも緊急停止を要求します。通常の声指示は本人声の照合モデル未接続のため受け付けません。');
+    this.#emit('listening', '聞き取り中です。「止めて」と言うと誰の声でも緊急停止を要求します。声の指示はまだ使えません（本人確認の仕組みが未接続のため）。');
     return true;
   }
 
