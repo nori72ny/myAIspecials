@@ -71,6 +71,25 @@ describe('JARVIS 下部ドック＋ボトムシート', () => {
   });
 });
 
+describe('JARVIS 緊急停止確定タイマー', () => {
+  beforeEach(() => { window.localStorage.clear(); });
+  it('確定前にアンマウントしてもタイマーが残らず、停止ラッチは保存される', () => {
+    vi.useFakeTimers();
+    try {
+      const { unmount } = render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
+      expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
+      // 30ms確定タイマーが発火する前にアンマウントする
+      unmount();
+      // アンマウント時に確定だけ同期で済み、ラッチが残る
+      expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBe('halted');
+      // 未クリアタイマーが環境終了後に発火しない（window is not defined回帰）
+      expect(() => act(() => { vi.advanceTimersByTime(1000); })).not.toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe('JARVIS dock P0 UI fixes', () => {
   beforeEach(() => { window.localStorage.clear(); });
 

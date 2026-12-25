@@ -66,6 +66,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
   const [closing, setClosing] = useState(false);
   const [sheetEnter, setSheetEnter] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
+  const stopConfirmTimerRef = useRef<number | null>(null);
   const expandRef = useRef<HTMLButtonElement | null>(null);
   const minimizeRef = useRef<HTMLButtonElement | null>(null);
   const [recovery, setRecovery] = useState<string>('');
@@ -223,6 +224,17 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     setMini(false);
   }, [forcedOpen]);
   useEffect(() => () => clearCloseTimer(), []);
+  // 緊急停止の確定タイマーはアンマウント時に必ず止める。ただし確定
+  // （カード無効化＋ラッチ保存）を落とさないため、未発火なら同期で
+  // 確定だけ済ませてからクリアする（refreshは呼ばない）。残すと
+  // テスト環境終了後に発火し window is not defined になる。
+  useEffect(() => () => {
+    if (stopConfirmTimerRef.current !== null) {
+      window.clearTimeout(stopConfirmTimerRef.current);
+      stopConfirmTimerRef.current = null;
+      coreRef.current?.confirmEmergencyStop();
+    }
+  }, []);
   useEffect(() => {
     if (forcedOpen || expanded || closing || hovering || focusWithin || minimized) return;
     const id = window.setTimeout(() => setMini(true), 12000);
@@ -248,7 +260,12 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     refresh();
     // Confirmation (card invalidation + latch persistence) is a separate
     // phase; until it lands the UI says 要求中, never 停止完了.
-    setTimeout(() => { core.confirmEmergencyStop(); refresh(); }, 30);
+    if (stopConfirmTimerRef.current !== null) window.clearTimeout(stopConfirmTimerRef.current);
+    stopConfirmTimerRef.current = window.setTimeout(() => {
+      stopConfirmTimerRef.current = null;
+      core.confirmEmergencyStop();
+      refresh();
+    }, 30);
   });
 
   const auditLine = (
