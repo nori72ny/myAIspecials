@@ -49,7 +49,7 @@ import {
   resolveRecoveryRefusalValidationMode,
   RECOVERY_REFUSAL_RETRY_INSTRUCTION,
 } from "../research/groundedResearchRefusalValidation.js";
-import { executeOriginProviderStreamWithFailover } from "./originProviderFailover.js";
+import { executeOriginProviderStreamWithFailover, originVerificationBudgetAvailable } from "./originProviderFailover.js";
 import { createDefaultOriginResearchExecutor, type OriginSearchGroundingDeps } from "../search/originSearchGrounding.js";
 import { researchCurrentInformation } from "./originResearchSource.js";
 import { attemptOriginGateHoldResearchRetry, type OriginGateHoldResearchRetryRecord, type OriginResearchExecutor } from "./originChatRouter.js";
@@ -554,7 +554,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // router behaves exactly as before; the enforce value resolves
       // to shadow until V-PR-4, exactly as in the blocking router.
       const answerVerificationArmed =
-        resolveOriginAnswerVerificationEffectiveMode(env) === "shadow" &&
+        resolveOriginAnswerVerificationEffectiveMode(env) === "shadow" && originVerificationBudgetAvailable(startedAt, now()) &&
         reviewDecision.required &&
         !deckRequested &&
         !deckRecordsPlan;
@@ -1213,7 +1213,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         // "enforce" configuration is recorded here exactly as
         // shadow is (the runner's stage label stays "shadow").
         // Enforcement lives only in the non-streaming router.
-        resolveOriginCodeEquivalenceVerificationEffectiveMode(env) !== "off" &&
+        resolveOriginCodeEquivalenceVerificationEffectiveMode(env) !== "off" && originVerificationBudgetAvailable(startedAt, now()) &&
         publicationGateAnswerText !== null &&
         !deckRequested &&
         !deckRecordsPlan

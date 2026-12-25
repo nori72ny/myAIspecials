@@ -26,7 +26,7 @@ import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/Ori
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
 import { generateOriginSupervisorArtifactsV2, ORIGIN_SUPERVISOR_VERSION_V2 } from "../lib/orchestration/OriginSupervisorV2.js";
 import { buildOriginProviderFailureDiagnostic, measureOriginProviderRequestChars, originDetailExpansionRequired, originExplicitBrevityRequested, originExplicitDetailRequested, OriginProviderError, summarizeOriginProviderAttempts, type OriginProviderAttemptDiagnostic, type OriginProviderExecutionRequest, type OriginProviderExecutionResult } from "./originProviderClient.js";
-import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover, type OriginProviderFailoverOptions } from "./originProviderFailover.js";
+import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover, originVerificationBudgetAvailable, type OriginProviderFailoverOptions } from "./originProviderFailover.js";
 import { ORIGIN_CLOUDFLARE_FREE_MODEL } from "../lib/orchestration/OriginCloudflareFreeModelCatalog.js";
 import { ORIGIN_GROQ_FREE_MODEL_ID } from "../lib/orchestration/OriginGroqFreeModelCatalog.js";
 import { assertGroundedResearchRecordsZeroCost, createGroundedResearchRecordsRetryExecutorWithDetail, createGroundedResearchSynthesisProviderRetryExecutor, type GroundedResearchSynthesisProviderRetryExecutor, type GroundedResearchSynthesisProviderRetryOutcome } from "./originRecordsRetryRoute.js";
@@ -3661,7 +3661,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // behaviour around it exactly.
       let directAnswerVerification: Record<string, unknown> | null = null;
       let directVerificationEnvelope: { status: OriginAnswerVerificationStatus; summary: string; limitation: string | null } | null = null;
-      if (resolveOriginAnswerVerificationEffectiveMode(env) === "shadow") {
+      if (resolveOriginAnswerVerificationEffectiveMode(env) === "shadow" && originVerificationBudgetAvailable(startedAt, now())) {
         const publicationGateFired = publicationGate.summary !== null
           && (publicationGateFiringKinds(publicationGate.summary).length > 0
             || publicationGate.summary.counts["official-price"] > 0);
@@ -3733,7 +3733,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // request.
       let directCodeEquivalenceVerification: Record<string, unknown> | null = null;
       const codeEquivalenceEffectiveMode = resolveOriginCodeEquivalenceVerificationEffectiveMode(env);
-      if (codeEquivalenceEffectiveMode !== "off") {
+      if (codeEquivalenceEffectiveMode !== "off" && originVerificationBudgetAvailable(startedAt, now())) {
         const codeEquivalenceTarget = classifyOriginCodeEquivalenceTarget({
           message: lastUserMessage,
           answerText: deliverableText,
