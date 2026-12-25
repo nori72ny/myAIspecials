@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import OriginCatState, { type OriginCatStateKind } from './OriginCatState';
+import { type OriginCatStateKind } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import AgentTaskBoard from './AgentTaskBoard';
 import { getSessionCredential } from '../security/sessionCredentials';
 import AgentLivePanel, { AgentResearchSourceCards, parseAgentAnswerArtifact, parseAgentResearchArtifact } from './AgentLivePanel';
@@ -1118,7 +1119,7 @@ export default function AgentWorkspaceView({ initialGoal = '', onGoalChange, onO
         <div role="status" aria-busy={checkingCapability} className="mt-3 flex items-center justify-between gap-3 text-[13px]">
           <span className="flex items-center gap-2 text-origin-muted">{checkingCapability && <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" />}{checkingCapability ? (ja ? 'エージェントが利用できるか確認しています…' : 'Checking whether the agent is available…') : ready ? (ja ? 'エージェントを利用できます' : 'The agent is available') : (ja ? 'エージェントは今は使えません' : 'The agent is not available right now')}</span>
           <span className="flex items-center gap-2">
-            <OriginCatState state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
+            <MarosukePresence state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
             {ready && (
               <span className="font-bold text-origin-success">
                 {phaseLabel(phase)}

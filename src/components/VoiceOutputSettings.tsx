@@ -99,7 +99,30 @@ export default function VoiceOutputSettings({ language }: Props) {
     return voiceSpeech.subscribeVoices(() => setVoices(voiceSpeech.listJapaneseVoices()));
   }, []);
 
-  if (!sectionVisible) return null;
+  // The heading stays findable even when this device/browser
+  // cannot offer voice settings (2026-12-24 Preview finding: the
+  // whole section vanished, so 「まろすけの声」 was nowhere in
+  // settings). Controls remain fail-closed; only the heading and
+  // the reason are shown, never a fake choice.
+  if (!sectionVisible) {
+    return (
+      <section
+        aria-labelledby="orin-voice-heading"
+        data-testid="orin-voice-section"
+        className="space-y-3 border-t border-[var(--border-default)] pt-5"
+      >
+        <h3 id="orin-voice-heading" className="flex items-center gap-2 text-sm font-bold">
+          <Volume2 className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+          {ja ? 'まろすけの声' : "Marosuke's voice"}
+        </h3>
+        <p className="origin-muted text-[13px] leading-5" role="status">
+          {ja
+            ? 'この端末・ブラウザでは、声の設定を使えません。読み上げに対応した端末・ブラウザで開くと、ここで声を選べます。'
+            : 'Voice settings are not available on this device or browser. Open ORIGIN on a device or browser with speech output to choose a voice here.'}
+        </p>
+      </section>
+    );
+  }
 
   const effectiveURI = selectedURI && voices.some((voice) => voice.voiceURI === selectedURI)
     ? selectedURI
@@ -127,12 +150,12 @@ export default function VoiceOutputSettings({ language }: Props) {
     >
       <h3 id="orin-voice-heading" className="flex items-center gap-2 text-sm font-bold">
         <Volume2 className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
-        {ja ? 'オリンの声' : "Orin's voice"}
+        {ja ? 'まろすけの声' : "Marosuke's voice"}
       </h3>
       <p className="origin-muted text-[13px] leading-5">
         {ja
-          ? '回答を読み上げるときの、オリンの声を選べます。声はこの端末に用意されているものを使います。'
-          : "Choose Orin's voice for reading answers aloud. The voices come from this device."}
+          ? '回答を読み上げるときの、まろすけの声を選べます。声はこの端末に用意されているものを使います。'
+          : "Choose Marosuke's voice for reading answers aloud. The voices come from this device."}
       </p>
       {voices.length === 0 ? (
         <p className="origin-muted text-[13px] leading-5" role="status">
@@ -192,8 +215,8 @@ export default function VoiceOutputSettings({ language }: Props) {
         </h4>
         <p className="origin-muted mt-1 text-[13px] leading-5">
           {ja
-            ? '読み上げと会話で、オリンが話す速さを選べます。'
-            : 'Choose how fast Orin speaks, for reading aloud and for conversation.'}
+            ? '読み上げと会話で、まろすけが話す速さを選べます。'
+            : 'Choose how fast Marosuke speaks, for reading aloud and for conversation.'}
         </p>
         <div role="radiogroup" aria-labelledby="orin-voice-speed-heading" className="mt-2 flex flex-wrap gap-2">
           {VOICE_SPEECH_RATE_STEPS.map((option) => {
@@ -223,8 +246,8 @@ export default function VoiceOutputSettings({ language }: Props) {
         </h4>
         <p className="origin-muted mt-1 text-[13px] leading-5">
           {ja
-            ? '「オリンと会話」で話すときの、オリンの口調を選べます。'
-            : 'Choose how Orin sounds in voice conversation.'}
+            ? '「まろすけと会話」で話すときの、まろすけの口調を選べます。'
+            : 'Choose how Marosuke sounds in voice conversation.'}
         </p>
         <div role="radiogroup" aria-labelledby="orin-voice-tone-heading" className="mt-2 flex flex-wrap gap-2">
           {VOICE_CONVERSATION_TONES.map((option) => {
@@ -254,8 +277,8 @@ export default function VoiceOutputSettings({ language }: Props) {
         </h4>
         <p className="origin-muted mt-1 text-[13px] leading-5">
           {ja
-            ? '会話ボタンを押したときに、オリンが挨拶してから始めるか、挨拶なしですぐ聞き取りを始めるかを選べます。'
-            : 'Choose whether Orin greets you first when you press the conversation button, or starts listening right away.'}
+            ? '会話ボタンを押したときに、まろすけが挨拶してから始めるか、挨拶なしですぐ聞き取りを始めるかを選べます。'
+            : 'Choose whether Marosuke greets you first when you press the conversation button, or starts listening right away.'}
         </p>
         <div role="radiogroup" aria-labelledby="orin-voice-start-heading" className="mt-2 flex flex-wrap gap-2">
           {VOICE_CONVERSATION_START_STYLES.map((option) => {

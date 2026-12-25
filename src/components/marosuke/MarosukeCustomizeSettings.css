@@ -1,11 +1,8 @@
-/* まろすけ設定プレビューの節内 sticky 固定。
-   小物グループ（5グループ中最後）までスクロールしてもプレビューが見えるようにする。
-   sticky の包含ブロックは節（section）自体なので、節を過ぎると自然に外れ、
-   履歴・個人設定など他節を覆わない。 */
+/* まろすけ設定プレビュー。
+   以前は節内 sticky 固定だったが、スクロール時に色選択ボタン列の
+   上部を覆って読めなくなる実画面指摘（2026-12-24 Preview）のため
+   通常配置に戻す。プレビューは節の先頭で常に見え、選択肢を覆わない。 */
 .marosuke-preview {
-  position: sticky;
-  top: 91px; /* 固定ヘッダー83px（scroll-padding-top）＋余白8px */
-  z-index: 5;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -13,12 +10,4 @@
   border: 1px solid var(--border-default);
   border-radius: 16px;
   background: var(--bg-surface);
-  backdrop-filter: blur(8px);
-}
-
-/* キーボード操作（Tab）時は固定を解除し、フォーカスした選択肢が
-   固定プレビューの下に隠れないようにする。
-   マウス／タッチのクリックでは :focus-visible にならないため固定は維持される。 */
-section:has(:focus-visible) .marosuke-preview {
-  position: static;
 }

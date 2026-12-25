@@ -151,7 +151,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     const presence = page.getByTestId('origin-orin-presence');
     await expect(presence).toBeVisible();
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
-    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
+    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('まろすけ');
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0);
     await expect(presence).toHaveCSS('position', 'sticky');
     // スクローラの最初の要素子であること（行の位置の固定）。
@@ -178,11 +178,15 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     // 行は会話ログより前に積まれ、メッセージと重ならない
     // （重なりゼロの構造確認：プレゼンスの下端は最初の
     // ユーザーメッセージの上端以下）。
-    const presenceBox = await presence.boundingBox();
-    const firstMessageBox = await page.locator('.origin-chat-user').first().boundingBox();
-    expect(presenceBox).not.toBeNull();
-    expect(firstMessageBox).not.toBeNull();
-    expect(presenceBox!.y + presenceBox!.height).toBeLessThanOrEqual(firstMessageBox!.y + 1);
+    // Poll until the dock shrink settles before measuring the
+    // overlap contract (same timing discipline as the dock-band
+    // measurement fix); the threshold itself is unchanged.
+    await expect.poll(async () => {
+      const presenceBox = await presence.boundingBox();
+      const firstMessageBox = await page.locator('.origin-chat-user').first().boundingBox();
+      if (!presenceBox || !firstMessageBox) return Number.POSITIVE_INFINITY;
+      return presenceBox.y + presenceBox.height - firstMessageBox.y;
+    }, { timeout: 10_000 }).toBeLessThanOrEqual(1);
   });
 
   test('protects Japanese IME composition and keeps the composer available after answering', async ({ page }) => {

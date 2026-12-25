@@ -76,18 +76,22 @@ afterEach(() => {
 });
 
 describe('VoiceOutputSettings', () => {
-  it('renders nothing while the voice-output switch is off', async () => {
+  it('keeps the 「まろすけの声」 heading findable with the reason while the switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
-    const { container } = render(<VoiceOutputSettings language="ja" />);
-    expect(container.firstChild).toBeNull();
-    expect(screen.queryByTestId('orin-voice-section')).toBeNull();
+    render(<VoiceOutputSettings language="ja" />);
+    expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'まろすけの声' })).toBeTruthy();
+    expect(screen.getByTestId('orin-voice-section').textContent)
+      .toContain('この端末・ブラウザでは、声の設定を使えません');
+    // No fake choices while unavailable.
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 
   it('lists Japanese voices as Orin candidates with gender labels, on-device first', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     render(<VoiceOutputSettings language="ja" />);
     expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'オリンの声' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'まろすけの声' })).toBeTruthy();
 
     const kyoko = screen.getByTestId('orin-voice-option-kyoko-uri');
     const ichiro = screen.getByTestId('orin-voice-option-ichiro-uri');
@@ -110,7 +114,7 @@ describe('VoiceOutputSettings', () => {
 
     fireEvent.click(screen.getByTestId('orin-voice-preview-button'));
     expect(synthesis.spoken).toHaveLength(1);
-    expect(synthesis.spoken[0]?.text).toContain('オリンです');
+    expect(synthesis.spoken[0]?.text).toContain('まろすけです');
     expect(synthesis.spoken[0]?.voice?.voiceURI).toBe('ichiro-uri');
     expect(screen.getByTestId('orin-voice-preview-button').textContent).toContain('停止');
 

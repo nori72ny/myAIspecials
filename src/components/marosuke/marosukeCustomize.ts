@@ -10,6 +10,14 @@
 
 export const MAROSUKE_NAME = 'まろすけ';
 export const MAROSUKE_STORAGE_KEY = 'origin_marosuke_customize_v1';
+/** 同一タブ内の常駐表示へ設定変更を伝えるイベント名。 */
+export const MAROSUKE_CUSTOMIZE_CHANGED_EVENT = 'origin-marosuke-customize-changed';
+
+function notifyCustomizeChanged(): void {
+  try {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(MAROSUKE_CUSTOMIZE_CHANGED_EVENT));
+  } catch { /* 表示追従は次回読み込みでも回復する */ }
+}
 
 export type MarosukeBodyColor = 'pearl' | 'ice' | 'mint' | 'lavender' | 'sakura' | 'slate';
 export type MarosukeAccentColor = 'ice-blue' | 'champagne' | 'mint' | 'coral' | 'violet';
@@ -98,6 +106,7 @@ export function saveMarosukeCustomize(
   } catch {
     /* 保存できない環境でも表示は続ける */
   }
+  notifyCustomizeChanged();
   return normalized;
 }
 
@@ -107,6 +116,7 @@ export function resetMarosukeCustomize(storage: Pick<Storage, 'removeItem'> | nu
   } catch {
     /* noop */
   }
+  notifyCustomizeChanged();
   return { ...MAROSUKE_DEFAULT };
 }
 

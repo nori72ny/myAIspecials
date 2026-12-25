@@ -326,7 +326,7 @@ describe('SettingsModalLegacy category tabs (UI/UX P1-3)', () => {
     await waitFor(() => expect(document.activeElement).toBe(input));
   });
 
-  it('keeps the voice section out of the conversation panel while it cannot render (audit ⑦/X-06)', async () => {
+  it('keeps the 「まろすけの声」 heading in the conversation panel with the reason while unavailable (2026-12-24 Preview finding)', async () => {
     await act(async () => {
       await refreshVoiceOutputAvailability(vi.fn(async () => ({
         ok: true,
@@ -335,10 +335,12 @@ describe('SettingsModalLegacy category tabs (UI/UX P1-3)', () => {
       })) as unknown as typeof fetch);
     });
     await renderModal();
-    expect(screen.queryByTestId('orin-voice-section')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: '会話' }));
     expect(document.getElementById('settings-panel-conversation')!.hidden).toBe(false);
-    expect(screen.queryByTestId('orin-voice-section')).toBeNull();
+    expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'まろすけの声' })).toBeTruthy();
+    expect(screen.getByTestId('orin-voice-section').textContent)
+      .toContain('この端末・ブラウザでは、声の設定を使えません');
   });
 });
 

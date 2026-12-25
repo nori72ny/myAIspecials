@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import OriginCatState, { ORIGIN_CAT_VIDEO_SRC, type OriginCatStateKind } from './OriginCatState';
+import { type OriginCatStateKind } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import type { OriginLanguage } from '../i18n';
 
 /**
@@ -415,12 +416,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
   // P4 改訂（2026-11-23）で廃止した（定数のコメント参照）。
   const compact = pillText !== null;
   const catSize = compact ? ORIN_PRESENCE_CAT_SIZE_COMPACT_PX : ORIN_PRESENCE_CAT_SIZE_PX;
-  // 待機中（テキストが消えきって・動画でない状態）だけ、円盤の中で
-  // 静かな呼吸を付ける。テキストのフェードアウト中はまだ付けない。
-  // 「動画でない状態」は OriginCatState の状態→動画対応表で判定する
-  // （M2-3 で working 以外に searching も動画になったため、状態名の
-  // 固定比較ではなく対応表の有無で一般化した）。
-  const breathing = pillText === null && ORIGIN_CAT_VIDEO_SRC[state] === undefined;
+  // まろすけの呼吸・浮遊は MarosukeCharacter 側の動きが担う。
   // 作業中の文には末尾に点滅ドットを付ける（2026-11-20 18:17）。
   // 文自体が省略記号（…）で終わる場合はドットがその役割を引き
   // 継ぐため、表示では省略記号を外す（二重の点々を避ける）。
@@ -439,7 +435,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
         // 2026-11-25, axe serious): the visible name tag reads
         // "Orin", so the accessible name starts with it instead of
         // naming only the action.
-        aria-label={ja ? 'Orin（いまの作業を表示）' : 'Orin (Show current work)'}
+        aria-label={ja ? 'まろすけ（いまの作業を表示）' : 'Marosuke (Show current work)'}
       >
         {/* 一体吹き出し（レーンC、2026-12-16）：名前タグと状態文を
             別々の浮遊要素にせず、アバターの横の吹き出し1枚に
@@ -451,12 +447,12 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
             ハロー頼みにならずコントラストが確定する。 */}
         <span className="origin-orin-presence__unit">
           <span key={joySignal} className={`origin-orin-presence__disc inline-flex${joySignal > 0 ? ' origin-cat-joy' : ''}${speaking && !reduced ? ' is-speaking' : ''}`} data-speaking={speaking ? 'true' : undefined}>
-            <OriginCatState state={state} size={catSize} breathing={breathing} />
+            <MarosukePresence state={state} size={catSize} />
           </span>
           <span className={`origin-orin-presence__bubble${pillText !== null ? ' has-status' : ''}`} data-testid="origin-orin-presence-bubble">
             <span className="origin-orin-presence__name-row">
               <span className={`origin-orin-presence__state-dot${active && pillText !== null ? ' is-active' : ''}`} aria-hidden="true" />
-              <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">Orin</span>
+              <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">{ja ? 'まろすけ' : 'Marosuke'}</span>
             </span>
             {pillText !== null && (
               <span

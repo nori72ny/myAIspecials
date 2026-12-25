@@ -45,7 +45,7 @@ describe('marosukeCustomize', () => {
     expect(screen.getByTestId('marosuke-character').getAttribute('data-body')).toBe('pearl');
   });
 
-  it('プレビューは節内 sticky 固定用クラスを持ち、選択サマリーが小物変更と初期化に追従する', () => {
+  it('プレビューは通常配置クラスを持ち（選択肢を覆わない）、選択サマリーが小物変更と初期化に追従する', () => {
     render(<MarosukeCustomizeSettings />);
     const preview = screen.getByTestId('marosuke-preview');
     expect(preview.classList.contains('marosuke-preview')).toBe(true);

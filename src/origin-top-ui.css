@@ -1175,7 +1175,8 @@
   padding: 4px 6px;
 }
 .origin-orin-presence.is-docked .origin-orin-presence__disc > img,
-.origin-orin-presence.is-docked .origin-orin-presence__disc > video {
+.origin-orin-presence.is-docked .origin-orin-presence__disc > video,
+.origin-orin-presence.is-docked .origin-orin-presence__disc > svg {
   width: 40px !important;
   height: 40px !important;
 }
@@ -2207,10 +2208,15 @@ button.origin-orin-panel__feature-row {
   justify-content: center;
   justify-content: safe center;
   scrollbar-width: none;
-  /* UX audit 53: fade the right edge so sideways scrollability
-     is visible instead of a chip cut off mid-label. */
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  /* 2026-12-24 Preview finding: the row read as a chip cut off
+     at the right edge. Wrapping broke the mobile home geometry
+     contracts (E2E 2026-12-25), so the row stays one line and
+     scrollability is made explicit instead: a stronger right
+     fade plus end padding, so the last chip is never sliced
+     mid-label at rest and the fade reads as "more to the right". */
+  padding-right: 32px;
+  mask-image: linear-gradient(to right, black calc(100% - 40px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 40px), transparent);
 }
 .origin-app main [data-testid="origin-starter-chips"]::-webkit-scrollbar {
   display: none;
@@ -2592,7 +2598,8 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
     padding: 4px 6px;
   }
   .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > img,
-  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > video {
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > video,
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > svg {
     width: 56px !important;
     height: 56px !important;
   }

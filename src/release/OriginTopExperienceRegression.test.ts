@@ -499,7 +499,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // The Orin tap target's accessible name contains the visible
     // "Orin" label (WCAG 2.5.3).
     const presence = readFileSync(resolve(root, 'components/OrinFloatingPresence.tsx'), 'utf8');
-    expect(presence).toContain("aria-label={ja ? 'Orin（いまの作業を表示）' : 'Orin (Show current work)'}");
+    expect(presence).toContain("aria-label={ja ? 'まろすけ（いまの作業を表示）' : 'Marosuke (Show current work)'}");
     // The sidebar close button serves only the drawer forms; at lg
     // the header toggle is the single sidebar control.
     const sidebar = readFileSync(resolve(root, 'components/personal/OriginSidebar.tsx'), 'utf8');

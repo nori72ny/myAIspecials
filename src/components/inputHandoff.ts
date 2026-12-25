@@ -51,7 +51,7 @@ export function withAttachmentNames(text: string, attachmentNames: readonly stri
  * 同じ名前を使う。変更時はここを起点に各表示を追随させる。
  */
 export const ENTRY_LABELS = {
-  agent: { ja: 'オリンにおまかせ', en: 'Leave it to Orin' },
+  agent: { ja: 'まろすけにおまかせ', en: 'Leave it to Marosuke' },
   image: { ja: '画像を生成', en: 'Generate an image' },
   creative: { ja: 'カード・ポスターを作る', en: 'Create cards and posters' },
   coding: { ja: 'コード', en: 'Code' },
