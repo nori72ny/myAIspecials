@@ -436,7 +436,7 @@ describe('App voice conversation (VC-2)', () => {
     // Research mode on, then the conversation starts.
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
     fireEvent.click(screen.getByRole('menuitem', { name: '詳しく調べる' }));
-    expect(screen.getByTestId('research-mode')).toBeTruthy();
+    expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
     fireEvent.click(await screen.findByTestId('voice-conversation-start'));
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([

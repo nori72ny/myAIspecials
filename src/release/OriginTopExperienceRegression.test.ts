@@ -233,7 +233,10 @@ describe('ORIGIN top experience regression boundary', () => {
     // reads as a destructive action.
     expect(app).toContain('data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => { imageRetryGateRef.current?.stop(); abortRef.current?.abort(); }} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0"');
     expect(app).toContain('<Square aria-hidden="true" fill="currentColor" size={18} />');
-    expect(app).toContain('data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()}');
+    // P1-7第2段：queue-send も単一入力欄の振り分け入口
+    // handleComposerSend を通る（通常モードは生成中キュー、遷移系
+    // モードは blocked で無効化され、無言でキュー実行されない）。
+    expect(app).toContain('data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={handleComposerSend} disabled={composerSendDecision.action === \'blocked\'}');
     expect(app).toContain('className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed"');
     expect(app).not.toContain('origin-stop-button');
     expect(app).not.toContain('origin-danger-button');
