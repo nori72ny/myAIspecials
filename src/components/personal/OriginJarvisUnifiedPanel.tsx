@@ -62,6 +62,21 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     return '知りたい場所や質問を入力してください。例：「設定はどこ？」';
   });
   const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  // 承認カード作成直後にカード自体が見える位置へ寄せる（2026-12-25
+  // Preview実測: 狭幅では「詳しい操作」から作るとカードがスクロール
+  // 領域上方で画面外だった）。新しいカードのときだけ1回。block:'nearest'
+  // なので既に見えていれば動かず、手動スクロールを邪魔しない。
+  // prefers-reduced-motion では即時移動にする。
+  const cardId = card?.cardId ?? null;
+  useEffect(() => {
+    if (!cardId) return;
+    const el = cardRef.current;
+    if (!el || typeof el.scrollIntoView !== 'function') return;
+    const reduced = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+  }, [cardId]);
   const [recovery, setRecovery] = useState('');
   const [guideRequest, setGuideRequest] = useState('');
   // ガイド依頼の結果は入力欄の直下にも常時出す。パネル上部の message だけだと
@@ -629,7 +644,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           )}
         </div>
         {card && stop.state === 'running' && (
-          <div data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
+          <div ref={cardRef} data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
             <p>承認カード：{card.label}（期限120秒・1回限り）</p>
             <p>承認は画面のボタンだけです。声の「はい」は承認になりません。</p>
           </div>

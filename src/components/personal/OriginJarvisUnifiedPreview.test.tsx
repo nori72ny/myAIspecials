@@ -103,6 +103,31 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.getByTestId('origin-jarvis-unified').textContent).toContain('つながり確認 正常');
   });
 
+  it('承認カード作成直後にカードへ自動スクロールする（新しいカードのときだけ1回）', () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
+      const cardEl = screen.getByTestId('origin-jarvis-unified-card');
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.instances[0]).toBe(cardEl);
+      expect(scrollIntoView).toHaveBeenCalledWith(
+        expect.objectContaining({ block: 'nearest' }),
+      );
+      // 承認などカードが変わらない操作では再スクロールしない
+      fireEvent.click(screen.getByTestId('origin-jarvis-unified-approve'));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it('ON時: 緊急停止はack完了まで完了と言わず、再開は理由選択後のみ', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(<OriginJarvisPreviewPanel />);
