@@ -1202,7 +1202,10 @@ function constraintGate(ctx: CheckContext, solution: ToolName[]): boolean {
 // ---------------------------------------------------------------------------
 
 const UNSUPPORTED_OP = /(削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷して)/;
-const CONDITION_MARKER = /(もし(?!ない|せず|しなくて)|場合には|場合に|たら|れば|ときは|時に)/;
+// 「要約したら保存して」のように操作述語に付く「たら」は条件分岐でなく
+// 実行順序（順序制約）として説明済み。存在・状態条件（あったら等）と
+// 「もし〜たら」だけを未説明の条件分岐とする（既存後退の是正）。
+const CONDITION_MARKER = /(もし(?!ない|せず|しなくて)|場合には|場合に|あったら|なければ|ならば|れば|ときは|時に)/;
 const CORRECTION_MARKER = /(やっぱり|訂正|間違(?!いない|いなく)|取り消し|キャンセルして|ではなく|じゃなくて)/;
 
 /**
@@ -1212,7 +1215,11 @@ const CORRECTION_MARKER = /(やっぱり|訂正|間違(?!いない|いなく)|�
 function unexplainedFindings(ctx: CheckContext): GateFinding[] {
   const findings: GateFinding[] = [];
   const masked = maskQuoted(ctx.value);
-  if (CONDITION_MARKER.test(masked)) {
+  const taraIndex = masked.indexOf('たら');
+  const sequentialTara = taraIndex >= 0 && ctx.clauseFrames.some(
+    (f) => f.polarity === 1 && f.position < taraIndex,
+  );
+  if (CONDITION_MARKER.test(masked) || (taraIndex >= 0 && !sequentialTara)) {
     findings.push({ ruleId: 'UNEXPLAINED_CONDITION', detail: '条件分岐が未説明のため計画しない' });
   }
   const correction = masked.match(CORRECTION_MARKER);
@@ -1264,12 +1271,45 @@ function hasIdentifiableTarget(ctx: CheckContext): boolean {
   // 曖昧語・代名詞・操作名詞だけの目的語は対象特定にならない。
   const masked = stripNegatedPredicates(maskQuoted(ctx.value));
   for (const m of masked.matchAll(/([^、。,.!?？！\s]{2,}?)(?:を|について|に関して)/g)) {
+    // 指示詞を落とす前に代名詞対象を判定する（「その件」→「件」の漏れ防止）。
+    if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと|件)$/.test(m[1])) continue;
     const topic = m[1].replace(/^(?:最新の|最近の|この|その|あの)/, '');
     if (VAGUE_MARKER.test(topic)) continue;
-    if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと)$/.test(topic)) continue;
+    if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと|件)$/.test(topic)) continue;
     if (OPERATION_NOUNS.has(topic)) continue;
     if (/(いい感じ|適当|うまいこと)$/.test(topic)) continue;
     return true;
+  }
+  return false;
+}
+
+const DELIVERABLE_NOUNS = new Set([
+  '資料', 'レポート', '報告書', '提案書', '議事録', '企画書', '文書', '文章',
+  '文案', 'メモ', '下書き', '手順書', '仕様書', 'コード', 'スクリプト',
+  'プログラム', '関数', '画像', '絵', 'イラスト', '写真', '壁紙', '表',
+  'ポスター', 'バナー', 'アイコン', 'ロゴ', 'ファイル',
+]);
+
+/**
+ * 主題・材料そのものが特定できるか（成果物種別だけでは主題にならない）。
+ * 「何か資料を作って」「おまかせで絵を描いて」は成果物種別は分かっても
+ * 内容の主題が未指定で解釈が分裂する。「競合の資料を作って」は主題あり。
+ */
+function hasTopicMaterial(ctx: CheckContext): boolean {
+  if (ctx.sourceKind !== null || ctx.frame.materials.length > 0) return true;
+  if (/「[^」]{2,}」|『[^』]{2,}』/.test(ctx.value)) return true;
+  if (/\d/.test(ctx.value)) return true;
+  const masked = stripNegatedPredicates(maskQuoted(ctx.value));
+  for (const m of masked.matchAll(/([^、。,.!?？！\s]{2,}?)(?:を|について|に関して|の)/g)) {
+    // 「おまかせで絵を」「好きなテーマで絵を」は助詞で割っても主題が無い。
+    const segments = m[1].split(/(?:で|の|を|は|が)/).filter(Boolean);
+    for (const segment of segments) {
+      const raw = segment.replace(/^(?:何かしら|何か|おすすめ|おまかせ|好きな|任意|自由|いい感じ|適当な?)/, '');
+      if (!raw || DELIVERABLE_NOUNS.has(raw) || OPERATION_NOUNS.has(raw)) continue;
+      if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと|件|テーマ|内容)$/.test(raw)) continue;
+      if (VAGUE_MARKER.test(raw)) continue;
+      return true;
+    }
   }
   return false;
 }
@@ -1327,7 +1367,9 @@ export function planCheckedDataflow(
   // 同じ操作に正・負の極性が両立する場合は解釈が分裂するためCLARIFY。
   const maskedValue = maskQuoted(ctx.value);
   const choiceMarker = /(どちらか|いずれか)/.test(maskedValue)
-    || /(?:表|画像|絵|文書|文章|レポート|コード|ポスター|メモ)か(?:表|画像|絵|文書|文章|レポート|コード|ポスター|メモ)(?:を|で)/.test(maskedValue);
+    || /(?:表|画像|絵|文書|文章|レポート|コード|ポスター|メモ)か(?:表|画像|絵|文書|文章|レポート|コード|ポスター|メモ)(?:を|で)/.test(maskedValue)
+    // 「表でも画像でもいいから」は成果物の選択が未確定（どちらでも可）。
+    || /でも[^、。,.!?？！\s]{1,12}でも(?:いい|よい|構わない|大丈夫)/.test(maskedValue);
   if (choiceMarker) {
     return ambiguous(['SPLIT'], [], [], 'CLARIFY',
       [{ ruleId: 'OUTPUT_NOT_UNIQUE', detail: '成果物の選択が未確定' }]);
@@ -1354,14 +1396,27 @@ export function planCheckedDataflow(
   // 前段の正工程を照応する「調べて、それをまとめて」は対象が前段出力
   // で特定できるため除外する。
   {
-    const pronounObject = /(それ|あれ|これ|例の件|あの件|その件)(を|は|も)/.test(maskedValue);
+    // 遠称・既出指示（それ/あれ/例の件等）は材料が場に無く特定できない。
+    // 近称「これを」は提示済み材料を指すため対象特定として扱う（既存後退是正）。
+    // 「について/に関して」経由の代名詞対象も同じく止める（曖昧誤計画是正）。
+    const pronounObject = /(それ|あれ|例の件|あの件|その件)(を|は|も|について|に関して)/.test(maskedValue);
     const priorPositive = ctx.clauseFrames.some((f) => f.polarity === 1
       && maskedValue.indexOf('それ') > f.position);
-    const identifiable = hasIdentifiableTarget(ctx);
+    const identifiable = hasIdentifiableTarget(ctx)
+      || /これ(を|は|も)/.test(maskedValue);
     if (pronounObject && ctx.sourceKind === null
       && ctx.frame.materials.length === 0 && !priorPositive) {
       return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
         [{ ruleId: 'TARGET_NOT_IDENTIFIED', detail: '代名詞の対象が特定できない' }]);
+    }
+    // 主題未指定の委任・不定量: 「何か資料を作って」「おまかせで絵を
+    // 描いて」「おすすめのレポート」は成果物種別だけ分かり内容が分裂する。
+    // 主題・材料があれば計画する（「競合の資料を作って」）。
+    const delegatedTopic = /(何かしら|何か|おまかせ|おすすめ|好きな|任意の|テーマは自由|自由に)/.test(maskedValue);
+    if (delegatedTopic && !hasTopicMaterial(ctx)
+      && ctx.sourceKind === null && ctx.frame.materials.length === 0) {
+      return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
+        [{ ruleId: 'TARGET_NOT_IDENTIFIED', detail: '主題が未指定で内容が特定できない' }]);
     }
     if (!identifiable && VAGUE_MARKER.test(maskedValue)) {
       return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
@@ -1371,9 +1426,15 @@ export function planCheckedDataflow(
       && ctx.clauseFrames.every((f) => f.polarity === -1
         || ['research', 'calculate', 'summarize', 'translate', 'proofread',
           'organize', 'save', 'read'].includes(f.operation));
+    // 完結連鎖（読取/変換→保存等の正操作2つ以上）は工程列が一意で、
+    // 材料は実行時の入力枠として埋まるため計画する（既存file後退是正）。
+    // 単独の材料消費操作（「要約して」だけ）は従来どおり止める。
+    const positiveOps = ctx.clauseFrames.filter((f) => f.polarity === 1);
+    const completeChain = positiveOps.length >= 2
+      && positiveOps.some((f) => f.operation === 'save' || f.operation === 'read');
     // 否定対比がある場合は肯定側の操作が特定されているため対象外
     // （「検索せず要約して」は文書手順が一意）。
-    if (!identifiable && consumingOnly
+    if (!identifiable && consumingOnly && !completeChain
       && !ctx.clauseFrames.some((f) => f.polarity === -1)
       && ctx.clauseFrames.some((f) => f.polarity === 1)) {
       return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',

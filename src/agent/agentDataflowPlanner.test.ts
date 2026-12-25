@@ -635,6 +635,37 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
       .toEqual(['file_reader', 'document_generator', 'file_writer']);
   });
 
+  it('曖昧最終ゲートと既存後退是正（最小対）', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((s) => s.toolName) : null;
+    };
+    // 代名詞対象は「について」経由でも止める
+    expect(checked('その件について調べて')).toBeNull();
+    expect(checked('あの件について保存して')).toBeNull();
+    // 成果物の選択未確定（でも〜でもいい）は止める
+    expect(checked('表でも画像でもいいから作って')).toBeNull();
+    // 主題未指定の不定量・委任は止め、主題があれば計画する
+    expect(checked('何かコードを書いて')).toBeNull();
+    expect(checked('おまかせで絵を描いて')).toBeNull();
+    expect(checked('おすすめの資料を作って')).toBeNull();
+    expect(checked('おすすめの競合を調べて')).toEqual(['web_search_grounding']);
+    // 近称「これを」は提示済み材料として計画し、遠称は止める
+    expect(checked('これを要約してファイルに保存して'))
+      .toEqual(['document_generator', 'file_writer']);
+    expect(checked('それをファイルに保存して')).toBeNull();
+    // 操作述語の「たら」は順序制約として計画し、条件分岐は止める
+    expect(checked('memo.txtを要約したら保存して'))
+      .toEqual(['file_reader', 'document_generator', 'file_writer']);
+    expect(checked('もしmemo.txtがあれば要約して')).toBeNull();
+    expect(checked('雨が降ったら資料を作って')).toBeNull();
+    // 完結連鎖は計画し、単独の材料消費操作は止める
+    expect(checked('要約して保存して'))
+      .toEqual(['document_generator', 'file_writer']);
+    expect(checked('要約して')).toBeNull();
+  });
+
   it('compareCheckedShadow は件数集計のみで合計が一致する', async () => {
     const { compareCheckedShadow } = await import('./agentDataflowPlanner.js');
     const goals = [
