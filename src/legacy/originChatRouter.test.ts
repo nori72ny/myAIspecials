@@ -91,11 +91,11 @@ describe("createOriginChatRouter", () => {
     // Route-2 wiring: the Cloudflare executor receives the deduplicated
     // variant via this field; routes 1 and 3 keep their own instructions
     // and the standard instruction itself is unchanged.
-    expect(call?.cloudflareSystemInstruction).toBe(originCloudflareRouteSystemInstruction(call!.systemInstruction));
+    expect(call?.cloudflareSystemInstruction).toBe(originCloudflareRouteSystemInstruction(call!.systemInstruction, call!.plan.taskType));
     expect(call!.cloudflareSystemInstruction!.length).toBeLessThan(call!.systemInstruction.length);
     expect(call?.systemInstruction).toContain("- Deliverable First after clarification");
     expect(call?.cloudflareSystemInstruction).not.toContain("- Deliverable First after clarification");
-    expect(call?.cloudflareSystemInstruction).toContain("Do not claim code, deployment, purchase, configuration, search, file creation");
+    expect(call?.cloudflareSystemInstruction).toContain("do not claim code, deployment, search, file creation");
   });
   it("blocks synthetic secrets before provider execution", async () => { const response = await request(createApp(execute)).post("/api/chat").send({ messages: [{ role: "user", content: "Authorization: Bearer synthetic_token_value_123456" }] }); expect(response.status).toBe(422); expect(response.body.code).toBe("SENSITIVE_INPUT_BLOCKED"); expect(JSON.stringify(response.body)).not.toContain("synthetic_token_value_123456"); expect(executeMock).not.toHaveBeenCalled(); });
   it("continues past a model-generated placeholder address in an assistant turn, with the value absent from the provider payload (S-1b, IMPL-01 reproduction)", async () => {
