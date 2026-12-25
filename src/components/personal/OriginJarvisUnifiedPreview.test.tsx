@@ -878,6 +878,40 @@ describe('JARVIS統一コア限定接続', () => {
     }
   });
 
+  it('J13遅延注入: 遅延中の緊急停止でwatchdogも止まり、停止表示へタイムアウトが重ならない', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(
+        null, '', '/?jarvis=preview&jarvisUnified=1&jarvisDelayMs=6000',
+      );
+      const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });
+      render(
+        <OriginJarvisUnifiedPanel
+          endpoint={endpoint}
+          brain={new BrainClient()}
+          deviceResolution={{ device: 'pc', reason: 'test', capabilityLabel: 'PC判定（テスト）' }}
+          persistStop={() => {}}
+          onEmergencyStop={() => {}}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+        target: { value: '履歴はどこ？' },
+      });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      act(() => { vi.advanceTimersByTime(1000); });
+      act(() => { endpoint.screenEmergencyStop(); });
+      // 心拍の再描画で停止遷移を反映させる。
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
+      act(() => { vi.advanceTimersByTime(10000); });
+      expect(screen.queryByTestId('origin-jarvis-guide-feedback')).toBeNull();
+      expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+        .toContain('緊急停止を要求しました');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('J13遅延注入: クエリなしでは通常動作（即時回答・遅延表示なし）', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });

@@ -655,6 +655,14 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (prevStopStateRef.current === stop.state) return;
     prevStopStateRef.current = stop.state;
     if (stop.state !== 'running') {
+      // 処理中に緊急停止したら、watchdog・検証用遅延も止める。止めないと
+      // 停止表示の上に後からタイムアウト文言が重なる（Preview実測で再現）。
+      if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
+      guideDelayTimer.current = null;
+      setGuideDelayActive(false);
+      guideGuardRef.current?.cancel();
+      guideProcessingRef.current = false;
+      setGuideProcessing(false);
       setCard(null);
       setGuideStep(null);
       setGuideFeedback(null);
