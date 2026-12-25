@@ -1451,6 +1451,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     let imageCallCount = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (requestPath(input) === '/api/health' && !window.navigator.onLine) throw new TypeError('Failed to fetch');
       if (requestPath(input) === '/api/generate-image') {
         imageCallCount += 1;
         if (imageCallCount === 1) {
