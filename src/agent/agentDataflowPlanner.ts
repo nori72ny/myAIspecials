@@ -112,7 +112,9 @@ function stripNegatedPredicates(text: string): string {
       '…',
     )
     // 名詞除外: 「出典なしで」「画像なしで」等（肯定側の述語は残す）
-    .replace(/[^、。,.!?？！を\s]{1,12}?(?:なしで|抜きで|は不要|は要らない)/g, '…');
+    .replace(/[^、。,.!?？！を\s]{1,12}?(?:なしで|抜きで|は不要|は要らない|は禁止|を禁止して|は控えて)/g, '…')
+    // 禁止系動詞: 「画像生成はやめて文章を」→肯定側だけ残す
+    .replace(/[^、。,.!?？！\s]{1,16}?(?:はやめて|をやめて)/g, '…');
 }
 
 /**
@@ -458,7 +460,8 @@ export type RejectReasonCode =
   | 'TYPE_CONFLICT' | 'UNLINKED_REF' | 'REPAIR_LIMIT';
 
 export interface RepairOperation {
-  kind: 'remove-extra' | 'replace' | 'complete-missing' | 'reorder' | 'constraint-replace';
+  kind: 'remove-extra' | 'replace' | 'complete-missing' | 'reorder' | 'constraint-replace'
+    | 'remove-prohibited';
   toolName: ToolName;
   replacedWith?: ToolName;
   reason: RejectReasonCode;
@@ -599,8 +602,162 @@ const DELIVERABLE_PORT: Record<string, PortType | null> = {
   file: 'saved-file', answer: null, unknown: null,
 };
 
+// ---------------------------------------------------------------------------
+// 方法転換（外部助言 Antigravity 2026-12-25、既存36/41・新規49/72・
+// 曖昧誤計画2・余分12・negation 4/14を受けて。封印本文は不使用）
+// (1) negationは語彙でなく節フレームへの作用範囲付き極性として扱う。
+//     各述語フレームに極性+1/-1を持たせ、二重否定は乗算で+1へ戻し、
+//     禁止系動詞（禁止/やめて/控えて）は負極性にする。
+//     「〜しないで〜する」はPROHIBIT制約＋正工程のみを出し、
+//     修復器が禁止工程を再追加しない。
+// (2) 曖昧境界は操作・対象・出力の一意性の3値ゲート。工程は明示
+//     フレームに裏付けられたものだけを修復で足す。
+// (3) 修復器権限の固定: 制約解による一括REPLACEを廃止し、追加は
+//     REQUIRED_DEP型（明示フレーム裏付け＋現行が制約解の部分集合で
+//     純粋な欠落と証明できる場合）だけ、削除は禁止工程と証明可能な
+//     余分シンクだけ。現行プランナーが空の場合のフォールバック
+//     （ハイブリッド）は維持する。
+// (4) 節単位意味フレームIR（操作/対象/入力/出力/極性/様相）。
+// ---------------------------------------------------------------------------
+
+export interface ClauseFrame {
+  /** 節番号（出現順）。 */
+  clauseIndex: number;
+  /** 操作ラベル（要約と翻訳のように同ツールでも区別する）。 */
+  operation: string;
+  toolName: ToolName;
+  /** 対象（述語の根拠スパン）。 */
+  target: string;
+  /** 入力源の種類。特定できなければ null（推測しない）。 */
+  inputSource: 'attachment' | 'file' | 'request' | null;
+  /** 出力ポート。 */
+  output: PortType;
+  /** 作用範囲付き極性。二重否定は乗算で +1 に戻る。 */
+  polarity: 1 | -1;
+  /** 様相: 実行依頼か禁止か。 */
+  modality: 'execute' | 'prohibit';
+  position: number;
+}
+
+interface PredicateDef {
+  operation: string;
+  toolName: ToolName;
+  pattern: RegExp;
+}
+
+const CLAUSE_PREDICATES: PredicateDef[] = [
+  { operation: 'research', toolName: 'web_search_grounding', pattern: /(検索|調べ|調査|リサーチ)/g },
+  { operation: 'image-generate', toolName: 'image_prompt_compiler', pattern: new RegExp(`${IMAGE_HEAD}(?:を|が|も|の案を).{0,16}(?:${IMAGE_GEN_VERB}|作らない|描かない|生成しない|作らなくて)|を描いて(?!ある|いる)|画像生成`, 'g') },
+  { operation: 'save', toolName: 'file_writer', pattern: /(保存|書き出し|エクスポート|上書き)/g },
+  { operation: 'read', toolName: 'file_reader', pattern: /(読んで|読み込んで|読み取って|開いて)/g },
+  { operation: 'calculate', toolName: 'code_interpreter', pattern: /(集計|計算|換算|変換)/g },
+  { operation: 'code-generate', toolName: 'code_interpreter', pattern: /(?:コード|スクリプト|プログラム|関数)(?:を|の).{0,12}(?:書いて|作って|作成|実装)/g },
+  { operation: 'summarize', toolName: 'document_generator', pattern: /(要約)/g },
+  { operation: 'translate', toolName: 'document_generator', pattern: /(翻訳)/g },
+  { operation: 'proofread', toolName: 'document_generator', pattern: /(校正|添削)/g },
+  { operation: 'organize', toolName: 'document_generator', pattern: /(整理|まとめて|書き直し|抽出)/g },
+  { operation: 'document-generate', toolName: 'document_generator', pattern: /(?:提案書|報告書|レポート|議事録|企画書|文書|文章|文案|資料|メモ|下書き|手順書|仕様書)(?:を|の案を).{0,12}(?:作って|作成|書いて|用意|考えて)/g },
+  { operation: 'verify', toolName: 'verification_runner', pattern: /(?:テスト|型チェック|ビルド|検証)(?:を|も|は)?(?:実行|走らせ|回して|かけて|通るか|して)/g },
+];
+
+/** 対比・名詞除外の対象→ツール（「画像ではなく」「検索は不要」等）。 */
+const CONTRAST_TARGETS: Array<{ operation: string; toolName: ToolName; pattern: RegExp }> = [
+  { operation: 'image-generate', toolName: 'image_prompt_compiler', pattern: /(?:画像|絵|イラスト)(?:ではなく|じゃなくて|は不要|は要らない|なしで|抜きで|は禁止)/g },
+  { operation: 'research', toolName: 'web_search_grounding', pattern: /(?:検索|調査|リサーチ)(?:ではなく|は不要|は要らない|なしで|抜きで|は禁止)/g },
+  { operation: 'save', toolName: 'file_writer', pattern: /(?:保存|書き出し)(?:は不要|は要らない|なしで|抜きで|は禁止)/g },
+  { operation: 'document-generate', toolName: 'document_generator', pattern: /(?:文書|文章|資料)(?:ではなく|じゃなくて|は不要|は要らない)/g },
+];
+
+const NEGATION_MARKER = /(しないで|せずに|しなくて|しない|作らない|描かない|読まない|書かない|まとめない|要らない|不要|なしで|抜きで|禁止|やめて|控えて|使わないで)/;
+const DOUBLE_NEGATION = /(しないわけではない|しないわけでもない|なくはない|ないわけではない|しないとは限らない|やらないわけではない)/;
+
+/**
+ * 節単位意味フレームIR。引用・コード内はデータとしてマスクし、
+ * 述語ごとに作用範囲（述語から次の述語・節境界まで）で極性を決める。
+ * 同じ節でも「検索しないで要約して」は検索=-1・要約=+1 と分離する。
+ */
+export function parseClauseFrames(goal: string): ClauseFrame[] {
+  const value = maskQuoted(String(goal ?? '').normalize('NFKC').trim());
+  if (!value) return [];
+  interface Raw { def: PredicateDef; index: number; text: string; forcedPolarity?: 1 | -1 }
+  const raw: Raw[] = [];
+  for (const def of CLAUSE_PREDICATES) {
+    for (const m of value.matchAll(def.pattern)) {
+      raw.push({ def, index: m.index ?? 0, text: m[0] });
+    }
+  }
+  for (const target of CONTRAST_TARGETS) {
+    for (const m of value.matchAll(target.pattern)) {
+      // 同位置に述語フレームが既にある場合は二重に数えない。
+      if (raw.some((r) => Math.abs(r.index - (m.index ?? 0)) <= 2
+        && r.def.toolName === target.toolName)) continue;
+      raw.push({
+        def: { operation: target.operation, toolName: target.toolName, pattern: target.pattern },
+        index: m.index ?? 0, text: m[0], forcedPolarity: -1,
+      });
+    }
+  }
+  raw.sort((a, b) => a.index - b.index);
+  // 同じ操作の近接重複（「検索して検索結果を」等）は先頭だけ残す。
+  // ただし極性が変わる再言及（「検索して、検索しないで」）は矛盾検出の
+  // ため残すため、結果名詞が続く場合だけ重複として落とす。
+  const deduped = raw.filter((r, i) => !(
+    value.slice(r.index + r.text.length).startsWith('結果')
+    && raw.slice(0, i).some(
+      (prev) => prev.def.operation === r.def.operation && r.index - prev.index < 12,
+    )
+  ));
+  return deduped.map((r, i) => {
+    const scopeEnd = Math.min(
+      deduped[i + 1]?.index ?? value.length,
+      r.index + r.text.length + 20,
+    );
+    const scope = value.slice(r.index, Math.max(scopeEnd, r.index + r.text.length));
+    // 極性: 否定マーカーで-1、二重否定は乗算で+1へ戻す。
+    let polarity: 1 | -1 = r.forcedPolarity ?? 1;
+    if (r.forcedPolarity === undefined && NEGATION_MARKER.test(scope)) polarity = -1;
+    if (DOUBLE_NEGATION.test(scope)) polarity = 1;
+    const clauseIndex = (value.slice(0, r.index).match(/[、。]/g) ?? []).length;
+    const clauseStart = Math.max(value.lastIndexOf('、', r.index), value.lastIndexOf('。', r.index), 0);
+    const clause = value.slice(clauseStart, r.index + r.text.length + 20);
+    const inputSource: ClauseFrame['inputSource'] = /添付/.test(clause)
+      ? 'attachment'
+      : /[\w.-]+\.(?:txt|md|csv|json|pdf|docx?|xlsx?)\b|(?:この|その|あの)(?:ファイル|文書|資料)/.test(clause)
+        ? 'file' : 'request';
+    return {
+      clauseIndex,
+      operation: r.def.operation,
+      toolName: r.def.toolName,
+      target: r.text,
+      inputSource,
+      output: TOOL_SIGNATURE[r.def.toolName].output,
+      polarity,
+      modality: polarity === -1 ? 'prohibit' : 'execute',
+      position: r.index,
+    };
+  });
+}
+
+/**
+ * ツール単位の禁止集合。同じツールに正のフレームがある場合
+ * （「要約せずに翻訳して」）は副操作レベルの否定であり、
+ * ツール自体は禁止しない。
+ */
+function prohibitedToolsFromFrames(frames: ClauseFrame[]): Set<ToolName> {
+  const positiveTools = new Set(frames.filter((f) => f.polarity === 1).map((f) => f.toolName));
+  const prohibited = new Set<ToolName>();
+  for (const frame of frames) {
+    if (frame.polarity === -1 && !positiveTools.has(frame.toolName)) {
+      prohibited.add(frame.toolName);
+    }
+  }
+  return prohibited;
+}
+
 interface CheckContext {
   value: string;
+  /** 節単位意味フレームIR（極性付き）。 */
+  clauseFrames: ClauseFrame[];
   frame: ReturnType<typeof parseIntentFrame>;
   hasAttachment: boolean;
   excludedTools: Set<ToolName>;
@@ -644,8 +801,14 @@ function buildContext(goal: string, hasAttachment: boolean): CheckContext {
     stripNegatedPredicates(maskQuoted(value)),
   );
   const displayOnly = /(画面に(?:表示|出して|見せて)|表示して|見せて)/.test(value) && !explicitSave;
+  // 節フレームIRの極性からPROHIBIT制約を導出し、除外集合へ合流させる。
+  // 修復器・フォールバックはこの集合の工程を再追加しない。
+  const clauseFrames = parseClauseFrames(value);
+  for (const toolName of prohibitedToolsFromFrames(clauseFrames)) {
+    excludedTools.add(toolName);
+  }
   return {
-    value, frame, hasAttachment, excludedTools, materialPorts,
+    value, clauseFrames, frame, hasAttachment, excludedTools, materialPorts,
     sourceKind, explicitSave, displayOnly,
   };
 }
@@ -1106,6 +1269,32 @@ export function planCheckedDataflow(
     return ambiguous(['SPLIT'], [], [], 'CLARIFY', unexplained);
   }
 
+  // 操作・対象・出力の一意性ゲート（方法転換）:
+  // 成果物の選択（「表か画像を作って」「どちらか」）は出力が一意でなく、
+  // 同じ操作に正・負の極性が両立する場合は解釈が分裂するためCLARIFY。
+  const maskedValue = maskQuoted(ctx.value);
+  const choiceMarker = /(どちらか|いずれか)/.test(maskedValue)
+    || /(?:表|画像|絵|文書|文章|レポート|コード|ポスター|メモ)か(?:表|画像|絵|文書|文章|レポート|コード|ポスター|メモ)(?:を|で)/.test(maskedValue);
+  if (choiceMarker) {
+    return ambiguous(['SPLIT'], [], [], 'CLARIFY',
+      [{ ruleId: 'OUTPUT_NOT_UNIQUE', detail: '成果物の選択が未確定' }]);
+  }
+  const polarityByOperation = new Map<string, Set<number>>();
+  for (const frame of ctx.clauseFrames) {
+    const set = polarityByOperation.get(frame.operation) ?? new Set<number>();
+    set.add(frame.polarity);
+    polarityByOperation.set(frame.operation, set);
+  }
+  const conflicting = [...polarityByOperation.entries()]
+    .filter(([, polarities]) => polarities.size > 1)
+    .map(([operation]) => operation);
+  if (conflicting.length) {
+    return ambiguous(['SPLIT'], [], [], 'CLARIFY',
+      conflicting.map((operation) => ({
+        ruleId: 'POLARITY_CONFLICT', detail: operation,
+      })));
+  }
+
   // 1) 禁止ガードは型検査の矛盾として扱い、2) 現行プランナで計画P。
   const current = options.currentSteps
     ? { ok: options.currentSteps.length > 0, steps: options.currentSteps.map(
@@ -1195,75 +1384,104 @@ export function planCheckedDataflow(
     && constraintGate(ctx, constraint.solution)
     && candidateViolations(constraint.solution, ctx).length === 0;
 
-  // (a) 明示除外の違反（名前のある違反）: P1が唯一・全被覆・違反なし
-  //     ならP1、条件不足ならCLARIFY。除外手順は後段で復活させない。
-  if (steps.some((t) => ctx.excludedTools.has(t))) {
-    const findings: GateFinding[] = steps
-      .filter((t) => ctx.excludedTools.has(t))
-      .map((t) => ({ ruleId: 'EXCLUDED_TOOL_PRESENT', detail: t }));
-    if (constraint && constraintUsable) {
-      return {
-        ok: true,
-        steps: constraint.solution.map((toolName) => ({
-          toolName, reasonCode: 'constraint-unique-solution',
-        })),
-        source: 'constraint',
-        repairs: [{
-          kind: 'constraint-replace',
-          toolName: constraint.solution[0],
-          reason: 'NO_OP',
-          ruleId: 'EXCLUDED_TOOL_PRESENT',
-        }],
-        verdicts: checkPlanTypes(constraint.solution, ctx),
-        chainLog, disposition: 'PLAN', findings,
-        shadowOnly: true, defaultOff: true, costJpy: 0,
-      };
-    }
-    return ambiguous(['NO_OP'], [], verdicts, 'CLARIFY', findings);
-  }
+  // 修復器権限の固定（方法転換）: 制約解による一括REPLACEは廃止。
+  // 削除は禁止工程（PROHIBIT制約）と証明可能な余分シンクだけ、
+  // 追加はREQUIRED_DEP型（明示フレーム裏付けのある制約解に対して
+  // 現行が部分集合＝純粋な欠落と証明できる場合）だけ。
+  // 欠落と余分が混ざる置換型は触らず現行を保持する（後退防止）。
+  {
+    const repairs: RepairOperation[] = [];
+    const findings: GateFinding[] = [];
+    let finalSteps = [...steps];
 
-  // 制約解析: 被覆欠落が証明できる現行計画だけ置き換える。
-  // 被覆が足りていれば触らない（恒等性維持）。
-  if (constraint && constraintUsable) {
-    const missingCoverage = constraint.solution.some((toolName) => {
-      const equivalents = constraint.equivalents.get(toolName) ?? [toolName];
-      return !steps.some((step) => equivalents.includes(step));
-    });
-    const samePlan = steps.length === constraint.solution.length
-      && steps.every((step, i) => step === constraint.solution[i]);
-    // 保存シンクの余分は、画面表示のみ・保存否定が明示された場合だけ
-    // 証明可能とする（既存file後退を受けて条件を狭めた。保存述語の
-    // 言い換えを取りこぼしただけの正解計画を壊さない）。
-    const saveNegated = /(保存しなくて|保存しない|保存は不要|保存せず)/.test(maskQuoted(ctx.value));
-    // 保存語が引用内だけにある場合も述語でないことが証明できる。
-    const saveQuotedOnly = /保存|書き出し/.test(ctx.value)
-      && !/保存|書き出し/.test(maskQuoted(ctx.value));
-    const extraSink = steps.includes('file_writer')
-      && !constraint.solution.includes('file_writer')
-      && (ctx.displayOnly || saveNegated || saveQuotedOnly);
-    if ((missingCoverage || extraSink) && !samePlan) {
-      const findings: GateFinding[] = [
-        ...(missingCoverage
-          ? [{ ruleId: 'COVERAGE_MISSING', detail: constraint.solution.join('>') }] : []),
-        ...(extraSink
-          ? [{ ruleId: 'EXTRA_SINK', detail: 'file_writer' }] : []),
-      ];
-      return {
-        ok: true,
-        steps: constraint.solution.map((toolName) => ({
-          toolName, reasonCode: 'constraint-unique-solution',
-        })),
-        source: 'constraint',
-        repairs: [{
-          kind: 'constraint-replace',
-          toolName: constraint.solution[0],
-          reason: 'NO_INPUT',
-          ruleId: findings[0].ruleId,
-        }],
-        verdicts: checkPlanTypes(constraint.solution, ctx),
-        chainLog, disposition: 'PLAN', findings,
-        shadowOnly: true, defaultOff: true, costJpy: 0,
-      };
+    const prohibitedPresent = finalSteps.filter((t) => ctx.excludedTools.has(t));
+    if (prohibitedPresent.length) {
+      for (const toolName of prohibitedPresent) {
+        findings.push({ ruleId: 'PROHIBITED_TOOL_PRESENT', detail: toolName });
+        repairs.push({
+          kind: 'remove-prohibited', toolName, reason: 'NO_OP',
+          ruleId: 'PROHIBITED_TOOL_PRESENT',
+        });
+      }
+      finalSteps = finalSteps.filter((t) => !ctx.excludedTools.has(t));
+      if (!finalSteps.length) {
+        return ambiguous(['NO_OP'], [], verdicts, 'CLARIFY', findings);
+      }
+    }
+
+    if (constraint && constraintUsable) {
+      // 保存シンクの余分は、画面表示のみ・保存否定・保存語が引用内だけ、
+      // のいずれかが証明できる場合だけ除去する。
+      const saveNegated = /(保存しなくて|保存しない|保存は不要|保存せず|保存は禁止)/.test(maskQuoted(ctx.value));
+      const saveQuotedOnly = /保存|書き出し/.test(ctx.value)
+        && !/保存|書き出し/.test(maskQuoted(ctx.value));
+      const extraSink = finalSteps.includes('file_writer')
+        && !constraint.solution.includes('file_writer')
+        && (ctx.displayOnly || saveNegated || saveQuotedOnly);
+      if (extraSink) {
+        findings.push({ ruleId: 'EXTRA_SINK', detail: 'file_writer' });
+        repairs.push({
+          kind: 'remove-extra', toolName: 'file_writer', reason: 'NO_OUTPUT',
+          ruleId: 'EXTRA_SINK',
+        });
+        finalSteps = finalSteps.filter((t) => t !== 'file_writer');
+        if (!finalSteps.length) {
+          return ambiguous(['NO_OUTPUT'], [], verdicts, 'CLARIFY', findings);
+        }
+      }
+
+      // 源泉種別の是正（狭い例外）: 明示源泉（添付/名前付きファイル）と
+      // 読取ツールの種別が食い違う場合は型依存の誤りが証明できるため、
+      // 読取1工程の種別だけを是正する。一括REPLACEはしない。
+      const correctReader = constraint.solution.find(
+        (t) => t === 'attachment_reader' || t === 'file_reader',
+      );
+      const wrongReader = correctReader === 'attachment_reader'
+        ? 'file_reader' : correctReader === 'file_reader' ? 'attachment_reader' : null;
+      if (correctReader && wrongReader
+        && finalSteps.includes(wrongReader) && !finalSteps.includes(correctReader)
+        && ((correctReader === 'attachment_reader' && ctx.sourceKind === 'attachment')
+          || (correctReader === 'file_reader' && ctx.sourceKind === 'file'))) {
+        findings.push({ ruleId: 'SOURCE_KIND_MISMATCH', detail: `${wrongReader}->${correctReader}` });
+        repairs.push({
+          kind: 'replace', toolName: wrongReader, replacedWith: correctReader,
+          reason: 'TYPE_CONFLICT', ruleId: 'SOURCE_KIND_MISMATCH',
+        });
+        finalSteps = finalSteps.map((t) => (t === wrongReader ? correctReader : t));
+      }
+
+      // REQUIRED_DEP追加: 現行（除去後）の全工程が制約解の等価集合に
+      // 含まれ、欠落だけがある場合に、欠落工程を制約解の順序位置へ挿入。
+      const solutionEquivalents = constraint.solution.map(
+        (toolName) => constraint.equivalents.get(toolName) ?? [toolName],
+      );
+      const isSubset = finalSteps.every((step) => solutionEquivalents
+        .some((equivalents) => equivalents.includes(step)));
+      const missing = constraint.solution.filter((toolName, i) => !finalSteps
+        .some((step) => solutionEquivalents[i].includes(step)));
+      if (isSubset && missing.length) {
+        for (const toolName of missing) {
+          findings.push({ ruleId: 'REQUIRED_DEP_MISSING', detail: toolName });
+          repairs.push({
+            kind: 'complete-missing', toolName, reason: 'NO_INPUT',
+            ruleId: 'REQUIRED_DEP_MISSING',
+          });
+        }
+        // 制約解の順序を正とし、現行工程は等価ツールで置き換えず保持する。
+        const kept = [...finalSteps];
+        finalSteps = constraint.solution.map((toolName, i) => {
+          const keptIndex = kept.findIndex((step) => solutionEquivalents[i].includes(step));
+          return keptIndex >= 0 ? kept.splice(keptIndex, 1)[0] : toolName;
+        });
+      }
+    }
+
+    if (repairs.length) {
+      // 禁止工程を再追加していないことを最終確認する。
+      if (finalSteps.some((t) => ctx.excludedTools.has(t))) {
+        return ambiguous(['NO_OP'], [], verdicts, 'CLARIFY', findings);
+      }
+      return okPlan(finalSteps, repairs, findings);
     }
   }
 

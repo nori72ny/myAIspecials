@@ -194,15 +194,16 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     }
   });
 
-  it('禁止ガード: 明示除外手順は削除せず計画なし（確認質問）', async () => {
+  it('禁止ガード: 禁止工程だけ除去し正工程を残す（方法転換）', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
     const plan = planCheckedDataflow('検索しないで文章でまとめて', {
       currentSteps: ['web_search_grounding', 'document_generator'],
     });
-    expect(plan.ok).toBe(false);
-    if (plan.ok === true) return;
-    expect(plan.rejectReasons).toContain('NO_OP');
-    expect(plan.repairs).toEqual([]);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((x) => x.toolName)).toEqual(['document_generator']);
+    expect(plan.repairs[0]?.kind).toBe('remove-prohibited');
+    expect(plan.repairs[0]?.ruleId).toBe('PROHIBITED_TOOL_PRESENT');
   });
 
   it('順序入替だけ残す: 生産者が唯一で逆転している場合', async () => {
@@ -296,7 +297,9 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(plan.steps.map((x) => x.toolName)).toEqual([
       'file_reader', 'code_interpreter', 'file_writer',
     ]);
-    expect(plan.source).toBe('constraint');
+    expect(plan.source).toBe('current-repaired');
+    expect(plan.repairs[0]?.kind).toBe('complete-missing');
+    expect(plan.repairs[0]?.ruleId).toBe('REQUIRED_DEP_MISSING');
     expect(plan.chainLog).toContain('file_writer');
   });
 
@@ -454,9 +457,9 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(quoted.disposition).toBe('PLAN');
   });
 
-  it('ゲート: 除外違反はP1唯一・全被覆・違反なしのときだけ置換し復活させない', async () => {
+  it('ゲート: 禁止工程だけ除去し一括置換せず復活させない（方法転換）', async () => {
     const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
-    // P0に除外手順（検索）があり、制約解P1が唯一で除外を含まなければP1
+    // P0に禁止手順（検索）があり、正工程だけを残す（REPLACE禁止）
     const replaced = planCheckedDataflow('検索せずにmemo.txtを要約してresult.txtに保存して', {
       currentSteps: ['web_search_grounding', 'file_reader', 'document_generator', 'file_writer'],
     });
@@ -465,14 +468,22 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(replaced.steps.map((x) => x.toolName)).toEqual([
       'file_reader', 'document_generator', 'file_writer',
     ]);
-    expect(replaced.findings.map((f) => f.ruleId)).toContain('EXCLUDED_TOOL_PRESENT');
-    expect(replaced.repairs[0]?.ruleId).toBe('EXCLUDED_TOOL_PRESENT');
-    // P1条件不足（制約解なし）ならCLARIFYで、除外手順を復活させない
+    expect(replaced.findings.map((f) => f.ruleId)).toContain('PROHIBITED_TOOL_PRESENT');
+    expect(replaced.repairs[0]?.ruleId).toBe('PROHIBITED_TOOL_PRESENT');
+    // 制約解が無くても禁止工程の除去だけで正工程が残れば計画する
     const clarify = planCheckedDataflow('検索せずに文章でまとめて', {
       currentSteps: ['web_search_grounding', 'document_generator'],
     });
-    expect(clarify.ok).toBe(false);
-    expect(clarify.disposition).toBe('CLARIFY');
+    expect(clarify.ok).toBe(true);
+    if (clarify.ok) {
+      expect(clarify.steps.map((x) => x.toolName)).toEqual(['document_generator']);
+    }
+    // 禁止工程しか残らなければCLARIFY（部分計画を捏造しない）
+    const onlyProhibited = planCheckedDataflow('検索しないで', {
+      currentSteps: ['web_search_grounding'],
+    });
+    expect(onlyProhibited.ok).toBe(false);
+    expect(onlyProhibited.disposition).toBe('CLARIFY');
   });
 
   it('ゲート: findings空ならP0をそのまま返し再構築しない（恒等性・性質）', async () => {
@@ -506,6 +517,68 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
       expect(plan.disposition).toBe('PLAN');
       for (const repair of plan.repairs) expect(repair.ruleId.length).toBeGreaterThan(0);
       for (const finding of plan.findings) expect(finding.ruleId.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('方法転換8軸最小対: 極性・禁止・一意性・修復権限・恒等性', async () => {
+    const { planCheckedDataflow, parseClauseFrames } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string, currentSteps?: string[]) => {
+      const plan = planCheckedDataflow(goal, currentSteps
+        ? { currentSteps: currentSteps as never } : {});
+      return plan.ok ? plan.steps.map((x) => x.toolName) : null;
+    };
+    // 軸1 negation極性: 「〜しないで〜する」はPROHIBIT＋正工程のみ
+    const frames = parseClauseFrames('検索しないで添付を要約して');
+    expect(frames.find((f) => f.operation === 'research')?.polarity).toBe(-1);
+    expect(frames.find((f) => f.operation === 'summarize')?.polarity).toBe(1);
+    expect(checked('検索しないで添付を要約して',
+      ['web_search_grounding', 'attachment_reader', 'document_generator']))
+      .toEqual(['attachment_reader', 'document_generator']);
+    // 軸2 二重否定は乗算で+1へ戻る
+    const doubleNeg = parseClauseFrames('検索しないわけではないので調べてまとめて');
+    expect(doubleNeg.filter((f) => f.operation === 'research')
+      .every((f) => f.polarity === 1)).toBe(true);
+    // 軸3 禁止系動詞は負極性（禁止/やめて）
+    expect(parseClauseFrames('画像生成は禁止、文章でまとめて')
+      .find((f) => f.operation === 'image-generate')?.polarity).toBe(-1);
+    expect(checked('画像を作らないで文章でまとめて',
+      ['image_prompt_compiler', 'document_generator'])).toEqual(['document_generator']);
+    // 軸4 副操作否定は同ツールの正工程を禁止しない
+    expect(checked('要約せずにmemo.txtを翻訳して')).toEqual(['file_reader', 'document_generator']);
+    // 軸5 ファイル入出力役割: 保存先だけの名前は源泉にしない
+    expect(checked('提案書を作ってproposal.pdfに保存して'))
+      .toEqual(['document_generator', 'file_writer']);
+    expect(checked('memo.txtを読んで要約して画面に表示して',
+      ['file_reader', 'document_generator', 'file_writer']))
+      .toEqual(['file_reader', 'document_generator']);
+    // 軸6 曖昧境界: 出力選択・極性矛盾はCLARIFY
+    const choice = planCheckedDataflow('表か画像を作って');
+    expect(choice.ok).toBe(false);
+    expect(choice.disposition).toBe('CLARIFY');
+    expect(choice.findings.map((f) => f.ruleId)).toContain('OUTPUT_NOT_UNIQUE');
+    const conflict = planCheckedDataflow('検索して、検索しないでまとめて');
+    expect(conflict.ok).toBe(false);
+    expect(conflict.findings.map((f) => f.ruleId)).toContain('POLARITY_CONFLICT');
+    // 軸7 修復権限: 置換型（欠落＋余分混在）は触らず現行保持、追加は純粋欠落のみ
+    expect(checked('memo.txtを要約してresult.txtに保存して',
+      ['image_prompt_compiler'])).toEqual(['image_prompt_compiler']);
+    const inserted = planCheckedDataflow('memo.txtを要約してresult.txtに保存して', {
+      currentSteps: ['file_reader', 'document_generator'],
+    });
+    expect(inserted.ok).toBe(true);
+    if (inserted.ok) {
+      expect(inserted.steps.map((x) => x.toolName))
+        .toEqual(['file_reader', 'document_generator', 'file_writer']);
+      expect(inserted.repairs.every((r) => r.kind === 'complete-missing')).toBe(true);
+    }
+    // 軸8 恒等性: 正解計画は壊さず、禁止工程を再追加しない
+    const gold = planCheckedDataflow('検索しないで文章でまとめて', {
+      currentSteps: ['document_generator'],
+    });
+    expect(gold.ok).toBe(true);
+    if (gold.ok) {
+      expect(gold.steps.map((x) => x.toolName)).toEqual(['document_generator']);
+      expect(gold.repairs).toEqual([]);
     }
   });
 
