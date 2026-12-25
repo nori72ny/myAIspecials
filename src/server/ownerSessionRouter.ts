@@ -63,7 +63,17 @@ export function createOwnerSessionRouter(
     res.status(503).json({ ok: false, code: "OWNER_AUTH_STORE_UNAVAILABLE", authenticated: false });
   }
 
-  router.post("/api/owner/session/login", async (req, res) => {
+  const sessionRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });
+    },
+  });
+
+  router.post("/api/owner/session/login", sessionRateLimitGuard, async (req, res) => {
     if (!ownerAuthShadowEnabled(env)) {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_DISABLED" });
       return;
@@ -107,16 +117,6 @@ export function createOwnerSessionRouter(
       absoluteExpiresAt: payload.authAt + OWNER_SESSION_ABSOLUTE_MS,
       csrfToken: ownerCsrfToken(config, payload.sid),
     });
-  });
-
-  const sessionRateLimitGuard = rateLimit({
-    windowMs: 60_000,
-    limit: 60,
-    standardHeaders: true,
-    legacyHeaders: false,
-    handler: (_req, res) => {
-      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });
-    },
   });
 
   router.post("/api/owner/session/logout", sessionRateLimitGuard, async (req, res) => {
