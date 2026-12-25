@@ -24,6 +24,55 @@ const STYLE_DIRECTIVES: Record<OriginImageStyle, string> = {
 };
 const ALL_STYLE_DIRECTIVES = Object.values(STYLE_DIRECTIVES);
 
+// Classification must never read the generation prompt assembled from
+// the user's request plus style directives and composition guidance:
+// directive wording such as "no logos", "shading" or "poster artwork"
+// otherwise flips genre/purpose classification. The selected style is
+// therefore carried as a small metadata marker, and classifiers read
+// only the request text recovered by
+// extractOriginImageClassificationInput. The marker is stripped before
+// the prompt reaches generation (see rasterVisualPlannerV15).
+const STYLE_MARKER_PATTERN = /\[\[origin-image-style:(photo|illustration|manga|watercolor|anime|chibi|ukiyoe|pixel|oil|render3d|flat|lineart|cinematic|fantasy|retro|minimal)\]\]/g;
+
+export type OriginImageClassificationInput = {
+  /** The user's own request, with generated directive/guidance
+   *  sections and the style marker removed. */
+  requestText: string;
+  /** The explicitly selected (or legacy directive-implied) style. */
+  style: OriginImageStyle | null;
+};
+
+export function extractOriginImageClassificationInput(prompt: string): OriginImageClassificationInput {
+  let style: OriginImageStyle | null = null;
+  let text = prompt.replace(STYLE_MARKER_PATTERN, (_match, value: OriginImageStyle) => {
+    style = value;
+    return ' ';
+  });
+  // Legacy styled prompts (no marker): infer the style from the exact
+  // directive that is present, then remove every known directive and
+  // guidance string so its wording cannot classify the request.
+  for (const [name, directive] of Object.entries(STYLE_DIRECTIVES) as [OriginImageStyle, string][]) {
+    if (text.includes(directive)) {
+      if (!style) style = name;
+      text = text.split(directive).join(' ');
+    }
+  }
+  for (const guidance of Object.values(GENRE_GUIDANCE)) {
+    if (text.includes(guidance)) text = text.split(guidance).join(' ');
+  }
+  // Generated sections are appended as their own paragraphs headed by
+  // "Style:" / "Composition:". Drop those paragraphs wholesale so a
+  // future wording change in a directive or guidance cannot change
+  // classification either.
+  const requestText = text
+    .split(/\n{2,}/)
+    .filter((paragraph) => !/^\s*(?:Style|Composition)\s*:/i.test(paragraph))
+    .join('\n\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+  return { requestText, style };
+}
+
 // Priority order is deliberate: manga wording wins over generic
 // illustration wording ("マンガのようなイラスト"). Antigravity
 // inspection 2026-12-24 found partial-match false positives
@@ -165,43 +214,85 @@ const GENRE_GUIDANCE: Record<OriginImageGenre, string> = {
   pattern: 'Composition: seamless repeating pattern, even spacing, limited palette, no text or logos.',
   fashion: 'Composition: full outfit clearly visible, natural pose and hands, fabric drape and texture, no brand logos or readable text.',
 };
+// English alternatives carry word boundaries so ordinary words that
+// merely contain a genre keyword (reflections, shading, cartoon,
+// restrained) never classify a request. Priority order is deliberate:
+// utility genres (sns/ecommerce/icon/diagram/logo/poster) win over
+// subject genres, and a concrete animal subject wins over the generic
+// character wording ("ちびキャラのパンダ" is an animal subject).
 const GENRE_PATTERNS: readonly { genre: OriginImageGenre; pattern: RegExp }[] = [
-  { genre: 'sns', pattern: /SNS|サムネイル|thumbnail/iu },
-  { genre: 'ecommerce', pattern: /EC|商品写真|商品画像|広告写真|product photo|e-?commerce/iu },
-  { genre: 'icon', pattern: /アイコン|UI素材|icon/iu },
-  { genre: 'pattern', pattern: /パターン|模様|壁紙柄|seamless pattern|pattern/iu },
-  { genre: 'business', pattern: /ビジネス|会議|オフィス|商談|プレゼン|business|office meeting/iu },
-  { genre: 'fashion', pattern: /ファッション|コートを着た|衣装|fashion|outfit/iu },
-  { genre: 'diagram', pattern: /図解|インフォグラフィック|diagram|infographic/iu },
-  { genre: 'logo', pattern: /ロゴ|logo/iu },
-  { genre: 'poster', pattern: /ポスター|poster/iu },
-  { genre: 'character', pattern: /キャラクター|キャラ|character/iu },
-  { genre: 'food', pattern: /食べ物|料理|ラーメン|寿司|ケーキ|food|ramen|sushi|cake/iu },
-  { genre: 'vehicle', pattern: /車|電車|飛行機|船|バイク|car|train|airplane|ship/iu },
-  { genre: 'animal', pattern: /猫|犬|鳥|馬|魚|動物|cat|dog|bird|animal/iu },
-  { genre: 'person', pattern: /人物|少女|少年|女性|男性|portrait|girl|boy|woman|man/iu },
-  { genre: 'city', pattern: /都市|街並み|city|street/iu },
-  { genre: 'interior', pattern: /室内|部屋|カフェの店内|interior|room/iu },
-  { genre: 'night', pattern: /夜景|星空|night|starry/iu },
-  { genre: 'season', pattern: /桜|紅葉|クリスマス|正月|夏祭り|cherry blossom|christmas/iu },
-  { genre: 'sport', pattern: /スポーツ|サッカー|野球|sport|soccer|baseball/iu },
-  { genre: 'scifi', pattern: /SF|宇宙船|ロボット|未来都市|sci-fi|spaceship|robot/iu },
-  { genre: 'fantasy', pattern: /ファンタジー|魔法|ドラゴン|fantasy|dragon|magic/iu },
-  { genre: 'history', pattern: /歴史|戦国|江戸|古代|historical|samurai/iu },
-  { genre: 'abstract', pattern: /抽象|abstract/iu },
-  { genre: 'still', pattern: /静物|still life/iu },
-  { genre: 'landscape', pattern: /風景|海|山|森|夕焼け|landscape|sea|mountain|forest/iu },
+  { genre: 'sns', pattern: /\bSNS\b|サムネイル|\bthumbnail\b/iu },
+  { genre: 'ecommerce', pattern: /\bEC(?![A-Za-z])|商品写真|商品画像|広告写真|\bproduct photo\b|\be-?commerce\b/iu },
+  { genre: 'icon', pattern: /アイコン|UI素材|\bicons?\b/iu },
+  { genre: 'pattern', pattern: /パターン|模様|壁紙柄|\bseamless pattern\b|\bpattern\b/iu },
+  { genre: 'business', pattern: /ビジネス|会議|オフィス|商談|プレゼン|\bbusiness\b|\boffice meeting\b/iu },
+  { genre: 'fashion', pattern: /ファッション|コートを着た|衣装|\bfashion\b|\boutfit\b/iu },
+  { genre: 'diagram', pattern: /図解|インフォグラフィック|\bdiagram\b|\binfographic\b/iu },
+  { genre: 'logo', pattern: /ロゴ|\blogos?\b/iu },
+  { genre: 'poster', pattern: /ポスター|\bposter\b/iu },
+  { genre: 'food', pattern: /食べ物|料理|ラーメン|寿司|ケーキ|\bfood\b|\bramen\b|\bsushi\b|\bcake\b/iu },
+  { genre: 'vehicle', pattern: /自転車|自動車|車(?!輪)|電車|飛行機|船|バイク|\bcars?\b|\btrains?\b|\bairplane\b|\bship\b/iu },
+  { genre: 'animal', pattern: /猫|犬|鳥|馬|魚|鹿|パンダ|動物|\bcats?\b|\bdogs?\b|\bbirds?\b|\banimals?\b|\bpanda\b/iu },
+  { genre: 'character', pattern: /キャラクター|キャラ|\bcharacter\b/iu },
+  { genre: 'person', pattern: /人物|少女|少年|女性|男性|\bportrait\b|\bgirl\b|\bboy\b|\bwoman\b|\bman\b/iu },
+  { genre: 'city', pattern: /都市|街並み|温泉街|商店街|\bcity\b|\bstreet\b/iu },
+  { genre: 'interior', pattern: /室内|部屋|リビング|居間|寝室|カフェの店内|\binterior\b|\broom\b/iu },
+  { genre: 'night', pattern: /夜景|星空|\bnight\b|\bstarry\b/iu },
+  { genre: 'season', pattern: /桜|紅葉|クリスマス|正月|夏祭り|\bcherry blossom\b|\bchristmas\b/iu },
+  { genre: 'sport', pattern: /スポーツ|サッカー|野球|\bsport\b|\bsoccer\b|\bbaseball\b/iu },
+  { genre: 'scifi', pattern: /\bSF\b|宇宙船|ロボット|未来都市|\bsci-fi\b|\bspaceship\b|\brobot\b/iu },
+  { genre: 'fantasy', pattern: /ファンタジー|魔法|ドラゴン|\bfantasy\b|\bdragon\b|\bmagic\b/iu },
+  { genre: 'history', pattern: /歴史|戦国|江戸|古代|\bhistorical\b|\bsamurai\b/iu },
+  { genre: 'abstract', pattern: /抽象|\babstract\b/iu },
+  { genre: 'still', pattern: /静物|\bstill life\b/iu },
+  { genre: 'landscape', pattern: /風景|海|山|森|夕焼け|ひまわり|畑|\blandscape\b|\bsea\b|\bmountain\b|\bforest\b/iu },
 ];
-export function detectOriginImageGenre(input: string): OriginImageGenre | null {
+const UTILITY_GENRES: readonly OriginImageGenre[] = ['sns', 'ecommerce', 'icon', 'diagram', 'logo', 'poster'];
+
+const GENRE_NEGATED_AFTER =
+  /^(?:風|調|っぽい|っぽく)?(?:なし|無し|不要|ではなく|じゃなく|じゃない|ではない|っぽくなく|っぽくない|を避けて|は避けて|以外|抜き)/u;
+const GENRE_NEGATED_BEFORE =
+  /\b(?:no|not|without|avoid|avoiding|never|instead\s+of|rather\s+than)\s+(?:(?:a|an|the|any)\s+)?$/iu;
+
+function hasNonNegatedGenreMention(text: string, pattern: RegExp): boolean {
+  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  for (const match of text.matchAll(global)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const after = text.slice(end, end + 16);
+    const before = text.slice(Math.max(0, start - 28), start);
+    if (!GENRE_NEGATED_AFTER.test(after) && !GENRE_NEGATED_BEFORE.test(before)) return true;
+  }
+  return false;
+}
+
+/**
+ * Genre is classified from the user's request text only. Callers that
+ * hold a styled (generation) prompt must pass it through
+ * extractOriginImageClassificationInput first; `style` is the selected
+ * style metadata, used only where the style itself defines the genre
+ * (fantasy mood over an ordinary subject).
+ */
+export function detectOriginImageGenre(
+  input: string,
+  style?: OriginImageStyle | null,
+): OriginImageGenre | null {
   const text = input.normalize('NFKC');
   for (const { genre, pattern } of GENRE_PATTERNS) {
-    if (pattern.test(text)) return genre;
+    if (!UTILITY_GENRES.includes(genre)) continue;
+    if (hasNonNegatedGenreMention(text, pattern)) return genre;
+  }
+  if (style === 'fantasy') return 'fantasy';
+  for (const { genre, pattern } of GENRE_PATTERNS) {
+    if (UTILITY_GENRES.includes(genre)) continue;
+    if (hasNonNegatedGenreMention(text, pattern)) return genre;
   }
   return null;
 }
 export function applyOriginImageGenreGuidance(prompt: string): string {
   if (prompt.includes('Composition:')) return prompt;
-  const genre = detectOriginImageGenre(prompt);
+  const { requestText, style } = extractOriginImageClassificationInput(prompt);
+  const genre = detectOriginImageGenre(requestText, style);
   if (!genre) return prompt;
   return `${prompt.trim()}\n\n${GENRE_GUIDANCE[genre]}`;
 }
@@ -235,5 +326,16 @@ export function applyOriginImageStyle(prompt: string, choice: OriginImageStyleCh
     .map((s) => STYLE_DIRECTIVES[s])
     .filter((d) => !prompt.includes(d));
   if (directives.length === 0) return prompt;
-  return applyOriginImageGenreGuidance(`${prompt.trim()}\n\n${directives.join('\n')}`);
+  // Genre guidance is chosen from the user's request plus the selected
+  // style metadata only — never from the directive wording appended
+  // below. The marker carries the style selection to downstream
+  // classifiers without letting directive text classify the request.
+  const { requestText } = extractOriginImageClassificationInput(prompt);
+  const genre = prompt.includes('Composition:')
+    ? null
+    : detectOriginImageGenre(requestText, primary);
+  const sections = [`${prompt.trim()}\n\n${directives.join('\n')}`];
+  if (genre) sections.push(GENRE_GUIDANCE[genre]);
+  sections.push(`[[origin-image-style:${primary}]]`);
+  return sections.join('\n\n');
 }
