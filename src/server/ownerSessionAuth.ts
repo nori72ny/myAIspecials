@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 /**
  * 本物認証（所有者セッションCookie）認証コア — 影配線スライスS1。
@@ -21,7 +21,10 @@ const CLOCK_SKEW_MS = 30_000;
 export interface OwnerAuthConfig {
   signing: Buffer;
   previous: Buffer | null;
+  passSalt: Buffer;
   passHash: Buffer;
+  /** 全セッション一括失効用。値を上げると旧epochのトークンは全て無効。 */
+  epoch: number;
 }
 export interface OwnerSessionPayload {
   v: 1;
@@ -30,6 +33,7 @@ export interface OwnerSessionPayload {
   iat: number;
   authAt: number;
   exp: number;
+  epoch: number;
 }
 
 /** 影配線スイッチ。正確な 'true' のみ有効（既定OFF）。 */
@@ -49,18 +53,36 @@ export function readOwnerAuthConfig(env: NodeJS.ProcessEnv): OwnerAuthConfig | n
   const previousRaw = env.ORIGIN_OWNER_SESSION_SECRET_PREVIOUS;
   const previous = previousRaw === undefined ? null : secretBytes(previousRaw);
   if (previousRaw !== undefined && !previous) return null;
-  const passHashHex = env.ORIGIN_OWNER_PASSPHRASE_SCRYPT;
-  if (!signing || typeof passHashHex !== "string" || !/^[0-9a-f]{128}$/.test(passHashHex)) return null;
+  // v2形式のみ受理: scrypt$v2$N=131072,r=8,p=1$<ランダムソルトbase64url>$<hash hex128>
+  // 固定ソルトの旧形式（hexのみ）は受理しない（fail-closed。再登録が必要）。
+  const stored = env.ORIGIN_OWNER_PASSPHRASE_SCRYPT;
+  const match = typeof stored === "string"
+    ? /^scrypt\$v2\$N=131072,r=8,p=1\$([A-Za-z0-9_-]{22,43})\$([0-9a-f]{128})$/.exec(stored)
+    : null;
+  if (!signing || !match) return null;
+  const passSalt = Buffer.from(match[1], "base64url");
+  if (passSalt.length < 16 || passSalt.length > 32) return null;
+  const epochRaw = env.ORIGIN_OWNER_SESSION_EPOCH;
+  if (epochRaw !== undefined && !/^(0|[1-9][0-9]{0,9})$/.test(epochRaw)) return null;
+  const epoch = epochRaw === undefined ? 0 : Number(epochRaw);
   for (const other of [env.ORIGIN_AGENT_OPERATOR_SECRET, env.ORIGIN_AGENT_APPROVAL_SECRET, env.ORIGIN_INTEROP_SECRET]) {
     const candidate = secretBytes(other);
     if (candidate && candidate.length === signing.length && timingSafeEqual(candidate, signing)) return null;
   }
-  return { signing, previous, passHash: Buffer.from(passHashHex, "hex") };
+  return { signing, previous, passSalt, passHash: Buffer.from(match[2], "hex"), epoch };
+}
+
+const SCRYPT_PARAMS = { N: 131072, r: 8, p: 1, maxmem: 268_435_456 } as const;
+
+/** 登録用: ランダムソルト付きv2形式文字列を生成する（平文は保持しない）。 */
+export function hashOwnerPassphrase(passphrase: string, salt: Buffer = randomBytes(16)): string {
+  const digest = scryptSync(passphrase, salt, 64, SCRYPT_PARAMS);
+  return `scrypt$v2$N=131072,r=8,p=1$${salt.toString("base64url")}$${digest.toString("hex")}`;
 }
 
 export function verifyOwnerPassphrase(config: OwnerAuthConfig, presented: unknown): boolean {
   if (typeof presented !== "string" || presented.length === 0 || presented.length > 512) return false;
-  const digest = scryptSync(presented, "origin.owner.passphrase.v1", 64, { N: 16384, r: 8, p: 1 });
+  const digest = scryptSync(presented, config.passSalt, 64, SCRYPT_PARAMS);
   return timingSafeEqual(digest, config.passHash);
 }
 
@@ -78,7 +100,7 @@ export function issueOwnerSession(
   sid: string = randomBytes(16).toString("base64url"),
 ): { token: string; payload: OwnerSessionPayload } {
   const payload: OwnerSessionPayload = {
-    v: 1, kind: "owner-session", sid, iat: now, authAt: now, exp: now + OWNER_SESSION_TTL_MS,
+    v: 1, kind: "owner-session", sid, iat: now, authAt: now, exp: now + OWNER_SESSION_TTL_MS, epoch: config.epoch,
   };
   return { token: encodePayload(payload, config.signing), payload };
 }
@@ -118,12 +140,47 @@ export function verifyOwnerSession(
     if (parsed.v !== 1 || parsed.kind !== "owner-session") return null;
     if (typeof parsed.sid !== "string" || parsed.sid.length < 16 || parsed.sid.length > 64) return null;
     if (typeof parsed.iat !== "number" || typeof parsed.authAt !== "number" || typeof parsed.exp !== "number") return null;
+    if (typeof parsed.epoch !== "number" || !Number.isInteger(parsed.epoch) || parsed.epoch < 0) return null;
     if (parsed.exp <= now || parsed.iat > now + CLOCK_SKEW_MS || parsed.authAt > now + CLOCK_SKEW_MS) return null;
     if (parsed.exp > parsed.authAt + OWNER_SESSION_ABSOLUTE_MS + CLOCK_SKEW_MS) return null;
+    if (parsed.epoch !== config.epoch) return null;
+    if (isOwnerSessionRevoked(parsed.sid, now)) return null;
     return parsed as OwnerSessionPayload;
   } catch {
     return null;
   }
+}
+
+/**
+ * ログアウト失効レジストリ（プロセス内）。
+ * sidそのものは保持せずSHA-256ハッシュのみを期限まで保持する（上限10000件）。
+ * 制約: サーバーレスの複数インスタンス間では共有されない。全インスタンスで
+ * 確実に失効させる手段はepoch引き上げ（ORIGIN_OWNER_SESSION_EPOCH）であり、
+ * 必須化（S3/S4）前に共有ストア化を必須条件とする（証拠文書参照）。
+ */
+const revokedSids = new Map<string, number>();
+const MAX_REVOKED = 10_000;
+function sidHash(sid: string): string {
+  return createHash("sha256").update(`origin.owner.revoked.v1:${sid}`).digest("hex");
+}
+export function revokeOwnerSession(payload: OwnerSessionPayload, now: number): void {
+  for (const [key, exp] of revokedSids) if (exp <= now) revokedSids.delete(key);
+  if (revokedSids.size >= MAX_REVOKED) {
+    const oldest = revokedSids.keys().next().value;
+    if (oldest !== undefined) revokedSids.delete(oldest);
+  }
+  revokedSids.set(sidHash(payload.sid), payload.exp);
+}
+export function isOwnerSessionRevoked(sid: string, now: number): boolean {
+  const exp = revokedSids.get(sidHash(sid));
+  if (exp === undefined) return false;
+  if (exp <= now) { revokedSids.delete(sidHash(sid)); return false; }
+  return true;
+}
+/** スライディング更新要否: 残りがTTLの半分未満で、絶対上限内なら更新する。 */
+export function shouldRenewOwnerSession(payload: OwnerSessionPayload, now: number): boolean {
+  return payload.exp - now < OWNER_SESSION_TTL_MS / 2
+    && now < payload.authAt + OWNER_SESSION_ABSOLUTE_MS;
 }
 
 /** 重要操作の再認証判定: 初回認証から15分以内のみ「新しい」とみなす。 */

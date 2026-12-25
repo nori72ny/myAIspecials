@@ -1,9 +1,12 @@
-import { scryptSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   OWNER_SESSION_ABSOLUTE_MS,
   OWNER_SESSION_TTL_MS,
+  hashOwnerPassphrase,
   isFreshOwnerAuth,
+  isOwnerSessionRevoked,
+  revokeOwnerSession,
+  shouldRenewOwnerSession,
   issueOwnerSession,
   ownerAuthShadowEnabled,
   ownerCsrfToken,
@@ -18,11 +21,12 @@ import {
 
 const PASSPHRASE = "test-only-generated-passphrase-0123456789";
 const SIGNING = "test-only-signing-secret-0123456789abcdef";
+const STORED_HASH = hashOwnerPassphrase(PASSPHRASE, Buffer.alloc(16, 7));
 function env(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   return {
     ORIGIN_OWNER_AUTH_ENABLED: "true",
     ORIGIN_OWNER_SESSION_SECRET: SIGNING,
-    ORIGIN_OWNER_PASSPHRASE_SCRYPT: scryptSync(PASSPHRASE, "origin.owner.passphrase.v1", 64, { N: 16384, r: 8, p: 1 }).toString("hex"),
+    ORIGIN_OWNER_PASSPHRASE_SCRYPT: STORED_HASH,
     ...overrides,
   } as NodeJS.ProcessEnv;
 }
@@ -41,7 +45,7 @@ describe("ownerSessionAuth (shadow)", () => {
     expect(readOwnerAuthConfig(env({ ORIGIN_AGENT_OPERATOR_SECRET: SIGNING }))).toBeNull();
     expect(readOwnerAuthConfig(env())).not.toBeNull();
   });
-  it("passphrase verifies against hash only", () => {
+  it("passphrase verifies against hash only", { timeout: 60_000 }, () => {
     const config = readOwnerAuthConfig(env())!;
     expect(verifyOwnerPassphrase(config, PASSPHRASE)).toBe(true);
     expect(verifyOwnerPassphrase(config, "wrong")).toBe(false);
@@ -96,12 +100,12 @@ describe("ownerSessionAuth (shadow)", () => {
   });
   it("config rejects invalid previous secret and uppercase hash", () => {
     expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_SESSION_SECRET_PREVIOUS: "short" }))).toBeNull();
-    const upper = env().ORIGIN_OWNER_PASSPHRASE_SCRYPT!.toUpperCase();
+    const upper = env().ORIGIN_OWNER_PASSPHRASE_SCRYPT!.replace(/[0-9a-f]{128}$/, (h) => h.toUpperCase());
     expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: upper }))).toBeNull();
     expect(readOwnerAuthConfig(env({ ORIGIN_INTEROP_SECRET: SIGNING }))).toBeNull();
     expect(readOwnerAuthConfig(env({ ORIGIN_AGENT_APPROVAL_SECRET: SIGNING }))).toBeNull();
   });
-  it("passphrase rejects non-string, empty and oversized input", () => {
+  it("passphrase rejects non-string, empty and oversized input", { timeout: 60_000 }, () => {
     const config = readOwnerAuthConfig(env())!;
     expect(verifyOwnerPassphrase(config, "")).toBe(false);
     expect(verifyOwnerPassphrase(config, 12345)).toBe(false);
@@ -120,6 +124,40 @@ describe("ownerSessionAuth (shadow)", () => {
     expect(readOwnerSessionCookie("__Host-origin-owner=")).toBeUndefined();
     expect(readOwnerSessionCookie(`__Host-origin-owner=${"x".repeat(2049)}`)).toBeUndefined();
     expect(readOwnerSessionCookie("other=1")).toBeUndefined();
+  });
+  it("legacy fixed-salt hash format is rejected (fail-closed)", { timeout: 60_000 }, () => {
+    const legacy = "ab".repeat(64);
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: legacy }))).toBeNull();
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: hashOwnerPassphrase(PASSPHRASE, Buffer.alloc(8, 1)) }))).toBeNull();
+  });
+  it("random salt: same passphrase hashes differ, both verify", { timeout: 60_000 }, () => {
+    const a = hashOwnerPassphrase(PASSPHRASE);
+    const b = hashOwnerPassphrase(PASSPHRASE);
+    expect(a).not.toBe(b);
+    expect(verifyOwnerPassphrase(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: a }))!, PASSPHRASE)).toBe(true);
+    expect(verifyOwnerPassphrase(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: b }))!, PASSPHRASE)).toBe(true);
+  });
+  it("epoch bump revokes all sessions; invalid epoch is fail-closed", () => {
+    const config = readOwnerAuthConfig(env())!;
+    const { token } = issueOwnerSession(config, NOW);
+    const bumped = readOwnerAuthConfig(env({ ORIGIN_OWNER_SESSION_EPOCH: "1" }))!;
+    expect(verifyOwnerSession(bumped, token, NOW)).toBeNull();
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_SESSION_EPOCH: "-1" }))).toBeNull();
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_SESSION_EPOCH: "x" }))).toBeNull();
+  });
+  it("revoked sid is rejected even before expiry (logout replay)", () => {
+    const config = readOwnerAuthConfig(env())!;
+    const { token, payload } = issueOwnerSession(config, NOW);
+    revokeOwnerSession(payload, NOW);
+    expect(isOwnerSessionRevoked(payload.sid, NOW)).toBe(true);
+    expect(verifyOwnerSession(config, token, NOW + 1000)).toBeNull();
+  });
+  it("sliding renewal boundary: half TTL and absolute cap", () => {
+    const config = readOwnerAuthConfig(env())!;
+    const { payload } = issueOwnerSession(config, NOW);
+    expect(shouldRenewOwnerSession(payload, NOW)).toBe(false);
+    expect(shouldRenewOwnerSession(payload, NOW + OWNER_SESSION_TTL_MS / 2 + 1)).toBe(true);
+    expect(shouldRenewOwnerSession(payload, NOW + OWNER_SESSION_ABSOLUTE_MS)).toBe(false);
   });
   it("cookie attributes and duplicate rejection", () => {
     const cookie = serializeOwnerSessionCookie("abc.def", 604800);

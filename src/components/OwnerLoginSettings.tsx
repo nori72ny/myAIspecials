@@ -8,7 +8,7 @@ type OwnerAuthState =
   | { kind: 'loading' }
   | { kind: 'disabled' }
   | { kind: 'unauthenticated' }
-  | { kind: 'authenticated'; expiresAt?: number; absoluteExpiresAt?: number }
+  | { kind: 'authenticated'; expiresAt?: number; absoluteExpiresAt?: number; csrfToken?: string }
   | { kind: 'error'; message: string };
 
 async function readPayload(response: Response): Promise<Record<string, unknown>> {
@@ -32,7 +32,7 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
       if (response.status === 503) { setState({ kind: 'disabled' }); return; }
       if (!response.ok) { setState({ kind: 'error', message: ja ? 'ログイン状態を確認できませんでした。' : 'Could not check sign-in status.' }); return; }
       setState(payload.authenticated === true
-        ? { kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined, absoluteExpiresAt: typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : undefined }
+        ? { kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined, absoluteExpiresAt: typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : undefined, csrfToken: typeof payload.csrfToken === 'string' ? payload.csrfToken : undefined }
         : { kind: 'unauthenticated' });
     } catch {
       setState({ kind: 'error', message: ja ? 'ログイン状態を確認できませんでした。通信を確認してください。' : 'Could not check sign-in status. Check your connection.' });
@@ -58,7 +58,7 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
       if (response.status === 403) { setNotice(ja ? 'この画面からはログインできません。ORIGINの画面を開き直してください。' : 'Sign-in is not allowed from this page. Reopen ORIGIN and try again.'); return; }
       if (response.status === 429) { setNotice(ja ? '試行が多すぎます。少し待ってからもう一度お試しください。' : 'Too many attempts. Wait a moment and try again.'); return; }
       if (!response.ok || payload.authenticated !== true) { setNotice(ja ? 'ログインできませんでした。' : 'Sign-in failed.'); return; }
-      setState({ kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined, absoluteExpiresAt: typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : undefined });
+      setState({ kind: 'authenticated', expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : undefined, absoluteExpiresAt: typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : undefined, csrfToken: typeof payload.csrfToken === 'string' ? payload.csrfToken : undefined });
       setNotice(ja ? 'ログインしました。' : 'Signed in.');
     } catch {
       setPassphrase('');
@@ -70,7 +70,8 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
     if (busy) return;
     setBusy(true); setNotice('');
     try {
-      const response = await fetch('/api/owner/session/logout', { method: 'POST', headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+      const csrfToken = state.kind === 'authenticated' ? state.csrfToken : undefined;
+      const response = await fetch('/api/owner/session/logout', { method: 'POST', headers: { Accept: 'application/json', ...(csrfToken ? { 'x-origin-csrf': csrfToken } : {}) }, credentials: 'same-origin', cache: 'no-store' });
       if (response.status === 503) { setState({ kind: 'disabled' }); return; }
       if (!response.ok) { setNotice(ja ? 'ログアウトできませんでした。' : 'Sign-out failed.'); return; }
       setState({ kind: 'unauthenticated' });

@@ -1,14 +1,15 @@
-import { scryptSync } from "node:crypto";
+import { hashOwnerPassphrase } from "./ownerSessionAuth.js";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createOriginApp } from "./createOriginApp.js";
 
 const PASSPHRASE = "test-only-generated-passphrase-0123456789";
+const STORED_HASH = hashOwnerPassphrase(PASSPHRASE, Buffer.alloc(16, 7));
 function env(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   return {
     ORIGIN_OWNER_AUTH_ENABLED: "true", APP_URL: "http://127.0.0.1",
     ORIGIN_OWNER_SESSION_SECRET: "test-only-signing-secret-0123456789abcdef",
-    ORIGIN_OWNER_PASSPHRASE_SCRYPT: scryptSync(PASSPHRASE, "origin.owner.passphrase.v1", 64, { N: 16384, r: 8, p: 1 }).toString("hex"),
+    ORIGIN_OWNER_PASSPHRASE_SCRYPT: STORED_HASH,
     ...overrides,
   } as NodeJS.ProcessEnv;
 }
@@ -30,7 +31,7 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(login.status).toBe(503);
     expect(login.body.code).toBe("OWNER_AUTH_NOT_CONFIGURED");
   });
-  it("cross-origin login is blocked; wrong passphrase is a single 401 code", async () => {
+  it("cross-origin login is blocked; wrong passphrase is a single 401 code", { timeout: 60_000 }, async () => {
     const app = createOriginApp(env());
     const cross = await request(app).post("/api/owner/session/login").set("Origin", "https://evil.example").send({ passphrase: PASSPHRASE });
     expect(cross.status).toBe(403);
@@ -38,7 +39,7 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(wrong.status).toBe(401);
     expect(wrong.body.code).toBe("OWNER_AUTH_FAILED");
   });
-  it("login issues __Host- cookie; status reflects it; logout expires it", async () => {
+  it("login issues __Host- cookie; status reflects it; logout expires it", { timeout: 60_000 }, async () => {
     const app = createOriginApp(env());
     const before = await request(app).get("/api/owner/session/status");
     expect(before.body.authenticated).toBe(false);
@@ -54,9 +55,13 @@ describe("owner session router (shadow, default OFF)", () => {
     const status = await request(app).get("/api/owner/session/status").set("Cookie", cookie);
     expect(status.body.authenticated).toBe(true);
     expect(status.body.freshAuth).toBe(true);
-    const logout = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie).send({});
+    const logout = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie)
+      .set("x-origin-csrf", login.body.csrfToken).send({});
     expect(logout.status).toBe(200);
     expect(String(logout.headers["set-cookie"])).toContain("Max-Age=0");
+    // リプレイ: ログアウト済みCookieの再送は未認証
+    const replay = await request(app).get("/api/owner/session/status").set("Cookie", cookie);
+    expect(replay.body.authenticated).toBe(false);
   });
   it("disabled: logout also fails closed and existing routes are unchanged", async () => {
     const app = createOriginApp({} as NodeJS.ProcessEnv);
@@ -72,7 +77,7 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(status.status).toBe(503);
     expect(status.body.authenticated).toBe(false);
   });
-  it("missing or non-string passphrase is the same single 401 code", async () => {
+  it("missing or non-string passphrase is the same single 401 code", { timeout: 60_000 }, async () => {
     const app = createOriginApp(env());
     for (const body of [{}, { passphrase: 123 }, { passphrase: "" }]) {
       const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send(body);
@@ -89,7 +94,7 @@ describe("owner session router (shadow, default OFF)", () => {
       .set("Cookie", "__Host-origin-owner=a.b; __Host-origin-owner=c.d");
     expect(dup.body.authenticated).toBe(false);
   });
-  it("login is rate limited after repeated attempts", async () => {
+  it("login is rate limited after repeated attempts", { timeout: 60_000 }, async () => {
     const app = createOriginApp(env());
     let last = 0;
     for (let i = 0; i < 6; i += 1) {
@@ -97,6 +102,19 @@ describe("owner session router (shadow, default OFF)", () => {
       last = res.status;
     }
     expect(last).toBe(429);
+  });
+  it("logout without CSRF token is 403 and session stays valid", { timeout: 60_000 }, async () => {
+    const app = createOriginApp(env());
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    const cookie = String(login.headers["set-cookie"]).split(";")[0];
+    const noCsrf = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie).send({});
+    expect(noCsrf.status).toBe(403);
+    expect(noCsrf.body.code).toBe("OWNER_AUTH_CSRF_REQUIRED");
+    const wrongCsrf = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie)
+      .set("x-origin-csrf", "wrong-token").send({});
+    expect(wrongCsrf.status).toBe(403);
+    const status = await request(app).get("/api/owner/session/status").set("Cookie", cookie);
+    expect(status.body.authenticated).toBe(true);
   });
   it("tampered cookie is unauthenticated", async () => {
     const app = createOriginApp(env());

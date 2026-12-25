@@ -10,7 +10,11 @@ import {
   ownerCsrfToken,
   readOwnerAuthConfig,
   readOwnerSessionCookie,
+  renewOwnerSession,
+  revokeOwnerSession,
   serializeOwnerSessionCookie,
+  shouldRenewOwnerSession,
+  verifyOwnerCsrfToken,
   verifyOwnerPassphrase,
   verifyOwnerSession,
 } from "./ownerSessionAuth.js";
@@ -34,7 +38,20 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
     },
   });
 
-  router.post("/api/owner/session/login", loginRateLimitGuard, (req, res) => {
+  // IP分散攻撃対策: インスタンス全体でもログイン試行を上限する（単独利用前提）。
+  // 共有ストアでない制約は証拠文書に明記し、必須化前の共有化を必須条件とする。
+  const loginGlobalRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: () => "owner-login-global",
+    handler: (_req, res) => {
+      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });
+    },
+  });
+
+  router.post("/api/owner/session/login", loginRateLimitGuard, loginGlobalRateLimitGuard, (req, res) => {
     if (!ownerAuthShadowEnabled(env)) {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_DISABLED" });
       return;
@@ -56,10 +73,20 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
     }
     const { token, payload } = issueOwnerSession(config, now);
     res.setHeader("Set-Cookie", serializeOwnerSessionCookie(token, Math.floor(OWNER_SESSION_TTL_MS / 1000)));
+    // スライディング更新を実際に配線する（残りTTL半分未満で再発行、sid/authAt維持）。
+    let effective = payload;
+    if (shouldRenewOwnerSession(payload, now)) {
+      const renewed = renewOwnerSession(config, payload, now);
+      if (renewed) {
+        effective = renewed.payload;
+        res.setHeader("Set-Cookie", serializeOwnerSessionCookie(
+          renewed.token, Math.floor((renewed.payload.exp - now) / 1000)));
+      }
+    }
     res.status(200).json({
       ok: true,
       authenticated: true,
-      expiresAt: payload.exp,
+      expiresAt: effective.exp,
       absoluteExpiresAt: payload.authAt + 30 * 24 * 60 * 60 * 1000,
       csrfToken: ownerCsrfToken(config, payload.sid),
     });
@@ -84,6 +111,22 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
       res.status(403).json({ ok: false, code: "OWNER_AUTH_ORIGIN_REQUIRED" });
       return;
     }
+    const config = readOwnerAuthConfig(env);
+    if (!config) {
+      res.status(503).json({ ok: false, code: "OWNER_AUTH_NOT_CONFIGURED" });
+      return;
+    }
+    const now = Date.now();
+    const payload = verifyOwnerSession(config, readOwnerSessionCookie(req.get("cookie")), now);
+    if (payload) {
+      // CSRF実検証: sid束縛トークン必須。欠落・不一致では失効もCookie削除もしない。
+      if (!verifyOwnerCsrfToken(config, payload.sid, req.get("x-origin-csrf"))) {
+        res.status(403).json({ ok: false, code: "OWNER_AUTH_CSRF_REQUIRED" });
+        return;
+      }
+      // サーバー側失効: 同じCookieの再送（リプレイ）を拒否する。
+      revokeOwnerSession(payload, now);
+    }
     res.setHeader("Set-Cookie", expiredOwnerSessionCookie());
     res.status(200).json({ ok: true, authenticated: false });
   });
@@ -104,13 +147,23 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
       res.status(200).json({ ok: true, authenticated: false });
       return;
     }
+    // スライディング更新を実際に配線する（残りTTL半分未満で再発行、sid/authAt維持）。
+    let effective = payload;
+    if (shouldRenewOwnerSession(payload, now)) {
+      const renewed = renewOwnerSession(config, payload, now);
+      if (renewed) {
+        effective = renewed.payload;
+        res.setHeader("Set-Cookie", serializeOwnerSessionCookie(
+          renewed.token, Math.floor((renewed.payload.exp - now) / 1000)));
+      }
+    }
     res.status(200).json({
       ok: true,
       authenticated: true,
-      expiresAt: payload.exp,
+      expiresAt: effective.exp,
       absoluteExpiresAt: payload.authAt + 30 * 24 * 60 * 60 * 1000,
       freshAuth: isFreshOwnerAuth(payload, now),
-      csrfToken: ownerCsrfToken(config, payload.sid),
+      csrfToken: ownerCsrfToken(config, effective.sid),
     });
   });
 
