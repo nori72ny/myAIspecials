@@ -73,6 +73,7 @@ export default function OwnerLoginSettings({ language }: { language: 'ja' | 'en'
       const csrfToken = state.kind === 'authenticated' ? state.csrfToken : undefined;
       const response = await fetch('/api/owner/session/logout', { method: 'POST', headers: { Accept: 'application/json', ...(csrfToken ? { 'x-origin-csrf': csrfToken } : {}) }, credentials: 'same-origin', cache: 'no-store' });
       if (response.status === 503) { setState({ kind: 'disabled' }); return; }
+      if (response.status === 401) { setState({ kind: 'unauthenticated' }); setNotice(ja ? 'すでにログアウトしています。' : 'Already signed out.'); return; }
       if (!response.ok) { setNotice(ja ? 'ログアウトできませんでした。' : 'Sign-out failed.'); return; }
       setState({ kind: 'unauthenticated' });
       setNotice(ja ? 'ログアウトしました。' : 'Signed out.');

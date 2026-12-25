@@ -118,15 +118,18 @@ export function createOwnerSessionRouter(env: NodeJS.ProcessEnv = process.env): 
     }
     const now = Date.now();
     const payload = verifyOwnerSession(config, readOwnerSessionCookie(req.get("cookie")), now);
-    if (payload) {
-      // CSRF実検証: sid束縛トークン必須。欠落・不一致では失効もCookie削除もしない。
-      if (!verifyOwnerCsrfToken(config, payload.sid, req.get("x-origin-csrf"))) {
-        res.status(403).json({ ok: false, code: "OWNER_AUTH_CSRF_REQUIRED" });
-        return;
-      }
-      // サーバー側失効: 同じCookieの再送（リプレイ）を拒否する。
-      revokeOwnerSession(payload, now);
+    if (!payload) {
+      res.setHeader("Set-Cookie", expiredOwnerSessionCookie());
+      res.status(401).json({ ok: false, code: "OWNER_AUTH_REQUIRED", authenticated: false });
+      return;
     }
+    // CSRF実検証: sid束縛トークン必須。欠落・不一致では失効もCookie削除もしない。
+    if (!verifyOwnerCsrfToken(config, payload.sid, req.get("x-origin-csrf"))) {
+      res.status(403).json({ ok: false, code: "OWNER_AUTH_CSRF_REQUIRED" });
+      return;
+    }
+    // サーバー側失効: 同じCookieの再送（リプレイ）を拒否する。
+    revokeOwnerSession(payload, now);
     res.setHeader("Set-Cookie", expiredOwnerSessionCookie());
     res.status(200).json({ ok: true, authenticated: false });
   });
