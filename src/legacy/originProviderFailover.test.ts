@@ -475,8 +475,8 @@ describe("primary route disposition (PKG-4 PR-2)", () => {
 
 describe("chat total time budget", () => {
   it("keeps the wait-separation budget inside the 120s function limit (2026-12-25)", () => {
-    expect(ORIGIN_CHAT_TOTAL_BUDGET_MS).toBe(90_000);
-    expect(ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS).toBe(90_000);
+    expect(ORIGIN_CHAT_TOTAL_BUDGET_MS).toBe(105_000);
+    expect(ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS).toBe(100_000);
     expect(ORIGIN_CHAT_TOTAL_BUDGET_MS).toBeLessThan(120_000);
   });
 
