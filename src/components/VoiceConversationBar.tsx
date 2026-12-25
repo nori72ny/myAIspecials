@@ -80,7 +80,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
   // the controls stay fail-closed; the guide itself starts
   // nothing. Japanese and English phrases are shown together.
   const guide = (
-    <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
+    <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
       <p data-testid="voice-conversation-guide" className="origin-muted m-0">
         {ja
           ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
@@ -128,7 +128,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     // failure). Recognition accepts both phrase pairs
     // (voiceSpeechRecognition WAKE_PHRASES / END_PHRASES).
     return (
-      <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
+      <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
         <p data-testid="voice-conversation-guide" className="origin-muted m-0">
           {ja
             ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'

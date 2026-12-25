@@ -2206,10 +2206,17 @@ button.origin-orin-panel__feature-row {
 }
 .origin-app main [data-testid="origin-starter-chips"] {
   justify-content: center;
-  /* 2026-12-24 Preview finding: the sideways-scrolling row read
-     as a chip cut off at the right edge. The row now wraps, so
-     every chip is fully visible without scrolling. */
-  flex-wrap: wrap;
+  justify-content: safe center;
+  scrollbar-width: none;
+  /* 2026-12-24 Preview finding: the row read as a chip cut off
+     at the right edge. Wrapping broke the mobile home geometry
+     contracts (E2E 2026-12-25), so the row stays one line and
+     scrollability is made explicit instead: a stronger right
+     fade plus end padding, so the last chip is never sliced
+     mid-label at rest and the fade reads as "more to the right". */
+  padding-right: 32px;
+  mask-image: linear-gradient(to right, black calc(100% - 40px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 40px), transparent);
 }
 .origin-app main [data-testid="origin-starter-chips"]::-webkit-scrollbar {
   display: none;
