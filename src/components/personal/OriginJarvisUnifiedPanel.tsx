@@ -36,12 +36,14 @@ import {
 const DEMO_LABEL = '確認ボタンを押す（記録のみ・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（記録のみ・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed, createGuideGuard }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, onStopStateChange, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed, createGuideGuard }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
   persistStop: () => void;
   onEmergencyStop: () => void;
+  /** 停止状態が変わったら親（下部バー）へ知らせ、表示を単一源に保つ。 */
+  onStopStateChange?: () => void;
   /** テスト用の差し替え口。本番はブラウザ標準の音声認識を使う。 */
   createVoiceRecognition?: SpeechRecognitionFactory;
   /**
@@ -57,11 +59,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const [, setTick] = useState(0);
   const [message, setMessage] = useState(() => {
     const s = endpoint.state();
+    if (s.stop.state === 'stop_requested') return '緊急停止を要求しました。停止の確認がそろうまで、停止完了とは表示しません。操作は実行されません。';
+    if (s.stop.state === 'stopped') return '緊急停止が完了しました。承認はすべて無効です。再開する理由を選んでください。';
     if (s.phase === 'cancelled' && s.cancelReason === 'closed') return JARVIS_CLOSED_CANCEL_MESSAGE;
     if (s.phase === 'cancelled' && s.cancelReason === 'request_changed') return JARVIS_REQUEST_CHANGED_CANCEL_MESSAGE;
     return '知りたい場所や質問を入力してください。例：「設定はどこ？」';
   });
-  const [card, setCard] = useState<{ cardId: string; label: string } | null>(null);
+  const [card, setCard] = useState<{ cardId: string; label: string; expiresAt: number } | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   // 承認カード作成直後にカード自体が見える位置へ寄せる（2026-12-25
   // Preview実測: 狭幅では「詳しい操作」から作るとカードがスクロール
@@ -270,7 +274,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     }
     const issued = send('request_approval');
     if (issued.ok && issued.approvalRequired) {
-      setCard({ cardId: issued.cardId, label: issued.label });
+      setCard({ cardId: issued.cardId, label: issued.label, expiresAt: issued.expiresAt });
       setMessage('承認カードを発行しました。承認は画面のボタンだけです。声の「はい」は承認になりません。');
     } else if (issued.ok && !issued.approvalRequired) {
       setCard(null);
@@ -285,7 +289,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (!card) return;
     const r = endpoint.screenApprove(card.cardId, { echoLabel: card.label });
     setMessage(r.ok
-      ? '画面で承認しました。「実行を記録する」で進みます（記録のみ・実際には操作しません）。'
+      ? '画面で承認しました。「プレビュー記録のみ（実行不可）」で進みます。実際には操作しません。'
       : `承認できませんでした（${r.reason}）。`);
     refresh();
   };
@@ -387,7 +391,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         else showGuideFeedback('示せませんでした。次の手：もう一度聞いてください。');
       } else {
         setGuideStep(planned.step);
-        showGuideFeedback(`${planned.spoken}「実行を記録する」で画面に示します。`);
+        showGuideFeedback(`${planned.spoken}「プレビュー記録のみ（実行不可）」で画面に示します。`);
       }
     } else {
       setGuideStep(null);
@@ -554,6 +558,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const onAckGesture = () => {
     const r = endpoint.signalGestureStopped();
     persistStop();
+    onStopStateChange?.();
     setMessage(r.ok ? 'ジェスチャー層の停止確認を受け取りました。' : `停止確認を受け付けませんでした（${r.reason}）。`);
     refresh();
   };
@@ -562,6 +567,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (!ensurePaired()) { refresh(); return; }
     const r = send('stop_ack', { subsystem: 'transport' });
     persistStop();
+    onStopStateChange?.();
     setMessage(r.ok ? '搬送層の停止確認を受け取りました。' : `停止確認を受け付けませんでした（${r.reason}）。`);
     refresh();
   };
@@ -569,6 +575,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const onResume = () => {
     const r = endpoint.screenResume({ reason: recovery });
     persistStop();
+    onStopStateChange?.();
     if (r.ok) setRecovery('');
     setMessage(r.ok
       ? '統一コアを再開しました。計画窓は閉じているため、改めて画面から開いてください。'
@@ -592,6 +599,43 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   };
 
   const stop = state.stop;
+  // 停止表示の単一真実源（外部再検査第3回 P0）: 見出し・詳細・結果欄・
+  // ボタンはすべてこの stopView から導出する。停止へ遷移した瞬間に
+  // 承認カード・案内・古い結果文言を破棄し、矛盾表示を残さない。
+  const stopView = stop.state === 'stop_requested'
+    ? {
+        header: '読み取り専用・緊急停止を要求中（まだ停止完了ではありません）',
+        detail: '緊急停止を要求中（まだ停止完了ではありません）',
+        result: '緊急停止を要求しました。停止の確認がそろうまで、停止完了とは表示しません。操作は実行されません。',
+      }
+    : stop.state === 'stopped'
+      ? {
+          header: '読み取り専用・緊急停止が完了しました',
+          detail: '緊急停止が完了しました',
+          result: '緊急停止が完了しました。承認はすべて無効です。再開する理由を選んでください。',
+        }
+      : null;
+  const prevStopStateRef = useRef(stop.state);
+  useEffect(() => {
+    if (prevStopStateRef.current === stop.state) return;
+    prevStopStateRef.current = stop.state;
+    if (stop.state !== 'running') {
+      setCard(null);
+      setGuideStep(null);
+      setGuideFeedback(null);
+      clearAnnotation();
+      if (stopView) setMessage(stopView.result);
+    }
+    onStopStateChange?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stop.state]);
+  // 承認カードの残り秒数を1秒ごとに更新する。
+  useEffect(() => {
+    if (!card) return;
+    const id = window.setInterval(refresh, 1000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card?.cardId]);
   // 実行ボタンは、実行できる状態のときだけ有効にする（外部指摘）。
   // 中止後・未承認・カード非表示のまま押せて拒否文が出る動線を作らない。
   // 承認不要の計画（移動のみ・ガイド）は phase=planned・カードなしで有効。
@@ -605,9 +649,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       <div className="origin-jarvis__unified-header">
         <p className="origin-jarvis__card-title">JARVIS（プレビュー・限定公開）</p>
         <p data-testid="origin-jarvis-readonly-status" className="origin-jarvis__card-note">
-          {stop.state === 'running'
-            ? (state.planWindowOpen ? '読み取り専用・計画窓が開いています' : '読み取り専用・待機中')
-            : '読み取り専用・緊急停止中'}
+          {stopView
+            ? stopView.header
+            : (state.planWindowOpen ? '読み取り専用・計画窓が開いています' : '読み取り専用・待機中')}
         </p>
       </div>
       <div data-testid="origin-jarvis-unified-body" className="origin-jarvis__unified-body">
@@ -644,8 +688,18 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           )}
         </div>
         {card && stop.state === 'running' && (
-          <div ref={cardRef} data-testid="origin-jarvis-unified-card" className="origin-jarvis__card-note">
-            <p>承認カード：{card.label}（期限120秒・1回限り）</p>
+          <div ref={cardRef} data-testid="origin-jarvis-unified-card" className="origin-jarvis__approval-card">
+            <p className="origin-jarvis__approval-card-title">承認カード</p>
+            <p className="origin-jarvis__approval-card-label">{card.label}</p>
+            <p>実際には操作しません。プレビュー記録のみです。</p>
+            <p data-testid="origin-jarvis-unified-card-expiry">
+              {(() => {
+                const remain = Math.max(0, Math.ceil((card.expiresAt - Date.now()) / 1000));
+                return remain > 0
+                  ? `承認の期限：あと${remain}秒（1回限り）`
+                  : '承認の期限が切れました。新しいカードを作り直してください。';
+              })()}
+            </p>
             <p>承認は画面のボタンだけです。声の「はい」は承認になりません。</p>
           </div>
         )}
@@ -660,8 +714,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
             <dd data-testid="origin-jarvis-unified-device">{deviceResolution.capabilityLabel}</dd>
             <dt>状態</dt>
             <dd data-testid="origin-jarvis-unified-state">
-              {stop.state === 'stop_requested' ? '緊急停止を要求中（まだ停止完了ではありません）'
-                : stop.state === 'stopped' ? '緊急停止が完了しました'
+              {stopView ? stopView.detail
                 : state.paused ? '一時停止中（物理奪還）'
                 : state.phase === 'cancelled'
                   ? (state.cancelReason === 'closed' ? '閉じたため承認を取り消しました（実行していません）'
@@ -670,7 +723,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
                 : state.planWindowOpen ? '計画窓が開いています' : '待機中（計画窓は閉じています）'}
             </dd>
             <dt>停止確認待ち</dt>
-            <dd>{stop.pendingAcks.length ? stop.pendingAcks.join('・') : 'なし'}</dd>
+            <dd>{stop.pendingAcks.length
+                ? stop.pendingAcks.map((a) => (a === 'transport' ? '通信の停止確認' : a === 'gesture' ? 'ジェスチャーの停止確認' : a)).join('・')
+                : 'なし'}</dd>
             <dt>記録</dt>
             <dd>
               監査 {state.auditCount}件・つながり確認 {endpoint.verifyAuditChain() ? '正常' : '異常'}
@@ -739,24 +794,37 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       <div data-testid="origin-jarvis-unified-footer" className="origin-jarvis__unified-footer">
         <p data-testid="origin-jarvis-unified-message" role="status" aria-live="polite"
           className="origin-jarvis__unified-result">{message}</p>
+        {/* フッターは最大2ボタン（外部再検査第3回）: 承認前は
+            「やめる／承認する」、承認後は「やめる／プレビュー記録のみ」。
+            カードが無い間は無効ボタンを常時表示しない。 */}
         <div className="origin-jarvis__unified-footer-actions">
-          {guideProcessing ? (
+          {guideProcessing && (
             <button type="button" data-testid="origin-jarvis-guide-processing-stop"
               className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onGuideProcessingStop}>
               止める
             </button>
-          ) : card && stop.state === 'running' ? (
-            <button type="button" data-testid="origin-jarvis-unified-cancel"
-              className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onCancelApproval}>
-              やめる（実行しない）
+          )}
+          {card && stop.state === 'running' && !guideProcessing ? (
+            <>
+              <button type="button" data-testid="origin-jarvis-unified-cancel"
+                className="origin-jarvis__btn origin-jarvis__btn--primary" onClick={onCancelApproval}>
+                やめる（実行しない）
+              </button>
+              {state.pendingCardApproved ? (
+                <button type="button" data-testid="origin-jarvis-unified-execute" disabled={!canExecute} aria-disabled={!canExecute} className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onExecute}>
+                  プレビュー記録のみ（実行不可）
+                </button>
+              ) : (
+                <button type="button" data-testid="origin-jarvis-unified-approve" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onApprove}>
+                  表示文を確認して承認する
+                </button>
+              )}
+            </>
+          ) : canExecute ? (
+            <button type="button" data-testid="origin-jarvis-unified-execute" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onExecute}>
+              プレビュー記録のみ（実行不可）
             </button>
           ) : null}
-          <button type="button" data-testid="origin-jarvis-unified-approve" disabled={!card} className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onApprove}>
-            表示文を確認して承認する
-          </button>
-          <button type="button" data-testid="origin-jarvis-unified-execute" disabled={!canExecute} aria-disabled={!canExecute} className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onExecute}>
-            実行を記録する（実際には操作しません）
-          </button>
         </div>
       </div>
       {/* 案内カードと注釈は body 直下へ出す（2026-12-23 Preview 854px実測）。

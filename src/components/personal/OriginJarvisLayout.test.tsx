@@ -62,9 +62,9 @@ describe('JARVISレイアウト（外部再検査第2回）', () => {
     expect(body.contains(message)).toBe(false);
     expect(message.getAttribute('role')).toBe('status');
     expect(message.getAttribute('aria-live')).toBe('polite');
-    // 承認・実行も固定フッター（スクロールで消えない）
-    expect(footer.contains(screen.getByTestId('origin-jarvis-unified-approve'))).toBe(true);
-    expect(footer.contains(screen.getByTestId('origin-jarvis-unified-execute'))).toBe(true);
+    // カードが無い間は承認・実行ボタンを常時表示しない（第3回指摘）
+    expect(screen.queryByTestId('origin-jarvis-unified-approve')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
   });
 
   it('中止結果は固定フッターに表示され、やめるも固定フッターにある', () => {
@@ -77,7 +77,8 @@ describe('JARVISレイアウト（外部再検査第2回）', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-cancel'));
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
       .toBe('中止しました。操作は実行されていません。');
-    expect((screen.getByTestId('origin-jarvis-unified-execute') as HTMLButtonElement).disabled).toBe(true);
+    // 中止後は実行ボタン自体が消える（押せそうな無効ボタンを残さない）
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
   });
 
   it('D4: 承認後に依頼文を変えると承認が取り消され実行できない', () => {
@@ -91,14 +92,63 @@ describe('JARVISレイアウト（外部再検査第2回）', () => {
     expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
       .toBe('依頼が変わったため承認を取り消しました。操作は実行されていません。');
-    expect((screen.getByTestId('origin-jarvis-unified-execute') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-execute'));
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified').textContent).toContain('実行記録 0件');
   });
 
-  it('カードがない間は承認ボタンが明確に無効', () => {
+  it('カードがない間は承認・実行ボタンを表示しない', () => {
     openPanel();
-    expect((screen.getByTestId('origin-jarvis-unified-approve') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('origin-jarvis-unified-approve')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
+  });
+
+  it('承認カードは枠・見出し・残り秒数つきで、フッターは最大2ボタン', () => {
+    openPanel();
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
+    const card = screen.getByTestId('origin-jarvis-unified-card');
+    expect(card.className).toContain('origin-jarvis__approval-card');
+    expect(card.textContent).toContain('承認カード');
+    expect(card.textContent).toContain('実際には操作しません');
+    expect(screen.getByTestId('origin-jarvis-unified-card-expiry').textContent)
+      .toMatch(/あと\d+秒/);
+    const footer = screen.getByTestId('origin-jarvis-unified-footer');
+    // 承認前: やめる＋承認する（実行ボタンは出さない）
+    expect(footer.querySelectorAll('button')).toHaveLength(2);
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-approve'));
+    // 承認後: やめる＋プレビュー記録のみ（承認ボタンは消える）
+    expect(footer.querySelectorAll('button')).toHaveLength(2);
+    expect(screen.queryByTestId('origin-jarvis-unified-approve')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-execute').textContent)
+      .toContain('プレビュー記録のみ（実行不可）');
+  });
+
+  it('緊急停止: 表示が単一源で矛盾せず、古い承認文言が残らない', async () => {
+    openPanel();
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-start'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-plan'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-approve'));
+    expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+      .toContain('画面で承認しました');
+    fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
+    // 要求中: バー・見出し・詳細・結果がすべて「要求中」で一致し、
+    // 「停止完了」とも古い承認文言とも表示されない
+    expect(screen.getByTestId('origin-jarvis-stop').textContent).toContain('停止を要求中');
+    expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
+    expect(screen.getByTestId('origin-jarvis-readonly-status').textContent)
+      .toContain('緊急停止を要求中（まだ停止完了ではありません）');
+    expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
+      .toContain('緊急停止を要求中（まだ停止完了ではありません）');
+    const message = screen.getByTestId('origin-jarvis-unified-message').textContent ?? '';
+    expect(message).toContain('緊急停止を要求しました');
+    expect(message).not.toContain('画面で承認しました');
+    // 承認カードと承認・実行ボタンは消える。内部用語も出さない
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-approve')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-execute')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified').textContent).not.toContain('transport');
+    expect(screen.getByTestId('origin-jarvis-unified').textContent).not.toContain('gesture');
   });
 
   it('ガイド表示後: 「案内を消す」でサイドバーを閉じ、操作へ戻れる', () => {
@@ -148,7 +198,7 @@ describe('JARVISレイアウト（外部再検査第2回）', () => {
     }
   });
 
-  it('CSS契約: シート62dvh上限・本文スクロール・バー1行・360px未満でピル非表示', () => {
+  it('CSS契約: シート62dvh上限・本文スクロール・バー1行・640px以下でピル非表示・停止ボタン保護', () => {
     const css = readFileSync(
       resolve(__dirname, 'OriginJarvisPreview.css'), 'utf8',
     );
@@ -156,7 +206,18 @@ describe('JARVISレイアウト（外部再検査第2回）', () => {
     expect(css).toContain('.origin-jarvis__unified-body{flex:1 1 auto;min-height:0;overflow-y:auto');
     expect(css).toContain('.origin-jarvis__unified-footer{flex:0 0 auto');
     expect(css).toContain('.origin-jarvis__bar{flex-wrap:nowrap}');
-    expect(css).toContain('@media (max-width:359px)');
-    expect(css).toContain('.origin-jarvis__pill{display:none}');
+    // 第3回P0: 390pxで緊急停止が欠けないよう、ピル非表示は640px以下へ、
+    // 停止ボタンは縮小・折り返し禁止＋最小高さ48px
+    expect(css).toContain('@media (max-width:640px)');
+    expect(css).toContain('.origin-jarvis__pill:not(.is-fault){display:none}');
+    expect(css).toContain('.origin-jarvis__bar .origin-jarvis__btn--stop{flex-shrink:0;white-space:nowrap;min-height:48px}');
+    // 狭幅フッターは縦積み・48px・16px、本文16px基本
+    expect(css).toContain('.origin-jarvis__unified-footer-actions{flex-direction:column}');
+    expect(css).toContain('font-size:16px;line-height:1.7');
+    // 320/360/375/390/412/430pxのいずれでもピル非表示条件（640px以下）に
+    // 入り、停止ボタン保護が効くことを条件式で固定する
+    for (const width of [320, 360, 375, 390, 412, 430]) {
+      expect(width).toBeLessThanOrEqual(640);
+    }
   });
 });

@@ -58,7 +58,7 @@ describe('JARVIS 下部ドック＋ボトムシート', () => {
     fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
     // P0: 要求中と停止完了を区別する
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
-    await vi.waitFor(() => expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止完了'));
+    await vi.waitFor(() => expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('読み取り専用・停止完了'));
     // P0: 再読込・フラグ落ちでも消えないようラッチが残る
     expect(window.localStorage.getItem('origin-jarvis-halt-latch-v1')).toBe('halted');
     expect(screen.queryByTestId('origin-jarvis-approve')).toBeNull();
