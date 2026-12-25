@@ -86,13 +86,13 @@ function scoreGoal(goal: string): ScoredTool[] {
     'file_reader',
     5,
     'read-specific-file',
-    /(?:\b(read|open|inspect|show)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:読|開|確認|表示|見せ|内容))|(?:(?:読|開|確認|表示|見せ).{0,24}(?:ファイル|ソース))/,
+    /(?:\b(read|open|inspect|show)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:読|開|確認|表示|見せ|内容|中身|見て|チェック))|(?:(?:読|開|確認|表示|見せ).{0,24}(?:ファイル|ソース))/,
   );
   add(
     'file_writer',
     5,
     'write-specific-file',
-    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え|書いて|書き込|記録|保存|書き出し|出力|エクスポート))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え|書いて|書き込|記録).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|(?<!比較|日程|予定|工程|スケジュール)表(?!現|示|情|面)|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))|(?:(?:ファイル|ドキュメント).{0,16}(?:保存|書き出し|出力))/i,
+    /(?:\b(create|write|add|edit|modify|update|patch)\b.{0,32}\b(file|source)\b)|(?:(?:ファイル|ソース).{0,24}(?:作成|作って|作り|追加|追記|編集|修正|更新|変更|書き換え|置き換え|書いて|書き込|記録|保存|書き出し|出力|エクスポート))|(?:(?:作成|作って|作り|追加|編集|修正|更新|変更|書き換え|置き換え|書いて|書き込|記録).{0,24}(?:ファイル|ソース))|(?:(?:売上|一覧|(?<!比較|日程|予定|工程|スケジュール)表(?!現|示|情|面)|CSV|ファイル|ドキュメント).{0,24}(?:作成|作って|作り))|(?:(?:ファイル|ドキュメント).{0,16}(?:保存|書き出し|出力))/i,
   );
   // Verification is a step only when an operation actually runs it
   // (テストを実行して / テストして / ビルドが通るか確認して). A bare
@@ -113,7 +113,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     'image_prompt_compiler',
     4,
     'visual-request',
-    /(?:画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ|アイコン|図解|表紙デザイン).{0,24}(?:作って|作り|作成|生成|描いて|描く|デザイン|出して|編集|加工|変換|変えて|欲しい|ください|お願い)|(?:作って|作成|生成|描いて|デザイン).{0,24}(?:画像|バナー|ポスター|サムネ|イラスト|写真|ロゴ|アイコン|図解)|画像プロンプト|\b(?:create|generate|draw|design)\b.{0,32}\b(?:image|visual|banner|poster|thumbnail|illustration|photo|logo|icon)\b|\b(?:image|banner|poster|thumbnail|illustration|logo|icon)\b.{0,24}\b(?:please|create|generate|draw|design)\b/i,
+    /(?:画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ|アイコン|図解|表紙|壁紙|似顔絵|挿絵|絵(?!本)).{0,24}(?:作って|作り|作成|生成|描いて|描く|描き直して|デザイン|出して|編集|加工|変換|変えて|用意して|用意|考えて|欲しい|ほしい|ください|お願い)|(?:作って|作成|生成|描いて|デザイン|用意して).{0,24}(?:画像|バナー|ポスター|サムネ|イラスト|写真|ロゴ|アイコン|図解|壁紙|似顔絵|挿絵|絵(?!本))|画像プロンプト|\b(?:create|generate|draw|design)\b.{0,32}\b(?:image|visual|banner|poster|thumbnail|illustration|photo|logo|icon)\b|\b(?:image|banner|poster|thumbnail|illustration|logo|icon)\b.{0,24}\b(?:please|create|generate|draw|design)\b/i,
   );
   // Schedule tables (日程表/予定表/工程表/スケジュール表, round 3) are
   // composed document deliverables, not file artifacts: without this
@@ -236,7 +236,7 @@ function scoreGoal(goal: string): ScoredTool[] {
   // named file (config.yaml) is not a boundary.
   const clauses = value.split(/[、。!?？！\n]+|,\s+|\.\s+/).filter(clause => clause.trim().length > 0);
   const VAGUE_OBJECT = /何か|なにか|いい感じ|適当|面白い(?:こと|もの)|すごい(?:もの|こと)|何でも|なんでも|よさそうなもの|良いもの|いいもの|何かしら|何となく|なんとなく/;
-  const NON_DOCUMENT_OBJECT = /コード|スクリプト|プログラム|関数|正規表現|クエリ|画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|ファイル|csv|システム|アプリ|ツール|仕組み|表(?!現|情)|一覧表|グラフ/;
+  const NON_DOCUMENT_OBJECT = /コード|スクリプト|プログラム|関数|正規表現|クエリ|画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|壁紙|似顔絵|挿絵|絵(?!本)|ファイル|csv|システム|アプリ|ツール|仕組み|表(?!現|情)|一覧表|グラフ/;
   for (const clause of clauses) {
     // Unknown concrete deliverable: 「対象を作って/書いて/まとめて/
     // 用意して」 is document work unless the same clause explicitly
@@ -279,10 +279,10 @@ function scoreGoal(goal: string): ScoredTool[] {
   // not reader + writer.
   const hasNamedFile = /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}/.test(value);
   const fileClauses = clauses.filter(clause => /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}|そのファイル|このファイル|同ファイル/.test(clause));
-  if (fileClauses.some(clause => /読|開|確認|内容|中身|見せ|チェック/.test(clause))) {
+  if (fileClauses.some(clause => /読|開|確認|内容|中身|見せ|見て|チェック/.test(clause))) {
     rows.push({ toolName: 'file_reader', score: 5, reasonCode: 'read-named-file-frame' });
   }
-  if (fileClauses.some(clause => /保存|書き|更新|修正|編集|追加|作成|上書き/.test(clause))) {
+  if (fileClauses.some(clause => /保存|書き|更新|修正|編集|追加|追記|作成|上書き|出力|エクスポート|記録/.test(clause))) {
     rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'write-named-file-frame' });
   }
   // Explicit save destination / export format without the word
@@ -292,9 +292,24 @@ function scoreGoal(goal: string): ScoredTool[] {
     // A bare explicit save/export operation is a file write even
     // without a named destination: 「結果を保存しておいて」
     // 「一覧をエクスポートして」. Negated saves were stripped above.
-    || /(?:を|も)(?:保存|書き出し|エクスポート)(?:して|しておいて|する)/.test(value)
-    || /(?:保存|エクスポート)(?:しておいて|してください)/.test(value)) {
+    || /(?:を|も)(?:保存|書き出し|エクスポート|出力)(?:して|しておいて|する)/.test(value)
+    || /(?:保存|エクスポート)(?:しておいて|してください)/.test(value)
+    || /(?:て|で)(?:保存|出力|エクスポート)(?:して|しておいて|する)/.test(value)
+    || /(?:ファイル|[^、。,.!?？！\s]{0,24}\.[a-z0-9_-]{1,12})(?:に|へ)(?:追記|書き込|記録)(?:して|する)/.test(value)) {
     rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'save-destination-frame' });
+  }
+  // File transform chain (fix4, 2026-12-25): reading file material
+  // and transforming it — 「data.csvを読んで要約して保存して」
+  // 「添付ファイルの内容をまとめて保存して」 — is reader +
+  // document (+ writer), but the generic frames above are blocked
+  // by the file noun in the clause, so the document step fell out
+  // of the chain (工程欠落). The transform verb plus explicit file
+  // material completes the frame; a bare read + save stays two
+  // steps because no transform verb is present.
+  if (/(?:ファイル|添付|[^\s]{1,40}\.[a-z0-9_-]{1,12})/.test(value)
+    && /(?:要約|まとめて|抽出|翻訳|校正|添削|整理して|言い換え)/.test(value)
+    && /読|見|確認|開|内容|中身/.test(value)) {
+    rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'file-transform-chain' });
   }
   // Attachment as explicit read material: 「添付の表を見て集計して」.
   if (/添付/.test(value) && /読|見|確認|開|集計|分析/.test(value)) {
@@ -309,7 +324,7 @@ function scoreGoal(goal: string): ScoredTool[] {
   // its object, so real image/verification/research/file work stays.
   const explanationTopic = /(?:説明|解説|教えて|とは|仕組み|基本|歴史|違い|書き方)/.test(value);
   if (explanationTopic) {
-    const imageOperated = /(?:画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解).{0,16}(?:を|の案を).{0,12}(?:作って|作成|生成|描いて|デザイン|出して)/.test(value);
+    const imageOperated = /(?:画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|壁紙|似顔絵|挿絵|絵(?!本)).{0,16}(?:を|の案を).{0,12}(?:作って|作成|生成|描いて|デザイン|出して|用意して|考えて|ほしい|欲しい)/.test(value);
     const verificationOperated = /(?:テスト|型チェック|ビルド|検証).{0,16}(?:実行|走らせ|回して|かけて|して)/.test(value)
       && !/(?:テスト|型チェック|ビルド|検証)の(?:書き方|仕組み|基本|歴史|違い)/.test(value);
     const researchOperated = /調べ|検索して|最新|ニュース|出典|調査(?:して|し)|リサーチ/.test(value);
@@ -430,7 +445,8 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
     const normalized = goal.normalize('NFKC');
     const hasExplicitPath = /`[^`\r\n]{1,240}`/.test(normalized)
       || /(?:^|\s)((?:\.{0,2}\/)?[A-Za-z0-9_@./-]+\.[A-Za-z0-9_-]{1,12})(?![A-Za-z0-9_.-])/.test(normalized);
-    if (!hasExplicitPath && DOCUMENT_INTENT_PATTERN.test(normalized) && !EXPLICIT_FILE_INTENT_PATTERN.test(normalized)) {
+    if (!hasExplicitPath && DOCUMENT_INTENT_PATTERN.test(normalized) && !EXPLICIT_FILE_INTENT_PATTERN.test(normalized)
+      && !/(?:保存|出力|エクスポート|書き出し)/.test(normalized)) {
       strong = strong.filter(row => row.toolName !== 'file_writer');
     }
   }
@@ -455,7 +471,8 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
   const GENERIC_DOCUMENT_REASONS = new Set([
     'deliverable-frame', 'table-format-frame', 'explanation-frame', 'material-transform',
   ]);
-  if (hasWriter
+  const hasReader = strong.some(row => row.toolName === 'file_reader');
+  if (hasWriter && !hasReader
     && strong.some(row => row.toolName === 'document_generator' && GENERIC_DOCUMENT_REASONS.has(row.reasonCode))) {
     strong = strong.filter(row => !(row.toolName === 'document_generator' && GENERIC_DOCUMENT_REASONS.has(row.reasonCode)));
   }
@@ -469,6 +486,17 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
     && /(?:を|の内容を)(?:ファイル|[^、。,.!?？！\s]{0,24}\.[a-z0-9_-]{1,12}|pdf|csv|excel|テキスト|マークダウン)(?:に|へ|として|で)(?:保存|出力|書き出し|エクスポート|書いて|書き込|記録)/.test(goal.normalize('NFKC').toLowerCase())
     && (!/(?:作って|作り|作成|書いて|校正|翻訳|要約|まとめて|書き直し|添削|抽出)/.test(goal.normalize('NFKC'))
       || /ファイル(?:に|へ)(?:書いて|書き込|記録)/.test(goal.normalize('NFKC')))) {
+    strong = strong.filter(row => row.toolName !== 'document_generator');
+  }
+
+  // Same existing-document rule without a named destination:
+  // 「議事録を保存して」「資料を出力して」 names existing material
+  // plus a save operation only, so the document noun must not add
+  // a generation step beside the writer (document余分追加).
+  if (hasWriter
+    && strong.some(row => row.toolName === 'document_generator')
+    && /(?:議事録|メモ|資料|レポート|報告書|提案書|企画書|文書|ドキュメント|文章)(?:を|の内容を)[^、。,.!?？！]{0,24}(?:保存|出力|エクスポート|書き出し)/.test(goal.normalize('NFKC').toLowerCase())
+    && !/(?:作って|作り|作成|書いて|校正|翻訳|要約|まとめて|添削|抽出|書き直し|整理)/.test(goal.normalize('NFKC'))) {
     strong = strong.filter(row => row.toolName !== 'document_generator');
   }
 

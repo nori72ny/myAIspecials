@@ -321,6 +321,24 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     ['ポスターを作ってください', ['image_prompt_compiler']],
     // Unknown deliverable with a thinking verb is document work.
     ['キャッチコピーを考えてください', ['document_generator']],
+    // Fix4 image entrance: deliverable noun + generation verb.
+    ['猫の絵を描いてください', ['image_prompt_compiler']],
+    ['スマホの壁紙を用意してください', ['image_prompt_compiler']],
+    ['アイコン画像がほしいです', ['image_prompt_compiler']],
+    ['ロゴ案を考えてください', ['image_prompt_compiler']],
+    ['似顔絵を描き直してください', ['image_prompt_compiler']],
+    ['画像は不要なので文章で説明してください', ['document_generator']],
+    // Fix4 file chain: reader + transform + writer stays three steps.
+    ['data.csvを読んで要約してsummary.mdに保存してください', ['file_reader', 'document_generator', 'file_writer']],
+    ['添付ファイルの内容をまとめて保存してください', ['file_reader', 'document_generator', 'file_writer']],
+    ['notes.txtの中身を見て、要点を抽出して保存してください', ['file_reader', 'document_generator', 'file_writer']],
+    // Existing document save only is a writer step, no document extra.
+    ['議事録を保存してください', ['file_writer']],
+    ['資料を出力してください', ['file_writer']],
+    ['提案書を作成して保存してください', ['document_generator', 'file_writer']],
+    // Append / write-in is a file write entrance.
+    ['log.txtに追記してください', ['file_writer']],
+    ['ファイルの中身を見てください', ['file_reader']],
   ])('plans by intent frame: %s', (goal, steps) => {
     expect(stepsOf(goal)).toEqual(steps);
   });
