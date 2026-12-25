@@ -9,6 +9,7 @@ import McpConnectionsSettings from './McpConnectionsSettings';
 import PersonalizationSettings from './PersonalizationSettings';
 import MarosukeCustomizeSettings from './marosuke/MarosukeCustomizeSettings';
 import VoiceOutputSettings from './VoiceOutputSettings';
+import OwnerLoginSettings from './OwnerLoginSettings';
 import { setSessionCredential, useSessionCredential } from '../security/sessionCredentials';
 
 interface Props {
@@ -314,6 +315,7 @@ export default function SettingsModalLegacy({
               </div>
               <div role="tabpanel" id="settings-panel-connection" aria-labelledby="settings-tab-connection" hidden={activeTab !== 'connection'} className="space-y-6">
               <LocationSettings language={settings.language} enabled={settings.useCurrentLocationEnabled === true} onToggle={(next) => update({ useCurrentLocationEnabled: next })} />
+              <OwnerLoginSettings language={settings.language} />
               {/* 2つのキー節への案内。キーの注意書き（ORIGIN専用／
                   APIキーではない／保存されない）の正本は「コード実行」
                   の節の1箇所に一本化した（品質検査 Q6-15 の是正、
