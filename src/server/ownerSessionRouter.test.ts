@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createOriginApp } from "./createOriginApp.js";
@@ -8,7 +8,7 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
   return {
     ORIGIN_OWNER_AUTH_ENABLED: "true", APP_URL: "http://127.0.0.1",
     ORIGIN_OWNER_SESSION_SECRET: "test-only-signing-secret-0123456789abcdef",
-    ORIGIN_OWNER_PASSPHRASE_SHA256: createHash("sha256").update(PASSPHRASE).digest("hex"),
+    ORIGIN_OWNER_PASSPHRASE_SCRYPT: scryptSync(PASSPHRASE, "origin.owner.passphrase.v1", 64, { N: 16384, r: 8, p: 1 }).toString("hex"),
     ...overrides,
   } as NodeJS.ProcessEnv;
 }

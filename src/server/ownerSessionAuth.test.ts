@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   OWNER_SESSION_ABSOLUTE_MS,
@@ -22,7 +22,7 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
   return {
     ORIGIN_OWNER_AUTH_ENABLED: "true",
     ORIGIN_OWNER_SESSION_SECRET: SIGNING,
-    ORIGIN_OWNER_PASSPHRASE_SHA256: createHash("sha256").update(PASSPHRASE).digest("hex"),
+    ORIGIN_OWNER_PASSPHRASE_SCRYPT: scryptSync(PASSPHRASE, "origin.owner.passphrase.v1", 64, { N: 16384, r: 8, p: 1 }).toString("hex"),
     ...overrides,
   } as NodeJS.ProcessEnv;
 }
@@ -37,7 +37,7 @@ describe("ownerSessionAuth (shadow)", () => {
   it("config is fail-closed and rejects key reuse", () => {
     expect(readOwnerAuthConfig({} as NodeJS.ProcessEnv)).toBeNull();
     expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_SESSION_SECRET: "short" }))).toBeNull();
-    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SHA256: "zz" }))).toBeNull();
+    expect(readOwnerAuthConfig(env({ ORIGIN_OWNER_PASSPHRASE_SCRYPT: "zz" }))).toBeNull();
     expect(readOwnerAuthConfig(env({ ORIGIN_AGENT_OPERATOR_SECRET: SIGNING }))).toBeNull();
     expect(readOwnerAuthConfig(env())).not.toBeNull();
   });

@@ -1,9 +1,9 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 /**
  * 本物認証（所有者セッションCookie）認証コア — 影配線スライスS1。
  * 設計: AUTH_DESIGN候補A（2026-12-24）。既定OFFで、必須化はしない。
- * ログイン秘密は生成秘密のSHA-256ハッシュのみ保持し、平文は置かない。
+ * ログイン秘密は生成秘密のscryptハッシュのみ保持し、平文は置かない。
  * セッションはスライディング7日・初回認証から絶対上限30日。
  * CSRFとの関係: CookieはSameSite=Strictが第一防御、sid束縛CSRFトークン
  * （x-origin-csrfヘッダ）が第二、同一Origin完全一致が第三。CSRF全メソッド
@@ -49,8 +49,8 @@ export function readOwnerAuthConfig(env: NodeJS.ProcessEnv): OwnerAuthConfig | n
   const previousRaw = env.ORIGIN_OWNER_SESSION_SECRET_PREVIOUS;
   const previous = previousRaw === undefined ? null : secretBytes(previousRaw);
   if (previousRaw !== undefined && !previous) return null;
-  const passHashHex = env.ORIGIN_OWNER_PASSPHRASE_SHA256;
-  if (!signing || typeof passHashHex !== "string" || !/^[0-9a-f]{64}$/.test(passHashHex)) return null;
+  const passHashHex = env.ORIGIN_OWNER_PASSPHRASE_SCRYPT;
+  if (!signing || typeof passHashHex !== "string" || !/^[0-9a-f]{128}$/.test(passHashHex)) return null;
   for (const other of [env.ORIGIN_AGENT_OPERATOR_SECRET, env.ORIGIN_AGENT_APPROVAL_SECRET, env.ORIGIN_INTEROP_SECRET]) {
     const candidate = secretBytes(other);
     if (candidate && candidate.length === signing.length && timingSafeEqual(candidate, signing)) return null;
@@ -60,7 +60,7 @@ export function readOwnerAuthConfig(env: NodeJS.ProcessEnv): OwnerAuthConfig | n
 
 export function verifyOwnerPassphrase(config: OwnerAuthConfig, presented: unknown): boolean {
   if (typeof presented !== "string" || presented.length === 0 || presented.length > 512) return false;
-  const digest = createHash("sha256").update(presented, "utf8").digest();
+  const digest = scryptSync(presented, "origin.owner.passphrase.v1", 64, { N: 16384, r: 8, p: 1 });
   return timingSafeEqual(digest, config.passHash);
 }
 
