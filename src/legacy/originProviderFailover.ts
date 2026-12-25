@@ -836,6 +836,14 @@ function upstreamAttemptFields(error: OriginProviderError): Partial<OriginProvid
     // summary can attribute the failure to a model pool. Routes whose
     // clients do not rotate never set the field.
     ...(diagnostic?.modelAttempts ? { modelAttempts: diagnostic.modelAttempts } : {}),
+    // Empty-response breakdown (2026-12-25): finish/usage/limit/shape only,
+    // never body text, so a 502 empty answer is attributable from the log.
+    ...(diagnostic?.finishReason !== undefined ? { finishReason: diagnostic.finishReason } : {}),
+    ...(diagnostic?.usagePromptTokens !== undefined ? { usagePromptTokens: diagnostic.usagePromptTokens } : {}),
+    ...(diagnostic?.usageCompletionTokens !== undefined ? { usageCompletionTokens: diagnostic.usageCompletionTokens } : {}),
+    ...(diagnostic?.usageReasoningTokens !== undefined ? { usageReasoningTokens: diagnostic.usageReasoningTokens } : {}),
+    ...(diagnostic?.completionLimitReached !== undefined ? { completionLimitReached: diagnostic.completionLimitReached } : {}),
+    ...(diagnostic?.emptyResponseShape !== undefined ? { emptyResponseShape: diagnostic.emptyResponseShape } : {}),
   };
 }
 

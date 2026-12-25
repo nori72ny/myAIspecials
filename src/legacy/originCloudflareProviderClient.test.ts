@@ -627,6 +627,32 @@ describe("executeOriginCloudflareProvider", () => {
       .rejects.toMatchObject({ code: "PROVIDER_INVALID_RESPONSE" });
   });
 
+  it("records finish/usage/limit/shape breakdown on an empty length-limited response without body text", async () => {
+    const fetchMock = fullFetch(async () => cloudflareJson({
+      choices: [{ message: { content: "" }, finish_reason: "length" }],
+      usage: { prompt_tokens: 120, completion_tokens: 2560, total_tokens: 2680, completion_tokens_details: { reasoning_tokens: 2500 } },
+    }));
+    const error = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS })
+      .catch((caught: unknown) => caught) as OriginProviderError;
+    expect(error.code).toBe("PROVIDER_INVALID_RESPONSE");
+    expect(error.diagnostic).toMatchObject({
+      finishReason: "length",
+      usagePromptTokens: 120,
+      usageCompletionTokens: 2560,
+      usageReasoningTokens: 2500,
+      completionLimitReached: true,
+      emptyResponseShape: "content-empty",
+    });
+  });
+
+  it("records response-empty shape and no limit flag when usage is absent", async () => {
+    const fetchMock = fullFetch(async () => cloudflareJson({ response: "   " }));
+    const error = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS })
+      .catch((caught: unknown) => caught) as OriginProviderError;
+    expect(error.diagnostic).toMatchObject({ emptyResponseShape: "response-empty", completionLimitReached: false, usageCompletionTokens: 0 });
+    expect(error.diagnostic?.finishReason).toBeUndefined();
+  });
+
   it("never leaks tokens or upstream bodies into errors", async () => {
     const fetchMock = fullFetch(async () => new Response(`failure body mentioning ${PROOF_TOKEN} and ${AI_TOKEN}`, { status: 500 }));
     const error = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS })

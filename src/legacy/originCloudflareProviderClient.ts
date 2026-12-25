@@ -13,7 +13,10 @@ import {
   ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS,
   originRequestCompletionBudget,
   OriginProviderError,
+  safeOriginFinishReason,
   safeOriginUpstreamErrorCode,
+  type OriginProviderDiagnostic,
+  type OriginProviderEmptyResponseShape,
   type OriginFetch,
   type OriginProviderExecutionRequest,
   type OriginProviderExecutionResult,
@@ -566,6 +569,38 @@ function extractUsage(body: CloudflareEnvelope): { promptTokens: number; complet
   return { promptTokens, completionTokens, totalTokens };
 }
 
+function extractReasoningTokens(body: CloudflareEnvelope): number | undefined {
+  const result = body.result && typeof body.result === "object" ? body.result as { usage?: unknown } : {};
+  const usage = (result.usage ?? body.usage) as { completion_tokens_details?: { reasoning_tokens?: unknown }; reasoning_tokens?: unknown } | undefined;
+  const raw = usage?.completion_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens;
+  return Number.isSafeInteger(raw) && Number(raw) >= 0 ? Number(raw) : undefined;
+}
+
+/** Shape flags for an empty successful response: which field was absent/empty. No body text. */
+function emptyResponseShape(result: unknown): OriginProviderEmptyResponseShape {
+  if (!result || typeof result !== "object") return "result-missing";
+  const record = result as { response?: unknown; choices?: unknown };
+  if (typeof record.response === "string") return "response-empty";
+  if (!Array.isArray(record.choices) || record.choices.length === 0) return "choices-empty";
+  const content = (record.choices[0] as { message?: { content?: unknown } } | undefined)?.message?.content;
+  return typeof content === "string" ? "content-empty" : "content-non-string";
+}
+
+function emptyResponseDiagnostic(body: CloudflareEnvelope, completionTokenBudget: number): OriginProviderDiagnostic {
+  const usage = extractUsage(body);
+  const result = body.result && typeof body.result === "object" ? body.result as { choices?: Array<{ finish_reason?: unknown }> } : {};
+  const finishReason = safeOriginFinishReason(result.choices?.[0]?.finish_reason);
+  const reasoningTokens = extractReasoningTokens(body);
+  return {
+    ...(finishReason ? { finishReason } : {}),
+    usagePromptTokens: usage.promptTokens,
+    usageCompletionTokens: usage.completionTokens,
+    ...(reasoningTokens !== undefined ? { usageReasoningTokens: reasoningTokens } : {}),
+    completionLimitReached: finishReason === "length" || (usage.completionTokens > 0 && usage.completionTokens >= completionTokenBudget),
+    emptyResponseShape: emptyResponseShape(body.result),
+  };
+}
+
 export interface OriginCloudflareExecutionOptions {
   catalog?: readonly OriginCloudflareFreeModelEvidence[];
   nowMs?: number;
@@ -756,7 +791,7 @@ export async function executeOriginCloudflareProvider(
       throw inferenceFailure(response.status, body);
     }
     const text = extractInferenceText(body.result);
-    if (!text) throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true);
+    if (!text) throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, emptyResponseDiagnostic(body, completionTokenBudget));
     const usage = extractUsage(body);
     return composeOriginCloudflareResult(text, transport, providerRequest, usage, completionTokenBudget);
   } catch (error) {
@@ -792,7 +827,7 @@ export type OriginCloudflareStreamExecutor = (
 interface CloudflareStreamEvent {
   response?: unknown;
   usage?: unknown;
-  choices?: Array<{ delta?: { content?: unknown } }>;
+  choices?: Array<{ delta?: { content?: unknown }; finish_reason?: unknown }>;
 }
 
 function cloudflareStreamFragment(event: CloudflareStreamEvent): string {
@@ -886,6 +921,8 @@ export async function executeOriginCloudflareProviderStream(
       let output = "";
       let doneSeen = false;
       let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+      let streamFinishReason: string | undefined;
+      let streamReasoningTokens: number | undefined;
       await consumeCloudflareSseStream(response, (payload) => {
         if (payload === "[DONE]") { doneSeen = true; return; }
         let event: CloudflareStreamEvent;
@@ -896,7 +933,10 @@ export async function executeOriginCloudflareProviderStream(
         }
         if (event.usage !== undefined) {
           usage = extractUsage({ usage: event.usage } as CloudflareEnvelope);
+          streamReasoningTokens = extractReasoningTokens({ usage: event.usage } as CloudflareEnvelope) ?? streamReasoningTokens;
         }
+        const observedFinish = safeOriginFinishReason(event.choices?.[0]?.finish_reason);
+        if (observedFinish) streamFinishReason = observedFinish;
         const fragment = cloudflareStreamFragment(event);
         if (fragment) {
           output += fragment;
@@ -904,7 +944,14 @@ export async function executeOriginCloudflareProviderStream(
         }
       });
       if (!doneSeen || !output.trim()) {
-        throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true);
+        throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
+          ...(streamFinishReason ? { finishReason: streamFinishReason } : {}),
+          usagePromptTokens: usage.promptTokens,
+          usageCompletionTokens: usage.completionTokens,
+          ...(streamReasoningTokens !== undefined ? { usageReasoningTokens: streamReasoningTokens } : {}),
+          completionLimitReached: streamFinishReason === "length" || (usage.completionTokens > 0 && usage.completionTokens >= prepared.completionTokenBudget),
+          emptyResponseShape: !doneSeen ? "stream-no-done" : "stream-empty",
+        });
       }
       const result = composeOriginCloudflareResult(output.trim(), transport, providerRequest, usage, prepared.completionTokenBudget);
       // Hold mode releases the verified full text once, at the end, exactly
