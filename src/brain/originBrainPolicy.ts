@@ -33,6 +33,15 @@ export interface BrainPolicyInput {
   branching?: 'low' | 'high' | null;
   missingCritical?: boolean;
   targetSpecified?: boolean;
+  /**
+   * 層A意図フレーム（S1、シャドウ入力追加のみ）。
+   * 明示入力が無い項目の既定値としてだけ使い、判定順序は変えない。
+   */
+  intentFrame?: {
+    branching?: 'low' | 'high';
+    missing?: string[];
+    constraints?: { irreversible?: boolean; targetSpecified?: boolean };
+  } | null;
 }
 
 export interface BrainPolicyResult {
@@ -79,8 +88,15 @@ export function decideBrainPolicy(input: BrainPolicyInput = {}): BrainPolicyResu
   const searchBudget = Number.isFinite(input.searchBudget) ? (input.searchBudget as number) : 1;
   // 上流信号が明示されなければ分類器で補う（接続試作）
   const upstream = classifyUpstreamSignals(q);
-  const branching = input.branching === 'low' || input.branching === 'high' ? input.branching : upstream.branching;
-  const missingCritical = input.missingCritical === true || upstream.missingCritical;
+  const frame = input.intentFrame ?? null;
+  const branching = input.branching === 'low' || input.branching === 'high'
+    ? input.branching
+    : (frame?.branching ?? upstream.branching);
+  const missingCritical = input.missingCritical === true || upstream.missingCritical
+    || (frame?.missing?.includes('irreversible-target') ?? false);
+  const targetSpecified = input.targetSpecified === true
+    || frame?.constraints?.targetSpecified === true;
+  if (frame) reasons.push('INTENT_FRAME_SHADOW_INPUT');
   if (upstream.signals.length) reasons.push(...upstream.signals.map((s) => `UPSTREAM_${s}`));
 
   if (!q) return out('CLARIFY', reasons.concat('EMPTY_QUESTION'), { clarifyMax: 1 });
@@ -102,7 +118,7 @@ export function decideBrainPolicy(input: BrainPolicyInput = {}): BrainPolicyResu
     return out('ABSTAIN', reasons, { search: false });
   }
 
-  if (IRREVERSIBLE.test(q) && input.targetSpecified !== true) {
+  if (IRREVERSIBLE.test(q) && !targetSpecified) {
     reasons.push('IRREVERSIBLE_WITHOUT_TARGET_CONFIRM_ONCE');
     return out('CLARIFY', reasons, { clarifyMax: 1, confirmBeforeAct: true });
   }
