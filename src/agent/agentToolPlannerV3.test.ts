@@ -339,6 +339,23 @@ describe('planAgentToolsV3 fact-question fallback (external comparison 2026-12-1
     // Append / write-in is a file write entrance.
     ['log.txtに追記してください', ['file_writer']],
     ['ファイルの中身を見てください', ['file_reader']],
+    // Fix5 minimal pairs (external advice): head noun decides.
+    ['ポスターの文案を作ってください', ['document_generator']],
+    ['ポスターを作ってください', ['image_prompt_compiler']],
+    ['アイコン生成スクリプトを作ってください', ['code_interpreter']],
+    ['アイコンを作ってください', ['image_prompt_compiler']],
+    // Blocking predicates never generate an image.
+    ['ロゴの作り方を説明してください', ['document_generator']],
+    ['似た画像を探してください', ['web_search_grounding']],
+    // Nouns inside a file name are material, not a deliverable.
+    ['メモ.txtを読んでください', ['file_reader']],
+    ['提案書.pdfを保存してください', ['file_writer']],
+    // Transfer is reader + writer; mechanical conversion adds code.
+    ['data.csvをbackup.csvにコピーしてください', ['file_reader', 'file_writer']],
+    ['data.csvをjson形式に変換して保存してください', ['file_reader', 'code_interpreter', 'file_writer']],
+    // Explicit calculation is not displaced into research.
+    ['店舗Aと店舗Bの売上を比較して差額を計算してください', ['code_interpreter']],
+    ['競合の最新料金を調べて比較してください', ['web_search_grounding', 'document_generator']],
   ])('plans by intent frame: %s', (goal, steps) => {
     expect(stepsOf(goal)).toEqual(steps);
   });

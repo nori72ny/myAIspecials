@@ -40,9 +40,16 @@ function scoreGoal(goal: string): ScoredTool[] {
     // surviving positive request after it stays.
     .replace(/[^、。,.!?？！]*?(?:せずに|作らずに|調べずに|使わずに|入れずに|含めずに|書かずに|保存せずに)/g, ' ');
   const rows: ScoredTool[] = [];
+  // File-name masking (fix5, external advice 2026-12-25): nouns
+  // inside a file name or path (メモ.txt / 提案書.pdf) name the
+  // material, not a deliverable — scoring them added a document
+  // step beside the file step. Taxonomy and frames score the
+  // masked value; the named-file role frames below still see the
+  // original through hasNamedFile / the namedfile placeholder.
+  const maskedValue = value.replace(/[a-z0-9_@/-]+\.[a-z0-9_-]{1,12}|[\u3040-\u30ff\u4e00-\u9fffー]{1,20}\.(?:txt|md|pdf|csv|json|yaml|yml|docx|xlsx|pptx|png|jpe?g|gif|svg|html|ts|js|py)/g, ' namedfile ');
 
   const add = (toolName: ToolName, score: number, reasonCode: string, pattern: RegExp) => {
-    if (includes(value, pattern)) rows.push({ toolName, score, reasonCode });
+    if (includes(maskedValue, pattern)) rows.push({ toolName, score, reasonCode });
   };
 
   // Round 4 unseen probe (6/20 exact): competitor comparison is
@@ -234,7 +241,7 @@ function scoreGoal(goal: string): ScoredTool[] {
   // object (何か / いい感じ) stays ambiguous.
   // Clause boundaries are sentence punctuation; a dot inside a
   // named file (config.yaml) is not a boundary.
-  const clauses = value.split(/[、。!?？！\n]+|,\s+|\.\s+/).filter(clause => clause.trim().length > 0);
+  const clauses = maskedValue.split(/[、。!?？！\n]+|,\s+|\.\s+/).filter(clause => clause.trim().length > 0);
   const VAGUE_OBJECT = /何か|なにか|いい感じ|適当|面白い(?:こと|もの)|すごい(?:もの|こと)|何でも|なんでも|よさそうなもの|良いもの|いいもの|何かしら|何となく|なんとなく/;
   const NON_DOCUMENT_OBJECT = /コード|スクリプト|プログラム|関数|正規表現|クエリ|画像|ロゴ|イラスト|写真|バナー|ポスター|サムネ|アイコン|図解|壁紙|似顔絵|挿絵|絵(?!本)|ファイル|csv|システム|アプリ|ツール|仕組み|表(?!現|情)|一覧表|グラフ/;
   for (const clause of clauses) {
@@ -242,7 +249,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     // 用意して」 is document work unless the same clause explicitly
     // names code, image, file, system building, or table form.
     const deliverable = clause.match(/([^\s]{2,40}?)(?:を|の案を|案を)(?:作って|作り|作成して|作成|書いて|書く|まとめて|まとめ|用意して|用意|準備して|準備|仕上げて|下書きして|考えて|提案して)/);
-    if (deliverable && !VAGUE_OBJECT.test(deliverable[1]) && !NON_DOCUMENT_OBJECT.test(clause)) {
+    if (deliverable && !VAGUE_OBJECT.test(deliverable[1]) && (!NON_DOCUMENT_OBJECT.test(clause) || /(?:文案|文章|原稿|台本|説明文|紹介文|キャッチコピー)(?:を|の案を)/.test(clause))) {
       rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'deliverable-frame' });
     }
     // Material transformation without a deliverable noun:
@@ -267,7 +274,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     }
     // Research frame: investigation verbs and gathering external
     // material, beyond the 調べ/検索 taxonomy.
-    if (/調査(?:して|し|する)|リサーチ|(?:事例|情報|動向|トレンド|ニュース)を(?:集めて|拾って|把握して)/.test(clause)) {
+    if (/調査(?:して|し|する)|リサーチ|(?:事例|情報|動向|トレンド|ニュース)を(?:集めて|拾って|把握して)|(?:画像|写真|事例|情報|記事|サイト|サービス|製品).{0,16}(?:探して|探す|見つけて)/.test(clause)) {
       rows.push({ toolName: 'web_search_grounding', score: 4, reasonCode: 'research-frame' });
     }
   }
@@ -278,11 +285,11 @@ function scoreGoal(goal: string): ScoredTool[] {
   // 「config.yamlを修正して、結果を確認して」 is one write step,
   // not reader + writer.
   const hasNamedFile = /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}/.test(value);
-  const fileClauses = clauses.filter(clause => /[a-z0-9_@-]+\.[a-z0-9_-]{1,12}|そのファイル|このファイル|同ファイル/.test(clause));
-  if (fileClauses.some(clause => /読|開|確認|内容|中身|見せ|見て|チェック/.test(clause))) {
+  const fileClauses = clauses.filter(clause => /namedfile|そのファイル|このファイル|同ファイル/.test(clause));
+  if (fileClauses.some(clause => /読|開|確認|内容|中身|見せ|見て|チェック|コピー|複製|移動|移して|変換/.test(clause))) {
     rows.push({ toolName: 'file_reader', score: 5, reasonCode: 'read-named-file-frame' });
   }
-  if (fileClauses.some(clause => /保存|書き|更新|修正|編集|追加|追記|作成|上書き|出力|エクスポート|記録/.test(clause))) {
+  if (fileClauses.some(clause => /保存|書き|更新|修正|編集|追加|追記|作成|上書き|出力|エクスポート|記録|コピー|複製|移動|移して|変換/.test(clause))) {
     rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'write-named-file-frame' });
   }
   // Explicit save destination / export format without the word
@@ -295,7 +302,7 @@ function scoreGoal(goal: string): ScoredTool[] {
     || /(?:を|も)(?:保存|書き出し|エクスポート|出力)(?:して|しておいて|する)/.test(value)
     || /(?:保存|エクスポート)(?:しておいて|してください)/.test(value)
     || /(?:て|で)(?:保存|出力|エクスポート)(?:して|しておいて|する)/.test(value)
-    || /(?:ファイル|[^、。,.!?？！\s]{0,24}\.[a-z0-9_-]{1,12})(?:に|へ)(?:追記|書き込|記録)(?:して|する)/.test(value)) {
+    || /(?:ファイル|namedfile)(?:に|へ)(?:追記|書き込|記録)(?:して|する)/.test(value)) {
     rows.push({ toolName: 'file_writer', score: 5, reasonCode: 'save-destination-frame' });
   }
   // File transform chain (fix4, 2026-12-25): reading file material
@@ -306,10 +313,19 @@ function scoreGoal(goal: string): ScoredTool[] {
   // of the chain (工程欠落). The transform verb plus explicit file
   // material completes the frame; a bare read + save stays two
   // steps because no transform verb is present.
-  if (/(?:ファイル|添付|[^\s]{1,40}\.[a-z0-9_-]{1,12})/.test(value)
+  if (/(?:ファイル|添付|namedfile)/.test(maskedValue)
     && /(?:要約|まとめて|抽出|翻訳|校正|添削|整理して|言い換え)/.test(value)
     && /読|見|確認|開|内容|中身/.test(value)) {
     rows.push({ toolName: 'document_generator', score: 3, reasonCode: 'file-transform-chain' });
+  }
+  // Mechanical format conversion of file material (fix5 operation
+  // typing): 「data.csvをjson形式に変換して保存して」 is
+  // reader + code (deterministic conversion) + writer, not a
+  // document step. Semantic transforms stay document above.
+  if (/(?:ファイル|添付|namedfile)/.test(maskedValue)
+    && /(?:形式に変換|形式へ変換|に変換して|へ変換して|変換して保存)/.test(maskedValue)
+    && !/(?:要約|翻訳|校正|添削|言い換え)/.test(maskedValue)) {
+    rows.push({ toolName: 'code_interpreter', score: 3, reasonCode: 'file-format-conversion' });
   }
   // Attachment as explicit read material: 「添付の表を見て集計して」.
   if (/添付/.test(value) && /読|見|確認|開|集計|分析/.test(value)) {
@@ -349,6 +365,44 @@ function scoreGoal(goal: string): ScoredTool[] {
   // planAgentToolsV3 drops the numeric-work code step it displaces.
   if (isInlineNumericTableGoal(goal)) {
     rows.push({ toolName: 'document_generator', score: 4, reasonCode: 'numeric-table' });
+  }
+
+  // Head-noun image rule + blocking predicates (fix5, external
+  // advice 2026-12-25): the deliverable is the head noun of the
+  // object phrase. 「ポスターの文案を作って」 is document work and
+  // 「アイコン生成スクリプトを作って」 is code, even though a
+  // visual noun appears as a modifier. Blocking predicates
+  // (探す/調べる/説明する/圧縮する/作り方) never generate an
+  // image. A visual head noun with a generation predicate in the
+  // same clause keeps the image step.
+  const VISUAL_HEAD = /(?:画像|バナー|ポスター|サムネ|イラスト|写真|ビジュアル|ロゴ|アイコン|図解|表紙|壁紙|似顔絵|挿絵|絵(?!本))(?:を|が|の案を|案を)/;
+  const imageHeadOperated = /画像プロンプト/.test(maskedValue) || clauses.some(clause => VISUAL_HEAD.test(clause)
+    && /(?:作って|作り|作成|生成|描いて|描く|描き直して|デザイン|出して|編集|加工|用意|考えて|欲しい|ほしい|ください|お願い)/.test(clause)
+    && !/(?:探して|探す|調べ|説明|解説|圧縮|作り方|整理方法|使い方)/.test(clause));
+  if (!imageHeadOperated) {
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (rows[index].toolName === 'image_prompt_compiler') rows.splice(index, 1);
+    }
+  }
+  // Numeric work is not research (fix5): a clause with an explicit
+  // calculation operation and given numbers must not be displaced
+  // by a comparison/topic noun (比較/競合) into a research step.
+  // Research stays only when external retrieval is explicit
+  // (最新/ニュース/検索/調べ/調査/出典/ウェブ).
+  const hasNumericWork = rows.some(row => row.toolName === 'code_interpreter' && row.reasonCode === 'numeric-work')
+    && /計算|集計|検算|換算|差額|合計|平均|中央値|割合|増減率|構成比|前年比/.test(maskedValue);
+  const explicitRetrieval = /最新|ニュース|検索|調べ|調査(?:して|し|する)|出典|ウェブ|リサーチ|\b(?:search|research|latest|news|web)\b/.test(maskedValue);
+  if (hasNumericWork && !explicitRetrieval) {
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (rows[index].toolName === 'web_search_grounding' && rows[index].score >= 3) rows.splice(index, 1);
+    }
+  }
+  // Closure check (fix5): a bare save/export with no material
+  // object and no other step is a partial plan — fail closed as
+  // ambiguous instead of emitting a writer step with no input.
+  if (rows.length > 0 && rows.every(row => row.toolName === 'file_writer')
+    && /^(?:保存|出力|エクスポート|書き出し)(?:して|してください|しておいて|する)?$/.test(maskedValue.trim())) {
+    rows.length = 0;
   }
 
   const bestByTool = new Map<ToolName, ScoredTool>();
@@ -456,7 +510,8 @@ export function planAgentToolsV3(goal: string): AgentMultiToolPlanV3 {
   // writer step chained after code generation could only persist goal prose.
   // When both are strong (e.g. 「Pythonコードを作成してください」 also matches
   // the writer's generic creation pattern), the writer step is dropped.
-  const hasCodeGeneration = strong.some(row => row.toolName === 'code_interpreter');
+  const hasCodeGeneration = strong.some(row => row.toolName === 'code_interpreter'
+    && row.reasonCode !== 'file-format-conversion');
   if (hasCodeGeneration && hasWriter) {
     strong = strong.filter(row => row.toolName !== 'file_writer');
   }
