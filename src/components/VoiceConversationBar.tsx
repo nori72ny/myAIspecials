@@ -13,6 +13,10 @@ import {
 
 interface Props {
   language: OriginLanguage;
+  /** Guide line shows on the home screen only; in a conversation
+   *  its height pushed the sticky presence bar over the first
+   *  message (E2E 2026-12-25). Controls/notices unaffected. */
+  guideVisible?: boolean;
   /** Injectable for tests; the app uses the shared controller. */
   controller?: VoiceConversationController;
 }
@@ -46,7 +50,7 @@ interface Props {
  * in-conversation control band and any notice that has to surface
  * while the mode rests.
  */
-export default function VoiceConversationBar({ language, controller = voiceConversation }: Props) {
+export default function VoiceConversationBar({ language, controller = voiceConversation, guideVisible = true }: Props) {
   const availability = useSyncExternalStore(
     subscribeVoiceOutputAvailability,
     getVoiceOutputAvailability,
@@ -79,7 +83,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
   // start, so the phrases were nowhere on the top screen). Only
   // the controls stay fail-closed; the guide itself starts
   // nothing. Japanese and English phrases are shown together.
-  const guide = (
+  const guide = guideVisible ? (
     <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
       <p data-testid="voice-conversation-guide" className="origin-muted m-0">
         {ja
@@ -87,7 +91,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
           : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}
       </p>
     </div>
-  );
+  ) : null;
 
   if (availability !== 'available' || !supported) return guide;
 
