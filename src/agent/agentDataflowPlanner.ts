@@ -36,7 +36,11 @@ export type DataflowPlan =
       nodes: DataflowNode[];
       steps: Array<{ toolName: ToolName; reasonCode: string }>;
       /** 手段候補の決定的スコアと選定理由（最大3件）。 */
-      candidates: Array<{ label: string; score: number; reason: string }>;
+      candidates: Array<{
+        label: string; score: number; reason: string;
+        /** 能力・費用・時間を考慮した手段選択（外部助言 2026-12-25 採用）。 */
+        costJpy: 0; estimatedSteps: number; timeClass: 'deterministic' | 'generation';
+      }>;
       shadowOnly: true;
       defaultOff: true;
       costJpy: 0;
@@ -97,6 +101,90 @@ export function checkDataflowClosure(
     produced.set(n.id, n.output);
   }
   return { closed: missing.length === 0, missing };
+}
+
+/**
+ * グラフ全体の構造検査（外部助言 2026-12-25 採用）:
+ * 未束縛入力に加え、循環・単一生産者違反・宙吊り出力を検出する。
+ * 終端（saved-file / verification-result / 最終ノード）は宙吊り扱いしない。
+ */
+export function validateDataflowGraph(
+  nodes: DataflowNode[],
+  available: PortType[],
+): { valid: boolean; issues: string[] } {
+  const issues: string[] = [];
+  const ids = new Set<string>();
+  for (const n of nodes) {
+    if (ids.has(n.id)) issues.push(`duplicate-producer:${n.id}`);
+    ids.add(n.id);
+  }
+  const closure = checkDataflowClosure(nodes, available);
+  issues.push(...closure.missing.map((m) => `unbound:${m}`));
+  // 循環検出（入力の from が後段ノードを指す場合を含む）
+  const index = new Map(nodes.map((n, i) => [n.id, i]));
+  nodes.forEach((n, i) => {
+    for (const input of n.inputs) {
+      const fromIndex = index.get(input.from);
+      if (fromIndex !== undefined && fromIndex >= i) issues.push(`cycle:${n.id}<-${input.from}`);
+    }
+  });
+  const consumed = new Set(nodes.flatMap((n) => n.inputs.map((i) => i.from)));
+  nodes.forEach((n, i) => {
+    const terminal = n.output === 'saved-file' || n.output === 'verification-result'
+      || i === nodes.length - 1;
+    if (!terminal && !consumed.has(n.id)) issues.push(`dangling:${n.id}`);
+  });
+  return { valid: issues.length === 0, issues };
+}
+
+const PORT_PRODUCER: Partial<Record<PortType, { operation: OperationType; from: 'request' | 'material' }>> = {
+  'research-result': { operation: 'research', from: 'request' },
+  document: { operation: 'generate-document', from: 'request' },
+  code: { operation: 'generate-code', from: 'request' },
+  image: { operation: 'generate-image', from: 'request' },
+  table: { operation: 'generate-document', from: 'request' },
+};
+
+/**
+ * 有界自己修正（外部助言 2026-12-25 採用、シャドウ）:
+ * 失敗箇所（未束縛ポート）を特定し、最小のグラフ編集
+ * （生産者ノード1件の挿入）を提案して閉包を再検査する。
+ * 上限3巡で解けなければエスカレーションとして返す。
+ */
+export function repairDataflowGraph(
+  nodes: DataflowNode[],
+  available: PortType[],
+  maxRounds = 3,
+): { repaired: boolean; nodes: DataflowNode[]; rounds: number; escalate: boolean; issues: string[] } {
+  let current = [...nodes];
+  for (let round = 1; round <= maxRounds; round += 1) {
+    const check = validateDataflowGraph(current, available);
+    if (check.valid) return { repaired: true, nodes: current, rounds: round - 1, escalate: false, issues: [] };
+    const unbound = check.issues.find((i) => i.startsWith('unbound:'));
+    const port = unbound?.split(':')[2]?.split('<-')[0]?.trim() as PortType | undefined;
+    const producer = port ? PORT_PRODUCER[port] : undefined;
+    if (!port || !producer) {
+      return { repaired: false, nodes: current, rounds: round, escalate: true, issues: check.issues };
+    }
+    const insertId = `repair${round}`;
+    const insertAt = current.findIndex((n) => n.inputs.some((i) => i.port === port
+      && i.from !== 'request' && i.from !== 'material'));
+    const producerNode = node(insertId, producer.operation,
+      [{ port: 'request-text', from: 'request' }], port, 'minimal-graph-edit');
+    if (insertAt >= 0) {
+      current = current.map((n, i) => (i === insertAt
+        ? { ...n, inputs: n.inputs.map((inp) => (inp.port === port ? { port, from: insertId } : inp)) }
+        : n));
+      current.splice(insertAt, 0, producerNode);
+    } else {
+      current = [producerNode, ...current];
+    }
+  }
+  const finalCheck = validateDataflowGraph(current, available);
+  return {
+    repaired: finalCheck.valid, nodes: current, rounds: maxRounds,
+    escalate: !finalCheck.valid, issues: finalCheck.issues,
+  };
 }
 
 export function planDataflow(
@@ -186,21 +274,30 @@ export function planDataflow(
   }
   if (!nodes.length) return fail('DATAFLOW_AMBIGUOUS', ['deliverable-type']);
 
-  const closure = checkDataflowClosure(nodes, available);
-  if (!closure.closed) return fail('DATAFLOW_CLOSURE_FAILED', closure.missing);
+  const graphCheck = validateDataflowGraph(nodes, available);
+  if (!graphCheck.valid) return fail('DATAFLOW_CLOSURE_FAILED', graphCheck.issues);
 
   // 手段候補の決定的スコア: 材料充足・手順数・不可逆性で評価し、
   // 選定理由を記録する（層B）。候補は最大3件。
+  const generationSteps = nodes.filter((n) => n.operation.startsWith('generate-')
+    || n.operation === 'semantic-transform').length;
   const candidates = [
     {
       label: 'dataflow-plan',
-      score: 100 - nodes.length * 5 - (frame.constraints.irreversible ? 20 : 0),
+      score: 100 - nodes.length * 5 - generationSteps * 3
+        - (frame.constraints.irreversible ? 20 : 0),
       reason: 'closure-satisfied',
+      costJpy: 0 as const,
+      estimatedSteps: nodes.length,
+      timeClass: generationSteps > 0 ? 'generation' as const : 'deterministic' as const,
     },
     {
       label: 'single-step',
       score: nodes.length === 1 ? 90 : 40,
       reason: nodes.length === 1 ? 'already-single' : 'would-drop-steps',
+      costJpy: 0 as const,
+      estimatedSteps: 1,
+      timeClass: 'deterministic' as const,
     },
   ].sort((a, b) => b.score - a.score);
 

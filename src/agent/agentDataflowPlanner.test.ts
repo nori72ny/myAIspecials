@@ -111,3 +111,47 @@ describe('compareDataflowShadow (S0 instrument)', () => {
     ).toBe(goals.length);
   });
 });
+
+describe('graph validation and bounded repair (external advice 2026-12-25)', () => {
+  it('循環と宙吊りと重複生産者を検出する', async () => {
+    const { validateDataflowGraph } = await import('./agentDataflowPlanner.js');
+    const plan = planDataflow('memo.txtを読んで要約して');
+    if (!plan.ok) throw new Error('plan expected');
+    expect(validateDataflowGraph(plan.nodes, ['request-text', 'file-content']).valid).toBe(true);
+    const duplicated = [...plan.nodes, plan.nodes[0]];
+    expect(validateDataflowGraph(duplicated, ['request-text', 'file-content']).valid).toBe(false);
+  });
+
+  it('未束縛ポートを最小編集で修復し閉包を再検査する', async () => {
+    const { repairDataflowGraph, validateDataflowGraph } = await import('./agentDataflowPlanner.js');
+    const broken = [{
+      id: 'n2', operation: 'save-file' as const, toolName: 'file_writer' as const,
+      inputs: [{ port: 'document' as const, from: 'missing-producer' }],
+      output: 'saved-file' as const, reasonCode: 'test',
+    }];
+    const result = repairDataflowGraph(broken, ['request-text']);
+    expect(result.repaired).toBe(true);
+    expect(result.escalate).toBe(false);
+    expect(validateDataflowGraph(result.nodes, ['request-text']).valid).toBe(true);
+  });
+
+  it('修復できない不足はエスカレーションする', async () => {
+    const { repairDataflowGraph } = await import('./agentDataflowPlanner.js');
+    const broken = [{
+      id: 'n1', operation: 'verify' as const, toolName: 'verification_runner' as const,
+      inputs: [{ port: 'saved-file' as const, from: 'missing-producer' }],
+      output: 'verification-result' as const, reasonCode: 'test',
+    }];
+    const result = repairDataflowGraph(broken, ['request-text']);
+    expect(result.repaired).toBe(false);
+    expect(result.escalate).toBe(true);
+  });
+
+  it('候補は費用・手順数・時間区分を持つ', () => {
+    const plan = planDataflow('提案書を作って');
+    if (!plan.ok) throw new Error('plan expected');
+    expect(plan.candidates[0].costJpy).toBe(0);
+    expect(plan.candidates[0].estimatedSteps).toBeGreaterThan(0);
+    expect(plan.candidates[0].timeClass).toBe('generation');
+  });
+});

@@ -88,3 +88,30 @@ describe('decideBrainPolicy intentFrame shadow input', () => {
     expect(result.action).toBe('ANSWER_WITH_ASSUMPTION');
   });
 });
+
+describe('file roles and memory provenance (external advice 2026-12-25)', () => {
+  it('読み取り対象は源泉、保存宛先は終端', () => {
+    expect(parseIntentFrame('memo.txtを読んで要約して').fileRoles[0].role).toBe('source');
+    expect(parseIntentFrame('結果をresult.mdに保存して').fileRoles[0].role).toBe('sink');
+  });
+
+  it('操作が特定できないファイルは unknown（推測しない）', () => {
+    expect(parseIntentFrame('memo.txtについて').fileRoles[0].role).toBe('unknown');
+  });
+
+  it('記憶参照は出所・鮮度・競合方針を持つ', () => {
+    const frame = parseIntentFrame('資料を作って', {
+      memoryRefs: [{ id: 'ctx-1', updatedAt: '2026-12-01T00:00:00Z' }],
+      nowIso: '2026-12-25T00:00:00Z',
+    });
+    expect(frame.memoryRefs[0]).toEqual({
+      id: 'ctx-1', provenance: 'consent-item-id', freshness: 'fresh',
+      conflictPolicy: 'escalate-if-conflict',
+    });
+    const stale = parseIntentFrame('資料を作って', {
+      memoryRefs: [{ id: 'ctx-2', updatedAt: '2025-01-01T00:00:00Z' }],
+      nowIso: '2026-12-25T00:00:00Z',
+    });
+    expect(stale.memoryRefs[0].freshness).toBe('stale');
+  });
+});

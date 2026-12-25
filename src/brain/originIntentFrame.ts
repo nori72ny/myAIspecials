@@ -24,6 +24,24 @@ export interface IntentFrame {
     saveDestination: string | null;
   };
   materials: IntentFrameMaterial[];
+  /**
+   * ファイル役割の構造判定（外部助言 2026-12-25 採用）:
+   * キーワードでなく、読み取り/書き込み操作との位置関係で
+   * 源泉（source）/終端（sink）/両方/不明を決める。
+   * 不明は推測せず unknown とし、上位でエスカレーションする。
+   */
+  fileRoles: Array<{
+    name: string;
+    role: 'source' | 'sink' | 'source-and-sink' | 'unknown';
+    evidence: string;
+  }>;
+  /** 記憶参照の出所・鮮度・競合処理（IDのみ、原文は渡さない）。 */
+  memoryRefs: Array<{
+    id: string;
+    provenance: 'consent-item-id';
+    freshness: 'fresh' | 'stale' | 'unknown';
+    conflictPolicy: 'escalate-if-conflict';
+  }>;
   constraints: {
     /** 否定・除外された操作/対象（例: 検索、画像）。 */
     exclusions: string[];
@@ -70,7 +88,12 @@ function maskFileNames(value: string): string {
 
 export function parseIntentFrame(
   request: string,
-  options: { hasAttachment?: boolean; memoryRefIds?: string[] } = {},
+  options: {
+    hasAttachment?: boolean;
+    memoryRefIds?: string[];
+    memoryRefs?: Array<{ id: string; updatedAt?: string }>;
+    nowIso?: string;
+  } = {},
 ): IntentFrame {
   const raw = String(request ?? '').trim();
   const value = raw.normalize('NFKC');
@@ -128,11 +151,47 @@ export function parseIntentFrame(
   if (/\d/.test(value) && /(合計|平均|集計|計算|円|%|％|件|人)/.test(value)) {
     materials.push({ kind: 'inline-numeric', evidence: 'inline-numeric' });
   }
-  for (const id of options.memoryRefIds ?? []) {
+  const memoryRefs: IntentFrame['memoryRefs'] = [];
+  const nowMs = options.nowIso ? Date.parse(options.nowIso) : Number.NaN;
+  const refInputs: Array<{ id: string; updatedAt?: string }> = [
+    ...(options.memoryRefIds ?? []).map((id) => ({ id: String(id) })),
+    ...(options.memoryRefs ?? []).map((r) => ({ id: String(r.id), updatedAt: r.updatedAt })),
+  ];
+  for (const ref of refInputs) {
     // 記憶参照はIDのみ（原文・自由文は渡さない）。
-    materials.push({ kind: 'memory-ref', evidence: String(id) });
+    materials.push({ kind: 'memory-ref', evidence: ref.id });
+    const updatedMs = 'updatedAt' in ref && ref.updatedAt ? Date.parse(ref.updatedAt) : Number.NaN;
+    const freshness = Number.isFinite(updatedMs) && Number.isFinite(nowMs)
+      ? (nowMs - updatedMs <= 180 * 24 * 60 * 60 * 1000 ? 'fresh' : 'stale')
+      : 'unknown';
+    memoryRefs.push({
+      id: ref.id, provenance: 'consent-item-id', freshness,
+      conflictPolicy: 'escalate-if-conflict',
+    });
   }
   if (materials.length) reasonCodes.push('MATERIAL_PRESENT');
+
+  // ファイル役割: 同じ節の中で読み取り操作に掛かれば源泉、
+  // 保存/書き込みの宛先なら終端。両方なら source-and-sink、
+  // どちらでもなければ unknown（推測しない）。
+  const fileRoles: IntentFrame['fileRoles'] = [];
+  for (const m of value.matchAll(FILE_NAME)) {
+    const name = m[0];
+    if (fileRoles.some((r) => r.name === name)) continue;
+    const idx = m.index ?? 0;
+    const clauseStart = Math.max(
+      value.lastIndexOf('、', idx), value.lastIndexOf('。', idx), 0,
+    );
+    const clauseEndRaw = value.slice(idx).search(/[、。]/);
+    const clause = value.slice(clauseStart, clauseEndRaw < 0 ? undefined : idx + clauseEndRaw);
+    const isSource = /(読|開|確認|内容|中身|見て|チェック|要約|翻訳|校正)/.test(clause);
+    const isSink = /(保存|出力|書き出し|エクスポート|書いて|書き込|記録|上書き)/.test(clause)
+      && clause.indexOf(name) < clause.search(/(保存|出力|書き出し|エクスポート|書いて|書き込|記録|上書き)/);
+    const role = isSource && isSink ? 'source-and-sink'
+      : isSource ? 'source' : isSink ? 'sink' : 'unknown';
+    fileRoles.push({ name, role, evidence: clause.trim() });
+  }
+  if (fileRoles.length) reasonCodes.push('FILE_ROLE_STRUCTURAL');
 
   const exclusions: string[] = [];
   for (const m of value.matchAll(EXCLUSION)) {
@@ -185,6 +244,8 @@ export function parseIntentFrame(
       saveDestination,
     },
     materials,
+    fileRoles,
+    memoryRefs,
     constraints: { exclusions, irreversible, targetSpecified },
     branching,
     missing,
