@@ -349,7 +349,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
         {auditLine}
       </>
     );
-    sheetActions = (
+    const planButtons = (
       <>
         <button type="button" data-testid="origin-jarvis-start-read" disabled={busy || cooling}
           className="origin-jarvis__btn origin-jarvis__btn--primary"
@@ -359,6 +359,22 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
           onClick={() => { if (!coolingRef.current) guarded(() => { core.start(['read', 'external']); setOpen(true); }); }}>外部送信を含む計画を確認する（実行しません）</button>
       </>
     );
+    if (unifiedEnabled) {
+      // 統一パネルが主画面。検証用の計画系ボタンは折りたたみ（既定閉）へ
+      // 移し、固定アクション行で本文を圧迫しない（外部再検査第2回）。
+      sheetBody = (
+        <>
+          {sheetBody}
+          <details data-testid="origin-jarvis-plan-details" className="origin-jarvis__details">
+            <summary>詳しい操作（計画の確認）</summary>
+            <div className="origin-jarvis__actions">{planButtons}</div>
+          </details>
+        </>
+      );
+      sheetActions = null;
+    } else {
+      sheetActions = planButtons;
+    }
   }
 
   return (
@@ -405,7 +421,6 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
           className={`origin-jarvis__sheet-wrap${closing && !expanded ? ' is-closing' : sheetEnter && !forcedOpen ? ' is-entering' : ' is-open'}`}>
           <div className="origin-jarvis__sheet">
             <div className="origin-jarvis__scroll">
-              {sheetBody}
               {unifiedEnabled && unified && (
                 <OriginJarvisUnifiedPanel
                   endpoint={unified.endpoint}
@@ -422,14 +437,17 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
               {unifiedEnabled && !unified && (
                 <div data-testid="origin-jarvis-unified-blocked" className="origin-jarvis__card">
                   <p className="origin-jarvis__card-title">JARVIS（プレビュー・限定公開）</p>
-                  <p className="origin-jarvis__card-note">読み取り専用・待機中／送信なし・0円・学習なし</p>
+                  <p className="origin-jarvis__card-note">読み取り専用・待機中</p>
                   <p role="alert" className="origin-jarvis__card-note">
                     {unifiedDevice.capabilityLabel}（{unifiedDevice.reason}）
                   </p>
                 </div>
               )}
+              {sheetBody}
             </div>
-            <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>
+            {sheetActions && (
+              <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>
+            )}
           </div>
         </div>
       )}

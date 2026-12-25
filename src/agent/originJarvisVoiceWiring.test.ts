@@ -71,7 +71,7 @@ describe('JARVIS音声接続の最小配線', () => {
     expect(endpoint.state().planWindowOpen).toBe(false);
     expect(endpoint.state().stop.state).toBe('running');
     expect(wiring.state).toBe('listening');
-    expect(wiring.message).toContain('本人声の照合モデルが未接続');
+    expect(wiring.message).toContain('声の指示はまだ使えません');
     wiring.dispose();
   });
 
