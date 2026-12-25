@@ -115,7 +115,8 @@ class PermissionImpact(unittest.TestCase):
         self.assertEqual(
             cp.removed_permissions(text),
             {"android.permission.INTERNET",
-             "android.permission.ACCESS_NETWORK_STATE"})
+             "android.permission.ACCESS_NETWORK_STATE",
+             "android.permission.FOREGROUND_SERVICE_DATA_SYNC"})
         self.assertNotIn("android.permission.INTERNET",
                          cp.declared_permissions(text))
 
