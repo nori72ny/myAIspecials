@@ -31,8 +31,8 @@ import {
  * Stage D-1 (FREE_CAPACITY_EXPANSION_DESIGN_2026-11-22): planned
  * allocation of analyzer chunk calls onto the rotation model's bucket,
  * plus per-model pacing. The request below estimates to 18 input tokens
- * and the "review" completion budget is 4,096, so one send's pacing
- * footprint is 4,114 against a safety line of 6,400 (80% of 8,000).
+ * and the "review" completion budget is 2,560 (generation-amount
+ * contract 2026-12-25), so one send's pacing footprint is 2,578 against a safety line of 6,400 (80% of 8,000).
  */
 
 // Synthetic test fixture only; not a real credential (kept clearly fake on purpose).
@@ -217,9 +217,9 @@ describe("executeOriginGroqProvider D-1 allocated cascade failure semantics", ()
 
 describe("executeOriginGroqProvider D-1 pacing", () => {
   it("defers to the primary model when the allocated window is full but the primary's fits", async () => {
-    // One send's footprint is 4,114; 3,000 already booked on the
+    // One send's footprint is 2,578; 4,500 already booked on the
     // allocated model leaves no room under the 6,400 safety line.
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 3_000, NOW_MS);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 4_500, NOW_MS);
     const { fetchMock, models } = modelRoutingFetch((model) => groqJson(successBody(model)));
     const result = await executeOriginGroqProvider(analyzerRequest, d1Env, fetchMock, pacingOptions());
     expect(models).toEqual([ORIGIN_GROQ_FREE_MODEL_ID]);
@@ -228,12 +228,12 @@ describe("executeOriginGroqProvider D-1 pacing", () => {
   });
 
   it("takes a short wait when the earliest window expiry is near, then sends on the allocated model", async () => {
-    // Both buckets are booked 3,000 by sends made 55s ago, so room
+    // Both buckets are booked 4,500 by sends made 55s ago, so room
     // opens in 5s — inside the allocated cascade's 12s wait ceiling
     // (ORIGIN_GROQ_PACING_ALLOCATION_MAX_WAIT_MS), so the wait is
     // still taken exactly as pacing intends.
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 3_000, NOW_MS - 55_000);
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 3_000, NOW_MS - 55_000);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 4_500, NOW_MS - 55_000);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 4_500, NOW_MS - 55_000);
     const { fetchMock, models } = modelRoutingFetch((model) => groqJson(successBody(model)));
     const result = await executeOriginGroqProvider(analyzerRequest, d1Env, fetchMock, pacingOptions());
     expect(models).toEqual([ORIGIN_GROQ_FREE_ROTATION_MODEL_ID]);
@@ -248,8 +248,8 @@ describe("executeOriginGroqProvider D-1 pacing", () => {
     // evidence 2026-11-22: it aborted as PROVIDER_TIMEOUT and the
     // analyzer's retry multiplied the step past its 120s advance), so
     // pacing steps aside at once and the send proceeds unpaced.
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 3_000, NOW_MS);
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 3_000, NOW_MS);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 4_500, NOW_MS);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 4_500, NOW_MS);
     const { fetchMock, models } = modelRoutingFetch((model) => groqJson(successBody(model)));
     const result = await executeOriginGroqProvider(analyzerRequest, d1Env, fetchMock, pacingOptions());
     expect(models).toEqual([ORIGIN_GROQ_FREE_ROTATION_MODEL_ID]);
@@ -258,8 +258,8 @@ describe("executeOriginGroqProvider D-1 pacing", () => {
   });
 
   it("proceeds unpaced once the cascade's cumulative wait ceiling is spent mid-wait", async () => {
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 3_000, NOW_MS - 55_000);
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 3_000, NOW_MS - 55_000);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 4_500, NOW_MS - 55_000);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 4_500, NOW_MS - 55_000);
     // The first (5s) wait is within the ceiling and is taken. During
     // it, fresh bookings land on both models, so the next fitting
     // expiry is 60s out — past the ceiling's remainder. Pacing then
@@ -269,8 +269,8 @@ describe("executeOriginGroqProvider D-1 pacing", () => {
     options.pacingSleepMs = async (ms: number) => {
       sleeps.push(ms);
       pacingNow += ms;
-      recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 3_000, pacingNow);
-      recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 3_000, pacingNow);
+      recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_ROTATION_MODEL_ID, 4_500, pacingNow);
+      recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 4_500, pacingNow);
     };
     const { fetchMock, models } = modelRoutingFetch((model) => groqJson(successBody(model)));
     const result = await executeOriginGroqProvider(analyzerRequest, d1Env, fetchMock, options);
@@ -340,7 +340,7 @@ describe("executeOriginGroqProvider alternating allocation (design §2-C, primar
   });
 
   it("defers to the rotation model when the primary window is full but the rotation window fits", async () => {
-    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 3_000, NOW_MS);
+    recordOriginProviderPacingSend(ORIGIN_GROQ_FREE_MODEL_ID, 4_500, NOW_MS);
     const { fetchMock, models } = modelRoutingFetch((model) => groqJson(successBody(model)));
     const result = await executeOriginGroqProvider(primaryFirstRequest, d1Env, fetchMock, pacingOptions());
     expect(models).toEqual([ORIGIN_GROQ_FREE_ROTATION_MODEL_ID]);
