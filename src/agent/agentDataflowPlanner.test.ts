@@ -155,3 +155,169 @@ describe('graph validation and bounded repair (external advice 2026-12-25)', () 
     expect(plan.candidates[0].timeClass).toBe('generation');
   });
 });
+
+describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-25)', () => {
+  it('矛盾なしなら現行計画をそのまま採用する', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('提案書を作って');
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
+    expect(plan.source).toBe('current');
+    expect(plan.repairs).toEqual([]);
+  });
+
+  it('不明では落とさない: 入力不明の保存手順も採用する', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('結果を保存して');
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toContain('file_writer');
+    expect(plan.repairs).toEqual([]);
+  });
+
+  it('余分除去: 出力未使用かつ直接語句なしの手順だけ外す', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('提案書を作って', {
+      currentSteps: ['document_generator', 'image_prompt_compiler'],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
+    expect(plan.source).toBe('current-repaired');
+    expect(plan.repairs).toHaveLength(1);
+    expect(plan.repairs[0].kind).toBe('remove-extra');
+  });
+
+  it('直接語句がある手順は余分として外さない', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('提案書を作って、星空の絵を描いて', {
+      currentSteps: ['document_generator', 'image_prompt_compiler'],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual([
+      'document_generator', 'image_prompt_compiler',
+    ]);
+    expect(plan.repairs).toEqual([]);
+  });
+
+  it('禁止ガード: 除外された検索手順は除去する', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('検索しないで文章でまとめて', {
+      currentSteps: ['web_search_grounding', 'document_generator'],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
+    expect(plan.repairs[0].kind).toBe('remove-extra');
+  });
+
+  it('置換修復: 文案は画像でなく文書へ、代替が1つのときだけ', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('ポスターの文案を作って', {
+      currentSteps: ['image_prompt_compiler'],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
+    expect(plan.repairs).toHaveLength(1);
+    expect(plan.repairs[0].kind).toBe('replace');
+    expect(plan.repairs[0].replacedWith).toBe('document_generator');
+  });
+
+  it('欠落補完: 添付解析の前に添付読取を補う', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('添付を要約して', {
+      hasAttachment: true,
+      currentSteps: ['attachment_analyzer'],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual([
+      'attachment_reader', 'attachment_analyzer',
+    ]);
+    expect(plan.repairs[0].kind).toBe('complete-missing');
+  });
+
+  it('材料なし読み取りは代替1つで置換修復する', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('提案書を作って', {
+      currentSteps: ['file_reader'],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
+    expect(plan.repairs[0].kind).toBe('replace');
+  });
+
+  it('直せない矛盾は計画なしで棄却理由コードを残す', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('あれをやって', {
+      currentSteps: ['file_reader'],
+    });
+    expect(plan.ok).toBe(false);
+    if (plan.ok === true) return;
+    expect(plan.rejectReasons).toContain('NO_INPUT');
+  });
+
+  it('修復は最大2操作で打ち切る', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('提案書を作って', {
+      currentSteps: [
+        'image_prompt_compiler', 'image_prompt_compiler', 'image_prompt_compiler',
+      ],
+    });
+    expect(plan.ok).toBe(false);
+    if (plan.ok === true) return;
+    expect(plan.rejectReasons).toContain('REPAIR_LIMIT');
+    expect(plan.repairs.length).toBeLessThanOrEqual(2);
+  });
+
+  it('現行が空なら全充足かつ候補唯一のときだけフォールバック採用', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('提案書を作って', { currentSteps: [] });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.source).toBe('dataflow-fallback');
+    expect(plan.steps.map((s) => s.toolName)).toEqual(['document_generator']);
+  });
+
+  it('曖昧境界3条件を満たさなければフォールバックしない', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('何かいい感じにして', { currentSteps: [] });
+    expect(plan.ok).toBe(false);
+    if (plan.ok === true) return;
+    expect(plan.rejectReasons.length).toBeGreaterThan(0);
+  });
+
+  it('三値判定を手順ごとに返す', async () => {
+    const { planCheckedDataflow } = await import('./agentDataflowPlanner.js');
+    const plan = planCheckedDataflow('memo.txtを読んで要約して');
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.verdicts.length).toBe(plan.steps.length);
+    for (const verdict of plan.verdicts) {
+      expect(['satisfied', 'unknown', 'conflict']).toContain(verdict.input);
+      expect(['satisfied', 'unknown', 'conflict']).toContain(verdict.output);
+    }
+  });
+
+  it('compareCheckedShadow は件数集計のみで合計が一致する', async () => {
+    const { compareCheckedShadow } = await import('./agentDataflowPlanner.js');
+    const goals = [
+      '提案書を作って',
+      '星空の絵を描いて',
+      '最新の競合を調べてまとめて',
+      '何かいい感じにして',
+      'memo.txtを読んで要約して',
+      '検索しないで文章でまとめて',
+    ];
+    const result = compareCheckedShadow(goals);
+    expect(result.total).toBe(goals.length);
+    expect(
+      result.agreement + result.checkedOnly + result.currentOnly
+      + result.bothAmbiguous + result.disagreement,
+    ).toBe(goals.length);
+  });
+});
