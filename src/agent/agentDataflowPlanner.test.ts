@@ -666,6 +666,46 @@ describe('planCheckedDataflow (checker/repairer, external advice Claude 2026-12-
     expect(checked('要約して')).toBeNull();
   });
 
+
+  it('残余ゼロ検査・スロット3値の最小対（方法転換）', async () => {
+    const { planCheckedDataflow, analyzeResidue } = await import('./agentDataflowPlanner.js');
+    const checked = (goal: string) => {
+      const plan = planCheckedDataflow(goal);
+      return plan.ok ? plan.steps.map((x) => x.toolName) : null;
+    };
+    // 残余あり: 未知操作・楕円的追加・語彙外操作は計画しない
+    expect(checked('資料を作って、会議を設定して')).toBeNull();
+    expect(checked('資料を作って、会議の件も')).toBeNull();
+    expect(checked('競合を調べて、結果を関係者に送って')).toBeNull();
+    expect(analyzeResidue('資料を作って、会議を設定して').residue.length).toBeGreaterThan(0);
+    // 主題委任の残余: テーマ未指定は止め、主題があれば計画する
+    expect(checked('適当なテーマで資料を作って')).toBeNull();
+    expect(checked('何かいい資料を作って')).toBeNull();
+    expect(checked('何か面白い絵を描いて')).toBeNull();
+    expect(checked('テーマは任せるので絵を描いて')).toBeNull();
+    expect(checked('自由な発想でポスターを作って')).toBeNull();
+    expect(checked('新商品の資料を作って')).toEqual(['document_generator']);
+    expect(checked('夕焼けの絵を描いて')).toEqual(['image_prompt_compiler']);
+    // 計画側: 主題宣言・期限・様式・表示はスロットとして消費する
+    expect(checked('競合について、調べてまとめて'))
+      .toEqual(['web_search_grounding', 'document_generator']);
+    expect(checked('明日までに提案書を作って')).toEqual(['document_generator']);
+    expect(checked('箇条書きで資料を作って')).toEqual(['document_generator']);
+    expect(checked('資料を作って画面に表示して')).toEqual(['document_generator']);
+    expect(checked('いい感じに資料を作って')).toEqual(['document_generator']);
+    expect(analyzeResidue('競合について、調べてまとめて').residue).toEqual([]);
+    // スロット3値: 操作・対象・出力の状態を返す
+    const slots = analyzeResidue('memo.txtを要約して').slots;
+    expect(slots.operation).toBe('unique');
+    expect(slots.target).toBe('unique');
+    // 恒等性: 残余なしの正解計画は壊さない
+    const gold = planCheckedDataflow('memo.txtを読んで要約して保存して', {
+      currentSteps: ['file_reader', 'document_generator', 'file_writer'],
+    });
+    expect(gold.ok).toBe(true);
+    if (gold.ok) expect(gold.repairs).toEqual([]);
+  });
+
   it('compareCheckedShadow は件数集計のみで合計が一致する', async () => {
     const { compareCheckedShadow } = await import('./agentDataflowPlanner.js');
     const goals = [

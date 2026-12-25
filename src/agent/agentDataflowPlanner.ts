@@ -1201,7 +1201,7 @@ function constraintGate(ctx: CheckContext, solution: ToolName[]): boolean {
 // それ以外→P0。「良さそう」で上書きしない。
 // ---------------------------------------------------------------------------
 
-const UNSUPPORTED_OP = /(削除|送信して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷して)/;
+const UNSUPPORTED_OP = /(削除|送信して|送って|配って|予約して|連絡して|共有して|投稿して|公開して|購入して|注文して|支払って|電話して|設定して|承認して|移動して|コピーして|名前を変|アップロード|ダウンロード|印刷して)/;
 // 「要約したら保存して」のように操作述語に付く「たら」は条件分岐でなく
 // 実行順序（順序制約）として説明済み。存在・状態条件（あったら等）と
 // 「もし〜たら」だけを未説明の条件分岐とする（既存後退の是正）。
@@ -1304,14 +1304,84 @@ function hasTopicMaterial(ctx: CheckContext): boolean {
     // 「おまかせで絵を」「好きなテーマで絵を」は助詞で割っても主題が無い。
     const segments = m[1].split(/(?:で|の|を|は|が)/).filter(Boolean);
     for (const segment of segments) {
-      const raw = segment.replace(/^(?:何かしら|何か|おすすめ|おまかせ|好きな|任意|自由|いい感じ|適当な?)/, '');
+      if (/(任せる|任せます|委ね|おまかせ|お任せ)/.test(segment)) continue;
+      const raw = segment.replace(/^(?:何かしら|何か|おすすめ|おまかせ|お任せ|好きな|任意|自由な?|いい感じ|適当な?)/, '');
       if (!raw || DELIVERABLE_NOUNS.has(raw) || OPERATION_NOUNS.has(raw)) continue;
-      if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと|件|テーマ|内容)$/.test(raw)) continue;
+      // 「何かいい資料」「面白い絵」は形容詞＋成果物種別で主題ではない。
+      const deliverableSuffix = [...DELIVERABLE_NOUNS].find((n) => raw.endsWith(n));
+      if (deliverableSuffix) {
+        const prefix = raw.slice(0, -deliverableSuffix.length);
+        if (!prefix || /^(いい|よい|面白い|素敵な|きれいな|綺麗な|かわいい|可愛い|すごい|新しい|短い|長い|詳しい|簡単な|シンプルな)$/.test(prefix)) continue;
+      }
+      if (/^(それ|あれ|これ|例の件|あの件|その件|何か|もの|こと|件|テーマ|内容|発想|アイデア)$/.test(raw)) continue;
       if (VAGUE_MARKER.test(raw)) continue;
       return true;
     }
   }
   return false;
+}
+
+
+// ---------------------------------------------------------------------------
+// 残余ゼロ検査・スロット3値（外部助言 Claude 2026-12-25、曖昧誤計画
+// 1→3の戻りを受けて。封印本文は不使用、自作最小対で検証）
+// 不足は曖昧検出規則でなく「全部理解できた証明」。既定は計画しない側。
+// 意味フレーム・対象スロット・様式/期限/目的スロットで消費できない
+// 内容節（未知操作・楕円的な追加依頼）が残れば計画しない。
+// 未知語を落として残りだけで計画しない。修復は単調（禁止/余分シンク
+// 除去・純粋欠落追加・順序入替のみ）で、残余ゲートはPLAN→CLARIFYの
+// 一方向にだけ働き、工程を追加しない。
+// 判定順序: 0引用保護→1発話種→2節分割・作用範囲→3述語→4対象束縛→
+// 5順序依存→6残余→7出力。
+// ---------------------------------------------------------------------------
+
+export type SlotState = 'unique' | 'absent' | 'multiple';
+
+export interface ResidueAnalysis {
+  /** 消費できなかった内容節。空でなければ計画しない。 */
+  residue: string[];
+  slots: { operation: SlotState; target: SlotState; output: SlotState };
+}
+
+const KNOWN_SEGMENT = /(作って|作成|書いて|描いて|用意|考えて|生成|調べて|検索|調査|リサーチ|要約|翻訳|校正|添削|整理|抽出|まとめて|書き直し|計算|集計|換算|変換|比較|分析|説明|解説|提案|保存|出力|書き出し|エクスポート|読んで|読み込んで|読み取って|開いて|確認|表示して|見せて|残して|実行|検証|テスト|型チェック|ビルド|チェック|直して|入れないで|付けないで|省いて|せず|しないで|なくて|不要|禁止|結構です|について|に関して|のために|までに|今日中|明日|箇条書き|表形式|一覧|丁寧に|短く|詳しく|日本語で|英語で|画面に|ファイルに|添付|これを|それを|その結果)/;
+
+export function analyzeResidue(goal: string): ResidueAnalysis {
+  const value = maskQuoted(String(goal ?? '').normalize('NFKC').trim());
+  const frames = parseClauseFrames(value);
+  const positive = frames.filter((f) => f.polarity === 1);
+  const outputs = new Set(positive.map((f) => f.output));
+  const slots: ResidueAnalysis['slots'] = {
+    operation: positive.length ? 'unique' : 'absent',
+    target: /(を|について|に関して)/.test(value) || /「…」|添付|\d/.test(value)
+      ? 'unique' : 'absent',
+    output: outputs.size > 1 ? 'multiple' : outputs.size === 1 ? 'unique' : 'absent',
+  };
+  const residue: string[] = [];
+  // 節分割（判定順序2）: 区切りで割り、各節が消費できるかを見る。
+  const segments: Array<{ text: string; start: number }> = [];
+  let last = 0;
+  for (const m of value.matchAll(/[、。；;]/g)) {
+    segments.push({ text: value.slice(last, m.index), start: last });
+    last = (m.index ?? 0) + 1;
+  }
+  segments.push({ text: value.slice(last), start: last });
+  segments.forEach((segment, i) => {
+    const text = segment.text.trim();
+    if (text.length < 3) return;
+    const end = segment.start + segment.text.length;
+    const hasFrame = frames.some((f) => f.position >= segment.start && f.position < end);
+    if (hasFrame || KNOWN_SEGMENT.test(text)) return;
+    // 先頭の主題宣言（「競合について」等）は対象スロットとして消費する。
+    if (i === 0 && /(について|に関して|は|が)$/.test(text)) return;
+    // 様式・期限だけの節はスロットとして消費する。
+    if (/^(箇条書き|表形式|丁寧に|短く|詳しく|日本語で|英語で|明日までに|今日中に|画面に表示)/.test(text)) return;
+    // 未知操作の依頼・楕円的な追加依頼は残余（未知語を落とさない）。
+    if (/(して|ください|お願い|ほしい|欲しい|やって|やっといて|も)$/.test(text)
+      || i > 0) {
+      residue.push(text);
+    }
+  });
+  return { residue, slots };
 }
 
 /**
@@ -1412,7 +1482,7 @@ export function planCheckedDataflow(
     // 主題未指定の委任・不定量: 「何か資料を作って」「おまかせで絵を
     // 描いて」「おすすめのレポート」は成果物種別だけ分かり内容が分裂する。
     // 主題・材料があれば計画する（「競合の資料を作って」）。
-    const delegatedTopic = /(何かしら|何か|おまかせ|おすすめ|好きな|任意の|テーマは自由|自由に)/.test(maskedValue);
+    const delegatedTopic = /(何かしら|何か|おまかせ|お任せ|任せる|任せます|おすすめ|好きな|任意の|適当な|テーマは自由|自由に|自由な|何でもいい|なんでもいい)/.test(maskedValue);
     if (delegatedTopic && !hasTopicMaterial(ctx)
       && ctx.sourceKind === null && ctx.frame.materials.length === 0) {
       return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
@@ -1439,6 +1509,18 @@ export function planCheckedDataflow(
       && ctx.clauseFrames.some((f) => f.polarity === 1)) {
       return ambiguous(['NO_INPUT', 'SPLIT'], [], [], 'CLARIFY',
         [{ ruleId: 'TARGET_NOT_IDENTIFIED', detail: '材料消費操作のみで対象が特定できない' }]);
+    }
+  }
+
+  // 残余ゼロ検査（判定順序6）: 消費できない内容節が残れば、
+  // 現行計画があっても全部理解できた証明にならないためCLARIFY。
+  {
+    const analysis = analyzeResidue(ctx.value);
+    if (analysis.residue.length) {
+      return ambiguous(['SPLIT'], [], [], 'CLARIFY',
+        analysis.residue.map((segment) => ({
+          ruleId: 'UNCONSUMED_RESIDUE', detail: segment,
+        })));
     }
   }
 
