@@ -4,6 +4,7 @@ import { boardLocalEntriesFromCheckpoints, loadSharedCheckpoints, type AgentBoar
 import { formatStepDuration } from './AgentLivePanel';
 import { safeExternalUrl } from '../research/researchReport';
 import { getSessionCredential } from '../security/sessionCredentials';
+import { fetchOwnerCsrfToken, ownerCsrfHeaders } from '../security/ownerCsrfClient';
 
 /**
  * Task board (multitask Phase 1, PR 1-F; design §5.2 and §8.8).
@@ -607,7 +608,7 @@ export default function AgentTaskBoard({ browserPlanToken, onOpenSettings }: {
     try {
       const approvalResponse = await fetch(resolved.kind === 'operator' ? '/api/agent/v3/approval' : '/api/agent/v3/browser-approval', {
         method: 'POST',
-        headers: postHeaders(resolved),
+        headers: { ...postHeaders(resolved), ...(resolved.kind === 'browser' ? ownerCsrfHeaders(await fetchOwnerCsrfToken()) : {}) },
         cache: 'no-store',
         body: JSON.stringify({
           runId: session.runId,

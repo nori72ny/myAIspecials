@@ -3,6 +3,7 @@ import { type OriginCatStateKind } from './OriginCatState';
 import MarosukePresence from './marosuke/MarosukePresence';
 import AgentTaskBoard from './AgentTaskBoard';
 import { getSessionCredential } from '../security/sessionCredentials';
+import { fetchOwnerCsrfToken, ownerCsrfHeaders } from '../security/ownerCsrfClient';
 import AgentLivePanel, { AgentResearchSourceCards, parseAgentAnswerArtifact, parseAgentResearchArtifact } from './AgentLivePanel';
 import FormattedMarkdown from './FormattedMarkdown';
 import { saveCheckpointToIndexedDB } from '../agent/indexedDbCheckpointStore';
@@ -817,7 +818,7 @@ export default function AgentWorkspaceView({ initialGoal = '', onGoalChange, onO
     try {
       const approvalResponse = await fetch(credential ? '/api/agent/v3/approval' : '/api/agent/v3/browser-approval', {
         method: 'POST',
-        headers: credential ? authorizationHeaders(credential) : { 'Content-Type': 'application/json' },
+        headers: credential ? authorizationHeaders(credential) : { 'Content-Type': 'application/json', ...ownerCsrfHeaders(await fetchOwnerCsrfToken()) },
         cache: 'no-store',
         body: JSON.stringify({
           runId: plan.runId,

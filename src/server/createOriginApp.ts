@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler, type Express, type Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import { originChatBoundaryGuard } from "../legacy/originChatBoundaryGuard.js";
 import { createOriginChatRouter } from "../legacy/originChatRouter.js";
 import { createOriginStreamingChatRouter } from "../legacy/originStreamingChatRouter.js";
@@ -31,6 +32,9 @@ import { createMcpManagementRouter, type McpManagementDependencies } from "../mc
 import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscribeRouter.js";
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
+import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
+import { OWNER_SENSITIVE_PATHS, createOwnerSensitiveGate, ownerSensitiveGateEnabled } from "./ownerSensitiveGate.js";
+import { InMemoryOwnerSessionStore, createOwnerSessionStoreFromEnv, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
 
 const FULL_GIT_SHA = /^[0-9a-f]{40}$/i;
@@ -38,7 +42,7 @@ export function resolveOriginReleaseSha(env: NodeJS.ProcessEnv = process.env): s
 
 export function createOriginApp(
   env: NodeJS.ProcessEnv = process.env,
-  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router } = {},
+  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router; ownerSessionStore?: OwnerSessionSharedStore } = {},
 ): Express {
   const app = express();
   app.disable("x-powered-by");
@@ -121,6 +125,26 @@ export function createOriginApp(
   // any router mounted after it would never see a raw-audio POST (it is
   // rejected 415 first). The voice route is a single exact path and the
   // router enforces the same-origin rule itself.
+  // 本物認証の影配線（既定OFF）。ログインAPIとS3/S4重要APIゲートで
+  // 同一の共有ストア実体を使い、失効判定を食い違わせない。
+  // ゲートは ORIGIN_OWNER_AUTH_REQUIRE_SENSITIVE='true' のときだけ
+  // browser-approval／interop session発行口へ認可を課し、それ以外は不介入。
+  const ownerSessionStore = integrations.ownerSessionStore
+    ?? createOwnerSessionStoreFromEnv(env) ?? new InMemoryOwnerSessionStore();
+  app.use(createOwnerSessionRouter(env, ownerSessionStore));
+  const ownerSensitiveRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.method !== "POST"
+      || !OWNER_SENSITIVE_PATHS.includes(req.path)
+      || !ownerSensitiveGateEnabled(env),
+    handler: (_req, res) => {
+      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED", authenticated: false });
+    },
+  });
+  app.use(ownerSensitiveRateLimitGuard, createOwnerSensitiveGate(env, ownerSessionStore));
   app.use(createOriginVoiceTranscribeRouter(env));
   // The code delegation is one shared instance for the v3 router and
   // the interop router, so an interop run's code steps delegate through
