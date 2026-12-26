@@ -115,7 +115,7 @@ describe("owner sensitive gate (S3/S4 shadow, default OFF)", () => {
     const cross = await request(app).post(BROWSER_APPROVAL).set("Origin", "https://evil.example")
       .set("Cookie", s.cookie).set("x-origin-csrf", s.csrf).send({ confirm: true });
     expect(cross.status).toBe(403);
-    expect(cross.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    expect(cross.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
     const missing = await request(app).post(BROWSER_APPROVAL).set("Origin", ORIGIN).send({ confirm: true });
     expect(missing.status).toBe(401);
     expect(missing.body.code).toBe("OWNER_AUTH_REQUIRED");
