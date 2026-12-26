@@ -20,13 +20,14 @@ const ORIGIN = "http://127.0.0.1";
 /**
  * レート制限は60秒固定窓（分境界でリセット）のため、実時刻のまま
  * 試行すると境界跨ぎでカウンタが戻り、429期待が401になる（フレーク）。
- * 実効時刻を窓中央へ寄せて固定し、境界跨ぎを決定的に排除する。
+ * Date.now を窓中央の定数へ完全固定し、実行時間（CI負荷でのscrypt遅延
+ * 含む）によらず境界跨ぎを決定的に排除する。タイマー自体は実時間の
+ * ままなので、supertest等の待機には影響しない。
  * 戻り値の関数で必ず復元すること。
  */
 function pinClockToWindowMiddle(): () => void {
-  const realNow = Date.now.bind(Date);
-  const offset = Math.floor(realNow() / 60_000) * 60_000 + 30_000 - realNow();
-  const spy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+  const pinned = Math.floor(Date.now() / 60_000) * 60_000 + 30_000;
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => pinned);
   return () => spy.mockRestore();
 }
 
