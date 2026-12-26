@@ -140,6 +140,13 @@ describe('JARVIS統一コア限定接続', () => {
     // 既存プレビュー側へも停止が伝播する
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
     expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('stop_requested');
+    // 回帰: 停止確認ボタンは閉じた折りたたみの中に隠さず、案内付きで外に出す。
+    const confirmBox = screen.getByTestId('origin-jarvis-unified-stop-confirm');
+    expect(confirmBox.textContent).toContain('停止を完了するには、残りの停止確認を押してください');
+    expect(confirmBox.closest('details')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-ack-gesture').closest('details')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-ack-transport').closest('details')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-details').hasAttribute('open')).toBe(false);
 
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-gesture'));
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
