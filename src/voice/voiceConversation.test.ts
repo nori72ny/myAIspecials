@@ -759,6 +759,23 @@ describe('VoiceConversationController turn-start resilience', () => {
     expect(ctx.sent).toEqual(['明日の天気は？']);
   });
 
+  it('names the microphone when audio-capture persists past the retry budget', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    // Every reopened turn session hits the same unusable
+    // microphone; after the retry budget the notice must name
+    // the microphone instead of the generic failure.
+    for (const delay of VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS) {
+      ctx.recognitions.at(-1)!.emitError('audio-capture');
+      expect(ctx.controller.getState().notice).toBeNull();
+      ctx.scheduler.fireByMs(delay);
+    }
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    expect(ctx.controller.getState().phase).toBe('idle');
+    expect(ctx.controller.getState().notice).toBe('microphone-unavailable');
+    ctx.controller.dispose();
+  });
+
   it('never retries a permission error: it ends the conversation at once', () => {
     const ctx = setup();
     startToListening(ctx);

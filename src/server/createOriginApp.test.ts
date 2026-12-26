@@ -291,6 +291,37 @@ describe("createOriginApp provider isolation", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("blocks cross-origin artifact generation before any rendering work", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/artifacts/v1.2/generate")
+      .set("Origin", "https://attacker.example")
+      .send({ type: "markdown", title: "t", content: "c" });
+
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-JSON artifact generation like other consuming routes", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/artifacts/v1.2/generate")
+      .set("Content-Type", "text/plain")
+      .send("type=markdown");
+
+    expect(response.status).toBe(415);
+    expect(response.body.code).toBe("UNSUPPORTED_MEDIA_TYPE");
+  });
+
+  it("keeps same-origin artifact generation working", async () => {
+    const app = createOriginApp();
+    const generated = await request(app)
+      .post("/api/artifacts/v1.2/generate")
+      .send({ type: "markdown", title: "t", content: "c" });
+    expect(generated.status).toBe(200);
+    expect(generated.headers["x-origin-artifact-verified"]).toBe("true");
+
+  });
+
   it("rate limits repeated legacy agent requests before the approval handler", async () => {
     const app = createOriginApp();
     for (let attempt = 0; attempt < 8; attempt += 1) {

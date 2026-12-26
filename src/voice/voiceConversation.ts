@@ -216,7 +216,7 @@ const MAX_EMPTY_RESTARTS = 5;
 export const VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS: readonly number[] = [400, 1000, 2000];
 
 export type VoiceConversationPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
-export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'local-unavailable' | 'permission-denied' | 'failed';
+export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'local-unavailable' | 'permission-denied' | 'microphone-unavailable' | 'failed';
 
 export interface VoiceConversationState {
   mode: 'off' | 'on';
@@ -393,6 +393,11 @@ export class VoiceConversationController {
    * turn; reset whenever a fresh floor opens a turn and whenever
    * a session actually hears something. */
   private turnStartRetries = 0;
+  /** Last recognizer error behind the current turn-start retry
+   * chain, so exhausting the budget can name the actual cause
+   * (e.g. 'audio-capture' = no usable microphone) instead of the
+   * generic failure notice. Cleared with the retry count. */
+  private lastTurnStartError: string | null = null;
   /** Consecutive failed wake-session openings; drives the
    * WAKE_RETRY_DELAYS_MS backoff and resets whenever a wake
    * session ends normally or hears anything. */
@@ -736,14 +741,23 @@ export class VoiceConversationController {
     }
   }
 
-  private scheduleTurnStartRetry(): void {
+  private scheduleTurnStartRetry(error?: string): void {
     if (this.state.mode !== 'on') return;
+    if (error !== undefined) this.lastTurnStartError = error;
     const delay = VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS[this.turnStartRetries];
     if (delay === undefined) {
       // Budget spent: rest like any other exhausted loop, with
       // the failure on the status line instead of a silent stall.
+      // A persistent 'audio-capture' means the microphone itself
+      // is unusable (missing, disconnected, or held by another
+      // app) — say so, with the next step, rather than the
+      // generic failure the owner cannot act on.
+      const notice = this.lastTurnStartError === 'audio-capture'
+        ? 'microphone-unavailable'
+        : 'failed';
       this.turnStartRetries = 0;
-      this.setState({ notice: 'failed' });
+      this.lastTurnStartError = null;
+      this.setState({ notice });
       this.enterIdleOrWake();
       return;
     }
@@ -793,7 +807,7 @@ export class VoiceConversationController {
     if (kind === 'wake') {
       if (this.state.wakeWaiting) this.scheduleWakeRetry();
     } else if (this.state.mode === 'on' && this.state.phase === 'listening') {
-      this.scheduleTurnStartRetry();
+      this.scheduleTurnStartRetry(error);
     } else {
       this.setState({ phase: 'idle', notice: 'failed' });
     }
@@ -805,6 +819,7 @@ export class VoiceConversationController {
     // A session that hears anything proves the audio path works;
     // the start-retry budget starts fresh from here.
     this.turnStartRetries = 0;
+    this.lastTurnStartError = null;
     if (finalText) {
       this.accumulatedFinal += finalText;
       // The final result supersedes the interim segment it
@@ -881,6 +896,7 @@ export class VoiceConversationController {
     }
     this.clearPendingTimer();
     this.turnStartRetries = 0;
+    this.lastTurnStartError = null;
     this.accumulatedFinal = '';
     this.lastInterim = '';
     this.seedText = seed;

@@ -795,7 +795,7 @@ describe('PersonalizationSettings alter-ego note', () => {
   it('shows the off note while alter-ego mode is off', async () => {
     const { PersonalizationSettings } = await loadModules();
     renderSection(PersonalizationSettings);
-    expect(screen.getByText('オフの間は、いつものオリンのままです。')).toBeTruthy();
+    expect(screen.getByText('オフの間は、いつものまろすけのままです。')).toBeTruthy();
     expect(screen.queryByText('分身モードがオンです。ノリとしてふるまっています。')).toBeNull();
   });
 
@@ -803,7 +803,7 @@ describe('PersonalizationSettings alter-ego note', () => {
     const { PersonalizationSettings } = await loadModules();
     renderSection(PersonalizationSettings, { alterEgoEnabled: true });
     expect(screen.getByText('分身モードがオンです。ノリとしてふるまっています。')).toBeTruthy();
-    expect(screen.queryByText('オフの間は、いつものオリンのままです。')).toBeNull();
+    expect(screen.queryByText('オフの間は、いつものまろすけのままです。')).toBeNull();
   });
 });
 

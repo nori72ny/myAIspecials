@@ -51,7 +51,13 @@ export function createOriginApp(
   // gets the same Origin gate as every other provider-consuming route
   // (security audit 2026-11-08: it was the only one without it).
   app.use("/api/research/v1.1", requireSafeOriginChatRequest(env), createOriginChatRateLimiter());
-  app.use("/api/artifacts/v1.2", createOriginChatRateLimiter());
+  // Artifact generation is CPU-consuming (pdf/docx/xlsx/pptx rendering),
+  // so it gets the same same-Origin JSON gate as every other consuming
+  // route; it was the only consuming mount with the rate limiter alone
+  // (security improvement 2026-12-26). GET status is unaffected (the
+  // gate only applies to POST), and same-origin/no-Origin JSON callers
+  // keep working exactly as before.
+  app.use("/api/artifacts/v1.2", requireSafeOriginChatRequest(env), createOriginChatRateLimiter());
   app.use("/api/builder", requireSafeOriginChatRequest(env), createOriginChatRateLimiter(Date.now, ["POST", "DELETE"]));
   app.use("/api/coding/v1.4", requireSafeOriginChatRequest(env), createOriginChatRateLimiter(Date.now, ["POST", "DELETE"]));
   app.use("/api/creative/v1.5", requireSafeOriginChatRequest(env), createOriginChatRateLimiter(Date.now, ["GET", "POST"]));
