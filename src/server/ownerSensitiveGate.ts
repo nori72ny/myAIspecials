@@ -1,5 +1,4 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
-import { rateLimit } from "express-rate-limit";
 import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
 import {
   isFreshOwnerAuth,
@@ -52,21 +51,8 @@ export function createOwnerSensitiveGate(
   env: NodeJS.ProcessEnv,
   store: OwnerSessionSharedStore,
   now: () => number = Date.now,
-): RequestHandler[] {
-  // 認可判定を行う経路にはレート制限を課す（対象外・既定OFFでは数えない）。
-  const sensitiveRateLimitGuard = rateLimit({
-    windowMs: 60_000,
-    limit: 60,
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: (req) => req.method !== "POST"
-      || !OWNER_SENSITIVE_PATHS.includes(req.path)
-      || !ownerSensitiveGateEnabled(env),
-    handler: (_req, res) => {
-      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED", authenticated: false });
-    },
-  });
-  const gate: RequestHandler = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+): RequestHandler {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (req.method !== "POST" || !OWNER_SENSITIVE_PATHS.includes(req.path)) {
       next();
       return;
@@ -119,6 +105,5 @@ export function createOwnerSensitiveGate(
       return;
     }
     next();
-    };
-  return [sensitiveRateLimitGuard, gate];
+  };
 }

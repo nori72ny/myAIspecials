@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler, type Express, type Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import { originChatBoundaryGuard } from "../legacy/originChatBoundaryGuard.js";
 import { createOriginChatRouter } from "../legacy/originChatRouter.js";
 import { createOriginStreamingChatRouter } from "../legacy/originStreamingChatRouter.js";
@@ -32,7 +33,7 @@ import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscrib
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
 import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
-import { createOwnerSensitiveGate } from "./ownerSensitiveGate.js";
+import { OWNER_SENSITIVE_PATHS, createOwnerSensitiveGate, ownerSensitiveGateEnabled } from "./ownerSensitiveGate.js";
 import { InMemoryOwnerSessionStore, createOwnerSessionStoreFromEnv, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
 
@@ -116,7 +117,19 @@ export function createOriginApp(
   const ownerSessionStore = integrations.ownerSessionStore
     ?? createOwnerSessionStoreFromEnv(env) ?? new InMemoryOwnerSessionStore();
   app.use(createOwnerSessionRouter(env, ownerSessionStore));
-  app.use(createOwnerSensitiveGate(env, ownerSessionStore));
+  const ownerSensitiveRateLimitGuard = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.method !== "POST"
+      || !OWNER_SENSITIVE_PATHS.includes(req.path)
+      || !ownerSensitiveGateEnabled(env),
+    handler: (_req, res) => {
+      res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED", authenticated: false });
+    },
+  });
+  app.use(ownerSensitiveRateLimitGuard, createOwnerSensitiveGate(env, ownerSessionStore));
   app.use(createOriginVoiceTranscribeRouter(env));
   // The code delegation is one shared instance for the v3 router and
   // the interop router, so an interop run's code steps delegate through
