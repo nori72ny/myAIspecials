@@ -14,6 +14,7 @@ import { AGENT_GUIDE_COPY } from '../agentGuideCopy';
 import { resolveInputHandoff, withAttachmentNames } from '../inputHandoff';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
+import { OriginJarvisIntakeCard } from './OriginJarvisIntakeCard';
 import { jarvisDockVisible } from '../../agent/originJarvisPreview';
 import { JARVIS_CLOSE_SIDEBAR_EVENT, JARVIS_MINIMIZE_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
@@ -439,6 +440,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     </div>
 
     {/* JARVIS下部ドック（外部3者統合）: 主操作は下部親指圏、通常フローで重ねない。 */}
+    {jarvisPreview && <OriginJarvisIntakeCard />}
     {jarvisPreview && <OriginJarvisPreviewPanel onRecovered={() => setJarvisPreview(jarvisDockVisible())} />}
     {shellV66 && <OriginShellV66Nav isEn={isEn} screen={historyOpen ? 'history' : shellScreen} onHome={() => { closeHistory(); setShellScreen('home'); handleGoHome(); }} onHistory={() => handleHistoryOpenChange(!historyOpen)} onSettings={onOpenSettings ? () => { closeHistory(); setShellScreen('settings'); handleSidebarOpenSettings(); } : undefined} />}
 
