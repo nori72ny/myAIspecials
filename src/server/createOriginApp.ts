@@ -63,6 +63,15 @@ export function createOriginApp(
   app.use("/api/creative/v1.5", requireSafeOriginChatRequest(env), createOriginChatRateLimiter(Date.now, ["GET", "POST"]));
   app.use("/api/creative/v1.6", requireSafeOriginChatRequest(env), createOriginChatRateLimiter(Date.now, ["POST"]));
   app.use("/api/generate-image", requireSafeOriginChatRequest(env), createOriginChatRateLimiter(Date.now, ["POST"]));
+  // Agent v3 POSTs are provider/tool-consuming (plan capability issuance,
+  // execute, run advance) and were the only consuming POST surface without
+  // the shared same-Origin JSON gate: the legacy /api/agent router and the
+  // MCP chat router carry it internally, interop is token-authenticated
+  // cross-origin by design, and voice enforces the same rule itself
+  // (security improvement 2026-12-26, next slice after artifacts).
+  // Same-origin browser calls and no-Origin operator calls pass unchanged;
+  // the v3 router keeps its own rate limiters, so none is added here.
+  app.use("/api/agent/v3", requireSafeOriginChatRequest(env));
   // Voice transcription takes a raw audio body, not JSON, so the JSON-only
   // Origin gate cannot front it; the router enforces the same same-origin
   // rule itself. It still gets the shared chat rate limiter, and its raw

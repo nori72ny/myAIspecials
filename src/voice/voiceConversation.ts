@@ -216,7 +216,22 @@ const MAX_EMPTY_RESTARTS = 5;
 export const VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS: readonly number[] = [400, 1000, 2000];
 
 export type VoiceConversationPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
-export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'local-unavailable' | 'permission-denied' | 'microphone-unavailable' | 'failed';
+export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'local-unavailable' | 'permission-denied' | 'microphone-unavailable' | 'network-unavailable' | 'failed';
+
+/**
+ * Maps a recognizer error that persisted past its retry budget to
+ * the notice naming that cause, so the owner gets a next step
+ * they can act on (fix the microphone / check the connection)
+ * instead of the generic failure. Unknown or absent causes stay
+ * generic — never guess a cause the recognizer did not report.
+ */
+export function voiceConversationNoticeForRecognizerError(
+  error: string | null,
+): VoiceConversationNotice {
+  if (error === 'audio-capture') return 'microphone-unavailable';
+  if (error === 'network') return 'network-unavailable';
+  return 'failed';
+}
 
 export interface VoiceConversationState {
   mode: 'off' | 'on';
@@ -402,6 +417,11 @@ export class VoiceConversationController {
    * WAKE_RETRY_DELAYS_MS backoff and resets whenever a wake
    * session ends normally or hears anything. */
   private wakeRetryCount = 0;
+  /** Last recognizer error behind the current wake-retry chain,
+   * so the repeated-failure notice can name the actual cause
+   * (microphone vs network) instead of the generic failure.
+   * Cleared wherever the retry count resets. */
+  private lastWakeError: string | null = null;
   /** Local-only gate cache: 'unknown' until the first check
    * resolves. A user-initiated start resets 'unavailable' so a
    * language pack installed in the meantime is picked up. */
@@ -748,13 +768,10 @@ export class VoiceConversationController {
     if (delay === undefined) {
       // Budget spent: rest like any other exhausted loop, with
       // the failure on the status line instead of a silent stall.
-      // A persistent 'audio-capture' means the microphone itself
-      // is unusable (missing, disconnected, or held by another
-      // app) — say so, with the next step, rather than the
-      // generic failure the owner cannot act on.
-      const notice = this.lastTurnStartError === 'audio-capture'
-        ? 'microphone-unavailable'
-        : 'failed';
+      // Name the persisted cause (unusable microphone, network)
+      // with its next step, rather than the generic failure the
+      // owner cannot act on.
+      const notice = voiceConversationNoticeForRecognizerError(this.lastTurnStartError);
       this.turnStartRetries = 0;
       this.lastTurnStartError = null;
       this.setState({ notice });
@@ -805,7 +822,7 @@ export class VoiceConversationController {
     // the retried session continues accumulating it.
     this.stopSession();
     if (kind === 'wake') {
-      if (this.state.wakeWaiting) this.scheduleWakeRetry();
+      if (this.state.wakeWaiting) this.scheduleWakeRetry(error);
     } else if (this.state.mode === 'on' && this.state.phase === 'listening') {
       this.scheduleTurnStartRetry(error);
     } else {
@@ -918,6 +935,7 @@ export class VoiceConversationController {
   private handleWakeResult(heard: string): void {
     if (!heard) return;
     this.wakeRetryCount = 0; // a live session proves the path works
+    this.lastWakeError = null;
     const match = matchWakePhrase(heard);
     if (!match.matched) return; // discarded on the spot, by design
     this.stopSession();
@@ -926,6 +944,7 @@ export class VoiceConversationController {
 
   private handleWakeEnd(): void {
     this.wakeRetryCount = 0; // a session that ends normally is healthy
+    this.lastWakeError = null;
     if (this.state.mode !== 'on' || !this.state.wakeWaiting) return;
     if (this.state.phase !== 'idle') return;
     this.schedule(() => {
@@ -941,10 +960,14 @@ export class VoiceConversationController {
    * the retry itself continues at the capped delay so a
    * recognizer that recovers (network back, audio path free) is
    * picked up without the owner touching anything. */
-  private scheduleWakeRetry(): void {
+  private scheduleWakeRetry(error?: string): void {
+    if (error !== undefined) this.lastWakeError = error;
     this.wakeRetryCount += 1;
     if (this.wakeRetryCount >= WAKE_FAILURE_NOTICE_THRESHOLD) {
-      this.setState({ notice: 'failed', phase: 'idle' });
+      // Standby keeps retrying at the cap; the notice names the
+      // persisted cause so the owner can fix it meanwhile.
+      const notice = voiceConversationNoticeForRecognizerError(this.lastWakeError);
+      this.setState({ notice, phase: 'idle' });
     } else {
       this.setState({ phase: 'idle' });
     }
@@ -1164,6 +1187,7 @@ export class VoiceConversationController {
       return;
     }
     this.wakeRetryCount = 0;
+    this.lastWakeError = null;
     this.setState({ mode: 'on', wakeWaiting: true, phase: 'idle', notice: null });
     if (!this.recognition) this.beginSession('wake');
   }
@@ -1199,6 +1223,7 @@ export class VoiceConversationController {
     if (!enabled) {
       this.deps.onWakeWaitingChange?.(false);
       this.wakeRetryCount = 0;
+    this.lastWakeError = null;
       this.setState({ wakeWaiting: false });
       if (this.sessionKind === 'wake') {
         this.stopSession();
@@ -1216,6 +1241,7 @@ export class VoiceConversationController {
     if (this.localGate === 'unavailable') this.localGate = 'unknown';
     this.deps.onWakeWaitingChange?.(true);
     this.wakeRetryCount = 0;
+    this.lastWakeError = null;
     this.setState({ wakeWaiting: true, notice: null });
     if (this.state.mode !== 'on') {
       // Wake waiting implies conversation mode: starting the mode

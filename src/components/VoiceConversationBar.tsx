@@ -103,6 +103,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
         ? (ja ? '端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません。対応ブラウザで日本語の音声認識パックを導入してから、もう一度お試しください' : 'On-device speech recognition could not be confirmed, so conversation and wake-phrase standby will not start. Install the Japanese on-device recognition pack in a supported browser, then try again')
       : notice === 'permission-denied'
         ? (ja ? 'マイクの使用が許可されませんでした。ブラウザの設定でマイクを許可してください' : 'Microphone access was not allowed. Please allow the microphone in your browser settings')
+      : notice === 'network-unavailable'
+        ? (ja ? '音声認識で通信エラーが続きました。接続を確認してから、もう一度お試しください。文字入力はそのまま使えます' : 'Speech recognition kept hitting a network error. Check your connection, then try again. Text input still works')
       : notice === 'microphone-unavailable'
         ? (ja ? 'マイクを使えませんでした。接続を確認し、他のアプリがマイクを使っていないか確かめてから、もう一度お試しください。文字入力はそのまま使えます' : 'The microphone could not be used. Check its connection and that no other app is using it, then try again. Text input still works')
         : notice === 'failed'

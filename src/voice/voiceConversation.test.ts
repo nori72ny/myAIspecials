@@ -7,6 +7,7 @@ import {
   ORIN_CONVERSATION_OPENING_TEXT,
   ORIN_CONVERSATION_OPENING_TEXT_ALTER_EGO,
   VoiceConversationController,
+  voiceConversationNoticeForRecognizerError,
   VOICE_CONVERSATION_ACK_ID,
   VOICE_CONVERSATION_CLOSING_ID,
   VOICE_CONVERSATION_DAILY_LIMIT,
@@ -776,6 +777,27 @@ describe('VoiceConversationController turn-start resilience', () => {
     ctx.controller.dispose();
   });
 
+  it('names the network when a network error persists past the turn retry budget', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    for (const delay of VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS) {
+      ctx.recognitions.at(-1)!.emitError('network');
+      expect(ctx.controller.getState().notice).toBeNull();
+      ctx.scheduler.fireByMs(delay);
+    }
+    ctx.recognitions.at(-1)!.emitError('network');
+    expect(ctx.controller.getState().phase).toBe('idle');
+    expect(ctx.controller.getState().notice).toBe('network-unavailable');
+    ctx.controller.dispose();
+  });
+
+  it('maps only known recognizer causes to a named notice', () => {
+    expect(voiceConversationNoticeForRecognizerError('audio-capture')).toBe('microphone-unavailable');
+    expect(voiceConversationNoticeForRecognizerError('network')).toBe('network-unavailable');
+    expect(voiceConversationNoticeForRecognizerError('some-future-error')).toBe('failed');
+    expect(voiceConversationNoticeForRecognizerError(null)).toBe('failed');
+  });
+
   it('never retries a permission error: it ends the conversation at once', () => {
     const ctx = setup();
     startToListening(ctx);
@@ -1130,10 +1152,26 @@ describe('VoiceConversationController wake phrase', () => {
     ctx.scheduler.fireByMs(3000);
     ctx.recognitions.at(-1)!.emitError('network');
     expect(ctx.controller.getState().wakeWaiting).toBe(true);
-    expect(ctx.controller.getState().notice).toBe('failed');
+    // The notice names the persisted cause (network), not the
+    // generic failure, so the owner knows to check the connection.
+    expect(ctx.controller.getState().notice).toBe('network-unavailable');
     // Still retrying at the capped delay — recovery needs no touch.
     ctx.scheduler.fireByMs(10000);
     expect(ctx.recognitions.at(-1)!.started).toBe(true);
+  });
+
+  it('names the microphone after repeated wake audio-capture failures, standby still armed', () => {
+    const ctx = setup();
+    startToWakeWaiting(ctx);
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    ctx.scheduler.fireByMs(1000);
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    ctx.scheduler.fireByMs(3000);
+    expect(ctx.controller.getState().notice).toBeNull();
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    expect(ctx.controller.getState().wakeWaiting).toBe(true);
+    expect(ctx.controller.getState().notice).toBe('microphone-unavailable');
+    ctx.controller.dispose();
   });
 
   it('reopens the wake session when its start throws instead of sitting armed but dead', () => {

@@ -322,6 +322,38 @@ describe("createOriginApp provider isolation", () => {
 
   });
 
+  it("blocks cross-origin agent v3 plan requests before capability issuance", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/agent/v3/plan")
+      .set("Origin", "https://attacker.example")
+      .send({ goal: "Create a sales report." });
+
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-JSON agent v3 requests like other consuming routes", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/agent/v3/plan")
+      .set("Content-Type", "text/plain")
+      .send("goal=report");
+
+    expect(response.status).toBe(415);
+    expect(response.body.code).toBe("UNSUPPORTED_MEDIA_TYPE");
+  });
+
+  it("keeps no-Origin agent v3 requests reaching the handler unchanged", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/agent/v3/plan")
+      .send({ goal: "Create a sales report." });
+
+    // No capability secret is configured in this suite, so reaching the
+    // handler is the fail-closed 503, exactly as before the Origin gate.
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe("AGENT_APPROVAL_NOT_CONFIGURED");
+  });
+
   it("rate limits repeated legacy agent requests before the approval handler", async () => {
     const app = createOriginApp();
     for (let attempt = 0; attempt < 8; attempt += 1) {
