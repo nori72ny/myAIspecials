@@ -336,3 +336,26 @@ push・マージ・公開・必須化ON・実DB適用は本節の範囲外で、
   （現行の browser-approval 呼び出し2箇所は未送信）、Previewでの
   本番同等検査、外部再検査。前提が揃うまで必須化ONにしない。
 - 未確認のまま: 実DB往復、実機、モバイル幅、外部合格。
+
+## 最終head再検証と外部指摘修正（2026-12-26）
+
+外部再検査 8.5/10（前回 8.9/10、-0.4、不合格）の指摘への修正。
+合格とは言わない。マージ・公開・必須化ON・実DB適用はしていない。
+
+- SHA区別（混在の解消）: Preview実測(c)〜(e)は `d9db36f5`、フレーク修正は
+  `28803a7f`、固定時計化は `d330d222`、証拠整備は `54a83aa4`、
+  S3/S4影配線追加は `cd4f6c1c`。各実績はその時点のheadに対するもので、
+  最終headの実績として読み替えない。最終headのCI・テストはpush後に
+  check-runsで再取得し、内訳（success/skipped/neutral、skipped・neutralは
+  成功に数えない）をPRへ記録する。
+- クライアントCSRF配線: browser-approval呼び出し2箇所
+  （`AgentWorkspaceView.tsx`・`AgentTaskBoard.tsx`）が
+  `GET /api/owner/session/status` の csrfToken を `x-origin-csrf` で送る
+  配線を追加した（`src/security/ownerCsrfClient.ts`、保存なし）。
+  認証無効・未認証時はヘッダなしで従来どおり送り、必須化ON時は
+  サーバーが401/403でfail-closedに拒否する。
+- 実DB未適用の明記: マイグレーションは未適用で、共有ストア・複数
+  インスタンス間の失効共有・試行カウンタ・DB障害時503は未実証。
+  既定OFF影配線のままで、本番有効化・認証必須化はしていない。
+- 未確認のまま: 実DB適用と統合・複数インスタンス試験、実機・モバイル幅、
+  外部合格。
