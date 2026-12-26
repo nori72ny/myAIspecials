@@ -2637,3 +2637,87 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
     line-height: 1.6 !important;
   }
 }
+
+/* UI/UX re-inspection fix (2026-12-26, candidates 1+5): short-height
+   heading compression and mobile starter-chip right-edge clipping.
+   Measured defect: at 390x480 with a mode attached the heading's
+   height compressed to 0 (320x568 mode: 16.9px) because the mobile
+   home layout was height-locked to calc(100% - 108px) and the intro
+   (flex 0 1 auto) plus the chip row absorbed the shortage by
+   shrinking under overflow hidden / line-clamp; the scroller never
+   gained scroll room, so the heading was unrecoverable. The layout
+   now keeps that height only as a minimum: when the content is
+   taller (short viewport, mode chip + hint, long draft, wrapped
+   chips) the layout grows and .origin-chat-scroll scrolls, and no
+   home zone shrinks. Normal-height geometry is unchanged because
+   the minimum still equals the old fixed height and the chips'
+   auto top margin still absorbs the void above the composer.
+   Chips: below 640px the row wraps instead of scrolling sideways,
+   so at 390px/320px every chip is fully visible without a horizontal
+   gesture (measured before: 3rd chip cut at the right edge at
+   390px, 3rd/4th off-screen at 320px). Tap height stays 44px
+   (h-11 on the button); the extra row's height is absorbed by the
+   same auto margin, or by scrolling on short viewports. */
+@media (max-width: 639px) {
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    height: auto !important;
+    min-height: calc(100% - 108px) !important;
+  }
+  .origin-app main .origin-home-intro {
+    flex: 0 0 auto !important;
+  }
+  .origin-app main .origin-home-intro > h1,
+  .origin-app main .origin-home-intro > p {
+    flex-shrink: 0 !important;
+  }
+  .origin-app main [data-testid="origin-starter-chips"] {
+    flex: 0 0 auto !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    overflow-x: visible !important;
+    row-gap: 4px !important;
+    /* The one-line row's right fade + end padding (scrollability
+       cue) would slice the wrapped rows and steal 32px of line
+       width (320px wrapped to three rows); wrapped chips need
+       neither. */
+    padding-right: 0 !important;
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
+  }
+}
+/* Short landscape phones cross the 640px breakpoint, so the mobile
+   block above does not reach them; the same no-shrink rule keeps
+   the heading and chips whole there and lets the scroller scroll. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .origin-app main .origin-home-intro,
+  .origin-app main [data-testid="origin-starter-chips"] {
+    flex-shrink: 0 !important;
+  }
+  .origin-app main .origin-home-intro > h1,
+  .origin-app main .origin-home-intro > p {
+    flex-shrink: 0 !important;
+  }
+}
+
+/* Short-viewport compaction for the wrapped chips (same fix): the
+   second chip row adds 48px, which at 320x568 pushed the composer
+   59px past the fold. Below 640px height the intro's top margin and
+   paddings (sized for tall phones) collapse so heading, wrapped
+   chips and composer fit one short screen again; anything taller
+   (mode attached, long draft) scrolls per the block above. The
+   composer's bottom safe-area padding is untouched. */
+@media (max-width: 639px) and (max-height: 640px) {
+  .origin-app main .origin-home-intro {
+    margin-top: 4px !important;
+    padding-block: 0 !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 6px !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+  }
+  .origin-app main [data-testid="origin-starter-chips"] {
+    row-gap: 2px !important;
+  }
+}
