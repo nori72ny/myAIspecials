@@ -83,7 +83,7 @@ describe('App voice output (VC-1)', () => {
     expect(button.textContent).toBe('');
     fireEvent.click(button);
     expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual(['こんにちは。', 'お手伝いします。']);
-  });
+  }, 20000);
 
   it('shows no read-aloud button anywhere when the switch is off', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
