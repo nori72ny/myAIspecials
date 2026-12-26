@@ -1,7 +1,11 @@
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { historySessionTitle, type ConversationMessage, type ConversationSession } from './App';
-import SettingsModal from './components/SettingsModal';
+// UI/UX re-inspection fix (2026-12-26, candidate 2): settings only
+// render after the user opens them (SettingsModal returns null while
+// closed), so the modal chunk loads on first open instead of adding
+// to the initial transfer.
+const SettingsModal = lazy(() => import('./components/SettingsModal'));
 import SettingsErrorBoundary from './components/SettingsErrorBoundary';
 import SplashScreen from './components/SplashScreen';
 import FocusModeController from './components/FocusModeController';
@@ -387,9 +391,11 @@ function PersonalReleaseRoot() {
     <FocusModeController language={settings.language} />
     <SplashScreen ready={hasPainted} oncePerSession />
     <PersonalEditionApp settings={settings} onOpenSettings={(section) => { setSettingsFocusSection(section ?? null); setIsSettingsOpen(true); }} messages={messages} sessions={sessions} artifacts={artifacts} onArchiveSession={archiveSession} onRestoreSession={restoreSession} onDeleteSession={deleteSession} onRenameSession={renameSession} onMessagesChange={(next) => { dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); }} onArtifactsChange={(next) => { dirtyDuringHydration.current.artifacts = true; setArtifacts(next); }} resetSignal={resetSignal} />
-    <SettingsErrorBoundary onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} resetKey={isSettingsOpen}>
+    {isSettingsOpen && <SettingsErrorBoundary onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} resetKey={isSettingsOpen}>
+      <Suspense fallback={<p role="status" className="sr-only">設定を読み込んでいます</p>}>
       <SettingsModal isOpen={isSettingsOpen} focusSection={settingsFocusSection} onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} settings={settings} updateSettings={updateSettings} savedConversationCount={sessions.length} onExportHistory={exportHistory} onImportHistory={importHistory} onResetHistory={resetConversation} sourceSessionIds={new Set(sessions.map((session) => session.id))} onOpenSourceSession={openSourceSession} />
-    </SettingsErrorBoundary>
+      </Suspense>
+    </SettingsErrorBoundary>}
     {updateReady && <div role="status" className="origin-pwa-update-notice"><span>{t.pwaUpdateNotice}</span><button type="button" className="origin-pwa-update-notice__apply" onClick={() => window.dispatchEvent(new CustomEvent(PWA_APPLY_UPDATE_EVENT))}>{t.pwaUpdateApply}</button></div>}
     {(!isHydrated || storageHealth !== 'ready') && <p data-testid="origin-storage-status" role="status" className="sr-only">{!isHydrated ? 'この端末への保存を準備しています。' : 'この端末に保存できないため、このセッションはメモリ上だけで続けています。'}</p>}
   </>;

@@ -108,8 +108,13 @@ export default defineConfig(() => {
               if (id.includes('react-markdown') || id.includes('remark') || id.includes('rehype') || id.includes('unified') || id.includes('micromark') || id.includes('mdast') || id.includes('hast')) {
                 return 'vendor-markdown';
               }
+              // DOMPurify is used by the entry itself (App), so it
+              // must not share the markdown chunk: that pinned
+              // vendor-markdown into the initial modulepreload even
+              // after the answer renderer became lazy (UI/UX
+              // re-inspection fix, 2026-12-26, candidate 2).
               if (id.includes('dompurify')) {
-                return 'vendor-markdown';
+                return 'vendor-libs';
               }
               return 'vendor-libs';
             }

@@ -626,7 +626,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByTitle('プレビュー')).toBeTruthy();
   });
 
-  it('renders Markdown artifacts as finished content before source text', () => {
+  it('renders Markdown artifacts as finished content before source text', async () => {
     const markdownArtifact: ArtifactBlock = {
       id: 'artifact-md',
       type: 'markdown',
@@ -639,7 +639,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     render(<ArtifactWorkspace artifact={markdownArtifact} isOpen language="ja" onClose={() => undefined} />);
 
     expect(screen.getByTestId('artifact-markdown-preview')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'レポート', level: 1 })).toBeTruthy();
+    // The markdown renderer is lazy (UI/UX re-inspection fix
+    // 2026-12-26, candidate 2): raw text shows first, then the
+    // finished rendering replaces it once the chunk arrives.
+    expect(await screen.findByRole('heading', { name: 'レポート', level: 1 }, { timeout: 10000 })).toBeTruthy();
     expect(screen.getByRole('list').textContent).toContain('結論A');
     expect(screen.queryByRole('button', { name: 'コードを表示' })).toBeNull();
     expect(screen.queryByTestId('responsive-viewport-bar')).toBeNull();
