@@ -122,7 +122,7 @@
    the surface itself stays transparent — no card, no border, no shadow. */
 .origin-chat-assistant {
   width: 100%;
-  max-width: 45rem;
+  max-width: var(--content-answer);
   margin-inline: auto;
   background: transparent !important;
   border-color: transparent !important;
@@ -2186,19 +2186,26 @@ button.origin-orin-panel__feature-row {
    requires; the visible 36px pill (spec §3) is carried by the inner
    span, so the row's hit area grows without changing the pill's
    shape, frame or hover surface. */
+/* Candidate chips wear the accent wash (UI/UX再検査 2026-12-26):
+   the transparent/white pill read as a foreign body next to the teal
+   accent. --accent-strong text on --accent-soft measures 8.41:1 in
+   light (#134E4A on #CCFBF1) and 6.41:1 in dark (#5EEAD4 on
+   #134E4A); the hover deepens the wash toward --accent-primary and
+   stays above 7:1 in light. Tokens only, so luxury/glass themes
+   follow their own accent family. */
 .origin-starter-chip {
   border: 0;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--accent-strong);
   cursor: pointer;
 }
 .origin-starter-chip__pill {
-  border: 1px solid var(--border-default);
-  background: transparent;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
   transition: background-color 140ms ease;
 }
 .origin-starter-chip:hover .origin-starter-chip__pill {
-  background: var(--bg-surface-muted);
+  background: color-mix(in oklch, var(--accent-soft) 82%, var(--accent-primary));
 }
 .origin-starter-chip__icon {
   flex: none;
