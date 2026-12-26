@@ -217,3 +217,8 @@
 .origin-jarvis__approval-card p{margin:6px 0}
 .origin-jarvis__approval-card-title{font-weight:700;font-size:16px;color:#fde68a}
 .origin-jarvis__approval-card-label{font-weight:700}
+/* 停止確認欄はスクロール領域外に固定し、狭幅でも初期表示で下部バーに覆われない。 */
+.origin-jarvis__stop-confirm{flex:0 0 auto;margin:8px 0 0}
+.origin-jarvis__stop-confirm .origin-jarvis__card-note{margin-top:0}
+.origin-jarvis__stop-confirm .origin-jarvis__btn{width:100%;min-height:48px;margin-top:8px;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.origin-jarvis__stop-confirm .origin-jarvis__actions{border-top:none;padding-top:0}

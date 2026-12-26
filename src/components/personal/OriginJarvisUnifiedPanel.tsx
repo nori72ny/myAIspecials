@@ -707,6 +707,34 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
             : (state.planWindowOpen ? '読み取り専用・計画窓が開いています' : '読み取り専用・待機中')}
         </p>
       </div>
+      {/* 停止確認はスクロール領域の外（ヘッダー直下）に固定する。390px実測で
+          領域内だと初期位置で下部バーに覆われ中心が押せなかったため（2026-12-26）。 */}
+      {stop.state === 'stop_requested' && (
+        <div data-testid="origin-jarvis-unified-stop-confirm" className="origin-jarvis__card origin-jarvis__stop-confirm">
+          {companionConnected ? (<>
+          <p role="alert" className="origin-jarvis__card-note">
+            停止を完了するには、残りの停止確認を押してください。
+          </p>
+          <div className="origin-jarvis__actions">
+            {stop.pendingAcks.includes('gesture') && (
+              <button type="button" data-testid="origin-jarvis-unified-ack-gesture" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckGesture}>
+                ジェスチャー停止を確認する
+              </button>
+            )}
+            {stop.pendingAcks.includes('transport') && (
+              <button type="button" data-testid="origin-jarvis-unified-ack-transport" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckTransport}>
+                搬送停止を確認する
+              </button>
+            )}
+          </div></>) : (<>
+          <p role="alert" className="origin-jarvis__card-note">
+            相棒アプリは未接続です。ジェスチャー・搬送の実確認はできません。確認対象なしとして記録すると停止完了になりますが、実機確認ではありません。
+          </p>
+          <button type="button" data-testid="origin-jarvis-unified-ack-not-connected" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckNotConnected}>
+            未接続のため確認対象なしとして記録する
+          </button></>)}
+        </div>
+      )}
       <div data-testid="origin-jarvis-unified-body" className="origin-jarvis__unified-body">
         <div className="origin-jarvis__guide-chips" aria-label="質問例">
           {['履歴はどこ？', '設定はどこ？', '何ができる？', '23×17はいくつですか'].map((example) => (
@@ -754,32 +782,6 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
               })()}
             </p>
             <p>承認は画面のボタンだけです。声の「はい」は承認になりません。</p>
-          </div>
-        )}
-        {stop.state === 'stop_requested' && (
-          <div data-testid="origin-jarvis-unified-stop-confirm" className="origin-jarvis__card">
-            {companionConnected ? (<>
-            <p role="alert" className="origin-jarvis__card-note">
-              停止を完了するには、残りの停止確認を押してください。
-            </p>
-            <div className="origin-jarvis__actions">
-              {stop.pendingAcks.includes('gesture') && (
-                <button type="button" data-testid="origin-jarvis-unified-ack-gesture" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckGesture}>
-                  ジェスチャー停止を確認する
-                </button>
-              )}
-              {stop.pendingAcks.includes('transport') && (
-                <button type="button" data-testid="origin-jarvis-unified-ack-transport" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckTransport}>
-                  搬送停止を確認する
-                </button>
-              )}
-            </div></>) : (<>
-            <p role="alert" className="origin-jarvis__card-note">
-              相棒アプリは未接続です。ジェスチャー・搬送の実確認はできません。確認対象なしとして記録すると停止完了になりますが、実機確認ではありません。
-            </p>
-            <button type="button" data-testid="origin-jarvis-unified-ack-not-connected" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckNotConnected}>
-              未接続のため確認対象なしとして記録する
-            </button></>)}
           </div>
         )}
         <details data-testid="origin-jarvis-unified-details" className="origin-jarvis__details">

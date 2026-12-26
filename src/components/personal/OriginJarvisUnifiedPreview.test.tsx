@@ -147,6 +147,10 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-unified-ack-gesture')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified-ack-not-connected').closest('details')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified-details').hasAttribute('open')).toBe(false);
+    // 回帰: 390pxで初期位置が下部バーに覆われたため、停止確認欄は
+    // スクロール領域（unified-body）の外に置く。領域内へ戻すと再発する。
+    expect(confirmBox.closest('[data-testid="origin-jarvis-unified-body"]')).toBeNull();
+    expect(confirmBox.className).toContain('origin-jarvis__stop-confirm');
 
     fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-not-connected'));
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('緊急停止が完了しました');
