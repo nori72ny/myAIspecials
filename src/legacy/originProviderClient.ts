@@ -790,12 +790,22 @@ export function originExplicitBrevityRequested(messages: readonly OriginChatMess
   return false;
 }
 
+// Expansion eligibility is deliberately separate from the budget
+// boost set above: review keeps its 2,048 ceiling (no boost), but a
+// far-too-short explicit-detail answer classified as review (the
+// DR-P10 explainer shape) still gets its one expansion generation,
+// itself capped by the same request budget.
+const ORIGIN_DETAIL_EXPANSION_TASK_TYPES: ReadonlySet<OriginExecutionPlan["taskType"]> = new Set([
+  ...ORIGIN_DETAIL_BOOST_TASK_TYPES,
+  "review",
+]);
+
 export function originDetailExpansionRequired(
   taskType: OriginExecutionPlan["taskType"],
   messages: readonly OriginChatMessage[],
   answerText: string,
 ): boolean {
-  if (!ORIGIN_DETAIL_BOOST_TASK_TYPES.has(taskType)) return false;
+  if (!ORIGIN_DETAIL_EXPANSION_TASK_TYPES.has(taskType)) return false;
   if (!originExplicitDetailRequested(messages)) return false;
   if (originExplicitBrevityRequested(messages)) return false;
   return answerText.trim().length < ORIGIN_DETAIL_EXPANSION_TRIGGER_CHARS;
