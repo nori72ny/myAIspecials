@@ -455,6 +455,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
                   persistStop={persistUnifiedStop}
                   onEmergencyStop={() => { if (!core.halted) { core.emergencyStop(); refresh(); } }}
                   onStopStateChange={refresh}
+                  onUnifiedResume={(reason) => { if (core.halted) { core.confirmEmergencyStop(); core.recover(reason); refresh(); } }}
                   pendingGuideRequest={pendingGuideRequest}
                   onGuideRequestConsumed={(seq) => {
                     setPendingGuideRequest((current) => (current?.seq === seq ? null : current));

@@ -142,18 +142,18 @@ describe('JARVIS統一コア限定接続', () => {
     expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('stop_requested');
     // 回帰: 停止確認ボタンは閉じた折りたたみの中に隠さず、案内付きで外に出す。
     const confirmBox = screen.getByTestId('origin-jarvis-unified-stop-confirm');
-    expect(confirmBox.textContent).toContain('停止を完了するには、残りの停止確認を押してください');
+    expect(confirmBox.textContent).toContain('相棒アプリは未接続です');
     expect(confirmBox.closest('details')).toBeNull();
-    expect(screen.getByTestId('origin-jarvis-unified-ack-gesture').closest('details')).toBeNull();
-    expect(screen.getByTestId('origin-jarvis-unified-ack-transport').closest('details')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-ack-gesture')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-ack-not-connected').closest('details')).toBeNull();
     expect(screen.getByTestId('origin-jarvis-unified-details').hasAttribute('open')).toBe(false);
 
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-gesture'));
-    expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
-      .toContain('まだ停止完了ではありません');
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-transport'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-not-connected'));
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('緊急停止が完了しました');
+    // 完了表示でも実機確認ではないことを明示し、記録にも残す（模擬ack廃止）。
+    expect(document.body.textContent).toContain('相棒未接続・確認対象なしとして記録。実機確認ではありません');
     expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('"state":"stopped"');
+    expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('not_connected');
 
     const resume = screen.getByTestId('origin-jarvis-unified-resume') as HTMLButtonElement;
     expect(resume.disabled).toBe(true);
@@ -164,6 +164,7 @@ describe('JARVIS統一コア限定接続', () => {
     expect(resume.disabled).toBe(false);
     fireEvent.click(resume);
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('待機中');
+    expect(screen.getByTestId('origin-jarvis-status').textContent).not.toContain('停止');
   });
 
   it('ON時: 破損した停止記録は fail-closed で停止状態から始まる', () => {
