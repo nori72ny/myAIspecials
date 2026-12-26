@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ORIGIN_DETAIL_REQUEST_BUDGET_TOKENS,
+  ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS,
   ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS,
   originCompletionTokenBudget,
   originExplicitDetailRequested,
@@ -79,10 +80,20 @@ describe("answer-length budgets (items 2, 3, 6)", () => {
     ])).toBe(false);
   });
 
+  it("pins review/security to the dedicated 2,048 ceiling, detail request included (E-05 timeout fix)", () => {
+    expect(ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS).toBe(2_048);
+    for (const taskType of ["review", "security"] as const) {
+      expect(originCompletionTokenBudget(taskType)).toBe(2_048);
+      expect(originRequestCompletionBudget(requestWith(taskType, "教えてください"))).toBe(2_048);
+      // The ceiling holds even on an explicit detail request, or
+      // the 90s-timeout shape (HTTP 504) returns.
+      expect(originRequestCompletionBudget(requestWith(taskType, "詳しく教えてください"))).toBe(2_048);
+    }
+  });
+
   it("raises explanation/comparison types to 6,144 only on an explicit detail request (item 3)", () => {
-    for (const taskType of ["review", "research", "ux", "architecture"] as const) {
+    for (const taskType of ["research", "ux", "architecture"] as const) {
       expect(originRequestCompletionBudget(requestWith(taskType, "詳しく教えてください"))).toBe(ORIGIN_DETAIL_REQUEST_BUDGET_TOKENS);
-      // review base is 4,096 (E-05 structure fix restored the cap).
       expect(originRequestCompletionBudget(requestWith(taskType, "教えてください"))).toBe(4_096);
     }
     // Short factual types stay put even when detail is asked for.
@@ -168,7 +179,15 @@ describe("Groq direct-chat reasoning bound and truncation flag (items 1, 4)", ()
   });
 
   it("applies the detail raise and the synthesis floor at the send (items 3, 6)", async () => {
-    const detail = await captureGroqBody({ ...chatRequest, messages: [{ role: "user", content: "詳しく教えてください" }] });
+    // chatRequest is review: the dedicated 2,048 ceiling holds at
+    // the send even on an explicit detail request (E-05 timeout fix).
+    const reviewDetail = await captureGroqBody({ ...chatRequest, messages: [{ role: "user", content: "詳しく教えてください" }] });
+    expect(reviewDetail.body.max_tokens).toBe(2_048);
+    const detail = await captureGroqBody({
+      plan: groqPlan("research"),
+      messages: [{ role: "user", content: "詳しく教えてください" }],
+      systemInstruction: "安全に回答してください。",
+    });
     expect(detail.body.max_tokens).toBe(6_144);
     const richSynthesis = await captureGroqBody({
       plan: groqPlan("research"),
@@ -281,17 +300,22 @@ describe("Cloudflare raised budgets at the send (items 3, 6)", () => {
     return (JSON.parse(String(inferenceCall?.[1]?.body)) as { max_tokens: number }).max_tokens;
   };
 
-  it("sends 6,144 for an explicit detail request and 4,096 without one (item 3, E-05 structure fix)", async () => {
+  it("sends the dedicated 2,048 review ceiling with or without a detail request (E-05 timeout fix)", async () => {
     await expect(captureCfMaxTokens({
       plan: cfPlan("review"),
       messages: [{ role: "user", content: "詳しく教えてください" }],
       systemInstruction: "安全に回答してください。",
-    })).resolves.toBe(6_144);
+    })).resolves.toBe(2_048);
     await expect(captureCfMaxTokens({
       plan: cfPlan("review"),
       messages: [{ role: "user", content: "教えてください" }],
       systemInstruction: "安全に回答してください。",
-    })).resolves.toBe(4_096);
+    })).resolves.toBe(2_048);
+    await expect(captureCfMaxTokens({
+      plan: cfPlan("security"),
+      messages: [{ role: "user", content: "教えてください" }],
+      systemInstruction: "安全に回答してください。",
+    })).resolves.toBe(2_048);
   });
 
   it("sends 6,144 for a rich-source synthesis and 4,096 for a thin one (item 6)", async () => {
