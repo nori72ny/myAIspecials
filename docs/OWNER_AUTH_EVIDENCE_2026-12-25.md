@@ -306,3 +306,33 @@ Production には接触していない。合格とは言わない。
   複数インスタンス実測、実機（Pixel 9a / iPad Air）・モバイル幅、
   重要 API への認可・再認証適用（S3/S4）、
   外部再検査の合格（現状 8.5/10 不合格）。
+
+## S3/S4 影配線: 重要API発行口への所有者セッション認可（2026-12-26、隔離実装）
+
+外部再検査で未接続とされた S3/S4 の隔離実装。合格とは言わない。
+push・マージ・公開・必須化ON・実DB適用は本節の範囲外で、別承認が必要。
+
+- 実装: `src/server/ownerSensitiveGate.ts` を `createOriginApp.ts` で
+  ログインAPIと同一の共有ストア実体を使って配線した。対象は未認証連鎖の
+  発行口2件のみ: `POST /api/agent/v3/browser-approval` と
+  `POST /api/interop/v1/session`。発行物は短命（承認2分・interop 10分）で
+  消費側は発行物検証を既に持つため、発行口の認可で連鎖を閉じる。
+  operator資格情報・interop Bearerで認証する経路はCookie認証ではないため
+  対象外（CSRFも適用外）であり、受理条件は変えていない。
+- 既定OFF: `ORIGIN_OWNER_AUTH_REQUIRE_SENSITIVE` が正確な `'true'` でない
+  限り一切介入しない。既存の無効化スイッチ（browser-approval／interop
+  session の503）はそのまま維持される。
+- ON時の fail-closed 条件: 所有者認証無効・未構成は503、共有ストアが
+  Postgresでない場合（失効がインスタンス間で共有できない）も503、
+  ストア障害503、別Origin 403、未認証・改竄・重複Cookie・失効済み401、
+  sid束縛CSRF（`x-origin-csrf`）欠落・不一致・他セッション用403、
+  初回認証から15分超過は401 `OWNER_AUTH_REAUTH_REQUIRED`。
+- テスト: `src/server/ownerSensitiveGate.test.ts` 10件（既定OFF不介入と
+  既存503維持、スイッチ類似値6種のOFF固定、前提不足503、メモリストア503、
+  別Origin・未認証・改竄・重複、失効・ストア障害、CSRF 3種、
+  再認証16分拒否・14分通過、両発行口の正常通過、非対象経路の不変）。
+- ONにする前提（未了）: 実DBマイグレーション適用と共有ストア実測、
+  クライアントが status 応答の csrfToken を `x-origin-csrf` で送る配線
+  （現行の browser-approval 呼び出し2箇所は未送信）、Previewでの
+  本番同等検査、外部再検査。前提が揃うまで必須化ONにしない。
+- 未確認のまま: 実DB往復、実機、モバイル幅、外部合格。

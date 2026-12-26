@@ -32,7 +32,8 @@ import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscrib
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
 import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
-import type { OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
+import { createOwnerSensitiveGate } from "./ownerSensitiveGate.js";
+import { InMemoryOwnerSessionStore, createOwnerSessionStoreFromEnv, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
 
 const FULL_GIT_SHA = /^[0-9a-f]{40}$/i;
@@ -108,8 +109,14 @@ export function createOriginApp(
   // any router mounted after it would never see a raw-audio POST (it is
   // rejected 415 first). The voice route is a single exact path and the
   // router enforces the same-origin rule itself.
-  // 本物認証の影配線（既定OFF、必須化しない）。既存経路の受理条件は不変。
-  app.use(createOwnerSessionRouter(env, integrations.ownerSessionStore));
+  // 本物認証の影配線（既定OFF）。ログインAPIとS3/S4重要APIゲートで
+  // 同一の共有ストア実体を使い、失効判定を食い違わせない。
+  // ゲートは ORIGIN_OWNER_AUTH_REQUIRE_SENSITIVE='true' のときだけ
+  // browser-approval／interop session発行口へ認可を課し、それ以外は不介入。
+  const ownerSessionStore = integrations.ownerSessionStore
+    ?? createOwnerSessionStoreFromEnv(env) ?? new InMemoryOwnerSessionStore();
+  app.use(createOwnerSessionRouter(env, ownerSessionStore));
+  app.use(createOwnerSensitiveGate(env, ownerSessionStore));
   app.use(createOriginVoiceTranscribeRouter(env));
   // The code delegation is one shared instance for the v3 router and
   // the interop router, so an interop run's code steps delegate through
