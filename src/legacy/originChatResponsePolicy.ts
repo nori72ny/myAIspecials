@@ -2099,7 +2099,19 @@ function originAssembledDateLine(assembledInstruction: string): string {
 
 export function originCloudflareRouteSystemInstruction(assembledInstruction: string, taskType?: string): string {
   if (taskType === "review" || taskType === "security") {
-    return ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION + originAssembledDateLine(assembledInstruction);
+    // The alter-ego persona is a user-selected mode, not an unrelated
+    // block: when the assembly carries it, the compact persona block
+    // (same text route 3 uses) rides along so the mode still surfaces
+    // on this route. Persona identity is read from the character line
+    // the assembly already contains.
+    const personaSuffix = assembledInstruction.includes("Alter-ego mode")
+      ? `\n\n${buildAlterEgoCompactInstruction(
+          assembledInstruction.includes("冷静・有能で、プライドがある") ? "calm-capable" : "standard",
+        )}`
+      : "";
+    return ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION
+      + personaSuffix
+      + originAssembledDateLine(assembledInstruction);
   }
   let compressed = assembledInstruction;
   if (compressed.startsWith(ORIGIN_CHAT_BASE_INSTRUCTION)) {

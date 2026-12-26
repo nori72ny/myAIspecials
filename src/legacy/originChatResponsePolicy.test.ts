@@ -1982,4 +1982,28 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
     expect(other.length).toBeGreaterThan(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION.length);
     expect(originCloudflareRouteSystemInstruction(assembled)).toBe(other);
   });
+
+  it("keeps the alter-ego persona on the lightweight review/security instruction within the 4,000-token budget (both personas)", () => {
+    const dateLine = originCurrentDateInstruction(Date.UTC(2026, 11, 26, 0), "ja");
+    const assemblies = [
+      // calm-capable: character line present in the assembly.
+      originChatSystemInstruction()
+        + "\n\nAlter-ego mode (owner-enabled): 冷静・有能で、プライドがある。"
+        + "\n\n" + dateLine,
+      // standard: marker present, calm-capable character line absent.
+      originChatSystemInstruction()
+        + "\n\nAlter-ego mode (owner-enabled)."
+        + "\n\n" + dateLine,
+    ];
+    for (const assembled of assemblies) {
+      for (const taskType of ["review", "security"]) {
+        const variant = originCloudflareRouteSystemInstruction(assembled, taskType);
+        expect(variant.startsWith(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION)).toBe(true);
+        expect(variant).toContain("Alter-ego mode");
+        expect(variant).toContain("現在の日付（Asia/Tokyo）");
+        expect(estimateOriginGroqInputTokens([variant, "x".repeat(387)]))
+          .toBeLessThanOrEqual(ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET);
+      }
+    }
+  });
 });
