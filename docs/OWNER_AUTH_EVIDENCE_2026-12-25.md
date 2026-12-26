@@ -241,3 +241,68 @@ Production には接触していない。合格とは言わない。
 - 未確認のまま: 実DBマイグレーション適用と実DB往復、実機、
   モバイル幅、重要 API への認可・再認証適用（S3/S4）、
   外部再検査の合格（現状 7.9/10 不合格）。
+
+## 13. P0証拠整備: 最新head対応・実行ログ・CI内訳・CodeQL整理（2026-12-26）
+
+合格とは言わない。外部再検査（ChatGPT）は総合 8.5/10 不合格
+（前回 7.9/10 から +0.6、合格条件の全軸 9.0 以上まであと 0.5 点。
+軸名は検査側の代替観点で、正式軸との一致は保証されていない）。
+本節は追記前 head `d330d222132d219284b3cf93c27951d02e9fdbce` に対する
+証拠であり、本節と実行ログの push で head はさらに進む。
+新 head の CI 内訳は push 後に別途再取得して報告する（本節では
+新 head の結果を主張しない）。
+
+- SHA の対応関係（旧実績と最新 head の区別）:
+  Preview 実測 (c)〜(e) は head `d9db36f5`（第11節）。
+  フレーク修正・CI 内訳・完全固定時計化は head `28803a7f`（第12節）。
+  `d9db36f5`→`28803a7f`→`d330d222` の各差分は
+  `src/server/ownerSessionRouter.test.ts`（テスト側の時刻固定化のみ、
+  判定 `[401×5, 429]` 全列固定は不変更）と本書の2ファイルのみで、
+  本番コードは不変更。したがって Preview 実測の対象である本番コードは
+  `d330d222` でも同一であり、実測結果は現 head の本番コードにも
+  そのまま対応する。テスト・文書の差分は下記ログと CI で裏付ける。
+- 連続・並列実行ログ: `docs/OWNER_AUTH_TEST_RUN_LOG_2026-12-26.md`
+  に、実行コマンド・Node v24.22.1・連続20回と並列4プロセスの
+  各終了コード（全24回 exit 0）・所要時間・生ログを保存した。
+  件数確認の単独実行は Tests 14 passed (14)、exit 0。
+  失敗・スキップ・タイムアウトなし。時計モックは各テストで
+  restore する実装である。
+- CI 内訳（head `d330d222`、2026-12-26 に GitHub check-runs 再取得）:
+  17 件完了・failure 0（success 14 / skipped 2 / neutral 1）。
+  skipped・neutral は成功に数えない。
+  - success 14: CodeQL、build-and-test (22.x)、build-and-test (24.x)、
+    isolated-session、Artifact isolation (chromium / webkit / firefox)、
+    postgres-concurrency (16 / 18)、Secret scanning (Gitleaks)、
+    Dependency Review、Verify Quality & Code Guidelines、
+    Analyze (javascript-typescript)、Scorecard Analysis
+  - skipped 2: Generate CHANGELOG & GitHub Release
+    （https://github.com/nori72ny/myAIspecials/actions/runs/51882136650/job/160408994300）、
+    Verify main SHA in Vercel production
+    （https://github.com/nori72ny/myAIspecials/actions/runs/51882136650/job/160408994229）
+    ※いずれも main 向けジョブで PR では実行されない
+  - neutral 1: Scorecard
+    （https://github.com/nori72ny/myAIspecials/runs/160403848448、
+    main 側2構成が PR に無い旨の警告。成功とは数えない）
+  - 代表実行URL: build-and-test (24.x)
+    https://github.com/nori72ny/myAIspecials/actions/runs/51882136650/job/160403815966 、
+    Verify Quality & Code Guidelines
+    https://github.com/nori72ny/myAIspecials/actions/runs/51882136680/job/160403723299 、
+    CodeQL https://github.com/nori72ny/myAIspecials/runs/160404987241
+- CodeQL「Missing rate limiting」指摘の整理: 初期実装では
+  login/logout/status の3経路にレート制限ガードが無く指摘を受けた。
+  現在は3経路すべてに `express-rate-limit` ガード
+  （`ownerSessionRouter.ts` の `sessionRateLimitGuard`、60回/分、
+  超過時 429 `OWNER_AUTH_RATE_LIMITED`）を適用済みで、加えて
+  ログイン試行自体に IP別5回/分＋全体10回/分の共有ストア
+  カウンタ（固定窓、超過時 429）がある。head `d330d222` の
+  CodeQL check は success で「No new alerts in code changed by
+  this pull request」であり、本 PR の変更コードに対する新規指摘は
+  残っていない。残る制約は、ガード自体はプロセス内であり
+  複数インスタンス間では共有されないこと（試行カウンタ側は
+  共有ストアだが実DB未適用のため現状はプロセス内フォールバック）。
+  必須化（S3/S4）前に実DB適用と複数インスタンス実測が必要な点は
+  未確認のままである。
+- 未確認のまま: 実DBマイグレーション適用と実DB往復・
+  複数インスタンス実測、実機（Pixel 9a / iPad Air）・モバイル幅、
+  重要 API への認可・再認証適用（S3/S4）、
+  外部再検査の合格（現状 8.5/10 不合格）。
