@@ -57,6 +57,7 @@ import VoiceConversationBar, { VoiceConversationEntry } from './components/Voice
 import GestureControl from './components/GestureControl';
 import { jarvisUnifiedEnabled } from './agent/originJarvisUnifiedCore';
 import { dispatchJarvisGuideRequest, dispatchJarvisMinimize, isJarvisGuideRequest } from './agent/originJarvisGuideBridge';
+import { JARVIS_INTAKE_DRAFT_EVENT } from './agent/jarvisBoundary/intake/jarvisIntakeWiring.js';
 import { useGestureListOrder } from './gesture/useGestureListOrder';
 import ImageLightbox from './components/ImageLightbox';
 import { setVoiceConversationUtteranceHandler, voiceConversation } from './voice/voiceConversation';
@@ -2014,6 +2015,17 @@ export const App: React.FC<OriginPersonalAppProps> = ({ onOpenSettings, onOpenAg
   // preservation while the composer had already been cleared.
   const restoreComposerDraft = useCallback((draft: string) => {
     if (draft.trim() && !inputTextRef.current.trim()) setInputText(draft);
+  }, []);
+  // JARVIS会話接続: 確認カードで本人が画面ボタンを押した依頼文だけを
+  // 下書きへ入れる。自動送信はしない。既存の下書きは消さず末尾へ足す。
+  useEffect(() => {
+    const onIntakeDraft = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
+      if (typeof text !== 'string' || !text.trim() || text.length > 500) return;
+      setInputText((current) => (current.trim() ? `${current.trimEnd()}\n\n${text}` : text));
+    };
+    window.addEventListener(JARVIS_INTAKE_DRAFT_EVENT, onIntakeDraft);
+    return () => window.removeEventListener(JARVIS_INTAKE_DRAFT_EVENT, onIntakeDraft);
   }, []);
   // IME composition state for the main composer. While a Japanese
   // conversion is in progress, the composer geometry is frozen (the

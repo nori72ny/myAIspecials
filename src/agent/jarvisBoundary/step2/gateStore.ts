@@ -5,7 +5,7 @@ export interface AtomicBackend {
   compareAndSwap(expected: string | null, next: string): Promise<boolean>;
 }
 export interface Sealer { mac(message: string): Promise<string>; verify(message: string, mac: string): Promise<boolean>; }
-export type PressPurpose = 'arm' | 'recover' | 'screen-ack';
+export type PressPurpose = 'arm' | 'recover' | 'screen-ack' | 'intake-confirm';
 export interface ScreenPress { readonly purpose: PressPurpose; readonly at: number }
 export const PRESS_TTL_MS = 5_000;
 
