@@ -6,6 +6,8 @@ import {
   originAnswerNeedsAssertionGate,
   originChatSystemInstruction,
   originCloudflareRouteSystemInstruction,
+  ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION,
+  ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET,
   originCurrentDateInstruction,
   originGroqRouteSystemInstruction,
   originIntentAwarenessInstruction,
@@ -1937,5 +1939,71 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
     expect(originChatSystemInstruction()).toContain(
       "「このコードは実行して確認していません。」",
     );
+  });
+
+  it("uses the lightweight review/security route-2 instruction within the 4,000-token input budget (E-05 structure fix)", () => {
+    const assembled = originChatSystemInstruction()
+      + "\n\n" + originCurrentDateInstruction(Date.UTC(2026, 11, 26, 0), "ja");
+    for (const taskType of ["review", "security"]) {
+      const variant = originCloudflareRouteSystemInstruction(assembled, taskType);
+      // Date line is carried; the dedicated text is otherwise exact.
+      expect(variant.startsWith(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION)).toBe(true);
+      expect(variant).toContain("現在の日付（Asia/Tokyo）");
+      // Estimated input (conservative characters/2) plus a 387-char
+      // question (the E-05 decisive shape) stays within budget.
+      expect(estimateOriginGroqInputTokens([variant, "x".repeat(387)]))
+        .toBeLessThanOrEqual(ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET);
+      // Required code-review rules survive.
+      for (const phrase of [
+        "exactly these five sections",
+        "unexecuted-work disclosure",
+        "self-report",
+        "zeroDetailAllRetained",
+        "「このコードは実行して確認していません。」",
+        "placeholder token",
+        "outer join",
+        "sqlite3's execute() refuses them",
+        "supplement to parameterization, never its substitute",
+      ]) expect(variant).toContain(phrase);
+      // Unrelated blocks are deterministically absent (reason codes:
+      // CREATION_RULEBOOK, INTERACTIVE_TOOL_RULES, SALES_COPY,
+      // CITATION_FORMAT, PLANNING_SECTIONS, QUALITY_SECTION).
+      for (const phrase of [
+        "For interactive tools",
+        "requirement brief",
+        "sales copy",
+        "〔出典: [",
+        "用途に合わせて調整するため",
+      ]) expect(variant).not.toContain(phrase);
+    }
+    // Other task types keep the previous compressed instruction.
+    const other = originCloudflareRouteSystemInstruction(assembled, "documentation");
+    expect(other).not.toBe(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION);
+    expect(other.length).toBeGreaterThan(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION.length);
+    expect(originCloudflareRouteSystemInstruction(assembled)).toBe(other);
+  });
+
+  it("keeps the alter-ego persona on the lightweight review/security instruction within the 4,000-token budget (both personas)", () => {
+    const dateLine = originCurrentDateInstruction(Date.UTC(2026, 11, 26, 0), "ja");
+    const assemblies = [
+      // calm-capable: character line present in the assembly.
+      originChatSystemInstruction()
+        + "\n\nAlter-ego mode (owner-enabled): 冷静・有能で、プライドがある。"
+        + "\n\n" + dateLine,
+      // standard: marker present, calm-capable character line absent.
+      originChatSystemInstruction()
+        + "\n\nAlter-ego mode (owner-enabled)."
+        + "\n\n" + dateLine,
+    ];
+    for (const assembled of assemblies) {
+      for (const taskType of ["review", "security"]) {
+        const variant = originCloudflareRouteSystemInstruction(assembled, taskType);
+        expect(variant.startsWith(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION)).toBe(true);
+        expect(variant).toContain("Alter-ego mode");
+        expect(variant).toContain("現在の日付（Asia/Tokyo）");
+        expect(estimateOriginGroqInputTokens([variant, "x".repeat(387)]))
+          .toBeLessThanOrEqual(ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET);
+      }
+    }
   });
 });

@@ -685,12 +685,14 @@ export function originCompletionTokenBudget(taskType: OriginExecutionPlan["taskT
     // 4,096 for the same work. The correction is made here, on the
     // budget side, so the classifier's routing semantics — which other
     // consumers read — are untouched.
-    // Generation-amount contract (2026-12-25, E-05 long-form): review/
-    // security answers are bounded to 2,560 tokens unless the user
-    // explicitly asks for detail (the detail raise below still lifts
-    // review to 6,144). Long-form review generation at the 4,096 cap
-    // did not finish inside the route budget in production measurement.
-    case "review": case "security": return 2560;
+    // E-05 empty-response structure fix (2026-12-26): the 2,560 cap
+    // was fully consumed by reasoning (finishReason=length, no body,
+    // HTTP 502) at 9,082 input tokens, so lowering the cap was
+    // counterproductive. Review/security returns to 4,096, paired
+    // with the lightweight review/security route-2 instruction that
+    // cuts the input; the detail raise below still lifts review to
+    // 6,144 on explicit request.
+    case "review": case "security":
     case "research": case "architecture": case "current-information": case "operations": case "ux": case "test": return 4096;
     default: return 2400;
   }
