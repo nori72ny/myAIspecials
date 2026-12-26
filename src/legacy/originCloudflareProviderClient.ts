@@ -21,6 +21,11 @@ import {
   type OriginProviderExecutionRequest,
   type OriginProviderExecutionResult,
 } from "./originProviderClient.js";
+import {
+  isOriginReviewFindingsJsonInstruction,
+  parseOriginReviewFindingsJson,
+  renderOriginReviewFindings,
+} from "./originReviewFindingsJson.js";
 import { recordOriginCloudflareNeuronEstimate } from "./originProviderCapacityLedger.js";
 import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.js";
 
@@ -630,6 +635,8 @@ interface OriginCloudflarePreparedInference {
   timeoutMs: number;
   /** (PKG-2b) The requested completion budget, fixed once so the truncation check compares against exactly the value sent as max_tokens. */
   completionTokenBudget: number;
+  /** Review/security findings-JSON contract: render deterministically, never stream raw JSON. */
+  findingsJson: boolean;
 }
 
 /**
@@ -682,7 +689,12 @@ async function prepareOriginCloudflareInference(
   const completionTokenBudget = providerRequest.analyzerChunkRequest === true
     ? Math.max(originRequestCompletionBudget(providerRequest), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS)
     : originRequestCompletionBudget(providerRequest);
-  return { messages, timeoutMs, completionTokenBudget };
+  return {
+    messages,
+    timeoutMs,
+    completionTokenBudget,
+    findingsJson: isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction),
+  };
 }
 
 /** Builds the route's verified result shape and asserts it, exactly as both executors return it. */
@@ -790,8 +802,15 @@ export async function executeOriginCloudflareProvider(
       noteCloudflareUpstreamFailure(body, options.nowMs ?? Date.now());
       throw inferenceFailure(response.status, body);
     }
-    const text = extractInferenceText(body.result);
-    if (!text) throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, emptyResponseDiagnostic(body, completionTokenBudget));
+    const rawText = extractInferenceText(body.result);
+    if (!rawText) throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, emptyResponseDiagnostic(body, completionTokenBudget));
+    // Findings-JSON contract: a contract violation is an invalid
+    // response, never silently repaired into prose.
+    const findings = prepared.findingsJson ? parseOriginReviewFindingsJson(rawText) : null;
+    if (prepared.findingsJson && findings === null) {
+      throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, emptyResponseDiagnostic(body, completionTokenBudget));
+    }
+    const text = findings ? renderOriginReviewFindings(findings) : rawText;
     const usage = extractUsage(body);
     return composeOriginCloudflareResult(text, transport, providerRequest, usage, completionTokenBudget);
   } catch (error) {
@@ -885,7 +904,7 @@ export async function executeOriginCloudflareProviderStream(
   const transport = { count: 0 };
   try {
     const prepared = await prepareOriginCloudflareInference(providerRequest, credentials, fetchImpl, options, transport);
-    const incrementalRelease = providerRequest.streamRelease === "incremental";
+    const incrementalRelease = providerRequest.streamRelease === "incremental" && !prepared.findingsJson;
     const controller = new AbortController();
     // Unlike the blocking executor — whose timer only needs to cover the
     // wait for the response — the streaming timer stays armed for the whole
@@ -953,7 +972,20 @@ export async function executeOriginCloudflareProviderStream(
           emptyResponseShape: !doneSeen ? "stream-no-done" : "stream-empty",
         });
       }
-      const result = composeOriginCloudflareResult(output.trim(), transport, providerRequest, usage, prepared.completionTokenBudget);
+      const findings = prepared.findingsJson ? parseOriginReviewFindingsJson(output.trim()) : null;
+      if (prepared.findingsJson && findings === null) {
+        throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
+          ...(streamFinishReason ? { finishReason: streamFinishReason } : {}),
+          usagePromptTokens: usage.promptTokens,
+          usageCompletionTokens: usage.completionTokens,
+          completionLimitReached: streamFinishReason === "length",
+          emptyResponseShape: "content-empty",
+        });
+      }
+      const result = composeOriginCloudflareResult(
+        findings ? renderOriginReviewFindings(findings) : output.trim(),
+        transport, providerRequest, usage, prepared.completionTokenBudget,
+      );
       // Hold mode releases the verified full text once, at the end, exactly
       // like the blocking executor's single delivery; incremental mode has
       // already forwarded every fragment as it was generated.
