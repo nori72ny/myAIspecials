@@ -201,7 +201,11 @@ test.describe('mobile composer layout', () => {
     // finding) sits between the chips and the composer: its
     // two-line height at 390px is part of this gap by design.
     expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(72);
-    expect(chipsBox!.height).toBeLessThanOrEqual(48);
+    // UI/UX re-inspection fix (2026-12-26, candidate 5): below
+    // 640px the chips wrap to two rows instead of scrolling
+    // sideways with the 3rd chip cut at the right edge, so the
+    // container is two 44px rows plus the 4px row gap.
+    expect(chipsBox!.height).toBeLessThanOrEqual(96);
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);

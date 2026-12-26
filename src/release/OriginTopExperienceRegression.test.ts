@@ -567,4 +567,28 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(agent).toContain('「任せたいこと」を書くと、このボタンを押せます。');
     expect(agent).toContain('resize-none');
   });
+
+  it('keeps the home heading uncompressed and wraps mobile chips (UI/UX re-inspection 2026-12-26, candidates 1+2+5)', () => {
+    // Candidate 1: the mobile home layout height is a minimum, not
+    // a lock, and no home zone shrinks, so short viewports scroll
+    // instead of compressing the heading to 0px (390x480 + mode).
+    const fixBlock = topUi.slice(topUi.indexOf('UI/UX re-inspection fix (2026-12-26, candidates 1+5)'));
+    expect(fixBlock).toContain('height: auto !important;');
+    expect(fixBlock).toContain('min-height: calc(100% - 108px) !important;');
+    expect(fixBlock).toContain('flex: 0 0 auto !important;');
+    // Candidate 5: chips wrap below 640px without the one-line
+    // row's right fade/end padding slicing the wrapped rows.
+    expect(fixBlock).toContain('flex-wrap: wrap !important;');
+    expect(fixBlock).toContain('mask-image: none !important;');
+    expect(fixBlock).toContain('padding-right: 0 !important;');
+    // The home screen never auto-scrolls to the bottom (that hid
+    // the heading above the fold once the content could overflow).
+    expect(app).toContain("if (scroller.querySelector('.origin-home-layout')) return;");
+    // Candidate 2: the markdown renderer and the settings modal
+    // load on demand, not in the initial transfer.
+    expect(app).toContain("lazy(() => import('./components/personal/OriginAnswerMarkdown'))");
+    expect(main).toContain("lazy(() => import('./components/SettingsModal'))");
+    expect(app).not.toContain("from './components/personal/OriginAnswerMarkdown'");
+    expect(main).not.toContain("from './components/SettingsModal'");
+  });
 });
