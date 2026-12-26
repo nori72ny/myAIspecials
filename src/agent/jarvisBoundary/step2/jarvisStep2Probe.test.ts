@@ -42,7 +42,7 @@ describe('probe1 画面ボタン承認の実イベント束縛', () => {
     const real = new ScreenPressIssuer(now); // 既定=実イベント判定
     const syn = new Event('click');
     expect(real.fromEvent(syn, 'arm')).toBeNull();
-    Object.defineProperty(syn, 'isTrusted', { value: true }); // 影付け
+    try { Object.defineProperty(syn, 'isTrusted', { value: true }); } catch { /* jsdom/実ブラウザでは再定義不可（それ自体が防御） */ }
     expect(real.fromEvent(syn, 'arm')).toBeNull();
     const fake = Object.setPrototypeOf({ type: 'click', eventPhase: 2 }, Event.prototype);
     expect(real.fromEvent(fake, 'arm')).toBeNull();
