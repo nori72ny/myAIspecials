@@ -355,10 +355,10 @@ describe('ORIGIN top experience regression boundary', () => {
 
   it('wears the accent wash on starter chips and unifies the answer column at 720px (UI/UX再検査 2026-12-26)', () => {
     const chipRule = topUi.match(/\.origin-starter-chip \{[^}]*\}/)?.[0] ?? '';
-    expect(chipRule).toContain('color: var(--accent-strong);');
+    expect(chipRule).toContain('color: var(--accent-strong, #134E4A);');
     const pillRule = topUi.match(/\.origin-starter-chip__pill \{[^}]*\}/)?.[0] ?? '';
-    expect(pillRule).toContain('background: var(--accent-soft);');
-    expect(pillRule).toContain('border: 1px solid var(--accent-border);');
+    expect(pillRule).toContain('background: var(--accent-soft, #CCFBF1);');
+    expect(pillRule).toContain('border: 1px solid var(--accent-border, #5EEAD4);');
     const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
     expect(indexCss).toContain('--content-answer: 720px;');
     expect(indexCss).toContain('.origin-answer-markdown { min-width: 0; max-width: var(--content-answer);');
@@ -399,6 +399,14 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(app).toContain('<PanelLeft aria-hidden="true" size={18} strokeWidth={1.9} />');
     const sidebar = readFileSync(resolve(root, 'components/personal/OriginSidebar.tsx'), 'utf8');
     expect(sidebar).toContain('<PanelLeftClose aria-hidden="true" size={18} strokeWidth={1.9} />');
+  });
+
+  it('pins explicit fallback colors on home heading/description/chips (2026-12-26 invisible-top finding)', () => {
+    const headingRule = indexCss.match(/\.origin-home-heading \{[^}]*\}/)?.[0] ?? '';
+    expect(headingRule).toContain('color: var(--text-primary, oklch(0.225 0.012 70));');
+    const descRule = indexCss.match(/\.origin-home-description \{[^}]*\}/)?.[0] ?? '';
+    expect(descRule).toContain('color: var(--text-secondary, oklch(0.47 0.012 258));');
+    expect(app).toContain('origin-home-heading font-brand');
   });
 
   it('balances the home description folds so a line does not end right after a proper noun (K-32)', () => {
