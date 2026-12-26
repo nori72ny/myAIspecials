@@ -116,7 +116,7 @@ describe('OrinRemainingPage (expansion design §7, moved to a sidebar page 2026-
     );
     const empty = await screen.findByTestId('origin-remaining-empty');
     expect(empty.textContent).toBe('残っている依頼はありません');
-    expect(screen.getByTestId('origin-remaining-page').textContent).toContain('終わった依頼は、オリンから開く「作業状況」で確認できます');
+    expect(screen.getByTestId('origin-remaining-page').textContent).toContain('終わった依頼は、まろすけから開く「作業状況」で確認できます');
   });
 
   it('does not claim zero when the runs list cannot be read', async () => {

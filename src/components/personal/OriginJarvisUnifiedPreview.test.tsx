@@ -140,13 +140,24 @@ describe('JARVIS統一コア限定接続', () => {
     // 既存プレビュー側へも停止が伝播する
     expect(screen.getByTestId('origin-jarvis-status').textContent).toContain('停止を要求中');
     expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('stop_requested');
+    // 回帰: 停止確認ボタンは閉じた折りたたみの中に隠さず、案内付きで外に出す。
+    const confirmBox = screen.getByTestId('origin-jarvis-unified-stop-confirm');
+    expect(confirmBox.textContent).toContain('相棒アプリは未接続です');
+    expect(confirmBox.closest('details')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-ack-gesture')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-ack-not-connected').closest('details')).toBeNull();
+    expect(screen.getByTestId('origin-jarvis-unified-details').hasAttribute('open')).toBe(false);
+    // 回帰: 390pxで初期位置が下部バーに覆われたため、停止確認欄は
+    // スクロール領域（unified-body）の外に置く。領域内へ戻すと再発する。
+    expect(confirmBox.closest('[data-testid="origin-jarvis-unified-body"]')).toBeNull();
+    expect(confirmBox.className).toContain('origin-jarvis__stop-confirm');
 
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-gesture'));
-    expect(screen.getByTestId('origin-jarvis-unified-state').textContent)
-      .toContain('まだ停止完了ではありません');
-    fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-transport'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-not-connected'));
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('緊急停止が完了しました');
+    // 完了表示でも実機確認ではないことを明示し、記録にも残す（模擬ack廃止）。
+    expect(document.body.textContent).toContain('相棒未接続・確認対象なしとして記録。実機確認ではありません');
     expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('"state":"stopped"');
+    expect(window.localStorage.getItem('origin-jarvis-unified-stop-v1')).toContain('not_connected');
 
     const resume = screen.getByTestId('origin-jarvis-unified-resume') as HTMLButtonElement;
     expect(resume.disabled).toBe(true);
@@ -157,6 +168,7 @@ describe('JARVIS統一コア限定接続', () => {
     expect(resume.disabled).toBe(false);
     fireEvent.click(resume);
     expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('待機中');
+    expect(screen.getByTestId('origin-jarvis-status').textContent).not.toContain('停止');
   });
 
   it('ON時: 破損した停止記録は fail-closed で停止状態から始まる', () => {
@@ -794,5 +806,140 @@ describe('JARVIS統一コア限定接続', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // J13検証用遅延注入: 専用クエリ時のみ完了申告を遅らせ、実タイマー経路で
+  // watchdog（5000ms）が発火してタイムアウト文言が出ること。遅れた完了
+  // （6000ms）は無効で表示を上書きせず、注入は1回限りで失効すること。
+  it('J13遅延注入: 5000msでタイムアウト表示、遅れた完了は無効、2回目は通常動作', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(
+        null, '', '/?jarvis=preview&jarvisUnified=1&jarvisDelayMs=6000',
+      );
+      const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });
+      render(
+        <OriginJarvisUnifiedPanel
+          endpoint={endpoint}
+          brain={new BrainClient()}
+          deviceResolution={{ device: 'pc', reason: 'test', capabilityLabel: 'PC判定（テスト）' }}
+          persistStop={() => {}}
+          onEmergencyStop={() => {}}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+        target: { value: '履歴はどこ？' },
+      });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      expect(screen.getByTestId('origin-jarvis-guide-processing').textContent)
+        .toContain('検証用に遅延中');
+      act(() => { vi.advanceTimersByTime(4999); });
+      expect(screen.queryByTestId('origin-jarvis-guide-feedback')).toBeNull();
+      act(() => { vi.advanceTimersByTime(1); });
+      const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+      expect(feedback.textContent).toContain(JARVIS_GUIDE_TIMEOUT_MESSAGE.split('\n')[0]);
+      expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
+      // 遅れた完了（6000ms到達）は実行も表示上書きもしない。
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent)
+        .toContain(JARVIS_GUIDE_TIMEOUT_MESSAGE.split('\n')[0]);
+      expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+      // 注入は1回限り失効: 2回目は遅延なしで即時に結果が出る。
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+        target: { value: '23×17はいくつですか' },
+      });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent)
+        .not.toContain(JARVIS_GUIDE_TIMEOUT_MESSAGE.split('\n')[0]);
+      expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('391');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('J13遅延注入: 遅延中の「止める」は即時有効で、後からタイムアウトも結果も出ない', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(
+        null, '', '/?jarvis=preview&jarvisUnified=1&jarvisDelayMs=6000',
+      );
+      const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });
+      render(
+        <OriginJarvisUnifiedPanel
+          endpoint={endpoint}
+          brain={new BrainClient()}
+          deviceResolution={{ device: 'pc', reason: 'test', capabilityLabel: 'PC判定（テスト）' }}
+          persistStop={() => {}}
+          onEmergencyStop={() => {}}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+        target: { value: '履歴はどこ？' },
+      });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      act(() => { vi.advanceTimersByTime(1000); });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-processing-stop'));
+      expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
+      act(() => { vi.advanceTimersByTime(10000); });
+      const feedback = screen.getByTestId('origin-jarvis-guide-feedback');
+      expect(feedback.textContent).toContain('以降の表示を止めました');
+      expect(feedback.textContent)
+        .not.toContain(JARVIS_GUIDE_TIMEOUT_MESSAGE.split('\n')[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('J13遅延注入: 遅延中の緊急停止でwatchdogも止まり、停止表示へタイムアウトが重ならない', () => {
+    vi.useFakeTimers();
+    try {
+      window.history.replaceState(
+        null, '', '/?jarvis=preview&jarvisUnified=1&jarvisDelayMs=6000',
+      );
+      const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });
+      render(
+        <OriginJarvisUnifiedPanel
+          endpoint={endpoint}
+          brain={new BrainClient()}
+          deviceResolution={{ device: 'pc', reason: 'test', capabilityLabel: 'PC判定（テスト）' }}
+          persistStop={() => {}}
+          onEmergencyStop={() => {}}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+        target: { value: '履歴はどこ？' },
+      });
+      fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+      act(() => { vi.advanceTimersByTime(1000); });
+      act(() => { endpoint.screenEmergencyStop(); });
+      // 心拍の再描画で停止遷移を反映させる。
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.queryByTestId('origin-jarvis-guide-processing')).toBeNull();
+      act(() => { vi.advanceTimersByTime(10000); });
+      expect(screen.queryByTestId('origin-jarvis-guide-feedback')).toBeNull();
+      expect(screen.getByTestId('origin-jarvis-unified-message').textContent)
+        .toContain('緊急停止を要求しました');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('J13遅延注入: クエリなしでは通常動作（即時回答・遅延表示なし）', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    const endpoint = new UnifiedJarvisEndpoint({ device: 'pc' });
+    render(
+      <OriginJarvisUnifiedPanel
+        endpoint={endpoint}
+        brain={new BrainClient()}
+        deviceResolution={{ device: 'pc', reason: 'test', capabilityLabel: 'PC判定（テスト）' }}
+        persistStop={() => {}}
+        onEmergencyStop={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), {
+      target: { value: '23×17はいくつですか' },
+    });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('391');
   });
 });

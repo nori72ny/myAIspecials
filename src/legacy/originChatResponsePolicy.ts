@@ -1,3 +1,4 @@
+import { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } from "./originReviewFindingsJson.js";
 import {
   originRequestIntentInstruction,
   type OriginRequestIntent,
@@ -2043,7 +2044,48 @@ function originRoute2CompactBaseInstruction(creationOriented: boolean): string {
   ].join("\n");
 }
 
-export function originCloudflareRouteSystemInstruction(assembledInstruction: string): string {
+
+/**
+ * Review/security route-2 instruction (2026-12-26, E-05 method
+ * shift). The dense lightweight rulebook still let reasoning
+ * consume the whole 2,048 completion with no body (HTTP 502,
+ * finishReason=length, prompt 1,633 tokens), and the 4,096 cap
+ * timed out (HTTP 504) — moving the cap only swaps the failure
+ * type. The shape of the work changes instead: single-batch
+ * findings JSON (max five findings, capped fields) rendered
+ * deterministically into the five sections server-side. See
+ * originReviewFindingsJson.ts. Persona and date suffixes still
+ * ride along below.
+ */
+export const ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION =
+  ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION;
+
+/** Estimated-input ceiling for the review/security route-2 payload. */
+export const ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET = 4_000;
+
+function originAssembledDateLine(assembledInstruction: string): string {
+  const line = assembledInstruction
+    .split("\n")
+    .find((candidate) => candidate.startsWith("現在の日付（Asia/Tokyo）") || candidate.startsWith("Current date (Asia/Tokyo):"));
+  return line ? `\n\n${line}` : "";
+}
+
+export function originCloudflareRouteSystemInstruction(assembledInstruction: string, taskType?: string): string {
+  if (taskType === "review" || taskType === "security") {
+    // The alter-ego persona is a user-selected mode, not an unrelated
+    // block: when the assembly carries it, the compact persona block
+    // (same text route 3 uses) rides along so the mode still surfaces
+    // on this route. Persona identity is read from the character line
+    // the assembly already contains.
+    const personaSuffix = assembledInstruction.includes("Alter-ego mode")
+      ? `\n\n${buildAlterEgoCompactInstruction(
+          assembledInstruction.includes("冷静・有能で、プライドがある") ? "calm-capable" : "standard",
+        )}`
+      : "";
+    return ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION
+      + personaSuffix
+      + originAssembledDateLine(assembledInstruction);
+  }
   let compressed = assembledInstruction;
   if (compressed.startsWith(ORIGIN_CHAT_BASE_INSTRUCTION)) {
     compressed = originRoute2CompactBaseInstruction(true)

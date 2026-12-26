@@ -31,8 +31,8 @@ import {
  * Stage D-1 (FREE_CAPACITY_EXPANSION_DESIGN_2026-11-22): planned
  * allocation of analyzer chunk calls onto the rotation model's bucket,
  * plus per-model pacing. The request below estimates to 18 input tokens
- * and the "review" completion budget is 2,560 (generation-amount
- * contract 2026-12-25), so one send's pacing footprint is 2,578 against a safety line of 6,400 (80% of 8,000).
+ * and the "review" completion budget is 4,096 (E-05 structure fix
+ * 2026-12-26), so one send's pacing footprint is 4,114 against a safety line of 6,400 (80% of 8,000).
  */
 
 // Synthetic test fixture only; not a real credential (kept clearly fake on purpose).

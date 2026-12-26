@@ -172,7 +172,7 @@ describe("createOriginStreamingChatRouter", () => {
       expect(providerRequest.systemInstruction).not.toContain("Business planning & marketing protocol");
       // Route-2 wiring: the deduplicated variant rides along for the
       // Cloudflare executor while the standard instruction stays full-size.
-      expect(providerRequest.cloudflareSystemInstruction).toBe(originCloudflareRouteSystemInstruction(providerRequest.systemInstruction));
+      expect(providerRequest.cloudflareSystemInstruction).toBe(originCloudflareRouteSystemInstruction(providerRequest.systemInstruction, providerRequest.plan.taskType));
       expect(providerRequest.cloudflareSystemInstruction?.length).toBeLessThan(providerRequest.systemInstruction.length);
       handlers.onDelta("ORIGIN-CONTEXT-42");
       return result("ORIGIN-CONTEXT-42");

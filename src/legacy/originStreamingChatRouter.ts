@@ -400,7 +400,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         },
         messages: contextResult.window.messages,
         systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
-        cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
+        cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction, planningResult.plan.taskType) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
         groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { forDeck: deckRequested, alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + deckGroqSuffix + voiceTurnSuffix + detailLengthSuffix,
         // Progressive display for responses that need no verification: the
         // upstream executor forwards each fragment as it is generated (after

@@ -171,7 +171,7 @@ class UnifiedCore {
   #seenCommands = new Map();
   #ipadExceptionUntil = 0;
   #stopState = 'running'; // running|stop_requested|stopped
-  #stopSource = null; #stopPending = new Set(); #stopAcked = new Set();
+  #stopSource = null; #stopPending = new Set(); #stopAcked = new Set(); #stopAckSources = {} as Record<string,string>;
   #stopRequestedAt = null; #stopCompletedAt = null; #stopOverdue = false;
 
   constructor({ device, now, rand, restoredStopRecord }: { device: string; now: () => number; rand?: (n: number) => number; restoredStopRecord?: string | null }) {
@@ -215,7 +215,7 @@ class UnifiedCore {
   stopSnapshot() {
     return Object.freeze({
       state: this.#stopState, source: this.#stopSource, overdue: this.#stopOverdue,
-      pendingAcks: [...this.#stopPending], acked: [...this.#stopAcked],
+      pendingAcks: [...this.#stopPending], acked: [...this.#stopAcked], ackSources: { ...this.#stopAckSources }, notConnectedAcks: Object.entries(this.#stopAckSources).filter(([,v])=>v==='not_connected').map(([k])=>k),
       requestedAt: this.#stopRequestedAt, completedAt: this.#stopCompletedAt,
       message: this.#stopState === 'stop_requested'
         ? '緊急停止を要求中です。まだ停止完了ではありません。実行は遮断しています。'
@@ -645,7 +645,7 @@ class UnifiedCore {
     this.#stopCompletedAt = null;
     this.#stopOverdue = false;
     this.#stopPending = new Set(STOP_SUBSYSTEMS);
-    this.#stopAcked = new Set();
+    this.#stopAcked = new Set(); this.#stopAckSources = {};
     this.#phase = 'stopped';
     this.#pendingCard = null;
     this.#planWindowUntil = 0;
@@ -654,12 +654,12 @@ class UnifiedCore {
     // 内部層（コア自身と声ゲート）はこの場で止まるため即ack。
     // 外部層（搬送・ジェスチャー）のackが揃うまで「要求中」のまま。
     this.#voice.handleUtterance({ text: '止めて' });
-    this.#stopAcked.add('core'); this.#stopPending.delete('core');
-    this.#stopAcked.add('voice'); this.#stopPending.delete('voice');
+    this.#stopAcked.add('core'); this.#stopPending.delete('core'); this.#stopAckSources.core='real';
+    this.#stopAcked.add('voice'); this.#stopPending.delete('voice'); this.#stopAckSources.voice='real';
     this.#log('emergency_stop_requested', source);
     return Object.freeze({ ok: true, stop: this.stopSnapshot() });
   }
-  ackStop(subsystem: string): any {
+  ackStop(subsystem: string, source: string = 'real'): any {
     if (this.#stopState === 'running') return refuse('not_stopping');
     if (!STOP_SUBSYSTEMS.includes(subsystem)) {
       return refuse(`unknown_subsystem:${subsystem}`, { stop: this.stopSnapshot() });
@@ -670,16 +670,32 @@ class UnifiedCore {
     if (!this.#stopPending.has(subsystem)) {
       return refuse('ack_not_pending', { stop: this.stopSnapshot() });
     }
-    this.#stopAcked.add(subsystem);
+    this.#stopAcked.add(subsystem); this.#stopAckSources[subsystem]=source;
     this.#stopPending.delete(subsystem);
+    if (source === 'not_connected') {
+      this.#log('emergency_stop_not_connected_recorded', subsystem);
+    }
     if (this.#stopPending.size === 0) {
       this.#stopState = 'stopped';
       this.#stopCompletedAt = this.#now();
       this.#log('emergency_stop_completed');
-    } else {
+    } else if (source !== 'not_connected') {
       this.#log('emergency_stop_ack_received', subsystem);
     }
     return Object.freeze({ ok: true, stop: this.stopSnapshot() });
+  }
+
+  // 相棒未接続層は確認対象なしとして明示記録する（模擬ackで完了したふりをしない）。
+  ackStopNotConnected(subsystems: string[]): any {
+    // 確認対象なしにできるのは相棒側の外部層だけ。内部層（core/voice）や
+    // 未知・重複・確認待ちでない層が混ざる場合は、部分記録せず全体を拒否する。
+    const unique = [...new Set(subsystems)];
+    if (unique.length === 0 || unique.length !== subsystems.length
+      || unique.some((sub) => !['gesture', 'transport'].includes(sub) || !this.#stopPending.has(sub))) {
+      return refuse('not_connected_ack_invalid', { stop: this.stopSnapshot() });
+    }
+    const results = unique.map((sub) => this.ackStop(sub, 'not_connected'));
+    return Object.freeze({ ok: results.every((r:any)=>r.ok), results, stop: this.stopSnapshot() });
   }
 
   // --- 再開（画面のみ。停止は完了後＋理由必須、奪還は画面明示のみ） ---
@@ -693,7 +709,7 @@ class UnifiedCore {
       this.#stopState = 'running';
       this.#stopSource = null;
       this.#stopOverdue = false;
-      this.#stopPending.clear(); this.#stopAcked.clear();
+      this.#stopPending.clear(); this.#stopAcked.clear(); this.#stopAckSources = {};
       this.#stopRequestedAt = null; this.#stopCompletedAt = null;
       this.#paused = false; this.#pauseReason = null;
       this.#phase = 'idle';
@@ -732,6 +748,7 @@ class UnifiedCore {
     const body = {
       v: 1, state: this.#stopState, source: this.#stopSource,
       pending: [...this.#stopPending], acked: [...this.#stopAcked],
+      ackSources: { ...this.#stopAckSources },
     };
     const checksum = sha256Hex(JSON.stringify(body));
     return JSON.stringify({ ...body, checksum });
@@ -742,6 +759,7 @@ class UnifiedCore {
       this.#stopSource = 'corrupt_record_fail_closed';
       this.#stopPending = new Set();
       this.#stopAcked = new Set(STOP_SUBSYSTEMS);
+      this.#stopAckSources = {};
       this.#phase = 'stopped';
       this.#log('stop_record_corrupt_fail_closed');
     };
@@ -760,6 +778,15 @@ class UnifiedCore {
       if (o.pending.some((s) => !STOP_SUBSYSTEMS.includes(s))
         || o.acked.some((s) => !STOP_SUBSYSTEMS.includes(s))) return failClosed();
       if (o.pending.some((s) => o.acked.includes(s))) return failClosed();
+      // ackSources は後から追加した項目。無い旧記録は不明として受け入れ、
+      // ある場合は acked と整合し、not_connected は外部層だけに限る。
+      if (o.ackSources !== undefined) {
+        if (!o.ackSources || typeof o.ackSources !== 'object' || Array.isArray(o.ackSources)) return failClosed();
+        for (const [sub, src] of Object.entries(o.ackSources)) {
+          if (!o.acked.includes(sub) || !['real', 'not_connected'].includes(src as string)) return failClosed();
+          if (src === 'not_connected' && !['gesture', 'transport'].includes(sub)) return failClosed();
+        }
+      }
       if (o.state === 'running' && (o.pending.length !== 0 || o.acked.length !== 0)) return failClosed();
       if (o.state === 'stopped' && o.pending.length !== 0) return failClosed();
       if (o.state === 'stop_requested') {
@@ -771,6 +798,7 @@ class UnifiedCore {
       this.#stopSource = o.source ?? null;
       this.#stopPending = new Set(o.pending);
       this.#stopAcked = new Set(o.acked);
+      this.#stopAckSources = { ...(o.ackSources ?? {}) };
       if (o.state !== 'running') {
         this.#phase = 'stopped';
         this.#stopRequestedAt = this.#now();
@@ -873,6 +901,7 @@ export class UnifiedJarvisEndpoint {
   }
   // ジェスチャー層が実際に止まったことのack（止める方向の信号のみ）。
   signalGestureStopped() { return this.#core.ackStop('gesture'); }
+  ackStopNotConnected(subsystems: string[]) { return this.#core.ackStopNotConnected(subsystems); }
   physicalInput(type: string) { return this.#core.physicalInput(type); }
   screenEnableIpadClickException(opts?: { channel?: string; echoLabel?: string; reason?: string; ttlMs?: number }) { return this.#core.screenEnableIpadClickException(opts); }
   screenDisableIpadClickException() { return this.#core.screenDisableIpadClickException(); }

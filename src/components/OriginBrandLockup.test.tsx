@@ -89,4 +89,18 @@ describe('OriginBrandLockup', () => {
     const markRule = css.match(/\.origin-ribbon-logo__mark \{[^}]*\}/)?.[0] ?? '';
     expect(markRule).not.toContain('border-radius');
   });
+
+  it('shifts the navy mark artwork to teal in CSS and keeps the boot splash teal (UI/UX再検査 2026-12-26)', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/splash-brand.css'), 'utf8');
+    // 画像アセットは再生成せず、単色系の紺アートワークをCSSフィルタで
+    // 青緑へ寄せる（#182d5f -> 約#13776E）。ダーク用白マークは不変。
+    expect(css).toContain('.origin-ribbon-logo__mark--light');
+    expect(css).toContain('brightness(2.1) hue-rotate(-58deg) saturate(.8)');
+    expect(css).not.toContain('rgb(37 64 143');
+    expect(css).not.toContain('rgb(9 34 76');
+    const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(indexHtml).toContain('brightness(2.1) hue-rotate(-58deg) saturate(.8)');
+    expect(indexHtml).not.toContain('#182d5f');
+    expect(indexHtml).not.toContain('#4f6c9b');
+  });
 });

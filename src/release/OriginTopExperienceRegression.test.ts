@@ -96,9 +96,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(auditCss).not.toContain('--accent-hover:');
     expect(auditCss).not.toContain('--accent-soft:');
     expect(auditCss).not.toContain('.origin-primary-button');
-    expect(indexCss).toContain('--accent-primary: oklch(0.375 0.075 260);');
-    expect(indexCss).toContain('--accent-hover: oklch(0.325 0.075 260);');
-    expect(indexCss).toContain('--accent-border: oklch(0.85 0.02 260);');
+    expect(indexCss).toContain('--accent-primary: #0F766E;');
+    expect(indexCss).toContain('--accent-hover: #115E59;');
+    expect(indexCss).toContain('--accent-border: #5EEAD4;');
   });
 
   it('locks the canonical Release 2 composer instead of the superseded flagship treatment', () => {
@@ -178,7 +178,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(ultraOptics).toContain('filter: blur(24px);');
     expect(ultraOptics).not.toContain('0 4px 14px color-mix(in oklch, var(--shadow-color) 24%, transparent)');
     expect(splashBrand).toContain('filter: blur(14px);');
-    expect(splashBrand).toContain('filter: drop-shadow(0 12px 24px rgb(9 34 76 / 22%));');
+    expect(splashBrand).toContain('filter: drop-shadow(0 12px 24px rgb(19 78 74 / 22%));');
     expect(ultraOptics).not.toContain('backdrop-filter: blur(16px);');
     expect(ultraOptics).not.toContain('filter: blur(34px);');
     expect(ultraOptics).not.toContain('0 10px 28px color-mix(in oklch, var(--shadow-color) 36%, transparent)');
@@ -233,7 +233,10 @@ describe('ORIGIN top experience regression boundary', () => {
     // reads as a destructive action.
     expect(app).toContain('data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => { imageRetryGateRef.current?.stop(); abortRef.current?.abort(); }} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0"');
     expect(app).toContain('<Square aria-hidden="true" fill="currentColor" size={18} />');
-    expect(app).toContain('data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()}');
+    // P1-7第2段：queue-send も単一入力欄の振り分け入口
+    // handleComposerSend を通る（通常モードは生成中キュー、遷移系
+    // モードは blocked で無効化され、無言でキュー実行されない）。
+    expect(app).toContain('data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={handleComposerSend} disabled={composerSendDecision.action === \'blocked\'}');
     expect(app).toContain('className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed"');
     expect(app).not.toContain('origin-stop-button');
     expect(app).not.toContain('origin-danger-button');
@@ -344,10 +347,25 @@ describe('ORIGIN top experience regression boundary', () => {
     const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
     expect(indexCss).not.toContain('.origin-chat-assistant {');
     const assistantRule = topUi.match(/\.origin-chat-assistant \{[^}]*\}/)?.[0] ?? '';
-    expect(assistantRule).toContain('max-width: 45rem;');
+    expect(assistantRule).toContain('max-width: var(--content-answer);');
     expect(assistantRule).toContain('margin-inline: auto;');
     expect(assistantRule).toContain('background: transparent !important;');
     expect(assistantRule).toContain('box-shadow: none !important;');
+  });
+
+  it('wears the accent wash on starter chips and unifies the answer column at 720px (UI/UX再検査 2026-12-26)', () => {
+    const chipRule = topUi.match(/\.origin-starter-chip \{[^}]*\}/)?.[0] ?? '';
+    expect(chipRule).toContain('color: var(--accent-strong, #134E4A);');
+    const pillRule = topUi.match(/\.origin-starter-chip__pill \{[^}]*\}/)?.[0] ?? '';
+    expect(pillRule).toContain('background: var(--accent-soft, #CCFBF1);');
+    expect(pillRule).toContain('border: 1px solid var(--accent-border, #5EEAD4);');
+    const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
+    expect(indexCss).toContain('--content-answer: 720px;');
+    expect(indexCss).toContain('.origin-answer-markdown { min-width: 0; max-width: var(--content-answer);');
+    // 会話ログと下部コンポーザーも同じ720px列に揃う（ホーム等は880px維持）。
+    expect(app).toContain('origin-conversation-log mx-auto flex w-full max-w-[var(--content-answer)]');
+    expect(app).toContain('safe-area-bottom mx-auto w-full max-w-[var(--content-answer)]');
+    expect(indexCss).toContain('--content-reading: 880px;');
   });
 
   it('keeps the mic button hover on the surface token instead of raw black/white (K-28)', () => {
@@ -383,6 +401,14 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(sidebar).toContain('<PanelLeftClose aria-hidden="true" size={18} strokeWidth={1.9} />');
   });
 
+  it('pins explicit fallback colors on home heading/description/chips (2026-12-26 invisible-top finding)', () => {
+    const headingRule = indexCss.match(/\.origin-home-heading \{[^}]*\}/)?.[0] ?? '';
+    expect(headingRule).toContain('color: var(--text-primary, oklch(0.225 0.012 70));');
+    const descRule = indexCss.match(/\.origin-home-description \{[^}]*\}/)?.[0] ?? '';
+    expect(descRule).toContain('color: var(--text-secondary, oklch(0.47 0.012 258));');
+    expect(app).toContain('origin-home-heading font-brand');
+  });
+
   it('balances the home description folds so a line does not end right after a proper noun (K-32)', () => {
     // D-23：モバイルで説明文が「ORIGIN」の直後で折り返し3行に
     // なった。keep-all に加えて行バランスを指定する。
@@ -400,8 +426,8 @@ describe('ORIGIN top experience regression boundary', () => {
     // 週次品質検査 第2回 欠陥#7：吹き出しの色が地の色とほぼ同明度で
     // 回答との区別が付かなかった。選択色トーン（--accent-soft と
     // 同値）を正本とする。
-    expect(indexCss).toContain('--bubble-from: oklch(0.93 0.030 262);');
-    expect(indexCss).toContain('--bubble-from: oklch(0.30 0.07 265);');
+    expect(indexCss).toContain('--bubble-from: #CCFBF1;');
+    expect(indexCss).toContain('--bubble-from: #134E4A;');
     expect(indexCss).not.toContain('--bubble-from: oklch(0.958 0.003 258);');
   });
 
@@ -480,7 +506,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // affect where a free scroll position lands), and the
     // release-identity disclosure carries a chevron.
     expect(indexCss).toContain('[data-testid="settings-scroll-region"]');
-    expect(indexCss).toContain('scroll-padding-top: 83px;');
+    expect(indexCss).toContain('scroll-padding-top: 135px;'); // UI/UX再検査 2026-12-26: タブバー一体化でヘッダー実測135.09px
     expect(indexCss).not.toContain('scroll-padding-top: 24px;');
     expect(indexCss).toContain('.release-identity__chevron');
     // Batch 2 (blind re-evaluation of the batch-1 production): the

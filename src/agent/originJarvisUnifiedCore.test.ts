@@ -538,6 +538,33 @@ test('再起動後の停止保持・破損fail-closed・整合しない記録は
   now += 1; assert.ok(now > 0);
 });
 
+test('未接続記録: 外部層だけを対象なしとして記録し、内部層混入は部分記録せず拒否・再起動後も明示が残る', () => {
+  const s = setup();
+  s.ep.screenEmergencyStop();
+  // 内部層・未知・重複・空は全体拒否で、pending は変わらない（部分記録なし）。
+  for (const bad of [['core'], ['voice'], ['unknown'], ['gesture', 'gesture'], []]) {
+    const r = s.ep.ackStopNotConnected(bad);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.deepEqual(new Set(s.ep.state().stop.pendingAcks), new Set(['transport', 'gesture']));
+    assert.deepEqual(s.ep.state().stop.notConnectedAcks, []);
+  }
+  const r = s.ep.ackStopNotConnected(['gesture', 'transport']);
+  assert.equal(r.ok, true);
+  assert.equal(s.ep.state().stop.state, 'stopped');
+  assert.deepEqual(new Set(s.ep.state().stop.notConnectedAcks), new Set(['gesture', 'transport']));
+  assert.equal(s.ep.state().stop.ackSources.core, 'real');
+  assert.equal(s.ep.state().stop.ackSources.voice, 'real');
+  // 再起動後も「確認対象なし」の明示が残り、実確認と誤認しない。
+  const restored = new UnifiedJarvisEndpoint({
+    device: 'pc', now: () => s.now(), restoredStopRecord: s.ep.serializeStopRecord(),
+  });
+  assert.equal(restored.state().stop.state, 'stopped');
+  assert.deepEqual(new Set(restored.state().stop.notConnectedAcks), new Set(['gesture', 'transport']));
+  // 再開で明示も消える。
+  assert.equal(restored.screenResume({ reason: '確認済み' }).ok, true);
+  assert.deepEqual(restored.state().stop.notConnectedAcks, []);
+});
+
 test('iPadは移動のみ・click例外既定OFF・有効化条件・期限・停止/奪還で失効', () => {
   const s = setup('ipad');
   assert.equal(s.ep.state().ipadClickException.active, false);

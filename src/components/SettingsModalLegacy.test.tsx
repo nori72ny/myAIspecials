@@ -274,6 +274,19 @@ describe('SettingsModalLegacy category tabs (UI/UX P1-3)', () => {
     expect(connection.querySelector('[data-testid="release-identity"]')).toBeTruthy();
   });
 
+  it('keeps the tab bar inside the sticky top-0 header so it never scrolls away (UI/UX再検査 2026-12-26)', async () => {
+    await renderModal();
+    const tablist = screen.getByRole('tablist', { name: '設定の分類' });
+    const stickyHeader = tablist.closest('.origin-settings-sticky-header');
+    expect(stickyHeader).not.toBeNull();
+    expect(stickyHeader!.className).toContain('sticky');
+    expect(stickyHeader!.className).toContain('top-0');
+    // ヘッダーとタブバーはスクロール領域の内側（stickyが効く祖先）。
+    expect(stickyHeader!.closest('[data-testid="settings-scroll-region"]')).not.toBeNull();
+    // パネルはstickyヘッダーの外（タブバーだけが固定され本文は流れる）。
+    expect(stickyHeader!.querySelector('#settings-panel-appearance')).toBeNull();
+  });
+
   it('switches panels on tab click without unmounting the other panels', async () => {
     await renderModal();
     fireEvent.click(screen.getByRole('tab', { name: '会話' }));

@@ -20,6 +20,7 @@ import {
   JARVIS_GUIDE_TIMEOUT_MESSAGE, JARVIS_REQUEST_CHANGED_CANCEL_MESSAGE,
   JARVIS_VOICE_NOT_READY_MESSAGE, jarvisGuideShownMessage,
 } from '../../agent/originJarvisMessages';
+import { jarvisGuideDelayMs } from '../../agent/originJarvisGuideDelay';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -36,7 +37,7 @@ import {
 const DEMO_LABEL = '確認ボタンを押す（記録のみ・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（記録のみ・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, onStopStateChange, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed, createGuideGuard }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, onStopStateChange, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed, createGuideGuard, companionConnected = false, onUnifiedResume }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
@@ -55,6 +56,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   onGuideRequestConsumed?: (seq: number) => void;
   /** テスト用の差し替え口。タイムアウト描画を決定的に検証するために使う。 */
   createGuideGuard?: (options: JarvisProcessingGuardOptions) => JarvisProcessingGuard;
+  companionConnected?: boolean;
+  onUnifiedResume?: (reason: string) => void;
 }) {
   const [, setTick] = useState(0);
   const [message, setMessage] = useState(() => {
@@ -165,7 +168,18 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const completeGuideProcessing = (generation: number) => {
     guideGuardRef.current!.complete(generation);
   };
+  // J13検証用遅延注入（専用クエリ時のみ・既定無効・1回限り消費）。
+  // クエリなしでは0で通常経路と完全に同じ。遅延中も緊急停止・処理停止は
+  // 即時有効で、タイムアウト・停止後に遅れて来た完了は実行も表示上書きも
+  // しない（世代・状態照合で無効化する）。
+  const guideDelayRemainingRef = useRef<number | null>(null);
+  if (guideDelayRemainingRef.current === null) {
+    guideDelayRemainingRef.current = jarvisGuideDelayMs();
+  }
+  const guideDelayTimer = useRef<number | null>(null);
+  const [guideDelayActive, setGuideDelayActive] = useState(false);
   useEffect(() => () => {
+    if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
     guideGuardRef.current?.dispose();
     if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
     // 画面からカードが消えるなら承認も失効させる（fail-closed）。
@@ -407,18 +421,38 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (guideProcessingRef.current && !autoExecute && requestText === lastGuideRequestRef.current) return;
     lastGuideRequestRef.current = requestText;
     const generation = startGuideProcessing();
-    try {
-      runGuidePlan(requestText, autoExecute);
-    } catch {
-      clearAnnotation();
-      dispatchJarvisCloseSidebar();
-      setGuideStep(null);
-      showGuideFeedback('確認中に問題が起きました。表示が途中の可能性があります。次の手：画面を確認して、もう一度聞いてください。');
-    } finally {
-      // 完了申告はここだけ。例外・拒否・直接回答の全経路で申告され、
-      // 申告が無いままならwatchdogがタイムアウト文言を出す。
-      completeGuideProcessing(generation);
+    const executeGuidePlan = () => {
+      try {
+        runGuidePlan(requestText, autoExecute);
+      } catch {
+        clearAnnotation();
+        dispatchJarvisCloseSidebar();
+        setGuideStep(null);
+        showGuideFeedback('確認中に問題が起きました。表示が途中の可能性があります。次の手：画面を確認して、もう一度聞いてください。');
+      } finally {
+        // 完了申告はここだけ。例外・拒否・直接回答の全経路で申告され、
+        // 申告が無いままならwatchdogがタイムアウト文言を出す。
+        completeGuideProcessing(generation);
+      }
+    };
+    const delayMs = guideDelayRemainingRef.current ?? 0;
+    if (delayMs > 0) {
+      // 1回限り消費して失効させる。以後の依頼は通常経路に戻る。
+      guideDelayRemainingRef.current = 0;
+      setGuideDelayActive(true);
+      guideDelayTimer.current = window.setTimeout(() => {
+        guideDelayTimer.current = null;
+        setGuideDelayActive(false);
+        // 遅れた完了は無効: watchdog発火（timed_out）・処理停止
+        // （cancelled）・緊急停止後のいずれでも、実行も表示上書きも
+        // しない。タイムアウト文言・停止表示をそのまま残す。
+        if (guideGuardRef.current?.state() !== 'processing') return;
+        if (endpoint.state().stop.state !== 'running') return;
+        executeGuidePlan();
+      }, delayMs);
+      return;
     }
+    executeGuidePlan();
   };
 
   // 質問例チップ・2択チップ: タップで入力欄へ入れてそのまま実行する。
@@ -446,6 +480,9 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   };
   // 処理中の停止: 表示を止め、未実行であることを明示する。
   const onGuideProcessingStop = () => {
+    if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
+    guideDelayTimer.current = null;
+    setGuideDelayActive(false);
     guideGuardRef.current?.cancel();
     guideProcessingRef.current = false;
     setGuideProcessing(false);
@@ -572,11 +609,19 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     refresh();
   };
 
+  const onAckNotConnected = () => {
+    const pending = endpoint.state().stop.pendingAcks.filter((a: string) => a === 'gesture' || a === 'transport');
+    const r = endpoint.ackStopNotConnected(pending);
+    persistStop(); onStopStateChange?.();
+    setMessage(r.ok ? '相棒アプリ未接続のため、確認対象なしとして記録しました。実機の停止確認ではありません。' : '記録できませんでした。');
+    refresh();
+  };
+
   const onResume = () => {
     const r = endpoint.screenResume({ reason: recovery });
     persistStop();
     onStopStateChange?.();
-    if (r.ok) setRecovery('');
+    if (r.ok) { onUnifiedResume?.(recovery); setRecovery(''); }
     setMessage(r.ok
       ? '統一コアを再開しました。計画窓は閉じているため、改めて画面から開いてください。'
       : `再開できませんでした（${r.reason}）。停止完了と再開理由を確認してください。`);
@@ -612,7 +657,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       ? {
           header: '読み取り専用・緊急停止が完了しました',
           detail: '緊急停止が完了しました',
-          result: '緊急停止が完了しました。承認はすべて無効です。再開する理由を選んでください。',
+          result: stop.notConnectedAcks?.length ? '緊急停止が完了しました（相棒未接続・確認対象なしとして記録。実機確認ではありません）。承認はすべて無効です。再開する理由を選んでください。' : '緊急停止が完了しました。承認はすべて無効です。再開する理由を選んでください。',
         }
       : null;
   const prevStopStateRef = useRef(stop.state);
@@ -620,6 +665,14 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     if (prevStopStateRef.current === stop.state) return;
     prevStopStateRef.current = stop.state;
     if (stop.state !== 'running') {
+      // 処理中に緊急停止したら、watchdog・検証用遅延も止める。止めないと
+      // 停止表示の上に後からタイムアウト文言が重なる（Preview実測で再現）。
+      if (guideDelayTimer.current !== null) window.clearTimeout(guideDelayTimer.current);
+      guideDelayTimer.current = null;
+      setGuideDelayActive(false);
+      guideGuardRef.current?.cancel();
+      guideProcessingRef.current = false;
+      setGuideProcessing(false);
       setCard(null);
       setGuideStep(null);
       setGuideFeedback(null);
@@ -654,6 +707,34 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
             : (state.planWindowOpen ? '読み取り専用・計画窓が開いています' : '読み取り専用・待機中')}
         </p>
       </div>
+      {/* 停止確認はスクロール領域の外（ヘッダー直下）に固定する。390px実測で
+          領域内だと初期位置で下部バーに覆われ中心が押せなかったため（2026-12-26）。 */}
+      {stop.state === 'stop_requested' && (
+        <div data-testid="origin-jarvis-unified-stop-confirm" className="origin-jarvis__card origin-jarvis__stop-confirm">
+          {companionConnected ? (<>
+          <p role="alert" className="origin-jarvis__card-note">
+            停止を完了するには、残りの停止確認を押してください。
+          </p>
+          <div className="origin-jarvis__actions">
+            {stop.pendingAcks.includes('gesture') && (
+              <button type="button" data-testid="origin-jarvis-unified-ack-gesture" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckGesture}>
+                ジェスチャー停止を確認する
+              </button>
+            )}
+            {stop.pendingAcks.includes('transport') && (
+              <button type="button" data-testid="origin-jarvis-unified-ack-transport" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckTransport}>
+                搬送停止を確認する
+              </button>
+            )}
+          </div></>) : (<>
+          <p role="alert" className="origin-jarvis__card-note">
+            相棒アプリは未接続です。ジェスチャー・搬送の実確認はできません。確認対象なしとして記録すると停止完了になりますが、実機確認ではありません。
+          </p>
+          <button type="button" data-testid="origin-jarvis-unified-ack-not-connected" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckNotConnected}>
+            未接続のため確認対象なしとして記録する
+          </button></>)}
+        </div>
+      )}
       <div data-testid="origin-jarvis-unified-body" className="origin-jarvis__unified-body">
         <div className="origin-jarvis__guide-chips" aria-label="質問例">
           {['履歴はどこ？', '設定はどこ？', '何ができる？', '23×17はいくつですか'].map((example) => (
@@ -683,7 +764,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
           </button>
           {guideProcessing && (
             <p data-testid="origin-jarvis-guide-processing" role="status" className="origin-jarvis__card-note">
-              確認しています…（下の「止める」で表示を止められます）
+              確認しています…{guideDelayActive ? '（検証用に遅延中です）' : ''}（下の「止める」で表示を止められます）
             </p>
           )}
         </div>
@@ -759,16 +840,6 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
             <button type="button" data-testid="origin-jarvis-unified-plan" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onPlan}>
               計画と承認カードを作る（記録のみ）
             </button>
-            {stop.state === 'stop_requested' && (
-              <>
-                <button type="button" data-testid="origin-jarvis-unified-ack-gesture" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckGesture}>
-                  ジェスチャー停止を確認（模擬）
-                </button>
-                <button type="button" data-testid="origin-jarvis-unified-ack-transport" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckTransport}>
-                  搬送停止を確認（模擬）
-                </button>
-              </>
-            )}
           </div>
         </details>
         {stop.state === 'stopped' && (

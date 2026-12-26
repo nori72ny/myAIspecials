@@ -158,6 +158,13 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
         if (surface.menuLabel) {
           await page.getByTestId('origin-add-menu-toggle').click();
           await page.getByRole('menuitem', { name: surface.menuLabel, exact: true }).click();
+          // P1-7第2段：＋メニューはモードチップ付与のみで遷移しない。
+          // 依頼文を書いて送信して初めて各画面へ遷移する。
+          await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+          await expect(page.getByTestId('composer-mode-chip')).toContainText(surface.menuLabel);
+          await expect(page).not.toHaveURL(/workspace=/);
+          await page.getByTestId('origin-home-request').fill(`${surface.menuLabel}の依頼`);
+          await page.getByTestId('start-request-button').click();
         }
         await expect(page.getByRole('heading', { name: surface.heading })).toBeVisible({ timeout: 15_000 });
         await assertSurfaceContract(page, viewport.width);
@@ -191,17 +198,18 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
         }
       }
 
-      // 詳しく調べるは専用画面ではなくチャット内モード（2026-11-09）。
-      // 旧検証（見出し「詳しく調べる」の画面と「会話に戻る」）は、モード
-      // バナーの出現・画面不変・「モードをやめる」による消去の検証に置き換える。
+      // 詳しく調べるは専用画面ではなく単一入力欄のモードチップ
+      // （P1-7第2段）。モードチップの出現・画面不変・「モードを外す」
+      // による消去の検証に置き換える。
       await page.getByTestId('origin-add-menu-toggle').click();
       await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
-      await expect(page.getByTestId('research-mode')).toBeVisible();
+      await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+      await expect(page.getByTestId('composer-mode-chip')).toContainText('詳しく調べる');
       await expect(page.getByRole('heading', { name: '今日は何をしますか？' })).toBeVisible();
       await expect(page).not.toHaveURL(/workspace=/);
       await assertSurfaceContract(page, viewport.width);
-      await page.getByRole('button', { name: 'モードをやめる', exact: true }).click();
-      await expect(page.getByTestId('research-mode')).toBeHidden();
+      await page.getByRole('button', { name: 'モードを外す', exact: true }).click();
+      await expect(page.getByTestId('composer-mode-chip')).toHaveCount(0);
     });
   }
 
@@ -321,13 +329,13 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
         }],
       }),
     }));
-    // 詳しく調べるはチャット内モード（2026-11-09）。レポートと出典は
-    // 会話の中に表示される。旧検証（専用画面の見出し・開閉式の出典）は
-    // 会話内の表示に置き換え、リンクの安全性の強度は維持する。
+    // 詳しく調べるは単一入力欄のモードチップ（P1-7第2段）。
+    // レポートと出典は会話の中に表示される。
     await page.goto('/');
     await page.getByTestId('origin-add-menu-toggle').click();
     await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
-    await expect(page.getByTestId('research-mode')).toBeVisible();
+    await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+    await expect(page.getByTestId('composer-mode-chip')).toContainText('詳しく調べる');
     await page.getByTestId('origin-home-request').fill('検証用クエリ');
     await page.getByTestId('start-request-button').click();
     await expect(page.getByText('Verified test evidence.')).toBeVisible({ timeout: 15_000 });
@@ -359,19 +367,25 @@ test.describe('ORIGIN full interaction and visual-consistency release gate', () 
     await page.getByRole('menuitem', { name: 'ファイルを添付', exact: true }).click();
     await chooser;
 
-    // 詳しく調べるは画面遷移ではなくチャット内モードのオン/オフに
-    // なった（2026-11-09）。無反応でないことはバナーの出現/消去で検証する。
+    // 詳しく調べるは画面遷移ではなくモードチップの付与／解除
+    // （P1-7第2段）。無反応でないことはチップの出現/消去で検証する。
     await page.getByTestId('origin-add-menu-toggle').click();
     await page.getByRole('menuitem', { name: '詳しく調べる', exact: true }).click();
-    await expect(page.getByTestId('research-mode')).toBeVisible();
+    await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+    await expect(page.getByTestId('composer-mode-chip')).toContainText('詳しく調べる');
     await expect(page).not.toHaveURL(/workspace=/);
-    await page.getByRole('button', { name: 'モードをやめる', exact: true }).click();
-    await expect(page.getByTestId('research-mode')).toBeHidden();
+    await page.getByRole('button', { name: 'モードを外す', exact: true }).click();
+    await expect(page.getByTestId('composer-mode-chip')).toHaveCount(0);
 
-    // Each workspace action must result in navigation, not a silent click.
+    // Each workspace action must result in navigation on send, not a
+    // silent click: picking the menu item only attaches the mode chip.
     for (const [label, workspace] of [['コード', 'coding']] as const) {
       await page.getByTestId('origin-add-menu-toggle').click();
       await page.getByRole('menuitem', { name: label, exact: true }).click();
+      await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
+      await expect(page).not.toHaveURL(/workspace=/);
+      await page.getByTestId('origin-home-request').fill(`${label}の依頼`);
+      await page.getByTestId('start-request-button').click();
       await expect(page).toHaveURL(new RegExp(`workspace=${workspace}`));
       if ((await page.getByTestId('origin-sidebar').getAttribute('data-open')) !== 'true') {
         await page.getByTestId('origin-shell-header').getByTestId('sidebar-toggle').click();

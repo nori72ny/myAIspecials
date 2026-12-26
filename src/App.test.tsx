@@ -419,6 +419,192 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.value).not.toContain('残したい下書き');
   });
 
+  describe('composer mode chip (P1-7 stage 2)', () => {
+    const openMenuAndPick = (name: string) => {
+      fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
+      fireEvent.click(screen.getByRole('menuitem', { name }));
+    };
+
+    it('attaches and removes a mode chip without losing the draft (x, Esc, re-select toggle)', () => {
+      const onOpenAgent = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '書きかけの依頼' } });
+
+      openMenuAndPick('まろすけにおまかせ');
+      expect(onOpenAgent).not.toHaveBeenCalled();
+      const chip = screen.getByTestId('composer-mode-chip');
+      expect(chip.textContent).toContain('まろすけにおまかせ');
+      expect(chip.textContent).toContain('計画を確認');
+      expect(input.placeholder).toContain('おまかせしたいこと');
+      expect(input.value).toBe('書きかけの依頼');
+
+      // ×で解除しても下書きは消えない
+      fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+
+      // 再付与して Esc で解除
+      openMenuAndPick('まろすけにおまかせ');
+      expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+
+      // ＋メニュー再選択はトグル解除、aria-pressed が付く
+      openMenuAndPick('まろすけにおまかせ');
+      fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
+      expect(screen.getByRole('menuitem', { name: 'まろすけにおまかせ' }).getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(screen.getByRole('menuitem', { name: 'まろすけにおまかせ' }));
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+    });
+
+    it('sends agent/coding modes to their screens with the request text and keeps the draft', () => {
+      const onOpenAgent = vi.fn();
+      const onOpenCoding = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} onOpenCoding={onOpenCoding} />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+
+      // 空欄では agent 送信不可＋理由表示
+      openMenuAndPick('まろすけにおまかせ');
+      expect((screen.getByTestId('start-request-button') as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByTestId('composer-mode-hint').textContent).toContain('依頼文を書いて');
+
+      fireEvent.change(input, { target: { value: '競合を調べて資料にまとめて' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(onOpenAgent).toHaveBeenCalledOnce();
+      expect(onOpenAgent).toHaveBeenCalledWith('競合を調べて資料にまとめて');
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('競合を調べて資料にまとめて');
+
+      openMenuAndPick('コード');
+      expect(onOpenCoding).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('start-request-button'));
+      expect(onOpenCoding).toHaveBeenCalledOnce();
+      expect(onOpenCoding).toHaveBeenCalledWith('競合を調べて資料にまとめて');
+      expect(input.value).toBe('競合を調べて資料にまとめて');
+    });
+
+    it('starter chips attach mode and template without sending immediately', async () => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        render(<App language="ja" />);
+        const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+
+        fireEvent.click(screen.getByRole('button', { name: 'ニュースを調べる' }));
+        expect(screen.getByTestId('composer-mode-chip').textContent).toContain('詳しく調べる');
+        expect(input.value).toContain('今日の主なニュース');
+        expect(fetchMock.mock.calls.filter(([req]) => requestPath(req) === '/api/chat')).toHaveLength(0);
+        expect(fetchMock.mock.calls.filter(([req]) => requestPath(req).includes('/api/research'))).toHaveLength(0);
+
+        cleanup();
+        render(<App language="ja" />);
+        fireEvent.click(screen.getByRole('button', { name: '資料を作る' }));
+        expect(screen.getByTestId('composer-mode-chip').textContent).toContain('資料を作る');
+        expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('テーマ：');
+
+        cleanup();
+        render(<App language="ja" />);
+        fireEvent.click(screen.getByRole('button', { name: '画像を生成' }));
+        expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
+        expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('緑の多い公園');
+        expect(screen.queryByTestId('origin-image-generation-panel')).toBeNull();
+
+        cleanup();
+        render(<App language="ja" />);
+        fireEvent.click(screen.getByRole('button', { name: 'メールの下書き' }));
+        expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+        expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('相手：');
+        expect(fetchMock.mock.calls.filter(([req]) => requestPath(req) === '/api/chat')).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('starter chip confirmation also attaches the mode on resolve', () => {
+      render(<App language="ja" />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '残したい下書き' } });
+      fireEvent.click(screen.getByRole('button', { name: '画像を生成' }));
+      expect(screen.getByTestId('starter-chip-draft-notice')).toBeTruthy();
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      fireEvent.click(screen.getByTestId('starter-chip-keep'));
+      expect(input.value).toBe('残したい下書き');
+      expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
+    });
+
+    it('image mode send opens the panel with the prompt and clears the mode', () => {
+      render(<App language="ja" />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      openMenuAndPick('画像を生成');
+      expect(screen.queryByTestId('origin-image-generation-panel')).toBeNull();
+      fireEvent.change(input, { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
+      expect(screen.getByTestId('origin-image-generation-panel')).toBeTruthy();
+      expect((screen.getByTestId('origin-image-prompt') as HTMLTextAreaElement).value).toBe('夕焼けの海辺');
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('夕焼けの海辺');
+    });
+
+    it('disables handoff-mode send while offline with a reason', async () => {
+      const onOpenAgent = vi.fn();
+      const online = Object.getOwnPropertyDescriptor(window.navigator, 'onLine');
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+      try {
+        render(<App language="ja" onOpenAgent={onOpenAgent} />);
+        await waitFor(() => expect(screen.getByTestId('origin-offline-status')).toBeTruthy());
+        openMenuAndPick('まろすけにおまかせ');
+        fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '任せたい依頼' } });
+        expect((screen.getByTestId('start-request-button') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('composer-mode-hint').textContent).toContain('オフライン');
+        expect(onOpenAgent).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        if (online) Object.defineProperty(window.navigator, 'onLine', online);
+        else delete (window.navigator as { onLine?: boolean }).onLine;
+      }
+    });
+
+    it('does not offer queue send for handoff modes while generating', async () => {
+      let resolveChat: ((response: Response) => void) | null = null;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        if (requestPath(input) === '/api/chat') {
+          return new Promise<Response>((resolve) => { resolveChat = resolve; });
+        }
+        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const onOpenAgent = vi.fn();
+        render(<App language="ja" onOpenAgent={onOpenAgent} />);
+        fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '最初の質問' } });
+        fireEvent.click(screen.getByTestId('start-request-button'));
+        await waitFor(() => expect(screen.getByTestId('stop-generation-button')).toBeTruthy());
+        // 通常モードではキュー送信が出る
+        expect(screen.getByTestId('queue-send-button')).toBeTruthy();
+
+        openMenuAndPick('まろすけにおまかせ');
+        fireEvent.change(screen.getByTestId('origin-chat-request'), { target: { value: '任せたい依頼' } });
+        // agent モードではキュー送信を出さず、無効化＋理由表示
+        expect(screen.queryByTestId('queue-send-button')).toBeNull();
+        expect((screen.getByTestId('send-request-button') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('composer-mode-hint').textContent).toContain('終わってから');
+        expect(onOpenAgent).not.toHaveBeenCalled();
+
+        resolveChat?.(new Response(JSON.stringify({
+          content: '回答です',
+          routing: { modelId: 'google/gemma-4-31b-it:free', freeOnly: true, cost: 0, actualCostUsd: 0, estimatedCostUsd: 0, usage: { costUsd: 0 }, providerRouting: { requestedModel: 'google/gemma-4-31b-it:free', servedModel: 'google/gemma-4-31b-it:free', fallbackUsed: false } },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        await screen.findByText('回答です');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   it('opens renderable artifacts in preview first and exposes source only on demand', () => {
     render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
 
@@ -483,8 +669,15 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByRole('menu', { name: '追加機能' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+    // P1-7第2段：＋メニューは遷移・パネル即開きをせず、モードチップ付与のみ。
+    expect(screen.queryByTestId('origin-image-generation-panel')).toBeNull();
+    expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
+    fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺、映画的な光' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
     const imagePanel = screen.getByTestId('origin-image-generation-panel');
     expect(imagePanel).toBeTruthy();
+    expect((screen.getByTestId('origin-image-prompt') as HTMLTextAreaElement).value).toBe('夕焼けの海辺、映画的な光');
+    expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
     fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺、映画的な光' } });
     fireEvent.change(screen.getByTestId('origin-image-ratio'), { target: { value: '9:16' } });
     fireEvent.change(screen.getByTestId('origin-image-resolution'), { target: { value: '1536' } });
@@ -496,18 +689,29 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '詳しく調べる' }));
     // 詳しく調べるは専用画面へは遷移せず、チャット内のリサーチモードが
     // 有効になる（画面構成の見直し 2026-11-09、オーナー承認）。
-    expect(screen.getByTestId('research-mode')).toBeTruthy();
+    expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
     expect(menu.hasAttribute('open')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'モードをやめる' }));
-    expect(screen.queryByTestId('research-mode')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
+    expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'まろすけにおまかせ' }));
+    // モード付与だけでは遷移しない。送信で依頼文を持って遷移する。
+    expect(onOpenAgent).not.toHaveBeenCalled();
+    expect(screen.getByTestId('composer-mode-chip').textContent).toContain('まろすけにおまかせ');
+    fireEvent.click(screen.getByTestId('start-request-button'));
     expect(onOpenAgent).toHaveBeenCalledOnce();
+    expect(onOpenAgent).toHaveBeenCalledWith('夕焼けの海辺、映画的な光');
+    expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+    // 下書きは保持される
+    expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toBe('夕焼けの海辺、映画的な光');
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'コード' }));
+    expect(onOpenCoding).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('start-request-button'));
     expect(onOpenCoding).toHaveBeenCalledOnce();
+    expect(onOpenCoding).toHaveBeenCalledWith('夕焼けの海辺、映画的な光');
 
     // 「詳細・作業状況」は 2026-11-09 の画面構成再編で廃止したため、
     // メニューには現れない（SCREEN_NECESSITY_REVIEW_2026-11-09.md）。
@@ -550,7 +754,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     const armResearchMode = () => {
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '詳しく調べる' }));
-      expect(screen.getByTestId('research-mode')).toBeTruthy();
+      expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
     };
 
     it('runs research from the composer and keeps the sourced report in the conversation', async () => {
@@ -580,7 +784,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
       // モードを解除すれば、同じ会話の続きは通常チャットとして送れる
       // （レポートが会話に残るため、続けて質問できる）。
-      fireEvent.click(screen.getByRole('button', { name: 'モードをやめる' }));
+      fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
       const composer = screen.getByTestId('origin-chat-request');
       fireEvent.change(composer, { target: { value: 'ありがとう、続きを教えて' } });
       fireEvent.click(screen.getByTestId('send-request-button'));
@@ -612,7 +816,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
       // モードを解除した後でも、再試行は通常チャットではなく調査として
       // 同じ質問を送り直す。
-      fireEvent.click(screen.getByRole('button', { name: 'モードをやめる' }));
+      fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
       fireEvent.click(retryButton);
       await waitFor(() => expect(fetchMock.mock.calls.filter(([input]) => requestPath(input) === '/api/research/v1.1/query')).toHaveLength(2));
       const researchCalls = fetchMock.mock.calls.filter(([input]) => requestPath(input) === '/api/research/v1.1/query');
@@ -761,6 +965,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       // Plan B: the panel does not pre-check the raster status endpoint
       // (which never reports ready), so the submit button is enabled by
       // the form alone and no status request is ever issued.
@@ -800,6 +1007,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -838,6 +1048,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', false);
       fireEvent.change(screen.getByTestId('origin-image-prompt'), {
         target: { value: 'test@sample.co.jp のプロフィール画像を作って' },
@@ -883,6 +1096,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -911,6 +1127,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -4054,6 +4273,9 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
       // 描画中のピルは作業の要約だけを出し、依頼文そのものは決して
