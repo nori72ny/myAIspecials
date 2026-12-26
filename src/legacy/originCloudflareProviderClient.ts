@@ -765,7 +765,7 @@ export async function executeOriginCloudflareProvider(
   const transport = { count: 0 };
   try {
     const prepared = await prepareOriginCloudflareInference(providerRequest, credentials, fetchImpl, options, transport);
-    const { messages, timeoutMs, completionTokenBudget } = prepared;
+    const { messages, timeoutMs, completionTokenBudget, findingsJson } = prepared;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
@@ -780,6 +780,12 @@ export async function executeOriginCloudflareProvider(
             messages,
             max_tokens: completionTokenBudget,
             temperature: 0.2,
+            // Findings-JSON route only: the model's built-in thinking
+            // otherwise consumes the whole 2,048 budget before any JSON
+            // body (measured E-05 length/empty). Cloudflare's official
+            // example passes this kwarg for this model. Normal chat
+            // bodies stay byte-identical to before.
+            ...(findingsJson ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }),
           signal: controller.signal,
         },
@@ -924,6 +930,9 @@ export async function executeOriginCloudflareProviderStream(
             max_tokens: prepared.completionTokenBudget,
             temperature: 0.2,
             stream: true,
+            // Same findings-JSON-only thinking suppression as the
+            // blocking executor; normal stream bodies are unchanged.
+            ...(prepared.findingsJson ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }),
           signal: controller.signal,
         },
