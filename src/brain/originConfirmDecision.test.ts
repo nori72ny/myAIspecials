@@ -62,7 +62,7 @@ describe('S2 confirmation decision', () => {
 
   it('display items carry plain description, target, reversibility', () => {
     const d = decideConfirmation([{ toolId: 'file_writer', target: 'a.txt', overwrite: true }]);
-    expect(d.displayItems[0].plainDescription).toContain('書き込む');
+    expect(d.displayItems[0].plainDescription).toContain('上書き');
     expect(d.displayItems[0].target).toBe('a.txt');
     expect(d.displayItems[0].reversible).toBe(false);
   });

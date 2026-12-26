@@ -63,6 +63,26 @@ export const ALWAYS_CLASS_A_OPERATIONS: ReadonlySet<string> = new Set([
   'browser_submit',
 ]);
 
+/**
+ * Plain-language description per always-A operation kind. The confirmation
+ * heading must name the operation actually executed, not the tool that
+ * carries it (e.g. a send_email step must read 「メールを送る」, never the
+ * file_writer description 「ファイルに書き込む」).
+ */
+export const OPERATION_PLAIN_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  send_message: 'メッセージを送る',
+  send_email: 'メールを送る',
+  post: '投稿する',
+  purchase: '購入する',
+  delete: '削除する',
+  overwrite: '上書きする',
+  share: '共有する',
+  permission_change: '権限を変更する',
+  login: 'ログインする',
+  external_write: '外部サービスへ書き込む',
+  browser_submit: 'ブラウザで送信する',
+};
+
 const UNKNOWN_ENTRY: SideEffectEntry = {
   sideEffectClass: 'A',
   reversible: false,
@@ -95,10 +115,16 @@ export function classifyStep(step: {
 }): SideEffectEntry {
   const base = classifyTool(step.toolId);
   if (step.overwrite === true || (step.operationKind !== undefined && ALWAYS_CLASS_A_OPERATIONS.has(step.operationKind))) {
+    const operationDescription =
+      step.operationKind !== undefined
+        ? OPERATION_PLAIN_DESCRIPTIONS[step.operationKind]
+        : undefined;
     return {
       sideEffectClass: 'A',
       reversible: false,
-      plainDescription: base.plainDescription,
+      plainDescription:
+        operationDescription ??
+        (step.overwrite === true ? OPERATION_PLAIN_DESCRIPTIONS.overwrite : base.plainDescription),
       quotaUnitsPerRun: base.quotaUnitsPerRun,
     };
   }

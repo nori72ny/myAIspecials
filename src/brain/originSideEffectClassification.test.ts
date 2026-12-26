@@ -44,6 +44,17 @@ describe('S1 side-effect classification', () => {
     }
   });
 
+  it('escalated step heading names the operation, not the tool', () => {
+    const send = classifyStep({ toolId: 'file_writer', operationKind: 'send_email' });
+    expect(send.sideEffectClass).toBe('A');
+    expect(send.plainDescription).toBe('メールを送る');
+    expect(send.plainDescription).not.toContain('ファイルに書き込む');
+    expect(classifyStep({ toolId: 'file_reader', operationKind: 'delete' }).plainDescription).toBe('削除する');
+    expect(classifyStep({ toolId: 'file_writer', overwrite: true }).plainDescription).toBe('上書きする');
+    // Non-escalated steps keep the tool description.
+    expect(classifyStep({ toolId: 'file_writer' }).plainDescription).toBe('ファイルに書き込む');
+  });
+
   it('overwrite escalates file_writer B to A', () => {
     expect(classifyStep({ toolId: 'file_writer' }).sideEffectClass).toBe('B');
     const over = classifyStep({ toolId: 'file_writer', overwrite: true });
