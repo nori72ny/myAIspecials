@@ -442,6 +442,8 @@ describe("executeOriginCloudflareProvider", () => {
     expect(inferenceBody.messages[1]).toEqual({ role: "user", content: "確認してください" });
     // taskType "review" dedicated ceiling (E-05 timeout fix).
     expect(inferenceBody.max_tokens).toBe(2048);
+    // Non-findings bodies keep exactly the pre-suppression shape.
+    expect(Object.keys(inferenceBody).sort()).toEqual(["max_tokens", "messages", "temperature"]);
   });
 
   it("floors the completion budget for marked analyzer chunk calls only (AGENT_BASEL_BUDGET_FLOOR_DESIGN_2026-11-27)", async () => {
@@ -523,6 +525,12 @@ describe("executeOriginCloudflareProvider", () => {
       usage: { prompt_tokens: 800, completion_tokens: 300 },
     }));
     const result = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, okFetch as unknown as OriginFetch, { nowMs: NOW_MS });
+    // Thinking suppression rides only on the findings-JSON route.
+    const okCalls = okFetch.mock.calls as Array<[string, RequestInit?]>;
+    const okInference = okCalls.find((call) => String(call[0]).includes("/ai/run/"));
+    const okBody = JSON.parse(String(okInference?.[1]?.body)) as Record<string, unknown>;
+    expect(okBody.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(okBody.max_tokens).toBe(2048);
     expect(result.text).toContain("## 結論");
     expect(result.text).toContain("## 未実行の開示");
     expect(result.text).not.toContain('"conclusion"');
@@ -817,6 +825,7 @@ describe("executeOriginCloudflareProviderStream", () => {
       const body = JSON.parse(String(init?.body));
       expect(body.stream).toBe(true);
       expect(body.max_tokens).toBe(2048);
+      expect(Object.keys(body).sort()).toEqual(["max_tokens", "messages", "stream", "temperature"]);
       return sseResponse([
         cfEvent({ response: "第2" }),
         cfEvent({ response: "経路の" }),
@@ -930,6 +939,39 @@ describe("executeOriginCloudflareProviderStream", () => {
       { nowMs: NOW_MS },
     )).rejects.toMatchObject({ name: "OriginCloudflarePreflightError", reason: "pool-exhausted" });
     expect(fetchMock.mock.calls.length).toBe(callsBefore);
+  });
+
+  it("suppresses thinking only on the findings-JSON stream route", async () => {
+    const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
+    const payload = JSON.stringify({
+      conclusion: "問題があります。",
+      findings: [],
+      improvedCode: "",
+      equivalence: "同じです。",
+      boundary: "空でも同じです。",
+      verificationCheck: "",
+      selfReport: null,
+    });
+    const fetchMock = streamFetch(async (init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+      expect(body.stream).toBe(true);
+      return sseResponse([
+        cfEvent({ response: payload }),
+        cfEvent({ usage: { prompt_tokens: 800, completion_tokens: 100, total_tokens: 900 } }),
+        "data: [DONE]\n\n",
+      ]);
+    });
+    const deltas: string[] = [];
+    const result = await executeOriginCloudflareProviderStream(
+      { ...request, cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION },
+      { onDelta: (text) => deltas.push(text) },
+      enabledEnv,
+      fetchMock as unknown as OriginFetch,
+      { nowMs: NOW_MS },
+    );
+    expect(result.text).toContain("## 結論");
+    expect(deltas.join("")).not.toContain('"conclusion"');
   });
 
   it("skips the route before any network call when the flag is unset", async () => {
