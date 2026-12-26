@@ -251,10 +251,16 @@ export default function SettingsModalLegacy({
                   the region's scroll-padding-top (index.css) is set
                   to the bar's measured height so rows revealed by
                   focus or scrollIntoView stop clear below it. */}
-              <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-4">
+              {/* UI/UX再検査（2026-12-26）：分類タブバーもスクロールで
+                  消えないよう、sticky top-0 のヘッダー内に収める。
+                  タブバー単独を top:0 にするとヘッダーと重なり、
+                  ヘッダー高さ分ずらすと説明文の折り返しで高さが
+                  変わる画面幅で隙間・重なりが出るため、一体化が正。 */}
+              <div className="origin-settings-sticky-header sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 pb-3 pt-4">
+                <div className="flex items-center justify-between">
                 <div><h2 id="settings-title" className="text-base font-bold">{t.settings}</h2><p id="settings-description" className="origin-muted mt-1 text-[13px]">{t.settingsDescription}</p></div>
                 <button ref={closeButtonRef} type="button" onClick={(event) => { stopPointer(event); onClose(); }} data-testid="close-settings-button" data-gesture-allow="settings-close" data-gesture-action="close" aria-label={t.closeSettings} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button>
-              </div>
+                </div>
               {/* The bottom padding also sets where a scroll to the
                   very bottom stops (external evaluation fix batch 3,
                   2026-11-25): with pb-8 the max-scroll stop left the
@@ -273,7 +279,7 @@ export default function SettingsModalLegacy({
                   「見た目／会話／連携・安全」の3分類タブへ置き換える。
                   左右キー・Home・End で移動でき、選択中のタブは
                   aria-selected と塗りで示す（roving tabindex）。 */}
-              <div role="tablist" aria-label={settings.language === 'ja' ? '設定の分類' : 'Settings categories'} className="grid grid-cols-3 gap-1.5 px-5 pt-4">
+              <div role="tablist" aria-label={settings.language === 'ja' ? '設定の分類' : 'Settings categories'} className="origin-settings-tabbar grid grid-cols-3 gap-1.5 pt-3">
                 {([
                   ['appearance', settings.language === 'ja' ? '見た目' : 'Appearance'],
                   ['conversation', settings.language === 'ja' ? '会話' : 'Conversation'],
@@ -299,6 +305,7 @@ export default function SettingsModalLegacy({
                     </button>
                   );
                 })}
+              </div>
               </div>
               <div className="p-5 pb-5">
               <div role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden={activeTab !== 'appearance'} className="space-y-6">

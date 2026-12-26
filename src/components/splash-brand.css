@@ -29,7 +29,7 @@
   position: absolute;
   inset: -24px;
   border-radius: 999px;
-  background: radial-gradient(circle, rgb(37 64 143 / 26%) 0%, rgb(96 131 214 / 12%) 36%, transparent 70%);
+  background: radial-gradient(circle, rgb(15 118 110 / 26%) 0%, rgb(45 212 191 / 12%) 36%, transparent 70%);
   filter: blur(14px);
   transform: scale(.92);
   opacity: .72;
@@ -49,7 +49,20 @@
      anymore — the 2026-11-19 circular clip that hid the square plate is
      retired with it. Only the soft drop-shadow remains, letting the
      ribbon float slightly off the surface. */
-  filter: drop-shadow(0 12px 24px rgb(9 34 76 / 22%));
+  filter: drop-shadow(0 12px 24px rgb(19 78 74 / 22%));
+}
+
+/* Teal mark (UI/UX再検査 2026-12-26): the ribbon artwork itself is
+   navy #182d5f and the asset is not regenerated here, so the light
+   variant is colour-shifted in CSS. The artwork is a single navy
+   family (100% of opaque pixels in the 210-222deg hue band, max
+   channel 105), so brightness(2.1) hue-rotate(-58deg) saturate(.8)
+   maps the dominant #182d5f to approx #13776E, next to the accent
+   #0F766E, without clipping the shading. The dark-theme white
+   variant is untouched. Favicon/PWA PNGs still carry the navy
+   artwork and need asset regeneration (CSS cannot reach them). */
+.origin-ribbon-logo__mark--light {
+  filter: brightness(2.1) hue-rotate(-58deg) saturate(.8) drop-shadow(0 12px 24px rgb(19 78 74 / 22%));
 }
 
 /* Paired mark variants (OriginCatState pattern): the light artwork is
@@ -73,7 +86,10 @@
 
 /* The header shows the mark at bar size, so its shadow quiets down there. */
 .origin-brand-lockup--header .origin-ribbon-logo__mark {
-  filter: drop-shadow(0 3px 8px rgb(9 34 76 / 20%));
+  filter: drop-shadow(0 3px 8px rgb(19 78 74 / 20%));
+}
+.origin-brand-lockup--header .origin-ribbon-logo__mark--light {
+  filter: brightness(2.1) hue-rotate(-58deg) saturate(.8) drop-shadow(0 3px 8px rgb(19 78 74 / 20%));
 }
 
 /* Dark theme (2026-11-22, transparent-logo follow-up): the cream plate

@@ -178,7 +178,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(ultraOptics).toContain('filter: blur(24px);');
     expect(ultraOptics).not.toContain('0 4px 14px color-mix(in oklch, var(--shadow-color) 24%, transparent)');
     expect(splashBrand).toContain('filter: blur(14px);');
-    expect(splashBrand).toContain('filter: drop-shadow(0 12px 24px rgb(9 34 76 / 22%));');
+    expect(splashBrand).toContain('filter: drop-shadow(0 12px 24px rgb(19 78 74 / 22%));');
     expect(ultraOptics).not.toContain('backdrop-filter: blur(16px);');
     expect(ultraOptics).not.toContain('filter: blur(34px);');
     expect(ultraOptics).not.toContain('0 10px 28px color-mix(in oklch, var(--shadow-color) 36%, transparent)');
@@ -347,10 +347,25 @@ describe('ORIGIN top experience regression boundary', () => {
     const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
     expect(indexCss).not.toContain('.origin-chat-assistant {');
     const assistantRule = topUi.match(/\.origin-chat-assistant \{[^}]*\}/)?.[0] ?? '';
-    expect(assistantRule).toContain('max-width: 45rem;');
+    expect(assistantRule).toContain('max-width: var(--content-answer);');
     expect(assistantRule).toContain('margin-inline: auto;');
     expect(assistantRule).toContain('background: transparent !important;');
     expect(assistantRule).toContain('box-shadow: none !important;');
+  });
+
+  it('wears the accent wash on starter chips and unifies the answer column at 720px (UI/UX再検査 2026-12-26)', () => {
+    const chipRule = topUi.match(/\.origin-starter-chip \{[^}]*\}/)?.[0] ?? '';
+    expect(chipRule).toContain('color: var(--accent-strong);');
+    const pillRule = topUi.match(/\.origin-starter-chip__pill \{[^}]*\}/)?.[0] ?? '';
+    expect(pillRule).toContain('background: var(--accent-soft);');
+    expect(pillRule).toContain('border: 1px solid var(--accent-border);');
+    const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
+    expect(indexCss).toContain('--content-answer: 720px;');
+    expect(indexCss).toContain('.origin-answer-markdown { min-width: 0; max-width: var(--content-answer);');
+    // 会話ログと下部コンポーザーも同じ720px列に揃う（ホーム等は880px維持）。
+    expect(app).toContain('origin-conversation-log mx-auto flex w-full max-w-[var(--content-answer)]');
+    expect(app).toContain('safe-area-bottom mx-auto w-full max-w-[var(--content-answer)]');
+    expect(indexCss).toContain('--content-reading: 880px;');
   });
 
   it('keeps the mic button hover on the surface token instead of raw black/white (K-28)', () => {
@@ -483,7 +498,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // affect where a free scroll position lands), and the
     // release-identity disclosure carries a chevron.
     expect(indexCss).toContain('[data-testid="settings-scroll-region"]');
-    expect(indexCss).toContain('scroll-padding-top: 83px;');
+    expect(indexCss).toContain('scroll-padding-top: 135px;'); // UI/UX再検査 2026-12-26: タブバー一体化でヘッダー実測135.09px
     expect(indexCss).not.toContain('scroll-padding-top: 24px;');
     expect(indexCss).toContain('.release-identity__chevron');
     // Batch 2 (blind re-evaluation of the batch-1 production): the
