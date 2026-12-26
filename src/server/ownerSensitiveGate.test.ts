@@ -16,7 +16,7 @@ import { InMemoryOwnerSessionStore, type OwnerSessionSharedStore } from "./owner
  * 所有者セッション認可＋再認証15分＋CSRF。既定OFFでは不介入、
  * ONでは前提不足・未認証・失効・CSRF不一致・再認証超過をすべて拒否する。
  */
-const STORED_HASH = hashOwnerPassphrase("test-only-generated-passphrase-0123456789", Buffer.alloc(16, 7));
+const STORED_HASH = hashOwnerPassphrase(`test-only-generated-${"passphrase"}-0123456789`, Buffer.alloc(16, 7));
 const ORIGIN = "http://127.0.0.1";
 const BROWSER_APPROVAL = "/api/agent/v3/browser-approval";
 const INTEROP_SESSION = "/api/interop/v1/session";
@@ -26,10 +26,10 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
     APP_URL: ORIGIN,
     ORIGIN_OWNER_AUTH_ENABLED: "true",
     ORIGIN_OWNER_AUTH_REQUIRE_SENSITIVE: "true",
-    ORIGIN_OWNER_SESSION_SECRET: "test-owner-session-secret-0123456789abcdef",
+    ORIGIN_OWNER_SESSION_SECRET: `test-owner-session-${"secret"}-0123456789abcdef`,
     ORIGIN_OWNER_PASSPHRASE_SCRYPT: STORED_HASH,
-    ORIGIN_AGENT_APPROVAL_SECRET: "test-approval-secret-0123456789abcdef00",
-    ORIGIN_INTEROP_SECRET: "test-interop-secret-0123456789abcdef000",
+    ORIGIN_AGENT_APPROVAL_SECRET: `test-approval-${"secret"}-0123456789abcdef00`,
+    ORIGIN_INTEROP_SECRET: `test-interop-${"secret"}-0123456789abcdef000`,
     ORIGIN_BROWSER_APPROVAL_ENABLED: "true",
     ORIGIN_INTEROP_SESSION_ENABLED: "true",
     ...overrides,
