@@ -9,7 +9,10 @@ describe('ORIGIN Personal production entrypoint', () => {
     const app = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
 
     expect(entrypoint).toContain("import PersonalEditionApp from './components/personal/PersonalEditionApp'");
-    expect(entrypoint).toContain("import SettingsModal from './components/SettingsModal'");
+    // UI/UX再検査 候補2（2026-12-26）: 設定は開くまで描画されないため
+    // 遅延読込。静的importへ戻すと初期転送量が増える。
+    expect(entrypoint).toContain("lazy(() => import('./components/SettingsModal'))");
+    expect(entrypoint).not.toContain("import SettingsModal from './components/SettingsModal'");
     expect(entrypoint).toContain("import { usePersonalSettings } from './hooks/usePersonalSettings'");
     expect(entrypoint).toContain('<PersonalEditionApp');
     expect(entrypoint).not.toContain("from './hooks/useAppState'");

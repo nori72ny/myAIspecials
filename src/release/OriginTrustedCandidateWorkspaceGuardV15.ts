@@ -131,6 +131,10 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     'fe7ee794c628063f6cc39fc13d503eb5a0becf80',
     // 2026-12-14 gesture WASM self-host copy plugin.
     '0d018446d70a27646c8b9727d89affbeb7a182de',
+    // 2026-12-26 UI/UX再検査 候補2: DOMPurifyをvendor-markdownから
+    // vendor-libsへ移し、遅延読込化した回答Markdownを初期
+    // modulepreloadから外す。exact blob only.
+    '7ac64600dd0c19ee03156b450e7c65289cd548ab',
   ]],
   ['tsconfig.json', ['166577ad1b6c79a81519689f71b0769e7f465ff3']],
   ['scripts/design-token-lock.js', ['a47fc4b878f84bf3b0bf303e6bf7ea5093e27803']],
