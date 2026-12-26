@@ -28,7 +28,7 @@ describe('gate', () => {
   it('01 初回は MISSING で arm 不可', async () => { const g = await open(); expect(g.errorCode).toBe('MISSING'); expect(await g.arm(press())).toBeNull(); });
   it('02 復旧後も DISARMED', async () => { expect((await ready()).status).toBe('DISARMED'); });
   it('03 画面ボタン以外は arm 不可', async () => { const g = await ready(); expect(await g.arm({ purpose: 'arm', at: t } as any)).toBeNull(); });
-  it('04 合成クリックは拒否', async () => { const g = await ready(); const syn = new Event('click'); expect(new ScreenPressIssuer(now).fromEvent(syn, 'arm')).toBeNull(); });
+  it('04 合成クリックは拒否', async () => { await ready(); const syn = new Event('click'); expect(new ScreenPressIssuer(now).fromEvent(syn, 'arm')).toBeNull(); });
   it('05 再起動は DISARMED、旧トークン無効', async () => { const { tk } = await armed(); const g = await open(); expect(g.status).toBe('DISARMED'); await g.arm(press()); expect(await g.tryConsume(tk)).toBe(false); });
   it('06 書き込み途中失敗で DISARMED', async () => { const { g, tk } = await armed(); be.failWrite = true; expect(await g.tryConsume(tk)).toBe(false); expect(g.status).toBe('PERSISTENCE_ERROR'); });
   it('07 arm 時の保存失敗', async () => { const g = await ready(); be.failWrite = true; expect(await g.arm(press())).toBeNull(); });
