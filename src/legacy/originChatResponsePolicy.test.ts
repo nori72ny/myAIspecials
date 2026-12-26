@@ -1956,6 +1956,10 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
       // Required code-review rules survive.
       for (const phrase of [
         "exactly these five sections",
+        // Total-volume contract paired with the 2,048 output budget
+        // (E-05 timeout fix): five sections together, about 1,200
+        // tokens, so generation ends inside the route timeout.
+        "about 1,200 tokens in total",
         "unexecuted-work disclosure",
         "self-report",
         "zeroDetailAllRetained",

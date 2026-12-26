@@ -673,6 +673,21 @@ export function assertOriginZeroCostExecutionResult(result: OriginProviderExecut
  * target: generation stops when the answer completes.
  */
 export const ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS = 4_800;
+/**
+ * Dedicated completion budget for the review/security lightweight
+ * route (2026-12-26, E-05 timeout structure fix). At the reduced
+ * input (estimated ≈3,697 tokens, test-fixed ceiling 4,000) the
+ * restored 4,096 cap let reasoning generation run past the 90s
+ * route timeout (HTTP 504, no body). The necessary review answer
+ * is short, so the cap drops to 2,048 — generation time scales
+ * roughly with the cap — paired with the total-volume contract in
+ * the lightweight instruction (five sections together, about
+ * 1,200 tokens). This is a ceiling for the route: the explicit-
+ * detail raise below must not lift review past it, or the timeout
+ * shape returns. (The earlier 2,560 cap failed at 9,082 input
+ * tokens; that condition no longer holds.)
+ */
+export const ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS = 2_048;
 export function originCompletionTokenBudget(taskType: OriginExecutionPlan["taskType"], requiredTool = false): number {
   if (requiredTool) return 8192;
   switch (taskType) {
@@ -685,14 +700,9 @@ export function originCompletionTokenBudget(taskType: OriginExecutionPlan["taskT
     // 4,096 for the same work. The correction is made here, on the
     // budget side, so the classifier's routing semantics — which other
     // consumers read — are untouched.
-    // E-05 empty-response structure fix (2026-12-26): the 2,560 cap
-    // was fully consumed by reasoning (finishReason=length, no body,
-    // HTTP 502) at 9,082 input tokens, so lowering the cap was
-    // counterproductive. Review/security returns to 4,096, paired
-    // with the lightweight review/security route-2 instruction that
-    // cuts the input; the detail raise below still lifts review to
-    // 6,144 on explicit request.
-    case "review": case "security":
+    // E-05 timeout structure fix (2026-12-26): see
+    // ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS above.
+    case "review": case "security": return ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS;
     case "research": case "architecture": case "current-information": case "operations": case "ux": case "test": return 4096;
     default: return 2400;
   }
@@ -717,9 +727,12 @@ export const ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS = 6144;
  * generation still stops when the answer completes.
  */
 export const ORIGIN_DETAIL_REQUEST_BUDGET_TOKENS = 6144;
+// "review" is deliberately absent: its dedicated 2,048 ceiling
+// (ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS) is what keeps
+// the lightweight route inside the 90s timeout, so an explicit
+// detail request must not lift it back to 6,144.
 const ORIGIN_DETAIL_BOOST_TASK_TYPES: ReadonlySet<OriginExecutionPlan["taskType"]> = new Set([
   "research",
-  "review",
   "architecture",
   "ux",
 ]);
