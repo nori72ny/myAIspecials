@@ -99,6 +99,18 @@ export interface OriginProviderExecutionRequest {
    */
   analyzerChunkRequest?: boolean;
   /**
+   * Optional mark that this request is one unit of a split code review
+   * (design E05_SPLIT_WIRING_DESIGN_2026-12-26). Only the split-review
+   * wiring sets it, and only on the direct Cloudflare executor call:
+   * code fragments must never flow to another route. The Cloudflare
+   * executor reads it to fix the unit completion budget at
+   * ORIGIN_SPLIT_REVIEW_UNIT_COMPLETION_BUDGET_TOKENS, suppress model
+   * thinking, and return the raw unit JSON body without the
+   * single-batch findings parse/render (the unit schema differs).
+   * Callers that do not set it keep the previous behavior exactly.
+   */
+  splitReviewUnitRequest?: boolean;
+  /**
    * Optional mark recording how many retrieved sources a grounded-
    * research synthesis request was built from. The two text-path
    * synthesis construction sites (chat router and research router)
@@ -166,8 +178,9 @@ export interface OriginProviderRoutingEvidence { requestedModel: string; servedM
  * value is never carried as text.
  */
 export interface OriginRateLimitSnapshot { limitRequests?: number; remainingRequests?: number; limitTokens?: number; remainingTokens?: number; resetRequestsSeconds?: number; resetTokensSeconds?: number; }
+export type OriginProviderFindingsJsonRejectReason = "empty" | "not-json" | "schema";
 export type OriginProviderEmptyResponseShape = "result-missing" | "response-empty" | "choices-empty" | "content-empty" | "content-non-string" | "stream-no-done" | "stream-empty";
-export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; }
+export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; responseBodyChars?: number; }
 /**
  * One model-level attempt inside a single route whose client rotates
  * between models internally (PR-A observation, design
@@ -203,7 +216,7 @@ export type OriginProviderErrorCode = "PROVIDER_NOT_CONFIGURED" | "PROVIDER_POLI
  * models, the signature of a completion budget spent entirely on reasoning).
  */
 export type OriginProviderStreamFailure = "no-done" | "no-model" | "empty-content";
-export interface OriginProviderDiagnostic { upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportFailure?: "timeout" | "network"; transportRequestCount?: number; failoverAttempts?: readonly OriginProviderAttemptEvidence[]; streamFailure?: OriginProviderStreamFailure; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
+export interface OriginProviderDiagnostic { upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportFailure?: "timeout" | "network"; transportRequestCount?: number; failoverAttempts?: readonly OriginProviderAttemptEvidence[]; streamFailure?: OriginProviderStreamFailure; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; responseBodyChars?: number; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
 
 function safeProviderMessage(code: OriginProviderErrorCode): string {
   switch (code) {
@@ -265,6 +278,8 @@ export interface OriginProviderAttemptDiagnostic {
   usageReasoningTokens?: number;
   completionLimitReached?: boolean;
   emptyResponseShape?: OriginProviderEmptyResponseShape;
+  findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason;
+  responseBodyChars?: number;
 }
 
 export interface OriginProviderFailureDiagnostic {
@@ -280,6 +295,8 @@ export interface OriginProviderFailureDiagnostic {
   usageReasoningTokens?: number;
   completionLimitReached?: boolean;
   emptyResponseShape?: OriginProviderEmptyResponseShape;
+  findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason;
+  responseBodyChars?: number;
   rateLimit?: OriginRateLimitSnapshot;
   failoverAttempts: OriginProviderAttemptDiagnostic[];
 }
@@ -351,6 +368,13 @@ function safeOriginStreamFailure(value: unknown): OriginProviderStreamFailure | 
 const ORIGIN_PROVIDER_EMPTY_SHAPE_SET: ReadonlySet<string> = new Set(["result-missing", "response-empty", "choices-empty", "content-empty", "content-non-string", "stream-no-done", "stream-empty"]);
 export function safeOriginEmptyResponseShape(value: unknown): OriginProviderEmptyResponseShape | undefined {
   return typeof value === "string" && ORIGIN_PROVIDER_EMPTY_SHAPE_SET.has(value) ? value as OriginProviderEmptyResponseShape : undefined;
+}
+const ORIGIN_PROVIDER_FINDINGS_REJECT_REASON_SET: ReadonlySet<string> = new Set(["empty", "not-json", "schema"]);
+export function safeOriginFindingsJsonRejectReason(value: unknown): OriginProviderFindingsJsonRejectReason | undefined {
+  return typeof value === "string" && ORIGIN_PROVIDER_FINDINGS_REJECT_REASON_SET.has(value) ? value as OriginProviderFindingsJsonRejectReason : undefined;
+}
+function safeResponseBodyChars(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 10_000_000 ? Number(value) : undefined;
 }
 function safeUsageTokenCount(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 10_000_000 ? Number(value) : undefined;
@@ -481,6 +505,10 @@ function summarizeOriginProviderAttempt(attempt: OriginProviderAttemptEvidence):
   if (typeof attempt.completionLimitReached === "boolean") summary.completionLimitReached = attempt.completionLimitReached;
   const emptyResponseShape = safeOriginEmptyResponseShape(attempt.emptyResponseShape);
   if (emptyResponseShape) summary.emptyResponseShape = emptyResponseShape;
+  const findingsJsonRejectReason = safeOriginFindingsJsonRejectReason(attempt.findingsJsonRejectReason);
+  if (findingsJsonRejectReason) summary.findingsJsonRejectReason = findingsJsonRejectReason;
+  const responseBodyChars = safeResponseBodyChars(attempt.responseBodyChars);
+  if (responseBodyChars !== undefined) summary.responseBodyChars = responseBodyChars;
   const modelAttempts = summarizeOriginProviderModelAttempts(attempt.modelAttempts);
   if (modelAttempts) summary.modelAttempts = modelAttempts;
   return summary;
@@ -563,6 +591,10 @@ export function buildOriginProviderFailureDiagnostic(error: OriginProviderError)
   if (typeof diagnostic?.completionLimitReached === "boolean") summary.completionLimitReached = diagnostic.completionLimitReached;
   const emptyResponseShape = safeOriginEmptyResponseShape(diagnostic?.emptyResponseShape);
   if (emptyResponseShape) summary.emptyResponseShape = emptyResponseShape;
+  const findingsJsonRejectReason = safeOriginFindingsJsonRejectReason(diagnostic?.findingsJsonRejectReason);
+  if (findingsJsonRejectReason) summary.findingsJsonRejectReason = findingsJsonRejectReason;
+  const responseBodyChars = safeResponseBodyChars(diagnostic?.responseBodyChars);
+  if (responseBodyChars !== undefined) summary.responseBodyChars = responseBodyChars;
   const rateLimit = summarizeOriginRateLimitSnapshot(diagnostic?.rateLimit);
   if (rateLimit) summary.rateLimit = rateLimit;
   if (Array.isArray(diagnostic?.failoverAttempts)) {
@@ -688,6 +720,15 @@ export const ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS = 4_800;
  * tokens; that condition no longer holds.)
  */
 export const ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS = 2_048;
+/**
+ * Completion budget for one split-review unit (design
+ * E05_SPLIT_WIRING_DESIGN_2026-12-26 section 4: at most 5 findings as
+ * JSON per unit). Must equal
+ * ORIGIN_SPLIT_REVIEW_BUDGET.maxOutputTokensPerBatch in
+ * originSplitReview.ts; a wiring test pins the two together so the
+ * planner's neuron estimate cannot drift from the sent cap.
+ */
+export const ORIGIN_SPLIT_REVIEW_UNIT_COMPLETION_BUDGET_TOKENS = 1_024;
 export function originCompletionTokenBudget(taskType: OriginExecutionPlan["taskType"], requiredTool = false): number {
   if (requiredTool) return 8192;
   switch (taskType) {
@@ -812,6 +853,12 @@ export function originDetailExpansionRequired(
 }
 
 export function originRequestCompletionBudget(request: OriginProviderExecutionRequest): number {
+  // A split-review unit is capped at the unit budget on every route,
+  // so a misrouted unit can never expand to the task-type band, the
+  // rich-source floor, or the explicit-detail raise.
+  if (request.splitReviewUnitRequest === true) {
+    return ORIGIN_SPLIT_REVIEW_UNIT_COMPLETION_BUDGET_TOKENS;
+  }
   const base = originCompletionTokenBudget(request.plan.taskType, Boolean(request.requiredTool));
   if (request.requiredTool) return base;
   if (typeof request.synthesisSourceCount === "number") {

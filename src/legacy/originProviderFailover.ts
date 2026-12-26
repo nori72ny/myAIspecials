@@ -844,6 +844,8 @@ function upstreamAttemptFields(error: OriginProviderError): Partial<OriginProvid
     ...(diagnostic?.usageReasoningTokens !== undefined ? { usageReasoningTokens: diagnostic.usageReasoningTokens } : {}),
     ...(diagnostic?.completionLimitReached !== undefined ? { completionLimitReached: diagnostic.completionLimitReached } : {}),
     ...(diagnostic?.emptyResponseShape !== undefined ? { emptyResponseShape: diagnostic.emptyResponseShape } : {}),
+    ...(diagnostic?.findingsJsonRejectReason !== undefined ? { findingsJsonRejectReason: diagnostic.findingsJsonRejectReason } : {}),
+    ...(diagnostic?.responseBodyChars !== undefined ? { responseBodyChars: diagnostic.responseBodyChars } : {}),
   };
 }
 

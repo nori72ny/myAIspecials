@@ -17,8 +17,18 @@
  * per call, deterministic rendering as the default form); splitting
  * itself cannot help a one-function request such as E-05.
  *
- * Contract violations are never silently repaired into prose: the
- * executor surfaces them as an invalid provider response.
+ * Contract violations are never silently repaired into prose.
+ * Deterministic partial adoption (2026-12-26): measured E-05 returned
+ * stop/575 tokens yet was labelled content-empty, because any single
+ * contract violation (one over-cap field, a sixth finding, a bad
+ * severity, a malformed selfReport) rejected the whole payload and
+ * the diagnostic could not tell a truly empty body from a non-empty
+ * contract violation. Over-cap fields are now truncated, missing
+ * optional fields default to "", findings beyond five are dropped,
+ * an invalid severity becomes "medium", and an invalid selfReport
+ * becomes null. Only an empty body, unreadable JSON, or an empty
+ * conclusion still rejects, with a reason code (empty / not-json /
+ * schema) plus the body length recorded — never the body itself.
  */
 
 export const ORIGIN_REVIEW_FINDINGS_JSON_MARKER =
@@ -83,10 +93,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function cappedString(value: unknown, cap: number): string | null {
-  return typeof value === "string" && value.length <= cap ? value : null;
-}
-
 const SELF_REPORT_KEYS = [
   "inputCount",
   "outputCount",
@@ -117,51 +123,81 @@ function validSelfReport(value: unknown): Record<string, unknown> | null | undef
   return value;
 }
 
-/** Parses and strictly validates one findings-JSON response. */
-export function parseOriginReviewFindingsJson(
+export type OriginReviewFindingsRejectReason = "empty" | "not-json" | "schema";
+
+export interface OriginReviewFindingsParseResult {
+  payload: OriginReviewFindingsPayload | null;
+  /** Set only when payload is null. */
+  rejectReason?: OriginReviewFindingsRejectReason;
+  /** Trimmed body length in chars; the body itself is never recorded. */
+  bodyChars: number;
+}
+
+function truncatedString(value: unknown, cap: number): string {
+  return typeof value === "string" ? value.slice(0, cap) : "";
+}
+
+/**
+ * Parses one findings-JSON response with deterministic partial
+ * adoption (see header). Rejects only an empty body ("empty"),
+ * unreadable/non-object JSON ("not-json"), or a missing/empty
+ * conclusion ("schema").
+ */
+export function parseOriginReviewFindingsJsonWithDiagnostic(
   text: string,
-): OriginReviewFindingsPayload | null {
+): OriginReviewFindingsParseResult {
   let body = text.trim();
+  const bodyChars = body.length;
+  if (!body) return { payload: null, rejectReason: "empty", bodyChars };
   if (body.startsWith("```")) {
     body = body.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   }
-  if (!body.startsWith("{")) return null;
+  if (!body.startsWith("{")) return { payload: null, rejectReason: "not-json", bodyChars };
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return null;
+    return { payload: null, rejectReason: "not-json", bodyChars };
   }
-  if (!isRecord(parsed)) return null;
-  const conclusion = cappedString(parsed.conclusion, FIELD_CAPS.conclusion);
-  const improvedCode = cappedString(parsed.improvedCode, FIELD_CAPS.improvedCode);
-  const equivalence = cappedString(parsed.equivalence, FIELD_CAPS.equivalence);
-  const boundary = cappedString(parsed.boundary, FIELD_CAPS.boundary);
-  const verificationCheck = cappedString(parsed.verificationCheck, FIELD_CAPS.verificationCheck);
-  if (
-    conclusion === null || !conclusion.trim()
-    || improvedCode === null || equivalence === null
-    || boundary === null || verificationCheck === null
-  ) return null;
-  if (!Array.isArray(parsed.findings) || parsed.findings.length > ORIGIN_REVIEW_FINDINGS_MAX) return null;
+  if (!isRecord(parsed)) return { payload: null, rejectReason: "not-json", bodyChars };
+  const conclusion = truncatedString(parsed.conclusion, FIELD_CAPS.conclusion);
+  if (!conclusion.trim()) return { payload: null, rejectReason: "schema", bodyChars };
   const findings: OriginReviewFinding[] = [];
   const seen = new Set<string>();
-  for (const raw of parsed.findings) {
-    if (!isRecord(raw)) return null;
-    const severity = SEVERITIES.find((candidate) => candidate === raw.severity);
-    const location = cappedString(raw.location, FIELD_CAPS.location);
-    const title = cappedString(raw.title, FIELD_CAPS.title);
-    const mechanism = cappedString(raw.mechanism, FIELD_CAPS.mechanism);
-    const fix = cappedString(raw.fix, FIELD_CAPS.fix);
-    if (!severity || location === null || title === null || !title.trim() || mechanism === null || fix === null) return null;
+  const rawFindings = Array.isArray(parsed.findings) ? parsed.findings.slice(0, ORIGIN_REVIEW_FINDINGS_MAX) : [];
+  for (const raw of rawFindings) {
+    if (!isRecord(raw)) continue;
+    const title = truncatedString(raw.title, FIELD_CAPS.title);
+    if (!title.trim()) continue;
+    const severity = SEVERITIES.find((candidate) => candidate === raw.severity) ?? "medium";
+    const location = truncatedString(raw.location, FIELD_CAPS.location);
+    const mechanism = truncatedString(raw.mechanism, FIELD_CAPS.mechanism);
+    const fix = truncatedString(raw.fix, FIELD_CAPS.fix);
     const dedupeKey = `${location}\n${title}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     findings.push({ severity, location, title, mechanism, fix });
   }
   const selfReport = validSelfReport(parsed.selfReport);
-  if (selfReport === undefined) return null;
-  return { conclusion, findings, improvedCode, equivalence, boundary, verificationCheck, selfReport };
+  return {
+    payload: {
+      conclusion,
+      findings,
+      improvedCode: truncatedString(parsed.improvedCode, FIELD_CAPS.improvedCode),
+      equivalence: truncatedString(parsed.equivalence, FIELD_CAPS.equivalence),
+      boundary: truncatedString(parsed.boundary, FIELD_CAPS.boundary),
+      verificationCheck: truncatedString(parsed.verificationCheck, FIELD_CAPS.verificationCheck),
+      selfReport: selfReport === undefined ? null : selfReport,
+    },
+    bodyChars,
+  };
+}
+
+/** Parses one findings-JSON response (partial adoption; see above). */
+export function parseOriginReviewFindingsJson(
+  text: string,
+): OriginReviewFindingsPayload | null {
+  return parseOriginReviewFindingsJsonWithDiagnostic(text).payload;
 }
 
 const SEVERITY_ORDER: Record<OriginReviewFindingSeverity, number> = {

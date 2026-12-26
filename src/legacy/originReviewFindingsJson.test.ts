@@ -3,6 +3,7 @@ import {
   ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
   isOriginReviewFindingsJsonInstruction,
   parseOriginReviewFindingsJson,
+  parseOriginReviewFindingsJsonWithDiagnostic,
   renderOriginReviewFindings,
 } from "./originReviewFindingsJson.js";
 
@@ -52,24 +53,54 @@ describe("originReviewFindingsJson", () => {
     expect(rendered.indexOf("文字列連結")).toBeLessThan(rendered.indexOf("軽微な点"));
   });
 
-  it("rejects prose, over-cap findings, bad severity, incomplete self-report", () => {
-    expect(parseOriginReviewFindingsJson("結論です。")).toBeNull();
-    expect(parseOriginReviewFindingsJson(JSON.stringify({
+  it("partially adopts contract violations instead of rejecting the whole payload", () => {
+    // Sixth finding dropped, first five kept.
+    const six = parseOriginReviewFindingsJson(JSON.stringify({
       ...payload,
       findings: Array.from({ length: 6 }, (_, i) => ({ ...payload.findings[0], title: `t${i}` })),
-    }))).toBeNull();
-    expect(parseOriginReviewFindingsJson(JSON.stringify({
+    }));
+    expect(six?.findings).toHaveLength(5);
+    // Invalid severity becomes medium.
+    const badSeverity = parseOriginReviewFindingsJson(JSON.stringify({
       ...payload,
       findings: [{ ...payload.findings[0], severity: "fatal" }],
-    }))).toBeNull();
-    expect(parseOriginReviewFindingsJson(JSON.stringify({
+    }));
+    expect(badSeverity?.findings[0].severity).toBe("medium");
+    // Invalid selfReport becomes null; the rest survives.
+    const badSelfReport = parseOriginReviewFindingsJson(JSON.stringify({
       ...payload,
       selfReport: { inputCount: 1 },
-    }))).toBeNull();
-    expect(parseOriginReviewFindingsJson(JSON.stringify({
+    }));
+    expect(badSelfReport?.selfReport).toBeNull();
+    expect(badSelfReport?.conclusion).toBe(payload.conclusion);
+    // Over-cap fields truncate to the cap.
+    const overCap = parseOriginReviewFindingsJson(JSON.stringify({
       ...payload,
       conclusion: "x".repeat(321),
-    }))).toBeNull();
+      equivalence: "y".repeat(900),
+      findings: [{ ...payload.findings[0], mechanism: "z".repeat(600) }],
+    }));
+    expect(overCap?.conclusion).toHaveLength(320);
+    expect(overCap?.equivalence).toHaveLength(800);
+    expect(overCap?.findings[0].mechanism).toHaveLength(480);
+    // Missing optional fields default to empty; missing findings to [].
+    const sparse = parseOriginReviewFindingsJson(JSON.stringify({ conclusion: "結論のみ。" }));
+    expect(sparse).toMatchObject({ findings: [], improvedCode: "", equivalence: "", boundary: "", verificationCheck: "", selfReport: null });
+  });
+
+  it("rejects only empty / not-json / schema with reason code and body length", () => {
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("   "))
+      .toEqual({ payload: null, rejectReason: "empty", bodyChars: 0 });
+    const prose = parseOriginReviewFindingsJsonWithDiagnostic("結論です。");
+    expect(prose.payload).toBeNull();
+    expect(prose.rejectReason).toBe("not-json");
+    expect(prose.bodyChars).toBe("結論です。".length);
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("{broken").rejectReason).toBe("not-json");
+    const noConclusion = parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ findings: [] }));
+    expect(noConclusion.payload).toBeNull();
+    expect(noConclusion.rejectReason).toBe("schema");
+    expect(noConclusion.bodyChars).toBeGreaterThan(0);
+    expect(parseOriginReviewFindingsJson("結論です。")).toBeNull();
   });
 
   it("renders self-report fence and zero findings", () => {

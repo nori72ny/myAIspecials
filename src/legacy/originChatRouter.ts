@@ -6,7 +6,7 @@ import { extractProvidedOriginEvidence } from "../lib/orchestration/OriginAnswer
 import { removeDanglingOriginCitationFragments } from "../lib/orchestration/OriginClaimCitation.js";
 import { enterAlterEgoMode, getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { DEFAULT_ORIGIN_CONTEXT_POLICY, minimizeOriginContext, type OriginContextPolicy } from "../lib/orchestration/OriginContextPolicy.js";
-import { buildOriginExecutionPlan, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_PROVIDER_ID, ORIGIN_GROQ_FREE_PROVIDER_ID, type OriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
+import { buildOriginCloudflareRoutePlan, buildOriginExecutionPlan, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_PROVIDER_ID, ORIGIN_GROQ_FREE_PROVIDER_ID, type OriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
 import type { OriginFreeModelEvidence } from "../lib/orchestration/OriginFreeModelCatalog.js";
 import { decideOriginReviewForMessage } from "../lib/orchestration/OriginReviewPolicy.js";
 import { voiceConversationTurnSuffix } from "../voice/voiceConversationTurn.js";
@@ -121,6 +121,9 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
+import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
+import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
+import { resolveOriginSplitReviewMode, tryOriginSplitReview } from "./originSplitReviewWiring.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
 import { hasOriginWeatherLocation, isOriginFollowUpToPreviousAnswer, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
@@ -3384,7 +3387,94 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         ? `\n\n${originDetailLengthInstruction(/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en")}`
         : "";
       const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction, planningResult.plan.taskType) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix };
-      let result = await execute(providerRequest); assertOriginZeroCostExecutionResultWithFailover(result, planningResult.plan.modelId);
+      // Split review (design E05_SPLIT_WIRING_DESIGN_2026-12-26):
+      // default OFF keeps the single-shot path byte-identical. Shadow
+      // records the decision only (no generation). Enforce runs units
+      // on the direct Cloudflare executor only -- code fragments never
+      // enter failover, so they cannot flow to another route -- and
+      // adopts the deterministic form-A rendering when at least one
+      // unit succeeded (partial ranges are disclosed in the text).
+      // Zero successful units fall back to the unchanged single-shot
+      // path rather than fabricating routing evidence for a failed
+      // aggregate. Each unit result is zero-cost asserted inside the
+      // Cloudflare executor; the aggregate re-checks $0 before use.
+      let result: OriginProviderExecutionResult | null = null;
+      let splitReviewAdopted = false;
+      const splitReviewMode = resolveOriginSplitReviewMode(env);
+      if (splitReviewMode !== "off") {
+        const unitResults: OriginProviderExecutionResult[] = [];
+        const split = await tryOriginSplitReview({
+          mode: splitReviewMode,
+          classification: planningResult.plan.taskType,
+          message: lastUserMessage,
+          dayNeuronEstimate: getOriginCapacityLedgerSnapshot(now()).cloudflareNeurons.trackedEstimateNeurons,
+          runner: async (prompt, timeoutMs) => {
+            const planResult = buildOriginCloudflareRoutePlan(
+              { ...planningResult.plan, timeoutMs },
+              { nowMs: now() },
+            );
+            if (planResult.ok === false) {
+              return { kind: "error" as const, errorCode: "evidence-stale", retryable: false };
+            }
+            try {
+              const unitResult = await executeOriginCloudflareProvider(
+                {
+                  plan: planResult.plan,
+                  messages: [{ role: "user", content: prompt }],
+                  systemInstruction: "",
+                  cloudflareSystemInstruction: "",
+                  splitReviewUnitRequest: true,
+                },
+                env,
+              );
+              unitResults.push(unitResult);
+              return { kind: "body" as const, body: unitResult.text };
+            } catch (error) {
+              if (error instanceof OriginProviderError) {
+                const upstream = error.diagnostic?.upstreamErrorCode;
+                return {
+                  kind: "error" as const,
+                  errorCode: error.status === 429 ? "429" : upstream ? `${error.code}:${upstream}` : error.code,
+                  retryable: error.retryable,
+                };
+              }
+              return { kind: "error" as const, errorCode: "RUNNER_ERROR", retryable: false };
+            }
+          },
+        });
+        console.info("[origin-chat] split review decision", {
+          requestId,
+          splitReviewMode,
+          reason: split.decision.reason,
+          batchCount: split.decision.batchCount,
+          ...(split.status ? { status: split.status } : {}),
+          unitsSucceeded: unitResults.length,
+        });
+        if (split.text && unitResults.length > 0) {
+          if (unitResults.some((unit) => unit.actualCostUsd !== 0 || unit.usage.costUsd !== 0)) {
+            throw new OriginProviderError("PROVIDER_COST_UNVERIFIED", "無料実行の費用を確認できません。", 502, false);
+          }
+          const first = unitResults[0]!;
+          result = {
+            text: split.text,
+            transportRequestCount: unitResults.reduce((sum, unit) => sum + (unit.transportRequestCount ?? 0), 0),
+            actualCostUsd: 0,
+            providerDataPolicy: first.providerDataPolicy,
+            routingEvidence: first.routingEvidence,
+            usage: {
+              promptTokens: unitResults.reduce((sum, unit) => sum + (unit.usage.promptTokens ?? 0), 0),
+              completionTokens: unitResults.reduce((sum, unit) => sum + (unit.usage.completionTokens ?? 0), 0),
+              totalTokens: unitResults.reduce((sum, unit) => sum + (unit.usage.totalTokens ?? 0), 0),
+              costUsd: 0,
+            },
+          };
+          splitReviewAdopted = true;
+        }
+      }
+      if (result === null) {
+        result = await execute(providerRequest);
+        assertOriginZeroCostExecutionResultWithFailover(result, planningResult.plan.modelId);
+      }
       // Recovery build Stage 1, PR-5: refusal output validation
       // with ONE bounded re-execution (J-05: the round-5 direct path
       // ended in a one-line model refusal for a benign question with
@@ -3404,7 +3494,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // the single retry. The publication gate's hold (I-04's shape)
       // is a gate outcome, not a model refusal, and is out of scope
       // here by design.
-      const directRefusalMode = resolveRecoveryRefusalValidationMode(env);
+      const directRefusalMode = splitReviewAdopted ? "off" : resolveRecoveryRefusalValidationMode(env);
       if (directRefusalMode !== "off") {
         const directLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
         const refusalAnalysis = analyzeRefusalLikeOutput(result.text, directLanguage);
@@ -3450,7 +3540,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // Truncated answers are out of scope — the provider clients'
       // segment continuation already owns cut-off recovery. Voice
       // turns are exempt, as in stage 1.
-      if (!voiceTurnSuffix && result.truncated !== true && originDetailExpansionRequired(planningResult.plan.taskType, contextResult.window.messages, result.text)) {
+      if (!splitReviewAdopted && !voiceTurnSuffix && result.truncated !== true && originDetailExpansionRequired(planningResult.plan.taskType, contextResult.window.messages, result.text)) {
         const expansionLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
         try {
           const expansion = await execute({

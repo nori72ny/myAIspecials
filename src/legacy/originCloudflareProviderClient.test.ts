@@ -538,8 +538,71 @@ describe("executeOriginCloudflareProvider", () => {
       response: "結論です。",
       usage: { prompt_tokens: 800, completion_tokens: 20 },
     }));
-    await expect(executeOriginCloudflareProvider(jsonRequest, enabledEnv, proseFetch as unknown as OriginFetch, { nowMs: NOW_MS }))
-      .rejects.toMatchObject({ code: "PROVIDER_INVALID_RESPONSE" });
+    const proseError = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, proseFetch as unknown as OriginFetch, { nowMs: NOW_MS })
+      .catch((caught: unknown) => caught) as OriginProviderError;
+    expect(proseError.code).toBe("PROVIDER_INVALID_RESPONSE");
+    // Non-empty contract violation: reason code + body length, and no
+    // content-empty mislabel (the measured E-05 stop/575 shape).
+    expect(proseError.diagnostic).toMatchObject({
+      findingsJsonRejectReason: "not-json",
+      responseBodyChars: "結論です。".length,
+    });
+    expect(proseError.diagnostic?.emptyResponseShape).toBeUndefined();
+    // Partial adoption: over-cap conclusion, sixth finding, bad
+    // severity and invalid selfReport still render an answer.
+    const partialFetch = fullFetch(async () => cloudflareJson({
+      response: JSON.stringify({
+        conclusion: "問".repeat(400),
+        findings: Array.from({ length: 6 }, (_, i) => ({
+          severity: i === 0 ? "fatal" : "high", location: "1行目", title: `指摘${i}`,
+          mechanism: "仕組み", fix: "対処",
+        })),
+        selfReport: { inputCount: 1 },
+      }),
+      usage: { prompt_tokens: 800, completion_tokens: 575 },
+    }));
+    const partial = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, partialFetch as unknown as OriginFetch, { nowMs: NOW_MS });
+    expect(partial.text).toContain("## 結論");
+    expect(partial.text).toContain("指摘4");
+    expect(partial.text).not.toContain("指摘5");
+    // Truly empty body on the findings route: reason "empty".
+    const emptyFetch = fullFetch(async () => cloudflareJson({
+      choices: [{ message: { content: "" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 800, completion_tokens: 575 },
+    }));
+    const emptyError = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, emptyFetch as unknown as OriginFetch, { nowMs: NOW_MS })
+      .catch((caught: unknown) => caught) as OriginProviderError;
+    expect(emptyError.diagnostic).toMatchObject({
+      findingsJsonRejectReason: "empty",
+      responseBodyChars: 0,
+      emptyResponseShape: "content-empty",
+    });
+  });
+
+  it("split-review unit: 1,024 cap, thinking off, raw unit JSON returned unparsed", async () => {
+    const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
+    const unitBody = JSON.stringify({ findings: [{ severity: "high", location: "L3", title: "x" }] });
+    const fetchMock = fullFetch(async () => cloudflareJson({
+      response: unitBody,
+      usage: { prompt_tokens: 900, completion_tokens: 120 },
+    }));
+    const result = await executeOriginCloudflareProvider(
+      {
+        ...request,
+        messages: [{ role: "user", content: "詳しくレビューして" }],
+        // Even with the single-batch findings instruction present, a
+        // marked unit must bypass that parse/render entirely.
+        cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
+        splitReviewUnitRequest: true,
+      },
+      enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS },
+    );
+    expect(result.text).toBe(unitBody);
+    const calls = fetchMock.mock.calls as Array<[string, RequestInit?]>;
+    const inference = calls.find((call) => String(call[0]).includes("/ai/run/"));
+    const body = JSON.parse(String(inference?.[1]?.body)) as Record<string, unknown>;
+    expect(body.max_tokens).toBe(1024);
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
   });
 
   it("flags the result as truncated when completion tokens reach the requested budget", async () => {
