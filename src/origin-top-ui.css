@@ -2196,12 +2196,15 @@ button.origin-orin-panel__feature-row {
 .origin-starter-chip {
   border: 0;
   background: transparent;
-  color: var(--accent-strong);
+  color: var(--accent-strong, #134E4A);
+  opacity: 1;
   cursor: pointer;
 }
 .origin-starter-chip__pill {
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
+  border: 1px solid var(--accent-border, #5EEAD4);
+  background: var(--accent-soft, #CCFBF1);
+  color: var(--accent-strong, #134E4A);
+  opacity: 1;
   transition: background-color 140ms ease;
 }
 .origin-starter-chip:hover .origin-starter-chip__pill {
