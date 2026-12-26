@@ -37,7 +37,7 @@ import { jarvisGuideDelayMs } from '../../agent/originJarvisGuideDelay';
 const DEMO_LABEL = '確認ボタンを押す（記録のみ・実際には押しません）';
 const DEMO_MOVE_LABEL = 'ポインタを移動する（記録のみ・実際には動かしません）';
 
-export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, onStopStateChange, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed, createGuideGuard }: {
+export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, persistStop, onEmergencyStop, onStopStateChange, createVoiceRecognition, pendingGuideRequest, onGuideRequestConsumed, createGuideGuard, companionConnected = false, onUnifiedResume }: {
   endpoint: UnifiedJarvisEndpoint;
   brain: BrainClient;
   deviceResolution: JarvisDeviceResolution;
@@ -56,6 +56,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   onGuideRequestConsumed?: (seq: number) => void;
   /** テスト用の差し替え口。タイムアウト描画を決定的に検証するために使う。 */
   createGuideGuard?: (options: JarvisProcessingGuardOptions) => JarvisProcessingGuard;
+  companionConnected?: boolean;
+  onUnifiedResume?: (reason: string) => void;
 }) {
   const [, setTick] = useState(0);
   const [message, setMessage] = useState(() => {
@@ -607,11 +609,19 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     refresh();
   };
 
+  const onAckNotConnected = () => {
+    const pending = endpoint.state().stop.pendingAcks.filter((a: string) => a === 'gesture' || a === 'transport');
+    const r = endpoint.ackStopNotConnected(pending);
+    persistStop(); onStopStateChange?.();
+    setMessage(r.ok ? '相棒アプリ未接続のため、確認対象なしとして記録しました。実機の停止確認ではありません。' : '記録できませんでした。');
+    refresh();
+  };
+
   const onResume = () => {
     const r = endpoint.screenResume({ reason: recovery });
     persistStop();
     onStopStateChange?.();
-    if (r.ok) setRecovery('');
+    if (r.ok) { onUnifiedResume?.(recovery); setRecovery(''); }
     setMessage(r.ok
       ? '統一コアを再開しました。計画窓は閉じているため、改めて画面から開いてください。'
       : `再開できませんでした（${r.reason}）。停止完了と再開理由を確認してください。`);
@@ -647,7 +657,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       ? {
           header: '読み取り専用・緊急停止が完了しました',
           detail: '緊急停止が完了しました',
-          result: '緊急停止が完了しました。承認はすべて無効です。再開する理由を選んでください。',
+          result: stop.notConnectedAcks?.length ? '緊急停止が完了しました（相棒未接続・確認対象なしとして記録。実機確認ではありません）。承認はすべて無効です。再開する理由を選んでください。' : '緊急停止が完了しました。承認はすべて無効です。再開する理由を選んでください。',
         }
       : null;
   const prevStopStateRef = useRef(stop.state);
@@ -748,6 +758,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
         )}
         {stop.state === 'stop_requested' && (
           <div data-testid="origin-jarvis-unified-stop-confirm" className="origin-jarvis__card">
+            {companionConnected ? (<>
             <p role="alert" className="origin-jarvis__card-note">
               停止を完了するには、残りの停止確認を押してください。
             </p>
@@ -762,7 +773,13 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
                   搬送停止を確認する
                 </button>
               )}
-            </div>
+            </div></>) : (<>
+            <p role="alert" className="origin-jarvis__card-note">
+              相棒アプリは未接続です。ジェスチャー・搬送の実確認はできません。確認対象なしとして記録すると停止完了になりますが、実機確認ではありません。
+            </p>
+            <button type="button" data-testid="origin-jarvis-unified-ack-not-connected" className="origin-jarvis__btn origin-jarvis__btn--outline" onClick={onAckNotConnected}>
+              未接続のため確認対象なしとして記録する
+            </button></>)}
           </div>
         )}
         <details data-testid="origin-jarvis-unified-details" className="origin-jarvis__details">
