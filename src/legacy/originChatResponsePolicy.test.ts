@@ -1954,20 +1954,18 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
       expect(estimateOriginGroqInputTokens([variant, "x".repeat(387)]))
         .toBeLessThanOrEqual(ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET);
       // Required code-review rules survive.
+      // Method shift (2026-12-26): findings-JSON contract, max five
+      // findings, deterministic five-section rendering server-side.
       for (const phrase of [
-        "exactly these five sections",
-        // Total-volume contract paired with the 2,048 output budget
-        // (E-05 timeout fix): five sections together, about 1,200
-        // tokens, so generation ends inside the route timeout.
-        "about 1,200 tokens in total",
-        "unexecuted-work disclosure",
-        "self-report",
+        "ORIGIN-REVIEW-FINDINGS-JSON-V1",
+        "At most 5 findings",
+        "First character must be {",
+        "selfReport",
         "zeroDetailAllRetained",
-        "「このコードは実行して確認していません。」",
         "placeholder token",
         "outer join",
-        "sqlite3's execute() refuses them",
-        "supplement to parameterization, never its substitute",
+        "sqlite3 execute() refuses them",
+        "supplements parameterization, never substitutes for it",
       ]) expect(variant).toContain(phrase);
       // Unrelated blocks are deterministically absent (reason codes:
       // CREATION_RULEBOOK, INTERACTIVE_TOOL_RULES, SALES_COPY,

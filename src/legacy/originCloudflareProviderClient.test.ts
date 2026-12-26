@@ -503,6 +503,37 @@ describe("executeOriginCloudflareProvider", () => {
     expect(inferenceBody.messages[1]).toEqual({ role: "user", content: "確認してください" });
   });
 
+  it("renders findings-JSON deterministically and rejects prose (E-05 method shift)", async () => {
+    const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
+    const jsonRequest: OriginProviderExecutionRequest = {
+      ...request,
+      cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
+    };
+    const payload = JSON.stringify({
+      conclusion: "問題があります。",
+      findings: [{ severity: "high", location: "1行目", title: "連結", mechanism: "注入できます。", fix: "? を使います。" }],
+      improvedCode: "conn.execute(q, (name,))",
+      equivalence: "同じです。",
+      boundary: "空でも同じです。",
+      verificationCheck: "",
+      selfReport: null,
+    });
+    const okFetch = fullFetch(async () => cloudflareJson({
+      response: payload,
+      usage: { prompt_tokens: 800, completion_tokens: 300 },
+    }));
+    const result = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, okFetch as unknown as OriginFetch, { nowMs: NOW_MS });
+    expect(result.text).toContain("## 結論");
+    expect(result.text).toContain("## 未実行の開示");
+    expect(result.text).not.toContain('"conclusion"');
+    const proseFetch = fullFetch(async () => cloudflareJson({
+      response: "結論です。",
+      usage: { prompt_tokens: 800, completion_tokens: 20 },
+    }));
+    await expect(executeOriginCloudflareProvider(jsonRequest, enabledEnv, proseFetch as unknown as OriginFetch, { nowMs: NOW_MS }))
+      .rejects.toMatchObject({ code: "PROVIDER_INVALID_RESPONSE" });
+  });
+
   it("flags the result as truncated when completion tokens reach the requested budget", async () => {
     const fetchMock = fullFetch(async () => cloudflareJson({
       response: "確認結果です。",

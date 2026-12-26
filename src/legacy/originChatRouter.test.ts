@@ -95,7 +95,8 @@ describe("createOriginChatRouter", () => {
     expect(call!.cloudflareSystemInstruction!.length).toBeLessThan(call!.systemInstruction.length);
     expect(call?.systemInstruction).toContain("- Deliverable First after clarification");
     expect(call?.cloudflareSystemInstruction).not.toContain("- Deliverable First after clarification");
-    expect(call?.cloudflareSystemInstruction).toContain("do not claim code, deployment, search, file creation");
+    expect(call?.cloudflareSystemInstruction).toContain("ORIGIN-REVIEW-FINDINGS-JSON-V1");
+    expect(call?.cloudflareSystemInstruction).toContain("Never invent facts or claim execution");
   });
   it("blocks synthetic secrets before provider execution", async () => { const response = await request(createApp(execute)).post("/api/chat").send({ messages: [{ role: "user", content: "Authorization: Bearer synthetic_token_value_123456" }] }); expect(response.status).toBe(422); expect(response.body.code).toBe("SENSITIVE_INPUT_BLOCKED"); expect(JSON.stringify(response.body)).not.toContain("synthetic_token_value_123456"); expect(executeMock).not.toHaveBeenCalled(); });
   it("continues past a model-generated placeholder address in an assistant turn, with the value absent from the provider payload (S-1b, IMPL-01 reproduction)", async () => {
