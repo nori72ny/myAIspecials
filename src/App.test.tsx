@@ -486,18 +486,19 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       expect(input.value).toBe('競合を調べて資料にまとめて');
     });
 
-    it('starter chips attach mode and template without sending immediately', async () => {
+    it('starter chips: complete prompts act in one tap, templates fill the composer', async () => {
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
       vi.stubGlobal('fetch', fetchMock);
       try {
         render(<App language="ja" />);
         const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
 
+        // 1タップ化：ニュースはチップ1回で調査送信まで進む（送信ボタン不要）
         fireEvent.click(screen.getByRole('button', { name: 'ニュースを調べる' }));
-        expect(screen.getByTestId('composer-mode-chip').textContent).toContain('詳しく調べる');
-        expect(input.value).toContain('今日の主なニュース');
-        expect(fetchMock.mock.calls.filter(([req]) => requestPath(req) === '/api/chat')).toHaveLength(0);
-        expect(fetchMock.mock.calls.filter(([req]) => requestPath(req).includes('/api/research'))).toHaveLength(0);
+        await vi.waitFor(() => {
+          expect(fetchMock.mock.calls.filter(([req]) => requestPath(req).includes('/api/research'))).toHaveLength(1);
+        });
+        expect(input.value).toBe('');
 
         cleanup();
         render(<App language="ja" />);
@@ -507,10 +508,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
         cleanup();
         render(<App language="ja" />);
+        // 1タップ化：画像はチップ1回でプロンプト入りパネルが開く（生成はパネル確認）
         fireEvent.click(screen.getByRole('button', { name: '画像を生成' }));
-        expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
-        expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('緑の多い公園');
-        expect(screen.queryByTestId('origin-image-generation-panel')).toBeNull();
+        expect(screen.getByTestId('origin-image-generation-panel')).toBeTruthy();
+        expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
 
         cleanup();
         render(<App language="ja" />);
@@ -533,6 +534,47 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       fireEvent.click(screen.getByTestId('starter-chip-keep'));
       expect(input.value).toBe('残したい下書き');
       expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
+    });
+
+    it('preset row attaches and removes a mode in one tap without the add menu', () => {
+      const onOpenAgent = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '書きかけの依頼' } });
+
+      const preset = screen.getByTestId('composer-preset-research');
+      expect(preset.getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(preset);
+      expect(screen.getByTestId('composer-mode-chip').textContent).toContain('詳しく調べる');
+      expect(screen.getByTestId('composer-preset-research').getAttribute('aria-pressed')).toBe('true');
+      expect(input.value).toBe('書きかけの依頼');
+
+      // 同じプリセットをもう1タップで解除、下書きは残る
+      fireEvent.click(screen.getByTestId('composer-preset-research'));
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+
+      // 受け口のある agent は出て、無い coding は出ない（＋メニューと同じ境界）
+      expect(screen.getByTestId('composer-preset-agent')).toBeTruthy();
+      expect(screen.queryByTestId('composer-preset-coding')).toBeNull();
+      expect(onOpenAgent).not.toHaveBeenCalled();
+    });
+
+    it('shows the attachment boundary before sending (text check / handoff names only)', async () => {
+      const onOpenAgent = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} />);
+      expect(screen.queryByTestId('attachment-boundary-note')).toBeNull();
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      const memo = new File(['週次レポートの下書きメモ'], 'memo.txt', { type: 'text/plain' });
+      fireEvent.change(fileInput, { target: { files: [memo] } });
+      const note = await screen.findByTestId('attachment-boundary-note');
+      expect(note.textContent).toContain('個人情報チェック');
+
+      // 引き継ぎモードではファイル名だけが運ばれることを送信前に示す
+      fireEvent.click(screen.getByTestId('composer-preset-agent'));
+      expect(screen.getByTestId('attachment-boundary-note').textContent).toContain('ファイル名だけ');
+      expect(onOpenAgent).not.toHaveBeenCalled();
     });
 
     it('image mode send opens the panel with the prompt and clears the mode', () => {

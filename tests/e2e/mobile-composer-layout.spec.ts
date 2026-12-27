@@ -200,7 +200,10 @@ test.describe('mobile composer layout', () => {
     // The always-visible wake/end guide line (2026-12-24 Preview
     // finding) sits between the chips and the composer: its
     // two-line height at 390px is part of this gap by design.
-    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(72);
+    // Core-flow preset row (2026-12-27): on the home screen the
+    // one-tap mode preset row (44px + 8px margin) also sits in
+    // this gap, directly above the composer, as a single line.
+    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(124);
     // UI/UX re-inspection fix (2026-12-26, candidate 5): below
     // 640px the chips wrap to two rows instead of scrolling
     // sideways with the 3rd chip cut at the right edge, so the
