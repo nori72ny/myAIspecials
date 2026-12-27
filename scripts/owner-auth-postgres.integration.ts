@@ -171,9 +171,11 @@ describe('owner session store on real Postgres', () => {
         `grant select, insert, update, delete on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts to "${role}"`,
       );
       const attrs = await appPool.query(
-        'select rolsuper, rolcreatedb, rolcreaterole from pg_roles where rolname = current_user',
+        'select rolsuper, rolcreatedb, rolcreaterole, rolbypassrls from pg_roles where rolname = current_user',
       );
-      assert.deepEqual(attrs.rows[0], { rolsuper: false, rolcreatedb: false, rolcreaterole: false });
+      assert.deepEqual(attrs.rows[0], {
+        rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolbypassrls: true,
+      });
       const appStore = new PostgresOwnerSessionStore(appPool);
       assert.equal(await appStore.verifySchema(), true);
       const now = Date.now();
@@ -192,6 +194,83 @@ describe('owner session store on real Postgres', () => {
       ).catch(() => undefined);
       await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
     }
+  });
+
+  it('connection user without BYPASSRLS fails closed (revoked rows would be invisible)', async () => {
+    // RLS有効・ポリシー0件では、BYPASSRLSなしの接続ユーザーはCRUD権限が
+    // あっても失効行を読めず未失効と誤認する。verifySchemaが必須条件として
+    // 弾き、呼び出し側が503にすること（認証成功へ進まない）を固定する。
+    const role = `owner_auth_nobypass_${randomBytes(6).toString('hex')}`;
+    const password = randomBytes(16).toString('hex');
+    await admin.query(
+      `create role "${role}" login nosuperuser nocreatedb nocreaterole nobypassrls password '${password}'`,
+    );
+    const appUrl = new URL(testUrl.toString());
+    appUrl.username = role;
+    appUrl.password = password;
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    try {
+      await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
+      await poolA.query(`grant usage on schema public to "${role}"`);
+      await poolA.query(
+        `grant select, insert, update, delete on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts to "${role}"`,
+      );
+      const appStore = new PostgresOwnerSessionStore(appPool);
+      assert.equal(await appStore.verifySchema(), false);
+      // BYPASSRLSを付けると同じ接続条件で通る（属性が決め手であること）。
+      await admin.query(`alter role "${role}" bypassrls`);
+      assert.equal(await appStore.verifySchema(), true);
+      await admin.query(`alter role "${role}" nobypassrls`);
+      assert.equal(await appStore.verifySchema(), false);
+    } finally {
+      await appPool.end();
+      await poolA.query(
+        `revoke all on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts from "${role}"`,
+      ).catch(() => undefined);
+      await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
+    }
+    assert.equal(await storeA.verifySchema(), true);
+  });
+
+  it('unexpected extra definitions make verifySchema false (index, unique, grant, trigger)', async () => {
+    // 想定外インデックス追加
+    await poolA.query(
+      'create index tamper_extra_idx on public.origin_owner_login_attempts (attempt_count)',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('drop index public.tamper_extra_idx');
+    assert.equal(await storeA.verifySchema(), true);
+    // 想定外UNIQUE制約追加
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions add constraint tamper_unique unique (sid_hash, expires_at)',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions drop constraint tamper_unique',
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    // 他ロールへの権限付与
+    const grantee = `owner_auth_grantee_${randomBytes(6).toString('hex')}`;
+    await admin.query(`create role "${grantee}" nologin`);
+    try {
+      await poolA.query(`grant select on table public.origin_owner_login_attempts to "${grantee}"`);
+      assert.equal(await storeA.verifySchema(), false);
+      await poolA.query(`revoke select on table public.origin_owner_login_attempts from "${grantee}"`);
+      assert.equal(await storeA.verifySchema(), true);
+    } finally {
+      await admin.query(`drop role if exists "${grantee}"`).catch(() => undefined);
+    }
+    // 想定外トリガー追加
+    await poolA.query(
+      'create function public.owner_auth_tamper_fn() returns trigger language plpgsql as $$ begin return new; end $$',
+    );
+    await poolA.query(
+      'create trigger tamper_trigger before insert on public.origin_owner_login_attempts for each row execute function public.owner_auth_tamper_fn()',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('drop trigger tamper_trigger on public.origin_owner_login_attempts');
+    await poolA.query('drop function public.owner_auth_tamper_fn()');
+    assert.equal(await storeA.verifySchema(), true);
   });
 
   it('unreachable database fails closed', async () => {

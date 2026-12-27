@@ -20,7 +20,10 @@ export interface OwnerSessionSharedStore {
   /**
    * マイグレーション適用済みかを実DBで確認する。2テーブル存在＋RLS有効
    * だけでなく、必須カラム名・型、主キー・CHECK制約、期限インデックス、
-   * service_roleと接続ユーザーの select/insert/update/delete 権限まで
+   * service_roleと接続ユーザーの select/insert/update/delete 権限、
+   * 接続ユーザーの BYPASSRLS（RLS有効・ポリシー0件では迂回権限が無いと
+   * 失効行が読めず未失効と誤認するため必須）、想定外の追加定義
+   * （インデックス・制約・トリガー・他ロールへの権限）の不存在まで
    * 検証し、いずれか欠ければ false（呼び出し側が503で自動防止する）。
    */
   verifySchema(): Promise<boolean>;
@@ -138,6 +141,52 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
            and (select count(*) from pg_policies
             where schemaname = 'public'
               and tablename in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 0
+           -- BYPASSRLS必須: RLS有効・ポリシー0件では、迂回権限の無い
+           -- 接続ユーザーはCRUD権限があっても失効行をSELECTできず0件となり、
+           -- 失効済みセッションを未失効と誤認する。スーパーユーザーは
+           -- RLSを常に迂回するため同等として扱う。属性はロール継承では
+           -- 付与されないため current_user 自身を検査する。
+           and exists (select 1 from pg_roles
+            where rolname = current_user and (rolbypassrls or rolsuper))
+           -- 想定外の追加定義の不存在（完全一致の範囲を閉じる）。
+           -- インデックス総数: 主キー2件＋期限インデックス1件のみ。
+           and (select count(*) from pg_index i
+            join pg_class tc on tc.oid = i.indrelid
+            join pg_namespace n on n.oid = tc.relnamespace
+            where n.nspname = 'public'
+              and tc.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 3
+           -- 制約総数: 主キー2件＋CHECK3件のみ（UNIQUE/FK等の追加を通さない）。
+           and (select count(*) from pg_constraint con
+            join pg_class c on c.oid = con.conrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 5
+           -- 利用者トリガー・ルールの追加を通さない（内部制約トリガーは除く）。
+           and (select count(*) from pg_trigger tr
+            join pg_class c on c.oid = tr.tgrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and not tr.tgisinternal
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 0
+           and (select count(*) from pg_rewrite rw
+            join pg_class c on c.oid = rw.ev_class
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 0
+           -- 権限付与先は所有者・service_role・接続ユーザー自身のみ。
+           -- 他ロールへの付与（列単位の付与含む）を通さない。
+           and not exists (select 1 from pg_class c
+            join pg_namespace n on n.oid = c.relnamespace
+            cross join lateral aclexplode(c.relacl) acl
+            where n.nspname = 'public'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')
+              and acl.grantee <> c.relowner
+              and acl.grantee not in (select oid from pg_roles
+                where rolname = 'service_role' or rolname = current_user))
+           and (select count(*) from pg_attribute a
+            join pg_class c on c.oid = a.attrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and a.attacl is not null
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 0
            and not exists (select 1 from pg_class c
             join pg_namespace n on n.oid = c.relnamespace
             cross join lateral aclexplode(c.relacl) acl

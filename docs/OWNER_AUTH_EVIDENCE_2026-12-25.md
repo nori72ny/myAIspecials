@@ -660,3 +660,60 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
   失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
   OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。
+
+## 8.75/10 指摘修正（2026-12-27）
+
+外部再検査は総合8.75/10（前回8.92から-0.17、意図9.5到達、
+正確性8.8・安全性8.8・完全性8.7・検証8.9・運用7.8未達）で不合格。
+実DB未適用が最重要開示であり、本節の修正でも実DB適用・必須化ON・
+マージ・本番公開はしていない。費用$0。合格とは言わない。
+
+- 証拠固定: 本節追加前のhead
+  `fcb429089ab09061d6e28512ada6d4812adf6b70` のcheck-runs 17件を
+  2026-12-27 21:43 JST頃に再取得した。success 14／skipped 2／
+  neutral 1／failure 0（skipped・neutralは成功に数えない）。
+  過去headのCI実績を本head・後続headへ転用しない。
+
+| check | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818503/job/161110715858 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110716274 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110716264 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110716175 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/161112122247 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110715913 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161115507850 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/161110858209 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818481/job/161110715678 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110716308 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818473/job/161110715806 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161115507940 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110807385 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818470/job/161110807450 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818461/job/161110715899 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818461/job/161110716038 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52103818461/job/161110716050 |
+
+- P1 BYPASSRLS必須条件化: `verifySchema()` に接続ユーザー
+  （current_user）自身の `rolbypassrls`（または常時迂回する
+  スーパーユーザー）を必須条件として追加。RLS有効・ポリシー0件では
+  迂回権限の無い接続ユーザーはCRUD権限があっても失効行をSELECT
+  できず0件となり、失効済みセッションを未失効と誤認するため、
+  その接続条件では503で自動停止する。属性はロール継承では付与
+  されないため current_user 自身を検査する。
+- P1 想定外定義の検出: 完全一致の範囲を閉じ、インデックス総数3
+  （主キー2＋期限1）、制約総数5（主キー2＋CHECK3、UNIQUE/FK等の
+  追加を通さない）、利用者トリガー0・ルール0、権限付与先は
+  所有者・service_role・接続ユーザー自身のみ（列単位の付与も0）を
+  追加検証する。
+- 統合テスト追加: CI使い捨てPostgresで、BYPASSRLSなし接続ユーザーは
+  CRUD付与済みでも verifySchema false、BYPASSRLS付与で true、
+  剥奪で再び false を固定。想定外インデックス・UNIQUE制約・
+  他ロールへの権限付与・トリガーの各追加で false、復旧で true を
+  固定。これはCI使い捨てDBでの試験であり、実DB適用・本番接続
+  ユーザー権限の実証を意味しない。
+- 本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。
+- 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
+  失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
+  OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。
