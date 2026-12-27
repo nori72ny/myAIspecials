@@ -205,6 +205,30 @@ describe("checker negative examples (external-inspection response)", () => {
     expect(guard(answer)).toContain("missing-unexecuted-disclosure");
   });
 
+  it("expected-value arithmetic mismatch in confirmation code fires (E-05-k2/k3/k6 shape)", () => {
+    const answer = [
+      "## 結論",
+      "N+1クエリ問題があります。",
+      "## 改善コード",
+      "```python",
+      "def order_totals(db):",
+      "    query = 'SELECT o.id, COALESCE(SUM(i.price * i.qty), 0) FROM orders o LEFT JOIN items i ON o.id = i.order_id GROUP BY o.id'",
+      "    return db.execute(query).fetchall()",
+      "```",
+      "実行していません。",
+      "確認用の最小コード（未実行）:",
+      "```python",
+      "db.execute('INSERT INTO orders VALUES (1), (2)')",
+      "db.execute('INSERT INTO items VALUES (1, 100.0, 2), (1, 50.0, 1)')",
+      "# 期待値: [(1, 300.0), (2, 0.0)]",
+      "```",
+    ].join("\n");
+    expect(guard(answer)).toContain("expected-total-arithmetic-mismatch");
+
+    const fixed = answer.replace("300.0", "250.0");
+    expect(guard(fixed)).toEqual([]);
+  });
+
   it("positive control: parameterized fix with disclosure fires nowhere", () => {
     const answer = [
       "## 結論",
