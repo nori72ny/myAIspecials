@@ -27,8 +27,10 @@ const INSERT_ITEMS =
 const INSERT_ORDERS =
   /INSERT\s+INTO\s+orders\s+VALUES\s+([^;\n]+)/gi;
 const TUPLE = /\(\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*(-?\d+(?:\.\d+)?|None|null|NULL)\s*)?(?:,\s*(-?\d+(?:\.\d+)?)\s*)?\)/g;
-const EXPECTED_LIST =
-  /\[\s*(?:\(\s*\d+\s*,\s*(?:-?\d+(?:\.\d+)?|None|null|NULL)\s*\)\s*,?\s*)+\]/g;
+// Bracket segments are matched broadly and validated in code below:
+// a single nested-quantifier regex for the whole tuple list caused
+// exponential backtracking (CodeQL, PR #1954).
+const EXPECTED_LIST = /\[[^\[\]]*\]/g;
 
 function parseTuples(segment: string): Array<Array<number | null>> {
   const tuples: Array<Array<number | null>> = [];
@@ -98,6 +100,14 @@ export function checkExpectedTotals(
   let checked = false;
   for (const match of answer.matchAll(EXPECTED_LIST)) {
     const stated = parseTuples(match[0]);
+    // Every "(" must start a fully parsed tuple and nothing but
+    // commas/whitespace may remain, otherwise this bracket segment
+    // is not an expected-value list (e.g. [(1, 'Alice'), ...]).
+    const opens = (match[0].match(/\(/g) ?? []).length;
+    const residue = match[0]
+      .replace(TUPLE, "")
+      .replace(/[\[\],\s]/g, "");
+    if (opens !== stated.length || residue !== "") continue;
     // Only treat lists whose ids all exist in the inserts as expectations.
     if (
       stated.length === 0 ||

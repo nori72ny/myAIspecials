@@ -58,6 +58,13 @@ db.execute('INSERT INTO items VALUES (1, 100, 2)')
     expect(result).toEqual({ checked: false, mismatches: [] });
   });
 
+  it("ignores bracket segments with non-tuple residue", () => {
+    const result = checkExpectedTotals(
+      base("[(1, 250.0), (2, 0)]") + "\nnote: [(1, 999.0), broken]",
+    );
+    expect(result.mismatches).toEqual([]);
+  });
+
   it("ignores tuple lists that are not expectations for inserted orders", () => {
     const result = checkExpectedTotals(
       base("[(1, 250.0), (2, 0)]") + "\nusers: [(1, 'Alice'), (2, 'Bob')]",
