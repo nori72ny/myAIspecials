@@ -109,4 +109,16 @@ describe("code guard repair wiring modes", () => {
     expect(out.text).toBe("通常の回答です。");
     expect(out.violations).toEqual([]);
   });
+  it("unfenced missing-fix review safe-fails instead of bypassing (E-03-k1/E-05-k3 shape)", () => {
+    const answer = "## 結論\n主な指摘: N+1クエリ問題\n## 改善コード\nコードの変更は不要です。\n## 未実行の開示\n上記のコードは実行していません。";
+    const shadow = applyOriginCodeAnswerQualityGuardWithRepair(answer, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "shadow" });
+    expect(shadow.violations).toContain("fix-missing-despite-problem");
+    expect(shadow.text).toBe(answer);
+    const out = applyOriginCodeAnswerQualityGuardWithRepair(answer, disclose);
+    expect(out.action).toBe("safe-fail");
+    expect(out.disclosed).toBe(true);
+    expect(out.text).toContain("修正コードが提示されていません");
+    const again = applyOriginCodeAnswerQualityGuardWithRepair(out.text, disclose);
+    expect(again.text).toBe(out.text);
+  });
 });

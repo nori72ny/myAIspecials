@@ -29,7 +29,7 @@
  *     safe-fail instead of retrying (no resend discipline).
  */
 
-import { checkOriginCodeAnswerQualityGuard, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
+import { checkOriginCodeAnswerQualityGuard, isOriginCodeAnswerQualityGuardInScope, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
 import { checkExpectedTotals } from "./originCodeExpectedValueCheck.js";
 
 export const P0_VIOLATIONS = new Set([
@@ -296,7 +296,7 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
 ): OriginCodeGuardRepairOutcome {
   const mode = resolveOriginCodeAnswerQualityGuardMode(env);
   const base = { mode, disclosed: false, repairedViolations: [] as string[] };
-  if (mode === "off" || !answerText.includes("```")) {
+  if (mode === "off" || !isOriginCodeAnswerQualityGuardInScope(answerText)) {
     return { ...base, text: answerText, violations: [], remainingViolations: [], action: "off" };
   }
   if (mode === "shadow") {

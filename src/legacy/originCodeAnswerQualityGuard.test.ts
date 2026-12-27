@@ -275,4 +275,77 @@ describe("quality guard wiring modes", () => {
     expect(out.violations).toEqual([]);
     expect(out.disclosed).toBe(false);
   });
+  it("unfenced structured review claiming a problem but no fix is in scope (E-05-k3 shape)", () => {
+    const answer = [
+      "## 結論",
+      "主な指摘: N+1クエリ問題",
+      "## 改善コード",
+      "コードの変更は不要です。",
+      "## 結果の同等性と境界条件",
+      "",
+      "## 未実行の開示",
+      "上記のコードは実行していません。",
+    ].join("\n");
+    const out = applyOriginCodeAnswerQualityGuard(answer, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" });
+    expect(out.violations).toContain("fix-missing-despite-problem");
+    expect(out.violations).toContain("equivalence-section-empty");
+    expect(out.disclosed).toBe(true);
+  });
+  it("unfenced salt-absence claim with no fix is in scope (E-03-k1 shape)", () => {
+    const answer = [
+      "## 結論",
+      "主な指摘: ソルト（Salt）の欠如",
+      "## 改善コード",
+      "コードの変更は不要です。",
+      "## 未実行の開示",
+      "上記のコードは実行していません。",
+    ].join("\n");
+    const out = applyOriginCodeAnswerQualityGuard(answer, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "shadow" });
+    expect(out.violations).toContain("fix-missing-despite-problem");
+    expect(out.text).toBe(answer);
+  });
+  it("prose mentioning a problem without review structure stays out of scope", () => {
+    const out = applyOriginCodeAnswerQualityGuard("この問題点は重要です。変更は不要です。", { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" });
+    expect(out.violations).toEqual([]);
+    expect(out.disclosed).toBe(false);
+  });
+  it("unfenced SQL-injection claim with no fix is in scope (E-02-k3 shape)", () => {
+    const answer = [
+      "## 結論",
+      "このコードには、SQLインジェクションの脆弱性が存在します。",
+      "## 改善コード",
+      "コードの変更は不要です。",
+      "## 結果の同等性と境界条件",
+      "",
+      "## 未実行の開示",
+      "上記のコードと確認用コードは実行していません。",
+    ].join("\n");
+    const out = applyOriginCodeAnswerQualityGuard(answer, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" });
+    expect(out.violations).toContain("fix-missing-despite-problem");
+    expect(out.violations).toContain("equivalence-section-empty");
+    expect(out.disclosed).toBe(true);
+  });
+  it("bold/colon fix labels and no-change wording variants are in scope", () => {
+    for (const label of ["**改善コード**", "改善コード：", "修正コード:"]) {
+      const answer = [
+        "SQLインジェクションの脆弱性があります。",
+        label,
+        "変更の必要はありません。",
+        "上記のコードは実行していません。",
+      ].join("\n");
+      const out = applyOriginCodeAnswerQualityGuard(answer, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "shadow" });
+      expect(out.violations).toContain("fix-missing-despite-problem");
+    }
+  });
+  it("structured no-problem review does not fire", () => {
+    const answer = [
+      "## 結論",
+      "指摘はありません。問題点はありません。",
+      "## 改善コード",
+      "コードの変更は不要です。",
+    ].join("\n");
+    const out = applyOriginCodeAnswerQualityGuard(answer, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" });
+    expect(out.violations).toEqual([]);
+    expect(out.disclosed).toBe(false);
+  });
 });
