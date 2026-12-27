@@ -209,4 +209,45 @@ describe("originReviewFindingsJson", () => {
     expect(refusal.payload).toBeNull();
     expect(refusal.rejectDetail).toBe("prose-refusal");
   });
+
+  it("adopts E-02 residual shapes deterministically (2026-12-27 round 2)", () => {
+    // Truncated mid-object: no balanced span, completion closes it.
+    const truncated = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"SQLインジェクションがあります。","findings":[{"severity":"critical","title":"文字列連結","mechanism":"入力がそのまま埋め込まれます","fix":"プレースホルダ化"');
+    expect(truncated.payload?.conclusion).toContain("SQLインジェクション");
+    expect(truncated.payload?.findings).toHaveLength(1);
+    expect(truncated.rescued).toBe("completed-json");
+    // Truncated inside a string value.
+    const cutString = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"結論です。","findings":[],"improvedCode":"conn.execute(\'SELECT * FROM users WHERE name = ?\', (name,))');
+    expect(cutString.payload?.conclusion).toBe("結論です。");
+    // Comments and invalid escapes (SQL sample with \') repair.
+    const commented = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"結論です。", // 攻撃例\n"findings":[],"improvedCode":"x = \'\\\' OR \\\'1\\\'=\\\'1\'"}');
+    expect(commented.payload?.conclusion).toBe("結論です。");
+    // Top-level bare findings array, record and string forms.
+    const bareArray = parseOriginReviewFindingsJson(JSON.stringify(
+      [{ severity: "critical", title: "文字列連結", mechanism: "仕組み", fix: "対処" }]));
+    expect(bareArray?.conclusion).toBe("主な指摘: 文字列連結");
+    const stringFindings = parseOriginReviewFindingsJson(JSON.stringify(
+      { vulnerabilities: ["文字列連結によるSQLインジェクション"] }));
+    expect(stringFindings?.findings[0]?.title).toContain("SQLインジェクション");
+    expect(stringFindings?.conclusion).toContain("主な指摘:");
+    // Wider keys: verdict + findings record map + issue title key.
+    const widened = parseOriginReviewFindingsJson(JSON.stringify({
+      verdict: "脆弱性があります。",
+      findings: { f1: { severity: "high", issue: "文字列連結", description: "仕組み" } },
+    }));
+    expect(widened?.conclusion).toBe("脆弱性があります。");
+    expect(widened?.findings[0]?.title).toBe("文字列連結");
+    // Untitled finding: conclusion derives from its mechanism text.
+    const untitled = parseOriginReviewFindingsJson(JSON.stringify({
+      findings: [{ severity: "high", mechanism: "入力値がSQL文へ直接連結されています" }],
+    }));
+    expect(untitled?.conclusion).toContain("直接連結");
+    // Still rejected: truncated refusal / empty object / placeholder-free.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("{}").payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"","findings":[]}').rejectDetail).toBe("conclusion-empty");
+  });
 });

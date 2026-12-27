@@ -43,6 +43,21 @@
  * single-quoted-string repairs, and bullet-structured prose. A
  * fixed-enum rejectDetail now records which sub-shape rejected, so
  * the next failure is attributable without storing the body.
+ *
+ * E-02 residual widening (2026-12-27, second round): the next
+ * 17-item run stayed 14/17 with all three failures on E-02
+ * (1,298-1,520 chars, stop): broken-json x2 (body starts with "{"
+ * yet no object parsed) and conclusion-missing x1. Bodies are
+ * still never stored (UNVERIFIED shapes). Deterministic,
+ * content-preserving additions only: comment stripping and
+ * invalid-escape normalisation in repairJson, truncation
+ * completion (close an unterminated string/bracket stack, drop a
+ * trailing comma, null after a trailing colon) as an extra
+ * candidate, a top-level array of findings, wider
+ * conclusion/findings/title key sets, findings as a record map
+ * or as plain strings, and a conclusion derived from the first
+ * finding's mechanism when it has no title. A placeholder
+ * conclusion is never inserted: that would fabricate a pass.
  */
 
 export const ORIGIN_REVIEW_FINDINGS_JSON_MARKER =
@@ -154,7 +169,7 @@ export type OriginReviewFindingsRejectDetail =
 export interface OriginReviewFindingsParseResult {
   payload: OriginReviewFindingsPayload | null;
   /** Rescue tier that produced the payload, when not plain JSON. */
-  rescued?: "extracted-json" | "repaired-json" | "structured-prose";
+  rescued?: "extracted-json" | "repaired-json" | "completed-json" | "structured-prose";
   /** Set only when payload is null. */
   rejectReason?: OriginReviewFindingsRejectReason;
   /** Set only when payload is null; fixed enum, never body text. */
@@ -196,12 +211,28 @@ function repairJson(candidate: string): string {
     const ch = candidate[i];
     if (inString) {
       if (escaped) { out += ch; escaped = false; continue; }
-      if (ch === "\\") { out += ch; escaped = true; continue; }
+      if (ch === "\\") {
+        // Invalid escapes (\' in SQL samples, \x, \d ...) make
+        // JSON.parse reject the whole object; dropping the stray
+        // backslash preserves the visible character.
+        const next = candidate[i + 1] ?? "";
+        if (!'"\\/bfnrtu'.includes(next)) continue;
+        out += ch; escaped = true; continue;
+      }
       if (ch === '"') { inString = false; out += ch; continue; }
       if (ch === "\n") { out += "\\n"; continue; }
       if (ch === "\r") { out += "\\r"; continue; }
       if (ch === "\t") { out += "\\t"; continue; }
       out += ch; continue;
+    }
+    if (ch === "/" && candidate[i + 1] === "/") {
+      // Line comment outside a string: skip to the newline.
+      while (i < candidate.length && candidate[i] !== "\n") i += 1;
+      i -= 1; continue;
+    }
+    if (ch === "/" && candidate[i + 1] === "*") {
+      const end = candidate.indexOf("*/", i + 2);
+      if (end !== -1) { i = end + 1; continue; }
     }
     if (ch === '"') { inString = true; out += ch; continue; }
     if (ch === "'") {
@@ -255,6 +286,47 @@ function repairJson(candidate: string): string {
   return repaired;
 }
 
+/**
+ * Truncation completion: a body that starts with "{" or "[" but
+ * stops mid-object (finishReason=stop, ~1.3k chars on E-02) has no
+ * balanced span, so no candidate ever parses. Close an
+ * unterminated string, drop a trailing comma, supply null after a
+ * trailing colon, then append the bracket closers the stack
+ * requires. Content already present is untouched; nothing is
+ * invented beyond closers/null. Returns null when the body is
+ * already balanced (nothing to complete).
+ */
+function completeTruncatedJson(body: string): string | null {
+  if (!body.startsWith("{") && !body.startsWith("[")) return null;
+  const stack: string[] = [];
+  let inString = false; let escaped = false;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") stack.push(ch);
+    else if (ch === "}" || ch === "]") {
+      if (stack.length === 0) return null;
+      stack.pop();
+    }
+  }
+  if (!inString && stack.length === 0) return null;
+  let completed = body;
+  if (escaped) completed = completed.slice(0, -1);
+  if (inString) completed += '"';
+  completed = completed.replace(/[\s,]+$/, "");
+  if (completed.endsWith(":")) completed += "null";
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    completed += stack[i] === "{" ? "}" : "]";
+  }
+  return completed;
+}
+
 const PROSE_REFUSAL = /(対応できません|お答えできません|エラーが発生|申し訳ありませんが|I (?:cannot|can't|am unable)|as an AI)/i;
 const PROSE_HEADINGS = ["結論", "理由", "指摘", "改善コード", "修正コード", "境界", "同等性", "未実行", "概要", "問題点", "脆弱性", "対策", "修正案", "検証"];
 
@@ -291,13 +363,24 @@ function structuredProseRescue(body: string): OriginReviewFindingsPayload | null
 }
 
 
-const CONCLUSION_KEYS = ["conclusion", "summary", "overview", "result", "結論", "要約", "概要"] as const;
-const FINDINGS_KEYS = ["findings", "issues", "problems", "指摘事項", "指摘"] as const;
+const CONCLUSION_KEYS = ["conclusion", "summary", "overview", "result", "verdict", "assessment", "結論", "要約", "概要", "判定", "評価"] as const;
+const FINDINGS_KEYS = ["findings", "issues", "problems", "vulnerabilities", "observations", "items", "results", "checks", "指摘事項", "指摘", "問題点"] as const;
 const WRAPPER_KEYS = ["payload", "data", "review", "result", "output"] as const;
+const TITLE_KEYS = ["title", "name", "issue", "problem", "headline", "summary"] as const;
+
+function findingTitle(item: Record<string, unknown>): string {
+  for (const key of TITLE_KEYS) {
+    const title = truncatedString(item[key], FIELD_CAPS.title);
+    if (title.trim()) return title.trim();
+  }
+  return "";
+}
 
 function findingsArray(record: Record<string, unknown>): unknown[] | null {
   for (const key of FINDINGS_KEYS) {
     if (Array.isArray(record[key])) return record[key] as unknown[];
+    // Findings as a record map ({f1:{...}, f2:{...}}).
+    if (isRecord(record[key])) return Object.values(record[key] as Record<string, unknown>);
   }
   return null;
 }
@@ -306,16 +389,29 @@ function firstFindingTitle(record: Record<string, unknown>): string {
   const raw = findingsArray(record);
   if (raw) {
     for (const item of raw) {
+      // Plain-string findings carry their own title text.
+      if (typeof item === "string" && item.trim()) {
+        return item.trim().slice(0, FIELD_CAPS.title);
+      }
       if (isRecord(item)) {
-        const title = truncatedString(item.title ?? item.name, FIELD_CAPS.title);
-        if (title.trim()) return title.trim();
+        const title = findingTitle(item);
+        if (title) return title;
+      }
+    }
+    // No titled finding: derive from the first finding's own
+    // mechanism/description text (still the model's words only).
+    for (const item of raw) {
+      if (isRecord(item)) {
+        const mechanism = truncatedString(
+          item.mechanism ?? item.description ?? item.detail, FIELD_CAPS.title);
+        if (mechanism.trim()) return mechanism.trim();
       }
     }
     return "";
   }
   // A lone finding object (title plus mechanism/fix, no findings
   // array) is adopted as a one-finding payload by the caller.
-  const title = truncatedString(record.title ?? record.name, FIELD_CAPS.title);
+  const title = findingTitle(record);
   const hasBody = typeof record.mechanism === "string" || typeof record.fix === "string"
     || typeof record.description === "string" || typeof record.recommendation === "string";
   return title.trim() && hasBody ? title.trim() : "";
@@ -387,27 +483,46 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
   // exhaust the four-candidate budget before the payload was tried
   // when prose or code braces preceded it.
   const spans = new Set<string>();
-  for (let i = body.indexOf("{"); i !== -1 && spans.size < 16; i = body.indexOf("{", i + 1)) {
+  for (let i = body.indexOf("{"); i !== -1 && spans.size < 24; i = body.indexOf("{", i + 1)) {
     const span = balancedObjectSpan(body, i);
     if (span) spans.add(span);
   }
-  const candidates = [...spans].sort((a, b) => b.length - a.length).slice(0, 8);
-  for (const candidate of candidates) {
-    for (const attempt of [candidate, repairJson(candidate)]) {
-      let value: unknown = null;
-      try { value = JSON.parse(attempt); } catch { value = null; }
-      if (!isRecord(value)) continue;
-      sawParsedObject = true;
-      const record = unwrapRecord(value);
-      if (extractConclusion(record)) {
-        parsed = record;
-        if (attempt !== candidate) rescued = "repaired-json";
-        else if (candidate !== body) rescued = "extracted-json";
-        break;
-      }
-      schemaDetail ??= conclusionRejectDetail(record);
+  const candidates = [...spans].sort((a, b) => b.length - a.length).slice(0, 12);
+  // A truncated body has no balanced outer span; its completed
+  // form is tried last so intact candidates always win.
+  const completed = completeTruncatedJson(body);
+  const attempts: Array<{ text: string; tier?: OriginReviewFindingsParseResult["rescued"] }> =
+    candidates.flatMap((candidate) => [
+      { text: candidate, tier: candidate !== body ? "extracted-json" as const : undefined },
+      { text: repairJson(candidate), tier: "repaired-json" as const },
+    ]);
+  if (completed) {
+    attempts.push({ text: completed, tier: "completed-json" });
+    attempts.push({ text: repairJson(completed), tier: "completed-json" });
+  }
+  // Top-level array: either [{...payload...}] or a bare findings
+  // array [{finding}, ...] / ["finding", ...].
+  if (body.startsWith("[")) {
+    attempts.push({ text: body, tier: "extracted-json" });
+    attempts.push({ text: repairJson(body), tier: "repaired-json" });
+  }
+  for (const attempt of attempts) {
+    let value: unknown = null;
+    try { value = JSON.parse(attempt.text); } catch { value = null; }
+    let record: Record<string, unknown> | null = null;
+    if (isRecord(value)) record = unwrapRecord(value);
+    else if (Array.isArray(value) && value.length > 0) {
+      const first = value.find((item) => isRecord(item) && extractConclusion(unwrapRecord(item)));
+      record = first && isRecord(first) ? unwrapRecord(first) : { findings: value };
     }
-    if (parsed) break;
+    if (!record) continue;
+    sawParsedObject = true;
+    if (extractConclusion(record)) {
+      parsed = record;
+      rescued = attempt.tier;
+      break;
+    }
+    schemaDetail ??= conclusionRejectDetail(record);
   }
   if (!parsed) {
     const prose = structuredProseRescue(body);
@@ -435,8 +550,16 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     ? rawArray.slice(0, ORIGIN_REVIEW_FINDINGS_MAX)
     : firstFindingTitle(parsed) ? [parsed] : [];
   for (const raw of rawFindings) {
+    if (typeof raw === "string") {
+      const title = raw.trim().slice(0, FIELD_CAPS.title);
+      if (!title || seen.has(`\n${title}`)) continue;
+      seen.add(`\n${title}`);
+      findings.push({ severity: "medium", location: "", title, mechanism: "", fix: "" });
+      continue;
+    }
     if (!isRecord(raw)) continue;
-    const title = truncatedString(raw.title ?? raw.name, FIELD_CAPS.title);
+    const title = findingTitle(raw)
+      || truncatedString(raw.mechanism ?? raw.description ?? raw.detail, FIELD_CAPS.title).trim();
     if (!title.trim()) continue;
     const severityText = typeof raw.severity === "string" ? raw.severity.toLowerCase() : "";
     const severity = SEVERITIES.find((candidate) => candidate === severityText) ?? "medium";
