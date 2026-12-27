@@ -8,6 +8,7 @@
 // No audio is retained, nothing is sent externally here, cost $0.
 
 import { isEmergencyStopUtterance } from './originJarvisEmergencyStop';
+import { deriveJarvisTurnTaking } from './originJarvisTurnTaking';
 
 export type JarvisVoiceIntent =
   | 'wake' | 'sleep' | 'emergency_stop' | 'approve_attempt'
@@ -46,6 +47,7 @@ export type JarvisVoiceEffect =
   | { type: 'emergency_stop' }
   | { type: 'cancel_plan' }
   | { type: 'refuse_voice_approval'; text: string }
+  | { type: 'stop_speaking' }
   | { type: 'none' };
 
 export class OriginJarvisVoiceSession {
@@ -75,6 +77,11 @@ export class OriginJarvisVoiceSession {
       this.#state = 'listening';
       return [{ type: 'speak', text: 'はい、どうしましたか？' }];
     }
+    if (this.#state === 'speaking' && intent === 'approve_attempt') {
+      // User backchannel while JARVIS speaks: do not interrupt, do not
+      // approve, do not talk over it (turn-taking, LLM-jp-Live design).
+      return [{ type: 'none' }];
+    }
     if (intent === 'approve_attempt') {
       // Voice approval is always refused, in every state.
       return [{ type: 'refuse_voice_approval', text: '声では承認できません。画面の承認カードで選んでください。' }];
@@ -84,6 +91,17 @@ export class OriginJarvisVoiceSession {
       return [{ type: 'cancel_plan' }, { type: 'speak', text: 'やめました。何も実行していません。' }];
     }
     if (intent === 'request') {
+      if (this.#state === 'speaking') {
+        // Barge-in: stop speaking and listen to the new request instead
+        // of demanding a fresh wake phrase.
+        this.#turns += 1;
+        this.#state = 'awaiting_approval';
+        return [
+          { type: 'stop_speaking' },
+          { type: 'show_plan', request: raw.trim() },
+          { type: 'speak', text: '聞いています。計画を画面に表示しました。画面のボタンで選んでください。' },
+        ];
+      }
       if (this.#state !== 'listening' && this.#state !== 'awaiting_approval') {
         return [{ type: 'speak', text: 'まず「ハイ、まろすけ」と呼びかけてください。「ハイ、オリン」でも使えます。' }];
       }
@@ -107,6 +125,16 @@ export class OriginJarvisVoiceSession {
       : kind === 'cancelled' ? 'やめました。何も実行していません。'
       : `止めました。${detail || '危険な操作は実行していません。'}`;
     return [{ type: 'speak', text: text.trim() }];
+  }
+
+  /** Silence handling: respect the pause, prompt gently at most once per
+   *  cooldown, never while a card waits (silence is never approval). */
+  tick(silenceMs: number, lastCueAgoMs = Number.POSITIVE_INFINITY): JarvisVoiceEffect[] {
+    const state = this.#state === 'planning' ? 'thinking' : this.#state;
+    if (state !== 'listening' && state !== 'thinking') return [{ type: 'none' }];
+    const d = deriveJarvisTurnTaking({ state, silenceMs, lastCueAgoMs });
+    return d.action === 'gentle_prompt' && d.speakText
+      ? [{ type: 'speak', text: d.speakText }] : [{ type: 'none' }];
   }
 
   /** Screen-side recovery after emergency stop (reason chosen on screen). */

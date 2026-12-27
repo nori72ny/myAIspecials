@@ -7,6 +7,7 @@ import { OriginJarvisUnifiedPanel } from './OriginJarvisUnifiedPanel';
 import { currentJarvisDevice } from '../../agent/originJarvisDevice';
 import './OriginJarvisPreview.css';
 import { JARVIS_GUIDE_REQUEST_EVENT, JARVIS_MINIMIZE_EVENT } from '../../agent/originJarvisGuideBridge';
+import { deriveJarvisCommandDeck } from '../../agent/originJarvisCommandDeck';
 
 /**
  * JARVIS 読み取り専用・限定公開（?jarvis=preview のときだけ表示、既定OFF。
@@ -149,6 +150,11 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     : '待機中';
   // Single sheet: while awaiting or halted the sheet is forced open and the
   // toggle is disabled, so it can neither vanish nor compete with itself.
+  const deck = deriveJarvisCommandDeck({
+    stopPhase: combinedStopPhase,
+    awaiting,
+    terminalKind: terminal ? (terminal.kind === 'success' ? 'success' : terminal.kind === 'cancelled' ? 'cancelled' : 'other') : null,
+  });
   const forcedOpen = awaiting || combinedStopPhase !== 'running';
   const expanded = forcedOpen || open;
   const minimized = mini && !forcedOpen && !expanded && !closing;
@@ -403,6 +409,22 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
     }
   }
 
+  const deckNode = (
+    <div data-testid="origin-jarvis-command-deck" data-primary={deck.primary}
+      aria-live={deck.announce ? 'polite' : 'off'} className="origin-jarvis__deck">
+      <p className="origin-jarvis__deck-headline">{deck.headline}</p>
+      <ol aria-label="進み具合チェックリスト" className="origin-jarvis__deck-steps">
+        {deck.checklist.map((c) => (
+          <li key={c.id} data-state={c.state} aria-current={c.state === 'current' ? 'step' : undefined}>
+            {c.state === 'done' ? '済 ' : c.state === 'blocked' ? '止 ' : c.state === 'current' ? '今 ' : '次 '}{c.label}
+          </li>
+        ))}
+      </ol>
+      <p className="origin-jarvis__deck-note">{deck.executionPlace}</p>
+      <p className="origin-jarvis__deck-note">{deck.notificationPolicy}{deck.oneHandNote}</p>
+    </div>
+  );
+
   return (
     <section id="origin-jarvis-dock" data-testid="origin-jarvis-preview" aria-label="JARVIS（読み取り専用・限定公開）"
       onMouseEnter={() => setHovering(true)} onMouseLeave={() => setHovering(false)}
@@ -447,6 +469,8 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
           className={`origin-jarvis__sheet-wrap${closing && !expanded ? ' is-closing' : sheetEnter && !forcedOpen ? ' is-entering' : ' is-open'}`}>
           <div className="origin-jarvis__sheet">
             <div className="origin-jarvis__scroll">
+              {deckNode}
+              {forcedOpen && sheetBody}
               {unifiedEnabled && unified && (
                 <OriginJarvisUnifiedPanel
                   endpoint={unified.endpoint}
@@ -471,7 +495,7 @@ export function OriginJarvisPreviewPanel({ onRecovered }: { onRecovered?: () => 
                   </p>
                 </div>
               )}
-              {sheetBody}
+              {!forcedOpen && sheetBody}
             </div>
             {sheetActions && (
               <div data-testid="origin-jarvis-actions" className="origin-jarvis__actions">{sheetActions}</div>

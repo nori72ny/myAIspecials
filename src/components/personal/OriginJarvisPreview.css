@@ -222,3 +222,15 @@
 .origin-jarvis__stop-confirm .origin-jarvis__card-note{margin-top:0}
 .origin-jarvis__stop-confirm .origin-jarvis__btn{width:100%;min-height:48px;margin-top:8px;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
 .origin-jarvis__stop-confirm .origin-jarvis__actions{border-top:none;padding-top:0}
+
+/* Antigravity Mobile原則の不足分（2026-12-27隔離）: 判断待ち前面の司令塔要約。
+   チェックリストは16px・行間1.7で読める形、状態は色だけに頼らず文字でも示す。 */
+.origin-jarvis__deck{margin:8px 0 4px;padding:12px 14px;border:1px solid #528cc4;border-radius:12px;background:rgb(255 255 255/.05)}
+.origin-jarvis__deck[data-primary="needs-you"]{border-color:#f59e0b}
+.origin-jarvis__deck[data-primary="blocked"]{border-color:#ef4444}
+.origin-jarvis__deck-headline{margin:0 0 8px;font-size:16px;font-weight:700;line-height:1.6}
+.origin-jarvis__deck-steps{margin:0 0 8px;padding-left:22px;font-size:16px;line-height:1.7}
+.origin-jarvis__deck-steps li[data-state="done"]{color:#9db8d2}
+.origin-jarvis__deck-steps li[data-state="current"]{font-weight:700}
+.origin-jarvis__deck-steps li[data-state="blocked"]{color:#fecaca;font-weight:700}
+.origin-jarvis__deck-note{margin:4px 0 0;font-size:14px;line-height:1.6;color:#c7d6e6}
