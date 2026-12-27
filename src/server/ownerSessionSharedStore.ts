@@ -75,6 +75,61 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
             where schemaname = 'public'
               and indexname = 'origin_owner_revoked_expires_idx'
               and tablename = 'origin_owner_revoked_sessions')
+           -- 実定義検証: 同名でも中身が違うスキーマを通さない。
+           and (select count(*) from information_schema.columns
+            where table_schema = 'public' and is_nullable = 'NO' and (table_name, column_name) in (
+              ('origin_owner_revoked_sessions', 'sid_hash'),
+              ('origin_owner_revoked_sessions', 'expires_at'),
+              ('origin_owner_revoked_sessions', 'created_at'),
+              ('origin_owner_login_attempts', 'key_hash'),
+              ('origin_owner_login_attempts', 'window_start'),
+              ('origin_owner_login_attempts', 'attempt_count'))) = 6
+           and (select count(*) from information_schema.columns
+            where table_schema = 'public' and (
+              (table_name = 'origin_owner_revoked_sessions' and column_name = 'created_at'
+                and column_default like '%now()%')
+              or (table_name = 'origin_owner_login_attempts' and column_name = 'attempt_count'
+                and column_default like '1%'))) = 2
+           and (select count(*) from pg_constraint con
+            join pg_class c on c.oid = con.conrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and con.contype = 'p' and (
+              (c.relname = 'origin_owner_revoked_sessions'
+                and pg_get_constraintdef(con.oid) = 'PRIMARY KEY (sid_hash)')
+              or (c.relname = 'origin_owner_login_attempts'
+                and pg_get_constraintdef(con.oid) = 'PRIMARY KEY (key_hash, window_start)'))) = 2
+           and (select count(*) from pg_constraint con
+            join pg_class c on c.oid = con.conrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and con.contype = 'c' and (
+              (con.conname = 'origin_owner_revoked_sid_hash_format'
+                and pg_get_constraintdef(con.oid) like '%sid_hash%'
+                and pg_get_constraintdef(con.oid) like '%[0-9a-f]{64}%')
+              or (con.conname = 'origin_owner_login_attempts_key_format'
+                and pg_get_constraintdef(con.oid) like '%key_hash%'
+                and pg_get_constraintdef(con.oid) like '%[0-9a-f]{64}%')
+              or (con.conname = 'origin_owner_login_attempts_count_positive'
+                and pg_get_constraintdef(con.oid) like '%attempt_count >= 1%'))) = 3
+           and exists (select 1 from pg_index i
+            join pg_class ic on ic.oid = i.indexrelid
+            join pg_class tc on tc.oid = i.indrelid
+            join pg_namespace n on n.oid = tc.relnamespace
+            where n.nspname = 'public'
+              and ic.relname = 'origin_owner_revoked_expires_idx'
+              and tc.relname = 'origin_owner_revoked_sessions'
+              and i.indisvalid and i.indisready and not i.indisunique
+              and i.indpred is null
+              and pg_get_indexdef(i.indexrelid) like '%USING btree (expires_at)%')
+           and (select count(*) from pg_policies
+            where schemaname = 'public'
+              and tablename in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 0
+           and not exists (select 1 from pg_class c
+            join pg_namespace n on n.oid = c.relnamespace
+            cross join lateral aclexplode(c.relacl) acl
+            where n.nspname = 'public'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')
+              and (acl.grantee = 0
+                or acl.grantee in (select oid from pg_roles where rolname in ('anon', 'authenticated'))))
            and case when exists (select 1 from pg_roles where rolname = 'service_role')
              then has_table_privilege('service_role', 'public.origin_owner_revoked_sessions', 'select')
               and has_table_privilege('service_role', 'public.origin_owner_revoked_sessions', 'insert')

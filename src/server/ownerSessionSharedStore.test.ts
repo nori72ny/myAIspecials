@@ -59,6 +59,12 @@ describe("owner session shared store", () => {
         expect(text).toContain("origin_owner_revoked_expires_idx");
         expect(text).toContain("has_table_privilege('service_role'");
         expect(text).toContain("has_table_privilege(current_user");
+        // 実定義検証: 同名の不正定義を通さない
+        expect(text).toContain("pg_get_constraintdef");
+        expect(text).toContain("pg_get_indexdef");
+        expect(text).toContain("is_nullable = 'NO'");
+        expect(text).toContain("pg_policies");
+        expect(text).toContain("aclexplode");
         return { rows: [{ ready }] as never[], rowCount: 1 };
       },
     });

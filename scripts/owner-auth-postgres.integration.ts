@@ -87,6 +87,52 @@ describe('owner session store on real Postgres', () => {
     assert.equal(await storeA.verifySchema(), true);
   });
 
+  it('tampered definitions make verifySchema false (policy, NOT NULL, index, check)', async () => {
+    // 想定外の許可ポリシー追加
+    await poolA.query(
+      'create policy tamper_allow on public.origin_owner_revoked_sessions for select using (true)',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('drop policy tamper_allow on public.origin_owner_revoked_sessions');
+    assert.equal(await storeA.verifySchema(), true);
+    // NOT NULL 剥がし
+    await poolA.query('alter table public.origin_owner_login_attempts alter column attempt_count drop not null');
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('alter table public.origin_owner_login_attempts alter column attempt_count set not null');
+    assert.equal(await storeA.verifySchema(), true);
+    // 同名インデックスの定義改変（対象カラム違い）
+    await poolA.query('drop index public.origin_owner_revoked_expires_idx');
+    await poolA.query(
+      'create index origin_owner_revoked_expires_idx on public.origin_owner_revoked_sessions (created_at)',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('drop index public.origin_owner_revoked_expires_idx');
+    await poolA.query(
+      'create index origin_owner_revoked_expires_idx on public.origin_owner_revoked_sessions (expires_at)',
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    // 同名CHECK制約の中身改変（形式チェック無効化）
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions drop constraint origin_owner_revoked_sid_hash_format',
+    );
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions add constraint origin_owner_revoked_sid_hash_format check (true)',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions drop constraint origin_owner_revoked_sid_hash_format',
+    );
+    await poolA.query(
+      "alter table public.origin_owner_revoked_sessions add constraint origin_owner_revoked_sid_hash_format check (sid_hash ~ '^[0-9a-f]{64}$')",
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    // PUBLIC への権限付与
+    await poolA.query('grant select on table public.origin_owner_login_attempts to public');
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('revoke select on table public.origin_owner_login_attempts from public');
+    assert.equal(await storeA.verifySchema(), true);
+  });
+
   it('unreachable database fails closed', async () => {
     const dead = new Pool({
       host: '127.0.0.1', port: 1, database: databaseName,

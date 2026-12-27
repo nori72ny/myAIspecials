@@ -546,3 +546,62 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
   失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
   OFF実値、実機・モバイル幅、外部合格。
+
+## 8.73/10 指摘修正（2026-12-27）
+
+外部再検査は総合8.73/10（前回8.80から-0.07、意図9.5・正確性9.0・
+安全性9.2到達、完全性8.7・検証7.8・運用8.2未達）で不合格。
+実DB未適用が最重要開示であり、本節の修正でも実DB適用・必須化ON・
+マージ・本番公開はしていない。費用$0。
+
+- 証拠固定: 本節追加前のhead
+  `c152803c9e57116517d1cac55a51f1cfd60f0cb5` のcheck-runsを
+  2026-12-27 20:17 JSTに再取得した。同headには初回実行と再実行の
+  計32件が紐付く。名称ごとの最新17件は success 14／skipped 2／
+  neutral 1／failure 0（skipped・neutralは成功に数えない）。
+  postgres-concurrency (18) は初回failure→再実行successで、
+  同一head・同一コードのためフレークと判断した。下表は最新17件。
+  過去headのCI実績を本head・後続headへ転用しない。
+
+| check | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664207/job/161090995786 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161090996004 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161090996338 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161090996068 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/161086860554 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161090996098 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161096820848 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/161085634316 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664237/job/161090995843 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161090995817 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664233/job/161090996164 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161096821636 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161091156266 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097664164/job/161091156180 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097665076/job/161091001074 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097665076/job/161091001112 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52097665076/job/161091000872 |
+
+- スキーマ実定義検証: `verifySchema()` に、必須6カラムのNOT NULL、
+  デフォルト（created_at now()／attempt_count 1）、
+  `pg_get_constraintdef()` による主キー構成
+  （sid_hash）／（key_hash, window_start）とCHECK3件の中身
+  （64桁16進形式・attempt_count >= 1）、
+  `pg_get_indexdef()` による期限インデックス実定義
+  （btree (expires_at)・有効・非unique・部分条件なし）、
+  RLSポリシー0件（想定外許可ポリシーの不存在）、
+  PUBLIC／anon／authenticatedへの権限付与なし（aclexplode）を追加。
+  同名でも中身が違うスキーマは503で自動停止する。
+- 統合テスト追加: CI使い捨てPostgresで、許可ポリシー追加・
+  NOT NULL剥がし・同名インデックス定義改変・同名CHECK中身改変・
+  PUBLIC権限付与の各改変で verifySchema false、復旧で true を固定。
+  これはCI使い捨てDBでの試験であり、実DB適用を意味しない。
+- ローカル対象テスト32/32合格（ownerSessionRouter 16／
+  ownerSensitiveGate 11／ownerSessionSharedStore 4／
+  vercelModuleResolution 1）、tsc --noEmit exit 0。
+- 本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。
+- 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
+  失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
+  OFF実値、実機・モバイル幅、外部合格。
