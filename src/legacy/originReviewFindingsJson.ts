@@ -58,6 +58,24 @@
  * or as plain strings, and a conclusion derived from the first
  * finding's mechanism when it has no title. A placeholder
  * conclusion is never inserted: that would fabricate a pass.
+ *
+ * Last-failure widening (2026-12-27, third round): that round
+ * moved the run 14/17 -> 16/17; the one remaining body
+ * (E-02-k5, 1,570 chars, stop) still parsed as no object at all
+ * (broken-json), so its shape escapes every repair above. The
+ * body is not stored (UNVERIFIED), so a probe of candidate
+ * shapes against the round-2 parser fixed the uncovered set:
+ * unescaped double quotes inside a string (code/SQL samples),
+ * smart/fullwidth punctuation, missing commas/colons, "=" and
+ * ";" separators, NaN/undefined literals, malformed \u escapes,
+ * raw control characters, Japanese unquoted keys, unquoted
+ * values, backtick and multi-line single-quoted strings, "#"
+ * comments, mismatched closing brackets, and "..." placeholders.
+ * repairJsonLoose below is a token-level pass covering exactly
+ * that set, tried only after every earlier attempt failed, so
+ * bodies that already parse are never reinterpreted. It only
+ * normalises punctuation/quoting; content text is preserved and
+ * no conclusion is invented.
  */
 
 export const ORIGIN_REVIEW_FINDINGS_JSON_MARKER =
@@ -327,6 +345,177 @@ function completeTruncatedJson(body: string): string | null {
   return completed;
 }
 
+/**
+ * Token-level loose repair, tried only after every stricter
+ * attempt failed (see header, third round). Normalises quoting
+ * and punctuation only: smart/fullwidth delimiters, unescaped
+ * quotes inside strings (a quote closes only when what follows
+ * can legally follow a string), missing commas/colons, "=" and
+ * ";" separators, NaN/Infinity/undefined, malformed \u escapes,
+ * raw control characters, unquoted (incl. Japanese) keys and
+ * values, backtick / multi-line single-quoted strings, "#"
+ * comments, mismatched closers, and "..." placeholders. Text
+ * content is preserved verbatim; nothing is invented.
+ */
+function repairJsonLoose(body: string): string | null {
+  if (!body.startsWith("{") && !body.startsWith("[")) return null;
+  // No key/value separator at all (e.g. "{broken"): not a review
+  // object in any shape; do not manufacture structure for it.
+  if (!/[:：=]/.test(body)) return null;
+  const out: string[] = [];
+  const stack: string[] = [];
+  // prev: last emitted token kind. Assigned only via setPrev so
+  // control-flow narrowing does not drop "key"/"value" (set in
+  // closures) from the union.
+  type Prev = "open" | "close" | "comma" | "colon" | "key" | "value" | "none";
+  const state = { prev: "none" as Prev };
+  const setPrev = (value: Prev): void => { state.prev = value; };
+  const keyPosition = (): boolean =>
+    stack[stack.length - 1] === "{" && (state.prev === "open" || state.prev === "comma");
+  const beforeValue = (): boolean => {
+    // Returns true when the coming token sits in key position.
+    if (state.prev === "key") { out.push(":"); setPrev("colon"); return false; }
+    if (state.prev === "value" || state.prev === "close") { out.push(","); setPrev("comma"); }
+    return keyPosition();
+  };
+  const emitString = (json: string): void => {
+    const isKey = beforeValue();
+    out.push(json);
+    setPrev(isKey ? "key" : "value");
+  };
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (/\s/.test(ch)) { i += 1; continue; }
+    if (ch === "#" || (ch === "/" && body[i + 1] === "/")) {
+      while (i < body.length && body[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && body[i + 1] === "*") {
+      const end = body.indexOf("*/", i + 2);
+      i = end === -1 ? body.length : end + 2;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      if (state.prev === "key") { out.push(":"); }
+      else if (state.prev === "value" || state.prev === "close") { out.push(","); }
+      out.push(ch); stack.push(ch); setPrev("open"); i += 1; continue;
+    }
+    if (ch === "}" || ch === "]") {
+      i += 1;
+      if (stack.length === 0) continue; // extra closer: drop
+      if (out[out.length - 1] === ",") out.pop();
+      if (state.prev === "key") out.push(":", "null");
+      else if (state.prev === "colon") out.push("null");
+      const open = stack.pop() as string;
+      out.push(open === "{" ? "}" : "]");
+      setPrev("close"); continue;
+    }
+    if (ch === "," || ch === ";" || ch === "；" || ch === "，") {
+      i += 1;
+      if (state.prev === "value" || state.prev === "close") { out.push(","); setPrev("comma"); }
+      continue;
+    }
+    if (ch === ":" || ch === "=" || ch === "：") {
+      i += 1;
+      if (state.prev === "key" || state.prev === "value") { out.push(":"); setPrev("colon"); }
+      continue;
+    }
+    if (ch === "." && body.startsWith("...", i)) {
+      i += 3;
+      emitString("null");
+      continue;
+    }
+    if (ch === '"' || ch === "“") {
+      const smart = ch === "“";
+      let j = i + 1; let content = ""; let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === "\\") {
+          const next = body[j + 1] ?? "";
+          if (next === "u" && /^[0-9a-fA-F]{4}$/.test(body.slice(j + 2, j + 6))) {
+            content += body.slice(j, j + 6); j += 6; continue;
+          }
+          if ('"\\/bfnrt'.includes(next)) { content += c + next; j += 2; continue; }
+          j += 1; continue; // stray backslash: drop, keep the char
+        }
+        if ((smart && c === "”") || (!smart && c === '"')) {
+          // A quote closes only when what follows can legally
+          // follow a string; otherwise it is literal text (an
+          // unescaped quote inside a code/SQL sample).
+          let k = j + 1;
+          while (k < body.length && /\s/.test(body[k])) k += 1;
+          const n = body[k] ?? "";
+          let closes = k >= body.length || n === "}" || n === "]"
+            || n === ":" || n === "：" || n === "="
+            // A following string/object/array start means this
+            // quote closed and a comma/colon is missing; a
+            // following bare character means literal quote text.
+            || '"“‘\'`{['.includes(n);
+          if (!closes && (n === "," || n === ";" || n === "，" || n === "；")) {
+            let m = k + 1;
+            while (m < body.length && /\s/.test(body[m])) m += 1;
+            const after = body[m] ?? "";
+            closes = m >= body.length || '"“{[#/'.includes(after)
+              || /[0-9A-Za-z_぀-ヿ一-鿿-]/.test(after)
+              || after === "}" || after === "]";
+          }
+          if (closes) { closed = true; j += 1; break; }
+          content += '\\"'; j += 1; continue;
+        }
+        if (c < " ") {
+          content += c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t"
+            : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+          j += 1; continue;
+        }
+        content += c; j += 1;
+      }
+      void closed;
+      emitString(`"${content}"`);
+      i = j; continue;
+    }
+    if (ch === "'" || ch === "‘" || ch === "`") {
+      const closer = ch === "‘" ? "’" : ch;
+      let j = i + 1; let value = "";
+      while (j < body.length && body[j] !== closer) {
+        if (body[j] === "\\" && body[j + 1] === closer) { value += closer; j += 2; continue; }
+        value += body[j]; j += 1;
+      }
+      emitString(JSON.stringify(value));
+      i = j < body.length ? j + 1 : j; continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === "-" && /[0-9]/.test(body[i + 1] ?? ""))) {
+      const num = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(body.slice(i)) as RegExpExecArray;
+      emitString(num[0]);
+      i += num[0].length; continue;
+    }
+    // Bare word: unquoted key or value (incl. Japanese prose).
+    const isKey = state.prev !== "key" && keyPosition();
+    let j = i;
+    while (j < body.length && !",}]；，\n".includes(body[j])
+      && !(isKey && (body[j] === ":" || body[j] === "：" || body[j] === "=" || /\s/.test(body[j])))) {
+      j += 1;
+    }
+    const word = body.slice(i, j).trim();
+    i = j;
+    if (!word) { i += 1; continue; }
+    const literal = word === "true" || word === "false" || word === "null" ? word
+      : word === "True" ? "true" : word === "False" ? "false"
+      : word === "None" || word === "NaN" || word === "Infinity"
+        || word === "-Infinity" || word === "undefined" ? "null"
+      : null;
+    emitString(literal ?? JSON.stringify(word));
+  }
+  if (out[out.length - 1] === ",") out.pop();
+  if (state.prev === "key") out.push(":", "null");
+  else if (state.prev === "colon") out.push("null");
+  while (stack.length > 0) {
+    const open = stack.pop() as string;
+    out.push(open === "{" ? "}" : "]");
+  }
+  return out.join("");
+}
+
 const PROSE_REFUSAL = /(対応できません|お答えできません|エラーが発生|申し訳ありませんが|I (?:cannot|can't|am unable)|as an AI)/i;
 const PROSE_HEADINGS = ["結論", "理由", "指摘", "改善コード", "修正コード", "境界", "同等性", "未実行", "概要", "問題点", "脆弱性", "対策", "修正案", "検証"];
 
@@ -505,6 +694,13 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
   if (body.startsWith("[")) {
     attempts.push({ text: body, tier: "extracted-json" });
     attempts.push({ text: repairJson(body), tier: "repaired-json" });
+  }
+  // Last resort (third round): token-level loose repair of the
+  // whole body, only reached when every stricter attempt failed
+  // to yield a conclusion, so parseable bodies are unaffected.
+  const loose = repairJsonLoose(body);
+  if (loose && loose !== body) {
+    attempts.push({ text: loose, tier: "repaired-json" });
   }
   for (const attempt of attempts) {
     let value: unknown = null;
