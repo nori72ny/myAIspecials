@@ -20,11 +20,17 @@ const appTsx = readFileSync(resolve(root, 'App.tsx'), 'utf8');
 
 describe('ORIGIN lane C UX regression boundary', () => {
   it('loads the Noto 600 weight so semibold does not collapse to bold', () => {
-    expect(mainTsx).toContain("import '@fontsource/noto-sans-jp/600.css';");
+    // Boot-load diet (2026-12-27): font sheets moved to the async
+    // ./bootFonts chunk so ~745KB of swap-display CSS leaves the
+    // render-blocking path; the weight set itself is unchanged.
+    const bootFonts = readFileSync(resolve(root, 'bootFonts.ts'), 'utf8');
+    expect(bootFonts).toContain("import '@fontsource/noto-sans-jp/600.css';");
+    expect(mainTsx).toContain("import('./bootFonts')");
+    expect(mainTsx).not.toContain('@fontsource/');
     // M PLUS Rounded 1c has no 600 face in the family
     // (100/300/400/500/700/800/900), so brand semibold
     // resolving to 700 is a family limit, not a missing import.
-    expect(mainTsx).not.toContain("m-plus-rounded-1c/600.css");
+    expect(bootFonts).not.toContain("m-plus-rounded-1c/600.css");
   });
 
   it('keeps secondary text at the 13px floor in the top UI sheet', () => {

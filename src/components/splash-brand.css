@@ -262,6 +262,10 @@
 
 .origin-ultra-splash.is-leaving {
   opacity: 0;
+  /* Boot-load diet (2026-12-27): once leaving, the overlay must not
+     keep swallowing taps for the whole 240ms fade — the composer
+     underneath is already usable. */
+  pointer-events: none;
 }
 
 /* The splash lockup no longer shrinks on narrow screens (2026-11-29):
