@@ -77,16 +77,29 @@ function writeJarvisHaltLatch(storage: JarvisStorageLike | null, halted: boolean
 }
 
 /**
- * Dock visibility: normally only ?jarvis=preview (default OFF), but a
- * persisted emergency stop must stay visible and recoverable even when the
- * flag is dropped from the URL.
+ * Safety state and display state are separate (P0, 2026-12-28):
+ * a persisted emergency stop stays in force (approvals invalid, recovery
+ * reason required) regardless of the URL, but it must not occupy the
+ * normal top page. The full panel is shown only on the limited
+ * ?jarvis=preview URL; on the normal top a halted latch shows only a
+ * small status notice pointing to the limited URL.
  */
+export type JarvisDockDisplay = 'full' | 'status' | 'hidden';
+
+export function jarvisDockDisplay(
+  search?: string,
+  storage: JarvisStorageLike | null = defaultStorage(),
+): JarvisDockDisplay {
+  const s = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  if (resolveJarvisPreview(s)) return 'full';
+  return readJarvisHaltLatch(storage) === 'halted' ? 'status' : 'hidden';
+}
+
 export function jarvisDockVisible(
   search?: string,
   storage: JarvisStorageLike | null = defaultStorage(),
 ): boolean {
-  const s = search ?? (typeof window !== 'undefined' ? window.location.search : '');
-  return resolveJarvisPreview(s) || readJarvisHaltLatch(storage) === 'halted';
+  return jarvisDockDisplay(search, storage) !== 'hidden';
 }
 
 // --- Approval card facts: single source for wording and screen -------------
