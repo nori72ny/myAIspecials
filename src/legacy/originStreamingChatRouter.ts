@@ -73,6 +73,7 @@ import {
 } from "./originIntentPremiseGuard.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, isSelfContainedCodeTaskRequest, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
+import { applyOriginCodeAnswerQualityGuard, resolveOriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
   buildProposalDeckChatArtifact,
@@ -541,6 +542,12 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         !deckRequested &&
         !deckRecordsPlan &&
         (isSelfContainedCodeTaskRequest(lastUserMessage) || lastUserMessage.includes("```"));
+      // Code answer quality guard: same arming scope as the code
+      // pattern gate, and only when its switch is not off (default
+      // off arms nothing, so streaming display is unchanged).
+      const codeQualityGuardArmed =
+        codePatternGateArmed &&
+        resolveOriginCodeAnswerQualityGuardMode(env) !== "off";
       // Answer verification, shadow (V-PR-3; design sections 3-5):
       // the class-A core — an answer the review policy requires an
       // independent check for — joins the buffer-armed set, so the
@@ -602,7 +609,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -796,7 +803,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || latexNormalized) {
+      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -866,6 +873,16 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             gatedText = codePatternGate.text;
             flushBuffered = false;
             console.info("[origin-chat] code pattern gate (stream)", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
+          }
+        }
+        if (codeQualityGuardArmed) {
+          const codeQualityGuard = applyOriginCodeAnswerQualityGuard(gatedText, env);
+          if (codeQualityGuard.violations.length > 0) {
+            console.info("[origin-chat] code answer quality guard (stream)", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed });
+          }
+          if (codeQualityGuard.disclosed) {
+            gatedText = codeQualityGuard.text;
+            flushBuffered = false;
           }
         }
         // DR-P10: an adopted detail expansion is part of gatedText
