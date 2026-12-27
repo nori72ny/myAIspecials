@@ -156,11 +156,19 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
             where n.nspname = 'public'
               and tc.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 3
            -- 制約総数: 主キー2件＋CHECK3件のみ（UNIQUE/FK等の追加を通さない）。
+           -- PostgreSQL 18 では NOT NULL 制約も pg_constraint（contype 'n'）に
+           -- 載るため、それは除いて数え、'n' 自体は必須6カラム分（0件または
+           -- 6件）だけを許す。NOT NULL の有無は上の is_nullable 検査が正。
            and (select count(*) from pg_constraint con
             join pg_class c on c.oid = con.conrelid
             join pg_namespace n on n.oid = c.relnamespace
-            where n.nspname = 'public'
+            where n.nspname = 'public' and con.contype <> 'n'
               and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 5
+           and (select count(*) from pg_constraint con
+            join pg_class c on c.oid = con.conrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and con.contype = 'n'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) in (0, 6)
            -- 利用者トリガー・ルールの追加を通さない（内部制約トリガーは除く）。
            and (select count(*) from pg_trigger tr
             join pg_class c on c.oid = tr.tgrelid
