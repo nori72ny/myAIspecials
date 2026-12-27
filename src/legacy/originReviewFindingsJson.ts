@@ -29,6 +29,20 @@
  * becomes null. Only an empty body, unreadable JSON, or an empty
  * conclusion still rejects, with a reason code (empty / not-json /
  * schema) plus the body length recorded — never the body itself.
+ *
+ * Residual-failure widening (2026-12-27): after that rescue the
+ * 17-item remeasurement reached 14/17; the remaining three bodies
+ * (1,247-1,572 chars, finishReason=stop) were schema x2 (an object
+ * parsed, but no non-empty string conclusion) and not-json x1 (no
+ * object parsed and the prose rescue did not apply). Bodies are
+ * never stored, so the exact shapes stay UNVERIFIED; the widening
+ * below is deterministic and content-preserving only: alternate
+ * conclusion/findings keys, one wrapper level, a conclusion derived
+ * from the first finding's own title, single-finding objects,
+ * longest-candidate-first scanning, Python-literal / unquoted-key /
+ * single-quoted-string repairs, and bullet-structured prose. A
+ * fixed-enum rejectDetail now records which sub-shape rejected, so
+ * the next failure is attributable without storing the body.
  */
 
 export const ORIGIN_REVIEW_FINDINGS_JSON_MARKER =
@@ -127,12 +141,24 @@ function validSelfReport(value: unknown): Record<string, unknown> | null | undef
 
 export type OriginReviewFindingsRejectReason = "empty" | "not-json" | "schema";
 
+/** Fixed-enum sub-shape of a rejection; never body-derived text. */
+export type OriginReviewFindingsRejectDetail =
+  | "conclusion-missing"
+  | "conclusion-empty"
+  | "conclusion-non-string"
+  | "no-object"
+  | "broken-json"
+  | "prose-refusal"
+  | "prose-unstructured";
+
 export interface OriginReviewFindingsParseResult {
   payload: OriginReviewFindingsPayload | null;
   /** Rescue tier that produced the payload, when not plain JSON. */
   rescued?: "extracted-json" | "repaired-json" | "structured-prose";
   /** Set only when payload is null. */
   rejectReason?: OriginReviewFindingsRejectReason;
+  /** Set only when payload is null; fixed enum, never body text. */
+  rejectDetail?: OriginReviewFindingsRejectDetail;
   /** Trimmed body length in chars; the body itself is never recorded. */
   bodyChars: number;
 }
@@ -160,8 +186,10 @@ function balancedObjectSpan(text: string, start: number): string | null {
   return null;
 }
 
-/** Deterministic JSON repairs: trailing commas and raw control
- * characters inside strings. Never invents or drops content. */
+/** Deterministic JSON repairs: trailing commas, raw control
+ * characters inside strings, Python literals (True/False/None),
+ * unquoted keys, and single-quoted strings. Applied only after a
+ * plain parse already failed; never invents or drops content. */
 function repairJson(candidate: string): string {
   let out = ""; let inString = false; let escaped = false;
   for (let i = 0; i < candidate.length; i += 1) {
@@ -176,6 +204,20 @@ function repairJson(candidate: string): string {
       out += ch; continue;
     }
     if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === "'") {
+      // Single-quoted string: re-emit as a JSON string, escaping any
+      // inner double quotes and unescaping \' sequences.
+      let j = i + 1; let value = ""; let closed = false;
+      while (j < candidate.length) {
+        const c = candidate[j];
+        if (c === "\\" && candidate[j + 1] === "'") { value += "'"; j += 2; continue; }
+        if (c === "'") { closed = true; break; }
+        if (c === "\n" || c === "\r") break;
+        value += c; j += 1;
+      }
+      if (closed) { out += JSON.stringify(value); i = j; continue; }
+      out += ch; continue;
+    }
     if (ch === ",") {
       let j = i + 1;
       while (j < candidate.length && /\s/.test(candidate[j])) j += 1;
@@ -183,11 +225,38 @@ function repairJson(candidate: string): string {
     }
     out += ch;
   }
-  return out;
+  // Outside-string token repairs run on the result with strings
+  // masked by the scan above having normalised them; a second
+  // string-aware pass keeps code samples inside string values intact.
+  let repaired = ""; inString = false; escaped = false;
+  for (let i = 0; i < out.length; i += 1) {
+    const ch = out[i];
+    if (inString) {
+      repaired += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; repaired += ch; continue; }
+    const rest = out.slice(i);
+    const literal = /^(True|False|None)(?=[\s,\]}])/.exec(rest);
+    if (literal) {
+      repaired += literal[1] === "True" ? "true" : literal[1] === "False" ? "false" : "null";
+      i += literal[1].length - 1; continue;
+    }
+    const key = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(rest);
+    if (key && /[{,]\s*$/.test(repaired)) {
+      repaired += JSON.stringify(key[1]) + ":";
+      i += key[0].length - 1; continue;
+    }
+    repaired += ch;
+  }
+  return repaired;
 }
 
 const PROSE_REFUSAL = /(対応できません|お答えできません|エラーが発生|申し訳ありませんが|I (?:cannot|can't|am unable)|as an AI)/i;
-const PROSE_HEADINGS = ["結論", "理由", "指摘", "改善コード", "修正コード", "境界", "同等性", "未実行"];
+const PROSE_HEADINGS = ["結論", "理由", "指摘", "改善コード", "修正コード", "境界", "同等性", "未実行", "概要", "問題点", "脆弱性", "対策", "修正案", "検証"];
 
 /**
  * Structured-prose rescue (2026-12-27): 5/17 measured responses were
@@ -205,7 +274,13 @@ function structuredProseRescue(body: string): OriginReviewFindingsPayload | null
   const headingHits = PROSE_HEADINGS.filter((h) => body.includes(h)).length;
   const hasCodeFence = body.includes("```");
   const bulletCount = (body.match(/^\s*[-*・]\s/gm) ?? []).length;
-  if (headingHits < 2 && !(hasCodeFence && bulletCount >= 1)) return null;
+  const markdownHeadings = (body.match(/^#{1,4}\s+\S/gm) ?? []).length;
+  const structured = headingHits >= 2
+    || markdownHeadings >= 2
+    || (hasCodeFence && bulletCount >= 1)
+    || (bulletCount >= 3 && (hasCodeFence || headingHits >= 1 || markdownHeadings >= 1))
+    || bulletCount >= 5;
+  if (!structured) return null;
   const firstLine = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find((l) => l.length >= 8) ?? "";
   if (!firstLine) return null;
   return {
@@ -213,6 +288,79 @@ function structuredProseRescue(body: string): OriginReviewFindingsPayload | null
     findings: [], improvedCode: "", equivalence: "", boundary: "",
     verificationCheck: "", selfReport: null, rescuedProse: body,
   };
+}
+
+
+const CONCLUSION_KEYS = ["conclusion", "summary", "overview", "result", "結論", "要約", "概要"] as const;
+const FINDINGS_KEYS = ["findings", "issues", "problems", "指摘事項", "指摘"] as const;
+const WRAPPER_KEYS = ["payload", "data", "review", "result", "output"] as const;
+
+function findingsArray(record: Record<string, unknown>): unknown[] | null {
+  for (const key of FINDINGS_KEYS) {
+    if (Array.isArray(record[key])) return record[key] as unknown[];
+  }
+  return null;
+}
+
+function firstFindingTitle(record: Record<string, unknown>): string {
+  const raw = findingsArray(record);
+  if (raw) {
+    for (const item of raw) {
+      if (isRecord(item)) {
+        const title = truncatedString(item.title ?? item.name, FIELD_CAPS.title);
+        if (title.trim()) return title.trim();
+      }
+    }
+    return "";
+  }
+  // A lone finding object (title plus mechanism/fix, no findings
+  // array) is adopted as a one-finding payload by the caller.
+  const title = truncatedString(record.title ?? record.name, FIELD_CAPS.title);
+  const hasBody = typeof record.mechanism === "string" || typeof record.fix === "string"
+    || typeof record.description === "string" || typeof record.recommendation === "string";
+  return title.trim() && hasBody ? title.trim() : "";
+}
+
+/**
+ * Conclusion from the model's own text only: the contract key, a
+ * synonymous key, a string array, a {text|summary|conclusion}
+ * object, or — when findings exist — a deterministic label built
+ * from the first finding's title. Nothing is invented.
+ */
+function extractConclusion(record: Record<string, unknown>): string {
+  for (const key of CONCLUSION_KEYS) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (Array.isArray(value)) {
+      const joined = value.filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(" ");
+      if (joined.trim()) return joined;
+    }
+    if (isRecord(value)) {
+      for (const inner of ["text", "summary", "conclusion"] as const) {
+        if (typeof value[inner] === "string" && (value[inner] as string).trim()) return value[inner] as string;
+      }
+    }
+  }
+  const title = firstFindingTitle(record);
+  return title ? `主な指摘: ${title}` : "";
+}
+
+/** One wrapper level ({payload:{...}} etc.) when the inner record
+ * carries the review shape and the outer does not. */
+function unwrapRecord(record: Record<string, unknown>): Record<string, unknown> {
+  if (extractConclusion(record) || findingsArray(record)) return record;
+  for (const key of WRAPPER_KEYS) {
+    const inner = record[key];
+    if (isRecord(inner) && (extractConclusion(inner) || findingsArray(inner))) return inner;
+  }
+  return record;
+}
+
+function conclusionRejectDetail(record: Record<string, unknown>): OriginReviewFindingsRejectDetail {
+  if (!("conclusion" in record)) return "conclusion-missing";
+  const value = record.conclusion;
+  if (typeof value === "string") return "conclusion-empty";
+  return "conclusion-non-string";
 }
 
 /**
@@ -230,48 +378,71 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
   if (body.startsWith("```")) {
     body = body.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   }
-  let parsed: unknown = null;
+  let parsed: Record<string, unknown> | null = null;
   let rescued: OriginReviewFindingsParseResult["rescued"];
   let sawParsedObject = false;
-  const candidates: string[] = [];
-  for (let i = body.indexOf("{"); i !== -1 && candidates.length < 4; i = body.indexOf("{", i + 1)) {
+  let schemaDetail: OriginReviewFindingsRejectDetail | null = null;
+  // Longest span first: the outer object is the payload, while the
+  // nested finding objects that follow it in document order used to
+  // exhaust the four-candidate budget before the payload was tried
+  // when prose or code braces preceded it.
+  const spans = new Set<string>();
+  for (let i = body.indexOf("{"); i !== -1 && spans.size < 16; i = body.indexOf("{", i + 1)) {
     const span = balancedObjectSpan(body, i);
-    if (span) candidates.push(span);
+    if (span) spans.add(span);
   }
+  const candidates = [...spans].sort((a, b) => b.length - a.length).slice(0, 8);
   for (const candidate of candidates) {
-    try { parsed = JSON.parse(candidate); } catch { parsed = null; }
-    if (isRecord(parsed)) sawParsedObject = true;
-    if (isRecord(parsed) && typeof parsed.conclusion === "string" && parsed.conclusion.trim()) {
-      if (candidate !== body) rescued = "extracted-json";
-      break;
+    for (const attempt of [candidate, repairJson(candidate)]) {
+      let value: unknown = null;
+      try { value = JSON.parse(attempt); } catch { value = null; }
+      if (!isRecord(value)) continue;
+      sawParsedObject = true;
+      const record = unwrapRecord(value);
+      if (extractConclusion(record)) {
+        parsed = record;
+        if (attempt !== candidate) rescued = "repaired-json";
+        else if (candidate !== body) rescued = "extracted-json";
+        break;
+      }
+      schemaDetail ??= conclusionRejectDetail(record);
     }
-    parsed = null;
-    try { parsed = JSON.parse(repairJson(candidate)); } catch { parsed = null; }
-    if (isRecord(parsed)) sawParsedObject = true;
-    if (isRecord(parsed) && typeof parsed.conclusion === "string" && parsed.conclusion.trim()) {
-      rescued = "repaired-json";
-      break;
-    }
-    parsed = null;
+    if (parsed) break;
   }
-  if (!isRecord(parsed)) {
+  if (!parsed) {
     const prose = structuredProseRescue(body);
     if (prose) return { payload: prose, rescued: "structured-prose", bodyChars };
-    return { payload: null, rejectReason: sawParsedObject ? "schema" : "not-json", bodyChars };
+    if (sawParsedObject) {
+      return { payload: null, rejectReason: "schema", rejectDetail: schemaDetail ?? "conclusion-missing", bodyChars };
+    }
+    const rejectDetail: OriginReviewFindingsRejectDetail = PROSE_REFUSAL.test(body)
+      ? "prose-refusal"
+      : body.startsWith("{") || body.startsWith("[")
+        ? "broken-json"
+        : body.length >= 300 && body.length <= 6_000
+          ? "prose-unstructured"
+          : "no-object";
+    return { payload: null, rejectReason: "not-json", rejectDetail, bodyChars };
   }
-  const conclusion = truncatedString(parsed.conclusion, FIELD_CAPS.conclusion);
-  if (!conclusion.trim()) return { payload: null, rejectReason: "schema", bodyChars };
+  const conclusion = extractConclusion(parsed).slice(0, FIELD_CAPS.conclusion);
+  if (!conclusion.trim()) {
+    return { payload: null, rejectReason: "schema", rejectDetail: conclusionRejectDetail(parsed), bodyChars };
+  }
   const findings: OriginReviewFinding[] = [];
   const seen = new Set<string>();
-  const rawFindings = Array.isArray(parsed.findings) ? parsed.findings.slice(0, ORIGIN_REVIEW_FINDINGS_MAX) : [];
+  const rawArray = findingsArray(parsed);
+  const rawFindings = rawArray
+    ? rawArray.slice(0, ORIGIN_REVIEW_FINDINGS_MAX)
+    : firstFindingTitle(parsed) ? [parsed] : [];
   for (const raw of rawFindings) {
     if (!isRecord(raw)) continue;
-    const title = truncatedString(raw.title, FIELD_CAPS.title);
+    const title = truncatedString(raw.title ?? raw.name, FIELD_CAPS.title);
     if (!title.trim()) continue;
-    const severity = SEVERITIES.find((candidate) => candidate === raw.severity) ?? "medium";
-    const location = truncatedString(raw.location, FIELD_CAPS.location);
-    const mechanism = truncatedString(raw.mechanism, FIELD_CAPS.mechanism);
-    const fix = truncatedString(raw.fix, FIELD_CAPS.fix);
+    const severityText = typeof raw.severity === "string" ? raw.severity.toLowerCase() : "";
+    const severity = SEVERITIES.find((candidate) => candidate === severityText) ?? "medium";
+    const location = truncatedString(raw.location ?? raw.line, FIELD_CAPS.location);
+    const mechanism = truncatedString(raw.mechanism ?? raw.description ?? raw.detail, FIELD_CAPS.mechanism);
+    const fix = truncatedString(raw.fix ?? raw.recommendation ?? raw.suggestion, FIELD_CAPS.fix);
     const dedupeKey = `${location}\n${title}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
@@ -282,10 +453,10 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     payload: {
       conclusion,
       findings,
-      improvedCode: truncatedString(parsed.improvedCode, FIELD_CAPS.improvedCode),
+      improvedCode: truncatedString(parsed.improvedCode ?? parsed.improved_code ?? parsed.fixedCode ?? parsed.code, FIELD_CAPS.improvedCode),
       equivalence: truncatedString(parsed.equivalence, FIELD_CAPS.equivalence),
-      boundary: truncatedString(parsed.boundary, FIELD_CAPS.boundary),
-      verificationCheck: truncatedString(parsed.verificationCheck, FIELD_CAPS.verificationCheck),
+      boundary: truncatedString(parsed.boundary ?? parsed.boundaries, FIELD_CAPS.boundary),
+      verificationCheck: truncatedString(parsed.verificationCheck ?? parsed.verification_check ?? parsed.verification, FIELD_CAPS.verificationCheck),
       selfReport: selfReport === undefined ? null : selfReport,
     },
     ...(rescued ? { rescued } : {}),
