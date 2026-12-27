@@ -242,6 +242,16 @@ export type CloudflareRasterCandidateDiagnosticV15 = {
   semanticScore: number | null;
   errorCode: string | null;
   errorDetail?: string;
+  /**
+   * Semantic-rejection attribution (2026-12-27, retro 422 diagnosis):
+   * axis names below the floor, per-axis defect counts, and the safety
+   * flag — identifiers and numbers only. The aggregate score alone
+   * (e.g. 93) cannot distinguish one axis at 2 from a safety failure,
+   * so a production 422 could not be triaged from the response.
+   */
+  semanticAxesBelowFloor?: readonly string[];
+  semanticDefectCounts?: Readonly<Record<string, number>>;
+  semanticSafetyPassed?: boolean;
 };
 
 export type CloudflareRasterFailureAttestationV15 = {
@@ -645,6 +655,15 @@ export async function generateCloudflareRasterImageFreeProofV15(
       semanticScore: candidate.semantic?.score ?? null,
       errorCode: candidate.errorCode,
       ...(candidate.errorDetail ? { errorDetail: candidate.errorDetail } : {}),
+      ...(candidate.semantic ? {
+        semanticAxesBelowFloor: Object.entries(candidate.semantic.scores)
+          .filter(([, axisScore]) => axisScore < 3)
+          .map(([axis]) => axis),
+        semanticDefectCounts: Object.fromEntries(
+          Object.entries(candidate.semantic.defectCodes).map(([axis, codes]) => [axis, codes.length]),
+        ),
+        semanticSafetyPassed: candidate.semantic.safetyPassed,
+      } : {}),
     }));
     console.error('[raster-free-generation] all candidates rejected', {
       rejection: attempts.some(candidate => candidate.semantic)

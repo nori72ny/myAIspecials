@@ -368,9 +368,17 @@ describe('cloudflareRasterFreeGenerationV15', () => {
         retryUsed: true,
       });
       // FAILING_CRITIC_ANSWER: axis mean 13/7, i.e. a 0-100 score of 46.
+      const semanticAttribution = {
+        semanticAxesBelowFloor: ['promptAdherence', 'composition', 'subjectIntegrity', 'styleExecution', 'artifactControl', 'professionalUsefulness'],
+        semanticDefectCounts: {
+          promptAdherence: 5, composition: 3, subjectIntegrity: 3, styleExecution: 3,
+          textHandling: 1, artifactControl: 3, professionalUsefulness: 5,
+        },
+        semanticSafetyPassed: true,
+      };
       expect(selectionRecords[0]?.candidates).toEqual([
-        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
-        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
+        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
+        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
       ]);
       // Numbers and identifiers only: the critic's listed-issue text and
       // its summary never reach the record.
@@ -528,9 +536,17 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
       expect(rejected.message).toBe('RASTER_SEMANTIC_CRITIC_REJECTED');
       expect(rejected.attestation.genericCauseAttestedTransient).toBe(false);
+      const semanticAttribution = {
+        semanticAxesBelowFloor: ['promptAdherence', 'composition', 'subjectIntegrity', 'styleExecution', 'artifactControl', 'professionalUsefulness'],
+        semanticDefectCounts: {
+          promptAdherence: 5, composition: 3, subjectIntegrity: 3, styleExecution: 3,
+          textHandling: 1, artifactControl: 3, professionalUsefulness: 5,
+        },
+        semanticSafetyPassed: true,
+      };
       expect(rejected.candidateDiagnostics).toEqual([
-        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
-        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
+        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
+        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
       ]);
       expect(JSON.stringify(rejected.candidateDiagnostics)).not.toContain('SUBJECT_WRONG');
     } finally {
