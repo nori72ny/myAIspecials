@@ -397,3 +397,57 @@ push・マージ・公開・必須化ON・実DB適用は本節の範囲外で、
   実画面往復、実機・モバイル幅、外部合格。
 
 - 8.9指摘修正のpush headは `9132572e`（親 `98ff1dfd`）。CI内訳はPRへ記録する。
+
+## 証拠整合性修正（2026-12-27、外部8.73/10暫定への対応）
+
+外部再検査 8.73/10（別会話の暫定採点、4軸が9.0未満で不合格）のP0指摘
+「証拠のSHA不整合」への修正。合格とは言わない。マージ・公開・必須化ON・
+実DB適用はしていない。費用$0。
+
+### SHA区別（各実績はそのheadに対するもの）
+
+- `98ff1dfd9171b1b71482f5af275dd7f3ab042f71`: CI failure 4件解消の
+  1行修正head。CI 17件完了・failure 0はこのheadの実績であり、
+  後続headの実績として読み替えない（外部8.9/10の再検査対象）。
+- `9132572e`: 8.9指摘修正（interop CSRF接続・AgentTaskBoard CSRFテスト・
+  証拠文書）のコード修正push head（親 `98ff1dfd`）。
+- `35f0c24cfc5ce93b2d7e50fa70de0750448c5572`: 証拠文書へ8.9修正headを
+  記録したhead（親 `9132572e`）。下表のCI 17件はこのheadに対する
+  check-runsの再取得結果である。
+- 本節を追加する証拠整合性修正コミット自体のSHAとCIは、自己参照になる
+  ため本書には書けない。push後の最終head・CI 17件内訳はPR本文の検証欄に
+  現在head基準で記録し、第三者が再現できる形にする。
+
+### head `35f0c24c` のcheck-runs 17件（再取得、failure 0）
+
+内訳: 17件完了・failure 0（success 14／skipped 2／neutral 1。
+skipped・neutralは成功に数えない）。全件の対象SHAは
+`35f0c24cfc5ce93b2d7e50fa70de0750448c5572`。
+
+| check名 | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269999/job/160887817058 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160887984999 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160887984853 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160887984954 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/160889391122 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160887984908 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160893385282 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/160888013613 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269969/job/160887817078 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160887984629 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269948/job/160887816970 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160893386637 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160888082313 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269981/job/160888082308 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269942/job/160887817472 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269942/job/160887817572 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52034269942/job/160887817244 |
+
+### 未確認のまま（変更なし）
+
+- 実DBマイグレーション未適用。共有ストア・複数インスタンス間の失効共有・
+  DB障害時503・ログイン試行カウンタ原子性は未実証。
+- interop発行UIの実画面往復、本番環境変数の既定OFF実値、実機・
+  モバイル幅、外部合格。
+- 既定OFF影配線のままで、本番有効化・認証必須化はしていない。
