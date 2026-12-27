@@ -24,6 +24,7 @@ function fakePostgresStore(inner = new InMemoryOwnerSessionStore()): OwnerSessio
     revoke: (sidHash, expiresAtMs) => inner.revoke(sidHash, expiresAtMs),
     isRevoked: (sidHash, nowMs) => inner.isRevoked(sidHash, nowMs),
     hitLoginAttempt: (keyHash, limit, windowMs, nowMs) => inner.hitLoginAttempt(keyHash, limit, windowMs, nowMs),
+    verifySchema: async () => true,
   };
 }
 function appWithStore(overrides: Record<string, string | undefined> = {}) {
@@ -187,6 +188,7 @@ describe("owner session router (shadow, default OFF)", () => {
       async revoke() { throw new Error("down"); },
       async isRevoked() { throw new Error("down"); },
       async hitLoginAttempt() { throw new Error("down"); },
+      async verifySchema() { return true; },
     };
     const app = createOriginApp(env(), { ownerSessionStore: broken });
     const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
@@ -201,5 +203,37 @@ describe("owner session router (shadow, default OFF)", () => {
     const memoryBlocked = await request(memory).get("/api/owner/session/status");
     expect(memoryBlocked.status).toBe(503);
     expect(memoryBlocked.body.code).toBe("OWNER_AUTH_STORE_UNAVAILABLE");
+  });
+
+  it("schema not applied: login/status auto-blocked with 503 OWNER_AUTH_SCHEMA_NOT_APPLIED", async () => {
+    const inner = new InMemoryOwnerSessionStore();
+    const unapplied: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, e) => inner.revoke(h, e),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => false,
+    };
+    const app = createOriginApp(env(), { ownerSessionStore: unapplied });
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_SCHEMA_NOT_APPLIED");
+    const status = await request(app).get("/api/owner/session/status");
+    expect(status.status).toBe(503);
+    expect(status.body.code).toBe("OWNER_AUTH_SCHEMA_NOT_APPLIED");
+    expect(status.body.authenticated).toBe(false);
+  });
+  it("non-interference: auth OFF never touches the store schema check", async () => {
+    const exploding: OwnerSessionSharedStore = {
+      kind: "postgres",
+      async revoke() { throw new Error("must not be called"); },
+      async isRevoked() { throw new Error("must not be called"); },
+      async hitLoginAttempt() { throw new Error("must not be called"); },
+      async verifySchema() { throw new Error("must not be called"); },
+    };
+    const app = createOriginApp({} as NodeJS.ProcessEnv, { ownerSessionStore: exploding });
+    const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_DISABLED");
   });
 });

@@ -43,6 +43,7 @@ function fakePostgresStore(inner = new InMemoryOwnerSessionStore()): OwnerSessio
     revoke: (sidHash, expiresAtMs) => inner.revoke(sidHash, expiresAtMs),
     isRevoked: (sidHash, nowMs) => inner.isRevoked(sidHash, nowMs),
     hitLoginAttempt: (keyHash, limit, windowMs, nowMs) => inner.hitLoginAttempt(keyHash, limit, windowMs, nowMs),
+    verifySchema: async () => true,
   };
 }
 
@@ -145,6 +146,7 @@ describe("owner sensitive gate (S3/S4 shadow, default OFF)", () => {
       async revoke() { throw new Error("down"); },
       async isRevoked() { throw new Error("down"); },
       async hitLoginAttempt() { throw new Error("down"); },
+      async verifySchema() { return true; },
     };
     const brokenApp = createOriginApp(e, { ownerSessionStore: broken });
     const failed = await request(brokenApp).post(BROWSER_APPROVAL).set("Origin", ORIGIN)
@@ -208,5 +210,25 @@ describe("owner sensitive gate (S3/S4 shadow, default OFF)", () => {
     const operatorApproval = await request(app).post("/api/agent/v3/approval")
       .set("Origin", ORIGIN).send({});
     expect(operatorApproval.body.code).not.toMatch(/^OWNER_AUTH_/);
+  });
+
+  it("ON with schema not applied: 503 OWNER_AUTH_SCHEMA_NOT_APPLIED on both minting paths", async () => {
+    const e = env();
+    const inner = new InMemoryOwnerSessionStore();
+    const unapplied: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, exp) => inner.revoke(h, exp),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => false,
+    };
+    const app = createOriginApp(e, { ownerSessionStore: unapplied });
+    const s = session(e);
+    for (const path of [BROWSER_APPROVAL, INTEROP_SESSION]) {
+      const res = await request(app).post(path).set("Origin", ORIGIN)
+        .set("Cookie", s.cookie).set("x-origin-csrf", s.csrf).send({ confirm: true });
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe("OWNER_AUTH_SCHEMA_NOT_APPLIED");
+    }
   });
 });

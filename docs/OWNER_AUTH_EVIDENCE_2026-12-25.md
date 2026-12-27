@@ -491,3 +491,29 @@ skipped・neutralは成功に数えない）。
 | isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090898/job/160986753786 |
 | postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090898/job/160986753485 |
 | postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090898/job/160986753775 |
+
+## 8.20/10（代替軸）指摘修正（2026-12-27）
+
+外部再検査は総合8.20/10（代替6軸、前回8.73から-0.53）で不合格。
+実DB未適用が最重要開示であり、本節の修正でも実DB適用・必須化ON・
+マージ・本番公開はしていない。費用$0。
+
+- 未適用防止ゲート: 共有ストアに `verifySchema()` を追加し、実DBで
+  2テーブル（origin_owner_revoked_sessions /
+  origin_owner_login_attempts）の存在とRLS有効（relrowsecurity）を
+  確認する。認証ONのlogin/logout/statusと必須化ONの重要API発行口は、
+  未適用・確認不能なら503 `OWNER_AUTH_SCHEMA_NOT_APPLIED` で自動停止する。
+  開示だけに頼らず、未適用のまま有効化できない。成功確認は60秒
+  キャッシュし、失敗は毎回再確認する（適用直後に復旧できる）。
+- 非干渉試験: 認証OFFではストアのスキーマ確認自体を呼ばないことを
+  テスト固定（例外を投げるストアでも503 OWNER_AUTH_DISABLEDのまま）。
+  必須化OFFで既存経路が不変なことは既存ゲートテストで固定済み。
+- ローカル対象テスト32/32合格（ownerSessionRouter 16／
+  ownerSensitiveGate 11／ownerSessionSharedStore 4／
+  vercelModuleResolution 1）、tsc --noEmit exit 0。
+- 本節追加前のhead: `f7b83770ccfc6b12bf2530a2afb13ddbec5db32c`。
+  本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。過去headのCI実績を新headへ転用しない。
+- 未確認のまま: 実DBマイグレーション適用、実DB統合試験（複数
+  インスタンス失効・DB障害時503・同時試行429）、Preview運用・
+  ロールバック実測、実機・モバイル幅、外部合格。

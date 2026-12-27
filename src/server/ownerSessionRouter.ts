@@ -50,10 +50,18 @@ export function createOwnerSessionRouter(
   const store: OwnerSessionSharedStore =
     injectedStore ?? createOwnerSessionStoreFromEnv(env) ?? new InMemoryOwnerSessionStore();
 
-  /** 認証ON時はPostgres共有ストア必須。実共有でなければ503。戻り値trueで応答済み。 */
-  function sharedStoreGate(res: express.Response): boolean {
+  /**
+   * 認証ON時はPostgres共有ストア必須＋マイグレーション適用済みが必須。
+   * 未適用（テーブル欠如・RLS無効・確認不能）では自動で503にし、
+   * 「開示したから有効化してよい」状態を作らない。戻り値trueで応答済み。
+   */
+  async function sharedStoreGate(res: express.Response): Promise<boolean> {
     if (store.kind !== "postgres") {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_STORE_UNAVAILABLE", authenticated: false });
+      return true;
+    }
+    if (!(await store.verifySchema())) {
+      res.status(503).json({ ok: false, code: "OWNER_AUTH_SCHEMA_NOT_APPLIED", authenticated: false });
       return true;
     }
     return false;
@@ -82,7 +90,7 @@ export function createOwnerSessionRouter(
       res.status(503).json({ ok: false, code: "OWNER_AUTH_NOT_CONFIGURED" });
       return;
     }
-    if (sharedStoreGate(res)) return;
+    if (await sharedStoreGate(res)) return;
     if (!isSameOriginBrowserRequest(req, env)) {
       res.status(403).json({ ok: false, code: "OWNER_AUTH_ORIGIN_REQUIRED" });
       return;
@@ -132,7 +140,7 @@ export function createOwnerSessionRouter(
       res.status(503).json({ ok: false, code: "OWNER_AUTH_NOT_CONFIGURED" });
       return;
     }
-    if (sharedStoreGate(res)) return;
+    if (await sharedStoreGate(res)) return;
     const now = Date.now();
     const payload = verifyOwnerSession(config, readOwnerSessionCookie(req.get("cookie")), now);
     if (!payload) {
@@ -171,7 +179,7 @@ export function createOwnerSessionRouter(
       res.status(503).json({ ok: false, code: "OWNER_AUTH_NOT_CONFIGURED", authenticated: false });
       return;
     }
-    if (sharedStoreGate(res)) return;
+    if (await sharedStoreGate(res)) return;
     const now = Date.now();
     const payload = verifyOwnerSession(config, readOwnerSessionCookie(req.get("cookie")), now);
     if (!payload) {

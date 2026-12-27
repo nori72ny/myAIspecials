@@ -77,6 +77,12 @@ export function createOwnerSensitiveGate(
       deny(res, 503, "OWNER_AUTH_STORE_UNAVAILABLE");
       return;
     }
+    // 未適用防止ゲート: マイグレーション未適用・確認不能では必須化を
+    // 自動で止める（開示だけに頼らない）。
+    if (!(await store.verifySchema())) {
+      deny(res, 503, "OWNER_AUTH_SCHEMA_NOT_APPLIED");
+      return;
+    }
     if (!isSameOriginBrowserRequest(req, env)) {
       deny(res, 403, "OWNER_AUTH_ORIGIN_REQUIRED");
       return;

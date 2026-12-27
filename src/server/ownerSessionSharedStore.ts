@@ -17,6 +17,11 @@ export interface OwnerSessionSharedStore {
   isRevoked(sidHash: string, nowMs: number): Promise<boolean>;
   /** 原子的に1回数え、上限以内なら true。超過なら false。 */
   hitLoginAttempt(keyHash: string, limit: number, windowMs: number, nowMs: number): Promise<boolean>;
+  /**
+   * マイグレーション適用済みか（2テーブル存在＋RLS有効）を実DBで確認する。
+   * 未適用・確認不能なら false（呼び出し側が503で有効化を自動防止する）。
+   */
+  verifySchema(): Promise<boolean>;
 }
 
 export interface OwnerSqlExecutor {
@@ -31,7 +36,29 @@ const KEY_HASH = /^[0-9a-f]{64}$/;
 
 export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
   readonly kind = "postgres" as const;
+  private schemaVerifiedAtMs = 0;
   constructor(private readonly database: OwnerSqlExecutor) {}
+
+  async verifySchema(): Promise<boolean> {
+    // 成功だけ60秒キャッシュする（失敗は毎回再確認し、適用直後に復旧できる）。
+    if (Date.now() - this.schemaVerifiedAtMs < 60_000) return true;
+    try {
+      const result = await this.database.query<{ ready_count: number }>(
+        `select count(*)::int as ready_count
+         from pg_class c
+         join pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = 'public'
+           and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')
+           and c.relkind = 'r'
+           and c.relrowsecurity`,
+      );
+      const ready = Number(result.rows[0]?.ready_count) === 2;
+      if (ready) this.schemaVerifiedAtMs = Date.now();
+      return ready;
+    } catch {
+      return false;
+    }
+  }
 
   async revoke(sidHash: string, expiresAtMs: number): Promise<void> {
     if (!SID_HASH.test(sidHash) || !Number.isFinite(expiresAtMs)) throw new Error("OWNER_STORE_INVALID");
@@ -101,6 +128,7 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
 /** テスト・単一インスタンス用。複数ルーターへ同一実体を渡すと共有を再現できる。 */
 export class InMemoryOwnerSessionStore implements OwnerSessionSharedStore {
   readonly kind = "memory" as const;
+  async verifySchema(): Promise<boolean> { return false; }
   private revoked = new Map<string, number>();
   private attempts = new Map<string, number>();
   async revoke(sidHash: string, expiresAtMs: number): Promise<void> {

@@ -50,4 +50,21 @@ describe("owner session shared store", () => {
     expect(ownerSharedStoreRequired({ ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE: "true" } as NodeJS.ProcessEnv)).toBe(true);
     expect(ownerSharedStoreRequired({ ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE: "TRUE" } as NodeJS.ProcessEnv)).toBe(false);
   });
+
+  it("verifySchema: only both tables with RLS count as applied; failure is false", async () => {
+    const mk = (count: number): OwnerSqlExecutor => ({
+      async query(text) {
+        expect(text).toContain("relrowsecurity");
+        expect(text).toContain("origin_owner_revoked_sessions");
+        expect(text).toContain("origin_owner_login_attempts");
+        return { rows: [{ ready_count: count }] as never[], rowCount: 1 };
+      },
+    });
+    expect(await new PostgresOwnerSessionStore(mk(2)).verifySchema()).toBe(true);
+    expect(await new PostgresOwnerSessionStore(mk(1)).verifySchema()).toBe(false);
+    expect(await new PostgresOwnerSessionStore(mk(0)).verifySchema()).toBe(false);
+    const broken: OwnerSqlExecutor = { async query() { throw new Error("down"); } };
+    expect(await new PostgresOwnerSessionStore(broken).verifySchema()).toBe(false);
+    expect(await new InMemoryOwnerSessionStore().verifySchema()).toBe(false);
+  });
 });
