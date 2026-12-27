@@ -402,3 +402,7 @@ describe('MCP OAuth real PostgreSQL grants', { timeout: 20000 }, () => {
     assert.equal((await db.query("select relrowsecurity from pg_class where oid = 'public.origin_mcp_oauth_grants'::regclass")).rows[0].relrowsecurity, true);
   });
 });
+// Owner-session shared store on the same disposable Postgres service:
+// unapplied-schema fail-closed, migration apply, cross-pool revocation,
+// atomic login attempts, RLS/privilege loss, unreachable DB.
+import './owner-auth-postgres.integration.js';
