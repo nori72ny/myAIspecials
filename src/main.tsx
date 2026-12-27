@@ -23,18 +23,10 @@ import { installActiveContextChatBridge } from './services/activeContextChatBrid
 import { installOriginLocationBridge } from './location/originLocationBridge';
 import { refreshVoiceAvailability } from './voice/voiceAvailability';
 import { refreshVoiceOutputAvailability } from './voice/voiceOutputAvailability';
-import '@fontsource/m-plus-rounded-1c/400.css';
-import '@fontsource/m-plus-rounded-1c/500.css';
-import '@fontsource/m-plus-rounded-1c/700.css';
-import '@fontsource/m-plus-rounded-1c/800.css';
-import '@fontsource/noto-sans-jp/400.css';
-import '@fontsource/noto-sans-jp/500.css';
-// 600 (font-semibold) must be loaded explicitly: without it the
-// browser's font matching resolves 600 to the 700 face (body sets
-// font-synthesis: none), so every semibold label rendered as bold
-// and the 500/600/700 hierarchy collapsed (lane C, 2026-12-16).
-import '@fontsource/noto-sans-jp/600.css';
-import '@fontsource/noto-sans-jp/700.css';
+// Font sheets live in ./bootFonts and load async after first render
+// (boot-load diet, 2026-12-27 — see that file). Do not re-add static
+// @fontsource imports here: they put ~745KB of swap-display CSS back
+// on the render-blocking path.
 import './index.css';
 import './ultra-optics.css';
 import './audit-2026-priority.css';
@@ -51,12 +43,19 @@ installOriginLocationBridge();
 // at startup. The composer reads the result from the availability store
 // and shows the microphone button only when the endpoint proves it is
 // enabled; components never probe on mount.
-void refreshVoiceAvailability();
 // Voice output (VC-1): probe the health status' voiceOutputEnabled
 // switch the same way. The read-aloud button and the "Orin's voice"
 // settings section read the store and stay hidden until the server
 // proves the switch is on.
-void refreshVoiceOutputAvailability();
+// Boot-load diet (2026-12-27): both probes are deferred to idle time
+// (scheduleIdle caps the wait at 1200ms) so their fetches do not
+// compete with the initial JS/CSS/font transfer or first paint. The
+// buttons they gate stay hidden until the stores resolve, exactly as
+// before — they simply resolve a beat after the composer is usable.
+scheduleIdle(() => {
+  void refreshVoiceAvailability();
+  void refreshVoiceOutputAvailability();
+});
 
 const HISTORY_EXPORT_VERSION = 1;
 const HISTORY_STORAGE_KEY = 'origin_personal_history';
@@ -402,3 +401,7 @@ function PersonalReleaseRoot() {
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><PersonalReleaseRoot /><CoordinatorLedgerShadow /><OriginConfirmPreview /></StrictMode>);
+// Async font sheets (see ./bootFonts): kicked off right after the
+// first render is scheduled so they download in parallel without
+// blocking first paint or composer input.
+void import('./bootFonts');
