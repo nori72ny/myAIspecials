@@ -235,3 +235,30 @@ describe('JARVIS dock minimize', () => {
     expect(cssText).toContain('.origin-jarvis__minimize ~ [data-testid="origin-jarvis-toggle"]{margin-left:0}');
   });
 });
+
+describe('JARVIS 司令塔要約（Antigravity Mobile原則の不足分）', () => {
+  beforeEach(() => { window.localStorage.clear(); });
+  it('開くと実行場所・通知方針・チェックリストが最前面に出る', () => {
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    const deck = screen.getByTestId('origin-jarvis-command-deck');
+    expect(deck.getAttribute('data-primary')).toBe('running');
+    expect(deck.textContent).toContain('実行場所：この端末のブラウザ内');
+    expect(deck.textContent).toContain('止まったとき');
+    expect(deck.textContent).toContain('片手の親指');
+    expect(screen.getByLabelText('進み具合チェックリスト')).toBeTruthy();
+    // 途中経過では読み上げ通知しない
+    expect(deck.getAttribute('aria-live')).toBe('off');
+  });
+  it('承認待ちでは判断待ちが前面で、承認ボタンは固定行のまま', () => {
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.click(screen.getByTestId('origin-jarvis-start-read'));
+    const deck = screen.getByTestId('origin-jarvis-command-deck');
+    expect(deck.getAttribute('data-primary')).toBe('needs-you');
+    expect(deck.textContent).toContain('判断待ち');
+    const scroll = deck.closest('.origin-jarvis__scroll');
+    expect(scroll?.firstElementChild).toBe(deck);
+    expect(screen.getByTestId('origin-jarvis-actions').contains(screen.getByTestId('origin-jarvis-approve'))).toBe(true);
+  });
+});
