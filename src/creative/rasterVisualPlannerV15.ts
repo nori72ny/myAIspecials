@@ -290,7 +290,7 @@ function originalityConstraintsFor(purpose: RasterVisualPurposeV15): string[] {
 function compiledPrompt(input: string, plan: Omit<RasterVisualPlanV15, 'compiledPrompt' | 'negativePrompt'>): string {
   const exactTextInstruction = plan.exactText.length
     ? `Critical text will be rendered later by ORIGIN deterministic typography: ${plan.exactText.map((value) => `"${value}"`).join(', ')}. Reserve a clean high-contrast typography-safe region, but do not render this critical text yourself. Do not invent additional words or logos and avoid drawing conflicting copy.`
-    : 'Do not invent logos, labels, watermarks, signatures, or unnecessary text.';
+    : 'Do not render any text, letters, numbers, labels, logos, watermarks, or signatures anywhere in the image. Any signboards, banners, curtains, posters, or panels that belong to the scene must be completely blank and unlettered.';
   return [
     'Create a polished production-quality image from the following user request.',
     `User request: ${input.trim()}`,

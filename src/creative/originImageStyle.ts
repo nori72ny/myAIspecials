@@ -19,7 +19,7 @@ const STYLE_DIRECTIVES: Record<OriginImageStyle, string> = {
   lineart: 'Style: clean line art, confident ink contours, minimal or no fill color, generous white space, not a photograph.',
   cinematic: 'Style: cinematic scene, dramatic lighting, shallow depth of field, film color grading, wide composition.',
   fantasy: 'Style: dreamlike fantasy artwork, ethereal glow, magical atmosphere, rich imaginative detail, original designs only, not a photograph.',
-  retro: 'Style: retro vintage poster artwork, muted nostalgic palette, grain texture, period typography-free composition, not a photograph.',
+  retro: 'Style: retro vintage poster artwork, muted nostalgic palette, grain texture, period composition with completely blank unlettered signboards and no lettering anywhere, not a photograph.',
   minimal: 'Style: minimalist artwork, few elements, generous negative space, restrained palette, simple shapes, not a photograph.',
 };
 const ALL_STYLE_DIRECTIVES = Object.values(STYLE_DIRECTIVES);
