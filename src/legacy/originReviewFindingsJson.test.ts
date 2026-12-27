@@ -250,4 +250,56 @@ describe("originReviewFindingsJson", () => {
     expect(parseOriginReviewFindingsJsonWithDiagnostic(
       '{"conclusion":"","findings":[]}').rejectDetail).toBe("conclusion-empty");
   });
+
+  it("adopts last-failure broken-json shapes via loose repair (2026-12-27 round 3)", () => {
+    // Unescaped double quotes inside string values (code sample).
+    const unescaped = parseOriginReviewFindingsJson(
+      '{"conclusion":"彼は"危険"と言った","findings":[],"improvedCode":"conn.execute("SELECT * FROM t WHERE name = ?", (name,))"}');
+    expect(unescaped?.conclusion).toBe('彼は"危険"と言った');
+    expect(unescaped?.improvedCode).toContain('"SELECT');
+    // Smart quotes and fullwidth separators.
+    expect(parseOriginReviewFindingsJson(
+      '{“conclusion”：“危険です”，“findings”：[]}')?.conclusion).toBe("危険です");
+    // Missing commas / colon, "=" and ";" separators.
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です" "findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion" "危険です","findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion"="危険です";"findings"=[]}')?.conclusion).toBe("危険です");
+    // NaN/undefined, malformed \u escape, raw control character.
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です","findings":[],"selfReport":undefined,"score":NaN}')?.conclusion)
+      .toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険\\u12です","findings":[]}')?.conclusion).toBe("危険u12です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険\u0001です","findings":[]}')?.conclusion).toBe("危険\u0001です");
+    // Japanese unquoted key, unquoted value, backtick and
+    // multi-line single-quoted strings, "#" comment.
+    expect(parseOriginReviewFindingsJson(
+      '{結論:"危険です",findings:[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":危険です,"findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":`危険です`,"findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      "{'conclusion':'危険\nです','findings':[]}")?.conclusion).toBe("危険\nです");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です", # comment\n"findings":[]}')?.conclusion).toBe("危険です");
+    // Mismatched closer and "..." placeholder.
+    const mismatched = parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です","findings":[{"title":"a","mechanism":"m"]}');
+    expect(mismatched?.findings[0]?.title).toBe("a");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です","findings":[...]}')?.conclusion).toBe("危険です");
+    // Still rejected: loose repair never invents a conclusion.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"findings":[{"title":"a" "mechanism":"m"}]}').payload?.conclusion)
+      .toBe("主な指摘: a");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"foo":"bar" "baz":"qux"}').payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"" "findings":[]}').payload).toBeNull();
+  });
 });
