@@ -92,9 +92,10 @@ function improvementCodeBlocks(answerText: string): string[] {
 }
 
 const PROBLEM_CLAIM =
-  /(脆弱性|問題点|N\+1|インジェクション|不適切|性能上の問題|パフォーマンス.{0,8}(低下|問題))/;
+  /(脆弱|問題点|欠陥|N\+1|インジェクション|不適切|安全上の問題|性能上の問題|パフォーマンス.{0,8}(低下|問題)|主な指摘\s*[:：]\s*(?!なし|ありません)|欠如)/;
 const NO_PROBLEM_CLAIM = /(指摘はありません|問題点はありません|問題はありません)/;
-const NO_CHANGE_NEEDED = /(コードの変更は不要|変更は不要です|修正は不要|改善コードは不要)/;
+const NO_CHANGE_NEEDED =
+  /((コードの)?(変更|修正)(は|の必要は)(不要|ありません)|変更不要|修正不要|改善コードは不要)/;
 
 const EXECUTED_CLAIM =
   /(実行して確認済み|実行して確認しました|実行済みです|実行しました|テスト.{0,12}(合格|成功)しました|動作確認済み|検証済みです)/;
@@ -242,14 +243,44 @@ export interface OriginCodeAnswerQualityGuardOutcome {
   disclosed: boolean;
 }
 
+/**
+ * Scope gate. Fenced answers are in scope. Unfenced answers are in
+ * scope only when they use the structured code-review shape (an
+ * improvement/fix heading plus a problem claim, a no-change claim,
+ * or an equivalence section): the disclose-run answers E-03-k1 and
+ * E-05-k3 claimed a problem, wrote "コードの変更は不要です" under
+ * 改善コード with no code block at all, and bypassed the guard
+ * entirely under the old fence-only gate. Plain prose without that
+ * structure still passes untouched.
+ */
+export function isOriginCodeAnswerQualityGuardInScope(answerText: string): boolean {
+  if (answerText.includes("```")) return true;
+  // Heading variants: markdown heading, bold label, or colon label
+  // (real miss E-02-k3 used a markdown heading; bold/colon forms are
+  // the same structured-review shape and must not bypass).
+  const hasFixHeading =
+    /^\s*(#{1,4}\s*)?\*{0,2}\s*(改善コード|修正コード|改善案|修正案)\s*\*{0,2}\s*[:：]?\s*$/m.test(
+      answerText,
+    );
+  if (hasFixHeading) {
+    return (
+      PROBLEM_CLAIM.test(answerText) ||
+      NO_CHANGE_NEEDED.test(answerText) ||
+      /^\s*(#{1,4}\s*)?\*{0,2}.*(同等性|境界条件)/m.test(answerText)
+    );
+  }
+  // No fix heading/label at all: plain prose stays out of scope
+  // even if it mentions a problem and no-change in passing.
+  return false;
+}
+
 export function applyOriginCodeAnswerQualityGuard(
   answerText: string,
   env: Record<string, string | undefined>,
 ): OriginCodeAnswerQualityGuardOutcome {
   const mode = resolveOriginCodeAnswerQualityGuardMode(env);
   if (mode === "off") return { text: answerText, violations: [], mode, disclosed: false };
-  // Only fenced answers are in scope; plain prose passes untouched.
-  if (!answerText.includes("```")) {
+  if (!isOriginCodeAnswerQualityGuardInScope(answerText)) {
     return { text: answerText, violations: [], mode, disclosed: false };
   }
   const { violations } = checkOriginCodeAnswerQualityGuard(answerText);
