@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  attachmentBoundaryNote,
+  COMPOSER_PRESET_MODES,
   composerModeHint,
   composerModeMeta,
   isHandoffComposerMode,
   resolveComposerSend,
+  resolveStarterChipAction,
   starterChipMode,
   toggleComposerMode,
   type ComposerMode,
@@ -107,5 +110,41 @@ describe('composerMode（P1-7第2段）', () => {
     expect(composerModeHint(null, 'empty', 'ja')).toBeNull();
     expect(composerModeHint('agent', null, 'ja')).toBeNull();
     expect(composerModeHint('agent', 'empty', 'en')).toContain('Write the request');
+  });
+});
+
+describe('中核フロー次スライス（1タップ送信・プリセット・添付境界）', () => {
+  const chip = { draftConflicts: false, attachmentCount: 0, isLoading: false, isOffline: false, imageEditActive: false };
+
+  it('完成文チップは1タップ（ニュース=調査送信、画像=パネル）', () => {
+    expect(resolveStarterChipAction({ ...chip, icon: 'news' })).toBe('send-research');
+    expect(resolveStarterChipAction({ ...chip, icon: 'image' })).toBe('open-image-panel');
+  });
+
+  it('記入雛形・添付・生成中・オフライン・画像編集では即送信しない', () => {
+    expect(resolveStarterChipAction({ ...chip, icon: 'proposal', editBeforeSend: true })).toBe('fill');
+    expect(resolveStarterChipAction({ ...chip, icon: 'mail', editBeforeSend: true })).toBe('fill');
+    expect(resolveStarterChipAction({ ...chip, icon: 'news', attachmentCount: 1 })).toBe('fill');
+    expect(resolveStarterChipAction({ ...chip, icon: 'news', isLoading: true })).toBe('fill');
+    expect(resolveStarterChipAction({ ...chip, icon: 'image', isOffline: true })).toBe('fill');
+    expect(resolveStarterChipAction({ ...chip, icon: 'image', imageEditActive: true })).toBe('fill');
+  });
+
+  it('下書き競合は3択確認を維持する', () => {
+    expect(resolveStarterChipAction({ ...chip, icon: 'news', draftConflicts: true })).toBe('confirm-draft');
+    expect(resolveStarterChipAction({ ...chip, icon: 'proposal', editBeforeSend: true, draftConflicts: true })).toBe('confirm-draft');
+  });
+
+  it('プリセットは5モード固定順', () => {
+    expect(COMPOSER_PRESET_MODES).toEqual(['research', 'agent', 'coding', 'image', 'documents']);
+  });
+
+  it('添付境界：画像は端末内のみ、引き継ぎは名前のみ、テキストはチェック後', () => {
+    expect(attachmentBoundaryNote({ kinds: [], mode: null, language: 'ja' })).toBeNull();
+    expect(attachmentBoundaryNote({ kinds: ['image'], mode: null, language: 'ja' })).toContain('送信されません');
+    expect(attachmentBoundaryNote({ kinds: ['text', 'image'], mode: 'agent', language: 'ja' })).toContain('送信されません');
+    expect(attachmentBoundaryNote({ kinds: ['text'], mode: 'coding', language: 'ja' })).toContain('ファイル名だけ');
+    expect(attachmentBoundaryNote({ kinds: ['text'], mode: null, language: 'ja' })).toContain('個人情報チェック');
+    expect(attachmentBoundaryNote({ kinds: ['text'], mode: 'research', language: 'en' })).toContain('privacy check');
   });
 });

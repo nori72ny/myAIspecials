@@ -182,3 +182,82 @@ export const composerModeHint = (
     ? '依頼文を書いてから送ってください。添付だけでは送れません。'
     : 'Write the request first — attachments alone cannot be sent in this mode.';
 };
+
+/**
+ * 中核フロー次スライス：単一入力＋プリセット。
+ * ＋メニュー（2タップ）を経ず、入力欄の上のプリセット行で
+ * モードを1タップで付け外しできる。並びは利用頻度順で固定。
+ */
+export const COMPOSER_PRESET_MODES: readonly ComposerMode[] = [
+  'research',
+  'agent',
+  'coding',
+  'image',
+  'documents',
+];
+
+export type StarterChipAction =
+  | 'send-research'
+  | 'open-image-panel'
+  | 'fill'
+  | 'confirm-draft';
+
+/**
+ * 候補チップの1タップ化判定（現行2タップ＝チップ→送信の短縮）。
+ *
+ * - 完成文のニュースは1タップで調査送信、画像は1タップで
+ *   プロンプト入りパネルを開く（生成自体はパネル確認のまま。
+ *   費用・画風の確認を飛ばさない）。
+ * - 記入が必要な雛形（editBeforeSend）は従来どおり入力欄へ。
+ * - 下書きと競合する場合は従来の3択確認（無警告上書きなし）。
+ * - 添付・生成中・オフライン・画像編集中は即送信せず入力欄へ
+ *   入れるだけに倒す（添付を無言で落とさない・キューへ
+ *   機械文を積まない）。
+ */
+export const resolveStarterChipAction = (input: {
+  icon: 'news' | 'proposal' | 'image' | 'mail';
+  editBeforeSend?: boolean;
+  draftConflicts: boolean;
+  attachmentCount: number;
+  isLoading: boolean;
+  isOffline: boolean;
+  imageEditActive: boolean;
+}): StarterChipAction => {
+  if (input.draftConflicts) return 'confirm-draft';
+  if (input.editBeforeSend) return 'fill';
+  if (input.attachmentCount > 0 || input.isLoading || input.isOffline || input.imageEditActive) {
+    return 'fill';
+  }
+  if (input.icon === 'news') return 'send-research';
+  if (input.icon === 'image') return 'open-image-panel';
+  return 'fill';
+};
+
+/**
+ * 添付の境界明示（送信前に、本文がどこまで運ばれるかを示す）。
+ * 個人情報ガードの境界自体は変えない：テキスト本文は送信時に
+ * 個人情報チェックを通った場合だけモデルへ渡り、画像は検証
+ * できないため端末外へ出さない。引き継ぎモード（agent/coding/
+ * image）へはファイル名だけが運ばれ、本文は運ばれない。
+ */
+export const attachmentBoundaryNote = (input: {
+  kinds: readonly ('image' | 'text')[];
+  mode: ComposerModeState;
+  language: 'ja' | 'en';
+}): string | null => {
+  if (input.kinds.length === 0) return null;
+  const ja = input.language !== 'en';
+  if (input.kinds.includes('image')) {
+    return ja
+      ? '画像の添付は端末内だけに残り、送信されません。送る前に画像の添付を外してください。'
+      : 'Image attachments stay on this device and are not sent. Remove them before sending.';
+  }
+  if (isHandoffComposerMode(input.mode)) {
+    return ja
+      ? 'このモードへはファイル名だけが引き継がれ、添付の本文は運ばれません。本文も使いたいときはモードを外して送ってください。'
+      : 'Only file names carry over in this mode — attachment contents do not. Remove the mode to send the contents too.';
+  }
+  return ja
+    ? '添付の本文は、個人情報チェックを通った場合だけ回答に使われます。'
+    : 'Attachment contents are used only after passing the privacy check.';
+};
