@@ -517,3 +517,32 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DB統合試験（複数
   インスタンス失効・DB障害時503・同時試行429）、Preview運用・
   ロールバック実測、実機・モバイル幅、外部合格。
+
+## 8.80/10 指摘修正（2026-12-27）
+
+外部再検査は総合8.80/10（前回8.20から+0.60、意図9.5のみ到達）で
+不合格。実DB未適用が最重要開示であり、本節の修正でも実DB適用・
+必須化ON・マージ・本番公開はしていない。費用$0。
+
+- スキーマ検証強化: `verifySchema()` は2テーブル存在＋RLS有効に加え、
+  必須カラム名・型6件、主キー2件、CHECK制約3件、期限インデックス、
+  service_roleと接続ユーザーの select/insert/update/delete 権限まで
+  実DBで検証し、いずれか欠ければ503。成功60秒キャッシュは廃止し、
+  RLS無効化・権限剥奪は次の確認で即座に検知する。
+- 実Postgres統合テスト: `scripts/owner-auth-postgres.integration.ts`
+  を追加し、CIの postgres-concurrency（PostgreSQL 16/18、使い捨て
+  ループバックDBのみ、本番資格情報不使用）で実行する。未適用→
+  verifySchema false、マイグレーション適用後→true、別プール間の
+  失効共有、同時ログイン試行12件中上限10件のみ通過、RLS無効化・
+  service_role権限剥奪→false、到達不能DB→false＋503相当の例外、
+  を固定する。これはCI使い捨てDBでの統合試験であり、実DB
+  （本番）適用・実DB統合試験完了を意味しない。
+- ローカル対象テスト32/32合格（ownerSessionRouter 16／
+  ownerSensitiveGate 11／ownerSessionSharedStore 4／
+  vercelModuleResolution 1）。
+- 本節追加前のhead: `4a70e9f028d3fe08483af8c9452f2c16b67db917`。
+  本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。過去headのCI実績を新headへ転用しない。
+- 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
+  失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
+  OFF実値、実機・モバイル幅、外部合格。

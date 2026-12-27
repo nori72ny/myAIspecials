@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { after, before, describe, it } from 'node:test';
+import { Pool } from 'pg';
+import { PostgresOwnerSessionStore } from '../src/server/ownerSessionSharedStore.js';
+
+// Disposable loopback service only (CI postgres-concurrency). Never uses
+// production credentials, never applies the migration to a real database.
+const rawUrl = process.env.ORIGIN_CODING_TEST_POSTGRES_URL;
+assert.ok(rawUrl, 'A disposable ORIGIN_CODING_TEST_POSTGRES_URL is required');
+const testUrl = new URL(rawUrl);
+assert.ok(['postgres:', 'postgresql:'].includes(testUrl.protocol));
+assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(testUrl.hostname), 'Only a loopback test service is allowed');
+assert.equal(testUrl.pathname, '/origin_coding_test');
+assert.equal(testUrl.search, '', 'Connection query overrides are not allowed');
+const databaseName = `origin_owner_auth_test_${randomBytes(8).toString('hex')}`;
+const admin = new Pool({ connectionString: rawUrl, max: 1, connectionTimeoutMillis: 3000 });
+testUrl.pathname = `/${databaseName}`;
+const poolA = new Pool({ connectionString: testUrl.toString(), max: 4, connectionTimeoutMillis: 3000 });
+const poolB = new Pool({ connectionString: testUrl.toString(), max: 4, connectionTimeoutMillis: 3000 });
+const storeA = new PostgresOwnerSessionStore(poolA);
+const storeB = new PostgresOwnerSessionStore(poolB);
+const SID = 'a'.repeat(64);
+const KEY = 'b'.repeat(64);
+let createdDatabase = false;
+
+before(async () => {
+  await admin.query(`create database "${databaseName}"`);
+  createdDatabase = true;
+  // Roles the migration grants/revokes. Cluster-wide, but this service is
+  // a disposable CI container; create only when absent.
+  for (const role of ['service_role', 'anon', 'authenticated']) {
+    await admin.query(
+      `do $$ begin if not exists (select 1 from pg_roles where rolname = '${role}') then create role ${role} nologin; end if; end $$`,
+    );
+  }
+});
+
+after(async () => {
+  await poolA.end();
+  await poolB.end();
+  if (createdDatabase) {
+    await admin.query('select pg_terminate_backend(pid) from pg_stat_activity where datname = $1', [databaseName]);
+    await admin.query(`drop database if exists "${databaseName}"`);
+  }
+  await admin.end();
+});
+
+describe('owner session store on real Postgres', () => {
+  it('unapplied schema fails closed, applied schema verifies', async () => {
+    assert.equal(await storeA.verifySchema(), false);
+    const sql = await readFile(
+      new URL('../supabase/migrations/20261225200000_origin_owner_session_store.sql', import.meta.url),
+      'utf8',
+    );
+    await poolA.query(sql);
+    assert.equal(await storeA.verifySchema(), true);
+    assert.equal(await storeB.verifySchema(), true);
+  });
+
+  it('revocation is shared across instances until expiry', async () => {
+    const now = Date.now();
+    await storeA.revoke(SID, now + 60_000);
+    assert.equal(await storeB.isRevoked(SID, now), true);
+    assert.equal(await storeB.isRevoked(SID, now + 61_000), false);
+    assert.equal(await storeB.isRevoked('c'.repeat(64), now), false);
+  });
+
+  it('concurrent login attempts count atomically up to the limit', async () => {
+    const now = Date.now();
+    const results = await Promise.all(
+      Array.from({ length: 12 }, () => storeA.hitLoginAttempt(KEY, 10, 60_000, now)),
+    );
+    assert.equal(results.filter(Boolean).length, 10);
+    assert.equal(results.filter((r) => !r).length, 2);
+  });
+
+  it('RLS disable or privilege loss makes verifySchema false immediately', async () => {
+    await poolA.query('alter table public.origin_owner_login_attempts disable row level security');
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('alter table public.origin_owner_login_attempts enable row level security');
+    assert.equal(await storeA.verifySchema(), true);
+    await poolA.query('revoke delete on table public.origin_owner_revoked_sessions from service_role');
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('grant delete on table public.origin_owner_revoked_sessions to service_role');
+    assert.equal(await storeA.verifySchema(), true);
+  });
+
+  it('unreachable database fails closed', async () => {
+    const dead = new Pool({
+      host: '127.0.0.1', port: 1, database: databaseName,
+      user: 'postgres', max: 1, connectionTimeoutMillis: 1000,
+    });
+    const store = new PostgresOwnerSessionStore(dead);
+    assert.equal(await store.verifySchema(), false);
+    await assert.rejects(store.isRevoked(SID, Date.now()), /OWNER_STORE_UNAVAILABLE/);
+    await dead.end();
+  });
+});

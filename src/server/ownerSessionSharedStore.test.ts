@@ -51,18 +51,28 @@ describe("owner session shared store", () => {
     expect(ownerSharedStoreRequired({ ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE: "TRUE" } as NodeJS.ProcessEnv)).toBe(false);
   });
 
-  it("verifySchema: only both tables with RLS count as applied; failure is false", async () => {
-    const mk = (count: number): OwnerSqlExecutor => ({
+  it("verifySchema: tables, columns, constraints, index and privileges; no success cache", async () => {
+    const mk = (ready: boolean): OwnerSqlExecutor => ({
       async query(text) {
         expect(text).toContain("relrowsecurity");
-        expect(text).toContain("origin_owner_revoked_sessions");
-        expect(text).toContain("origin_owner_login_attempts");
-        return { rows: [{ ready_count: count }] as never[], rowCount: 1 };
+        expect(text).toContain("information_schema.columns");
+        expect(text).toContain("origin_owner_revoked_expires_idx");
+        expect(text).toContain("has_table_privilege('service_role'");
+        expect(text).toContain("has_table_privilege(current_user");
+        return { rows: [{ ready }] as never[], rowCount: 1 };
       },
     });
-    expect(await new PostgresOwnerSessionStore(mk(2)).verifySchema()).toBe(true);
-    expect(await new PostgresOwnerSessionStore(mk(1)).verifySchema()).toBe(false);
-    expect(await new PostgresOwnerSessionStore(mk(0)).verifySchema()).toBe(false);
+    expect(await new PostgresOwnerSessionStore(mk(true)).verifySchema()).toBe(true);
+    expect(await new PostgresOwnerSessionStore(mk(false)).verifySchema()).toBe(false);
+    // 成功をキャッシュしない: RLS無効化後は次の確認で即 false。
+    let ready = true;
+    const flipping: OwnerSqlExecutor = {
+      async query() { return { rows: [{ ready }] as never[], rowCount: 1 }; },
+    };
+    const store = new PostgresOwnerSessionStore(flipping);
+    expect(await store.verifySchema()).toBe(true);
+    ready = false;
+    expect(await store.verifySchema()).toBe(false);
     const broken: OwnerSqlExecutor = { async query() { throw new Error("down"); } };
     expect(await new PostgresOwnerSessionStore(broken).verifySchema()).toBe(false);
     expect(await new InMemoryOwnerSessionStore().verifySchema()).toBe(false);
