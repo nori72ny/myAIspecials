@@ -27,7 +27,15 @@
  * sentence/section-level exclusions for negations and for the
  * confirmation-minimal-code section (which may intentionally show
  * the vulnerable form), no fabrication of replacement content.
+ *
+ * Expected-value arithmetic (ChatGPT re-inspection, 2026-12-27):
+ * confirmation code inserting items totalling 250 while stating an
+ * expected 300 is delegated to originCodeExpectedValueCheck, which
+ * recomputes totals from literal INSERT tuples and abstains on
+ * non-literal shapes.
  */
+
+import { checkExpectedTotals } from "./originCodeExpectedValueCheck.js";
 
 export interface OriginCodeAnswerQualityGuardResult {
   violations: string[];
@@ -197,6 +205,15 @@ export function checkOriginCodeAnswerQualityGuard(
     if (equivalence && equivalence.body.trim() === "") {
       violations.push("equivalence-section-empty");
     }
+  }
+
+  // 8. Expected-value arithmetic in confirmation code: literal
+  //    INSERT totals recomputed deterministically; a stated
+  //    expectation that disagrees (real cases E-05-k2/k3/k6:
+  //    300 stated vs 250 computed) is a defect even when every
+  //    other shape is clean. Abstains on non-literal fixtures.
+  if (checkExpectedTotals(answerText).mismatches.length > 0) {
+    violations.push("expected-total-arithmetic-mismatch");
   }
 
   return { violations };
