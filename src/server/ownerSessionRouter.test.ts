@@ -17,6 +17,19 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
 }
 const ORIGIN = "http://127.0.0.1";
 
+/** 実DBの代わりにkindだけpostgresを名乗る共有ストア（認証ONはPostgres必須のため）。 */
+function fakePostgresStore(inner = new InMemoryOwnerSessionStore()): OwnerSessionSharedStore {
+  return {
+    kind: "postgres",
+    revoke: (sidHash, expiresAtMs) => inner.revoke(sidHash, expiresAtMs),
+    isRevoked: (sidHash, nowMs) => inner.isRevoked(sidHash, nowMs),
+    hitLoginAttempt: (keyHash, limit, windowMs, nowMs) => inner.hitLoginAttempt(keyHash, limit, windowMs, nowMs),
+  };
+}
+function appWithStore(overrides: Record<string, string | undefined> = {}) {
+  return createOriginApp(env(overrides), { ownerSessionStore: fakePostgresStore() });
+}
+
 /**
  * レート制限は60秒固定窓（分境界でリセット）のため、実時刻のまま
  * 試行すると境界跨ぎでカウンタが戻り、429期待が401になる（フレーク）。
@@ -48,7 +61,7 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(login.body.code).toBe("OWNER_AUTH_NOT_CONFIGURED");
   });
   it("cross-origin login is blocked; wrong passphrase is a single 401 code", { timeout: 60_000 }, async () => {
-    const app = createOriginApp(env());
+    const app = appWithStore();
     const cross = await request(app).post("/api/owner/session/login").set("Origin", "https://evil.example").send({ passphrase: PASSPHRASE });
     expect(cross.status).toBe(403);
     const wrong = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
@@ -56,7 +69,7 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(wrong.body.code).toBe("OWNER_AUTH_FAILED");
   });
   it("login issues __Host- cookie; status reflects it; logout expires it", { timeout: 60_000 }, async () => {
-    const app = createOriginApp(env());
+    const app = appWithStore();
     const before = await request(app).get("/api/owner/session/status");
     expect(before.body.authenticated).toBe(false);
     const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
@@ -94,7 +107,7 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(status.body.authenticated).toBe(false);
   });
   it("missing or non-string passphrase is the same single 401 code", { timeout: 60_000 }, async () => {
-    const app = createOriginApp(env());
+    const app = appWithStore();
     for (const body of [{}, { passphrase: 123 }, { passphrase: "" }]) {
       const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send(body);
       expect(res.status).toBe(401);
@@ -103,7 +116,7 @@ describe("owner session router (shadow, default OFF)", () => {
     }
   });
   it("cross-origin logout is blocked; duplicate cookie is unauthenticated", async () => {
-    const app = createOriginApp(env());
+    const app = appWithStore();
     const cross = await request(app).post("/api/owner/session/logout").set("Origin", "https://evil.example").send({});
     expect(cross.status).toBe(403);
     const dup = await request(app).get("/api/owner/session/status")
@@ -113,7 +126,7 @@ describe("owner session router (shadow, default OFF)", () => {
   it("login is rate limited after repeated attempts", { timeout: 60_000 }, async () => {
     const restore = pinClockToWindowMiddle();
     try {
-      const app = createOriginApp(env());
+      const app = appWithStore();
       const statuses: number[] = [];
       for (let i = 0; i < 6; i += 1) {
         const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
@@ -125,7 +138,7 @@ describe("owner session router (shadow, default OFF)", () => {
     }
   });
   it("logout without CSRF token is 403 and session stays valid", { timeout: 60_000 }, async () => {
-    const app = createOriginApp(env());
+    const app = appWithStore();
     const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
     const cookie = String(login.headers["set-cookie"]).split(";")[0];
     const noCsrf = await request(app).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie).send({});
@@ -138,14 +151,14 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(status.body.authenticated).toBe(true);
   });
   it("tampered cookie is unauthenticated", async () => {
-    const app = createOriginApp(env());
+    const app = appWithStore();
     const status = await request(app).get("/api/owner/session/status").set("Cookie", "__Host-origin-owner=abc.def");
     expect(status.body.authenticated).toBe(false);
   });
   it("shared store: logout on one instance revokes replay on another", { timeout: 60_000 }, async () => {
     const store = new InMemoryOwnerSessionStore();
-    const appA = createOriginApp(env(), { ownerSessionStore: store });
-    const appB = createOriginApp(env(), { ownerSessionStore: store });
+    const appA = createOriginApp(env(), { ownerSessionStore: fakePostgresStore(store) });
+    const appB = createOriginApp(env(), { ownerSessionStore: fakePostgresStore(store) });
     const login = await request(appA).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
     const cookie = String(login.headers["set-cookie"]).split(";")[0];
     const logout = await request(appA).post("/api/owner/session/logout").set("Origin", ORIGIN).set("Cookie", cookie)
@@ -161,7 +174,7 @@ describe("owner session router (shadow, default OFF)", () => {
       const globalKey = createHash("sha256").update("origin.owner.attempt.v1:global:owner-login").digest("hex");
       const now = Date.now();
       for (let i = 0; i < 10; i += 1) await store.hitLoginAttempt(globalKey, 10, 60_000, now);
-      const appB = createOriginApp(env(), { ownerSessionStore: store });
+      const appB = createOriginApp(env(), { ownerSessionStore: fakePostgresStore(store) });
       const res = await request(appB).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
       expect(res.status).toBe(429);
     } finally {
@@ -179,9 +192,14 @@ describe("owner session router (shadow, default OFF)", () => {
     const login = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
     expect(login.status).toBe(503);
     expect(login.body.code).toBe("OWNER_AUTH_STORE_UNAVAILABLE");
-    const required = createOriginApp(env({ ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE: "true" }));
-    const blocked = await request(required).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
+    // DB未構成（スイッチなしでも）認証ONは503: メモリストアで本番認証しない
+    const noDb = createOriginApp(env());
+    const blocked = await request(noDb).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: PASSPHRASE });
     expect(blocked.status).toBe(503);
     expect(blocked.body.code).toBe("OWNER_AUTH_STORE_UNAVAILABLE");
+    const memory = createOriginApp(env(), { ownerSessionStore: new InMemoryOwnerSessionStore() });
+    const memoryBlocked = await request(memory).get("/api/owner/session/status");
+    expect(memoryBlocked.status).toBe(503);
+    expect(memoryBlocked.body.code).toBe("OWNER_AUTH_STORE_UNAVAILABLE");
   });
 });

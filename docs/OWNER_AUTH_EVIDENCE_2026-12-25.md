@@ -451,3 +451,43 @@ skipped・neutralは成功に数えない）。全件の対象SHAは
 - interop発行UIの実画面往復、本番環境変数の既定OFF実値、実機・
   モバイル幅、外部合格。
 - 既定OFF影配線のままで、本番有効化・認証必須化はしていない。
+
+## 8.73指摘修正（2026-12-27、外部再検査8.73/10不合格への対応）
+
+- 共有ストア必須条件の強制: 認証ON時はPostgres共有ストア必須とし、
+  DB未構成・プロセス内ストアではlogin/logout/statusとも503
+  （`OWNER_AUTH_STORE_UNAVAILABLE`）。必須スイッチの有無に依存しない。
+  テストで「DB未構成で認証ON→503」「メモリストア注入→503」を固定。
+- 試行テーブル蓄積対策: `hitLoginAttempt` で期限切れ試行行だけを
+  上限500件で掃除してから原子カウントする。失効情報は期限前に
+  削除しない現行仕様は維持。掃除失敗は503（fail-closed）。
+- 本節追加前のhead: `cd34ab05833c62049910dab5c239679d5c566b02`
+  （check-runs取得: 2026-12-27 15:47 JST、対象SHA一致確認済み）。
+  本節とコード修正を含む新headのSHA・CIは自己参照のためPR本文へ記録する。
+- 実DBマイグレーションは未適用のまま。複数インスタンス実測・DB障害時
+  503実証・外部合格は未確認。既定OFF影配線で必須化ONはしていない。
+
+### head `cd34ab05` のcheck-runs 17件（failure 0）
+
+内訳: 17件完了・failure 0（success 14／skipped 2／neutral 1。
+skipped・neutralは成功に数えない）。
+
+| check名 | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090991/job/160986753594 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986753987 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986753868 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986753608 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/160988126388 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986753890 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160992066362 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/160986859681 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090914/job/160986753216 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986753958 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090904/job/160986753363 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160992066406 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986822081 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090923/job/160986822056 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090898/job/160986753786 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090898/job/160986753485 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52065090898/job/160986753775 |

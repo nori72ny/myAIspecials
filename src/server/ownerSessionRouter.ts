@@ -24,7 +24,6 @@ import {
 import {
   InMemoryOwnerSessionStore,
   createOwnerSessionStoreFromEnv,
-  ownerSharedStoreRequired,
   type OwnerSessionSharedStore,
 } from "./ownerSessionSharedStore.js";
 
@@ -33,9 +32,9 @@ import {
  * ORIGIN_OWNER_AUTH_ENABLED='true' かつ秘密2件が構成済みのときだけ
  * login/logout/status が働く。それ以外は503で fail-closed。
  * 失効とログイン試行制限は共有ストア（既存Postgres基盤）経由で
- * インスタンス間共有する。DB未構成時はプロセス内ストアに落ちるが、
- * ORIGIN_OWNER_AUTH_REQUIRE_SHARED_STORE='true'（必須化段階でON必須）では
- * 共有ストアが無い限り503。ストア障害も503（fail-closed）。
+ * インスタンス間共有する。認証ON時はPostgres共有ストアが必須で、
+ * DB未構成・プロセス内ストアでは503（fail-closed、スイッチ不要）。
+ * ストア障害も503。
  * 既存経路の受理条件は一切変えない（必須化はS3/S4の別段階）。
  */
 
@@ -51,9 +50,9 @@ export function createOwnerSessionRouter(
   const store: OwnerSessionSharedStore =
     injectedStore ?? createOwnerSessionStoreFromEnv(env) ?? new InMemoryOwnerSessionStore();
 
-  /** 共有ストア必須スイッチONで実共有でない場合は503。戻り値trueで応答済み。 */
+  /** 認証ON時はPostgres共有ストア必須。実共有でなければ503。戻り値trueで応答済み。 */
   function sharedStoreGate(res: express.Response): boolean {
-    if (ownerSharedStoreRequired(env) && store.kind !== "postgres") {
+    if (store.kind !== "postgres") {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_STORE_UNAVAILABLE", authenticated: false });
       return true;
     }

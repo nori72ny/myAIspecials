@@ -69,6 +69,17 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
     if (!KEY_HASH.test(keyHash) || !Number.isSafeInteger(limit) || limit < 1) throw new Error("OWNER_STORE_INVALID");
     const windowStart = Math.floor(nowMs / windowMs) * windowMs;
     try {
+      // 蓄積対策: 期限切れ試行行だけを上限付きで掃除する（失効情報は触らない）。
+      // 掃除失敗は下のcatchで503（fail-closed）になる。
+      await this.database.query(
+        `delete from public.origin_owner_login_attempts
+         where ctid in (
+           select ctid from public.origin_owner_login_attempts
+           where window_start < $1::timestamptz
+           limit 500
+         )`,
+        [new Date(windowStart).toISOString()],
+      );
       const result = await this.database.query<{ attempt_count: number }>(
         `insert into public.origin_owner_login_attempts (key_hash, window_start, attempt_count)
          values ($1, $2::timestamptz, 1)

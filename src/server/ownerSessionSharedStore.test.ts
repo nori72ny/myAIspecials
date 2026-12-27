@@ -34,6 +34,8 @@ describe("owner session shared store", () => {
     expect(calls[1]).toContain("on conflict (sid_hash)");
     expect(await store.isRevoked(HASH, Date.now())).toBe(true);
     expect(await store.hitLoginAttempt(HASH, 10, 60_000, Date.now())).toBe(false);
+    // 蓄積対策: 期限切れ試行行の上限付き掃除が先に走る
+    expect(calls.some((c) => c.includes("delete from public.origin_owner_login_attempts") && c.includes("limit 500"))).toBe(true);
     const broken: OwnerSqlExecutor = { async query() { throw new Error("down"); } };
     const failing = new PostgresOwnerSessionStore(broken);
     await expect(failing.isRevoked(HASH, Date.now())).rejects.toThrow("OWNER_STORE_UNAVAILABLE");
