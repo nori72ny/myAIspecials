@@ -99,6 +99,13 @@ describe("originReviewFindingsJson", () => {
     const noConclusion = parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ findings: [] }));
     expect(noConclusion.payload).toBeNull();
     expect(noConclusion.rejectReason).toBe("schema");
+    expect(noConclusion.rejectDetail).toBe("conclusion-missing");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ conclusion: "  ", findings: [] })).rejectDetail)
+      .toBe("conclusion-empty");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ conclusion: 42, findings: [] })).rejectDetail)
+      .toBe("conclusion-non-string");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(`{broken ${"あ".repeat(400)}`).rejectDetail)
+      .toBe("broken-json");
     expect(noConclusion.bodyChars).toBeGreaterThan(0);
     expect(parseOriginReviewFindingsJson("結論です。")).toBeNull();
   });
@@ -149,5 +156,57 @@ describe("originReviewFindingsJson", () => {
       `申し訳ありませんが対応できません。${"あ".repeat(400)}`).payload).toBeNull();
     expect(parseOriginReviewFindingsJsonWithDiagnostic(
       `{broken ${"あ".repeat(400)}`).payload).toBeNull();
+  });
+
+  it("adopts residual schema shapes deterministically (2026-12-27)", () => {
+    // Alternate conclusion key.
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ summary: "要約です。", findings: [] }))?.conclusion)
+      .toBe("要約です。");
+    // Conclusion as string array / text object.
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ conclusion: ["一行目。", "二行目。"], findings: [] }))?.conclusion)
+      .toContain("二行目");
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ conclusion: { text: "結論文です。" }, findings: [] }))?.conclusion)
+      .toBe("結論文です。");
+    // No conclusion: derived from the first finding's own title.
+    const derived = parseOriginReviewFindingsJson(JSON.stringify({
+      findings: [{ severity: "HIGH", title: "文字列連結", description: "仕組み", recommendation: "対処" }],
+      improved_code: "conn.execute('SELECT 1')",
+    }));
+    expect(derived?.conclusion).toBe("主な指摘: 文字列連結");
+    expect(derived?.findings[0]).toMatchObject({ severity: "high", mechanism: "仕組み", fix: "対処" });
+    expect(derived?.improvedCode).toContain("SELECT 1");
+    // One wrapper level.
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ payload: payload }))?.conclusion)
+      .toBe(payload.conclusion);
+    // Lone finding object.
+    const lone = parseOriginReviewFindingsJson(JSON.stringify(
+      { severity: "critical", title: "単独指摘", mechanism: "仕組み", fix: "対処" }));
+    expect(lone?.findings).toHaveLength(1);
+    expect(lone?.conclusion).toBe("主な指摘: 単独指摘");
+    // Longest candidate wins even when small objects precede it.
+    const preceded = parseOriginReviewFindingsJsonWithDiagnostic(
+      `{"a":1} {"b":2} {"c":3} {"d":4} ${JSON.stringify(payload)}`);
+    expect(preceded.payload?.conclusion).toBe(payload.conclusion);
+    // Python literals / unquoted keys / single-quoted strings repair.
+    const pythonish = parseOriginReviewFindingsJsonWithDiagnostic(
+      "{conclusion: '結論です。', findings: [], selfReport: None, ok: True}");
+    expect(pythonish.payload?.conclusion).toBe("結論です。");
+    expect(pythonish.rescued).toBe("repaired-json");
+    // Bullet-structured prose without review headings.
+    const bullets = [
+      "文字列連結によるSQLインジェクションがあります。入力値がそのままSQL文へ埋め込まれるため、攻撃文字列で条件を書き換えられます。",
+      "- 攻撃例 `' OR '1'='1` で全件が返ります。",
+      "- 入力検証だけでは不十分で、パラメータ化が必要です。",
+      "- プレースホルダへ置き換えると値は値として扱われます。",
+      "- 該当なしの場合は空の結果が返ります。",
+      "- 通常の名前では従来どおり一致する行だけが返ります。",
+      "入力検証は補助にはなりますが、パラメータ化の代わりにはなりません。パラメータ化は文の構造と値を分離する仕組みであり、エスケープとは異なります。攻撃文字列が値として渡される限り、条件式として解釈されることはありません。空文字や該当なしの場合も、従来と同じく空の結果が返ることを机上で確認しました。複数文の実行が必要な攻撃は、単文実行の前提では成立しません。",
+    ].join("\n");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(bullets).rescued).toBe("structured-prose");
+    // Refusal prose still rejects, now with a sub-shape detail.
+    const refusal = parseOriginReviewFindingsJsonWithDiagnostic(
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`);
+    expect(refusal.payload).toBeNull();
+    expect(refusal.rejectDetail).toBe("prose-refusal");
   });
 });

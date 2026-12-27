@@ -838,6 +838,7 @@ export async function executeOriginCloudflareProvider(
       throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
         ...diagnostic,
         findingsJsonRejectReason: parsedFindings?.rejectReason ?? "schema",
+        ...(parsedFindings?.rejectDetail ? { findingsJsonRejectDetail: parsedFindings.rejectDetail } : {}),
         responseBodyChars: parsedFindings?.bodyChars ?? rawText.length,
       });
     }
@@ -1017,6 +1018,7 @@ export async function executeOriginCloudflareProviderStream(
           ...(streamReasoningTokens !== undefined ? { usageReasoningTokens: streamReasoningTokens } : {}),
           completionLimitReached: streamFinishReason === "length",
           findingsJsonRejectReason: parsedFindings?.rejectReason ?? "schema",
+        ...(parsedFindings?.rejectDetail ? { findingsJsonRejectDetail: parsedFindings.rejectDetail } : {}),
           responseBodyChars: parsedFindings?.bodyChars ?? output.trim().length,
         });
       }

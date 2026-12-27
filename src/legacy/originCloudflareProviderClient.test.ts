@@ -545,6 +545,7 @@ describe("executeOriginCloudflareProvider", () => {
     // content-empty mislabel (the measured E-05 stop/575 shape).
     expect(proseError.diagnostic).toMatchObject({
       findingsJsonRejectReason: "not-json",
+      findingsJsonRejectDetail: "no-object",
       responseBodyChars: "結論です。".length,
     });
     expect(proseError.diagnostic?.emptyResponseShape).toBeUndefined();

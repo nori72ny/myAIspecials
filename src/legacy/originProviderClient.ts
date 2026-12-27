@@ -179,8 +179,11 @@ export interface OriginProviderRoutingEvidence { requestedModel: string; servedM
  */
 export interface OriginRateLimitSnapshot { limitRequests?: number; remainingRequests?: number; limitTokens?: number; remainingTokens?: number; resetRequestsSeconds?: number; resetTokensSeconds?: number; }
 export type OriginProviderFindingsJsonRejectReason = "empty" | "not-json" | "schema";
+/** Fixed-enum sub-shape of a findings-JSON rejection (2026-12-27);
+ * never body-derived text, so a residual 502 stays attributable. */
+export type OriginProviderFindingsJsonRejectDetail = "conclusion-missing" | "conclusion-empty" | "conclusion-non-string" | "no-object" | "broken-json" | "prose-refusal" | "prose-unstructured";
 export type OriginProviderEmptyResponseShape = "result-missing" | "response-empty" | "choices-empty" | "content-empty" | "content-non-string" | "stream-no-done" | "stream-empty";
-export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; responseBodyChars?: number; }
+export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail; responseBodyChars?: number; }
 /**
  * One model-level attempt inside a single route whose client rotates
  * between models internally (PR-A observation, design
@@ -216,7 +219,7 @@ export type OriginProviderErrorCode = "PROVIDER_NOT_CONFIGURED" | "PROVIDER_POLI
  * models, the signature of a completion budget spent entirely on reasoning).
  */
 export type OriginProviderStreamFailure = "no-done" | "no-model" | "empty-content";
-export interface OriginProviderDiagnostic { upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportFailure?: "timeout" | "network"; transportRequestCount?: number; failoverAttempts?: readonly OriginProviderAttemptEvidence[]; streamFailure?: OriginProviderStreamFailure; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; responseBodyChars?: number; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
+export interface OriginProviderDiagnostic { upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportFailure?: "timeout" | "network"; transportRequestCount?: number; failoverAttempts?: readonly OriginProviderAttemptEvidence[]; streamFailure?: OriginProviderStreamFailure; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail; responseBodyChars?: number; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; }
 
 function safeProviderMessage(code: OriginProviderErrorCode): string {
   switch (code) {
@@ -279,6 +282,7 @@ export interface OriginProviderAttemptDiagnostic {
   completionLimitReached?: boolean;
   emptyResponseShape?: OriginProviderEmptyResponseShape;
   findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason;
+  findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail;
   responseBodyChars?: number;
 }
 
@@ -296,6 +300,7 @@ export interface OriginProviderFailureDiagnostic {
   completionLimitReached?: boolean;
   emptyResponseShape?: OriginProviderEmptyResponseShape;
   findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason;
+  findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail;
   responseBodyChars?: number;
   rateLimit?: OriginRateLimitSnapshot;
   failoverAttempts: OriginProviderAttemptDiagnostic[];
@@ -372,6 +377,10 @@ export function safeOriginEmptyResponseShape(value: unknown): OriginProviderEmpt
 const ORIGIN_PROVIDER_FINDINGS_REJECT_REASON_SET: ReadonlySet<string> = new Set(["empty", "not-json", "schema"]);
 export function safeOriginFindingsJsonRejectReason(value: unknown): OriginProviderFindingsJsonRejectReason | undefined {
   return typeof value === "string" && ORIGIN_PROVIDER_FINDINGS_REJECT_REASON_SET.has(value) ? value as OriginProviderFindingsJsonRejectReason : undefined;
+}
+const ORIGIN_PROVIDER_FINDINGS_REJECT_DETAIL_SET: ReadonlySet<string> = new Set(["conclusion-missing", "conclusion-empty", "conclusion-non-string", "no-object", "broken-json", "prose-refusal", "prose-unstructured"]);
+export function safeOriginFindingsJsonRejectDetail(value: unknown): OriginProviderFindingsJsonRejectDetail | undefined {
+  return typeof value === "string" && ORIGIN_PROVIDER_FINDINGS_REJECT_DETAIL_SET.has(value) ? value as OriginProviderFindingsJsonRejectDetail : undefined;
 }
 function safeResponseBodyChars(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 10_000_000 ? Number(value) : undefined;
@@ -507,6 +516,8 @@ function summarizeOriginProviderAttempt(attempt: OriginProviderAttemptEvidence):
   if (emptyResponseShape) summary.emptyResponseShape = emptyResponseShape;
   const findingsJsonRejectReason = safeOriginFindingsJsonRejectReason(attempt.findingsJsonRejectReason);
   if (findingsJsonRejectReason) summary.findingsJsonRejectReason = findingsJsonRejectReason;
+  const findingsJsonRejectDetail = safeOriginFindingsJsonRejectDetail(attempt.findingsJsonRejectDetail);
+  if (findingsJsonRejectDetail) summary.findingsJsonRejectDetail = findingsJsonRejectDetail;
   const responseBodyChars = safeResponseBodyChars(attempt.responseBodyChars);
   if (responseBodyChars !== undefined) summary.responseBodyChars = responseBodyChars;
   const modelAttempts = summarizeOriginProviderModelAttempts(attempt.modelAttempts);
@@ -593,6 +604,8 @@ export function buildOriginProviderFailureDiagnostic(error: OriginProviderError)
   if (emptyResponseShape) summary.emptyResponseShape = emptyResponseShape;
   const findingsJsonRejectReason = safeOriginFindingsJsonRejectReason(diagnostic?.findingsJsonRejectReason);
   if (findingsJsonRejectReason) summary.findingsJsonRejectReason = findingsJsonRejectReason;
+  const findingsJsonRejectDetail = safeOriginFindingsJsonRejectDetail(diagnostic?.findingsJsonRejectDetail);
+  if (findingsJsonRejectDetail) summary.findingsJsonRejectDetail = findingsJsonRejectDetail;
   const responseBodyChars = safeResponseBodyChars(diagnostic?.responseBodyChars);
   if (responseBodyChars !== undefined) summary.responseBodyChars = responseBodyChars;
   const rateLimit = summarizeOriginRateLimitSnapshot(diagnostic?.rateLimit);
