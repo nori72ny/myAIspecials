@@ -605,3 +605,58 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
   失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
   OFF実値、実機・モバイル幅、外部合格。
+
+## 8.92/10 指摘修正（2026-12-27）
+
+外部再検査は総合8.92/10（前回8.73から+0.19、意図9.5・安全性9.0到達、
+正確性8.9・完全性8.8・検証8.9・運用8.4未達）で不合格。
+実DB未適用が最重要開示であり、本節の修正でも実DB適用・必須化ON・
+マージ・本番公開はしていない。費用$0。合格とは言わない。
+
+- 証拠固定: 本節追加前のhead
+  `a5238bff1d680a3ab4a7a0b06b2d0a4c39cca3c7` のcheck-runs 17件を
+  2026-12-27 20:46 JST頃に再取得した。success 14／skipped 2／
+  neutral 1／failure 0（skipped・neutralは成功に数えない）。
+  過去headのCI実績を本head・後続headへ転用しない。
+
+| check | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662506/job/161100597401 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100597853 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100598007 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100598040 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/161101857092 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100597602 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161106394316 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/161100718822 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662477/job/161100597209 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100597827 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662483/job/161100597165 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161106394583 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100721422 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662479/job/161100721379 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662496/job/161100598062 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662496/job/161100597726 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52100662496/job/161100597889 |
+
+- P0 部分一致廃止: `verifySchema()` のCHECK定義・デフォルト・
+  期限インデックス定義を部分一致（like）から完全一致へ変更。
+  CHECKは `CHECK ((sid_hash ~ '^[0-9a-f]{64}$'::text))` 等の正規化済み
+  表現と完全一致、デフォルトは `now()`／`1` と完全一致、
+  インデックスは `pg_get_indexdef()` の全文と完全一致。
+  あわせて総カラム数6・デフォルト付きカラム数2・CHECK総数3を固定し、
+  余分なカラム／デフォルト／制約の追加も通さない。
+- P0 非スーパーユーザー権限試験: CI使い捨てPostgresで
+  非スーパーユーザー（nosuperuser／nocreatedb／nocreaterole、
+  RLSポリシー0件のため service_role 相当の bypassrls のみ、
+  必要CRUDのみ付与）の接続で verifySchema true・失効／試行の
+  実CRUD成功、CRUD剥奪で false、復旧で true を固定。
+  これはCI使い捨てDBでの試験であり、実DB適用・本番接続ユーザー
+  権限の実証を意味しない。
+- 統合テスト追加: CHECK弱体化（OR true）・デフォルト改変
+  （DEFAULT 10）の各改変で verifySchema false、復旧で true を固定。
+- 本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。
+- 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
+  失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
+  OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。

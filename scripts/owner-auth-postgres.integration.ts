@@ -126,11 +126,72 @@ describe('owner session store on real Postgres', () => {
       "alter table public.origin_owner_revoked_sessions add constraint origin_owner_revoked_sid_hash_format check (sid_hash ~ '^[0-9a-f]{64}$')",
     );
     assert.equal(await storeA.verifySchema(), true);
+    // CHECK弱体化（OR true）: 部分一致では通ってしまう改変
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions drop constraint origin_owner_revoked_sid_hash_format',
+    );
+    await poolA.query(
+      "alter table public.origin_owner_revoked_sessions add constraint origin_owner_revoked_sid_hash_format check (sid_hash ~ '^[0-9a-f]{64}$' or true)",
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query(
+      'alter table public.origin_owner_revoked_sessions drop constraint origin_owner_revoked_sid_hash_format',
+    );
+    await poolA.query(
+      "alter table public.origin_owner_revoked_sessions add constraint origin_owner_revoked_sid_hash_format check (sid_hash ~ '^[0-9a-f]{64}$')",
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    // デフォルト改変（DEFAULT 10）: 前方一致では通ってしまう改変
+    await poolA.query('alter table public.origin_owner_login_attempts alter column attempt_count set default 10');
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('alter table public.origin_owner_login_attempts alter column attempt_count set default 1');
+    assert.equal(await storeA.verifySchema(), true);
     // PUBLIC への権限付与
     await poolA.query('grant select on table public.origin_owner_login_attempts to public');
     assert.equal(await storeA.verifySchema(), false);
     await poolA.query('revoke select on table public.origin_owner_login_attempts from public');
     assert.equal(await storeA.verifySchema(), true);
+  });
+
+  it('non-superuser app role with only CRUD verifies, privilege loss fails closed', async () => {
+    // 実アプリ接続ユーザーを模す: 非スーパーユーザー、必要CRUDのみ。
+    // RLS有効・ポリシー0件のため service_role 相当の bypassrls が前提
+    // （無ければCRUD自体がRLSで拒否される）。それ以外の特権は与えない。
+    const role = `owner_auth_app_${randomBytes(6).toString('hex')}`;
+    const password = randomBytes(16).toString('hex');
+    await admin.query(`create role "${role}" login nosuperuser nocreatedb nocreaterole bypassrls password '${password}'`);
+    const appUrl = new URL(testUrl.toString());
+    appUrl.username = role;
+    appUrl.password = password;
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    try {
+      await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
+      await poolA.query(`grant usage on schema public to "${role}"`);
+      await poolA.query(
+        `grant select, insert, update, delete on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts to "${role}"`,
+      );
+      const attrs = await appPool.query(
+        'select rolsuper, rolcreatedb, rolcreaterole from pg_roles where rolname = current_user',
+      );
+      assert.deepEqual(attrs.rows[0], { rolsuper: false, rolcreatedb: false, rolcreaterole: false });
+      const appStore = new PostgresOwnerSessionStore(appPool);
+      assert.equal(await appStore.verifySchema(), true);
+      const now = Date.now();
+      await appStore.revoke('d'.repeat(64), now + 60_000);
+      assert.equal(await appStore.isRevoked('d'.repeat(64), now), true);
+      assert.equal(await appStore.hitLoginAttempt('e'.repeat(64), 10, 60_000, now), true);
+      // CRUDのいずれか剥奪で即false（呼び出し側は503）
+      await poolA.query(`revoke delete on table public.origin_owner_revoked_sessions from "${role}"`);
+      assert.equal(await appStore.verifySchema(), false);
+      await poolA.query(`grant delete on table public.origin_owner_revoked_sessions to "${role}"`);
+      assert.equal(await appStore.verifySchema(), true);
+    } finally {
+      await appPool.end();
+      await poolA.query(
+        `revoke all on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts from "${role}"`,
+      ).catch(() => undefined);
+      await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
+    }
   });
 
   it('unreachable database fails closed', async () => {

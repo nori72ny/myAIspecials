@@ -84,12 +84,24 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
               ('origin_owner_login_attempts', 'key_hash'),
               ('origin_owner_login_attempts', 'window_start'),
               ('origin_owner_login_attempts', 'attempt_count'))) = 6
+           -- デフォルトは部分一致でなく完全一致（DEFAULT 10 等の改変を通さない）。
            and (select count(*) from information_schema.columns
             where table_schema = 'public' and (
               (table_name = 'origin_owner_revoked_sessions' and column_name = 'created_at'
-                and column_default like '%now()%')
+                and column_default = 'now()')
               or (table_name = 'origin_owner_login_attempts' and column_name = 'attempt_count'
-                and column_default like '1%'))) = 2
+                and column_default = '1'))) = 2
+           and (select count(*) from information_schema.columns
+            where table_schema = 'public'
+              and table_name in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 6
+           and (select count(*) from information_schema.columns
+            where table_schema = 'public' and column_default is not null
+              and table_name in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 2
+           and (select count(*) from pg_constraint con
+            join pg_class c on c.oid = con.conrelid
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and con.contype = 'c'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 3
            and (select count(*) from pg_constraint con
             join pg_class c on c.oid = con.conrelid
             join pg_namespace n on n.oid = c.relnamespace
@@ -102,14 +114,16 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
             join pg_class c on c.oid = con.conrelid
             join pg_namespace n on n.oid = c.relnamespace
             where n.nspname = 'public' and con.contype = 'c' and (
+              -- CHECK定義は完全一致（OR true 等の弱体化を通さない）。
               (con.conname = 'origin_owner_revoked_sid_hash_format'
-                and pg_get_constraintdef(con.oid) like '%sid_hash%'
-                and pg_get_constraintdef(con.oid) like '%[0-9a-f]{64}%')
+                and c.relname = 'origin_owner_revoked_sessions'
+                and pg_get_constraintdef(con.oid) = 'CHECK ((sid_hash ~ ''^[0-9a-f]{64}$''::text))')
               or (con.conname = 'origin_owner_login_attempts_key_format'
-                and pg_get_constraintdef(con.oid) like '%key_hash%'
-                and pg_get_constraintdef(con.oid) like '%[0-9a-f]{64}%')
+                and c.relname = 'origin_owner_login_attempts'
+                and pg_get_constraintdef(con.oid) = 'CHECK ((key_hash ~ ''^[0-9a-f]{64}$''::text))')
               or (con.conname = 'origin_owner_login_attempts_count_positive'
-                and pg_get_constraintdef(con.oid) like '%attempt_count >= 1%'))) = 3
+                and c.relname = 'origin_owner_login_attempts'
+                and pg_get_constraintdef(con.oid) = 'CHECK ((attempt_count >= 1))'))) = 3
            and exists (select 1 from pg_index i
             join pg_class ic on ic.oid = i.indexrelid
             join pg_class tc on tc.oid = i.indrelid
@@ -119,7 +133,8 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
               and tc.relname = 'origin_owner_revoked_sessions'
               and i.indisvalid and i.indisready and not i.indisunique
               and i.indpred is null
-              and pg_get_indexdef(i.indexrelid) like '%USING btree (expires_at)%')
+              and pg_get_indexdef(i.indexrelid) =
+                'CREATE INDEX origin_owner_revoked_expires_idx ON public.origin_owner_revoked_sessions USING btree (expires_at)')
            and (select count(*) from pg_policies
             where schemaname = 'public'
               and tablename in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')) = 0
