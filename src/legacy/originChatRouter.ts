@@ -121,7 +121,7 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
-import { applyOriginCodeAnswerQualityGuard } from "./originCodeAnswerQualityGuard.js";
+import { applyOriginCodeAnswerQualityGuardWithRepair } from "./originCodeGuardRepairPlan.js";
 import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
 import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
 import { resolveOriginSplitReviewMode, tryOriginSplitReview } from "./originSplitReviewWiring.js";
@@ -3596,12 +3596,13 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         console.info("[origin-chat] code pattern gate", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
       }
       // Code answer quality guard (2026-12-27): default OFF.
-      // Shadow logs violation codes only; disclose appends a
-      // deterministic unconfirmed-points note. Presented code is
-      // never rewritten. Rollback: switch back to off.
-      const codeQualityGuard = applyOriginCodeAnswerQualityGuard(codePatternGate.text, env);
+      // Shadow logs violation codes only; disclose applies the
+      // re-verified deterministic P0 repair (COALESCE / expected
+      // total / attack condition) and appends a violation-specific
+      // disclosure for anything remaining. Rollback: off.
+      const codeQualityGuard = applyOriginCodeAnswerQualityGuardWithRepair(codePatternGate.text, env);
       if (codeQualityGuard.violations.length > 0) {
-        console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed });
+        console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations });
       }
       // Numeric audit gate (stage 1 shadow / stage 2 enforcement):
       // planning/marketing answers are re-checked deterministically.
