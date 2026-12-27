@@ -121,4 +121,33 @@ describe("originReviewFindingsJson", () => {
     expect(rendered).toContain("```self-report");
     expect(rendered).toContain("zeroDetailAllRetained");
   });
+
+  it("rescues embedded / repairable JSON and structured prose only", () => {
+    const embedded = parseOriginReviewFindingsJsonWithDiagnostic(
+      `確認しました。\n${JSON.stringify(payload)}\n以上です。`);
+    expect(embedded.payload?.conclusion).toBe(payload.conclusion);
+    expect(embedded.rescued).toBe("extracted-json");
+    const trailing = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"結論です。","findings":[],}');
+    expect(trailing.payload?.conclusion).toBe("結論です。");
+    expect(trailing.rescued).toBe("repaired-json");
+    const rawNewline = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"一行目\n二行目です。","findings":[]}');
+    expect(rawNewline.payload?.conclusion).toContain("二行目");
+    const proseBody = [
+      "## 結論", "文字列連結によるSQLインジェクションがあります。入力値がそのままSQL文へ埋め込まれるため、攻撃文字列で条件を書き換えられます。",
+      "## 理由", "- 攻撃例 `' OR '1'='1` で全件が返ります。", "- 入力検証だけでは不十分で、パラメータ化が必要です。",
+      "## 改善コード", "```python", "conn.execute('SELECT * FROM t WHERE name = ?', (name,))", "```",
+      "## 境界条件", "該当なしの場合は空の結果が返り、通常の名前では従来どおり一致する行だけが返ります。同等性はプレースホルダの型変換を前提に保たれます。攻撃文字列が値として扱われるため、条件の書き換えは起きず、通常入力の結果も変わりません。",
+    ].join("\n");
+    const prose = parseOriginReviewFindingsJsonWithDiagnostic(proseBody);
+    expect(prose.rescued).toBe("structured-prose");
+    expect(renderOriginReviewFindings(prose.payload!)).toContain("未実行の開示");
+    // Unstructured / refusal / broken-JSON prose stays rejected.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("あ".repeat(400)).payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`).payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      `{broken ${"あ".repeat(400)}`).payload).toBeNull();
+  });
 });
