@@ -121,6 +121,7 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
+import { applyOriginCodeAnswerQualityGuard } from "./originCodeAnswerQualityGuard.js";
 import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
 import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
 import { resolveOriginSplitReviewMode, tryOriginSplitReview } from "./originSplitReviewWiring.js";
@@ -3594,6 +3595,14 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       if (codePatternGate.repaired.length > 0 || codePatternGate.remaining.length > 0) {
         console.info("[origin-chat] code pattern gate", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
       }
+      // Code answer quality guard (2026-12-27): default OFF.
+      // Shadow logs violation codes only; disclose appends a
+      // deterministic unconfirmed-points note. Presented code is
+      // never rewritten. Rollback: switch back to off.
+      const codeQualityGuard = applyOriginCodeAnswerQualityGuard(codePatternGate.text, env);
+      if (codeQualityGuard.violations.length > 0) {
+        console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed });
+      }
       // Numeric audit gate (stage 1 shadow / stage 2 enforcement):
       // planning/marketing answers are re-checked deterministically.
       // In shadow mode (the default) the outcome is only logged and the
@@ -3604,7 +3613,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       const auditGate = applyOriginBusinessPlanningAuditGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: codePatternGate.text,
+        answerText: codeQualityGuard.text,
         requestText: lastUserMessage,
         fallbackText: intentInput,
         env,
@@ -3645,7 +3654,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // never altered.
       logOriginNumericLedgerShadow({
         requestId,
-        answerText: codePatternGate.text,
+        answerText: codeQualityGuard.text,
         requestText: lastUserMessage,
       });
       // Premise-examination form (formulation layer, first step;
