@@ -135,6 +135,10 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // vendor-libsへ移し、遅延読込化した回答Markdownを初期
     // modulepreloadから外す。exact blob only.
     '7ac64600dd0c19ee03156b450e7c65289cd548ab',
+    // 2026-12-27 UI/UX優先1 起動・初期ロード: フォントCSSの
+    // woffフォールバック除去・フォントサブセットのインライン禁止・
+    // manualChunksをReact coreのみへ是正。exact blob only.
+    'b7d814c683918ba7339cea08ee90c757ed708f60',
   ]],
   ['tsconfig.json', ['166577ad1b6c79a81519689f71b0769e7f465ff3']],
   ['scripts/design-token-lock.js', ['a47fc4b878f84bf3b0bf303e6bf7ea5093e27803']],
