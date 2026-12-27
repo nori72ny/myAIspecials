@@ -15,7 +15,7 @@ import { resolveInputHandoff, withAttachmentNames } from '../inputHandoff';
 import { OriginShellV66Nav, originShellV66Enabled, type OriginShellV66Screen } from './OriginShellV66';
 import { OriginJarvisPreviewPanel } from './OriginJarvisPreview';
 import { OriginJarvisIntakeCard } from './OriginJarvisIntakeCard';
-import { jarvisDockVisible } from '../../agent/originJarvisPreview';
+import { jarvisDockDisplay } from '../../agent/originJarvisPreview';
 import { JARVIS_CLOSE_SIDEBAR_EVENT, JARVIS_MINIMIZE_EVENT, JARVIS_OPEN_SIDEBAR_EVENT } from '../../agent/originJarvisGuideBridge';
 
 const CodingJobWorkspace = lazy(() => import('./CodingWorkspaceV31'));
@@ -116,9 +116,10 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   // 第66版シェル限定公開フラグ（?shell=v66 / ?shell=legacy で即時切り戻し）。
   // 既定は旧UI。背骨の導線だけを新シェル化し、回答・既存機能は従来経路のまま。
   const [shellV66] = useState(originShellV66Enabled);
-  // JARVIS 読み取り専用・限定公開（?jarvis=preview のみ、既定OFF）。
-  // 緊急停止ラッチが残る間はフラグなしでも表示し、停止が消えないようにする。
-  const [jarvisPreview, setJarvisPreview] = useState(() => jarvisDockVisible());
+  // JARVIS 読み取り専用・限定公開（?jarvis=preview のみ全面表示、既定OFF）。
+  // 安全状態と表示状態は分離: 緊急停止ラッチは通常トップでも有効なまま
+  // だが、通常トップでは小さい状態表示のみで全面パネルは出さない。
+  const [jarvisDisplay, setJarvisDisplay] = useState(() => jarvisDockDisplay());
   // 第6版: 下部ナビの現在地は単一状態で持ち、サブ画面でも親タブを示す。
   const [shellScreen, setShellScreen] = useState<OriginShellV66Screen>('home');
   // 履歴の開閉はシェルが単一状態で持つ。上部ボタン・下部タブの
@@ -440,8 +441,15 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     </div>
 
     {/* JARVIS下部ドック（外部3者統合）: 主操作は下部親指圏、通常フローで重ねない。 */}
-    {jarvisPreview && <OriginJarvisIntakeCard />}
-    {jarvisPreview && <OriginJarvisPreviewPanel onRecovered={() => setJarvisPreview(jarvisDockVisible())} />}
+    {jarvisDisplay === 'full' && <OriginJarvisIntakeCard />}
+    {jarvisDisplay === 'full' && <OriginJarvisPreviewPanel onRecovered={() => setJarvisDisplay(jarvisDockDisplay())} />}
+    {jarvisDisplay === 'status' && (
+      <p role="status" data-testid="jarvis-halt-status" className="origin-muted m-0 px-4 py-2 text-center text-xs">
+        JARVISは緊急停止中です（承認は無効）。詳細と再開は
+        <a href="/?jarvis=preview&jarvisUnified=1" className="underline">限定URL</a>
+        で確認してください。
+      </p>
+    )}
     {shellV66 && <OriginShellV66Nav isEn={isEn} screen={historyOpen ? 'history' : shellScreen} onHome={() => { closeHistory(); setShellScreen('home'); handleGoHome(); }} onHistory={() => handleHistoryOpenChange(!historyOpen)} onSettings={onOpenSettings ? () => { closeHistory(); setShellScreen('settings'); handleSidebarOpenSettings(); } : undefined} />}
 
     {artifactListOpen && <div data-testid="artifact-list-panel" role="dialog" aria-modal="true" aria-label={isEn ? 'Artifacts' : '成果物'} className="origin-dialog-overlay fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center sm:p-4">

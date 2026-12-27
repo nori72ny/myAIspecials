@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OriginJarvisPreview, jarvisApprovalWording, jarvisCardFacts, jarvisDockVisible, readJarvisHaltLatch, resolveJarvisPreview, type JarvisStorageLike } from './originJarvisPreview';
+import { OriginJarvisPreview, jarvisApprovalWording, jarvisCardFacts, jarvisDockDisplay, jarvisDockVisible, readJarvisHaltLatch, resolveJarvisPreview, type JarvisStorageLike } from './originJarvisPreview';
 
 describe('JARVIS read-only preview gate', () => {
   it('is default OFF and only enabled by ?jarvis=preview', () => {
@@ -124,7 +124,13 @@ describe('JARVIS dock P0 fixes (external re-inspection)', () => {
     j.emergencyStop();
     expect(j.stopPhase).toBe('confirmed');
     expect(readJarvisHaltLatch(storage)).toBe('halted');
-    expect(jarvisDockVisible('', storage)).toBe(true); // flag dropped: dock stays
+    expect(jarvisDockVisible('', storage)).toBe(true); // flag dropped: stop stays in force
+    // P0: safety state stays, but normal top shows only a small status;
+    // the full panel is limited to ?jarvis=preview.
+    expect(jarvisDockDisplay('', storage)).toBe('status');
+    expect(jarvisDockDisplay('?jarvis=preview', storage)).toBe('full');
+    expect(jarvisDockDisplay('?jarvis=preview&jarvisUnified=1', mem())).toBe('full');
+    expect(jarvisDockDisplay('', mem())).toBe('hidden');
     expect(jarvisDockVisible('', mem())).toBe(false); // default OFF otherwise
     const reloaded = new OriginJarvisPreview({ now: () => 2000, storage });
     expect(reloaded.halted).toBe(true);
@@ -133,6 +139,7 @@ describe('JARVIS dock P0 fixes (external re-inspection)', () => {
     expect(reloaded.recover('内容を確認しました').ok).toBe(true);
     expect(readJarvisHaltLatch(storage)).toBe('clear');
     expect(jarvisDockVisible('', storage)).toBe(false);
+    expect(jarvisDockDisplay('', storage)).toBe('hidden');
   });
 
   it('stop request and confirmation are distinct; unpersistable stop is unconfirmed', () => {
