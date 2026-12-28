@@ -1,0 +1,326 @@
+-- 本物認証 実DB事前確認SQL（読み取り専用、2026-12-28、M-01対応）
+--
+-- 目的: マイグレーション 20261225200000_origin_owner_session_store.sql を
+-- 実DBへ適用する「前」に、適用先の構成が verifySchema() の前提
+-- （src/server/ownerSessionSharedStore.ts）と一致するかを、DBを一切
+-- 変更せずに確認する。本ファイルの実行は適用承認ではない。
+--
+-- 使い方:
+--   1. 対象プロジェクトが記録と一致することを画面で確認してから実行する。
+--      一致しない／アクセスできない場合は実行せず停止する。
+--   2. 下の set_config の 'REPLACE_ME' を、アプリが実際に使う接続
+--      ユーザー名（環境変数の「名前と存在」から特定したロール名。
+--      接続文字列・パスワード等の秘密値は書かない）に置換する。
+--      置換し忘れ・存在しないロール名は最終判定で false になる。
+--   3. 全文を1回で実行し、全クエリの結果を証拠文書の記録形式へ転記する。
+--      最後の判定クエリの overall_ready_for_apply_decision が true でも
+--      「適用してよい」ではなく「適用判断へ進める」だけである。
+--      1つでも false なら適用へ進まず、設計修正を先に行う。
+--
+-- 安全性: begin transaction read only 〜 rollback で閉じる。SELECT と
+-- set_config（トランザクション内のみ）以外は実行しない。INSERT/UPDATE/
+-- DELETE/GRANT/REVOKE/ロール変更/マイグレーション適用は含まない。
+-- 記録してよいのはロール名・属性・所属・権限種別・is_grantable・
+-- テーブル有無等のカタログ値のみ。秘密値は出力されない。
+
+begin transaction read only;
+
+-- アプリ接続ユーザー名（要置換。秘密値ではないロール名のみ）
+select set_config('origin_auth.app_user', 'REPLACE_ME', true) as app_user_param;
+
+-- 1. 実行文脈（SQL Editorの実行ロールはアプリ接続ユーザーと同一とは限らない）
+select current_database() as database_name,
+       current_user as executing_user,
+       session_user as session_user_name,
+       current_setting('server_version') as server_version,
+       current_setting('origin_auth.app_user') as app_user_param;
+
+-- 2. 対象2テーブルの有無・所有者・RLS（未適用なら0行が期待値。
+--    1行でも出たら適用済み／別経路作成の可能性があり、適用へ進まない）
+select c.relname as table_name,
+       pg_get_userbyid(c.relowner) as owner_name,
+       c.relrowsecurity as rls_enabled,
+       c.relforcerowsecurity as rls_forced
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public'
+  and c.relkind = 'r'
+  and c.relname in ('origin_owner_revoked_sessions',
+                    'origin_owner_login_attempts')
+order by c.relname;
+
+-- 3. 対象2テーブルが既に存在する場合のテーブルACL展開
+--    （未適用なら0行。存在する場合は PUBLIC/anon/authenticated への
+--    付与、非所有者への WITH GRANT OPTION、CRUD以外の権限種別が
+--    無いことを目視でも確認する）
+select c.relname as table_name,
+       case when a.grantee = 0 then 'PUBLIC'
+            else pg_get_userbyid(a.grantee) end as grantee_name,
+       pg_get_userbyid(a.grantor) as grantor_name,
+       a.privilege_type,
+       a.is_grantable
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+cross join lateral aclexplode(c.relacl) a
+where n.nspname = 'public'
+  and c.relkind = 'r'
+  and c.relname in ('origin_owner_revoked_sessions',
+                    'origin_owner_login_attempts')
+order by c.relname, grantee_name, a.privilege_type;
+
+-- 4. マイグレーション履歴テーブルの有無
+--    （存在する場合は、末尾の任意クエリAで 20261225200000 の
+--    記録有無を別途読む。無い場合はその旨を記録し、クエリ2の
+--    テーブル有無を主証拠とする）
+select to_regclass('supabase_migrations.schema_migrations') is not null
+         as migration_history_table_exists;
+
+-- 5. 関連ロールの存在と属性（アプリ接続ユーザーを含む。
+--    行が無いロールは存在しない。verifySchema の前提は
+--    接続ユーザーの rolbypassrls または rolsuper）
+select r.rolname,
+       r.rolsuper,
+       r.rolbypassrls,
+       r.rolinherit,
+       r.rolcanlogin,
+       r.rolcreaterole,
+       r.rolcreatedb,
+       r.rolreplication
+from pg_roles r
+where r.rolname in ('service_role', 'anon', 'authenticated',
+                    'authenticator',
+                    current_setting('origin_auth.app_user'))
+order by r.rolname;
+
+-- 6. 所属の直接レコード全件（両方向、ADMIN OPTION付きを明示）
+select member.rolname as member_name,
+       target.rolname as member_of_name,
+       m.admin_option
+from pg_auth_members m
+join pg_roles member on member.oid = m.member
+join pg_roles target on target.oid = m.roleid
+where member.rolname in ('service_role',
+                         current_setting('origin_auth.app_user'))
+   or target.rolname in ('service_role',
+                         current_setting('origin_auth.app_user'))
+order by member_name, member_of_name;
+
+-- 7. 接続ユーザー／service_role の所属先（間接所属まで再帰、経路付き。
+--    期待値: 接続ユーザーの所属先は service_role のみ、
+--    service_role の所属先は0行、経路内に ADMIN OPTION なし）
+with recursive memberships(start_name, role_oid, path, admin_in_path) as (
+  select me.rolname, m.roleid,
+         me.rolname || ' -> ' || target.rolname, m.admin_option
+  from pg_auth_members m
+  join pg_roles me on me.oid = m.member
+  join pg_roles target on target.oid = m.roleid
+  where me.rolname in ('service_role',
+                       current_setting('origin_auth.app_user'))
+  union all
+  select ms.start_name, m.roleid,
+         ms.path || ' -> ' || target.rolname,
+         ms.admin_in_path or m.admin_option
+  from pg_auth_members m
+  join memberships ms on m.member = ms.role_oid
+  join pg_roles target on target.oid = m.roleid
+  -- 循環所属でも止まるよう経路長に上限を置く
+  where length(ms.path) - length(replace(ms.path, ' -> ', '')) < 64
+)
+select ms.start_name,
+       r.rolname as reachable_role,
+       ms.path,
+       ms.admin_in_path
+from memberships ms
+join pg_roles r on r.oid = ms.role_oid
+order by ms.start_name, ms.path;
+
+-- 8. service_role／接続ユーザーへ所属しているロール（間接まで再帰。
+--    期待値: 接続ユーザー自身・スーパーユーザー・
+--    authenticator（ADMIN OPTIONなし）のみ。それ以外は
+--    SET ROLE で失効レジストリへ到達できるため不可）
+with recursive members(member_oid, path, admin_in_path) as (
+  select m.member,
+         member.rolname || ' -> ' || target.rolname, m.admin_option
+  from pg_auth_members m
+  join pg_roles member on member.oid = m.member
+  join pg_roles target on target.oid = m.roleid
+  where target.rolname in ('service_role',
+                           current_setting('origin_auth.app_user'))
+  union all
+  select m.member,
+         member.rolname || ' -> ' || ms.path,
+         ms.admin_in_path or m.admin_option
+  from pg_auth_members m
+  join members ms on m.roleid = ms.member_oid
+  join pg_roles member on member.oid = m.member
+  where length(ms.path) - length(replace(ms.path, ' -> ', '')) < 64
+)
+select distinct r.rolname as member_name,
+       r.rolsuper,
+       ms.path,
+       ms.admin_in_path
+from members ms
+join pg_roles r on r.oid = ms.member_oid
+order by member_name, ms.path;
+
+-- 9. 既定ACLの展開（public スキーマ／全スキーマ共通のテーブル既定。
+--    新規テーブルへ PUBLIC/anon/authenticated への付与、非所有者への
+--    WITH GRANT OPTION、CRUD以外の権限種別が自動付与される構成は不可。
+--    行が無い場合はPostgreSQL標準の既定（所有者のみ全権限）で安全側）
+select pg_get_userbyid(d.defaclrole) as creator_name,
+       coalesce(n.nspname, '(all schemas)') as schema_name,
+       case when a.grantee = 0 then 'PUBLIC'
+            else pg_get_userbyid(a.grantee) end as grantee_name,
+       pg_get_userbyid(a.grantor) as grantor_name,
+       a.privilege_type,
+       a.is_grantable
+from pg_default_acl d
+left join pg_namespace n on n.oid = d.defaclnamespace
+cross join lateral aclexplode(d.defaclacl) a
+where d.defaclobjtype = 'r'
+  and (n.nspname = 'public' or n.nspname is null)
+order by creator_name, schema_name, grantee_name, a.privilege_type;
+
+-- 10. public スキーマ自体のACL展開（誰がテーブルを作成できるか。
+--     PUBLIC/anon/authenticated に CREATE があると、想定外の
+--     オブジェクト作成経路になるため記録して判断する）
+select pg_get_userbyid(n.nspowner) as schema_owner_name,
+       case when a.grantee = 0 then 'PUBLIC'
+            else pg_get_userbyid(a.grantee) end as grantee_name,
+       pg_get_userbyid(a.grantor) as grantor_name,
+       a.privilege_type,
+       a.is_grantable
+from pg_namespace n
+cross join lateral aclexplode(n.nspacl) a
+where n.nspname = 'public'
+order by grantee_name, a.privilege_type;
+
+-- 11. 最終判定（1行。verifySchema のメンバーシップ判定と同条件。
+--     テーブル所有者の免除は適用前は対象が無いため含めない。
+--     overall が true でも適用承認ではなく、適用判断へ進めるだけ）
+with recursive
+params as (
+  select current_setting('origin_auth.app_user') as app_user
+),
+outbound(start_name, role_oid, admin_in_path, depth) as (
+  select me.rolname, m.roleid, m.admin_option, 1
+  from pg_auth_members m
+  join pg_roles me on me.oid = m.member
+  cross join params p
+  where me.rolname in ('service_role', p.app_user)
+  union all
+  select o.start_name, m.roleid, o.admin_in_path or m.admin_option,
+         o.depth + 1
+  from pg_auth_members m
+  join outbound o on m.member = o.role_oid
+  where o.depth < 16
+),
+inbound(member_oid, admin_in_path, depth) as (
+  select m.member, m.admin_option, 1
+  from pg_auth_members m
+  join pg_roles target on target.oid = m.roleid
+  cross join params p
+  where target.rolname in ('service_role', p.app_user)
+  union all
+  select m.member, i.admin_in_path or m.admin_option, i.depth + 1
+  from pg_auth_members m
+  join inbound i on m.roleid = i.member_oid
+  where i.depth < 16
+),
+checks as (
+  select
+    -- 対象2テーブルが未適用であること
+    (select count(*) from pg_class c
+     join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = 'public' and c.relkind = 'r'
+       and c.relname in ('origin_owner_revoked_sessions',
+                         'origin_owner_login_attempts')) = 0
+      as tables_absent,
+    -- 接続ユーザーが指定され、実在すること（置換忘れは false）
+    exists (select 1 from pg_roles r, params p
+            where r.rolname = p.app_user
+              and p.app_user <> 'REPLACE_ME')
+      as app_user_specified_and_exists,
+    -- service_role が実在すること
+    exists (select 1 from pg_roles where rolname = 'service_role')
+      as service_role_exists,
+    -- 接続ユーザーが BYPASSRLS またはスーパーユーザーであること
+    exists (select 1 from pg_roles r, params p
+            where r.rolname = p.app_user
+              and (r.rolbypassrls or r.rolsuper))
+      as app_user_bypassrls_or_super,
+    -- 接続ユーザーの所属先（間接含む）は service_role のみ、
+    -- service_role の所属先は無いこと
+    not exists (
+      select 1 from outbound o
+      join pg_roles r on r.oid = o.role_oid
+      cross join params p
+      where not (o.start_name = p.app_user
+                 and r.rolname = 'service_role'))
+      as outbound_memberships_allowed_only,
+    -- 許可した所属でも経路内に ADMIN OPTION が無いこと
+    not exists (select 1 from outbound where admin_in_path)
+      as no_admin_option_outbound,
+    -- 逆方向の所属は接続ユーザー自身・スーパーユーザー・
+    -- authenticator（ADMIN OPTIONなし）のみであること
+    not exists (
+      select 1 from inbound i
+      join pg_roles r on r.oid = i.member_oid
+      cross join params p
+      where r.rolname <> p.app_user
+        and not r.rolsuper
+        and not (r.rolname = 'authenticator'
+                 and not i.admin_in_path))
+      as inbound_memberships_allowed_only,
+    -- 既定ACLで危険な自動付与が無いこと
+    -- （PUBLIC/anon/authenticated への付与、非作成者への
+    --   WITH GRANT OPTION、CRUD以外の権限種別）
+    not exists (
+      select 1
+      from pg_default_acl d
+      left join pg_namespace n on n.oid = d.defaclnamespace
+      cross join lateral aclexplode(d.defaclacl) a
+      where d.defaclobjtype = 'r'
+        and (n.nspname = 'public' or n.nspname is null)
+        and (a.grantee = 0
+             or pg_get_userbyid(a.grantee)
+                  in ('anon', 'authenticated')
+             or (a.is_grantable and a.grantee <> d.defaclrole)
+             or (a.grantee <> d.defaclrole
+                 and a.privilege_type not in
+                       ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+      as default_acl_safe,
+    -- public スキーマへ PUBLIC/anon/authenticated の CREATE が無いこと
+    not exists (
+      select 1
+      from pg_namespace n
+      cross join lateral aclexplode(n.nspacl) a
+      where n.nspname = 'public'
+        and a.privilege_type = 'CREATE'
+        and (a.grantee = 0
+             or pg_get_userbyid(a.grantee)
+                  in ('anon', 'authenticated')))
+      as public_schema_create_safe
+)
+select *,
+       (tables_absent
+        and app_user_specified_and_exists
+        and service_role_exists
+        and app_user_bypassrls_or_super
+        and outbound_memberships_allowed_only
+        and no_admin_option_outbound
+        and inbound_memberships_allowed_only
+        and default_acl_safe
+        and public_schema_create_safe)
+         as overall_ready_for_apply_decision
+from checks;
+
+rollback;
+
+-- 任意クエリA（クエリ4が true の場合のみ、別途読み取り専用で実行。
+-- 20261225200000 の記録があれば適用済みとして適用へ進まない）:
+-- begin transaction read only;
+-- select version, name
+-- from supabase_migrations.schema_migrations
+-- where version = '20261225200000';
+-- rollback;
