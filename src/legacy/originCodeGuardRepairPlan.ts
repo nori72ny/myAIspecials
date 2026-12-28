@@ -36,6 +36,16 @@ import {
   repairCoalesceExplanation,
   repairConfirmationStandalone,
 } from "./originCodeClaude66.js";
+import {
+  appendOrderCaveat,
+  detectSafeConclusionSemanticChange,
+  extractQuotedOriginalCode,
+  PASSWORD_REGENERATION_HINT_JA,
+  repairExpectedTotalsInAsserts,
+  repairInventedInsertColumns,
+  repairStaleCoalesceProse,
+  replaceImprovementWithNoChange,
+} from "./originCodeClaude63.js";
 
 export const P0_VIOLATIONS = new Set([
   "fix-missing-despite-problem",
@@ -48,6 +58,13 @@ export const P0_VIOLATIONS = new Set([
   "expected-total-arithmetic-mismatch",
   "claim-executed-without-evidence",
   "confirmation-assert-arithmetic",
+  "safe-conclusion-semantic-change",
+  "invented-insert-columns",
+  // confirmation-cannot-fail / password-migration-guidance-missing
+  // are disclosure-level: they occurred in 19 / 7 of 44 package-6
+  // answers, so P0 regeneration would burn the free route and risk
+  // 429 aborts; the named disclosure is delivered instead, and the
+  // regeneration hint applies when another P0 triggers a rewrite.
 ]);
 
 const VIOLATION_LABEL_JA: Record<string, string> = {
@@ -75,6 +92,16 @@ const VIOLATION_LABEL_JA: Record<string, string> = {
     "修正コードが元のコードの意味（エラー時の挙動等）を変えている可能性があります",
   "return-cardinality-changed":
     "修正コードが戻り値の件数（fetchall/fetchone等）を変えており、呼び出し側への影響が未確認です",
+  "safe-conclusion-semantic-change":
+    "問題なしと結論しながら、修正コードが元のコードの意味（エラー時の挙動等）を変えています",
+  "invented-insert-columns":
+    "修正コードが根拠のない列名をINSERTに追加しており、元の表では実行時エラーになる可能性があります",
+  "order-by-equivalence-unstated":
+    "ORDER BYがないため結果の行順は保証されず、同等性の主張にその留保がありません",
+  "confirmation-cannot-fail":
+    "確認用コードが対象を呼ばずassertもないため、失敗し得ず検証になっていません",
+  "password-migration-guidance-missing":
+    "パスワードハッシュ修正に既存ハッシュの移行・照合方法の案内がありません",
 };
 
 export function specificDisclosureJa(violations: string[]): string {
@@ -156,6 +183,13 @@ const REGENERATION_HINT: Record<string, string> = {
     "確認用コードの期待値はINSERTした値から再計算した合計と一致させること",
   "confirmation-assert-arithmetic":
     "確認用コードのassertの期待値を実際に計算した値と一致させること",
+  "safe-conclusion-semantic-change":
+    "元のコードが正しい場合は変更不要と述べ、エラー握り潰しや型ガード追加で意味を変えないこと",
+  "invented-insert-columns":
+    "元のINSERT形式（列名なし）を変えず、根拠のない列名を創作しないこと",
+  "confirmation-cannot-fail":
+    "確認用コードは対象関数を実際に呼び、assertで期待値と比較すること",
+  "password-migration-guidance-missing": PASSWORD_REGENERATION_HINT_JA,
 };
 
 export function planCodeGuardRepair(
@@ -179,23 +213,59 @@ export function planCodeGuardRepair(
     };
   }
 
-  // Stage 1: deterministic repairs, accepted only on re-verification.
+  // Stage 1: deterministic repairs iterated to a fixed point
+  // (max 4 rounds), accepted only on re-verification of the FINAL
+  // text. Judging intermediate candidates vetoed the whole repair
+  // in package 6 (E-05 k2/k4/k6): wrapping SUM in COALESCE makes
+  // the previously accurate prose contradictory, and the one-shot
+  // candidate was dropped before the prose repair could run.
   let candidate = answerText;
   const repairedViolations: string[] = [];
-  if (violations.includes("left-join-sum-null-not-coalesced")) {
-    candidate = repairCoalesce(candidate);
-  }
-  if (violations.includes("expected-total-arithmetic-mismatch")) {
-    candidate = repairExpectedTotals(candidate);
-  }
-  if (violations.includes("coalesce-explanation-contradiction")) {
-    candidate = repairCoalesceExplanation(candidate);
-  }
-  if (violations.includes("confirmation-not-standalone")) {
-    candidate = repairConfirmationStandalone(candidate);
-  }
-  if (violations.includes("attack-example-condition-missing")) {
-    candidate = candidate + "\n\n" + ATTACK_CONDITION_SENTENCE;
+  for (let round = 0; round < 4; round++) {
+    const current = checkOriginCodeAnswerQualityGuard(candidate).violations;
+    let next = candidate;
+    if (current.includes("left-join-sum-null-not-coalesced")) {
+      next = repairCoalesce(next);
+    }
+    // Stale-prose repair self-gates on a COALESCE fix being present,
+    // so it also clears prose the contradiction detector misses.
+    next = repairStaleCoalesceProse(next);
+    if (current.includes("coalesce-explanation-contradiction")) {
+      next = repairCoalesceExplanation(next);
+    }
+    if (current.includes("expected-total-arithmetic-mismatch")) {
+      next = repairExpectedTotals(next);
+    }
+    next = repairExpectedTotalsInAsserts(next);
+    if (current.includes("confirmation-not-standalone")) {
+      next = repairConfirmationStandalone(next);
+    }
+    if (current.includes("invented-insert-columns")) {
+      next = repairInventedInsertColumns(next);
+    }
+    if (current.includes("order-by-equivalence-unstated")) {
+      next = appendOrderCaveat(next);
+    }
+    if (
+      current.includes("safe-conclusion-semantic-change") ||
+      current.includes("return-cardinality-changed")
+    ) {
+      // Only when the answer concludes the original is safe and
+      // quotes it verbatim may the improvement section be replaced
+      // with a no-change statement preserving that quote.
+      const quoted = extractQuotedOriginalCode(next);
+      if (quoted && detectSafeConclusionSemanticChange(next).length > 0) {
+        next = replaceImprovementWithNoChange(next, quoted);
+      }
+    }
+    if (
+      current.includes("attack-example-condition-missing") &&
+      !next.includes(ATTACK_CONDITION_SENTENCE)
+    ) {
+      next = next + "\n\n" + ATTACK_CONDITION_SENTENCE;
+    }
+    if (next === candidate) break;
+    candidate = next;
   }
   if (candidate !== answerText) {
     const after = checkOriginCodeAnswerQualityGuard(candidate).violations;
@@ -263,7 +333,7 @@ function finishWithRegenerationOrSafeFail(
     };
   }
   if (used < max && budget) {
-    const hints = p0Remaining
+    const hints = remaining
       .map((v) => REGENERATION_HINT[v])
       .filter(Boolean)
       .map((hint) => `・${hint}`)
