@@ -84,8 +84,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
   // the controls stay fail-closed; the guide itself starts
   // nothing. Japanese and English phrases are shown together.
   const guide = guideVisible ? (
-    <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
-      <p data-testid="voice-conversation-guide" className="origin-muted origin-phrase-break m-0">
+    <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
+      <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
         {ja
           ? '呼びかけ待受ONで「ハイ、のりん」（Hi, Norin）と言うと開始、会話中は「バイバイ、のりん」（Bye-bye, Norin）で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）'
           : 'With wake waiting on, say "Hi, Norin"（ハイ、のりん）to start; during the conversation, say "Bye-bye, Norin"（バイバイ、のりん）to end ("Hi, Marosuke" and "Hi, Orin" also work)'}
@@ -136,8 +136,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     // failure). Recognition accepts both phrase pairs
     // (voiceSpeechRecognition WAKE_PHRASES / END_PHRASES).
     return (
-      <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
-        <p data-testid="voice-conversation-guide" className="origin-muted origin-phrase-break m-0">
+      <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
+        <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
           {ja
             ? '呼びかけ待受ONで「ハイ、のりん」（Hi, Norin）と言うと開始、会話中は「バイバイ、のりん」（Bye-bye, Norin）で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）'
             : 'With wake waiting on, say "Hi, Norin"（ハイ、のりん）to start; during the conversation, say "Bye-bye, Norin"（バイバイ、のりん）to end ("Hi, Marosuke" and "Hi, Orin" also work)'}

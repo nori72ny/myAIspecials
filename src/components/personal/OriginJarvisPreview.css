@@ -104,7 +104,7 @@
   .origin-jarvis__bar{gap:5px;padding:4px 8px}
   .origin-jarvis__title{font-size:14px}
   .origin-jarvis__status{font-size:13px}
-  .origin-jarvis__pill{font-size:11px;padding:2px 7px}
+  .origin-jarvis__pill{font-size:13px;padding:2px 7px}
   .origin-jarvis__bar .origin-jarvis__btn{padding:8px 10px}
   .origin-jarvis.is-mini .origin-jarvis__bar{padding:0 6px 0 14px}
 }
