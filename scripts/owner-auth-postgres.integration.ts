@@ -533,10 +533,12 @@ describe('owner session store on real Postgres', () => {
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
       await admin.query(`revoke "${extra}" from "${role}"`);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
-      // P13: anon が service_role へ所属する逆方向経路は false
-      await admin.query('grant service_role to anon');
+      // P13: 想定外ロールが接続ユーザーへ所属する逆方向経路は false
+      // （共有ロール anon/service_role への付与は並行する他テストと
+      //   競合するため、専用ロール同士で固定する）
+      await admin.query(`grant "${role}" to "${extra}"`);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
-      await admin.query('revoke service_role from anon');
+      await admin.query(`revoke "${role}" from "${extra}"`);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
       // P14: public スキーマへの PUBLIC CREATE は false
       await pool.query('grant create on schema public to public');
