@@ -273,6 +273,86 @@ describe('owner session store on real Postgres', () => {
     assert.equal(await storeA.verifySchema(), true);
   });
 
+  it('grant option and extra privilege types make verifySchema false', async () => {
+    // T1: service_role への WITH GRANT OPTION（再付与で付与先保証が崩れる）
+    await poolA.query(
+      'grant select on table public.origin_owner_revoked_sessions to service_role with grant option',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query(
+      'revoke grant option for select on table public.origin_owner_revoked_sessions from service_role',
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    // T3: 非所有者への想定外権限種別（TRUNCATE。MAINTAIN は PG17+ のため
+    // 述語のホワイトリストで閉じる旨を証拠に明記し、ここでは代表させる）
+    await poolA.query('grant truncate on table public.origin_owner_login_attempts to service_role');
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query('revoke truncate on table public.origin_owner_login_attempts from service_role');
+    assert.equal(await storeA.verifySchema(), true);
+    // T4: 所有者自身への付与実体化は免除（誤検出の回帰固定）。
+    // 試験プールの接続ユーザーはマイグレーション実行者＝所有者。
+    const owner = await poolA.query(
+      `select c.relowner::regrole::text as owner, current_user as me
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'public' and c.relname = 'origin_owner_revoked_sessions'`,
+    );
+    assert.equal(owner.rows[0].owner, owner.rows[0].me);
+    await poolA.query(
+      'grant select on table public.origin_owner_revoked_sessions to current_user with grant option',
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    await poolA.query(
+      'revoke grant option for select on table public.origin_owner_revoked_sessions from current_user',
+    );
+    assert.equal(await storeA.verifySchema(), true);
+    // T5: 列単位の grant option（既存 attacl 検査で閉じていることの固定）
+    await poolA.query(
+      'grant select (sid_hash) on table public.origin_owner_revoked_sessions to service_role with grant option',
+    );
+    assert.equal(await storeA.verifySchema(), false);
+    await poolA.query(
+      'revoke select (sid_hash) on table public.origin_owner_revoked_sessions from service_role',
+    );
+    assert.equal(await storeA.verifySchema(), true);
+  });
+
+  it('grant option on the app connection role fails closed', async () => {
+    // T2: 実アプリ接続ロール自身への WITH GRANT OPTION
+    const role = `owner_auth_grantopt_${randomBytes(6).toString('hex')}`;
+    const password = randomBytes(16).toString('hex');
+    await admin.query(
+      `create role "${role}" login nosuperuser nocreatedb nocreaterole bypassrls password '${password}'`,
+    );
+    const appUrl = new URL(testUrl.toString());
+    appUrl.username = role;
+    appUrl.password = password;
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    try {
+      await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
+      await poolA.query(`grant usage on schema public to "${role}"`);
+      await poolA.query(
+        `grant select, insert, update, delete on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts to "${role}"`,
+      );
+      const appStore = new PostgresOwnerSessionStore(appPool);
+      assert.equal(await appStore.verifySchema(), true);
+      await poolA.query(
+        `grant update on table public.origin_owner_login_attempts to "${role}" with grant option`,
+      );
+      assert.equal(await appStore.verifySchema(), false);
+      await poolA.query(
+        `revoke grant option for update on table public.origin_owner_login_attempts from "${role}"`,
+      );
+      assert.equal(await appStore.verifySchema(), true);
+    } finally {
+      await appPool.end();
+      await poolA.query(
+        `revoke all on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts from "${role}"`,
+      ).catch(() => undefined);
+      await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
+    }
+    assert.equal(await storeA.verifySchema(), true);
+  });
+
   it('unreachable database fails closed', async () => {
     const dead = new Pool({
       host: '127.0.0.1', port: 1, database: databaseName,

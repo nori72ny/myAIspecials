@@ -190,6 +190,29 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
               and acl.grantee <> c.relowner
               and acl.grantee not in (select oid from pg_roles
                 where rolname = 'service_role' or rolname = current_user))
+           -- 非所有者への WITH GRANT OPTION を通さない。検査時点の付与先が
+           -- 想定どおりでも、再付与できれば検査後に anon 等へ広げられ、
+           -- 付与先ホワイトリストの保証が崩れる。所有者は本来すべての
+           -- 権限を再付与できるため免除する（relacl が実体化した所有者
+           -- エントリは is_grantable=true になる）。列単位の grant option は
+           -- 下の attacl 件数0検査で閉じている。
+           and not exists (select 1 from pg_class c
+            join pg_namespace n on n.oid = c.relnamespace
+            cross join lateral aclexplode(c.relacl) acl
+            where n.nspname = 'public'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')
+              and acl.grantee <> c.relowner
+              and acl.is_grantable)
+           -- 非所有者の権限種別は CRUD のみ（TRUNCATE/REFERENCES/TRIGGER/
+           -- MAINTAIN 等の余分を通さない）。CRUD が揃っていることは下の
+           -- has_table_privilege 検査が担い、ここは余分がないことだけを足す。
+           and not exists (select 1 from pg_class c
+            join pg_namespace n on n.oid = c.relnamespace
+            cross join lateral aclexplode(c.relacl) acl
+            where n.nspname = 'public'
+              and c.relname in ('origin_owner_revoked_sessions', 'origin_owner_login_attempts')
+              and acl.grantee <> c.relowner
+              and acl.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))
            and (select count(*) from pg_attribute a
             join pg_class c on c.oid = a.attrelid
             join pg_namespace n on n.oid = c.relnamespace

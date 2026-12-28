@@ -719,3 +719,66 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
   失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
   OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。
+
+## 8.85/10 指摘修正（2026-12-28）
+
+外部再検査は総合8.85/10（前回8.75から+0.10、意図9.5・検証9.0到達、
+正確性8.9・安全性8.9・完全性8.8・運用8.0未達）で不合格。
+実DB未適用が最重要開示であり、本節の修正でも実DB適用・必須化ON・
+マージ・本番公開はしていない。費用$0。合格とは言わない。
+
+- 証拠固定: 本節追加前のhead
+  `7106df1f52f403185a6e47479900d24a69292dd0` のcheck-runsを
+  2026-12-28 10:24 JST以降に再取得した。最新17種類は
+  success 14／skipped 2／neutral 1／failure 0
+  （skipped・neutralは成功に数えない）。生履歴には過去の
+  isolated-session failure等が含まれ、最新17種類と区別する。
+  過去headのCI実績を本head・後続headへ転用しない。
+
+| check | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613767/job/161151580415 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151580975 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151580922 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151580932 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/161144594747 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151580536 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161156986645 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/161142989855 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613693/job/161151580488 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151580893 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613739/job/161151580886 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161156987212 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151681132 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116613677/job/161151681024 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116614961/job/161151585425 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116614961/job/161151585332 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52116614961/job/161151585065 |
+
+- P1 GRANT OPTION検査（案A）: `verifySchema()` に
+  `aclexplode(c.relacl)` の `is_grantable` 検査を追加し、
+  非所有者への WITH GRANT OPTION を拒否する。検査時点の付与先が
+  想定どおりでも再付与できれば検査後に anon 等へ広げられ、
+  付与先ホワイトリストの保証が崩れるため。所有者は本来すべての
+  権限を再付与できるため免除する（relacl実体化時の誤検出防止）。
+  列単位の grant option は既存の attacl 件数0検査で閉じている。
+- 案B（同時実施）: 非所有者の権限種別を CRUD のみに完全一致させ、
+  TRUNCATE/REFERENCES/TRIGGER/MAINTAIN 等の余分を通さない。
+  MAINTAIN は PostgreSQL 17+ の権限だがホワイトリスト方式のため
+  16/18 どちらでも同じ述語で閉じる。案C（所有者ロールへの
+  メンバーシップ拒否）は実DBロール構成確認とセットで判断するため
+  今回は入れていない。
+- 統合テスト追加: CI使い捨てPostgresで、service_role への
+  grant option（T1）・接続ロール自身への grant option（T2）・
+  TRUNCATE付与（T3）・列単位 grant option（T5）の各改変で
+  verifySchema false、復旧で true を固定。所有者自身への付与
+  実体化（T4）は true のままであることを固定。これはCI使い捨て
+  DBでの試験であり、実DB適用・本番接続ユーザー権限の実証を
+  意味しない。Supabase既定で service_role に grant option が
+  付いている可能性があるため、実DB適用前に relacl／
+  pg_default_acl の読み取り確認が必要（未実施）。
+- 本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。
+- 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
+  失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
+  OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。
