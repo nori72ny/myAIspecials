@@ -203,7 +203,11 @@ test.describe('mobile composer layout', () => {
     // Core-flow preset row (2026-12-27): on the home screen the
     // one-tap mode preset row (44px + 8px margin) also sits in
     // this gap, directly above the composer, as a single line.
-    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(124);
+    // Info-box guide (design spec 2026-12-28): the wake/end guide
+    // is now a boxed surface (py-3, 13px/1.6) instead of a plain
+    // 12px line, so the measured gap at 390px is 177.2px; the
+    // contract is the boxed guide + preset row, not a void.
+    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(180);
     // UI/UX re-inspection fix (2026-12-26, candidate 5): below
     // 640px the chips wrap to two rows instead of scrolling
     // sideways with the 3rd chip cut at the right edge, so the

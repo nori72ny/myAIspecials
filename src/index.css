@@ -45,7 +45,7 @@
      which only raises that pairing's contrast. The splash keeps
      its own plain white (.origin-ultra-splash) and the dark theme
      overrides both tokens. */
-  --bg-primary: oklch(0.97 0.010 85);
+  --bg-primary: #F0FDF9; /* design spec 2026-12-28 */
   /* Spacing tokens (UI/UX P1-8 stage 1, 2026-12-24): 8px grid
      with a 4px half-step. Stage 1 only replaces values already
      on the grid in origin-top-ui.css (orin selectors excluded
@@ -79,7 +79,7 @@
      panel reads as a step below the main ground), card / composer
      99.5% (the lightest). The reading surface keeps its own
      treatment; selection is the pale navy wash in --accent-soft. */
-  --bg-primary: oklch(0.97 0.010 85);
+  --bg-primary: #F0FDF9; /* design spec 2026-12-28 */
   --bg-surface: oklch(0.995 0.004 85);
   --bg-sidebar: oklch(0.945 0.014 85);
   --bg-surface-muted: oklch(0.968 0.003 258);
@@ -121,6 +121,8 @@
      4.5:1 text floor. --accent-hover #115E59 is darker (7.58:1
      with white), --accent-strong #134E4A darker still (9.48:1). */
   --accent-primary: #0F766E;
+  --text-body-size: 16px; --text-sub-size: 14px; --text-meta-size: 13px; --text-line-height: 1.6;
+  --bg-info-box: #F0F5F3; --text-info: #3E4E49;
   --accent-hover: #115E59;
   --accent-strong: #134E4A;
   /* Selection wash (top-screen simplification spec §5): the pale
@@ -160,9 +162,9 @@
      Use them via the origin-* utilities (text-origin-success,
      text-origin-warning, text-origin-danger, and the bg-/border-
      forms with opacity modifiers for soft fills). */
-  --success: oklch(0.47 0.09 258);
-  --warning: oklch(0.50 0.12 75);
-  --danger: oklch(0.53 0.18 25);
+  --success: #047857; /* contrast-checked status */
+  --warning: #92400E;
+  --danger: #B91C1C;
   --shadow-color: oklch(0.23 0.02 250 / 0.12);
   /* Elevation scale (design redesign D-PR-1): resting cards carry
      no shadow (hairline only); --shadow-2 is for popovers,
