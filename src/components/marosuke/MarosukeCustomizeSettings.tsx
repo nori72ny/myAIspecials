@@ -72,7 +72,7 @@ export default function MarosukeCustomizeSettings() {
         <MarosukeCharacter customize={value} size={64} />
         <div>
           <p className="text-sm font-bold">{MAROSUKE_NAME}</p>
-          <p aria-live="polite" className="text-[13px] leading-[1.6] text-[#3E4E49]">{summary}</p>
+          <p aria-live="polite" className="text-[13px] leading-[1.6] text-[var(--text-info)]">{summary}</p>
         </div>
       </div>
       {group('体の色', MAROSUKE_BODY_OPTIONS, value.body, (body) => update({ body }))}

@@ -122,6 +122,7 @@
      with white), --accent-strong #134E4A darker still (9.48:1). */
   --accent-primary: #0F766E;
   --text-body-size: 16px; --text-sub-size: 14px; --text-meta-size: 13px; --text-line-height: 1.6;
+  --bg-info-box: #F0F5F3; --text-info: #3E4E49;
   --accent-hover: #115E59;
   --accent-strong: #134E4A;
   /* Selection wash (top-screen simplification spec §5): the pale
