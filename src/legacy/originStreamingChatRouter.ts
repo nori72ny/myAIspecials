@@ -74,7 +74,7 @@ import {
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, isSelfContainedCodeTaskRequest, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { resolveOriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
-import { applyOriginCodeAnswerQualityGuardWithRepair } from "./originCodeGuardRepairPlan.js";
+import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
   buildProposalDeckChatArtifact,
@@ -877,9 +877,33 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           }
         }
         if (codeQualityGuardArmed) {
-          const codeQualityGuard = applyOriginCodeAnswerQualityGuardWithRepair(gatedText, env);
+          // Buffered delivery only (this branch): disclose-mode P0
+          // surviving deterministic repair gets ONE silent bounded
+          // regeneration, adopted only after guard re-check; any
+          // failure keeps the safe-fail disclosure.
+          const codeQualityGuard = await applyOriginCodeAnswerQualityGuardWithRegeneration(
+            gatedText,
+            env,
+            async (instruction) => {
+              const regeneration = await streamExecute(
+                {
+                  ...providerRequest,
+                  messages: [
+                    ...providerRequest.messages,
+                    { role: "assistant", content: gatedText },
+                    { role: "user", content: instruction },
+                  ],
+                },
+                { onDelta: () => {} },
+              );
+              if (regeneration.actualCostUsd !== 0 || regeneration.usage.costUsd !== 0) {
+                throw new OriginProviderError("PROVIDER_COST_UNVERIFIED", "無料実行の費用を確認できません。", 502, false);
+              }
+              return regeneration.text;
+            },
+          );
           if (codeQualityGuard.violations.length > 0) {
-            console.info("[origin-chat] code answer quality guard (stream)", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations });
+            console.info("[origin-chat] code answer quality guard (stream)", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });
           }
           if (codeQualityGuard.text !== gatedText) {
             gatedText = codeQualityGuard.text;

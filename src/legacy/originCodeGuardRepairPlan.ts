@@ -278,6 +278,8 @@ export interface OriginCodeGuardRepairOutcome {
   action: CodeGuardRepairPlan["action"] | "off" | "shadow";
   mode: OriginCodeAnswerQualityGuardMode;
   disclosed: boolean;
+  /** True only when a regenerated answer was adopted after re-verification. */
+  regenerated: boolean;
 }
 
 /**
@@ -295,7 +297,7 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
   env: Record<string, string | undefined>,
 ): OriginCodeGuardRepairOutcome {
   const mode = resolveOriginCodeAnswerQualityGuardMode(env);
-  const base = { mode, disclosed: false, repairedViolations: [] as string[] };
+  const base = { mode, disclosed: false, repairedViolations: [] as string[], regenerated: false };
   if (mode === "off" || !isOriginCodeAnswerQualityGuardInScope(answerText)) {
     return { ...base, text: answerText, violations: [], remainingViolations: [], action: "off" };
   }
@@ -318,5 +320,69 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
     action: plan.action,
     mode,
     disclosed,
+    regenerated: false,
+  };
+}
+
+/**
+ * Async wiring entry point (2026-12-28): in disclose mode, when a P0
+ * violation survives deterministic repair (the missing-fix-code shape
+ * external inspection scored 8.7/10 for stopping at disclosure), run
+ * ONE bounded regeneration through the caller's free-route executor
+ * with the violation-specific instruction. The regenerated answer is
+ * adopted only if it is itself a structured code answer and the guard
+ * re-check (plus deterministic repair) shows no P0 violation left.
+ * Any failure — exception, 429, empty/non-structured text, P0 still
+ * present, or a new P0 introduced — falls back to the synchronous
+ * safe-fail disclosure of the original answer (never worse, no
+ * resend). off/shadow never call the regenerator. The caller owns
+ * the $0 assertion on the regeneration result.
+ */
+export async function applyOriginCodeAnswerQualityGuardWithRegeneration(
+  answerText: string,
+  env: Record<string, string | undefined>,
+  regenerate?: (instruction: string) => Promise<string | null>,
+): Promise<OriginCodeGuardRepairOutcome> {
+  const mode = resolveOriginCodeAnswerQualityGuardMode(env);
+  if (mode !== "disclose" || !regenerate || !isOriginCodeAnswerQualityGuardInScope(answerText)) {
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+  }
+  const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: true });
+  if (plan.action !== "regenerate" || !plan.regenerationInstruction) {
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+  }
+  let regeneratedText: string | null = null;
+  try {
+    regeneratedText = await regenerate(plan.regenerationInstruction);
+  } catch {
+    regeneratedText = null;
+  }
+  if (
+    !regeneratedText ||
+    !regeneratedText.trim() ||
+    !regeneratedText.includes("```") ||
+    !isOriginCodeAnswerQualityGuardInScope(regeneratedText)
+  ) {
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+  }
+  const recheck = planCodeGuardRepair(regeneratedText, { freeBudgetAvailable: false });
+  if (recheck.remainingViolations.some((v) => P0_VIOLATIONS.has(v))) {
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+  }
+  let text = recheck.repairedText ?? regeneratedText;
+  let disclosed = false;
+  if (recheck.disclosure && !text.includes(recheck.disclosure)) {
+    text = text + "\n\n" + recheck.disclosure;
+    disclosed = true;
+  }
+  return {
+    text,
+    violations: plan.violations,
+    remainingViolations: recheck.remainingViolations,
+    repairedViolations: [...new Set([...plan.repairedViolations, ...recheck.repairedViolations])],
+    action: "regenerate",
+    mode,
+    disclosed,
+    regenerated: true,
   };
 }

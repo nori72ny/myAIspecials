@@ -103,7 +103,7 @@ const EXECUTED_NEGATION = /(実行していません|実行して確認してい
 
 const SQL_KEYWORD = /\b(SELECT|INSERT|UPDATE|DELETE)\b/i;
 const SQL_CONCAT =
-  /(["'][^"'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*["']\s*\+|\+\s*\w+\s*\+\s*["']|f["'][^"'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*\{|\.format\s*\([^)]*\)\s*\)?\s*$|%\s*\(?\s*\w+\s*\)?\s*$)/im;
+  /(["'][^"'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*["']\s*\+|\+\s*\w+\s*\+\s*["']|f"[^"\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"\n]*\{|f'[^'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^'\n]*\{|\.format\s*\([^)]*\)\s*\)?\s*$|%\s*\(?\s*\w+\s*\)?\s*$)/im;
 const WEAK_HASH = /\b(md5|sha1)\s*\(/i;
 const PASSWORD_CONTEXT = /(password|passwd|パスワード)/i;
 const DANGEROUS_CALL = /(\beval\s*\(|\bexec\s*\(|os\.system\s*\(|shell\s*=\s*True|__import__\s*\()/;

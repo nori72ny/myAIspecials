@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOriginCodeAnswerQualityGuardWithRepair, planCodeGuardRepair } from "./originCodeGuardRepairPlan.js";
+import { applyOriginCodeAnswerQualityGuardWithRegeneration, applyOriginCodeAnswerQualityGuardWithRepair, planCodeGuardRepair } from "./originCodeGuardRepairPlan.js";
 
 const coalesceAnswer = [
   "## 結論",
@@ -120,5 +120,67 @@ describe("code guard repair wiring modes", () => {
     expect(out.text).toContain("修正コードが提示されていません");
     const again = applyOriginCodeAnswerQualityGuardWithRepair(out.text, disclose);
     expect(again.text).toBe(out.text);
+  });
+});
+
+describe("code guard missing-fix regeneration wiring", () => {
+  const disclose = { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" };
+  const missingFix = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\nコードの変更は不要です。\n```python\nx = 1\n```\n実行して確認していません。";
+  const fixedAnswer = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\n```python\ndef get_user(conn, name):\n    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()\n```\n実行して確認していません。";
+
+  it("adopts a regenerated answer with fix code, P0 cleared, no disclosure", async () => {
+    let calls = 0;
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, disclose, async (instruction) => {
+      calls += 1;
+      expect(instruction).toContain("修正コードを必ず提示");
+      return fixedAnswer;
+    });
+    expect(calls).toBe(1);
+    expect(out.regenerated).toBe(true);
+    expect(out.action).toBe("regenerate");
+    expect(out.text).toContain("WHERE name = ?");
+    expect(out.remainingViolations.filter((v) => v === "fix-missing-despite-problem")).toEqual([]);
+    expect(out.disclosed).toBe(false);
+  });
+
+  it("regenerated answer still missing fix code falls back to safe-fail disclosure", async () => {
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, disclose, async () => missingFix);
+    expect(out.regenerated).toBe(false);
+    expect(out.action).toBe("safe-fail");
+    expect(out.disclosed).toBe(true);
+    expect(out.text).toContain("修正コードが提示されていません");
+  });
+
+  it("regeneration exception (429 shape) keeps original with disclosure, never throws", async () => {
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, disclose, async () => {
+      throw new Error("429");
+    });
+    expect(out.regenerated).toBe(false);
+    expect(out.action).toBe("safe-fail");
+    expect(out.text).toContain("そのまま使わず");
+  });
+
+  it("off and shadow never call the regenerator", async () => {
+    let calls = 0;
+    const regenerate = async () => { calls += 1; return fixedAnswer; };
+    await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, {}, regenerate);
+    await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "shadow" }, regenerate);
+    expect(calls).toBe(0);
+  });
+
+  it("deterministically repairable answer never calls the regenerator", async () => {
+    let calls = 0;
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(coalesceAnswer, disclose, async () => { calls += 1; return fixedAnswer; });
+    expect(calls).toBe(0);
+    expect(out.action).toBe("deterministic-repair");
+    expect(out.text).toContain("COALESCE(SUM(i.price * i.qty), 0)");
+  });
+
+  it("regenerated answer introducing a new P0 (dangerous fix) is rejected", async () => {
+    const dangerous = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\n```python\ndef get_user(conn, name):\n    return conn.execute(f\"SELECT * FROM users WHERE name = '{name}'\").fetchall()\n```\n実行して確認していません。";
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, disclose, async () => dangerous);
+    expect(out.regenerated).toBe(false);
+    expect(out.action).toBe("safe-fail");
+    expect(out.text).not.toContain("f\"SELECT");
   });
 });
