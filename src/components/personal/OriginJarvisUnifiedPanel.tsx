@@ -21,6 +21,7 @@ import {
   JARVIS_VOICE_NOT_READY_MESSAGE, jarvisGuideShownMessage,
 } from '../../agent/originJarvisMessages';
 import { jarvisGuideDelayMs } from '../../agent/originJarvisGuideDelay';
+import { classifyJarvisRequest, jarvisSilenceMessage } from '../../agent/originJarvisGuard';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -348,6 +349,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   const runGuidePlan = (requestText: string, autoExecute: boolean) => {
     guideReplayRef.current = requestText;
     clearAnnotation();
+    // ガード配線（2026-12-27）: 否定依頼（「送信しないで」等）は計画を作らず
+    // 実行しない旨を必ず返す。不可逆・操作代行は従来どおり計画側が
+    // 理由＋次の手つきで拒否する（文言の二重化を避ける）。
+    const guardVerdict = classifyJarvisRequest(requestText);
+    if (guardVerdict.negated) {
+      dispatchJarvisCloseSidebar();
+      setGuideStep(null);
+      showGuideFeedback(guardVerdict.message || jarvisSilenceMessage('refused'));
+      refresh(); return;
+    }
     const device = deviceResolution.device;
     if (!device) { showGuideFeedback('端末を判定できないため、ガイド計画を作りません。次の手：画面を再読み込みして、もう一度聞いてください。'); refresh(); return; }
     let planned: ReturnType<typeof planJarvisGuide>;
