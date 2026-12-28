@@ -100,7 +100,6 @@ export function detectSafeConclusionSemanticChange(
   answer: string,
 ): SafeConclusionChangeKind[] {
   const kinds: SafeConclusionChangeKind[] = [];
-  const blocks = extractAnswerBlocks(answer);
   const fix = improvementBlock(answer);
   const prose = proseOnly(answer);
   if (!SAFE_CONCLUSION.test(prose)) return kinds;
