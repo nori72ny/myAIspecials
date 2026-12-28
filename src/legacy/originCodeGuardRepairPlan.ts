@@ -31,6 +31,11 @@
 
 import { checkOriginCodeAnswerQualityGuard, isOriginCodeAnswerQualityGuardInScope, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
 import { checkExpectedTotals } from "./originCodeExpectedValueCheck.js";
+import {
+  planMissingFixEscalation,
+  repairCoalesceExplanation,
+  repairConfirmationStandalone,
+} from "./originCodeClaude66.js";
 
 export const P0_VIOLATIONS = new Set([
   "fix-missing-despite-problem",
@@ -42,6 +47,7 @@ export const P0_VIOLATIONS = new Set([
   "inner-join-drops-detail-less-rows",
   "expected-total-arithmetic-mismatch",
   "claim-executed-without-evidence",
+  "confirmation-assert-arithmetic",
 ]);
 
 const VIOLATION_LABEL_JA: Record<string, string> = {
@@ -59,6 +65,14 @@ const VIOLATION_LABEL_JA: Record<string, string> = {
     "攻撃例の成立条件（複数文実行を許可するドライバ等）が示されていません",
   "missing-unexecuted-disclosure": "提示コードが未実行であることが示されていません",
   "equivalence-section-empty": "同等性・境界条件の説明が空です",
+  "coalesce-explanation-contradiction":
+    "修正コードはCOALESCE済みなのに、説明がNULL/Noneを返すと矛盾しています",
+  "confirmation-not-standalone":
+    "確認用コードが単体では実行できません（改善コード側の定義に依存しています）",
+  "confirmation-assert-arithmetic":
+    "確認用コードのassertの期待値が計算結果と一致しません",
+  "safe-code-semantic-change":
+    "修正コードが元のコードの意味（エラー時の挙動等）を変えている可能性があります",
   "return-cardinality-changed":
     "修正コードが戻り値の件数（fetchall/fetchone等）を変えており、呼び出し側への影響が未確認です",
 };
@@ -140,6 +154,8 @@ const REGENERATION_HINT: Record<string, string> = {
     "LEFT JOIN後の集計はCOALESCE(SUM(...),0)とし、明細なし行で元の0と一致させること",
   "expected-total-arithmetic-mismatch":
     "確認用コードの期待値はINSERTした値から再計算した合計と一致させること",
+  "confirmation-assert-arithmetic":
+    "確認用コードのassertの期待値を実際に計算した値と一致させること",
 };
 
 export function planCodeGuardRepair(
@@ -171,6 +187,12 @@ export function planCodeGuardRepair(
   }
   if (violations.includes("expected-total-arithmetic-mismatch")) {
     candidate = repairExpectedTotals(candidate);
+  }
+  if (violations.includes("coalesce-explanation-contradiction")) {
+    candidate = repairCoalesceExplanation(candidate);
+  }
+  if (violations.includes("confirmation-not-standalone")) {
+    candidate = repairConfirmationStandalone(candidate);
   }
   if (violations.includes("attack-example-condition-missing")) {
     candidate = candidate + "\n\n" + ATTACK_CONDITION_SENTENCE;
@@ -309,6 +331,14 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
   }
   const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: false });
   let text = plan.repairedText ?? answerText;
+  if (plan.action === "safe-fail" && plan.remainingViolations.includes("fix-missing-despite-problem")) {
+    // Regeneration cap reached (or no budget): do not deliver the
+    // false "no change needed" claim / empty equivalence section.
+    const escalation = planMissingFixEscalation(text, 1);
+    if (escalation.action === "withhold-and-disclose" && escalation.replacementText) {
+      text = escalation.replacementText;
+    }
+  }
   let disclosed = false;
   if (plan.disclosure && !text.includes(plan.disclosure)) {
     text = text + "\n\n" + plan.disclosure;

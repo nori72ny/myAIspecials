@@ -36,6 +36,13 @@
  */
 
 import { checkExpectedTotals } from "./originCodeExpectedValueCheck.js";
+import {
+  checkConfirmationStandalone,
+  detectCoalesceExplanationContradiction,
+  detectMeanAssertMismatch,
+  detectSafeCodeSemanticChange,
+  isAllowlistValidatedIdentifierConcat,
+} from "./originCodeClaude66.js";
 
 export interface OriginCodeAnswerQualityGuardResult {
   violations: string[];
@@ -103,7 +110,7 @@ const EXECUTED_NEGATION = /(実行していません|実行して確認してい
 
 const SQL_KEYWORD = /\b(SELECT|INSERT|UPDATE|DELETE)\b/i;
 const SQL_CONCAT =
-  /(["'][^"'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*["']\s*\+|\+\s*\w+\s*\+\s*["']|f"[^"\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"\n]*\{|f'[^'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^'\n]*\{|\.format\s*\([^)]*\)\s*\)?\s*$|%\s*\(?\s*\w+\s*\)?\s*$)/im;
+  /(["'][^"'\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*["']\s*\+|\+\s*\w+\s*\+\s*["']|f["'][^\n]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^\n]*\{|\.format\s*\([^)]*\)\s*\)?\s*$|%\s*\(?\s*\w+\s*\)?\s*$)/im;
 const WEAK_HASH = /\b(md5|sha1)\s*\(/i;
 const PASSWORD_CONTEXT = /(password|passwd|パスワード)/i;
 const DANGEROUS_CALL = /(\beval\s*\(|\bexec\s*\(|os\.system\s*\(|shell\s*=\s*True|__import__\s*\()/;
@@ -136,7 +143,17 @@ export function checkOriginCodeAnswerQualityGuard(
   }
 
   // 3. Dangerous code presented as the fix.
-  if (fixBlocks.some((block) => SQL_KEYWORD.test(block) && SQL_CONCAT.test(block))) {
+  if (
+    fixBlocks.some(
+      (block) =>
+        SQL_KEYWORD.test(block) &&
+        SQL_CONCAT.test(block) &&
+        // Allowlist-validated identifier concatenation (ORDER BY column
+        // checked against a constant set/map, never a quoted value) is
+        // a safe fix; flagging it was the N-06 false warning.
+        !isAllowlistValidatedIdentifierConcat(block),
+    )
+  ) {
     violations.push("dangerous-fix-sql-concatenation");
   }
   if (fixBlocks.some((block) => WEAK_HASH.test(block) && PASSWORD_CONTEXT.test(block))) {
@@ -235,6 +252,35 @@ export function checkOriginCodeAnswerQualityGuard(
   //    other shape is clean. Abstains on non-literal fixtures.
   if (checkExpectedTotals(answerText).mismatches.length > 0) {
     violations.push("expected-total-arithmetic-mismatch");
+  }
+
+  // 9. Claude 6.6/10 findings (evidence package 5):
+  // explanation contradicts the presented COALESCE code (E-05 x6),
+  // confirmation code that NameErrors standalone (13 answers), and
+  // a confirmation assert whose arithmetic is wrong (N-21).
+  if (detectCoalesceExplanationContradiction(answerText)) {
+    violations.push("coalesce-explanation-contradiction");
+  }
+  if (!checkConfirmationStandalone(answerText).standalone) {
+    violations.push("confirmation-not-standalone");
+  }
+  if (detectMeanAssertMismatch(codeBlocksIn(answerText).join("\n")).length > 0) {
+    violations.push("confirmation-assert-arithmetic");
+  }
+  // Safe-code semantic change, only when the answer itself quotes the
+  // original code outside the fix section (grounded comparison; the
+  // fetchall/fetchone cardinality case is covered above).
+  const quotedOriginal = codeBlocksIn(answerText).filter(
+    (block) => !fixBlocks.includes(block),
+  );
+  if (
+    quotedOriginal.length > 0 &&
+    fixCode &&
+    detectSafeCodeSemanticChange(quotedOriginal.join("\n"), fixCode).some(
+      (reason) => !reason.includes("cardinality"),
+    )
+  ) {
+    violations.push("safe-code-semantic-change");
   }
 
   return { violations };
