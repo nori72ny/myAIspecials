@@ -8,7 +8,7 @@ import { MAROSUKE_MOTION, type MarosukeActivity } from './marosukeMotion';
 import './MarosukeCharacter.css';
 
 /**
- * 星雫のナビゲーター「まろすけ」SVG（試作）。
+ * 星雫のナビゲーター「のりん」SVG（試作）。
  * 画像ファイルに依存せず、色・表情・小物を即時反映する。
  * 小さいサイズでも雫＋星のシルエットが残る形にする。
  */

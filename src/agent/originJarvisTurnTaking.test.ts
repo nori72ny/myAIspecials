@@ -71,7 +71,7 @@ describe('deriveJarvisTurnTaking', () => {
 describe('voice session turn-taking wiring', () => {
   it('barge-in request while speaking stops speech and shows a plan', () => {
     const s = new OriginJarvisVoiceSession();
-    s.hear('ハイ、まろすけ');
+    s.hear('ハイ、のりん');
     s.report('progress', '調べています。');
     expect(s.state).toBe('speaking');
     const effects = s.hear('天気を調べて');
@@ -82,7 +82,7 @@ describe('voice session turn-taking wiring', () => {
 
   it('user backchannel while speaking does not interrupt or approve', () => {
     const s = new OriginJarvisVoiceSession();
-    s.hear('ハイ、まろすけ');
+    s.hear('ハイ、のりん');
     s.report('progress', '調べています。');
     expect(s.hear('うん')).toEqual([{ type: 'none' }]);
     expect(s.state).toBe('speaking');
@@ -91,7 +91,7 @@ describe('voice session turn-taking wiring', () => {
   it('silence tick prompts gently only while listening', () => {
     const s = new OriginJarvisVoiceSession();
     expect(s.tick(9_000)).toEqual([{ type: 'none' }]);
-    s.hear('ハイ、まろすけ');
+    s.hear('ハイ、のりん');
     expect(s.tick(3_000)).toEqual([{ type: 'none' }]);
     expect(s.tick(9_000)[0]).toMatchObject({ type: 'speak' });
     expect(s.tick(9_000, 5_000)).toEqual([{ type: 'none' }]);

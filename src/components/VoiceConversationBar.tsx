@@ -87,8 +87,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
       <p data-testid="voice-conversation-guide" className="origin-muted origin-phrase-break m-0">
         {ja
-          ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
-          : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}
+          ? '呼びかけ待受ONで「ハイ、のりん」（Hi, Norin）と言うと開始、会話中は「バイバイ、のりん」（Bye-bye, Norin）で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）'
+          : 'With wake waiting on, say "Hi, Norin"（ハイ、のりん）to start; during the conversation, say "Bye-bye, Norin"（バイバイ、のりん）to end ("Hi, Marosuke" and "Hi, Orin" also work)'}
       </p>
     </div>
   ) : null;
@@ -129,8 +129,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     // The idle entry moved into the composer's action row
     // (VoiceConversationEntry). Above the composer, one muted line
     // keeps the wake/end phrases visible as the main display
-    // (owner rename 2026-12-23: 「ハイ、まろすけ」 starts when wake
-    // waiting is armed, 「バイバイ、まろすけ」 ends the conversation;
+    // (owner rename 2026-12-23: 「ハイ、のりん」 starts when wake
+    // waiting is armed, 「バイバイ、のりん」 ends the conversation;
     // the former 「ハイ、オリン」 stays accepted as a secondary
     // note), plus any pending notice (daily limit, permission,
     // failure). Recognition accepts both phrase pairs
@@ -139,8 +139,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
       <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
         <p data-testid="voice-conversation-guide" className="origin-muted origin-phrase-break m-0">
           {ja
-            ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
-            : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}
+            ? '呼びかけ待受ONで「ハイ、のりん」（Hi, Norin）と言うと開始、会話中は「バイバイ、のりん」（Bye-bye, Norin）で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）'
+            : 'With wake waiting on, say "Hi, Norin"（ハイ、のりん）to start; during the conversation, say "Bye-bye, Norin"（バイバイ、のりん）to end ("Hi, Marosuke" and "Hi, Orin" also work)'}
         </p>
         {noticeRow}
       </div>
@@ -152,9 +152,9 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     : phase === 'thinking'
         ? (ja ? '考え中です' : 'Thinking…')
         : phase === 'speaking'
-          ? (ja ? 'まろすけが話しています' : 'Marosuke is speaking')
+          ? (ja ? 'のりんが話しています' : 'Norin is speaking')
           : wakeWaiting
-            ? (ja ? '「ハイ、まろすけ」と呼びかけてください（「ハイ、オリン」でも使えます）' : 'Say "Hi, Marosuke" to start ("Hi, Orin" also works)')
+            ? (ja ? '「ハイ、のりん」と呼びかけてください（「ハイ、まろすけ」「ハイ、オリン」でも使えます）' : 'Say "Hi, Norin" to start ("Hi, Marosuke" and "Hi, Orin" also work)')
             : (ja ? '待機中です' : 'Standing by');
 
   const mainLabel = phase === 'listening'
@@ -210,7 +210,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
         <p data-testid="voice-conversation-interim" className="origin-muted m-0 mt-1 truncate text-sm">{interimText}</p>
       )}
       {phase === 'listening' && !interimText && (
-        <p className="origin-muted m-0 mt-1 text-sm">{ja ? '終わるときは「バイバイ、まろすけ」と言ってください（「バイバイ、オリン」でも使えます）' : 'Say "Bye-bye, Marosuke" to end ("Bye-bye, Orin" also works)'}</p>
+        <p className="origin-muted m-0 mt-1 text-sm">{ja ? '終わるときは「バイバイ、のりん」と言ってください（「バイバイ、まろすけ」「バイバイ、オリン」でも使えます）' : 'Say "Bye-bye, Norin" to end ("Bye-bye, Marosuke" and "Bye-bye, Orin" also work)'}</p>
       )}
       {noticeRow}
     </div>
@@ -248,8 +248,8 @@ export function VoiceConversationEntry({ language, controller = voiceConversatio
     <button
       type="button"
       data-testid="voice-conversation-start"
-      aria-label={ja ? 'まろすけと会話' : 'Talk with Marosuke'}
-      title={ja ? 'まろすけと声で会話する' : 'Talk with Marosuke by voice'}
+      aria-label={ja ? 'のりんと会話' : 'Talk with Norin'}
+      title={ja ? 'のりんと声で会話する' : 'Talk with Norin by voice'}
       onClick={() => controller.pressMainButton()}
       className="origin-conversation-entry"
     >
