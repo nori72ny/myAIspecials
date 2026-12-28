@@ -952,3 +952,152 @@ skipped・neutralは成功に数えない）。
   実DBでの複数インスタンス失効・DB障害時503実証、Preview運用・
   ロールバック実測、本番既定OFF実値、interop発行UIの実画面往復、
   実機・モバイル幅、外部合格（全軸9.0以上・重大0）。
+
+## 9.05指摘対応（2026-12-28、実DBアクセス権確認の準備）
+
+外部再検査9.05/10（不合格。運用8.3のみ9.0未達）を受け、
+コードは変更せず、実DBマイグレーション適用の前提である
+アクセス権確認を「適用しない読み取り確認」として手順化し、
+証拠の記録形式を固定した。本節は準備であり、実DBへの接続・
+読み取り確認自体は未実施である。実DB適用・マージ・本番公開・
+認証ONはしていない。費用$0。合格とは言わない。
+
+### 現在headのCI証拠
+
+- 対象head `ecfd3a1dbfa09e4fa955ab9d774e0d0e77a7ff21`
+  （9.03指摘対応、証拠文書固定のみ、コード変更なし）の
+  check-runsを2026-12-28 16:01 JST以降に全件再取得した。
+  全17件がこのheadに対するもので、生履歴と最新実行の
+  区別は不要（再実行による重複なし）。
+- 完了17件・failure 0（success 14／skipped 2／neutral 1。
+  skipped・neutralは成功に数えない）。
+
+| check | 結果 | 完了日時 (UTC) | 実行URL |
+|---|---|---|---|
+| Analyze (javascript-typescript) | success | 2026-12-28T06:39:43Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666244/job/161549147806 |
+| Artifact isolation (chromium) | success | 2026-12-28T06:37:17Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549148617 |
+| Artifact isolation (firefox) | success | 2026-12-28T06:36:49Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549148602 |
+| Artifact isolation (webkit) | success | 2026-12-28T06:37:08Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549148648 |
+| build-and-test (22.x) | success | 2026-12-28T06:49:27Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549311849 |
+| build-and-test (24.x) | success | 2026-12-28T06:50:29Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549311920 |
+| CodeQL | success | 2026-12-28T06:39:35Z | https://github.com/nori72ny/myAIspecials/runs/161550836189 |
+| Dependency Review | success | 2026-12-28T06:35:52Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549148677 |
+| Generate CHANGELOG & GitHub Release | skipped | 2026-12-28T06:50:29Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161555656235 |
+| isolated-session | success | 2026-12-28T06:46:23Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666233/job/161549148507 |
+| postgres-concurrency (16) | success | 2026-12-28T06:36:21Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666233/job/161549148529 |
+| postgres-concurrency (18) | success | 2026-12-28T06:36:24Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666233/job/161549148076 |
+| Scorecard | neutral | 2026-12-28T06:36:03Z | https://github.com/nori72ny/myAIspecials/runs/161549299102 |
+| Scorecard Analysis | success | 2026-12-28T06:36:08Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666234/job/161549147951 |
+| Secret scanning (Gitleaks) | success | 2026-12-28T06:36:02Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161549148204 |
+| Verify main SHA in Vercel production | skipped | 2026-12-28T06:50:29Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666266/job/161555656076 |
+| Verify Quality & Code Guidelines | success | 2026-12-28T06:42:55Z | https://github.com/nori72ny/myAIspecials/actions/runs/52240666258/job/161549148252 |
+
+### 実DBアクセス権の読み取り確認手順（未実施・適用しない）
+
+前提と停止条件:
+
+1. 対象は記録済みのSupabaseプロジェクト（プロジェクト名と
+   内部記録の参照値が一致するもの）のみ。組織・プロジェクトが
+   一致しない、アクセスできない、別プロジェクトが見える場合は
+   その場で停止し、推測で別対象へ進まない。保存済みログインの
+   再試行やパスワード再設定はこの確認に含めない。
+2. 確認は読み取りのみ。マイグレーションSQL、INSERT/UPDATE/
+   DELETE、GRANT/REVOKE、ロール作成・変更、環境変数の追加・
+   変更は一切行わない。合成ハッシュの往復試験は書き込みのため
+   適用後の別承認工程とする。
+3. 接続文字列・パスワード・APIキー等の秘密値は表示・記録・
+   報告しない。記録するのは対象プロジェクト名、確認日時、
+   実行者ロール名（current_user / session_user）、各項目の
+   ○×と、秘密を含まないカタログ値（ロール名・属性・所属・
+   権限種別・is_grantable・テーブル有無）のみ。
+4. Supabase SQL Editorの実行ロールはアプリの接続ユーザーと
+   同一とは限らない。アプリが使う接続ユーザーは、環境変数の
+   「名前と存在」だけから特定し（値は読まない）、そのロールに
+   ついて下記を確認する。特定できない場合は未確認として残し、
+   SQL Editorロールの結果で代替しない。
+
+読み取りクエリは1つの読み取り専用トランザクションで実行し、
+最後に必ずロールバックする（SELECTのみでも形を固定する）:
+
+```sql
+begin transaction read only;
+select current_database(), current_user, session_user,
+       current_setting('server_version');
+-- 対象2テーブルの有無・所有者・RLS（未適用なら0行が期待値）
+select c.relname, pg_get_userbyid(c.relowner) as owner,
+       c.relrowsecurity, c.relforcerowsecurity
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public'
+  and c.relname in ('origin_owner_revoked_sessions',
+                    'origin_owner_login_attempts');
+-- 関連ロールの属性（アプリ接続ユーザー名は実名に置換）
+select rolname, rolsuper, rolbypassrls, rolinherit,
+       rolcanlogin, rolcreaterole, rolcreatedb
+from pg_roles
+where rolname in ('service_role', 'anon', 'authenticated',
+                  'authenticator', '<アプリ接続ユーザー>');
+-- 所属の両方向（間接所属は再帰で別途辿る。まず直接所属を全件）
+select member.rolname as member, target.rolname as member_of,
+       m.admin_option, m.inherit_option, m.set_option
+from pg_auth_members m
+join pg_roles member on member.oid = m.member
+join pg_roles target on target.oid = m.roleid
+where member.rolname in ('service_role', '<アプリ接続ユーザー>')
+   or target.rolname in ('service_role', '<アプリ接続ユーザー>');
+-- 既定ACL（適用時に想定外の権限・GRANT OPTIONが付かないか）
+select pg_get_userbyid(d.defaclrole) as creator,
+       n.nspname as schema, d.defaclobjtype, d.defaclacl
+from pg_default_acl d
+left join pg_namespace n on n.oid = d.defaclnamespace
+where d.defaclobjtype = 'r'
+  and (n.nspname = 'public' or n.nspname is null);
+-- マイグレーション履歴テーブルの有無（存在する場合のみ履歴を読む）
+select to_regclass('supabase_migrations.schema_migrations');
+rollback;
+```
+
+判定基準（1つでも外れたら適用へ進まず、設計修正を先に行う）:
+
+- 対象2テーブルが存在しないこと（存在する場合は適用済みか
+  別経路で作られたものかを確認するまで適用しない）。
+  マイグレーション履歴に `20261225200000` が無いこと
+  （履歴テーブル自体が無い場合はその旨を記録し、テーブル
+  有無を主証拠とする）。
+- アプリ接続ユーザーは、所属先が間接所属も含め
+  service_roleのみで、ADMIN OPTION付き所属が無く、
+  rolbypassrls（またはrolsuper）を持つこと。満たさない場合は
+  所属がservice_roleのみの専用接続ロールを用意する設計を
+  先に確定する（ロール作成自体は別承認）。
+- service_roleの所属先が無く、service_role／アプリ接続
+  ユーザーへ想定外ロールが所属していないこと。authenticatorの
+  所属はADMIN OPTIONなしの場合のみ許容し、有無を記録する。
+- 既定ACLにより、新規テーブルへanon/authenticated/PUBLICへの
+  権限や、非所有者へのWITH GRANT OPTION・CRUD以外の権限種別が
+  自動付与されないこと。付与される場合は、マイグレーション側で
+  明示的に剥がす文の追加要否を適用前に判断する
+  （verifySchema()はそれらを検知して503で停止するため、
+  適用しても認証は有効化されないが、運用上は先に潰す）。
+
+証拠の記録形式（実施時にこの表を埋めて本節へ追記する。
+秘密値・接続文字列・プロジェクト参照値は書かない）:
+
+| 項目 | 結果 | 根拠（カタログ値） |
+|---|---|---|
+| 対象プロジェクト一致・アクセス可否 | 未実施 | |
+| 確認日時・実行ロール（current_user） | 未実施 | |
+| 対象2テーブル有無 | 未実施 | |
+| マイグレーション履歴 | 未実施 | |
+| アプリ接続ユーザーの特定（変数名のみ） | 未実施 | |
+| 接続ユーザーの属性・所属・ADMIN OPTION | 未実施 | |
+| service_roleの所属・逆方向所属 | 未実施 | |
+| authenticator所属とADMIN OPTION | 未実施 | |
+| 既定ACL（public・テーブル） | 未実施 | |
+| 判定（適用可否ではなく次工程の可否） | 未実施 | |
+
+- 本節追加による新headのSHA・CI内訳は自己参照のため、PR本文へ
+  最終head基準で記録する。過去headのCI実績を新headへ転用しない。
+- 未確認のまま: 実DBアクセス権の読み取り確認（本節は手順準備
+  のみ）、実DBマイグレーション適用（最重要・未適用）、実DBでの
+  複数インスタンス失効・DB障害時503実証、Preview運用・
+  ロールバック実測、本番既定OFF実値、interop発行UIの実画面往復、
+  実機・モバイル幅、外部合格（全軸9.0以上・重大0）。
