@@ -353,6 +353,92 @@ describe('owner session store on real Postgres', () => {
     assert.equal(await storeA.verifySchema(), true);
   });
 
+  it('role memberships outside the allowlist fail closed', async () => {
+    // 最小権限の実アプリ接続ロール（所属なし）は通ることから始める。
+    const role = `owner_auth_member_${randomBytes(6).toString('hex')}`;
+    const extra = `owner_auth_extra_${randomBytes(6).toString('hex')}`;
+    const password = randomBytes(16).toString('hex');
+    await admin.query(
+      `create role "${role}" login nosuperuser nocreatedb nocreaterole bypassrls password '${password}'`,
+    );
+    await admin.query(`create role "${extra}" nologin`);
+    const appUrl = new URL(testUrl.toString());
+    appUrl.username = role;
+    appUrl.password = password;
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    const authenticatorExisted = (await admin.query(
+      "select 1 from pg_roles where rolname = 'authenticator'",
+    )).rows.length > 0;
+    try {
+      await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
+      await poolA.query(`grant usage on schema public to "${role}"`);
+      await poolA.query(
+        `grant select, insert, update, delete on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts to "${role}"`,
+      );
+      const appStore = new PostgresOwnerSessionStore(appPool);
+      assert.equal(await appStore.verifySchema(), true);
+      // M1: 接続ユーザーの想定外ロールへの直接所属（継承/SET ROLE の入口）
+      await admin.query(`grant "${extra}" to "${role}"`);
+      assert.equal(await appStore.verifySchema(), false);
+      await admin.query(`revoke "${extra}" from "${role}"`);
+      assert.equal(await appStore.verifySchema(), true);
+      // M3: service_role への所属だけは許可リスト内（通る）
+      await admin.query(`grant service_role to "${role}"`);
+      assert.equal(await appStore.verifySchema(), true);
+      // M2: service_role 経由の間接所属（service_role が想定外ロールへ所属）
+      await admin.query(`grant "${extra}" to service_role`);
+      assert.equal(await appStore.verifySchema(), false);
+      await admin.query(`revoke "${extra}" from service_role`);
+      assert.equal(await appStore.verifySchema(), true);
+      // M6: 許可した所属でも ADMIN OPTION 付きは再付与できるため通さない
+      await admin.query(`grant service_role to "${role}" with admin option`);
+      assert.equal(await appStore.verifySchema(), false);
+      await admin.query(`revoke admin option for service_role from "${role}"`);
+      assert.equal(await appStore.verifySchema(), true);
+      await admin.query(`revoke service_role from "${role}"`);
+      assert.equal(await appStore.verifySchema(), true);
+      // M4: anon が service_role に所属すると SET ROLE で読み書きできる
+      await admin.query('grant service_role to anon');
+      assert.equal(await storeA.verifySchema(), false);
+      assert.equal(await appStore.verifySchema(), false);
+      await admin.query('revoke service_role from anon');
+      assert.equal(await storeA.verifySchema(), true);
+      // M5: anon が接続ユーザー自身に所属する経路も通さない
+      await admin.query(`grant "${role}" to anon`);
+      assert.equal(await appStore.verifySchema(), false);
+      await admin.query(`revoke "${role}" from anon`);
+      assert.equal(await appStore.verifySchema(), true);
+      // M7: authenticator（Supabase の PostgREST ログインロール）の
+      // service_role 所属は設計上のため免除するが、ADMIN OPTION 付きは通さない
+      if (!authenticatorExisted) await admin.query('create role authenticator nologin');
+      await admin.query('grant service_role to authenticator');
+      assert.equal(await storeA.verifySchema(), true);
+      await admin.query('grant service_role to authenticator with admin option');
+      assert.equal(await storeA.verifySchema(), false);
+      await admin.query('revoke admin option for service_role from authenticator');
+      assert.equal(await storeA.verifySchema(), true);
+      await admin.query('revoke service_role from authenticator');
+      assert.equal(await storeA.verifySchema(), true);
+    } finally {
+      await appPool.end();
+      await admin.query(`revoke service_role from "${role}"`).catch(() => undefined);
+      await admin.query(`revoke "${extra}" from "${role}"`).catch(() => undefined);
+      await admin.query(`revoke "${extra}" from service_role`).catch(() => undefined);
+      await admin.query('revoke service_role from anon').catch(() => undefined);
+      await admin.query(`revoke "${role}" from anon`).catch(() => undefined);
+      await admin.query('revoke service_role from authenticator').catch(() => undefined);
+      if (!authenticatorExisted) {
+        await admin.query('drop role if exists authenticator').catch(() => undefined);
+      }
+      await poolA.query(
+        `revoke all on table public.origin_owner_revoked_sessions, public.origin_owner_login_attempts from "${role}"`,
+      ).catch(() => undefined);
+      await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
+      await admin.query(`drop role if exists "${extra}"`).catch(() => undefined);
+    }
+    assert.equal(await storeA.verifySchema(), true);
+  });
+
   it('unreachable database fails closed', async () => {
     const dead = new Pool({
       host: '127.0.0.1', port: 1, database: databaseName,

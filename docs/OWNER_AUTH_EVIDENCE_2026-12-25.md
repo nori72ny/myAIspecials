@@ -782,3 +782,69 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
   失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
   OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。
+
+## 8.95/10 指摘修正（2026-12-28）
+
+外部再検査は総合8.95/10（前回8.85から+0.10、意図9.5・正確性9.0・
+検証9.2到達、安全性8.9・完全性8.8・運用8.3未達）で不合格。
+実DB未適用が最重要開示であり、本節の修正でも実DB適用・必須化ON・
+マージ・本番公開はしていない。費用$0。合格とは言わない。
+
+- 証拠固定: 本節追加前のhead
+  `124f62cc50af0bdbb3aed3cc22bee9837bb64409` のcheck-runsを
+  2026-12-28 10:57 JST以降に再取得した。17件完了・
+  success 14／skipped 2／neutral 1／failure 0
+  （skipped・neutralは成功に数えない）。過去headのCI実績を
+  本head・後続headへ転用しない。
+
+| check | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683504/job/161427913837 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161427915249 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161427915417 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161427915333 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161428035887 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161428035936 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/161429601970 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161427914821 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161433453408 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683543/job/161427915089 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683543/job/161427914773 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683543/job/161427915235 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/161428056195 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683524/job/161427914066 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161427915225 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52202683591/job/161433452390 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52202683838/job/161427914797 |
+
+- P0 ロールメンバーシップ検査: `verifySchema()` に
+  `pg_auth_members` の再帰検査を追加した。接続ユーザーの所属先は
+  間接所属も含め service_role のみを許可し、service_role 自身の
+  所属先は一切許可しない。許可した所属でも ADMIN OPTION 付きは
+  再付与できるため通さない。逆方向として、service_role／接続
+  ユーザーへ想定外ロールが所属している場合（anon が SET ROLE で
+  失効レジストリを読み書きできる等）も間接所属まで含め拒否する。
+  逆方向の免除は接続ユーザー自身、スーパーユーザー、テーブル
+  所有者（元々支配できるため所属で増える権限がない）、および
+  authenticator（Supabase の PostgREST ログインロールで設計上
+  service_role へ SET ROLE できる。ADMIN OPTION 付きは免除しない）
+  のみ。スーパーユーザーの暗黙の全所属には依存せず実レコード
+  だけを見る。実DBで接続ユーザーが anon/authenticated 等へ
+  所属している構成では false になり503で停止するため、実DB適用
+  前に所属が service_role のみの専用接続ロールを用意し、実接続
+  ユーザーの所属・authenticator の ADMIN OPTION 有無を読み取り
+  確認する必要がある（未実施）。
+- 統合テスト追加: CI使い捨てPostgresで、最小権限の接続ロール
+  （所属なし）が通ること、想定外ロールへの直接所属（M1）、
+  service_role 経由の間接所属（M2）、service_role 所属のみは
+  通ること（M3）、anon の service_role 所属（M4）、anon の接続
+  ユーザー所属（M5）、ADMIN OPTION 付き所属（M6）、
+  authenticator 所属の免除と ADMIN OPTION 時の拒否（M7）を、
+  改変で false・復旧で true の形で固定した。これはCI使い捨てDB
+  での試験であり、実DB適用・本番接続ユーザー権限の実証を
+  意味しない。
+- 本修正を含む新headのSHA・CI 17件内訳は自己参照のためPR本文へ
+  最終head基準で記録する。
+- 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
+  失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
+  OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。

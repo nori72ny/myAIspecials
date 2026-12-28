@@ -22,7 +22,10 @@ export interface OwnerSessionSharedStore {
    * だけでなく、必須カラム名・型、主キー・CHECK制約、期限インデックス、
    * service_roleと接続ユーザーの select/insert/update/delete 権限、
    * 接続ユーザーの BYPASSRLS（RLS有効・ポリシー0件では迂回権限が無いと
-   * 失効行が読めず未失効と誤認するため必須）、想定外の追加定義
+   * 失効行が読めず未失効と誤認するため必須）、ロールメンバーシップ
+   * （接続ユーザーの所属は service_role のみ許可、service_role の所属は
+   * なし、service_role／接続ユーザーへの想定外ロールの所属なし）、
+   * 想定外の追加定義
    * （インデックス・制約・トリガー・他ロールへの権限）の不存在まで
    * 検証し、いずれか欠ければ false（呼び出し側が503で自動防止する）。
    */
@@ -148,6 +151,69 @@ export class PostgresOwnerSessionStore implements OwnerSessionSharedStore {
            -- 付与されないため current_user 自身を検査する。
            and exists (select 1 from pg_roles
             where rolname = current_user and (rolbypassrls or rolsuper))
+           -- ロールメンバーシップ検査（許可リスト方式）。
+           -- 接続ユーザーが想定外ロールに所属していると、継承（INHERIT）
+           -- または SET ROLE でそのロールの権限を使え、付与先・権限種別の
+           -- ホワイトリスト検査を迂回できる。間接所属も含め再帰で辿り、
+           -- 接続ユーザーの所属先は service_role のみを許可する。
+           -- service_role 自身の所属先は一切許可しない（接続ユーザーが
+           -- service_role 経由で間接所属する経路も同時に閉じる）。
+           -- スーパーユーザーの暗黙の全所属には依存せず、pg_auth_members の
+           -- 実レコードだけを見る。実DBで接続ユーザーが anon/authenticated
+           -- 等へ所属している構成（プラットフォーム管理者ロールでの接続等）
+           -- では false になり503で停止する。その場合は所属が
+           -- service_role のみの専用接続ロールを用意するのが前提。
+           and not exists (
+             with recursive memberships(start_name, role_oid) as (
+               select me.rolname, m.roleid
+               from pg_auth_members m
+               join pg_roles me on me.oid = m.member
+               where me.rolname = current_user or me.rolname = 'service_role'
+               union
+               select ms.start_name, m.roleid
+               from pg_auth_members m
+               join memberships ms on m.member = ms.role_oid
+             )
+             select 1 from memberships ms
+             join pg_roles r on r.oid = ms.role_oid
+             where not (ms.start_name = current_user and r.rolname = 'service_role'))
+           -- 許可した所属でも ADMIN OPTION 付きは通さない。接続ユーザーや
+           -- service_role が service_role を第三者へ再付与できれば、
+           -- 下の「想定外ロールの所属なし」の保証が検査後に崩れる。
+           and not exists (select 1 from pg_auth_members m
+            join pg_roles me on me.oid = m.member
+            where (me.rolname = current_user or me.rolname = 'service_role')
+              and m.admin_option)
+           -- 逆方向: service_role／接続ユーザーへ想定外ロールが所属して
+           -- いると、そのロールが SET ROLE で失効レジストリを読み書き
+           -- できる（例: anon が service_role に所属）。間接所属も含め
+           -- 再帰で辿る。免除は、接続ユーザー自身（service_role への
+           -- 所属を許可したため）、スーパーユーザーとテーブル所有者
+           -- （どちらも元々DB・テーブルを支配できるため所属で増える
+           -- 権限がない）、および authenticator（Supabase の PostgREST
+           -- ログインロールで、設計上 service_role へ SET ROLE できる。
+           -- ただし ADMIN OPTION 付きの場合は免除しない）のみ。
+           and not exists (
+             with recursive members(member_oid, admin_option) as (
+               select m.member, m.admin_option
+               from pg_auth_members m
+               join pg_roles target on target.oid = m.roleid
+               where target.rolname = 'service_role' or target.rolname = current_user
+               union
+               select m.member, m.admin_option
+               from pg_auth_members m
+               join members ms on m.roleid = ms.member_oid
+             )
+             select 1 from members ms
+             join pg_roles r on r.oid = ms.member_oid
+             where r.rolname <> current_user
+               and not r.rolsuper
+               and r.oid not in (select c.relowner from pg_class c
+                 join pg_namespace n on n.oid = c.relnamespace
+                 where n.nspname = 'public'
+                   and c.relname in ('origin_owner_revoked_sessions',
+                     'origin_owner_login_attempts'))
+               and not (r.rolname = 'authenticator' and not ms.admin_option))
            -- 想定外の追加定義の不存在（完全一致の範囲を閉じる）。
            -- インデックス総数: 主キー2件＋期限インデックス1件のみ。
            and (select count(*) from pg_index i
