@@ -96,6 +96,11 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   // （画面構成の移行・第3段）。null = 閉じている、文字列 = その依頼で開く。
   const [creativePanelRequest, setCreativePanelRequest] = useState<string | null>(null);
   const [mobileSurface, setMobileSurface] = useState<MobileChatSurface>('conversation');
+  // 資料入口はチャット画面内の操作行だが、押した直後の見出しが
+  // 「チャット」のままだと行き先と食い違って見える（日次巡回
+  // 2026-12-26再発）。資料の下書きを入れた間だけ見出しを資料に
+  // 合わせ、画面遷移（switchWorkspace）で必ず戻す。
+  const [documentsTitleActive, setDocumentsTitleActive] = useState(false);
   // サイドバー（レイアウト設計 2026-11-16 の段階1）。既定は幅 1,280px
   // 以上で開く（設計メモ §5 判断点1の推奨）。開閉状態の端末内保存は段階3。
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1280);
@@ -134,6 +139,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   useEffect(() => {
     const sync = () => {
       setWorkspace(workspaceLocation());
+      setDocumentsTitleActive(false);
       setCreativePanelRequest(null);
       setMobileSurface('conversation');
     };
@@ -148,6 +154,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
     window.history.pushState(null, '', url);
     setCreativePanelRequest(null);
     setMobileSurface('conversation');
+    setDocumentsTitleActive(false);
     setWorkspace(next);
   };
 
@@ -259,6 +266,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
   const [documentsSignal, setDocumentsSignal] = useState(0);
   const handleSidebarOpenDocuments = () => {
     switchWorkspace('chat');
+    setDocumentsTitleActive(true);
     setDocumentsSignal((value) => value + 1);
     closeSidebarIfOverlay();
   };
@@ -332,7 +340,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         regions and no such target. The link is visually hidden until
         focus (index.css), so the move changes nothing on screen. */}
     {workspace === 'chat' && <a href="#origin-main" data-gesture-allow="skip-to-main" data-gesture-action="navigate" className="origin-skip-link">{isEn ? 'Skip to main content' : 'メインコンテンツへスキップ'}</a>}
-    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onGoHome={handleGoHome} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} onOpenArtifacts={handleSidebarOpenArtifacts} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
+    <OriginSidebar open={sidebarOpen} workspace={workspace} isEn={isEn} onClose={() => setSidebarOpen(false)} onNavigate={handleSidebarNavigate} onNewConversation={handleSidebarNewConversation} onGoHome={handleGoHome} onOpenSettings={onOpenSettings ? handleSidebarOpenSettings : undefined} onOpenImagePanel={handleSidebarOpenImage} imageUnavailableReason={imagePanelAvailability.reason} onOpenDocuments={handleSidebarOpenDocuments} documentsActive={workspace === 'chat' && documentsTitleActive} onOpenArtifacts={handleSidebarOpenArtifacts} onOpenFeatureCatalog={handleSidebarOpenFeatureCatalog} />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     {/* 統一ヘッダー（デザイン是正バッチ6、仕様A）：全画面でシェルが
         1部品を描画する。構成は「開閉ボタン＋ロゴ＋画面タイトル」
@@ -356,7 +364,7 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         >
           <OriginBrandLockup decorative />
         </button>
-        <span className="min-w-0 flex-1 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-bold">{workspace === 'chat' && documentsTitleActive ? (isEn ? 'Make documents' : '資料を作る') : (isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja)}</span>
         <div className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap sm:gap-2">
           <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} open={shellV66 ? historyOpen : undefined} onOpenChange={shellV66 ? handleHistoryOpenChange : undefined} fullView={shellV66} />
         </div>

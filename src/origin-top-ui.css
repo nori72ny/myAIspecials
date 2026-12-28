@@ -1933,6 +1933,9 @@ button.origin-orin-panel__feature-row {
   font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
+  /* 語中改行（「資料づ／くり」等）を避け文節で折る（日次巡回
+     2026-12-28）。未対応ブラウザは通常の折り返しに戻る。 */
+  word-break: auto-phrase;
 }
 .origin-orin-panel__feature-chevron {
   flex: none;
@@ -2388,6 +2391,9 @@ button.origin-orin-panel__feature-row {
   background: var(--bg-elevated);
   pointer-events: none;
   text-align: right;
+  /* 語中改行（「端末内だ／け」）を避け文節で折る（日次巡回
+     2026-12-26再発）。未対応ブラウザは通常の折り返しに戻る。 */
+  word-break: auto-phrase;
   font-size: 14px;
   line-height: 1.45;
   color: var(--text-secondary);
@@ -2728,4 +2734,11 @@ body:has(.origin-add-menu[open]) .origin-gesture__button {
     z-index: 20;
     background: var(--bg-primary, #fff);
   }
+}
+
+/* 呼びかけ案内・注記文の語中改行（「オリ／ン」「資料づ／くり」）
+   防止（日次巡回2026-12-26・27再発）。auto-phrase 未対応環境では
+   通常折り返しにフォールバックする。 */
+.origin-phrase-break {
+  word-break: auto-phrase;
 }
