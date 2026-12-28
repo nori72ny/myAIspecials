@@ -208,9 +208,22 @@ export class TaskClassifier {
 export function classifyTask(request: AITaskRequest): AITaskType {
   if (request.taskType) return request.taskType;
 
-  const normalized = request.goal.toLowerCase();
+  // Code-fail8 fix (2026-12-28): classify on prose only. Fenced code
+  // identifiers must not steer routing — production 47-case run had
+  // `city`/`cid` matching the substring keyword "ci" (test route,
+  // ~9,000-token instruction, 504/502) and `price`/`is_prime`
+  // matching "pr" (review route). Short ASCII keywords therefore
+  // match as whole words only; Japanese keywords keep substring
+  // matching on the prose.
+  const prose = request.goal.replace(/```[\s\S]*?```/g, " ");
+  const normalized = prose.toLowerCase();
   for (const [taskType, keywords] of TASK_KEYWORDS) {
-    if (keywords.some((keyword) => normalized.includes(keyword))) return taskType;
+    const matched = keywords.some((keyword) =>
+      /^[a-z][a-z-]*$/.test(keyword)
+        ? new RegExp(`\\b${keyword}\\b`).test(normalized)
+        : normalized.includes(keyword),
+    );
+    if (matched) return taskType;
   }
 
   if (request.requiresFreshResearch) return "current-information";

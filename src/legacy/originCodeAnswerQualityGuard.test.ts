@@ -348,4 +348,33 @@ describe("quality guard wiring modes", () => {
     expect(out.violations).toEqual([]);
     expect(out.disclosed).toBe(false);
   });
+
+  it("flags return-cardinality change quoted in the answer (N-16 shape)", () => {
+    const answer = [
+      "## 結論",
+      "安全です。元のコードは fetchall() で全件を返します。",
+      "## 改善コード",
+      "```python",
+      "def get_user(conn, name):",
+      "    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchone()",
+      "```",
+      "このコードは実行して確認していません。",
+    ].join("\n");
+    expect(checkOriginCodeAnswerQualityGuard(answer).violations)
+      .toContain("return-cardinality-changed");
+  });
+  it("does not flag same-cardinality fix code", () => {
+    const answer = [
+      "## 結論",
+      "問題点があります。元のコードは fetchall() で全件を返します。",
+      "## 改善コード",
+      "```python",
+      "def get_user(conn, name):",
+      "    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()",
+      "```",
+      "このコードは実行して確認していません。",
+    ].join("\n");
+    expect(checkOriginCodeAnswerQualityGuard(answer).violations)
+      .not.toContain("return-cardinality-changed");
+  });
 });

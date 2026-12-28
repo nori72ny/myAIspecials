@@ -208,6 +208,26 @@ export function checkOriginCodeAnswerQualityGuard(
     }
   }
 
+  // 7b. Return-cardinality change (case N-16): the answer itself
+  // quotes the original fetchall() shape while the presented fix
+  // switches to fetchone() (or the reverse), changing how many rows
+  // callers receive. Disclosure-level only: a requested cardinality
+  // change is legitimate, so this never triggers regeneration.
+  const outsideFix = answerText.replace(FENCED, (whole, _lang, body: string) =>
+    fixBlocks.includes(body) ? "" : whole,
+  );
+  const cardinalityPairs: ReadonlyArray<readonly [RegExp, RegExp]> = [
+    [/\bfetchall\s*\(/, /\bfetchone\s*\(/],
+    [/\bfetchone\s*\(/, /\bfetchall\s*\(/],
+  ];
+  if (
+    cardinalityPairs.some(
+      ([from, to]) => from.test(outsideFix) && to.test(fixCode) && !from.test(fixCode),
+    )
+  ) {
+    violations.push("return-cardinality-changed");
+  }
+
   // 8. Expected-value arithmetic in confirmation code: literal
   //    INSERT totals recomputed deterministically; a stated
   //    expectation that disagrees (real cases E-05-k2/k3/k6:

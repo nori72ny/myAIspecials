@@ -28,6 +28,10 @@ import {
   renderOriginReviewFindings,
 } from "./originReviewFindingsJson.js";
 import { recordOriginCloudflareNeuronEstimate } from "./originProviderCapacityLedger.js";
+import {
+  decideOriginCodeTaskRoute,
+  originLightweightCodeTaskInstruction,
+} from "./originCodeTaskRoute.js";
 import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.js";
 
 /**
@@ -641,6 +645,8 @@ interface OriginCloudflarePreparedInference {
   findingsJson: boolean;
   /** Split-review unit: raw unit JSON body, unit budget, thinking suppressed, never streamed raw. */
   splitReviewUnit: boolean;
+  /** Lightweight code-task route (bugfix/code-only/explain): thinking suppressed. */
+  suppressThinking: boolean;
 }
 
 /**
@@ -674,8 +680,27 @@ async function prepareOriginCloudflareInference(
   const proof = await verifyOriginCloudflareWorkersFreePlanCached(fetchImpl, credentials, transport, nowMs);
   if (proof.ok === false) throw new OriginCloudflarePreflightError("plan-proof-failed", proof.reason);
 
+  // Code-fail8 wiring (2026-12-28): self-contained bugfix /
+  // code-only / explain requests take the lightweight instruction,
+  // bounded budget, and thinking suppression instead of the heavy
+  // compact base that timed out / emptied in the 47-case run.
+  // Split-review units and analyzer chunks keep their own contracts.
+  const lastUserMessage = [...providerRequest.messages].reverse()
+    .find((message) => message.role === "user")?.content ?? "";
+  const codeTaskRoute = providerRequest.splitReviewUnitRequest === true
+      || providerRequest.analyzerChunkRequest === true
+    ? null
+    : decideOriginCodeTaskRoute(lastUserMessage);
+  const lightweightCodeTask = codeTaskRoute?.lightweight === true;
   const messages = [
-    { role: "system", content: sanitizePreEgress(providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction) },
+    {
+      role: "system",
+      content: sanitizePreEgress(
+        lightweightCodeTask
+          ? originLightweightCodeTaskInstruction(codeTaskRoute?.kind ?? "none")
+          : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
+      ),
+    },
     ...providerRequest.messages.map((message) => ({
       role: message.role === "user" ? "user" : "assistant",
       content: sanitizePreEgress(message.content),
@@ -695,7 +720,9 @@ async function prepareOriginCloudflareInference(
     ? ORIGIN_SPLIT_REVIEW_UNIT_COMPLETION_BUDGET_TOKENS
     : providerRequest.analyzerChunkRequest === true
       ? Math.max(originRequestCompletionBudget(providerRequest), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS)
-      : originRequestCompletionBudget(providerRequest);
+      : lightweightCodeTask && codeTaskRoute?.completionBudgetTokens != null
+        ? Math.min(originRequestCompletionBudget(providerRequest), codeTaskRoute.completionBudgetTokens)
+        : originRequestCompletionBudget(providerRequest);
   return {
     messages,
     timeoutMs,
@@ -703,8 +730,10 @@ async function prepareOriginCloudflareInference(
     // A split unit carries its own JSON schema; the single-batch
     // findings parse/render must not touch it (it would reject every
     // unit as a contract violation).
-    findingsJson: !splitReviewUnit && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction),
+    findingsJson: !splitReviewUnit && !lightweightCodeTask
+      && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction),
     splitReviewUnit,
+    suppressThinking: lightweightCodeTask && codeTaskRoute?.suppressThinking === true,
   };
 }
 
@@ -776,7 +805,7 @@ export async function executeOriginCloudflareProvider(
   const transport = { count: 0 };
   try {
     const prepared = await prepareOriginCloudflareInference(providerRequest, credentials, fetchImpl, options, transport);
-    const { messages, timeoutMs, completionTokenBudget, findingsJson, splitReviewUnit } = prepared;
+    const { messages, timeoutMs, completionTokenBudget, findingsJson, splitReviewUnit, suppressThinking } = prepared;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
@@ -796,7 +825,7 @@ export async function executeOriginCloudflareProvider(
             // body (measured E-05 length/empty). Cloudflare's official
             // example passes this kwarg for this model. Normal chat
             // bodies stay byte-identical to before.
-            ...((findingsJson || splitReviewUnit) ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+            ...((findingsJson || splitReviewUnit || suppressThinking) ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }),
           signal: controller.signal,
         },
@@ -958,7 +987,7 @@ export async function executeOriginCloudflareProviderStream(
             stream: true,
             // Same findings-JSON-only thinking suppression as the
             // blocking executor; normal stream bodies are unchanged.
-            ...((prepared.findingsJson || prepared.splitReviewUnit) ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+            ...((prepared.findingsJson || prepared.splitReviewUnit || prepared.suppressThinking) ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }),
           signal: controller.signal,
         },
