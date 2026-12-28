@@ -324,8 +324,12 @@ export function isSelfContainedCodeTaskRequest(message: string): boolean {
  * canonical determination has always behaved.
  */
 function hasExplicitOriginResearchRequest(message: string): boolean {
-  return /(?:検索|調査|リサーチ)(?:を)?(?:して|してください|して下さい|する|してほしい)|(?:一次情報|出典|公開情報).{0,12}(?:を)?(?:調べ|確認|探|集め)|(?:調べ|確認|探).{0,24}(?:出典|一次情報|公開情報)/s.test(message)
-    || /\b(?:research|search(?:\s+for)?|look\s+up|find\s+sources?|check\s+sources?)\b/i.test(message);
+  // Code-fail8 fix (2026-12-28, case N-03): judge research intent on
+  // prose only. A fenced function named `search` previously grounded
+  // a self-contained code review into web research.
+  const { prose } = splitOriginMessageFences(message);
+  return /(?:検索|調査|リサーチ)(?:を)?(?:して|してください|して下さい|する|してほしい)|(?:一次情報|出典|公開情報).{0,12}(?:を)?(?:調べ|確認|探|集め)|(?:調べ|確認|探).{0,24}(?:出典|一次情報|公開情報)/s.test(prose)
+    || /\b(?:research|search(?:\s+for)?|look\s+up|find\s+sources?|check\s+sources?)\b/i.test(prose);
 }
 
 function requiresOriginGroundedResearchWithCurrentInformation(
