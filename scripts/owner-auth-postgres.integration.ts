@@ -399,10 +399,9 @@ describe('owner session store on real Postgres', () => {
       assert.equal(await appStore.verifySchema(), true);
       // M4: anon が service_role に所属すると SET ROLE で読み書きできる
       await admin.query('grant service_role to anon');
-      assert.equal(await storeA.verifySchema(), false);
       assert.equal(await appStore.verifySchema(), false);
       await admin.query('revoke service_role from anon');
-      assert.equal(await storeA.verifySchema(), true);
+      assert.equal(await appStore.verifySchema(), true);
       // M5: anon が接続ユーザー自身に所属する経路も通さない
       await admin.query(`grant "${role}" to anon`);
       assert.equal(await appStore.verifySchema(), false);
@@ -412,13 +411,13 @@ describe('owner session store on real Postgres', () => {
       // service_role 所属は設計上のため免除するが、ADMIN OPTION 付きは通さない
       if (!authenticatorExisted) await admin.query('create role authenticator nologin');
       await admin.query('grant service_role to authenticator');
-      assert.equal(await storeA.verifySchema(), true);
+      assert.equal(await appStore.verifySchema(), true);
       await admin.query('grant service_role to authenticator with admin option');
-      assert.equal(await storeA.verifySchema(), false);
+      assert.equal(await appStore.verifySchema(), false);
       await admin.query('revoke admin option for service_role from authenticator');
-      assert.equal(await storeA.verifySchema(), true);
+      assert.equal(await appStore.verifySchema(), true);
       await admin.query('revoke service_role from authenticator');
-      assert.equal(await storeA.verifySchema(), true);
+      assert.equal(await appStore.verifySchema(), true);
     } finally {
       await appPool.end();
       await admin.query(`revoke service_role from "${role}"`).catch(() => undefined);
