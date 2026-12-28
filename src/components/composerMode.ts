@@ -39,7 +39,7 @@ const META_JA: Record<ComposerMode, ComposerModeMeta> = {
     placeholder: '調べたいことを書いてください',
   },
   agent: {
-    label: 'まろすけにおまかせ',
+    label: 'のりんにおまかせ',
     description: '送ると、おまかせ画面で計画を確認します',
     placeholder: 'おまかせしたいことを書いてください',
   },

@@ -46,7 +46,7 @@ describe('buildAlterEgoInstruction', () => {
   const instruction = buildAlterEgoInstruction();
 
   it('frames the mode as Orin himself with a switched personality, not a different character', () => {
-    expect(instruction).toContain('you are Marosuke');
+    expect(instruction).toContain('you are Norin');
     expect(instruction).toContain('personality switches');
     expect(instruction).toContain('not a different character');
   });

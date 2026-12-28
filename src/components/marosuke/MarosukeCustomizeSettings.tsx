@@ -14,7 +14,7 @@ import {
 import './MarosukeCustomizeSettings.css';
 
 /**
- * まろすけの見た目を選ぶ設定（試作）。
+ * のりんの見た目を選ぶ設定（試作）。
  * 選ぶと即時プレビューに反映し、端末内だけに保存する。
  * 既存の設定画面へ組み込む前段として単体で動く形にする。
  */
@@ -67,7 +67,7 @@ export default function MarosukeCustomizeSettings() {
   return (
     <section aria-labelledby="marosuke-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5">
       <h3 id="marosuke-heading" className="text-sm font-bold">{MAROSUKE_NAME}の見た目</h3>
-      <p className="origin-muted text-[13px] leading-5">色・表情・小物を選べます。選んだ見た目はこの端末だけに保存されます。呼びかけ待受をONにすると「ハイ、まろすけ」で開始、会話中は「バイバイ、まろすけ」で終了できます（「ハイ、オリン」でも使えます）。</p>
+      <p className="origin-muted text-[13px] leading-5">色・表情・小物を選べます。選んだ見た目はこの端末だけに保存されます。呼びかけ待受をONにすると「ハイ、のりん」で開始、会話中は「バイバイ、のりん」で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）。</p>
       <div data-testid="marosuke-preview" className="marosuke-preview">
         <MarosukeCharacter customize={value} size={64} />
         <div>

@@ -230,7 +230,7 @@ export default function OriginSidebar({
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Sparkles aria-hidden="true" size={18} strokeWidth={1.9} />
-            {isEn ? 'What Marosuke can do' : 'できること'}
+            {isEn ? 'What Norin can do' : 'できること'}
           </button>
         </nav>
 
