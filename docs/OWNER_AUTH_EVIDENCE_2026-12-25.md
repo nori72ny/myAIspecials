@@ -848,3 +848,54 @@ skipped・neutralは成功に数えない）。
 - 未確認のまま: 実DBマイグレーション適用、実DBでの複数インスタンス
   失効・DB障害時503実証、Preview運用・ロールバック実測、本番既定
   OFF実値、interop発行UIの実画面往復、実機・モバイル幅、外部合格。
+
+## 8.98指摘対応（2026-12-28、CI証拠確定）
+
+外部再検査8.98/10（不合格、合格まであと0.02点）を受け、コードは
+変更せず、CI証拠の確定と固定だけを行った。実DB適用・マージ・
+本番公開・認証ONはしていない。費用$0。合格とは言わない。
+
+- 対象head `75e5b3749f488ee5d49708ef7b226c21691af3ba`
+  （8.95指摘修正、ロールメンバーシップ検査）のcheck-runsを
+  2026-12-28 12:50 JST以降に全件（perPage=100）再取得した。
+- 生履歴は77件（success 61／skipped 10／neutral 1／failure 5）。
+  failure 5件はすべて過去実行のもので、同一headの再実行で
+  同名checkがsuccessに回復している（isolated-session 2件、
+  postgres-concurrency (16) 1件、build-and-test (22.x) 1件、
+  Verify Quality & Code Guidelines 1件）。生履歴のfailureを
+  現在の失敗と読まないこと。逆に、再実行で回復した事実をもって
+  過去failureが無かったことにもしない。
+- check名ごとの最新17種類は完了17件・failure 0
+  （success 14／skipped 2／neutral 1。skipped・neutralは
+  成功に数えない）。内訳は下表のとおりで、各行の実行URLが
+  そのcheck名の最新実行である。CodeQLとScorecardは再実行対象に
+  含まれず、初回実行が最新である（URLのrun番号が他より小さい
+  のはそのためで、別headの実績ではない。全行ともhead
+  `75e5b374` に対するcheck-runである）。
+
+| check | 結果 | 実行URL |
+|---|---|---|
+| Analyze (javascript-typescript) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020064/job/161473903933 |
+| Artifact isolation (chromium) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161473904905 |
+| Artifact isolation (firefox) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161473905069 |
+| Artifact isolation (webkit) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161473904881 |
+| build-and-test (22.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161474006723 |
+| build-and-test (24.x) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161474006866 |
+| CodeQL | success | https://github.com/nori72ny/myAIspecials/runs/161445443590 |
+| Dependency Review | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161473904885 |
+| Generate CHANGELOG & GitHub Release | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161479468970 |
+| isolated-session | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020206/job/161473904848 |
+| postgres-concurrency (16) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020206/job/161473904563 |
+| postgres-concurrency (18) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020206/job/161473904772 |
+| Scorecard | neutral | https://github.com/nori72ny/myAIspecials/runs/161443816568 |
+| Scorecard Analysis | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020015/job/161473903538 |
+| Secret scanning (Gitleaks) | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161473904523 |
+| Verify main SHA in Vercel production | skipped | https://github.com/nori72ny/myAIspecials/actions/runs/52217020144/job/161479468231 |
+| Verify Quality & Code Guidelines | success | https://github.com/nori72ny/myAIspecials/actions/runs/52217020023/job/161473903817 |
+
+- 本節追加による新headのSHA・CI内訳は自己参照のため、PR本文へ
+  最終head基準で記録する。過去headのCI実績を新headへ転用しない。
+- 未確認のまま: 実DBマイグレーション適用（最重要・未適用）、
+  実DBでの複数インスタンス失効・DB障害時503実証、Preview運用・
+  ロールバック実測、本番既定OFF実値、interop発行UIの実画面往復、
+  実機・モバイル幅、外部合格（全軸9.0以上）。
