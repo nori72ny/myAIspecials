@@ -75,6 +75,7 @@ import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnsw
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { resolveOriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
 import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { cleanWeeklyQualityAnswer, weeklyQualityCleanupMayArm } from "./originWeeklyQuality.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
   buildProposalDeckChatArtifact,
@@ -549,6 +550,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       const codeQualityGuardArmed =
         codePatternGateArmed &&
         resolveOriginCodeAnswerQualityGuardMode(env) !== "off";
+      // Weekly quality 2026-12-28 (major 2): a budget/planning
+      // answer is buffered so unrelated code disclosure / false
+      // auto-check notes can be removed before release.
+      const weeklyCleanupArmed =
+        !deckRequested && !deckRecordsPlan && weeklyQualityCleanupMayArm(lastUserMessage);
       // Answer verification, shadow (V-PR-3; design sections 3-5):
       // the class-A core — an answer the review policy requires an
       // independent check for — joins the buffer-armed set, so the
@@ -610,7 +616,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed || weeklyCleanupArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -804,7 +810,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed || latexNormalized) {
+      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed || weeklyCleanupArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -907,6 +913,16 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           }
           if (codeQualityGuard.text !== gatedText) {
             gatedText = codeQualityGuard.text;
+            flushBuffered = false;
+          }
+        }
+        // Weekly quality 2026-12-28 (major 2): same cleanup as the
+        // non-streaming router, on the buffered text before release.
+        {
+          const weeklyCleanup = cleanWeeklyQualityAnswer({ requestText: lastUserMessage, answerText: gatedText });
+          if (weeklyCleanup.removed.length > 0) {
+            console.info("[origin-chat] weekly quality cleanup (stream)", { requestId, removed: weeklyCleanup.removed });
+            gatedText = weeklyCleanup.text;
             flushBuffered = false;
           }
         }

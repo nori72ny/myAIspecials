@@ -122,6 +122,7 @@ import {
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { cleanWeeklyQualityAnswer } from "./originWeeklyQuality.js";
 import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
 import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
 import { resolveOriginSplitReviewMode, tryOriginSplitReview } from "./originSplitReviewWiring.js";
@@ -3633,10 +3634,17 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // (ORIGIN_BUSINESS_PLANNING_AUDIT_MODE=enforce) the gate returns
       // the text to deliver — deterministically corrected figures plus
       // a plain-language disclosure note for what could not be fixed.
+      // Weekly quality 2026-12-28 (major 2): drop model-mimicked
+      // unrelated code disclosure / false auto-check notes before
+      // the audit gate and delivery see the text.
+      const weeklyCleanup = cleanWeeklyQualityAnswer({ requestText: lastUserMessage, answerText: codeQualityGuard.text });
+      if (weeklyCleanup.removed.length > 0) {
+        console.info("[origin-chat] weekly quality cleanup", { requestId, removed: weeklyCleanup.removed });
+      }
       const auditGate = applyOriginBusinessPlanningAuditGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: codeQualityGuard.text,
+        answerText: weeklyCleanup.text,
         requestText: lastUserMessage,
         fallbackText: intentInput,
         env,

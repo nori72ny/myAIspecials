@@ -163,7 +163,7 @@ describe("resolution and the template", () => {
 
 describe("tokyo skytree height (Preview decisive question, 2026-12-20)", () => {
   it("matches bare height asks and serves 634m with the official source", () => {
-    for (const question of ["東京スカイツリーの高さは？", "スカイツリーの高さは何メートルですか", "東京スカイツリーの高さを教えてください"]) {
+    for (const question of ["東京スカイツリーの高さは？", "スカイツリーの高さは何メートルですか", "東京スカイツリーの高さを教えてください", "東京スカイツリーの高さは？出典も教えて", "スカイツリーの高さを出典付きで教えてください"]) {
       expect(matchOriginStableFactQuestion(question)?.fact.id, question).toBe("tokyo-skytree-height");
     }
     const resolution = resolveOriginStableFactAnswer("東京スカイツリーの高さは？", Date.UTC(2026, 11, 20, 5, 0, 0));
