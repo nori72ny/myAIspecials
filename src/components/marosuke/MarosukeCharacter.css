@@ -1,4 +1,4 @@
-/* まろすけの動き。transform/opacity のみ（合成のみで性能劣化なし）。
+/* のりんの動き。transform/opacity のみ（合成のみで性能劣化なし）。
    周期の違う層を重ね、機械的な等速運動に見えないようにする。 */
 .marosuke-root { display: block; overflow: visible; }
 .marosuke-float { animation: marosuke-float var(--mk-float-ms, 4200ms) ease-in-out infinite; transform-origin: 50px 58px; }

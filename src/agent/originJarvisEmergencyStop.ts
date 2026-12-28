@@ -10,7 +10,7 @@ export function normalizeStopText(text: unknown): string {
   return String(text ?? '')
     .toLowerCase()
     .replace(/[\s、。,.!！?？・~〜「」『』]/g, '')
-    .replace(/^(はいおりん|ハイオリン|おりん|オリン|じゃーびす|ジャービス|jarvis)/u, '');
+    .replace(/^(はいのりん|ハイノリン|のりん|ノリン|はいまろすけ|ハイマロスケ|まろすけ|マロスケ|はいおりん|ハイオリン|おりん|オリン|じゃーびす|ジャービス|jarvis)/u, '');
 }
 
 const NOT_STOP_RE = new RegExp([

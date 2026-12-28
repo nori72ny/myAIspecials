@@ -94,9 +94,9 @@ describe('VoiceConversationBar', () => {
     // Controls stay fail-closed, but the guide line itself is
     // always on the top screen, Japanese and English together.
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「ハイ、まろすけ」（Hi, Marosuke）');
+      .toContain('「ハイ、のりん」（Hi, Norin）');
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「バイバイ、まろすけ」（Bye-bye, Marosuke）');
+      .toContain('「バイバイ、のりん」（Bye-bye, Norin）');
     expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
     expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
   });
@@ -106,19 +106,19 @@ describe('VoiceConversationBar', () => {
     const { controller } = makeController(false);
     render(<VoiceConversationBar language="ja" controller={controller} />);
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「ハイ、まろすけ」（Hi, Marosuke）');
+      .toContain('「ハイ、のりん」（Hi, Norin）');
     expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });
 
-  it('shows a single 「まろすけと会話」 entry button that starts the conversation at once', async () => {
+  it('shows a single 「のりんと会話」 entry button that starts the conversation at once', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
     render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
     const start = screen.getByTestId('voice-conversation-start');
     // Top-screen simplification (2026-11-29, spec §1): the entry is
     // the composer's navy pill — visible label 「会話」, with the
-    // full 「まろすけと会話」 carried as its accessible name.
-    expect(start.getAttribute('aria-label')).toBe('まろすけと会話');
+    // full 「のりんと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('のりんと会話');
     expect(start.textContent).toContain('会話');
     expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
 
@@ -126,7 +126,7 @@ describe('VoiceConversationBar', () => {
     expect(controller.getState().mode).toBe('on');
     // Orin opens: the greeting is spoken before any listening.
     expect(speech.spoken).toHaveLength(1);
-    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('まろすけが話しています');
+    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('のりんが話しています');
 
     await finishOpening(speech);
     expect(controller.getState().phase).toBe('listening');
@@ -140,10 +140,10 @@ describe('VoiceConversationBar', () => {
     const { controller } = makeController();
     render(<VoiceConversationBar language="ja" controller={controller} />);
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toBe('呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）');
+      .toBe('呼びかけ待受ONで「ハイ、のりん」（Hi, Norin）と言うと開始、会話中は「バイバイ、のりん」（Bye-bye, Norin）で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）');
   });
 
-  it('tells the owner while listening that 「バイバイ、まろすけ」 ends the conversation', async () => {
+  it('tells the owner while listening that 「バイバイ、のりん」 ends the conversation', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
     render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
@@ -163,7 +163,7 @@ describe('VoiceConversationBar', () => {
     expect(controller.getState().wakeWaiting).toBe(true);
     expect(controller.getState().phase).toBe('idle');
     expect(speech.spoken).toEqual([]);
-    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、まろすけ」と呼びかけてください（「ハイ、オリン」でも使えます）');
+    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、のりん」と呼びかけてください（「ハイ、まろすけ」「ハイ、オリン」でも使えます）');
     controller.setWakeWaiting(false);
     controller.stopConversation();
   });

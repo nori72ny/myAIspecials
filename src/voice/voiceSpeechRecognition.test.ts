@@ -62,8 +62,9 @@ describe('normalizeHeardText', () => {
 describe('matchWakePhrase', () => {
   it('matches the plain phrase', () => {
     expect(matchWakePhrase('ハイ、オリン').matched).toBe(true);
+    expect(matchWakePhrase('ハイ、のりん').matched).toBe(true);
     expect(matchWakePhrase('ハイ、まろすけ').matched).toBe(true);
-    expect(matchWakePhrase('はいまろすけ、明日の天気を教えて').remainder).toBe('明日の天気を教えて');
+    expect(matchWakePhrase('はいのりん、明日の天気を教えて').remainder).toBe('明日の天気を教えて');
     expect(matchWakePhrase('はいおりん').matched).toBe(true);
   });
 
@@ -80,15 +81,16 @@ describe('matchWakePhrase', () => {
 });
 
 describe('matchEndPhrase', () => {
-  it('primary phrase is 「バイバイ、まろすけ」 and former phrase stays accepted', () => {
-    expect(END_PHRASE).toBe('バイバイ、まろすけ');
+  it('primary phrase is 「バイバイ、のりん」 and former phrase stays accepted', () => {
+    expect(END_PHRASE).toBe('バイバイ、のりん');
   });
 
   it('matches the plain phrase and its spelling variants', () => {
     expect(matchEndPhrase('バイバイ、オリン')).toBe(true);
+    expect(matchEndPhrase('バイバイ、のりん')).toBe(true);
     expect(matchEndPhrase('バイバイ、まろすけ')).toBe(true);
-    expect(matchEndPhrase('バイバイ、まろすけ、ありがとう')).toBe(true);
-    expect(matchEndPhrase('バイバイ、まろすけってどういう意味？')).toBe(false);
+    expect(matchEndPhrase('バイバイ、のりん、ありがとう')).toBe(true);
+    expect(matchEndPhrase('バイバイ、のりんってどういう意味？')).toBe(false);
     expect(matchEndPhrase('バイバイ オリン')).toBe(true);
     expect(matchEndPhrase('ばいばいおりん')).toBe(true);
     expect(matchEndPhrase('バイバイ、オリン。')).toBe(true);

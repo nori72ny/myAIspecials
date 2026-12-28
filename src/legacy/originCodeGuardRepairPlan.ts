@@ -59,6 +59,8 @@ const VIOLATION_LABEL_JA: Record<string, string> = {
     "攻撃例の成立条件（複数文実行を許可するドライバ等）が示されていません",
   "missing-unexecuted-disclosure": "提示コードが未実行であることが示されていません",
   "equivalence-section-empty": "同等性・境界条件の説明が空です",
+  "return-cardinality-changed":
+    "修正コードが戻り値の件数（fetchall/fetchone等）を変えており、呼び出し側への影響が未確認です",
 };
 
 export function specificDisclosureJa(violations: string[]): string {

@@ -587,6 +587,23 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
     fireEvent.click(entry);
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
     expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
+    // 見出しは行き先に合わせ「資料を作る」（日次巡回2026-12-26：
+    // 「チャット」のままは再発欠陥）。通常遷移で戻る。
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('資料を作る');
+    // サイドバーの選択色も資料へ移り、チャットと二重にならない
+    // （日次巡回2026-12-27）。
+    expect(screen.getByTestId('sidebar-documents').className).toContain('origin-nav-active');
+    expect(screen.getByTestId('sidebar-nav-chat').className).not.toContain('origin-nav-active');
+    expect(screen.getByTestId('origin-sidebar').querySelectorAll('.origin-nav-active')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('sidebar-nav-chat'));
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('チャット');
+    expect(screen.getByTestId('origin-shell-header').textContent).not.toContain('資料を作る');
+    expect(screen.getByTestId('sidebar-nav-chat').className).toContain('origin-nav-active');
+    expect(screen.getByTestId('sidebar-documents').className).not.toContain('origin-nav-active');
+    // 残っている依頼でも選択は1件だけ（日次巡回2026-12-27二重選択）。
+    fireEvent.click(screen.getByTestId('sidebar-nav-remaining'));
+    expect(screen.getByTestId('sidebar-nav-remaining').className).toContain('origin-nav-active');
+    expect(screen.getByTestId('origin-sidebar').querySelectorAll('.origin-nav-active')).toHaveLength(1);
   });
 
   it('opens the artifact list from the sidebar and opens the chosen artifact (external P0)', () => {

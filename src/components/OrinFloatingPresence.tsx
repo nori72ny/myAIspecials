@@ -416,7 +416,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
   // P4 改訂（2026-11-23）で廃止した（定数のコメント参照）。
   const compact = pillText !== null;
   const catSize = compact ? ORIN_PRESENCE_CAT_SIZE_COMPACT_PX : ORIN_PRESENCE_CAT_SIZE_PX;
-  // まろすけの呼吸・浮遊は MarosukeCharacter 側の動きが担う。
+  // のりんの呼吸・浮遊は MarosukeCharacter 側の動きが担う。
   // 作業中の文には末尾に点滅ドットを付ける（2026-11-20 18:17）。
   // 文自体が省略記号（…）で終わる場合はドットがその役割を引き
   // 継ぐため、表示では省略記号を外す（二重の点々を避ける）。
@@ -435,7 +435,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
         // 2026-11-25, axe serious): the visible name tag reads
         // "Orin", so the accessible name starts with it instead of
         // naming only the action.
-        aria-label={ja ? 'まろすけ（いまの作業を表示）' : 'Marosuke (Show current work)'}
+        aria-label={ja ? 'のりん（いまの作業を表示）' : 'Norin (Show current work)'}
       >
         {/* 一体吹き出し（レーンC、2026-12-16）：名前タグと状態文を
             別々の浮遊要素にせず、アバターの横の吹き出し1枚に
@@ -452,7 +452,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
           <span className={`origin-orin-presence__bubble${pillText !== null ? ' has-status' : ''}`} data-testid="origin-orin-presence-bubble">
             <span className="origin-orin-presence__name-row">
               <span className={`origin-orin-presence__state-dot${active && pillText !== null ? ' is-active' : ''}`} aria-hidden="true" />
-              <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">{ja ? 'まろすけ' : 'Marosuke'}</span>
+              <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">{ja ? 'のりん' : 'Norin'}</span>
             </span>
             {pillText !== null && (
               <span

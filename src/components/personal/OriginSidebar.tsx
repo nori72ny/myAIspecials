@@ -38,6 +38,9 @@ type OriginSidebarProps = {
   /** 資料の入口（週次品質検査 第3回 欠陥#7）：チャットへ移り、資料の
       下書きを入れる。 */
   onOpenDocuments: () => void;
+  /** 資料の下書きを入れた直後は見出しと選択表示を資料に合わせる
+      （日次巡回2026-12-27：見出し・選択色が「チャット」に残る）。 */
+  documentsActive?: boolean;
   /** 成果物の入口（外部検査P0、2026-12-16「成果物導線欠落」）：
       作った成果物の一覧を開く。従来は履歴検索で見つけても開けず、
       サイドバーにも行き先が無かった。 */
@@ -70,6 +73,7 @@ export default function OriginSidebar({
   onOpenFeatureCatalog,
   imageUnavailableReason,
   onOpenDocuments,
+  documentsActive = false,
   onOpenArtifacts,
 }: OriginSidebarProps) {
   const imageDisabled = imageUnavailableReason === 'generating' || imageUnavailableReason === 'editing' || imageUnavailableReason === 'offline';
@@ -81,7 +85,7 @@ export default function OriginSidebar({
         ? (isEn ? 'Unavailable while offline' : 'オフラインのため使えません')
         : undefined;
   const renderNavItem = ({ mode, ja, en, Icon }: (typeof NAV_ITEMS)[number]) => {
-    const active = workspace === mode;
+    const active = workspace === mode && !(mode === 'chat' && documentsActive);
     return (
       <button
         key={mode}
@@ -184,15 +188,17 @@ export default function OriginSidebar({
             <ImagePlus aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Generate an image' : '画像を生成'}
           </button>
-          {/* 資料（週次品質検査 第3回 欠陥#7）：画像と同じ操作行。画面
-              ではないため選択状態は付けない。押すとチャットへ移り、
-              資料の下書きを入力欄に入れる。 */}
+          {/* 資料（週次品質検査 第3回 欠陥#7）：画像と同じ操作行。押すと
+              チャットへ移り、資料の下書きを入力欄に入れる。下書きが
+              入っている間だけ見出しと選択表示を資料に合わせる
+              （日次巡回2026-12-27）。 */}
           <button
             type="button"
             data-testid="sidebar-documents"
             data-gesture-target="nav:documents" data-gesture-action="navigate"
+            aria-current={documentsActive ? 'page' : undefined}
             onClick={onOpenDocuments}
-            className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
+            className={`${documentsActive ? 'origin-nav-active' : 'origin-sidebar-item'} flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm`}
           >
             <FileText aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Make documents' : '資料を作る'}
@@ -224,7 +230,7 @@ export default function OriginSidebar({
             className="origin-sidebar-item flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm"
           >
             <Sparkles aria-hidden="true" size={18} strokeWidth={1.9} />
-            {isEn ? 'What Marosuke can do' : 'できること'}
+            {isEn ? 'What Norin can do' : 'できること'}
           </button>
         </nav>
 
