@@ -103,7 +103,7 @@ export const appendOrderCaveat = (a: string) =>
   needsOrderCaveat(a) ? a.replace(/\n?$/, "\n\n") + ORDER_CAVEAT + "\n" : a;
 
 // F7 + assert-in-comment: confirmation that cannot fail / broken.
-const DEFINED = /(?:def|function)[ \t]+(\w+)[ \t]*\(|(?:const|let|var)[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?(?:\([^)]*\)|\w+)[ \t]*=>/g;
+const DEFINED = /(?:def|function)[ \t]{1,4}(\w{1,64})[ \t]{0,4}\(|(?:const|let|var)[ \t]{1,4}(\w{1,64})[ \t]{0,4}=[ \t]{0,4}(?:async[ \t]{1,4})?(?:\([^)]{0,200}\)|\w{1,64})[ \t]{0,4}=>/g;
 const definedNames = (code: string) =>
   [...code.matchAll(DEFINED)].map((m) => m[1] ?? m[2]);
 const stripComments = (code: string) =>
