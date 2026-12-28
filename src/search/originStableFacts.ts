@@ -244,6 +244,11 @@ const STABLE_FACT_LEADING_MODIFIERS: readonly string[] = [
  * them (repeatedly, both ends) nothing may remain. */
 const STABLE_FACT_FRAME_TOKENS: readonly string[] = [
   "を教えてください", "について教えて", "を教えて", "教えて",
+  // Weekly quality 2026-12-28 Q1: asking for the source alongside
+  // the value is exactly what the table answer carries; it must
+  // not disqualify the bare ask.
+  "出典も教えてください", "出典も教えて", "出典付きで教えて", "出典付きで",
+  "出典も", "出典を", "出典",
   "は何パーセント", "は何%", "は何", "はいくら", "はどのくらい", "はどれくらい", "は何メートル", "何メートル", "メートル",
   "を知りたい", "を聞きたい", "ですか", "ますか",
   "ください", "パーセント", "は", "が", "を", "に", "何", "%", "か",
