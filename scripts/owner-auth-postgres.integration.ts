@@ -464,6 +464,11 @@ describe('owner session store on real Postgres', () => {
       return rows[0];
     };
     try {
+      // 履歴確認は必須のため、正常系には履歴テーブル（記録なし）が要る
+      await pool.query('create schema supabase_migrations');
+      await pool.query(
+        'create table supabase_migrations.schema_migrations (version text primary key, name text)',
+      );
       // P1: 置換忘れは false
       assert.equal((await runPrecheck('REPLACE_ME')).overall_ready_for_apply_decision, false);
       // P2: 正常な最小構成（未適用・所属なし・BYPASSRLS）は true
@@ -494,6 +499,56 @@ describe('owner session store on real Postgres', () => {
       await admin.query(`alter role "${role}" nologin`);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
       await admin.query(`alter role "${role}" login`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P8: 履歴に 20261225200000 の記録があれば適用済みとして false
+      await pool.query(
+        "insert into supabase_migrations.schema_migrations (version, name) values ('20261225200000', 'origin_owner_session_store')",
+      );
+      const histRow = await runPrecheck(role);
+      assert.equal(histRow.migration_history_record_absent, false);
+      assert.equal(histRow.overall_ready_for_apply_decision, false);
+      await pool.query(
+        "delete from supabase_migrations.schema_migrations where version = '20261225200000'",
+      );
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P9: 履歴テーブル自体が無い（履歴未確認）も false（任意確認にしない）
+      await pool.query('drop table supabase_migrations.schema_migrations');
+      const noHistRow = await runPrecheck(role);
+      assert.equal(noHistRow.migration_history_table_exists, false);
+      assert.equal(noHistRow.overall_ready_for_apply_decision, false);
+      await pool.query(
+        'create table supabase_migrations.schema_migrations (version text primary key, name text)',
+      );
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P10: 存在しない接続ユーザー・空文字は false
+      assert.equal((await runPrecheck('owner_auth_no_such_role')).overall_ready_for_apply_decision, false);
+      assert.equal((await runPrecheck('')).overall_ready_for_apply_decision, false);
+      // P11: BYPASSRLS を失った接続ユーザーは false
+      await admin.query(`alter role "${role}" nobypassrls`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
+      await admin.query(`alter role "${role}" bypassrls`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P12: 接続ユーザーの想定外ロールへの所属は false
+      await admin.query(`grant "${extra}" to "${role}"`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
+      await admin.query(`revoke "${extra}" from "${role}"`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P13: anon が service_role へ所属する逆方向経路は false
+      await admin.query('grant service_role to anon');
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
+      await admin.query('revoke service_role from anon');
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P14: public スキーマへの PUBLIC CREATE は false
+      await pool.query('grant create on schema public to public');
+      const schemaRow = await runPrecheck(role);
+      assert.equal(schemaRow.public_schema_create_safe, false);
+      assert.equal(schemaRow.overall_ready_for_apply_decision, false);
+      await pool.query('revoke create on schema public from public');
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P15: 対象テーブルが実在すれば適用済み／衝突として false
+      await pool.query('create table public.origin_owner_login_attempts (key_hash text)');
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
+      await pool.query('drop table public.origin_owner_login_attempts');
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
     } finally {
       await pool.end();

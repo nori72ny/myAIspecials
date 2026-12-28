@@ -17,8 +17,9 @@
 --      「適用してよい」ではなく「適用判断へ進める」だけである。
 --      1つでも false なら適用へ進まず、設計修正を先に行う。
 --
--- 安全性: begin transaction read only 〜 rollback で閉じる。SELECT と
--- set_config（トランザクション内のみ）以外は実行しない。INSERT/UPDATE/
+-- 安全性: begin transaction read only 〜 rollback で閉じる。SELECT、
+-- set_config（トランザクション内のみ）、履歴レコード有無を読む
+-- DOブロック（動的SELECTのみ）以外は実行しない。INSERT/UPDATE/
 -- DELETE/GRANT/REVOKE/ロール変更/マイグレーション適用は含まない。
 -- 記録してよいのはロール名・属性・所属・権限種別・is_grantable・
 -- テーブル有無等のカタログ値のみ。秘密値は出力されない。
@@ -70,12 +71,37 @@ where n.nspname = 'public'
                     'origin_owner_login_attempts')
 order by c.relname, grantee_name, a.privilege_type;
 
--- 4. マイグレーション履歴テーブルの有無
---    （存在する場合は、末尾の任意クエリAで 20261225200000 の
---    記録有無を別途読む。無い場合はその旨を記録し、クエリ2の
---    テーブル有無を主証拠とする）
+-- 4. マイグレーション履歴の確認（必須・最終判定に含む）
+--    履歴テーブルが存在し、20261225200000 の記録が無いことを
+--    本スクリプト内で確認する。履歴テーブルが無い／読めない／
+--    記録がある場合は最終判定が false になり適用へ進まない
+--    （履歴確認を任意・別途実施にしない）。
 select to_regclass('supabase_migrations.schema_migrations') is not null
          as migration_history_table_exists;
+
+do $history$
+declare
+  record_exists boolean;
+begin
+  if to_regclass('supabase_migrations.schema_migrations') is null then
+    perform set_config('origin_auth.migration_history_record_exists',
+                       'unknown', true);
+  else
+    execute 'select exists (select 1 '
+            || 'from supabase_migrations.schema_migrations '
+            || 'where version = $1)'
+      into record_exists using '20261225200000';
+    perform set_config('origin_auth.migration_history_record_exists',
+                       record_exists::text, true);
+  end if;
+exception when others then
+  perform set_config('origin_auth.migration_history_record_exists',
+                     'unknown', true);
+end
+$history$;
+
+select current_setting('origin_auth.migration_history_record_exists', true)
+         as migration_history_record_exists;
 
 -- 5. 関連ロールの存在と属性（アプリ接続ユーザーを含む。
 --    行が無いロールは存在しない。verifySchema の前提は
@@ -326,10 +352,14 @@ checks as (
       join pg_auth_members m on m.roleid = i.member_oid
       where i.depth >= 16)
       as membership_depth_not_truncated,
-    -- 履歴レコード有無は本判定に含まれない。履歴テーブルが存在する
-    -- 場合は任意クエリAの実施が適用判断の前提（未実施なら進まない）
+    -- 履歴確認は必須: 履歴テーブルが存在し、20261225200000 の
+    -- 記録が無いことを本スクリプト内で確認できた場合のみ true。
+    -- テーブル無し・読取失敗（unknown）・記録ありは false
     to_regclass('supabase_migrations.schema_migrations') is not null
-      as migration_history_record_must_be_checked_separately
+      as migration_history_table_exists,
+    current_setting('origin_auth.migration_history_record_exists', true)
+      = 'false'
+      as migration_history_record_absent
 )
 select *,
        (tables_absent
@@ -341,16 +371,11 @@ select *,
         and inbound_memberships_allowed_only
         and default_acl_safe
         and public_schema_create_safe
-        and membership_depth_not_truncated)
+        and membership_depth_not_truncated
+        and migration_history_table_exists
+        and migration_history_record_absent)
          as overall_ready_for_apply_decision
 from checks;
 
 rollback;
 
--- 任意クエリA（クエリ4が true の場合のみ、別途読み取り専用で実行。
--- 20261225200000 の記録があれば適用済みとして適用へ進まない）:
--- begin transaction read only;
--- select version, name
--- from supabase_migrations.schema_migrations
--- where version = '20261225200000';
--- rollback;
