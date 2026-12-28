@@ -85,7 +85,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
   // nothing. Japanese and English phrases are shown together.
   const guide = guideVisible ? (
     <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
-      <p data-testid="voice-conversation-guide" className="origin-muted m-0">
+      <p data-testid="voice-conversation-guide" className="origin-muted origin-phrase-break m-0">
         {ja
           ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
           : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}
@@ -137,7 +137,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     // (voiceSpeechRecognition WAKE_PHRASES / END_PHRASES).
     return (
       <div data-testid="voice-conversation-bar" className="mb-1.5 px-1 text-[12px] leading-4">
-        <p data-testid="voice-conversation-guide" className="origin-muted m-0">
+        <p data-testid="voice-conversation-guide" className="origin-muted origin-phrase-break m-0">
           {ja
             ? '呼びかけ待受ONで「ハイ、まろすけ」（Hi, Marosuke）と言うと開始、会話中は「バイバイ、まろすけ」（Bye-bye, Marosuke）で終了できます（「ハイ、オリン」でも使えます）'
             : 'With wake waiting on, say "Hi, Marosuke"（ハイ、まろすけ）to start; during the conversation, say "Bye-bye, Marosuke"（バイバイ、まろすけ）to end ("Hi, Orin" also works)'}

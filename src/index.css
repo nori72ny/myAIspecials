@@ -408,7 +408,9 @@
 .origin-card:hover { background: var(--bg-surface-muted); border-color: var(--accent-border); }
 .origin-input { color: var(--text-primary); caret-color: var(--accent-primary); }
 .origin-input::placeholder { color: var(--text-placeholder); opacity: 1; }
-.origin-muted { color: var(--text-secondary); }
+/* 注記文は文節で折り、語中改行（「添／付」「おまか／せ」）を避ける
+   （日次巡回2026-12-27再発）。未対応環境は通常折り返しに戻る。 */
+.origin-muted { color: var(--text-secondary); word-break: auto-phrase; }
 .origin-primary-button, .origin-secondary-button, .origin-danger-button, .origin-nav-active {
   min-height: 44px;
   min-width: 44px;
@@ -517,7 +519,9 @@
   border-radius: 8px;
   color: var(--text-secondary);
   font-weight: 500;
-  transition: background-color 140ms ease, color 140ms ease;
+  /* 背景色は遷移させない：選択が移るとき旧項目の淡色が残り、
+     新項目と一瞬二重選択に見える（日次巡回2026-12-27）。 */
+  transition: color 140ms ease;
 }
 .origin-sidebar-item:hover:not(:disabled) { background: var(--bg-surface-muted); color: var(--text-primary); }
 /* UI/UX P1: sidebar group labels (11 items grouped 5 + 4 so the eye
