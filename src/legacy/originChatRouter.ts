@@ -121,7 +121,7 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
-import { applyOriginCodeAnswerQualityGuardWithRepair } from "./originCodeGuardRepairPlan.js";
+import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
 import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
 import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
 import { resolveOriginSplitReviewMode, tryOriginSplitReview } from "./originSplitReviewWiring.js";
@@ -3600,9 +3600,31 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // re-verified deterministic P0 repair (COALESCE / expected
       // total / attack condition) and appends a violation-specific
       // disclosure for anything remaining. Rollback: off.
-      const codeQualityGuard = applyOriginCodeAnswerQualityGuardWithRepair(codePatternGate.text, env);
+      // Disclose mode only: a P0 surviving deterministic repair
+      // (missing fix code) gets ONE bounded regeneration through
+      // the same free route, adopted only after guard re-check;
+      // any failure keeps the safe-fail disclosure. Split-review
+      // aggregates are never regenerated.
+      const codeQualityGuard = await applyOriginCodeAnswerQualityGuardWithRegeneration(
+        codePatternGate.text,
+        env,
+        splitReviewAdopted
+          ? undefined
+          : async (instruction) => {
+              const regeneration = await execute({
+                ...providerRequest,
+                messages: [
+                  ...providerRequest.messages,
+                  { role: "assistant", content: codePatternGate.text },
+                  { role: "user", content: instruction },
+                ],
+              });
+              assertOriginZeroCostExecutionResultWithFailover(regeneration, planningResult.plan.modelId);
+              return regeneration.text;
+            },
+      );
       if (codeQualityGuard.violations.length > 0) {
-        console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations });
+        console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });
       }
       // Numeric audit gate (stage 1 shadow / stage 2 enforcement):
       // planning/marketing answers are re-checked deterministically.
