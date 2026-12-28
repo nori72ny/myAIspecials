@@ -214,6 +214,17 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
   });
 
+  it('ガード配線: 否定依頼「メールを送信しないで」は計画を作らず実行しないと返す', () => {
+    window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+    render(<OriginJarvisPreviewPanel />);
+    fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+    fireEvent.change(screen.getByTestId('origin-jarvis-guide-request'), { target: { value: 'メールを送信しないで' } });
+    fireEvent.click(screen.getByTestId('origin-jarvis-guide-plan'));
+    expect(screen.getByTestId('origin-jarvis-guide-feedback').textContent).toContain('実行しません');
+    expect(screen.queryByTestId('origin-jarvis-guide-annotation')).toBeNull();
+    expect(screen.queryByTestId('origin-jarvis-unified-card')).toBeNull();
+  });
+
   it('ガイド入力欄の計算質問「23×17はいくつですか」は391と答え、注釈・承認を出さない', () => {
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
     render(<OriginJarvisPreviewPanel />);
