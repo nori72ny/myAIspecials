@@ -43,6 +43,13 @@ import {
   detectSafeCodeSemanticChange,
   isAllowlistValidatedIdentifierConcat,
 } from "./originCodeClaude66.js";
+import {
+  confirmationCannotFail,
+  detectSafeConclusionSemanticChange,
+  hasInventedInsertColumns,
+  needsOrderCaveat,
+  passwordFixMissingMigration,
+} from "./originCodeClaude63.js";
 
 export interface OriginCodeAnswerQualityGuardResult {
   violations: string[];
@@ -281,6 +288,31 @@ export function checkOriginCodeAnswerQualityGuard(
     )
   ) {
     violations.push("safe-code-semantic-change");
+  }
+
+  // 10. Claude 6.3/10 findings (evidence package 6): semantic change
+  // to code the answer itself calls safe (N-20/N-21), invented INSERT
+  // column names (E-03/N-09), GROUP BY equivalence without an ORDER
+  // BY caveat, confirmation code that can never fail (N-12), and
+  // password-hash fixes with no migration/verification guidance.
+  if (
+    detectSafeConclusionSemanticChange(answerText).some(
+      (kind) => kind !== "return-cardinality",
+    )
+  ) {
+    violations.push("safe-conclusion-semantic-change");
+  }
+  if (hasInventedInsertColumns(answerText)) {
+    violations.push("invented-insert-columns");
+  }
+  if (needsOrderCaveat(answerText)) {
+    violations.push("order-by-equivalence-unstated");
+  }
+  if (confirmationCannotFail(answerText)) {
+    violations.push("confirmation-cannot-fail");
+  }
+  if (passwordFixMissingMigration(answerText)) {
+    violations.push("password-migration-guidance-missing");
   }
 
   return { violations };

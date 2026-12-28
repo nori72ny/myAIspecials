@@ -226,7 +226,9 @@ describe("checker negative examples (external-inspection response)", () => {
     expect(guard(answer)).toContain("expected-total-arithmetic-mismatch");
 
     const fixed = answer.replace("300.0", "250.0");
-    expect(guard(fixed)).toEqual([]);
+    // Claude 6.3: the comment-only confirmation can never fail, so
+    // it is named even after the arithmetic is fixed.
+    expect(guard(fixed)).toEqual(["confirmation-cannot-fail"]);
   });
 
   it("positive control: parameterized fix with disclosure fires nowhere", () => {
