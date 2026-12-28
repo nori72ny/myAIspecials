@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import { checkOriginCodeAnswerQualityGuard } from "./originCodeAnswerQualityGuard.js";
 import { planCodeGuardRepair } from "./originCodeGuardRepairPlan.js";
 import {
+  confirmationIssues,
+  detectSemanticChange,
   extractPromptOriginalCode,
+  hasInventedCountColumn,
   needsOrderCaveat,
   passwordMissingMigration,
   repairFalseProse,
+  repairInventedCountColumn,
+  repairPrintOnlyConfirmation,
   replaceWithOriginal,
-  retryDecision,
 } from "./originCodeClaude57.js";
 
 // Package-7 (Claude 5.7/10) shapes, synthetic minimal pairs.
@@ -106,10 +110,66 @@ describe("Claude 5.7 findings wiring", () => {
       .not.toContain("None");
   });
 
-  it("availability retry decision never resends in measurement or on 429", () => {
-    expect(retryDecision({ http: 503, poolExhausted: true, retryable: true }, 0, "measurement").retry).toBe(false);
-    expect(retryDecision({ http: 429, retryable: true }, 0, "user").retry).toBe(false);
-    expect(retryDecision({ http: 503, poolExhausted: true, retryable: true }, 0, "user"))
-      .toEqual({ retry: true, waitSec: 60, reason: "pool-exhausted-backoff" });
+  // PR #1969 pre-publish external inspection (4.3/10) + F1-F8 audit.
+  it("C1: multi-arg print is never repaired into an always-passing assert", () => {
+    const multi = 'print("total:", total([1, 2]))  # Expected: [3]';
+    expect(repairPrintOnlyConfirmation(multi)).toBe(multi);
+    expect(repairPrintOnlyConfirmation("print(f()) # Expected: 3")).toBe("assert f() == 3");
+    expect(repairPrintOnlyConfirmation("print(g()) # 期待値: (1, 0)")).toBe("assert g() == (1, 0)");
+  });
+
+  it("C2/C3: safe phrase outside conclusion / defect stated never replaces the fix", () => {
+    const mixed = [
+      "## 結論", "欠陥があります。引数の受け渡しに問題はありません。",
+      "## 改善コード", "```python",
+      "def f(c):", "    try:", "        return c.execute('select 1').fetchone()",
+      "    except TypeError:", "        return 0", "```",
+      "実行して確認していません。",
+    ].join("\n");
+    expect(detectSemanticChange(mixed, "x.fetchall()")).toEqual([]);
+    expect(replaceWithOriginal(mixed, "x = 0\n")).toBe(mixed);
+    const negated = mixed.replace("欠陥があります。引数の受け渡しに問題はありません。",
+      "問題はありませんとは言えません。");
+    expect(detectSemanticChange(negated, "x.fetchall()")).toEqual([]);
+  });
+
+  it("C4/F1: evidenced COUNT(c.id) untouched; non-id COUNT flagged, not rewritten", () => {
+    const ans = "## 改善コード\n```sql\nSELECT p.id, COUNT(c.id) FROM posts p LEFT JOIN comments c ON c.post_id = p.id GROUP BY p.id\n```\n";
+    const evidenced = "SELECT p.id, c.id FROM posts p LEFT JOIN comments c ON c.post_id = p.id";
+    expect(repairInventedCountColumn(ans, evidenced)).toBe(ans);
+    expect(hasInventedCountColumn(ans, evidenced)).toBe(false);
+    const schema = "-- comments(id, post_id, body)\nSELECT body FROM comments";
+    expect(repairInventedCountColumn(ans, schema)).toBe(ans);
+    const invented = "SELECT p.id FROM posts p LEFT JOIN comments c ON c.post_id = p.id";
+    expect(repairInventedCountColumn(ans, invented)).toContain("COUNT(c.post_id)");
+    const nonId = ans.replace("COUNT(c.id)", "COUNT(p.published_at)");
+    expect(repairInventedCountColumn(nonId, invented)).toBe(nonId);
+    expect(hasInventedCountColumn(nonId, invented)).toBe(true);
+  });
+
+  it("F2/F3: first code block wins; empty conclusion never emits a bare 。", () => {
+    const prompt = "```python\ndef f(x):\n    return x + 1\n```\n例:\n```text\n" + "A".repeat(200) + "\n```";
+    expect(extractPromptOriginalCode(prompt)).toContain("def f");
+    const a = "## 結論\n\n## 改善コード\n```python\ndef g(c):\n    return c.execute('select 1').fetchone()\n```\n";
+    const safe = a.replace("## 結論\n", "## 結論\n問題はありません。\n");
+    expect(replaceWithOriginal(safe, "def g(c):\n    return c.execute('select 1').fetchall()\n"))
+      .not.toContain("## 結論\n。");
+  });
+
+  it("F5: migration code counts, INSERT/save and negated prose do not", () => {
+    const mig = "## 改善コード\n```python\ndef login(db, u, p):\n    if bcrypt.checkpw(p, old):\n        db.execute('UPDATE pw SET hash = ?', (bcrypt.hashpw(p, bcrypt.gensalt()),))\n```\n";
+    expect(passwordMissingMigration(mig)).toBe(false);
+    const ins = mig.replace("UPDATE pw SET hash = ?", "INSERT INTO pw VALUES (?)");
+    expect(passwordMissingMigration(ins)).toBe(true);
+    expect(passwordMissingMigration(ins + "\n移行は不要です。")).toBe(true);
+  });
+
+  it("F7/F8: arrow target detected; subquery ORDER BY does not suppress caveat", () => {
+    const a = "## 改善コード\n```js\nconst sortNumbers = (xs) => [...xs].sort((x, y) => x - y);\n```\n## 確認\n```js\nconsole.log(sortNumbers([2, 1]));\n```\n";
+    expect(confirmationIssues(a)).toContain("undefined-target:sortNumbers");
+    const sub = "結果は同一です。\n## 改善コード\n```sql\nSELECT dept, COUNT(*) FROM (SELECT * FROM e ORDER BY id) GROUP BY dept\n```\n";
+    expect(needsOrderCaveat(sub)).toBe(true);
+    const outer = "結果は同一です。\n## 改善コード\n```sql\nSELECT dept, COUNT(*) FROM e GROUP BY dept ORDER BY dept\n```\n";
+    expect(needsOrderCaveat(outer)).toBe(false);
   });
 });

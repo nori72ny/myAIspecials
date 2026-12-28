@@ -1,38 +1,39 @@
-// Claude external reinspection package 7 (5.7/10, major 8 types
-// incl. 1 critical) findings, wired into the code-answer quality
-// guard / repair plan (2026-12-28). Deterministic detection/repair
-// only: no generation, no execution of presented code, no
-// fabricated content. Defects were proven by executing/auditing
-// package-7 answers offline and reconciled with Claude's M1-M8:
-// M1/M7 password migration, M2 invented columns, M3 behavior
-// change, M4 non-equivalent aggregation, M5 broken confirmation,
-// M6 false statements, M8 availability (retryDecision is a pure
-// decision function; route restoration is out of scope here).
+// Claude external reinspection package 7 (5.7/10) findings, wired
+// into the code-answer quality guard / repair plan (2026-12-28),
+// then corrected after the PR #1969 pre-publish external inspection
+// (4.3/10, NO-GO) and the F1-F8 offline audit of that PR.
+// Deterministic detection/repair only: no generation, no execution
+// of presented code, no fabricated content.
 //
-// Root causes vs PR #1968 guard (originCodeClaude63.ts):
-//  R1 replaceImprovementWithNoChange needs the original quoted in the
-//     answer; package-7 answers never quote it, so N-16/N-20 semantic
-//     changes were disclosure-only. Fix: caller passes the prompt's
-//     original code in; replacement then always possible.
-//  R2 needsOrderCaveat only fired on 結果は同一/全く同じ/assert==[ ;
-//     answers say 同一になります/集合は同一/整合性は保たれます.
-//  R3 confirmationCannotFail required no-call AND no-assert; print-only
-//     confirmations with an expected comment can never fail either.
-//  R4 invented-column check covered INSERT lists only, not
-//     COUNT(c.id) where input evidences only c.post_id/body.
-//  R5 password migration: checkpw mention counted as migration
-//     guidance (N-09); require migration/rehash wording itself.
-//  R6 stale expected/boundary prose: "or [(1,250.0),(2,None)]" and
-//     "items empty -> both empty list" survived COALESCE wrapping.
-//  R7 false explanations (N-19 SUM/NULL, GROUP BY) had no detector.
-//  R8 confirmation syntax/standalone breakage (N-09 `; def`, N-20/N-04
-//     undefined target) had no detector.
-//  R9 availability: 10/47 HTTP 503 pool-exhausted after 37 successes;
-//     no quota-aware pacing / bounded-retry decision function.
+// Corrections from the PR #1969 inspection (all proven by executing
+// the previous functions on synthetic inputs):
+//  C1 print repair created always-passing asserts for multi-arg
+//     print("total:", f()) -> repair only a single expression.
+//  C2 a safe phrase anywhere ("this part is fine") replaced a real
+//     bug fix with the buggy original -> safe verdict must be in
+//     the conclusion section, and any stated defect blocks it.
+//  C3 correct security fixes were labelled unsafe for the same
+//     reason as C2 -> same conclusion/defect gate.
+//  C4 valid COUNT(c.id) was rewritten (schema comment / evidenced
+//     column missed; COUNT(p.published_at) semantics changed) ->
+//     evidenced set is alias-aware and only an invented COUNT
+//     alias.id is repaired to the JOIN key; other invented COUNT
+//     columns are flagged, never rewritten.
+//  C5 false-prose repairs were fitted to fixture literals and one
+//     deleted a bullet unconditionally -> only generic patterns.
+//  C6 retryDecision/batchPacing had no production caller while the
+//     PR described them as a change -> removed; availability (M8,
+//     10/47 HTTP 503 pool-exhausted) stays an open structural item.
+//  F1-F8: evidenced columns, first code block (not largest),
+//     empty-conclusion fallback, negated safe phrase, migration
+//     code in the fix block, scalar/tuple/dict expected values,
+//     arrow-function targets, subquery ORDER BY.
 
 const FENCED = /```([^\n`]*)\n([\s\S]*?)```/g;
-export const blocksOf = (t: string): string[] =>
-  [...t.matchAll(FENCED)].map((m) => m[2]);
+export interface CodeBlock { lang: string; body: string }
+export const codeBlocksOf = (t: string): CodeBlock[] =>
+  [...t.matchAll(FENCED)].map((m) => ({ lang: m[1].trim().toLowerCase(), body: m[2] }));
+export const blocksOf = (t: string): string[] => codeBlocksOf(t).map((b) => b.body);
 const proseOf = (t: string) => t.replace(FENCED, " ");
 export function improvementBlock(answer: string): string {
   const at = answer.search(/^#{1,4}\s*(改善コード|修正コード|改善案|修正案)/m);
@@ -44,13 +45,28 @@ export function confirmationBlock(answer: string): string {
   return bs.length >= 2 ? bs[bs.length - 1] : "";
 }
 
-// R1: semantic change under safe conclusion, original supplied by caller
-const SAFE = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)/;
+// C2/C3/F4: explicit whole-code safe verdict in the conclusion
+// section only; negated forms and any stated defect block it.
+const SAFE = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)(?!とは言え|とはいえ|わけでは|とは限)/;
+const SAFE_PHRASES = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)(とは言えません|とはいえません|わけではありません|とは限りません)?/g;
+const DEFECT = /(脆弱性|欠陥|バグ|不具合|問題があります|問題がある|安全ではありません|危険な|クラッシュ|例外が発生)/;
+export function conclusionSection(answer: string): string {
+  const m = answer.match(/^#{1,4}\s*(結論|Conclusion)[^\n]*\n([\s\S]*?)(?=^#{1,4}\s|(?![\s\S]))/m);
+  if (m) return m[2];
+  // No heading: only the first prose paragraph can carry the verdict.
+  return proseOf(answer).trim().split(/\n\s*\n/)[0] ?? "";
+}
+export function hasSafeConclusion(answer: string): boolean {
+  if (!SAFE.test(conclusionSection(answer))) return false;
+  // A defect stated anywhere (outside the safe phrases themselves)
+  // means this is a mixed answer: never replace its fix.
+  return !DEFECT.test(proseOf(answer).replace(SAFE_PHRASES, " "));
+}
 export function detectSemanticChange(answer: string, originalCode = ""): string[] {
   const fix = improvementBlock(answer);
   const prose = proseOf(answer);
   const kinds: string[] = [];
-  if (!SAFE.test(prose)) return kinds;
+  if (!hasSafeConclusion(answer)) return kinds;
   if (/fetchone\s*\(/.test(fix) && (/fetchall/.test(prose) || /fetchall\s*\(/.test(originalCode))) kinds.push("return-cardinality");
   if (/except[ \t]+(?:TypeError|ValueError)[ \t]*:[ \t]*\n[ \t]{0,16}return[ \t]+(0|\[\]|None)/.test(fix)) kinds.push("error-swallowed");
   if (/Array\.isArray\([^()\n]{0,80}\)[ \t]*\)[ \t]*\{[ \t]*\n?[ \t]{0,16}throw/.test(fix)) kinds.push("type-guard-throw");
@@ -61,10 +77,9 @@ export function detectSemanticChange(answer: string, originalCode = ""): string[
  *  originalCode MUST come from the user prompt, never fabricated. */
 export function replaceWithOriginal(answer: string, originalCode: string): string {
   if (!originalCode.trim() || detectSemanticChange(answer, originalCode).length === 0) return answer;
-  // Rebuild: reason/equivalence prose describes the removed change and
-  // would contradict the verbatim original if kept (proven on N-16).
-  const conclusion = answer.match(/##\s*結論\n([^\n]+)/)?.[1] ?? "";
-  const firstSentence = conclusion.split("。")[0] + "。";
+  const conclusion = conclusionSection(answer).trim().split("\n")[0]?.trim() ?? "";
+  const first = conclusion.split("。")[0].trim();
+  const firstSentence = first ? first + "。" : "元のコードに変更は不要です。";
   return (
     "## 結論\n" + firstSentence + "\n\n" +
     "## 改善コード\nコードの変更は不要です。元のコードをそのまま示します。\n```\n" +
@@ -73,60 +88,93 @@ export function replaceWithOriginal(answer: string, originalCode: string): strin
   );
 }
 
-// R2: ORDER BY caveat, broadened equivalence wording
+// F8: ORDER BY only counts at the outer level (after GROUP BY).
 export const ORDER_CAVEAT =
   "なお、ORDER BYがないため結果の行順は保証されません。同等性は順序を除いた集合として比較してください。";
 export function needsOrderCaveat(answer: string): boolean {
   const fix = improvementBlock(answer);
-  if (!/GROUP\s+BY/i.test(fix) || /ORDER\s+BY/i.test(fix)) return false;
+  const groupAt = fix.search(/GROUP\s+BY/i);
+  if (groupAt < 0) return false;
+  if (/ORDER\s+BY/i.test(fix.slice(groupAt))) return false;
   if (/行順は保証されません/.test(answer)) return false;
   return /(同等性|同一|同じ|整合性|等価)/.test(proseOf(answer));
 }
 export const appendOrderCaveat = (a: string) =>
   needsOrderCaveat(a) ? a.replace(/\n?$/, "\n\n") + ORDER_CAVEAT + "\n" : a;
 
-// R3+R8: confirmation that cannot fail / is broken standalone
+// F7 + assert-in-comment: confirmation that cannot fail / broken.
+const DEFINED = /(?:def|function)[ \t]+(\w+)[ \t]*\(|(?:const|let|var)[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?(?:\([^)]*\)|\w+)[ \t]*=>/g;
+const definedNames = (code: string) =>
+  [...code.matchAll(DEFINED)].map((m) => m[1] ?? m[2]);
+const stripComments = (code: string) =>
+  code.replace(/#[^\n]*/g, " ").replace(/\/\/[^\n]*/g, " ");
 export function confirmationIssues(answer: string): string[] {
   const conf = confirmationBlock(answer);
   if (!conf) return [];
   const issues: string[] = [];
-  const hasAssert = /\bassert\b|console\.assert|throw new Error/.test(conf);
-  if (!hasAssert) issues.push("cannot-fail-no-assert");
+  if (!/\bassert\b|console\.assert|throw new Error/.test(stripComments(conf)))
+    issues.push("cannot-fail-no-assert");
   if (/;\s*def\s+\w+\s*\(/.test(conf)) issues.push("syntax-semicolon-def");
-  // target defined in improvement block but not in confirmation, yet called
-  const definedFix = [...improvementBlock(answer).matchAll(/(?:def|function)\s+(\w+)\s*\(/g)].map((m) => m[1]);
-  const definedConfNames = new Set(
-    [...conf.matchAll(/(?:def|function)[ \t]+(\w+)[ \t]*\(/g)].map((m) => m[1]),
-  );
+  const definedConf = new Set(definedNames(conf));
   const confTokens = new Set(conf.split(/[^A-Za-z0-9_$]+/).filter(Boolean));
-  for (const name of definedFix) {
-    if (!definedConfNames.has(name) && confTokens.has(name)) {
+  for (const name of definedNames(improvementBlock(answer))) {
+    if (!definedConf.has(name) && confTokens.has(name))
       issues.push(`undefined-target:${name}`);
-    }
   }
   return issues;
 }
-/** Deterministic repair: print(expr) + expected comment -> assert.
- *  Only when the expected literal is on the same/adjacent comment. */
+
+// C1/F6: print(single-expr) + expected literal -> assert. A
+// top-level comma means multiple arguments: leave it (disclosed
+// as cannot-fail) instead of creating an always-passing assert.
+function hasTopLevelComma(expr: string): boolean {
+  let depth = 0;
+  let quote = "";
+  for (const ch of expr) {
+    if (quote) { if (ch === quote) quote = ""; continue; }
+    if (ch === "'" || ch === '"') quote = ch;
+    else if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (ch === "," && depth === 0) return true;
+  }
+  return false;
+}
 export function repairPrintOnlyConfirmation(answer: string): string {
   return answer.replace(
-    /^([ \t]*)print\((.+)\)[ \t]*#[ \t]*(?:Expected|期待値)[:：][ \t]*(\[.*\])[ \t]*$/gm,
-    (_w, indent: string, expr: string, expected: string) =>
-      `${indent}assert ${expr} == ${expected}`,
+    /^([ \t]*)print\((.+)\)[ \t]*#[ \t]*(?:Expected|期待値)[:：][ \t]*(\[.*\]|\(.*\)|\{.*\}|'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|True|False|None)[ \t]*$/gm,
+    (whole, indent: string, expr: string, expected: string) =>
+      hasTopLevelComma(expr) ? whole : `${indent}assert ${expr} == ${expected}`,
   );
 }
 
-// R4: invented COUNT(alias.col); repair to the JOIN key column
+// C4/F1: evidenced columns are alias-aware (p.id does not evidence
+// c.id); bare names come from SELECT/WHERE/ON/GROUP BY/HAVING
+// clauses and schema-style column lists such as comments(id, ...).
+export function evidencedColumns(inputCode: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of inputCode.matchAll(/\b(\w+)\.(\w+)\b/g))
+    out.add(`${m[1].toLowerCase()}.${m[2].toLowerCase()}`);
+  for (const m of inputCode.matchAll(/\b(?:SELECT|WHERE|ON|GROUP\s+BY|HAVING)\b([^;()]*)/gi))
+    for (const w of m[1].matchAll(/(?<![\w.])([A-Za-z_]\w*)(?![\w.])/g))
+      out.add(w[1].toLowerCase());
+  for (const m of inputCode.matchAll(/\b\w+[ \t]*\(([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)\)/g))
+    for (const w of m[1].split(",")) out.add(w.trim().toLowerCase());
+  return out;
+}
+const isEvidenced = (evidenced: Set<string>, alias: string, col: string) =>
+  evidenced.has(`${alias.toLowerCase()}.${col.toLowerCase()}`) ||
+  evidenced.has(col.toLowerCase());
+/** Repair only an invented COUNT(alias.id) to the evidenced JOIN
+ *  key (counting matched rows). Any other invented COUNT column
+ *  is left untouched and flagged by hasInventedCountColumn. */
 export function repairInventedCountColumn(answer: string, inputCode: string): string {
-  // columns evidenced in input: alias-less names in SELECT/WHERE
-  const evidenced = new Set(
-    [...inputCode.matchAll(/\b(?:SELECT|WHERE|ON)\b[^'"]*?\b(\w+)\b/gi)].map((m) => m[1].toLowerCase()),
-  );
+  const evidenced = evidencedColumns(inputCode);
   const joinKeys = [...answer.matchAll(/ON\s+(\w+)\.(\w+)\s*=\s*(\w+)\.(\w+)/gi)];
   let out = answer;
   for (const m of answer.matchAll(/COUNT\(\s*(\w+)\.(\w+)\s*\)/gi)) {
     const [, alias, col] = m;
-    if (evidenced.has(col.toLowerCase())) continue;
+    if (col.toLowerCase() !== "id") continue;
+    if (isEvidenced(evidenced, alias, col)) continue;
     const key = joinKeys.find((j) => j[1] === alias || j[3] === alias);
     if (!key) continue;
     const keyCol = key[1] === alias ? key[2] : key[4];
@@ -135,81 +183,57 @@ export function repairInventedCountColumn(answer: string, inputCode: string): st
   }
   return out;
 }
-
-// R5: password migration guidance must name migration itself
-export function passwordMissingMigration(answer: string): boolean {
-  if (!/(argon2|bcrypt|scrypt)/i.test(improvementBlock(answer))) return false;
-  return !/(移行|再ハッシュ|rehash|ログイン成功時|既存.*(ハッシュ|ユーザー)|旧形式)/.test(proseOf(answer));
+/** True when any COUNT(alias.col) column is absent from the input
+ *  evidence (guard violation form; repair may or may not apply). */
+export function hasInventedCountColumn(answer: string, inputCode: string): boolean {
+  if (!inputCode) return false;
+  const evidenced = evidencedColumns(inputCode);
+  return [...answer.matchAll(/COUNT\(\s*(\w+)\.(\w+)\s*\)/gi)]
+    .some((m) => !isEvidenced(evidenced, m[1], m[2]));
 }
 
-// R6+R7: stale / false prose repairs (narrow, proven shapes only)
+// F5: migration present if prose names it (not negated) OR the
+// improvement code itself rehashes and UPDATEs the stored hash.
+// An INSERT/save of a new row is not migration (package-7 M1).
+export function passwordMissingMigration(answer: string): boolean {
+  const fix = improvementBlock(answer);
+  if (!/(argon2|bcrypt|scrypt)/i.test(fix)) return false;
+  const prose = proseOf(answer).replace(/移行は不要|移行不要|再ハッシュは不要/g, " ");
+  if (/(移行|再ハッシュ|rehash|ログイン成功時|既存.*(ハッシュ|ユーザー)|旧形式)/.test(prose)) return false;
+  const rehashInCode = /(hashpw|argon2\.hash|scrypt\()/.test(fix) &&
+    /(UPDATE\s+\w+\s+SET|\.hash\s*=)/i.test(fix);
+  return !rehashInCode;
+}
+
+// C5: generic stale-expectation patterns only. No fixture literals,
+// no unconditional prose deletion.
 export function repairFalseProse(answer: string): string {
   let out = answer;
-  // expected "or ... None" after COALESCE wrapping
-  out = out.replace(/(\(2,\s*0\))\s*or\s*\(2,\s*None\)/g, "$1");
-  out = out.replace(/Expected:\s*(\[\(1,\s*250\.0\),\s*\(2,\s*0\)\])\s*or\s*\[\(1,\s*250\.0\),\s*\(2,\s*None\)\]/g, "Expected: $1");
-  out = out.replace(/print\(order_totals\(db\)\)\s*#\s*Expected:\s*\[\(1,\s*250\.0\),\s*\(2,\s*None\)\]\s*or\s*\(2,\s*0\)/g,
-    "assert order_totals(db) == [(1, 250.0), (2, 0)]");
-  // items empty but orders exist -> not empty list
-  out = out.replace(/itemが空のテーブル:\s*元は空リスト、改善案も空リスト。/g,
-    "itemが空でも注文があれば、元・改善案とも各注文に0を返します。");
-  // N-19: SUM ignores NULL rows; NULL only if every row is NULL
-  out = out.replace(/i\.price \* i\.qty は NULL になり、SUM\(\) の結果も NULL になる可能性があります/g,
-    "i.price * i.qty は NULL になりますが、SUM() は NULL の行を無視するため、全行が NULL の場合にのみ SUM() は NULL になります");
-  out = out.replace(/元のコードは、i\.price または i\.qty が NULL の場合に SUM が NULL を返し/g,
-    "元のコードは、全ての行で i.price または i.qty が NULL の場合にのみ SUM が NULL を返し");
-  // N-19: o.id alone in GROUP BY is standard-compliant
-  out = out.replace(/- \*\*GROUP BY の非決定的な挙動（SQL標準準拠）\*\*[^\n]*\n[^\n]*\n/g, "");
+  out = out.replace(/(\(\d+,\s*0\))\s*or\s*\(\d+,\s*None\)/g, "$1");
+  out = out.replace(
+    /(Expected:\s*\[[^\]]*\(\d+,\s*0\)\])\s*or\s*\[[^\]]*\(\d+,\s*None\)\]/g,
+    "$1",
+  );
   return out;
 }
 
-// R9: availability pacing / bounded retry decision (pure)
-export interface UpstreamOutcome { http: number; poolExhausted?: boolean; retryable?: boolean }
-export function retryDecision(
-  o: UpstreamOutcome, attempt: number, mode: "user" | "measurement",
-): { retry: boolean; waitSec: number; reason: string } {
-  if (mode === "measurement") return { retry: false, waitSec: 0, reason: "measurement-no-resend" };
-  if (o.http === 429) return { retry: false, waitSec: 0, reason: "429-stop" };
-  if (o.http !== 503 || !o.retryable) return { retry: false, waitSec: 0, reason: "not-retryable" };
-  if (attempt >= 2) return { retry: false, waitSec: 0, reason: "retry-cap" };
-  // pool exhaustion recovers on quota windows, not seconds: long backoff,
-  // and surface a wait state instead of silently failing.
-  return { retry: true, waitSec: o.poolExhausted ? 60 * (attempt + 1) : 5 * (attempt + 1),
-           reason: o.poolExhausted ? "pool-exhausted-backoff" : "503-backoff" };
-}
-/** Preflight: refuse to start a batch that cannot fit the known budget.
- *  Unknown budget -> proceed but pace; never fabricate a quota number. */
-export function batchPacing(plannedCalls: number, knownRemaining: number | null, intervalSec = 12) {
-  if (knownRemaining !== null && plannedCalls > knownRemaining)
-    return { start: false, reason: "planned-exceeds-known-remaining", etaSec: 0 };
-  return { start: true, reason: knownRemaining === null ? "budget-unknown-paced" : "within-budget",
-           etaSec: plannedCalls * intervalSec };
-}
-
-/** Largest fenced block in the user prompt = the original code the
- *  user asked about. Null when the prompt carries no code block;
- *  callers must then not fabricate an original. */
+// F2: first code-language block with code-like content; example /
+// traceback / text blocks never win over it. Null when none, so
+// callers never fabricate an original.
+const CODE_LANGS = new Set(["python", "py", "javascript", "js", "typescript", "ts", "sql", "java", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "rb", ""]);
+const CODE_HINT = /(def |function |=>|SELECT |INSERT |UPDATE |class |import |const |let |var |return |^\s*\w+\s*=)/m;
 export function extractPromptOriginalCode(prompt: string): string | null {
-  const blocks = blocksOf(prompt).filter((b) => b.trim().length > 0);
-  if (blocks.length === 0) return null;
-  return blocks.reduce((a, b) => (b.length > a.length ? b : a));
+  const code = codeBlocksOf(prompt).filter(
+    (b) => b.body.trim().length > 0 && CODE_LANGS.has(b.lang) && CODE_HINT.test(b.body),
+  );
+  return code[0]?.body ?? null;
 }
 
-/** True when repairInventedCountColumn would change the answer
- *  given the prompt-evidenced columns (guard violation form). */
-export function hasInventedCountColumn(answer: string, inputCode: string): boolean {
-  return !!inputCode && repairInventedCountColumn(answer, inputCode) !== answer;
-}
-
-/** Broad cannot-fail: a confirmation-shaped last block (marker,
- *  fixture, or expected-value comment) with no assert can never
- *  fail, even when it calls the target (package-7: 21/37). */
+/** Broad cannot-fail: a confirmation-shaped last block (expected
+ *  value / print of a result) with no assert can never fail. */
 export function confirmationCannotFailBroad(answer: string): boolean {
   const conf = confirmationBlock(answer);
   if (!conf) return false;
-  // Only blocks that purport to verify a result (expected value /
-  // print of a result); a confirmation merely showing the
-  // vulnerable form is not a failed verification.
   if (!/(期待値|Expected|print\s*\()/i.test(conf)) return false;
   return confirmationIssues(answer).includes("cannot-fail-no-assert");
 }
