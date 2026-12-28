@@ -24,6 +24,8 @@
 -- テーブル有無等のカタログ値のみ。秘密値は出力されない。
 
 begin transaction read only;
+set local statement_timeout = '30s';
+set local lock_timeout = '5s';
 
 -- アプリ接続ユーザー名（要置換。秘密値ではないロール名のみ）
 select set_config('origin_auth.app_user', 'REPLACE_ME', true) as app_user_param;
@@ -38,13 +40,13 @@ select current_database() as database_name,
 -- 2. 対象2テーブルの有無・所有者・RLS（未適用なら0行が期待値。
 --    1行でも出たら適用済み／別経路作成の可能性があり、適用へ進まない）
 select c.relname as table_name,
+       c.relkind,
        pg_get_userbyid(c.relowner) as owner_name,
        c.relrowsecurity as rls_enabled,
        c.relforcerowsecurity as rls_forced
 from pg_class c
 join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public'
-  and c.relkind = 'r'
   and c.relname in ('origin_owner_revoked_sessions',
                     'origin_owner_login_attempts')
 order by c.relname;
@@ -230,16 +232,22 @@ inbound(member_oid, admin_in_path, depth) as (
 checks as (
   select
     -- 対象2テーブルが未適用であること
+    -- 同名ビュー・外部表・分割表等も名前衝突として数える（relkind不問）
     (select count(*) from pg_class c
      join pg_namespace n on n.oid = c.relnamespace
-     where n.nspname = 'public' and c.relkind = 'r'
+     where n.nspname = 'public'
        and c.relname in ('origin_owner_revoked_sessions',
                          'origin_owner_login_attempts')) = 0
       as tables_absent,
     -- 接続ユーザーが指定され、実在すること（置換忘れは false）
+    -- 予約ロール名の指定（service_role等）は判定が自明に通るため拒否し、
+    -- ログイン不可ロールも接続ユーザーとして拒否する
     exists (select 1 from pg_roles r, params p
             where r.rolname = p.app_user
-              and p.app_user <> 'REPLACE_ME')
+              and r.rolcanlogin
+              and p.app_user not in ('REPLACE_ME', '', 'service_role',
+                                     'anon', 'authenticated',
+                                     'authenticator', 'PUBLIC'))
       as app_user_specified_and_exists,
     -- service_role が実在すること
     exists (select 1 from pg_roles where rolname = 'service_role')
@@ -288,7 +296,13 @@ checks as (
              or (a.is_grantable and a.grantee <> d.defaclrole)
              or (a.grantee <> d.defaclrole
                  and a.privilege_type not in
-                       ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+                       ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))
+             -- 作成者・service_role・接続ユーザー以外の他ロールへの
+             -- 自動付与は、適用後 verifySchema の付与先検査で落ちるため不可
+             or (a.grantee <> d.defaclrole
+                 and pg_get_userbyid(a.grantee) <> 'service_role'
+                 and pg_get_userbyid(a.grantee) <>
+                       (select app_user from params))))
       as default_acl_safe,
     -- public スキーマへ PUBLIC/anon/authenticated の CREATE が無いこと
     not exists (
@@ -300,7 +314,22 @@ checks as (
         and (a.grantee = 0
              or pg_get_userbyid(a.grantee)
                   in ('anon', 'authenticated')))
-      as public_schema_create_safe
+      as public_schema_create_safe,
+    -- 再帰の深さ上限16で打ち切られていないこと（打ち切り時は
+    -- 深部の所属を見落とすため判定を無効化する）
+    not exists (
+      select 1 from outbound o
+      join pg_auth_members m on m.member = o.role_oid
+      where o.depth >= 16)
+    and not exists (
+      select 1 from inbound i
+      join pg_auth_members m on m.roleid = i.member_oid
+      where i.depth >= 16)
+      as membership_depth_not_truncated,
+    -- 履歴レコード有無は本判定に含まれない。履歴テーブルが存在する
+    -- 場合は任意クエリAの実施が適用判断の前提（未実施なら進まない）
+    to_regclass('supabase_migrations.schema_migrations') is not null
+      as migration_history_record_must_be_checked_separately
 )
 select *,
        (tables_absent
@@ -311,7 +340,8 @@ select *,
         and no_admin_option_outbound
         and inbound_memberships_allowed_only
         and default_acl_safe
-        and public_schema_create_safe)
+        and public_schema_create_safe
+        and membership_depth_not_truncated)
          as overall_ready_for_apply_decision
 from checks;
 

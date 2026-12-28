@@ -1183,3 +1183,63 @@ rollback;
   複数インスタンス失効・DB障害時503実証、Preview運用・
   ロールバック実測、本番既定OFF実値、interop発行UIの実画面往復、
   実機・モバイル幅、外部合格（全軸9.0以上・重大0）。
+
+## 9.08指摘対応（2026-12-28、事前確認SQLの異常系固定）
+
+外部再検査9.08/10（不合格）を受け、実DB事前確認SQL
+（docs/OWNER_AUTH_REAL_DB_PRECHECK_2026-12-28.sql）の異常系を
+修正し、CI使い捨てPostgresで固定した。実DBへの接続・読み取り
+確認・マイグレーション適用は未実施。合格とは言わない。
+
+- 予約ロール名（service_role／anon／authenticated／
+  authenticator／空文字）の接続ユーザー指定を拒否し、
+  ログイン不可ロールも拒否する（自明に通る判定の防止）。
+- 同名ビュー・外部表・分割表等も名前衝突として数える
+  （relkind不問）。
+- 既定ACLの自動付与先を作成者・service_role・接続ユーザーに
+  限定する（他ロールへの自動付与は適用後の付与先検査で落ちる）。
+- ロール所属の再帰が深さ上限16で打ち切られた場合は判定を
+  無効化する（深部の所属見落とし防止）。
+- 履歴レコード有無は最終判定に含まれないことを
+  migration_history_record_must_be_checked_separately 列で明示し、
+  履歴テーブル存在時は任意クエリAの実施を適用判断の前提とする。
+- statement_timeout／lock_timeout を設定し、読み取り確認が
+  実DBを長時間占有しないようにした。
+- 統合テスト P1〜P7 を追加（置換忘れ／正常最小構成／予約
+  ロール指定／同名ビュー／既定ACL他ロール付与／ログイン不可）。
+  未適用の使い捨てDBで最終判定1行を検証する。
+
+### 親headのCI証拠
+
+- 対象head `140e58515e784bc5b07a092f3e7ff9e4605713ab`
+  （9.07指摘対応）のcheck-runs 17件を2026-12-28に再取得した。
+  完了17件・failure 0（success 14／skipped 2／neutral 1。
+  skipped・neutralは成功に数えない）。
+
+| check | 結果 | 完了日時 (UTC) | 実行URL |
+|---|---|---|---|
+| Analyze (javascript-typescript) | success | 2026-12-28T09:26:37Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174551/job/161628328432 |
+| Artifact isolation (chromium) | success | 2026-12-28T09:22:48Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628329609 |
+| Artifact isolation (firefox) | success | 2026-12-28T09:23:15Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628329412 |
+| Artifact isolation (webkit) | success | 2026-12-28T09:22:51Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628329487 |
+| CodeQL | success | 2026-12-28T09:26:32Z | https://github.com/nori72ny/myAIspecials/runs/161630836414 |
+| Dependency Review | success | 2026-12-28T09:22:06Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628329095 |
+| Generate CHANGELOG & GitHub Release | skipped | 2026-12-28T09:35:50Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161635930824 |
+| Scorecard | neutral | 2026-12-28T09:22:14Z | https://github.com/nori72ny/myAIspecials/runs/161628498099 |
+| Scorecard Analysis | success | 2026-12-28T09:22:19Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174566/job/161628328693 |
+| Secret scanning (Gitleaks) | success | 2026-12-28T09:22:09Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628329465 |
+| Verify Quality & Code Guidelines | success | 2026-12-28T09:29:56Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174581/job/161628329373 |
+| Verify main SHA in Vercel production | skipped | 2026-12-28T09:35:50Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161635930350 |
+| build-and-test (22.x) | success | 2026-12-28T09:34:52Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628474206 |
+| build-and-test (24.x) | success | 2026-12-28T09:35:50Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174591/job/161628474155 |
+| isolated-session | success | 2026-12-28T09:32:31Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174574/job/161628328966 |
+| postgres-concurrency (16) | success | 2026-12-28T09:22:31Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174574/job/161628329431 |
+| postgres-concurrency (18) | success | 2026-12-28T09:22:32Z | https://github.com/nori72ny/myAIspecials/actions/runs/52265174574/job/161628329433 |
+
+- 本節追加による新headのSHA・CI内訳は自己参照のため、PR本文へ
+  最終head基準で記録する。過去headのCI実績を新headへ転用しない。
+- 未確認のまま: 実DB事前確認SQLの実DB実行、実DBマイグレーション
+  適用（最重要・未適用）、実DBでの複数インスタンス失効・DB障害時
+  503実証、Preview運用・ロールバック実測、本番既定OFF実値、
+  interop発行UIの実画面往復、実機・モバイル幅、外部合格
+  （全軸9.0以上・重大0）。

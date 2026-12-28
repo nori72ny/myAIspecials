@@ -438,6 +438,74 @@ describe('owner session store on real Postgres', () => {
     assert.equal(await storeA.verifySchema(), true);
   });
 
+
+  it('real-DB precheck SQL fails closed on abnormal inputs', async () => {
+    // 事前確認SQL自体の異常系固定。未適用の使い捨てDBで実行し、
+    // 最終判定1行だけを読む。実DBには一切触れない。
+    const precheckDb = `origin_owner_auth_precheck_${randomBytes(8).toString('hex')}`;
+    const role = `owner_auth_precheck_${randomBytes(6).toString('hex')}`;
+    const extra = `owner_auth_precheck_extra_${randomBytes(6).toString('hex')}`;
+    await admin.query(`create database "${precheckDb}"`);
+    await admin.query(`create role "${role}" login nosuperuser nocreatedb nocreaterole bypassrls`);
+    await admin.query(`create role "${extra}" nologin`);
+    const url = new URL(testUrl.toString());
+    url.pathname = `/${precheckDb}`;
+    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 3000 });
+    const template = await readFile(
+      new URL('../docs/OWNER_AUTH_REAL_DB_PRECHECK_2026-12-28.sql', import.meta.url),
+      'utf8',
+    );
+    const runPrecheck = async (appUser: string) => {
+      const results = await pool.query(template.replace("set_config('origin_auth.app_user', 'REPLACE_ME'", `set_config('origin_auth.app_user', '${appUser}'`));
+      const rows = (Array.isArray(results) ? results : [results])
+        .flatMap((r) => r.rows as Record<string, unknown>[])
+        .filter((r) => 'overall_ready_for_apply_decision' in r);
+      assert.equal(rows.length, 1);
+      return rows[0];
+    };
+    try {
+      // P1: 置換忘れは false
+      assert.equal((await runPrecheck('REPLACE_ME')).overall_ready_for_apply_decision, false);
+      // P2: 正常な最小構成（未適用・所属なし・BYPASSRLS）は true
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P3/P4: 予約ロール名の指定は自明に通さない
+      assert.equal((await runPrecheck('service_role')).overall_ready_for_apply_decision, false);
+      assert.equal((await runPrecheck('anon')).overall_ready_for_apply_decision, false);
+      // P5: 同名ビューも名前衝突として false
+      await pool.query('create view public.origin_owner_revoked_sessions as select 1 as sid_hash');
+      const viewRow = await runPrecheck(role);
+      assert.equal(viewRow.tables_absent, false);
+      assert.equal(viewRow.overall_ready_for_apply_decision, false);
+      await pool.query('drop view public.origin_owner_revoked_sessions');
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P6: 既定ACLで他ロールへ自動付与される構成は false
+      const me = (await pool.query('select current_user as me')).rows[0].me as string;
+      await pool.query(
+        `alter default privileges for role "${me}" in schema public grant select on tables to "${extra}"`,
+      );
+      const aclRow = await runPrecheck(role);
+      assert.equal(aclRow.default_acl_safe, false);
+      assert.equal(aclRow.overall_ready_for_apply_decision, false);
+      await pool.query(
+        `alter default privileges for role "${me}" in schema public revoke select on tables from "${extra}"`,
+      );
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P7: ログイン不可へ変えた接続ユーザーは false
+      await admin.query(`alter role "${role}" nologin`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
+      await admin.query(`alter role "${role}" login`);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+    } finally {
+      await pool.end();
+      await admin.query(
+        'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1', [precheckDb],
+      ).catch(() => undefined);
+      await admin.query(`drop database if exists "${precheckDb}"`).catch(() => undefined);
+      await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
+      await admin.query(`drop role if exists "${extra}"`).catch(() => undefined);
+    }
+  });
+
   it('unreachable database fails closed', async () => {
     const dead = new Pool({
       host: '127.0.0.1', port: 1, database: databaseName,
