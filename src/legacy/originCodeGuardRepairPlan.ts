@@ -29,7 +29,7 @@
  *     safe-fail instead of retrying (no resend discipline).
  */
 
-import { checkOriginCodeAnswerQualityGuard, isOriginCodeAnswerQualityGuardInScope, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
+import { checkOriginCodeAnswerQualityGuard, isOriginCodeAnswerQualityGuardInScope, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode, type OriginCodeGuardContext } from "./originCodeAnswerQualityGuard.js";
 import { checkExpectedTotals } from "./originCodeExpectedValueCheck.js";
 import {
   planMissingFixEscalation,
@@ -37,8 +37,6 @@ import {
   repairConfirmationStandalone,
 } from "./originCodeClaude66.js";
 import {
-  appendOrderCaveat,
-  detectSafeConclusionSemanticChange,
   extractQuotedOriginalCode,
   PASSWORD_REGENERATION_HINT_JA,
   repairExpectedTotalsInAsserts,
@@ -46,6 +44,14 @@ import {
   repairStaleCoalesceProse,
   replaceImprovementWithNoChange,
 } from "./originCodeClaude63.js";
+import {
+  appendOrderCaveat,
+  detectSemanticChange,
+  repairFalseProse,
+  repairInventedCountColumn,
+  repairPrintOnlyConfirmation,
+  replaceWithOriginal,
+} from "./originCodeClaude57.js";
 
 export const P0_VIOLATIONS = new Set([
   "fix-missing-despite-problem",
@@ -60,6 +66,8 @@ export const P0_VIOLATIONS = new Set([
   "confirmation-assert-arithmetic",
   "safe-conclusion-semantic-change",
   "invented-insert-columns",
+  "invented-count-column",
+  "confirmation-syntax-broken",
   // confirmation-cannot-fail / password-migration-guidance-missing
   // are disclosure-level: they occurred in 19 / 7 of 44 package-6
   // answers, so P0 regeneration would burn the free route and risk
@@ -102,6 +110,10 @@ const VIOLATION_LABEL_JA: Record<string, string> = {
     "確認用コードが対象を呼ばずassertもないため、失敗し得ず検証になっていません",
   "password-migration-guidance-missing":
     "パスワードハッシュ修正に既存ハッシュの移行・照合方法の案内がありません",
+  "invented-count-column":
+    "修正コードが根拠のない列名をCOUNTに使っており、元の表では実行時エラーになる可能性があります",
+  "confirmation-syntax-broken":
+    "確認用コードに構文エラーがあり、そのままでは実行できません",
 };
 
 export function specificDisclosureJa(violations: string[]): string {
@@ -190,6 +202,10 @@ const REGENERATION_HINT: Record<string, string> = {
   "confirmation-cannot-fail":
     "確認用コードは対象関数を実際に呼び、assertで期待値と比較すること",
   "password-migration-guidance-missing": PASSWORD_REGENERATION_HINT_JA,
+  "invented-count-column":
+    "入力で証拠のある列だけを使い、COUNTにはJOINキー等の既存列を使うこと。列名を創作しないこと",
+  "confirmation-syntax-broken":
+    "確認用コードは単体で実行できる正しい構文にし、対象関数の定義とassertを含めること",
 };
 
 export function planCodeGuardRepair(
@@ -198,9 +214,11 @@ export function planCodeGuardRepair(
     regenerationsUsed?: number;
     maxRegenerations?: number;
     freeBudgetAvailable?: boolean;
+    originalCode?: string | null;
   } = {},
 ): CodeGuardRepairPlan {
-  const violations = checkOriginCodeAnswerQualityGuard(answerText).violations;
+  const context: OriginCodeGuardContext = { originalCode: options.originalCode ?? null };
+  const violations = checkOriginCodeAnswerQualityGuard(answerText, context).violations;
   if (violations.length === 0) {
     return {
       action: "none",
@@ -222,7 +240,7 @@ export function planCodeGuardRepair(
   let candidate = answerText;
   const repairedViolations: string[] = [];
   for (let round = 0; round < 4; round++) {
-    const current = checkOriginCodeAnswerQualityGuard(candidate).violations;
+    const current = checkOriginCodeAnswerQualityGuard(candidate, context).violations;
     let next = candidate;
     if (current.includes("left-join-sum-null-not-coalesced")) {
       next = repairCoalesce(next);
@@ -237,6 +255,14 @@ export function planCodeGuardRepair(
       next = repairExpectedTotals(next);
     }
     next = repairExpectedTotalsInAsserts(next);
+    // Package-7 deterministic repairs (self-gating, narrow shapes):
+    // stale/false prose, print-only confirmation -> assert, and
+    // invented COUNT column -> evidenced JOIN key.
+    next = repairFalseProse(next);
+    next = repairPrintOnlyConfirmation(next);
+    if (options.originalCode) {
+      next = repairInventedCountColumn(next, options.originalCode);
+    }
     if (current.includes("confirmation-not-standalone")) {
       next = repairConfirmationStandalone(next);
     }
@@ -253,9 +279,15 @@ export function planCodeGuardRepair(
       // Only when the answer concludes the original is safe and
       // quotes it verbatim may the improvement section be replaced
       // with a no-change statement preserving that quote.
-      const quoted = extractQuotedOriginalCode(next);
-      if (quoted && detectSafeConclusionSemanticChange(next).length > 0) {
-        next = replaceImprovementWithNoChange(next, quoted);
+      if (options.originalCode && detectSemanticChange(next, options.originalCode).length > 0) {
+        // Prompt-supplied original: rebuild so contradictory
+        // reason/equivalence prose cannot survive (N-16/N-20).
+        next = replaceWithOriginal(next, options.originalCode);
+      } else {
+        const quoted = extractQuotedOriginalCode(next);
+        if (quoted && detectSemanticChange(next).length > 0) {
+          next = replaceImprovementWithNoChange(next, quoted);
+        }
       }
     }
     if (
@@ -268,7 +300,7 @@ export function planCodeGuardRepair(
     candidate = next;
   }
   if (candidate !== answerText) {
-    const after = checkOriginCodeAnswerQualityGuard(candidate).violations;
+    const after = checkOriginCodeAnswerQualityGuard(candidate, context).violations;
     const introduced = after.filter((v) => !violations.includes(v));
     const cleared = violations.filter((v) => !after.includes(v));
     if (introduced.length === 0 && cleared.length > 0) {
@@ -389,6 +421,7 @@ export interface OriginCodeGuardRepairOutcome {
 export function applyOriginCodeAnswerQualityGuardWithRepair(
   answerText: string,
   env: Record<string, string | undefined>,
+  context: OriginCodeGuardContext = {},
 ): OriginCodeGuardRepairOutcome {
   const mode = resolveOriginCodeAnswerQualityGuardMode(env);
   const base = { mode, disclosed: false, repairedViolations: [] as string[], regenerated: false };
@@ -396,10 +429,10 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
     return { ...base, text: answerText, violations: [], remainingViolations: [], action: "off" };
   }
   if (mode === "shadow") {
-    const { violations } = checkOriginCodeAnswerQualityGuard(answerText);
+    const { violations } = checkOriginCodeAnswerQualityGuard(answerText, context);
     return { ...base, text: answerText, violations, remainingViolations: violations, action: "shadow" };
   }
-  const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: false });
+  const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: false, originalCode: context.originalCode ?? null });
   let text = plan.repairedText ?? answerText;
   if (plan.action === "safe-fail" && plan.remainingViolations.includes("fix-missing-despite-problem")) {
     // Regeneration cap reached (or no budget): do not deliver the
@@ -444,14 +477,15 @@ export async function applyOriginCodeAnswerQualityGuardWithRegeneration(
   answerText: string,
   env: Record<string, string | undefined>,
   regenerate?: (instruction: string) => Promise<string | null>,
+  context: OriginCodeGuardContext = {},
 ): Promise<OriginCodeGuardRepairOutcome> {
   const mode = resolveOriginCodeAnswerQualityGuardMode(env);
   if (mode !== "disclose" || !regenerate || !isOriginCodeAnswerQualityGuardInScope(answerText)) {
-    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env, context);
   }
-  const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: true });
+  const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: true, originalCode: context.originalCode ?? null });
   if (plan.action !== "regenerate" || !plan.regenerationInstruction) {
-    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env, context);
   }
   let regeneratedText: string | null = null;
   try {
@@ -465,11 +499,11 @@ export async function applyOriginCodeAnswerQualityGuardWithRegeneration(
     !regeneratedText.includes("```") ||
     !isOriginCodeAnswerQualityGuardInScope(regeneratedText)
   ) {
-    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env, context);
   }
-  const recheck = planCodeGuardRepair(regeneratedText, { freeBudgetAvailable: false });
+  const recheck = planCodeGuardRepair(regeneratedText, { freeBudgetAvailable: false, originalCode: context.originalCode ?? null });
   if (recheck.remainingViolations.some((v) => P0_VIOLATIONS.has(v))) {
-    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env);
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env, context);
   }
   let text = recheck.repairedText ?? regeneratedText;
   let disclosed = false;

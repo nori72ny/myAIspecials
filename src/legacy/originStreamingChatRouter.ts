@@ -75,6 +75,7 @@ import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnsw
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { resolveOriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
 import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { extractPromptOriginalCode } from "./originCodeClaude57.js";
 import { cleanWeeklyQualityAnswer, weeklyQualityCleanupMayArm } from "./originWeeklyQuality.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
@@ -907,6 +908,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
               }
               return regeneration.text;
             },
+            { originalCode: extractPromptOriginalCode(lastUserMessage) },
           );
           if (codeQualityGuard.violations.length > 0) {
             console.info("[origin-chat] code answer quality guard (stream)", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });

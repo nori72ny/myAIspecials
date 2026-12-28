@@ -122,6 +122,7 @@ import {
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { extractPromptOriginalCode } from "./originCodeClaude57.js";
 import { cleanWeeklyQualityAnswer } from "./originWeeklyQuality.js";
 import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
 import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
@@ -3623,6 +3624,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               assertOriginZeroCostExecutionResultWithFailover(regeneration, planningResult.plan.modelId);
               return regeneration.text;
             },
+        { originalCode: extractPromptOriginalCode(lastUserMessage) },
       );
       if (codeQualityGuard.violations.length > 0) {
         console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });

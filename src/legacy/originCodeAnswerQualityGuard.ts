@@ -45,11 +45,16 @@ import {
 } from "./originCodeClaude66.js";
 import {
   confirmationCannotFail,
-  detectSafeConclusionSemanticChange,
   hasInventedInsertColumns,
-  needsOrderCaveat,
-  passwordFixMissingMigration,
 } from "./originCodeClaude63.js";
+import {
+  confirmationCannotFailBroad,
+  confirmationIssues,
+  detectSemanticChange,
+  hasInventedCountColumn,
+  needsOrderCaveat,
+  passwordMissingMigration,
+} from "./originCodeClaude57.js";
 
 export interface OriginCodeAnswerQualityGuardResult {
   violations: string[];
@@ -122,8 +127,14 @@ const WEAK_HASH = /\b(md5|sha1)\s*\(/i;
 const PASSWORD_CONTEXT = /(password|passwd|パスワード)/i;
 const DANGEROUS_CALL = /(\beval\s*\(|\bexec\s*\(|os\.system\s*\(|shell\s*=\s*True|__import__\s*\()/;
 
+export interface OriginCodeGuardContext {
+  /** Original code from the user prompt (never fabricated). */
+  originalCode?: string | null;
+}
+
 export function checkOriginCodeAnswerQualityGuard(
   answerText: string,
+  context: OriginCodeGuardContext = {},
 ): OriginCodeAnswerQualityGuardResult {
   const violations: string[] = [];
   const sections = splitSections(answerText);
@@ -295,12 +306,19 @@ export function checkOriginCodeAnswerQualityGuard(
   // column names (E-03/N-09), GROUP BY equivalence without an ORDER
   // BY caveat, confirmation code that can never fail (N-12), and
   // password-hash fixes with no migration/verification guidance.
-  if (
-    detectSafeConclusionSemanticChange(answerText).some(
-      (kind) => kind !== "return-cardinality",
-    )
-  ) {
+  // Package 7: cardinality change under a safe conclusion is the
+  // same semantic-change defect (N-16), not disclosure-only.
+  if (detectSemanticChange(answerText, context.originalCode ?? "").length > 0) {
     violations.push("safe-conclusion-semantic-change");
+  }
+  if (
+    context.originalCode &&
+    hasInventedCountColumn(answerText, context.originalCode)
+  ) {
+    violations.push("invented-count-column");
+  }
+  if (confirmationIssues(answerText).includes("syntax-semicolon-def")) {
+    violations.push("confirmation-syntax-broken");
   }
   if (hasInventedInsertColumns(answerText)) {
     violations.push("invented-insert-columns");
@@ -308,10 +326,12 @@ export function checkOriginCodeAnswerQualityGuard(
   if (needsOrderCaveat(answerText)) {
     violations.push("order-by-equivalence-unstated");
   }
-  if (confirmationCannotFail(answerText)) {
+  if (confirmationCannotFail(answerText) || confirmationCannotFailBroad(answerText)) {
     violations.push("confirmation-cannot-fail");
   }
-  if (passwordFixMissingMigration(answerText)) {
+  // Stricter (package 7 M1/M7): a checkpw/verify mention alone is
+  // not migration guidance; migration/rehash must be named.
+  if (passwordMissingMigration(answerText)) {
     violations.push("password-migration-guidance-missing");
   }
 
