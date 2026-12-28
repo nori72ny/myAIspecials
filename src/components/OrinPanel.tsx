@@ -576,7 +576,7 @@ export default function OrinPanel({
   // （文言もカタログと同一）で、進捗データは使わない。開ける
   // 画面だけを出す（ハンドラが無いものは出さない）。
   const emptyActions: Array<{ id: OrinFeatureAction; label: string }> = [
-    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'のりんにおまかせ' : 'Delegate to the agent' }] : []),
+    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'ピクセルにおまかせ' : 'Delegate to the agent' }] : []),
     ...(onOpenCoding ? [{ id: 'coding' as const, label: ja ? 'コードを書く・直す' : 'Write or fix code' }] : []),
     ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? 'カード・ポスターを作る' : 'Create cards and posters' }] : []),
   ];
@@ -598,7 +598,7 @@ export default function OrinPanel({
           <ChevronLeft aria-hidden="true" size={20} />
           {ja ? '戻る' : 'Back'}
         </button>
-        <span className="text-sm font-bold">{ja ? 'のりん' : 'Norin'}</span>
+        <span className="text-sm font-bold">{ja ? 'ピクセル' : 'Pixel'}</span>
         <span aria-hidden="true" className="w-16" />
       </div>
       <button
@@ -615,20 +615,20 @@ export default function OrinPanel({
           <span data-testid="origin-orin-profile-art" className="inline-flex">
             <MarosukePresence state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
           </span>
-          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">{ja ? 'のりん / Norin' : 'Norin'}</h2>
+          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">{ja ? 'ピクセル / Pixel' : 'Pixel'}</h2>
           <p data-testid="origin-orin-profile-intro" className="origin-phrase-break m-0 mt-2 max-w-xs text-sm leading-[1.6]">
             {ja
-              ? 'こんにちは、のりんです。調べものや資料づくりなど、やりたいことを伝えてください。'
-              : "Hi, I'm Norin. Tell me what you'd like to do — looking things up, making documents, and more."}
+              ? 'こんにちは、ピクセルです。調べものや資料づくりなど、やりたいことを伝えてください。'
+              : "Hi, I'm Pixel. Tell me what you'd like to do — looking things up, making documents, and more."}
           </p>
           <p data-testid="origin-orin-voice-guide" className="origin-muted m-0 mt-2 max-w-xs text-sm leading-[1.6]">
             {ja
-              ? '声では、呼びかけ待受ONで「ハイ、のりん」と言うと開始、会話中は「バイバイ、のりん」で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）。'
-              : 'By voice: with wake waiting on, say "Hi, Norin" to start; during the conversation, say "Bye-bye, Norin" to end ("Hi, Marosuke" and "Hi, Orin" also work).'}
+              ? '声では、呼びかけ待受ONで「ハイ、ピクセル」と言うと開始、会話中は「バイバイ、ピクセル」で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）。'
+              : 'By voice: with wake waiting on, say "Hi, Pixel" to start; during the conversation, say "Bye-bye, Pixel" to end ("Hi, Norin", "Hi, Marosuke" and "Hi, Orin" also work).'}
           </p>
         </div>
         <div className="origin-orin-panel__tabs">
-          <div className="origin-orin-panel__tabs-inner" role="tablist" aria-label={ja ? 'のりんのパネル' : "Norin's panel"}>
+          <div className="origin-orin-panel__tabs-inner" role="tablist" aria-label={ja ? 'ピクセルのパネル' : "Pixel's panel"}>
             {ORIN_PANEL_TABS.map((tabId, index) => {
               const TabIcon = TAB_ICONS[tabId];
               return (
@@ -709,7 +709,7 @@ export default function OrinPanel({
                   className="origin-orin-panel__empty-guide"
                   onClick={() => selectTab('features')}
                 >
-                  {ja ? 'できることを見る' : 'See what Norin can do'}
+                  {ja ? 'できることを見る' : 'See what Pixel can do'}
                 </button>
               </>
             ) : (

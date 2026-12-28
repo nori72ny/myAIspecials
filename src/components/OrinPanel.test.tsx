@@ -41,14 +41,14 @@ afterEach(() => {
 });
 
 describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
-  it('shows the profile header with the name "のりん" and the two labelled tabs (C-5)', () => {
+  it('shows the profile header with the name "ピクセル" and the two labelled tabs (C-5)', () => {
     renderPanel();
     const panel = screen.getByTestId('origin-orin-panel');
-    expect(within(panel).getByTestId('origin-orin-profile-name').textContent).toBe('のりん / Norin');
+    expect(within(panel).getByTestId('origin-orin-profile-name').textContent).toBe('ピクセル / Pixel');
     // 呼びかけ主表示（2026-12-24表示不足是正）: 開始・終了の両方を
     // パネルで明示し、旧呼びかけは補助表記に留める。
     expect(within(panel).getByTestId('origin-orin-voice-guide').textContent)
-      .toBe('声では、呼びかけ待受ONで「ハイ、のりん」と言うと開始、会話中は「バイバイ、のりん」で終了できます（「ハイ、まろすけ」「ハイ、オリン」でも使えます）。');
+      .toBe('声では、呼びかけ待受ONで「ハイ、ピクセル」と言うと開始、会話中は「バイバイ、ピクセル」で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）。');
     // タブはアイコン＋短い文字ラベルの併記（デザイン是正 C-5）。
     // 可視ラベルが accessible name と一致する。
     const workTab = within(panel).getByTestId('origin-orin-panel-tab-work');
@@ -109,7 +109,7 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     const onOpenCoding = vi.fn();
     const onOpenCreative = vi.fn();
     renderPanel({ onClose, onOpenAgent, onOpenCoding, onOpenCreative });
-    expect(screen.getByTestId('origin-orin-panel-empty-action-agent').textContent).toBe('のりんにおまかせ');
+    expect(screen.getByTestId('origin-orin-panel-empty-action-agent').textContent).toBe('ピクセルにおまかせ');
     expect(screen.getByTestId('origin-orin-panel-empty-action-coding').textContent).toBe('コードを書く・直す');
     expect(screen.getByTestId('origin-orin-panel-empty-action-creative').textContent).toBe('カード・ポスターを作る');
     fireEvent.click(screen.getByTestId('origin-orin-panel-empty-action-coding'));

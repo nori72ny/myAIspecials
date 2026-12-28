@@ -32,7 +32,7 @@ describe('marosukeCustomize', () => {
 
   it('設定画面で色・表情・小物を選ぶと即時反映し保存される', () => {
     render(<MarosukeCustomizeSettings />);
-    expect(screen.getByRole('heading', { name: 'のりんの見た目' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'ピクセルの見た目' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ミントグリーン' }));
     fireEvent.click(screen.getByRole('button', { name: 'ウインク' }));
     fireEvent.click(screen.getByRole('button', { name: '光の輪' }));

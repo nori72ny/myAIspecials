@@ -1,15 +1,15 @@
 /**
- * のりん（星雫のナビゲーター）カスタマイズ設定の正本（試作）。
+ * ピクセル（星雫のナビゲーター）カスタマイズ設定の正本（試作）。
  *
  * 2026-12-23 ノリ指示で星雫のナビゲーターとし、色などを選択できる
- * ようにした。2026-12-28 ノリ指示で表示名を「のりん」へ改名
+ * ようにした。2026-12-28 ノリ指示で表示名を「ピクセル」へ改名
  * （内部識別子・保存キーは当面維持）。
  *
  * 保存は端末内 localStorage のみ。外部送信・学習利用なし。
  * 不正値・旧形式は既定（星雫A相当）へ安全に戻す。
  */
 
-export const MAROSUKE_NAME = 'のりん';
+export const MAROSUKE_NAME = 'ピクセル';
 export const MAROSUKE_STORAGE_KEY = 'origin_marosuke_customize_v1';
 /** 同一タブ内の常駐表示へ設定変更を伝えるイベント名。 */
 export const MAROSUKE_CUSTOMIZE_CHANGED_EVENT = 'origin-marosuke-customize-changed';

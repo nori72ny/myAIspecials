@@ -76,11 +76,11 @@ afterEach(() => {
 });
 
 describe('VoiceOutputSettings', () => {
-  it('keeps the 「のりんの声」 heading findable with the reason while the switch is off (2026-12-24 Preview finding)', async () => {
+  it('keeps the 「ピクセルの声」 heading findable with the reason while the switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
     render(<VoiceOutputSettings language="ja" />);
     expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'のりんの声' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'ピクセルの声' })).toBeTruthy();
     expect(screen.getByTestId('orin-voice-section').textContent)
       .toContain('この端末・ブラウザでは、声の設定を使えません');
     // No fake choices while unavailable.
@@ -91,7 +91,7 @@ describe('VoiceOutputSettings', () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     render(<VoiceOutputSettings language="ja" />);
     expect(screen.getByTestId('orin-voice-section')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'のりんの声' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'ピクセルの声' })).toBeTruthy();
 
     const kyoko = screen.getByTestId('orin-voice-option-kyoko-uri');
     const ichiro = screen.getByTestId('orin-voice-option-ichiro-uri');
@@ -114,7 +114,7 @@ describe('VoiceOutputSettings', () => {
 
     fireEvent.click(screen.getByTestId('orin-voice-preview-button'));
     expect(synthesis.spoken).toHaveLength(1);
-    expect(synthesis.spoken[0]?.text).toContain('のりんです');
+    expect(synthesis.spoken[0]?.text).toContain('ピクセルです');
     expect(synthesis.spoken[0]?.voice?.voiceURI).toBe('ichiro-uri');
     expect(screen.getByTestId('orin-voice-preview-button').textContent).toContain('停止');
 

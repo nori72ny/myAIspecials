@@ -190,11 +190,11 @@ export function extractTranscripts(event: SpeechRecognitionEventLike): Extracted
   return { finalText, interimText };
 }
 
-/** Primary wake phrase after the 2026-12-28 rename: 「ハイ、のりん」.
- * The former 「ハイ、まろすけ」「ハイ、オリン」 stay accepted during the transition so
+/** Primary wake phrase after the 2026-12-28 rename: 「ハイ、ピクセル」.
+ * The former 「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」 stay accepted during the transition so
  * habit and recognition differences never lock the owner out. */
-export const WAKE_PHRASE = 'ハイ、のりん';
-export const WAKE_PHRASES = [WAKE_PHRASE, 'ハイ、まろすけ', 'ハイ、オリン'] as const;
+export const WAKE_PHRASE = 'ハイ、ピクセル';
+export const WAKE_PHRASES = [WAKE_PHRASE, 'ハイ、のりん', 'ハイ、まろすけ', 'ハイ、オリン'] as const;
 
 /**
  * Normalizes heard text for wake-phrase matching: full/half width
@@ -254,8 +254,8 @@ export function matchWakePhrase(heard: string): WakePhraseMatch {
 }
 
 /** Primary end phrase after the rename; former phrase stays accepted. */
-export const END_PHRASE = 'バイバイ、のりん';
-export const END_PHRASES = [END_PHRASE, 'バイバイ、まろすけ', 'バイバイ、オリン'] as const;
+export const END_PHRASE = 'バイバイ、ピクセル';
+export const END_PHRASES = [END_PHRASE, 'バイバイ、のりん', 'バイバイ、まろすけ', 'バイバイ、オリン'] as const;
 
 const NORMALIZED_END_PHRASES = END_PHRASES.map((phrase) => normalizeHeardText(phrase));
 
