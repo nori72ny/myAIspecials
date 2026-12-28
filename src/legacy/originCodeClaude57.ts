@@ -52,8 +52,8 @@ export function detectSemanticChange(answer: string, originalCode = ""): string[
   const kinds: string[] = [];
   if (!SAFE.test(prose)) return kinds;
   if (/fetchone\s*\(/.test(fix) && (/fetchall/.test(prose) || /fetchall\s*\(/.test(originalCode))) kinds.push("return-cardinality");
-  if (/except\s+(?:TypeError|ValueError)\s*:\s*\n\s*return\s+(0|\[\]|None)/.test(fix)) kinds.push("error-swallowed");
-  if (/Array\.isArray\([^)]*\)\s*\)\s*\{\s*\n?\s*throw/.test(fix)) kinds.push("type-guard-throw");
+  if (/except[ \t]+(?:TypeError|ValueError)[ \t]*:[ \t]*\n[ \t]{0,16}return[ \t]+(0|\[\]|None)/.test(fix)) kinds.push("error-swallowed");
+  if (/Array\.isArray\([^()\n]{0,80}\)[ \t]*\)[ \t]*\{[ \t]*\n?[ \t]{0,16}throw/.test(fix)) kinds.push("type-guard-throw");
   if (/typeof\s+\w+\s*!==\s*'number'/.test(fix)) kinds.push("element-type-guard");
   return kinds;
 }
@@ -95,10 +95,14 @@ export function confirmationIssues(answer: string): string[] {
   if (/;\s*def\s+\w+\s*\(/.test(conf)) issues.push("syntax-semicolon-def");
   // target defined in improvement block but not in confirmation, yet called
   const definedFix = [...improvementBlock(answer).matchAll(/(?:def|function)\s+(\w+)\s*\(/g)].map((m) => m[1]);
+  const definedConfNames = new Set(
+    [...conf.matchAll(/(?:def|function)[ \t]+(\w+)[ \t]*\(/g)].map((m) => m[1]),
+  );
+  const confTokens = new Set(conf.split(/[^A-Za-z0-9_$]+/).filter(Boolean));
   for (const name of definedFix) {
-    const definedConf = new RegExp(`(?:def|function)\\s+${name}\\s*\\(`).test(conf);
-    const called = new RegExp(`\\b${name}\\b`).test(conf.replace(new RegExp(`(?:def|function)\\s+${name}\\s*\\([^)]*\\)`, "g"), ""));
-    if (!definedConf && called) issues.push(`undefined-target:${name}`);
+    if (!definedConfNames.has(name) && confTokens.has(name)) {
+      issues.push(`undefined-target:${name}`);
+    }
   }
   return issues;
 }
