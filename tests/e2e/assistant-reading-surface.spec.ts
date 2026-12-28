@@ -80,7 +80,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     await expect(presence.locator('[data-testid="origin-cat-pedestal"]')).toHaveCount(0);
     const presenceCatImage = presence.locator('svg[data-testid="marosuke-character"]');
     await expect(presenceCatImage).toBeVisible();
-    // 既定キャラクターは星雫ののりん（2026-12-24切替）。旧猫の
+    // 既定キャラクターは星雫のピクセル（2026-12-24切替）。旧猫の
     // 画像・動画は出ない。
     await expect(presence.locator('[data-testid="origin-cat-state"]')).toHaveCount(0);
     const presenceCatStyle = await presenceCatImage.evaluate((element) => {
@@ -273,7 +273,7 @@ test.describe('ORIGIN continuous assistant reading surface', () => {
     // 名前タグは作業中（64px の縮小状態）でも常時出る
     // （2026-11-24 オーナー指示）。
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
-    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('のりん');
+    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('ピクセル');
     await expect(page.getByTestId('origin-stage')).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('surface-thinking-mobile-390.png'), fullPage: true });
     // 回答が終わるとピルだけが消え、姿は通常の96pxに戻って残る。

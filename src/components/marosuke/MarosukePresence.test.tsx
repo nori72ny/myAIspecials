@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import MarosukePresence, { MAROSUKE_ACTIVITY_BY_STATE } from './MarosukePresence';
 import { MAROSUKE_DEFAULT, saveMarosukeCustomize } from './marosukeCustomize';
 
-describe('MarosukePresence（のりん既定表示）', () => {
+describe('MarosukePresence（ピクセル既定表示）', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it('旧猫の状態11種すべてをのりんの動きへ写像する', () => {
+  it('旧猫の状態11種すべてをピクセルの動きへ写像する', () => {
     expect(Object.keys(MAROSUKE_ACTIVITY_BY_STATE)).toHaveLength(11);
     expect(MAROSUKE_ACTIVITY_BY_STATE.idle).toBe('idle');
     expect(MAROSUKE_ACTIVITY_BY_STATE.done).toBe('complete');

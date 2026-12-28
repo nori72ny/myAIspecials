@@ -196,7 +196,7 @@ describe('AgentWorkspaceView v3', () => {
     render(<AgentWorkspaceView />);
     await screen.findByText('エージェントを利用できます');
     // 見出し（名前候補）と、承認前に作業を始めない旨の短文が常時出る。
-    expect(screen.getByRole('heading', { name: 'のりんにおまかせ' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'ピクセルにおまかせ' })).toBeTruthy();
     expect(screen.getByText(/承認するまで作業は始めません/)).toBeTruthy();
     // 「使い方」詳細に再開方法と個人情報の注意が含まれる。
     expect(screen.getByText('使い方')).toBeTruthy();
@@ -220,7 +220,7 @@ describe('AgentWorkspaceView v3', () => {
     render(<AgentWorkspaceView />);
     await screen.findByText('エージェントを利用できます');
     // 見出しは正本のウェイト階層（700まで）に従い、900（font-black）は使わない。
-    const heading = screen.getByRole('heading', { name: 'のりんにおまかせ' });
+    const heading = screen.getByRole('heading', { name: 'ピクセルにおまかせ' });
     expect(heading.className).toContain('font-bold');
     expect(heading.className).not.toContain('font-black');
     // 主ボタンの無効時は正本（index.css の :disabled 仕様）に任せ、

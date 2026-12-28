@@ -431,10 +431,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
       fireEvent.change(input, { target: { value: '書きかけの依頼' } });
 
-      openMenuAndPick('のりんにおまかせ');
+      openMenuAndPick('ピクセルにおまかせ');
       expect(onOpenAgent).not.toHaveBeenCalled();
       const chip = screen.getByTestId('composer-mode-chip');
-      expect(chip.textContent).toContain('のりんにおまかせ');
+      expect(chip.textContent).toContain('ピクセルにおまかせ');
       expect(chip.textContent).toContain('計画を確認');
       expect(input.placeholder).toContain('おまかせしたいこと');
       expect(input.value).toBe('書きかけの依頼');
@@ -445,17 +445,17 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       expect(input.value).toBe('書きかけの依頼');
 
       // 再付与して Esc で解除
-      openMenuAndPick('のりんにおまかせ');
+      openMenuAndPick('ピクセルにおまかせ');
       expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
       fireEvent.keyDown(input, { key: 'Escape' });
       expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
       expect(input.value).toBe('書きかけの依頼');
 
       // ＋メニュー再選択はトグル解除、aria-pressed が付く
-      openMenuAndPick('のりんにおまかせ');
+      openMenuAndPick('ピクセルにおまかせ');
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      expect(screen.getByRole('menuitem', { name: 'のりんにおまかせ' }).getAttribute('aria-pressed')).toBe('true');
-      fireEvent.click(screen.getByRole('menuitem', { name: 'のりんにおまかせ' }));
+      expect(screen.getByRole('menuitem', { name: 'ピクセルにおまかせ' }).getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(screen.getByRole('menuitem', { name: 'ピクセルにおまかせ' }));
       expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
       expect(input.value).toBe('書きかけの依頼');
     });
@@ -467,7 +467,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
 
       // 空欄では agent 送信不可＋理由表示
-      openMenuAndPick('のりんにおまかせ');
+      openMenuAndPick('ピクセルにおまかせ');
       expect((screen.getByTestId('start-request-button') as HTMLButtonElement).disabled).toBe(true);
       expect(screen.getByTestId('composer-mode-hint').textContent).toContain('依頼文を書いて');
 
@@ -598,7 +598,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       try {
         render(<App language="ja" onOpenAgent={onOpenAgent} />);
         await waitFor(() => expect(screen.getByTestId('origin-offline-status')).toBeTruthy());
-        openMenuAndPick('のりんにおまかせ');
+        openMenuAndPick('ピクセルにおまかせ');
         fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '任せたい依頼' } });
         expect((screen.getByTestId('start-request-button') as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByTestId('composer-mode-hint').textContent).toContain('オフライン');
@@ -628,7 +628,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
         // 通常モードではキュー送信が出る
         expect(screen.getByTestId('queue-send-button')).toBeTruthy();
 
-        openMenuAndPick('のりんにおまかせ');
+        openMenuAndPick('ピクセルにおまかせ');
         fireEvent.change(screen.getByTestId('origin-chat-request'), { target: { value: '任せたい依頼' } });
         // agent モードではキュー送信を出さず、無効化＋理由表示
         expect(screen.queryByTestId('queue-send-button')).toBeNull();
@@ -740,10 +740,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'のりんにおまかせ' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ピクセルにおまかせ' }));
     // モード付与だけでは遷移しない。送信で依頼文を持って遷移する。
     expect(onOpenAgent).not.toHaveBeenCalled();
-    expect(screen.getByTestId('composer-mode-chip').textContent).toContain('のりんにおまかせ');
+    expect(screen.getByTestId('composer-mode-chip').textContent).toContain('ピクセルにおまかせ');
     fireEvent.click(screen.getByTestId('start-request-button'));
     expect(onOpenAgent).toHaveBeenCalledOnce();
     expect(onOpenAgent).toHaveBeenCalledWith('夕焼けの海辺、映画的な光');
@@ -1553,7 +1553,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     expect(homeInput.value).toBe('送信していない下書き');
     // オリンパネルの開閉では消えない（パネルは App の内側に描かれ、
     // 入力欄の状態には触れない）。
-    fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     expect(screen.getByTestId('origin-orin-panel')).toBeTruthy();
     fireEvent.click(within(screen.getByTestId('origin-orin-panel')).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByTestId('origin-orin-panel')).toBeNull();
@@ -3871,7 +3871,7 @@ describe('cat visibility on the top screen and while generating (owner request 2
     // 上部中央のオリンの状態ピルが一文で表す。名前タグ「Orin」は
     // 作業中も円盤の横に出続ける（2026-11-24 オーナー指示）。
     expect(presence.textContent).toContain('回答を準備しています');
-    expect(within(presence).getByTestId('origin-orin-presence-name').textContent).toBe('のりん');
+    expect(within(presence).getByTestId('origin-orin-presence-name').textContent).toBe('ピクセル');
     expect(screen.queryByTestId('origin-orin-bubble')).toBeNull();
     expect(screen.queryByTestId('origin-thinking')).toBeNull();
     // 状態はプレゼンスのオリンが表す。送信中はタイピング動画で
@@ -3893,13 +3893,13 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
 
   it('opens from the floating presence and shows the profile plus the empty work state while nothing is in progress', () => {
     render(<App language="ja" />);
-    fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const sheet = screen.getByTestId('origin-orin-panel');
     // パネルではタブ画面の空状態として「いまは作業していません」を
     // 1行出す（パネル設計 §4.5、2026-11-24。旧カードの空状態廃止
     // とは別判断）。名前表記は「Orin」に統一（同日の統括裁定）。
     expect(within(sheet).getByTestId('origin-orin-panel-empty').textContent).toBe('いまは作業していません');
-    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('のりん / Norin');
+    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('ピクセル / Pixel');
   });
 
   it('shows the agent plan steps (not just the current step) in the work sheet', () => {
@@ -3918,7 +3918,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     });
     try {
       render(<App language="ja" onOpenAgent={vi.fn()} />);
-      fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+      fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
       const sheet = screen.getByTestId('origin-orin-panel');
       // 一覧が引けない環境では共有ストアの要約が項目になり、進捗は
       // %＋n/m 併記で出る。ステップ列は開くと見える（設計 §4.1）。
@@ -3950,7 +3950,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     fireEvent.click(screen.getByTestId('start-request-button'));
     await screen.findByTestId('origin-orin-presence');
 
-    fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const sheet = screen.getByTestId('origin-orin-panel');
     expect(within(sheet).getByText('回答を準備しています')).toBeTruthy();
     expect(sheet.textContent).toContain('作業中');
@@ -3963,7 +3963,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     expect(await screen.findByText('シート確認の回答')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const reopened = screen.getByTestId('origin-orin-panel');
     expect(within(reopened).getByText('質問への回答')).toBeTruthy();
     expect(reopened.textContent).toContain('完了');
@@ -4003,12 +4003,12 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // （ヘッダー側の同名ボタンは廃止した。PR #1253 のマージ結果で
     // 起きた同名操作の二重化に対する回帰テスト）。
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'のりん（いまの作業を表示）' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'ピクセル（いまの作業を表示）' })).toHaveLength(1);
     fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '単一操作の確認' } });
     fireEvent.click(screen.getByTestId('start-request-button'));
     await screen.findByTestId('origin-orin-presence-status');
     // 作業中もただ1つで、それはプレゼンスの中にある。
-    const controls = screen.getAllByRole('button', { name: 'のりん（いまの作業を表示）' });
+    const controls = screen.getAllByRole('button', { name: 'ピクセル（いまの作業を表示）' });
     expect(controls).toHaveLength(1);
     expect(screen.getByTestId('origin-orin-presence').contains(controls[0])).toBe(true);
   });
@@ -4024,9 +4024,9 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // いたが、新仕様（2026-11-15、Muse アプリのアバタータップ式）は
     // 中央カード／下部シートで重ならないため、プレゼンスは残したまま
     // タップの「喜ぶ」動きを見せる。
-    fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const card = screen.getByTestId('origin-orin-panel');
-    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('のりん / Norin');
+    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('ピクセル / Pixel');
     const presence = screen.getByTestId('origin-orin-presence');
     expect(presence.querySelector('.origin-cat-joy')).not.toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: '閉じる' }));
@@ -4296,7 +4296,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     try {
       render(<App language="ja" />);
       expect((await screen.findByTestId('origin-orin-presence-status')).textContent).toBe('文書を作る...');
-      fireEvent.click(screen.getByRole('button', { name: 'のりん（いまの作業を表示）' }));
+      fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
       expect(screen.getByTestId('origin-orin-panel')).toBeTruthy();
       await waitFor(() => expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull(), { timeout: 5000 });
     } finally {

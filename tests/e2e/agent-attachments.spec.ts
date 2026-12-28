@@ -143,16 +143,16 @@ test.describe('agent attachment flow (F3)', () => {
     await expect(page.getByTestId('origin-home-request')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-origin-storage-state', 'ready');
     await page.getByTestId('origin-add-menu-toggle').click();
-    await page.getByRole('menuitem', { name: 'のりんにおまかせ', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'ピクセルにおまかせ', exact: true }).click();
     // P1-7第2段：メニュー選択はモードチップ付与のみ。依頼文を書いて
     // 送信して初めておまかせ画面へ遷移する。
     await expect(page.getByTestId('composer-mode-chip')).toBeVisible();
-    await expect(page.getByTestId('composer-mode-chip')).toContainText('のりんにおまかせ');
+    await expect(page.getByTestId('composer-mode-chip')).toContainText('ピクセルにおまかせ');
     await expect(page).not.toHaveURL(/workspace=/);
     await page.getByTestId('origin-home-request').fill('各行を分類してレポートを作成してください');
     await page.getByTestId('start-request-button').click();
     await expect(page).toHaveURL(/workspace=agent/);
-    await expect(page.getByRole('heading', { name: 'のりんにおまかせ' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'ピクセルにおまかせ' })).toBeVisible();
 
     await page.getByLabel('任せたいこと', { exact: true }).fill('各行を分類してレポートを作成してください');
     await page.getByLabel('添付ファイルを選ぶ').setInputFiles({

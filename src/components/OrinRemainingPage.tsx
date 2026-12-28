@@ -245,7 +245,7 @@ export default function OrinRemainingPage({
             {ja ? '残っている依頼はありません' : 'No requests are left unfinished.'}
           </p>
           <p className="origin-orin-panel__empty-sub">
-            {ja ? '終わった依頼は、のりんから開く「作業状況」で確認できます' : 'Finished requests are under "Work status" in the Norin panel.'}
+            {ja ? '終わった依頼は、ピクセルから開く「作業状況」で確認できます' : 'Finished requests are under "Work status" in the Pixel panel.'}
           </p>
         </div>
       ) : (
