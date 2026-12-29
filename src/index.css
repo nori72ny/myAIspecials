@@ -445,7 +445,7 @@
    (no outline, no weight step). The new-conversation row is the one
    emphasised row: primary text colour at 600, same row shape as
    every other item (the former outlined-button form is retired). */
-.origin-sidebar .origin-nav-active { min-height: 40px; }
+.origin-sidebar .origin-nav-active { min-height: 44px; }
 .origin-sidebar [data-testid="sidebar-new-conversation"] { color: var(--text-primary); font-weight: 600; }
 .origin-nav-active:hover:not(:disabled) { background: color-mix(in oklch, var(--accent-primary) 12%, var(--accent-soft)); }
 /* Sidebar (design refinement 2026-11-17): a flat, border-led panel —

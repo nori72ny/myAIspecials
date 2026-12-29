@@ -140,7 +140,7 @@ describe('VoiceConversationBar', () => {
     const { controller } = makeController();
     render(<VoiceConversationBar language="ja" controller={controller} />);
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toBe('呼びかけ待受ONで「ハイ、ピクセル」（Hi, Pixel）と言うと開始、会話中は「バイバイ、ピクセル」（Bye-bye, Pixel）で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）');
+      .toBe('開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます');
   });
 
   it('tells the owner while listening that 「バイバイ、ピクセル」 ends the conversation', async () => {
