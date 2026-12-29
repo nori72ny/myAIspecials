@@ -196,12 +196,15 @@ export default function OriginSidebar({
             type="button"
             data-testid="sidebar-documents"
             data-gesture-target="nav:documents" data-gesture-action="navigate"
-            aria-current={documentsActive ? 'page' : undefined}
             onClick={onOpenDocuments}
             className={`${documentsActive ? 'origin-nav-active' : 'origin-sidebar-item'} flex h-11 min-h-11 w-full items-center gap-2.5 px-3 text-left text-sm`}
           >
             <FileText aria-hidden="true" size={18} strokeWidth={1.9} />
             {isEn ? 'Make documents' : '資料を作る'}
+            {/* 資料作成は画面ではなくモード（デザインP1）。aria-current="page"
+                は付けず、状態はヘッダーの解除可能チップで示す。ここでは
+                読み上げ用に状態だけ添える。 */}
+            {documentsActive && <span className="sr-only">{isEn ? ' (documents mode on)' : '（資料作成モード中）'}</span>}
           </button>
           <div aria-hidden="true" className="origin-sidebar-group-label">{isEn ? 'Look up' : '見る・探す'}</div>
           {/* 成果物（外部検査P0、2026-12-16）：資料を作るの直後に

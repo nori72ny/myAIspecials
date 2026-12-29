@@ -98,7 +98,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(auditCss).not.toContain('.origin-primary-button');
     expect(indexCss).toContain('--accent-primary: #0F766E;');
     expect(indexCss).toContain('--accent-hover: #115E59;');
-    expect(indexCss).toContain('--accent-border: #5EEAD4;');
+    expect(indexCss).toContain('--accent-border: #5E8F86;');
   });
 
   it('locks the canonical Release 2 composer instead of the superseded flagship treatment', () => {
@@ -357,8 +357,8 @@ describe('ORIGIN top experience regression boundary', () => {
     const chipRule = topUi.match(/\.origin-starter-chip \{[^}]*\}/)?.[0] ?? '';
     expect(chipRule).toContain('color: var(--accent-strong, #134E4A);');
     const pillRule = topUi.match(/\.origin-starter-chip__pill \{[^}]*\}/)?.[0] ?? '';
-    expect(pillRule).toContain('background: var(--accent-soft, #CCFBF1);');
-    expect(pillRule).toContain('border: 1px solid var(--accent-border, #5EEAD4);');
+    expect(pillRule).toContain('background: var(--accent-soft, #E6F2EF);');
+    expect(pillRule).toContain('border: 1px solid var(--accent-border, #5E8F86);');
     const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
     expect(indexCss).toContain('--content-answer: 720px;');
     expect(indexCss).toContain('.origin-answer-markdown { min-width: 0; max-width: var(--content-answer);');
@@ -426,7 +426,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // 週次品質検査 第2回 欠陥#7：吹き出しの色が地の色とほぼ同明度で
     // 回答との区別が付かなかった。選択色トーン（--accent-soft と
     // 同値）を正本とする。
-    expect(indexCss).toContain('--bubble-from: #CCFBF1;');
+    expect(indexCss).toContain('--bubble-from: #E6F2EF;');
     expect(indexCss).toContain('--bubble-from: #134E4A;');
     expect(indexCss).not.toContain('--bubble-from: oklch(0.958 0.003 258);');
   });

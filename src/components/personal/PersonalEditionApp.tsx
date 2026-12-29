@@ -364,7 +364,17 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
         >
           <OriginBrandLockup decorative />
         </button>
-        <span className="min-w-0 flex-1 truncate text-sm font-bold">{workspace === 'chat' && documentsTitleActive ? (isEn ? 'Make documents' : '資料を作る') : (isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja)}</span>
+        <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
+        {/* 資料作成モードチップ（デザインP1）：見出しを合成状態で差し替えず、
+            モードであることと解除方法をチップで示す。解除しても入力欄の
+            下書きは消さない。 */}
+        {workspace === 'chat' && documentsTitleActive && (
+          <span data-testid="documents-mode-chip" role="status" className="origin-surface-muted inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full py-1 pl-3 pr-1 text-sm">
+            <span className="whitespace-nowrap font-semibold">{isEn ? 'Documents mode' : '資料作成モード'}</span>
+            <button type="button" data-testid="documents-mode-chip-close" aria-label={isEn ? 'Exit documents mode' : '資料作成モードを外す'} title={isEn ? 'Exit documents mode' : '資料作成モードを外す'} onClick={() => setDocumentsTitleActive(false)} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full px-2 text-sm font-semibold"><X aria-hidden="true" size={18} /></button>
+          </span>
+        )}
+        <span aria-hidden="true" className="min-w-0 flex-1" />
         <div className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap sm:gap-2">
           <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} open={shellV66 ? historyOpen : undefined} onOpenChange={shellV66 ? handleHistoryOpenChange : undefined} fullView={shellV66} />
         </div>

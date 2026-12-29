@@ -2204,8 +2204,8 @@ button.origin-orin-panel__feature-row {
   cursor: pointer;
 }
 .origin-starter-chip__pill {
-  border: 1px solid var(--accent-border, #5EEAD4);
-  background: var(--accent-soft, #CCFBF1);
+  border: 1px solid var(--accent-border, #5E8F86);
+  background: var(--accent-soft, #E6F2EF);
   color: var(--accent-strong, #134E4A);
   opacity: 1;
   transition: background-color 140ms ease;
