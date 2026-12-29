@@ -76,6 +76,12 @@ order by c.relname, grantee_name, a.privilege_type;
 --    本スクリプト内で確認する。履歴テーブルが無い／読めない／
 --    記録がある場合は最終判定が false になり適用へ進まない
 --    （履歴確認を任意・別途実施にしない）。
+--    実行ロールには supabase_migrations スキーマの USAGE と
+--    schema_migrations テーブルの SELECT が必要である。どちらかが
+--    不足すると履歴確認は unknown になり最終判定は false になる
+--    （統合テスト P16/P17 で固定）。判定を通すために権限を
+--    広げてはならない。既に権限を持つ実行ロールで実行できない
+--    場合は、適用へ進まず停止して権限構成を確認する。
 select to_regclass('supabase_migrations.schema_migrations') is not null
          as migration_history_table_exists;
 

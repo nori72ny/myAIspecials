@@ -1304,3 +1304,77 @@ rollback;
   503実証、Preview運用・ロールバック実測、本番既定OFF実値、
   interop発行UIの実画面往復、実機・モバイル幅、外部合格
   （全軸9.0以上・重大0）。
+
+## 9.22指摘対応（2026-12-29、履歴SELECT権限不足の固定・CI証拠・Preview区別）
+
+外部再検査9.22/10（前回9.15/10から+0.07、不合格、重大0件、
+運用8.8のみ9.0未達で合格まであと0.2）を受け、指摘M-02〜M-04を
+隔離修正した。実DBへの接続・読み取り確認・マイグレーション適用、
+マージ・本番公開・認証ONはしていない。費用$0。合格とは言わない。
+
+### M-02 履歴SELECT権限不足テスト
+
+- 統合テスト P16/P17 を追加した。P16は履歴テーブルが存在し
+  スキーマUSAGEはあるが実行ロールにテーブルSELECT権限が無い構成で、
+  migration_history_table_exists=true、
+  migration_history_record_absent=false、
+  overall_ready_for_apply_decision=false を固定する。SELECTを
+  与えれば同じ実行ロールでtrueに戻ることも固定し、権限不足だけが
+  falseの原因であることを示す。P17はスキーマUSAGE自体が無い
+  場合も履歴確認不能としてfalseを固定する。
+- 事前確認SQLの履歴確認節に、実行ロールに必要な権限
+  （supabase_migrationsのUSAGEとschema_migrationsのSELECT）と、
+  不足時はunknownで最終判定falseになること、判定を通すために
+  権限を広げてはならないことを明記した。
+- ローカルには実Postgres環境が無いため、P16/P17の実行確認は
+  push後のCI postgres-concurrency (16/18) が証拠になる
+  （現時点UNVERIFIED）。
+
+### M-03 親headのCI証拠
+
+- 対象head `f008f7f2d10fff03d533c5bf38046345d4b19cd6`
+  （9.15指摘対応、履歴確認強制・異常系P1〜P15）のcheck-runsを
+  2026-12-29に再取得した。完了17件・failure 0
+  （success 14／skipped 2／neutral 1。skipped・neutralは
+  成功に数えない）。
+
+| check | 結果 | 完了日時 (UTC) | 実行URL |
+|---|---|---|---|
+| Analyze (javascript-typescript) | success | 2026-12-28T15:02:31Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676923/job/161814364846 |
+| Artifact isolation (chromium) | success | 2026-12-28T14:59:49Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814365711 |
+| Artifact isolation (firefox) | success | 2026-12-28T14:59:35Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814366130 |
+| Artifact isolation (webkit) | success | 2026-12-28T15:00:19Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814365971 |
+| CodeQL | success | 2026-12-28T15:02:26Z | https://github.com/nori72ny/myAIspecials/runs/161816628464 |
+| Dependency Review | success | 2026-12-28T14:58:54Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814366082 |
+| Generate CHANGELOG & GitHub Release | skipped | 2026-12-28T15:14:57Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161824543477 |
+| Scorecard | neutral | 2026-12-28T14:59:16Z | https://github.com/nori72ny/myAIspecials/runs/161814681060 |
+| Scorecard Analysis | success | 2026-12-28T14:59:22Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320677073/job/161814365376 |
+| Secret scanning (Gitleaks) | success | 2026-12-28T14:58:59Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814365383 |
+| Verify Quality & Code Guidelines | success | 2026-12-28T15:05:05Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676903/job/161814364834 |
+| Verify main SHA in Vercel production | skipped | 2026-12-28T15:14:57Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161824543500 |
+| build-and-test (22.x) | success | 2026-12-28T15:14:57Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814539992 |
+| build-and-test (24.x) | success | 2026-12-28T15:11:29Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676907/job/161814539867 |
+| isolated-session | success | 2026-12-28T15:06:16Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676936/job/161814365956 |
+| postgres-concurrency (16) | success | 2026-12-28T14:59:20Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676936/job/161814366491 |
+| postgres-concurrency (18) | success | 2026-12-28T14:59:20Z | https://github.com/nori72ny/myAIspecials/actions/runs/52320676936/job/161814366272 |
+
+### M-04 Preview実測と本番未確認の区別
+
+| 区分 | 状態 | 根拠・head |
+|---|---|---|
+| Previewログイン往復 (a)〜(e) | 実測済み | head `d9db36f5`、第11節。Preview専用秘密3件は実測後に削除し無効確認済み |
+| Preview秘密の本番流用 | していない | Previewスコープのみ登録・削除。本番へ流用しない |
+| 本番の認証有効化 | 未実施 | 既定OFFの影配線。本番環境変数の既定OFF実値は未確認 |
+| 実DBマイグレーション | 未適用 | 事前確認SQLの実DB実行自体が未実施（アクセス権確認が先） |
+| Preview運用・ロールバック | 未実測 | Preview実測はログイン往復のみで、運用・切り戻しの証拠ではない |
+| 複数インスタンス失効・DB障害時503 | 実DBでは未実証 | CI使い捨てDBの統合試験のみ |
+
+- Preview実測はログイン往復の動作証拠であり、本番公開・実DB適用・
+  本番既定OFF実値・ロールバック可否の証拠として読み替えない。
+- 本節追加による新headのSHA・CI内訳は自己参照のため、PR本文へ
+  最終head基準で記録する。過去headのCI実績を新headへ転用しない。
+- 未確認のまま: P16/P17のCI実行、実DB事前確認SQLの実DB実行、
+  実DBマイグレーション適用（最重要・未適用）、実DBでの
+  複数インスタンス失効・DB障害時503実証、Preview運用・
+  ロールバック実測、本番既定OFF実値、interop発行UIの実画面往復、
+  実機・モバイル幅、外部合格（全軸9.0以上・重大0）。

@@ -445,9 +445,11 @@ describe('owner session store on real Postgres', () => {
     const precheckDb = `origin_owner_auth_precheck_${randomBytes(8).toString('hex')}`;
     const role = `owner_auth_precheck_${randomBytes(6).toString('hex')}`;
     const extra = `owner_auth_precheck_extra_${randomBytes(6).toString('hex')}`;
+    const executor = `owner_auth_precheck_exec_${randomBytes(6).toString('hex')}`;
     await admin.query(`create database "${precheckDb}"`);
     await admin.query(`create role "${role}" login nosuperuser nocreatedb nocreaterole bypassrls`);
     await admin.query(`create role "${extra}" nologin`);
+    await admin.query(`create role "${executor}" nologin nosuperuser nocreatedb nocreaterole nobypassrls`);
     const url = new URL(testUrl.toString());
     url.pathname = `/${precheckDb}`;
     const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 3000 });
@@ -455,13 +457,26 @@ describe('owner session store on real Postgres', () => {
       new URL('../docs/OWNER_AUTH_REAL_DB_PRECHECK_2026-12-28.sql', import.meta.url),
       'utf8',
     );
-    const runPrecheck = async (appUser: string) => {
-      const results = await pool.query(template.replace("set_config('origin_auth.app_user', 'REPLACE_ME'", `set_config('origin_auth.app_user', '${appUser}'`));
-      const rows = (Array.isArray(results) ? results : [results])
-        .flatMap((r) => r.rows as Record<string, unknown>[])
-        .filter((r) => 'overall_ready_for_apply_decision' in r);
-      assert.equal(rows.length, 1);
-      return rows[0];
+    const runPrecheck = async (appUser: string, asRole?: string) => {
+      const sql = template.replace("set_config('origin_auth.app_user', 'REPLACE_ME'", `set_config('origin_auth.app_user', '${appUser}'`);
+      const extract = (results: unknown) => {
+        const rows = (Array.isArray(results) ? results : [results])
+          .flatMap((r) => (r as { rows: Record<string, unknown>[] }).rows)
+          .filter((r) => 'overall_ready_for_apply_decision' in r);
+        assert.equal(rows.length, 1);
+        return rows[0];
+      };
+      if (!asRole) return extract(await pool.query(sql));
+      // 実行ロール自体の権限不足を固定するため、専用ロールへ
+      // SET ROLE してから事前確認SQL全文を実行する。
+      const client = await pool.connect();
+      try {
+        await client.query(`set role "${asRole}"`);
+        return extract(await client.query(sql));
+      } finally {
+        await client.query('reset role').catch(() => undefined);
+        client.release();
+      }
     };
     try {
       // 履歴確認は必須のため、正常系には履歴テーブル（記録なし）が要る
@@ -552,6 +567,31 @@ describe('owner session store on real Postgres', () => {
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, false);
       await pool.query('drop table public.origin_owner_login_attempts');
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P16: 履歴テーブルは存在するが実行ロールに SELECT 権限が無い
+      // 場合は、履歴確認不能（unknown）として false（M-02）。
+      // スキーマ USAGE だけ与え、テーブル SELECT は与えない。
+      await pool.query(`grant usage on schema supabase_migrations to "${executor}"`);
+      await pool.query(
+        `revoke all on table supabase_migrations.schema_migrations from "${executor}"`,
+      );
+      const noSelectRow = await runPrecheck(role, executor);
+      assert.equal(noSelectRow.migration_history_table_exists, true);
+      assert.equal(noSelectRow.migration_history_record_absent, false);
+      assert.equal(noSelectRow.overall_ready_for_apply_decision, false);
+      // SELECT を与えれば同じ実行ロールで true に戻る
+      // （権限不足だけが false の原因であることの固定）。
+      await pool.query(
+        `grant select on table supabase_migrations.schema_migrations to "${executor}"`,
+      );
+      assert.equal((await runPrecheck(role, executor)).overall_ready_for_apply_decision, true);
+      // P17: スキーマ USAGE 自体が無い場合も履歴確認不能として false。
+      await pool.query(`revoke usage on schema supabase_migrations from "${executor}"`);
+      const noUsageRow = await runPrecheck(role, executor);
+      assert.equal(noUsageRow.migration_history_record_absent, false);
+      assert.equal(noUsageRow.overall_ready_for_apply_decision, false);
+      await pool.query(`grant usage on schema supabase_migrations to "${executor}"`);
+      assert.equal((await runPrecheck(role, executor)).overall_ready_for_apply_decision, true);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
     } finally {
       await pool.end();
       await admin.query(
@@ -560,6 +600,7 @@ describe('owner session store on real Postgres', () => {
       await admin.query(`drop database if exists "${precheckDb}"`).catch(() => undefined);
       await admin.query(`drop role if exists "${role}"`).catch(() => undefined);
       await admin.query(`drop role if exists "${extra}"`).catch(() => undefined);
+      await admin.query(`drop role if exists "${executor}"`).catch(() => undefined);
     }
   });
 
