@@ -28,6 +28,16 @@
 //     empty-conclusion fallback, negated safe phrase, migration
 //     code in the fix block, scalar/tuple/dict expected values,
 //     arrow-function targets, subquery ORDER BY.
+// Second offline audit of this PR (2026-12-29, G1-G9, all proven
+// by executing the previous functions): bare `id` in a clause no
+// longer evidences another alias's id; negated defect phrases do
+// not block a safe verdict; literal print is not assert-repaired;
+// import/function-expression/lambda definitions count in the
+// confirmation block; lowercase SQL is extracted; tuple/Exception
+// except and double-quoted typeof are semantic changes; a COUNT
+// rewrite requires an evidenced JOIN key; ORDER BY inside a
+// subquery after GROUP BY does not suppress the caveat; negated
+// migration prose ("cannot migrate") is not migration guidance.
 
 const FENCED = /```([^\n`]*)\n([\s\S]*?)```/g;
 export interface CodeBlock { lang: string; body: string }
@@ -50,6 +60,7 @@ export function confirmationBlock(answer: string): string {
 const SAFE = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)(?!とは言え|とはいえ|わけでは|とは限)/;
 const SAFE_PHRASES = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)(とは言えません|とはいえません|わけではありません|とは限りません)?/g;
 const DEFECT = /(脆弱性|欠陥|バグ|不具合|問題があります|問題がある|安全ではありません|危険な|クラッシュ|例外が発生)/;
+const NEGATED_DEFECT = /(脆弱性|欠陥|バグ|不具合|危険な箇所|問題)(は|が)?(ありません|見当たりません|ない|なし)/g;
 export function conclusionSection(answer: string): string {
   const m = answer.match(/^#{1,4}\s*(結論|Conclusion)[^\n]*\n([\s\S]*?)(?=^#{1,4}\s|(?![\s\S]))/m);
   if (m) return m[2];
@@ -60,7 +71,7 @@ export function hasSafeConclusion(answer: string): boolean {
   if (!SAFE.test(conclusionSection(answer))) return false;
   // A defect stated anywhere (outside the safe phrases themselves)
   // means this is a mixed answer: never replace its fix.
-  return !DEFECT.test(proseOf(answer).replace(SAFE_PHRASES, " "));
+  return !DEFECT.test(proseOf(answer).replace(SAFE_PHRASES, " ").replace(NEGATED_DEFECT, " "));
 }
 export function detectSemanticChange(answer: string, originalCode = ""): string[] {
   const fix = improvementBlock(answer);
@@ -68,9 +79,9 @@ export function detectSemanticChange(answer: string, originalCode = ""): string[
   const kinds: string[] = [];
   if (!hasSafeConclusion(answer)) return kinds;
   if (/fetchone\s*\(/.test(fix) && (/fetchall/.test(prose) || /fetchall\s*\(/.test(originalCode))) kinds.push("return-cardinality");
-  if (/except[ \t]+(?:TypeError|ValueError)[ \t]*:[ \t]*\n[ \t]{0,16}return[ \t]+(0|\[\]|None)/.test(fix)) kinds.push("error-swallowed");
+  if (/except[ \t]+(?:\([^()\n]{0,80}\)|TypeError|ValueError|Exception)[ \t]*:[ \t]*\n[ \t]{0,16}return[ \t]+(0|\[\]|None)/.test(fix)) kinds.push("error-swallowed");
   if (/Array\.isArray\([^()\n]{0,80}\)[ \t]*\)[ \t]*\{[ \t]*\n?[ \t]{0,16}throw/.test(fix)) kinds.push("type-guard-throw");
-  if (/typeof\s+\w+\s*!==\s*'number'/.test(fix)) kinds.push("element-type-guard");
+  if (/typeof\s+\w+\s*!==\s*(?:'number'|"number")/.test(fix)) kinds.push("element-type-guard");
   return kinds;
 }
 /** Replace improvement+confirmation sections with verbatim original.
@@ -95,7 +106,14 @@ export function needsOrderCaveat(answer: string): boolean {
   const fix = improvementBlock(answer);
   const groupAt = fix.search(/GROUP\s+BY/i);
   if (groupAt < 0) return false;
-  if (/ORDER\s+BY/i.test(fix.slice(groupAt))) return false;
+  // Only an ORDER BY at paren depth 0 (outer query) guarantees order.
+  let depth = 0;
+  const rest = fix.slice(groupAt);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "(") depth++;
+    else if (rest[i] === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /^ORDER\s+BY/i.test(rest.slice(i, i + 12))) return false;
+  }
   if (/行順は保証されません/.test(answer)) return false;
   return /(同等性|同一|同じ|整合性|等価)/.test(proseOf(answer));
 }
@@ -104,8 +122,24 @@ export const appendOrderCaveat = (a: string) =>
 
 // F7 + assert-in-comment: confirmation that cannot fail / broken.
 const DEFINED = /(?:def|function)[ \t]{1,4}(\w{1,64})[ \t]{0,4}\(|(?:const|let|var)[ \t]{1,4}(\w{1,64})[ \t]{0,4}=[ \t]{0,4}(?:async[ \t]{1,4})?(?:\([^)]{0,200}\)|\w{1,64})[ \t]{0,4}=>/g;
-const definedNames = (code: string) =>
-  [...code.matchAll(DEFINED)].map((m) => m[1] ?? m[2]);
+const definedNames = (code: string): string[] => {
+  const names = [...code.matchAll(DEFINED)].map((m) => m[1] ?? m[2]);
+  for (const m of code.matchAll(/(?:const|let|var)[ \t]{1,4}(\w{1,64})[ \t]{0,4}=[ \t]{0,4}(?:async[ \t]{1,4})?function\b/g))
+    names.push(m[1]);
+  for (const m of code.matchAll(/^[ \t]*(\w{1,64})[ \t]{0,4}=[ \t]{0,4}lambda\b/gm))
+    names.push(m[1]);
+  for (const m of code.matchAll(/from[ \t]+[\w.]+[ \t]+import[ \t]+([^\n]+)/g))
+    for (const part of m[1].replace(/[()]/g, " ").split(","))
+      names.push(part.trim().split(/[ \t]+as[ \t]+/).pop()?.trim() ?? "");
+  for (const m of code.matchAll(/^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?/gm))
+    names.push(m[2] ?? m[1].split(".")[0]);
+  for (const m of code.matchAll(/import[ \t]+(?:\{([^}]+)\}|(\w+))[ \t]+from\b/g)) {
+    if (m[2]) names.push(m[2]);
+    else for (const part of m[1].split(","))
+      names.push(part.trim().split(/[ \t]+as[ \t]+/).pop()?.trim() ?? "");
+  }
+  return names.filter(Boolean);
+};
 const stripComments = (code: string) =>
   code.replace(/#[^\n]*/g, " ").replace(/\/\/[^\n]*/g, " ");
 export function confirmationIssues(answer: string): string[] {
@@ -143,7 +177,11 @@ export function repairPrintOnlyConfirmation(answer: string): string {
   return answer.replace(
     /^([ \t]*)print\((.+)\)[ \t]*#[ \t]*(?:Expected|期待値)[:：][ \t]*(\[.*\]|\(.*\)|\{.*\}|'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|True|False|None)[ \t]*$/gm,
     (whole, indent: string, expr: string, expected: string) =>
-      hasTopLevelComma(expr) ? whole : `${indent}assert ${expr} == ${expected}`,
+      // A literal print repaired to assert would always pass.
+      hasTopLevelComma(expr) ||
+      /^('[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|True|False|None)$/.test(expr.trim())
+        ? whole
+        : `${indent}assert ${expr} == ${expected}`,
   );
 }
 
@@ -156,14 +194,24 @@ export function evidencedColumns(inputCode: string): Set<string> {
     out.add(`${m[1].toLowerCase()}.${m[2].toLowerCase()}`);
   for (const m of inputCode.matchAll(/\b(?:SELECT|WHERE|ON|GROUP\s+BY|HAVING)\b([^;()]*)/gi))
     for (const w of m[1].matchAll(/(?<![\w.])([A-Za-z_]\w*)(?![\w.])/g))
-      out.add(w[1].toLowerCase());
-  for (const m of inputCode.matchAll(/\b\w+[ \t]*\(([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)\)/g))
-    for (const w of m[1].split(",")) out.add(w.trim().toLowerCase());
+      out.add(`bare:${w[1].toLowerCase()}`);
+  // Schema-style column lists only in comments / CREATE TABLE, so a
+  // plain function call f(a, b) never evidences columns a and b.
+  for (const line of inputCode.split("\n")) {
+    if (!/^\s*(--|#|\/\/)/.test(line) && !/CREATE\s+TABLE/i.test(line)) continue;
+    for (const m of line.matchAll(/\b\w+[ \t]*\(([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)\)/g))
+      for (const w of m[1].split(",")) out.add(`schema:${w.trim().toLowerCase()}`);
+  }
   return out;
 }
-const isEvidenced = (evidenced: Set<string>, alias: string, col: string) =>
-  evidenced.has(`${alias.toLowerCase()}.${col.toLowerCase()}`) ||
-  evidenced.has(col.toLowerCase());
+const isEvidenced = (evidenced: Set<string>, alias: string, col: string) => {
+  const c = col.toLowerCase();
+  // Bare clause names evidence distinctive columns, never a bare
+  // `id`: SELECT id FROM departments does not prove comments.id.
+  return evidenced.has(`${alias.toLowerCase()}.${c}`) ||
+    evidenced.has(`schema:${c}`) ||
+    (c !== "id" && evidenced.has(`bare:${c}`));
+};
 /** Repair only an invented COUNT(alias.id) to the evidenced JOIN
  *  key (counting matched rows). Any other invented COUNT column
  *  is left untouched and flagged by hasInventedCountColumn. */
@@ -179,6 +227,8 @@ export function repairInventedCountColumn(answer: string, inputCode: string): st
     if (!key) continue;
     const keyCol = key[1] === alias ? key[2] : key[4];
     if (keyCol.toLowerCase() === col.toLowerCase()) continue;
+    // Never rewrite to a JOIN key the input does not evidence.
+    if (!isEvidenced(evidenced, alias, keyCol)) continue;
     out = out.split(m[0]).join(`COUNT(${alias}.${keyCol})`);
   }
   return out;
@@ -198,7 +248,8 @@ export function hasInventedCountColumn(answer: string, inputCode: string): boole
 export function passwordMissingMigration(answer: string): boolean {
   const fix = improvementBlock(answer);
   if (!/(argon2|bcrypt|scrypt)/i.test(fix)) return false;
-  const prose = proseOf(answer).replace(/移行は不要|移行不要|再ハッシュは不要/g, " ");
+  const prose = proseOf(answer).replace(
+    /(既存(ハッシュ|ユーザー)[^。\n]{0,20})?(移行|再ハッシュ)(は|を)?(不要|できません|しない|行いません|行わない)/g, " ");
   if (/(移行|再ハッシュ|rehash|ログイン成功時|既存.*(ハッシュ|ユーザー)|旧形式)/.test(prose)) return false;
   const rehashInCode = /(hashpw|argon2\.hash|scrypt\()/.test(fix) &&
     /(UPDATE\s+\w+\s+SET|\.hash\s*=)/i.test(fix);
@@ -221,10 +272,12 @@ export function repairFalseProse(answer: string): string {
 // traceback / text blocks never win over it. Null when none, so
 // callers never fabricate an original.
 const CODE_LANGS = new Set(["python", "py", "javascript", "js", "typescript", "ts", "sql", "java", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "rb", ""]);
-const CODE_HINT = /(def |function |=>|SELECT |INSERT |UPDATE |class |import |const |let |var |return |^\s*\w+\s*=)/m;
+const CODE_HINT = /(def |function |=>|class |import |const |let |var |return |^\s*\w+\s*=)/m;
+const SQL_HINT = /\b(select\s+[\w*.,\s]+\s+from\s|insert\s+into\s|update\s+\w+\s+set\s|delete\s+from\s)/i;
 export function extractPromptOriginalCode(prompt: string): string | null {
   const code = codeBlocksOf(prompt).filter(
-    (b) => b.body.trim().length > 0 && CODE_LANGS.has(b.lang) && CODE_HINT.test(b.body),
+    (b) => b.body.trim().length > 0 && CODE_LANGS.has(b.lang) &&
+      (CODE_HINT.test(b.body) || SQL_HINT.test(b.body)),
   );
   return code[0]?.body ?? null;
 }

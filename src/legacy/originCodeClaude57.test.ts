@@ -172,4 +172,41 @@ describe("Claude 5.7 findings wiring", () => {
     const outer = "結果は同一です。\n## 改善コード\n```sql\nSELECT dept, COUNT(*) FROM e GROUP BY dept ORDER BY dept\n```\n";
     expect(needsOrderCaveat(outer)).toBe(false);
   });
+
+  // Second offline audit of PR #1969 (2026-12-29, G1-G9).
+  it("G1/G7: bare id evidences no other alias; unevidenced JOIN key not rewritten", () => {
+    expect(hasInventedCountColumn("COUNT(c.id)", "SELECT id FROM departments")).toBe(true);
+    expect(hasInventedCountColumn("COUNT(c.post_id)", "SELECT body FROM comments WHERE post_id = ?")).toBe(false);
+    const ans = "SELECT COUNT(c.id) FROM posts p JOIN comments c ON c.post_id = p.id";
+    expect(repairInventedCountColumn(ans, "SELECT body FROM comments")).toBe(ans);
+    expect(hasInventedCountColumn("COUNT(c.user_id)", "print(foo(user_id, total))")).toBe(true);
+  });
+
+  it("G2/G6: negated defect keeps safe verdict; tuple except / double-quoted typeof detected", () => {
+    const a = "## 結論\n問題はありません。脆弱性はありません。\n## 改善コード\n```python\ndef g(c):\n    return c.execute('select 1').fetchone()\n```\n";
+    expect(detectSemanticChange(a, "x.fetchall()")).toContain("return-cardinality");
+    const mixed = a.replace("脆弱性はありません。", "脆弱性はありませんが、欠陥があります。");
+    expect(detectSemanticChange(mixed, "x.fetchall()")).toEqual([]);
+    const tup = "## 結論\n問題はありません。\n## 改善コード\n```python\ndef g():\n    try:\n        return h()\n    except (TypeError, ValueError):\n        return 0\n```\n";
+    expect(detectSemanticChange(tup)).toContain("error-swallowed");
+    const dq = '## 結論\n問題はありません。\n## 改善コード\n```js\nconst g = (xs) => xs.filter((x) => typeof x !== "number");\n```\n';
+    expect(detectSemanticChange(dq)).toContain("element-type-guard");
+  });
+
+  it("G3/G4/G10: literal print untouched; import/function-expression definitions count", () => {
+    expect(repairPrintOnlyConfirmation("print(3) # Expected: 3")).toBe("print(3) # Expected: 3");
+    const imp = "## 改善コード\n```python\ndef f():\n    return 1\n```\n## 確認\n```python\nfrom mod import f\nassert f() == 1\n```\n";
+    expect(confirmationIssues(imp)).toEqual([]);
+    const fe = "## 改善コード\n```js\nconst f = (x) => x + 1;\n```\n## 確認\n```js\nconst f = function (x) { return x + 1; };\nconsole.assert(f(1) === 2);\n```\n";
+    expect(confirmationIssues(fe)).toEqual([]);
+  });
+
+  it("G5/G8/G9: lowercase SQL extracted; subquery ORDER BY after GROUP BY; negated migration", () => {
+    expect(extractPromptOriginalCode("```sql\nselect id from users where name = ?\n```"))
+      .toContain("select id");
+    const sub = "結果は同一です。\n## 改善コード\n```sql\nSELECT dept, COUNT(*) FROM e GROUP BY dept HAVING COUNT(*) IN (SELECT n FROM t ORDER BY n)\n```\n";
+    expect(needsOrderCaveat(sub)).toBe(true);
+    const mig = "## 改善コード\n```python\nh = bcrypt.hashpw(pw, bcrypt.gensalt())\n```\n既存ハッシュの移行はできません。\n";
+    expect(passwordMissingMigration(mig)).toBe(true);
+  });
 });
