@@ -50,38 +50,6 @@ export function improvementBlock(answer: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Stale COALESCE prose after wrapping
-// ---------------------------------------------------------------------------
-
-/** After wrapping SUM in COALESCE, prose claiming the improved
- *  version returns None/NULL or still needs COALESCE is stale;
- *  rewrite only those final-result claims. Correct mechanism prose
- *  ("SUM can be NULL, so COALESCE guarantees 0") is left alone. */
-export function repairStaleCoalesceProse(answer: string): string {
-  const blocks = extractAnswerBlocks(answer);
-  const fixHasCoalesce = blocks.some(
-    (b) =>
-      /LEFT\s+JOIN/i.test(b) &&
-      /COALESCE\(\s*SUM/i.test(b) &&
-      !/\b(CREATE\s+TABLE|INSERT\s+INTO)\b/i.test(b),
-  );
-  if (!fixHasCoalesce) return answer;
-  let text = answer;
-  text = text.replace(
-    /(改善案は|改善後は|改善コードでは)[^\n。]{0,60}?(None|NULL)を返[^\n。]*。/g,
-    "改善コードではCOALESCE(SUM(...), 0)により明細なし行でも0を返します。",
-  );
-  text = text.replace(
-    /[^\n。]*(COALESCE[^\n。]{0,40}を使用する必要があります|COALESCE[^\n。]{0,40}が必要です|COALESCE[^\n。]{0,40}を使用してください)[^\n。]*。/g,
-    // The fix already coalesces (gated above), so any remaining
-    // "COALESCE is needed" claim is stale regardless of wording.
-    () => "改善コードではCOALESCE(SUM(...), 0)により明細なし行でも0を返します。",
-  );
-  text = text.replace(/\(id,\s*None\)/g, "(id, 0)");
-  return text;
-}
-
-// ---------------------------------------------------------------------------
 // 2. Safe-conclusion semantic change
 // ---------------------------------------------------------------------------
 
@@ -163,17 +131,6 @@ export function hasInventedInsertColumns(answer: string): boolean {
   );
 }
 
-/** Strip invented column lists back to the evidenced bare form. */
-export function repairInventedInsertColumns(answer: string): string {
-  return answer.replace(
-    /INSERT\s+INTO\s+(\w+)\s*\([^)]*\)\s*VALUES/gi,
-    (whole, table: string) =>
-      new RegExp(`INSERT\\s+INTO\\s+${table}\\s+VALUES`, "i").test(answer)
-        ? `INSERT INTO ${table} VALUES`
-        : whole,
-  );
-}
-
 // ---------------------------------------------------------------------------
 // 4. ORDER BY caveat
 // ---------------------------------------------------------------------------
@@ -245,41 +202,3 @@ export function passwordFixMissingMigration(answer: string): boolean {
 
 export const PASSWORD_REGENERATION_HINT_JA =
   "既存ハッシュの移行（ログイン成功時の再ハッシュ）、照合関数の提示、bcryptの72バイト制限等の境界まで含めること。元のINSERT形式（列名なし）を変えないこと";
-
-// ---------------------------------------------------------------------------
-// 7. Expected totals stated in assert / Expected lines
-// ---------------------------------------------------------------------------
-
-/** Recompute per-order totals from literal items INSERTs and fix
- *  stated (id, total) tuples on assert / Expected lines only
- *  (E-05-k2 assert shape, which the comment-only checker misses). */
-export function repairExpectedTotalsInAsserts(answer: string): string {
-  const totals = new Map<number, number>();
-  const insertRe = /INSERT\s+INTO\s+items\s+VALUES\s*((?:\([^)]*\)\s*,?\s*)+)/gi;
-  let m: RegExpExecArray | null;
-  let found = false;
-  while ((m = insertRe.exec(answer)) !== null) {
-    for (const tuple of m[1].matchAll(/\(\s*(\d+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)/g)) {
-      found = true;
-      const id = Number(tuple[1]);
-      totals.set(id, (totals.get(id) ?? 0) + Number(tuple[2]) * Number(tuple[3]));
-    }
-  }
-  if (!found) return answer;
-  return answer
-    .split("\n")
-    .map((line) => {
-      if (!/(assert|Expected|期待値)/.test(line)) return line;
-      let out = line;
-      for (const [id, total] of totals) {
-        const computed = Number.isInteger(total) ? `${total}.0` : String(total);
-        out = out.replace(
-          new RegExp(`(\\(\\s*${id}\\s*,\\s*)([\\d.]+)(\\s*\\))`, "g"),
-          (whole, pre: string, stated: string, post: string) =>
-            Number(stated) === total ? whole : `${pre}${computed}${post}`,
-        );
-      }
-      return out;
-    })
-    .join("\n");
-}

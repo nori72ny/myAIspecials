@@ -1,16 +1,22 @@
 /**
- * Code-answer quality-guard plan (external 3.8/10, 2026-12-29).
- * Automatic rewriting of presented code/prose is STOPPED:
- * INSERT/COALESCE/expected-value/confirmation/stale-prose rewrites
- * broke correct code (external counterexamples). Detection +
- * specific disclosure + one bounded regeneration only; append-only
- * caveats (attack condition, row-order) are the sole text addition
- * besides the disclosure itself.
+ * Code-answer quality-guard plan (external 3.8/10, 2026-12-29;
+ * external 4.5/10 must-fix round, 2026-12-30).
+ * This guard's own automatic rewriting of presented code/prose is
+ * STOPPED: INSERT/COALESCE/expected-value/confirmation/stale-prose
+ * rewrites broke correct code (external counterexamples).
+ * Detection + specific disclosure + one bounded, verified
+ * regeneration only; append-only caveats (attack condition,
+ * row-order) are the sole text addition besides the disclosure
+ * itself. Scope note (external 4.5): the separate code pattern
+ * gate (originCodeDataEquivalence) also no longer rewrites; it
+ * detects and appends a note. No delivery-path gate silently
+ * rewrites presented code or prose.
  */
 
 import { checkOriginCodeAnswerQualityGuard, isOriginCodeAnswerQualityGuardInScope, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode, type OriginCodeGuardContext } from "./originCodeAnswerQualityGuard.js";
 import { PASSWORD_REGENERATION_HINT_JA } from "./originCodeClaude63.js";
-import { appendOrderCaveat } from "./originCodeClaude57.js";
+import { appendOrderCaveat, blocksOf, improvementBlock } from "./originCodeClaude57.js";
+import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 // External 3.3/10 (2026-12-29): replaceWithOriginal /
 // replaceImprovementWithNoChange / repairPrintOnlyConfirmation /
 // repairInventedCountColumn / repairFalseProse are NOT called
@@ -81,19 +87,78 @@ const VIOLATION_LABEL_JA: Record<string, string> = {
     "確認用コードに構文エラーがあり、そのままでは実行できません",
 };
 
-export function specificDisclosureJa(violations: string[]): string {
+const VIOLATION_LABEL_EN: Record<string, string> = {
+  "fix-missing-despite-problem": "A problem is claimed but no fix code is presented",
+  "dangerous-fix-sql-concatenation": "The presented fix itself concatenates SQL strings",
+  "dangerous-fix-weak-password-hash": "The presented fix uses a weak password hash",
+  "dangerous-fix-dynamic-execution": "The presented fix uses dynamic execution",
+  "left-join-sum-null-not-coalesced":
+    "SUM after a LEFT JOIN is NULL for detail-less rows and does not match the original 0 (COALESCE is needed)",
+  "fix-coalesce-via-string-replace": "COALESCE is added by string replacement of the SQL text",
+  "inner-join-drops-detail-less-rows": "An INNER JOIN drops detail-less rows, so the result differs from the original",
+  "expected-total-arithmetic-mismatch": "The expected value in the confirmation code does not match the inserted totals",
+  "claim-executed-without-evidence": "The claim that the code was executed and verified has no basis",
+  "attack-example-condition-missing":
+    "The condition under which the attack example can succeed (e.g. a driver allowing multiple statements) is not stated",
+  "missing-unexecuted-disclosure": "It is not stated that the presented code was not executed",
+  "equivalence-section-empty": "The equivalence / boundary-condition explanation is empty",
+  "coalesce-explanation-contradiction":
+    "The fix code already coalesces, but the explanation contradicts it by saying NULL/None is returned",
+  "confirmation-not-standalone":
+    "The confirmation code cannot run standalone (it depends on definitions in the fix code)",
+  "confirmation-assert-arithmetic":
+    "The expected value in the confirmation assert does not match the computed result",
+  "safe-code-semantic-change":
+    "The fix code may change the meaning of the original code (e.g. error behavior)",
+  "return-cardinality-changed":
+    "The fix code changes how many rows are returned (fetchall/fetchone etc.); caller impact is unverified",
+  "safe-conclusion-semantic-change":
+    "The answer concludes there is no problem, yet the fix code changes the original code's meaning",
+  "invented-insert-columns":
+    "The fix code adds unevidenced column names to an INSERT and may fail at runtime on the original table",
+  "order-by-equivalence-unstated":
+    "Without ORDER BY the row order is not guaranteed, and the equivalence claim carries no such caveat",
+  "confirmation-cannot-fail":
+    "The confirmation code never calls the target and has no assert, so it cannot fail and verifies nothing",
+  "password-migration-guidance-missing":
+    "The password-hash fix gives no guidance for migrating/verifying existing hashes",
+  "invented-count-column":
+    "The fix code uses an unevidenced column name in COUNT and may fail at runtime on the original table",
+  "confirmation-syntax-broken":
+    "The confirmation code has a syntax error and cannot run as-is",
+};
+
+/** English answer = no Japanese kana/kanji in the prose. Code-only
+ *  answers keep the Japanese disclosure (the owner's language). */
+export function isEnglishAnswer(answerText: string): boolean {
+  const prose = answerText.replace(/```[\s\S]*?```/g, " ");
+  return /[A-Za-z]{4,}/.test(prose) && !/[ぁ-んァ-ヶ一-龠]/.test(prose);
+}
+
+export function specificDisclosure(violations: string[], lang: "ja" | "en"): string {
   if (violations.length === 0) return "";
-  const points = violations.map(
-    (v) => `・${VIOLATION_LABEL_JA[v] ?? v}`,
-  );
+  if (lang === "en") {
+    const points = violations.map((v) => `- ${VIOLATION_LABEL_EN[v] ?? v}`);
+    return [
+      "Note: the answer above contains the following unverified / to-be-fixed points. The presented code has not been executed or verified.",
+      ...points,
+    ].join("\n");
+  }
+  const points = violations.map((v) => `・${VIOLATION_LABEL_JA[v] ?? v}`);
   return [
     "※ 上記の回答には次の未確認・要修正点が含まれます。提示コードは実行して確認していません。",
     ...points,
   ].join("\n");
 }
 
+export function specificDisclosureJa(violations: string[]): string {
+  return specificDisclosure(violations, "ja");
+}
+
 const ATTACK_CONDITION_SENTENCE =
   "なお、複数文をつなぐ攻撃例（DROP TABLE等）は、複数ステートメントの実行を許可するドライバ・環境でのみ成立し、Python sqlite3のexecute()のように複数文を拒否する環境では実行されません。";
+const ATTACK_CONDITION_SENTENCE_EN =
+  "Note: a multi-statement attack example (such as DROP TABLE) only works in drivers/environments that allow executing multiple statements; environments that refuse them, such as Python sqlite3 execute(), do not run it.";
 
 export interface CodeGuardRepairPlan {
   action: "none" | "deterministic-repair" | "regenerate" | "safe-fail";
@@ -149,6 +214,7 @@ export function planCodeGuardRepair(
   } = {},
 ): CodeGuardRepairPlan {
   const context: OriginCodeGuardContext = { originalCode: options.originalCode ?? null };
+  const lang: "ja" | "en" = isEnglishAnswer(answerText) ? "en" : "ja";
   const violations = checkOriginCodeAnswerQualityGuard(answerText, context).violations;
   if (violations.length === 0) {
     return {
@@ -176,11 +242,12 @@ export function planCodeGuardRepair(
     if (current.includes("order-by-equivalence-unstated")) {
       next = appendOrderCaveat(next);
     }
+    const attackSentence = lang === "en" ? ATTACK_CONDITION_SENTENCE_EN : ATTACK_CONDITION_SENTENCE;
     if (
       current.includes("attack-example-condition-missing") &&
-      !next.includes(ATTACK_CONDITION_SENTENCE)
+      !next.includes(attackSentence)
     ) {
-      next = next + "\n\n" + ATTACK_CONDITION_SENTENCE;
+      next = next + "\n\n" + attackSentence;
     }
     candidate = next;
   }
@@ -199,7 +266,7 @@ export function planCodeGuardRepair(
           repairedText: candidate,
           repairedViolations,
           regenerationInstruction: null,
-          disclosure: specificDisclosureJa(remaining),
+          disclosure: specificDisclosure(remaining, lang),
         };
       }
       // Partial repair: keep it as the regeneration base disclosure,
@@ -210,6 +277,7 @@ export function planCodeGuardRepair(
         candidate,
         repairedViolations,
         options,
+        lang,
       );
     }
   }
@@ -220,6 +288,7 @@ export function planCodeGuardRepair(
     null,
     [],
     options,
+    lang,
   );
 }
 
@@ -233,6 +302,7 @@ function finishWithRegenerationOrSafeFail(
     maxRegenerations?: number;
     freeBudgetAvailable?: boolean;
   },
+  lang: "ja" | "en" = "ja",
 ): CodeGuardRepairPlan {
   const used = options.regenerationsUsed ?? 0;
   const max = options.maxRegenerations ?? 1;
@@ -246,7 +316,7 @@ function finishWithRegenerationOrSafeFail(
       repairedText,
       repairedViolations,
       regenerationInstruction: null,
-      disclosure: specificDisclosureJa(remaining),
+      disclosure: specificDisclosure(remaining, lang),
     };
   }
   if (used < max && budget) {
@@ -264,7 +334,7 @@ function finishWithRegenerationOrSafeFail(
       regenerationInstruction:
         `前回の回答には次の欠陥がありました。全文を書き直し、必ず解消してください。\n${hints}\n` +
         "提示コードは実行していないため、未実行であることを明記してください。",
-      disclosure: specificDisclosureJa(remaining),
+      disclosure: specificDisclosure(remaining, lang),
     };
   }
   return {
@@ -275,8 +345,10 @@ function finishWithRegenerationOrSafeFail(
     repairedViolations,
     regenerationInstruction: null,
     disclosure:
-      specificDisclosureJa(remaining) +
-      "\n上記の修正コードはそのまま使わず、欠陥を直してから使ってください。",
+      specificDisclosure(remaining, lang) +
+      (lang === "en"
+        ? "\nDo not use the fix code above as-is; fix the defects first."
+        : "\n上記の修正コードはそのまま使わず、欠陥を直してから使ってください。"),
   };
 }
 
@@ -295,9 +367,10 @@ export interface OriginCodeGuardRepairOutcome {
 
 /**
  * Wiring entry point for both routers. off: untouched. shadow:
- * violations only, text unchanged. disclose: deterministic repair
- * first (re-verified by the guard), then a violation-specific
- * disclosure for whatever remains. Regeneration is NOT performed
+ * violations only, text unchanged. disclose: append-only caveats
+ * first (re-verified by the guard; presented code/prose is never
+ * rewritten), then a violation-specific disclosure for whatever
+ * remains. Regeneration is NOT performed
  * here (no provider call from the delivery path, so no extra free
  * quota use and no resend risk); unrepairable P0 violations get
  * the safe-fail disclosure naming the defect instead of the old
@@ -337,16 +410,122 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
   };
 }
 
+const DEFINED_NAME = /(?:def|function|class)[ \t]{1,4}(\w{1,64})[ \t]{0,4}\(|(?:const|let|var)[ \t]{1,4}(\w{1,64})[ \t]{0,4}=[ \t]{0,4}(?:async[ \t]{1,4})?(?:function\b|\([^)]{0,200}\)[ \t]{0,4}=>|\w{1,64}[ \t]{0,4}=>)/g;
+const definedNamesIn = (code: string): Set<string> =>
+  new Set([...code.matchAll(DEFINED_NAME)].map((m) => m[1] ?? m[2]).filter(Boolean));
+
+/** Strip string literals and line comments so bracket balance and
+ *  dangerous-operation scans judge code, not quoted text. */
+function stripStringsAndComments(code: string): string {
+  let out = "";
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    const nx = code[i + 1] ?? "";
+    if (ch === "#" || (ch === "/" && nx === "/")) {
+      while (i < code.length && code[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const triple = code.startsWith(ch.repeat(3), i);
+      i += triple ? 3 : 1;
+      while (i < code.length) {
+        if (code[i] === "\\") { i += 2; continue; }
+        if (triple ? code.startsWith(ch.repeat(3), i) : code[i] === ch) break;
+        if (!triple && code[i] === "\n") break;
+        i++;
+      }
+      i += triple ? 3 : 1;
+      out += '""';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Bracket-balance syntax sanity for every fenced block. Catches
+ *  the external 4.5 counterexample `def f(:` (unclosed paren)
+ *  without executing anything. A false rejection only falls back
+ *  to the original answer with disclosure. */
+function codeBlocksSyntaxSane(answerText: string): boolean {
+  for (const block of blocksOf(answerText)) {
+    const code = stripStringsAndComments(block);
+    const stack: string[] = [];
+    const closeFor: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+    for (const ch of code) {
+      if (ch === "(" || ch === "[" || ch === "{") stack.push(ch);
+      else if (ch === ")" || ch === "]" || ch === "}") {
+        if (stack.pop() !== closeFor[ch]) return false;
+      }
+    }
+    if (stack.length > 0) return false;
+  }
+  return true;
+}
+
+const DANGEROUS_OPERATION =
+  /(shutil\.rmtree|os\.(?:remove|unlink|system|popen|rmdir)|subprocess\.|\beval\s*\(|\bexec\s*\(|__import__\s*\(|DROP\s+TABLE|DELETE\s+FROM|rm\s+-rf)/gi;
+
+/**
+ * Verified-adoption gate for a regenerated answer (external 4.5/10
+ * must-fix, 2026-12-30). Previously a regenerated answer was
+ * adopted on P0 re-check alone, so an unrelated `shutil.rmtree`
+ * function plus an external URL, and syntax-broken `def f(:`,
+ * were both adopted with zero violations (reproduced locally).
+ * Stopping regeneration entirely was measured against this gate
+ * on the counterexample set: stop delivers the missing fix in
+ * 0/1 good-regeneration cases, verified adoption in 1/1, and both
+ * adopt 0/4 bad regenerations (current code adopted 2/4). The
+ * gate therefore keeps regeneration but requires, on top of the
+ * P0 re-check: syntax sanity of every code block, preservation
+ * of the original fix's defined function names, no dangerous
+ * operation absent from the original answer, no URL absent from
+ * the original answer (the unverified-URL gate re-run, fail
+ * closed), and a clean code-pattern-gate re-run. Any failure
+ * falls back to the original answer with disclosure.
+ */
+export function regeneratedAnswerAcceptable(
+  originalText: string,
+  regeneratedText: string,
+): boolean {
+  if (!codeBlocksSyntaxSane(regeneratedText)) return false;
+  const originalNames = definedNamesIn(improvementBlock(originalText));
+  if (originalNames.size > 0) {
+    const regeneratedNames = definedNamesIn(blocksOf(regeneratedText).join("\n"));
+    for (const name of originalNames) {
+      if (!regeneratedNames.has(name)) return false;
+    }
+  }
+  const originalOps = new Set(
+    [...stripStringsAndComments(blocksOf(originalText).join("\n")).matchAll(DANGEROUS_OPERATION)]
+      .map((m) => m[0].toLowerCase().replace(/\s+/g, " ")),
+  );
+  for (const m of stripStringsAndComments(blocksOf(regeneratedText).join("\n")).matchAll(DANGEROUS_OPERATION)) {
+    if (!originalOps.has(m[0].toLowerCase().replace(/\s+/g, " "))) return false;
+  }
+  const originalUrls = new Set(originalText.match(/https?:\/\/[^\s)"'<>]+/gi) ?? []);
+  for (const url of regeneratedText.match(/https?:\/\/[^\s)"'<>]+/gi) ?? []) {
+    if (!originalUrls.has(url)) return false;
+  }
+  if (applyOriginCodePatternGate(regeneratedText).remaining.length > 0) return false;
+  return true;
+}
+
 /**
  * Async wiring entry point (2026-12-28): in disclose mode, when a P0
  * violation survives deterministic repair (the missing-fix-code shape
  * external inspection scored 8.7/10 for stopping at disclosure), run
  * ONE bounded regeneration through the caller's free-route executor
  * with the violation-specific instruction. The regenerated answer is
- * adopted only if it is itself a structured code answer and the guard
- * re-check (plus deterministic repair) shows no P0 violation left.
- * Any failure — exception, 429, empty/non-structured text, P0 still
- * present, or a new P0 introduced — falls back to the synchronous
+ * adopted only if it is itself a structured code answer, the guard
+ * re-check shows no P0 violation left, and it passes the
+ * verified-adoption gate above (syntax sanity, original function
+ * names preserved, no new dangerous operation, no new URL, pattern
+ * gate re-run clean). Any failure — exception, 429,
+ * empty/non-structured text, P0 still present, a new P0 introduced,
+ * or a verification failure — falls back to the synchronous
  * safe-fail disclosure of the original answer (never worse, no
  * resend). off/shadow never call the regenerator. The caller owns
  * the $0 assertion on the regeneration result.
@@ -381,6 +560,9 @@ export async function applyOriginCodeAnswerQualityGuardWithRegeneration(
   }
   const recheck = planCodeGuardRepair(regeneratedText, { freeBudgetAvailable: false, originalCode: context.originalCode ?? null });
   if (recheck.remainingViolations.some((v) => P0_VIOLATIONS.has(v))) {
+    return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env, context);
+  }
+  if (!regeneratedAnswerAcceptable(answerText, regeneratedText)) {
     return applyOriginCodeAnswerQualityGuardWithRepair(answerText, env, context);
   }
   let text = recheck.repairedText ?? regeneratedText;

@@ -99,26 +99,28 @@ function codeBlocksIn(text: string): string[] {
 function improvementCodeBlocks(answerText: string): string[] {
   const sections = splitSections(answerText);
   const fixSections = sections.filter((section) =>
-    /(改善コード|修正コード|改善案|修正案)/.test(section.heading),
+    /(改善コード|修正コード|改善案|修正案|fixed code|fix code|improved code|proposed fix)/i.test(section.heading),
   );
   const source = fixSections.length > 0 ? fixSections : sections;
   const blocks: string[] = [];
   for (const section of source) {
-    const beforeConfirmation = section.body.split(/確認用の最小コード/)[0];
+    const beforeConfirmation = section.body.split(/確認用の最小コード|confirmation (?:code|test)/i)[0];
     blocks.push(...codeBlocksIn(beforeConfirmation));
   }
   return blocks;
 }
 
 const PROBLEM_CLAIM =
-  /(脆弱|問題点|欠陥|N\+1|インジェクション|不適切|安全上の問題|性能上の問題|パフォーマンス.{0,8}(低下|問題)|主な指摘\s*[:：]\s*(?!なし|ありません)|欠如)/;
-const NO_PROBLEM_CLAIM = /(指摘はありません|問題点はありません|問題はありません)/;
+  /(脆弱|問題点|欠陥|N\+1|インジェクション|不適切|安全上の問題|性能上の問題|パフォーマンス.{0,8}(低下|問題)|主な指摘\s*[:：]\s*(?!なし|ありません)|欠如|\bvulnerabilit\w*\b|\bSQL injection\b|\binjection (?:flaw|vulnerability|risk)\b|\bsecurity (?:issue|flaw|problem)\b|\bdefect\b|\bN\+1 (?:query )?problem\b)/i;
+const NO_PROBLEM_CLAIM =
+  /(指摘はありません|問題点はありません|問題はありません|\bno (?:issues?|problems?|vulnerabilit\w*)(?: (?:were|was))? (?:found|detected)\b|\bno (?:issues?|problems?|vulnerabilit\w*)\b)/i;
 const NO_CHANGE_NEEDED =
-  /((コードの)?(変更|修正)(は|の必要は)(不要|ありません)|変更不要|修正不要|改善コードは不要)/;
+  /((コードの)?(変更|修正)(は|の必要は)(不要|ありません)|変更不要|修正不要|改善コードは不要|\bno code changes? (?:is |are )?(?:needed|necessary|required)\b|\bcode changes? (?:is |are )?not (?:needed|necessary|required)\b|\bno changes? (?:is |are )?(?:needed|necessary|required)\b)/i;
 
 const EXECUTED_CLAIM =
-  /(実行して確認済み|実行して確認しました|実行済みです|実行しました|テスト.{0,12}(合格|成功)しました|動作確認済み|検証済みです)/;
-const EXECUTED_NEGATION = /(実行していません|実行して確認していません|未実行|実行はしていません)/;
+  /(実行して確認済み|実行して確認しました|実行済みです|実行しました|テスト.{0,12}(合格|成功)しました|動作確認済み|検証済みです|\bexecuted and verified\b|\btests? (?:pass|passed)\b|\bverified by running\b)/i;
+const EXECUTED_NEGATION =
+  /(実行していません|実行して確認していません|未実行|実行はしていません|\bnot (?:been )?(?:executed|run|tested|verified)\b|\bhas not been (?:executed|run|tested)\b|\buntested\b)/i;
 
 const SQL_KEYWORD = /\b(SELECT|INSERT|UPDATE|DELETE)\b/i;
 const SQL_CONCAT =
@@ -236,7 +238,7 @@ export function checkOriginCodeAnswerQualityGuard(
   //    (E-02-k4 shape) while a problem was claimed.
   if (claimsProblem) {
     const equivalence = sections.find((section) =>
-      /(同等性|境界条件)/.test(section.heading),
+      /(同等性|境界条件|equivalence|boundary conditions)/i.test(section.heading),
     );
     if (equivalence && equivalence.body.trim() === "") {
       violations.push("equivalence-section-empty");
@@ -377,14 +379,14 @@ export function isOriginCodeAnswerQualityGuardInScope(answerText: string): boole
   // (real miss E-02-k3 used a markdown heading; bold/colon forms are
   // the same structured-review shape and must not bypass).
   const hasFixHeading =
-    /^\s*(#{1,4}\s*)?\*{0,2}\s*(改善コード|修正コード|改善案|修正案)\s*\*{0,2}\s*[:：]?\s*$/m.test(
+    /^\s*(#{1,4}\s*)?\*{0,2}\s*(改善コード|修正コード|改善案|修正案|fixed code|fix code|improved code|proposed fix)\s*\*{0,2}\s*[:：]?\s*$/im.test(
       answerText,
     );
   if (hasFixHeading) {
     return (
       PROBLEM_CLAIM.test(answerText) ||
       NO_CHANGE_NEEDED.test(answerText) ||
-      /^\s*(#{1,4}\s*)?\*{0,2}.*(同等性|境界条件)/m.test(answerText)
+      /^\s*(#{1,4}\s*)?\*{0,2}.*(同等性|境界条件|equivalence|boundary conditions)/im.test(answerText)
     );
   }
   // No fix heading/label at all: plain prose stays out of scope

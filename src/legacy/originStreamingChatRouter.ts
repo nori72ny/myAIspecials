@@ -870,11 +870,12 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             console.info("[origin-chat] unverified answer URLs stripped (stream)", { requestId, removedCount: urlGate.removedCount });
           }
         }
-        // Code pattern gate: repair pattern-2/3 shapes in the
-        // text the earlier gates decided to deliver — the same
-        // relative order as the non-streaming router. A repaired
-        // answer is emitted once below, never flushed from the
-        // buffered deltas.
+        // Code pattern gate: detect pattern-2/3 shapes in the
+        // text the earlier gates decided to deliver and append a
+        // specific note (no rewriting since 2026-12-30) — the
+        // same relative order as the non-streaming router. A
+        // noted answer is emitted once below, never flushed from
+        // the buffered deltas.
         if (codePatternGateArmed) {
           const codePatternGate = applyOriginCodePatternGate(gatedText);
           if (codePatternGate.repaired.length > 0 || codePatternGate.remaining.length > 0) {
@@ -884,10 +885,11 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           }
         }
         if (codeQualityGuardArmed) {
-          // Buffered delivery only (this branch): disclose-mode P0
-          // surviving deterministic repair gets ONE silent bounded
-          // regeneration, adopted only after guard re-check; any
-          // failure keeps the safe-fail disclosure.
+          // Buffered delivery only (this branch): disclose-mode
+          // surviving P0 gets ONE silent bounded regeneration,
+          // adopted only after guard re-check plus the
+          // verified-adoption gate; any failure keeps the
+          // safe-fail disclosure.
           const codeQualityGuard = await applyOriginCodeAnswerQualityGuardWithRegeneration(
             gatedText,
             env,

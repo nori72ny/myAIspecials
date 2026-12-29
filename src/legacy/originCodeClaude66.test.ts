@@ -7,8 +7,6 @@ import {
   hasDangerousSqlConcat,
   isAllowlistValidatedIdentifierConcat,
   planMissingFixEscalation,
-  repairCoalesceExplanation,
-  repairConfirmationStandalone,
 } from "./originCodeClaude66.js";
 import { checkOriginCodeAnswerQualityGuard } from "./originCodeAnswerQualityGuard.js";
 import {
@@ -73,7 +71,6 @@ describe("COALESCE explanation contradiction (E-05)", () => {
       "改善案はNULL（COALESCEで0に修正が必要）",
       "SUMはNULLになり得るため、COALESCEで0を保証します。改善コードはアイテムがない場合も0を返します。",
     );
-    expect(repairCoalesceExplanation(ok)).toBe(ok);
     expect(guard(ok)).not.toContain("coalesce-explanation-contradiction");
   });
 });
@@ -94,8 +91,6 @@ describe("confirmation standalone + assert arithmetic", () => {
   it("not standalone detected, never rewritten (ext3.8)", () => {
     expect(checkConfirmationStandalone(answer).standalone).toBe(false);
     expect(guard(answer)).toContain("confirmation-not-standalone");
-    const repaired = repairConfirmationStandalone(answer);
-    expect(checkConfirmationStandalone(repaired).standalone).toBe(true);
     const plan = planCodeGuardRepair(answer, { freeBudgetAvailable: false });
     expect(plan.repairedText).toBeNull();
   });

@@ -55,7 +55,7 @@ export const codeBlocksOf = (t: string): CodeBlock[] =>
 export const blocksOf = (t: string): string[] => codeBlocksOf(t).map((b) => b.body);
 const proseOf = (t: string) => t.replace(FENCED, " ");
 export function improvementBlock(answer: string): string {
-  const at = answer.search(/^#{1,4}\s*(改善コード|修正コード|改善案|修正案)/m);
+  const at = answer.search(/^#{1,4}\s*(改善コード|修正コード|改善案|修正案|fixed code|fix code|improved code|proposed fix)/im);
   const bs = blocksOf(at >= 0 ? answer.slice(at) : answer);
   return bs[0] ?? "";
 }
