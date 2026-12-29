@@ -1,0 +1,554 @@
+{
+  "asOf": "2026-12-30T03:39:00+09:00",
+  "contractRef": "../s1-core-contract/contract/core-contract.json",
+  "honestyNotes": [
+    "外部合格は0件。全軸9.0以上（allAxesMin>=9.0）のレコードは0件で、INDEPENDENTLY-PASSEDは0件。",
+    "UNVERIFIEDレコードの numerator/denominator/measuredValue は測定値ではなく、S1検証器の必須項目を満たすための未検証マーカー（valueSemantics参照）。能力の実力値として読まないこと。",
+    "外部点（/10）・本番再測定（件数）・世界比較目安（/100）は分母が異なるため混ぜない。metricDefinitionに各レコードの分母の意味を明記する。",
+    "allAxesMinは出典が全軸の最小値を特定できる場合のみ入れる。平均点や総合点から推定しない。",
+    "measuredAtは測定日（UNVERIFIEDは出典記録日）。時刻まで出典で特定できないものは日付のみとし、時刻を捏造しない。"
+  ],
+  "ledgerId": "origin-sola-capability-ledger",
+  "ledgerVersion": "0.1.0-s2-shadow-readonly",
+  "planRef": "../PLAN_COMMON_CORE_2026-12-28.md (S2)",
+  "policyRef": "../FORMAL_POLICY_V1_2026-12-28.md",
+  "provisionalThresholds": {
+    "adoptedByOwnerAt": "2026-12-28",
+    "capabilityOverrideMaxAgeDays": 30,
+    "capabilityOverrideMinDenominator": 10,
+    "defaultLead": "ORIGIN",
+    "passThresholdAllAxesMin": 9.0
+  },
+  "records": [
+    {
+      "capabilityId": "origin.agent",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN エージェント実行（オリンにおまかせ）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。画面ボタン承認・browserモードは本物認証まで一時停止中で、幅広い依頼での本番実測値が出典にない",
+      "notes": "agent runsの本番経路自体は存在する（PLAN §2-3）が、到達範囲の実測がないためUNVERIFIED。経路存在を能力実測と数えない。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-agent-execution-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地（2026-12-30未明）：画面ボタン承認・browserモード・SOLA interop新規発行は本物認証まで一時停止中"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "origin.code-generation",
+      "denominator": 47,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN コード生成 本番47件再測定（HTTP 200件数）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 37,
+      "metricDefinition": "本番47件中HTTP 200が37件、503が10件。単一版完走は未達。HTTP 200は回答品質の合格を意味しない",
+      "notes": "PR #1969隔離修正（対象69/69・originCode全11ファイル244/244）は未マージ・未公開のため本レコードに含めない。",
+      "numerator": 37,
+      "owner": "ORIGIN",
+      "passed": false,
+      "productionRef": "https://origin-personal.vercel.app",
+      "recordId": "origin-code-production-47-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：本番47件はHTTP 200が37/47・503が10件で単一版完走は未達"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.code-generation",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "ORIGIN コード指摘修正PR #1969 外部再検査点",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 4.5,
+      "metricDefinition": "外部再検査1回（最新head faff5363）で4.5/10、公開不可・不合格。分子0は合格回数0。推移3.6→3.3→4.0→3.8→4.5は全て不合格",
+      "notes": "allAxesMinは出典に軸別内訳がないため入れない（総合点4.5から推定しない）。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-code-external-pr1969-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：PR #1969は外部再検査3.6→3.3→4.0→3.8→4.5/10と推移し全て公開不可・不合格"
+        },
+        {
+          "file": "~/memory/topics/origin-sola-current-status-2026-12-28.md",
+          "locator": "2026-12-29日中〜夜の進展"
+        }
+      ],
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    },
+    {
+      "capabilityId": "origin.image-generation",
+      "denominator": 24,
+      "evidenceStage": "EXECUTED",
+      "independent": false,
+      "labelJa": "ORIGIN 画像生成 追加24件第1日（成功件数）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 3,
+      "metricDefinition": "追加24件第1日：送信6/24・成功3/24。レトロR01〜R03は422で疑似文字評価不可。盲検・外部検査未了",
+      "notes": "画像価格証拠の期限は2026-12-31 20:17 JST。PR #1970は未マージ・未公開で、期限切れで画像生成全停止のリスクあり（~/MEMORY.md現在地）。",
+      "numerator": 3,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-image-additional24-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/memory/topics/origin-sola-current-status-2026-12-28.md",
+          "locator": "ORIGIN 2026-12-28 03:00時点：画像追加24件第1日は送信6/24・成功3/24"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.voice",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN 音声（呼びかけ・読み上げ）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。「ハイ、ピクセル」成功率・ガイド読み上げ・実音声・外部検査が未了で、成功率の実測値が出典にない",
+      "notes": "相棒アプリで声と答えカードが出た本人確認（0.21.7）はあるが、成功率の分母付き実測ではないため能力値にしない。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-voice-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：相棒0.21.10の実機確認・ガイド読み上げ・「ハイ、ピクセル」成功率・外部検査は未了"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "origin.jarvis",
+      "denominator": 12,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "JARVIS 本人操作12件（限定URLのみ・通常トップOFF）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "本人操作12件は未実施（0/12）。同一凍結SHAでの12件再測定はメモリ不足で未開始。分母12は予定件数であり実測件数ではない",
+      "notes": "専用URL https://origin-personal.vercel.app/?jarvis=preview&jarvisUnified=1 のみ。通常トップではOFF。health okは能力実測ではない。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-jarvis-operator12-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：JARVIS落ち着いた配色PR #1971公開（releaseSha 206c4d36）だが12件再測定未開始、本人操作12件・実機・実音声・外部再検査第4回は未了"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "allAxesMin": 8.9,
+      "capabilityId": "origin.auth",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "本物認証 Draft PR #1922 外部再検査点",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 9.28,
+      "metricDefinition": "外部再検査1回で9.28/10、運用軸8.9のみ9.0未達のため不合格。分子0は合格回数0。allAxesMin=8.9は出典の「運用8.9のみ未達」から特定できる最小軸",
+      "notes": "実DB実行・適用・マージ・公開・認証ONは未了。総合9.28でも全軸9.0未満のため合格ではない。分母1（検査1回）は能力上書きの分母下限10を満たさない。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-auth-external-pr1922-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：Draft PR #1922は外部9.28/10、運用8.9のみ9.0未達で不合格・重大0"
+        }
+      ],
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    },
+    {
+      "capabilityId": "origin.interop",
+      "denominator": 2,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA interop session新規発行（本番2口POST）",
+      "measuredAt": "2026-12-25",
+      "measuredValue": 0,
+      "metricDefinition": "browser-approval／interop sessionの2口POSTとも503（成功0/2）。本物認証まで新規発行は一時停止中",
+      "notes": "2026-12-06の契約実測（session10分・requestId冪等・confirmed 403）は過去実績であり、現在の到達可否は0/2が正。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "productionRef": "https://origin-personal.vercel.app",
+      "recordId": "origin-interop-session-20261225",
+      "sourceRefs": [
+        {
+          "file": "~/memory/topics/origin-sola-current-status-2026-12-28.md",
+          "locator": "ORIGINの残る前提（2026-12-25）：2口POSTとも503"
+        },
+        {
+          "file": "~/workspace/origin-sola-formal-v1/PLAN_COMMON_CORE_2026-12-28.md",
+          "locator": "C7：interop契約は2026-12-06本番実測済みだが現在session発行503で一時停止中"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.chat-route",
+      "denominator": 1,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN通常チャット無料経路（到達可経路数）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 1,
+      "metricDefinition": "通常チャット到達可の無料経路はCloudflare 1本のみ（到達可1/現行1）。Groqは証跡期限切れでfail closed、OpenRouter停止中、OVHcloudは通常チャット到達不可",
+      "notes": "passed=trueは「$0経路が1本到達可」という狭い指標のみ。回答品質の合格ではない。証跡期限2026-12-31 20:17 JSTを過ぎると本レコードは失効扱いにすること。",
+      "numerator": 1,
+      "owner": "ORIGIN",
+      "passed": true,
+      "productionRef": "https://origin-personal.vercel.app",
+      "recordId": "origin-chat-free-route-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：ORIGIN通常チャットの無料経路はCloudflare 1本のみ。Cloudflare証跡は2026-12-31 20:17 JSTまで"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.companion-app",
+      "denominator": 355,
+      "evidenceStage": "TEST-COVERED",
+      "independent": false,
+      "labelJa": "相棒アプリ 0.21.10 テスト",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 355,
+      "metricDefinition": "相棒アプリ0.21.10のテスト355/355。実機確認・外部検査は未了",
+      "notes": "テスト合格はTEST-COVEREDであり本番進捗・外部合格ではない（PLAN証拠規律）。",
+      "numerator": 355,
+      "owner": "ORIGIN",
+      "passed": true,
+      "recordId": "origin-companion-tests-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：相棒アプリは0.21.10（テスト355/355）を配置済み、実機確認等は未了"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.overall",
+      "denominator": 100,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN全体 世界比較レベル目安",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 45,
+      "metricDefinition": "世界比較レベル目安45/100（据え置き）。外部実測ではなく目安であり、外部点・本番再測定件数とは分母が異なる",
+      "notes": "実測・証拠で改善が確認できた場合のみ変更する（2026-12-25指示）。本台帳作成では変更しない。",
+      "numerator": 45,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-overall-world-level-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：ORIGIN全体目安45/100・機能90到達0件で合格ではない"
+        }
+      ],
+      "unit": "percent",
+      "valueSemantics": "estimate-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.answer-accuracy",
+      "denominator": 154,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 回答精度 本番再測定121",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 149,
+      "metricDefinition": "本番再測定121は149/154と151/154の2回。分子は保守的に低い方の149を採用。残り失敗は全てニュース（上位3件2媒体・速度超過）",
+      "notes": "その後の隔離修正は未公開で本番の消費税出典0件未回答・富士山二重結論が残るため、本レコードは現行本番の上限として読む。再測定122は未実施。",
+      "numerator": 149,
+      "owner": "SOLA",
+      "passed": false,
+      "productionRef": "https://sola-personal.nori72ny.workers.dev",
+      "recordId": "sola-answer-production-121-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：SOLA再測定121は149/154・151/154で残り失敗は全てニュース"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "sola.answer-accuracy",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "SOLA 外部検査第23回（Gemini Helium）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 7.8,
+      "metricDefinition": "外部検査1回：確認4軸平均7.8/10、5軸は判断できないため不合格。分子0は合格回数0。7.8は確認できた4軸の平均であり全軸平均ではない",
+      "notes": "allAxesMinは判断できない軸があるため入れない。次は修正公開後の再測定122と添付付き第24回（未実施）。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-external-round23-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：外部第23回は確認4軸平均7.8/10・5軸判断できない不合格"
+        }
+      ],
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    },
+    {
+      "capabilityId": "sola.search",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 検索・ニュース",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。再測定121の残り失敗は全てニュースだが、ニュース単独の分母が出典になく単独実測値を切り出せない",
+      "notes": "検索はTavily無料枠（1,000 credits/月、抽出キーワードのみ送信）。残枠は本番決め手再測定と実利用に温存するため、本台帳作成では再測定しない。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-search-news-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：再測定121の残り失敗は全てニュース（上位3件2媒体・速度超過）"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.analysis",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 分析（最重点・4層設計）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。分析22種等の隔離修正は完了したがpush・公開なしで、本番実測値が出典にない",
+      "notes": "隔離修正の完了を本番能力と数えない。公開承認A・再測定122承認Bが明朝承認待ち（2026-12-29時点）。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-analysis-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：2026-12-29に分析22種と次改善等の隔離修正が多数完了したがpush・公開はなく"
+        },
+        {
+          "file": "~/MEMORY.md",
+          "locator": "SOLA最重点は分析力・解析力、壁は「仮説でSWOTを埋めて実数がない」こと"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.document-creation",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 資料作成",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。資料作成単独の分母付き本番実測・外部点が現在の出典にない",
+      "notes": "能力が存在しないという主張ではなく、実測証拠がないという記録。測定方法の固定が先。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-document-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/workspace/origin-sola-formal-v1/PLAN_COMMON_CORE_2026-12-28.md",
+          "locator": "§2-5 能力管理：能力の機械可読台帳（実測値・分母・最終測定日・証拠段階）なし"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.calculation",
+      "denominator": 1,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 計算（本番・消費税出典付き回答）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "現行本番で消費税の出典0件未回答（出典付き回答0/1）。隔離修正は未公開。指定金額置換は巡回で15,000円×30=450,000円となり解消を確認済みだが、計算能力全体の分母ではない",
+      "notes": "日常・業務計算の隔離修正は未公開のため含めない。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "productionRef": "https://sola-personal.nori72ny.workers.dev",
+      "recordId": "sola-calculation-production-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：本番の消費税出典0件未回答と富士山二重結論は残る。指定金額置換は2026-12-29巡回で解消を確認"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "sola.privacy-guard",
+      "denominator": 1,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 個人情報ガード（interop confirmed拒否）",
+      "measuredAt": "2026-12-06",
+      "measuredValue": 1,
+      "metricDefinition": "interop契約の本番実測で個人情報confirmedは403で全面拒否を確認（確認ケース1/1）。ケース総数の内訳は出典にないため分母は確認できた1件のみ",
+      "notes": "passed=trueは狭い確認ケースのみ。現在interop新規発行は503停止中で、ガード全体の網羅実測ではない。鮮度30日では2027-01-05頃に鮮度切れになる。",
+      "numerator": 1,
+      "owner": "SOLA",
+      "passed": true,
+      "productionRef": "https://sola-personal.nori72ny.workers.dev",
+      "recordId": "sola-privacy-guard-20261206",
+      "sourceRefs": [
+        {
+          "file": "~/workspace/origin-sola-formal-v1/PLAN_COMMON_CORE_2026-12-28.md",
+          "locator": "§2-2 記憶管理／§2-4 相互連携：confirmedは403全面拒否（2026-12-06実測）"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "sola.overall",
+      "denominator": 100,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA全体 世界比較レベル目安",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 63,
+      "metricDefinition": "世界比較レベル目安63/100（据え置き）。外部実測ではなく目安であり、外部点・本番再測定件数とは分母が異なる",
+      "notes": "実測・証拠で改善が確認できた場合のみ変更する。本台帳作成では変更しない。",
+      "numerator": 63,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-overall-world-level-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：SOLA全体目安63/100、機能90到達0件で合格ではない"
+        }
+      ],
+      "unit": "percent",
+      "valueSemantics": "estimate-not-a-measurement"
+    },
+    {
+      "capabilityId": "shared.self-update",
+      "denominator": 29,
+      "evidenceStage": "EXECUTED",
+      "independent": false,
+      "labelJa": "マロなし自走基盤 実効（自己更新・相互評価）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "実効0/29。見出し27/100・外部v4 3.625/10・v5公式done 6/48・judge候補0件で合格ではない。分母29は実効判定の対象件数",
+      "notes": "S2の主表示はこの実効0/29を水増ししないこと（PLAN S2受け入れ検査）。次はjudge候補1名とowner秘密鍵保存確認、W1〜W5各1承認・直列。",
+      "numerator": 0,
+      "owner": "shared",
+      "passed": false,
+      "recordId": "shared-self-update-effectiveness-20261229",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：マロなし自走基盤は見出し27/100・実効0/29・外部v4 3.625/10・judge候補0件で合格ではない"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "shared.common-core-contract",
+      "denominator": 18,
+      "evidenceStage": "TEST-COVERED",
+      "independent": false,
+      "labelJa": "S1 共通CORE契約 隔離テスト",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 18,
+      "metricDefinition": "S1契約の隔離テスト18/18。未配線・シャドウであり本番進捗ではない",
+      "notes": "暫定値（分母下限10件・鮮度30日・既定主導ORIGIN）は2026-12-28にノリ採用済み。",
+      "numerator": 18,
+      "owner": "shared",
+      "passed": true,
+      "recordId": "shared-s1-core-contract-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/memory/topics/origin-sola-current-status-2026-12-28.md",
+          "locator": "S1共通CORE契約は隔離準備完了（18/18、TEST-COVERED・未配線）"
+        },
+        {
+          "file": "~/workspace/origin-sola-formal-v1/s1-core-contract/README.md",
+          "locator": "状態：隔離準備のみ、既存挙動は一切変わっていない"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "shared.external-audit",
+      "denominator": 7,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "外部7者厳格監査（合格者数）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 0,
+      "metricDefinition": "Gemini Helium・ChatGPT・Claude・Grok・Genspark・Manus・Antigravityの7者全て不合格（合格0/7）。外部合格0件",
+      "notes": "同系統レビュー（別アカウントClaudeのレーン92〜106、自己申告28件）は一次証拠不足で全てUNVERIFIEDのため、独立合格証拠に数えない。",
+      "numerator": 0,
+      "owner": "shared",
+      "passed": false,
+      "recordId": "shared-external-audit7-20261228",
+      "sourceRefs": [
+        {
+          "file": "~/MEMORY.md",
+          "locator": "現在地：2026-12-28の外部7者厳格監査も全て不合格、外部合格0件"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    }
+  ],
+  "status": "shadow-unwired-readonly"
+}

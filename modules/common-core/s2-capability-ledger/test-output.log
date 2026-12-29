@@ -1,0 +1,39 @@
+$ node src/validate-ledger.mjs
+ledger: origin-sola-capability-ledger 0.1.0-s2-shadow-readonly asOf=2026-12-30T03:39:00+09:00 status=shadow-unwired-readonly
+records: 22 byOwner={"ORIGIN":11,"SOLA":8,"shared":3}
+byStage: {"UNVERIFIED":8,"CODE-PROVEN":0,"TEST-COVERED":2,"EXECUTED":6,"PRODUCTION-VERIFIED":6,"INDEPENDENTLY-PASSED":0}
+INDEPENDENTLY-PASSED: 0 / allAxesMin>=9.0: 0 (external pass = 0, not a pass)
+fresh (<=30d at asOf): 22/22
+validation: OK
+shadow routing (decision only, nothing executed):
+  shadow-01-code-fix: status=routed lead=ORIGIN coordinator=ORIGIN reason=ARTIFACT_EXECUTION rule=R3-ARTIFACT-KIND interop=true approval=false valid=true deterministic=true
+  shadow-02-market-analysis: status=routed lead=SOLA coordinator=SOLA reason=ARTIFACT_KNOWLEDGE rule=R3-ARTIFACT-KIND interop=true approval=false valid=true deterministic=true
+  shadow-03-composite-final-execution: status=routed lead=ORIGIN coordinator=ORIGIN reason=COMPOSITE_FINAL_ARTIFACT_COORDINATOR rule=R4-COMPOSITE interop=true approval=false valid=true deterministic=true
+  shadow-04-composite-final-knowledge: status=routed lead=SOLA coordinator=SOLA reason=COMPOSITE_FINAL_ARTIFACT_COORDINATOR rule=R4-COMPOSITE interop=true approval=false valid=true deterministic=true
+  shadow-05-unknown-kind: status=routed lead=ORIGIN coordinator=ORIGIN reason=ROUTING_DEFAULT rule=R6-DEFAULT interop=true approval=false valid=true deterministic=true
+  shadow-06-cost-unknown: status=blocked lead=- coordinator=- reason=COST_NONZERO_OR_UNKNOWN rule=R1-SAFETY interop=false approval=false valid=true deterministic=true
+  shadow-07-confirmed-personal: status=local-only lead=SOLA coordinator=SOLA reason=SAFETY_CONFIRMED_LOCAL_ONLY rule=R1-SAFETY interop=false approval=false valid=true deterministic=true
+  shadow-08-irreversible-no-approval: status=approval-required lead=ORIGIN coordinator=ORIGIN reason=IRREVERSIBLE_APPROVAL_REQUIRED rule=R2-IRREVERSIBLE interop=false approval=true valid=true deterministic=true
+  shadow-09-override-attempt-auth-vs-sola: status=routed lead=ORIGIN coordinator=ORIGIN reason=ARTIFACT_EXECUTION rule=R3-ARTIFACT-KIND interop=true approval=false valid=true deterministic=true
+  shadow-10-image-generation: status=routed lead=ORIGIN coordinator=ORIGIN reason=ARTIFACT_EXECUTION rule=R3-ARTIFACT-KIND interop=true approval=false valid=true deterministic=true
+shadow: 10/10 valid+deterministic
+
+$ node --test test/capability-ledger.test.mjs
+✔ ledger validates with S1 validator + ledger honesty rules (52.562891ms)
+✔ every record individually passes S1 validateCapabilityRecord (0.705738ms)
+✔ record count and evidence-stage breakdown are honest (no external pass) (0.793199ms)
+✔ every record cites a source and defines its denominator (0.681261ms)
+✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (0.311818ms)
+✔ key measured values match their sources (no inflation) (0.526499ms)
+✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (0.415704ms)
+✔ tampered records are rejected (5.932545ms)
+✔ snapshot conversion never invents allAxesMin (1.135522ms)
+✔ shadow routing: 10 representative requests, all valid and deterministic (2.401771ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 814.243742

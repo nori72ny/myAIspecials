@@ -1,0 +1,48 @@
+# S1 共通AI CORE契約（隔離・シャドウ・未配線）
+
+作成：2026-12-28。ノリ承認「S0に加えS1共通CORE契約の隔離準備も承認します」（2026-12-28 08:16）に基づく隔離準備。
+前提：`../FORMAL_POLICY_V1_2026-12-28.md`、`../PLAN_COMMON_CORE_2026-12-28.md`、`../DIAGNOSIS_AND_PLAN_V1_2026-12-28.md`。
+
+## 状態（重要）
+- 本フォルダは**隔離準備のみ**。ORIGIN／SOLAの既存リポジトリへは未配線で、既存挙動は一切変わっていない。
+- push・PR・Preview・本番公開・外部送信は行っていない。費用$0、依存パッケージなし（Node標準のみ）。
+- ここでのテスト合格はTEST-COVERED（隔離）であり、本番進捗・外部合格ではない。
+
+## 内容
+- `contract/core-contract.json` — 機械可読契約の正本定数。
+  - データ分類 L0〜L4 と interop `none`／`possible`／`confirmed` 写像（未知分類はconfirmedへfail closed）。
+  - STRICT承認：1カード1操作、対象ハッシュ束縛、期限、消費、費用$0は承認でも緩まない。
+  - 証拠段階：UNVERIFIED／CODE-PROVEN／TEST-COVERED／EXECUTED／PRODUCTION-VERIFIED／INDEPENDENTLY-PASSED。
+  - 能力台帳レコード形式と、能力実測による主導上書きの条件。
+  - DYNAMIC判定表：R1安全 → R2不可逆 → R3成果物種別 → R4複合分解 → R5能力実測上書き → R6既定。理由コード必須。
+- `contract/core-contract.schema.json` — JSON Schema（draft 2020-12）。構造の契約。意味判定（期限・消費・写像・判定表）は検証器が担う。
+- `src/validator.mjs` — 依存ゼロ検証器。`validateShareRequest`／`validateApproval`／`validateEvidenceClaim`／`validateCapabilityRecord`／`decideRouting`／`validateRoutingDecision`／`interopContainsPersonal`。
+- `test/core-contract.test.mjs` — Node標準テスト（正常系・拒否系・境界）。
+- `test-output.log` — テスト実行ログ。
+
+## 実行
+```sh
+node --test test/core-contract.test.mjs
+```
+
+## 判定の要点
+- L3／L4は共有・外部送信とも常時拒否。秘密の値そのものは分類によらず拒否。
+- L2の相手共有は、項目単位同意＋正規化項目＋自由文なしの3条件。外部送信は拒否し、モデル推論入力のみ同意＋ZDR経路で許可。
+- 承認は、期限ちょうどで失効、消費済み再利用不可、対象ハッシュ不一致不可、操作数1以外不可、費用非0・不明は承認済みでも拒否。
+- 主導交代（能力上書き）は、既定主導が全軸9.0未満かつ相手が9.0以上で、双方とも鮮度・分母・証拠段階の条件を満たす場合のみ。理由コードと証拠参照なしの交代は検証器が拒否する。
+- 費用非0・不明の依頼はblocked。L3／L4／confirmedはlocal-only（interop・外部送信なし）。
+
+## 暫定値（2026-12-28にノリ採用済み）
+- 能力上書きの分母下限10件、鮮度30日は2026-12-28にノリが採用した。変更する場合は改めて承認を取る。
+- 未知・同点時の既定主導ORIGINも同日に採用済み。実行系／知識系を既定重みとする解釈（衝突C1）で運用する。
+
+## 将来の配線方法（いずれも別途承認）
+1. ORIGIN／SOLA双方へ、同一内容の新規モジュール単独束として追加する（既存ファイルは触らない）。push・Previewは承認後、公開は含めない。
+2. シャドウ運用：実依頼に対して判定だけを台帳へ記録し、実際の主導は従来どおり。判定と実績の差分、理由なき交代0件、blocked注入の全停止を確認する（S3）。
+3. 能力台帳の実データ接続（S2、読み取りのみ）の後、既定OFF→限定ONの公開承認を経て実判定へ切り替える。
+4. 切り戻しは新規ファイル除去またはフラグOFFで原状回復できる形を維持する。
+5. TypeScript化する場合は、契約JSONを単一の正とし、両製品で同一ハッシュであることをCIで照合する。
+
+## 残課題
+- JSON Schema自体の検証は構造確認まで（外部バリデータ未使用、依存ゼロ優先）。配線時に既存CIの検証手段へ寄せる。
+- 台帳・interop・承認配達への接続はS2〜S5の範囲で、本S1では未実施。

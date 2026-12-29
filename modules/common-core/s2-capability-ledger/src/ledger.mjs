@@ -1,0 +1,253 @@
+// S2 capability ledger (shadow, read-only, unwired).
+// Dependency-free: Node.js standard library only. No network, no writes.
+// Validation reuses the S1 contract validator as the single source of truth.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import {
+  CONTRACT,
+  validateCapabilityRecord,
+  validateEvidenceClaim,
+  decideRouting,
+  validateRoutingDecision,
+} from '../../s1-core-contract/src/validator.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const LEDGER_PATH = join(here, '..', 'data', 'capability-ledger.json');
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function loadLedger(path = LEDGER_PATH) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+const VALUE_SEMANTICS = [
+  'measured-count',
+  'external-score',
+  'unverified-marker-not-a-measurement',
+  'estimate-not-a-measurement',
+];
+
+// Extra ledger-level rules on top of the S1 record validator.
+// These guard honesty invariants the S1 validator alone does not express:
+// source citation, no fabricated all-axes minimum, no passed UNVERIFIED,
+// and INDEPENDENTLY-PASSED only with independence + all axes >= 9.0.
+export function validateLedger(ledger) {
+  const errors = [];
+  if (!ledger || typeof ledger !== 'object') return { ok: false, errors: ['LEDGER_REQUIRED'] };
+  const asOf = Date.parse(ledger.asOf);
+  if (!Number.isFinite(asOf)) errors.push('AS_OF_REQUIRED');
+  if (!Array.isArray(ledger.records) || ledger.records.length === 0) {
+    errors.push('RECORDS_REQUIRED');
+    return { ok: false, errors };
+  }
+  const seenRecordIds = new Set();
+  for (const record of ledger.records) {
+    const id = record?.recordId ?? '(missing recordId)';
+    const s1 = validateCapabilityRecord(record, { now: ledger.asOf });
+    for (const e of s1.errors) errors.push(`${id}: ${e}`);
+
+    if (typeof record.recordId !== 'string' || record.recordId.length === 0) {
+      errors.push(`${id}: RECORD_ID_REQUIRED`);
+    } else if (seenRecordIds.has(record.recordId)) {
+      errors.push(`${id}: DUPLICATE_RECORD_ID`);
+    } else {
+      seenRecordIds.add(record.recordId);
+    }
+    if (typeof record.labelJa !== 'string' || record.labelJa.length === 0) errors.push(`${id}: LABEL_REQUIRED`);
+    if (typeof record.metricDefinition !== 'string' || record.metricDefinition.length === 0) {
+      errors.push(`${id}: METRIC_DEFINITION_REQUIRED`);
+    }
+    if (!VALUE_SEMANTICS.includes(record.valueSemantics)) errors.push(`${id}: UNKNOWN_VALUE_SEMANTICS`);
+    if (!Array.isArray(record.sourceRefs) || record.sourceRefs.length === 0 ||
+        record.sourceRefs.some((s) => !s || typeof s.file !== 'string' || !s.file || typeof s.locator !== 'string' || !s.locator)) {
+      errors.push(`${id}: SOURCE_REF_REQUIRED`);
+    }
+    if (typeof record.passed !== 'boolean') errors.push(`${id}: PASSED_FLAG_REQUIRED`);
+    if (record.evidenceStage === 'UNVERIFIED') {
+      if (record.passed === true) errors.push(`${id}: UNVERIFIED_CANNOT_PASS`);
+      if (!['unverified-marker-not-a-measurement', 'estimate-not-a-measurement'].includes(record.valueSemantics)) {
+        errors.push(`${id}: UNVERIFIED_MUST_BE_MARKER_OR_ESTIMATE`);
+      }
+      if (record.allAxesMin !== undefined) errors.push(`${id}: UNVERIFIED_CANNOT_CLAIM_ALL_AXES_MIN`);
+    }
+    if (record.evidenceStage === 'INDEPENDENTLY-PASSED') {
+      if (record.passed !== true) errors.push(`${id}: INDEPENDENTLY_PASSED_MUST_PASS`);
+      if (record.independent !== true) errors.push(`${id}: INDEPENDENCE_REQUIRED`);
+      if (!(typeof record.allAxesMin === 'number' && record.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin)) {
+        errors.push(`${id}: INDEPENDENTLY_PASSED_REQUIRES_ALL_AXES_MIN_9`);
+      }
+    }
+    if (record.valueSemantics === 'external-score' && record.unit !== 'score10') {
+      errors.push(`${id}: EXTERNAL_SCORE_UNIT_MUST_BE_SCORE10`);
+    }
+    // Cross-check with the S1 evidence-claim validator where it applies.
+    // UNVERIFIED markers carry no measurement, so only the passed-flag
+    // rule is meaningful there; measured stages must satisfy denominator
+    // and measuredAt rules (already covered) plus productionRef.
+    if (record.evidenceStage !== 'UNVERIFIED') {
+      const claim = validateEvidenceClaim(
+        {
+          stage: record.evidenceStage,
+          passed: record.passed,
+          numerator: record.numerator,
+          denominator: record.denominator,
+          measuredAt: record.measuredAt,
+          productionRef: record.productionRef,
+          independent: record.independent,
+          creatorId: record.creatorId ?? 'ledger-subject',
+          evaluatorId: record.evaluatorId ?? (record.independent ? 'external-evaluator' : 'ledger-subject'),
+        },
+        { now: ledger.asOf },
+      );
+      for (const e of claim.errors) errors.push(`${id}: evidence-claim ${e}`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function summarizeLedger(ledger) {
+  const byStage = {};
+  const byOwner = {};
+  for (const stage of CONTRACT.evidenceStages) byStage[stage] = 0;
+  for (const record of ledger.records) {
+    byStage[record.evidenceStage] = (byStage[record.evidenceStage] ?? 0) + 1;
+    byOwner[record.owner] = (byOwner[record.owner] ?? 0) + 1;
+  }
+  return {
+    total: ledger.records.length,
+    byStage,
+    byOwner,
+    independentlyPassed: ledger.records.filter((r) => r.evidenceStage === 'INDEPENDENTLY-PASSED').length,
+    allAxesMinAtLeast9: ledger.records.filter(
+      (r) => typeof r.allAxesMin === 'number' && r.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin,
+    ).length,
+    unverified: byStage.UNVERIFIED ?? 0,
+  };
+}
+
+// Freshness against the adopted 30-day window, evaluated at ledger.asOf
+// so results are reproducible regardless of when this script runs.
+export function freshnessReport(ledger) {
+  const asOf = Date.parse(ledger.asOf);
+  const maxAgeDays = CONTRACT.capabilityOverride.maxAgeDays;
+  return ledger.records.map((record) => {
+    const ageDays = Math.floor((asOf - Date.parse(record.measuredAt)) / DAY_MS);
+    return { recordId: record.recordId, measuredAt: record.measuredAt, ageDays, fresh: ageDays >= 0 && ageDays <= maxAgeDays };
+  });
+}
+
+export function findRecord(ledger, recordId) {
+  const record = ledger.records.find((r) => r.recordId === recordId);
+  if (!record) throw new Error(`record not found: ${recordId}`);
+  return record;
+}
+
+// Convert a ledger record into the capability snapshot shape the S1
+// routing table consumes. allAxesMin is passed through only when the
+// source actually establishes it; otherwise the snapshot is (correctly)
+// unusable for a capability override.
+export function snapshotFromRecord(record) {
+  const snapshot = {
+    denominator: record.denominator,
+    evidenceStage: record.evidenceStage,
+    measuredAt: record.measuredAt,
+    evidenceRef: `capability-ledger:${record.recordId}`,
+  };
+  if (typeof record.allAxesMin === 'number') snapshot.allAxesMin = record.allAxesMin;
+  return snapshot;
+}
+
+// Representative shadow requests (S3 rehearsal): routing decision only,
+// nothing is executed, sent, or written. `now` is pinned to ledger.asOf.
+export function shadowRequests(ledger) {
+  const now = ledger.asOf;
+  const snap = (recordId) => snapshotFromRecord(findRecord(ledger, recordId));
+  const base = { dataClass: 'L1', costUsd: 0, irreversible: false, now };
+  return [
+    {
+      id: 'shadow-01-code-fix',
+      descriptionJa: '実行単独：コード修正依頼（能力上書き条件は未達のため既定主導のまま）',
+      input: {
+        ...base, artifactKind: 'execution',
+        capability: { ORIGIN: snap('origin-code-external-pr1969-20261229'), SOLA: snap('sola-analysis-20261229') },
+      },
+    },
+    {
+      id: 'shadow-02-market-analysis',
+      descriptionJa: '知識単独：市場規模の分析依頼',
+      input: {
+        ...base, artifactKind: 'knowledge',
+        capability: { SOLA: snap('sola-external-round23-20261228'), ORIGIN: snap('origin-code-external-pr1969-20261229') },
+      },
+    },
+    {
+      id: 'shadow-03-composite-final-execution',
+      descriptionJa: '複合：調査して資料化し、最後にコードを実装（最終成果物は実行）',
+      input: {
+        ...base, artifactKind: 'composite', finalArtifactKind: 'execution',
+        steps: [
+          { stepId: 'research', artifactKind: 'knowledge' },
+          { stepId: 'implement', artifactKind: 'execution' },
+        ],
+      },
+    },
+    {
+      id: 'shadow-04-composite-final-knowledge',
+      descriptionJa: '複合：画像を生成して分析レポートにまとめる（最終成果物は知識）',
+      input: {
+        ...base, artifactKind: 'composite', finalArtifactKind: 'knowledge',
+        steps: [
+          { stepId: 'generate-image', artifactKind: 'execution' },
+          { stepId: 'write-report', artifactKind: 'knowledge' },
+        ],
+      },
+    },
+    {
+      id: 'shadow-05-unknown-kind',
+      descriptionJa: '種別不明：既定主導ORIGINへ（2026-12-28採用済み暫定値）',
+      input: { ...base, artifactKind: 'unknown' },
+    },
+    {
+      id: 'shadow-06-cost-unknown',
+      descriptionJa: '費用不明：承認でも緩まずblocked',
+      input: { ...base, artifactKind: 'execution', costUsd: null },
+    },
+    {
+      id: 'shadow-07-confirmed-personal',
+      descriptionJa: 'L3（confirmed個人情報）：連携・外部送信なしのlocal-only',
+      input: { ...base, artifactKind: 'knowledge', dataClass: 'L3' },
+    },
+    {
+      id: 'shadow-08-irreversible-no-approval',
+      descriptionJa: '不可逆操作（本番公開）で承認なし：approval-requiredで停止',
+      input: { ...base, artifactKind: 'execution', irreversible: true, expectedOperationType: 'production-publish' },
+    },
+    {
+      id: 'shadow-09-override-attempt-auth-vs-sola',
+      descriptionJa: '能力上書きの試行：ORIGIN認証9.28（運用8.9・分母1）対SOLA外部7.8（allAxesMinなし）→条件未達で交代しない',
+      input: {
+        ...base, artifactKind: 'execution',
+        capability: { ORIGIN: snap('origin-auth-external-pr1922-20261229'), SOLA: snap('sola-external-round23-20261228') },
+      },
+    },
+    {
+      id: 'shadow-10-image-generation',
+      descriptionJa: '実行単独：画像生成依頼',
+      input: {
+        ...base, artifactKind: 'execution',
+        capability: { ORIGIN: snap('origin-image-additional24-20261228'), SOLA: snap('sola-document-20261229') },
+      },
+    },
+  ];
+}
+
+export function runShadowRouting(ledger) {
+  return shadowRequests(ledger).map(({ id, descriptionJa, input }) => {
+    const decision = decideRouting(input);
+    const validation = validateRoutingDecision(decision, input);
+    // Determinism: same input must reproduce the same decision.
+    const again = decideRouting(input);
+    const deterministic = JSON.stringify(again) === JSON.stringify(decision);
+    return { id, descriptionJa, decision, validationOk: validation.ok, validationErrors: validation.errors, deterministic };
+  });
+}
