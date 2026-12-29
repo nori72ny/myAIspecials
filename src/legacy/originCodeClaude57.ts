@@ -182,7 +182,7 @@ export function evidencedColumns(inputCode: string): Set<string> {
   // Multi-line CREATE TABLE: every column definition line inside
   // the parentheses evidences that column name (external H2:
   // a multi-line DDL id was judged invented).
-  for (const m of inputCode.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\w+\s*\(([\s\S]*?)\)\s*;/gi))
+  for (const m of inputCode.matchAll(/CREATE[ \t]{1,8}TABLE[ \t]{1,8}(?:IF[ \t]{1,8}NOT[ \t]{1,8}EXISTS[ \t]{1,8})?\w{1,64}[ \t]{0,8}\(([\s\S]{0,4000}?)\)[ \t]{0,8};/gi))
     for (const line of m[1].split("\n")) {
       const cm = line.trim().match(/^"?([A-Za-z_]\w*)"?\s+(?:INTEGER|INT|TEXT|VARCHAR|REAL|BLOB|NUMERIC|BOOLEAN|DATETIME|TIMESTAMP|SERIAL|BIGINT|SMALLINT|FLOAT|DOUBLE|CHAR|DATE|TIME)\b/i);
       if (cm) out.add(`schema:${cm[1].toLowerCase()}`);
