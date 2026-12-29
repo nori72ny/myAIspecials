@@ -82,14 +82,24 @@ order by c.relname, grantee_name, a.privilege_type;
 --    （統合テスト P16/P17 で固定）。判定を通すために権限を
 --    広げてはならない。既に権限を持つ実行ロールで実行できない
 --    場合は、適用へ進まず停止して権限構成を確認する。
-select to_regclass('supabase_migrations.schema_migrations') is not null
+-- 存在判定はカタログ参照で行う（to_regclass は SELECT 権限不足でも
+-- null になり、存在するのに「無い」と誤判定するため使わない）
+select exists (select 1 from pg_class c
+               join pg_namespace n on n.oid = c.relnamespace
+               where n.nspname = 'supabase_migrations'
+                 and c.relname = 'schema_migrations'
+                 and c.relkind in ('r', 'p'))
          as migration_history_table_exists;
 
 do $history$
 declare
   record_exists boolean;
 begin
-  if to_regclass('supabase_migrations.schema_migrations') is null then
+  if not exists (select 1 from pg_class c
+                 join pg_namespace n on n.oid = c.relnamespace
+                 where n.nspname = 'supabase_migrations'
+                   and c.relname = 'schema_migrations'
+                   and c.relkind in ('r', 'p')) then
     perform set_config('origin_auth.migration_history_record_exists',
                        'unknown', true);
   else
@@ -361,7 +371,11 @@ checks as (
     -- 履歴確認は必須: 履歴テーブルが存在し、20261225200000 の
     -- 記録が無いことを本スクリプト内で確認できた場合のみ true。
     -- テーブル無し・読取失敗（unknown）・記録ありは false
-    to_regclass('supabase_migrations.schema_migrations') is not null
+    exists (select 1 from pg_class c
+            join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'supabase_migrations'
+              and c.relname = 'schema_migrations'
+              and c.relkind in ('r', 'p'))
       as migration_history_table_exists,
     current_setting('origin_auth.migration_history_record_exists', true)
       = 'false'
