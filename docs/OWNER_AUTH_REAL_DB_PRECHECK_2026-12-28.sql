@@ -25,7 +25,9 @@
 --     この指紋との一致を必須とし、別プロジェクトへの誤実行を
 --     SQL側でも止める。
 --   指紋が読めない場合（pg_control_system はスーパーユーザーまたは
---   pg_monitor 所属が必要）は unknown となり overall は false。
+--   pg_monitor 所属が必要）は、その場で例外を出して停止する
+--   （M-05。unknown のまま後続の診断・判定へ進まない。第1段階の
+--   記録もできないため、記録回でも停止が正しい）。
 --   判定を通すために権限を広げてはならない。既に権限を持つ
 --   実行ロールで実行できない場合は停止して構成を確認する。
 --
@@ -61,15 +63,23 @@ select set_config('origin_auth.app_user', 'REPLACE_ME', true) as app_user_param;
 select set_config('origin_auth.expected_db', 'REPLACE_ME_DB', true) as expected_db_param;
 select set_config('origin_auth.expected_system_id', 'REPLACE_ME_SYSTEM_ID', true) as expected_system_id_param;
 
--- プロジェクト指紋の実測（読めなければ unknown で最終判定 false）
+-- プロジェクト指紋の実測（M-05: 読めなければ例外で停止し、
+-- 後続の診断・判定へ進まない。unknown のまま進めて overall=false
+-- にする形は、複数結果セットの中で見落として適用へ進む余地が
+-- あるため採らない。ロールバックSQLと同じ停止方式）
 do $fingerprint$
 declare
   sys_id text;
 begin
-  select system_identifier::text into sys_id from pg_control_system();
+  begin
+    select system_identifier::text into sys_id from pg_control_system();
+  exception when others then
+    raise exception 'precheck project fingerprint unreadable; stopping for decision';
+  end;
+  if sys_id is null or sys_id = '' then
+    raise exception 'precheck project fingerprint unreadable; stopping for decision';
+  end if;
   perform set_config('origin_auth.actual_system_id', sys_id, true);
-exception when others then
-  perform set_config('origin_auth.actual_system_id', 'unknown', true);
 end
 $fingerprint$;
 
@@ -430,7 +440,8 @@ checks as (
     -- プロジェクト識別（M-01）: DB名単独では識別できないため、
     -- 第1段階で記録した指紋（DB名＋クラスタ一意の
     -- system_identifier）との完全一致を必須とする。置換忘れ・
-    -- 指紋読取不能（unknown）・別プロジェクトは false
+    -- 別プロジェクトは false。指紋読取不能はここへ到達する前に
+    -- 例外で停止する（M-05。unknown 判定は防御として残す）
     (current_setting('origin_auth.expected_db', true)
        = current_database()
      and current_setting('origin_auth.actual_system_id', true)

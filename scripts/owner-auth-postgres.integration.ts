@@ -489,6 +489,11 @@ describe('owner session store on real Postgres', () => {
       try {
         await client.query(`set role "${asRole}"`);
         return extract(await client.query(sql));
+      } catch (error) {
+        // 例外停止（P21等）ではトランザクションが中断状態で残る。
+        // プールへ戻す前に閉じ、次回実行へ持ち越さない。
+        await client.query('rollback').catch(() => undefined);
+        throw error;
       } finally {
         await client.query('reset role').catch(() => undefined);
         client.release();
@@ -628,6 +633,24 @@ describe('owner session store on real Postgres', () => {
       assert.equal(wrongDbRow.project_identified, false);
       assert.equal(wrongDbRow.overall_ready_for_apply_decision, false);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P21: 指紋が読めない実行ロール（pg_monitorなし）では、
+      // unknown のまま判定へ進まず例外で停止する（M-05）。
+      // 第1段階の記録回（指紋未置換）でも同じく停止する。
+      await admin.query(`revoke pg_monitor from "${executor}"`);
+      await assert.rejects(
+        runPrecheck(role, executor),
+        /precheck project fingerprint unreadable; stopping/,
+      );
+      await assert.rejects(
+        runPrecheck(role, executor, {
+          db: 'REPLACE_ME_DB', sid: 'REPLACE_ME_SYSTEM_ID',
+        }),
+        /precheck project fingerprint unreadable; stopping/,
+      );
+      // 権限を戻せば通常どおり判定まで到達する（停止が権限不足に
+      // よるもので、SQL自体の破損でないことの確認）
+      await admin.query(`grant pg_monitor to "${executor}"`);
+      assert.equal((await runPrecheck(role, executor)).overall_ready_for_apply_decision, true);
     } finally {
       await pool.end();
       await admin.query(

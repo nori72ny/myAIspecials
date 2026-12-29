@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import express, { type Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
@@ -10,6 +9,7 @@ import {
   issueOwnerSession,
   ownerAuthShadowEnabled,
   ownerCsrfToken,
+  ownerLoginAttemptKey,
   ownerSidHash,
   readOwnerAuthConfig,
   readOwnerSessionCookie,
@@ -37,10 +37,6 @@ import {
  * ストア障害も503。
  * 既存経路の受理条件は一切変えない（必須化はS3/S4の別段階）。
  */
-
-function attemptKeyHash(kind: string, value: string): string {
-  return createHash("sha256").update(`origin.owner.attempt.v1:${kind}:${value}`).digest("hex");
-}
 
 export function createOwnerSessionRouter(
   env: NodeJS.ProcessEnv = process.env,
@@ -98,9 +94,11 @@ export function createOwnerSessionRouter(
     const now = Date.now();
     try {
       // IP別5回/分＋全体10回/分を共有ストアで原子的に数える（IP分散対策）。
-      const ipAllowed = await store.hitLoginAttempt(attemptKeyHash("ip", req.ip ?? "unknown"), 5, 60_000, now);
+      // キーは署名鍵HMAC（M-04）。素のハッシュだとDB漏洩時にIPを
+      // 辞書攻撃で復元できるため、IP平文も素ハッシュも保存しない。
+      const ipAllowed = await store.hitLoginAttempt(ownerLoginAttemptKey(config, "ip", req.ip ?? "unknown"), 5, 60_000, now);
       const globalAllowed = ipAllowed
-        ? await store.hitLoginAttempt(attemptKeyHash("global", "owner-login"), 10, 60_000, now)
+        ? await store.hitLoginAttempt(ownerLoginAttemptKey(config, "global", "owner-login"), 10, 60_000, now)
         : false;
       if (!ipAllowed || !globalAllowed) {
         res.status(429).json({ ok: false, code: "OWNER_AUTH_RATE_LIMITED" });

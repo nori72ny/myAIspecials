@@ -192,6 +192,27 @@ export function isFreshOwnerAuth(
   return now - payload.authAt <= maxAgeMs && payload.authAt <= now + CLOCK_SKEW_MS;
 }
 
+/**
+ * ログイン試行制限の共有ストア用キー（M-04）。
+ * 素のSHA-256ではIPアドレスを辞書攻撃で復元できる（IPv4は全数探索可能。
+ * DBが漏れれば「いつ・どのIPから試行したか」が平文同然になる）。
+ * 署名鍵によるHMAC-SHA256とし、鍵を持たない者にはIP候補との照合も
+ * できないようにする。セッション署名・CSRFとはプレフィックスで
+ * ドメイン分離する。出力は従来どおりhex64で、ストアのキー形式
+ * （CHECK制約）は変えない。鍵ローテーション時は試行窓（60秒）の
+ * カウンタが切り替わるが、窓が短く全体上限も同じ鍵で数えるため、
+ * リセットは最大で窓1つ分に限られる。
+ */
+export function ownerLoginAttemptKey(
+  config: OwnerAuthConfig,
+  kind: "ip" | "global",
+  value: string,
+): string {
+  return createHmac("sha256", config.signing)
+    .update(`origin.owner.attempt.v2:${kind}:${value}`)
+    .digest("hex");
+}
+
 export function ownerCsrfToken(config: OwnerAuthConfig, sid: string): string {
   return createHmac("sha256", config.signing).update(`origin.owner.csrf.v1:${sid}`).digest("base64url");
 }

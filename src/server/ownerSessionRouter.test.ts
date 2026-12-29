@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { hashOwnerPassphrase } from "./ownerSessionAuth.js";
+import { hashOwnerPassphrase, ownerLoginAttemptKey, readOwnerAuthConfig } from "./ownerSessionAuth.js";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { createOriginApp } from "./createOriginApp.js";
@@ -172,7 +172,7 @@ describe("owner session router (shadow, default OFF)", () => {
     const restore = pinClockToWindowMiddle();
     try {
       const store = new InMemoryOwnerSessionStore();
-      const globalKey = createHash("sha256").update("origin.owner.attempt.v1:global:owner-login").digest("hex");
+      const globalKey = ownerLoginAttemptKey(readOwnerAuthConfig(env())!, "global", "owner-login");
       const now = Date.now();
       for (let i = 0; i < 10; i += 1) await store.hitLoginAttempt(globalKey, 10, 60_000, now);
       const appB = createOriginApp(env(), { ownerSessionStore: fakePostgresStore(store) });
@@ -180,6 +180,30 @@ describe("owner session router (shadow, default OFF)", () => {
       expect(res.status).toBe(429);
     } finally {
       restore();
+    }
+  });
+  it("attempt keys handed to the store are HMACs, never plain IP hashes (M-04)", { timeout: 60_000 }, async () => {
+    const inner = new InMemoryOwnerSessionStore();
+    const seen: string[] = [];
+    const capturing: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, e) => inner.revoke(h, e),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => { seen.push(h); return inner.hitLoginAttempt(h, l, w, n); },
+      verifySchema: async () => true,
+    };
+    const app = createOriginApp(env(), { ownerSessionStore: capturing });
+    const res = await request(app).post("/api/owner/session/login").set("Origin", ORIGIN).send({ passphrase: "wrong" });
+    expect(res.status).toBe(401);
+    // IP別＋全体の2キーが渡り、どちらもhex64
+    expect(seen).toHaveLength(2);
+    for (const key of seen) expect(key).toMatch(/^[0-9a-f]{64}$/);
+    // 全体キーは署名鍵HMACと一致する
+    expect(seen[1]).toBe(ownerLoginAttemptKey(readOwnerAuthConfig(env())!, "global", "owner-login"));
+    // IPキーは候補IPの素ハッシュ（旧v1・プレフィックスなし）と一致しない
+    for (const candidate of ["127.0.0.1", "::ffff:127.0.0.1", "::1", "unknown"]) {
+      expect(seen[0]).not.toBe(createHash("sha256").update(`origin.owner.attempt.v1:ip:${candidate}`).digest("hex"));
+      expect(seen[0]).not.toBe(createHash("sha256").update(candidate).digest("hex"));
     }
   });
   it("store failure and missing required shared store fail closed with 503", { timeout: 60_000 }, async () => {

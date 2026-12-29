@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   OWNER_SESSION_ABSOLUTE_MS,
@@ -10,6 +11,7 @@ import {
   issueOwnerSession,
   ownerAuthShadowEnabled,
   ownerCsrfToken,
+  ownerLoginAttemptKey,
   readOwnerAuthConfig,
   readOwnerSessionCookie,
   renewOwnerSession,
@@ -166,5 +168,28 @@ describe("ownerSessionAuth (shadow)", () => {
     expect(readOwnerSessionCookie("__Host-origin-owner=abc.def; other=1")).toBe("abc.def");
     expect(readOwnerSessionCookie("__Host-origin-owner=a; __Host-origin-owner=b")).toBeUndefined();
     expect(readOwnerSessionCookie(undefined)).toBeUndefined();
+  });
+  it("login attempt key is keyed HMAC, not a plain IP hash (M-04)", () => {
+    const config = readOwnerAuthConfig(env())!;
+    const ip = "203.0.113.7";
+    const key = ownerLoginAttemptKey(config, "ip", ip);
+    // ストアのキー形式（hex64）は維持する
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    // 決定的（同じIPは同じ窓で同じキーに数えられる）
+    expect(ownerLoginAttemptKey(config, "ip", ip)).toBe(key);
+    // 素のSHA-256（旧v1形式・プレフィックスなし）とは一致しない。
+    // DBだけ漏れてもIP候補をハッシュ照合で特定できない。
+    const plainV1 = createHash("sha256").update(`origin.owner.attempt.v1:ip:${ip}`).digest("hex");
+    const plainBare = createHash("sha256").update(ip).digest("hex");
+    expect(key).not.toBe(plainV1);
+    expect(key).not.toBe(plainBare);
+    // 鍵が違えば同じIPでもキーは変わる（鍵なし照合不可の固定）
+    const other = readOwnerAuthConfig(env({
+      ORIGIN_OWNER_SESSION_SECRET: "other-test-signing-secret-0123456789abcdef",
+    }))!;
+    expect(ownerLoginAttemptKey(other, "ip", ip)).not.toBe(key);
+    // 種別・値が違えばキーも違う（IP別と全体が混ざらない）
+    expect(ownerLoginAttemptKey(config, "global", "owner-login")).not.toBe(key);
+    expect(ownerLoginAttemptKey(config, "ip", "203.0.113.8")).not.toBe(key);
   });
 });
