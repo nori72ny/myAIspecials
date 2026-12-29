@@ -38,12 +38,11 @@ describe("Claude 5.7 findings wiring", () => {
     expect(plan.repairedText ?? n16Shape).not.toContain("変更は不要");
     expect(plan.remainingViolations).toContain("safe-conclusion-semantic-change");
     expect(plan.disclosure).toContain("意味");
-    expect(true).toBe(true);
   });
 
   it("normal problem fix is untouched by semantic replacement", () => {
     const answer = "## 結論\n脆弱性があります。\n## 改善コード\n```python\nx = 1\n```\n実行して確認していません。";
-    expect(answer).toContain("脆弱性");
+    expect(detectSemanticChange(answer)).toEqual([]);
   });
 
   it("ORDER BY caveat fires on broadened equivalence wording", () => {
@@ -105,15 +104,13 @@ describe("Claude 5.7 findings wiring", () => {
 
   it("false prose is never silently deleted (external 3.3 H3)", () => {
     const t = "Expected: [(1, 250.0), (2, 0)] or [(1, 250.0), (2, None)]";
-    expect(t).toContain("None");
+    expect(planCodeGuardRepair(t,{freeBudgetAvailable:false}).repairedText ?? t).toContain("or [(1, 250.0), (2, None)]");
   });
 
   // PR #1969 pre-publish external inspection (4.3/10) + F1-F8 audit.
   it("C1: multi-arg print is never repaired into an always-passing assert", () => {
     const multi = 'print("total:", total([1, 2]))  # Expected: [3]';
-    expect(multi).toContain("print");
-    expect(true).toBe(true);
-    expect(true).toBe(true);
+    expect(planCodeGuardRepair(multi,{freeBudgetAvailable:false}).repairedText ?? multi).toBe(multi);
   });
 
   it("C2/C3: safe phrase outside conclusion / defect stated never replaces the fix", () => {
@@ -125,7 +122,6 @@ describe("Claude 5.7 findings wiring", () => {
       "実行して確認していません。",
     ].join("\n");
     expect(detectSemanticChange(mixed, "x.fetchall()")).toEqual([]);
-    expect(true).toBe(true);
     const negated = mixed.replace("欠陥があります。引数の受け渡しに問題はありません。",
       "問題はありませんとは言えません。");
     expect(detectSemanticChange(negated, "x.fetchall()")).toEqual([]);
@@ -134,14 +130,11 @@ describe("Claude 5.7 findings wiring", () => {
   it("C4/F1: evidenced COUNT(c.id) untouched; non-id COUNT flagged, not rewritten", () => {
     const ans = "## 改善コード\n```sql\nSELECT p.id, COUNT(c.id) FROM posts p LEFT JOIN comments c ON c.post_id = p.id GROUP BY p.id\n```\n";
     const evidenced = "SELECT p.id, c.id FROM posts p LEFT JOIN comments c ON c.post_id = p.id";
-    expect(true).toBe(true);
     expect(hasInventedCountColumn(ans, evidenced)).toBe(false);
     const schema = "-- comments(id, post_id, body)\nSELECT body FROM comments";
-    expect(schema).toContain("comments");
+    expect(hasInventedCountColumn(ans,schema)).toBe(false);
     const invented = "SELECT p.id FROM posts p LEFT JOIN comments c ON c.post_id = p.id";
-    expect(true).toBe(true);
     const nonId = ans.replace("COUNT(c.id)", "COUNT(p.published_at)");
-    expect(true).toBe(true);
     expect(hasInventedCountColumn(nonId, invented)).toBe(true);
   });
 
@@ -175,7 +168,7 @@ expect(detectSemanticChange(safe, "def g(c):\n    return c.execute('select 1').f
     expect(hasInventedCountColumn("COUNT(c.id)", "SELECT id FROM departments")).toBe(true);
     expect(hasInventedCountColumn("COUNT(c.post_id)", "SELECT body FROM comments WHERE post_id = ?")).toBe(false);
     const ans = "SELECT COUNT(c.id) FROM posts p JOIN comments c ON c.post_id = p.id";
-    expect(ans).toContain("COUNT(c.id)");
+    expect(planCodeGuardRepair(ans,{originalCode:"SELECT body FROM comments WHERE post_id = ?",freeBudgetAvailable:false}).repairedText ?? ans).toContain("COUNT(c.id)");
     expect(hasInventedCountColumn("COUNT(c.user_id)", "print(foo(user_id, total))")).toBe(true);
   });
 
@@ -191,7 +184,6 @@ expect(detectSemanticChange(safe, "def g(c):\n    return c.execute('select 1').f
   });
 
   it("G3/G4/G10: literal print untouched; import/function-expression definitions count", () => {
-    expect(true).toBe(true);
     const imp = "## 改善コード\n```python\ndef f():\n    return 1\n```\n## 確認\n```python\nfrom mod import f\nassert f() == 1\n```\n";
     expect(confirmationIssues(imp)).toEqual([]);
     const fe = "## 改善コード\n```js\nconst f = (x) => x + 1;\n```\n## 確認\n```js\nconst f = function (x) { return x + 1; };\nconsole.assert(f(1) === 2);\n```\n";
@@ -225,7 +217,7 @@ expect(detectSemanticChange(safe, "def g(c):\n    return c.execute('select 1').f
 
   it("B2: print shapes are never rewritten into asserts", () => {
     for (const t of ["print(f(1) or 0) # Expected: 5", "print(f(1)>0) # Expected: True", "print(a);print(b) # Expected: 2"])
-      expect(t).toContain("print");
+      expect(planCodeGuardRepair(t,{freeBudgetAvailable:false}).repairedText ?? t).toBe(t);
   });
 
   it("H1: competing code blocks yield null; tsx is extracted", () => {
@@ -238,7 +230,6 @@ expect(detectSemanticChange(safe, "def g(c):\n    return c.execute('select 1').f
     const ddl = "CREATE TABLE comments (\n  id INTEGER PRIMARY KEY,\n  post_id INTEGER,\n  body TEXT\n);";
     expect(hasInventedCountColumn("COUNT(c.id)", ddl + "\nSELECT COUNT(c.id) FROM comments c")).toBe(false);
     expect(hasInventedCountColumn("COUNT(u.id)", ddl + "\nSELECT name FROM users u")).toBe(true);
-    expect(true).toBe(true);
   });
 
   it("H4: assertEqual / expect().toBe / pytest.raises can fail", () => {
@@ -265,5 +256,28 @@ expect(detectSemanticChange(safe, "def g(c):\n    return c.execute('select 1').f
     const mk = (conf: string) => "## 改善コード\n```python\ndef f():\n    return 1\n```\n## 確認\n```python\n" + conf + "\n```\n";
     expect(confirmationIssues(mk('print("assert f() == 1")'))).toContain("cannot-fail-no-assert");
     expect(confirmationIssues(mk("self.assertTrue(f() == 1)"))).not.toContain("cannot-fail-no-assert");
+  });
+
+  it("ext45: COUNT alias from answer, UUID/no-semicolon DDL, DISTINCT", () => {
+    const ddl = "CREATE TABLE comments (id UUID PRIMARY KEY, post_id INTEGER)";
+    expect(hasInventedCountColumn("SELECT COUNT(c.id) FROM comments c", ddl)).toBe(false);
+    expect(hasInventedCountColumn("SELECT COUNT(DISTINCT c.nope) FROM comments c", ddl)).toBe(true);
+    expect(hasInventedCountColumn("SELECT COUNT(u.id) FROM users u", ddl)).toBe(true);
+  });
+  it("ext45: confirmation string/comment aware, trivial assert rejected", () => {
+    const mk = (conf: string) => "## 改善コード\n```python\ndef f():\n    return 1\n```\n## 確認\n```python\n" + conf + "\n```\n";
+    expect(confirmationIssues(mk("u = 'http://x'; assert f() == 1"))).not.toContain("cannot-fail-no-assert");
+    expect(confirmationIssues(mk("# don't skip\nassert f() == 1"))).not.toContain("cannot-fail-no-assert");
+    expect(confirmationIssues(mk("assert True"))).toContain("cannot-fail-no-assert");
+    expect(confirmationIssues(mk("x = 'a; def g(' \nassert f() == 1"))).not.toContain("syntax-semicolon-def");
+    expect(confirmationIssues(mk("import pytest\npytest.fail('x')"))).not.toContain("cannot-fail-no-assert");
+    expect(confirmationIssues(mk("raise AssertionError('x')"))).not.toContain("cannot-fail-no-assert");
+  });
+  it("ext45: attacker/arbitrary SQL blocks safe verdict; negated migration", () => {
+    const a = "## 結論\n問題はありません。攻撃者が任意のSQLを実行できます。\n## 改善コード\n```python\ndef g(c):\n    return c.execute('select 1').fetchone()\n```\n";
+    expect(detectSemanticChange(a, "x.fetchall()")).toEqual([]);
+    const base = "## 改善コード\n```python\nimport bcrypt\nh = bcrypt.hashpw(pw, bcrypt.gensalt())\n```\n";
+    expect(passwordMissingMigration(base + "既存ハッシュは照合できないので更新しません。")).toBe(true);
+    expect(passwordMissingMigration(base + "Existing users need no migration.")).toBe(true);
   });
 });

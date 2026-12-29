@@ -66,9 +66,9 @@ export function confirmationBlock(answer: string): string {
 
 // C2/C3/F4: explicit whole-code safe verdict in the conclusion
 // section only; negated forms and any stated defect block it.
-const SAFE = /(安全であり|重大な問題はありません|問題はありません)(?!とは言え|とはいえ|わけでは|とは限)/;
-const SAFE_PHRASES = /(安全であり|重大な問題はありません|問題はありません)(とは言えません|とはいえません|わけではありません|とは限りません)?/g;
-const DEFECT = /(脆弱性|欠陥|バグ|不具合|問題があります|問題がある|安全ではありません|安全とは言えません|危険|クラッシュ|例外が発生|インジェクション|パストラバーサル|任意ファイル|修正必須|修正が必要)/;
+const SAFE = /(安全であり|重大な問題はありません|問題はありません|\bcorrect and safe\b|\bno (?:issues?|problems?|vulnerabilit\w*)\b|\bis safe\b)(?!とは言え|とはいえ|わけでは|とは限)/i;
+const SAFE_PHRASES = /(安全であり|重大な問題はありません|問題はありません|\bcorrect and safe\b|\bno (?:issues?|problems?|vulnerabilit\w*)\b|\bis safe\b)(とは言えません|とはいえません|わけではありません|とは限りません)?/gi;
+const DEFECT = /(脆弱性|欠陥|バグ|不具合|問題があります|問題がある|安全ではありません|安全とは言えません|危険|クラッシュ|例外が発生|インジェクション|パストラバーサル|任意ファイル|修正必須|修正が必要|攻撃者|任意のSQL|任意のコード|実行できます|実行可能|arbitrary (?:sql|code|file)|attacker)/i;
 const NEGATED_DEFECT = /(脆弱性|欠陥|バグ|不具合|危険な箇所|問題)(は|が)?(ありません|見当たりません|ない|なし)/g;
 export function conclusionSection(answer: string): string {
   const m = answer.match(/^#{1,4}\s*(結論|Conclusion)[^\n]*\n([\s\S]*?)(?=^#{1,4}\s|(?![\s\S]))/m);
@@ -135,16 +135,31 @@ const definedNames = (code: string): string[] => {
   }
   return names.filter(Boolean);
 };
-const stripComments = (code: string) =>
-  code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""')
-    .replace(/#[^\n]*/g, " ").replace(/\/\/[^\n]*/g, " ");
+const stripComments = (code: string) => {
+  let out = ""; let i = 0;
+  while (i < code.length) {
+    const ch = code[i], nx = code[i + 1] ?? "";
+    if (ch === "#" || (ch === "/" && nx === "/")) { while (i < code.length && code[i] !== "\n") i++; out += " "; continue; }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const q = ch; i++;
+      while (i < code.length && code[i] !== q) { if (code[i] === "\\") i++; i++; }
+      i++; out += '""'; continue;
+    }
+    out += ch; i++;
+  }
+  return out;
+};
 export function confirmationIssues(answer: string): string[] {
   const conf = confirmationBlock(answer);
   if (!conf) return [];
   const issues: string[] = [];
-  if (!/\bassert\b|assert\w+|console\.assert|throw new Error|expect\s*\([^\n]{0,200}\)\s*\.\s*(toBe|toEqual|toThrow|toBeCloseTo|toStrictEqual|toContain)|pytest\.raises|XCTAssert|should\.\w+|t\.(is|deepEqual|throws)\s*\(/.test(stripComments(conf)))
+  const stripped = stripComments(conf)
+    .replace(/\bassert\s+(?:True|true|1)\b[^\n]*/g, " ")
+    .replace(/\bassertTrue\s*\(\s*(?:True|true)\s*\)/g, " ")
+    .replace(/\bexpect\s*\(\s*true\s*\)\s*\.\s*toBe\s*\(\s*true\s*\)/g, " ");
+  if (!/\bassert\b|assert\w+|console\.assert|throw new Error|raise AssertionError|pytest\.(?:raises|fail)|expect\s*\([^\n]{0,200}\)\s*\.\s*(toBe|toEqual|toThrow|toBeCloseTo|toStrictEqual|toContain)|XCTAssert|should\.\w+|t\.(is|deepEqual|throws)\s*\(/.test(stripped))
     issues.push("cannot-fail-no-assert");
-  if (/;\s*def\s+\w+\s*\(/.test(conf)) issues.push("syntax-semicolon-def");
+  if (/;\s*def\s+\w+\s*\(/.test(stripComments(conf))) issues.push("syntax-semicolon-def");
   const definedConf = new Set(definedNames(conf));
   const confTokens = new Set(conf.split(/[^A-Za-z0-9_$]+/).filter(Boolean));
   for (const name of definedNames(improvementBlock(answer))) {
@@ -162,26 +177,31 @@ export function evidencedColumns(inputCode: string): Set<string> {
   for (const m of inputCode.matchAll(/\b(?:SELECT|WHERE|ON|GROUP\s+BY|HAVING)\b([^;()]*)/gi))
     for (const w of m[1].matchAll(/(?<![\w.])([A-Za-z_]\w*)(?![\w.])/g))
       out.add(`bare:${w[1].toLowerCase()}`);
-  // Multi-line CREATE TABLE: every column definition line inside
-  // the parentheses evidences that column name (external H2:
-  // a multi-line DDL id was judged invented).
-  for (const m of inputCode.matchAll(/CREATE[ \t]{1,8}TABLE[ \t]{1,8}(?:IF[ \t]{1,8}NOT[ \t]{1,8}EXISTS[ \t]{1,8})?(\w{1,64})[ \t]{0,8}\(([\s\S]{0,4000}?)\)[ \t]{0,8};/gi))
-    for (const line of m[2].split("\n")) {
-      const cm = line.trim().match(/^"?([A-Za-z_]\w*)"?\s+(?:INTEGER|INT|TEXT|VARCHAR|REAL|BLOB|NUMERIC|BOOLEAN|DATETIME|TIMESTAMP|SERIAL|BIGINT|SMALLINT|FLOAT|DOUBLE|CHAR|DATE|TIME)\b/i);
-      if (cm) out.add(`schema:${m[1].toLowerCase()}.${cm[1].toLowerCase()}`);
+  // CREATE TABLE (multi/single line, optional trailing semicolon,
+  // any column type incl. UUID): parse to the matching paren and
+  // evidence each column definition under its own table only.
+  for (const m of inputCode.matchAll(/CREATE[ \t]{1,8}TABLE[ \t]{1,8}(?:IF[ \t]{1,8}NOT[ \t]{1,8}EXISTS[ \t]{1,8})?"?(\w{1,64})"?[ \t]{0,8}\(/gi)) {
+    let depth = 1, i = (m.index ?? 0) + m[0].length; const from = i;
+    while (i < inputCode.length && depth > 0) { if (inputCode[i] === "(") depth++; else if (inputCode[i] === ")") depth--; i++; }
+    const body = inputCode.slice(from, depth === 0 ? i - 1 : i);
+    for (const part of body.split(",")) {
+      const cm = part.trim().match(/^"?([A-Za-z_]\w*)"?[ \t]+[A-Za-z]/);
+      if (cm && !/^(primary|foreign|unique|check|constraint|key|index)$/i.test(cm[1]))
+        out.add(`schema:${m[1].toLowerCase()}.${cm[1].toLowerCase()}`);
     }
+  }
   // Schema-style column lists only in comments / CREATE TABLE, so a
   // plain function call f(a, b) never evidences columns a and b.
   for (const line of inputCode.split("\n")) {
     if (!/^\s*(--|#|\/\/)/.test(line) && !/CREATE\s+TABLE/i.test(line)) continue;
     for (const m of line.matchAll(/\b\w+[ \t]*\(([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)\)/g))
-      for (const w of m[2].split(",")) out.add(`schema:${m[0].match(/^\w+/)?.[0].toLowerCase()}.${w.trim().toLowerCase()}`);
+      for (const w of m[1].split(",")) out.add(`schema:${m[0].match(/^\w+/)?.[0].toLowerCase()}.${w.trim().toLowerCase()}`);
   }
   return out;
 }
-const isEvidenced = (evidenced: Set<string>, alias: string, col: string, inputCode = "") => {
+const isEvidenced = (evidenced: Set<string>, alias: string, col: string, inputCode = "", answer = "") => {
   const c = col.toLowerCase(); const a = alias.toLowerCase();
-  const tableForAlias = [...inputCode.matchAll(/\b(?:FROM|JOIN)[ \t]{1,8}(\w{1,64})(?:[ \t]{1,8}(?:AS[ \t]{1,8})?(\w{1,64}))?/gi)]
+  const tableForAlias = [...(inputCode + "\n" + answer).matchAll(/\b(?:FROM|JOIN)[ \t]{1,8}"?(\w{1,64})"?(?:[ \t]{1,8}(?:AS[ \t]{1,8})?(\w{1,64}))?/gi)]
     .find((m) => (m[2] ?? m[1]).toLowerCase() === a)?.[1].toLowerCase();
   return evidenced.has(`${a}.${c}`) ||
     (tableForAlias ? evidenced.has(`schema:${tableForAlias}.${c}`) : evidenced.has(`schema:${a}.${c}`)) ||
@@ -190,8 +210,8 @@ const isEvidenced = (evidenced: Set<string>, alias: string, col: string, inputCo
 export function hasInventedCountColumn(answer: string, inputCode: string): boolean {
   if (!inputCode) return false;
   const evidenced = evidencedColumns(inputCode);
-  return [...answer.matchAll(/COUNT\(\s*(\w+)\.(\w+)\s*\)/gi)]
-    .some((m) => !isEvidenced(evidenced, m[1], m[2], inputCode));
+  return [...answer.matchAll(/COUNT\(\s*(?:DISTINCT[ \t]{1,8})?(\w+)\.(\w+)\s*\)/gi)]
+    .some((m) => !isEvidenced(evidenced, m[1], m[2], inputCode, answer));
 }
 
 // F5: migration present if prose names it (not negated) OR the
@@ -204,7 +224,9 @@ export function passwordMissingMigration(answer: string): boolean {
     .replace(/(既存(ハッシュ|ユーザー)[^。\n]{0,20})?(移行|再ハッシュ)(は|を)?(不要|できません|しない|行いません|行わない|必要ありません|考慮していません)/g, " ")
     .replace(/既存(ユーザー|ハッシュ)への影響はありません/g, " ")
     .replace(/\b(no|not|cannot|can't|never)\b[^.\n]{0,40}\b(migrat\w*|rehash\w*)\b[^.\n]*/gi, " ")
-    .replace(/\b(migrat\w*|rehash\w*)\b[^.\n]{0,30}\b(not needed|not required|unnecessary|is not|are not)\b[^.\n]*/gi, " ");
+    .replace(/\b(migrat\w*|rehash\w*)\b[^.\n]{0,30}\b(not needed|not required|unnecessary|is not|are not)\b[^.\n]*/gi, " ")
+    .replace(/[^。\n]*(照合できない|照合できず|更新しません|更新しない|更新を行いません)[^。\n]*/g, " ")
+    .replace(/\b(existing|legacy)\b[^.\n]{0,40}\b(no migration|need no|needs no|not need)\b[^.\n]*/gi, " ");
   const concreteProse = /(旧|既存|legacy|existing)/i.test(prose) && /(照合|verify)/i.test(prose) && /(更新|UPDATE|rehash|再ハッシュ)/i.test(prose);
   if (concreteProse) return false;
   const rehashInCode = /(hashpw|argon2\.hash|scrypt\()/.test(fix) &&
