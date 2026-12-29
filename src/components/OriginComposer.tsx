@@ -9,10 +9,16 @@ import React, { forwardRef, useEffect, useRef, type TextareaHTMLAttributes } fro
 export type OriginComposerProps = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   /** 指定すると値に応じて min〜max px で自動リサイズする（IME変換中は固定）。 */
   autoResize?: { min: number; max: number };
+  /**
+   * タッチ端末（pointer: coarse）ではEnterを送信に使わず改行にする。
+   * Claude/ChatGPT等のモバイル入力と同じく、送信は送信ボタンのみ。
+   * 物理キーボード（pointer: fine）では呼び出し側のEnter送信を維持する。
+   */
+  mobileEnterNewline?: boolean;
 };
 
 const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
-  function OriginComposer({ autoResize, className, style, onCompositionStart, onCompositionEnd, value, ...props }, ref) {
+  function OriginComposer({ autoResize, mobileEnterNewline, className, style, onCompositionStart, onCompositionEnd, onKeyDown, enterKeyHint, value, ...props }, ref) {
     const innerRef = useRef<HTMLTextAreaElement | null>(null);
     const composingRef = useRef(false);
 
@@ -35,6 +41,22 @@ const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
         data-origin-composer="shared"
         onCompositionStart={(event) => { composingRef.current = true; onCompositionStart?.(event); }}
         onCompositionEnd={(event) => { composingRef.current = false; onCompositionEnd?.(event); }}
+        enterKeyHint={enterKeyHint ?? (mobileEnterNewline ? 'enter' : undefined)}
+        onKeyDown={(event) => {
+          if (
+            mobileEnterNewline
+            && event.key === 'Enter'
+            && !event.shiftKey
+            && !event.nativeEvent.isComposing
+            && typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function'
+            && window.matchMedia('(pointer: coarse)').matches
+          ) {
+            // タッチ端末のEnterは改行（既定動作）に任せ、送信へ渡さない。
+            return;
+          }
+          onKeyDown?.(event);
+        }}
         className={[className, 'resize-none outline-none focus:outline-none'].filter(Boolean).join(' ')}
         style={style}
       />
