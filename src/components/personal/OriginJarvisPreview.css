@@ -1,41 +1,43 @@
-/* JARVIS 下部統合ドック＋ボトムシート（外部3者統合）。通常フローで重ねない。
+/* JARVIS 下部統合ドック＋ボトムシート（外部3者統合）。
+   デザイン（2026-12-29）: 落ち着いた生成り面・スレートブルー主操作の
+   ビジネス寄りカジュアル。緊急停止の赤は維持。レイアウト・文言・安全状態は不変。通常フローで重ねない。
    上部にJARVIS要素がないためジェスチャーボタン回避の右余白は不要。
    シートはドックの上へ開く（column-reverse）。緊急停止は常時表示、
    承認待ち56pxへ大型化。狭幅でも安全表示を消さない。 */
-.origin-jarvis{display:flex;flex-direction:column-reverse;flex-shrink:0;margin:0 12px calc(8px + env(safe-area-inset-bottom));border:1px solid #3a5578;border-radius:14px;background:#101b2d;color:#e6eef7;box-shadow:0 4px 16px rgb(16 27 45/.18);word-break:keep-all;overflow-wrap:anywhere;line-break:strict}
+.origin-jarvis{display:flex;flex-direction:column-reverse;flex-shrink:0;margin:0 12px calc(8px + env(safe-area-inset-bottom));border:1px solid #d8d0bf;border-radius:12px;background:#f7f5f0;color:#1f2a37;box-shadow:0 4px 16px rgb(16 27 45/.18);word-break:keep-all;overflow-wrap:anywhere;line-break:strict}
 .origin-jarvis__bar{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 14px;flex-wrap:wrap}
-.origin-jarvis__dot{width:9px;height:9px;border-radius:50%;background:#2dd4bf;flex-shrink:0}
-.origin-jarvis__dot.is-awaiting{background:#f59e0b}
-.origin-jarvis__dot.is-halted{background:#ef4444}
+.origin-jarvis__dot{width:9px;height:9px;border-radius:50%;background:#0f766e;flex-shrink:0}
+.origin-jarvis__dot.is-awaiting{background:#b45309}
+.origin-jarvis__dot.is-halted{background:#b91c1c}
 .origin-jarvis__title{font-weight:700;font-size:15px;letter-spacing:.04em;white-space:nowrap}
-.origin-jarvis__status{font-size:14px;color:#c7d6e6;white-space:nowrap}
-.origin-jarvis__pill{font-size:12px;padding:3px 9px;border:1px solid #528cc4;border-radius:999px;color:#dce9f7;white-space:nowrap}
+.origin-jarvis__status{font-size:14px;color:#475569;white-space:nowrap}
+.origin-jarvis__pill{font-size:12px;padding:3px 9px;border:1px solid #3b5b7a;border-radius:999px;color:#334155;white-space:nowrap}
 .origin-jarvis__btn{min-height:44px;min-width:44px;padding:8px 16px;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid transparent;transition:transform .08s ease,opacity .15s ease;white-space:nowrap}
 .origin-jarvis__btn:active{transform:scale(.98)}
-.origin-jarvis__btn:focus-visible{outline:3px solid #7db3e8;outline-offset:2px}
+.origin-jarvis__btn:focus-visible{outline:3px solid #3b5b7a;outline-offset:2px}
 .origin-jarvis__btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
-.origin-jarvis__btn--ghost{margin-left:auto;background:transparent;border-color:#528cc4;color:#e6eef7}
+.origin-jarvis__btn--ghost{margin-left:auto;background:transparent;border-color:#3b5b7a;color:#1f2a37}
 .origin-jarvis__btn--stop{background:#b91c1c;color:#fff;min-height:44px}
 .origin-jarvis__btn--stop:disabled{background:#7f1d1d;color:#fecaca;opacity:1}
-.origin-jarvis__btn--primary{background:#1d4ed8;color:#fff;min-height:48px}
-.origin-jarvis__btn--outline{background:transparent;border-color:#7db3e8;color:#e6eef7;min-height:48px}
-.origin-jarvis__sheet{max-height:50dvh;overflow:auto;padding:4px 16px 14px;border-bottom:1px solid #3a5578}
+.origin-jarvis__btn--primary{background:#3b5b7a;color:#fff;min-height:48px}
+.origin-jarvis__btn--outline{background:transparent;border-color:#3b5b7a;color:#1f2a37;min-height:48px}
+.origin-jarvis__sheet{max-height:50dvh;overflow:auto;padding:4px 16px 14px;border-bottom:1px solid #d8d0bf}
 .origin-jarvis__lead{margin:10px 0 12px;font-size:15px;line-height:1.6}
-.origin-jarvis__card{margin:12px 0;padding:12px 14px;border:1px solid #3a5578;border-radius:12px;background:rgb(255 255 255/.04)}
+.origin-jarvis__card{margin:12px 0;padding:12px 14px;border:1px solid #d8d0bf;border-radius:12px;background:rgb(255 255 255/.7)}
 .origin-jarvis__card-title{margin:0 0 10px;font-size:16px;font-weight:700}
 .origin-jarvis__grid{display:grid;grid-template-columns:76px 1fr;gap:8px 12px;margin:0;font-size:14px;line-height:1.6}
-.origin-jarvis__grid dt{color:#c7d6e6;font-weight:600;white-space:nowrap}
+.origin-jarvis__grid dt{color:#475569;font-weight:600;white-space:nowrap}
 .origin-jarvis__grid dd{margin:0;min-width:0}
 .origin-jarvis__card-steps{margin:0;padding-left:20px}
-.origin-jarvis__card-note{margin:12px 0 0;font-size:14px;line-height:1.6;color:#c7d6e6}
+.origin-jarvis__card-note{margin:12px 0 0;font-size:14px;line-height:1.6;color:#475569}
 .origin-jarvis__hash{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .origin-jarvis__row{display:flex;flex-wrap:wrap;gap:8px}
 .origin-jarvis__alert{margin:12px 0;font-size:15px;font-weight:600;line-height:1.6}
 .origin-jarvis__recovery{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
-.origin-jarvis__radio{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border:1px solid #3a5578;border-radius:10px;cursor:pointer;font-size:14px}
+.origin-jarvis__radio{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border:1px solid #d8d0bf;border-radius:10px;cursor:pointer;font-size:14px}
 .origin-jarvis__radio input{width:20px;height:20px;flex-shrink:0}
-.origin-jarvis__terminal{margin:0 0 12px;font-size:14px;line-height:1.6;color:#c7d6e6}
-.origin-jarvis__audit{margin:12px 0 0;font-size:12px;line-height:1.6;color:#c7d6e6;font-variant-numeric:tabular-nums}
+.origin-jarvis__terminal{margin:0 0 12px;font-size:14px;line-height:1.6;color:#475569}
+.origin-jarvis__audit{margin:12px 0 0;font-size:12px;line-height:1.6;color:#475569;font-variant-numeric:tabular-nums}
 @media (max-width:640px){
   .origin-jarvis__btn--primary,.origin-jarvis__btn--outline{flex:1 1 100%;white-space:normal}
 }
@@ -53,9 +55,9 @@
    初期表示で必ず見え、カード本文だけがスクロールする。 */
 .origin-jarvis__sheet{display:flex;flex-direction:column;max-height:38dvh;overflow:hidden}
 .origin-jarvis__scroll{overflow-y:auto;min-height:0;flex:1 1 auto}
-.origin-jarvis__actions{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;border-top:1px solid #3a5578;background:#101b2d}
+.origin-jarvis__actions{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;border-top:1px solid #d8d0bf;background:#f7f5f0}
 .origin-jarvis__actions .origin-jarvis__btn{flex:1 1 0}
-.origin-jarvis__pill.is-fault{border-color:#f59e0b;color:#fde68a;background:rgb(245 158 11/.12)}
+.origin-jarvis__pill.is-fault{border-color:#b45309;color:#92400e;background:rgb(245 158 11/.12)}
 .origin-jarvis__btn--ghost:disabled{opacity:.7;cursor:default}
 @media (max-width:640px){
   .origin-jarvis__sheet{max-height:46dvh}
@@ -74,16 +76,16 @@
 .origin-jarvis__bar{transition:min-height .45s cubic-bezier(.22,1,.36,1),padding .45s ease,gap .35s ease}
 .origin-jarvis__status,.origin-jarvis__pill{max-width:320px;transition:opacity .25s ease,transform .35s cubic-bezier(.22,1,.36,1),max-width .45s cubic-bezier(.22,1,.36,1),padding .35s ease,border-width .35s ease}
 .origin-jarvis__btn--stop,.origin-jarvis__btn--ghost{transition:opacity .25s ease,transform .35s cubic-bezier(.22,1,.36,1),max-width .45s cubic-bezier(.22,1,.36,1),padding .35s ease,visibility 0s}
-.origin-jarvis.is-mini{width:148px;margin-left:calc(100% - 160px);opacity:.9;border-radius:999px;box-shadow:0 2px 8px rgb(16 27 45/.12);background:#16263d}
+.origin-jarvis.is-mini{width:148px;margin-left:calc(100% - 160px);opacity:.9;border-radius:999px;box-shadow:0 2px 8px rgb(16 27 45/.12);background:#efe9dd}
 .origin-jarvis.is-mini:hover,.origin-jarvis.is-mini:focus-within{opacity:1}
 .origin-jarvis.is-mini .origin-jarvis__bar{min-height:44px;padding:0 6px 0 14px;flex-wrap:nowrap;gap:6px}
 .origin-jarvis.is-mini .origin-jarvis__status,.origin-jarvis.is-mini .origin-jarvis__pill{
   opacity:0;max-width:0;padding-left:0;padding-right:0;overflow:hidden;transform:translateX(8px);pointer-events:none;border-width:0;white-space:nowrap}
 .origin-jarvis.is-mini .origin-jarvis__btn--stop,.origin-jarvis.is-mini [data-testid="origin-jarvis-toggle"]{
   opacity:0;visibility:hidden;max-width:0;min-width:0;padding-left:0;padding-right:0;overflow:hidden;transform:translateX(8px);pointer-events:none;border-width:0;transition:opacity .25s ease,transform .35s cubic-bezier(.22,1,.36,1),max-width .45s cubic-bezier(.22,1,.36,1),padding .35s ease,visibility 0s .25s}
-.origin-jarvis.is-mini .origin-jarvis__title{font-size:13px;color:#c7d6e6}
-.origin-jarvis__expand{min-height:44px;margin-left:auto;border-color:transparent;color:#c7d6e6;padding:8px 10px}
-.origin-jarvis__minimize{margin-left:auto;border-color:transparent;color:#c7d6e6}
+.origin-jarvis.is-mini .origin-jarvis__title{font-size:13px;color:#475569}
+.origin-jarvis__expand{min-height:44px;margin-left:auto;border-color:transparent;color:#475569;padding:8px 10px}
+.origin-jarvis__minimize{margin-left:auto;border-color:transparent;color:#475569}
 /* 小さくボタンがある間は開閉ボタンの自動余白を消し、ボタン同士が
    離れすぎないようにする（自動余白は小さくボタン側が担う）。 */
 .origin-jarvis__minimize ~ [data-testid="origin-jarvis-toggle"]{margin-left:0}
@@ -109,11 +111,11 @@
   .origin-jarvis.is-mini .origin-jarvis__bar{padding:0 6px 0 14px}
 }
 .origin-jarvis__guide-form{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
-.origin-jarvis__guide-input{flex:1 1 220px;min-height:48px;padding:8px 12px;border-radius:10px;border:1px solid #7db3e8;background:transparent;color:#e6eef7;font-size:16px}
-.origin-jarvis__guide-input::placeholder{color:#9db8d2}
-.origin-jarvis__guide-input:focus-visible{outline:3px solid #7db3e8;outline-offset:2px}
-.origin-jarvis__annotation{position:fixed;z-index:90;pointer-events:none;border:3px solid #2dd4bf;border-radius:12px;box-shadow:0 0 0 4px rgb(45 212 191/.25)}
-.origin-jarvis__annotation-label{position:absolute;top:calc(100% + 6px);box-sizing:border-box;min-width:160px;max-width:calc(100vw - 16px);padding:6px 10px;border:1px solid #2dd4bf;border-radius:8px;background:#0f2a3d;color:#e6eef7;font-size:14px;font-weight:600;line-height:1.4;white-space:normal;overflow-wrap:anywhere;box-shadow:0 4px 16px rgb(0 0 0/.35)}
+.origin-jarvis__guide-input{flex:1 1 220px;min-height:48px;padding:8px 12px;border-radius:10px;border:1px solid #3b5b7a;background:transparent;color:#1f2a37;font-size:16px}
+.origin-jarvis__guide-input::placeholder{color:#475569}
+.origin-jarvis__guide-input:focus-visible{outline:3px solid #3b5b7a;outline-offset:2px}
+.origin-jarvis__annotation{position:fixed;z-index:90;pointer-events:none;border:3px solid #0f766e;border-radius:12px;box-shadow:0 0 0 4px rgb(15 118 110/.25)}
+.origin-jarvis__annotation-label{position:absolute;top:calc(100% + 6px);box-sizing:border-box;min-width:160px;max-width:calc(100vw - 16px);padding:6px 10px;border:1px solid #0f766e;border-radius:8px;background:#ffffff;color:#1f2a37;font-size:14px;font-weight:600;line-height:1.4;white-space:normal;overflow-wrap:anywhere;box-shadow:0 4px 16px rgb(0 0 0/.35)}
 /* パネルボタン重なり修正: 長い文言ボタンは折り返し、均等幅で潰れて
    文字が隣へはみ出さないよう最小幅を持たせて行を分ける。 */
 .origin-jarvis__actions .origin-jarvis__btn,.origin-jarvis__row .origin-jarvis__btn{flex:1 1 200px;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4;text-align:center}
@@ -131,7 +133,7 @@
    重ならない）。狭幅では右寄せで全文が読める幅を保つ。
    pointer-events:none で下の対象はそのまま押せる。同じ依頼の繰り返し
    でも key 変更で再アニメーションし、無反応に見せない。 */
-.origin-jarvis__guide-feedback{position:fixed;top:68px;right:12px;z-index:95;width:min(320px,calc(100vw - 24px));margin:0;padding:10px 12px;border:1px solid #7db3e8;border-left:4px solid #2dd4bf;border-radius:10px;background:#0f2a3d;color:#e6eef7;font-size:15px;line-height:1.6;pointer-events:none;box-shadow:0 8px 24px rgb(0 0 0/.4);animation:origin-jarvis-feedback-in .25s ease-out}
+.origin-jarvis__guide-feedback{position:fixed;top:68px;right:12px;z-index:95;width:min(320px,calc(100vw - 24px));margin:0;padding:10px 12px;border:1px solid #3b5b7a;border-left:4px solid #0f766e;border-radius:10px;background:#ffffff;color:#1f2a37;font-size:15px;line-height:1.6;pointer-events:none;box-shadow:0 8px 24px rgb(0 0 0/.4);animation:origin-jarvis-feedback-in .25s ease-out}
 @media (min-width:640px){
   .origin-jarvis__guide-feedback{left:244px;right:auto;width:min(320px,calc(100vw - 256px))}
 }
@@ -141,9 +143,9 @@
    広い画面では4個を1行に並べる。 */
 .origin-jarvis__guide-chips{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:12px 0 0}
 @media (min-width:640px){.origin-jarvis__guide-chips{grid-template-columns:repeat(4,1fr)}}
-.origin-jarvis__guide-chip{min-height:48px;min-width:44px;padding:8px 12px;border-radius:999px;border:1px solid #7db3e8;background:transparent;color:#e6eef7;font-size:14px;font-weight:600;cursor:pointer;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.origin-jarvis__guide-chip{min-height:48px;min-width:44px;padding:8px 12px;border-radius:999px;border:1px solid #3b5b7a;background:transparent;color:#1f2a37;font-size:14px;font-weight:600;cursor:pointer;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
 .origin-jarvis__guide-chip:active{transform:scale(.98)}
-.origin-jarvis__guide-chip:focus-visible{outline:3px solid #7db3e8;outline-offset:2px}
+.origin-jarvis__guide-chip:focus-visible{outline:3px solid #3b5b7a;outline-offset:2px}
 .origin-jarvis__guide-chip:disabled{opacity:.55;cursor:not-allowed;transform:none}
 @media (prefers-reduced-motion:reduce){.origin-jarvis__guide-chip{transition:none}}
 /* フィードバックカード内の2択チップと[もう一度枠表示][案内を消す]。
@@ -162,12 +164,12 @@
 .origin-jarvis__unified-header .origin-jarvis__card-title{margin-bottom:2px}
 .origin-jarvis__unified-header .origin-jarvis__card-note{margin-top:0}
 .origin-jarvis__unified-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
-.origin-jarvis__unified-footer{flex:0 0 auto;border-top:1px solid #3a5578;padding-top:8px;margin-top:8px;background:transparent}
-.origin-jarvis__unified-result{margin:0 0 8px;font-size:14px;line-height:1.6;color:#e6eef7}
+.origin-jarvis__unified-footer{flex:0 0 auto;border-top:1px solid #d8d0bf;padding-top:8px;margin-top:8px;background:transparent}
+.origin-jarvis__unified-result{margin:0 0 8px;font-size:14px;line-height:1.6;color:#1f2a37}
 .origin-jarvis__unified-footer-actions{display:flex;flex-wrap:wrap;gap:8px}
 .origin-jarvis__unified-footer-actions .origin-jarvis__btn{flex:1 1 140px;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4;text-align:center}
-.origin-jarvis__details{margin:12px 0 0;border:1px solid #3a5578;border-radius:10px;padding:0 12px}
-.origin-jarvis__details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:600;color:#dce9f7}
+.origin-jarvis__details{margin:12px 0 0;border:1px solid #d8d0bf;border-radius:10px;padding:0 12px}
+.origin-jarvis__details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:600;color:#334155}
 .origin-jarvis__details .origin-jarvis__actions{border-top:none;padding-bottom:12px}
 /* バーは1行固定。狭幅では安全ピルを畳み、状態文は省略表示にする。
    閉じるボタンと緊急停止の間隔は16px以上（誤タップ防止）。 */
@@ -213,9 +215,9 @@
 .origin-jarvis__guide-chip{font-size:15px}
 .origin-jarvis__radio{font-size:16px;min-height:48px}
 /* 承認カードは枠と見出しでカードとして読める形にする */
-.origin-jarvis__approval-card{margin:12px 0;padding:12px 14px;border:2px solid #f59e0b;border-radius:12px;background:rgb(245 158 11/.08);font-size:16px;line-height:1.7;color:#e6eef7}
+.origin-jarvis__approval-card{margin:12px 0;padding:12px 14px;border:2px solid #b45309;border-radius:12px;background:rgb(245 158 11/.08);font-size:16px;line-height:1.7;color:#1f2a37}
 .origin-jarvis__approval-card p{margin:6px 0}
-.origin-jarvis__approval-card-title{font-weight:700;font-size:16px;color:#fde68a}
+.origin-jarvis__approval-card-title{font-weight:700;font-size:16px;color:#92400e}
 .origin-jarvis__approval-card-label{font-weight:700}
 /* 停止確認欄はスクロール領域外に固定し、狭幅でも初期表示で下部バーに覆われない。 */
 .origin-jarvis__stop-confirm{flex:0 0 auto;margin:8px 0 0}
@@ -225,12 +227,12 @@
 
 /* Antigravity Mobile原則の不足分（2026-12-27隔離）: 判断待ち前面の司令塔要約。
    チェックリストは16px・行間1.7で読める形、状態は色だけに頼らず文字でも示す。 */
-.origin-jarvis__deck{margin:8px 0 4px;padding:12px 14px;border:1px solid #528cc4;border-radius:12px;background:rgb(255 255 255/.05)}
-.origin-jarvis__deck[data-primary="needs-you"]{border-color:#f59e0b}
-.origin-jarvis__deck[data-primary="blocked"]{border-color:#ef4444}
+.origin-jarvis__deck{margin:8px 0 4px;padding:12px 14px;border:1px solid #3b5b7a;border-radius:12px;background:rgb(255 255 255/.7)}
+.origin-jarvis__deck[data-primary="needs-you"]{border-color:#b45309}
+.origin-jarvis__deck[data-primary="blocked"]{border-color:#b91c1c}
 .origin-jarvis__deck-headline{margin:0 0 8px;font-size:16px;font-weight:700;line-height:1.6}
 .origin-jarvis__deck-steps{margin:0 0 8px;padding-left:22px;font-size:16px;line-height:1.7}
-.origin-jarvis__deck-steps li[data-state="done"]{color:#9db8d2}
+.origin-jarvis__deck-steps li[data-state="done"]{color:#475569}
 .origin-jarvis__deck-steps li[data-state="current"]{font-weight:700}
-.origin-jarvis__deck-steps li[data-state="blocked"]{color:#fecaca;font-weight:700}
-.origin-jarvis__deck-note{margin:4px 0 0;font-size:14px;line-height:1.6;color:#c7d6e6}
+.origin-jarvis__deck-steps li[data-state="blocked"]{color:#991b1b;font-weight:700}
+.origin-jarvis__deck-note{margin:4px 0 0;font-size:14px;line-height:1.6;color:#475569}
