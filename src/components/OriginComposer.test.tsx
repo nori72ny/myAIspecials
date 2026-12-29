@@ -34,6 +34,31 @@ describe('OriginComposer (P1-7 第1段 共通入力部品)', () => {
     expect(ref.current).toBe(screen.getByLabelText('依頼'));
   });
 
+  it('mobileEnterNewline: タッチ端末のEnterは送信へ渡さず、物理キーボードでは渡す', () => {
+    const onKeyDown = vi.fn();
+    const original = window.matchMedia;
+    try {
+      window.matchMedia = ((query: string) => ({ matches: query === '(pointer: coarse)', media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+      render(<OriginComposer mobileEnterNewline aria-label="依頼" value="下書き" onChange={() => {}} onKeyDown={onKeyDown} />);
+      const el = screen.getByLabelText('依頼') as HTMLTextAreaElement;
+      expect(el.getAttribute('enterkeyhint')).toBe('enter');
+      fireEvent.keyDown(el, { key: 'Enter' });
+      expect(onKeyDown).not.toHaveBeenCalled();
+      window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+      fireEvent.keyDown(el, { key: 'Enter' });
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('mobileEnterNewline未指定では従来どおりEnterを呼び出し側へ渡す', () => {
+    const onKeyDown = vi.fn();
+    render(<OriginComposer aria-label="依頼" value="" onChange={() => {}} onKeyDown={onKeyDown} />);
+    fireEvent.keyDown(screen.getByLabelText('依頼'), { key: 'Enter' });
+    expect(onKeyDown).toHaveBeenCalledTimes(1);
+  });
+
   it('autoResize指定時は高さをmin〜maxへ収める', () => {
     const { rerender } = render(<OriginComposer aria-label="依頼" value="短い" onChange={() => {}} autoResize={{ min: 44, max: 176 }} />);
     const el = screen.getByLabelText('依頼') as HTMLTextAreaElement;
