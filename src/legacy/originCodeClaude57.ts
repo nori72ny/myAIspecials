@@ -66,9 +66,9 @@ export function confirmationBlock(answer: string): string {
 
 // C2/C3/F4: explicit whole-code safe verdict in the conclusion
 // section only; negated forms and any stated defect block it.
-const SAFE = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)(?!とは言え|とはいえ|わけでは|とは限)/;
-const SAFE_PHRASES = /(安全であり|重大な問題はありません|論理的に正しく|機能的に正しく|問題はありません|文法的に正しく)(とは言えません|とはいえません|わけではありません|とは限りません)?/g;
-const DEFECT = /(脆弱性|欠陥|バグ|不具合|問題があります|問題がある|安全ではありません|危険な|クラッシュ|例外が発生)/;
+const SAFE = /(安全であり|重大な問題はありません|問題はありません)(?!とは言え|とはいえ|わけでは|とは限)/;
+const SAFE_PHRASES = /(安全であり|重大な問題はありません|問題はありません)(とは言えません|とはいえません|わけではありません|とは限りません)?/g;
+const DEFECT = /(脆弱性|欠陥|バグ|不具合|問題があります|問題がある|安全ではありません|安全とは言えません|危険|クラッシュ|例外が発生|インジェクション|パストラバーサル|任意ファイル|修正必須|修正が必要)/;
 const NEGATED_DEFECT = /(脆弱性|欠陥|バグ|不具合|危険な箇所|問題)(は|が)?(ありません|見当たりません|ない|なし)/g;
 export function conclusionSection(answer: string): string {
   const m = answer.match(/^#{1,4}\s*(結論|Conclusion)[^\n]*\n([\s\S]*?)(?=^#{1,4}\s|(?![\s\S]))/m);
@@ -92,14 +92,6 @@ export function detectSemanticChange(answer: string, originalCode = ""): string[
   if (/Array\.isArray\([^()\n]{0,80}\)[ \t]*\)[ \t]*\{[ \t]*\n?[ \t]{0,16}throw/.test(fix)) kinds.push("type-guard-throw");
   if (/typeof\s+\w+\s*!==\s*(?:'number'|"number")/.test(fix)) kinds.push("element-type-guard");
   return kinds;
-}
-/** DISABLED (external 3.3/10 B1): replacing a fix with the
- *  original deleted correct security fixes whenever the safe-
- *  verdict vocabulary missed a defect phrasing. Kept as a no-op
- *  so no caller can re-enable silent replacement; the guard
- *  discloses safe-conclusion-semantic-change instead. */
-export function replaceWithOriginal(answer: string, _originalCode: string): string {
-  return answer;
 }
 
 // F8: ORDER BY only counts at the outer level (after GROUP BY).
@@ -144,12 +136,13 @@ const definedNames = (code: string): string[] => {
   return names.filter(Boolean);
 };
 const stripComments = (code: string) =>
-  code.replace(/#[^\n]*/g, " ").replace(/\/\/[^\n]*/g, " ");
+  code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""')
+    .replace(/#[^\n]*/g, " ").replace(/\/\/[^\n]*/g, " ");
 export function confirmationIssues(answer: string): string[] {
   const conf = confirmationBlock(answer);
   if (!conf) return [];
   const issues: string[] = [];
-  if (!/\bassert\b|assertEqual|assertRaises|assertAlmostEqual|console\.assert|throw new Error|expect\s*\([^\n]{0,200}\)\s*\.\s*(toBe|toEqual|toThrow|toBeCloseTo)|pytest\.raises|XCTAssert/.test(stripComments(conf)))
+  if (!/\bassert\b|assert\w+|console\.assert|throw new Error|expect\s*\([^\n]{0,200}\)\s*\.\s*(toBe|toEqual|toThrow|toBeCloseTo|toStrictEqual|toContain)|pytest\.raises|XCTAssert|should\.\w+|t\.(is|deepEqual|throws)\s*\(/.test(stripComments(conf)))
     issues.push("cannot-fail-no-assert");
   if (/;\s*def\s+\w+\s*\(/.test(conf)) issues.push("syntax-semicolon-def");
   const definedConf = new Set(definedNames(conf));
@@ -161,17 +154,7 @@ export function confirmationIssues(answer: string): string[] {
   return issues;
 }
 
-export function repairPrintOnlyConfirmation(answer: string): string {
-  // DISABLED (external 3.3/10 B2): print(f(1) or 0) became an
-  // always-passing assert, chained comparisons failed correct
-  // code, and multiple prints became a SyntaxError. The guard
-  // discloses confirmation-cannot-fail instead of rewriting.
-  return answer;
-}
 
-// C4/F1: evidenced columns are alias-aware (p.id does not evidence
-// c.id); bare names come from SELECT/WHERE/ON/GROUP BY/HAVING
-// clauses and schema-style column lists such as comments(id, ...).
 export function evidencedColumns(inputCode: string): Set<string> {
   const out = new Set<string>();
   for (const m of inputCode.matchAll(/\b(\w+)\.(\w+)\b/g))
@@ -182,42 +165,33 @@ export function evidencedColumns(inputCode: string): Set<string> {
   // Multi-line CREATE TABLE: every column definition line inside
   // the parentheses evidences that column name (external H2:
   // a multi-line DDL id was judged invented).
-  for (const m of inputCode.matchAll(/CREATE[ \t]{1,8}TABLE[ \t]{1,8}(?:IF[ \t]{1,8}NOT[ \t]{1,8}EXISTS[ \t]{1,8})?\w{1,64}[ \t]{0,8}\(([\s\S]{0,4000}?)\)[ \t]{0,8};/gi))
-    for (const line of m[1].split("\n")) {
+  for (const m of inputCode.matchAll(/CREATE[ \t]{1,8}TABLE[ \t]{1,8}(?:IF[ \t]{1,8}NOT[ \t]{1,8}EXISTS[ \t]{1,8})?(\w{1,64})[ \t]{0,8}\(([\s\S]{0,4000}?)\)[ \t]{0,8};/gi))
+    for (const line of m[2].split("\n")) {
       const cm = line.trim().match(/^"?([A-Za-z_]\w*)"?\s+(?:INTEGER|INT|TEXT|VARCHAR|REAL|BLOB|NUMERIC|BOOLEAN|DATETIME|TIMESTAMP|SERIAL|BIGINT|SMALLINT|FLOAT|DOUBLE|CHAR|DATE|TIME)\b/i);
-      if (cm) out.add(`schema:${cm[1].toLowerCase()}`);
+      if (cm) out.add(`schema:${m[1].toLowerCase()}.${cm[1].toLowerCase()}`);
     }
   // Schema-style column lists only in comments / CREATE TABLE, so a
   // plain function call f(a, b) never evidences columns a and b.
   for (const line of inputCode.split("\n")) {
     if (!/^\s*(--|#|\/\/)/.test(line) && !/CREATE\s+TABLE/i.test(line)) continue;
     for (const m of line.matchAll(/\b\w+[ \t]*\(([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)\)/g))
-      for (const w of m[1].split(",")) out.add(`schema:${w.trim().toLowerCase()}`);
+      for (const w of m[2].split(",")) out.add(`schema:${m[0].match(/^\w+/)?.[0].toLowerCase()}.${w.trim().toLowerCase()}`);
   }
   return out;
 }
-const isEvidenced = (evidenced: Set<string>, alias: string, col: string) => {
-  const c = col.toLowerCase();
-  // Bare clause names evidence distinctive columns, never a bare
-  // `id`: SELECT id FROM departments does not prove comments.id.
-  return evidenced.has(`${alias.toLowerCase()}.${c}`) ||
-    evidenced.has(`schema:${c}`) ||
+const isEvidenced = (evidenced: Set<string>, alias: string, col: string, inputCode = "") => {
+  const c = col.toLowerCase(); const a = alias.toLowerCase();
+  const tableForAlias = [...inputCode.matchAll(/\b(?:FROM|JOIN)[ \t]{1,8}(\w{1,64})(?:[ \t]{1,8}(?:AS[ \t]{1,8})?(\w{1,64}))?/gi)]
+    .find((m) => (m[2] ?? m[1]).toLowerCase() === a)?.[1].toLowerCase();
+  return evidenced.has(`${a}.${c}`) ||
+    (tableForAlias ? evidenced.has(`schema:${tableForAlias}.${c}`) : evidenced.has(`schema:${a}.${c}`)) ||
     (c !== "id" && evidenced.has(`bare:${c}`));
 };
-/** DISABLED (external 3.3/10 H2): COUNT rewriting used columns
- *  the input did not evidence (multi-line CREATE TABLE id was
- *  judged invented and rewritten). Detection only:
- *  hasInventedCountColumn flags it for disclosure. */
-export function repairInventedCountColumn(answer: string, _inputCode: string): string {
-  return answer;
-}
-/** True when any COUNT(alias.col) column is absent from the input
- *  evidence (guard violation form; repair may or may not apply). */
 export function hasInventedCountColumn(answer: string, inputCode: string): boolean {
   if (!inputCode) return false;
   const evidenced = evidencedColumns(inputCode);
   return [...answer.matchAll(/COUNT\(\s*(\w+)\.(\w+)\s*\)/gi)]
-    .some((m) => !isEvidenced(evidenced, m[1], m[2]));
+    .some((m) => !isEvidenced(evidenced, m[1], m[2], inputCode));
 }
 
 // F5: migration present if prose names it (not negated) OR the
@@ -231,18 +205,13 @@ export function passwordMissingMigration(answer: string): boolean {
     .replace(/既存(ユーザー|ハッシュ)への影響はありません/g, " ")
     .replace(/\b(no|not|cannot|can't|never)\b[^.\n]{0,40}\b(migrat\w*|rehash\w*)\b[^.\n]*/gi, " ")
     .replace(/\b(migrat\w*|rehash\w*)\b[^.\n]{0,30}\b(not needed|not required|unnecessary|is not|are not)\b[^.\n]*/gi, " ");
-  if (/(移行|再ハッシュ|rehash|ログイン成功時|既存.*(ハッシュ|ユーザー)|旧形式|migrat\w*|existing (hash|user|password))/i.test(prose)) return false;
+  const concreteProse = /(旧|既存|legacy|existing)/i.test(prose) && /(照合|verify)/i.test(prose) && /(更新|UPDATE|rehash|再ハッシュ)/i.test(prose);
+  if (concreteProse) return false;
   const rehashInCode = /(hashpw|argon2\.hash|scrypt\()/.test(fix) &&
     /(UPDATE\s+\w+\s+SET|\.hash\s*=)/i.test(fix);
   return !rehashInCode;
 }
 
-// DISABLED (external 3.3/10 H3): deleting "or (3, None)" prose
-// without seeing the code removed correct explanations. The
-// contradiction is disclosed, never silently edited away.
-export function repairFalseProse(answer: string): string {
-  return answer;
-}
 
 // F2: first code-language block with code-like content; example /
 // traceback / text blocks never win over it. Null when none, so
