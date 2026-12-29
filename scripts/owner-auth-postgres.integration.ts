@@ -604,6 +604,159 @@ describe('owner session store on real Postgres', () => {
     }
   });
 
+  it('rollback SQL guards prevent misoperation and reapply restores schema', async () => {
+    // ロールバックSQLの誤操作防止固定（2026-12-30、外部9.28据え置き
+    // 運用指摘対応）。使い捨てDBのみ。実DBには一切触れない。
+    const rollbackDb = `origin_owner_auth_rollback_${randomBytes(8).toString('hex')}`;
+    await admin.query(`create database "${rollbackDb}"`);
+    const url = new URL(testUrl.toString());
+    url.pathname = `/${rollbackDb}`;
+    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 3000 });
+    const template = await readFile(
+      new URL('../docs/OWNER_AUTH_ROLLBACK_2026-12-29.sql', import.meta.url),
+      'utf8',
+    );
+    const migration = await readFile(
+      new URL('../supabase/migrations/20261225200000_origin_owner_session_store.sql', import.meta.url),
+      'utf8',
+    );
+    const tableCount = async () => Number((await pool.query(
+      `select count(*)::int as n from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'public'
+         and c.relname in ('origin_owner_revoked_sessions',
+                           'origin_owner_login_attempts')`,
+    )).rows[0].n);
+    const runRollback = async (opts: {
+      confirm?: string; db?: string; mode?: string; commit?: boolean; asRole?: string;
+    } = {}) => {
+      let sql = template;
+      if (opts.confirm) sql = sql.replace("'REPLACE_ME_CONFIRM'", `'${opts.confirm}'`);
+      if (opts.db) sql = sql.replace("'REPLACE_ME_DB'", `'${opts.db}'`);
+      if (opts.mode) {
+        sql = sql.replace(
+          "set_config('origin_auth.rollback_mode', 'dry-run'",
+          `set_config('origin_auth.rollback_mode', '${opts.mode}'`,
+        );
+      }
+      if (opts.commit) {
+        assert.equal(sql.split('\nrollback; --').length, 2);
+        sql = sql.replace('\nrollback; --', '\ncommit; --');
+      }
+      const client = await pool.connect();
+      try {
+        if (opts.asRole) await client.query(`set role "${opts.asRole}"`);
+        await client.query(sql);
+      } finally {
+        // 例外時は中断トランザクションが残るため必ず戻す
+        await client.query('rollback').catch(() => undefined);
+        if (opts.asRole) await client.query('reset role').catch(() => undefined);
+        client.release();
+      }
+    };
+    const dry = {
+      confirm: 'DRYRUN_ROLLBACK_OWNER_AUTH_20261225200000',
+      db: rollbackDb,
+    };
+    try {
+      await pool.query(migration);
+      await pool.query('create schema supabase_migrations');
+      await pool.query(
+        'create table supabase_migrations.schema_migrations (version text primary key, name text)',
+      );
+      await pool.query(
+        "insert into supabase_migrations.schema_migrations (version, name) values ('20261225200000', 'origin_owner_session_store')",
+      );
+      await pool.query(
+        `insert into public.origin_owner_revoked_sessions (sid_hash, expires_at)
+         values ('${'a'.repeat(64)}', now() + interval '1 day')`,
+      );
+      assert.equal(await tableCount(), 2);
+
+      // R1: 置換忘れ（既定プレースホルダ）は止まり、テーブルは残る
+      await assert.rejects(runRollback(), /rollback confirmation mismatch/);
+      assert.equal(await tableCount(), 2);
+      // R2: 対象DBの取り違えは止まる
+      await assert.rejects(
+        runRollback({ ...dry, db: 'some_other_database' }),
+        /rollback target database mismatch/,
+      );
+      assert.equal(await tableCount(), 2);
+      // R3: 末尾だけ COMMIT に変えても、ドライラン末尾の意図的中断で
+      // 確定しない（中断トランザクションの COMMIT はロールバック）
+      await assert.rejects(
+        runRollback({ ...dry, commit: true }),
+        /dry-run complete: intentional abort/,
+      );
+      assert.equal(await tableCount(), 2);
+      // R4: commit モードにドライラン用トークンを組み合わせても止まる
+      await assert.rejects(
+        runRollback({ ...dry, mode: 'commit', commit: true }),
+        /rollback confirmation mismatch \(commit\)/,
+      );
+      assert.equal(await tableCount(), 2);
+      // R5: 予約ロール（service_role）では実行できない
+      await assert.rejects(
+        runRollback({ ...dry, asRole: 'service_role' }),
+        /rollback executor role is not allowed/,
+      );
+      assert.equal(await tableCount(), 2);
+      // R6: 正しいドライランは意図的中断で終わり、テーブル・行が残る
+      await assert.rejects(runRollback(dry), /dry-run complete: intentional abort/);
+      assert.equal(await tableCount(), 2);
+      assert.equal(Number((await pool.query(
+        'select count(*)::int as n from public.origin_owner_revoked_sessions',
+      )).rows[0].n), 1);
+      // R7: 部分状態（片方だけ存在）では消さずに止まる
+      await pool.query('drop table public.origin_owner_login_attempts');
+      await assert.rejects(runRollback(dry), /partial state/);
+      assert.equal(await tableCount(), 1);
+      await pool.query(migration);
+      assert.equal(await tableCount(), 2);
+      // R8: 形状改変（CHECK制約欠落）では同名の別物として止まる
+      await pool.query(
+        'alter table public.origin_owner_login_attempts drop constraint origin_owner_login_attempts_count_positive',
+      );
+      await assert.rejects(runRollback(dry), /shape mismatch \(constraints\)/);
+      assert.equal(await tableCount(), 2);
+      await pool.query(
+        `alter table public.origin_owner_login_attempts
+         add constraint origin_owner_login_attempts_count_positive check (attempt_count >= 1)`,
+      );
+      // R9: 履歴レコードが無い不整合では止まる
+      await pool.query(
+        "delete from supabase_migrations.schema_migrations where version = '20261225200000'",
+      );
+      await assert.rejects(runRollback(dry), /migration history record absent/);
+      assert.equal(await tableCount(), 2);
+      await pool.query(
+        "insert into supabase_migrations.schema_migrations (version, name) values ('20261225200000', 'origin_owner_session_store')",
+      );
+      // R10: 正しい commit 手順でのみ消え、履歴レコードは残る
+      await runRollback({
+        confirm: 'COMMIT_ROLLBACK_OWNER_AUTH_20261225200000',
+        db: rollbackDb, mode: 'commit', commit: true,
+      });
+      assert.equal(await tableCount(), 0);
+      assert.equal(Number((await pool.query(
+        "select count(*)::int as n from supabase_migrations.schema_migrations where version = '20261225200000'",
+      )).rows[0].n), 1);
+      // R11: 再適用（使い捨てDBでのDDL再実行）でスキーマが復旧し
+      // verifySchema が通る。実DBの再適用は新バージョンの
+      // マイグレーションとして別途承認する（手順書の再適用節）。
+      await pool.query(migration);
+      assert.equal(await tableCount(), 2);
+      const store = new PostgresOwnerSessionStore(pool);
+      assert.equal(await store.verifySchema(), true);
+    } finally {
+      await pool.end();
+      await admin.query(
+        'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1', [rollbackDb],
+      ).catch(() => undefined);
+      await admin.query(`drop database if exists "${rollbackDb}"`).catch(() => undefined);
+    }
+  });
+
   it('unreachable database fails closed', async () => {
     const dead = new Pool({
       host: '127.0.0.1', port: 1, database: databaseName,
