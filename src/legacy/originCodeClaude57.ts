@@ -126,17 +126,17 @@ const definedNames = (code: string): string[] => {
   const names = [...code.matchAll(DEFINED)].map((m) => m[1] ?? m[2]);
   for (const m of code.matchAll(/(?:const|let|var)[ \t]{1,4}(\w{1,64})[ \t]{0,4}=[ \t]{0,4}(?:async[ \t]{1,4})?function\b/g))
     names.push(m[1]);
-  for (const m of code.matchAll(/^[ \t]*(\w{1,64})[ \t]{0,4}=[ \t]{0,4}lambda\b/gm))
+  for (const m of code.matchAll(/^[ \t]{0,32}(\w{1,64})[ \t]{0,4}=[ \t]{0,4}lambda\b/gm))
     names.push(m[1]);
-  for (const m of code.matchAll(/from[ \t]+[\w.]+[ \t]+import[ \t]+([^\n]+)/g))
+  for (const m of code.matchAll(/from[ \t]{1,32}[\w.]{1,128}[ \t]{1,32}import[ \t]{1,32}([^\n]{1,500})/g))
     for (const part of m[1].replace(/[()]/g, " ").split(","))
-      names.push(part.trim().split(/[ \t]+as[ \t]+/).pop()?.trim() ?? "");
-  for (const m of code.matchAll(/^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?/gm))
+      names.push(part.trim().split(/[ \t]{1,32}as[ \t]{1,32}/).pop()?.trim() ?? "");
+  for (const m of code.matchAll(/^[ \t]{0,32}import[ \t]{1,32}([\w.]{1,128})(?:[ \t]{1,32}as[ \t]{1,32}(\w{1,64}))?/gm))
     names.push(m[2] ?? m[1].split(".")[0]);
-  for (const m of code.matchAll(/import[ \t]+(?:\{([^}]+)\}|(\w+))[ \t]+from\b/g)) {
+  for (const m of code.matchAll(/import[ \t]{1,32}(?:\{([^}]{1,500})\}|(\w{1,64}))[ \t]{1,32}from\b/g)) {
     if (m[2]) names.push(m[2]);
     else for (const part of m[1].split(","))
-      names.push(part.trim().split(/[ \t]+as[ \t]+/).pop()?.trim() ?? "");
+      names.push(part.trim().split(/[ \t]{1,32}as[ \t]{1,32}/).pop()?.trim() ?? "");
   }
   return names.filter(Boolean);
 };
@@ -272,8 +272,8 @@ export function repairFalseProse(answer: string): string {
 // traceback / text blocks never win over it. Null when none, so
 // callers never fabricate an original.
 const CODE_LANGS = new Set(["python", "py", "javascript", "js", "typescript", "ts", "sql", "java", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "rb", ""]);
-const CODE_HINT = /(def |function |=>|class |import |const |let |var |return |^\s*\w+\s*=)/m;
-const SQL_HINT = /\b(select\s+[\w*.,\s]+\s+from\s|insert\s+into\s|update\s+\w+\s+set\s|delete\s+from\s)/i;
+const CODE_HINT = /(def |function |=>|class |import |const |let |var |return |^[ \t]{0,32}\w{1,64}[ \t]{0,8}=)/m;
+const SQL_HINT = /\b(select\s{1,32}[\w*.,\s]{1,500}?\s{1,32}from\s|insert\s{1,32}into\s|update\s{1,32}\w{1,64}\s{1,32}set\s|delete\s{1,32}from\s)/i;
 export function extractPromptOriginalCode(prompt: string): string | null {
   const code = codeBlocksOf(prompt).filter(
     (b) => b.body.trim().length > 0 && CODE_LANGS.has(b.lang) &&
