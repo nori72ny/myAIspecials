@@ -38,6 +38,15 @@
 // rewrite requires an evidenced JOIN key; ORDER BY inside a
 // subquery after GROUP BY does not suppress the caveat; negated
 // migration prose ("cannot migrate") is not migration guidance.
+// Third pre-publish external inspection (2026-12-29, 3.3/10,
+// public release not allowed): vocabulary-gated automatic rewrites
+// still deleted correct security fixes (B1), print repair created
+// always-passing asserts / syntax errors (B2), COUNT rewrite used
+// unevidenced columns on multi-line DDL (H2), and prose repair
+// deleted correct text (H3). Those rewrites are now DISABLED:
+// detection + specific disclosure only, never silent rewriting of
+// the presented fix. extractPromptOriginalCode returns null when
+// several code blocks compete (H1) and accepts tsx/jsx.
 
 const FENCED = /```([^\n`]*)\n([\s\S]*?)```/g;
 export interface CodeBlock { lang: string; body: string }
@@ -84,19 +93,13 @@ export function detectSemanticChange(answer: string, originalCode = ""): string[
   if (/typeof\s+\w+\s*!==\s*(?:'number'|"number")/.test(fix)) kinds.push("element-type-guard");
   return kinds;
 }
-/** Replace improvement+confirmation sections with verbatim original.
- *  originalCode MUST come from the user prompt, never fabricated. */
-export function replaceWithOriginal(answer: string, originalCode: string): string {
-  if (!originalCode.trim() || detectSemanticChange(answer, originalCode).length === 0) return answer;
-  const conclusion = conclusionSection(answer).trim().split("\n")[0]?.trim() ?? "";
-  const first = conclusion.split("。")[0].trim();
-  const firstSentence = first ? first + "。" : "元のコードに変更は不要です。";
-  return (
-    "## 結論\n" + firstSentence + "\n\n" +
-    "## 改善コード\nコードの変更は不要です。元のコードをそのまま示します。\n```\n" +
-    originalCode.replace(/\n?$/, "\n") + "```\n\n" +
-    "## 未実行の開示\n上記のコードは実行して確認していません。\n"
-  );
+/** DISABLED (external 3.3/10 B1): replacing a fix with the
+ *  original deleted correct security fixes whenever the safe-
+ *  verdict vocabulary missed a defect phrasing. Kept as a no-op
+ *  so no caller can re-enable silent replacement; the guard
+ *  discloses safe-conclusion-semantic-change instead. */
+export function replaceWithOriginal(answer: string, _originalCode: string): string {
+  return answer;
 }
 
 // F8: ORDER BY only counts at the outer level (after GROUP BY).
@@ -146,7 +149,7 @@ export function confirmationIssues(answer: string): string[] {
   const conf = confirmationBlock(answer);
   if (!conf) return [];
   const issues: string[] = [];
-  if (!/\bassert\b|console\.assert|throw new Error/.test(stripComments(conf)))
+  if (!/\bassert\b|assertEqual|assertRaises|assertAlmostEqual|console\.assert|throw new Error|expect\s*\([^\n]{0,200}\)\s*\.\s*(toBe|toEqual|toThrow|toBeCloseTo)|pytest\.raises|XCTAssert/.test(stripComments(conf)))
     issues.push("cannot-fail-no-assert");
   if (/;\s*def\s+\w+\s*\(/.test(conf)) issues.push("syntax-semicolon-def");
   const definedConf = new Set(definedNames(conf));
@@ -158,31 +161,12 @@ export function confirmationIssues(answer: string): string[] {
   return issues;
 }
 
-// C1/F6: print(single-expr) + expected literal -> assert. A
-// top-level comma means multiple arguments: leave it (disclosed
-// as cannot-fail) instead of creating an always-passing assert.
-function hasTopLevelComma(expr: string): boolean {
-  let depth = 0;
-  let quote = "";
-  for (const ch of expr) {
-    if (quote) { if (ch === quote) quote = ""; continue; }
-    if (ch === "'" || ch === '"') quote = ch;
-    else if ("([{".includes(ch)) depth++;
-    else if (")]}".includes(ch)) depth--;
-    else if (ch === "," && depth === 0) return true;
-  }
-  return false;
-}
 export function repairPrintOnlyConfirmation(answer: string): string {
-  return answer.replace(
-    /^([ \t]*)print\((.+)\)[ \t]*#[ \t]*(?:Expected|期待値)[:：][ \t]*(\[.*\]|\(.*\)|\{.*\}|'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|True|False|None)[ \t]*$/gm,
-    (whole, indent: string, expr: string, expected: string) =>
-      // A literal print repaired to assert would always pass.
-      hasTopLevelComma(expr) ||
-      /^('[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|True|False|None)$/.test(expr.trim())
-        ? whole
-        : `${indent}assert ${expr} == ${expected}`,
-  );
+  // DISABLED (external 3.3/10 B2): print(f(1) or 0) became an
+  // always-passing assert, chained comparisons failed correct
+  // code, and multiple prints became a SyntaxError. The guard
+  // discloses confirmation-cannot-fail instead of rewriting.
+  return answer;
 }
 
 // C4/F1: evidenced columns are alias-aware (p.id does not evidence
@@ -195,6 +179,14 @@ export function evidencedColumns(inputCode: string): Set<string> {
   for (const m of inputCode.matchAll(/\b(?:SELECT|WHERE|ON|GROUP\s+BY|HAVING)\b([^;()]*)/gi))
     for (const w of m[1].matchAll(/(?<![\w.])([A-Za-z_]\w*)(?![\w.])/g))
       out.add(`bare:${w[1].toLowerCase()}`);
+  // Multi-line CREATE TABLE: every column definition line inside
+  // the parentheses evidences that column name (external H2:
+  // a multi-line DDL id was judged invented).
+  for (const m of inputCode.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\w+\s*\(([\s\S]*?)\)\s*;/gi))
+    for (const line of m[1].split("\n")) {
+      const cm = line.trim().match(/^"?([A-Za-z_]\w*)"?\s+(?:INTEGER|INT|TEXT|VARCHAR|REAL|BLOB|NUMERIC|BOOLEAN|DATETIME|TIMESTAMP|SERIAL|BIGINT|SMALLINT|FLOAT|DOUBLE|CHAR|DATE|TIME)\b/i);
+      if (cm) out.add(`schema:${cm[1].toLowerCase()}`);
+    }
   // Schema-style column lists only in comments / CREATE TABLE, so a
   // plain function call f(a, b) never evidences columns a and b.
   for (const line of inputCode.split("\n")) {
@@ -212,26 +204,12 @@ const isEvidenced = (evidenced: Set<string>, alias: string, col: string) => {
     evidenced.has(`schema:${c}`) ||
     (c !== "id" && evidenced.has(`bare:${c}`));
 };
-/** Repair only an invented COUNT(alias.id) to the evidenced JOIN
- *  key (counting matched rows). Any other invented COUNT column
- *  is left untouched and flagged by hasInventedCountColumn. */
-export function repairInventedCountColumn(answer: string, inputCode: string): string {
-  const evidenced = evidencedColumns(inputCode);
-  const joinKeys = [...answer.matchAll(/ON\s+(\w+)\.(\w+)\s*=\s*(\w+)\.(\w+)/gi)];
-  let out = answer;
-  for (const m of answer.matchAll(/COUNT\(\s*(\w+)\.(\w+)\s*\)/gi)) {
-    const [, alias, col] = m;
-    if (col.toLowerCase() !== "id") continue;
-    if (isEvidenced(evidenced, alias, col)) continue;
-    const key = joinKeys.find((j) => j[1] === alias || j[3] === alias);
-    if (!key) continue;
-    const keyCol = key[1] === alias ? key[2] : key[4];
-    if (keyCol.toLowerCase() === col.toLowerCase()) continue;
-    // Never rewrite to a JOIN key the input does not evidence.
-    if (!isEvidenced(evidenced, alias, keyCol)) continue;
-    out = out.split(m[0]).join(`COUNT(${alias}.${keyCol})`);
-  }
-  return out;
+/** DISABLED (external 3.3/10 H2): COUNT rewriting used columns
+ *  the input did not evidence (multi-line CREATE TABLE id was
+ *  judged invented and rewritten). Detection only:
+ *  hasInventedCountColumn flags it for disclosure. */
+export function repairInventedCountColumn(answer: string, _inputCode: string): string {
+  return answer;
 }
 /** True when any COUNT(alias.col) column is absent from the input
  *  evidence (guard violation form; repair may or may not apply). */
@@ -248,30 +226,28 @@ export function hasInventedCountColumn(answer: string, inputCode: string): boole
 export function passwordMissingMigration(answer: string): boolean {
   const fix = improvementBlock(answer);
   if (!/(argon2|bcrypt|scrypt)/i.test(fix)) return false;
-  const prose = proseOf(answer).replace(
-    /(既存(ハッシュ|ユーザー)[^。\n]{0,20})?(移行|再ハッシュ)(は|を)?(不要|できません|しない|行いません|行わない)/g, " ");
-  if (/(移行|再ハッシュ|rehash|ログイン成功時|既存.*(ハッシュ|ユーザー)|旧形式)/.test(prose)) return false;
+  const prose = proseOf(answer)
+    .replace(/(既存(ハッシュ|ユーザー)[^。\n]{0,20})?(移行|再ハッシュ)(は|を)?(不要|できません|しない|行いません|行わない|必要ありません|考慮していません)/g, " ")
+    .replace(/既存(ユーザー|ハッシュ)への影響はありません/g, " ")
+    .replace(/\b(no|not|cannot|can't|never)\b[^.\n]{0,40}\b(migrat\w*|rehash\w*)\b[^.\n]*/gi, " ")
+    .replace(/\b(migrat\w*|rehash\w*)\b[^.\n]{0,30}\b(not needed|not required|unnecessary|is not|are not)\b[^.\n]*/gi, " ");
+  if (/(移行|再ハッシュ|rehash|ログイン成功時|既存.*(ハッシュ|ユーザー)|旧形式|migrat\w*|existing (hash|user|password))/i.test(prose)) return false;
   const rehashInCode = /(hashpw|argon2\.hash|scrypt\()/.test(fix) &&
     /(UPDATE\s+\w+\s+SET|\.hash\s*=)/i.test(fix);
   return !rehashInCode;
 }
 
-// C5: generic stale-expectation patterns only. No fixture literals,
-// no unconditional prose deletion.
+// DISABLED (external 3.3/10 H3): deleting "or (3, None)" prose
+// without seeing the code removed correct explanations. The
+// contradiction is disclosed, never silently edited away.
 export function repairFalseProse(answer: string): string {
-  let out = answer;
-  out = out.replace(/(\(\d+,\s*0\))\s*or\s*\(\d+,\s*None\)/g, "$1");
-  out = out.replace(
-    /(Expected:\s*\[[^\]]*\(\d+,\s*0\)\])\s*or\s*\[[^\]]*\(\d+,\s*None\)\]/g,
-    "$1",
-  );
-  return out;
+  return answer;
 }
 
 // F2: first code-language block with code-like content; example /
 // traceback / text blocks never win over it. Null when none, so
 // callers never fabricate an original.
-const CODE_LANGS = new Set(["python", "py", "javascript", "js", "typescript", "ts", "sql", "java", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "rb", ""]);
+const CODE_LANGS = new Set(["python", "py", "javascript", "js", "typescript", "ts", "tsx", "jsx", "mjs", "cjs", "sql", "java", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "rb", ""]);
 const CODE_HINT = /(def |function |=>|class |import |const |let |var |return |^[ \t]{0,32}\w{1,64}[ \t]{0,8}=)/m;
 const SQL_HINT = /\b(select\s{1,32}[\w*.,\s]{1,500}?\s{1,32}from\s|insert\s{1,32}into\s|update\s{1,32}\w{1,64}\s{1,32}set\s|delete\s{1,32}from\s)/i;
 export function extractPromptOriginalCode(prompt: string): string | null {
@@ -279,7 +255,10 @@ export function extractPromptOriginalCode(prompt: string): string | null {
     (b) => b.body.trim().length > 0 && CODE_LANGS.has(b.lang) &&
       (CODE_HINT.test(b.body) || SQL_HINT.test(b.body)),
   );
-  return code[0]?.body ?? null;
+  // Several competing code blocks: the first may be a reference
+  // example, not the original (external H1). Ambiguous -> null,
+  // so no caller treats an example as the user's original code.
+  return code.length === 1 ? code[0].body : null;
 }
 
 /** Broad cannot-fail: a confirmation-shaped last block (expected

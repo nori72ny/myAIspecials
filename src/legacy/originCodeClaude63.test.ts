@@ -91,7 +91,9 @@ describe("Claude 6.3 detections", () => {
       "safe-conclusion-semantic-change",
     );
     const plan = planCodeGuardRepair(answer, { freeBudgetAvailable: false });
-    expect(plan.action).toBe("safe-fail");
+    // External 3.3/10 B1: disclosure only, never replace the fix.
+    expect(plan.action).toBe("none");
+    expect(plan.remainingViolations).toContain("safe-conclusion-semantic-change");
     expect(plan.disclosure).toContain("問題なしと結論しながら");
   });
 
@@ -130,7 +132,7 @@ describe("Claude 6.3 detections", () => {
     );
   });
 
-  it("replaces improvement with quoted original verbatim when safe conclusion changed meaning", () => {
+  it("never replaces improvement with quoted original (external 3.3 B1)", () => {
     const answer = [
       "## 結論",
       "元のコードは論理的に正しく、重大な問題はありません。",
@@ -149,10 +151,10 @@ describe("Claude 6.3 detections", () => {
       "実行して確認していません。",
     ].join("\n");
     const plan = planCodeGuardRepair(answer);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedText).toContain("コードの変更は不要です");
-    expect(plan.repairedText).not.toContain("except TypeError");
-    expect(plan.remainingViolations).not.toContain("safe-conclusion-semantic-change");
+    expect(plan.action).toBe("none");
+    expect(plan.repairedText).toBeNull();
+    expect(plan.remainingViolations).toContain("safe-conclusion-semantic-change");
+    expect(plan.disclosure).toContain("問題なしと結論しながら");
   });
 
   it("strips invented INSERT columns back to the evidenced bare form (E-03 shape)", () => {

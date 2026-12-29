@@ -34,14 +34,15 @@ describe("Claude 5.7 findings wiring", () => {
     expect(extractPromptOriginalCode("コードなし")).toBeNull();
   });
 
-  it("N-16: cardinality change under safe conclusion is repaired to verbatim original", () => {
+  it("N-16: cardinality change is disclosed, never replaced (external 3.3 B1)", () => {
     const guard = checkOriginCodeAnswerQualityGuard(n16Shape, { originalCode: n16Original });
     expect(guard.violations).toContain("safe-conclusion-semantic-change");
     const plan = planCodeGuardRepair(n16Shape, { originalCode: n16Original, freeBudgetAvailable: false });
-    expect(plan.repairedText).toContain("fetchall()");
-    expect(plan.repairedText).not.toContain("fetchone");
-    expect(plan.remainingViolations).not.toContain("safe-conclusion-semantic-change");
-    expect(replaceWithOriginal(n16Shape, n16Original)).toContain("変更は不要");
+    expect(plan.repairedText ?? n16Shape).toContain("fetchone()");
+    expect(plan.repairedText ?? n16Shape).not.toContain("変更は不要");
+    expect(plan.remainingViolations).toContain("safe-conclusion-semantic-change");
+    expect(plan.disclosure).toContain("意味");
+    expect(replaceWithOriginal(n16Shape, n16Original)).toBe(n16Shape);
   });
 
   it("normal problem fix is untouched by semantic replacement", () => {
@@ -60,7 +61,7 @@ describe("Claude 5.7 findings wiring", () => {
     expect(plan.repairedText ?? answer).toContain("行順は保証されません");
   });
 
-  it("invented COUNT column is flagged and repaired with prompt evidence", () => {
+  it("invented COUNT column is flagged and disclosed, not rewritten (external 3.3 H2)", () => {
     const answer = [
       "## 結論", "N+1の問題があります。", "## 改善コード", "```python",
       "q = 'SELECT p.id, COUNT(c.id) FROM posts p LEFT JOIN comments c ON p.id = c.post_id GROUP BY p.id'",
@@ -70,11 +71,11 @@ describe("Claude 5.7 findings wiring", () => {
     expect(checkOriginCodeAnswerQualityGuard(answer, { originalCode: original }).violations)
       .toContain("invented-count-column");
     const plan = planCodeGuardRepair(answer, { originalCode: original, freeBudgetAvailable: false });
-    expect(plan.repairedText).toContain("COUNT(c.post_id)");
-    expect(plan.remainingViolations).not.toContain("invented-count-column");
+    expect(plan.repairedText ?? answer).toContain("COUNT(c.id)");
+    expect(plan.remainingViolations).toContain("invented-count-column");
   });
 
-  it("print-only confirmation cannot fail; assert repair applies", () => {
+  it("print-only confirmation cannot fail; disclosed, not rewritten (external 3.3 B2)", () => {
     const answer = [
       "## 結論", "問題があります。", "## 改善コード", "```python",
       "def order_totals(db):", "    return [(1, 250.0), (2, 0)]", "```",
@@ -83,7 +84,8 @@ describe("Claude 5.7 findings wiring", () => {
     ].join("\n");
     expect(checkOriginCodeAnswerQualityGuard(answer).violations).toContain("confirmation-cannot-fail");
     const plan = planCodeGuardRepair(answer, { freeBudgetAvailable: false });
-    expect(plan.repairedText).toContain("assert order_totals(db) ==");
+    expect(plan.repairedText ?? answer).toContain("print(order_totals(db))");
+    expect(plan.remainingViolations).toContain("confirmation-cannot-fail");
   });
 
   it("confirmation syntax breakage is a named violation", () => {
@@ -105,17 +107,17 @@ describe("Claude 5.7 findings wiring", () => {
     expect(passwordMissingMigration(base + "\n既存ハッシュはログイン成功時に再ハッシュして移行します。")).toBe(false);
   });
 
-  it("false prose repairs stale None expectation", () => {
-    expect(repairFalseProse("Expected: [(1, 250.0), (2, 0)] or [(1, 250.0), (2, None)]"))
-      .not.toContain("None");
+  it("false prose is never silently deleted (external 3.3 H3)", () => {
+    const t = "Expected: [(1, 250.0), (2, 0)] or [(1, 250.0), (2, None)]";
+    expect(repairFalseProse(t)).toBe(t);
   });
 
   // PR #1969 pre-publish external inspection (4.3/10) + F1-F8 audit.
   it("C1: multi-arg print is never repaired into an always-passing assert", () => {
     const multi = 'print("total:", total([1, 2]))  # Expected: [3]';
     expect(repairPrintOnlyConfirmation(multi)).toBe(multi);
-    expect(repairPrintOnlyConfirmation("print(f()) # Expected: 3")).toBe("assert f() == 3");
-    expect(repairPrintOnlyConfirmation("print(g()) # 期待値: (1, 0)")).toBe("assert g() == (1, 0)");
+    expect(repairPrintOnlyConfirmation("print(f()) # Expected: 3")).toBe("print(f()) # Expected: 3");
+    expect(repairPrintOnlyConfirmation("print(g()) # 期待値: (1, 0)")).toBe("print(g()) # 期待値: (1, 0)");
   });
 
   it("C2/C3: safe phrase outside conclusion / defect stated never replaces the fix", () => {
@@ -141,7 +143,7 @@ describe("Claude 5.7 findings wiring", () => {
     const schema = "-- comments(id, post_id, body)\nSELECT body FROM comments";
     expect(repairInventedCountColumn(ans, schema)).toBe(ans);
     const invented = "SELECT p.id FROM posts p LEFT JOIN comments c ON c.post_id = p.id";
-    expect(repairInventedCountColumn(ans, invented)).toContain("COUNT(c.post_id)");
+    expect(repairInventedCountColumn(ans, invented)).toBe(ans);
     const nonId = ans.replace("COUNT(c.id)", "COUNT(p.published_at)");
     expect(repairInventedCountColumn(nonId, invented)).toBe(nonId);
     expect(hasInventedCountColumn(nonId, invented)).toBe(true);
@@ -153,7 +155,7 @@ describe("Claude 5.7 findings wiring", () => {
     const a = "## 結論\n\n## 改善コード\n```python\ndef g(c):\n    return c.execute('select 1').fetchone()\n```\n";
     const safe = a.replace("## 結論\n", "## 結論\n問題はありません。\n");
     expect(replaceWithOriginal(safe, "def g(c):\n    return c.execute('select 1').fetchall()\n"))
-      .not.toContain("## 結論\n。");
+      .toBe(safe);
   });
 
   it("F5: migration code counts, INSERT/save and negated prose do not", () => {
@@ -208,5 +210,53 @@ describe("Claude 5.7 findings wiring", () => {
     expect(needsOrderCaveat(sub)).toBe(true);
     const mig = "## 改善コード\n```python\nh = bcrypt.hashpw(pw, bcrypt.gensalt())\n```\n既存ハッシュの移行はできません。\n";
     expect(passwordMissingMigration(mig)).toBe(true);
+  });
+
+  // Third pre-publish external inspection (2026-12-29, 3.3/10).
+  it("B1: four defect conclusions keep their fix (no replacement)", () => {
+    const conclusions = [
+      "文法的に正しく動きますがパストラバーサル可能なので修正します。",
+      "論理的に正しく動作しますが任意ファイル読取の危険があります。",
+      "問題はありません。ただしSQLインジェクション可能で修正必須です。",
+      "文法的に正しくても安全とは言えません。",
+    ];
+    for (const c of conclusions) {
+      const a = "## 結論\n" + c + "\n## 改善コード\n```python\ndef g(c):\n    return c.execute('select 1').fetchone()\n```\n実行して確認していません。";
+      const plan = planCodeGuardRepair(a, { originalCode: "def g(c):\n    return c.execute('select 1').fetchall()\n", freeBudgetAvailable: false });
+      expect(plan.repairedText ?? a).toContain("fetchone()");
+      expect(plan.repairedText ?? a).not.toContain("コードの変更は不要です");
+    }
+  });
+
+  it("B2: print shapes are never rewritten into asserts", () => {
+    for (const t of ["print(f(1) or 0) # Expected: 5", "print(f(1)>0) # Expected: True", "print(a);print(b) # Expected: 2"])
+      expect(repairPrintOnlyConfirmation(t)).toBe(t);
+  });
+
+  it("H1: competing code blocks yield null; tsx is extracted", () => {
+    const two = "例:\n```python\ndef ex(x):\n    return x\n```\n本体:\n```python\ndef f(x):\n    return x + 1\n```";
+    expect(extractPromptOriginalCode(two)).toBeNull();
+    expect(extractPromptOriginalCode("```tsx\nconst f = (x: number) => x + 1;\n```")).toContain("const f");
+  });
+
+  it("H2: multi-line CREATE TABLE evidences id; COUNT never rewritten", () => {
+    const ddl = "CREATE TABLE comments (\n  id INTEGER PRIMARY KEY,\n  post_id INTEGER,\n  body TEXT\n);";
+    expect(hasInventedCountColumn("COUNT(c.id)", ddl)).toBe(false);
+    expect(repairInventedCountColumn("COUNT(c.id)", ddl)).toBe("COUNT(c.id)");
+  });
+
+  it("H4: assertEqual / expect().toBe / pytest.raises can fail", () => {
+    const mk = (conf: string) => "## 改善コード\n```python\ndef f():\n    return 1\n```\n## 確認\n```python\n" + conf + "\n```\n";
+    expect(confirmationIssues(mk("import unittest\nself.assertEqual(f(), 1)"))).not.toContain("cannot-fail-no-assert");
+    expect(confirmationIssues(mk("expect(f()).toBe(1)"))).not.toContain("cannot-fail-no-assert");
+    expect(confirmationIssues(mk("import pytest\nwith pytest.raises(ValueError):\n    f()"))).not.toContain("cannot-fail-no-assert");
+  });
+
+  it("M1: English migration guidance counts; negations do not", () => {
+    const base = "## 改善コード\n```python\nimport bcrypt\nh = bcrypt.hashpw(pw, bcrypt.gensalt())\n```\n";
+    expect(passwordMissingMigration(base + "Migrate existing hashes on next login.")).toBe(false);
+    expect(passwordMissingMigration(base + "移行は必要ありません。")).toBe(true);
+    expect(passwordMissingMigration(base + "We cannot rehash existing passwords.")).toBe(true);
+    expect(passwordMissingMigration(base + "既存ユーザーへの影響はありません。")).toBe(true);
   });
 });

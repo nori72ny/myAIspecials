@@ -37,21 +37,18 @@ import {
   repairConfirmationStandalone,
 } from "./originCodeClaude66.js";
 import {
-  extractQuotedOriginalCode,
   PASSWORD_REGENERATION_HINT_JA,
   repairExpectedTotalsInAsserts,
   repairInventedInsertColumns,
   repairStaleCoalesceProse,
-  replaceImprovementWithNoChange,
 } from "./originCodeClaude63.js";
-import {
-  appendOrderCaveat,
-  detectSemanticChange,
-  repairFalseProse,
-  repairInventedCountColumn,
-  repairPrintOnlyConfirmation,
-  replaceWithOriginal,
-} from "./originCodeClaude57.js";
+import { appendOrderCaveat } from "./originCodeClaude57.js";
+// External 3.3/10 (2026-12-29): replaceWithOriginal /
+// replaceImprovementWithNoChange / repairPrintOnlyConfirmation /
+// repairInventedCountColumn / repairFalseProse are NOT called
+// here anymore. Vocabulary-gated rewrites deleted correct fixes
+// and created always-passing asserts; those violations are now
+// detection + specific disclosure only.
 
 export const P0_VIOLATIONS = new Set([
   "fix-missing-despite-problem",
@@ -64,7 +61,6 @@ export const P0_VIOLATIONS = new Set([
   "expected-total-arithmetic-mismatch",
   "claim-executed-without-evidence",
   "confirmation-assert-arithmetic",
-  "safe-conclusion-semantic-change",
   "invented-insert-columns",
   "invented-count-column",
   "confirmation-syntax-broken",
@@ -255,14 +251,8 @@ export function planCodeGuardRepair(
       next = repairExpectedTotals(next);
     }
     next = repairExpectedTotalsInAsserts(next);
-    // Package-7 deterministic repairs (self-gating, narrow shapes):
-    // stale/false prose, print-only confirmation -> assert, and
-    // invented COUNT column -> evidenced JOIN key.
-    next = repairFalseProse(next);
-    next = repairPrintOnlyConfirmation(next);
-    if (options.originalCode) {
-      next = repairInventedCountColumn(next, options.originalCode);
-    }
+    // (External 3.3/10: false-prose / print / COUNT rewrites
+    // removed; see import note. Disclosure only.)
     if (current.includes("confirmation-not-standalone")) {
       next = repairConfirmationStandalone(next);
     }
@@ -272,24 +262,9 @@ export function planCodeGuardRepair(
     if (current.includes("order-by-equivalence-unstated")) {
       next = appendOrderCaveat(next);
     }
-    if (
-      current.includes("safe-conclusion-semantic-change") ||
-      current.includes("return-cardinality-changed")
-    ) {
-      // Only when the answer concludes the original is safe and
-      // quotes it verbatim may the improvement section be replaced
-      // with a no-change statement preserving that quote.
-      if (options.originalCode && detectSemanticChange(next, options.originalCode).length > 0) {
-        // Prompt-supplied original: rebuild so contradictory
-        // reason/equivalence prose cannot survive (N-16/N-20).
-        next = replaceWithOriginal(next, options.originalCode);
-      } else {
-        const quoted = extractQuotedOriginalCode(next);
-        if (quoted && detectSemanticChange(next).length > 0) {
-          next = replaceImprovementWithNoChange(next, quoted);
-        }
-      }
-    }
+    // (External 3.3/10 B1: safe-conclusion / cardinality answers
+    // are never replaced with the original; the violation is
+    // disclosed with its specific label instead.)
     if (
       current.includes("attack-example-condition-missing") &&
       !next.includes(ATTACK_CONDITION_SENTENCE)
