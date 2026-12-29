@@ -633,10 +633,15 @@ describe('owner session store on real Postgres', () => {
       assert.equal(wrongDbRow.project_identified, false);
       assert.equal(wrongDbRow.overall_ready_for_apply_decision, false);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
-      // P21: 指紋が読めない実行ロール（pg_monitorなし）では、
-      // unknown のまま判定へ進まず例外で停止する（M-05）。
-      // 第1段階の記録回（指紋未置換）でも同じく停止する。
+      // P21: 指紋が読めない実行ロールでは、unknown のまま判定へ
+      // 進まず例外で停止する（M-05）。第1段階の記録回（指紋
+      // 未置換）でも同じく停止する。素のPostgresでは
+      // pg_control_system() は PUBLIC EXECUTE（proacl null）で
+      // pg_monitor 剥奪だけでは読めてしまうため、使い捨てDB内
+      // だけで PUBLIC EXECUTE を剥奪し、制限された実行環境
+      // （Supabase等）を再現する。実DBでは行わない。
       await admin.query(`revoke pg_monitor from "${executor}"`);
+      await pool.query('revoke execute on function pg_control_system() from public');
       await assert.rejects(
         runPrecheck(role, executor),
         /precheck project fingerprint unreadable; stopping/,
@@ -649,6 +654,7 @@ describe('owner session store on real Postgres', () => {
       );
       // 権限を戻せば通常どおり判定まで到達する（停止が権限不足に
       // よるもので、SQL自体の破損でないことの確認）
+      await pool.query('grant execute on function pg_control_system() to public');
       await admin.query(`grant pg_monitor to "${executor}"`);
       assert.equal((await runPrecheck(role, executor)).overall_ready_for_apply_decision, true);
     } finally {

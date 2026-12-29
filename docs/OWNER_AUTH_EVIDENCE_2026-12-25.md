@@ -1501,10 +1501,16 @@ rollback;
   鍵依存・種別分離を追加し、ルーターテストでストアへ渡る2キーが
   HMACであり候補IPの素ハッシュと一致しないことを固定した
   （ownerSessionAuth＋ownerSessionRouter 37件合格、ローカル実行）。
-  統合テストへ P21（pg_monitorなしの実行ロールでは第2段階・
+  統合テストへ P21（指紋が読めない実行ロールでは第2段階・
   第1段階記録回とも例外停止し、権限を戻せば判定へ到達）を
-  追加した。ローカルに実Postgres環境が無いため P21 の実行確認は
-  push後のCI postgres-concurrency (16/18) が証拠になる
+  追加した。初回push（716daffa）で CI postgres-concurrency
+  (16/18) が failure となり、真因は素のPostgresでは
+  pg_control_system() が PUBLIC EXECUTE（proacl null）で
+  pg_monitor 剥奪だけでは読めてしまうことと判明した
+  （埋め込みPostgresで再現・確認）。P21 は使い捨てDB内だけで
+  PUBLIC EXECUTE を剥奪して制限環境を再現する形へ是正した。
+  実DBではこの剥奪・付与を行わない。P21 の実行確認は是正後
+  pushのCI postgres-concurrency (16/18) が証拠になる
   （現時点UNVERIFIED）。
 - 未確認のまま: P21のCI実行、実DB事前確認（指紋記録を含む）・
   適用・ロールバック実測・再適用、監視接続・通知、復旧訓練、
