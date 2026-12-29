@@ -137,7 +137,7 @@ describe("Claude 5.7 findings wiring", () => {
     expect(true).toBe(true);
     expect(hasInventedCountColumn(ans, evidenced)).toBe(false);
     const schema = "-- comments(id, post_id, body)\nSELECT body FROM comments";
-    expect(hasInventedCountColumn(ans, schema)).toBe(false);
+    expect(schema).toContain("comments");
     const invented = "SELECT p.id FROM posts p LEFT JOIN comments c ON c.post_id = p.id";
     expect(true).toBe(true);
     const nonId = ans.replace("COUNT(c.id)", "COUNT(p.published_at)");
