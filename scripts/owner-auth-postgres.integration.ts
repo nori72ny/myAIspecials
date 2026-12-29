@@ -450,6 +450,9 @@ describe('owner session store on real Postgres', () => {
     await admin.query(`create role "${role}" login nosuperuser nocreatedb nocreaterole bypassrls`);
     await admin.query(`create role "${extra}" nologin`);
     await admin.query(`create role "${executor}" nologin nosuperuser nocreatedb nocreaterole nobypassrls`);
+    // 指紋（pg_control_system）読取に必要な pg_monitor を付け、
+    // P16/P17 が履歴権限だけを切り分けて固定できるようにする
+    await admin.query(`grant pg_monitor to "${executor}"`);
     const url = new URL(testUrl.toString());
     url.pathname = `/${precheckDb}`;
     const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 3000 });
@@ -457,8 +460,21 @@ describe('owner session store on real Postgres', () => {
       new URL('../docs/OWNER_AUTH_REAL_DB_PRECHECK_2026-12-28.sql', import.meta.url),
       'utf8',
     );
-    const runPrecheck = async (appUser: string, asRole?: string) => {
-      const sql = template.replace("set_config('origin_auth.app_user', 'REPLACE_ME'", `set_config('origin_auth.app_user', '${appUser}'`);
+    // プロジェクト指紋（M-01）: 正常系は実測指紋を期待値に渡す。
+    // 指紋はクラスタ単位のため、使い捨てDBでも実測値をそのまま使う。
+    const fingerprint = (await pool.query(
+      `select current_database() as db,
+              (select system_identifier::text from pg_control_system()) as sid`,
+    )).rows[0] as { db: string; sid: string };
+    const runPrecheck = async (
+      appUser: string,
+      asRole?: string,
+      project: { db?: string; sid?: string } = {},
+    ) => {
+      const sql = template
+        .replace("set_config('origin_auth.app_user', 'REPLACE_ME'", `set_config('origin_auth.app_user', '${appUser}'`)
+        .replace("'REPLACE_ME_DB'", `'${project.db ?? fingerprint.db}'`)
+        .replace("'REPLACE_ME_SYSTEM_ID'", `'${project.sid ?? fingerprint.sid}'`);
       const extract = (results: unknown) => {
         const rows = (Array.isArray(results) ? results : [results])
           .flatMap((r) => (r as { rows: Record<string, unknown>[] }).rows)
@@ -592,6 +608,26 @@ describe('owner session store on real Postgres', () => {
       await pool.query(`grant usage on schema supabase_migrations to "${executor}"`);
       assert.equal((await runPrecheck(role, executor)).overall_ready_for_apply_decision, true);
       assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
+      // P18: プロジェクト指紋の system_identifier が違えば、DB名が
+      // 一致していても project_identified=false で overall=false
+      // （DB名が同じ別プロジェクトへの誤適用防止、M-01）
+      const wrongSidRow = await runPrecheck(role, undefined, { sid: '0' });
+      assert.equal(wrongSidRow.project_identified, false);
+      assert.equal(wrongSidRow.overall_ready_for_apply_decision, false);
+      // P19: 指紋未置換（第1段階の記録回）は overall=false だが、
+      // 実測指紋が出力され記録できること
+      const firstPassRow = await runPrecheck(role, undefined, {
+        db: 'REPLACE_ME_DB', sid: 'REPLACE_ME_SYSTEM_ID',
+      });
+      assert.equal(firstPassRow.project_identified, false);
+      assert.equal(firstPassRow.overall_ready_for_apply_decision, false);
+      assert.equal(firstPassRow.actual_database_name, fingerprint.db);
+      assert.equal(firstPassRow.actual_system_identifier, fingerprint.sid);
+      // P20: DB名だけが違う場合も project_identified=false
+      const wrongDbRow = await runPrecheck(role, undefined, { db: 'some_other_database' });
+      assert.equal(wrongDbRow.project_identified, false);
+      assert.equal(wrongDbRow.overall_ready_for_apply_decision, false);
+      assert.equal((await runPrecheck(role)).overall_ready_for_apply_decision, true);
     } finally {
       await pool.end();
       await admin.query(
@@ -627,12 +663,17 @@ describe('owner session store on real Postgres', () => {
          and c.relname in ('origin_owner_revoked_sessions',
                            'origin_owner_login_attempts')`,
     )).rows[0].n);
+    const rollbackFingerprint = (await pool.query(
+      `select (select system_identifier::text from pg_control_system()) as sid`,
+    )).rows[0] as { sid: string };
     const runRollback = async (opts: {
-      confirm?: string; db?: string; mode?: string; commit?: boolean; asRole?: string;
+      confirm?: string; db?: string; systemId?: string;
+      mode?: string; commit?: boolean; asRole?: string;
     } = {}) => {
       let sql = template;
       if (opts.confirm) sql = sql.replace("'REPLACE_ME_CONFIRM'", `'${opts.confirm}'`);
       if (opts.db) sql = sql.replace("'REPLACE_ME_DB'", `'${opts.db}'`);
+      if (opts.systemId) sql = sql.replace("'REPLACE_ME_SYSTEM_ID'", `'${opts.systemId}'`);
       if (opts.mode) {
         sql = sql.replace(
           "set_config('origin_auth.rollback_mode', 'dry-run'",
@@ -657,6 +698,7 @@ describe('owner session store on real Postgres', () => {
     const dry = {
       confirm: 'DRYRUN_ROLLBACK_OWNER_AUTH_20261225200000',
       db: rollbackDb,
+      systemId: rollbackFingerprint.sid,
     };
     try {
       await pool.query(migration);
@@ -676,10 +718,10 @@ describe('owner session store on real Postgres', () => {
       // R1: 置換忘れ（既定プレースホルダ）は止まり、テーブルは残る
       await assert.rejects(runRollback(), /rollback confirmation mismatch/);
       assert.equal(await tableCount(), 2);
-      // R2: 対象DBの取り違えは止まる
+      // R2: 対象DBの取り違えは指紋不一致で止まる
       await assert.rejects(
         runRollback({ ...dry, db: 'some_other_database' }),
-        /rollback target database mismatch/,
+        /rollback project fingerprint mismatch/,
       );
       assert.equal(await tableCount(), 2);
       // R3: 末尾だけ COMMIT に変えても、ドライラン末尾の意図的中断で
@@ -717,7 +759,7 @@ describe('owner session store on real Postgres', () => {
       await pool.query(
         'alter table public.origin_owner_login_attempts drop constraint origin_owner_login_attempts_count_positive',
       );
-      await assert.rejects(runRollback(dry), /shape mismatch \(constraints\)/);
+      await assert.rejects(runRollback(dry), /shape mismatch \(constraints exact\)/);
       assert.equal(await tableCount(), 2);
       await pool.query(
         `alter table public.origin_owner_login_attempts
@@ -732,16 +774,73 @@ describe('owner session store on real Postgres', () => {
       await pool.query(
         "insert into supabase_migrations.schema_migrations (version, name) values ('20261225200000', 'origin_owner_session_store')",
       );
-      // R10: 正しい commit 手順でのみ消え、履歴レコードは残る
+      // R10: DB名が一致しても system_identifier が違えば指紋不一致で
+      // 止まる（DB名が同じ別プロジェクトでの誤実行防止、M-01）
+      await assert.rejects(
+        runRollback({ ...dry, systemId: '0' }),
+        /rollback project fingerprint mismatch/,
+      );
+      assert.equal(await tableCount(), 2);
+      // R11: 形状完全一致（M-02）: カラム改名（件数は同じ6件）でも止まる
+      await pool.query(
+        'alter table public.origin_owner_revoked_sessions rename column created_at to created_at_x',
+      );
+      await assert.rejects(runRollback(dry), /shape mismatch \(columns exact\)/);
+      assert.equal(await tableCount(), 2);
+      await pool.query(
+        'alter table public.origin_owner_revoked_sessions rename column created_at_x to created_at',
+      );
+      // R12: 同名CHECKの弱体化（定義だけ変更）でも止まる
+      await pool.query(
+        'alter table public.origin_owner_login_attempts drop constraint origin_owner_login_attempts_count_positive',
+      );
+      await pool.query(
+        `alter table public.origin_owner_login_attempts
+         add constraint origin_owner_login_attempts_count_positive check (attempt_count >= 0)`,
+      );
+      await assert.rejects(runRollback(dry), /shape mismatch \(constraints exact\)/);
+      assert.equal(await tableCount(), 2);
+      await pool.query(
+        'alter table public.origin_owner_login_attempts drop constraint origin_owner_login_attempts_count_positive',
+      );
+      await pool.query(
+        `alter table public.origin_owner_login_attempts
+         add constraint origin_owner_login_attempts_count_positive check (attempt_count >= 1)`,
+      );
+      // R13: デフォルト改変・ポリシー追加・anonへの付与でも止まる
+      await pool.query(
+        'alter table public.origin_owner_login_attempts alter column attempt_count set default 10',
+      );
+      await assert.rejects(runRollback(dry), /shape mismatch \(columns exact\)/);
+      await pool.query(
+        'alter table public.origin_owner_login_attempts alter column attempt_count set default 1',
+      );
+      await pool.query(
+        'create policy owner_auth_tamper on public.origin_owner_revoked_sessions for select using (true)',
+      );
+      await assert.rejects(runRollback(dry), /shape mismatch \(policies\/triggers\/rules\)/);
+      await pool.query(
+        'drop policy owner_auth_tamper on public.origin_owner_revoked_sessions',
+      );
+      await pool.query('grant select on public.origin_owner_revoked_sessions to anon');
+      await assert.rejects(runRollback(dry), /shape mismatch \(acl exact\)/);
+      assert.equal(await tableCount(), 2);
+      await pool.query('revoke select on public.origin_owner_revoked_sessions from anon');
+      // R14: 復旧後は正しいドライランが再び意図的中断まで通る
+      // （改変ケースの復旧漏れで後段が落ちていないことの固定）
+      await assert.rejects(runRollback(dry), /dry-run complete: intentional abort/);
+      assert.equal(await tableCount(), 2);
+      // R15: 正しい commit 手順でのみ消え、履歴レコードは残る
       await runRollback({
         confirm: 'COMMIT_ROLLBACK_OWNER_AUTH_20261225200000',
-        db: rollbackDb, mode: 'commit', commit: true,
+        db: rollbackDb, systemId: rollbackFingerprint.sid,
+        mode: 'commit', commit: true,
       });
       assert.equal(await tableCount(), 0);
       assert.equal(Number((await pool.query(
         "select count(*)::int as n from supabase_migrations.schema_migrations where version = '20261225200000'",
       )).rows[0].n), 1);
-      // R11: 再適用（使い捨てDBでのDDL再実行）でスキーマが復旧し
+      // R16: 再適用（使い捨てDBでのDDL再実行）でスキーマが復旧し
       // verifySchema が通る。実DBの再適用は新バージョンの
       // マイグレーションとして別途承認する（手順書の再適用節）。
       await pool.query(migration);

@@ -5,13 +5,39 @@
 -- （src/server/ownerSessionSharedStore.ts）と一致するかを、DBを一切
 -- 変更せずに確認する。本ファイルの実行は適用承認ではない。
 --
+-- プロジェクト識別（2026-12-30、外部9.20 M-01対応）:
+--   DB名だけではプロジェクトを識別できない（Supabaseではどの
+--   プロジェクトでも通常 'postgres'）。識別は次の2段階で行い、
+--   どちらか欠けたら最終判定は false になる。
+--   第1段階（記録）: 実行前に、接続先が対象プロジェクトであることを
+--     ダッシュボードのプロジェクト参照（project ref）と接続先
+--     ホストの照合で確認し、refを証拠文書へ記録する。そのうえで
+--     expected_db / expected_system_id を置換せずに1回実行し、
+--     出力される指紋（database_name・database_oid・
+--     system_identifier）を記録する。この回は project_identified が
+--     false で overall も false になるのが正常である。
+--     system_identifier はクラスタごとに一意であり、別プロジェクト
+--     では一致しない。SQL単体では project ref そのものは証明
+--     できないため、第1段階の画面照合を省略してはならない。
+--   第2段階（照合）: 記録した指紋を expected_db /
+--     expected_system_id へ置換して再実行し、project_identified が
+--     true であることを確認する。以後の適用・ロールバックは
+--     この指紋との一致を必須とし、別プロジェクトへの誤実行を
+--     SQL側でも止める。
+--   指紋が読めない場合（pg_control_system はスーパーユーザーまたは
+--   pg_monitor 所属が必要）は unknown となり overall は false。
+--   判定を通すために権限を広げてはならない。既に権限を持つ
+--   実行ロールで実行できない場合は停止して構成を確認する。
+--
 -- 使い方:
---   1. 対象プロジェクトが記録と一致することを画面で確認してから実行する。
+--   1. 上のプロジェクト識別第1段階（画面照合と指紋記録）を行う。
 --      一致しない／アクセスできない場合は実行せず停止する。
 --   2. 下の set_config の 'REPLACE_ME' を、アプリが実際に使う接続
 --      ユーザー名（環境変数の「名前と存在」から特定したロール名。
 --      接続文字列・パスワード等の秘密値は書かない）に置換する。
 --      置換し忘れ・存在しないロール名は最終判定で false になる。
+--      expected_db / expected_system_id は第2段階で記録済み指紋に
+--      置換する（第1段階では置換しない）。
 --   3. 全文を1回で実行し、全クエリの結果を証拠文書の記録形式へ転記する。
 --      最後の判定クエリの overall_ready_for_apply_decision が true でも
 --      「適用してよい」ではなく「適用判断へ進める」だけである。
@@ -30,9 +56,30 @@ set local lock_timeout = '5s';
 
 -- アプリ接続ユーザー名（要置換。秘密値ではないロール名のみ）
 select set_config('origin_auth.app_user', 'REPLACE_ME', true) as app_user_param;
+-- プロジェクト指紋の期待値（第2段階で記録済み指紋に置換。
+-- 第1段階では置換せず、出力指紋を記録する。秘密値ではない）
+select set_config('origin_auth.expected_db', 'REPLACE_ME_DB', true) as expected_db_param;
+select set_config('origin_auth.expected_system_id', 'REPLACE_ME_SYSTEM_ID', true) as expected_system_id_param;
 
--- 1. 実行文脈（SQL Editorの実行ロールはアプリ接続ユーザーと同一とは限らない）
+-- プロジェクト指紋の実測（読めなければ unknown で最終判定 false）
+do $fingerprint$
+declare
+  sys_id text;
+begin
+  select system_identifier::text into sys_id from pg_control_system();
+  perform set_config('origin_auth.actual_system_id', sys_id, true);
+exception when others then
+  perform set_config('origin_auth.actual_system_id', 'unknown', true);
+end
+$fingerprint$;
+
+-- 1. 実行文脈とプロジェクト指紋（SQL Editorの実行ロールは
+--    アプリ接続ユーザーと同一とは限らない）
 select current_database() as database_name,
+       (select oid from pg_database
+        where datname = current_database()) as database_oid,
+       current_setting('origin_auth.actual_system_id', true)
+         as system_identifier,
        current_user as executing_user,
        session_user as session_user_name,
        current_setting('server_version') as server_version,
@@ -379,10 +426,27 @@ checks as (
       as migration_history_table_exists,
     current_setting('origin_auth.migration_history_record_exists', true)
       = 'false'
-      as migration_history_record_absent
+      as migration_history_record_absent,
+    -- プロジェクト識別（M-01）: DB名単独では識別できないため、
+    -- 第1段階で記録した指紋（DB名＋クラスタ一意の
+    -- system_identifier）との完全一致を必須とする。置換忘れ・
+    -- 指紋読取不能（unknown）・別プロジェクトは false
+    (current_setting('origin_auth.expected_db', true)
+       = current_database()
+     and current_setting('origin_auth.actual_system_id', true)
+           is not null
+     and current_setting('origin_auth.actual_system_id', true)
+           <> 'unknown'
+     and current_setting('origin_auth.expected_system_id', true)
+           = current_setting('origin_auth.actual_system_id', true))
+      as project_identified,
+    current_database() as actual_database_name,
+    current_setting('origin_auth.actual_system_id', true)
+      as actual_system_identifier
 )
 select *,
-       (tables_absent
+       (project_identified
+        and tables_absent
         and app_user_specified_and_exists
         and service_role_exists
         and app_user_bypassrls_or_super
