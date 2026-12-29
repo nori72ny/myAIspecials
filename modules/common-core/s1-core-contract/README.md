@@ -17,12 +17,12 @@
   - DYNAMIC判定表：R1安全 → R2不可逆 → R3成果物種別 → R4複合分解 → R5能力実測上書き → R6既定。理由コード必須。
 - `contract/core-contract.schema.json` — JSON Schema（draft 2020-12）。構造の契約。意味判定（期限・消費・写像・判定表）は検証器が担う。
 - `src/validator.mjs` — 依存ゼロ検証器。`validateShareRequest`／`validateApproval`／`validateEvidenceClaim`／`validateCapabilityRecord`／`decideRouting`／`validateRoutingDecision`／`interopContainsPersonal`。
-- `test/core-contract.test.mjs` — Node標準テスト（正常系・拒否系・境界）。
+- `test/core-contract.node-check.mjs` — Node標準テスト（正常系・拒否系・境界）。
 - `test-output.log` — テスト実行ログ。
 
 ## 実行
 ```sh
-node --test test/core-contract.test.mjs
+node --test test/core-contract.node-check.mjs
 ```
 
 ## 判定の要点

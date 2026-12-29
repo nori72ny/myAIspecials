@@ -1,1 +1,1 @@
-{"description":"S1 shadow contract and dependency-free validator. Unwired; not part of ORIGIN or SOLA production.","name":"origin-sola-common-core-contract-s1-shadow","private":true,"scripts":{"test":"node --test test/core-contract.test.mjs"},"type":"module","version":"1.0.0"}
+{"description":"S1 shadow contract and dependency-free validator. Unwired; not part of ORIGIN or SOLA production.","name":"origin-sola-common-core-contract-s1-shadow","private":true,"scripts":{"test":"node --test test/core-contract.node-check.mjs"},"type":"module","version":"1.0.0"}
