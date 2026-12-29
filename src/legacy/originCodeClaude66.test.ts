@@ -62,13 +62,11 @@ describe("COALESCE explanation contradiction (E-05)", () => {
     "改善案はNULL（COALESCEで0に修正が必要）",
     "提示コードは実行して確認していません。",
   ].join("\n");
-  it("detected, deterministically repaired, code unchanged", () => {
+  it("detected, never rewritten (ext3.8)", () => {
     expect(detectCoalesceExplanationContradiction(answer)).toBe(true);
     expect(guard(answer)).toContain("coalesce-explanation-contradiction");
     const plan = planCodeGuardRepair(answer, { freeBudgetAvailable: false });
-    expect(plan.repairedViolations).toContain("coalesce-explanation-contradiction");
-    expect(plan.repairedText).toContain("COALESCE(SUM(i.price * i.qty), 0)");
-    expect(detectCoalesceExplanationContradiction(plan.repairedText ?? "")).toBe(false);
+    expect(plan.repairedText).toBeNull();
   });
   it("correct explanation does not fire", () => {
     const ok = answer.replace(
@@ -93,13 +91,13 @@ describe("confirmation standalone + assert arithmetic", () => {
     "```",
     "提示コードは実行して確認していません。",
   ].join("\n");
-  it("not standalone detected and repaired by prepending improvement code", () => {
+  it("not standalone detected, never rewritten (ext3.8)", () => {
     expect(checkConfirmationStandalone(answer).standalone).toBe(false);
     expect(guard(answer)).toContain("confirmation-not-standalone");
     const repaired = repairConfirmationStandalone(answer);
     expect(checkConfirmationStandalone(repaired).standalone).toBe(true);
     const plan = planCodeGuardRepair(answer, { freeBudgetAvailable: false });
-    expect(plan.repairedViolations).toContain("confirmation-not-standalone");
+    expect(plan.repairedText).toBeNull();
   });
   it("wrong mean assert is P0, correct assert clean", () => {
     const code = "def average(xs):\n    return sum(xs)/len(xs) if xs else 0\nassert average([0.1]*10) == 1.0";
@@ -120,7 +118,7 @@ describe("safe-code semantic change + missing-fix escalation", () => {
       ).length,
     ).toBeGreaterThanOrEqual(2);
   });
-  it("missing fix: safe-fail replaces false no-change claim", () => {
+  it("missing fix: safe-fail appends disclosure, never replaces (ext3.8)", () => {
     const answer = [
       "## 結論",
       "N+1問題があります。",
@@ -133,8 +131,8 @@ describe("safe-code semantic change + missing-fix escalation", () => {
     expect(planMissingFixEscalation(answer, 0).action).toBe("regenerate-once");
     const outcome = applyOriginCodeAnswerQualityGuardWithRepair(answer, disclose);
     expect(outcome.action).toBe("safe-fail");
-    expect(outcome.text).not.toContain("コードの変更は不要");
-    expect(outcome.text).toContain("修正コードを生成できませんでした");
+    expect(outcome.text.startsWith(answer)).toBe(true);
+    expect(outcome.text).toContain("修正コードが提示されていません");
     expect(outcome.disclosed).toBe(true);
   });
   it("off mode untouched", () => {

@@ -32,25 +32,21 @@ const expectedAnswer = [
 ].join("\n");
 
 describe("code guard P0 repair plan", () => {
-  it("deterministically repairs COALESCE omission and re-verifies", () => {
+  it("never rewrites COALESCE omission; regenerates instead (ext3.8)", () => {
     const plan = planCodeGuardRepair(coalesceAnswer);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedViolations).toContain("left-join-sum-null-not-coalesced");
-    expect(plan.repairedText).toContain("COALESCE(SUM(i.price * i.qty), 0)");
-    expect(plan.remainingViolations).toEqual([]);
+    expect(plan.action).toBe("regenerate");
+    expect(plan.repairedText).toBeNull();
   });
 
-  it("deterministically repairs wrong expected total 300 -> 250", () => {
+  it("never rewrites wrong expected total (ext3.8)", () => {
     const plan = planCodeGuardRepair(expectedAnswer);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedText).toContain("(1, 250.0)");
-    expect(plan.repairedText).not.toContain("(1, 300.0)");
+    expect(plan.repairedText).toBeNull();
   });
 
   it("never rewrites confirmation fixtures for COALESCE", () => {
     const answer = coalesceAnswer + "\n```python\ndb.execute('INSERT INTO items VALUES (1, 100, 2)')\nq = 'SELECT SUM(price) FROM items LEFT JOIN orders ON 1=1'\n```";
     const plan = planCodeGuardRepair(answer);
-    expect(plan.repairedText).toContain("SELECT SUM(price) FROM items LEFT JOIN");
+    expect(plan.repairedText).toBeNull();
   });
 
   it("missing fix code: one regeneration with specific instruction, then safe-fail", () => {
@@ -87,12 +83,11 @@ describe("code guard repair wiring modes", () => {
     expect(shadow.text).toBe(coalesceAnswer);
     expect(shadow.violations).toContain("left-join-sum-null-not-coalesced");
   });
-  it("disclose repairs COALESCE in the delivered text", () => {
+  it("disclose leaves code unchanged and appends disclosure (ext3.8)", () => {
     const out = applyOriginCodeAnswerQualityGuardWithRepair(coalesceAnswer, disclose);
-    expect(out.action).toBe("deterministic-repair");
-    expect(out.text).toContain("COALESCE(SUM(i.price * i.qty), 0)");
-    expect(out.remainingViolations).toEqual([]);
-    expect(out.disclosed).toBe(false);
+    expect(out.text.startsWith(coalesceAnswer)).toBe(true);
+    expect(out.text).not.toContain("COALESCE(SUM");
+    expect(out.disclosed).toBe(true);
   });
   it("disclose safe-fails unrepairable P0 with specific disclosure", () => {
     const answer = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\nコードの変更は不要です。\n```python\nx = 1\n```\n実行して確認していません。";
@@ -168,12 +163,10 @@ describe("code guard missing-fix regeneration wiring", () => {
     expect(calls).toBe(0);
   });
 
-  it("deterministically repairable answer never calls the regenerator", async () => {
+  it("COALESCE omission regenerates once, never rewrites (ext3.8)", async () => {
     let calls = 0;
     const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(coalesceAnswer, disclose, async () => { calls += 1; return fixedAnswer; });
-    expect(calls).toBe(0);
-    expect(out.action).toBe("deterministic-repair");
-    expect(out.text).toContain("COALESCE(SUM(i.price * i.qty), 0)");
+    expect(calls).toBe(1);
   });
 
   it("regenerated answer introducing a new P0 (dangerous fix) is rejected", async () => {
@@ -182,5 +175,22 @@ describe("code guard missing-fix regeneration wiring", () => {
     expect(out.regenerated).toBe(false);
     expect(out.action).toBe("safe-fail");
     expect(out.text).not.toContain("f\"SELECT");
+  });
+});
+
+describe("external 3.8 no-rewrite regressions", () => {
+  const disclose = { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" };
+  it("INSERT column list is never stripped", () => {
+    const answer = "## 結論\n問題があります。\n## 改善コード\n```python\ndef add(db,email,name):\n    db.execute('INSERT INTO users (email, name) VALUES (?, ?)', (email,name))\n```\n実行して確認していません。\n```python\ndb.execute('INSERT INTO users VALUES (1, \'a@b\', \'n\')')\nassert True\n```";
+    const out = applyOriginCodeAnswerQualityGuardWithRepair(answer, disclose);
+    expect(out.text.startsWith(answer)).toBe(true);
+    expect(out.text).toContain("INSERT INTO users (email, name)");
+  });
+  it("invented-count / confirmation-syntax alone never regenerate", async () => {
+    let calls = 0;
+    const answer = "## 結論\n問題があります。\n## 改善コード\n```python\ndef f(db):\n    return db.execute('SELECT COUNT(c.id) FROM comments c JOIN posts p ON c.post_id=p.id').fetchall()\n```\n実行して確認していません。";
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(answer, disclose, async () => { calls += 1; return answer; });
+    expect(calls).toBe(0);
+    expect(out.text.startsWith(answer)).toBe(true);
   });
 });

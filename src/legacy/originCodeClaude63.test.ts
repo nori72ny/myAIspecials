@@ -40,22 +40,9 @@ const e05Shape = [
 ].join("\n");
 
 describe("Claude 6.3 iterative repair (E-05 shape)", () => {
-  it("wraps COALESCE, fixes stale prose, expected total and standalone in one plan", () => {
+  it("never rewrites COALESCE/prose/expected/standalone (ext3.8)", () => {
     const plan = planCodeGuardRepair(e05Shape);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedText).toContain("COALESCE(SUM(i.price * i.qty), 0)");
-    expect(plan.repairedText).not.toMatch(/改善案は[^\n。]*Noneを返/);
-    expect(plan.repairedText).toContain("(1, 250.0)");
-    expect(plan.repairedText).not.toContain("(1, 300.0)");
-    // Confirmation block is standalone after prepend.
-    const blocks = [...(plan.repairedText ?? "").matchAll(/```[^\n`]*\n([\s\S]*?)```/g)].map(
-      (m) => m[1],
-    );
-    expect(blocks[blocks.length - 1]).toContain("def order_totals");
-    expect(plan.remainingViolations).not.toContain("left-join-sum-null-not-coalesced");
-    expect(plan.remainingViolations).not.toContain("coalesce-explanation-contradiction");
-    expect(plan.remainingViolations).not.toContain("expected-total-arithmetic-mismatch");
-    expect(plan.remainingViolations).not.toContain("confirmation-not-standalone");
+    expect(plan.repairedText).toBeNull();
   });
 
   it("already-correct COALESCE answer is not double-wrapped", () => {
@@ -157,7 +144,7 @@ describe("Claude 6.3 detections", () => {
     expect(plan.disclosure).toContain("問題なしと結論しながら");
   });
 
-  it("strips invented INSERT columns back to the evidenced bare form (E-03 shape)", () => {
+  it("never strips INSERT columns (ext3.8)", () => {
     const answer = [
       "## 結論",
       "MD5は弱いハッシュで問題があります。元の保存は `INSERT INTO passwords VALUES (?, ?)` です。",
@@ -174,10 +161,7 @@ describe("Claude 6.3 detections", () => {
     ].join("\n");
     expect(hasInventedInsertColumns(answer)).toBe(true);
     const plan = planCodeGuardRepair(answer);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedText).toContain("INSERT INTO passwords VALUES (?, ?)");
-    expect(plan.repairedText).not.toContain("passwords (user");
-    expect(plan.remainingViolations).not.toContain("invented-insert-columns");
+    expect(plan.repairedText).toBeNull();
   });
 
   it("appends the ORDER BY caveat to GROUP BY equivalence claims", () => {

@@ -1,47 +1,15 @@
 /**
- * P0 repair plan for code-answer quality-guard violations
- * (2026-12-27, wired into disclose mode).
- *
- * External re-inspection fell 7.5 -> 6.9/10 after disclose was
- * enabled: appending a generic unconfirmed note does not fix the
- * presented code (COALESCE omission, missing fix code, wrong
- * expected totals remain in the answer). This module prepares the
- * next stage without wiring it:
- *
- *  1. Deterministic repair only where the transformation is
- *     mechanical and re-verifiable by the guard itself:
- *       - LEFT JOIN + SUM(...) -> COALESCE(SUM(...), 0) inside
- *         presented fix code blocks (never confirmation fixtures),
- *       - stated expected total -> recomputed total from literal
- *         INSERTs (only the exact mismatching tuple),
- *       - missing attack-example condition -> append the specific
- *         condition sentence (disclosure, not code fabrication).
- *     A repair is accepted only if re-running the guard shows the
- *     target violation gone and no new violation introduced.
- *  2. Everything else (missing fix code, dangerous fix code,
- *     false executed claim, inner-join equivalence, ...) cannot be
- *     repaired deterministically without fabricating content, so
- *     the plan is one bounded regeneration with a violation-
- *     specific instruction, then safe failure: do not present the
- *     defective fix as usable; disclose the specific points.
- *  3. Regeneration is capped (default 1) and requires remaining
- *     free-route budget; on 429/timeout/no budget the caller must
- *     safe-fail instead of retrying (no resend discipline).
+ * Code-answer quality-guard plan (external 3.8/10, 2026-12-29).
+ * Automatic rewriting of presented code/prose is STOPPED:
+ * INSERT/COALESCE/expected-value/confirmation/stale-prose rewrites
+ * broke correct code (external counterexamples). Detection +
+ * specific disclosure + one bounded regeneration only; append-only
+ * caveats (attack condition, row-order) are the sole text addition
+ * besides the disclosure itself.
  */
 
 import { checkOriginCodeAnswerQualityGuard, isOriginCodeAnswerQualityGuardInScope, resolveOriginCodeAnswerQualityGuardMode, type OriginCodeAnswerQualityGuardMode, type OriginCodeGuardContext } from "./originCodeAnswerQualityGuard.js";
-import { checkExpectedTotals } from "./originCodeExpectedValueCheck.js";
-import {
-  planMissingFixEscalation,
-  repairCoalesceExplanation,
-  repairConfirmationStandalone,
-} from "./originCodeClaude66.js";
-import {
-  PASSWORD_REGENERATION_HINT_JA,
-  repairExpectedTotalsInAsserts,
-  repairInventedInsertColumns,
-  repairStaleCoalesceProse,
-} from "./originCodeClaude63.js";
+import { PASSWORD_REGENERATION_HINT_JA } from "./originCodeClaude63.js";
 import { appendOrderCaveat } from "./originCodeClaude57.js";
 // External 3.3/10 (2026-12-29): replaceWithOriginal /
 // replaceImprovementWithNoChange / repairPrintOnlyConfirmation /
@@ -62,8 +30,9 @@ export const P0_VIOLATIONS = new Set([
   "claim-executed-without-evidence",
   "confirmation-assert-arithmetic",
   "invented-insert-columns",
-  "invented-count-column",
-  "confirmation-syntax-broken",
+  // invented-count-column / confirmation-syntax-broken are NOT P0:
+  // detection false-positives (UUID DDL, string literals) must not
+  // trigger regeneration; disclosure only (external 3.8/10).
   // confirmation-cannot-fail / password-migration-guidance-missing
   // are disclosure-level: they occurred in 19 / 7 of 44 package-6
   // answers, so P0 regeneration would burn the free route and risk
@@ -121,40 +90,6 @@ export function specificDisclosureJa(violations: string[]): string {
     "※ 上記の回答には次の未確認・要修正点が含まれます。提示コードは実行して確認していません。",
     ...points,
   ].join("\n");
-}
-
-const FENCED = /```([^\n`]*)\n([\s\S]*?)```/g;
-
-/** Wrap bare SUM(expr) in COALESCE(...,0) in fix blocks only. */
-function repairCoalesce(answer: string): string {
-  return answer.replace(FENCED, (whole, lang: string, body: string) => {
-    // Confirmation fixtures (CREATE/INSERT) are never rewritten.
-    if (/\b(CREATE\s+TABLE|INSERT\s+INTO)\b/i.test(body)) return whole;
-    if (!/LEFT\s+JOIN/i.test(body)) return whole;
-    const fixed = body.replace(
-      /(?<!COALESCE\(\s*)(?<!IFNULL\(\s*)\bSUM\s*\(([^()]*)\)/gi,
-      "COALESCE(SUM($1), 0)",
-    );
-    return "```" + lang + "\n" + fixed + "```";
-  });
-}
-
-/** Replace only the exact mismatching expected tuples. */
-function repairExpectedTotals(answer: string): string {
-  let text = answer;
-  for (const mismatch of checkExpectedTotals(answer).mismatches) {
-    if (!Number.isFinite(mismatch.statedTotal)) continue;
-    const stated = String(mismatch.statedTotal);
-    const statedFloat = `${stated}.0`;
-    const computed = Number.isInteger(mismatch.computedTotal)
-      ? `${mismatch.computedTotal}.0`
-      : String(mismatch.computedTotal);
-    const pattern = new RegExp(
-      `(\\(\\s*${mismatch.orderId}\\s*,\\s*)(?:${statedFloat.replace(".", "\\.")}|${stated.replace(".", "\\.")})(\\s*\\))`,
-    );
-    text = text.replace(pattern, `$1${computed}$2`);
-  }
-  return text;
 }
 
 const ATTACK_CONDITION_SENTENCE =
@@ -235,43 +170,18 @@ export function planCodeGuardRepair(
   // candidate was dropped before the prose repair could run.
   let candidate = answerText;
   const repairedViolations: string[] = [];
-  for (let round = 0; round < 4; round++) {
-    const current = checkOriginCodeAnswerQualityGuard(candidate, context).violations;
+  {
+    const current = violations;
     let next = candidate;
-    if (current.includes("left-join-sum-null-not-coalesced")) {
-      next = repairCoalesce(next);
-    }
-    // Stale-prose repair self-gates on a COALESCE fix being present,
-    // so it also clears prose the contradiction detector misses.
-    next = repairStaleCoalesceProse(next);
-    if (current.includes("coalesce-explanation-contradiction")) {
-      next = repairCoalesceExplanation(next);
-    }
-    if (current.includes("expected-total-arithmetic-mismatch")) {
-      next = repairExpectedTotals(next);
-    }
-    next = repairExpectedTotalsInAsserts(next);
-    // (External 3.3/10: false-prose / print / COUNT rewrites
-    // removed; see import note. Disclosure only.)
-    if (current.includes("confirmation-not-standalone")) {
-      next = repairConfirmationStandalone(next);
-    }
-    if (current.includes("invented-insert-columns")) {
-      next = repairInventedInsertColumns(next);
-    }
     if (current.includes("order-by-equivalence-unstated")) {
       next = appendOrderCaveat(next);
     }
-    // (External 3.3/10 B1: safe-conclusion / cardinality answers
-    // are never replaced with the original; the violation is
-    // disclosed with its specific label instead.)
     if (
       current.includes("attack-example-condition-missing") &&
       !next.includes(ATTACK_CONDITION_SENTENCE)
     ) {
       next = next + "\n\n" + ATTACK_CONDITION_SENTENCE;
     }
-    if (next === candidate) break;
     candidate = next;
   }
   if (candidate !== answerText) {
@@ -409,14 +319,7 @@ export function applyOriginCodeAnswerQualityGuardWithRepair(
   }
   const plan = planCodeGuardRepair(answerText, { freeBudgetAvailable: false, originalCode: context.originalCode ?? null });
   let text = plan.repairedText ?? answerText;
-  if (plan.action === "safe-fail" && plan.remainingViolations.includes("fix-missing-despite-problem")) {
-    // Regeneration cap reached (or no budget): do not deliver the
-    // false "no change needed" claim / empty equivalence section.
-    const escalation = planMissingFixEscalation(text, 1);
-    if (escalation.action === "withhold-and-disclose" && escalation.replacementText) {
-      text = escalation.replacementText;
-    }
-  }
+  // Missing-fix: append disclosure only; never replace sentences.
   let disclosed = false;
   if (plan.disclosure && !text.includes(plan.disclosure)) {
     text = text + "\n\n" + plan.disclosure;
