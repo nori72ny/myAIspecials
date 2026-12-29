@@ -87,8 +87,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
       <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
         {ja
-          ? '呼びかけ待受ONで「ハイ、ピクセル」（Hi, Pixel）と言うと開始、会話中は「バイバイ、ピクセル」（Bye-bye, Pixel）で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）'
-          : 'With wake waiting on, say "Hi, Pixel"（ハイ、ピクセル）to start; during the conversation, say "Bye-bye, Pixel"（バイバイ、ピクセル）to end ("Hi, Norin", "Hi, Marosuke" and "Hi, Orin" also work)'}
+          ? '開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます'
+          : 'Start: "Hi, Pixel"（ハイ、ピクセル）/ End: "Bye-bye, Pixel"（バイバイ、ピクセル）. Former names also work'}
       </p>
     </div>
   ) : null;
@@ -139,8 +139,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
       <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
         <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
           {ja
-            ? '呼びかけ待受ONで「ハイ、ピクセル」（Hi, Pixel）と言うと開始、会話中は「バイバイ、ピクセル」（Bye-bye, Pixel）で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）'
-            : 'With wake waiting on, say "Hi, Pixel"（ハイ、ピクセル）to start; during the conversation, say "Bye-bye, Pixel"（バイバイ、ピクセル）to end ("Hi, Norin", "Hi, Marosuke" and "Hi, Orin" also work)'}
+            ? '開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます'
+            : 'Start: "Hi, Pixel"（ハイ、ピクセル）/ End: "Bye-bye, Pixel"（バイバイ、ピクセル）. Former names also work'}
         </p>
         {noticeRow}
       </div>

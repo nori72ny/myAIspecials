@@ -11,7 +11,7 @@
 .origin-jarvis__dot.is-halted{background:#b91c1c}
 .origin-jarvis__title{font-weight:700;font-size:15px;letter-spacing:.04em;white-space:nowrap}
 .origin-jarvis__status{font-size:14px;color:#475569;white-space:nowrap}
-.origin-jarvis__pill{font-size:12px;padding:3px 9px;border:1px solid #3b5b7a;border-radius:999px;color:#334155;white-space:nowrap}
+.origin-jarvis__pill{font-size:13px;padding:3px 9px;border:1px solid #3b5b7a;border-radius:999px;color:#334155;white-space:nowrap}
 .origin-jarvis__btn{min-height:44px;min-width:44px;padding:8px 16px;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid transparent;transition:transform .08s ease,opacity .15s ease;white-space:nowrap}
 .origin-jarvis__btn:active{transform:scale(.98)}
 .origin-jarvis__btn:focus-visible{outline:3px solid #3b5b7a;outline-offset:2px}
@@ -37,7 +37,7 @@
 .origin-jarvis__radio{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border:1px solid #d8d0bf;border-radius:10px;cursor:pointer;font-size:14px}
 .origin-jarvis__radio input{width:20px;height:20px;flex-shrink:0}
 .origin-jarvis__terminal{margin:0 0 12px;font-size:14px;line-height:1.6;color:#475569}
-.origin-jarvis__audit{margin:12px 0 0;font-size:12px;line-height:1.6;color:#475569;font-variant-numeric:tabular-nums}
+.origin-jarvis__audit{margin:12px 0 0;font-size:13px;line-height:1.6;color:#475569;font-variant-numeric:tabular-nums}
 @media (max-width:640px){
   .origin-jarvis__btn--primary,.origin-jarvis__btn--outline{flex:1 1 100%;white-space:normal}
 }
@@ -182,7 +182,7 @@
 }
 @media (max-width:359px){
   .origin-jarvis__pill{display:none}
-  .origin-jarvis__status{font-size:12px}
+  .origin-jarvis__status{font-size:13px}
 }
 @media (max-width:640px){
   .origin-jarvis__unified{height:min(calc(78dvh - 32px),608px)}
