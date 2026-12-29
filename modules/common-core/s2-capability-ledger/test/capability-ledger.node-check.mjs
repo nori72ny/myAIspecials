@@ -163,3 +163,39 @@ test('shadow routing: 10 representative requests, all valid and deterministic', 
   assert.equal(byId['shadow-10-image-generation'].lead, 'ORIGIN');
   assert.ok(shadow.every((s) => s.decision.reasonCode !== 'CAPABILITY_OVERRIDE'));
 });
+
+test('regression: estimates, markers and counts cannot be relabelled', () => {
+  for (const mutate of [
+    (l) => Object.assign(findRecord(l, 'origin-overall-world-level-20261229'), { evidenceStage: 'PRODUCTION-VERIFIED', passed: true, productionRef: 'x' }),
+    (l) => Object.assign(findRecord(l, 'origin-voice-20261229'), { evidenceStage: 'TEST-COVERED', passed: true }),
+    (l) => { findRecord(l, 'origin-code-production-47-20261228').measuredValue = 47; },
+  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+});
+
+test('regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured)', () => {
+  const l = clone();
+  const rec = l.records[0];
+  rec.measuredAt = '2026-11-28T00:00:00.000Z';
+  delete rec.expiresAt;
+  const at = (now) => freshnessReport(l, now).find((f) => f.recordId === rec.recordId);
+  assert.equal(at('2026-12-28T00:00:00.000Z').fresh, true); // exactly 30 days
+  assert.equal(at('2026-12-28T00:00:00.001Z').fresh, false);
+  assert.equal(at('2026-12-28T23:00:00.000Z').fresh, false); // 30d23h
+  rec.expiresAt = '2026-12-20T00:00:00.000Z';
+  assert.equal(at('2026-12-19T00:00:00.000Z').fresh, true);
+  assert.equal(at('2026-12-20T00:00:00.000Z').fresh, false);
+  rec.expiresAt = 'not-a-date';
+  assert.equal(at('2026-12-19T00:00:00.000Z').fresh, false);
+});
+
+test('regression: passed cannot be flipped on a partial count or sub-9 external score', () => {
+  for (const mutate of [
+    (l) => { findRecord(l, 'origin-code-production-47-20261228').passed = true; }, // 37/47
+    (l) => { findRecord(l, 'sola-answer-production-121-20261228').passed = true; }, // 149/154
+    (l) => { findRecord(l, 'origin-code-external-pr1969-20261229').passed = true; }, // 4.5/10
+    (l) => { findRecord(l, 'origin-auth-external-pr1922-20261229').passed = true; }, // allAxesMin 8.9
+  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+  // Snapshot carries passed through (R5 requires passed=true).
+  assert.equal(snapshotFromRecord(findRecord(ledger, 'origin-chat-free-route-20261229')).passed, true);
+  assert.equal(snapshotFromRecord(findRecord(ledger, 'origin-code-production-47-20261228')).passed, false);
+});

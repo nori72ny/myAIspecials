@@ -36,6 +36,8 @@ const snap = (over = {}) => ({
   evidenceStage: 'EXECUTED',
   measuredAt: '2026-12-20T00:00:00.000Z',
   evidenceRef: 'evidence-1',
+  taskCategory: 'code',
+  passed: true,
   ...over,
 });
 const route = (over = {}) => ({
@@ -44,6 +46,7 @@ const route = (over = {}) => ({
   dataClass: 'L1',
   costUsd: 0,
   irreversible: false,
+  taskCategory: 'code',
   now: NOW,
   ...over,
 });
@@ -89,10 +92,10 @@ test('share: L2 conditional peer and model-inference rules', () => {
   assert.equal(validateShareRequest({ ...good, normalized: false }).ok, false);
   assert.equal(validateShareRequest({ ...good, containsFreeText: true }).ok, false);
   assert.equal(validateShareRequest({ dataClass: 'L2', destination: 'external' }).ok, false);
-  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true };
-  assert.equal(validateShareRequest(model).ok, true);
-  assert.equal(validateShareRequest({ ...model, zdrRoute: false }).ok, false);
-  assert.equal(validateShareRequest({ ...model, modelSendConsent: false }).ok, false);
+  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true, containsFreeText: false, costUsd: 0, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) };
+  assert.equal(validateShareRequest(model, { now: NOW }).ok, true);
+  assert.equal(validateShareRequest({ ...model, zdrRoute: false }, { now: NOW }).ok, false);
+  assert.equal(validateShareRequest({ ...model, modelSendConsent: false }, { now: NOW }).ok, false);
 });
 
 test('approval: valid STRICT approval passes', () => {
@@ -100,21 +103,21 @@ test('approval: valid STRICT approval passes', () => {
 });
 
 test('approval: expiry boundary, consumed, future issue denied', () => {
-  assert.equal(validateApproval(approval({ expiresAt: NOW }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ expiresAt: '2026-12-28T00:00:00.001Z' }), { now: NOW }).ok, true);
-  assert.equal(validateApproval(approval({ consumedAt: '2026-12-27T23:30:00.000Z' }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ issuedAt: '2026-12-28T00:00:01.000Z' }), { now: NOW }).ok, false);
+  assert.equal(validateApproval(approval({ expiresAt: NOW }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ expiresAt: '2026-12-28T00:00:00.001Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, true);
+  assert.equal(validateApproval(approval({ consumedAt: '2026-12-27T23:30:00.000Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ issuedAt: '2026-12-28T00:00:01.000Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
 });
 
 test('approval: hash binding, one operation, status, non-zero cost denied', () => {
-  assert.equal(validateApproval(approval(), { now: NOW, expectedTargetHash: 'b'.repeat(64) }).ok, false);
-  assert.equal(validateApproval(approval({ targetHash: 'xyz' }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ operationCount: 2 }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ status: 'pending' }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ costUsd: 0.01 }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ costUsd: null }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(approval({ operationType: 'unknown-op' }), { now: NOW }).ok, false);
-  assert.equal(validateApproval(null, { now: NOW }).ok, false);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: 'b'.repeat(64) }).ok, false);
+  assert.equal(validateApproval(approval({ targetHash: 'xyz' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ operationCount: 2 }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ status: 'pending' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ costUsd: 0.01 }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ costUsd: null }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ operationType: 'unknown-op' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(null, { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
 });
 
 test('evidence: stages, denominators, independence, production ref', () => {
@@ -262,4 +265,133 @@ test('validateRoutingDecision: reasonless lead change denied', () => {
   assert.ok(v.errors.includes('REASON_CODE_REQUIRED'));
   const fakeOverride = { ...good, lead: 'SOLA', reasonCode: 'CAPABILITY_OVERRIDE', capabilityEvidenceRefs: [] };
   assert.equal(validateRoutingDecision(fakeOverride, input).ok, false);
+});
+
+const bound = { irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+test('regression: approval must be bound to the requested operation and target', () => {
+  for (const over of [{ expectedOperationType: undefined }, { expectedTargetHash: undefined }, { expectedOperationType: 'data-delete' }, { expectedTargetHash: 'b'.repeat(64) }]) {
+    assert.equal(decideRouting(route({ ...bound, ...over })).status, 'approval-required');
+  }
+  for (const irreversible of [undefined, 'true', 1]) assert.equal(decideRouting(route({ irreversible })).status, 'blocked');
+  assert.equal(decideRouting(route({ dataClass: 'L3', irreversible: true })).status, 'approval-required');
+});
+test('regression: L2 has no broad interop; external send is STRICT and $0', () => {
+  const l2 = decideRouting(route({ dataClass: 'L2' }));
+  assert.equal(l2.interopAllowed, false);
+  assert.equal(l2.status, 'blocked');
+  const ext = { dataClass: 'L1', destination: 'external', sanitized: true, costUsd: 0, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) };
+  assert.equal(validateShareRequest(ext, { now: NOW }).ok, true);
+  for (const over of [{ approval: undefined }, { costUsd: null }, { sanitized: false }, { payloadHash: undefined }, { containsSecretValue: 'true' }]) {
+    assert.equal(validateShareRequest({ ...ext, ...over }, { now: NOW }).ok, false);
+  }
+});
+test('regression: tampered decision fields and unrelated capability override are rejected', () => {
+  const input = route({ irreversible: true });
+  const d = decideRouting(input);
+  for (const over of [{ requiresApproval: false }, { interopAllowed: true }, { coordinator: 'SOLA' }, { ruleId: 'X' }]) {
+    assert.equal(validateRoutingDecision({ ...d, ...over }, input).ok, false);
+  }
+  const capability = { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ taskCategory: 'news' }) };
+  assert.equal(decideRouting(route({ capability })).lead, 'ORIGIN');
+});
+
+test('regression: an approval card can be consumed only once, and TTL is capped', async () => {
+  const { consumeApproval } = await import('../src/consume.mjs');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'appr-'));
+  assert.equal(consumeApproval(dir, 'a-1'), true);
+  assert.equal(consumeApproval(dir, 'a-1'), false);
+  assert.equal(validateApproval(approval({ expiresAt: '2126-01-01T00:00:00Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+});
+
+test('regression F-01: L2 routing requires consent, normalization, no free text', () => {
+  const good = { dataClass: 'L2', itemConsent: true, normalized: true, containsFreeText: false, containsSecretValue: false };
+  const d = decideRouting(route(good));
+  assert.equal(d.status, 'routed');
+  assert.equal(d.interopAllowed, false); // possible-personal: never broad interop
+  for (const over of [{ itemConsent: false }, { itemConsent: undefined }, { normalized: false },
+                      { containsFreeText: true }, { containsFreeText: undefined },
+                      { containsSecretValue: true }, { containsSecretValue: 'true' }]) {
+    const r = decideRouting(route({ ...good, ...over }));
+    assert.equal(r.status, 'blocked', JSON.stringify(over));
+    assert.equal(r.interopAllowed, false);
+    assert.ok(r.shareErrors.length > 0);
+  }
+});
+
+test('regression F-02: L0/L1 external and model sends are approval-bound', () => {
+  const appr = approval({ operationType: 'external-send' });
+  for (const dataClass of ['L0', 'L1']) {
+    for (const destination of ['external', 'model-inference']) {
+      const base = { dataClass, destination, sanitized: true, costUsd: 0, payloadHash: HASH, approval: appr };
+      assert.equal(validateShareRequest(base, { now: NOW }).ok, true, `${dataClass}/${destination}`);
+      for (const over of [{ approval: undefined }, { payloadHash: undefined }, { costUsd: null }, { costUsd: 0.01 }]) {
+        assert.equal(validateShareRequest({ ...base, ...over }, { now: NOW }).ok, false, `${dataClass}/${destination} ${JSON.stringify(over)}`);
+      }
+      if (dataClass === 'L1') assert.equal(validateShareRequest({ ...base, sanitized: false }, { now: NOW }).ok, false);
+    }
+  }
+  // Routing with an explicit external destination must not bypass this.
+  assert.equal(decideRouting(route({ destination: 'external' })).status, 'blocked');
+  assert.equal(decideRouting(route({ destination: 'model-inference' })).status, 'blocked');
+  const okRoute = decideRouting(route({ destination: 'external', sanitized: true, payloadHash: HASH, approval: appr }));
+  assert.equal(okRoute.status, 'routed');
+});
+
+test('regression F-03: validateApproval rejects omitted binding', () => {
+  assert.equal(validateApproval(approval(), { now: NOW }).ok, false);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish' }).ok, false);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedTargetHash: HASH }).ok, false);
+  const v = validateApproval(approval(), { now: NOW });
+  assert.ok(v.errors.includes('EXPECTED_OPERATION_TYPE_REQUIRED'));
+  assert.ok(v.errors.includes('EXPECTED_TARGET_HASH_REQUIRED'));
+});
+
+test('regression F-04: every decision field is tamper-evident', () => {
+  const input = route({
+    artifactKind: 'composite', finalArtifactKind: 'knowledge',
+    steps: [{ stepId: 's1', artifactKind: 'knowledge' }, { stepId: 's2', artifactKind: 'execution' }],
+  });
+  const d = decideRouting(input);
+  assert.equal(validateRoutingDecision(d, input).ok, true);
+  for (const over of [
+    { interopAllowed: false }, { ruleId: 'R6-DEFAULT' }, { coordinator: 'ORIGIN' },
+    { requiresApproval: true }, { approvalErrors: ['X'] }, { shareErrors: ['X'] },
+    { capabilityEvidenceRefs: ['x'] }, { stepLeads: [{ stepId: 's1', lead: 'ORIGIN' }, { stepId: 's2', lead: 'ORIGIN' }] },
+    { extraField: true },
+  ]) {
+    assert.equal(validateRoutingDecision({ ...d, ...over }, input).ok, false, JSON.stringify(over));
+  }
+});
+
+test('regression F-05: composite steps are checked per step', () => {
+  const comp = (steps) => route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps });
+  const plain = [{ stepId: 'a', artifactKind: 'knowledge' }, { stepId: 'b', artifactKind: 'execution' }];
+  assert.equal(decideRouting(comp(plain)).status, 'routed');
+  // Irreversible step without its own bound approval.
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true }])).status, 'approval-required');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true' }])).status, 'blocked');
+  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+  assert.equal(decideRouting(comp([boundStep])).status, 'routed');
+  assert.equal(decideRouting(comp([{ ...boundStep, expectedTargetHash: 'b'.repeat(64) }])).status, 'approval-required');
+  // Paid / unknown-cost step, external-send step, L3 step, duplicate ids.
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', costUsd: 1 }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', costUsd: null }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', destination: 'external' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', dataClass: 'L3' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', dataClass: 'L2' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge' }, { stepId: 'a', artifactKind: 'execution' }])).status, 'blocked');
+});
+
+test('regression R5: override requires passed=true and EXECUTED-or-above on both sides', () => {
+  const cap = (mine, theirs) => ({ ORIGIN: snap({ allAxesMin: 8.0, ...mine }), SOLA: snap({ allAxesMin: 9.5, ...theirs }) });
+  assert.equal(decideRouting(route({ capability: cap({}, {}) })).lead, 'SOLA');
+  for (const [mine, theirs] of [
+    [{}, { passed: false }], [{}, { passed: undefined }], [{ passed: false }, {}],
+    [{}, { evidenceStage: 'TEST-COVERED' }], [{ evidenceStage: 'TEST-COVERED' }, {}],
+    [{}, { evidenceStage: 'CODE-PROVEN' }], [{}, { taskCategory: undefined }],
+  ]) {
+    assert.equal(decideRouting(route({ capability: cap(mine, theirs) })).lead, 'ORIGIN', JSON.stringify([mine, theirs]));
+  }
 });

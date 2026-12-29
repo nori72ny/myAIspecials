@@ -46,3 +46,10 @@ node --test test/core-contract.node-check.mjs
 ## 残課題
 - JSON Schema自体の検証は構造確認まで（外部バリデータ未使用、依存ゼロ優先）。配線時に既存CIの検証手段へ寄せる。
 - 台帳・interop・承認配達への接続はS2〜S5の範囲で、本S1では未実施。
+
+## 外部検査対応（2026-12-30、未配線・既定OFFのまま、合格ではない）
+- Claude外部検査（Draft PR #1972、不合格 A1 3.5/A2 6.0/A3 5.0/A4 4.0/A5 8.5/A6 4.0/A7 5.0、欠陥F0〜F13）とChatGPT外部検査（SOLA Draft PR #17、不合格、重大欠陥F-01〜F-05）の修正を適用した。再検査は未実施で、合格ではない。
+- 安全側の既定（2026-12-30採用）：承認TTL上限24時間／能力上書き（R5）は双方とも同一taskCategory・証拠段階EXECUTED以上・passed=true・evidenceRef必須（TEST-COVEREDでは上書き不可）／L0・L1・L2の外部送信とモデル推論送信はすべて承認必須（payloadHash束縛、L1はsanitized必須、費用$0必須）。相手（peer）共有のみ承認不要。
+- `decideRouting` はL2共有条件（項目同意・正規化・自由文なし・秘密値なし）と明示destinationの共有検査を迂回できない。複合タスクは工程単位で不可逆・外部送信・費用・データ分類・承認を検査する。`validateApproval` はexpectedOperationType／expectedTargetHashの省略を拒否する。`validateRoutingDecision` は判定の全項目一致を要求する（改ざん・余分な項目を拒否）。
+- `src/consume.mjs` は単回消費の部品のみで**未配線**。実行直前に消費を配線するまでは、同一承認カードの再利用を判定関数だけでは止められない（残課題）。
+- CI：既存CI（vitest）は `*.node-check.mjs` を実行しない。common-coreテストをCIへ追加するにはワークフロー変更が別途必要（今回の承認範囲外のため未実施、残課題）。

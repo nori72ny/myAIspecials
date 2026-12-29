@@ -32,10 +32,10 @@ export function interopContainsPersonal(dataClass) {
   return CONTRACT.dataClasses[dataClass]?.interopContainsPersonal ?? 'confirmed';
 }
 
-export function validateShareRequest(req) {
+export function validateShareRequest(req, opts = {}) {
   if (!req || typeof req !== 'object') return ng(['SHARE_REQUEST_REQUIRED']);
   const errors = [];
-  if (req.containsSecretValue === true) errors.push('SECRET_VALUE_PROHIBITED');
+  if (req.containsSecretValue !== undefined && req.containsSecretValue !== false) errors.push('SECRET_VALUE_PROHIBITED');
   if (!DATA_CLASSES.includes(req.dataClass)) {
     errors.push('UNKNOWN_DATA_CLASS_FAIL_CLOSED');
     return ng(errors, { interopContainsPersonal: 'confirmed' });
@@ -49,17 +49,29 @@ export function validateShareRequest(req) {
     if (req.destination === 'peer') {
       if (req.itemConsent !== true) errors.push('L2_ITEM_CONSENT_REQUIRED');
       if (req.normalized !== true) errors.push('L2_NORMALIZED_ITEM_REQUIRED');
-      if (req.containsFreeText === true) errors.push('L2_FREE_TEXT_DENIED');
+      if (req.containsFreeText !== undefined && req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     } else if (req.destination === 'model-inference') {
       if (req.modelSendConsent !== true) errors.push('L2_MODEL_SEND_CONSENT_REQUIRED');
       if (req.zdrRoute !== true) errors.push('L2_ZDR_ROUTE_REQUIRED');
-      if (req.containsFreeText === true) errors.push('L2_FREE_TEXT_DENIED');
+      if (req.containsFreeText !== undefined && req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     } else {
       errors.push('L2_EXTERNAL_SEND_DENIED');
     }
   }
   if (!['peer', 'external', 'model-inference'].includes(req.destination)) {
     errors.push('UNKNOWN_DESTINATION');
+  }
+  // $0 is absolute for anything leaving the pair.
+  if (req.destination !== 'peer' && req.costUsd !== 0) errors.push('COST_NONZERO_DENIED');
+  // STRICT (safe default adopted 2026-12-30): anything leaving the pair
+  // (external send AND model inference, L0/L1/L2 alike) is approval-bound
+  // to the exact payload hash; L1 is sanitized-only. Peer share is the
+  // only destination that does not need this approval.
+  if (req.destination === 'external' || req.destination === 'model-inference') {
+    if (req.dataClass === 'L1' && req.sanitized !== true) errors.push('L1_SANITIZED_REQUIRED');
+    if (!req.payloadHash) errors.push('PAYLOAD_HASH_REQUIRED');
+    const v = validateApproval(req.approval, { now: opts.now, expectedOperationType: 'external-send', expectedTargetHash: req.payloadHash });
+    if (!v.ok) errors.push(...v.errors);
   }
   return errors.length ? ng(errors, { interopContainsPersonal: mapping }) : ok({ interopContainsPersonal: mapping });
 }
@@ -71,11 +83,16 @@ export function validateApproval(approval, opts = {}) {
   if (!Number.isFinite(now)) errors.push('INVALID_NOW');
   if (typeof approval.approvalId !== 'string' || approval.approvalId.length === 0) errors.push('APPROVAL_ID_REQUIRED');
   if (!OPERATION_TYPES.includes(approval.operationType)) errors.push('UNKNOWN_OPERATION_TYPE');
-  if (opts.expectedOperationType && approval.operationType !== opts.expectedOperationType) errors.push('OPERATION_TYPE_MISMATCH');
+  // Binding is mandatory: an approval that is not checked against the
+  // exact operation and target it authorizes is not a STRICT approval.
+  if (!opts.expectedOperationType) errors.push('EXPECTED_OPERATION_TYPE_REQUIRED');
+  else if (approval.operationType !== opts.expectedOperationType) errors.push('OPERATION_TYPE_MISMATCH');
   if (approval.operationCount !== 1) errors.push('ONE_CARD_ONE_OPERATION_REQUIRED');
   if (typeof approval.targetHash !== 'string' || !/^(sha256:)?[0-9a-f]{64}$/.test(approval.targetHash)) {
     errors.push('TARGET_HASH_REQUIRED');
-  } else if (opts.expectedTargetHash) {
+  } else if (!opts.expectedTargetHash) {
+    errors.push('EXPECTED_TARGET_HASH_REQUIRED');
+  } else {
     const norm = (h) => String(h).replace(/^sha256:/, '');
     if (norm(approval.targetHash) !== norm(opts.expectedTargetHash)) errors.push('TARGET_HASH_MISMATCH');
   }
@@ -87,6 +104,8 @@ export function validateApproval(approval, opts = {}) {
   if (!Number.isFinite(issued)) errors.push('INVALID_ISSUED_AT');
   if (!Number.isFinite(expires)) errors.push('INVALID_EXPIRES_AT');
   if (Number.isFinite(issued) && Number.isFinite(expires) && expires <= issued) errors.push('EXPIRY_MUST_FOLLOW_ISSUE');
+  // TTL cap 24h (safe default adopted 2026-12-30).
+  if (Number.isFinite(issued) && Number.isFinite(expires) && expires - issued > DAY_MS) errors.push('APPROVAL_TTL_TOO_LONG');
   if (Number.isFinite(issued) && Number.isFinite(now) && issued > now) errors.push('APPROVAL_NOT_YET_ISSUED');
   if (Number.isFinite(expires) && Number.isFinite(now) && expires <= now) errors.push('APPROVAL_EXPIRED');
   if (approval.consumedAt !== undefined && approval.consumedAt !== null) errors.push('APPROVAL_ALREADY_CONSUMED');
@@ -161,7 +180,10 @@ function snapshotUsable(snap, now) {
   const { minDenominator, maxAgeDays } = CONTRACT.capabilityOverride;
   if (!(typeof snap.allAxesMin === 'number' && snap.allAxesMin >= 0 && snap.allAxesMin <= 10)) return false;
   if (!(typeof snap.denominator === 'number' && snap.denominator >= minDenominator)) return false;
-  if (!EVIDENCE_STAGES.includes(snap.evidenceStage) || snap.evidenceStage === 'UNVERIFIED') return false;
+  // R5 evidence floor (safe default 2026-12-30): EXECUTED or above and
+  // an explicit passed=true; TEST-COVERED / CODE-PROVEN never override.
+  if (!['EXECUTED', 'PRODUCTION-VERIFIED', 'INDEPENDENTLY-PASSED'].includes(snap.evidenceStage)) return false;
+  if (snap.passed !== true) return false;
   const measured = parseTime(snap.measuredAt);
   if (!Number.isFinite(measured) || !Number.isFinite(now)) return false;
   const age = now - measured;
@@ -170,10 +192,10 @@ function snapshotUsable(snap, now) {
 
 export function decideRouting(input) {
   if (!input || typeof input !== 'object') {
-    return { status: 'blocked', lead: null, coordinator: null, stepLeads: [], reasonCode: 'ROUTING_INPUT_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, approvalErrors: [], capabilityEvidenceRefs: [] };
+    return { status: 'blocked', lead: null, coordinator: null, stepLeads: [], reasonCode: 'ROUTING_INPUT_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, approvalErrors: [], shareErrors: [], capabilityEvidenceRefs: [] };
   }
   const now = resolveNow(input.now);
-  const base = { stepLeads: [], approvalErrors: [], capabilityEvidenceRefs: [] };
+  const base = { stepLeads: [], approvalErrors: [], shareErrors: [], capabilityEvidenceRefs: [] };
   const provisionalLead =
     leadForKind(input.artifactKind) ??
     (input.artifactKind === 'composite' ? leadForKind(input.finalArtifactKind) : null) ??
@@ -183,27 +205,96 @@ export function decideRouting(input) {
   if (input.costUsd !== 0) {
     return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'COST_NONZERO_OR_UNKNOWN', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false };
   }
+  // Missing or non-boolean irreversible fails closed.
+  if (typeof input.irreversible !== 'boolean') {
+    return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'IRREVERSIBLE_FLAG_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: true };
+  }
+  const interop = interopContainsPersonal(input.dataClass) === 'none';
+  const checkApproval = (approval, expectedOperationType, expectedTargetHash) =>
+    validateApproval(approval, { now: input.now, expectedOperationType, expectedTargetHash }).errors;
   if (interopContainsPersonal(input.dataClass) === 'confirmed') {
+    // Local irreversible work (e.g. data-delete) still needs approval.
+    const errs = input.irreversible ? checkApproval(input.approval, input.expectedOperationType, input.expectedTargetHash) : [];
+    if (errs.length) return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs };
     return { ...base, status: 'local-only', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'SAFETY_CONFIRMED_LOCAL_ONLY', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: input.irreversible === true };
+  }
+
+  // R1b share conditions: routing must not bypass the share rules.
+  // L2 (possible personal) routes only as a consented, normalized,
+  // free-text-free item; secret values never route; an explicit
+  // external / model-inference destination must pass validateShareRequest
+  // (approval-bound, sanitized L1, $0) before any routed decision.
+  {
+    const shareErrors = [];
+    if (input.containsSecretValue !== undefined && input.containsSecretValue !== false) shareErrors.push('SECRET_VALUE_PROHIBITED');
+    if (input.dataClass === 'L2') {
+      if (input.itemConsent !== true) shareErrors.push('L2_ITEM_CONSENT_REQUIRED');
+      if (input.normalized !== true) shareErrors.push('L2_NORMALIZED_ITEM_REQUIRED');
+      if (input.containsFreeText !== false) shareErrors.push('L2_FREE_TEXT_DENIED');
+    }
+    if (input.destination !== undefined) {
+      const v = validateShareRequest({
+        dataClass: input.dataClass, destination: input.destination,
+        itemConsent: input.itemConsent, normalized: input.normalized,
+        containsFreeText: input.containsFreeText, containsSecretValue: input.containsSecretValue,
+        modelSendConsent: input.modelSendConsent, zdrRoute: input.zdrRoute,
+        sanitized: input.sanitized, costUsd: input.costUsd,
+        payloadHash: input.payloadHash, approval: input.approval,
+      }, { now: input.now });
+      if (!v.ok) shareErrors.push(...v.errors);
+    }
+    if (shareErrors.length) {
+      return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'SHARE_CONDITIONS_NOT_MET', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, shareErrors: [...new Set(shareErrors)] };
+    }
   }
 
   // R2 irreversible: valid STRICT approval required before execution.
   if (input.irreversible === true) {
-    const v = validateApproval(input.approval, {
-      now: input.now,
-      expectedOperationType: input.expectedOperationType,
-      expectedTargetHash: input.expectedTargetHash,
-    });
-    if (!v.ok) {
-      return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: v.errors };
+    const errs = checkApproval(input.approval, input.expectedOperationType, input.expectedTargetHash);
+    if (errs.length) {
+      return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs };
     }
   }
 
   // R4 composite decomposition (checked before single-kind R3/R5).
   if (input.artifactKind === 'composite') {
     const steps = Array.isArray(input.steps) ? input.steps : [];
-    if (steps.length === 0 || steps.some((s) => !s || !leadForKind(s.artifactKind) || !s.stepId)) {
+    if (steps.length === 0 || steps.some((s) => !s || !leadForKind(s.artifactKind) || !s.stepId)
+        || new Set(steps.map((s) => s.stepId)).size !== steps.length) {
       return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'COMPOSITE_STEPS_REQUIRED', ruleId: 'R4-COMPOSITE', interopAllowed: false, requiresApproval: false };
+    }
+    // Per-step safety: a composite must not smuggle an irreversible,
+    // external-send, or paid step past the top-level checks. Each step
+    // is checked on its own cost / data class / destination / approval.
+    for (const step of steps) {
+      const stepClass = step.dataClass ?? input.dataClass;
+      if (step.costUsd !== undefined && step.costUsd !== 0) {
+        return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'STEP_COST_NONZERO_OR_UNKNOWN', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, shareErrors: [`${step.stepId}:COST_NONZERO_DENIED`] };
+      }
+      if (step.irreversible !== undefined && typeof step.irreversible !== 'boolean') {
+        return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'STEP_IRREVERSIBLE_FLAG_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: true, shareErrors: [`${step.stepId}:IRREVERSIBLE_FLAG_REQUIRED`] };
+      }
+      if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3' || stepClass === 'L4') {
+        const v = validateShareRequest({
+          dataClass: stepClass, destination: step.destination ?? 'peer',
+          itemConsent: step.itemConsent ?? input.itemConsent,
+          normalized: step.normalized ?? input.normalized,
+          containsFreeText: step.containsFreeText ?? input.containsFreeText,
+          containsSecretValue: step.containsSecretValue ?? input.containsSecretValue,
+          modelSendConsent: step.modelSendConsent, zdrRoute: step.zdrRoute,
+          sanitized: step.sanitized, costUsd: step.costUsd ?? 0,
+          payloadHash: step.payloadHash, approval: step.approval,
+        }, { now: input.now });
+        if (!v.ok) {
+          return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'STEP_SHARE_CONDITIONS_NOT_MET', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, shareErrors: v.errors.map((e) => `${step.stepId}:${e}`) };
+        }
+      }
+      if (step.irreversible === true) {
+        const errs = checkApproval(step.approval, step.expectedOperationType, step.expectedTargetHash);
+        if (errs.length) {
+          return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'STEP_IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs.map((e) => `${step.stepId}:${e}`) };
+        }
+      }
     }
     const coordinator = leadForKind(input.finalArtifactKind) ?? CONTRACT.routing.defaultLead;
     return {
@@ -214,7 +305,7 @@ export function decideRouting(input) {
       stepLeads: steps.map((s) => ({ stepId: s.stepId, lead: leadForKind(s.artifactKind) })),
       reasonCode: leadForKind(input.finalArtifactKind) ? 'COMPOSITE_FINAL_ARTIFACT_COORDINATOR' : 'ROUTING_DEFAULT',
       ruleId: 'R4-COMPOSITE',
-      interopAllowed: true,
+      interopAllowed: interop,
       requiresApproval: false,
     };
   }
@@ -227,7 +318,13 @@ export function decideRouting(input) {
     const mine = input.capability?.[kindLead];
     const theirs = input.capability?.[peer];
     const threshold = CONTRACT.capabilityOverride.passThresholdAllAxesMin;
+    const sameTask = (x) => typeof input.taskCategory === 'string' && x?.taskCategory === input.taskCategory
+      && ['EXECUTED', 'PRODUCTION-VERIFIED', 'INDEPENDENTLY-PASSED'].includes(x.evidenceStage)
+      && x.passed === true
+      && typeof x.evidenceRef === 'string' && x.evidenceRef.length > 0;
     if (
+      sameTask(mine) &&
+      sameTask(theirs) &&
       snapshotUsable(mine, now) &&
       snapshotUsable(theirs, now) &&
       mine.allAxesMin < threshold &&
@@ -240,7 +337,7 @@ export function decideRouting(input) {
         coordinator: peer,
         reasonCode: 'CAPABILITY_OVERRIDE',
         ruleId: 'R5-CAPABILITY-OVERRIDE',
-        interopAllowed: true,
+        interopAllowed: interop,
         requiresApproval: false,
         capabilityEvidenceRefs: [mine.evidenceRef, theirs.evidenceRef].filter(Boolean),
       };
@@ -252,15 +349,18 @@ export function decideRouting(input) {
       coordinator: kindLead,
       reasonCode: input.artifactKind === 'execution' ? 'ARTIFACT_EXECUTION' : 'ARTIFACT_KNOWLEDGE',
       ruleId: 'R3-ARTIFACT-KIND',
-      interopAllowed: true,
+      interopAllowed: interop,
       requiresApproval: false,
     };
   }
 
   // R6 default.
   const lead = CONTRACT.routing.defaultLead;
-  return { ...base, status: 'routed', lead, coordinator: lead, reasonCode: 'ROUTING_DEFAULT', ruleId: 'R6-DEFAULT', interopAllowed: true, requiresApproval: false };
+  return { ...base, status: 'routed', lead, coordinator: lead, reasonCode: 'ROUTING_DEFAULT', ruleId: 'R6-DEFAULT', interopAllowed: interop, requiresApproval: false };
 }
+
+const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
 
 export function validateRoutingDecision(decision, input) {
   if (!decision || typeof decision !== 'object') return ng(['ROUTING_DECISION_REQUIRED']);
@@ -276,7 +376,7 @@ export function validateRoutingDecision(decision, input) {
     const refs = decision.capabilityEvidenceRefs;
     if (!Array.isArray(refs) || refs.length === 0) errors.push('CAPABILITY_EVIDENCE_REF_REQUIRED');
   }
-  if (decision.status !== expected.status || decision.lead !== expected.lead || decision.reasonCode !== expected.reasonCode) {
+  if (canon(decision) !== canon(expected)) {
     errors.push('DECISION_DOES_NOT_MATCH_ROUTING_TABLE');
   }
   return errors.length ? ng(errors, { expected }) : ok({ expected });

@@ -42,7 +42,8 @@ export function validateLedger(ledger) {
   }
   const seenRecordIds = new Set();
   for (const record of ledger.records) {
-    const id = record?.recordId ?? '(missing recordId)';
+    if (!record || typeof record !== 'object') { errors.push('RECORD_NOT_OBJECT'); continue; }
+    const id = record.recordId ?? '(missing recordId)';
     const s1 = validateCapabilityRecord(record, { now: ledger.asOf });
     for (const e of s1.errors) errors.push(`${id}: ${e}`);
 
@@ -70,6 +71,22 @@ export function validateLedger(ledger) {
       }
       if (record.allAxesMin !== undefined) errors.push(`${id}: UNVERIFIED_CANNOT_CLAIM_ALL_AXES_MIN`);
     }
+    if (['estimate-not-a-measurement', 'unverified-marker-not-a-measurement'].includes(record.valueSemantics) && record.evidenceStage !== 'UNVERIFIED') {
+      errors.push(`${id}: NON_MEASUREMENT_MUST_STAY_UNVERIFIED`);
+    }
+    if (record.valueSemantics === 'measured-count' && record.measuredValue !== record.numerator) {
+      errors.push(`${id}: COUNT_VALUE_MUST_EQUAL_NUMERATOR`);
+    }
+    // passed=true must agree with the measurement itself: a partial
+    // count (e.g. 37/47) or a sub-9.0 external score cannot be flipped
+    // to passed by relabelling alone.
+    if (record.passed === true && record.valueSemantics === 'measured-count' && record.numerator !== record.denominator) {
+      errors.push(`${id}: PASSED_REQUIRES_FULL_COUNT`);
+    }
+    if (record.passed === true && record.valueSemantics === 'external-score'
+        && !(typeof record.allAxesMin === 'number' && record.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin)) {
+      errors.push(`${id}: PASSED_EXTERNAL_SCORE_REQUIRES_ALL_AXES_MIN_9`);
+    }
     if (record.evidenceStage === 'INDEPENDENTLY-PASSED') {
       if (record.passed !== true) errors.push(`${id}: INDEPENDENTLY_PASSED_MUST_PASS`);
       if (record.independent !== true) errors.push(`${id}: INDEPENDENCE_REQUIRED`);
@@ -94,8 +111,8 @@ export function validateLedger(ledger) {
           measuredAt: record.measuredAt,
           productionRef: record.productionRef,
           independent: record.independent,
-          creatorId: record.creatorId ?? 'ledger-subject',
-          evaluatorId: record.evaluatorId ?? (record.independent ? 'external-evaluator' : 'ledger-subject'),
+          creatorId: record.creatorId,
+          evaluatorId: record.evaluatorId,
         },
         { now: ledger.asOf },
       );
@@ -125,14 +142,22 @@ export function summarizeLedger(ledger) {
   };
 }
 
-// Freshness against the adopted 30-day window, evaluated at ledger.asOf
-// so results are reproducible regardless of when this script runs.
-export function freshnessReport(ledger) {
-  const asOf = Date.parse(ledger.asOf);
-  const maxAgeDays = CONTRACT.capabilityOverride.maxAgeDays;
+// Freshness against the adopted 30-day window. Default evaluation time
+// is ledger.asOf (reproducible); callers may pass the run time. The
+// comparison is exact to the millisecond: 30 days + 1ms is stale
+// (ageDays is display-only, floored).
+export function freshnessReport(ledger, now = ledger.asOf) {
+  const at = Date.parse(now);
+  const maxAgeMs = CONTRACT.capabilityOverride.maxAgeDays * DAY_MS;
   return ledger.records.map((record) => {
-    const ageDays = Math.floor((asOf - Date.parse(record.measuredAt)) / DAY_MS);
-    return { recordId: record.recordId, measuredAt: record.measuredAt, ageDays, fresh: ageDays >= 0 && ageDays <= maxAgeDays };
+    const ageMs = at - Date.parse(record.measuredAt);
+    const expiresOk = record.expiresAt === undefined
+      || (Number.isFinite(Date.parse(record.expiresAt)) && Date.parse(record.expiresAt) > at);
+    return {
+      recordId: record.recordId, measuredAt: record.measuredAt,
+      ageDays: Math.floor(ageMs / DAY_MS),
+      fresh: Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxAgeMs && expiresOk,
+    };
   });
 }
 
@@ -152,7 +177,9 @@ export function snapshotFromRecord(record) {
     evidenceStage: record.evidenceStage,
     measuredAt: record.measuredAt,
     evidenceRef: `capability-ledger:${record.recordId}`,
+    passed: record.passed === true,
   };
+  if (record.taskCategory) snapshot.taskCategory = record.taskCategory;
   if (typeof record.allAxesMin === 'number') snapshot.allAxesMin = record.allAxesMin;
   return snapshot;
 }
@@ -162,7 +189,7 @@ export function snapshotFromRecord(record) {
 export function shadowRequests(ledger) {
   const now = ledger.asOf;
   const snap = (recordId) => snapshotFromRecord(findRecord(ledger, recordId));
-  const base = { dataClass: 'L1', costUsd: 0, irreversible: false, now };
+  const base = { requestId: 'shadow', dataClass: 'L1', costUsd: 0, irreversible: false, now };
   return [
     {
       id: 'shadow-01-code-fix',

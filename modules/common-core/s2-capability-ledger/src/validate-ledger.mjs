@@ -6,14 +6,14 @@ import { loadLedger, validateLedger, summarizeLedger, freshnessReport, runShadow
 const ledger = loadLedger();
 const validation = validateLedger(ledger);
 const summary = summarizeLedger(ledger);
-const freshness = freshnessReport(ledger);
+const freshness = freshnessReport(ledger, new Date().toISOString());
 const shadow = runShadowRouting(ledger);
 
 console.log(`ledger: ${ledger.ledgerId} ${ledger.ledgerVersion} asOf=${ledger.asOf} status=${ledger.status}`);
 console.log(`records: ${summary.total} byOwner=${JSON.stringify(summary.byOwner)}`);
 console.log(`byStage: ${JSON.stringify(summary.byStage)}`);
 console.log(`INDEPENDENTLY-PASSED: ${summary.independentlyPassed} / allAxesMin>=9.0: ${summary.allAxesMinAtLeast9} (external pass = 0, not a pass)`);
-console.log(`fresh (<=30d at asOf): ${freshness.filter((f) => f.fresh).length}/${freshness.length}` +
+console.log(`fresh (<=30d at run time): ${freshness.filter((f) => f.fresh).length}/${freshness.length}` +
   (freshness.some((f) => !f.fresh) ? ` stale=${freshness.filter((f) => !f.fresh).map((f) => f.recordId).join(',')}` : ''));
 console.log(`validation: ${validation.ok ? 'OK' : 'NG'}`);
 for (const e of validation.errors) console.log(`  error: ${e}`);
