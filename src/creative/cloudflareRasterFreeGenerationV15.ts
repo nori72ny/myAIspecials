@@ -54,7 +54,7 @@
  *   - Prompt enhancement (fail-soft): the user prompt is first rewritten by
  *     the free chat model for composition/texture/lighting. Any failure
  *     keeps the original prompt. See rasterPromptEnhancementV15.
- *   - Model choice: FLUX.2 Klein 4B is the default (~126 reserved Neurons
+ *   - Model choice: FLUX.2 Klein 4B is the default (~105 reserved Neurons
  *     per 1024x1024 candidate). FLUX.2 Klein 9B is an explicit opt-in via
  *     ORIGIN_CLOUDFLARE_IMAGE_MODEL (~1,373 Neurons per candidate, ~11x the
  *     cost for a higher-quality model). Models without published Neuron
