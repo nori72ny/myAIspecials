@@ -249,10 +249,10 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       date: new Date(NOW_IN_WINDOW()).toISOString().slice(0, 10),
       allocationNeurons: 10_000,
       usedBeforeNeurons: 100,
-      estimatedGenerationNeurons: 32,
+      estimatedGenerationNeurons: 105,
       semanticCriticReservedNeurons: 256,
       // 1 planned candidate + 1 budgeted retry, reserved up front.
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       candidatesPlanned: 1,
       candidatesGenerated: 1,
       retryBudgeted: true,
@@ -610,7 +610,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(delivery.result.costEvidence).toBe('per-request-usage-reported; aggregate-reconciliation-deferred');
     expect(delivery.usage).toMatchObject({
       usedBeforeNeurons: 100,
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       observedDeltaNeurons: null,
       usedAfterNeurons: null,
       reconciliationMethod: 'per-request-reported',
@@ -633,7 +633,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(state.imageRuns).toBe(2); // failed candidate + budgeted retry
     expect(state.criticRuns).toBe(2);
     expect(delivery.quality.retryUsed).toBe(true);
-    // (140 generation + 35 critic) x 2 attempts, all inside the 576 reserve.
+    // (140 generation + 35 critic) x 2 attempts, all inside the 722 reserve.
     expect(delivery.usage.reportedNeurons).toBe(350);
     expect(delivery.usage.reconciliationMethod).toBe('per-request-reported');
   });
@@ -692,7 +692,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(state.criticRuns).toBe(2);
     expect(delivery.result.costEvidence).toBe('per-request-usage-reported; aggregate-reconciliation-deferred');
     expect(delivery.usage).toMatchObject({
-      reservedNeurons: 864,
+      reservedNeurons: 1083,
       observedDeltaNeurons: null,
       usedAfterNeurons: null,
       reconciliationMethod: 'per-request-reported',
@@ -756,7 +756,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       // loser critic is counted at its reserve cap, so that shape on
       // its own now delivers (see the cap-accounting test above); this
       // variant raises the generation reports so the accounted total
-      // (300 + 256 + 300 + 35 = 891) exceeds the 864 reserve and the
+      // (400 + 256 + 400 + 35 = 1091) exceeds the 1083 reserve and the
       // delivery still fails closed — on the over-reserve total. The
       // 案1 record is unchanged: the failure record and the server log
       // still name the classification the exception path captured
@@ -764,7 +764,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       // recoverable from the record and the log alone.
       const state = baseState({
         lagUsage: true,
-        generationReportedNeurons: 300,
+        generationReportedNeurons: 400,
         criticReportedNeurons: 35,
         criticFailFirstCalls: 1,
       });
@@ -776,7 +776,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       expect(error).toBeInstanceOf(CloudflareRasterUsageReconciliationErrorV15);
       const failure = error as CloudflareRasterUsageReconciliationErrorV15;
       expect(failure.usage.reconciliationReason).toBe('per-request-usage-over-reserve');
-      expect(failure.usage.reportedNeurons).toBe(891);
+      expect(failure.usage.reportedNeurons).toBe(1091);
       expect(failure.usage.unreportedCalls).toHaveLength(1);
       const unreported = failure.usage.unreportedCalls[0]!;
       expect(unreported.call).toBe('semantic-critic');
@@ -838,7 +838,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
   it('delivers on complete per-request reports when the aggregate delta lands far over the reserve', async () => {
     // Production batch repro (2026-11-07): under consecutive requests, the
     // delta that lands inside this request's polling window is the backlog
-    // of earlier requests (here: a 5,000-Neuron jump against a 576
+    // of earlier requests (here: a 5,000-Neuron jump against a 722
     // reserve). The aggregate cannot attribute it to this request, so the
     // request's own complete, in-bounds reports carry the delivery. With
     // complete reports the window is never even opened, so the backlog
@@ -858,7 +858,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(delivery.result.costEvidence).toBe('per-request-usage-reported; aggregate-reconciliation-deferred');
     expect(delivery.usage).toMatchObject({
       usedBeforeNeurons: 100,
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       observedDeltaNeurons: null,
       usedAfterNeurons: null,
       reconciliationMethod: 'per-request-reported',
@@ -955,7 +955,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       date: new Date(NOW_IN_WINDOW()).toISOString().slice(0, 10),
       allocationNeurons: 10_000,
       usedBeforeNeurons: 100,
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       candidatesPlanned: 1,
       candidatesGenerated: 1,
       observedDeltaNeurons: 0,
@@ -1001,7 +1001,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       expect(records[0]).toMatchObject({
         reconciliationReason: 'per-request-usage-incomplete',
         reconciliationMethod: null,
-        reservedNeurons: 576,
+        reservedNeurons: 722,
         reportedNeurons: null,
         reportedCalls: [
           { candidateIndex: 0, retried: false, call: 'generation', reportedNeurons: null },
@@ -1057,7 +1057,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     const state = baseState({
       lagUsage: true,
       generationReportedNeurons: 400,
-      criticReportedNeurons: 300,
+      criticReportedNeurons: 400,
     });
     const fetchMock = dispatchFetch(state);
     await expect(generateCloudflareRasterImageFreeProofV15(
@@ -1065,7 +1065,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST },
     )).rejects.toThrow('CLOUDFLARE_USAGE_RECONCILIATION_FAILED');
     expect(state.imageRuns).toBe(1);
-    // The reports are complete (700 > the 576 reserve), so the polling
+    // The reports are complete (800 > the 722 reserve), so the polling
     // window is skipped and decide fails closed on the primary evidence
     // alone: only the baseline GraphQL read happened.
     const graphqlCalls = fetchMock.mock.calls.filter(
@@ -1159,13 +1159,13 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(state.criticRuns).toBe(2);
     // Same outcome the serial loop produced for these candidates: the
     // higher-scoring second candidate wins, the reserve was computed for
-    // 2 candidates + the retry up front (3 x (32 + 256)), and
+    // 2 candidates + the retry up front (3 x (105 + 256)), and
     // reconciliation is carried by the complete per-request reports
     // (104.2 generation + 41.3 critic, per candidate).
     expect(delivery.usage).toMatchObject({
       candidatesPlanned: 2,
       candidatesGenerated: 2,
-      reservedNeurons: 864,
+      reservedNeurons: 1083,
       reconciliationMethod: 'per-request-reported',
       reportedNeurons: 291,
     });
