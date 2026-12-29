@@ -51,23 +51,27 @@ describe('cloudflareRasterFreeQuotaV15 pricing evidence', () => {
 });
 
 describe('cloudflareRasterFreeQuotaV15 estimate', () => {
-  it('over-estimates a 1024x1024 generation above the published ~110 Neurons', () => {
-    // 4 output tiles x (5.37 input + 26.05 output) = 125.68 -> 126.
-    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 1024, height: 1024 })).toBe(126);
+  it('reserves above the published 104.20 Neurons for a 1024x1024 generation', () => {
+    // First output megapixel is a flat 104.20 Neurons -> ceil 105.
+    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 1024, height: 1024 })).toBe(105);
   });
 
-  it('charges one tile for a 512x512 image and scales by tiles', () => {
-    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 512, height: 512 })).toBe(32);
-    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 768, height: 1024 })).toBe(126);
-    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 256, height: 256 })).toBe(32);
+  it('charges the flat first megapixel even for small images', () => {
+    // Regression: the retired per-tile rates reserved only 32 Neurons for
+    // 256x256/512x512, below the flat 104.20 first-megapixel charge.
+    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 512, height: 512 })).toBe(105);
+    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 768, height: 1024 })).toBe(105);
+    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 256, height: 256 })).toBe(105);
+    // 2048x2048 = 4 MP (1 MP = 1024x1024) -> 4 x 104.20 = 416.80 -> 417.
+    expect(estimateCloudflareRasterGenerationNeuronsV15({ width: 2048, height: 2048 })).toBe(417);
   });
 
-  it('adds reference-image tiles for edits', () => {
+  it('adds reference-image megapixels for edits', () => {
     expect(estimateCloudflareRasterGenerationNeuronsV15({
       width: 1024,
       height: 1024,
       referenceImages: [{ width: 320, height: 240 }],
-    })).toBe(158); // (4 + 1) tiles x 31.42 = 157.1 -> 158
+    })).toBe(126); // 104.20 output + 21.48 input (rounded up to 1 MP) = 125.68 -> 126
   });
 
   it('prices the 9B model with the flat first-megapixel charge', () => {

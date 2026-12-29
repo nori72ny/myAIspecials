@@ -927,7 +927,7 @@ describe('rasterImageV15Router', () => {
     expect(response.body.usage).toMatchObject({
       allocationNeurons: 10_000,
       usedBeforeNeurons: 100,
-      reservedNeurons: 1_146,
+      reservedNeurons: 1_083,
       candidatesPlanned: 2,
       candidatesGenerated: 2,
       observedDeltaNeurons: 10_000,
