@@ -11,11 +11,20 @@ begin;
 set local statement_timeout = '30s';
 set local lock_timeout = '5s';
 
+-- 実測記録: 実行日時・実行ロール種別・下記件数・所要時間・例外有無のみ。
+-- 行内容・ハッシュ・秘密値は記録しない（2026-12-29、外部9.28 P1対応）。
+select clock_timestamp() as rollback_started_at, current_user as executor_role;
+
 do $$
+declare
+  revoked_exists boolean := to_regclass('public.origin_owner_revoked_sessions') is not null;
+  attempts_exists boolean := to_regclass('public.origin_owner_login_attempts') is not null;
 begin
-  if to_regclass('public.origin_owner_revoked_sessions') is null
-     and to_regclass('public.origin_owner_login_attempts') is null then
+  if not revoked_exists and not attempts_exists then
     raise exception 'rollback target tables do not exist (migration not applied); stopping';
+  end if;
+  if revoked_exists <> attempts_exists then
+    raise exception 'partial state: only one rollback target table exists; stopping for decision';
   end if;
 end $$;
 
@@ -33,6 +42,10 @@ drop table if exists public.origin_owner_revoked_sessions;
 
 select
   to_regclass('public.origin_owner_revoked_sessions') is null as revoked_dropped,
-  to_regclass('public.origin_owner_login_attempts') is null as attempts_dropped;
+  to_regclass('public.origin_owner_login_attempts') is null as attempts_dropped,
+  clock_timestamp() as rollback_finished_at;
+-- ドライラン（ROLLBACK）後は件数を再確認し、ドライラン前と一致することを
+-- 実測記録へ残す。実切り戻し（COMMIT）後は status・発行口2件503・
+-- health ok・通常質問200 を確認してから完了とする。
 
 rollback; -- ドライラン。実切り戻し時のみ commit; に変更する
