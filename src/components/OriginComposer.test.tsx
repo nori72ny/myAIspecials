@@ -44,9 +44,22 @@ describe('OriginComposer (P1-7 第1段 共通入力部品)', () => {
       expect(el.getAttribute('enterkeyhint')).toBe('enter');
       fireEvent.keyDown(el, { key: 'Enter' });
       expect(onKeyDown).not.toHaveBeenCalled();
+      fireEvent.keyDown(el, { key: 'Enter', ctrlKey: true });
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
       window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
       fireEvent.keyDown(el, { key: 'Enter' });
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(2);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('mobileEnterNewline: 物理キーボード環境ではenterKeyHintを付けない', () => {
+    const original = window.matchMedia;
+    try {
+      window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+      render(<OriginComposer mobileEnterNewline aria-label="依頼" value="" onChange={() => {}} />);
+      expect(screen.getByLabelText('依頼').getAttribute('enterkeyhint')).toBeNull();
     } finally {
       window.matchMedia = original;
     }
