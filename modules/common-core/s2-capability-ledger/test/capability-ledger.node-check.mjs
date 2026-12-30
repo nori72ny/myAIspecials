@@ -99,9 +99,20 @@ test('key measured values match their sources (no inflation)', () => {
 });
 
 test('freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record', () => {
-  const report = freshnessReport(ledger);
+  // D5 (Claude v7): default freshness is at real now; the at-asOf
+  // view is explicit.
+  const report = freshnessReport(ledger, ledger.asOf);
   assert.equal(report.length, ledger.records.length);
-  assert.ok(report.every((f) => f.fresh), JSON.stringify(report.filter((f) => !f.fresh)));
+  // D4 (Perplexity v7, integrated): redacted-expiry records are
+  // unknown (null) at asOf, never fresh and never stale; every
+  // other record is fresh. This holds in both data forms, before
+  // and after the masked form is tagged by the mask generator.
+  const redactedIds = ledger.records
+    .filter((r) => r.expiresAtRedacted === true).map((r) => r.recordId);
+  assert.deepEqual(
+    report.filter((f) => f.fresh === null).map((f) => f.recordId), redactedIds);
+  assert.ok(report.every((f) => f.fresh === true || f.fresh === null),
+    JSON.stringify(report.filter((f) => f.fresh === false)));
   const oldest = [...report].sort((a, b) => b.ageDays - a.ageDays)[0];
   assert.equal(oldest.recordId, 'sola-privacy-guard-20261206');
   // measuredAt is date-only (parsed as UTC midnight), asOf is
@@ -448,4 +459,53 @@ test('regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapsh
   const bad = clone();
   bad.records[0].caseCount = 0;
   assert.ok(validateLedger(bad).errors.some((e) => e.includes('CASE_COUNT_MUST_BE_POSITIVE_INTEGER')));
+});
+
+test('regression D5/D6 (Claude v7): freshness judged at trusted now, not fixed asOf; hostile ledger refuses', () => {
+  const future = '2027-03-01T00:00:00+09:00';
+  // At a future trusted now every record is stale and validation fails.
+  const v = validateLedger(ledger, { now: future });
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.some((e) => e.includes('RECORD_STALE_AT_NOW')), JSON.stringify(v.errors.slice(0, 3)));
+  assert.equal(freshnessReport(ledger, future).every((f) => !f.fresh), true);
+  // At asOf (explicit) the same ledger is fresh and validates.
+  assert.equal(validateLedger(ledger, { now: ledger.asOf }).ok, true);
+  // asOf in the future relative to trusted now is refused.
+  assert.equal(validateLedger(ledger, { now: '2026-12-01T00:00:00+09:00' }).ok, false);
+  // Hostile getter ledger: refusal, never a throw.
+  const thrower = {};
+  Object.defineProperty(thrower, 'records', {
+    enumerable: true, get() { throw new Error('boom'); },
+  });
+  assert.equal(validateLedger(thrower).ok, false);
+  assert.equal(freshnessReport(thrower)[0].fresh, false);
+});
+
+test('regression D4 (Perplexity v7): redacted expiry is freshness-unknown, never fresh', () => {
+  const masked = clone();
+  delete masked.records[0].expiresAt;
+  masked.records[0].expiresAtRedacted = true;
+  assert.equal(validateLedger(masked).ok, true);
+  const report = freshnessReport(masked, masked.asOf);
+  assert.equal(report[0].fresh, null);
+  assert.equal(report[0].expiryStatus, 'redacted-private');
+  // The snapshot carries the marker so R5 cannot treat it as fresh.
+  assert.equal(snapshotFromRecord(masked.records[0]).expiresAtRedacted, true);
+  // Contradictory / non-true markers are refused by name.
+  const both = clone();
+  both.records[0].expiresAt = '2027-01-01T00:00:00+09:00';
+  both.records[0].expiresAtRedacted = true;
+  assert.ok(validateLedger(both).errors
+    .some((e) => e.includes('EXPIRES_AT_REDACTED_MUST_BE_TRUE_WITHOUT_EXPIRES_AT')));
+  const falsy = clone();
+  falsy.records[0].expiresAtRedacted = false;
+  assert.ok(validateLedger(falsy).errors
+    .some((e) => e.includes('EXPIRES_AT_REDACTED_MUST_BE_TRUE_WITHOUT_EXPIRES_AT')));
+  // Integration (Claude D5 x Perplexity D4): unknown is not stale at
+  // a trusted now inside the age window, and age-provable staleness
+  // of a redacted record still reports false, never null.
+  assert.equal(validateLedger(masked, { now: masked.asOf }).ok, true);
+  const aged = freshnessReport(masked, '2027-03-01T00:00:00+09:00');
+  assert.equal(aged[0].fresh, false);
+  assert.equal(aged[0].expiryStatus, 'redacted-private');
 });

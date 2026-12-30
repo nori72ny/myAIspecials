@@ -13,6 +13,8 @@ import {
   validateRoutingDecision,
   parseIsoInstant,
   parseDateOrInstant,
+  snapshotFrozen,
+  snapshotErrorCode,
 } from '../../s1-core-contract/src/validator.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,9 +51,22 @@ const LEDGER_FIELDS = new Set([
   'asOf', 'contractRef', 'honestyNotes', 'ledgerId', 'ledgerVersion',
   'planRef', 'policyRef', 'provisionalThresholds', 'records', 'status',
 ]);
-export function validateLedger(ledger, opts = {}) {
+export function validateLedger(rawLedger, rawOpts = {}) {
   const errors = [];
-  if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) return { ok: false, errors: ['LEDGER_REQUIRED'] };
+  if (!rawLedger || typeof rawLedger !== 'object' || Array.isArray(rawLedger)) return { ok: false, errors: ['LEDGER_REQUIRED'] };
+  // D6: judge a frozen snapshot read once; hostile getters refuse.
+  let ledger; let opts;
+  try {
+    ledger = snapshotFrozen(rawLedger);
+    opts = {
+      expectedDigest: rawOpts.expectedDigest,
+      expectedRecordIds: rawOpts.expectedRecordIds,
+      currentCounts: rawOpts.currentCounts,
+      now: rawOpts.now,
+    };
+  } catch (e) {
+    return { ok: false, errors: [snapshotErrorCode(e)] };
+  }
   for (const k of Object.keys(ledger)) {
     if (!LEDGER_FIELDS.has(k)) errors.push(`UNKNOWN_LEDGER_FIELD:${k}`);
   }
@@ -83,6 +98,26 @@ export function validateLedger(ledger, opts = {}) {
   if (!Array.isArray(ledger.records) || ledger.records.length === 0) {
     errors.push('RECORDS_REQUIRED');
     return { ok: false, errors };
+  }
+  // D5 (Claude v7): freshness was judged only against the ledger's
+  // own fixed asOf, so a stale ledger validated forever. When the
+  // caller supplies a trusted now (the CLI always does), asOf must
+  // not be in the future and every record must still be inside the
+  // 30-day window and unexpired at that now. Without opts.now this
+  // stays a reproducible structural check and claims no freshness.
+  if (opts.now !== undefined) {
+    const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
+    if (!Number.isFinite(nowMs)) errors.push('INVALID_NOW');
+    else {
+      if (Number.isFinite(asOf) && asOf > nowMs) errors.push('AS_OF_IN_FUTURE');
+      for (const f of freshnessReport(ledger, nowMs)) {
+        // Integration: fresh===null (redacted expiry, D4) is unknown,
+        // not provably stale; it is reported as unknown by the CLI
+        // and never counted fresh, but does not fail as stale. An
+        // age-provable stale redacted record still reports false.
+        if (f.fresh === false) errors.push(`${f.recordId}: RECORD_STALE_AT_NOW`);
+      }
+    }
   }
   const seenRecordIds = new Set();
   for (const record of ledger.records) {
@@ -125,6 +160,13 @@ export function validateLedger(ledger, opts = {}) {
     if (record.taskCategory !== undefined
         && !(typeof record.taskCategory === 'string' && record.taskCategory.length > 0)) {
       errors.push(`${id}: TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING`);
+    }
+    // D4 (Perplexity v7, integrated): expiresAtRedacted marks a
+    // masked-form record whose private expiry was removed. It must
+    // be exactly true and cannot coexist with a visible expiresAt.
+    if (record.expiresAtRedacted !== undefined
+        && (record.expiresAtRedacted !== true || record.expiresAt !== undefined)) {
+      errors.push(`${id}: EXPIRES_AT_REDACTED_MUST_BE_TRUE_WITHOUT_EXPIRES_AT`);
     }
     if (record.expiresAt !== undefined) {
       const exp = parseIsoInstant(record.expiresAt);
@@ -250,21 +292,40 @@ export function summarizeLedger(ledger) {
   };
 }
 
-// Freshness against the adopted 30-day window. Default evaluation time
-// is ledger.asOf (reproducible); callers may pass the run time. The
+// Freshness against the adopted 30-day window. D5 (Claude v7): the
+// default evaluation time is the REAL current time, not the
+// ledger's fixed asOf — defaulting to asOf reported every record
+// fresh forever, however old the ledger was. Callers wanting the
+// reproducible at-asOf view pass ledger.asOf explicitly. The
 // comparison is exact to the millisecond: 30 days + 1ms is stale
 // (ageDays is display-only, floored).
-export function freshnessReport(ledger, now = ledger.asOf) {
+export function freshnessReport(rawLedger, now = Date.now()) {
+  let ledger;
+  try { ledger = snapshotFrozen(rawLedger); } catch {
+    return [{ recordId: null, measuredAt: null, ageDays: null, fresh: false }];
+  }
+  if (!ledger || !Array.isArray(ledger.records)) {
+    return [{ recordId: null, measuredAt: null, ageDays: null, fresh: false }];
+  }
   const at = typeof now === 'number' ? now : parseIsoInstant(now);
   const maxAgeMs = CONTRACT.capabilityOverride.maxAgeDays * DAY_MS;
   return ledger.records.map((record) => {
     const ageMs = at - parseDateOrInstant(record.measuredAt);
     const expiresOk = record.expiresAt === undefined
       || (Number.isFinite(parseIsoInstant(record.expiresAt)) && parseIsoInstant(record.expiresAt) > at);
+    // D4 (Perplexity v7, integrated): redacted expiry = freshness
+    // unknown (null), never fresh; the masked form must not print
+    // "fresh N/N" over records whose real deadline it cannot see.
+    // Integration refinement: age staleness is still provable from
+    // the visible measuredAt, so an out-of-window redacted record
+    // reports false (stale), not null.
+    const redacted = record.expiresAtRedacted === true;
+    const ageOk = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxAgeMs;
     return {
       recordId: record.recordId, measuredAt: record.measuredAt,
       ageDays: Math.floor(ageMs / DAY_MS),
-      fresh: Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxAgeMs && expiresOk,
+      fresh: redacted && ageOk ? null : ageOk && expiresOk,
+      ...(redacted ? { expiryStatus: 'redacted-private' } : {}),
     };
   });
 }
@@ -295,6 +356,7 @@ export function snapshotFromRecord(record) {
   if (Number.isInteger(record.caseCount)) snapshot.caseCount = record.caseCount;
   if (Number.isInteger(record.inspectionCount)) snapshot.inspectionCount = record.inspectionCount;
   if (record.expiresAt) snapshot.expiresAt = record.expiresAt;
+  if (record.expiresAtRedacted === true) snapshot.expiresAtRedacted = true;
   if (typeof record.allAxesMin === 'number') snapshot.allAxesMin = record.allAxesMin;
   return snapshot;
 }
@@ -365,7 +427,13 @@ export function shadowRequests(ledger) {
     {
       id: 'shadow-08-irreversible-no-approval',
       descriptionJa: '不可逆操作（本番公開）で承認なし：approval-requiredで停止',
-      input: { ...base, artifactKind: 'execution', irreversible: true },
+      // D1/D3 (Claude v7): the rehearsed publish declares its
+      // destination and payload hash explicitly; omission no longer
+      // skips the external share inspection.
+      input: {
+        ...base, artifactKind: 'execution', irreversible: true,
+        destination: 'external', payloadHash: '0'.repeat(64),
+      },
     },
     {
       id: 'shadow-09-override-attempt-auth-vs-sola',

@@ -16,7 +16,7 @@
 import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
-import { CONTRACT, deepFreeze, snapshotFrozen, isTooDeep } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, deepFreeze, snapshotFrozen, snapshotErrorCode } from '../../s1-core-contract/src/validator.mjs';
 import {
   consumeApprovalId, readConsumedLog, consumedLogPath,
 } from '../../s1-core-contract/src/consume.mjs';
@@ -103,8 +103,7 @@ export function verifyApproval(rawRecord, { publicKey, expectedOperationType, ex
     record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
       ? snapshotFrozen(rawRecord) : rawRecord;
   } catch (e) {
-    if (isTooDeep(e)) return { ok: false, errors: ['INPUT_TOO_DEEP'] };
-    throw e;
+    return { ok: false, errors: [snapshotErrorCode(e)] };
   }
   const errors = [];
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
@@ -144,9 +143,8 @@ export function resolveSignedApproval(rawRecord, { publicKey, now } = {}) {
   try {
     record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
       ? snapshotFrozen(rawRecord) : rawRecord;
-  } catch (e) {
-    if (isTooDeep(e)) return null;
-    throw e;
+  } catch {
+    return null;
   }
   if (!record || typeof record !== 'object' || record.alg !== 'Ed25519') return null;
   if (validatePayload(record.payload).length) return null;
@@ -164,7 +162,9 @@ export function resolveSignedApproval(rawRecord, { publicKey, now } = {}) {
 // the gate's verifiedApprovals map from signed records.
 export function makeApprovalResolver(records, { publicKey, now } = {}) {
   const byId = new Map();
-  for (const record of records ?? []) {
+  let list;
+  try { list = Array.from(records ?? []); } catch { list = []; }
+  for (const record of list) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) byId.set(payload.approvalId, payload);
   }
@@ -172,7 +172,9 @@ export function makeApprovalResolver(records, { publicKey, now } = {}) {
 }
 export function verifiedApprovalsFromRecords(records, { publicKey, now } = {}) {
   const map = new Map();
-  for (const record of records ?? []) {
+  let list;
+  try { list = Array.from(records ?? []); } catch { list = []; }
+  for (const record of list) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) {
       // Carry the full gate-checked shape (Claude v5): the S3 gate
@@ -197,11 +199,36 @@ export { readConsumedLog };
 // (H-4/D8). opts.storeDir is the store; opts.logPath is accepted for
 // compatibility but normalized to its directory + fixed log name, so
 // switching log filenames cannot reset consumption.
-export function consumeSignedApproval(record, opts = {}) {
+export function consumeSignedApproval(rawRecord, rawOpts = {}) {
+  // D2 (Claude v7): snapshot the record ONCE and consume the
+  // snapshot's identity. Previously verifyApproval judged a frozen
+  // snapshot while consumption re-read the caller's original object,
+  // so a payload getter could present the signed payload to
+  // verification and a fresh approvalId to consumption on every
+  // call — the same signed card consumed repeatedly. Opts fields
+  // are likewise read exactly once.
+  let opts;
+  try {
+    opts = {
+      storeDir: rawOpts.storeDir, logPath: rawOpts.logPath,
+      publicKey: rawOpts.publicKey,
+      expectedOperationType: rawOpts.expectedOperationType,
+      expectedTargetHash: rawOpts.expectedTargetHash,
+      now: rawOpts.now, expectedHeadHash: rawOpts.expectedHeadHash,
+      lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
+    };
+  } catch { return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] }; }
   const storeDir = typeof opts.storeDir === 'string' && opts.storeDir.length > 0
     ? opts.storeDir
     : (typeof opts.logPath === 'string' && opts.logPath.length > 0 ? dirname(opts.logPath) : null);
   if (!storeDir) return { ok: false, errors: ['STORE_DIR_REQUIRED'] };
+  let record;
+  try {
+    record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
+      ? snapshotFrozen(rawRecord) : rawRecord;
+  } catch (e) {
+    return { ok: false, errors: [snapshotErrorCode(e)] };
+  }
   const verdict = verifyApproval(record, opts);
   if (!verdict.ok) return verdict;
   const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);

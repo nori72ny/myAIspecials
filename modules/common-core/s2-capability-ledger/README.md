@@ -25,7 +25,17 @@
 - `src/ledger.mjs` — 読み込み・台帳検証・集計・鮮度判定・
   スナップショット変換・シャドウ判定10件。コードは private 側と同一。
 - `src/validate-ledger.mjs` — CLI（検証結果・内訳・鮮度・シャドウ）。
-- `test/capability-ledger.node-check.mjs` — Node標準テスト22件。
+  D5（Claude v7）：鮮度は台帳固定の`asOf`でなく実行時刻で判定し、
+  30日窓を過ぎた台帳はCLIが失敗する。`freshnessReport`の既定も
+  実時刻で、at-asOf表示は明示指定時のみ。D4（Perplexity v7、
+  統合）：`expiresAtRedacted: true`のレコードは鮮度unknown
+  （`fresh: null`＋`expiryStatus: 'redacted-private'`）でfreshに
+  数えず、CLIはunknown件数を分けて表示する。ただし年齢で証明
+  できる陳腐化は`fresh: false`のまま失敗する。実マスクデータ
+  への標識付与は未実施のため、現データの表示は従来どおりで、
+  付与（マスク生成側＋ピン再生成）まで鮮度表示を正としない。
+  分母はasOf時点値である旨もCLIが常時表示する（Perplexity D5）。
+- `test/capability-ledger.node-check.mjs` — Node標準テスト24件。
   コードは private 側と同一で、データ束縛の期待値はpinから読む。
   マスク形では台帳自体の攻撃面走査もこのテストに含む。
 

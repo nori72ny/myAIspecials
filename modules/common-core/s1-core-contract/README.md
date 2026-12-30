@@ -111,3 +111,16 @@ node --test test/core-contract.node-check.mjs
 - F-9【低】：非STRICT種別（local-read/write→peer、peer-share→local）の固定宛先不一致がS1で素通りしS3と食い違っていた。宣言宛先と固定宛先の不一致は全種別でblockedする。
 - F-10【低】消費ログ復旧手順（自動修復はしない）：末尾に改行のない書きかけ行があると以後の消費は全て`CONSUMED_LOG_TRUNCATED_LINE`でfail closedになる。復旧は手動で、(1) 書き込み側を全て止める、(2) `consumed.log`と`ids/`をそのまま複写して保全する、(3) 完全な行だけの接頭辞を`readConsumedLog`で検証し、そのhead（最終行`entryHash`）が外部ピン（配線側が保持する`expectedHeadHash`）と一致することを確認する。一致しない場合は切り捨てず、改ざん・欠落として扱いエスカレーションする、(4) 一致した場合のみ末尾の書きかけ部分だけを取り除く（完全な行はバイト単位で不変、`ids/`マーカーは消さない＝書きかけ時点で消費済みだった承認は焼けたまま再利用不可）、(5) `expectedHeadHash`=接頭辞headで再開し、消費済みIDが`ALREADY_CONSUMED`になることを確認する。手順は`inspection-gaps`テストで実演済み。
 - テスト64件（既存61件維持：route／step基本入力とboundStepに`sanitized:true`等を明示、R5期待値をF-5設計へ更新。新規3件）。S1 64件＋S2 22件＋S3 48件＝134件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## 外部再検査対応（2026-12-30、ORIGIN PR #1972 v7 Claude、不合格・重大2・高2・中1・低1）
+- D1【重大】：L2・`model-inference`で`destination`を省略すると、`modelSendConsent`／`zdrRoute`／`payloadHash`なしでroutedしていた。宛先省略時は実行側記述種別の固定宛先を実効宛先とし、その宛先の共有検査を全て適用する（top／step共通）。F-1の残る穴（宛先省略時payloadHash不要）は閉じた。
+- D3【高】：L3・`peer-share`で`destination`を省略するとlocal-onlyを返していた。実効宛先がlocal以外なら送信としてblockedする（top／step共通）。L3 local種別は従来どおりlocal-only。
+- 承認カード自体の欠落・期限切れ・不一致は、宛先宣言の有無によらず`approval-required`に統一した（共有条件違反はblocked）。`payloadHash`と束縛targetHashの不一致は、宛先宣言時は承認束縛失敗として`approval-required`、宛先省略時は下記統合D3でblocked。
+- D2【重大】／D6【低】：非plainオブジェクト（カスタムprototype・クラス）のgetterが判定と消費で違う答えを返せた。`snapshotFrozen`は非plainを拒否し、全入口で例外でなく拒否／blockedに変換する。trusted opts・束縛・消費optsは各項目を1回だけ読む。
+- テスト66件（既存64件維持＋新規2件）。S1 66件＋S2 23件＋S3 49件＝138件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## 統合（2026-12-30、Claude v7＋Perplexity v7意味統合＋総当たり差分テスト、隔離）
+- Perplexity D1：工程の宛先省略は実行側記述種別の固定宛先、無ければlocal（S3前提束縛と同義）。従来のpeer既定でlocal L2工程にpeer同意を要求していた分岐を解消し、model／external工程の省略によるlocal格下げはClaude D1/D3の実効宛先で防ぐ。N-07の借用ケースは明示peer形へ更新。
+- Perplexity D3：宛先省略のexternal／model固定種別は`payloadHash`必須＋束縛targetHash一致が必須で、不一致・欠落は`PAYLOAD_HASH_REQUIRED`／`PAYLOAD_HASH_MISMATCH`でblocked（top／step共通）。
+- Perplexity D4：`expiresAtRedacted: true`（スキーマのcapabilityRecord／capabilitySnapshot）を追加。期限除去スナップショットは鮮度を証明できずR5上書きに使えない。実マスクデータへの標識付与は未実施（マスク生成側＋ピン再生成が必要）。
+- テスト68件（Claude 66件＋Perplexity新規2件）。S1 68件＋S2 24件＋S3 56件（総当たり7件含む）＝148件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。

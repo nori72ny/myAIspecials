@@ -89,6 +89,10 @@ const route = (over = {}) => ({
   // F-1 (Claude v6): destination-omitted external-effect STRICT types
   // now require L1 sanitized; the benign default input declares it.
   sanitized: true,
+  // D1/D3 (Claude v7): destination-omitted non-local types run the
+  // full share inspection for their fixed destination, payloadHash
+  // included; the benign default declares it.
+  payloadHash: HASH,
   taskCategory: 'code',
   now: NOW,
   ...over,
@@ -303,7 +307,10 @@ test('regression: approval must be bound to the requested operation and target',
   // card only: all approval-required (D2/C-3).
   assert.equal(decideRouting(route(bound)).status, 'approval-required');
   assert.equal(decideRouting(route(bound), trusted(approval(), 'data-delete')).status, 'approval-required');
-  assert.equal(decideRouting(route(bound), trusted(approval(), 'production-publish', 'b'.repeat(64))).status, 'approval-required');
+  // D3 (Perplexity v7, integrated): payload/target mismatch blocks by name.
+  const mismatch = decideRouting(route(bound), trusted(approval(), 'production-publish', 'b'.repeat(64)));
+  assert.equal(mismatch.status, 'blocked');
+  assert.ok(mismatch.shareErrors.includes('PAYLOAD_HASH_MISMATCH'));
   assert.equal(decideRouting(route(bound), { expectedOperationType: 'production-publish', expectedTargetHash: HASH }).status, 'approval-required');
   assert.equal(decideRouting(route({ irreversible: true, approval: approval() })).status, 'approval-required');
   assert.equal(decideRouting(route(bound), trusted(approval())).status, 'routed');
@@ -414,11 +421,14 @@ test('regression F-05: composite steps are checked per step', () => {
   // Irreversible step without its own bound approval.
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0 }])).status, 'approval-required');
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0 }])).status, 'blocked');
-  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false, sanitized: true, approval: { approvalId: 'appr-1' } }; // F-1: external-effect step declares secret flag + sanitized
+  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, approval: { approvalId: 'appr-1' } }; // F-1: external-effect step declares secret flag + sanitized
   const stepOpts = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: HASH } });
   assert.equal(decideRouting(comp([boundStep]), stepOpts).status, 'routed');
   const wrongHash = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: 'b'.repeat(64) } });
-  assert.equal(decideRouting(comp([boundStep]), wrongHash).status, 'approval-required');
+  // D3 (Perplexity v7, integrated): payload/target mismatch blocks by name.
+  const wrongHashD = decideRouting(comp([boundStep]), wrongHash);
+  assert.equal(wrongHashD.status, 'blocked');
+  assert.ok(wrongHashD.shareErrors.includes('a:PAYLOAD_HASH_MISMATCH'));
   // Paid / unknown-cost step, external-send step, L3 step, duplicate ids.
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 1 }])).status, 'blocked');
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: null }])).status, 'blocked');
@@ -445,7 +455,7 @@ test('regression R5/F-5: peer must pass; overridden side is measured below thres
 
 // PR #17 external re-inspection (Claude, Sonnet 5.6) probe P1-P12 as
 // assert-backed regressions. Each case routed / passed before the fix.
-const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false, sanitized: true, ...over });
+const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, ...over });
 const compRoute = (steps, over = {}) =>
   route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps, ...over });
 
@@ -522,8 +532,16 @@ test('regression N-07: L2 free-text omission denied; L2 step has no broad intero
   const d = decideRouting(compRoute([step({ dataClass: 'L2', itemConsent: true, normalized: true, containsFreeText: false })]));
   assert.equal(d.status, 'routed');
   assert.equal(d.interopAllowed, false);
-  // Step-declared L2 may not borrow top-level consent.
-  const borrowed = decideRouting(compRoute([step({ dataClass: 'L2' })], { itemConsent: true, normalized: true, containsFreeText: false }));
+  // Step-declared L2 may not borrow top-level consent for a peer
+  // share. (D1 Perplexity v7, integrated: an omitted-destination
+  // local step is local, as in S3, and needs no peer consent;
+  // explicit peer does.)
+  const borrowed = decideRouting(compRoute(
+    [step({ dataClass: 'L2', destination: 'peer' })],
+    { itemConsent: true, normalized: true, containsFreeText: false }),
+  { describeOperation: (scope) => (scope === 'step'
+    ? { operationType: 'peer-share', targetHash: HASH }
+    : { operationType: 'local-read', targetHash: HASH }) });
   assert.equal(borrowed.status, 'blocked');
 });
 
@@ -994,28 +1012,24 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
   assert.equal(consumeApprovalId(dir2, 'appr-dead',
     { lockTimeoutMs: 100, lockStaleMs: 1000 }).ok, true);
   assert.equal(existsSync(lock2), false); // our lock released after use
-  // Lock taken from us mid-consume (simulated by swapping the owner
-  // token through an opts getter): abort before marker/log write,
-  // successor lock survives, approval is not burned.
+  // D2 (Claude v7): opts getters are read exactly once BEFORE the
+  // lock is taken, so a getter can no longer swap the lock owner
+  // mid-consume. The swap attempt fails closed (the lock dir does
+  // not exist yet at opts-read time), nothing is burned, and a
+  // clean retry consumes. The in-consume lockStillOurs checks
+  // remain for manual removal / foreign tooling.
   const dir3 = mkdtempSync(join(tmpdir(), 'consume-d4-lost-'));
-  let swapped = false;
   const opts = {
     get expectedHeadHash() {
-      if (!swapped) {
-        swapped = true;
-        writeFileSync(join(dir3, '.consumed.lock', 'owner.json'),
-          JSON.stringify({ pid: process.pid, token: 'successor' }));
-      }
+      writeFileSync(join(dir3, '.consumed.lock', 'owner.json'),
+        JSON.stringify({ pid: process.pid, token: 'successor' }));
       return undefined;
     },
   };
   const lost = consumeApprovalId(dir3, 'appr-lost', opts);
   assert.equal(lost.ok, false);
-  assert.ok(lost.errors.includes('CONSUMED_LOCK_LOST'));
-  assert.equal(JSON.parse(readFileSync(join(dir3, '.consumed.lock', 'owner.json'), 'utf8')).token,
-    'successor');
+  assert.ok(lost.errors.includes('TRUSTED_OPTS_NOT_READABLE'));
   assert.equal(readConsumedLog(consumedLogPath(dir3)).length, 0);
-  rmSync(join(dir3, '.consumed.lock'), { recursive: true, force: true });
   assert.equal(consumeApprovalId(dir3, 'appr-lost').ok, true);
 });
 
@@ -1116,7 +1130,7 @@ test('regression M-1: same-class L2 step never borrows parent consent', () => {
 
 test('regression L-1/F-3: runner resolves from script location, requires every expected file', async () => {
   const { spawnSync } = await import('node:child_process');
-  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, copyFileSync, rmSync } = await import('node:fs');
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, copyFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   // Locate the real runner (repo layout <root>/scripts, or isolated copy).
   let runnerSrc = null;
@@ -1129,6 +1143,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's1-core-contract/test/core-contract.node-check.mjs',
     's2-capability-ledger/test/capability-ledger.node-check.mjs',
     's3-core-hardening/test/approval-signature.node-check.mjs',
+    's3-core-hardening/test/cross-product-differential.node-check.mjs',
     's3-core-hardening/test/inspection-gaps.node-check.mjs',
     's3-core-hardening/test/ledger-chain.node-check.mjs',
     's3-core-hardening/test/property.node-check.mjs',
@@ -1166,10 +1181,11 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
   assert.match(empty.out, /core-contract\.node-check\.mjs/);
-  // All expected files present, run from foreign cwd: runs all 6.
+  // All expected files present, run from foreign cwd: runs all 7
+  // (cross-product differential added at v7 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 6 test file\(s\)/);
+  assert.match(full.out, /running 7 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {
@@ -1246,4 +1262,157 @@ test('regression F-8 (Claude v6): deep nesting blocks with INPUT_TOO_DEEP, never
   }).ok, false);
   assert.equal(validateApproval({ ...approval(), junk: deep },
     { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+});
+
+test('regression D1/D3 (Claude v7): destination omission never downgrades the fixed destination', () => {
+  const consent = { itemConsent: true, normalized: true, containsFreeText: false };
+  // D1 top: L2 model-inference, destination omitted, no model
+  // consent / ZDR / payload hash -> blocked, approval not consumed.
+  const consumed = [];
+  const d1 = decideRoutingRaw(route({
+    dataClass: 'L2', irreversible: true, payloadHash: undefined,
+    ...consent, approval: { approvalId: 'appr-1' },
+  }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'model-inference', targetHash: HASH }),
+    resolveApproval: () => approval({ operationType: 'model-inference' }),
+    consumeApproval: (id) => { consumed.push(id); return true; },
+  });
+  assert.equal(d1.status, 'blocked');
+  // Integration: Perplexity D3 makes the missing payload binding a
+  // structural block by name, returned before the share inspection
+  // enumerates the consent codes. With the payload bound, the same
+  // omission surfaces the model-consent codes (Claude D1).
+  assert.ok(d1.shareErrors.includes('PAYLOAD_HASH_REQUIRED'), `${d1.shareErrors}`);
+  assert.deepEqual(consumed, []);
+  const d1b = decideRoutingRaw(route({
+    dataClass: 'L2', irreversible: true, ...consent,
+    approval: { approvalId: 'appr-1' },
+  }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'model-inference', targetHash: HASH }),
+    resolveApproval: () => approval({ operationType: 'model-inference' }),
+  });
+  assert.equal(d1b.status, 'blocked');
+  for (const code of ['L2_MODEL_SEND_CONSENT_REQUIRED', 'L2_ZDR_ROUTE_REQUIRED']) {
+    assert.ok(d1b.shareErrors.includes(code), `${code}: ${d1b.shareErrors}`);
+  }
+  // Fully consented destination-omitted model inference still routes.
+  const d1ok = decideRoutingRaw(route({
+    dataClass: 'L2', irreversible: true, ...consent,
+    modelSendConsent: true, zdrRoute: true, approval: { approvalId: 'appr-1' },
+  }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'model-inference', targetHash: HASH }),
+    resolveApproval: () => approval({ operationType: 'model-inference' }),
+  });
+  assert.equal(d1ok.status, 'routed');
+  // D1 step: composite L2 model-inference step, destination omitted.
+  const d1s = decideRoutingRaw(compRoute([step({
+    dataClass: 'L2', irreversible: true, payloadHash: undefined,
+    ...consent, approval: { approvalId: 'appr-1' },
+  })], { dataClass: 'L2', ...consent }), {
+    now: NOW,
+    describeOperation: (scope) => (scope === 'step'
+      ? { operationType: 'model-inference', targetHash: HASH }
+      : { operationType: 'local-read', targetHash: HASH }),
+    resolveApproval: () => approval({ operationType: 'model-inference' }),
+  });
+  assert.equal(d1s.status, 'blocked');
+  // Structural payload-binding block (Perplexity D3) precedes the
+  // step share inspection, as at the top level.
+  assert.ok(d1s.shareErrors.some((e) => e.includes('PAYLOAD_HASH_REQUIRED')),
+    `${d1s.shareErrors}`);
+  // D3 top + step: L3 peer-share with destination omitted is a send,
+  // never local-only.
+  const d3 = decideRoutingRaw(route({ dataClass: 'L3' }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'peer-share', targetHash: HASH }),
+  });
+  assert.equal(d3.status, 'blocked');
+  assert.ok(d3.shareErrors.includes('SEND_DENIED_ON_CONFIRMED'));
+  const d3s = decideRoutingRaw(compRoute([step({})], { dataClass: 'L3' }), {
+    now: NOW,
+    describeOperation: (scope) => (scope === 'step'
+      ? { operationType: 'peer-share', targetHash: HASH }
+      : { operationType: 'local-read', targetHash: HASH }),
+  });
+  assert.equal(d3s.status, 'blocked');
+  assert.ok(d3s.shareErrors.some((e) => e.includes('SEND_DENIED_ON_CONFIRMED')));
+  // L3 local work with destination omitted stays local-only.
+  const l3local = decideRoutingRaw(route({ dataClass: 'L3' }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'local-read', targetHash: HASH }),
+  });
+  assert.equal(l3local.status, 'local-only');
+});
+
+test('regression D2/D6 (Claude v7): getters and hostile inputs refuse, never throw or split', () => {
+  const thrower = {};
+  Object.defineProperty(thrower, 'dataClass', {
+    enumerable: true, get() { throw new Error('boom'); },
+  });
+  assert.equal(validateShareRequest(thrower).ok, false);
+  assert.equal(decideRoutingRaw(thrower, { now: NOW }).status, 'blocked');
+  assert.equal(validateApproval(thrower, { now: NOW }).ok, false);
+  // Non-plain nested approval object: getters must not stay live.
+  const proto = {};
+  let reads = 0;
+  Object.defineProperty(proto, 'approvalId', {
+    get() { reads += 1; return reads <= 2 ? 'appr-1' : 'other'; },
+  });
+  const d = decideRoutingRaw(route({
+    irreversible: true, approval: Object.create(proto),
+  }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'production-publish', targetHash: HASH }),
+    resolveApproval: () => approval(),
+    consumeApproval: () => true,
+  });
+  assert.equal(d.status, 'blocked');
+  // Throwing trusted-opts getter: blocked, not an exception.
+  const badOpts = {};
+  Object.defineProperty(badOpts, 'now', { get() { throw new Error('boom'); } });
+  assert.equal(decideRoutingRaw(route(), badOpts).status, 'blocked');
+});
+
+test('regression D1 (Perplexity v7): omitted step destination = binding fixed destination, else local', () => {
+  // Top L1 + single L2 step, destination omitted, local-read binding,
+  // no consent flags: S1 previously demanded peer consent while the
+  // S3 premise treated omission as local (gates disagreed).
+  const local = decideRouting(compRoute(
+    [step({ artifactKind: 'knowledge', dataClass: 'L2' })], { dataClass: 'L1' }));
+  assert.equal(local.status, 'routed');
+  // Explicit peer share without consent stays blocked.
+  const peer = decideRouting(compRoute(
+    [step({ artifactKind: 'knowledge', dataClass: 'L2', destination: 'peer' })],
+    { dataClass: 'L1' }),
+  { describeOperation: (scope) => (scope === 'step'
+    ? { operationType: 'peer-share', targetHash: HASH }
+    : { operationType: 'local-read', targetHash: HASH }) });
+  assert.equal(peer.status, 'blocked');
+  // Omission never downgrades a binding-fixed remote step to local:
+  // model-inference step without model consent / payload hash blocks.
+  const model = decideRouting(compRoute(
+    [step({ dataClass: 'L2', itemConsent: true, normalized: true, containsFreeText: false })],
+    { dataClass: 'L1' }),
+  { describeOperation: (scope) => (scope === 'step'
+    ? { operationType: 'model-inference', targetHash: HASH }
+    : { operationType: 'local-read', targetHash: HASH }) });
+  assert.equal(model.status, 'blocked');
+});
+
+test('regression D3 (Perplexity v7): omitted-destination external STRICT binds payloadHash', () => {
+  const opts = {
+    resolveApproval: () => approval(),
+    describeOperation: () => ({ operationType: 'production-publish', targetHash: HASH }),
+  };
+  const base = { irreversible: true, payloadHash: undefined, approval: { approvalId: 'appr-1' } };
+  const noHash = decideRouting(route(base), opts);
+  assert.equal(noHash.status, 'blocked');
+  assert.ok(noHash.shareErrors.includes('PAYLOAD_HASH_REQUIRED'));
+  const mismatch = decideRouting(route({ ...base, payloadHash: 'b'.repeat(64) }), opts);
+  assert.equal(mismatch.status, 'blocked');
+  assert.ok(mismatch.shareErrors.includes('PAYLOAD_HASH_MISMATCH'));
+  assert.equal(decideRouting(route({ ...base, payloadHash: HASH }), opts).status, 'routed');
 });

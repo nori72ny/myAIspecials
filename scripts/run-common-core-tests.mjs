@@ -7,7 +7,7 @@
 // not SKIP with exit 0. The module root is resolved from this
 // script's own location, never process.cwd(), so running the runner
 // from another directory still runs the real suite. Every expected
-// test FILE is required by name: deleting one of the six files
+// test FILE is required by name: deleting one of the seven files
 // cannot silently shrink the suite while CI stays green.
 import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -18,6 +18,7 @@ const EXPECTED_FILES = [
   's1-core-contract/test/core-contract.node-check.mjs',
   's2-capability-ledger/test/capability-ledger.node-check.mjs',
   's3-core-hardening/test/approval-signature.node-check.mjs',
+  's3-core-hardening/test/cross-product-differential.node-check.mjs',
   's3-core-hardening/test/inspection-gaps.node-check.mjs',
   's3-core-hardening/test/ledger-chain.node-check.mjs',
   's3-core-hardening/test/property.node-check.mjs',

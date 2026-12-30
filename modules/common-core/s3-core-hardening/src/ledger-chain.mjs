@@ -12,6 +12,7 @@
 // unpinned limitation in tests. Wiring must pin the head in a reviewed
 // commit / signed manifest, never derive it from the chain itself.
 import { canonicalHash, sha256Hex, parseIsoInstant, isHex64 } from './canonical.mjs';
+import { snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
 
 export const GENESIS_PREV_HASH = '0'.repeat(64);
 const ENTRY_FIELDS = new Set([
@@ -47,12 +48,27 @@ export function sourceHash(content) {
 
 // entries: array in chain order. opts: {now, sourceContents?: Map ref ->
 // string|Buffer, pinnedHeadHash?: hex64}
-export function verifyChain(entries, opts = {}) {
+export function verifyChain(rawEntries, rawOpts = {}) {
   const errors = [];
   const expired = [];
   const superseded = [];
-  if (!Array.isArray(entries) || entries.length === 0) {
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
     return { ok: false, integrityOk: false, errors: ['EMPTY_CHAIN'], expired, superseded, active: [] };
+  }
+  // D2/D6: judge a frozen snapshot read once; a getter entry cannot
+  // answer seq/recordId/entryHash differently across checks, and a
+  // throwing getter refuses instead of escaping as an exception.
+  let entries; let opts;
+  try {
+    entries = snapshotFrozen(rawEntries);
+    opts = {
+      now: rawOpts.now, sourceContents: rawOpts.sourceContents,
+      requireSourceContents: rawOpts.requireSourceContents,
+      pinnedHeadHash: rawOpts.pinnedHeadHash,
+      allowUnpinned: rawOpts.allowUnpinned,
+    };
+  } catch {
+    return { ok: false, integrityOk: false, errors: ['INPUT_NOT_SNAPSHOTABLE'], expired, superseded, active: [] };
   }
   const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
   if (!Number.isFinite(nowMs)) errors.push('VERIFIER_NOW_REQUIRED');

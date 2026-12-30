@@ -108,3 +108,15 @@ mulberry32、seed=20261230、性質ごとに4,000ケース（合計20,000ケー�
 - F-8【低】：深い入れ子でゲートが`RangeError`を投げていた。正規化・前提・正規化JSONに深さ上限を入れ、deny／`INPUT_TOO_DEEP`に変換する。
 - F-10【低】：消費ログ書きかけ時の手動復旧手順（ピン照合付き）をS1 READMEに文書化し、復旧後も消費済みIDが再利用できないことをテストで実演した。自動修復はしない。
 - テストはS1 64件＋S2 22件＋S3 48件＝134件（既存123件維持＋新規11件）。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## 外部再検査対応（2026-12-30、ORIGIN PR #1972 v7 Claude、不合格・重大2・高2・中1・低1）
+- D2【重大】：`consumeSignedApproval`が検証は凍結スナップショット、消費は呼び出し側原オブジェクトを再読していたため、payload getterで同一署名カードを繰り返し消費できた。レコードを1回だけスナップショットし、その同一性で消費する。`decideRequest`の束縛も凍結して前提検査とルーティングで同一物を使う。
+- D4【高】：実行入口`decideRequestAndConsume`が手組み`verifiedApprovals` mapだけで実行でき、消費headも返していなかった。承認付き実行は署名レコード（`consumeOpts.signedApprovals`）＋`publicKey`必須とし、ゲート操作の種別・targetHashに束縛して再検証してから消費する。結果は常に`consumedHeadHash`を返し、次回`expectedHeadHash`へピンできる。純判定は従来どおりmap可（実行許可ではない）。
+- D6【低】：throwing getter等の敵対的入力が例外として漏れていた。正規化・ゲート・joint・実行・台帳連鎖の全入口でdeny／拒否に変換する。
+- CodeQL：テストのRSA鍵を512→2048bit化し、64バイト任意署名の偽装は別assertに分離。未使用変数2件（`rmSync`／`maybe`）を削除。
+- テストはS1 66件＋S2 23件＋S3 49件＝138件（既存134件維持＋新規4件）。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## 統合（2026-12-30、Claude v7＋Perplexity v7意味統合＋総当たり差分テスト、隔離）
+- 総当たり差分テスト`test/cross-product-differential.node-check.mjs`（7件・24,463ケース）を追加し、ランナー`EXPECTED_FILES`へ登録した。主総当たりの不一致は497件→489件（D-OMIT 379→373、D-OMIT-MODEL-CONSENT 2→0、同意キューブ6→0。Claude D1/D3実効宛先で解消、両ゲート通過692件不変、未分類0件）。残る不一致（D-OMIT 373／D-SUPERFLUOUS-APPROVAL 94／D-PEER-IRREVERSIBLE 22／D-OMIT-SECRET 16／D-APPROVAL-SHAPE 192）は特性ピンで固定した未解消の意味差であり、統一入口`decideRequest`は全件denyする。
+- Perplexity D6の配線受入要件を`../WIRING_REQUIREMENTS.md`として追加した（配線自体は未実施・別承認）。CodeQL対処（RSA2048・未使用変数削除）は両修正で同一内容のため1回分に統合した。
+- テストはS1 68件＋S2 24件＋S3 56件＝148件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。

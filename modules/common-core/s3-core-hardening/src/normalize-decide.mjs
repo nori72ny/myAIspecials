@@ -20,8 +20,9 @@
 // Changing classification, type, destination or payload after approval
 // therefore invalidates the approval. A self-asserted "approved:true"
 // is an unknown field and forbids. ctx.now is the verifier clock.
-import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen, isTooDeep } from '../../s1-core-contract/src/validator.mjs';
-import { consumeApprovalId } from '../../s1-core-contract/src/consume.mjs';
+import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
+import { consumeApprovalId, readConsumedHead } from '../../s1-core-contract/src/consume.mjs';
+import { verifyApproval } from './approval-signature.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 
 export const OP_TYPES = CONTRACT.operations.types;
@@ -75,9 +76,9 @@ export function normalizeOp(rawInput) {
   try {
     raw = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
       ? snapshotFrozen(rawInput) : rawInput;
-  } catch (e) {
-    // F-8: too-deep input normalizes to UNKNOWN (deny), never throws.
-    if (!isTooDeep(e)) throw e;
+  } catch {
+    // F-8 + D6 (Claude v7): too-deep, non-plain, or throwing-getter
+    // input normalizes to UNKNOWN (deny), never throws.
     raw = null;
   }
   // X-7: normalization is idempotent. An already-normalized op (exact
@@ -143,21 +144,30 @@ export function operationDigest(op) {
 // Anything else normalizes to a single UNKNOWN op (deny), never empty.
 // Sparse arrays yield UNKNOWN ops for the holes, never a TypeError (L-2).
 export function normalizeOps(input) {
-  if (Array.isArray(input)) return Array.from(input, normalizeOp);
-  if (input && typeof input === 'object') {
-    const keys = Object.keys(input);
-    if (keys.length === 1 && Array.isArray(input.ops)) return Array.from(input.ops, normalizeOp);
-    if (keys.length === 1 && Array.isArray(input.steps)) return Array.from(input.steps, normalizeOp);
-    if ('ops' in input || 'steps' in input) return [normalizeOp(null)];
-    return [normalizeOp(input)];
+  try {
+    if (Array.isArray(input)) return Array.from(input, normalizeOp);
+    if (input && typeof input === 'object') {
+      const keys = Object.keys(input);
+      const ops = input.ops;
+      const steps = input.steps;
+      if (keys.length === 1 && Array.isArray(ops)) return Array.from(ops, normalizeOp);
+      if (keys.length === 1 && Array.isArray(steps)) return Array.from(steps, normalizeOp);
+      if ('ops' in input || 'steps' in input) return [normalizeOp(null)];
+      return [normalizeOp(input)];
+    }
+  } catch {
+    return [normalizeOp(null)]; // D6: hostile input denies, never throws
   }
   return [normalizeOp(null)];
 }
 
 function approvalState(op, ctx) {
   if (op.approvalId === null) return 'none';
-  const rawRec = ctx.verifiedApprovals instanceof Map
-    ? ctx.verifiedApprovals.get(op.approvalId) : undefined;
+  let rawRec;
+  try {
+    rawRec = ctx.verifiedApprovals instanceof Map
+      ? ctx.verifiedApprovals.get(op.approvalId) : undefined;
+  } catch { return 'invalid'; }
   if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) return 'invalid';
   let rec;
   try { rec = snapshotFrozen(rawRec); } catch { return 'invalid'; } // frozen snapshot judged (RE4)
@@ -305,10 +315,22 @@ export function decideOps(input, ctx = {}) {
 // host locale/ICU data and on Unicode normalization form (D4/L-1).
 const codeUnitCompare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-export function decideNormalizedOps(rawOps, ctx = {}) {
-  const ops = Array.from(rawOps ?? [], (op) => {
-    if (!isNormalizedOp(op)) return normalizeOp(null);
-    try { return snapshotFrozen(op); } catch { return normalizeOp(null); }
+export function decideNormalizedOps(rawOps, rawCtx = {}) {
+  // D2/D6: ctx fields read once; each op snapshotted before any
+  // field is judged (isNormalizedOp on a live getter object could
+  // answer shape checks and evaluation differently).
+  let ctx;
+  try { ctx = { now: rawCtx.now, verifiedApprovals: rawCtx.verifiedApprovals }; }
+  catch { ctx = { now: undefined, verifiedApprovals: undefined }; }
+  let list;
+  try { list = Array.from(rawOps ?? []); } catch { list = [null]; }
+  const ops = list.map((op) => {
+    let snap;
+    try {
+      snap = op && typeof op === 'object' && !Array.isArray(op) ? snapshotFrozen(op) : op;
+    } catch { return normalizeOp(null); }
+    if (!isNormalizedOp(snap)) return normalizeOp(null);
+    return snap;
   });
   const counts = new Map();
   for (const op of ops) if (op.id !== null) counts.set(op.id, (counts.get(op.id) ?? 0) + 1);
@@ -348,14 +370,34 @@ export function decideNormalizedOps(rawOps, ctx = {}) {
 // judgement is NOT an execution permission: execution must go through
 // decideRequestAndConsume (X-5), which couples allow to single-use
 // approval consumption.
-export function decideRequest({ ops, routingInput: rawRoutingInput } = {}, ctx = {}) {
+export function decideRequest(rawInput = {}, rawCtx = {}) {
+  // D2/D6: input and ctx fields are read exactly once; hostile
+  // getters deny instead of throwing or splitting gate vs routing.
+  let ops; let rawRoutingInput; let ctx;
+  try {
+    ops = rawInput?.ops;
+    rawRoutingInput = rawInput?.routingInput;
+    ctx = {
+      now: rawCtx.now, verifiedApprovals: rawCtx.verifiedApprovals,
+      resolveApproval: rawCtx.resolveApproval,
+      describeOperation: rawCtx.describeOperation,
+      expectedOperationType: rawCtx.expectedOperationType,
+      expectedTargetHash: rawCtx.expectedTargetHash,
+      stepApprovals: rawCtx.stepApprovals, capability: rawCtx.capability,
+    };
+  } catch {
+    const gate = decideOps(null, {});
+    return deepFreeze({
+      decision: 'deny', premiseErrors: ['INPUT_NOT_READABLE'],
+      gate, routing: decideRouting(null, {}),
+    });
+  }
   const gate = decideOps(ops, ctx);
   let routingInput;
   try {
     routingInput = rawRoutingInput && typeof rawRoutingInput === 'object'
       ? snapshotFrozen(rawRoutingInput) : rawRoutingInput;
-  } catch (e) {
-    if (!isTooDeep(e)) throw e;
+  } catch {
     routingInput = null; // premise check below denies
   }
   // X-3: the routing side is described FROM the gate ops when the
@@ -374,10 +416,20 @@ export function decideRequest({ ops, routingInput: rawRoutingInput } = {}, ctx =
       if (op) binding = { operationType: op.type, targetHash: op.targetHash };
     }
     if (binding && typeof binding === 'object') {
-      described.set(`${scope}:${id}`, {
-        operationType: binding.operationType ?? binding.expectedOperationType,
-        targetHash: binding.targetHash ?? binding.expectedTargetHash,
-      });
+      // D2: freeze the binding values read here and hand ROUTING the
+      // same frozen object. Returning the caller's live object let a
+      // getter describe one operation to the premise check and a
+      // different one to decideRouting.
+      let operationType; let targetHash;
+      try {
+        operationType = binding.operationType;
+        targetHash = binding.targetHash;
+        binding = Object.freeze({
+          operationType: operationType ?? binding.expectedOperationType,
+          targetHash: targetHash ?? binding.expectedTargetHash,
+        });
+      } catch { binding = null; }
+      if (binding) described.set(`${scope}:${id}`, binding);
     }
     return binding;
   };
@@ -468,21 +520,105 @@ export function decideRequest({ ops, routingInput: rawRoutingInput } = {}, ctx =
 // are removed from ctx.verifiedApprovals so an immediate re-judgement
 // in this process also denies. Replaying the same request therefore
 // denies (ALREADY_CONSUMED), it does not allow twice.
-export function decideRequestAndConsume(input, ctx = {}, consumeOpts = {}) {
-  const result = decideRequest(input, ctx);
-  if (result.decision !== 'allow') return deepFreeze({ ...result, consumedApprovalIds: [] });
-  const approvals = result.gate.ops.filter((o) => o.approvalId !== null);
-  if (!approvals.length) return deepFreeze({ ...result, consumedApprovalIds: [] });
-  if (typeof consumeOpts.storeDir !== 'string' || consumeOpts.storeDir.length === 0) {
+//
+// D4 (Claude v7): the execution entry additionally REQUIRES the
+// signed approval records themselves (consumeOpts.signedApprovals:
+// Map<approvalId, record> or record[]) and consumeOpts.publicKey,
+// and re-verifies each signature bound to the gate op's type and
+// targetHash before consuming. A hand-built ctx.verifiedApprovals
+// map alone — which anyone can fabricate — no longer executes.
+// Pure judgement (decideRequest/decideOps) still accepts the map,
+// because it is not an execution permission. The result always
+// carries consumedHeadHash (the consumption-log head after this
+// call, or null when no store was involved) so the caller can pin
+// it as the next expectedHeadHash; previously the head was computed
+// internally and discarded, so pinning across calls was impossible
+// through this entry.
+export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {}) {
+  let ctx; let consumeOpts;
+  try {
+    ctx = {
+      now: rawCtx.now, verifiedApprovals: rawCtx.verifiedApprovals,
+      resolveApproval: rawCtx.resolveApproval,
+      describeOperation: rawCtx.describeOperation,
+      expectedOperationType: rawCtx.expectedOperationType,
+      expectedTargetHash: rawCtx.expectedTargetHash,
+      stepApprovals: rawCtx.stepApprovals, capability: rawCtx.capability,
+    };
+    consumeOpts = {
+      storeDir: rawConsumeOpts.storeDir,
+      expectedHeadHash: rawConsumeOpts.expectedHeadHash,
+      lockTimeoutMs: rawConsumeOpts.lockTimeoutMs,
+      lockStaleMs: rawConsumeOpts.lockStaleMs,
+      signedApprovals: rawConsumeOpts.signedApprovals,
+      publicKey: rawConsumeOpts.publicKey,
+    };
+  } catch {
+    const result = decideRequest(input, {});
     return deepFreeze({
       ...result, decision: 'deny',
-      premiseErrors: [...result.premiseErrors, 'CONSUMPTION_STORE_REQUIRED'],
-      consumedApprovalIds: [],
+      premiseErrors: [...result.premiseErrors, 'TRUSTED_OPTS_NOT_READABLE'],
+      consumedApprovalIds: [], consumedHeadHash: null,
     });
+  }
+  const result = decideRequest(input, ctx);
+  const deny = (extra, consumedApprovalIds = [], consumedHeadHash = null) => deepFreeze({
+    ...result, decision: 'deny',
+    premiseErrors: [...result.premiseErrors, ...extra],
+    consumedApprovalIds, consumedHeadHash,
+  });
+  if (result.decision !== 'allow') {
+    return deepFreeze({ ...result, consumedApprovalIds: [], consumedHeadHash: null });
+  }
+  const approvals = result.gate.ops.filter((o) => o.approvalId !== null);
+  if (!approvals.length) {
+    // No approval relied on: allow stands, but report the store head
+    // when a store is named so pinning stays continuous.
+    let head = null;
+    if (typeof consumeOpts.storeDir === 'string' && consumeOpts.storeDir.length > 0) {
+      try { head = readConsumedHead(consumeOpts.storeDir); }
+      catch { return deny(['CONSUMPTION_STORE_CORRUPT']); }
+    }
+    return deepFreeze({ ...result, consumedApprovalIds: [], consumedHeadHash: head });
+  }
+  if (typeof consumeOpts.storeDir !== 'string' || consumeOpts.storeDir.length === 0) {
+    return deny(['CONSUMPTION_STORE_REQUIRED']);
+  }
+  // D4: signature proof for every approval-bearing op, verified
+  // against the exact gate op (type + targetHash) at the verifier
+  // clock, BEFORE anything is consumed.
+  const signedById = new Map();
+  try {
+    const src = consumeOpts.signedApprovals;
+    if (src instanceof Map) {
+      for (const [id, rec] of src) signedById.set(id, rec);
+    } else if (Array.isArray(src)) {
+      for (const rec of src) {
+        const snap = rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec;
+        if (snap?.payload?.approvalId) signedById.set(snap.payload.approvalId, snap);
+      }
+    }
+  } catch { return deny(['SIGNED_APPROVALS_NOT_READABLE']); }
+  if (!consumeOpts.publicKey || signedById.size === 0) {
+    return deny(['SIGNATURE_VERIFICATION_REQUIRED']);
+  }
+  for (const op of approvals) {
+    const rec = signedById.get(op.approvalId);
+    if (!rec) return deny([`SIGNATURE_VERIFICATION_REQUIRED:${op.approvalId}`]);
+    const verdict = verifyApproval(rec, {
+      publicKey: consumeOpts.publicKey,
+      expectedOperationType: op.type,
+      expectedTargetHash: op.targetHash,
+      now: ctx.now,
+    });
+    if (!verdict.ok) {
+      return deny(verdict.errors.map((e) => `SIGNATURE_INVALID:${op.approvalId}:${e}`));
+    }
   }
   const nowMs = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
   let expectedHeadHash = consumeOpts.expectedHeadHash;
   const consumedApprovalIds = [];
+  let consumedHeadHash = null;
   for (const op of approvals) {
     let r;
     try {
@@ -492,15 +628,17 @@ export function decideRequestAndConsume(input, ctx = {}, consumeOpts = {}) {
       });
     } catch { r = { ok: false, errors: ['CONSUMPTION_STORE_CORRUPT'] }; }
     if (!r.ok) {
-      return deepFreeze({
-        ...result, decision: 'deny',
-        premiseErrors: [...result.premiseErrors, ...(r.errors ?? ['APPROVAL_CONSUMPTION_FAILED'])],
-        consumedApprovalIds,
-      });
+      return deny(r.errors ?? ['APPROVAL_CONSUMPTION_FAILED'], consumedApprovalIds, consumedHeadHash);
     }
     consumedApprovalIds.push(op.approvalId);
     expectedHeadHash = r.headHash;
-    if (ctx.verifiedApprovals instanceof Map) ctx.verifiedApprovals.delete(op.approvalId);
+    consumedHeadHash = r.headHash;
+    try {
+      // ctx.verifiedApprovals is the caller's own Map (read once,
+      // identity preserved), so deleting here also removes it from
+      // the caller's view: in-process replay denies at the gate too.
+      if (ctx.verifiedApprovals instanceof Map) ctx.verifiedApprovals.delete(op.approvalId);
+    } catch { /* consumption in the store is the authority */ }
   }
-  return deepFreeze({ ...result, consumedApprovalIds });
+  return deepFreeze({ ...result, consumedApprovalIds, consumedHeadHash });
 }

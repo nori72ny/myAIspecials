@@ -19,7 +19,6 @@ function mulberry32(seed) {
 }
 const rand = mulberry32(SEED);
 const pick = (arr) => arr[Math.floor(rand() * arr.length)];
-const maybe = (p, v) => (rand() < p ? v : undefined);
 const NOW = '2026-12-30T12:00:00+09:00';
 const HASH = 'a'.repeat(64);
 

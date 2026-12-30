@@ -226,6 +226,12 @@ const boundGateOp = (over = {}) => {
   op.targetHash = operationDigest(op);
   return op;
 };
+// D4 (Claude v7): execution requires the signed record + publicKey.
+const signedFor = (op, approvalId = 'appr-x') => signApproval(approvalPayload({
+  approvalId, operationType: op.type, targetHash: op.targetHash,
+  issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
+  nonce: '0123456789abcdef0123',
+}), privateKey);
 const gateCtx = (op) => ({
   now: NOW,
   verifiedApprovals: new Map([['appr-x', {
@@ -337,10 +343,18 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
   };
   // No consumption store: approval-bearing allow is refused.
   assert.equal(decideRequestAndConsume({ ops: [op], routingInput }, ctx, {}).decision, 'deny');
-  const first = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
+  // D4: hand-built verifiedApprovals without signature proof refuse.
+  const unsigned = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
+  assert.equal(unsigned.decision, 'deny');
+  assert.ok(unsigned.premiseErrors.includes('SIGNATURE_VERIFICATION_REQUIRED'));
+  const execOpts = { storeDir: dir, signedApprovals: [signedFor(op)], publicKey };
+  const first = decideRequestAndConsume({ ops: [op], routingInput }, ctx, execOpts);
   assert.equal(first.decision, 'allow');
   assert.deepEqual(first.consumedApprovalIds, ['appr-x']);
-  const replay = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
+  // D4: the consumption head is returned for pinning.
+  assert.match(first.consumedHeadHash, /^[0-9a-f]{64}$/);
+  const replay = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
+    { ...execOpts, expectedHeadHash: first.consumedHeadHash });
   assert.equal(replay.decision, 'deny');
 });
 
@@ -522,7 +536,8 @@ test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decide
   assert.equal(decideRequest({ ops: [op], routingInput }, ctx).decision, 'allow');
   assert.deepEqual(consumed, []);
   const dir = mkdtempSync(join(tmpdir(), 's3-claude-v5-'));
-  const exec = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
+  const exec = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
+    { storeDir: dir, signedApprovals: [signedFor(op)], publicKey });
   assert.equal(exec.decision, 'allow');
   assert.deepEqual(exec.consumedApprovalIds, ['appr-x']);
   assert.deepEqual(consumed, []);
@@ -567,4 +582,64 @@ test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', 
   assert.equal(own.routing.status, 'routed');
   assert.deepEqual(own.premiseErrors, []);
   assert.equal(own.decision, 'allow');
+});
+
+test('regression D2/D4/D6 (Claude v7): getter cannot re-consume; execution needs signature; hostile input denies', () => {
+  const dir = mkdtempSync(join(tmpdir(), 's3-claude-v7-'));
+  // D2: payload getter presents the signed payload to verification
+  // and a fresh approvalId to consumption (period-3 cycle). The
+  // same signed card must never consume twice.
+  let n = 0;
+  const evil = {
+    alg: 'Ed25519', signature: record.signature,
+    get payload() {
+      n += 1;
+      return n % 3 === 1 ? payload : { ...payload, approvalId: `fresh-${n}` };
+    },
+  };
+  const first = consumeSignedApproval(evil, { ...verifyOpts, storeDir: dir });
+  const second = consumeSignedApproval(evil, { ...verifyOpts, storeDir: dir });
+  assert.ok(!(first.ok && second.ok), 'same signed card consumed twice via getter');
+  // Clean record still consumes exactly once in a fresh store.
+  const dir2 = mkdtempSync(join(tmpdir(), 's3-claude-v7-clean-'));
+  assert.equal(consumeSignedApproval(record, { ...verifyOpts, storeDir: dir2 }).ok, true);
+  assert.equal(consumeSignedApproval(record, { ...verifyOpts, storeDir: dir2 }).ok, false);
+  // D6: throwing-getter record / ops deny, never throw.
+  const thrower = {};
+  Object.defineProperty(thrower, 'payload', {
+    enumerable: true, get() { throw new Error('boom'); },
+  });
+  assert.equal(verifyApproval(thrower, verifyOpts).ok, false);
+  assert.equal(consumeSignedApproval(thrower, { ...verifyOpts, storeDir: dir2 }).ok, false);
+  assert.equal(decideOps(thrower, { now: NOW }).decision, 'deny');
+  assert.equal(decideRequest(thrower, { now: NOW }).decision, 'deny');
+  assert.equal(decideRequestAndConsume(thrower, { now: NOW }, { storeDir: dir2 }).decision, 'deny');
+  // D4: wrong-key / wrong-operation signed records refuse execution.
+  const op = boundGateOp();
+  const routingInput = {
+    requestId: 'm', artifactKind: 'knowledge', dataClass: 'L2', costUsd: 0,
+    irreversible: false, containsSecretValue: false, destination: 'model-inference',
+    itemConsent: true, normalized: true, containsFreeText: false,
+    modelSendConsent: true, zdrRoute: true,
+    payloadHash: op.targetHash, approval: { approvalId: 'appr-x' },
+  };
+  const ctx = {
+    ...gateCtx(op),
+    resolveApproval: () => ({
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1,
+      targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
+      expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
+    }),
+  };
+  const dir3 = mkdtempSync(join(tmpdir(), 's3-claude-v7-exec-'));
+  const wrongKey = signApproval(approvalPayload({
+    approvalId: 'appr-x', operationType: 'model-inference', targetHash: op.targetHash,
+    issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
+    nonce: '0123456789abcdef0123',
+  }), other.privateKey);
+  const denied = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
+    { storeDir: dir3, signedApprovals: [wrongKey], publicKey });
+  assert.equal(denied.decision, 'deny');
+  assert.ok(denied.premiseErrors.some((e) => e.startsWith('SIGNATURE_INVALID:appr-x:')));
+  assert.equal(denied.consumedHeadHash, null);
 });

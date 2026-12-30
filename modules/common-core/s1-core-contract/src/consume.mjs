@@ -163,7 +163,17 @@ function releaseLock(lock) {
 // Consume approvalId exactly once. Returns {ok, errors, headHash?}.
 // opts: {targetHash, now (epoch ms), expectedHeadHash,
 //        lockTimeoutMs, lockStaleMs}
-export function consumeApprovalId(storeDir, approvalId, opts = {}) {
+export function consumeApprovalId(storeDir, approvalId, rawOpts = {}) {
+  // D2: opts read exactly once (a shifting expectedHeadHash getter
+  // must not answer the pin check and the write differently).
+  let opts;
+  try {
+    opts = {
+      targetHash: rawOpts.targetHash, now: rawOpts.now,
+      expectedHeadHash: rawOpts.expectedHeadHash,
+      lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
+    };
+  } catch { return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] }; }
   if (typeof storeDir !== 'string' || storeDir.length === 0) {
     return { ok: false, errors: ['STORE_DIR_REQUIRED'] };
   }

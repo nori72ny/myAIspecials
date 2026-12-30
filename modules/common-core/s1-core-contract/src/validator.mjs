@@ -54,7 +54,16 @@ export function snapshotFrozen(value, seen = new Map(), depth = 0) {
     return Object.freeze(out);
   }
   const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return value;
+  // D2/D6 (Claude v7): a non-plain object (class instance, custom
+  // prototype) was returned AS-IS, so its getters stayed live and
+  // could answer differently at judgement time and at consumption
+  // time. Refuse it with a named, catchable error; every public
+  // entry point converts snapshot failures to a refusal.
+  if (proto !== Object.prototype && proto !== null) {
+    const e = new Error('NON_PLAIN_OBJECT');
+    e.code = 'NON_PLAIN_OBJECT';
+    throw e;
+  }
   const out = {};
   seen.set(value, out);
   // defineProperty, not assignment (Claude v5): an own '__proto__' key
@@ -67,6 +76,9 @@ export function snapshotFrozen(value, seen = new Map(), depth = 0) {
   return Object.freeze(out);
 }
 export const isTooDeep = (e) => e?.code === 'INPUT_TOO_DEEP';
+// Any snapshot failure (too deep, non-plain, throwing getter/proxy)
+// is a refusal at judgement entry points, never an exception (D6).
+export const snapshotErrorCode = (e) => (isTooDeep(e) ? 'INPUT_TOO_DEEP' : 'INPUT_NOT_SNAPSHOTABLE');
 export const CONTRACT = deepFreeze(JSON.parse(
   readFileSync(join(here, '..', 'contract', 'core-contract.json'), 'utf8'),
 ));
@@ -189,8 +201,8 @@ function checkTrustedApproval(holder, binding, opts, now) {
   // resolver's object (or a shifting getter) cannot rebind the card.
   let record;
   try { record = snapshotFrozen(rawRecord); } catch (e) {
-    if (isTooDeep(e)) { errors.push('APPROVAL_RECORD_TOO_DEEP'); return errors; }
-    throw e;
+    errors.push(isTooDeep(e) ? 'APPROVAL_RECORD_TOO_DEEP' : 'APPROVAL_RECORD_NOT_SNAPSHOTABLE');
+    return errors;
   }
   if (!Object.isFrozen(record)) errors.push('APPROVAL_RECORD_NOT_FROZEN');
   if (record.approvalId !== approvalId) errors.push('APPROVAL_ID_MISMATCH');
@@ -202,34 +214,68 @@ function checkTrustedApproval(holder, binding, opts, now) {
   return errors;
 }
 function bindingFromOpts(opts, scope, obj, input) {
-  if (typeof opts.describeOperation === 'function') {
-    try {
+  // D2 (Claude v7): every binding field is read exactly once into a
+  // frozen plain object. A getter that answers one operationType to
+  // the premise check and another to routing cannot split the two.
+  try {
+    if (typeof opts.describeOperation === 'function') {
       const b = opts.describeOperation(scope, obj, input);
       if (!b || typeof b !== 'object') return null;
-      const operationType = b.operationType ?? b.expectedOperationType;
-      const targetHash = b.targetHash ?? b.expectedTargetHash;
-      return Object.freeze({ operationType, targetHash });
-    } catch { return null; }
-  }
-  if (scope === 'top' && (opts.expectedOperationType !== undefined || opts.expectedTargetHash !== undefined)) {
-    return Object.freeze({ operationType: opts.expectedOperationType, targetHash: opts.expectedTargetHash });
-  }
-  if (scope !== 'top' && isPlainObject(opts.stepApprovals)) {
-    const b = opts.stepApprovals[obj?.stepId];
-    if (b) return Object.freeze({
-      operationType: b.operationType ?? b.expectedOperationType,
-      targetHash: b.targetHash ?? b.expectedTargetHash,
-    });
-  }
+      const operationType = b.operationType;
+      const targetHash = b.targetHash;
+      return Object.freeze({
+        operationType: operationType ?? b.expectedOperationType,
+        targetHash: targetHash ?? b.expectedTargetHash,
+      });
+    }
+    if (scope === 'top') {
+      const operationType = opts.expectedOperationType;
+      const targetHash = opts.expectedTargetHash;
+      if (operationType !== undefined || targetHash !== undefined) {
+        return Object.freeze({ operationType, targetHash });
+      }
+      return null;
+    }
+    const stepApprovals = opts.stepApprovals;
+    if (isPlainObject(stepApprovals)) {
+      const b = stepApprovals[obj?.stepId];
+      if (b && typeof b === 'object') {
+        const operationType = b.operationType;
+        const targetHash = b.targetHash;
+        return Object.freeze({
+          operationType: operationType ?? b.expectedOperationType,
+          targetHash: targetHash ?? b.expectedTargetHash,
+        });
+      }
+    }
+  } catch { return null; }
   return null;
 }
+// Effective destination (D1/D3, Claude v7): omitting `destination`
+// never downgrades an operation. The executor-described type has
+// exactly one fixed destination in the contract; when the requester
+// omits the field, that fixed destination IS the destination for
+// every share/approval/local-only check below. Previously an L2
+// model-inference with destination omitted skipped modelSendConsent/
+// zdrRoute/payloadHash and routed, and an L3 peer-share with
+// destination omitted returned local-only.
+const effectiveDestination = (obj, binding) =>
+  obj?.destination ?? FIXED_DESTINATION[binding?.operationType];
 
 export function validateShareRequest(rawReq, opts = {}) {
+  return validateShareRequestInternal(rawReq, opts, true);
+}
+// Routing-internal variant: share conditions only. The approval card
+// itself is judged by checkTrustedApproval so that a missing/expired/
+// mismatched card yields approval-required (not blocked) uniformly,
+// whether the destination was declared or derived from the fixed
+// destination (D1/D3). Not exported: the public entry always checks
+// the card for external/model-inference sends.
+function validateShareRequestInternal(rawReq, opts = {}, checkApprovalCard = true) {
   if (!isPlainObject(rawReq)) return ng(['SHARE_REQUEST_REQUIRED']);
   let req;
   try { req = snapshotFrozen(rawReq); } catch (e) {
-    if (isTooDeep(e)) return ng(['INPUT_TOO_DEEP'], { interopContainsPersonal: 'confirmed' });
-    throw e;
+    return ng([snapshotErrorCode(e)], { interopContainsPersonal: 'confirmed' });
   }
   const errors = unknownFields(req, 'shareRequest').map((k) => `UNKNOWN_FIELD:${k}`);
   if (req.containsSecretValue === undefined) errors.push('SECRET_FLAG_REQUIRED');
@@ -284,7 +330,13 @@ export function validateShareRequest(rawReq, opts = {}) {
     if (req.dataClass === 'L1' && req.sanitized !== true) errors.push('L1_SANITIZED_REQUIRED');
     if (!isHex64(req.payloadHash)) errors.push('PAYLOAD_HASH_REQUIRED');
     const fallbackType = req.destination === 'external' ? 'external-send' : 'model-inference';
-    const expected = opts.expectedOperationType;
+    let expected; let expectedTargetHash; let optNow;
+    try {
+      expected = opts.expectedOperationType;
+      expectedTargetHash = opts.expectedTargetHash;
+      optNow = opts.now;
+    } catch { return ng(['TRUSTED_OPTS_NOT_READABLE'], { interopContainsPersonal: mapping }); }
+    opts = { ...opts, expectedOperationType: expected, expectedTargetHash, now: optNow };
     const expectedAllowed = expected !== undefined
       && STRICT_OPERATION_TYPES.includes(expected)
       && FIXED_DESTINATION[expected] === req.destination;
@@ -292,16 +344,20 @@ export function validateShareRequest(rawReq, opts = {}) {
       errors.push('OPERATION_TYPE_DESTINATION_MISMATCH');
     }
     const derivedType = expectedAllowed ? expected : fallbackType;
-    if (!isHex64(opts.expectedTargetHash)) errors.push('EXPECTED_TARGET_HASH_REQUIRED');
-    else if (isHex64(req.payloadHash) && req.payloadHash !== opts.expectedTargetHash) {
-      errors.push('PAYLOAD_HASH_MISMATCH');
+    if (checkApprovalCard) {
+      if (!isHex64(opts.expectedTargetHash)) errors.push('EXPECTED_TARGET_HASH_REQUIRED');
+      else if (isHex64(req.payloadHash) && req.payloadHash !== opts.expectedTargetHash) {
+        errors.push('PAYLOAD_HASH_MISMATCH');
+      }
     }
-    errors.push(...checkTrustedApproval(
-      req,
-      { operationType: derivedType, targetHash: opts.expectedTargetHash },
-      opts,
-      resolveNow(opts.now),
-    ));
+    if (checkApprovalCard) {
+      errors.push(...checkTrustedApproval(
+        req,
+        { operationType: derivedType, targetHash: opts.expectedTargetHash },
+        opts,
+        resolveNow(opts.now),
+      ));
+    }
   }
   const uniq = [...new Set(errors)];
   return uniq.length ? ng(uniq, { interopContainsPersonal: mapping }) : ok({ interopContainsPersonal: mapping });
@@ -311,8 +367,7 @@ export function validateApproval(rawApproval, opts = {}) {
   if (!isPlainObject(rawApproval)) return ng(['APPROVAL_REQUIRED']);
   let approval;
   try { approval = snapshotFrozen(rawApproval); } catch (e) {
-    if (isTooDeep(e)) return ng(['INPUT_TOO_DEEP']);
-    throw e;
+    return ng([snapshotErrorCode(e)]);
   }
   const errors = unknownFields(approval, 'approval').map((k) => `UNKNOWN_FIELD:${k}`);
   const now = resolveNow(opts.now);
@@ -347,8 +402,10 @@ export function validateApproval(rawApproval, opts = {}) {
   return errors.length ? ng(errors) : ok();
 }
 
-export function validateEvidenceClaim(claim, opts = {}) {
-  if (!isPlainObject(claim)) return ng(['EVIDENCE_CLAIM_REQUIRED']);
+export function validateEvidenceClaim(rawClaim, opts = {}) {
+  if (!isPlainObject(rawClaim)) return ng(['EVIDENCE_CLAIM_REQUIRED']);
+  let claim;
+  try { claim = snapshotFrozen(rawClaim); } catch (e) { return ng([snapshotErrorCode(e)]); }
   const errors = unknownFields(claim, 'evidenceClaim').map((k) => `UNKNOWN_FIELD:${k}`);
   if (!EVIDENCE_STAGES.includes(claim.stage)) errors.push('UNKNOWN_EVIDENCE_STAGE');
   if (typeof claim.passed !== 'boolean') errors.push('PASSED_FLAG_REQUIRED');
@@ -380,8 +437,10 @@ export function validateEvidenceClaim(claim, opts = {}) {
   return errors.length ? ng(errors) : ok();
 }
 
-export function validateCapabilityRecord(record, opts = {}) {
-  if (!isPlainObject(record)) return ng(['CAPABILITY_RECORD_REQUIRED']);
+export function validateCapabilityRecord(rawRecord, opts = {}) {
+  if (!isPlainObject(rawRecord)) return ng(['CAPABILITY_RECORD_REQUIRED']);
+  let record;
+  try { record = snapshotFrozen(rawRecord); } catch (e) { return ng([snapshotErrorCode(e)]); }
   const errors = unknownFields(record, 'capabilityRecord').map((k) => `UNKNOWN_FIELD:${k}`);
   if (typeof record.capabilityId !== 'string' || record.capabilityId.length === 0) errors.push('CAPABILITY_ID_REQUIRED');
   if (!['ORIGIN', 'SOLA', 'shared'].includes(record.owner)) errors.push('UNKNOWN_OWNER');
@@ -449,6 +508,10 @@ function snapshotUsable(snap, now, { requirePassed = true } = {}) {
   const measured = parseDateOrInstant(snap.measuredAt);
   if (!Number.isFinite(measured) || !Number.isFinite(now)) return false;
   if (snap.expiresAt !== undefined && !(parseIsoInstant(snap.expiresAt) > now)) return false;
+  // D4 (Perplexity v7, integrated): a redacted expiry is unknown, not
+  // fresh; a masked-form snapshot cannot prove it is still within
+  // its window, so it never drives a capability override.
+  if (snap.expiresAtRedacted === true) return false;
   const age = now - measured;
   return age >= 0 && age <= maxAgeDays * DAY_MS;
 }
@@ -518,14 +581,35 @@ export const REASON_RULE = deepFreeze({
   ROUTING_DEFAULT: 'R6-DEFAULT',
 });
 
-export function decideRouting(rawInput, opts = {}) {
+export function decideRouting(rawInput, rawOpts = {}) {
+  // D2/D6: trusted opts fields are read exactly once; a throwing or
+  // shifting getter in opts/input is a blocked decision, not a throw.
+  let opts;
+  try {
+    opts = {
+      now: rawOpts.now,
+      resolveApproval: rawOpts.resolveApproval,
+      describeOperation: rawOpts.describeOperation,
+      expectedOperationType: rawOpts.expectedOperationType,
+      expectedTargetHash: rawOpts.expectedTargetHash,
+      stepApprovals: rawOpts.stepApprovals,
+      capability: rawOpts.capability,
+      consumeApproval: rawOpts.consumeApproval,
+    };
+  } catch {
+    return deepFreeze({
+      stepLeads: [], approvalErrors: [], shareErrors: ['TRUSTED_OPTS_NOT_READABLE'],
+      capabilityEvidenceRefs: [], status: 'blocked', lead: null, coordinator: null,
+      reasonCode: 'REQUEST_STRUCTURE_DENIED', ruleId: REASON_RULE.REQUEST_STRUCTURE_DENIED,
+      interopAllowed: false, requiresApproval: false,
+    });
+  }
   let input;
   try {
     input = isPlainObject(rawInput) ? snapshotFrozen(rawInput) : rawInput;
   } catch (e) {
-    if (!isTooDeep(e)) throw e;
     return deepFreeze({
-      stepLeads: [], approvalErrors: [], shareErrors: ['INPUT_TOO_DEEP'],
+      stepLeads: [], approvalErrors: [], shareErrors: [snapshotErrorCode(e)],
       capabilityEvidenceRefs: [], status: 'blocked', lead: null, coordinator: null,
       reasonCode: 'REQUEST_STRUCTURE_DENIED', ruleId: REASON_RULE.REQUEST_STRUCTURE_DENIED,
       interopAllowed: false, requiresApproval: false,
@@ -680,17 +764,28 @@ function decideRoutingInner(input, opts = {}) {
     if (obj.destination !== undefined && fixed && obj.destination !== fixed) {
       invalid.push(`${tag}OPERATION_DESTINATION_MISMATCH`);
     }
-    if (!STRICT_OPERATION_TYPES.includes(binding.operationType)) return;
-    // F-1 (Claude v6): send inspection is keyed on the executor-
-    // described type's fixed destination, not on whether the
-    // requester remembered to declare a destination. Omitting
-    // `destination` on an external/model-inference/peer-fixed STRICT
-    // type previously skipped the secret-flag and L1-sanitized
-    // checks entirely (and the approval was still consumed).
+    // F-1 (Claude v6) + D1/D3 (Claude v7): send inspection is keyed
+    // on the executor-described type's fixed destination, not on
+    // whether the requester remembered to declare a destination.
+    // This covers non-STRICT peer-share too: omitting `destination`
+    // on a peer-fixed type is a peer share, not a local operation.
     if (fixed && fixed !== 'local' && obj.destination === undefined) {
       if (obj.containsSecretValue === undefined) invalid.push(`${tag}SECRET_FLAG_REQUIRED`);
-      if (dataClass === 'L1' && obj.sanitized !== true) invalid.push(`${tag}L1_SANITIZED_REQUIRED`);
+      if (dataClass === 'L1' && (fixed === 'external' || fixed === 'model-inference')
+          && obj.sanitized !== true) invalid.push(`${tag}L1_SANITIZED_REQUIRED`);
+      // D3 (Perplexity v7, integrated): omitting `destination` on an
+      // external/model-fixed type must not skip payload binding. The
+      // payload hash is required and must equal the executor-described
+      // targetHash; a mismatch blocks by name (structural), it is not
+      // an approval-required retry with the same mismatched payload.
+      if (fixed === 'external' || fixed === 'model-inference') {
+        if (!isHex64(obj.payloadHash)) invalid.push(`${tag}PAYLOAD_HASH_REQUIRED`);
+        else if (isHex64(binding.targetHash) && obj.payloadHash !== binding.targetHash) {
+          invalid.push(`${tag}PAYLOAD_HASH_MISMATCH`);
+        }
+      }
     }
+    if (!STRICT_OPERATION_TYPES.includes(binding.operationType)) return;
     if (obj.irreversible !== true && obj.destination === undefined) {
       invalid.push(`${tag}OPERATION_TYPE_REQUIRES_IRREVERSIBLE_OR_DESTINATION`);
     }
@@ -734,7 +829,8 @@ function decideRoutingInner(input, opts = {}) {
   // nobody checked (approval-burning by attaching a victim's id).
   const unusedApproval = (u, b) => !!u?.approval?.approvalId
     && !(u.irreversible === true || isStrict(b)
-      || u.destination === 'external' || u.destination === 'model-inference');
+      || effectiveDestination(u, b) === 'external'
+      || effectiveDestination(u, b) === 'model-inference');
   if (unusedApproval(input, topBinding)) invalid.push('APPROVAL_NOT_APPLICABLE');
   for (const s of list) {
     if (isPlainObject(s) && unusedApproval(s, stepBindings.get(s.stepId))) {
@@ -761,11 +857,13 @@ function decideRoutingInner(input, opts = {}) {
       if (stepClass === 'L4') {
         return blocked('STEP_SHARE_CONDITIONS_NOT_MET', [`${step.stepId}:L4_DENIED`]);
       }
-      if (localOnly && step.destination !== undefined && step.destination !== 'local') {
+      const stepDest = effectiveDestination(step, binding);
+      if (localOnly && stepDest !== undefined && stepDest !== 'local') {
         return blocked('STEP_SHARE_CONDITIONS_NOT_MET',
           [`${step.stepId}:SEND_DENIED_ON_CONFIRMED`]);
       }
-      if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3') {
+      if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3'
+          || (stepDest !== undefined && stepDest !== 'local')) {
         // M-1 (Perplexity v6): consent is per step/item, never borrowed
         // from the composite parent. Previously a step whose effective
         // class merely equalled the parent's (top L2 + step L2, step
@@ -777,9 +875,17 @@ function decideRoutingInner(input, opts = {}) {
         // Only the classification itself is inherited (effectiveClass
         // never lowers it); every consent/safety flag must be declared
         // on the step, exactly as the S3 premise binding requires.
-        const v = validateShareRequest({
+        const v = validateShareRequestInternal({
           dataClass: stepClass,
-          destination: step.destination ?? (localOnly ? 'local' : 'peer'),
+          // D1 (Perplexity v7, integrated with Claude effective
+          // destination): an omitted step destination means the
+          // executor-described type's fixed destination, else local
+          // -- the same meaning the S3 premise binding uses. The old
+          // 'peer' default made S1 demand peer consent for a local
+          // L2 step the S3 gate allowed; deriving from the binding
+          // also keeps a model/external step from being downgraded
+          // to local by omission (Claude D1/D3).
+          destination: step.destination ?? stepDest ?? 'local',
           itemConsent: step.itemConsent,
           normalized: step.normalized,
           containsFreeText: step.containsFreeText,
@@ -792,14 +898,18 @@ function decideRoutingInner(input, opts = {}) {
           resolveApproval: opts.resolveApproval,
           expectedTargetHash: binding?.targetHash,
           expectedOperationType: binding?.operationType,
-        });
+        }, false);
         if (!v.ok) {
           return blocked('STEP_SHARE_CONDITIONS_NOT_MET', v.errors.map((e) => `${step.stepId}:${e}`));
         }
       }
-      const stepSendBound = step.destination === 'external' || step.destination === 'model-inference';
-      if ((step.irreversible === true || isStrict(binding)) && !stepSendBound) {
+      const stepSendBound = stepDest === 'external' || stepDest === 'model-inference';
+      if (step.irreversible === true || isStrict(binding) || stepSendBound) {
         const errs = checkTrustedApproval(step, binding, opts, now);
+        if (stepSendBound && isHex64(step.payloadHash)
+            && isHex64(binding?.targetHash) && step.payloadHash !== binding.targetHash) {
+          errs.push('PAYLOAD_HASH_MISMATCH');
+        }
         if (errs.length) {
           return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'STEP_IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs.map((e) => `${step.stepId}:${e}`) };
         }
@@ -816,7 +926,10 @@ function decideRoutingInner(input, opts = {}) {
       [input.dataClass === 'L4' ? 'L4_DENIED' : 'UNKNOWN_DATA_CLASS_FAIL_CLOSED']);
   }
   if (input.dataClass === 'L3') {
-    if (input.destination !== undefined && input.destination !== 'local') {
+    // D3: an L3 peer-share/model/external operation with destination
+    // omitted is a send, never local-only.
+    const topDest = effectiveDestination(input, topBinding);
+    if (topDest !== undefined && topDest !== 'local') {
       return blocked('SEND_DENIED_ON_CONFIRMED', ['SEND_DENIED_ON_CONFIRMED']);
     }
     const stepDecision = checkSteps({ localOnly: true });
@@ -839,14 +952,20 @@ function decideRoutingInner(input, opts = {}) {
   // Share conditions for the top level.
   {
     const shareErrors = [];
-    if (input.dataClass === 'L2' && input.destination === undefined) {
+    const topDest = effectiveDestination(input, topBinding);
+    if (input.dataClass === 'L2' && (topDest === undefined || topDest === 'local')
+        && input.destination === undefined) {
       if (input.itemConsent !== true) shareErrors.push('L2_ITEM_CONSENT_REQUIRED');
       if (input.normalized !== true) shareErrors.push('L2_NORMALIZED_ITEM_REQUIRED');
       if (input.containsFreeText !== false) shareErrors.push('L2_FREE_TEXT_DENIED');
     }
-    if (input.destination !== undefined) {
-      const v = validateShareRequest({
-        dataClass: input.dataClass, destination: input.destination,
+    if (input.destination !== undefined || (topDest !== undefined && topDest !== 'local')) {
+      // D1: destination omitted on a non-local fixed type runs the
+      // FULL share inspection for that destination (L2 model
+      // inference: item consent + modelSendConsent + zdrRoute +
+      // payloadHash + bound approval), exactly as if declared.
+      const v = validateShareRequestInternal({
+        dataClass: input.dataClass, destination: topDest,
         itemConsent: input.itemConsent, normalized: input.normalized,
         containsFreeText: input.containsFreeText, containsSecretValue: input.containsSecretValue,
         modelSendConsent: input.modelSendConsent, zdrRoute: input.zdrRoute,
@@ -857,7 +976,7 @@ function decideRoutingInner(input, opts = {}) {
         resolveApproval: opts.resolveApproval,
         expectedTargetHash: topBinding?.targetHash,
         expectedOperationType: topBinding?.operationType,
-      });
+      }, false);
       if (!v.ok) shareErrors.push(...v.errors);
     }
     if (shareErrors.length) return blocked('SHARE_CONDITIONS_NOT_MET', [...new Set(shareErrors)]);
@@ -872,12 +991,17 @@ function decideRoutingInner(input, opts = {}) {
   }
 
   // Irreversible top level not already approval-bound by a send.
-  const sendBound = input.destination === 'external' || input.destination === 'model-inference';
+  const topDest2 = effectiveDestination(input, topBinding);
+  const sendBound = topDest2 === 'external' || topDest2 === 'model-inference';
   // RE4/P1: a STRICT operation needs a bound approval whatever the
   // declared irreversible flag / fixed destination say (local and peer
   // STRICT types previously routed with no approval at all).
-  if ((input.irreversible === true || isStrict(topBinding)) && !sendBound) {
+  if (input.irreversible === true || isStrict(topBinding) || sendBound) {
     const errs = checkTrustedApproval(input, topBinding, opts, now);
+    if (sendBound && isHex64(input.payloadHash)
+        && isHex64(topBinding?.targetHash) && input.payloadHash !== topBinding.targetHash) {
+      errs.push('PAYLOAD_HASH_MISMATCH');
+    }
     if (errs.length) {
       return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs };
     }
@@ -932,8 +1056,10 @@ function decideRoutingInner(input, opts = {}) {
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
   ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
 
-export function validateRoutingDecision(decision, input, opts = {}) {
-  if (!isPlainObject(decision)) return ng(['ROUTING_DECISION_REQUIRED']);
+export function validateRoutingDecision(rawDecision, input, opts = {}) {
+  if (!isPlainObject(rawDecision)) return ng(['ROUTING_DECISION_REQUIRED']);
+  let decision;
+  try { decision = snapshotFrozen(rawDecision); } catch (e) { return ng([snapshotErrorCode(e)]); }
   const errors = [];
   if (typeof decision.reasonCode !== 'string' || decision.reasonCode.length === 0) errors.push('REASON_CODE_REQUIRED');
   if (typeof decision.ruleId !== 'string' || decision.ruleId.length === 0) errors.push('RULE_ID_REQUIRED');
@@ -945,10 +1071,17 @@ export function validateRoutingDecision(decision, input, opts = {}) {
   }
   if (REASON_RULE[decision.reasonCode] !== decision.ruleId) errors.push('REASON_RULE_MISMATCH');
   // Validating a decision must never consume an approval (X-5).
-  const { consumeApproval, ...judgeOpts } = opts;
+  let judgeOpts;
+  try {
+    const { consumeApproval, ...rest } = opts;
+    judgeOpts = rest;
+  } catch { return ng(['TRUSTED_OPTS_NOT_READABLE']); }
   const expected = decideRouting(input, judgeOpts);
-  const defaultLead = leadForKind(input?.artifactKind) ?? CONTRACT.routing.defaultLead;
-  if (decision.lead && decision.lead !== defaultLead && decision.reasonCode !== 'CAPABILITY_OVERRIDE' && decision.status === 'routed' && input?.artifactKind !== 'composite') {
+  let inputKind;
+  try { inputKind = isPlainObject(input) ? snapshotFrozen(input).artifactKind : undefined; }
+  catch { inputKind = undefined; }
+  const defaultLead = leadForKind(inputKind) ?? CONTRACT.routing.defaultLead;
+  if (decision.lead && decision.lead !== defaultLead && decision.reasonCode !== 'CAPABILITY_OVERRIDE' && decision.status === 'routed' && inputKind !== 'composite') {
     errors.push('LEAD_CHANGE_WITHOUT_REASON');
   }
   if (decision.reasonCode === 'CAPABILITY_OVERRIDE') {

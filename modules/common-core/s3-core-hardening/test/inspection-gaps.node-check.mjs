@@ -133,6 +133,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const d = decideRouting({
     requestId: 'r', artifactKind: 'execution', dataClass: 'L1', costUsd: 0,
     irreversible: true, containsSecretValue: false, sanitized: true,
+    payloadHash: HASH,
     approval: { approvalId: 'appr-1' },
   }, {
     now: NOW,
@@ -188,14 +189,19 @@ test('F-2/F-10: consumed-log tamper refuses; truncated tail recovers per procedu
 });
 
 test('F-7 (Claude v6): non-Ed25519 keys never verify or sign as Ed25519', () => {
-  const rsa = generateKeyPairSync('rsa', { modulusLength: 512 });
+  // CodeQL (Claude v7): RSA-2048, not a weak 512-bit key. The trap
+  // being tested is key TYPE, not signature length: an RSA signature
+  // must never verify/sign as Ed25519 whatever its length. The
+  // same-length (64-byte) forgery is covered separately by passing
+  // arbitrary 64 bytes as the signature under an Ed25519 alg label.
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const payload = approvalPayload({
     approvalId: 'appr-rsa', operationType: 'production-publish',
     targetHash: HASH, issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00', nonce: '0123456789abcdef0123',
   });
   const sig = cryptoSign(null, Buffer.from(canonicalize(payload), 'utf8'), rsa.privateKey);
-  assert.equal(sig.length, 64); // the trap: same length as Ed25519
+  assert.equal(sig.length, 256); // RSA-2048 signature, not Ed25519-length
   const v = verifyApproval(
     { alg: 'Ed25519', payload, signature: sig.toString('base64') },
     { publicKey: rsa.publicKey, expectedOperationType: 'production-publish',
@@ -203,6 +209,21 @@ test('F-7 (Claude v6): non-Ed25519 keys never verify or sign as Ed25519', () => 
   assert.equal(v.ok, false);
   assert.ok(v.errors.includes('PUBLIC_KEY_NOT_ED25519'));
   assert.throws(() => signApproval(payload, rsa.privateKey), /PRIVATE_KEY_NOT_ED25519/);
+  // Arbitrary 64 bytes (Ed25519 signature length) under an Ed25519
+  // label do not verify either.
+  const forged = verifyApproval(
+    { alg: 'Ed25519', payload, signature: Buffer.alloc(64, 7).toString('base64') },
+    { publicKey, expectedOperationType: 'production-publish',
+      expectedTargetHash: HASH, now: NOW });
+  assert.equal(forged.ok, false);
+  // Same trap under the RSA key itself (Perplexity v7 D2, integrated):
+  // refused by key type, by name.
+  const trap = verifyApproval(
+    { alg: 'Ed25519', payload, signature: Buffer.alloc(64, 7).toString('base64') },
+    { publicKey: rsa.publicKey, expectedOperationType: 'production-publish',
+      expectedTargetHash: HASH, now: NOW });
+  assert.equal(trap.ok, false);
+  assert.ok(trap.errors.includes('PUBLIC_KEY_NOT_ED25519'));
   // Genuine Ed25519 still verifies.
   const good = signApproval(payload, privateKey);
   assert.equal(verifyApproval(good, {
