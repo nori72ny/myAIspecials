@@ -117,6 +117,19 @@ export function isFetchMetadataBlocked(
   req: Request,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  // N-01（外部8.55/10後）: Siteだけでなく Mode/Dest/User の矛盾も塞ぐ。
+  // API fetch は mode=cors|same-origin・dest=empty のみ。navigate
+  // （フォーム/直接遷移）・no-cors（img等）・websocket・User付き
+  // （ユーザー操作遷移）は、Site欠落・same-origin明示でも不整合。
+  // Site欠落＋cors/empty は部分対応ブラウザとして Origin判定へ委ねる。
+  const mode = req.get("sec-fetch-mode");
+  if (mode !== undefined) {
+    const value = mode.trim().toLowerCase();
+    if (value !== "cors" && value !== "same-origin") return true;
+  }
+  const dest = req.get("sec-fetch-dest");
+  if (dest !== undefined && dest.trim().toLowerCase() !== "empty") return true;
+  if (req.get("sec-fetch-user") !== undefined) return true;
   const raw = req.get("sec-fetch-site");
   if (raw === undefined) return false;
   const value = raw.trim().toLowerCase();
@@ -128,7 +141,7 @@ export function isFetchMetadataBlocked(
       requestOrigin
       && configuredOrigin
       && requestOrigin === configuredOrigin
-      && new URL(requestOrigin).host !== req.get("host")
+      && new URL(requestOrigin).host.toLowerCase() !== (req.get("host") ?? "").toLowerCase()
     ) {
       return false;
     }
@@ -136,38 +149,59 @@ export function isFetchMetadataBlocked(
   return true;
 }
 
+/**
+ * N-02（外部8.55/10後）: Originヘッダの厳格判定を共通化する。
+ * 欠落は通過（非ブラウザ経路。必須化は呼出側の責務）。明示時は
+ * 直列化Origin形式のみ（path/query/fragment/userinfo・空白/制御/
+ * カンマ/バックスラッシュ混入は不可。末尾スラッシュ1つだけ許容）、
+ * かつ APP_URL設定Origin完全一致か、同Host＋https
+ * （httpはlocalhost/127.0.0.1/[::1]の開発経路のみ）。
+ */
+export function isAllowedOriginHeader(
+  req: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = req.get("origin");
+  if (raw === undefined) return true;
+  if (/[\s,\\]/.test(raw)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    || parsed.username || parsed.password || parsed.search || parsed.hash
+    || parsed.pathname !== "/"
+  ) {
+    return false;
+  }
+  const configuredOrigin = safeOrigin(env.APP_URL);
+  if (configuredOrigin && parsed.origin === configuredOrigin) return true;
+  const requestHost = req.get("host");
+  if (!requestHost || parsed.host.toLowerCase() !== requestHost.toLowerCase()) return false;
+  if (parsed.protocol === "https:") return true;
+  return parsed.hostname === "localhost"
+    || parsed.hostname === "127.0.0.1"
+    || parsed.hostname === "[::1]";
+}
+
 export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.env) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const method = req.method.toUpperCase();
-    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
-      next();
-      return;
-    }
     // M-03: DELETE等の変更系も対象にする（JSON必須はPOSTのみ。
     // DELETEは本文・Content-Type無しが正規経路のため課さない）。
-    if (isFetchMetadataBlocked(req, env)) {
+    // N-04: GET/HEAD/OPTIONSも対象にする。status/runs等のGETは
+    // 枠消費・情報面であり、越境ブラウザ発（img/navigation）や
+    // 越境Origin明示を通さない。ヘッダ無し非ブラウザと
+    // same-origin fetchは従来どおり通過する。
+    if (isFetchMetadataBlocked(req, env) || !isAllowedOriginHeader(req, env)) {
       jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
       return;
     }
     if (method === "POST" && !req.is(["application/json", "application/*+json"])) {
       jsonError(res, 415, "UNSUPPORTED_MEDIA_TYPE", "チャットAPIはJSON形式のリクエストだけを受け付けます。");
-      return;
-    }
-    const requestOrigin = safeOrigin(req.get("origin"));
-    if (req.get("origin") && !requestOrigin) {
-      jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
-      return;
-    }
-    const configuredOrigin = safeOrigin(env.APP_URL);
-    const requestHost = req.get("host");
-    const sameHost = requestOrigin && requestHost
-      ? new URL(requestOrigin).host === requestHost
-      : false;
-    const configuredMatch = requestOrigin && configuredOrigin
-      ? requestOrigin === configuredOrigin
-      : false;
-    if (requestOrigin && !sameHost && !configuredMatch) {
-      jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
       return;
     }
     next();
@@ -197,37 +231,12 @@ export function requireSafeOriginCsrfAllMethods(env: NodeJS.ProcessEnv = process
       next();
       return;
     }
-    if (isFetchMetadataBlocked(req, env)) {
+    // N-02: Origin判定は共通の厳格判定へ一本化（欠落は通過）。
+    if (isFetchMetadataBlocked(req, env) || !isAllowedOriginHeader(req, env)) {
       jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
       return;
     }
-    const rawOrigin = req.get("origin");
-    if (!rawOrigin) {
-      next();
-      return;
-    }
-    const requestOrigin = safeOrigin(rawOrigin);
-    if (!requestOrigin) {
-      jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
-      return;
-    }
-    const configuredOrigin = safeOrigin(env.APP_URL);
-    if (configuredOrigin && requestOrigin === configuredOrigin) {
-      next();
-      return;
-    }
-    const originUrl = new URL(requestOrigin);
-    const requestHost = req.get("host");
-    const isLocalhost = originUrl.hostname === "localhost"
-      || originUrl.hostname === "127.0.0.1"
-      || originUrl.hostname === "[::1]";
-    const schemeOk = originUrl.protocol === "https:"
-      || (originUrl.protocol === "http:" && isLocalhost);
-    if (requestHost && originUrl.host === requestHost && schemeOk) {
-      next();
-      return;
-    }
-    jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
+    next();
   };
 }
 

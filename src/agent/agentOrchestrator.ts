@@ -47,8 +47,10 @@ export function createAgentOrchestratorRouter(): Router {
   // limiter sits inside the router, mirroring createAgentOrchestratorV3Router.
   // Operator server-to-server calls carry no Origin header and pass the gate
   // unchanged; execution still requires the authenticated one-time approval.
-  router.use(requireSafeOriginChatRequest());
-  router.use(createOriginChatRateLimiter(Date.now, ['POST']));
+  // N-04: 無スコープ配線だと後段の /health・/sites・MCP等へも
+  // ガードが漏れるため、legacy agent の prefix だけに限定する。
+  router.use('/api/agent', requireSafeOriginChatRequest());
+  router.use('/api/agent', createOriginChatRateLimiter(Date.now, ['POST']));
 
   router.post('/api/agent/approval', (req, res) => {
     if (!agentApprovalConfigured()) return res.status(503).json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' });

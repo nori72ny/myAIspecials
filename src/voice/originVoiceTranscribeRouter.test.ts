@@ -173,6 +173,23 @@ describe('originVoiceTranscribeRouter', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  // N-02: 音声も共通の厳格Origin判定（http同Host・path付きは403）。
+  it.each(['http://origin.example', 'https://origin.example/path'])(
+    'blocks non-canonical Origin %s before any external call',
+    async (origin) => {
+      const fetchImpl = mockFetch();
+      const response = await request(app(enabledEnv(), fetchImpl))
+        .post('/api/voice/transcribe')
+        .set('Content-Type', 'audio/webm')
+        .set('Host', 'origin.example')
+        .set('Origin', origin)
+        .set('Sec-Fetch-Site', 'same-origin')
+        .send(Buffer.from('audio-bytes'));
+      expect(response.status).toBe(403);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
   it('still transcribes a same-origin browser request (Sec-Fetch-Site: same-origin)', async () => {
     const fetchImpl = mockFetch();
     const response = await request(app(enabledEnv(), fetchImpl))

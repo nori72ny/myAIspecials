@@ -128,8 +128,72 @@ describe('requireSafeOriginChatRequest Sec-Fetch-Site (共通ガード 2026-12-3
     expect(runChat('DELETE', { ...HOST }).next).toHaveBeenCalledTimes(1);
   });
 
-  it('GET は対象外で通過する', () => {
-    const { next } = runChat('GET', { ...HOST, 'sec-fetch-site': 'cross-site' });
+  // N-04（外部8.55/10後）: 安全メソッドも対象。status/runs等のGETは
+  // 枠消費・情報面のため、越境ブラウザ発（img/navigation）は403。
+  // ヘッダ無し非ブラウザ・same-origin fetchは従来どおり通過。
+  it.each(['GET', 'HEAD', 'OPTIONS'])(
+    '%s Origin欠落＋Sec-Fetch-Site cross-site は403',
+    (method) => {
+      const { next, res } = runChat(method, { ...HOST, 'sec-fetch-site': 'cross-site' });
+      expect(next).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(403);
+    },
+  );
+
+  it('GET same-origin fetch／ヘッダ無しは通過、越境Origin明示は403', () => {
+    expect(runChat('GET', { ...HOST, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }).next).toHaveBeenCalledTimes(1);
+    expect(runChat('GET', { ...HOST }).next).toHaveBeenCalledTimes(1);
+    expect(runChat('GET', { ...HOST, origin: 'https://evil.example' }).res.statusCode).toBe(403);
+  });
+
+  // N-01: Sec-Fetch-Site 以外の fetch metadata 矛盾も塞ぐ。
+  // フォーム（navigate）・img等（no-cors/非empty dest）・User付きは
+  // API fetch ではない。Site欠落でも Mode/Dest が示せば403。
+  it.each([
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    { 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'image' },
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'websocket', 'sec-fetch-dest': 'empty' },
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', 'sec-fetch-user': '?1' },
+    { 'sec-fetch-mode': 'bogus' },
+  ])('POST fetch metadata 矛盾 %j は403', (headers) => {
+    const { next, res } = runChat('POST', { ...HOST, ...headers });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('POST Site欠落でも Mode cors＋Dest empty（部分対応ブラウザ）はOrigin判定で通過する', () => {
+    const { next } = runChat('POST', {
+      ...HOST,
+      origin: 'https://origin-personal.vercel.app',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-dest': 'empty',
+    });
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  // N-02: Origin は直列化形式のみ。http同Host（非localhost）・
+  // path/query/userinfo付き・制御文字混入は403。http localhostは可。
+  it.each([
+    'http://origin-personal.vercel.app',
+    'https://origin-personal.vercel.app/path',
+    'https://origin-personal.vercel.app/?x=1',
+    'https://user@origin-personal.vercel.app',
+    'https://origin-personal.vercel.app, https://evil.example',
+    'ftp://origin-personal.vercel.app',
+  ])('POST 非正規Origin %s は403', (origin) => {
+    const { next, res } = runChat('POST', { ...HOST, origin, 'sec-fetch-site': 'same-origin' });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('POST http localhost Origin（開発経路）は通過する', () => {
+    const { next } = runChat('POST', {
+      host: 'localhost:5173',
+      origin: 'http://localhost:5173',
+      'sec-fetch-site': 'same-origin',
+    });
     expect(next).toHaveBeenCalledTimes(1);
   });
 });

@@ -4,7 +4,7 @@ import {
   type OriginVoiceDailyLimiter,
 } from './cloudflareVoiceTranscription.js';
 import type { NextFunction } from 'express';
-import { isFetchMetadataBlocked } from '../server/originSecurity.js';
+import { isAllowedOriginHeader, isFetchMetadataBlocked } from '../server/originSecurity.js';
 
 /**
  * POST /api/voice/transcribe (PR-V2, design: VOICE_INPUT_RECON_2026-11-12).
@@ -54,27 +54,10 @@ function fail(res: Response, status: number, code: string, retryable = false) {
   });
 }
 
-function safeOrigin(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
 function originAllowed(req: Request, env: NodeJS.ProcessEnv): boolean {
-  // 共通ガード（2026-12-30、M-01/M-02）: same-origin 以外の
-  // Sec-Fetch-Site は、Origin欠落でも同Host明示でも塞ぐ。
-  if (isFetchMetadataBlocked(req, env)) return false;
-  const requestOrigin = safeOrigin(req.get('origin'));
-  if (req.get('origin') && !requestOrigin) return false;
-  if (!requestOrigin) return true;
-  const configuredOrigin = safeOrigin(env.APP_URL);
-  const requestHost = req.get('host');
-  const sameHost = requestHost ? new URL(requestOrigin).host === requestHost : false;
-  const configuredMatch = configuredOrigin ? requestOrigin === configuredOrigin : false;
-  return sameHost || configuredMatch;
+  // 共通ガード（2026-12-30、M-01/M-02＋N-01/N-02）: fetch metadata
+  // 矛盾と非正規Origin（http同Host・path付き等）は外部呼出前に塞ぐ。
+  return !isFetchMetadataBlocked(req, env) && isAllowedOriginHeader(req, env);
 }
 
 function parseDeclaredDurationMs(req: Request): { ok: true; value: number | null } | { ok: false } {
