@@ -10,9 +10,15 @@ import {
   validateApproval,
   validateEvidenceClaim,
   validateCapabilityRecord,
-  decideRouting,
-  validateRoutingDecision,
+  decideRouting as decideRoutingRaw,
+  validateRoutingDecision as validateRoutingDecisionRaw,
 } from '../src/validator.mjs';
+
+// Trusted-clock injection (N-06): tests pin the trusted now; production
+// wiring must inject the system clock. Payload input.now is never trusted.
+const decideRouting = (input, opts = { now: NOW }) => decideRoutingRaw(input, opts);
+const validateRoutingDecision = (decision, input, opts = { now: NOW }) =>
+  validateRoutingDecisionRaw(decision, input, opts);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const NOW = '2026-12-28T00:00:00.000Z';
@@ -185,8 +191,8 @@ test('routing R4: composite decomposes, coordinator is final-artifact side', () 
     artifactKind: 'composite',
     finalArtifactKind: 'knowledge',
     steps: [
-      { stepId: 's1', artifactKind: 'knowledge' },
-      { stepId: 's2', artifactKind: 'execution' },
+      { stepId: 's1', artifactKind: 'knowledge', irreversible: false, costUsd: 0 },
+      { stepId: 's2', artifactKind: 'execution', irreversible: false, costUsd: 0 },
     ],
   }));
   assert.equal(d.status, 'routed');
@@ -351,7 +357,7 @@ test('regression F-03: validateApproval rejects omitted binding', () => {
 test('regression F-04: every decision field is tamper-evident', () => {
   const input = route({
     artifactKind: 'composite', finalArtifactKind: 'knowledge',
-    steps: [{ stepId: 's1', artifactKind: 'knowledge' }, { stepId: 's2', artifactKind: 'execution' }],
+    steps: [{ stepId: 's1', artifactKind: 'knowledge', irreversible: false, costUsd: 0 }, { stepId: 's2', artifactKind: 'execution', irreversible: false, costUsd: 0 }],
   });
   const d = decideRouting(input);
   assert.equal(validateRoutingDecision(d, input).ok, true);
@@ -367,21 +373,21 @@ test('regression F-04: every decision field is tamper-evident', () => {
 
 test('regression F-05: composite steps are checked per step', () => {
   const comp = (steps) => route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps });
-  const plain = [{ stepId: 'a', artifactKind: 'knowledge' }, { stepId: 'b', artifactKind: 'execution' }];
+  const plain = [{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0 }, { stepId: 'b', artifactKind: 'execution', irreversible: false, costUsd: 0 }];
   assert.equal(decideRouting(comp(plain)).status, 'routed');
   // Irreversible step without its own bound approval.
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true }])).status, 'approval-required');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true' }])).status, 'blocked');
-  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0 }])).status, 'approval-required');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0 }])).status, 'blocked');
+  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH };
   assert.equal(decideRouting(comp([boundStep])).status, 'routed');
   assert.equal(decideRouting(comp([{ ...boundStep, expectedTargetHash: 'b'.repeat(64) }])).status, 'approval-required');
   // Paid / unknown-cost step, external-send step, L3 step, duplicate ids.
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', costUsd: 1 }])).status, 'blocked');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', costUsd: null }])).status, 'blocked');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', destination: 'external' }])).status, 'blocked');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', dataClass: 'L3' }])).status, 'blocked');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', dataClass: 'L2' }])).status, 'blocked');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge' }, { stepId: 'a', artifactKind: 'execution' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 1 }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: null }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0, destination: 'external' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0, dataClass: 'L3' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0, dataClass: 'L2' }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0 }, { stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0 }])).status, 'blocked');
 });
 
 test('regression R5: override requires passed=true and EXECUTED-or-above on both sides', () => {
@@ -394,4 +400,96 @@ test('regression R5: override requires passed=true and EXECUTED-or-above on both
   ]) {
     assert.equal(decideRouting(route({ capability: cap(mine, theirs) })).lead, 'ORIGIN', JSON.stringify([mine, theirs]));
   }
+});
+
+// PR #17 external re-inspection (Claude, Sonnet 5.6) probe P1-P12 as
+// assert-backed regressions. Each case routed / passed before the fix.
+const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, ...over });
+const compRoute = (steps, over = {}) =>
+  route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps, ...over });
+
+test('regression N-01: composite step secret / unknown class fails closed', () => {
+  for (const over of [{ containsSecretValue: true }, { dataClass: 'L9' }, { dataClass: 'l3' }, { dataClass: 'L4' }]) {
+    const d = decideRouting(compRoute([step(over)]));
+    assert.equal(d.status, 'blocked', JSON.stringify(over));
+    assert.equal(d.interopAllowed, false, JSON.stringify(over));
+  }
+  // Top-level secret value blocks even on the L3 local-only path.
+  assert.equal(decideRouting(route({ dataClass: 'L3', containsSecretValue: true })).status, 'blocked');
+});
+
+test('regression N-02/N-03: steps are never ignored (non-composite, L3 top)', () => {
+  const p4 = decideRouting(route({ steps: [step({ irreversible: true, destination: 'external', costUsd: 5 })] }));
+  assert.equal(p4.status, 'blocked');
+  assert.equal(p4.interopAllowed, false);
+  const p3 = decideRouting(compRoute([step({ irreversible: true })], { dataClass: 'L3' }));
+  assert.equal(p3.status, 'blocked'); // not local-only without approval
+  assert.equal(p3.interopAllowed, false);
+  // Even a fully approved irreversible step may not act on confirmed data.
+  const approvedStep = step({ irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH });
+  assert.equal(decideRouting(compRoute([approvedStep], { dataClass: 'L3' })).status, 'blocked');
+  assert.equal(decideRouting(route({ artifactKind: 'composite', steps: [] })).status, 'blocked');
+  assert.equal(decideRouting(compRoute([null])).status, 'blocked');
+});
+
+test('regression N-04/N-05: step cost omission and approval reuse denied', () => {
+  const ext = step({ destination: 'external', sanitized: true, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) });
+  delete ext.costUsd;
+  assert.equal(decideRouting(compRoute([ext])).status, 'blocked'); // P7
+  const noCost = step(); delete noCost.costUsd;
+  assert.equal(decideRouting(compRoute([noCost])).status, 'blocked');
+  const boundStep = (id) => step({ stepId: id, irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH });
+  assert.equal(decideRouting(compRoute([boundStep('a'), boundStep('b'), boundStep('c')])).status, 'blocked'); // P5 one card, 3 steps
+  assert.equal(decideRouting(compRoute([boundStep('a')], { irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH })).status, 'blocked'); // P10 top+step same card
+  // Distinct cards per step still route.
+  const distinct = ['a', 'b'].map((id) => step({ stepId: id, irreversible: true, approval: approval({ approvalId: `appr-${id}` }), expectedOperationType: 'production-publish', expectedTargetHash: HASH }));
+  assert.equal(decideRouting(compRoute(distinct)).status, 'routed');
+});
+
+test('regression step irreversible omission fails closed (P8)', () => {
+  const s = step(); delete s.irreversible;
+  const d = decideRouting(compRoute([s]));
+  assert.equal(d.status, 'blocked');
+  assert.ok(d.shareErrors.some((e) => e.includes('IRREVERSIBLE_FLAG_REQUIRED')));
+});
+
+test('regression N-06: payload now cannot revive an expired approval (P6)', () => {
+  const expired = approval({ issuedAt: '2020-01-01T00:00:00Z', expiresAt: '2020-01-01T01:00:00Z' });
+  const input = route({ irreversible: true, approval: expired, expectedOperationType: 'production-publish', expectedTargetHash: HASH, now: '2020-01-01T00:30:00Z' });
+  assert.equal(decideRoutingRaw(input, { now: NOW }).status, 'blocked');
+  assert.equal(decideRoutingRaw(input).status, 'blocked'); // system clock
+  // Future-dated payload now is equally untrusted.
+  assert.equal(decideRoutingRaw(route({ now: '2999-01-01T00:00:00Z' }), { now: NOW }).status, 'blocked');
+  assert.equal(decideRoutingRaw(route({ now: 'not-a-date' }), { now: NOW }).status, 'blocked');
+  // Payload now omitted: trusted clock alone decides, valid approval routes.
+  const noPayloadNow = route({ irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH });
+  delete noPayloadNow.now;
+  assert.equal(decideRoutingRaw(noPayloadNow, { now: NOW }).status, 'routed');
+});
+
+test('regression N-07: L2 free-text omission denied; L2 step has no broad interop (P9/P11)', () => {
+  assert.equal(validateShareRequest({ dataClass: 'L2', destination: 'peer', itemConsent: true, normalized: true }).ok, false);
+  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true, costUsd: 0, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) };
+  assert.equal(validateShareRequest(model, { now: NOW }).ok, false); // containsFreeText omitted
+  const d = decideRouting(compRoute([step({ dataClass: 'L2', itemConsent: true, normalized: true, containsFreeText: false })]));
+  assert.equal(d.status, 'routed');
+  assert.equal(d.interopAllowed, false);
+  // Step-declared L2 may not borrow top-level consent.
+  const borrowed = decideRouting(compRoute([step({ dataClass: 'L2' })], { itemConsent: true, normalized: true, containsFreeText: false }));
+  assert.equal(borrowed.status, 'blocked');
+});
+
+test('regression N-11: only strict ISO instants with timezone are accepted (P12)', () => {
+  const opts = { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+  for (const bad of ['December 27, 2026 23:00 UTC', '2026-12-27T23:00:00', '2026-12-27 23:00:00Z', '2026-02-30T23:00:00Z', '2026-12-27']) {
+    assert.equal(validateApproval(approval({ issuedAt: bad }), opts).ok, false, bad);
+    assert.equal(validateApproval(approval({ expiresAt: bad }), opts).ok, false, bad);
+  }
+  assert.equal(validateApproval(approval({ issuedAt: '2026-12-28T08:00:00+09:00', expiresAt: '2026-12-28T10:00:00+09:00' }), opts).ok, true);
+  // Date-only measurement days remain valid for capability records.
+  const rec = { capabilityId: 'cap-1', owner: 'ORIGIN', measuredValue: 1, unit: 'count', numerator: 1, denominator: 1, evidenceStage: 'EXECUTED', measuredAt: '2026-12-27' };
+  assert.equal(validateCapabilityRecord(rec, { now: NOW }).ok, true);
+  assert.equal(validateCapabilityRecord({ ...rec, measuredAt: 'December 27, 2026' }, { now: NOW }).ok, false);
+  assert.equal(validateCapabilityRecord({ ...rec, numerator: 0.5 }, { now: NOW }).ok, false);
+  assert.equal(validateCapabilityRecord({ ...rec, denominator: 1.5 }, { now: NOW }).ok, false);
 });

@@ -17,15 +17,51 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const ok = (extra = {}) => ({ ok: true, errors: [], ...extra });
 const ng = (errors, extra = {}) => ({ ok: false, errors, ...extra });
 
-function parseTime(value) {
-  if (typeof value !== 'string') return NaN;
-  return Date.parse(value);
+// Strict ISO 8601 instant: calendar-valid date, 'T', time, and an explicit
+// timezone (Z or +/-HH:MM). Date.parse alone accepts non-ISO strings
+// ('December 29, 2026 ...') and timezone-less strings whose meaning depends
+// on the host timezone, and rolls invalid dates over (2026-02-30 -> Mar 2);
+// all three are rejected here (N-11).
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+function validCalendar(y, mo, d) {
+  const t = Date.UTC(y, mo - 1, d);
+  const dt = new Date(t);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
-function resolveNow(now) {
-  if (now === undefined) return Date.now();
-  const t = typeof now === 'number' ? now : parseTime(now);
+export function parseIsoInstant(value) {
+  if (typeof value !== 'string') return NaN;
+  const m = ISO_INSTANT.exec(value);
+  if (!m) return NaN;
+  const [, y, mo, d, h, mi, sec, , tz] = m;
+  if (!validCalendar(+y, +mo, +d) || +h > 23 || +mi > 59 || +(sec ?? 0) > 59) return NaN;
+  if (tz !== 'Z') {
+    const [oh, om] = tz.slice(1).split(':').map(Number);
+    if (oh > 14 || om > 59 || (oh === 14 && om !== 0)) return NaN;
+  }
+  const t = Date.parse(value);
   return Number.isFinite(t) ? t : NaN;
 }
+// Measurement timestamps may be date-only (ledger records cite a measurement
+// day, parsed as UTC midnight) or a strict instant. Approval issue/expiry
+// and clocks must be strict instants.
+export function parseDateOrInstant(value) {
+  if (typeof value !== 'string') return NaN;
+  const m = ISO_DATE.exec(value);
+  if (m) return validCalendar(+m[1], +m[2], +m[3]) ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
+  return parseIsoInstant(value);
+}
+// opts.now is a TRUSTED clock injection (system clock at the wiring layer,
+// or a pinned time in tests/shadow rehearsal). It must never be copied from
+// request payload data; decideRouting enforces that for input.now (N-06).
+function resolveNow(now) {
+  if (now === undefined) return Date.now();
+  const t = typeof now === 'number' ? now : parseIsoInstant(now);
+  return Number.isFinite(t) ? t : NaN;
+}
+// Payload-supplied input.now may differ from the trusted clock by at most
+// this much (safe default 2026-12-30; confirm before wiring).
+export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 export function interopContainsPersonal(dataClass) {
   // Unknown classification fails closed as confirmed.
@@ -49,11 +85,11 @@ export function validateShareRequest(req, opts = {}) {
     if (req.destination === 'peer') {
       if (req.itemConsent !== true) errors.push('L2_ITEM_CONSENT_REQUIRED');
       if (req.normalized !== true) errors.push('L2_NORMALIZED_ITEM_REQUIRED');
-      if (req.containsFreeText !== undefined && req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
+      if (req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     } else if (req.destination === 'model-inference') {
       if (req.modelSendConsent !== true) errors.push('L2_MODEL_SEND_CONSENT_REQUIRED');
       if (req.zdrRoute !== true) errors.push('L2_ZDR_ROUTE_REQUIRED');
-      if (req.containsFreeText !== undefined && req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
+      if (req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     } else {
       errors.push('L2_EXTERNAL_SEND_DENIED');
     }
@@ -99,8 +135,8 @@ export function validateApproval(approval, opts = {}) {
   if (approval.status !== 'approved') errors.push('APPROVAL_NOT_APPROVED');
   // Cost $0 is absolute: approval cannot waive a non-zero or unknown cost.
   if (approval.costUsd !== 0) errors.push('COST_NONZERO_DENIED');
-  const issued = parseTime(approval.issuedAt);
-  const expires = parseTime(approval.expiresAt);
+  const issued = parseIsoInstant(approval.issuedAt);
+  const expires = parseIsoInstant(approval.expiresAt);
   if (!Number.isFinite(issued)) errors.push('INVALID_ISSUED_AT');
   if (!Number.isFinite(expires)) errors.push('INVALID_EXPIRES_AT');
   if (Number.isFinite(issued) && Number.isFinite(expires) && expires <= issued) errors.push('EXPIRY_MUST_FOLLOW_ISSUE');
@@ -124,7 +160,7 @@ export function validateEvidenceClaim(claim, opts = {}) {
     if (typeof claim.numerator === 'number' && typeof claim.denominator === 'number' && claim.numerator > claim.denominator) {
       errors.push('NUMERATOR_EXCEEDS_DENOMINATOR');
     }
-    if (!Number.isFinite(parseTime(claim.measuredAt))) errors.push('MEASURED_AT_REQUIRED');
+    if (!Number.isFinite(parseDateOrInstant(claim.measuredAt))) errors.push('MEASURED_AT_REQUIRED');
   }
   if (claim.stage === 'PRODUCTION-VERIFIED' && !(typeof claim.productionRef === 'string' && claim.productionRef.length > 0)) {
     errors.push('PRODUCTION_REF_REQUIRED');
@@ -136,7 +172,8 @@ export function validateEvidenceClaim(claim, opts = {}) {
     }
   }
   const now = resolveNow(opts.now);
-  const measured = parseTime(claim.measuredAt);
+  if (!Number.isFinite(now)) errors.push('INVALID_NOW');
+  const measured = parseDateOrInstant(claim.measuredAt);
   if (Number.isFinite(measured) && Number.isFinite(now) && measured > now) errors.push('MEASURED_AT_IN_FUTURE');
   return errors.length ? ng(errors) : ok();
 }
@@ -147,7 +184,10 @@ export function validateCapabilityRecord(record, opts = {}) {
   if (typeof record.capabilityId !== 'string' || record.capabilityId.length === 0) errors.push('CAPABILITY_ID_REQUIRED');
   if (!['ORIGIN', 'SOLA', 'shared'].includes(record.owner)) errors.push('UNKNOWN_OWNER');
   if (!EVIDENCE_STAGES.includes(record.evidenceStage)) errors.push('UNKNOWN_EVIDENCE_STAGE');
-  if (!(typeof record.denominator === 'number' && record.denominator > 0)) errors.push('DENOMINATOR_REQUIRED');
+  if (!(Number.isInteger(record.denominator) && record.denominator > 0)) errors.push('DENOMINATOR_REQUIRED');
+  if (record.numerator !== undefined && !(Number.isInteger(record.numerator) && record.numerator >= 0)) {
+    errors.push('NUMERATOR_MUST_BE_NON_NEGATIVE_INTEGER');
+  }
   if (typeof record.numerator === 'number' && typeof record.denominator === 'number' && record.numerator > record.denominator) {
     errors.push('NUMERATOR_EXCEEDS_DENOMINATOR');
   }
@@ -160,8 +200,9 @@ export function validateCapabilityRecord(record, opts = {}) {
   if (record.allAxesMin !== undefined && !(typeof record.allAxesMin === 'number' && record.allAxesMin >= 0 && record.allAxesMin <= 10)) {
     errors.push('ALL_AXES_MIN_OUT_OF_RANGE');
   }
-  const measured = parseTime(record.measuredAt);
+  const measured = parseDateOrInstant(record.measuredAt);
   const now = resolveNow(opts.now);
+  if (!Number.isFinite(now)) errors.push('INVALID_NOW');
   if (!Number.isFinite(measured)) errors.push('MEASURED_AT_REQUIRED');
   else if (Number.isFinite(now) && measured > now) errors.push('MEASURED_AT_IN_FUTURE');
   return errors.length ? ng(errors) : ok();
@@ -184,18 +225,33 @@ function snapshotUsable(snap, now) {
   // an explicit passed=true; TEST-COVERED / CODE-PROVEN never override.
   if (!['EXECUTED', 'PRODUCTION-VERIFIED', 'INDEPENDENTLY-PASSED'].includes(snap.evidenceStage)) return false;
   if (snap.passed !== true) return false;
-  const measured = parseTime(snap.measuredAt);
+  const measured = parseDateOrInstant(snap.measuredAt);
   if (!Number.isFinite(measured) || !Number.isFinite(now)) return false;
+  if (snap.expiresAt !== undefined && !(parseIsoInstant(snap.expiresAt) > now)) return false;
   const age = now - measured;
   return age >= 0 && age <= maxAgeDays * DAY_MS;
 }
 
-export function decideRouting(input) {
+export function decideRouting(input, opts = {}) {
   if (!input || typeof input !== 'object') {
     return { status: 'blocked', lead: null, coordinator: null, stepLeads: [], reasonCode: 'ROUTING_INPUT_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, approvalErrors: [], shareErrors: [], capabilityEvidenceRefs: [] };
   }
-  const now = resolveNow(input.now);
   const base = { stepLeads: [], approvalErrors: [], shareErrors: [], capabilityEvidenceRefs: [] };
+  // Trusted clock (N-06): approval expiry and evidence freshness are judged
+  // against opts.now (system clock at the wiring layer; pinned only in
+  // tests/shadow), never against request payload time. A payload input.now
+  // that is malformed or skewed from the trusted clock blocks the request,
+  // so backdating input.now cannot revive an expired approval.
+  const now = resolveNow(opts.now);
+  if (!Number.isFinite(now)) {
+    return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'INVALID_TRUSTED_NOW', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false };
+  }
+  if (input.now !== undefined) {
+    const payloadNow = parseIsoInstant(input.now);
+    if (!Number.isFinite(payloadNow) || Math.abs(payloadNow - now) > MAX_CLOCK_SKEW_MS) {
+      return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'PAYLOAD_NOW_NOT_TRUSTED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, shareErrors: ['PAYLOAD_NOW_SKEWED_OR_MALFORMED'] };
+    }
+  }
   const provisionalLead =
     leadForKind(input.artifactKind) ??
     (input.artifactKind === 'composite' ? leadForKind(input.finalArtifactKind) : null) ??
@@ -209,9 +265,44 @@ export function decideRouting(input) {
   if (typeof input.irreversible !== 'boolean') {
     return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'IRREVERSIBLE_FLAG_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: true };
   }
-  const interop = interopContainsPersonal(input.dataClass) === 'none';
+  // Whole-request checks: must run before any early return (L3 local-only, non-composite).
+  const rawSteps = input.steps === undefined ? [] : input.steps;
+  const invalid = [];
+  if (input.containsSecretValue !== undefined && input.containsSecretValue !== false) invalid.push('SECRET_VALUE_PROHIBITED');
+  if (!Array.isArray(rawSteps) || (rawSteps.length && input.artifactKind !== 'composite')) invalid.push('STEPS_NOT_ALLOWED');
+  if (input.artifactKind === 'composite' && (!Array.isArray(rawSteps) || rawSteps.length === 0)) invalid.push('COMPOSITE_STEPS_REQUIRED');
+  if (input.artifactKind === 'composite' && input.finalArtifactKind !== undefined
+      && !['execution', 'knowledge'].includes(input.finalArtifactKind)) invalid.push('UNKNOWN_FINAL_ARTIFACT_KIND');
+  const list = Array.isArray(rawSteps) ? rawSteps : [];
+  const seenStepIds = new Set();
+  const approvalIds = input.irreversible || input.destination === 'external' || input.destination === 'model-inference'
+    ? [input.approval?.approvalId] : [];
+  for (const s of list) {
+    if (!s || typeof s !== 'object') { invalid.push('STEP_NOT_OBJECT'); continue; }
+    const sid = typeof s.stepId === 'string' && s.stepId.length > 0 ? s.stepId : '(missing stepId)';
+    if (sid === '(missing stepId)') invalid.push('STEP_ID_REQUIRED');
+    else if (seenStepIds.has(sid)) invalid.push(`${sid}:DUPLICATE_STEP_ID`);
+    else seenStepIds.add(sid);
+    if (!leadForKind(s.artifactKind)) invalid.push(`${sid}:UNKNOWN_STEP_ARTIFACT_KIND`);
+    // Every step must declare irreversibility and cost explicitly: omission
+    // is unknown, and unknown fails closed (same rule as the top level).
+    if (typeof s.irreversible !== 'boolean') invalid.push(`${sid}:IRREVERSIBLE_FLAG_REQUIRED`);
+    if (s.costUsd !== 0) invalid.push(`${sid}:COST_NONZERO_OR_UNKNOWN`);
+    if (s.dataClass !== undefined && !DATA_CLASSES.includes(s.dataClass)) invalid.push(`${sid}:UNKNOWN_DATA_CLASS_FAIL_CLOSED`);
+    if (s.containsSecretValue !== undefined && s.containsSecretValue !== false) invalid.push(`${sid}:SECRET_VALUE_PROHIBITED`);
+    if (s.destination !== undefined && !['peer', 'external', 'model-inference'].includes(s.destination)) invalid.push(`${sid}:UNKNOWN_DESTINATION`);
+    if (interopContainsPersonal(input.dataClass) === 'confirmed' && (s.irreversible || s.destination !== undefined)) invalid.push(`${sid}:STEP_ACTION_DENIED_ON_CONFIRMED`);
+    if (s.irreversible || s.destination === 'external' || s.destination === 'model-inference') approvalIds.push(s.approval?.approvalId);
+  }
+  const ids = approvalIds.filter(Boolean);
+  if (new Set(ids).size !== ids.length) invalid.push('APPROVAL_REUSED_ACROSS_OPERATIONS');
+  if (invalid.length) {
+    return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'REQUEST_STRUCTURE_DENIED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, shareErrors: invalid };
+  }
+  const interop = [input.dataClass, ...list.map((s) => s?.dataClass ?? input.dataClass)]
+    .every((c) => interopContainsPersonal(c) === 'none');
   const checkApproval = (approval, expectedOperationType, expectedTargetHash) =>
-    validateApproval(approval, { now: input.now, expectedOperationType, expectedTargetHash }).errors;
+    validateApproval(approval, { now, expectedOperationType, expectedTargetHash }).errors;
   if (interopContainsPersonal(input.dataClass) === 'confirmed') {
     // Local irreversible work (e.g. data-delete) still needs approval.
     const errs = input.irreversible ? checkApproval(input.approval, input.expectedOperationType, input.expectedTargetHash) : [];
@@ -240,7 +331,7 @@ export function decideRouting(input) {
         modelSendConsent: input.modelSendConsent, zdrRoute: input.zdrRoute,
         sanitized: input.sanitized, costUsd: input.costUsd,
         payloadHash: input.payloadHash, approval: input.approval,
-      }, { now: input.now });
+      }, { now });
       if (!v.ok) shareErrors.push(...v.errors);
     }
     if (shareErrors.length) {
@@ -275,16 +366,20 @@ export function decideRouting(input) {
         return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'STEP_IRREVERSIBLE_FLAG_REQUIRED', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: true, shareErrors: [`${step.stepId}:IRREVERSIBLE_FLAG_REQUIRED`] };
       }
       if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3' || stepClass === 'L4') {
+        const ownClass = step.dataClass !== undefined;
         const v = validateShareRequest({
           dataClass: stepClass, destination: step.destination ?? 'peer',
-          itemConsent: step.itemConsent ?? input.itemConsent,
-          normalized: step.normalized ?? input.normalized,
-          containsFreeText: step.containsFreeText ?? input.containsFreeText,
+          // Consent is item-specific: a step declaring its own L2 class must
+          // carry its own consent fields; inheritance applies only when the
+          // step inherits the top-level class.
+          itemConsent: ownClass ? step.itemConsent : (step.itemConsent ?? input.itemConsent),
+          normalized: ownClass ? step.normalized : (step.normalized ?? input.normalized),
+          containsFreeText: ownClass ? step.containsFreeText : (step.containsFreeText ?? input.containsFreeText),
           containsSecretValue: step.containsSecretValue ?? input.containsSecretValue,
           modelSendConsent: step.modelSendConsent, zdrRoute: step.zdrRoute,
           sanitized: step.sanitized, costUsd: step.costUsd ?? 0,
           payloadHash: step.payloadHash, approval: step.approval,
-        }, { now: input.now });
+        }, { now });
         if (!v.ok) {
           return { ...base, status: 'blocked', lead: null, coordinator: null, reasonCode: 'STEP_SHARE_CONDITIONS_NOT_MET', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: false, shareErrors: v.errors.map((e) => `${step.stepId}:${e}`) };
         }
@@ -362,12 +457,12 @@ export function decideRouting(input) {
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
   ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
 
-export function validateRoutingDecision(decision, input) {
+export function validateRoutingDecision(decision, input, opts = {}) {
   if (!decision || typeof decision !== 'object') return ng(['ROUTING_DECISION_REQUIRED']);
   const errors = [];
   if (typeof decision.reasonCode !== 'string' || decision.reasonCode.length === 0) errors.push('REASON_CODE_REQUIRED');
   if (typeof decision.ruleId !== 'string' || decision.ruleId.length === 0) errors.push('RULE_ID_REQUIRED');
-  const expected = decideRouting(input);
+  const expected = decideRouting(input, opts);
   const defaultLead = leadForKind(input?.artifactKind) ?? CONTRACT.routing.defaultLead;
   if (decision.lead && decision.lead !== defaultLead && decision.reasonCode !== 'CAPABILITY_OVERRIDE' && decision.status === 'routed' && input?.artifactKind !== 'composite') {
     errors.push('LEAD_CHANGE_WITHOUT_REASON');

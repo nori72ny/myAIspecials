@@ -12,12 +12,12 @@
 - `data/capability-ledger.json` — 初期台帳（asOf 2026-12-30T03:39+09:00、22レコード）。
   - ORIGIN 11件：エージェント（UNVERIFIED）、コード本番47件37/47（PRODUCTION-VERIFIED）、コードPR #1969外部4.5/10（EXECUTED）、画像追加24件成功3/24（EXECUTED）、音声（UNVERIFIED）、JARVIS本人操作0/12（UNVERIFIED・限定URLのみ）、本物認証PR #1922外部9.28/10・運用8.9（EXECUTED、不合格）、interop 0/2・503（PRODUCTION-VERIFIED）、無料経路Cloudflare 1本（PRODUCTION-VERIFIED、狭い指標のみ）、相棒テスト355/355（TEST-COVERED）、全体目安45/100（UNVERIFIED・目安）。
   - SOLA 8件：回答本番再測定121は149/154（PRODUCTION-VERIFIED、保守側）、外部第23回7.8/10・5軸判断不可（EXECUTED、不合格）、検索・ニュース／分析／資料作成（UNVERIFIED）、計算は本番消費税出典0/1（PRODUCTION-VERIFIED）、個人情報ガードconfirmed拒否1/1（PRODUCTION-VERIFIED、2026-12-06）、全体目安63/100（UNVERIFIED・目安）。
-  - shared 3件：マロなし自走実効0/29（EXECUTED）、S1契約隔離テスト18/18（TEST-COVERED）、外部7者監査合格0/7（EXECUTED）。
+  - shared 3件：マロなし自走実効0/29（EXECUTED）、S1契約隔離テスト18/18（TEST-COVERED、台帳記録時点の値。現行S1テストは35件で台帳側の更新はデータ変更として承認待ち）、外部7者監査合格0/7（EXECUTED）。
   - 証拠段階の内訳：UNVERIFIED 8／CODE-PROVEN 0／TEST-COVERED 2／EXECUTED 6／PRODUCTION-VERIFIED 6／INDEPENDENTLY-PASSED 0。
 - `src/ledger.mjs` — 読み込み・台帳検証（S1検証器＋台帳固有の誠実性規則）・集計・鮮度判定・スナップショット変換・シャドウ判定10件の定義と実行。
 - `src/validate-ledger.mjs` — CLI。検証結果・内訳・鮮度・シャドウ判定10件を表示し、失敗時は非0終了。
-- `test/capability-ledger.node-check.mjs` — Node標準テスト10件（正常系・改ざん拒否8ケース・シャドウ判定の期待値・決定性）。
-- `test-output.log` — 実行ログ（検証OK、シャドウ10/10、テスト10/10）。
+- `test/capability-ledger.node-check.mjs` — Node標準テスト16件（正常系・改ざん拒否・シャドウ判定の期待値・決定性・PR #17再検査probe L1〜L5回帰）。
+- `test-output.log` — 実行ログ（検証OK、シャドウ10/10、テスト16/16）。
 
 ## 実行
 ```sh
@@ -62,3 +62,9 @@ node --test test/capability-ledger.node-check.mjs
 ## 外部検査対応（2026-12-30、台帳の数値は未変更、合格ではない）
 - Claude外部検査（#1972）・ChatGPT外部検査（#17）の指摘のうち台帳側を修正：鮮度判定を実行時刻基準・ミリ秒精度化（30日+1ms／30日23時間は鮮度切れ、expiresAt失効も判定）、目安・マーカーの証拠段階引き上げ拒否、measured-countの値と分子の一致、部分件数（例37/47）や全軸9.0未満の外部点のpassed反転拒否、INDEPENDENTLY-PASSEDの作成者／評価者ID自動補完の廃止、スナップショットへpassed・taskCategoryを引き継ぎ（R5はpassed=true必須）。
 - 台帳データの数値・段階・記載は変更していない。原典hash照合、expiresAt追加、画像・認証レコードの更新は別工程（残課題）。外部合格は0件のまま、合格ではない。
+
+## 外部再検査対応（2026-12-30、PR #17 Claude Sonnet 5.6、不合格）
+- 台帳側の追加修正：外部点は `allAxesMin <= measuredValue` かつ passed には総合点9.0以上も必須（4.5点に全軸9.5を付ける改変を拒否）。`expiresAt`（厳密ISO・測定日より後）・`taskCategory`（非空文字列）・`independent`（boolean）の形式検証を追加し、スナップショットへ `expiresAt` を引き継いでR5でも失効を判定する。
+- 原典照合（N-08）：整合的な書き換え（37/47→47/47、目安→本番実測への付け替え、レコード削除、数値ごと作る偽造）は台帳単体では検出できない。`ledgerDigest()` と `validateLedger(ledger, {expectedDigest, expectedRecordIds})` で、レビュー済みコミット／署名付きマニフェスト等の外部アンカーに固定した場合のみ検出できる。アンカー配線は残課題で、台帳ファイル自身から取ったdigestは固定にならない。
+- データ未変更の既知ギャップ：`expiresAt` 0/22・`taskCategory` 0/22のまま（追加はデータ変更として承認事項）。このため無料経路レコードは証跡期限2026-12-31 20:17 JSTを過ぎても30日鮮度内なら fresh と出て、R5は台帳スナップショットからは発火しない。分母1の passed（無料経路1/1等）は狭い指標の定義どおりで、R5の分母下限10により上書きには使われない。
+- テストは16件（既存13件維持＋新規3件）。台帳の数値は未変更、外部合格0件、合格ではない。

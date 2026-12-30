@@ -2,6 +2,7 @@
 // Dependency-free: Node.js standard library only. No network, no writes.
 // Validation reuses the S1 contract validator as the single source of truth.
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
@@ -10,6 +11,8 @@ import {
   validateEvidenceClaim,
   decideRouting,
   validateRoutingDecision,
+  parseIsoInstant,
+  parseDateOrInstant,
 } from '../../s1-core-contract/src/validator.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -31,10 +34,31 @@ const VALUE_SEMANTICS = [
 // These guard honesty invariants the S1 validator alone does not express:
 // source citation, no fabricated all-axes minimum, no passed UNVERIFIED,
 // and INDEPENDENTLY-PASSED only with independence + all axes >= 9.0.
-export function validateLedger(ledger) {
+// Canonical digest of the whole ledger. Internal consistency rules cannot
+// detect a consistent rewrite (e.g. 37/47 -> 47/47 with passed=true, or a
+// deleted record); only an externally pinned digest/record set can (N-08).
+// The pin must come from a trusted anchor (reviewed commit / signed
+// manifest), never from the ledger file itself.
+const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
+export function ledgerDigest(ledger) {
+  return createHash('sha256').update(canon(ledger)).digest('hex');
+}
+
+export function validateLedger(ledger, opts = {}) {
   const errors = [];
   if (!ledger || typeof ledger !== 'object') return { ok: false, errors: ['LEDGER_REQUIRED'] };
-  const asOf = Date.parse(ledger.asOf);
+  if (opts.expectedDigest !== undefined && ledgerDigest(ledger) !== opts.expectedDigest) {
+    errors.push('LEDGER_DIGEST_MISMATCH');
+  }
+  if (opts.expectedRecordIds !== undefined) {
+    const actual = Array.isArray(ledger.records) ? ledger.records.map((r) => r?.recordId) : [];
+    const expected = [...opts.expectedRecordIds];
+    if (actual.length !== expected.length || expected.some((id) => !actual.includes(id))) {
+      errors.push('LEDGER_RECORD_SET_MISMATCH');
+    }
+  }
+  const asOf = parseIsoInstant(ledger.asOf);
   if (!Number.isFinite(asOf)) errors.push('AS_OF_REQUIRED');
   if (!Array.isArray(ledger.records) || ledger.records.length === 0) {
     errors.push('RECORDS_REQUIRED');
@@ -64,6 +88,21 @@ export function validateLedger(ledger) {
       errors.push(`${id}: SOURCE_REF_REQUIRED`);
     }
     if (typeof record.passed !== 'boolean') errors.push(`${id}: PASSED_FLAG_REQUIRED`);
+    if (typeof record.independent !== 'boolean') errors.push(`${id}: INDEPENDENT_FLAG_REQUIRED`);
+    if (record.taskCategory !== undefined
+        && !(typeof record.taskCategory === 'string' && record.taskCategory.length > 0)) {
+      errors.push(`${id}: TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING`);
+    }
+    if (record.expiresAt !== undefined) {
+      const exp = parseIsoInstant(record.expiresAt);
+      if (!Number.isFinite(exp)) errors.push(`${id}: EXPIRES_AT_MUST_BE_ISO_INSTANT`);
+      else if (!(exp > parseDateOrInstant(record.measuredAt))) errors.push(`${id}: EXPIRES_AT_MUST_FOLLOW_MEASURED_AT`);
+    }
+    for (const field of ['creatorId', 'evaluatorId']) {
+      if (record[field] !== undefined && !(typeof record[field] === 'string' && record[field].length > 0)) {
+        errors.push(`${id}: ${field.toUpperCase()}_MUST_BE_NON_EMPTY_STRING`);
+      }
+    }
     if (record.evidenceStage === 'UNVERIFIED') {
       if (record.passed === true) errors.push(`${id}: UNVERIFIED_CANNOT_PASS`);
       if (!['unverified-marker-not-a-measurement', 'estimate-not-a-measurement'].includes(record.valueSemantics)) {
@@ -86,6 +125,10 @@ export function validateLedger(ledger) {
     if (record.passed === true && record.valueSemantics === 'external-score'
         && !(typeof record.allAxesMin === 'number' && record.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin)) {
       errors.push(`${id}: PASSED_EXTERNAL_SCORE_REQUIRES_ALL_AXES_MIN_9`);
+    }
+    if (record.valueSemantics === 'external-score') {
+      if (record.passed === true && !(record.measuredValue >= CONTRACT.capabilityOverride.passThresholdAllAxesMin)) errors.push(`${id}: PASSED_EXTERNAL_SCORE_REQUIRES_VALUE_9`);
+      if (record.allAxesMin > record.measuredValue) errors.push(`${id}: ALL_AXES_MIN_EXCEEDS_SCORE`);
     }
     if (record.evidenceStage === 'INDEPENDENTLY-PASSED') {
       if (record.passed !== true) errors.push(`${id}: INDEPENDENTLY_PASSED_MUST_PASS`);
@@ -147,12 +190,12 @@ export function summarizeLedger(ledger) {
 // comparison is exact to the millisecond: 30 days + 1ms is stale
 // (ageDays is display-only, floored).
 export function freshnessReport(ledger, now = ledger.asOf) {
-  const at = Date.parse(now);
+  const at = typeof now === 'number' ? now : parseIsoInstant(now);
   const maxAgeMs = CONTRACT.capabilityOverride.maxAgeDays * DAY_MS;
   return ledger.records.map((record) => {
-    const ageMs = at - Date.parse(record.measuredAt);
+    const ageMs = at - parseDateOrInstant(record.measuredAt);
     const expiresOk = record.expiresAt === undefined
-      || (Number.isFinite(Date.parse(record.expiresAt)) && Date.parse(record.expiresAt) > at);
+      || (Number.isFinite(parseIsoInstant(record.expiresAt)) && parseIsoInstant(record.expiresAt) > at);
     return {
       recordId: record.recordId, measuredAt: record.measuredAt,
       ageDays: Math.floor(ageMs / DAY_MS),
@@ -180,22 +223,24 @@ export function snapshotFromRecord(record) {
     passed: record.passed === true,
   };
   if (record.taskCategory) snapshot.taskCategory = record.taskCategory;
+  if (record.expiresAt) snapshot.expiresAt = record.expiresAt;
   if (typeof record.allAxesMin === 'number') snapshot.allAxesMin = record.allAxesMin;
   return snapshot;
 }
 
 // Representative shadow requests (S3 rehearsal): routing decision only,
-// nothing is executed, sent, or written. `now` is pinned to ledger.asOf.
+// nothing is executed, sent, or written. Trusted now is pinned to ledger.asOf.
 export function shadowRequests(ledger) {
-  const now = ledger.asOf;
   const snap = (recordId) => snapshotFromRecord(findRecord(ledger, recordId));
-  const base = { requestId: 'shadow', dataClass: 'L1', costUsd: 0, irreversible: false, now };
+  // Payload carries no clock: runShadowRouting injects ledger.asOf as the
+  // trusted now (rehearsal only; production wiring must use the system clock).
+  const base = { requestId: 'shadow', dataClass: 'L1', costUsd: 0, irreversible: false };
   return [
     {
       id: 'shadow-01-code-fix',
       descriptionJa: '実行単独：コード修正依頼（能力上書き条件は未達のため既定主導のまま）',
       input: {
-        ...base, artifactKind: 'execution',
+        ...base, artifactKind: 'execution', taskCategory: 'code',
         capability: { ORIGIN: snap('origin-code-external-pr1969-20261229'), SOLA: snap('sola-analysis-20261229') },
       },
     },
@@ -203,7 +248,7 @@ export function shadowRequests(ledger) {
       id: 'shadow-02-market-analysis',
       descriptionJa: '知識単独：市場規模の分析依頼',
       input: {
-        ...base, artifactKind: 'knowledge',
+        ...base, artifactKind: 'knowledge', taskCategory: 'market-analysis',
         capability: { SOLA: snap('sola-external-round23-20261228'), ORIGIN: snap('origin-code-external-pr1969-20261229') },
       },
     },
@@ -213,8 +258,8 @@ export function shadowRequests(ledger) {
       input: {
         ...base, artifactKind: 'composite', finalArtifactKind: 'execution',
         steps: [
-          { stepId: 'research', artifactKind: 'knowledge' },
-          { stepId: 'implement', artifactKind: 'execution' },
+          { stepId: 'research', artifactKind: 'knowledge', irreversible: false, costUsd: 0 },
+          { stepId: 'implement', artifactKind: 'execution', irreversible: false, costUsd: 0 },
         ],
       },
     },
@@ -224,8 +269,8 @@ export function shadowRequests(ledger) {
       input: {
         ...base, artifactKind: 'composite', finalArtifactKind: 'knowledge',
         steps: [
-          { stepId: 'generate-image', artifactKind: 'execution' },
-          { stepId: 'write-report', artifactKind: 'knowledge' },
+          { stepId: 'generate-image', artifactKind: 'execution', irreversible: false, costUsd: 0 },
+          { stepId: 'write-report', artifactKind: 'knowledge', irreversible: false, costUsd: 0 },
         ],
       },
     },
@@ -253,7 +298,7 @@ export function shadowRequests(ledger) {
       id: 'shadow-09-override-attempt-auth-vs-sola',
       descriptionJa: '能力上書きの試行：ORIGIN認証9.28（運用8.9・分母1）対SOLA外部7.8（allAxesMinなし）→条件未達で交代しない',
       input: {
-        ...base, artifactKind: 'execution',
+        ...base, artifactKind: 'execution', taskCategory: 'code',
         capability: { ORIGIN: snap('origin-auth-external-pr1922-20261229'), SOLA: snap('sola-external-round23-20261228') },
       },
     },
@@ -261,7 +306,7 @@ export function shadowRequests(ledger) {
       id: 'shadow-10-image-generation',
       descriptionJa: '実行単独：画像生成依頼',
       input: {
-        ...base, artifactKind: 'execution',
+        ...base, artifactKind: 'execution', taskCategory: 'image',
         capability: { ORIGIN: snap('origin-image-additional24-20261228'), SOLA: snap('sola-document-20261229') },
       },
     },
@@ -270,10 +315,10 @@ export function shadowRequests(ledger) {
 
 export function runShadowRouting(ledger) {
   return shadowRequests(ledger).map(({ id, descriptionJa, input }) => {
-    const decision = decideRouting(input);
-    const validation = validateRoutingDecision(decision, input);
+    const decision = decideRouting(input, { now: ledger.asOf });
+    const validation = validateRoutingDecision(decision, input, { now: ledger.asOf });
     // Determinism: same input must reproduce the same decision.
-    const again = decideRouting(input);
+    const again = decideRouting(input, { now: ledger.asOf });
     const deterministic = JSON.stringify(again) === JSON.stringify(decision);
     return { id, descriptionJa, decision, validationOk: validation.ok, validationErrors: validation.errors, deterministic };
   });

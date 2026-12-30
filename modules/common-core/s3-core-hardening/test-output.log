@@ -1,0 +1,31 @@
+✔ valid signed approval verifies; operation hash is descriptor-bound (67.061572ms)
+✔ tampering with payload or signature is rejected (2.919178ms)
+✔ expired / not-yet-valid / over-long TTL are rejected at the verifier clock (7.865168ms)
+✔ approval cannot be diverted to another operation or type (1.043896ms)
+✔ single consumption via append-only log; reuse is rejected (6.5867ms)
+✔ corrupt consumed log fails closed (throws, never silently allows) (4.533811ms)
+✔ integration: only a verified approval reaches the decision gate (88.169573ms)
+✔ valid chain verifies; superseded entry is inactive, head is pinnable (75.65417ms)
+✔ rewriting a non-last entry is detected (hash mismatch) (2.372118ms)
+✔ rewriting + recomputing hash breaks the next prevHash link (2.177706ms)
+✔ rewriting the LAST entry is detected only against a pinned head (honest limit) (2.514923ms)
+✔ source content mismatch and missing source (when required) are detected (4.332879ms)
+✔ expired entries are detected and inactive; superseding fresh entry restores ok (1.024117ms)
+✔ structural attacks: seq gaps, deletion, bad supersedes, duplicate active (0.989905ms)
+P2 deny-base cases: 3764/4000, allow-base: 236/4000
+property seed=20261230 casesPerProperty=4000
+✔ unit: single and composite normalize to the same Op[] path (101.958146ms)
+✔ P1: secret value / L3+ send is deny even with a bound verified approval (4000 cases) (501.415369ms)
+✔ P2: monotonicity — adding an op never turns deny into allow (4000 cases) (899.189157ms)
+✔ P3: order independence of decision and reasons (4000 cases) (1120.696867ms)
+✔ P4: unknown (null/missing) or non-zero cost is deny (4000 cases) (193.911996ms)
+✔ P5: unknown classification/type/destination/field is deny (4000 cases) (177.355522ms)
+✔ allow is reachable (gate is not deny-everything) (0.82005ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4298.476302

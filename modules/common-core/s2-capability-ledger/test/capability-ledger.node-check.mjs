@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateCapabilityRecord } from '../../s1-core-contract/src/validator.mjs';
 import {
-  loadLedger, validateLedger, summarizeLedger, freshnessReport,
+  loadLedger, validateLedger, ledgerDigest, summarizeLedger, freshnessReport,
   snapshotFromRecord, findRecord, runShadowRouting,
 } from '../src/ledger.mjs';
 
@@ -198,4 +198,65 @@ test('regression: passed cannot be flipped on a partial count or sub-9 external 
   // Snapshot carries passed through (R5 requires passed=true).
   assert.equal(snapshotFromRecord(findRecord(ledger, 'origin-chat-free-route-20261229')).passed, true);
   assert.equal(snapshotFromRecord(findRecord(ledger, 'origin-code-production-47-20261228')).passed, false);
+});
+
+// PR #17 external re-inspection probe L1-L5 as assert-backed regressions.
+test('regression N-08: external-score consistency (L3/L4) rejected without any pin', () => {
+  for (const mutate of [
+    (l) => Object.assign(findRecord(l, 'origin-code-external-pr1969-20261229'), { allAxesMin: 9.5, passed: true }),
+    (l) => Object.assign(findRecord(l, 'origin-code-external-pr1969-20261229'), {
+      evidenceStage: 'INDEPENDENTLY-PASSED', allAxesMin: 9.5, passed: true, creatorId: 'me', evaluatorId: 'me2',
+    }),
+    (l) => Object.assign(findRecord(l, 'origin-auth-external-pr1922-20261229'), { allAxesMin: 9.5, passed: true }), // min > score 9.28
+  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+});
+
+test('regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinned digest/record set', () => {
+  const digest = ledgerDigest(ledger);
+  const ids = ledger.records.map((r) => r.recordId);
+  assert.equal(ledgerDigest(clone()), digest); // deterministic
+  assert.equal(validateLedger(clone(), { expectedDigest: digest, expectedRecordIds: ids }).ok, true);
+  const rewrites = [
+    (l) => Object.assign(findRecord(l, 'origin-code-production-47-20261228'), { numerator: 47, measuredValue: 47, passed: true }), // L1
+    (l) => Object.assign(findRecord(l, 'origin-overall-world-level-20261229'), { valueSemantics: 'measured-count', evidenceStage: 'PRODUCTION-VERIFIED', productionRef: 'x' }), // L2
+    (l) => { l.records = l.records.filter((r) => !r.recordId.startsWith('shared-self')); }, // L5 delete 0/29
+    (l) => Object.assign(findRecord(l, 'origin-code-external-pr1969-20261229'), {
+      measuredValue: 9.5, allAxesMin: 9.5, passed: true, evidenceStage: 'INDEPENDENTLY-PASSED', creatorId: 'me', evaluatorId: 'me2',
+    }), // fully consistent forgery
+  ];
+  for (const mutate of rewrites) {
+    const l = clone(); mutate(l);
+    // Known gap, characterized: without an external anchor these pass
+    // internal consistency. The pin must come from a reviewed commit /
+    // signed manifest; wiring that anchor is a residual task (N-08).
+    assert.equal(validateLedger(l).ok, true);
+    assert.equal(validateLedger(l, { expectedDigest: digest }).ok, false);
+    assert.equal(validateLedger(l, { expectedRecordIds: ids }).ok, l.records.length === ids.length);
+  }
+});
+
+test('regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 (data change pending approval)', () => {
+  // Characterizes the current data, not the desired state: adding
+  // expiresAt (e.g. free-route evidence expiry 2026-12-31T20:17+09:00) and
+  // taskCategory values is a ledger data change requiring approval.
+  assert.equal(ledger.records.filter((r) => r.expiresAt).length, 0);
+  assert.equal(ledger.records.filter((r) => r.taskCategory).length, 0);
+  const free = freshnessReport(ledger, '2027-01-01T00:00:00+09:00')
+    .find((f) => f.recordId === 'origin-chat-free-route-20261229');
+  assert.equal(free.fresh, true); // 30-day window only; no expiresAt in data yet
+  // Once present, expiresAt/taskCategory are strictly validated.
+  for (const mutate of [
+    (l) => { l.records[0].expiresAt = 'December 31, 2026'; },
+    (l) => { l.records[0].expiresAt = '2026-12-31T20:17:00'; }, // no timezone
+    (l) => { l.records[0].expiresAt = '2026-01-01T00:00:00Z'; }, // before measuredAt
+    (l) => { l.records[0].taskCategory = ''; },
+    (l) => { l.records[0].independent = 'yes'; },
+  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+  const withExpiry = clone();
+  findRecord(withExpiry, 'origin-chat-free-route-20261229').expiresAt = '2026-12-31T20:17:00+09:00';
+  assert.equal(validateLedger(withExpiry).ok, true);
+  assert.equal(freshnessReport(withExpiry, '2027-01-01T00:00:00+09:00')
+    .find((f) => f.recordId === 'origin-chat-free-route-20261229').fresh, false);
+  assert.equal(snapshotFromRecord(findRecord(withExpiry, 'origin-chat-free-route-20261229')).expiresAt,
+    '2026-12-31T20:17:00+09:00');
 });

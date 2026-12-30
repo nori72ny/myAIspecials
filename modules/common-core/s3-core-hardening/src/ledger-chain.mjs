@@ -1,0 +1,143 @@
+// Append-only capability-ledger hash chain (prototype verifier).
+// Each entry: seq + prevHash + entryHash + source{ref,sha256} + validUntil
+// + supersedes. Corrections are new entries that supersede earlier ones;
+// nothing is edited or deleted. Expired entries are detected and reported
+// as inactive (auto-demotion), never silently treated as current.
+//
+// Honest limit (same shape as s2 finding N-08): rewriting the LAST entry
+// and recomputing its hash is only detectable against a pinned head hash
+// held elsewhere. verifyChain accepts pinnedHeadHash for that; without a
+// pin it detects rewrites of any non-last entry, chain breaks, source-hash
+// mismatches (when source contents are supplied) and expiry.
+import { canonicalHash, sha256Hex, parseIsoInstant, isHex64 } from './canonical.mjs';
+
+export const GENESIS_PREV_HASH = '0'.repeat(64);
+const ENTRY_FIELDS = new Set([
+  'seq', 'prevHash', 'entryHash', 'recordId', 'recordedAt', 'validUntil',
+  'supersedes', 'source', 'record',
+]);
+
+export function computeEntryHash(entry) {
+  const { entryHash, ...rest } = entry;
+  return canonicalHash(rest);
+}
+
+// Build the next entry on top of `prev` (null for genesis). Prototype
+// helper for tests/shadow; real ledger data is not touched by this module.
+export function buildEntry(prev, fields) {
+  const entry = {
+    seq: prev ? prev.seq + 1 : 0,
+    prevHash: prev ? prev.entryHash : GENESIS_PREV_HASH,
+    recordId: fields.recordId,
+    recordedAt: fields.recordedAt,
+    validUntil: fields.validUntil,
+    supersedes: fields.supersedes ?? null,
+    source: fields.source,
+    record: fields.record,
+  };
+  entry.entryHash = computeEntryHash(entry);
+  return entry;
+}
+
+export function sourceHash(content) {
+  return sha256Hex(content);
+}
+
+// entries: array in chain order. opts: {now, sourceContents?: Map ref ->
+// string|Buffer, pinnedHeadHash?: hex64}
+export function verifyChain(entries, opts = {}) {
+  const errors = [];
+  const expired = [];
+  const superseded = [];
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { ok: false, integrityOk: false, errors: ['EMPTY_CHAIN'], expired, superseded, active: [] };
+  }
+  const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
+  if (!Number.isFinite(nowMs)) errors.push('VERIFIER_NOW_REQUIRED');
+  const bySeq = new Map();
+  let prev = null;
+  entries.forEach((entry, i) => {
+    const tag = `seq=${entry?.seq ?? i}`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`${tag}:ENTRY_NOT_OBJECT`);
+      return;
+    }
+    for (const k of Object.keys(entry)) {
+      if (!ENTRY_FIELDS.has(k)) errors.push(`${tag}:UNKNOWN_FIELD:${k}`);
+    }
+    if (entry.seq !== i) errors.push(`${tag}:SEQ_NOT_CONSECUTIVE`);
+    if (bySeq.has(entry.seq)) errors.push(`${tag}:DUPLICATE_SEQ`);
+    bySeq.set(entry.seq, entry);
+    const expectedPrev = prev ? prev.entryHash : GENESIS_PREV_HASH;
+    if (entry.prevHash !== expectedPrev) errors.push(`${tag}:PREV_HASH_BREAK`);
+    if (!isHex64(entry.entryHash)) errors.push(`${tag}:ENTRY_HASH_INVALID`);
+    else {
+      try {
+        if (computeEntryHash(entry) !== entry.entryHash) errors.push(`${tag}:ENTRY_HASH_MISMATCH`);
+      } catch { errors.push(`${tag}:ENTRY_NOT_CANONICALIZABLE`); }
+    }
+    if (typeof entry.recordId !== 'string' || entry.recordId.length === 0) {
+      errors.push(`${tag}:RECORD_ID_REQUIRED`);
+    }
+    if (!Number.isFinite(parseIsoInstant(entry.recordedAt))) errors.push(`${tag}:RECORDED_AT_INVALID`);
+    const validUntil = parseIsoInstant(entry.validUntil);
+    if (!Number.isFinite(validUntil)) errors.push(`${tag}:VALID_UNTIL_INVALID`);
+    else if (Number.isFinite(nowMs) && validUntil <= nowMs) expired.push(entry.seq);
+    if (!entry.source || typeof entry.source !== 'object'
+      || typeof entry.source.ref !== 'string' || entry.source.ref.length === 0
+      || !isHex64(entry.source.sha256)) {
+      errors.push(`${tag}:SOURCE_INVALID`);
+    } else if (opts.sourceContents instanceof Map && opts.sourceContents.has(entry.source.ref)) {
+      if (sourceHash(opts.sourceContents.get(entry.source.ref)) !== entry.source.sha256) {
+        errors.push(`${tag}:SOURCE_HASH_MISMATCH`);
+      }
+    } else if (opts.requireSourceContents === true) {
+      errors.push(`${tag}:SOURCE_CONTENT_UNAVAILABLE`);
+    }
+    if (!entry.record || typeof entry.record !== 'object' || Array.isArray(entry.record)) {
+      errors.push(`${tag}:RECORD_REQUIRED`);
+    }
+    if (entry.supersedes !== null) {
+      const target = bySeq.get(entry.supersedes);
+      if (!Number.isInteger(entry.supersedes) || entry.supersedes >= entry.seq || !target) {
+        errors.push(`${tag}:SUPERSEDES_INVALID`);
+      } else {
+        if (target.recordId !== entry.recordId) errors.push(`${tag}:SUPERSEDES_RECORD_MISMATCH`);
+        superseded.push(entry.supersedes);
+      }
+    }
+    prev = entry;
+  });
+  // Two live entries for the same recordId with neither superseding the
+  // other is ambiguous: refuse rather than pick one.
+  const liveByRecord = new Map();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (superseded.includes(entry.seq) || expired.includes(entry.seq)) continue;
+    if (liveByRecord.has(entry.recordId)) errors.push(`recordId=${entry.recordId}:MULTIPLE_ACTIVE_ENTRIES`);
+    liveByRecord.set(entry.recordId, entry.seq);
+  }
+  if (opts.pinnedHeadHash !== undefined) {
+    if (!isHex64(opts.pinnedHeadHash)) errors.push('PINNED_HEAD_HASH_INVALID');
+    else if (entries[entries.length - 1]?.entryHash !== opts.pinnedHeadHash) {
+      errors.push('HEAD_HASH_MISMATCH_VS_PIN');
+    }
+  }
+  const integrityOk = errors.length === 0;
+  const active = entries
+    .filter((e) => e && !superseded.includes(e.seq) && !expired.includes(e.seq))
+    .map((e) => e.seq);
+  // ok requires integrity AND no expired-but-not-superseded entry still
+  // being presented as part of the chain head state: expiry is a detected
+  // condition the caller must act on (append a fresh entry), not a pass.
+  const expiredActive = expired.filter((seq) => !superseded.includes(seq));
+  return {
+    ok: integrityOk && expiredActive.length === 0,
+    integrityOk,
+    errors,
+    expired,
+    superseded,
+    active,
+    headHash: entries[entries.length - 1]?.entryHash ?? null,
+  };
+}
