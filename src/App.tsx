@@ -1769,6 +1769,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   const [workingContent, setWorkingContent] = useState('');
   const [lastKnownGood, setLastKnownGoodState] = useState<ArtifactBlock | null>(null);
   const [sandboxError, setSandboxError] = useState<string | null>(null);
+  const [sandboxMountNonce, setSandboxMountNonce] = useState(0);
   const [isBundling, setIsBundling] = useState(false);
   const [bundleError, setBundleError] = useState(false);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
@@ -1781,6 +1782,10 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
   const previewRef = useRef<HTMLIFrameElement>(null);
   const codeEditorRef = useRef<HTMLTextAreaElement>(null);
   const cleanLoadConfirmed = useRef(false);
+  const sandboxInitializedFor = useRef<string | null>(null);
+  const sandboxNavigatedFor = useRef<string | null>(null);
+  const sandboxFailedFor = useRef<string | null>(null);
+  const sandboxRecoveredFor = useRef<string | null>(null);
   const setLastKnownGood = (snapshot: ArtifactBlock | null) => { if (snapshot === null || cleanLoadConfirmed.current) setLastKnownGoodState(snapshot); };
   useEffect(() => { const updateFullscreen = () => { const active = document.fullscreenElement === workspaceRef.current; setIsFullscreen(active); if (!active) setIsPresentation(false); }; document.addEventListener('fullscreenchange', updateFullscreen); return () => document.removeEventListener('fullscreenchange', updateFullscreen); }, []);
   useEffect(() => { cleanLoadConfirmed.current = false; setActiveTab(artifactPrefersPreview(artifact) ? 'preview' : 'code'); setCopied(false); setShared(false); setIsPresentation(false); setPresentationSlideIndex(0); setPreviewViewport('fluid'); setIsDirectEditing(false); setSandboxError(null); setLastKnownGood(null); setIsExportMenuOpen(false); setIsDetailsMenuOpen(false); }, [artifact?.id]);
@@ -1805,8 +1810,10 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     const sanitized = `${isolatedStorageBootstrap}${cleanLoadBoundary}${presentationBridge}${presentationKeyboardBridge}${artifactA11yLinter}${artifactThemeBridge}${presentationStyles}<div data-origin-presentation-content data-origin-presenting="${isPresentation ? 'true' : 'false'}"><div data-origin-direct-touch-root${isDirectEditing ? ' data-origin-direct-touch="true"' : ''}>${previewContent.replace(/<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')}</div></div>`;
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none';"><meta name="referrer" content="no-referrer"><style>html,body{min-height:100%;margin:0}body{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:clamp(18px,5vw,32px);color:var(--text-primary,CanvasText);background:var(--bg-primary,transparent);transition:background-color 180ms ease,color 180ms ease;line-height:1.55}h1,h2,h3{letter-spacing:-.025em;line-height:1.15}input:not([type='checkbox']):not([type='radio']),textarea,select{box-sizing:border-box;min-height:46px;max-width:100%;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:10px;padding:10px 12px;background:Canvas;color:CanvasText;font:inherit;font-size:16px}input:not([type='checkbox']):not([type='radio']){width:min(100%,24rem)}button{min-height:44px;border:1px solid color-mix(in srgb,CanvasText 16%,transparent);border-radius:10px;padding:9px 14px;background:color-mix(in srgb,Canvas 92%,CanvasText 8%);color:CanvasText;font:600 15px/1.2 system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:pointer}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #6366f1;outline-offset:2px}[data-origin-direct-touch="true"]{outline:2px dashed #a78bfa;outline-offset:-4px;cursor:text}[data-origin-direct-touch="true"] [data-origin-direct-touch-index]{outline:1px dashed color-mix(in srgb,#a78bfa 55%,transparent);outline-offset:3px;border-radius:3px}</style></head><body><script>window.addEventListener('click',function(event){var target=event.target;while(target&&target.tagName!=='A')target=target.parentElement;if(target&&target.tagName==='A'){event.preventDefault();event.stopPropagation();}},true);window.open=function(){return null;};</script>${sanitized}</body></html>`;
   }, [artifact, isDirectEditing, isPresentation, isSandboxRenderable, language, presentationSlideIndex, workingContent]);
+  const sandboxMountKey = `${sandboxMountNonce}:${sandboxSrcDoc}`;
   const postArtifactTheme = () => {
     if (!previewRef.current?.contentWindow || typeof document === 'undefined') return;
+    if (sandboxInitializedFor.current !== sandboxMountKey || sandboxNavigatedFor.current === sandboxMountKey) return;
     const root = document.documentElement;
     const computed = window.getComputedStyle(root);
     const tokens = Object.fromEntries(ORIGIN_ARTIFACT_THEME_TOKENS.map((name) => [name, computed.getPropertyValue(name).trim()]).filter(([, value]) => Boolean(value)));
@@ -1825,11 +1832,11 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
       if (!event.data || typeof event.data !== 'object') return;
       const data = event.data as { source?: string; type?: string; message?: string; edits?: unknown; timestamp?: number };
       const isBoundaryMessage = data.source === 'ORIGIN_SANDBOX_BOUNDARY' && (data.type === 'ready' || data.type === 'runtime-error');
-      const isDirectTouchCommit = data.source === 'ORIGIN_DIRECT_TOUCH' && data.type === 'commit' && isDirectTouchEdits(data.edits);
+      const isDirectTouchCommit = isDirectEditing && activeTab === 'preview' && data.source === 'ORIGIN_DIRECT_TOUCH' && data.type === 'commit' && isDirectTouchEdits(data.edits);
       if (!isBoundaryMessage && !isDirectTouchCommit) return;
       if (data.source === 'ORIGIN_SANDBOX_BOUNDARY') {
-        if (data.type === 'runtime-error') { cleanLoadConfirmed.current = false; setSandboxError(data.message || 'Unknown runtime error'); }
-        if (data.type === 'ready' && artifact && typeof data.timestamp === 'number') { cleanLoadConfirmed.current = true; setLastKnownGood({ ...artifact, content: workingContent }); }
+        if (data.type === 'runtime-error') { sandboxFailedFor.current = sandboxSrcDoc; cleanLoadConfirmed.current = false; setSandboxError(data.message || 'Unknown runtime error'); }
+        if (data.type === 'ready' && sandboxFailedFor.current !== sandboxSrcDoc && artifact && typeof data.timestamp === 'number') { cleanLoadConfirmed.current = true; setLastKnownGood({ ...artifact, content: workingContent }); }
       }
       if (isDirectTouchCommit && artifact) {
         const nextContent = applyDirectTouchEdits(workingContent, data.edits);
@@ -1844,7 +1851,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     };
     window.addEventListener('message', onSandboxMessage);
     return () => window.removeEventListener('message', onSandboxMessage);
-  }, [artifact, workingContent]);
+  }, [activeTab, artifact, isDirectEditing, sandboxSrcDoc, workingContent]);
   const postPresentationCommand = (type: 'presentation-start' | 'presentation-exit' | 'presentation-next' | 'presentation-prev') => previewRef.current?.contentWindow?.postMessage({ source: 'ORIGIN_PRESENTATION', type }, '*');
   useEffect(() => {
     if (!isPresentation) { postPresentationCommand('presentation-exit'); return; }
@@ -1856,6 +1863,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
       if (event.key === 'Escape') { event.preventDefault(); setIsPresentation(false); setPresentationSlideIndex(0); if (document.fullscreenElement) void document.exitFullscreen?.(); }
     };
     const onSandboxKeyDown = (event: MessageEvent) => {
+      if (!isPresentation) return;
       if (event.source !== previewRef.current?.contentWindow) return;
       if (!event.data || event.data.source !== 'ORIGIN_PRESENTATION_KEYBOARD') return;
       if (event.data.key !== 'ArrowRight' && event.data.key !== 'ArrowLeft' && event.data.key !== 'Escape') return;
@@ -1981,7 +1989,7 @@ export const ArtifactWorkspace: React.FC<{ artifact: ArtifactBlock | null; artif
     ? <div className="flex h-full min-h-0 flex-col gap-3"><label htmlFor="artifact-code-editor" className="text-sm font-semibold">{language === 'ja' ? '成果物のコードを直接編集' : 'Edit artifact source'}</label><textarea ref={codeEditorRef} id="artifact-code-editor" data-testid="artifact-code-editor" aria-label={language === 'ja' ? '成果物のコードを直接編集' : 'Edit artifact source'} aria-invalid={!syntaxResult.valid} aria-describedby="artifact-code-syntax-status" value={workingContent} onChange={updateCodeEditor} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); commitCodeRevision(); } }} spellCheck={false} className="origin-surface min-h-48 flex-1 resize-none rounded-2xl border border-[var(--border-default)] p-3 font-mono text-[13px] leading-6 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]" /><div id="artifact-code-syntax-status" data-testid="artifact-code-syntax-status" role={syntaxResult.valid ? 'status' : 'alert'} className={`text-sm ${syntaxResult.valid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>{syntaxResult.valid ? language === 'ja' ? '✓ 構文は問題ありません。閉じタグは自動で補われます。' : '✓ Syntax looks fine. Closing tags are filled in automatically.' : language === 'ja' ? `${syntaxResult.issue.line}行 ${syntaxResult.issue.column}列: ${syntaxResult.issue.message}` : `Line ${syntaxResult.issue.line}, column ${syntaxResult.issue.column}: ${syntaxResult.issue.message}`}</div><button type="button" data-testid="artifact-code-apply" disabled={!syntaxResult.valid} onClick={commitCodeRevision} className="origin-primary-button min-h-11 min-w-11 px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">{language === 'ja' ? '確認して編集を完了' : 'Validate and finish editing'}</button></div>
     : <pre className="m-0 whitespace-pre-wrap break-all font-mono text-[13px] leading-6">{workingContent}</pre>;
   const previewFrame = activeTab === 'preview' && isSandboxRenderable
-    ? <div data-testid="responsive-preview-stage" className="flex h-full min-w-full items-start justify-center overflow-auto"><iframe ref={previewRef} title={t.previewTitle} aria-label={t.previewTitle} key={sandboxSrcDoc} src="/origin-artifact-sandbox.html" data-origin-srcdoc={sandboxSrcDoc} sandbox={ORIGIN_ARTIFACT_SANDBOX_PERMISSIONS} referrerPolicy="no-referrer" onLoad={(event) => { event.currentTarget.setAttribute('data-origin-loaded', 'true'); event.currentTarget.contentWindow?.postMessage({ source: 'ORIGIN_SANDBOX_INIT', html: sandboxSrcDoc }, '*'); postArtifactTheme(); if (isPresentation) postPresentationCommand('presentation-start'); }} style={{ width: previewWidth }} className="origin-surface h-full shrink-0 rounded-2xl transition-[width] duration-200 ease-out motion-reduce:transition-none" /></div>
+    ? <div data-testid="responsive-preview-stage" className="flex h-full min-w-full items-start justify-center overflow-auto"><iframe ref={previewRef} title={t.previewTitle} aria-label={t.previewTitle} key={sandboxMountKey} src="/origin-artifact-sandbox.html" data-origin-srcdoc={sandboxSrcDoc} sandbox={ORIGIN_ARTIFACT_SANDBOX_PERMISSIONS} referrerPolicy="no-referrer" onLoad={(event) => { if (sandboxInitializedFor.current === sandboxMountKey) { sandboxNavigatedFor.current = sandboxMountKey; cleanLoadConfirmed.current = false; setSandboxError(language === 'ja' ? 'プレビューが安全な表示範囲の外へ移動したため、表示を止めました。' : 'The preview moved outside its safe display boundary, so it was stopped.'); if (sandboxRecoveredFor.current !== sandboxSrcDoc) { sandboxRecoveredFor.current = sandboxSrcDoc; setSandboxMountNonce((value) => value + 1); } return; } sandboxInitializedFor.current = sandboxMountKey; event.currentTarget.setAttribute('data-origin-loaded', 'true'); event.currentTarget.contentWindow?.postMessage({ source: 'ORIGIN_SANDBOX_INIT', html: sandboxSrcDoc }, '*'); postArtifactTheme(); if (isPresentation) postPresentationCommand('presentation-start'); }} style={{ width: previewWidth }} className="origin-surface h-full shrink-0 rounded-2xl transition-[width] duration-200 ease-out motion-reduce:transition-none" /></div>
     : activeTab === 'preview' && isMarkdownRenderable
       ? <div data-testid="artifact-markdown-preview" className="origin-surface h-full overflow-auto rounded-2xl p-4 sm:p-6"><OriginAnswerMarkdown content={workingContent} language={language} /></div>
       : codePanel;
