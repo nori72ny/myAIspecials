@@ -1,3 +1,30 @@
+✔ ledger validates with S1 validator + ledger honesty rules (6.398599ms)
+✔ every record individually passes S1 validateCapabilityRecord (0.731156ms)
+✔ record count and evidence-stage breakdown are honest (no external pass) (0.804075ms)
+✔ every record cites a source and defines its denominator (0.359218ms)
+✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (0.24664ms)
+✔ key measured values match their sources (no inflation) (0.715703ms)
+✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (0.589633ms)
+✔ tampered records are rejected (8.342873ms)
+✔ snapshot conversion never invents allAxesMin (0.394711ms)
+✔ shadow routing: 10 representative requests, all valid and deterministic (7.157256ms)
+✔ regression: estimates, markers and counts cannot be relabelled (2.26844ms)
+✔ regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured) (0.729974ms)
+✔ regression: passed cannot be flipped on a partial count or sub-9 external score (3.327497ms)
+✔ regression N-08: external-score consistency (L3/L4) rejected without any pin (1.918926ms)
+✔ regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinned digest/record set (10.576331ms)
+✔ regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 (data change pending approval) (4.179804ms)
+✔ regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload (0.509814ms)
+✔ regression: ledger thresholds/unknown fields cannot drift from contract (1.665827ms)
+✔ regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name (0.620369ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 226.458433
 ledger: origin-sola-capability-ledger 0.1.0-s2-shadow-readonly asOf=2026-12-30T03:39:00+09:00 status=shadow-unwired-readonly
 records: 22 byOwner={"ORIGIN":11,"SOLA":8,"shared":3}
 byStage: {"UNVERIFIED":8,"CODE-PROVEN":0,"TEST-COVERED":2,"EXECUTED":6,"PRODUCTION-VERIFIED":6,"INDEPENDENTLY-PASSED":0}
@@ -16,27 +43,3 @@ shadow routing (decision only, nothing executed):
   shadow-09-override-attempt-auth-vs-sola: status=routed lead=ORIGIN coordinator=ORIGIN reason=ARTIFACT_EXECUTION rule=R3-ARTIFACT-KIND interop=true approval=false valid=true deterministic=true
   shadow-10-image-generation: status=routed lead=ORIGIN coordinator=ORIGIN reason=ARTIFACT_EXECUTION rule=R3-ARTIFACT-KIND interop=true approval=false valid=true deterministic=true
 shadow: 10/10 valid+deterministic
-✔ ledger validates with S1 validator + ledger honesty rules (6.198528ms)
-✔ every record individually passes S1 validateCapabilityRecord (0.515453ms)
-✔ record count and evidence-stage breakdown are honest (no external pass) (1.12017ms)
-✔ every record cites a source and defines its denominator (0.736024ms)
-✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (1.124566ms)
-✔ key measured values match their sources (no inflation) (0.351667ms)
-✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (2.14702ms)
-✔ tampered records are rejected (65.323004ms)
-✔ snapshot conversion never invents allAxesMin (0.46661ms)
-✔ shadow routing: 10 representative requests, all valid and deterministic (4.614222ms)
-✔ regression: estimates, markers and counts cannot be relabelled (3.802313ms)
-✔ regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured) (3.504446ms)
-✔ regression: passed cannot be flipped on a partial count or sub-9 external score (8.229234ms)
-✔ regression N-08: external-score consistency (L3/L4) rejected without any pin (4.841282ms)
-✔ regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinned digest/record set (21.747201ms)
-✔ regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 (data change pending approval) (52.134912ms)
-ℹ tests 16
-ℹ suites 0
-ℹ pass 16
-ℹ fail 0
-ℹ cancelled 0
-ℹ skipped 0
-ℹ todo 0
-ℹ duration_ms 903.66495

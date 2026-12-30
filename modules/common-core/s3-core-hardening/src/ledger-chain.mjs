@@ -5,10 +5,12 @@
 // as inactive (auto-demotion), never silently treated as current.
 //
 // Honest limit (same shape as s2 finding N-08): rewriting the LAST entry
-// and recomputing its hash is only detectable against a pinned head hash
-// held elsewhere. verifyChain accepts pinnedHeadHash for that; without a
-// pin it detects rewrites of any non-last entry, chain breaks, source-hash
-// mismatches (when source contents are supplied) and expiry.
+// and recomputing its hash, or truncating the tail, is only detectable
+// against a pinned head hash held elsewhere. The pin is therefore
+// REQUIRED (M-2): verifyChain fails without pinnedHeadHash unless the
+// caller explicitly passes allowUnpinned:true to characterize the
+// unpinned limitation in tests. Wiring must pin the head in a reviewed
+// commit / signed manifest, never derive it from the chain itself.
 import { canonicalHash, sha256Hex, parseIsoInstant, isHex64 } from './canonical.mjs';
 
 export const GENESIS_PREV_HASH = '0'.repeat(64);
@@ -79,10 +81,22 @@ export function verifyChain(entries, opts = {}) {
     if (typeof entry.recordId !== 'string' || entry.recordId.length === 0) {
       errors.push(`${tag}:RECORD_ID_REQUIRED`);
     }
-    if (!Number.isFinite(parseIsoInstant(entry.recordedAt))) errors.push(`${tag}:RECORDED_AT_INVALID`);
+    const recordedAt = parseIsoInstant(entry.recordedAt);
+    if (!Number.isFinite(recordedAt)) errors.push(`${tag}:RECORDED_AT_INVALID`);
+    else if (Number.isFinite(nowMs) && recordedAt > nowMs) errors.push(`${tag}:RECORDED_AT_IN_FUTURE`);
     const validUntil = parseIsoInstant(entry.validUntil);
     if (!Number.isFinite(validUntil)) errors.push(`${tag}:VALID_UNTIL_INVALID`);
-    else if (Number.isFinite(nowMs) && validUntil <= nowMs) expired.push(entry.seq);
+    else {
+      if (Number.isFinite(recordedAt) && validUntil <= recordedAt) {
+        errors.push(`${tag}:VALID_UNTIL_MUST_FOLLOW_RECORDED_AT`);
+      }
+      // Freshness cap aligned with the contract override window (M-2):
+      // a year-9999 validUntil must not make an entry immortal.
+      if (Number.isFinite(recordedAt) && validUntil - recordedAt > 30 * 24 * 60 * 60 * 1000) {
+        errors.push(`${tag}:VALID_UNTIL_EXCEEDS_30D`);
+      }
+      if (Number.isFinite(nowMs) && validUntil <= nowMs) expired.push(entry.seq);
+    }
     if (!entry.source || typeof entry.source !== 'object'
       || typeof entry.source.ref !== 'string' || entry.source.ref.length === 0
       || !isHex64(entry.source.sha256)) {
@@ -96,6 +110,12 @@ export function verifyChain(entries, opts = {}) {
     }
     if (!entry.record || typeof entry.record !== 'object' || Array.isArray(entry.record)) {
       errors.push(`${tag}:RECORD_REQUIRED`);
+    } else if (entry.record.recordId !== undefined && entry.record.recordId !== entry.recordId) {
+      errors.push(`${tag}:RECORD_ID_MISMATCH`);
+    }
+    if (entry.source && typeof entry.source === 'object'
+        && Object.keys(entry.source).some((k) => !['ref', 'sha256'].includes(k))) {
+      errors.push(`${tag}:SOURCE_UNKNOWN_FIELD`);
     }
     if (entry.supersedes !== null) {
       const target = bySeq.get(entry.supersedes);
@@ -117,11 +137,11 @@ export function verifyChain(entries, opts = {}) {
     if (liveByRecord.has(entry.recordId)) errors.push(`recordId=${entry.recordId}:MULTIPLE_ACTIVE_ENTRIES`);
     liveByRecord.set(entry.recordId, entry.seq);
   }
-  if (opts.pinnedHeadHash !== undefined) {
-    if (!isHex64(opts.pinnedHeadHash)) errors.push('PINNED_HEAD_HASH_INVALID');
-    else if (entries[entries.length - 1]?.entryHash !== opts.pinnedHeadHash) {
-      errors.push('HEAD_HASH_MISMATCH_VS_PIN');
-    }
+  if (opts.pinnedHeadHash === undefined) {
+    if (opts.allowUnpinned !== true) errors.push('PINNED_HEAD_HASH_REQUIRED');
+  } else if (!isHex64(opts.pinnedHeadHash)) errors.push('PINNED_HEAD_HASH_INVALID');
+  else if (entries[entries.length - 1]?.entryHash !== opts.pinnedHeadHash) {
+    errors.push('HEAD_HASH_MISMATCH_VS_PIN');
   }
   const integrityOk = errors.length === 0;
   const active = entries

@@ -1,30 +1,46 @@
 // Signed STRICT approvals: Ed25519 (node:crypto) + operation-hash binding
-// + verifier clock + single consumption via an append-only log.
+// + verifier clock + single consumption via the unified store.
 // Isolated prototype: no real keys are created or stored here. Callers
 // supply keys; tests use ephemeral in-memory key pairs only. Key custody
 // (private key unreadable by the executing process, separate ledger key)
 // is a wiring concern, not solved by this module — see README.
-import {
-  sign as cryptoSign, verify as cryptoVerify,
-} from 'node:crypto';
-import {
-  appendFileSync, existsSync, fsyncSync, mkdirSync, openSync, closeSync,
-  readFileSync, rmdirSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
+//
+// One approval format (H-3): the signed payload is a superset of the
+// S1 approval card, so one card passes both S1 validateApproval and
+// S3 verifyApproval:
+//   {payloadType, approvalId, operationType, operationCount:1,
+//    targetHash, issuedAt, expiresAt, consumedAt:null, costUsd:0,
+//    status:'approved', nonce}
+// payloadType is inside the signature (DSSE-style type binding), and
+// operationType must be a STRICT type from the S1 contract.
+import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
+import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
+import { CONTRACT } from '../../s1-core-contract/src/validator.mjs';
+import {
+  consumeApprovalId, readConsumedLog, consumedLogPath,
+} from '../../s1-core-contract/src/consume.mjs';
 
 export const MAX_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000; // aligned with s1
+export const APPROVAL_PAYLOAD_TYPE = CONTRACT.approval.payloadType;
 const PAYLOAD_FIELDS = new Set([
-  'approvalId', 'operationType', 'targetHash', 'issuedAt', 'expiresAt', 'nonce',
+  'payloadType', 'approvalId', 'operationType', 'operationCount',
+  'targetHash', 'issuedAt', 'expiresAt', 'consumedAt', 'costUsd',
+  'status', 'nonce',
 ]);
 
-// Hash binding an approval to one concrete operation descriptor. The
-// descriptor is caller-defined (e.g. normalized op + payload digest); any
-// change to it changes the hash, so an approval cannot be reused for a
-// different operation.
 export function operationHash(descriptor) {
   return canonicalHash(descriptor);
+}
+
+// Build a signable payload with the constant STRICT fields filled in.
+export function approvalPayload({ approvalId, operationType, targetHash, issuedAt, expiresAt, nonce }) {
+  return {
+    payloadType: APPROVAL_PAYLOAD_TYPE,
+    approvalId, operationType, operationCount: 1, targetHash,
+    issuedAt, expiresAt, consumedAt: null, costUsd: 0,
+    status: 'approved', nonce,
+  };
 }
 
 export function signApproval(payload, privateKey) {
@@ -38,8 +54,13 @@ function validatePayload(p) {
   const errors = [];
   if (!p || typeof p !== 'object' || Array.isArray(p)) return ['PAYLOAD_NOT_OBJECT'];
   for (const k of Object.keys(p)) if (!PAYLOAD_FIELDS.has(k)) errors.push('UNKNOWN_FIELD:' + k);
+  if (p.payloadType !== APPROVAL_PAYLOAD_TYPE) errors.push('PAYLOAD_TYPE_INVALID');
   if (typeof p.approvalId !== 'string' || p.approvalId.length === 0) errors.push('APPROVAL_ID_REQUIRED');
-  if (typeof p.operationType !== 'string' || p.operationType.length === 0) errors.push('OPERATION_TYPE_REQUIRED');
+  if (!CONTRACT.approval.operationTypes.includes(p.operationType)) errors.push('UNKNOWN_OPERATION_TYPE');
+  if (p.operationCount !== 1) errors.push('ONE_CARD_ONE_OPERATION_REQUIRED');
+  if (p.costUsd !== 0) errors.push('COST_NONZERO_DENIED');
+  if (p.status !== 'approved') errors.push('APPROVAL_NOT_APPROVED');
+  if (p.consumedAt !== null) errors.push('CONSUMED_AT_MUST_BE_NULL');
   if (!isHex64(p.targetHash)) errors.push('TARGET_HASH_INVALID');
   if (typeof p.nonce !== 'string' || p.nonce.length < 16) errors.push('NONCE_TOO_SHORT');
   const issued = parseIsoInstant(p.issuedAt);
@@ -53,9 +74,19 @@ function validatePayload(p) {
   return errors;
 }
 
-// now: verifier clock (epoch ms or strict ISO). Payload times are claims
-// inside the signed record; expiry is judged against `now`, never against
-// a time supplied by the requester outside the signature.
+function signatureOk(record, publicKey) {
+  try {
+    const sig = Buffer.from(String(record.signature ?? ''), 'base64');
+    if (sig.length !== 64 || sig.toString('base64') !== record.signature) return 'SIGNATURE_MALFORMED';
+    return cryptoVerify(null, Buffer.from(canonicalize(record.payload), 'utf8'), publicKey, sig)
+      ? null : 'SIGNATURE_INVALID';
+  } catch {
+    return 'SIGNATURE_INVALID';
+  }
+}
+
+// now: verifier clock (epoch ms or strict ISO). Expiry is judged
+// against `now`, never against a requester-supplied time.
 export function verifyApproval(record, { publicKey, expectedOperationType, expectedTargetHash, now } = {}) {
   const errors = [];
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
@@ -79,75 +110,75 @@ export function verifyApproval(record, { publicKey, expectedOperationType, expec
   const expires = parseIsoInstant(record.payload?.expiresAt);
   if (Number.isFinite(nowMs) && Number.isFinite(expires) && expires <= nowMs) errors.push('EXPIRED');
   if (Number.isFinite(nowMs) && Number.isFinite(issued) && issued > nowMs) errors.push('NOT_YET_VALID');
-  if (errors.length === 0 || record.alg === 'Ed25519') {
-    try {
-      const sig = Buffer.from(String(record.signature ?? ''), 'base64');
-      // Reject non-canonical base64 (Buffer.from silently ignores junk).
-      if (sig.length !== 64 || sig.toString('base64') !== record.signature) {
-        errors.push('SIGNATURE_MALFORMED');
-      } else if (!cryptoVerify(null, Buffer.from(canonicalize(record.payload), 'utf8'), publicKey, sig)) {
-        errors.push('SIGNATURE_INVALID');
-      }
-    } catch {
-      errors.push('SIGNATURE_INVALID');
-    }
+  if (record.alg === 'Ed25519') {
+    const sigError = signatureOk(record, publicKey);
+    if (sigError) errors.push(sigError);
   }
   return { ok: errors.length === 0, errors };
 }
 
-export function readConsumedLog(logPath) {
-  if (!existsSync(logPath)) return [];
-  const text = readFileSync(logPath, 'utf8');
-  if (text.length === 0) return [];
-  if (!text.endsWith('\n')) throw new Error('CONSUMED_LOG_TRUNCATED_LINE');
-  return text.slice(0, -1).split('\n').map((line) => {
-    const entry = JSON.parse(line); // corrupt log = hard failure, fail closed
-    if (!entry || typeof entry.approvalId !== 'string') throw new Error('CONSUMED_LOG_CORRUPT');
-    return entry;
-  });
+// Resolve a signed record to its payload ONLY if the signature is
+// valid and it is unexpired at the verifier clock. Binding to the
+// concrete operation is checked by the caller (S1 validateApproval /
+// gate), which knows the executor-described operation.
+export function resolveSignedApproval(record, { publicKey, now } = {}) {
+  if (!record || typeof record !== 'object' || record.alg !== 'Ed25519') return null;
+  if (validatePayload(record.payload).length) return null;
+  if (signatureOk(record, publicKey)) return null;
+  const nowMs = typeof now === 'number' ? now : parseIsoInstant(now);
+  if (!Number.isFinite(nowMs)) return null;
+  const issued = parseIsoInstant(record.payload.issuedAt);
+  const expires = parseIsoInstant(record.payload.expiresAt);
+  if (expires <= nowMs || issued > nowMs) return null;
+  return { ...record.payload };
 }
 
-// Verify + consume exactly once. The check-and-append is serialized with an
-// exclusive lock directory so two processes on the same filesystem cannot
-// both consume; the log itself is append-only (never rewritten/truncated).
-// Multi-host durability is out of scope for this prototype (README).
-export function consumeSignedApproval(record, opts = {}) {
-  const { logPath, now } = opts;
-  if (typeof logPath !== 'string' || logPath.length === 0) {
-    return { ok: false, errors: ['LOG_PATH_REQUIRED'] };
+// Wiring helpers so verified approvals are registered mechanically,
+// never hand-copied (A6): build the S1 resolveApproval function and
+// the gate's verifiedApprovals map from signed records.
+export function makeApprovalResolver(records, { publicKey, now } = {}) {
+  const byId = new Map();
+  for (const record of records ?? []) {
+    const payload = resolveSignedApproval(record, { publicKey, now });
+    if (payload) byId.set(payload.approvalId, payload);
   }
+  return (approvalId) => byId.get(approvalId) ?? null;
+}
+export function verifiedApprovalsFromRecords(records, { publicKey, now } = {}) {
+  const map = new Map();
+  for (const record of records ?? []) {
+    const payload = resolveSignedApproval(record, { publicKey, now });
+    if (payload) {
+      map.set(payload.approvalId, {
+        operationType: payload.operationType,
+        targetHash: payload.targetHash,
+        expiresAt: payload.expiresAt,
+      });
+    }
+  }
+  return map;
+}
+
+export { readConsumedLog };
+
+// Verify + consume exactly once through the unified consumption store
+// (H-4/D8). opts.storeDir is the store; opts.logPath is accepted for
+// compatibility but normalized to its directory + fixed log name, so
+// switching log filenames cannot reset consumption.
+export function consumeSignedApproval(record, opts = {}) {
+  const storeDir = typeof opts.storeDir === 'string' && opts.storeDir.length > 0
+    ? opts.storeDir
+    : (typeof opts.logPath === 'string' && opts.logPath.length > 0 ? dirname(opts.logPath) : null);
+  if (!storeDir) return { ok: false, errors: ['STORE_DIR_REQUIRED'] };
   const verdict = verifyApproval(record, opts);
   if (!verdict.ok) return verdict;
-  mkdirSync(dirname(logPath), { recursive: true });
-  const lockDir = join(dirname(logPath), '.consumed.lock');
-  let locked = false;
-  for (let i = 0; i < 200 && !locked; i += 1) {
-    try { mkdirSync(lockDir); locked = true; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      // brief spin; prototype-scale contention only
-      const until = Date.now() + 5;
-      while (Date.now() < until) { /* spin */ }
-    }
-  }
-  if (!locked) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'] };
-  try {
-    const consumed = readConsumedLog(logPath);
-    if (consumed.some((e) => e.approvalId === record.payload.approvalId)) {
-      return { ok: false, errors: ['ALREADY_CONSUMED'] };
-    }
-    const nowMs = typeof now === 'number' ? now : parseIsoInstant(now);
-    const line = JSON.stringify({
-      approvalId: record.payload.approvalId,
-      targetHash: record.payload.targetHash,
-      consumedAt: new Date(nowMs).toISOString(),
-    }) + '\n';
-    const fd = openSync(logPath, 'a');
-    try {
-      appendFileSync(fd, line);
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    return { ok: true, errors: [] };
-  } finally {
-    rmdirSync(lockDir);
-  }
+  const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
+  return consumeApprovalId(storeDir, record.payload.approvalId, {
+    targetHash: record.payload.targetHash,
+    now: nowMs,
+    expectedHeadHash: opts.expectedHeadHash,
+    lockTimeoutMs: opts.lockTimeoutMs,
+    lockStaleMs: opts.lockStaleMs,
+  });
 }
+export { consumedLogPath };

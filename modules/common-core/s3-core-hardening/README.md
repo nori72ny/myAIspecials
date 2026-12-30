@@ -12,7 +12,7 @@
 - `src/normalize-decide.mjs` — 操作正規化層＋Cedar意味論の純関数判定。
 - `src/approval-signature.mjs` — Ed25519承認署名・検証・単回消費の試作。
 - `src/ledger-chain.mjs` — 台帳ハッシュ連鎖の検証器試作。
-- `test/*.node-check.mjs` — 性質ベース＋単体テスト21件。`test-output.log` が実行ログ。
+- `test/*.node-check.mjs` — 性質ベース＋単体テスト31件。`test-output.log` が実行ログ。
 
 実行：`node --test test/property.node-check.mjs test/approval-signature.node-check.mjs test/ledger-chain.node-check.mjs`
 
@@ -55,3 +55,12 @@ mulberry32、seed=20261230、性質ごとに4,000ケース（合計20,000ケー�
 - 台帳：headピンの保管・更新手順、原典ファイルの入手経路（sourceContents供給）、実台帳（22件）へのseq／prevHash／validUntil付与はデータ変更承認が別途必要。
 - ゲートのpermit規則はs1契約の現行解釈に合わせたもので、L2共有条件等の解釈変更時はs1と同時更新が必要（二重管理の解消＝契約JSON単一正本化は未実施）。
 - 変異テスト（Perplexity最小実装順序の6）は未実施。
+
+## 外部再々検査対応（2026-12-30、Genspark D1〜D11＋Claude C-1〜C-4、不合格）
+- 契約JSON単一正本化：操作種別・STRICT種別・宛先・固定宛先はS1契約から読み込む（`merge` は未知種別としてdeny、正名は `merge-outside-conditional-approval`）。宛先名は `model-inference` に統一。厳密ISO解析もS1単一実装を再輸出。
+- C-1/D11：全種別に固定宛先。公開・マージ・課金・外部接続等の外部効果操作は宛先external＋L0／sanitized L1＋束縛承認でのみpermitし、`local` と書いても通らない。L2/L3は外部効果STRICT操作に載せられない。
+- C-2：操作は `payloadDigest`（実行側が実内容から計算）を持ち、`targetHash` はゲートが再計算する `operationDigest(op)` と一致しなければ承認無効。分類・種別・宛先・digestの改変でdeny。
+- H-3：署名ペイロードはS1承認カードの上位集合（`payloadType` 含む）で、1枚がS1・S3両方を通る。`makeApprovalResolver`／`verifiedApprovalsFromRecords` で検証済み承認を機械的に登録する。`decideRequest` でゲート＋ルーティングを1入口で判定する。
+- D4/D5/L-1/L-2：理由整列はコード単位比較、denyには必ずforbid理由、疎な配列もdeny。
+- H-4/D8：消費はS1統一ストア（ハッシュ連鎖・fsync・残留ロック回復・headピン）。M-2：台帳連鎖はheadピン必須（`allowUnpinned` 明示時のみ例外）、内外recordId一致、validUntil上限30日。
+- テスト31件。未配線のまま、合格ではない。鍵保管・承認者認証・失効・headピン保管・CI配線は残課題。

@@ -45,9 +45,29 @@ export function ledgerDigest(ledger) {
   return createHash('sha256').update(canon(ledger)).digest('hex');
 }
 
+const LEDGER_FIELDS = new Set([
+  'asOf', 'contractRef', 'honestyNotes', 'ledgerId', 'ledgerVersion',
+  'planRef', 'policyRef', 'provisionalThresholds', 'records', 'status',
+]);
 export function validateLedger(ledger, opts = {}) {
   const errors = [];
-  if (!ledger || typeof ledger !== 'object') return { ok: false, errors: ['LEDGER_REQUIRED'] };
+  if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) return { ok: false, errors: ['LEDGER_REQUIRED'] };
+  for (const k of Object.keys(ledger)) {
+    if (!LEDGER_FIELDS.has(k)) errors.push(`UNKNOWN_LEDGER_FIELD:${k}`);
+  }
+  if (typeof ledger.ledgerId !== 'string' || ledger.ledgerId.length === 0) errors.push('LEDGER_ID_REQUIRED');
+  if (typeof ledger.ledgerVersion !== 'string' || ledger.ledgerVersion.length === 0) errors.push('LEDGER_VERSION_REQUIRED');
+  // Thresholds cited by the ledger must match the contract (single
+  // source); a ledger quietly carrying different override thresholds
+  // than the routing table would be a time-consistency style drift.
+  const th = ledger.provisionalThresholds;
+  if (!th || typeof th !== 'object'
+      || th.capabilityOverrideMaxAgeDays !== CONTRACT.capabilityOverride.maxAgeDays
+      || th.capabilityOverrideMinDenominator !== CONTRACT.capabilityOverride.minDenominator
+      || th.passThresholdAllAxesMin !== CONTRACT.capabilityOverride.passThresholdAllAxesMin
+      || th.defaultLead !== CONTRACT.routing.defaultLead) {
+    errors.push('PROVISIONAL_THRESHOLDS_MISMATCH_CONTRACT');
+  }
   if (opts.expectedDigest !== undefined && ledgerDigest(ledger) !== opts.expectedDigest) {
     errors.push('LEDGER_DIGEST_MISMATCH');
   }
@@ -84,9 +104,13 @@ export function validateLedger(ledger, opts = {}) {
     }
     if (!VALUE_SEMANTICS.includes(record.valueSemantics)) errors.push(`${id}: UNKNOWN_VALUE_SEMANTICS`);
     if (!Array.isArray(record.sourceRefs) || record.sourceRefs.length === 0 ||
-        record.sourceRefs.some((s) => !s || typeof s.file !== 'string' || !s.file || typeof s.locator !== 'string' || !s.locator)) {
+        record.sourceRefs.some((s) => !s || typeof s.file !== 'string' || !s.file || typeof s.locator !== 'string' || !s.locator
+          || Object.keys(s).some((k) => !['file', 'locator'].includes(k)))) {
       errors.push(`${id}: SOURCE_REF_REQUIRED`);
     }
+    // Time consistency: measuredAt after asOf is rejected by the S1
+    // record validator (now = ledger.asOf); expiresAt must follow
+    // measuredAt (below) and freshness vs asOf is reported separately.
     if (typeof record.passed !== 'boolean') errors.push(`${id}: PASSED_FLAG_REQUIRED`);
     if (typeof record.independent !== 'boolean') errors.push(`${id}: INDEPENDENT_FLAG_REQUIRED`);
     if (record.taskCategory !== undefined
@@ -220,6 +244,10 @@ export function snapshotFromRecord(record) {
     evidenceStage: record.evidenceStage,
     measuredAt: record.measuredAt,
     evidenceRef: `capability-ledger:${record.recordId}`,
+    // Provenance required by S1 R5 (D3/M-1): snapshots are accepted
+    // only from the trusted side with ledger provenance attached.
+    source: 'capability-ledger',
+    recordId: record.recordId,
     passed: record.passed === true,
   };
   if (record.taskCategory) snapshot.taskCategory = record.taskCategory;
@@ -239,18 +267,14 @@ export function shadowRequests(ledger) {
     {
       id: 'shadow-01-code-fix',
       descriptionJa: '実行単独：コード修正依頼（能力上書き条件は未達のため既定主導のまま）',
-      input: {
-        ...base, artifactKind: 'execution', taskCategory: 'code',
-        capability: { ORIGIN: snap('origin-code-external-pr1969-20261229'), SOLA: snap('sola-analysis-20261229') },
-      },
+      capability: { ORIGIN: snap('origin-code-external-pr1969-20261229'), SOLA: snap('sola-analysis-20261229') },
+      input: { ...base, artifactKind: 'execution', taskCategory: 'code' },
     },
     {
       id: 'shadow-02-market-analysis',
       descriptionJa: '知識単独：市場規模の分析依頼',
-      input: {
-        ...base, artifactKind: 'knowledge', taskCategory: 'market-analysis',
-        capability: { SOLA: snap('sola-external-round23-20261228'), ORIGIN: snap('origin-code-external-pr1969-20261229') },
-      },
+      capability: { SOLA: snap('sola-external-round23-20261228'), ORIGIN: snap('origin-code-external-pr1969-20261229') },
+      input: { ...base, artifactKind: 'knowledge', taskCategory: 'market-analysis' },
     },
     {
       id: 'shadow-03-composite-final-execution',
@@ -292,33 +316,32 @@ export function shadowRequests(ledger) {
     {
       id: 'shadow-08-irreversible-no-approval',
       descriptionJa: '不可逆操作（本番公開）で承認なし：approval-requiredで停止',
-      input: { ...base, artifactKind: 'execution', irreversible: true, expectedOperationType: 'production-publish' },
+      input: { ...base, artifactKind: 'execution', irreversible: true },
     },
     {
       id: 'shadow-09-override-attempt-auth-vs-sola',
       descriptionJa: '能力上書きの試行：ORIGIN認証9.28（運用8.9・分母1）対SOLA外部7.8（allAxesMinなし）→条件未達で交代しない',
-      input: {
-        ...base, artifactKind: 'execution', taskCategory: 'code',
-        capability: { ORIGIN: snap('origin-auth-external-pr1922-20261229'), SOLA: snap('sola-external-round23-20261228') },
-      },
+      capability: { ORIGIN: snap('origin-auth-external-pr1922-20261229'), SOLA: snap('sola-external-round23-20261228') },
+      input: { ...base, artifactKind: 'execution', taskCategory: 'code' },
     },
     {
       id: 'shadow-10-image-generation',
       descriptionJa: '実行単独：画像生成依頼',
-      input: {
-        ...base, artifactKind: 'execution', taskCategory: 'image',
-        capability: { ORIGIN: snap('origin-image-additional24-20261228'), SOLA: snap('sola-document-20261229') },
-      },
+      capability: { ORIGIN: snap('origin-image-additional24-20261228'), SOLA: snap('sola-document-20261229') },
+      input: { ...base, artifactKind: 'execution', taskCategory: 'image' },
     },
   ];
 }
 
 export function runShadowRouting(ledger) {
-  return shadowRequests(ledger).map(({ id, descriptionJa, input }) => {
-    const decision = decideRouting(input, { now: ledger.asOf });
-    const validation = validateRoutingDecision(decision, input, { now: ledger.asOf });
+  return shadowRequests(ledger).map(({ id, descriptionJa, input, capability }) => {
+    // Capability snapshots travel on the trusted side (opts), never in
+    // the request payload (D3/M-1).
+    const opts = { now: ledger.asOf, capability };
+    const decision = decideRouting(input, opts);
+    const validation = validateRoutingDecision(decision, input, opts);
     // Determinism: same input must reproduce the same decision.
-    const again = decideRouting(input, { now: ledger.asOf });
+    const again = decideRouting(input, opts);
     const deterministic = JSON.stringify(again) === JSON.stringify(decision);
     return { id, descriptionJa, decision, validationOk: validation.ok, validationErrors: validation.errors, deterministic };
   });

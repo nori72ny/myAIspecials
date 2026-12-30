@@ -16,9 +16,20 @@ import {
 
 // Trusted-clock injection (N-06): tests pin the trusted now; production
 // wiring must inject the system clock. Payload input.now is never trusted.
-const decideRouting = (input, opts = { now: NOW }) => decideRoutingRaw(input, opts);
-const validateRoutingDecision = (decision, input, opts = { now: NOW }) =>
-  validateRoutingDecisionRaw(decision, input, opts);
+const decideRouting = (input, opts = {}) => decideRoutingRaw(input, { now: NOW, ...opts });
+const validateRoutingDecision = (decision, input, opts = {}) =>
+  validateRoutingDecisionRaw(decision, input, { now: NOW, ...opts });
+// Trusted-side approval plumbing (D2/C-3): payload carries only an
+// approvalId; resolver + executor binding travel in opts.
+const trusted = (record, operationType = 'production-publish', targetHash = HASH) => ({
+  resolveApproval: (id) => (record && record.approvalId === id ? record : null),
+  expectedOperationType: operationType,
+  expectedTargetHash: targetHash,
+});
+const trustedSteps = (records, bindings) => ({
+  resolveApproval: (id) => records[id] ?? null,
+  stepApprovals: bindings,
+});
 
 const here = dirname(fileURLToPath(import.meta.url));
 const NOW = '2026-12-28T00:00:00.000Z';
@@ -41,7 +52,9 @@ const snap = (over = {}) => ({
   denominator: 20,
   evidenceStage: 'EXECUTED',
   measuredAt: '2026-12-20T00:00:00.000Z',
-  evidenceRef: 'evidence-1',
+  evidenceRef: 'capability-ledger:ev-1',
+  source: 'capability-ledger',
+  recordId: 'ev-1',
   taskCategory: 'code',
   passed: true,
   ...over,
@@ -98,14 +111,17 @@ test('share: L2 conditional peer and model-inference rules', () => {
   assert.equal(validateShareRequest({ ...good, normalized: false }).ok, false);
   assert.equal(validateShareRequest({ ...good, containsFreeText: true }).ok, false);
   assert.equal(validateShareRequest({ dataClass: 'L2', destination: 'external' }).ok, false);
-  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true, containsFreeText: false, costUsd: 0, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) };
-  assert.equal(validateShareRequest(model, { now: NOW }).ok, true);
-  assert.equal(validateShareRequest({ ...model, zdrRoute: false }, { now: NOW }).ok, false);
-  assert.equal(validateShareRequest({ ...model, modelSendConsent: false }, { now: NOW }).ok, false);
+  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true, containsFreeText: false, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+  const modelOpts = { now: NOW, ...trusted(approval({ operationType: 'model-inference' }), 'model-inference') };
+  assert.equal(validateShareRequest(model, modelOpts).ok, true);
+  assert.equal(validateShareRequest({ ...model, zdrRoute: false }, modelOpts).ok, false);
+  assert.equal(validateShareRequest({ ...model, modelSendConsent: false }, modelOpts).ok, false);
 });
 
 test('approval: valid STRICT approval passes', () => {
-  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: `sha256:${HASH}` }).ok, true);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, true);
+  // Bare hex64 only, unified with S3 (D6): prefixed hashes are rejected.
+  assert.equal(validateApproval(approval({ targetHash: `sha256:${HASH}` }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
 });
 
 test('approval: expiry boundary, consumed, future issue denied', () => {
@@ -165,23 +181,22 @@ test('routing R1: non-zero/unknown cost blocked, L3/L4 local-only', () => {
   const local = decideRouting(route({ dataClass: 'L3' }));
   assert.equal(local.status, 'local-only');
   assert.equal(local.interopAllowed, false);
-  assert.equal(decideRouting(route({ dataClass: 'L4' })).status, 'local-only');
-  assert.equal(decideRouting(route({ dataClass: 'L9' })).status, 'local-only');
+  // L4 and unknown classification are blocked everywhere (D7), L3 local-only.
+  assert.equal(decideRouting(route({ dataClass: 'L4' })).status, 'blocked');
+  assert.equal(decideRouting(route({ dataClass: 'L9' })).status, 'blocked');
 });
 
 test('routing R2: irreversible needs valid approval', () => {
   const noApproval = decideRouting(route({ irreversible: true }));
   assert.equal(noApproval.status, 'approval-required');
   assert.equal(noApproval.requiresApproval, true);
-  const expired = decideRouting(route({ irreversible: true, approval: approval({ expiresAt: NOW }) }));
+  const expired = decideRouting(route({ irreversible: true, approval: { approvalId: 'appr-1' } }), trusted(approval({ expiresAt: NOW })));
   assert.equal(expired.status, 'approval-required');
   assert.ok(expired.approvalErrors.includes('APPROVAL_EXPIRED'));
   const approved = decideRouting(route({
     irreversible: true,
-    approval: approval(),
-    expectedOperationType: 'production-publish',
-    expectedTargetHash: HASH,
-  }));
+    approval: { approvalId: 'appr-1' },
+  }), trusted(approval()));
   assert.equal(approved.status, 'routed');
   assert.equal(approved.lead, 'ORIGIN');
 });
@@ -205,49 +220,33 @@ test('routing R4: composite decomposes, coordinator is final-artifact side', () 
 });
 
 test('routing R5: capability override only on measured fail/pass', () => {
-  const d = decideRouting(route({
+  const d = decideRouting(route(), {
     capability: {
-      ORIGIN: snap({ allAxesMin: 8.9, evidenceRef: 'origin-ev' }),
-      SOLA: snap({ allAxesMin: 9.0, evidenceRef: 'sola-ev' }),
+      ORIGIN: snap({ allAxesMin: 8.9, recordId: 'origin-ev', evidenceRef: 'capability-ledger:origin-ev' }),
+      SOLA: snap({ allAxesMin: 9.0, recordId: 'sola-ev', evidenceRef: 'capability-ledger:sola-ev' }),
     },
-  }));
+  });
   assert.equal(d.lead, 'SOLA');
   assert.equal(d.reasonCode, 'CAPABILITY_OVERRIDE');
-  assert.deepEqual(d.capabilityEvidenceRefs, ['origin-ev', 'sola-ev']);
+  assert.deepEqual(d.capabilityEvidenceRefs, ['capability-ledger:origin-ev', 'capability-ledger:sola-ev']);
   // Default lead exactly at threshold: no override.
-  const noOverride = decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 9.0 }), SOLA: snap({ allAxesMin: 10 }) },
-  }));
+  const noOverride = decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 9.0 }), SOLA: snap({ allAxesMin: 10 }) } });
   assert.equal(noOverride.lead, 'ORIGIN');
   // Peer below threshold: no override.
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ allAxesMin: 8.9 }) },
-  })).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ allAxesMin: 8.9 }) } }).lead, 'ORIGIN');
 });
 
 test('routing R5 boundaries: stale, small denominator, UNVERIFIED, future', () => {
   const base = { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ allAxesMin: 9.5 }) };
   // Exactly 30 days old is fresh.
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-11-28T00:00:00.000Z' }), SOLA: base.SOLA },
-  })).lead, 'SOLA');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-11-28T00:00:00.000Z' }), SOLA: base.SOLA } }).lead, 'SOLA');
   // 30 days + 1ms is stale.
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-11-27T23:59:59.999Z' }), SOLA: base.SOLA },
-  })).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-11-27T23:59:59.999Z' }), SOLA: base.SOLA } }).lead, 'ORIGIN');
   // Denominator exactly at minimum is sufficient; below is not.
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 10 }), SOLA: snap({ allAxesMin: 9.5, denominator: 10 }) },
-  })).lead, 'SOLA');
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 9 }), SOLA: base.SOLA },
-  })).lead, 'ORIGIN');
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0, evidenceStage: 'UNVERIFIED' }), SOLA: base.SOLA },
-  })).lead, 'ORIGIN');
-  assert.equal(decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-12-29T00:00:00.000Z' }), SOLA: base.SOLA },
-  })).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 10 }), SOLA: snap({ allAxesMin: 9.5, denominator: 10 }) } }).lead, 'SOLA');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 9 }), SOLA: base.SOLA } }).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, evidenceStage: 'UNVERIFIED' }), SOLA: base.SOLA } }).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-12-29T00:00:00.000Z' }), SOLA: base.SOLA } }).lead, 'ORIGIN');
 });
 
 test('routing R6: unknown kind uses default with reason code; deterministic', () => {
@@ -273,11 +272,16 @@ test('validateRoutingDecision: reasonless lead change denied', () => {
   assert.equal(validateRoutingDecision(fakeOverride, input).ok, false);
 });
 
-const bound = { irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+const bound = { irreversible: true, approval: { approvalId: 'appr-1' } };
 test('regression: approval must be bound to the requested operation and target', () => {
-  for (const over of [{ expectedOperationType: undefined }, { expectedTargetHash: undefined }, { expectedOperationType: 'data-delete' }, { expectedTargetHash: 'b'.repeat(64) }]) {
-    assert.equal(decideRouting(route({ ...bound, ...over })).status, 'approval-required');
-  }
+  // Executor binding missing / mismatched, resolver missing, self-made
+  // card only: all approval-required (D2/C-3).
+  assert.equal(decideRouting(route(bound)).status, 'approval-required');
+  assert.equal(decideRouting(route(bound), trusted(approval(), 'data-delete')).status, 'approval-required');
+  assert.equal(decideRouting(route(bound), trusted(approval(), 'production-publish', 'b'.repeat(64))).status, 'approval-required');
+  assert.equal(decideRouting(route(bound), { expectedOperationType: 'production-publish', expectedTargetHash: HASH }).status, 'approval-required');
+  assert.equal(decideRouting(route({ irreversible: true, approval: approval() })).status, 'approval-required');
+  assert.equal(decideRouting(route(bound), trusted(approval())).status, 'routed');
   for (const irreversible of [undefined, 'true', 1]) assert.equal(decideRouting(route({ irreversible })).status, 'blocked');
   assert.equal(decideRouting(route({ dataClass: 'L3', irreversible: true })).status, 'approval-required');
 });
@@ -285,11 +289,14 @@ test('regression: L2 has no broad interop; external send is STRICT and $0', () =
   const l2 = decideRouting(route({ dataClass: 'L2' }));
   assert.equal(l2.interopAllowed, false);
   assert.equal(l2.status, 'blocked');
-  const ext = { dataClass: 'L1', destination: 'external', sanitized: true, costUsd: 0, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) };
-  assert.equal(validateShareRequest(ext, { now: NOW }).ok, true);
+  const ext = { dataClass: 'L1', destination: 'external', sanitized: true, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+  const extOpts = { now: NOW, ...trusted(approval({ operationType: 'external-send' }), 'external-send') };
+  assert.equal(validateShareRequest(ext, extOpts).ok, true);
   for (const over of [{ approval: undefined }, { costUsd: null }, { sanitized: false }, { payloadHash: undefined }, { containsSecretValue: 'true' }]) {
-    assert.equal(validateShareRequest({ ...ext, ...over }, { now: NOW }).ok, false);
+    assert.equal(validateShareRequest({ ...ext, ...over }, extOpts).ok, false);
   }
+  // No trusted resolver/binding: self-made card in payload is not enough.
+  assert.equal(validateShareRequest({ ...ext, approval: approval({ operationType: 'external-send' }) }, { now: NOW }).ok, false);
 });
 test('regression: tampered decision fields and unrelated capability override are rejected', () => {
   const input = route({ irreversible: true });
@@ -298,7 +305,7 @@ test('regression: tampered decision fields and unrelated capability override are
     assert.equal(validateRoutingDecision({ ...d, ...over }, input).ok, false);
   }
   const capability = { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ taskCategory: 'news' }) };
-  assert.equal(decideRouting(route({ capability })).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability }).lead, 'ORIGIN');
 });
 
 test('regression: an approval card can be consumed only once, and TTL is capped', async () => {
@@ -327,21 +334,25 @@ test('regression F-01: L2 routing requires consent, normalization, no free text'
 });
 
 test('regression F-02: L0/L1 external and model sends are approval-bound', () => {
-  const appr = approval({ operationType: 'external-send' });
   for (const dataClass of ['L0', 'L1']) {
     for (const destination of ['external', 'model-inference']) {
-      const base = { dataClass, destination, sanitized: true, costUsd: 0, payloadHash: HASH, approval: appr };
-      assert.equal(validateShareRequest(base, { now: NOW }).ok, true, `${dataClass}/${destination}`);
+      const type = destination === 'external' ? 'external-send' : 'model-inference';
+      const opts = { now: NOW, ...trusted(approval({ operationType: type }), type) };
+      const base = { dataClass, destination, sanitized: true, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+      assert.equal(validateShareRequest(base, opts).ok, true, `${dataClass}/${destination}`);
       for (const over of [{ approval: undefined }, { payloadHash: undefined }, { costUsd: null }, { costUsd: 0.01 }]) {
-        assert.equal(validateShareRequest({ ...base, ...over }, { now: NOW }).ok, false, `${dataClass}/${destination} ${JSON.stringify(over)}`);
+        assert.equal(validateShareRequest({ ...base, ...over }, opts).ok, false, `${dataClass}/${destination} ${JSON.stringify(over)}`);
       }
-      if (dataClass === 'L1') assert.equal(validateShareRequest({ ...base, sanitized: false }, { now: NOW }).ok, false);
+      if (dataClass === 'L1') assert.equal(validateShareRequest({ ...base, sanitized: false }, opts).ok, false);
     }
   }
   // Routing with an explicit external destination must not bypass this.
   assert.equal(decideRouting(route({ destination: 'external' })).status, 'blocked');
   assert.equal(decideRouting(route({ destination: 'model-inference' })).status, 'blocked');
-  const okRoute = decideRouting(route({ destination: 'external', sanitized: true, payloadHash: HASH, approval: appr }));
+  const okRoute = decideRouting(
+    route({ destination: 'external', sanitized: true, payloadHash: HASH, approval: { approvalId: 'appr-1' } }),
+    trusted(approval({ operationType: 'external-send' }), 'external-send'),
+  );
   assert.equal(okRoute.status, 'routed');
 });
 
@@ -378,9 +389,11 @@ test('regression F-05: composite steps are checked per step', () => {
   // Irreversible step without its own bound approval.
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0 }])).status, 'approval-required');
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0 }])).status, 'blocked');
-  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH };
-  assert.equal(decideRouting(comp([boundStep])).status, 'routed');
-  assert.equal(decideRouting(comp([{ ...boundStep, expectedTargetHash: 'b'.repeat(64) }])).status, 'approval-required');
+  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, approval: { approvalId: 'appr-1' } };
+  const stepOpts = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: HASH } });
+  assert.equal(decideRouting(comp([boundStep]), stepOpts).status, 'routed');
+  const wrongHash = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: 'b'.repeat(64) } });
+  assert.equal(decideRouting(comp([boundStep]), wrongHash).status, 'approval-required');
   // Paid / unknown-cost step, external-send step, L3 step, duplicate ids.
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 1 }])).status, 'blocked');
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: null }])).status, 'blocked');
@@ -392,13 +405,13 @@ test('regression F-05: composite steps are checked per step', () => {
 
 test('regression R5: override requires passed=true and EXECUTED-or-above on both sides', () => {
   const cap = (mine, theirs) => ({ ORIGIN: snap({ allAxesMin: 8.0, ...mine }), SOLA: snap({ allAxesMin: 9.5, ...theirs }) });
-  assert.equal(decideRouting(route({ capability: cap({}, {}) })).lead, 'SOLA');
+  assert.equal(decideRouting(route(), { capability: cap({}, {}) }).lead, 'SOLA');
   for (const [mine, theirs] of [
     [{}, { passed: false }], [{}, { passed: undefined }], [{ passed: false }, {}],
     [{}, { evidenceStage: 'TEST-COVERED' }], [{ evidenceStage: 'TEST-COVERED' }, {}],
     [{}, { evidenceStage: 'CODE-PROVEN' }], [{}, { taskCategory: undefined }],
   ]) {
-    assert.equal(decideRouting(route({ capability: cap(mine, theirs) })).lead, 'ORIGIN', JSON.stringify([mine, theirs]));
+    assert.equal(decideRouting(route(), { capability: cap(mine, theirs) }).lead, 'ORIGIN', JSON.stringify([mine, theirs]));
   }
 });
 
@@ -426,24 +439,28 @@ test('regression N-02/N-03: steps are never ignored (non-composite, L3 top)', ()
   assert.equal(p3.status, 'blocked'); // not local-only without approval
   assert.equal(p3.interopAllowed, false);
   // Even a fully approved irreversible step may not act on confirmed data.
-  const approvedStep = step({ irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH });
+  const approvedStep = step({ irreversible: true, approval: { approvalId: 'appr-1' } });
   assert.equal(decideRouting(compRoute([approvedStep], { dataClass: 'L3' })).status, 'blocked');
   assert.equal(decideRouting(route({ artifactKind: 'composite', steps: [] })).status, 'blocked');
   assert.equal(decideRouting(compRoute([null])).status, 'blocked');
 });
 
 test('regression N-04/N-05: step cost omission and approval reuse denied', () => {
-  const ext = step({ destination: 'external', sanitized: true, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) });
+  const ext = step({ destination: 'external', sanitized: true, payloadHash: HASH, approval: { approvalId: 'appr-1' } });
   delete ext.costUsd;
   assert.equal(decideRouting(compRoute([ext])).status, 'blocked'); // P7
   const noCost = step(); delete noCost.costUsd;
   assert.equal(decideRouting(compRoute([noCost])).status, 'blocked');
-  const boundStep = (id) => step({ stepId: id, irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH });
+  const boundStep = (id) => step({ stepId: id, irreversible: true, approval: { approvalId: 'appr-1' } });
   assert.equal(decideRouting(compRoute([boundStep('a'), boundStep('b'), boundStep('c')])).status, 'blocked'); // P5 one card, 3 steps
-  assert.equal(decideRouting(compRoute([boundStep('a')], { irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH })).status, 'blocked'); // P10 top+step same card
+  assert.equal(decideRouting(compRoute([boundStep('a')], { irreversible: true, approval: { approvalId: 'appr-1' } })).status, 'blocked'); // P10 top+step same card
   // Distinct cards per step still route.
-  const distinct = ['a', 'b'].map((id) => step({ stepId: id, irreversible: true, approval: approval({ approvalId: `appr-${id}` }), expectedOperationType: 'production-publish', expectedTargetHash: HASH }));
-  assert.equal(decideRouting(compRoute(distinct)).status, 'routed');
+  const distinct = ['a', 'b'].map((id) => step({ stepId: id, irreversible: true, approval: { approvalId: `appr-${id}` } }));
+  const distinctOpts = trustedSteps(
+    { 'appr-a': approval({ approvalId: 'appr-a' }), 'appr-b': approval({ approvalId: 'appr-b' }) },
+    { a: { operationType: 'production-publish', targetHash: HASH }, b: { operationType: 'production-publish', targetHash: HASH } },
+  );
+  assert.equal(decideRouting(compRoute(distinct), distinctOpts).status, 'routed');
 });
 
 test('regression step irreversible omission fails closed (P8)', () => {
@@ -455,22 +472,25 @@ test('regression step irreversible omission fails closed (P8)', () => {
 
 test('regression N-06: payload now cannot revive an expired approval (P6)', () => {
   const expired = approval({ issuedAt: '2020-01-01T00:00:00Z', expiresAt: '2020-01-01T01:00:00Z' });
-  const input = route({ irreversible: true, approval: expired, expectedOperationType: 'production-publish', expectedTargetHash: HASH, now: '2020-01-01T00:30:00Z' });
+  const input = route({ irreversible: true, approval: { approvalId: 'appr-1' }, now: '2020-01-01T00:30:00Z' });
   assert.equal(decideRoutingRaw(input, { now: NOW }).status, 'blocked');
   assert.equal(decideRoutingRaw(input).status, 'blocked'); // system clock
   // Future-dated payload now is equally untrusted.
   assert.equal(decideRoutingRaw(route({ now: '2999-01-01T00:00:00Z' }), { now: NOW }).status, 'blocked');
   assert.equal(decideRoutingRaw(route({ now: 'not-a-date' }), { now: NOW }).status, 'blocked');
   // Payload now omitted: trusted clock alone decides, valid approval routes.
-  const noPayloadNow = route({ irreversible: true, approval: approval(), expectedOperationType: 'production-publish', expectedTargetHash: HASH });
+  const noPayloadNow = route({ irreversible: true, approval: { approvalId: 'appr-1' } });
   delete noPayloadNow.now;
-  assert.equal(decideRoutingRaw(noPayloadNow, { now: NOW }).status, 'routed');
+  assert.equal(decideRoutingRaw(noPayloadNow, { now: NOW, ...trusted(approval()) }).status, 'routed');
+  assert.equal(decideRoutingRaw(route({ irreversible: true, approval: { approvalId: 'appr-1' } }),
+    { now: NOW, ...trusted(expired) }).status, 'approval-required');
 });
 
 test('regression N-07: L2 free-text omission denied; L2 step has no broad interop (P9/P11)', () => {
   assert.equal(validateShareRequest({ dataClass: 'L2', destination: 'peer', itemConsent: true, normalized: true }).ok, false);
-  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true, costUsd: 0, payloadHash: HASH, approval: approval({ operationType: 'external-send' }) };
-  assert.equal(validateShareRequest(model, { now: NOW }).ok, false); // containsFreeText omitted
+  const model = { dataClass: 'L2', destination: 'model-inference', modelSendConsent: true, zdrRoute: true, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+  const modelOpts = { now: NOW, ...trusted(approval({ operationType: 'model-inference' }), 'model-inference') };
+  assert.equal(validateShareRequest(model, modelOpts).ok, false); // containsFreeText omitted
   const d = decideRouting(compRoute([step({ dataClass: 'L2', itemConsent: true, normalized: true, containsFreeText: false })]));
   assert.equal(d.status, 'routed');
   assert.equal(d.interopAllowed, false);
@@ -492,4 +512,154 @@ test('regression N-11: only strict ISO instants with timezone are accepted (P12)
   assert.equal(validateCapabilityRecord({ ...rec, measuredAt: 'December 27, 2026' }, { now: NOW }).ok, false);
   assert.equal(validateCapabilityRecord({ ...rec, numerator: 0.5 }, { now: NOW }).ok, false);
   assert.equal(validateCapabilityRecord({ ...rec, denominator: 1.5 }, { now: NOW }).ok, false);
+});
+
+// --- Re-re-inspection regressions: Genspark D1-D11 / Claude C-1..C-4 ---
+test('regression D1/C-4: nested steps, unknown fields, typos, missing requestId blocked', () => {
+  const nested = decideRouting(compRoute([step({
+    steps: [{ stepId: 'evil', artifactKind: 'execution', dataClass: 'L4', containsSecretValue: true, costUsd: 5, irreversible: true, destination: 'external' }],
+  })]));
+  assert.equal(nested.status, 'blocked');
+  assert.equal(nested.interopAllowed, false);
+  assert.ok(nested.shareErrors.some((e) => e.includes('NESTED_STEPS_DENIED')));
+  for (const over of [{ approved: true }, { destinaton: 'external' }, { containsSecret: true }, { dataclass: 'L4' }, { bypass: 1 }]) {
+    const d = decideRouting(route(over));
+    assert.equal(d.status, 'blocked', JSON.stringify(over));
+    assert.ok(d.shareErrors.some((e) => e.includes('UNKNOWN_FIELD')), JSON.stringify(over));
+  }
+  const noReq = route(); delete noReq.requestId;
+  assert.equal(decideRouting(noReq).status, 'blocked');
+  assert.ok(decideRouting(noReq).shareErrors.includes('REQUEST_ID_REQUIRED'));
+  assert.equal(decideRouting(route({ artifactKind: 'bogus' })).status, 'blocked');
+  assert.equal(decideRouting(compRoute([step({ bogusField: 1 })])).status, 'blocked');
+  assert.equal(decideRouting(compRoute([step({ destination: 'moon' })])).status, 'blocked');
+});
+
+test('regression D2/C-3/C-4: self-declared binding and self-made cards never route', () => {
+  // Requester declares expected values matching its own card: rejected.
+  const selfDeclared = decideRouting(route({
+    irreversible: true, approval: approval({ operationType: 'data-delete' }),
+    expectedOperationType: 'data-delete', expectedTargetHash: HASH,
+  }));
+  assert.equal(selfDeclared.status, 'blocked');
+  assert.ok(selfDeclared.shareErrors.some((e) => e.includes('EXPECTED_BINDING_IN_PAYLOAD_DENIED')));
+  // Every STRICT type described by the executor with irreversible:false
+  // and no destination is blocked, not routed (C-4).
+  for (const type of ['billing', 'production-publish', 'data-delete', 'credential-change', 'external-send', 'merge-outside-conditional-approval']) {
+    const d = decideRouting(route({ irreversible: false }), {
+      describeOperation: () => ({ operationType: type, targetHash: HASH }),
+    });
+    assert.equal(d.status, 'blocked', type);
+  }
+  // Executor-described strict op with approvalId but no resolver.
+  const noResolver = decideRouting(route({ irreversible: true, approval: { approvalId: 'appr-1' } }), {
+    describeOperation: () => ({ operationType: 'production-publish', targetHash: HASH }),
+  });
+  assert.equal(noResolver.status, 'approval-required');
+  assert.ok(noResolver.approvalErrors.includes('VERIFIED_APPROVAL_RESOLVER_REQUIRED'));
+});
+
+test('regression D3/M-1: inline capability denied; provenance-less snapshot cannot override', () => {
+  const inline = decideRouting(route({
+    capability: { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ allAxesMin: 9.9 }) },
+  }));
+  assert.equal(inline.status, 'blocked');
+  assert.ok(inline.shareErrors.some((e) => e.includes('INLINE_CAPABILITY_DENIED')));
+  const forged = {
+    ORIGIN: snap({ allAxesMin: 1, source: undefined, recordId: undefined, evidenceRef: 'made-up' }),
+    SOLA: snap({ allAxesMin: 9.9, source: undefined, recordId: undefined, evidenceRef: 'made-up' }),
+  };
+  assert.equal(decideRouting(route(), { capability: forged }).lead, 'ORIGIN');
+});
+
+test('regression D7/H-1/H-2: confirmed sends blocked; step cannot downgrade class', () => {
+  for (const dataClass of ['L3', 'L4', 'L9']) {
+    for (const destination of ['external', 'model-inference', 'peer']) {
+      assert.equal(decideRouting(route({ dataClass, destination })).status, 'blocked', `${dataClass}/${destination}`);
+    }
+  }
+  assert.equal(decideRouting(route({ dataClass: 'L3', destination: 'local' })).status, 'local-only');
+  assert.equal(decideRouting(route({ dataClass: 'L4', destination: 'local' })).status, 'blocked');
+  // Top L2, step declares L0 and sends external: effective class is L2.
+  const downgrade = decideRouting(compRoute(
+    [step({ dataClass: 'L0', destination: 'external', sanitized: true, payloadHash: HASH, approval: { approvalId: 'appr-1' } })],
+    { dataClass: 'L2', itemConsent: true, normalized: true, containsFreeText: false },
+  ), trustedSteps(
+    { 'appr-1': approval({ operationType: 'external-send' }) },
+    { a: { operationType: 'external-send', targetHash: HASH } },
+  ));
+  assert.equal(downgrade.status, 'blocked');
+});
+
+test('regression C-1 (S1 side): L2/L3 on remote-effect operation blocked even labelled local', () => {
+  for (const dataClass of ['L2', 'L3']) {
+    const d = decideRouting(route({
+      dataClass, destination: 'local', irreversible: true,
+      itemConsent: true, normalized: true, containsFreeText: false,
+      approval: { approvalId: 'appr-1' },
+    }), {
+      ...trusted(approval(), 'production-publish'),
+      describeOperation: () => ({ operationType: 'production-publish', targetHash: HASH }),
+    });
+    assert.equal(d.status, 'blocked', dataClass);
+    assert.ok(d.shareErrors.some((e) => e.includes('PERSONAL_DATA_ON_REMOTE_EFFECT_DENIED')
+      || e.includes('OPERATION_DESTINATION_MISMATCH')), dataClass);
+  }
+});
+
+test('regression D10: model-inference approval type is the same in share and routing', () => {
+  const opts = trusted(approval({ operationType: 'model-inference' }), 'model-inference');
+  const d = decideRouting(route({
+    destination: 'model-inference', sanitized: true, payloadHash: HASH,
+    approval: { approvalId: 'appr-1' },
+  }), opts);
+  assert.equal(d.status, 'routed');
+  // An external-send card no longer substitutes for model inference.
+  const wrong = decideRouting(route({
+    destination: 'model-inference', sanitized: true, payloadHash: HASH,
+    approval: { approvalId: 'appr-1' },
+  }), trusted(approval({ operationType: 'external-send' }), 'external-send'));
+  assert.equal(wrong.status, 'blocked');
+});
+
+test('regression D6: datetime rules are the strict unified form', () => {
+  const opts = { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+  for (const bad of ['2026-12-27T23:00Z', '2026-12-27T23:00:00.123456Z', '2026-12-27T23:00:00+14:30', '2026-12-27T23:00:60Z']) {
+    assert.equal(validateApproval(approval({ issuedAt: bad }), opts).ok, false, bad);
+  }
+  assert.equal(validateApproval(approval({ issuedAt: '2026-12-27T23:00:00.123Z' }), opts).ok, true);
+});
+
+test('regression D8/H-4: unified consumption, stale lock recovery, head pin', async () => {
+  const { consumeApproval, consumeApprovalId, readConsumedHead, readConsumedLog, consumedLogPath } =
+    await import('../src/consume.mjs');
+  const { mkdtempSync, mkdirSync, utimesSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'consume-unified-'));
+  const first = consumeApprovalId(dir, 'appr-x', { targetHash: HASH });
+  assert.equal(first.ok, true);
+  // Same ID through the legacy boolean API is already consumed (one store).
+  assert.equal(consumeApproval(dir, 'appr-x'), false);
+  assert.equal(readConsumedHead(dir), first.headHash);
+  assert.equal(readConsumedLog(consumedLogPath(dir)).length, 1);
+  // Wrong pinned head (e.g. log deleted/replaced) fails closed.
+  assert.equal(consumeApprovalId(dir, 'appr-y', { expectedHeadHash: 'b'.repeat(64) }).ok, false);
+  assert.equal(consumeApprovalId(dir, 'appr-y', { expectedHeadHash: first.headHash }).ok, true);
+  // Stale lock from a crashed holder is recovered, not a permanent DoS.
+  const lockDir = join(dir, '.consumed.lock');
+  mkdirSync(lockDir);
+  const old = new Date(Date.now() - 3600_000);
+  utimesSync(lockDir, old, old);
+  assert.equal(consumeApprovalId(dir, 'appr-z', { lockStaleMs: 1000 }).ok, true);
+  // Fresh lock fails closed with a reason.
+  mkdirSync(lockDir);
+  const locked = consumeApprovalId(dir, 'appr-w', { lockTimeoutMs: 50, lockStaleMs: 3600_000 });
+  assert.equal(locked.ok, false);
+  assert.ok(locked.errors.includes('CONSUMED_LOG_LOCK_TIMEOUT'));
+});
+
+test('regression H-5: unknown destination reason code is asserted', () => {
+  const d = decideRouting(route({ dataClass: 'L3', destination: 'moon' }));
+  assert.equal(d.status, 'blocked');
+  assert.ok(d.shareErrors.includes('UNKNOWN_DESTINATION'));
 });

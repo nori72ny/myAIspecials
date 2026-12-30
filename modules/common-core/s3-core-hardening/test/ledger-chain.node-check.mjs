@@ -68,7 +68,8 @@ test('rewriting the LAST entry is detected only against a pinned head (honest li
   entries[2] = forged;
   // Without a pin this is undetectable from the chain alone — asserted so
   // the limitation is explicit, not hidden.
-  assert.equal(verifyChain(entries, { now: NOW, sourceContents: sources }).integrityOk, true);
+  assert.equal(verifyChain(entries, { now: NOW, sourceContents: sources, allowUnpinned: true }).integrityOk, true);
+  assert.ok(verifyChain(entries, { now: NOW, sourceContents: sources }).errors.includes('PINNED_HEAD_HASH_REQUIRED'));
   const v = verifyChain(entries, { now: NOW, sourceContents: sources, pinnedHeadHash: pinned });
   assert.equal(v.ok, false);
   assert.ok(v.errors.includes('HEAD_HASH_MISMATCH_VS_PIN'));
@@ -88,11 +89,11 @@ test('expired entries are detected and inactive; superseding fresh entry restore
   const entries = chain();
   // At 2027-01-28T10:30 the seq0 entry is expired but superseded by seq2;
   // seq1 is still valid. Chain remains ok.
-  let v = verifyChain(entries, { now: '2027-01-28T10:30:00+09:00', sourceContents: sources });
+  let v = verifyChain(entries, { now: '2027-01-28T10:30:00+09:00', sourceContents: sources, pinnedHeadHash: entries[2].entryHash });
   assert.deepEqual(v.expired, [0]);
   assert.equal(v.ok, true);
   // Later, seq1 also expires with no successor: detected, not ok, inactive.
-  v = verifyChain(entries, { now: '2027-01-28T12:00:00+09:00', sourceContents: sources });
+  v = verifyChain(entries, { now: '2027-01-28T12:00:00+09:00', sourceContents: sources, pinnedHeadHash: entries[2].entryHash });
   assert.deepEqual(v.expired, [0, 1]);
   assert.equal(v.ok, false);
   assert.equal(v.integrityOk, true); // expiry is freshness, not tampering
@@ -106,18 +107,54 @@ test('structural attacks: seq gaps, deletion, bad supersedes, duplicate active',
   assert.equal(v.ok, false);
   // Superseding a future/nonexistent or different-record entry.
   const badSup = buildEntry(entries[2], {
-    recordId: 'sola.search', recordedAt: NOW, validUntil: '2027-02-01T00:00:00+09:00',
+    recordId: 'sola.search', recordedAt: NOW, validUntil: '2027-01-29T00:00:00+09:00',
     supersedes: 2, source: { ref: 'doc-b', sha256: sourceHash(srcB) }, record: {},
   });
   v = verifyChain([...entries, badSup], { now: NOW, sourceContents: sources });
   assert.ok(v.errors.some((e) => e.includes('SUPERSEDES_RECORD_MISMATCH')));
   // Two active entries for one record without supersedes: ambiguous, refuse.
   const dup = buildEntry(entries[2], {
-    recordId: 'sola.search', recordedAt: NOW, validUntil: '2027-02-01T00:00:00+09:00',
+    recordId: 'sola.search', recordedAt: NOW, validUntil: '2027-01-29T00:00:00+09:00',
     source: { ref: 'doc-b', sha256: sourceHash(srcB) }, record: { measuredValue: 4 },
   });
   v = verifyChain([...entries, dup], { now: NOW, sourceContents: sources });
   assert.ok(v.errors.some((e) => e.includes('MULTIPLE_ACTIVE_ENTRIES')));
   assert.equal(verifyChain([], { now: NOW }).ok, false);
   assert.equal(verifyChain(entries, {}).ok, false); // verifier clock required
+});
+
+test('regression M-2: pin required, truncation/inner-id/immortal expiry rejected', () => {
+  const entries = chain();
+  const pinned = entries[2].entryHash;
+  // Tail truncation is detected against the pin.
+  const truncated = verifyChain(entries.slice(0, 2), { now: NOW, sourceContents: sources, pinnedHeadHash: pinned });
+  assert.equal(truncated.ok, false);
+  assert.ok(truncated.errors.includes('HEAD_HASH_MISMATCH_VS_PIN'));
+  // Inner recordId must match the entry recordId.
+  const mismatch = buildEntry(entries[2], {
+    recordId: 'sola.search', recordedAt: NOW, validUntil: '2027-01-29T00:00:00+09:00',
+    supersedes: 1, source: { ref: 'doc-b', sha256: sourceHash(srcB) },
+    record: { recordId: 'origin.agent', measuredValue: 4 },
+  });
+  const v1 = verifyChain([...entries, mismatch], { now: NOW, sourceContents: sources, pinnedHeadHash: mismatch.entryHash });
+  assert.ok(v1.errors.some((e) => e.includes('RECORD_ID_MISMATCH')));
+  // validUntil in year 9999 is not immortal evidence.
+  const immortal = buildEntry(entries[2], {
+    recordId: 'sola.search', recordedAt: NOW, validUntil: '9999-01-01T00:00:00Z',
+    supersedes: 1, source: { ref: 'doc-b', sha256: sourceHash(srcB) }, record: { measuredValue: 4 },
+  });
+  const v2 = verifyChain([...entries, immortal], { now: NOW, sourceContents: sources, pinnedHeadHash: immortal.entryHash });
+  assert.ok(v2.errors.some((e) => e.includes('VALID_UNTIL_EXCEEDS_30D')));
+});
+
+test('regression H-5: seq gap with recomputed hash is rejected by seq rule', () => {
+  const entries = chain();
+  const gap = buildEntry(entries[0], {
+    recordId: 'sola.search', recordedAt: NOW, validUntil: '2027-01-29T00:00:00+09:00',
+    supersedes: 1, source: { ref: 'doc-b', sha256: sourceHash(srcB) }, record: { measuredValue: 4 },
+  });
+  gap.seq = 5;
+  gap.entryHash = computeEntryHash(gap);
+  const v = verifyChain([entries[0], gap], { now: NOW, sourceContents: sources, pinnedHeadHash: gap.entryHash });
+  assert.ok(v.errors.some((e) => e.includes('SEQ_NOT_CONSECUTIVE')));
 });

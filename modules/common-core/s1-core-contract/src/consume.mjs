@@ -1,18 +1,148 @@
-// Single-use guard for the executor (the only part that does I/O).
-// Call immediately before the irreversible operation; proceed only on true.
-import { writeFileSync, mkdirSync } from 'node:fs';
+// Single-use consumption store: the ONE place approvals are consumed
+// (H-4). S1 and S3 both go through here, so an approval consumed via
+// either API cannot be consumed again via the other. The store is an
+// append-only, hash-chained log (`consumed.log` inside storeDir):
+// each entry carries seq + prevHash + entryHash, appends are fsync'd
+// (file and directory), and check-and-append is serialized with an
+// exclusive lock directory. A lock left behind by a crashed holder is
+// recovered once it is stale (D8); a fresh lock fails closed.
+//
+// Honest limit: deleting the whole log resets consumption. That is
+// only detectable against a pinned head hash held elsewhere
+// (opts.expectedHeadHash / readConsumedHead); wiring must pin it in a
+// place the requester cannot rewrite. Multi-host durability is out of
+// scope for this isolated slice.
+import {
+  appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync,
+  readFileSync, renameSync, rmSync, statSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
-export function consumeApproval(storeDir, approvalId) {
-  if (typeof approvalId !== 'string' || approvalId.length === 0) return false;
-  mkdirSync(storeDir, { recursive: true });
-  const name = createHash('sha256').update(approvalId).digest('hex');
-  try {
-    writeFileSync(join(storeDir, name), new Date().toISOString(), { flag: 'wx' }); // atomic create
-    return true;
-  } catch (e) {
-    if (e.code === 'EEXIST') return false;
-    throw e;
+export const CONSUMED_LOG_NAME = 'consumed.log';
+export const GENESIS_PREV_HASH = '0'.repeat(64);
+const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
+const sha256Hex = (s) => createHash('sha256').update(s).digest('hex');
+const isHex64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+
+export function consumedLogPath(storeDir) {
+  return join(storeDir, CONSUMED_LOG_NAME);
+}
+
+// Reads and verifies the chain. Any corruption (truncated line, bad
+// JSON, hash/seq/prev break, malformed entry) throws: fail closed.
+export function readConsumedLog(logPath) {
+  if (!existsSync(logPath)) return [];
+  const text = readFileSync(logPath, 'utf8');
+  if (text.length === 0) return [];
+  if (!text.endsWith('\n')) throw new Error('CONSUMED_LOG_TRUNCATED_LINE');
+  const entries = text.slice(0, -1).split('\n').map((line) => {
+    const entry = JSON.parse(line);
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || typeof entry.approvalId !== 'string' || entry.approvalId.length === 0
+        || !Number.isInteger(entry.seq) || entry.seq < 0
+        || !isHex64(entry.prevHash) || !isHex64(entry.entryHash)
+        || typeof entry.consumedAt !== 'string') {
+      throw new Error('CONSUMED_LOG_CORRUPT');
+    }
+    return entry;
+  });
+  entries.forEach((entry, i) => {
+    if (entry.seq !== i) throw new Error('CONSUMED_LOG_SEQ_BREAK');
+    const expectedPrev = i === 0 ? GENESIS_PREV_HASH : entries[i - 1].entryHash;
+    if (entry.prevHash !== expectedPrev) throw new Error('CONSUMED_LOG_CHAIN_BREAK');
+    const { entryHash, ...rest } = entry;
+    if (sha256Hex(canon(rest)) !== entryHash) throw new Error('CONSUMED_LOG_HASH_MISMATCH');
+  });
+  return entries;
+}
+export function readConsumedHead(storeDir) {
+  const entries = readConsumedLog(consumedLogPath(storeDir));
+  return entries.length ? entries[entries.length - 1].entryHash : GENESIS_PREV_HASH;
+}
+
+function fsyncDir(dir) {
+  const fd = openSync(dir, 'r');
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+const sleepSync = (ms) => {
+  // Block without busy-spinning (prototype-scale contention only).
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
+function acquireLock(storeDir, { lockTimeoutMs = 1000, lockStaleMs = 30000 } = {}) {
+  const lockDir = join(storeDir, '.consumed.lock');
+  const deadline = Date.now() + lockTimeoutMs;
+  for (;;) {
+    try {
+      mkdirSync(lockDir);
+      return lockDir;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    // Stale-lock recovery (D8): a crashed holder must not DoS every
+    // later consumption forever. Only one contender wins the rename.
+    try {
+      const age = Date.now() - statSync(lockDir).mtimeMs;
+      if (age > lockStaleMs) {
+        const trash = `${lockDir}.stale-${process.pid}-${Date.now()}`;
+        renameSync(lockDir, trash);
+        rmSync(trash, { recursive: true, force: true });
+        continue;
+      }
+    } catch { /* lock vanished or was recovered by another contender */ }
+    if (Date.now() >= deadline) return null;
+    sleepSync(5);
   }
+}
+
+// Consume approvalId exactly once. Returns {ok, errors, headHash?}.
+// opts: {targetHash, now (epoch ms), expectedHeadHash,
+//        lockTimeoutMs, lockStaleMs}
+export function consumeApprovalId(storeDir, approvalId, opts = {}) {
+  if (typeof storeDir !== 'string' || storeDir.length === 0) {
+    return { ok: false, errors: ['STORE_DIR_REQUIRED'] };
+  }
+  if (typeof approvalId !== 'string' || approvalId.length === 0) {
+    return { ok: false, errors: ['APPROVAL_ID_REQUIRED'] };
+  }
+  mkdirSync(storeDir, { recursive: true });
+  const lockDir = acquireLock(storeDir, opts);
+  if (!lockDir) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'] };
+  try {
+    const logPath = consumedLogPath(storeDir);
+    const entries = readConsumedLog(logPath); // corrupt log throws, fail closed
+    const head = entries.length ? entries[entries.length - 1].entryHash : GENESIS_PREV_HASH;
+    if (opts.expectedHeadHash !== undefined && opts.expectedHeadHash !== head) {
+      return { ok: false, errors: ['CONSUMED_HEAD_MISMATCH_VS_PIN'] };
+    }
+    if (entries.some((e) => e.approvalId === approvalId)) {
+      return { ok: false, errors: ['ALREADY_CONSUMED'] };
+    }
+    const nowMs = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+    const entry = {
+      seq: entries.length,
+      approvalId,
+      targetHash: isHex64(opts.targetHash) ? opts.targetHash : null,
+      consumedAt: new Date(nowMs).toISOString(),
+      prevHash: head,
+    };
+    entry.entryHash = sha256Hex(canon(entry));
+    const fd = openSync(logPath, 'a');
+    try {
+      appendFileSync(fd, JSON.stringify(entry) + '\n');
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    fsyncDir(storeDir);
+    return { ok: true, errors: [], headHash: entry.entryHash };
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
+// Legacy boolean API, now backed by the same unified log (H-4): an ID
+// consumed here is consumed for S3 as well, and vice versa.
+export function consumeApproval(storeDir, approvalId) {
+  return consumeApprovalId(storeDir, approvalId).ok;
 }

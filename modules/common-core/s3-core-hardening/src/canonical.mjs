@@ -47,25 +47,8 @@ export function canonicalHash(value) {
   return sha256Hex(canonicalize(value));
 }
 
-// Strict ISO-8601 instant with timezone; rejects rollover dates (2026-02-30),
-// TZ-less strings and non-ISO strings. Returns epoch ms or NaN.
-const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
-export function parseIsoInstant(value) {
-  if (typeof value !== 'string') return NaN;
-  const m = ISO_RE.exec(value);
-  if (!m) return NaN;
-  const [, y, mo, d, h, mi, s] = m;
-  const ms = Date.parse(value);
-  if (!Number.isFinite(ms)) return NaN;
-  // Round-trip the calendar fields in UTC after applying the offset, to
-  // catch dates Date.parse would silently roll over.
-  const offsetMin = m[8] === 'Z' ? 0
-    : (m[8][0] === '-' ? -1 : 1) * (Number(m[8].slice(1, 3)) * 60 + Number(m[8].slice(4, 6)));
-  if (Math.abs(offsetMin) > 14 * 60) return NaN;
-  const local = new Date(ms + offsetMin * 60000);
-  if (local.getUTCFullYear() !== Number(y) || local.getUTCMonth() + 1 !== Number(mo)
-    || local.getUTCDate() !== Number(d) || local.getUTCHours() !== Number(h)
-    || local.getUTCMinutes() !== Number(mi) || local.getUTCSeconds() !== Number(s)) return NaN;
-  return ms;
-}
+// Strict ISO-8601 instant: single implementation in S1, re-exported
+// here so S1/S3 can never diverge on seconds/fractional/offset rules
+// again (D6). Seconds required, fractional 1-3 digits, TZ required.
+export { parseIsoInstant } from '../../s1-core-contract/src/validator.mjs';
 export const isHex64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);

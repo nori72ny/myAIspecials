@@ -260,3 +260,36 @@ test('regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 
   assert.equal(snapshotFromRecord(findRecord(withExpiry, 'origin-chat-free-route-20261229')).expiresAt,
     '2026-12-31T20:17:00+09:00');
 });
+
+test('regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload', async () => {
+  const { shadowRequests } = await import('../src/ledger.mjs');
+  const snap = snapshotFromRecord(findRecord(ledger, 'origin-auth-external-pr1922-20261229'));
+  assert.equal(snap.source, 'capability-ledger');
+  assert.equal(snap.recordId, 'origin-auth-external-pr1922-20261229');
+  assert.equal(snap.evidenceRef, `capability-ledger:${snap.recordId}`);
+  for (const s of shadowRequests(ledger)) {
+    assert.equal('capability' in s.input, false, s.id);
+    assert.equal('expectedOperationType' in s.input, false, s.id);
+  }
+});
+
+test('regression: ledger thresholds/unknown fields cannot drift from contract', () => {
+  const drift = clone();
+  drift.provisionalThresholds.passThresholdAllAxesMin = 5;
+  assert.ok(validateLedger(drift).errors.includes('PROVISIONAL_THRESHOLDS_MISMATCH_CONTRACT'));
+  const extra = clone();
+  extra.surprise = true;
+  assert.equal(validateLedger(extra).ok, false);
+  const recExtra = clone();
+  recExtra.records[0].surprise = true;
+  assert.equal(validateLedger(recExtra).ok, false);
+});
+
+test('regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name', () => {
+  const l = clone();
+  Object.assign(findRecord(l, 'origin-auth-external-pr1922-20261229'), {
+    evidenceStage: 'INDEPENDENTLY-PASSED', measuredValue: 9.5, allAxesMin: 9.5,
+    passed: true, independent: false, creatorId: 'me', evaluatorId: 'other',
+  });
+  assert.ok(validateLedger(l).errors.includes('origin-auth-external-pr1922-20261229: INDEPENDENCE_REQUIRED'));
+});
