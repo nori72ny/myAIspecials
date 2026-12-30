@@ -65,11 +65,41 @@ export function classifyOriginCodeTaskKind(message: string): OriginCodeTaskKind 
  * missed genuine review (unfenced material) degrades to an
  * ordinary prose answer, never to a rejection.
  */
+const TECHNICAL_FENCE_LANG = /^(?:python|py|javascript|js|typescript|ts|tsx|jsx|sql|java|c|cpp|c\+\+|csharp|cs|go|rust|rs|ruby|rb|php|swift|kotlin|scala|sh|bash|shell|zsh|powershell|ps1|html|css|scss|json|jsonc|yaml|yml|toml|ini|env|dockerfile|xml|graphql|prisma)$/i;
+const TECHNICAL_OBJECT = /コード|プログラム|スクリプト|関数|実装|クエリ|設定ファイル|構成ファイル|認証処理|認可処理|\bcode\b|\bsql\b|\bfunction\b|\bimplementation\b|\bscript\b|\bquery\b|\bconfig(?:uration)?\b/i;
+const TECHNICAL_REVIEW_ASK = /脆弱|セキュリティ|security|vulnerabilit|監査|audit/i;
+const GENERAL_REVIEW_OBJECT = /映画|ドラマ|アニメ|漫画|マンガ|小説|書籍|本|商品|製品|作品|音楽|楽曲|ゲーム|レストラン|飲食店|ホテル|旅行|movie|film|book|novel|product|restaurant|hotel|game|song|music/i;
+
+function hasTechnicalMaterial(message: string): boolean {
+  const fences = [...message.matchAll(/```([^\n`]*)\n?([\s\S]*?)```/g)];
+  return fences.some(([, lang = "", body = ""]) => {
+    if (TECHNICAL_FENCE_LANG.test(lang.trim())) return true;
+    // Unlabelled fence: require code/config shape, not plain prose.
+    return /(?:^|\n)\s*(?:def |function |class |const |let |var |import |from \S+ import|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|CREATE\b|#include|public |private |return\b|if\s*\(|for\s*\(|while\s*\()/i.test(body)
+      || /[{};]\s*$|=>|:=|==|!=|&&|\|\|/m.test(body);
+  });
+}
+
 export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
   if (!message) return false;
   const { prose, fenceCount } = splitFences(message);
-  if (fenceCount === 0) return false;
-  return /レビュー|review|監査|脆弱|セキュリティ|security|指摘|問題点|audit/i.test(prose);
+  // No fenced material (incl. unclosed fence / past-turn-only code):
+  // safe ordinary prose review, never findings-JSON rejection.
+  if (fenceCount === 0 || !hasTechnicalMaterial(message)) return false;
+  const reviewAsk = /レビュー|review|監査|脆弱|セキュリティ|security|指摘|問題点|audit/i.test(prose);
+  if (!reviewAsk) return false;
+  const technicalObject = TECHNICAL_OBJECT.test(prose);
+  // General-content review (movie/product/book...) with an unrelated
+  // fence is not a technical review, unless a technical object is
+  // explicitly the review target.
+  if (GENERAL_REVIEW_OBJECT.test(prose) && !technicalObject) return false;
+  // Writing a review is authorship, not inspecting supplied material,
+  // unless the technical object is explicit.
+  if ((/レビューを(?:書いて|作成|作って)/.test(prose) || /\bwrite (?:a |the )?review\b/i.test(prose)) && !technicalObject) return false;
+  if (technicalObject || TECHNICAL_REVIEW_ASK.test(prose)) return true;
+  // Bare ask over the supplied fence ("詳しくレビューしてください" +
+  // technical fence) still targets that material.
+  return /レビュー(?:して|ください|お願い)|問題点(?:を|が|は)?(?:指摘|教えて|あれば)|指摘(?:して|ください)|\breview (?:this|the following|it)\b|\bplease review\b/i.test(prose);
 }
 
 export function decideOriginCodeTaskRoute(message: string): OriginCodeTaskRouteDecision {

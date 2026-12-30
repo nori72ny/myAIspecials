@@ -462,4 +462,33 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
       "次のコードを説明してください。\n```python\n# レビュー\ndef f():\n    return 1\n```",
     )).toBe(false);
   });
+
+  // ChatGPT external inspection 2026-12-31 (8.40/10, P0): A01-A12
+  // judgment-logic cases. A12 (code in a past turn only) is not
+  // plumbed through the single-message predicate yet; it must stay
+  // on the safe ordinary route, never findings-JSON rejection.
+  it("A01-A12: general review excluded, technical review kept, misses safe", () => {
+    const fence = "\n```python\ndef hello():\n    return \"hello\"\n```";
+    const cases: Array<[string, boolean]> = [
+      ["1たす1は何ですか？", false], // A01
+      ["映画のレビューを書いてください", false], // A02
+      [`映画のレビューを書いてください。${fence}`, false], // A03
+      ["Please write a movie review.\n```js\nconst x = 1;\n```", false], // A03 en
+      [`商品のレビューを書いてください。${fence}`, false],
+      ["次のコードを説明してください。\n```python\n# レビュー\ndef f():\n    return 1\n```", false], // A04
+      [`次のPythonコードをレビューしてください。${fence}`, true], // A05
+      ["次のSQLの脆弱性を監査してください。\n```sql\nSELECT * FROM users\n```", true], // A06
+      ["このコードの問題点を指摘してください。\nconst result = calculate();", false], // A07 unfenced -> safe prose
+      ["Please review the following code:\n```js\nconst x = 1;\n```", true], // A08
+      [`このcodeをレビューしてください。${fence}`, true], // A09 mixed
+      [`次のコードをレビューしてください。${fence}\n\n\`\`\`sql\nSELECT 1\n\`\`\``, true], // A10
+      ["次のコードをレビューしてください。\n```python\ndef f():\n    return 1", false], // A11 unclosed -> safe
+      ["上のコードをレビューしてください", false], // A12 past-turn only -> safe (residual)
+      [`詳しくレビューしてください。${fence}`, true], // bare ask over fence (existing behavior)
+      ["今日の天気は？\n```\n参考メモ\n```", false], // non-technical fence
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message).toBe(expected);
+    }
+  });
 });
