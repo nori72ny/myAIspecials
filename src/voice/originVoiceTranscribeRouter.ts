@@ -3,6 +3,7 @@ import {
   transcribeOriginVoiceAudio,
   type OriginVoiceDailyLimiter,
 } from './cloudflareVoiceTranscription.js';
+import { isCrossSiteBrowserRequestWithoutOrigin } from '../server/originSecurity.js';
 
 /**
  * POST /api/voice/transcribe (PR-V2, design: VOICE_INPUT_RECON_2026-11-12).
@@ -17,7 +18,8 @@ import {
  * The same-origin rule from requireSafeOriginChatRequest applies here,
  * minus its JSON content-type requirement (this endpoint takes audio,
  * not JSON): when an Origin header is present it must parse and match
- * the request host or the configured APP_URL origin.
+ * the request host or the configured APP_URL origin. A missing Origin
+ * combined with Sec-Fetch-Site: cross-site is also blocked.
  */
 
 const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
@@ -60,6 +62,9 @@ function safeOrigin(value: string | undefined): string | null {
 }
 
 function originAllowed(req: Request, env: NodeJS.ProcessEnv): boolean {
+  // 共通ガード（2026-12-30）: Origin欠落＋Sec-Fetch-Site: cross-site は
+  // ブラウザ発の越境として、文字起こしの外部呼出前に塞ぐ。
+  if (isCrossSiteBrowserRequestWithoutOrigin(req)) return false;
   const requestOrigin = safeOrigin(req.get('origin'));
   if (req.get('origin') && !requestOrigin) return false;
   if (!requestOrigin) return true;

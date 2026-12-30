@@ -103,10 +103,27 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
   };
 }
 
+/**
+ * 共通ガード（2026-12-30）: Origin欠落でもブラウザが越境発と明示する
+ * 要求（Sec-Fetch-Site: cross-site）だけを塞ぐ判定。Origin欠落単独は
+ * 非ブラウザ・サーバー間連携のため通過し、Origin有りの要求は従来の
+ * Origin判定に委ねる（既存経路を変えない）。判定は完全一致のみ。
+ * requireSafeOriginCsrfAllMethods（既定OFF）の同判定と共通化し、
+ * 消費系POSTガードと音声文字起こしではフラグに関係なく常時適用する。
+ */
+export function isCrossSiteBrowserRequestWithoutOrigin(req: Request): boolean {
+  if (req.get("origin")) return false;
+  return (req.get("sec-fetch-site") ?? "").trim().toLowerCase() === "cross-site";
+}
+
 export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.env) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (req.method !== "POST") {
       next();
+      return;
+    }
+    if (isCrossSiteBrowserRequestWithoutOrigin(req)) {
+      jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
       return;
     }
     if (!req.is(["application/json", "application/*+json"])) {
@@ -159,7 +176,7 @@ export function requireSafeOriginCsrfAllMethods(env: NodeJS.ProcessEnv = process
     }
     const rawOrigin = req.get("origin");
     if (!rawOrigin) {
-      if ((req.get("sec-fetch-site") ?? "").trim().toLowerCase() === "cross-site") {
+      if (isCrossSiteBrowserRequestWithoutOrigin(req)) {
         jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
         return;
       }

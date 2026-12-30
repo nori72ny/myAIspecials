@@ -131,4 +131,27 @@ describe('originVoiceTranscribeRouter', () => {
     expect(response.body.code).toBe('CROSS_ORIGIN_REQUEST_BLOCKED');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('blocks a cross-site browser request without an Origin header before any external call', async () => {
+    const fetchImpl = mockFetch();
+    const response = await request(app(enabledEnv(), fetchImpl))
+      .post('/api/voice/transcribe')
+      .set('Content-Type', 'audio/webm')
+      .set('Sec-Fetch-Site', 'cross-site')
+      .send(Buffer.from('audio-bytes'));
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe('CROSS_ORIGIN_REQUEST_BLOCKED');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('still transcribes a same-origin browser request (Sec-Fetch-Site: same-origin)', async () => {
+    const fetchImpl = mockFetch();
+    const response = await request(app(enabledEnv(), fetchImpl))
+      .post('/api/voice/transcribe')
+      .set('Content-Type', 'audio/webm')
+      .set('Sec-Fetch-Site', 'same-origin')
+      .send(Buffer.from('audio-bytes'));
+    expect(response.status).toBe(200);
+    expect(response.body.code).toBe('VOICE_TRANSCRIPTION_READY');
+  });
 });
