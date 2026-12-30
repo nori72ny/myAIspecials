@@ -16,7 +16,7 @@
 import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
-import { CONTRACT, deepFreeze, snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, deepFreeze, snapshotFrozen, isTooDeep } from '../../s1-core-contract/src/validator.mjs';
 import {
   consumeApprovalId, readConsumedLog, consumedLogPath,
 } from '../../s1-core-contract/src/consume.mjs';
@@ -46,6 +46,12 @@ export function approvalPayload({ approvalId, operationType, targetHash, issuedA
 }
 
 export function signApproval(rawPayload, privateKey) {
+  // F-7 (Claude v6): alg label must match the actual key type; an
+  // RSA-512 key produces 64-byte signatures that previously verified
+  // as 'Ed25519'.
+  if (privateKey?.asymmetricKeyType !== 'ed25519') {
+    throw new TypeError('PRIVATE_KEY_NOT_ED25519');
+  }
   const payload = snapshotFrozen(rawPayload);
   const errors = validatePayload(payload);
   if (errors.length > 0) throw new TypeError('INVALID_APPROVAL_PAYLOAD:' + errors.join(','));
@@ -78,6 +84,7 @@ function validatePayload(p) {
 }
 
 function signatureOk(record, publicKey) {
+  if (publicKey?.asymmetricKeyType !== 'ed25519') return 'PUBLIC_KEY_NOT_ED25519';
   try {
     const sig = Buffer.from(String(record.signature ?? ''), 'base64');
     if (sig.length !== 64 || sig.toString('base64') !== record.signature) return 'SIGNATURE_MALFORMED';
@@ -91,8 +98,14 @@ function signatureOk(record, publicKey) {
 // now: verifier clock (epoch ms or strict ISO). Expiry is judged
 // against `now`, never against a requester-supplied time.
 export function verifyApproval(rawRecord, { publicKey, expectedOperationType, expectedTargetHash, now } = {}) {
-  const record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
-    ? snapshotFrozen(rawRecord) : rawRecord;
+  let record;
+  try {
+    record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
+      ? snapshotFrozen(rawRecord) : rawRecord;
+  } catch (e) {
+    if (isTooDeep(e)) return { ok: false, errors: ['INPUT_TOO_DEEP'] };
+    throw e;
+  }
   const errors = [];
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     return { ok: false, errors: ['RECORD_NOT_OBJECT'] };
@@ -127,8 +140,14 @@ export function verifyApproval(rawRecord, { publicKey, expectedOperationType, ex
 // concrete operation is checked by the caller (S1 validateApproval /
 // gate), which knows the executor-described operation.
 export function resolveSignedApproval(rawRecord, { publicKey, now } = {}) {
-  const record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
-    ? snapshotFrozen(rawRecord) : rawRecord;
+  let record;
+  try {
+    record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
+      ? snapshotFrozen(rawRecord) : rawRecord;
+  } catch (e) {
+    if (isTooDeep(e)) return null;
+    throw e;
+  }
   if (!record || typeof record !== 'object' || record.alg !== 'Ed25519') return null;
   if (validatePayload(record.payload).length) return null;
   if (signatureOk(record, publicKey)) return null;

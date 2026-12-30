@@ -96,3 +96,15 @@ mulberry32、seed=20261230、性質ごとに4,000ケース（合計20,000ケー�
 - H7【中〜高、多層防御】：ゲートの `approvalState` がstatus・costUsd・issuedAt・TTLを見ておらず、rejected・費用999・TTL超過のレコードでallowしていた。S1 `validateApproval` と同じ不変条件をゲートでも再検査し、手組みmapは正規形必須（欠落はfail closed）。
 - H8【高】：純判定 `decideRequest` が `ctx.consumeApproval` 経由で承認を消費していた。ルーティングへ渡す前に外し、消費は `decideRequestAndConsume` で1回のみとする。
 - テストはS1 59件＋S2 20件＋S3 41件＝120件（既存109件維持＋Perplexity新規8件＋Claude新規3件）。未配線・合格ではない。CI未追加・Preview未確認・外部再検査未実施は残課題（別承認）。
+
+## 外部再検査対応（2026-12-30、ORIGIN PR #1972 v6 Perplexity、不合格・重大0件）
+- M-1【中】：複合最上位L2・工程L2で工程が親同意を借用し、S1 routed／S3 denyに分岐していた件はS1側で借用を廃止して修正。`decideRequest` 経由でも、親同意のみではゲートdeny・ルーティングblocked・joint deny、ゲート操作だけに同意を付けても前提不一致＋blocked、工程自身の同意でのみ両ゲートallowとなることを回帰テスト化した。
+- L-1【低】（CIランナーの全欠落SKIP）はS1側README参照。R-1（R5発火不能）は既知の設計判断として未変更。
+- テストはS1 61件＋S2 20件＋S3 42件＝123件（既存120件維持＋新規3件）。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## 外部再検査対応（2026-12-30、SOLA PR #17 v6 Claude、不合格・重大0件）
+- F-2【高】：安全条件を1つ壊しても通る変異17件（うち7件はdeny→allow実証）への否定テストが不足していた。新規`test/inspection-gaps.node-check.mjs`（6件）で、S3外部STRICTのL1 sanitized必須、前提束縛の不一致（分類・宛先・費用・不可逆・秘密フラグ・同意系フラグ・承認ID・記述種別・targetHash・送信payloadHash）、S1の承認ID不一致・payloadHash不一致、消費ログ改ざん拒否を、allow基準と対で名前付きassertした。
+- F-7【低】：RSA-512鍵（署名64バイト）が「Ed25519」として検証を通っていた。署名・検証とも鍵種`ed25519`を必須化し、`PUBLIC_KEY_NOT_ED25519`／`PRIVATE_KEY_NOT_ED25519`で拒否する。
+- F-8【低】：深い入れ子でゲートが`RangeError`を投げていた。正規化・前提・正規化JSONに深さ上限を入れ、deny／`INPUT_TOO_DEEP`に変換する。
+- F-10【低】：消費ログ書きかけ時の手動復旧手順（ピン照合付き）をS1 READMEに文書化し、復旧後も消費済みIDが再利用できないことをテストで実演した。自動修復はしない。
+- テストはS1 64件＋S2 22件＋S3 48件＝134件（既存123件維持＋新規11件）。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。

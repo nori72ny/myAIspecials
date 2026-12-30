@@ -1,6 +1,7 @@
 // S2 capability ledger tests. Node standard library only, no network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { validateCapabilityRecord } from '../../s1-core-contract/src/validator.mjs';
 import {
   loadLedger, validateLedger, ledgerDigest, summarizeLedger, freshnessReport,
@@ -8,6 +9,12 @@ import {
 } from '../src/ledger.mjs';
 
 const ledger = loadLedger();
+// Data-separation pin (2026-12-30 owner decision): code and tests are
+// identical in ORIGIN (public, masked ledger) and SOLA (private, real
+// ledger); only data/ differs. Data-bound expectations (digest,
+// evidence expiries) therefore live in data/ledger-pin.json, which is
+// part of the data side -- the masked pin carries no expiry values.
+const pin = JSON.parse(readFileSync(new URL('../data/ledger-pin.json', import.meta.url), 'utf8'));
 const clone = () => JSON.parse(JSON.stringify(ledger));
 
 test('ledger validates with S1 validator + ledger honesty rules', () => {
@@ -236,26 +243,40 @@ test('regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinne
   }
 });
 
-test('regression N-09/N-12 applied data: expiresAt 2/22 and taskCategory 17/22 (approved 2026-12-30)', () => {
-  // Approved ledger data change (isolated; push is a separate approval):
-  // expiresAt only where an evidence expiry is sourced (2/22, the other
-  // 20 stay without one rather than inventing a date), taskCategory on
-  // 17/22 (overall estimates x2 and shared records x3 stay unassigned).
-  assert.equal(ledger.ledgerVersion, '0.2.0-s2-shadow-readonly');
-  assert.equal(ledger.asOf, '2026-12-30T16:34:00+09:00');
-  // Digest re-pinned for this ledger version. This pin lives in the
-  // reviewed bundle; wiring an external anchor is still a residual task
-  // (N-08), so this alone is not an external anchor.
-  assert.equal(ledgerDigest(ledger),
-    '9c39cf11ce20c95d3adfc3786eacfe6e503413328196c8ae9b3b9f60bd8ed216');
+test('regression N-09/N-12 applied data + data separation pin (masked public / real private)', () => {
+  // expiresAt only where an evidence expiry is sourced (real ledger
+  // 2/22; masked public ledger 0/22 -- exact expiry timing is attack
+  // surface and stays in the private ledger), taskCategory on 17/22
+  // (overall estimates x2 and shared records x3 stay unassigned).
+  assert.equal(ledger.ledgerVersion, pin.ledgerVersion);
+  assert.equal(ledger.asOf, pin.asOf);
+  // Digest pinned per data variant in data/ledger-pin.json. The pin
+  // lives beside the data it pins, so it is not an external anchor
+  // (N-08 residual); it only catches drift between data and pin.
+  assert.equal(ledgerDigest(ledger), pin.digest);
   assert.deepEqual(
     Object.fromEntries(ledger.records.filter((r) => r.expiresAt)
       .map((r) => [r.recordId, r.expiresAt])),
-    {
-      'origin-image-additional24-20261228': '2027-01-07T18:28:00+09:00',
-      'origin-chat-free-route-20261229': '2026-12-31T20:17:00+09:00',
-    },
+    pin.expiresAt,
   );
+  const masked = ledger.ledgerVersion.endsWith('-masked-public');
+  if (masked) {
+    // Attack-surface scan of the masked ledger itself. Patterns are
+    // assembled so this identical test file does not republish them.
+    const text = JSON.stringify(ledger);
+    const forbidden = [
+      'jarvis' + '=', 'jarvis' + 'Unified', 'vercel' + '.app',
+      'workers' + '.dev', 'release' + 'Sha', '一時' + '停止',
+      '限定' + 'URL', '通常トップ' + 'OFF', '認証' + 'ON',
+      'fail ' + 'closed', '停止' + '中', 'MEMORY' + '.md',
+      'Cloud' + 'flare', 'Gro' + 'q', 'Open' + 'Router',
+      'OVH' + 'cloud', 'Tavi' + 'ly',
+    ];
+    for (const f of forbidden) assert.ok(!text.includes(f), `masked ledger leaks: ${f}`);
+    assert.ok(!/\b50[0-9]\b/.test(text), 'masked ledger leaks HTTP failure code');
+    assert.ok(!/\b40[0-9]\b/.test(text), 'masked ledger leaks HTTP refusal code');
+    assert.equal(Object.keys(pin.expiresAt).length, 0);
+  }
   assert.deepEqual(
     Object.fromEntries(ledger.records.filter((r) => r.taskCategory)
       .map((r) => [r.recordId, r.taskCategory])),
@@ -289,31 +310,28 @@ test('regression N-09/N-12 applied data: expiresAt 2/22 and taskCategory 17/22 (
       'shared-external-audit7-20261228',
     ],
   );
-  // The image record note no longer carries the superseded expiry.
-  const image = findRecord(ledger, 'origin-image-additional24-20261228');
-  assert.ok(image.notes.includes('2027-01-07 18:28 JST'));
-  assert.ok(!image.notes.includes('未マージ・未公開'));
-  // Freshness now honours the evidence expiries (boundary is exclusive:
-  // at the expiry instant the record is already not fresh).
+  // Freshness honours evidence expiries where present (boundary is
+  // exclusive: at the expiry instant the record is already not fresh).
+  // Expected instants come from the data pin, never literals here, so
+  // the identical test file publishes no expiry timing.
   const freshAt = (now, id) => freshnessReport(ledger, now)
     .find((f) => f.recordId === id).fresh;
-  assert.equal(freshAt('2026-12-31T20:16:00+09:00', 'origin-chat-free-route-20261229'), true);
-  assert.equal(freshAt('2026-12-31T20:17:00+09:00', 'origin-chat-free-route-20261229'), false);
-  assert.equal(freshAt('2026-12-31T20:18:00+09:00', 'origin-chat-free-route-20261229'), false);
-  assert.equal(freshAt('2027-01-01T00:00:00+09:00', 'origin-chat-free-route-20261229'), false);
-  assert.equal(freshAt('2027-01-07T18:27:00+09:00', 'origin-image-additional24-20261228'), true);
-  assert.equal(freshAt('2027-01-07T18:28:00+09:00', 'origin-image-additional24-20261228'), false);
-  assert.equal(freshAt('2027-01-07T18:29:00+09:00', 'origin-image-additional24-20261228'), false);
+  for (const [id, expiresAt] of Object.entries(pin.expiresAt)) {
+    const t = Date.parse(expiresAt);
+    assert.equal(freshAt(new Date(t - 60_000).toISOString(), id), true, id);
+    assert.equal(freshAt(expiresAt, id), false, id);
+    assert.equal(freshAt(new Date(t + 60_000).toISOString(), id), false, id);
+  }
   // expiresAt/taskCategory are strictly validated and reach snapshots.
   for (const mutate of [
     (l) => { l.records[0].expiresAt = 'December 31, 2026'; },
-    (l) => { l.records[0].expiresAt = '2026-12-31T20:17:00'; }, // no timezone
+    (l) => { l.records[0].expiresAt = '2027-01-01T00:00:00'; }, // no timezone
     (l) => { l.records[0].expiresAt = '2026-01-01T00:00:00Z'; }, // before measuredAt
     (l) => { l.records[0].taskCategory = ''; },
     (l) => { l.records[0].independent = 'yes'; },
   ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
   const freeSnap = snapshotFromRecord(findRecord(ledger, 'origin-chat-free-route-20261229'));
-  assert.equal(freeSnap.expiresAt, '2026-12-31T20:17:00+09:00');
+  assert.equal(freeSnap.expiresAt, pin.expiresAt['origin-chat-free-route-20261229']);
   assert.equal(freeSnap.taskCategory, 'chat-route');
 });
 
@@ -361,4 +379,73 @@ test('regression Claude-v5: allAxesMin is external-score only', () => {
   // The real ledger is untouched by this rule (only its one
   // external-score record carries allAxesMin).
   assert.equal(validateLedger(ledger).ok, true);
+});
+
+test('regression F-4 (Claude v6): stale denominator is flagged against current count', async () => {
+  const { stalenessReport } = await import('../src/ledger.mjs');
+  const { readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const s1Src = readFileSync(join(here,
+    '../../s1-core-contract/test/core-contract.node-check.mjs'), 'utf8');
+  const actualS1 = (s1Src.match(/^test\(/gm) ?? []).length;
+  const rec = findRecord(ledger, 'shared-s1-core-contract-20261228');
+  // The record is a 2026-12-28 measurement (18/18); S1 has since grown.
+  assert.ok(actualS1 > rec.denominator, `S1 tests ${actualS1} vs ledger ${rec.denominator}`);
+  const report = stalenessReport(ledger,
+    { 'shared-s1-core-contract-20261228': actualS1 });
+  assert.deepEqual(report, [{
+    recordId: rec.recordId, recordedDenominator: rec.denominator,
+    currentDenominator: actualS1, passed: true, stale: true,
+  }]);
+  // validateLedger refuses it when current counts are supplied, and
+  // accepts a matching count (no false stale).
+  const v = validateLedger(ledger,
+    { currentCounts: { 'shared-s1-core-contract-20261228': actualS1 } });
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.some((e) => e.includes('STALE_RECORD_DENOMINATOR')), JSON.stringify(v.errors));
+  assert.equal(validateLedger(ledger,
+    { currentCounts: { 'shared-s1-core-contract-20261228': rec.denominator } }).ok, true);
+});
+
+test('regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapshot', async () => {
+  const { decideRouting } = await import('../../s1-core-contract/src/validator.mjs');
+  const mk = (over) => snapshotFromRecord({
+    recordId: 'x', denominator: 1, inspectionCount: 1, caseCount: 20,
+    evidenceStage: 'EXECUTED', measuredAt: '2026-12-29', taskCategory: 'code',
+    valueSemantics: 'external-score', ...over,
+  });
+  const mine = mk({ recordId: 'mine', passed: false, allAxesMin: 8.0 });
+  const theirs = mk({ recordId: 'theirs', passed: true, allAxesMin: 9.5 });
+  assert.equal(mine.caseCount, 20);
+  assert.equal(mine.inspectionCount, 1);
+  const input = {
+    requestId: 'r', artifactKind: 'execution', dataClass: 'L1', costUsd: 0,
+    irreversible: false, containsSecretValue: false, sanitized: true, taskCategory: 'code',
+  };
+  const opts = (capability) => ({
+    now: '2026-12-30T12:00:00+09:00',
+    describeOperation: () => ({ operationType: 'local-read', targetHash: 'a'.repeat(64) }),
+    capability,
+  });
+  // Ledger-representable pair (mine passed=false, denominator=1
+  // inspection, caseCount=20) now fires R5.
+  const d = decideRouting(input, opts({ ORIGIN: mine, SOLA: theirs }));
+  assert.equal(d.reasonCode, 'CAPABILITY_OVERRIDE');
+  assert.equal(d.lead, 'SOLA');
+  // Each condition removed in turn: no override.
+  for (const [m, t] of [
+    [mk({ recordId: 'mine', passed: false, allAxesMin: 9.0 }), theirs],
+    [mine, mk({ recordId: 'theirs', passed: false, allAxesMin: 9.5 })],
+    [mk({ recordId: 'mine', passed: false, allAxesMin: 8.0, caseCount: 9 }), theirs],
+    [mine, mk({ recordId: 'theirs', passed: true, allAxesMin: 9.5, caseCount: undefined })],
+    [mk({ recordId: 'mine', passed: false, allAxesMin: 8.0, evidenceStage: 'TEST-COVERED' }), theirs],
+  ]) {
+    assert.equal(decideRouting(input, opts({ ORIGIN: m, SOLA: t })).lead, 'ORIGIN');
+  }
+  // Malformed counts are rejected by ledger validation by name.
+  const bad = clone();
+  bad.records[0].caseCount = 0;
+  assert.ok(validateLedger(bad).errors.some((e) => e.includes('CASE_COUNT_MUST_BE_POSITIVE_INTEGER')));
 });

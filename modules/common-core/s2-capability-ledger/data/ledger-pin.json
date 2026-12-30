@@ -1,0 +1,7 @@
+{
+  "note": "Masked public ledger pin. No evidence-expiry values by design (2026-12-30 owner decision); real expiries live only in the private ledger.",
+  "ledgerVersion": "0.2.0-s2-shadow-readonly-masked-public",
+  "asOf": "2026-12-30T16:34:00+09:00",
+  "digest": "131f9ffaf6a1e501444e36de73b15dd2f5ba9bae630e1dc945c9572b9a8458f8",
+  "expiresAt": {}
+}

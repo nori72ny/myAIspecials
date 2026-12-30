@@ -527,3 +527,44 @@ test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decide
   assert.deepEqual(exec.consumedApprovalIds, ['appr-x']);
   assert.deepEqual(consumed, []);
 });
+
+test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', () => {
+  const consent = { itemConsent: true, normalized: true, containsFreeText: false };
+  const routingInput = (stepOver = {}) => ({
+    requestId: 'r', artifactKind: 'composite', finalArtifactKind: 'execution',
+    dataClass: 'L2', costUsd: 0, irreversible: false, containsSecretValue: false,
+    ...consent,
+    steps: [{
+      stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0,
+      containsSecretValue: false, destination: 'peer', dataClass: 'L2', ...stepOver,
+    }],
+  });
+  const gateOp = (over = {}) => ({
+    id: 'a', type: 'peer-share', destination: 'peer', dataClass: 'L2',
+    containsSecretValue: false, costUsd: 0, irreversible: false, ...over,
+  });
+  // Consent only on the parent: gate denies, routing blocks (it used
+  // to route by borrowing), joint denies — both gates agree.
+  const borrowed = decideRequest(
+    { ops: [gateOp()], routingInput: routingInput() }, { now: NOW });
+  assert.equal(borrowed.gate.decision, 'deny');
+  assert.ok(borrowed.gate.reasons.some((r) => r.rule === 'L2_ITEM_CONSENT_REQUIRED'));
+  assert.equal(borrowed.routing.status, 'blocked');
+  assert.ok(borrowed.routing.shareErrors.includes('a:L2_ITEM_CONSENT_REQUIRED'));
+  assert.equal(borrowed.decision, 'deny');
+  // Consent smuggled onto the gate op only: premise mismatch, and
+  // routing no longer routes either.
+  const smuggled = decideRequest(
+    { ops: [gateOp(consent)], routingInput: routingInput() }, { now: NOW });
+  assert.equal(smuggled.gate.decision, 'allow');
+  assert.equal(smuggled.routing.status, 'blocked');
+  assert.ok(smuggled.premiseErrors.includes('GATE_ROUTING_FLAG_MISMATCH:itemConsent'));
+  assert.equal(smuggled.decision, 'deny');
+  // The step's own consent: both gates allow.
+  const own = decideRequest(
+    { ops: [gateOp(consent)], routingInput: routingInput(consent) }, { now: NOW });
+  assert.equal(own.gate.decision, 'allow');
+  assert.equal(own.routing.status, 'routed');
+  assert.deepEqual(own.premiseErrors, []);
+  assert.equal(own.decision, 'allow');
+});

@@ -95,3 +95,19 @@ node --test test/core-contract.node-check.mjs
 - H2：不可逆でない・非STRICT・非送信単位に付けられた不要な承認IDが未検証のまま消費されていた（他人のカードの焼却）。`APPROVAL_NOT_APPLICABLE` でblockedし、消費しない。
 - H3／H4（複合L3最上位でL4工程・承認なしSTRICT工程が素通り）は上記Perplexity D-1の工程検査共通化で閉じる（Claude版の重複実装は入れていない）。統合後にL4工程blocked・STRICT工程承認必須を再確認した。
 - テスト59件（既存53件維持＋Perplexity新規5件＋Claude新規1件）。S1 59件＋S2 20件＋S3 41件＝120件。未配線・合格ではない。CI未追加・Preview未確認・外部再検査未実施は残課題（別承認）。
+
+## 外部再検査対応（2026-12-30、ORIGIN PR #1972 v6 Perplexity、不合格・重大0件）
+- M-1【中】：複合最上位L2・工程L2（同一分類）のとき、工程が親の項目同意・正規化・自由文なしを借用してS1はrouted、S3ゲートは同一工程をdenyする分岐があった（工程分類省略・低分類宣言で実効L2の場合、部分借用も同様）。同意・秘密フラグは工程自身の宣言のみで判定し、親からの借用を廃止した（分類の継承＝引き下げ禁止は維持）。工程自身の同意があれば従来どおりrouted、local工程は同意不要のまま。S3側でもjoint一致を回帰テスト化した。
+- L-1【低】：CIランナー `scripts/run-common-core-tests.mjs` が `modules/common-core` 全欠落時にSKIP・exit 0だった。ランナーとモジュールは同一PRで入るため欠落は異常としてFAIL（exit 1）にし、期待3モジュール（s1/s2/s3）各々にテストファイルが無い場合もモジュール名を挙げてFAILする（1モジュール削除で無言に件数が減らない）。
+- R-1（R5発火不能）は既知の設計判断として未変更。L-2（PR本文の旧数値）はpush時に本文を現行値へ更新すること（本差分には含まれない）。
+- テスト61件（既存59件維持＋新規2件）。S1 61件＋S2 20件＋S3 42件＝123件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## 外部再検査対応（2026-12-30、SOLA PR #17 v6 Claude、不合格・重大0件・高2・中3・低5）
+- F-1【高】：外部効果STRICT種別で`destination`を省略すると、秘密フラグ・L1 sanitizedの送信検査を素通りし承認も消費されていた。送信検査の起動条件を、依頼側の宛先宣言ではなく実行側記述種別の固定宛先（local以外）に変更した。宛先省略時は`SECRET_FLAG_REQUIRED`／`L1_SANITIZED_REQUIRED`でblockedし、消費しない。残る穴：宛先省略時に`payloadHash`は要求しないため、配線は`decideRequestAndConsume`限定とすること。
+- F-3【中】：CIランナーをスクリプト位置基準の解決にし、期待テスト6ファイル（`inspection-gaps`追加）を名前で必須化した。別cwd実行でも実スイートが走り、1ファイル削除でもFAILする。
+- F-5【中】：R5の構造矛盾を設計修正した。`caseCount`（評価ケース数）と`inspectionCount`（検査回数）を分離し（スキーマ・台帳検証・スナップショット）、上書きされる側（mine）は`passed=false`＋`allAxesMin<9.0`の台帳表現可能な状態で発火条件を満たす。引き継ぐ側は従来どおり`passed=true`必須。現台帳データには`caseCount`が無く実測も揃わないため、実データでの発火は依然0件（数値作成はしていない）。
+- F-6【低】：`artifactKind:'unknown'`経路の`requiresApproval`固定falseを、他経路と同じ式（不可逆またはSTRICT）にした。
+- F-8【低】：深い入れ子（2万段）で`RangeError`が漏れていた。`snapshotFrozen`に深さ上限64を入れ、全入口で`INPUT_TOO_DEEP`のblocked／拒否に変換する。
+- F-9【低】：非STRICT種別（local-read/write→peer、peer-share→local）の固定宛先不一致がS1で素通りしS3と食い違っていた。宣言宛先と固定宛先の不一致は全種別でblockedする。
+- F-10【低】消費ログ復旧手順（自動修復はしない）：末尾に改行のない書きかけ行があると以後の消費は全て`CONSUMED_LOG_TRUNCATED_LINE`でfail closedになる。復旧は手動で、(1) 書き込み側を全て止める、(2) `consumed.log`と`ids/`をそのまま複写して保全する、(3) 完全な行だけの接頭辞を`readConsumedLog`で検証し、そのhead（最終行`entryHash`）が外部ピン（配線側が保持する`expectedHeadHash`）と一致することを確認する。一致しない場合は切り捨てず、改ざん・欠落として扱いエスカレーションする、(4) 一致した場合のみ末尾の書きかけ部分だけを取り除く（完全な行はバイト単位で不変、`ids/`マーカーは消さない＝書きかけ時点で消費済みだった承認は焼けたまま再利用不可）、(5) `expectedHeadHash`=接頭辞headで再開し、消費済みIDが`ALREADY_CONSUMED`になることを確認する。手順は`inspection-gaps`テストで実演済み。
+- テスト64件（既存61件維持：route／step基本入力とboundStepに`sanitized:true`等を明示、R5期待値をF-5設計へ更新。新規3件）。S1 64件＋S2 22件＋S3 48件＝134件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。

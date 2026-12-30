@@ -113,6 +113,15 @@ export function validateLedger(ledger, opts = {}) {
     // measuredAt (below) and freshness vs asOf is reported separately.
     if (typeof record.passed !== 'boolean') errors.push(`${id}: PASSED_FLAG_REQUIRED`);
     if (typeof record.independent !== 'boolean') errors.push(`${id}: INDEPENDENT_FLAG_REQUIRED`);
+    // F-5: caseCount (evaluation cases) and inspectionCount are
+    // distinct from denominator; when present they must be positive
+    // integers, never silently coerced.
+    for (const field of ['caseCount', 'inspectionCount']) {
+      if (record[field] !== undefined
+          && !(Number.isInteger(record[field]) && record[field] > 0)) {
+        errors.push(`${id}: ${field === 'caseCount' ? 'CASE_COUNT' : 'INSPECTION_COUNT'}_MUST_BE_POSITIVE_INTEGER`);
+      }
+    }
     if (record.taskCategory !== undefined
         && !(typeof record.taskCategory === 'string' && record.taskCategory.length > 0)) {
       errors.push(`${id}: TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING`);
@@ -192,7 +201,33 @@ export function validateLedger(ledger, opts = {}) {
       for (const e of claim.errors) errors.push(`${id}: evidence-claim ${e}`);
     }
   }
+  if (opts.currentCounts !== undefined) {
+    for (const st of stalenessReport(ledger, opts.currentCounts)) {
+      if (st.stale) {
+        errors.push(`${st.recordId}: STALE_RECORD_DENOMINATOR_${st.recordedDenominator}_VS_CURRENT_${st.currentDenominator}`);
+      }
+    }
+  }
   return { ok: errors.length === 0, errors };
+}
+
+// F-4 (Claude v6): a record whose denominator no longer matches the
+// current subject measurement is STALE, however green passed=true
+// looks (shared-s1 18/18 while S1 has grown past it). The ledger
+// cannot know current counts by itself, so the caller supplies them
+// ({recordId: currentDenominator}); validateLedger accepts the same
+// map as opts.currentCounts and then refuses stale records. Updating
+// the record's numbers remains an owner-approved data change.
+export function stalenessReport(ledger, currentCounts = {}) {
+  return ledger.records
+    .filter((r) => Object.hasOwn(currentCounts, r.recordId))
+    .map((r) => ({
+      recordId: r.recordId,
+      recordedDenominator: r.denominator,
+      currentDenominator: currentCounts[r.recordId],
+      passed: r.passed,
+      stale: r.denominator !== currentCounts[r.recordId],
+    }));
 }
 
 export function summarizeLedger(ledger) {
@@ -257,6 +292,8 @@ export function snapshotFromRecord(record) {
     passed: record.passed === true,
   };
   if (record.taskCategory) snapshot.taskCategory = record.taskCategory;
+  if (Number.isInteger(record.caseCount)) snapshot.caseCount = record.caseCount;
+  if (Number.isInteger(record.inspectionCount)) snapshot.inspectionCount = record.inspectionCount;
   if (record.expiresAt) snapshot.expiresAt = record.expiresAt;
   if (typeof record.allAxesMin === 'number') snapshot.allAxesMin = record.allAxesMin;
   return snapshot;
@@ -268,7 +305,13 @@ export function shadowRequests(ledger) {
   const snap = (recordId) => snapshotFromRecord(findRecord(ledger, recordId));
   // Payload carries no clock: runShadowRouting injects ledger.asOf as the
   // trusted now (rehearsal only; production wiring must use the system clock).
-  const base = { requestId: 'shadow', dataClass: 'L1', costUsd: 0, irreversible: false };
+  const base = {
+    requestId: 'shadow', dataClass: 'L1', costUsd: 0, irreversible: false,
+    // F-1 (Claude v6): shadow-08 describes production-publish with no
+    // declared destination; the secret flag + L1 sanitized must be
+    // declared or it blocks structurally instead of approval-required.
+    containsSecretValue: false, sanitized: true,
+  };
   return [
     {
       id: 'shadow-01-code-fix',

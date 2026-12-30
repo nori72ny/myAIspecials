@@ -20,7 +20,7 @@
 // Changing classification, type, destination or payload after approval
 // therefore invalidates the approval. A self-asserted "approved:true"
 // is an unknown field and forbids. ctx.now is the verifier clock.
-import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen, isTooDeep } from '../../s1-core-contract/src/validator.mjs';
 import { consumeApprovalId } from '../../s1-core-contract/src/consume.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 
@@ -71,8 +71,15 @@ function isNormalizedOp(op) {
 export function normalizeOp(rawInput) {
   // Snapshot once + freeze (RE4): later mutation of the caller's object
   // cannot change the operation that was judged / approval-bound.
-  const raw = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
-    ? snapshotFrozen(rawInput) : rawInput;
+  let raw;
+  try {
+    raw = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? snapshotFrozen(rawInput) : rawInput;
+  } catch (e) {
+    // F-8: too-deep input normalizes to UNKNOWN (deny), never throws.
+    if (!isTooDeep(e)) throw e;
+    raw = null;
+  }
   // X-7: normalization is idempotent. An already-normalized op (exact
   // shape/types) passes through unchanged instead of gaining
   // unknownFields:['unknownFields'] on the second pass.
@@ -152,7 +159,8 @@ function approvalState(op, ctx) {
   const rawRec = ctx.verifiedApprovals instanceof Map
     ? ctx.verifiedApprovals.get(op.approvalId) : undefined;
   if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) return 'invalid';
-  const rec = snapshotFrozen(rawRec); // frozen snapshot judged (RE4)
+  let rec;
+  try { rec = snapshotFrozen(rawRec); } catch { return 'invalid'; } // frozen snapshot judged (RE4)
   if (!Object.isFrozen(rec)) return 'invalid';
   const now = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
   const exp = parseIsoInstant(rec.expiresAt);
@@ -298,9 +306,10 @@ export function decideOps(input, ctx = {}) {
 const codeUnitCompare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function decideNormalizedOps(rawOps, ctx = {}) {
-  const ops = Array.from(rawOps ?? [], (op) => (
-    isNormalizedOp(op) ? snapshotFrozen(op) : normalizeOp(null)
-  ));
+  const ops = Array.from(rawOps ?? [], (op) => {
+    if (!isNormalizedOp(op)) return normalizeOp(null);
+    try { return snapshotFrozen(op); } catch { return normalizeOp(null); }
+  });
   const counts = new Map();
   for (const op of ops) if (op.id !== null) counts.set(op.id, (counts.get(op.id) ?? 0) + 1);
   const duplicateIds = new Set([...counts].filter(([, n]) => n > 1).map(([id]) => id));
@@ -341,8 +350,14 @@ export function decideNormalizedOps(rawOps, ctx = {}) {
 // approval consumption.
 export function decideRequest({ ops, routingInput: rawRoutingInput } = {}, ctx = {}) {
   const gate = decideOps(ops, ctx);
-  const routingInput = rawRoutingInput && typeof rawRoutingInput === 'object'
-    ? snapshotFrozen(rawRoutingInput) : rawRoutingInput;
+  let routingInput;
+  try {
+    routingInput = rawRoutingInput && typeof rawRoutingInput === 'object'
+      ? snapshotFrozen(rawRoutingInput) : rawRoutingInput;
+  } catch (e) {
+    if (!isTooDeep(e)) throw e;
+    routingInput = null; // premise check below denies
+  }
   // X-3: the routing side is described FROM the gate ops when the
   // caller supplies no descriptor, and a caller descriptor is recorded
   // and cross-checked against the gate op. Either way the operation

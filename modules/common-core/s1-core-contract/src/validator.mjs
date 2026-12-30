@@ -34,13 +34,23 @@ export function deepFreeze(value, seen = new WeakSet()) {
   for (const k of Object.keys(value)) deepFreeze(value[k], seen);
   return Object.freeze(value);
 }
-export function snapshotFrozen(value, seen = new Map()) {
+export const MAX_SNAPSHOT_DEPTH = 64;
+export function snapshotFrozen(value, seen = new Map(), depth = 0) {
   if (!value || typeof value !== 'object') return value;
+  // F-8 (Claude v6): unbounded recursion turned a deeply nested
+  // unknown field into a RangeError instead of a deny/blocked
+  // decision. Depth beyond the limit is a named, catchable error;
+  // every public entry point converts it to a refusal.
+  if (depth > MAX_SNAPSHOT_DEPTH) {
+    const e = new Error('INPUT_TOO_DEEP');
+    e.code = 'INPUT_TOO_DEEP';
+    throw e;
+  }
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
     const out = [];
     seen.set(value, out);
-    for (let i = 0; i < value.length; i++) out.push(snapshotFrozen(value[i], seen));
+    for (let i = 0; i < value.length; i++) out.push(snapshotFrozen(value[i], seen, depth + 1));
     return Object.freeze(out);
   }
   const proto = Object.getPrototypeOf(value);
@@ -52,10 +62,11 @@ export function snapshotFrozen(value, seen = new Map()) {
   // field checks can see and reject it; `out['__proto__'] = v` would
   // silently set the snapshot's prototype and drop the field.
   for (const k of Object.keys(value)) {
-    Object.defineProperty(out, k, { value: snapshotFrozen(value[k], seen), enumerable: true });
+    Object.defineProperty(out, k, { value: snapshotFrozen(value[k], seen, depth + 1), enumerable: true });
   }
   return Object.freeze(out);
 }
+export const isTooDeep = (e) => e?.code === 'INPUT_TOO_DEEP';
 export const CONTRACT = deepFreeze(JSON.parse(
   readFileSync(join(here, '..', 'contract', 'core-contract.json'), 'utf8'),
 ));
@@ -176,7 +187,11 @@ function checkTrustedApproval(holder, binding, opts, now) {
   // Snapshot+freeze before any field is judged; the frozen snapshot is
   // what validateApproval sees, so post-resolution mutation of the
   // resolver's object (or a shifting getter) cannot rebind the card.
-  const record = snapshotFrozen(rawRecord);
+  let record;
+  try { record = snapshotFrozen(rawRecord); } catch (e) {
+    if (isTooDeep(e)) { errors.push('APPROVAL_RECORD_TOO_DEEP'); return errors; }
+    throw e;
+  }
   if (!Object.isFrozen(record)) errors.push('APPROVAL_RECORD_NOT_FROZEN');
   if (record.approvalId !== approvalId) errors.push('APPROVAL_ID_MISMATCH');
   errors.push(...validateApproval(record, {
@@ -211,7 +226,11 @@ function bindingFromOpts(opts, scope, obj, input) {
 
 export function validateShareRequest(rawReq, opts = {}) {
   if (!isPlainObject(rawReq)) return ng(['SHARE_REQUEST_REQUIRED']);
-  const req = snapshotFrozen(rawReq);
+  let req;
+  try { req = snapshotFrozen(rawReq); } catch (e) {
+    if (isTooDeep(e)) return ng(['INPUT_TOO_DEEP'], { interopContainsPersonal: 'confirmed' });
+    throw e;
+  }
   const errors = unknownFields(req, 'shareRequest').map((k) => `UNKNOWN_FIELD:${k}`);
   if (req.containsSecretValue === undefined) errors.push('SECRET_FLAG_REQUIRED');
   else if (req.containsSecretValue !== false) errors.push('SECRET_VALUE_PROHIBITED');
@@ -290,7 +309,11 @@ export function validateShareRequest(rawReq, opts = {}) {
 
 export function validateApproval(rawApproval, opts = {}) {
   if (!isPlainObject(rawApproval)) return ng(['APPROVAL_REQUIRED']);
-  const approval = snapshotFrozen(rawApproval);
+  let approval;
+  try { approval = snapshotFrozen(rawApproval); } catch (e) {
+    if (isTooDeep(e)) return ng(['INPUT_TOO_DEEP']);
+    throw e;
+  }
   const errors = unknownFields(approval, 'approval').map((k) => `UNKNOWN_FIELD:${k}`);
   const now = resolveNow(opts.now);
   if (!Number.isFinite(now)) errors.push('INVALID_NOW');
@@ -395,7 +418,7 @@ function leadForKind(kind) {
 function peerOf(lead) {
   return lead === 'ORIGIN' ? 'SOLA' : 'ORIGIN';
 }
-function snapshotUsable(snap, now) {
+function snapshotUsable(snap, now, { requirePassed = true } = {}) {
   // Ledger-resolved only (D3/M-1): provenance must name the ledger
   // record it came from; inline/self-declared snapshots never reach
   // here because the payload field is rejected outright.
@@ -406,9 +429,23 @@ function snapshotUsable(snap, now) {
   if (snap.evidenceRef !== `capability-ledger:${snap.recordId}`) return false;
   const { minDenominator, maxAgeDays } = CONTRACT.capabilityOverride;
   if (!(typeof snap.allAxesMin === 'number' && snap.allAxesMin >= 0 && snap.allAxesMin <= 10)) return false;
-  if (!(Number.isInteger(snap.denominator) && snap.denominator >= minDenominator)) return false;
+  // F-5 (Claude v6): inspection count and evaluation case count are
+  // different quantities. An external-score record's denominator is
+  // the number of inspections (often 1); the R5 sample-size floor
+  // applies to caseCount (evaluation cases) when present, falling
+  // back to denominator for measured-count records. inspectionCount,
+  // when present, must merely be a positive integer.
+  const caseCount = snap.caseCount ?? snap.denominator;
+  if (!(Number.isInteger(caseCount) && caseCount >= minDenominator)) return false;
+  if (snap.inspectionCount !== undefined
+      && !(Number.isInteger(snap.inspectionCount) && snap.inspectionCount > 0)) return false;
   if (!['EXECUTED', 'PRODUCTION-VERIFIED', 'INDEPENDENTLY-PASSED'].includes(snap.evidenceStage)) return false;
-  if (snap.passed !== true) return false;
+  // The side being overridden away from is measured BELOW threshold;
+  // requiring passed=true there made R5 unfireable from ledger data
+  // (validateLedger rejects passed external scores under 9.0). The
+  // peer taking over must still have passed.
+  if (requirePassed && snap.passed !== true) return false;
+  if (!requirePassed && typeof snap.passed !== 'boolean') return false;
   const measured = parseDateOrInstant(snap.measuredAt);
   if (!Number.isFinite(measured) || !Number.isFinite(now)) return false;
   if (snap.expiresAt !== undefined && !(parseIsoInstant(snap.expiresAt) > now)) return false;
@@ -482,7 +519,18 @@ export const REASON_RULE = deepFreeze({
 });
 
 export function decideRouting(rawInput, opts = {}) {
-  const input = isPlainObject(rawInput) ? snapshotFrozen(rawInput) : rawInput;
+  let input;
+  try {
+    input = isPlainObject(rawInput) ? snapshotFrozen(rawInput) : rawInput;
+  } catch (e) {
+    if (!isTooDeep(e)) throw e;
+    return deepFreeze({
+      stepLeads: [], approvalErrors: [], shareErrors: ['INPUT_TOO_DEEP'],
+      capabilityEvidenceRefs: [], status: 'blocked', lead: null, coordinator: null,
+      reasonCode: 'REQUEST_STRUCTURE_DENIED', ruleId: REASON_RULE.REQUEST_STRUCTURE_DENIED,
+      interopAllowed: false, requiresApproval: false,
+    });
+  }
   const decision = decideRoutingInner(input, opts);
   // X-5: judgement and consumption are coupled when the executor
   // supplies opts.consumeApproval(approvalId) -> true | {ok} (wiring:
@@ -624,10 +672,24 @@ function decideRoutingInner(input, opts = {}) {
       invalid.push(`${tag}UNKNOWN_OPERATION_TYPE`);
       return;
     }
-    if (!STRICT_OPERATION_TYPES.includes(binding.operationType)) return;
     const fixed = FIXED_DESTINATION[binding.operationType];
+    // F-9 (Claude v6): a declared destination that contradicts the
+    // type's fixed destination is denied for non-STRICT types too
+    // (local-read/write -> peer, peer-share -> local previously
+    // routed in S1 while the S3 gate denied them).
     if (obj.destination !== undefined && fixed && obj.destination !== fixed) {
       invalid.push(`${tag}OPERATION_DESTINATION_MISMATCH`);
+    }
+    if (!STRICT_OPERATION_TYPES.includes(binding.operationType)) return;
+    // F-1 (Claude v6): send inspection is keyed on the executor-
+    // described type's fixed destination, not on whether the
+    // requester remembered to declare a destination. Omitting
+    // `destination` on an external/model-inference/peer-fixed STRICT
+    // type previously skipped the secret-flag and L1-sanitized
+    // checks entirely (and the approval was still consumed).
+    if (fixed && fixed !== 'local' && obj.destination === undefined) {
+      if (obj.containsSecretValue === undefined) invalid.push(`${tag}SECRET_FLAG_REQUIRED`);
+      if (dataClass === 'L1' && obj.sanitized !== true) invalid.push(`${tag}L1_SANITIZED_REQUIRED`);
     }
     if (obj.irreversible !== true && obj.destination === undefined) {
       invalid.push(`${tag}OPERATION_TYPE_REQUIRES_IRREVERSIBLE_OR_DESTINATION`);
@@ -704,14 +766,24 @@ function decideRoutingInner(input, opts = {}) {
           [`${step.stepId}:SEND_DENIED_ON_CONFIRMED`]);
       }
       if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3') {
-        const raised = (DATA_CLASS_RANK[step.dataClass] ?? -1) > (DATA_CLASS_RANK[input.dataClass] ?? 4);
+        // M-1 (Perplexity v6): consent is per step/item, never borrowed
+        // from the composite parent. Previously a step whose effective
+        // class merely equalled the parent's (top L2 + step L2, step
+        // class omitted, or step declaring a lower class) inherited the
+        // parent's itemConsent/normalized/containsFreeText and routed,
+        // while the S3 gate denied the same step for missing consent —
+        // the two gates disagreed. The secret flag is likewise the
+        // step's own (it was borrowable when destination was omitted).
+        // Only the classification itself is inherited (effectiveClass
+        // never lowers it); every consent/safety flag must be declared
+        // on the step, exactly as the S3 premise binding requires.
         const v = validateShareRequest({
           dataClass: stepClass,
           destination: step.destination ?? (localOnly ? 'local' : 'peer'),
-          itemConsent: raised ? step.itemConsent : (step.itemConsent ?? input.itemConsent),
-          normalized: raised ? step.normalized : (step.normalized ?? input.normalized),
-          containsFreeText: raised ? step.containsFreeText : (step.containsFreeText ?? input.containsFreeText),
-          containsSecretValue: step.containsSecretValue ?? input.containsSecretValue,
+          itemConsent: step.itemConsent,
+          normalized: step.normalized,
+          containsFreeText: step.containsFreeText,
+          containsSecretValue: step.containsSecretValue,
           modelSendConsent: step.modelSendConsent, zdrRoute: step.zdrRoute,
           sanitized: step.sanitized, costUsd: step.costUsd,
           payloadHash: step.payloadHash, approval: step.approval,
@@ -834,7 +906,7 @@ function decideRoutingInner(input, opts = {}) {
     const sameTask = (x) => typeof input.taskCategory === 'string' && x?.taskCategory === input.taskCategory;
     if (
       sameTask(mine) && sameTask(theirs)
-      && snapshotUsable(mine, now) && snapshotUsable(theirs, now)
+      && snapshotUsable(mine, now, { requirePassed: false }) && snapshotUsable(theirs, now)
       && mine.allAxesMin < threshold && theirs.allAxesMin >= threshold
     ) {
       return {
@@ -854,7 +926,7 @@ function decideRoutingInner(input, opts = {}) {
   }
 
   const lead = CONTRACT.routing.defaultLead;
-  return { ...base, status: 'routed', lead, coordinator: lead, reasonCode: 'ROUTING_DEFAULT', ruleId: 'R6-DEFAULT', interopAllowed: interop, requiresApproval: false };
+  return { ...base, status: 'routed', lead, coordinator: lead, reasonCode: 'ROUTING_DEFAULT', ruleId: 'R6-DEFAULT', interopAllowed: interop, requiresApproval: input.irreversible === true || isStrict(topBinding) };
 }
 
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
@@ -883,6 +955,8 @@ export function validateRoutingDecision(decision, input, opts = {}) {
     const refs = decision.capabilityEvidenceRefs;
     if (!Array.isArray(refs) || refs.length === 0) errors.push('CAPABILITY_EVIDENCE_REF_REQUIRED');
   }
-  if (canon(decision) !== canon(expected)) errors.push('DECISION_DOES_NOT_MATCH_ROUTING_TABLE');
+  try {
+    if (canon(decision) !== canon(expected)) errors.push('DECISION_DOES_NOT_MATCH_ROUTING_TABLE');
+  } catch { errors.push('INPUT_TOO_DEEP'); }
   return errors.length ? ng(errors, { expected }) : ok({ expected });
 }

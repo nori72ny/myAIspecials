@@ -6,7 +6,10 @@
 // Object keys are sorted by UTF-16 code unit; strings use JSON escaping.
 export function canonicalize(value) {
   const seen = new Set();
-  const enc = (v) => {
+  const enc = (v, depth = 0) => {
+    // F-8: same depth ceiling as S1 snapshotFrozen; a RangeError
+    // must never escape a judgement entry point.
+    if (depth > 64) throw new TypeError('INPUT_TOO_DEEP');
     if (v === null) return 'null';
     if (v === true) return 'true';
     if (v === false) return 'false';
@@ -20,7 +23,7 @@ export function canonicalize(value) {
     if (Array.isArray(v)) {
       if (seen.has(v)) throw new TypeError('CIRCULAR');
       seen.add(v);
-      const out = '[' + v.map(enc).join(',') + ']';
+      const out = '[' + v.map((x) => enc(x, depth + 1)).join(',') + ']';
       seen.delete(v);
       return out;
     }
@@ -30,7 +33,7 @@ export function canonicalize(value) {
       if (seen.has(v)) throw new TypeError('CIRCULAR');
       seen.add(v);
       const keys = Object.keys(v).sort();
-      const out = '{' + keys.map((k) => JSON.stringify(k) + ':' + enc(v[k])).join(',') + '}';
+      const out = '{' + keys.map((k) => JSON.stringify(k) + ':' + enc(v[k], depth + 1)).join(',') + '}';
       seen.delete(v);
       return out;
     }

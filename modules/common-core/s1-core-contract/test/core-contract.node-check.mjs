@@ -86,6 +86,9 @@ const route = (over = {}) => ({
   costUsd: 0,
   irreversible: false,
   containsSecretValue: false,
+  // F-1 (Claude v6): destination-omitted external-effect STRICT types
+  // now require L1 sanitized; the benign default input declares it.
+  sanitized: true,
   taskCategory: 'code',
   now: NOW,
   ...over,
@@ -411,7 +414,7 @@ test('regression F-05: composite steps are checked per step', () => {
   // Irreversible step without its own bound approval.
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0 }])).status, 'approval-required');
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0 }])).status, 'blocked');
-  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, approval: { approvalId: 'appr-1' } };
+  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false, sanitized: true, approval: { approvalId: 'appr-1' } }; // F-1: external-effect step declares secret flag + sanitized
   const stepOpts = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: HASH } });
   assert.equal(decideRouting(comp([boundStep]), stepOpts).status, 'routed');
   const wrongHash = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: 'b'.repeat(64) } });
@@ -425,11 +428,14 @@ test('regression F-05: composite steps are checked per step', () => {
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0 }, { stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0 }])).status, 'blocked');
 });
 
-test('regression R5: override requires passed=true and EXECUTED-or-above on both sides', () => {
+test('regression R5/F-5: peer must pass; overridden side is measured below threshold (passed=false allowed)', () => {
   const cap = (mine, theirs) => ({ ORIGIN: snap({ allAxesMin: 8.0, ...mine }), SOLA: snap({ allAxesMin: 9.5, ...theirs }) });
   assert.equal(decideRouting(route(), { capability: cap({}, {}) }).lead, 'SOLA');
+  // F-5: mine passed=false with allAxesMin<9 is exactly the ledger-
+  // representable below-threshold state; it now overrides.
+  assert.equal(decideRouting(route(), { capability: cap({ passed: false }, {}) }).lead, 'SOLA');
   for (const [mine, theirs] of [
-    [{}, { passed: false }], [{}, { passed: undefined }], [{ passed: false }, {}],
+    [{}, { passed: false }], [{}, { passed: undefined }], [{ passed: undefined }, {}],
     [{}, { evidenceStage: 'TEST-COVERED' }], [{ evidenceStage: 'TEST-COVERED' }, {}],
     [{}, { evidenceStage: 'CODE-PROVEN' }], [{}, { taskCategory: undefined }],
   ]) {
@@ -439,7 +445,7 @@ test('regression R5: override requires passed=true and EXECUTED-or-above on both
 
 // PR #17 external re-inspection (Claude, Sonnet 5.6) probe P1-P12 as
 // assert-backed regressions. Each case routed / passed before the fix.
-const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false, ...over });
+const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false, sanitized: true, ...over });
 const compRoute = (steps, over = {}) =>
   route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps, ...over });
 
@@ -1041,4 +1047,203 @@ test('regression Claude-v5: __proto__ field survives snapshot and is rejected; u
   assert.equal(benign.status, 'blocked');
   assert.ok(benign.shareErrors.includes('APPROVAL_NOT_APPLICABLE'));
   assert.deepEqual(consumed, []);
+});
+
+// --- External re-inspection (ORIGIN PR #1972 v6, Perplexity) M-1/L-1 ---
+test('regression M-1: same-class L2 step never borrows parent consent', () => {
+  const consent = { itemConsent: true, normalized: true, containsFreeText: false };
+  const peerOpts = {
+    describeOperation: (sc) => (sc === 'step'
+      ? { operationType: 'peer-share', targetHash: HASH }
+      : { operationType: 'local-read', targetHash: HASH }),
+  };
+  // Top L2 with consent, step L2 (same class) without its own: the
+  // parent consent used to be borrowed and S1 routed while the S3
+  // gate denied the identical step.
+  for (const stepOver of [
+    { dataClass: 'L2', destination: 'peer' },
+    { destination: 'peer' }, // class omitted: effective L2 from parent
+    { dataClass: 'L0', destination: 'peer' }, // declared lower, effective L2
+    { dataClass: 'L1', destination: 'peer' },
+    { dataClass: 'L2', destination: 'peer', itemConsent: true }, // partial borrow
+  ]) {
+    const d = decideRouting(
+      compRoute([step(stepOver)], { dataClass: 'L2', ...consent }), peerOpts);
+    assert.equal(d.status, 'blocked', JSON.stringify(stepOver));
+    assert.ok(d.shareErrors.some((e) => e.startsWith('a:L2_')), JSON.stringify(stepOver));
+  }
+  const named = decideRouting(
+    compRoute([step({ dataClass: 'L2', destination: 'peer' })],
+      { dataClass: 'L2', ...consent }), peerOpts);
+  assert.deepEqual(named.shareErrors, [
+    'a:L2_ITEM_CONSENT_REQUIRED',
+    'a:L2_NORMALIZED_ITEM_REQUIRED',
+    'a:L2_FREE_TEXT_DENIED',
+  ]);
+  // The step's own consent still routes; a local L2 step needs none.
+  assert.equal(decideRouting(
+    compRoute([step({ dataClass: 'L2', destination: 'peer', ...consent })],
+      { dataClass: 'L2', ...consent }), peerOpts).status, 'routed');
+  assert.equal(decideRouting(
+    compRoute([step({ dataClass: 'L2', destination: 'local' })],
+      { dataClass: 'L2', ...consent })).status, 'routed');
+  // Secret flag is the step's own too (borrowable before when the
+  // step omitted destination and defaulted to peer).
+  const secretBorrow = step({ dataClass: 'L2', ...consent });
+  delete secretBorrow.containsSecretValue;
+  const sd = decideRouting(compRoute([secretBorrow], { dataClass: 'L2', ...consent }));
+  assert.equal(sd.status, 'blocked');
+  assert.ok(sd.shareErrors.includes('a:SECRET_FLAG_REQUIRED'));
+  // Model-inference step: parent item consent does not substitute,
+  // even with the step's own modelSendConsent/zdrRoute and approval.
+  const modelStep = (over = {}) => step({
+    dataClass: 'L2', destination: 'model-inference',
+    modelSendConsent: true, zdrRoute: true,
+    payloadHash: HASH, approval: { approvalId: 'appr-1' }, ...over,
+  });
+  const modelOpts = trustedSteps(
+    { 'appr-1': approval({ operationType: 'model-inference' }) },
+    { a: { operationType: 'model-inference', targetHash: HASH } },
+  );
+  const md = decideRouting(
+    compRoute([modelStep()], { dataClass: 'L2', ...consent }), modelOpts);
+  assert.equal(md.status, 'blocked');
+  assert.ok(md.shareErrors.includes('a:L2_ITEM_CONSENT_REQUIRED'));
+  assert.equal(decideRouting(
+    compRoute([modelStep(consent)], { dataClass: 'L2', ...consent }),
+    modelOpts).status, 'routed');
+});
+
+test('regression L-1/F-3: runner resolves from script location, requires every expected file', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, copyFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  // Locate the real runner (repo layout <root>/scripts, or isolated copy).
+  let runnerSrc = null;
+  for (let dir = here, i = 0; i < 6; i++, dir = join(dir, '..')) {
+    const candidate = join(dir, 'scripts', 'run-common-core-tests.mjs');
+    if (existsSync(candidate)) { runnerSrc = candidate; break; }
+  }
+  assert.ok(runnerSrc, 'run-common-core-tests.mjs not found above test dir');
+  const EXPECTED = [
+    's1-core-contract/test/core-contract.node-check.mjs',
+    's2-capability-ledger/test/capability-ledger.node-check.mjs',
+    's3-core-hardening/test/approval-signature.node-check.mjs',
+    's3-core-hardening/test/inspection-gaps.node-check.mjs',
+    's3-core-hardening/test/ledger-chain.node-check.mjs',
+    's3-core-hardening/test/property.node-check.mjs',
+  ];
+  const dummy = "import { test } from 'node:test';\ntest('dummy', () => {});\n";
+  // Stage a fake repo: scripts/runner + modules/common-core/<expected>.
+  // Run it from an unrelated cwd: script-relative resolution must
+  // still find the modules (F-3; cwd-relative used to FAIL/SKIP).
+  const stage = (setup) => {
+    const dir = mkdtempSync(join(tmpdir(), 'common-core-runner-'));
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    copyFileSync(runnerSrc, join(dir, 'scripts', 'run-common-core-tests.mjs'));
+    setup(dir);
+    const r = spawnSync(process.execPath,
+      [join(dir, 'scripts', 'run-common-core-tests.mjs')],
+      { cwd: tmpdir(), encoding: 'utf8' });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const addFiles = (dir, files) => {
+    for (const f of files) {
+      const full = join(dir, 'modules', 'common-core', f);
+      mkdirSync(join(full, '..'), { recursive: true });
+      writeFileSync(full, dummy);
+    }
+  };
+  // Modules absent entirely: FAIL, never SKIP exit 0.
+  const absent = stage(() => {});
+  assert.equal(absent.status, 1);
+  assert.match(absent.out, /FAIL: modules\/common-core absent/);
+  // One expected file deleted (suite would silently shrink): FAIL by name.
+  const shrunk = stage((d) => addFiles(d, EXPECTED.slice(0, -1)));
+  assert.equal(shrunk.status, 1);
+  assert.match(shrunk.out, /property\.node-check\.mjs/);
+  // Empty modules dir: every expected file named.
+  const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
+  assert.equal(empty.status, 1);
+  assert.match(empty.out, /core-contract\.node-check\.mjs/);
+  // All expected files present, run from foreign cwd: runs all 6.
+  const full = stage((d) => addFiles(d, EXPECTED));
+  assert.equal(full.status, 0, full.out);
+  assert.match(full.out, /running 6 test file\(s\)/);
+});
+
+test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {
+  for (const type of ['production-publish', 'external-send', 'billing',
+    'external-connection', 'software-update', 'production-rollback',
+    'permission-change', 'merge-outside-conditional-approval']) {
+    const consumed = [];
+    const d = decideRoutingRaw(route({
+      irreversible: true, sanitized: undefined, containsSecretValue: undefined,
+      approval: { approvalId: 'appr-1' },
+    }), {
+      now: NOW,
+      describeOperation: () => ({ operationType: type, targetHash: HASH }),
+      resolveApproval: () => approval({ operationType: type }),
+      consumeApproval: (id) => { consumed.push(id); return true; },
+    });
+    assert.equal(d.status, 'blocked', type);
+    assert.ok(d.shareErrors.includes('SECRET_FLAG_REQUIRED'), `${type}: ${d.shareErrors}`);
+    assert.ok(d.shareErrors.includes('L1_SANITIZED_REQUIRED'), `${type}: ${d.shareErrors}`);
+    assert.deepEqual(consumed, [], `${type}: approval must not be consumed`);
+  }
+  // Declaring secret flag + sanitized (still no destination) routes
+  // with the bound approval: the fix targets omission, not the type.
+  const okRoute = decideRoutingRaw(route({
+    irreversible: true, approval: { approvalId: 'appr-1' },
+  }), {
+    now: NOW,
+    describeOperation: () => ({ operationType: 'production-publish', targetHash: HASH }),
+    resolveApproval: () => approval(),
+  });
+  assert.equal(okRoute.status, 'routed');
+  // Step level too: composite external-effect step without flags blocks.
+  const comp = decideRouting(compRoute([step({
+    irreversible: true, sanitized: undefined, containsSecretValue: undefined,
+    approval: { approvalId: 'appr-1' },
+  })]), trustedSteps({ 'appr-1': approval() },
+    { a: { operationType: 'production-publish', targetHash: HASH } }));
+  assert.equal(comp.status, 'blocked');
+});
+
+test('regression F-6/F-9 (Claude v6): unknown requiresApproval; non-STRICT destination mismatch', () => {
+  const unknown = decideRouting(route({
+    artifactKind: 'unknown', irreversible: true, approval: { approvalId: 'appr-1' },
+  }), trusted(approval({ operationType: 'data-delete' }), 'data-delete'));
+  assert.equal(unknown.status, 'routed');
+  assert.equal(unknown.requiresApproval, true);
+  for (const [type, destination] of [['local-read', 'peer'], ['local-write', 'peer'],
+    ['peer-share', 'local'], ['local-read', 'external'], ['peer-share', 'external']]) {
+    for (const dataClass of ['L0', 'L1', 'L2']) {
+      const d = decideRoutingRaw(route({
+        dataClass, destination,
+        itemConsent: true, normalized: true, containsFreeText: false,
+      }), { now: NOW, describeOperation: () => ({ operationType: type, targetHash: HASH }) });
+      assert.equal(d.status, 'blocked', `${type}->${destination} ${dataClass}`);
+      assert.ok(d.shareErrors.includes('OPERATION_DESTINATION_MISMATCH'),
+        `${type}->${destination}: ${d.shareErrors}`);
+    }
+  }
+});
+
+test('regression F-8 (Claude v6): deep nesting blocks with INPUT_TOO_DEEP, never throws', () => {
+  let deep = { leaf: 1 };
+  for (let i = 0; i < 20000; i += 1) deep = { a: deep };
+  const d = decideRoutingRaw(route({ junk: deep }),
+    { now: NOW, describeOperation: () => ({ operationType: 'local-read', targetHash: HASH }) });
+  assert.equal(d.status, 'blocked');
+  assert.ok(d.shareErrors.includes('INPUT_TOO_DEEP'));
+  // Deep nesting inside a known field is also refused, not routed.
+  const d2 = decideRoutingRaw(route({ approval: { approvalId: deep } }),
+    { now: NOW, describeOperation: () => ({ operationType: 'local-read', targetHash: HASH }) });
+  assert.equal(d2.status, 'blocked');
+  assert.equal(validateShareRequest({
+    dataClass: 'L0', destination: 'peer', containsSecretValue: false, costUsd: 0, junk: deep,
+  }).ok, false);
+  assert.equal(validateApproval({ ...approval(), junk: deep },
+    { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
 });
