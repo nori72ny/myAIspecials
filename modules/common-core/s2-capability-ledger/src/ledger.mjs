@@ -336,8 +336,14 @@ export function shadowRequests(ledger) {
 export function runShadowRouting(ledger) {
   return shadowRequests(ledger).map(({ id, descriptionJa, input, capability }) => {
     // Capability snapshots travel on the trusted side (opts), never in
-    // the request payload (D3/M-1).
-    const opts = { now: ledger.asOf, capability };
+    // the request payload (D3/M-1). The executor-side operation
+    // description is likewise trusted and now REQUIRED by S1 (X-1):
+    // shadow cases are benign local work except shadow-08, which
+    // describes the irreversible production-publish it rehearses.
+    const describeOperation = () => (id === 'shadow-08-irreversible-no-approval'
+      ? { operationType: 'production-publish', targetHash: '0'.repeat(64) }
+      : { operationType: 'local-read', targetHash: '0'.repeat(64) });
+    const opts = { now: ledger.asOf, capability, describeOperation };
     const decision = decideRouting(input, opts);
     const validation = validateRoutingDecision(decision, input, opts);
     // Determinism: same input must reproduce the same decision.

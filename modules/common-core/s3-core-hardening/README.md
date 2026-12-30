@@ -64,3 +64,22 @@ mulberry32、seed=20261230、性質ごとに4,000ケース（合計20,000ケー�
 - D4/D5/L-1/L-2：理由整列はコード単位比較、denyには必ずforbid理由、疎な配列もdeny。
 - H-4/D8：消費はS1統一ストア（ハッシュ連鎖・fsync・残留ロック回復・headピン）。M-2：台帳連鎖はheadピン必須（`allowUnpinned` 明示時のみ例外）、内外recordId一致、validUntil上限30日。
 - テスト31件。未配線のまま、合格ではない。鍵保管・承認者認証・失効・headピン保管・CI配線は残課題。
+
+## 外部再々々検査対応（2026-12-30、SOLA PR #17 Claude Sonnet 5.6、不合格・重大1件）
+- 重大（承認束縛オブジェクト未凍結＝承認後改変の亜種）＋probe P1〜P7を照合し隔離修正。承認構築出口（`approvalPayload`／`signApproval`／`resolveSignedApproval`／`verifiedApprovalsFromRecords`値／`normalizeOp`／判定結果）はdeepFreeze、検証側は各項目を1回だけ読む凍結スナップショットを判定し、`operationDigest`再計算照合を維持。getterの読み替え・解決後改変では束縛を変えられない。
+- P1：STRICT操作は`irreversible:false`＋固定宛先（local／peer含む）でも束縛承認必須（トップ・工程・L3 local）。P2：`describeOperation`指定時に記述欠落・例外は`OPERATION_DESCRIPTION_REQUIRED`でblocked。P3：`decideRequest`はゲート操作とルーティング単位をid・実効分類・宛先・不可逆・費用・安全/同意フラグ・承認IDで束縛し、不一致は`GATE_ROUTING_*`理由コードでdeny。P5：手組み「正規化済み」操作は正確な形・型でなければdeny。P7：`endpoint`を操作項目化しdigest束縛（宛先差し替えで承認無効）。消費は承認IDごとのO_EXCL原子マーカーを追加（ロック破損時も単回性維持、クラッシュ時はfail closed）。
+- 前提として残るもの（理由コード化済み／配線前提）：P4 同意フラグ（itemConsent等）は純関数では真偽を検証できず、配線層が同意ストア由来の値だけを渡すこと。P6 宛先なしルーティング単独は「行き先判定」のみで実行許可ではなく、`decideRequest`経由では秘密フラグ必須（`SECRET_FLAG_REQUIRED`）。`payloadDigest`は実行側が実内容＋宛先endpointから計算すること。記述子（describeOperation）なしではルーティング層はSTRICT意図を知り得ないため、配線では記述子必須＋decideRequest束縛を前提とする。
+- テストはS1 49件＋S2 19件＋S3 33件＝101件（既存94件維持＋新規7件）。未配線・合格ではない。CI未追加・Preview未確認・台帳未整備は残課題（別承認）。
+
+## 鍵・ピン保管設計（文書化のみ・未実装・配線は別承認）
+- 承認署名鍵（秘密鍵）：実行プロセス（ORIGIN/SOLA本番）からは読めない場所に置く。候補は所有者端末のセキュアストレージ／OSキーチェーン、または外部署名サービス。実行側は公開鍵のみ保持し、署名は所有者の本人認証（端末ロック＋承認画面での明示操作）を経た場合だけ行う。鍵は承認用・台帳用・消費ログ用で分離し、用途をpayloadTypeで束縛する。失効リストと鍵ローテーション手順（旧公開鍵の検証可能期間、失効時刻以降の承認拒否）を配線前に定める。実鍵の生成・保存は本スライスでは行っていない。
+- ピン保管：台帳head・消費head・契約（core-contract.json）ハッシュのピンは、書き換え可能な実行環境の外（レビュー済みリポジトリの保護ブランチ、または所有者署名付き設定）に置く。ピン更新は「新head＋根拠（対象PR/測定）＋所有者承認」を1組とし、自動更新はしない。ピン不一致・ピン欠落はfail closed（`allowUnpinned`は隔離テスト専用で本番配線では使わない）。消費ストア全削除はピン照合でのみ検出できるため、ピンの保管先が消費ストアと同一権限であってはならない。
+- 承認者認証：承認カードの発行者は所有者本人のみ。認証手段（パスキー等）と、承認画面に表示する操作要約（種別・対象ハッシュの元内容・宛先endpoint・期限）の一致確認を配線設計に含める。秘密鍵・ピンの実値、認証情報はリポジトリ・台帳・ログへ書かない。
+
+## 外部再々々検査対応（2026-12-30、ORIGIN PR #1972 Genspark、不合格・重大2件）
+- X-3【高】：`decideRequest`は2入力を突き合わせる。記述子なしではゲート操作からルーティング記述を導出し、記述子ありでは記述種別・対象ハッシュとゲート操作の一致を要求。複合最上位の宛先・不可逆・承認（ゲート操作に対応なし）は前提違反。承認IDはSTRICT以外も一致必須、送信payloadHashは対象ハッシュと一致必須、L2/L3/L4操作でのinterop許可は前提違反。L3はlocal-only・interop不可のまま。
+- X-4【高】：項目名をS1へ統一（`zdrRoute`・`modelSendConsent`。旧`zdr`は入力別名として正規化し、競合は未知項目）。L2モデル推論はS3でも`modelSendConsent`＋`zdrRoute`必須（`L2_MODEL_SEND_CONSENT_REQUIRED`／`L2_ZDR_ROUTE_REQUIRED`）。
+- X-5【中】：実行入口`decideRequestAndConsume`を追加。allowは承認を統一ストアで消費した後にのみ返し、消費済みは`verifiedApprovals`からも除去するため再判定・リプレイはdeny。消費ストアなしで承認付きallowは返さない。純判定`decideRequest`／`decideOps`は実行許可ではない。
+- X-6【中】：`operationDigest`は入力形態によらず正規化後操作のダイジェスト（正規化前後で署名と再計算がずれる罠を解消）。
+- X-7【中】：`normalizeOp`は冪等（正規化済み操作の再正規化で`unknownFields:['unknownFields']`にならない）。
+- テストはS1 53件＋S2 19件＋S3 37件＝109件（既存101件維持＋新規8件）。未配線・合格ではない。CI未追加・Preview未確認・台帳未整備は残課題（別承認）。

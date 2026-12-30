@@ -68,3 +68,16 @@ node --test test/core-contract.node-check.mjs
 - `model-inference` を承認種別に追加し、外部送信=`external-send`／モデル推論=`model-inference` でS1・S3統一（同一カードで両ゲート通過可）。targetHashは裸のhex64のみ、日時は秒必須・小数3桁までの厳密ISOでS1・S3単一実装。
 - 消費は `src/consume.mjs` の統一ストア（追記型ハッシュ連鎖ログ＋fsync＋残留ロック回復＋headピン照合）。S3も同じストアを使う。ログ全削除はheadピンなしでは検出できない（配線時にピンをレビュー済み場所へ固定すること）。
 - テスト44件。未配線・既定OFFのまま、外部再々々検査は未実施で合格ではない。CI未実行（ワークフロー変更は別承認）。
+
+## 外部再々々検査対応（2026-12-30、SOLA PR #17 Claude Sonnet 5.6、不合格・重大1件）
+- 承認束縛オブジェクトの凍結：契約・スキーマ、操作束縛（describeOperation結果）、承認レコードの凍結スナップショット、判定結果をdeepFreeze。各項目は1回だけ読み、承認後の改変・getter読み替えで束縛を変えられない。検証側は凍結確認＋対象ハッシュ照合を行う。
+- STRICT操作は`irreversible:false`＋固定宛先（local／peer含む）でも束縛承認必須。記述子欠落・例外は`OPERATION_DESCRIPTION_REQUIRED`、宛先ありで秘密フラグ省略は`SECRET_FLAG_REQUIRED`でblocked（前提違反の理由コード）。
+- 消費ストアに承認IDごとの原子マーカー（O_EXCL）を追加し、ロック破損時も単回性を維持。
+- テスト49件（既存44件維持＋新規5件）。未配線・合格ではない。鍵・ピン保管設計はS3 READMEに文書化（未実装）。
+
+## 外部再々々検査対応（2026-12-30、ORIGIN PR #1972 Genspark、不合格・重大2件）
+- X-1【重大】：信頼できる操作記述（`opts.describeOperation`、または既知の操作種別を持つ短縮束縛）を全ルーティング単位で必須化した。記述なし・null・例外・種別不明は`OPERATION_DESCRIPTION_REQUIRED`でblocked。`irreversible:false`＋`destination:'local'`と申告しても、記述がSTRICT種別（data-delete等6種）なら束縛承認必須のまま。複合の最上位は、宛先・不可逆・承認を自ら宣言する場合のみ記述必須（工程は常時必須）。
+- X-2【重大】：peer共有の費用例外を廃止。`validateShareRequest`は宛先によらず`costUsd===0`必須（5・`'free'`・省略・nullは`COST_NONZERO_DENIED`）。
+- X-5【中】：`opts.consumeApproval(approvalId)`を渡すと判定と単回消費が結合し、再判定（リプレイ）は`APPROVAL_CONSUMPTION_FAILED`でblocked。コールバックなしの純判定は実行許可ではない。`validateRoutingDecision`は消費しない。
+- X-9【低】：`reasonCode`→`ruleId`対応を単一表`REASON_RULE`にし、判定は表から組み立てる。組ずれは`REASON_RULE_MISMATCH`で拒否（複合の既定統括は`COMPOSITE_DEFAULT_COORDINATOR`／R4）。
+- テスト53件（既存49件維持：ヘルパーが実行側記述を明示し、peer共有入力に`costUsd:0`を明示。新規4件）。未配線・合格ではない。

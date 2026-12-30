@@ -129,6 +129,20 @@ export function consumeApprovalId(storeDir, approvalId, opts = {}) {
       prevHash: head,
     };
     entry.entryHash = sha256Hex(canon(entry));
+    // Atomic single-use marker (RE4, inspector patch verified): an
+    // O_EXCL create per approvalId holds even if the directory lock is
+    // broken/stale-recovered under a live holder. Marker precedes the
+    // log append, so a crash between them fails closed (consumed),
+    // never reusable. Deleting the whole store still resets both —
+    // head pinning remains the wiring premise.
+    const idsDir = join(storeDir, 'ids');
+    mkdirSync(idsDir, { recursive: true });
+    try { closeSync(openSync(join(idsDir, sha256Hex(approvalId)), 'wx')); }
+    catch (e) {
+      if (e.code === 'EEXIST') return { ok: false, errors: ['ALREADY_CONSUMED'] };
+      throw e;
+    }
+    fsyncDir(idsDir);
     const fd = openSync(logPath, 'a');
     try {
       appendFileSync(fd, JSON.stringify(entry) + '\n');

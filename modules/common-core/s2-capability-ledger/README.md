@@ -74,3 +74,7 @@ node --test test/capability-ledger.node-check.mjs
 - 台帳の未知項目・レコード未知項目を拒否し、`provisionalThresholds` が契約JSONと一致しない台帳を拒否する。
 - 既知ギャップは不変：`expiresAt` 0/22・`taskCategory` 0/22、出典原典未同梱のため外部はA2を採点できない。数値・段階・記載は変更していない。外部合格0件、合格ではない。
 - 注意（Claude M-3）：ORIGINは公開リポジトリのため、台帳の内部状況メモを公開側へ置く意図はpush前に要確認。
+
+## 外部再々々検査対応（2026-12-30、ORIGIN PR #1972 Genspark、X-8）
+- X-8【中】R5（能力上書き）は実データでは発火不能、は既知のまま明記する：現台帳22件に`taskCategory`・`expiresAt`は0/22、`allAxesMin`は本物認証（運用8.9・分母1）のみで、全軸9.0以上・分母10以上・鮮度30日以内・passed=true・同一taskCategoryを満たす組は0件。したがって台帳スナップショットからR5は発火せず、シャドウでも`CAPABILITY_OVERRIDE`は0件。これを発火させるための数値作成・分類付けはしない。発火可能化は、実測（全軸9.0以上）と台帳データ変更（taskCategory・expiresAt追加）の承認が揃った後の別工程。
+- シャドウ判定はS1の記述必須化（X-1）に合わせ、実行側記述（通常local-read、shadow-08はproduction-publish）を信頼側optsで渡す。台帳データは無変更。テスト19件維持。合格ではない。

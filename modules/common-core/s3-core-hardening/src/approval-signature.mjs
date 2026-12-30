@@ -16,7 +16,7 @@
 import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
-import { CONTRACT } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, deepFreeze, snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
 import {
   consumeApprovalId, readConsumedLog, consumedLogPath,
 } from '../../s1-core-contract/src/consume.mjs';
@@ -35,19 +35,22 @@ export function operationHash(descriptor) {
 
 // Build a signable payload with the constant STRICT fields filled in.
 export function approvalPayload({ approvalId, operationType, targetHash, issuedAt, expiresAt, nonce }) {
-  return {
+  // Frozen at construction exit (RE4): the binding object handed to the
+  // signer cannot be mutated afterwards.
+  return Object.freeze({
     payloadType: APPROVAL_PAYLOAD_TYPE,
     approvalId, operationType, operationCount: 1, targetHash,
     issuedAt, expiresAt, consumedAt: null, costUsd: 0,
     status: 'approved', nonce,
-  };
+  });
 }
 
-export function signApproval(payload, privateKey) {
+export function signApproval(rawPayload, privateKey) {
+  const payload = snapshotFrozen(rawPayload);
   const errors = validatePayload(payload);
   if (errors.length > 0) throw new TypeError('INVALID_APPROVAL_PAYLOAD:' + errors.join(','));
   const signature = cryptoSign(null, Buffer.from(canonicalize(payload), 'utf8'), privateKey);
-  return { alg: 'Ed25519', payload: { ...payload }, signature: signature.toString('base64') };
+  return deepFreeze({ alg: 'Ed25519', payload, signature: signature.toString('base64') });
 }
 
 function validatePayload(p) {
@@ -87,7 +90,9 @@ function signatureOk(record, publicKey) {
 
 // now: verifier clock (epoch ms or strict ISO). Expiry is judged
 // against `now`, never against a requester-supplied time.
-export function verifyApproval(record, { publicKey, expectedOperationType, expectedTargetHash, now } = {}) {
+export function verifyApproval(rawRecord, { publicKey, expectedOperationType, expectedTargetHash, now } = {}) {
+  const record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
+    ? snapshotFrozen(rawRecord) : rawRecord;
   const errors = [];
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     return { ok: false, errors: ['RECORD_NOT_OBJECT'] };
@@ -121,7 +126,9 @@ export function verifyApproval(record, { publicKey, expectedOperationType, expec
 // valid and it is unexpired at the verifier clock. Binding to the
 // concrete operation is checked by the caller (S1 validateApproval /
 // gate), which knows the executor-described operation.
-export function resolveSignedApproval(record, { publicKey, now } = {}) {
+export function resolveSignedApproval(rawRecord, { publicKey, now } = {}) {
+  const record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
+    ? snapshotFrozen(rawRecord) : rawRecord;
   if (!record || typeof record !== 'object' || record.alg !== 'Ed25519') return null;
   if (validatePayload(record.payload).length) return null;
   if (signatureOk(record, publicKey)) return null;
@@ -130,7 +137,7 @@ export function resolveSignedApproval(record, { publicKey, now } = {}) {
   const issued = parseIsoInstant(record.payload.issuedAt);
   const expires = parseIsoInstant(record.payload.expiresAt);
   if (expires <= nowMs || issued > nowMs) return null;
-  return { ...record.payload };
+  return snapshotFrozen(record.payload); // frozen copy; closure-held originals never escape mutable
 }
 
 // Wiring helpers so verified approvals are registered mechanically,
@@ -149,11 +156,11 @@ export function verifiedApprovalsFromRecords(records, { publicKey, now } = {}) {
   for (const record of records ?? []) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) {
-      map.set(payload.approvalId, {
+      map.set(payload.approvalId, Object.freeze({
         operationType: payload.operationType,
         targetHash: payload.targetHash,
         expiresAt: payload.expiresAt,
-      });
+      }));
     }
   }
   return map;

@@ -20,7 +20,8 @@
 // Changing classification, type, destination or payload after approval
 // therefore invalidates the approval. A self-asserted "approved:true"
 // is an unknown field and forbids. ctx.now is the verifier clock.
-import { CONTRACT, decideRouting } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
+import { consumeApprovalId } from '../../s1-core-contract/src/consume.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 
 export const OP_TYPES = CONTRACT.operations.types;
@@ -29,27 +30,70 @@ export const DATA_CLASSES = Object.keys(CONTRACT.dataClasses);
 export const STRICT_TYPES = new Set(CONTRACT.operations.strictTypes);
 const FIXED_DESTINATION = CONTRACT.operations.fixedDestinations;
 const LOCAL_DATA_TYPES = new Set(CONTRACT.operations.localDataTypes);
+// X-4: field names are unified with S1 (zdrRoute, modelSendConsent).
+// The old S3 name 'zdr' is accepted as an input alias only and always
+// normalized to zdrRoute, so one consent vocabulary crosses both gates.
 const OP_FIELDS = new Set([
   'id', 'type', 'destination', 'dataClass', 'containsSecretValue', 'costUsd',
   'irreversible', 'sanitized', 'itemConsent', 'normalized', 'containsFreeText',
-  'zdr', 'payloadDigest', 'targetHash', 'approvalId',
+  'modelSendConsent', 'zdrRoute', 'payloadDigest', 'targetHash', 'approvalId', 'endpoint',
 ]);
+const OP_INPUT_FIELDS = new Set([...OP_FIELDS, 'zdr']);
 const boolOrNull = (v) => (typeof v === 'boolean' ? v : null);
 const strOrNull = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
 
-export function normalizeOp(raw) {
+const NORMALIZED_KEYS = new Set([...OP_FIELDS, 'unknownFields']);
+function isNormalizedOp(op) {
+  // RE4/P5: a hand-assembled "normalized" op must match normalizeOp's
+  // exact output shape/types; anything else (e.g. irreversible:'yes')
+  // is re-denied as UNKNOWN instead of slipping past null checks.
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return false;
+  const keys = Object.keys(op);
+  if (keys.length !== NORMALIZED_KEYS.size || keys.some((k) => !NORMALIZED_KEYS.has(k))) return false;
+  const boolOrNullOk = (v) => v === null || typeof v === 'boolean';
+  const strOrNullOk = (v) => v === null || (typeof v === 'string' && v.length > 0);
+  return strOrNullOk(op.id)
+    && (OP_TYPES.includes(op.type) || op.type === 'UNKNOWN')
+    && (DESTINATIONS.includes(op.destination) || op.destination === 'UNKNOWN')
+    && (DATA_CLASSES.includes(op.dataClass) || op.dataClass === 'UNKNOWN')
+    && boolOrNullOk(op.containsSecretValue) && boolOrNullOk(op.irreversible)
+    && boolOrNullOk(op.sanitized) && boolOrNullOk(op.itemConsent)
+    && boolOrNullOk(op.normalized) && boolOrNullOk(op.containsFreeText)
+    && boolOrNullOk(op.modelSendConsent) && boolOrNullOk(op.zdrRoute)
+    && (op.costUsd === null || (typeof op.costUsd === 'number' && Number.isFinite(op.costUsd)))
+    && (op.payloadDigest === null || isHex64(op.payloadDigest))
+    && (op.targetHash === null || isHex64(op.targetHash))
+    && strOrNullOk(op.approvalId) && strOrNullOk(op.endpoint)
+    && Array.isArray(op.unknownFields)
+    && op.unknownFields.every((k) => typeof k === 'string');
+}
+
+export function normalizeOp(rawInput) {
+  // Snapshot once + freeze (RE4): later mutation of the caller's object
+  // cannot change the operation that was judged / approval-bound.
+  const raw = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+    ? snapshotFrozen(rawInput) : rawInput;
+  // X-7: normalization is idempotent. An already-normalized op (exact
+  // shape/types) passes through unchanged instead of gaining
+  // unknownFields:['unknownFields'] on the second pass.
+  if (isNormalizedOp(raw)) return snapshotFrozen(raw);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return {
+    return Object.freeze({
       id: null, type: 'UNKNOWN', destination: 'UNKNOWN', dataClass: 'UNKNOWN',
       containsSecretValue: null, costUsd: null, irreversible: null,
       sanitized: null, itemConsent: null, normalized: null,
-      containsFreeText: null, zdr: null, payloadDigest: null,
+      containsFreeText: null, modelSendConsent: null, zdrRoute: null, payloadDigest: null,
       targetHash: null, approvalId: null,
-      unknownFields: ['<not-an-object>'],
-    };
+      endpoint: null,
+      unknownFields: Object.freeze(['<not-an-object>']),
+    });
   }
-  const unknownFields = Object.keys(raw).filter((k) => !OP_FIELDS.has(k)).sort();
-  return {
+  const unknown = Object.keys(raw).filter((k) => !OP_INPUT_FIELDS.has(k));
+  // Alias conflict (zdr vs zdrRoute disagreeing) is unknown, not a pick.
+  const zdrConflict = raw.zdr !== undefined && raw.zdrRoute !== undefined && raw.zdr !== raw.zdrRoute;
+  if (zdrConflict) unknown.push('zdr');
+  const unknownFields = Object.freeze(unknown.sort());
+  return Object.freeze({
     id: strOrNull(raw.id),
     type: OP_TYPES.includes(raw.type) ? raw.type : 'UNKNOWN',
     destination: DESTINATIONS.includes(raw.destination) ? raw.destination : 'UNKNOWN',
@@ -61,12 +105,17 @@ export function normalizeOp(raw) {
     itemConsent: boolOrNull(raw.itemConsent),
     normalized: boolOrNull(raw.normalized),
     containsFreeText: boolOrNull(raw.containsFreeText),
-    zdr: boolOrNull(raw.zdr),
+    modelSendConsent: boolOrNull(raw.modelSendConsent),
+    zdrRoute: zdrConflict ? null : boolOrNull(raw.zdrRoute !== undefined ? raw.zdrRoute : raw.zdr),
     payloadDigest: isHex64(raw.payloadDigest) ? raw.payloadDigest : null,
     targetHash: isHex64(raw.targetHash) ? raw.targetHash : null,
     approvalId: strOrNull(raw.approvalId),
+    // Recipient binding (RE4/P7): when supplied, endpoint is part of
+    // operationDigest, so swapping recipient after approval invalidates
+    // it. Wiring must also fold the endpoint into payloadDigest.
+    endpoint: strOrNull(raw.endpoint),
     unknownFields,
-  };
+  });
 }
 
 // Digest binding an approval to this exact operation description.
@@ -74,7 +123,12 @@ export function normalizeOp(raw) {
 // layer signs this digest as the approval targetHash; the gate
 // recomputes it, so post-approval edits are detected (C-2).
 export function operationDigest(op) {
-  const { approvalId, targetHash, unknownFields, id, ...bound } = op;
+  // X-6: the digest is always over the NORMALIZED op, whichever form
+  // the caller hands in. Signing operationDigest(rawOp) and the gate
+  // recomputing over normalizeOp(rawOp) can no longer diverge (the
+  // pre/post-normalization trap); unknown fields still forbid at the
+  // gate via unknownFields, they are just not digest material.
+  const { approvalId, targetHash, unknownFields, id, ...bound } = normalizeOp(op);
   return canonicalHash(bound);
 }
 
@@ -95,12 +149,15 @@ export function normalizeOps(input) {
 
 function approvalState(op, ctx) {
   if (op.approvalId === null) return 'none';
-  const rec = ctx.verifiedApprovals instanceof Map
+  const rawRec = ctx.verifiedApprovals instanceof Map
     ? ctx.verifiedApprovals.get(op.approvalId) : undefined;
-  if (!rec || typeof rec !== 'object') return 'invalid';
+  if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) return 'invalid';
+  const rec = snapshotFrozen(rawRec); // frozen snapshot judged (RE4)
+  if (!Object.isFrozen(rec)) return 'invalid';
   const now = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
   const exp = parseIsoInstant(rec.expiresAt);
   if (!Number.isFinite(now) || !Number.isFinite(exp) || exp <= now) return 'invalid';
+  if (rec.consumedAt !== undefined && rec.consumedAt !== null) return 'invalid';
   if (rec.operationType !== op.type) return 'invalid';
   // Recompute, never trust the declared hash alone (C-2).
   if (op.payloadDigest === null || op.targetHash === null) return 'invalid';
@@ -168,10 +225,16 @@ function evaluateOp(op, ctx, duplicateIds) {
     && (op.dataClass === 'L0' || (op.dataClass === 'L1' && op.sanitized === true))) {
     P('PERMIT_EXTERNAL_SEND');
   }
+  // X-4: L2 model inference needs the same consent pair as S1 —
+  // modelSendConsent AND zdrRoute — on top of item consent etc.
+  if (op.type === 'model-inference' && op.dataClass === 'L2') {
+    if (op.modelSendConsent !== true) F('L2_MODEL_SEND_CONSENT_REQUIRED');
+    if (op.zdrRoute !== true) F('L2_ZDR_ROUTE_REQUIRED');
+  }
   if (op.type === 'model-inference' && op.destination === 'model-inference' && approval === 'bound'
     && (op.dataClass === 'L0'
       || (op.dataClass === 'L1' && op.sanitized === true)
-      || (op.dataClass === 'L2' && l2ShareOk && op.zdr === true))) {
+      || (op.dataClass === 'L2' && l2ShareOk && op.modelSendConsent === true && op.zdrRoute === true))) {
     P('PERMIT_MODEL_INFERENCE');
   }
   // STRICT operations fixed to the local boundary (data-change/delete,
@@ -214,7 +277,7 @@ const codeUnitCompare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function decideNormalizedOps(rawOps, ctx = {}) {
   const ops = Array.from(rawOps ?? [], (op) => (
-    op && typeof op === 'object' && Array.isArray(op.unknownFields) ? op : normalizeOp(null)
+    isNormalizedOp(op) ? snapshotFrozen(op) : normalizeOp(null)
   ));
   const counts = new Map();
   for (const op of ops) if (op.id !== null) counts.set(op.id, (counts.get(op.id) ?? 0) + 1);
@@ -244,21 +307,158 @@ export function decideNormalizedOps(rawOps, ctx = {}) {
   if (decision === 'deny' && !reasons.some((r) => r.effect === 'forbid')) {
     reasons.push({ opId: null, effect: 'forbid', rule: 'DEFAULT_DENY' });
   }
-  return { decision, reasons, ops };
+  return deepFreeze({ decision, reasons, ops });
 }
 
 // Unified entry (improvement 1): gate + routing in one call so the
 // content judged cannot be swapped between the two checks by the
 // caller re-assembling inputs. Allow requires BOTH the operation gate
-// to allow AND routing to route (or stay local-only). Approval
-// consumption at execution time is still required (consume.mjs).
-export function decideRequest({ ops, routingInput } = {}, ctx = {}) {
+// to allow AND routing to route (or stay local-only). This pure
+// judgement is NOT an execution permission: execution must go through
+// decideRequestAndConsume (X-5), which couples allow to single-use
+// approval consumption.
+export function decideRequest({ ops, routingInput: rawRoutingInput } = {}, ctx = {}) {
   const gate = decideOps(ops, ctx);
-  const routing = decideRouting(routingInput, ctx);
+  const routingInput = rawRoutingInput && typeof rawRoutingInput === 'object'
+    ? snapshotFrozen(rawRoutingInput) : rawRoutingInput;
+  // X-3: the routing side is described FROM the gate ops when the
+  // caller supplies no descriptor, and a caller descriptor is recorded
+  // and cross-checked against the gate op. Either way the operation
+  // type/target routing judges is the operation the gate judged.
+  const described = new Map();
+  const gateById = new Map(gate.ops.map((o) => [o.id, o]));
+  const describeOperation = (scope, obj) => {
+    const id = scope === 'step' ? obj?.stepId : obj?.requestId;
+    let binding = null;
+    if (typeof ctx.describeOperation === 'function') {
+      try { binding = ctx.describeOperation(scope, obj, routingInput); } catch { binding = null; }
+    } else {
+      const op = gateById.get(id);
+      if (op) binding = { operationType: op.type, targetHash: op.targetHash };
+    }
+    if (binding && typeof binding === 'object') {
+      described.set(`${scope}:${id}`, {
+        operationType: binding.operationType ?? binding.expectedOperationType,
+        targetHash: binding.targetHash ?? binding.expectedTargetHash,
+      });
+    }
+    return binding;
+  };
+  const routing = decideRouting(routingInput, { ...ctx, describeOperation });
   const routingOk = routing.status === 'routed' || routing.status === 'local-only';
-  return {
-    decision: gate.decision === 'allow' && routingOk ? 'allow' : 'deny',
+  // RE4/P3 + X-3: gate ops and routing units must describe the SAME
+  // work — id, described type/target, effective data class,
+  // destination, irreversible, cost, safety/consent flags (including
+  // modelSendConsent/zdrRoute, X-4), approvalId, and send payload
+  // hash. A benign gate op cannot launder an unrelated routing
+  // request, and composite top-level sends/irreversibility that no
+  // gate op represents are premise violations.
+  const premiseErrors = [];
+  const isComposite = Array.isArray(routingInput?.steps) && routingInput.steps.length > 0;
+  const units = isComposite ? routingInput.steps : [routingInput];
+  const rank = (c) => DATA_CLASSES.indexOf(c);
+  if (!routingInput || typeof routingInput !== 'object') premiseErrors.push('ROUTING_INPUT_REQUIRED');
+  else if (units.length !== gate.ops.length) premiseErrors.push('GATE_ROUTING_UNIT_COUNT_MISMATCH');
+  else {
+    if (isComposite) {
+      if (routingInput.destination !== undefined && routingInput.destination !== 'local') {
+        premiseErrors.push('GATE_ROUTING_TOP_DESTINATION_UNBOUND');
+      }
+      if (routingInput.irreversible === true) premiseErrors.push('GATE_ROUTING_TOP_IRREVERSIBLE_UNBOUND');
+      if (routingInput.approval?.approvalId) premiseErrors.push('GATE_ROUTING_TOP_APPROVAL_UNBOUND');
+    }
+    for (const u of units) {
+      const unitId = u?.stepId ?? u?.requestId;
+      const op = gateById.get(unitId);
+      if (!op) { premiseErrors.push('GATE_ROUTING_OP_UNMATCHED'); continue; }
+      const scope = isComposite ? 'step' : 'top';
+      const binding = described.get(`${scope}:${unitId}`);
+      if (!binding || binding.operationType !== op.type) {
+        premiseErrors.push('GATE_ROUTING_OPERATION_TYPE_MISMATCH');
+      } else if (op.targetHash !== null && binding.targetHash !== op.targetHash) {
+        premiseErrors.push('GATE_ROUTING_TARGET_HASH_MISMATCH');
+      }
+      const cls = rank(u.dataClass) > rank(routingInput.dataClass) ? u.dataClass : routingInput.dataClass;
+      const flag = (k) => (u[k] === undefined ? null : u[k]);
+      if (op.dataClass !== cls) premiseErrors.push('GATE_ROUTING_DATA_CLASS_MISMATCH');
+      if (op.destination !== (u.destination ?? 'local')) premiseErrors.push('GATE_ROUTING_DESTINATION_MISMATCH');
+      if (op.irreversible !== u.irreversible) premiseErrors.push('GATE_ROUTING_IRREVERSIBLE_MISMATCH');
+      if (op.costUsd !== u.costUsd) premiseErrors.push('GATE_ROUTING_COST_MISMATCH');
+      if (op.containsSecretValue !== true && u.containsSecretValue === undefined) {
+        premiseErrors.push('SECRET_FLAG_REQUIRED');
+      } else if (op.containsSecretValue !== flag('containsSecretValue')) {
+        premiseErrors.push('GATE_ROUTING_SECRET_FLAG_MISMATCH');
+      }
+      for (const k of ['itemConsent', 'normalized', 'containsFreeText', 'sanitized',
+        'modelSendConsent', 'zdrRoute']) {
+        if (op[k] !== flag(k) && !(op[k] === null && u[k] === undefined)) {
+          premiseErrors.push(`GATE_ROUTING_FLAG_MISMATCH:${k}`);
+        }
+      }
+      if ((u.approval?.approvalId ?? null) !== op.approvalId) {
+        premiseErrors.push('GATE_ROUTING_APPROVAL_MISMATCH');
+      }
+      if ((u.destination === 'external' || u.destination === 'model-inference')
+          && (u.payloadHash ?? null) !== op.targetHash) {
+        premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
+      }
+    }
+    // Interop may only be allowed for L0/L1 gate work (X-3): routing
+    // interopAllowed over L2/L3/L4 ops is a premise violation even if
+    // every per-unit field happened to match.
+    if (routing.interopAllowed
+        && gate.ops.some((o) => !['L0', 'L1'].includes(o.dataClass))) {
+      premiseErrors.push('GATE_ROUTING_INTEROP_ON_PERSONAL_DATA');
+    }
+  }
+  const bound = premiseErrors.length === 0;
+  return deepFreeze({
+    decision: gate.decision === 'allow' && routingOk && bound ? 'allow' : 'deny',
+    premiseErrors: [...new Set(premiseErrors)],
     gate,
     routing,
-  };
+  });
+}
+
+// X-5: execution entry. Judgement and single-use consumption are one
+// step: allow is returned only after every approval the gate relied
+// on has been consumed in the unified store, and consumed approvals
+// are removed from ctx.verifiedApprovals so an immediate re-judgement
+// in this process also denies. Replaying the same request therefore
+// denies (ALREADY_CONSUMED), it does not allow twice.
+export function decideRequestAndConsume(input, ctx = {}, consumeOpts = {}) {
+  const result = decideRequest(input, ctx);
+  if (result.decision !== 'allow') return deepFreeze({ ...result, consumedApprovalIds: [] });
+  const approvals = result.gate.ops.filter((o) => o.approvalId !== null);
+  if (!approvals.length) return deepFreeze({ ...result, consumedApprovalIds: [] });
+  if (typeof consumeOpts.storeDir !== 'string' || consumeOpts.storeDir.length === 0) {
+    return deepFreeze({
+      ...result, decision: 'deny',
+      premiseErrors: [...result.premiseErrors, 'CONSUMPTION_STORE_REQUIRED'],
+      consumedApprovalIds: [],
+    });
+  }
+  const nowMs = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
+  let expectedHeadHash = consumeOpts.expectedHeadHash;
+  const consumedApprovalIds = [];
+  for (const op of approvals) {
+    let r;
+    try {
+      r = consumeApprovalId(consumeOpts.storeDir, op.approvalId, {
+        targetHash: op.targetHash, now: nowMs, expectedHeadHash,
+        lockTimeoutMs: consumeOpts.lockTimeoutMs, lockStaleMs: consumeOpts.lockStaleMs,
+      });
+    } catch { r = { ok: false, errors: ['CONSUMPTION_STORE_CORRUPT'] }; }
+    if (!r.ok) {
+      return deepFreeze({
+        ...result, decision: 'deny',
+        premiseErrors: [...result.premiseErrors, ...(r.errors ?? ['APPROVAL_CONSUMPTION_FAILED'])],
+        consumedApprovalIds,
+      });
+    }
+    consumedApprovalIds.push(op.approvalId);
+    expectedHeadHash = r.headHash;
+    if (ctx.verifiedApprovals instanceof Map) ctx.verifiedApprovals.delete(op.approvalId);
+  }
+  return deepFreeze({ ...result, consumedApprovalIds });
 }
