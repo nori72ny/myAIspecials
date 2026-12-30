@@ -762,6 +762,15 @@ describe("originSuperlativeNameCategory — systematic phrasing coverage (§72(b
     ["日本で一番高い山の名前はなに？", "山"],
     ["国内最大の湖の名前を教えてください", "湖"],
     ["日本で最も古い城の名称は？", "城"],
+    // §116 observation (2026-12-13): the bare は？ identity form
+    // and ranking requests fabricated the ranking on the direct
+    // path. Both are identity asks over the superlative category.
+    ["日本で一番大きい湖は？面積の大きい順に教えてください。", "湖"],
+    ["日本で一番大きい湖は？", "湖"],
+    ["日本で一番長い川を長さの順に教えてください", "川"],
+    ["世界で一番高い山のランキングを教えてください", "山"],
+    ["国内最大の湖を面積順で教えてください", "湖"],
+    ["日本で一番深い湖の順位を教えてください", "湖"],
   ])("returns the category for: %s", (message, category) => {
     expect(originSuperlativeNameCategory(message)).toBe(category);
   });
@@ -770,6 +779,9 @@ describe("originSuperlativeNameCategory — systematic phrasing coverage (§72(b
     ["日本で一番長い川の長さは何kmですか？"],
     ["世界で一番高い山の標高は何mですか？"],
     ["日本で一番長い川はどこにありますか？"],
+    // A measure ask with no ranking request stays on the value
+    // path even in the bare-は？ neighbourhood (§116 fix boundary).
+    ["日本で一番大きい湖の面積は何km2ですか？"],
     ["一番人気のラーメン屋の名前を教えてください"],
     ["日本で一番売れている車の名前を教えてください"],
   ])("stays null for: %s", (message) => {
@@ -793,6 +805,10 @@ describe("originSuperlativeRetrievalQueries — retrieval phrasings (DR-P81, §9
     ["世界で一番大きな湖の名前を教えてください", ["世界で一番大きな湖", "世界 最も大きい 湖", "世界 一番大きい 湖"]],
     ["世界で一番流域面積が広い川はどこですか？", ["世界で一番流域面積が広い川", "世界 最も流域面積が広い 川", "世界 一番流域面積が広い 川"]],
     ["日本で最も深い湖の名前を教えてください", ["日本で最も深い湖", "日本 最も深い 湖", "日本 一番深い 湖"]],
+    // §116: the ranking-request shape derives the same variants
+    // from its superlative phrase; the ranking tail is not part
+    // of any retrieval query.
+    ["日本で一番大きい湖は？面積の大きい順に教えてください。", ["日本で一番大きい湖", "日本 最も大きい 湖", "日本 一番大きい 湖"]],
   ])("returns the phrasings for: %s", (message, queries) => {
     expect(originSuperlativeRetrievalQueries(message)).toEqual(queries);
   });
@@ -819,6 +835,21 @@ describe("classifyOriginSearchQuestion superlative name questions (DR-P83)", () 
     expect(classifyOriginSearchQuestion("日本で一番長い川はどこですか").type).toBe("stable");
     expect(classifyOriginSearchQuestion("世界で一番深い湖の名前を教えてください。").type).toBe("stable");
     expect(classifyOriginSearchQuestion("日本で一番高い山の名前を教えてください").type).toBe("stable");
+  });
+
+  it("classifies the §116 bare-は？ ranking request as stable with the raw query", () => {
+    // Production 2026-12-13: this exact phrasing fell through to
+    // no_search/default and the direct path fabricated the lake
+    // ranking. It must take the grounded superlative-name route.
+    const message = "日本で一番大きい湖は？面積の大きい順に教えてください。";
+    const result = classifyOriginSearchQuestion(message);
+    expect(result.type).toBe("stable");
+    expect(result.rule).toBe("superlative-name");
+    // The classification query is the NFKC-normalized text (？→?),
+    // as for every superlative-name question.
+    expect(result.query).toBe(message.normalize("NFKC"));
+    expect(classifyOriginSearchQuestion("日本で一番大きい湖は？").type).toBe("stable");
+    expect(classifyOriginSearchQuestion("世界で一番高い山のランキングを教えてください").type).toBe("stable");
   });
 
   it("keeps superlative measure questions on the default path", () => {

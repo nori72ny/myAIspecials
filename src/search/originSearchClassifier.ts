@@ -323,6 +323,28 @@ const SUPERLATIVE_NAME_MARKER =
   /(?:日本一|日本で一番|日本で最も|世界一|世界で一番|世界で最も|国内最大|国内最長|最大の|最長の|最も(?:長い|高い|大きい|深い|広い|古い))/;
 const SUPERLATIVE_NAME_IDENTITY_ASK =
   /(?:どこですか|何ですか|なんですか|何という|なんという|名前は|名称は|何と呼ば|なんと呼ば|名前を教え|名称を教え|名前を聞かせ|名前が知りたい|名前を知りたい|その名は|名前はなに|名称はなに)/;
+// Register §116 observation (2026-12-13, production): the bare
+// 「…湖は？」 identity form and the ranking-request form
+// (「面積の大きい順に教えてください」) carried neither identity
+// ask above, so 「日本で一番大きい湖は？面積の大きい順に教えて
+// ください。」 fell through to the direct path, which fabricated
+// the ranking (a nonexistent lake, a missing サロマ湖). A bare
+// category＋は？ is the same identity ask with the question word
+// dropped, and a ranking request over a superlative category
+// asks for ordered proper nouns — the same fabrication surface,
+// multiplied. Both forms therefore count as identity asks here,
+// which routes them through classification (stable /
+// superlative-name), the response-policy promotion, the
+// retrieval variants and name verification exactly like the
+// explicit name asks. Measure asks still carry neither form
+// (「…の長さは何kmですか」) and stay on the value path, as does
+// the location ask (「…はどこにありますか」 — は is not followed
+// by ？).
+const SUPERLATIVE_NAME_BARE_IDENTITY_ASK = new RegExp(
+  `${SUPERLATIVE_NAME_CATEGORY.source}は[？?]`,
+);
+const SUPERLATIVE_NAME_RANKING_ASK =
+  /(?:大きい順|小さい順|長い順|短い順|高い順|低い順|深い順|浅い順|広い順|狭い順|古い順|新しい順|面積順|長さ順|高さ順|順に|順番|ランキング|順位)/;
 
 /**
  * The feature category a superlative name question asks about
@@ -334,7 +356,11 @@ const SUPERLATIVE_NAME_IDENTITY_ASK =
 export function originSuperlativeNameCategory(message: string): string | null {
   const text = (message ?? "").normalize("NFKC").trim();
   if (!SUPERLATIVE_NAME_MARKER.test(text)) return null;
-  if (!SUPERLATIVE_NAME_IDENTITY_ASK.test(text)) return null;
+  if (
+    !SUPERLATIVE_NAME_IDENTITY_ASK.test(text)
+    && !SUPERLATIVE_NAME_BARE_IDENTITY_ASK.test(text)
+    && !SUPERLATIVE_NAME_RANKING_ASK.test(text)
+  ) return null;
   const match = SUPERLATIVE_NAME_CATEGORY.exec(text);
   return match ? match[1] : null;
 }
