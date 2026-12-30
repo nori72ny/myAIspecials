@@ -594,6 +594,16 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     expect(response.body).toMatchObject({ ok: false, code: "AI_NEWS_UNAVAILABLE", reason: "rss-network" });
   });
 
+  it("blocks cross-site voice transcription before the 2mb body parser (403, not 413)", async () => {
+    const response = await request(createOriginApp({}))
+      .post("/api/voice/transcribe")
+      .set("Content-Type", "audio/webm")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send(Buffer.alloc(2 * 1024 * 1024 + 1));
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+  });
+
   it("reports the primary route's upstream HTTP status in the 502 body", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("server error", { status: 500 })));
     const response = await request(createOriginApp({})).get("/api/orin/ai-news");

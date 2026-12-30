@@ -3,7 +3,8 @@ import {
   transcribeOriginVoiceAudio,
   type OriginVoiceDailyLimiter,
 } from './cloudflareVoiceTranscription.js';
-import { isCrossSiteBrowserRequestWithoutOrigin } from '../server/originSecurity.js';
+import type { NextFunction } from 'express';
+import { isFetchMetadataBlocked } from '../server/originSecurity.js';
 
 /**
  * POST /api/voice/transcribe (PR-V2, design: VOICE_INPUT_RECON_2026-11-12).
@@ -18,8 +19,9 @@ import { isCrossSiteBrowserRequestWithoutOrigin } from '../server/originSecurity
  * The same-origin rule from requireSafeOriginChatRequest applies here,
  * minus its JSON content-type requirement (this endpoint takes audio,
  * not JSON): when an Origin header is present it must parse and match
- * the request host or the configured APP_URL origin. A missing Origin
- * combined with Sec-Fetch-Site: cross-site is also blocked.
+ * the request host or the configured APP_URL origin. Fetch metadata
+ * that is not same-origin (cross-site / same-site / none / malformed)
+ * is also blocked, with or without an Origin header.
  */
 
 const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
@@ -62,9 +64,9 @@ function safeOrigin(value: string | undefined): string | null {
 }
 
 function originAllowed(req: Request, env: NodeJS.ProcessEnv): boolean {
-  // 共通ガード（2026-12-30）: Origin欠落＋Sec-Fetch-Site: cross-site は
-  // ブラウザ発の越境として、文字起こしの外部呼出前に塞ぐ。
-  if (isCrossSiteBrowserRequestWithoutOrigin(req)) return false;
+  // 共通ガード（2026-12-30、M-01/M-02）: same-origin 以外の
+  // Sec-Fetch-Site は、Origin欠落でも同Host明示でも塞ぐ。
+  if (isFetchMetadataBlocked(req, env)) return false;
   const requestOrigin = safeOrigin(req.get('origin'));
   if (req.get('origin') && !requestOrigin) return false;
   if (!requestOrigin) return true;
@@ -92,6 +94,22 @@ export interface OriginVoiceTranscribeRouterDependencies {
   fetchImpl?: typeof fetch;
   limiter?: OriginVoiceDailyLimiter;
   now?: () => number;
+}
+
+/**
+ * M-04: 本文（最大2MB）解析の前に置く前段ガード。createOriginApp が
+ * raw body parser より前に配線し、越境要求に解析コストを使わせない。
+ * ルーター内の originAllowed 再確認は多重防御として残す。
+ */
+export function requireSafeOriginVoiceTranscribe(env: NodeJS.ProcessEnv = process.env) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.method.toUpperCase() !== 'POST') { next(); return; }
+    if (!originAllowed(req, env)) {
+      fail(res, 403, 'CROSS_ORIGIN_REQUEST_BLOCKED');
+      return;
+    }
+    next();
+  };
 }
 
 export function createOriginVoiceTranscribeRouter(

@@ -36,7 +36,7 @@ import {
   type AgentRunRecord,
   type AgentRunStore,
 } from './agentRunRecord.js';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked } from '../server/originSecurity.js';
 
 /**
  * ORIGIN×SOLA interop surface, slice 1: the `agent.run` pass-through
@@ -440,7 +440,10 @@ export function createAgentInteropV1Router(
     if (!interopConfigured(env)) {
       return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
     }
-    if (!isSameOriginBrowserRequest(req, env)) {
+    // M-04: 同Host Origin明示でも Sec-Fetch-Site が same-origin 以外
+    // （矛盾・越境）ならセッションを発行しない。requests側はSOLAの
+    // 越境呼出が設計どおりのため対象外（トークン認証が本体）。
+    if (!isSameOriginBrowserRequest(req, env) || isFetchMetadataBlocked(req, env)) {
       return reject(res, 403, 'AUTH_REQUIRED');
     }
     const requested = (req.body ?? {}) as { scopes?: unknown };

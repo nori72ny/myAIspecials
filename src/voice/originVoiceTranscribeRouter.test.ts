@@ -144,6 +144,35 @@ describe('originVoiceTranscribeRouter', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each(['same-site', 'none'])(
+    'blocks a %s browser request without an Origin header before any external call',
+    async (value) => {
+      const fetchImpl = mockFetch();
+      const response = await request(app(enabledEnv(), fetchImpl))
+        .post('/api/voice/transcribe')
+        .set('Content-Type', 'audio/webm')
+        .set('Sec-Fetch-Site', value)
+        .send(Buffer.from('audio-bytes'));
+      expect(response.status).toBe(403);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it('blocks contradictory same-host Origin with Sec-Fetch-Site: cross-site', async () => {
+    const fetchImpl = mockFetch();
+    const response = await request(app(enabledEnv(), fetchImpl))
+      .post('/api/voice/transcribe')
+      .set('Content-Type', 'audio/webm')
+      .set('Host', 'origin.example')
+      .set('Origin', 'https://origin.example')
+      .set('Sec-Fetch-Site', 'cross-site')
+      .send(Buffer.from('audio-bytes'));
+    // Same-host Origin would pass the Origin rule alone; only the
+    // contradictory fetch metadata blocks this.
+    expect(response.status).toBe(403);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('still transcribes a same-origin browser request (Sec-Fetch-Site: same-origin)', async () => {
     const fetchImpl = mockFetch();
     const response = await request(app(enabledEnv(), fetchImpl))

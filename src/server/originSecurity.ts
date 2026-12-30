@@ -104,29 +104,52 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * 共通ガード（2026-12-30）: Origin欠落でもブラウザが越境発と明示する
- * 要求（Sec-Fetch-Site: cross-site）だけを塞ぐ判定。Origin欠落単独は
- * 非ブラウザ・サーバー間連携のため通過し、Origin有りの要求は従来の
- * Origin判定に委ねる（既存経路を変えない）。判定は完全一致のみ。
- * requireSafeOriginCsrfAllMethods（既定OFF）の同判定と共通化し、
- * 消費系POSTガードと音声文字起こしではフラグに関係なく常時適用する。
+ * 共通ガード（2026-12-30、外部8.48/10指摘M-01〜M-04で強化）:
+ * Sec-Fetch-Site が付いた変更系要求は、自アプリ発なら same-origin の
+ * はずである。cross-site / same-site / none、未知値・重複連結値・
+ * 空値は、Origin欠落でも同Host Origin明示（矛盾）でも塞ぐ。
+ * 唯一の例外は APP_URL 設定Origin（別Host）からの cross-site /
+ * same-site で、設定済みの越境経路として従来どおり通す。
+ * ヘッダ自体が無い要求（非ブラウザ・サーバー間連携）は従来どおり
+ * Origin判定のみに委ねる。判定は完全一致のみ。
  */
-export function isCrossSiteBrowserRequestWithoutOrigin(req: Request): boolean {
-  if (req.get("origin")) return false;
-  return (req.get("sec-fetch-site") ?? "").trim().toLowerCase() === "cross-site";
+export function isFetchMetadataBlocked(
+  req: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = req.get("sec-fetch-site");
+  if (raw === undefined) return false;
+  const value = raw.trim().toLowerCase();
+  if (value === "same-origin") return false;
+  if (value === "cross-site" || value === "same-site") {
+    const requestOrigin = safeOrigin(req.get("origin"));
+    const configuredOrigin = safeOrigin(env.APP_URL);
+    if (
+      requestOrigin
+      && configuredOrigin
+      && requestOrigin === configuredOrigin
+      && new URL(requestOrigin).host !== req.get("host")
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.env) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (req.method !== "POST") {
+    const method = req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
       next();
       return;
     }
-    if (isCrossSiteBrowserRequestWithoutOrigin(req)) {
+    // M-03: DELETE等の変更系も対象にする（JSON必須はPOSTのみ。
+    // DELETEは本文・Content-Type無しが正規経路のため課さない）。
+    if (isFetchMetadataBlocked(req, env)) {
       jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
       return;
     }
-    if (!req.is(["application/json", "application/*+json"])) {
+    if (method === "POST" && !req.is(["application/json", "application/*+json"])) {
       jsonError(res, 415, "UNSUPPORTED_MEDIA_TYPE", "チャットAPIはJSON形式のリクエストだけを受け付けます。");
       return;
     }
@@ -158,7 +181,7 @@ export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.en
  * ときだけ有効）で、OFF時は即 next() し既存挙動と完全一致する。
  * ON時もJSON必須は課さない（音声raw本文等を壊さないため）。
  * Origin欠落は単独では通過（非ブラウザ・サーバー間連携を壊さない）が、
- * Sec-Fetch-Site: cross-site を伴う欠落はブラウザ発の越境として塞ぐ。
+ * Sec-Fetch-Site が same-origin 以外ならブラウザ発の不整合として塞ぐ。
  * 判定はすべて完全一致（部分文字列照合なし）。
  */
 export function requireSafeOriginCsrfAllMethods(env: NodeJS.ProcessEnv = process.env) {
@@ -174,12 +197,12 @@ export function requireSafeOriginCsrfAllMethods(env: NodeJS.ProcessEnv = process
       next();
       return;
     }
+    if (isFetchMetadataBlocked(req, env)) {
+      jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
+      return;
+    }
     const rawOrigin = req.get("origin");
     if (!rawOrigin) {
-      if (isCrossSiteBrowserRequestWithoutOrigin(req)) {
-        jsonError(res, 403, "CROSS_ORIGIN_REQUEST_BLOCKED", "許可されていない送信元です。");
-        return;
-      }
       next();
       return;
     }
