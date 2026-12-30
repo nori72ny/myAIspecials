@@ -71,13 +71,29 @@ const TECHNICAL_REVIEW_ASK = /脆弱|セキュリティ|security|vulnerabilit|�
 const GENERAL_REVIEW_OBJECT = /映画|ドラマ|アニメ|漫画|マンガ|小説|書籍|本|商品|製品|作品|音楽|楽曲|ゲーム|レストラン|飲食店|ホテル|旅行|movie|film|book|novel|product|restaurant|hotel|game|song|music/i;
 
 function hasTechnicalMaterial(message: string): boolean {
-  const fences = [...message.matchAll(/```([^\n`]*)\n?([\s\S]*?)```/g)];
-  return fences.some(([, lang = "", body = ""]) => {
+  // Linear indexOf scan, no fence regex: CodeQL flagged the previous
+  // fence-matching regex as polynomial on uncontrolled input
+  // (2026-12-31, PR #1995 CI).
+  let from = 0;
+  for (;;) {
+    const open = message.indexOf("```", from);
+    if (open < 0) return false;
+    const langEnd = message.indexOf("\n", open + 3);
+    if (langEnd < 0) return false;
+    const lang = message.slice(open + 3, langEnd);
+    if (lang.includes("`")) {
+      from = open + 3;
+      continue;
+    }
+    const close = message.indexOf("```", langEnd + 1);
+    if (close < 0) return false;
+    const body = message.slice(langEnd + 1, close);
     if (TECHNICAL_FENCE_LANG.test(lang.trim())) return true;
     // Unlabelled fence: require code/config shape, not plain prose.
-    return /(?:^|\n)\s*(?:def |function |class |const |let |var |import |from \S+ import|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|CREATE\b|#include|public |private |return\b|if\s*\(|for\s*\(|while\s*\()/i.test(body)
-      || /[{};]\s*$|=>|:=|==|!=|&&|\|\|/m.test(body);
-  });
+    if (/(?:^|\n)\s*(?:def |function |class |const |let |var |import |from \S+ import|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|CREATE\b|#include|public |private |return\b|if\s*\(|for\s*\(|while\s*\()/i.test(body)
+      || /[{};]\s*$|=>|:=|==|!=|&&|\|\|/m.test(body)) return true;
+    from = close + 3;
+  }
 }
 
 export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
