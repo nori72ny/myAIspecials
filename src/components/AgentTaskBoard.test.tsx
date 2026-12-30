@@ -429,7 +429,11 @@ describe('AgentTaskBoard', () => {
           ],
         });
       }
+      if (url === '/api/owner/session/status') {
+        return json({ ok: true, authenticated: true, csrfToken: 'owner-csrf-board' });
+      }
       if (url === '/api/agent/v3/browser-approval') {
+        expect(new Headers(init?.headers).get('x-origin-csrf')).toBe('owner-csrf-board');
         const body = JSON.parse(String(init?.body));
         expect(body).toMatchObject({ runId: 'run-board-1', planToken: 'fresh-token', confirm: true });
         expect(Array.isArray(body.steps)).toBe(true);

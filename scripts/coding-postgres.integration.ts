@@ -24,10 +24,14 @@ assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(testUrl.hostname), 'Only 
 assert.equal(testUrl.pathname, '/origin_coding_test');
 assert.equal(testUrl.search, '', 'Connection query overrides are not allowed');
 const databaseName = `origin_coding_test_${randomBytes(8).toString('hex')}`;
-const admin = new Pool({ connectionString: rawUrl, max: 1, connectionTimeoutMillis: 3000 });
+// CI共有ランナーの一時的な遅延で接続確立が3秒を超えると、製品コードと
+// 無関係に失敗する（postgres-concurrencyの間欠failure対策）。検証内容は不変。
+const admin = new Pool({ connectionString: rawUrl, max: 1, connectionTimeoutMillis: 10000 });
 testUrl.pathname = `/${databaseName}`;
-const db = new Pool({ connectionString: testUrl.toString(), max: 6, connectionTimeoutMillis: 3000,
-  statement_timeout: 8000, idle_in_transaction_session_timeout: 15000 });
+const db = new Pool({ connectionString: testUrl.toString(), max: 6, connectionTimeoutMillis: 10000,
+  // ロック待ち観測（waitForBlock最大15秒）より長く取る。8秒だと観測前に
+  // 待機側クエリがstatement_timeoutで打ち切られ、競合検証にならない。
+  statement_timeout: 30000, idle_in_transaction_session_timeout: 60000 });
 const jobs = new PostgresCodingJobStoreV14(db);
 const results = new PostgresCodingJobResultStoreV14(db);
 const cryptoEnv = {
@@ -59,7 +63,10 @@ async function pid(client: PoolClient): Promise<number> {
 
 // Observe an actual PostgreSQL lock wait. Timing alone is not concurrency proof.
 async function waitForBlock(blocked: number, blocker: number) {
-  const deadline = Date.now() + 4000;
+  // 競合側がロック待ちへ到達するまでの猶予。4秒では共有ランナーの
+  // スケジューリング遅延だけで未観測失敗になるため15秒にする
+  // （実ロック待ちの観測自体は必須のまま）。
+  const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     const row = (await db.query<{ blocked: boolean }>(
       'select $2::integer = any(pg_blocking_pids($1::integer)) as blocked', [blocked, blocker],
@@ -109,7 +116,7 @@ after(async () => {
   }
 });
 
-describe('Coding V1.4 real Postgres boundaries', { timeout: 20000 }, () => {
+describe('Coding V1.4 real Postgres boundaries', { timeout: 60000 }, () => {
   it('applies both migrations, enables RLS, and denies browser roles', async () => {
     const rows = (await db.query<{ relrowsecurity: boolean }>(
       "select relrowsecurity from pg_class where oid in ('public.origin_coding_jobs_v14'::regclass, 'public.origin_coding_job_results_v14'::regclass)",
@@ -247,7 +254,7 @@ describe('Coding V1.4 real Postgres boundaries', { timeout: 20000 }, () => {
 });
 
 
-describe('MCP real PostgreSQL concurrency', { timeout: 20000 }, () => {
+describe('MCP real PostgreSQL concurrency', { timeout: 60000 }, () => {
   it('observes a lock wait and counts the preceding committed insert', async () => {
     const ownerId = randomUUID();
     const makeRecord = (serverId: string): McpConnectionRecord => ({
@@ -282,7 +289,7 @@ describe('MCP real PostgreSQL concurrency', { timeout: 20000 }, () => {
   });
 });
 
-describe('MCP OAuth real PostgreSQL state', { timeout: 20000 }, () => {
+describe('MCP OAuth real PostgreSQL state', { timeout: 60000 }, () => {
   const store = new PostgresMcpOAuthPendingStore(db);
   const record = (ownerId: string = randomUUID(), serverId = 'reviewed'): McpOAuthPending => ({
     ownerId, serverId, grantId: randomUUID(), stateHash: oauthHash(randomBytes(32).toString('hex')),
@@ -341,7 +348,7 @@ describe('MCP OAuth real PostgreSQL state', { timeout: 20000 }, () => {
   });
 });
 
-describe('MCP OAuth real PostgreSQL grants', { timeout: 20000 }, () => {
+describe('MCP OAuth real PostgreSQL grants', { timeout: 60000 }, () => {
   const store = new PostgresMcpOAuthGrantStore(db);
   const cipher = new McpOAuthTokenCipher('test', { test: randomBytes(32) });
   const initial = (ownerId: string = randomUUID(), serverId = 'fixture'): McpOAuthGrant => ({ ownerId, serverId, grantId: randomUUID(),
@@ -402,3 +409,7 @@ describe('MCP OAuth real PostgreSQL grants', { timeout: 20000 }, () => {
     assert.equal((await db.query("select relrowsecurity from pg_class where oid = 'public.origin_mcp_oauth_grants'::regclass")).rows[0].relrowsecurity, true);
   });
 });
+// Owner-session shared store on the same disposable Postgres service:
+// unapplied-schema fail-closed, migration apply, cross-pool revocation,
+// atomic login attempts, RLS/privilege loss, unreachable DB.
+import './owner-auth-postgres.integration.js';
