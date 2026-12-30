@@ -72,6 +72,48 @@ export function numericPercentOf(base: number, ratePercent: number): NumericPrim
   ]);
 }
 
+/**
+ * Apply a percent increase/decrease to a value (値上げ・値下げ・割引の
+ * 1段): value × (1 ± rate/100). A decrease above 100% would flip the
+ * sign of a price, so it is a domain error (fail closed).
+ */
+export function numericPercentAdjust(
+  value: number,
+  ratePercent: number,
+  direction: "increase" | "decrease",
+): NumericPrimitiveOutcome<number> {
+  if (!Number.isFinite(value) || !Number.isFinite(ratePercent) || ratePercent < 0) {
+    return fail("domain-error", "percent-adjust");
+  }
+  if (direction === "decrease" && ratePercent > 100) return fail("domain-error", "percent-adjust");
+  const factor = direction === "increase" ? 1 + ratePercent / 100 : 1 - ratePercent / 100;
+  const adjusted = value * factor;
+  return pass(adjusted, direction === "increase" ? "割合の増加（基準×(1＋率)）" : "割合の減少（基準×(1−率)）", [
+    { name: "reverse", passed: factor === 0 ? adjusted === 0 : near(adjusted / factor, value) },
+    { name: "range", passed: Number.isFinite(adjusted) },
+  ]);
+}
+
+/**
+ * Fixed-amount discount (クーポン等の定額引き): price − amount.
+ * An amount above the price would make the final price negative,
+ * which the stated shape does not cover — domain error.
+ */
+export function numericFixedAmountOff(
+  priceYen: number,
+  amountYen: number,
+): NumericPrimitiveOutcome<number> {
+  if (!Number.isFinite(priceYen) || !Number.isFinite(amountYen) || priceYen < 0 || amountYen < 0) {
+    return fail("domain-error", "fixed-amount-off");
+  }
+  if (amountYen > priceYen) return fail("domain-error", "fixed-amount-off");
+  const value = priceYen - amountYen;
+  return pass(value, "定額引き（価格−定額）", [
+    { name: "reverse", passed: near(value + amountYen, priceYen) },
+    { name: "range", passed: value >= 0 },
+  ]);
+}
+
 export interface PercentChangeResult {
   /** Signed relative change as a fraction (0.25 means +25%). */
   rateFraction: number;
@@ -463,6 +505,34 @@ export function numericAnnuityPresentValue(
   ]);
 }
 
+/**
+ * Future value of month-end deposits at a MONTHLY rate (F-02 monthly
+ * variant): payment × ((1+r)^n − 1)/r with r the monthly rate. Kept
+ * separate from numericAnnuityFutureValue (annual rate, year-end
+ * deposits) so a monthly rate is never silently fed to the annual
+ * definition.
+ */
+export function numericMonthlyAnnuityFutureValue(
+  paymentPerMonth: number,
+  monthlyRatePercent: number,
+  months: number,
+): NumericPrimitiveOutcome<{ total: number; contributions: number; interest: number }> {
+  if (!Number.isInteger(months) || months < 1 || months > 600) return fail("domain-error", "monthly-annuity-fv");
+  if (!Number.isFinite(paymentPerMonth) || paymentPerMonth <= 0) return fail("domain-error", "monthly-annuity-fv");
+  if (!Number.isFinite(monthlyRatePercent) || monthlyRatePercent < 0) return fail("domain-error", "monthly-annuity-fv");
+  const r = monthlyRatePercent / 100;
+  const total = r === 0 ? paymentPerMonth * months : paymentPerMonth * ((Math.pow(1 + r, months) - 1) / r);
+  // Separate-path check: grow each month-end deposit directly. The
+  // last deposit earns no interest (期末払い).
+  let direct = 0;
+  for (let k = 0; k < months; k += 1) direct += paymentPerMonth * Math.pow(1 + r, months - 1 - k);
+  const contributions = paymentPerMonth * months;
+  return pass({ total, contributions, interest: total - contributions }, "月次積立の将来価値（毎月末払い・月利複利）", [
+    { name: "alternate-path", passed: near(direct, total) },
+    { name: "range", passed: total >= contributions },
+  ]);
+}
+
 /** Level-payment loan (F-03). Totals use the unrounded monthly payment. */
 export function numericLoanPayment(
   principal: number,
@@ -654,6 +724,30 @@ export function numericIndependentAtLeastOne(probabilityPercent: number, trials:
   const value = (1 - Math.pow(1 - probabilityPercent / 100, trials)) * 100;
   return pass(value, "少なくとも1回起こる確率（余事象、独立の前提つき、%)", [
     { name: "alternate-path", passed: near(value + Math.pow(1 - probabilityPercent / 100, trials) * 100, 100) },
+  ]);
+}
+
+/**
+ * Two DISTINCT independent events A and B (P-04 pair variant): both
+ * occur with pA×pB, at least one occurs with 1−(1−pA)(1−pB). The
+ * caller must only use this when independence is stated in the
+ * question; the union is cross-checked against pA+pB−both.
+ */
+export function numericIndependentPair(
+  probabilityAPercent: number,
+  probabilityBPercent: number,
+): NumericPrimitiveOutcome<{ bothPercent: number; atLeastOnePercent: number }> {
+  for (const p of [probabilityAPercent, probabilityBPercent]) {
+    if (!Number.isFinite(p) || p < 0 || p > 100) return fail("domain-error", "independent-pair");
+  }
+  const a = probabilityAPercent / 100;
+  const b = probabilityBPercent / 100;
+  const bothPercent = a * b * 100;
+  const atLeastOnePercent = (1 - (1 - a) * (1 - b)) * 100;
+  return pass({ bothPercent, atLeastOnePercent }, "独立な2事象（両方／少なくとも一方、独立の前提つき、%)", [
+    { name: "alternate-path", passed: near(atLeastOnePercent, probabilityAPercent + probabilityBPercent - bothPercent) },
+    { name: "range", passed: bothPercent >= 0 && bothPercent <= Math.min(probabilityAPercent, probabilityBPercent) + EPS },
+    { name: "range", passed: atLeastOnePercent >= Math.max(probabilityAPercent, probabilityBPercent) - EPS && atLeastOnePercent <= 100 },
   ]);
 }
 

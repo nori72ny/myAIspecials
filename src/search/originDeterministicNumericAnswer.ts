@@ -24,6 +24,7 @@ import {
   numericCagr,
   numericContributionPercent,
   numericDivisionRemainder,
+  numericFixedAmountOff,
   numericGeometricMean,
   numericInverseScaleDays,
   numericMean,
@@ -32,6 +33,7 @@ import {
   numericMode,
   numericMovingAverage,
   numericPearsonCorrelation,
+  numericPercentAdjust,
   numericPercentChange,
   numericPercentOf,
   numericPointDifference,
@@ -328,18 +330,63 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
     );
   }
   // A-02b: 「50000円を10%増やしてから、10%減らすといくらになりますか」
-  const b2 = core.match(new RegExp(`^${YEN_TOKEN}円を${NUM}%(増やし|減らし)てから、?${NUM}%(増やす|減らす)といくらになりますか$`));
+  // and the した後 paraphrase 「64000円を35%増やした後、20%減らすと
+  // いくらになりますか」 (production probe A2b, 2026-12-30).
+  const b2 = core.match(new RegExp(`^${YEN_TOKEN}円を${NUM}%(増やし|減らし)(てから|た後)、?${NUM}%(増やす|減らす)といくらになりますか$`));
   if (b2) {
     const base = parseYenToken(b2[1] as string);
     if (base === null) return null;
-    const apply = (v: number, rate: number, op: string) => (op.startsWith("増") ? v * (1 + rate / 100) : v * (1 - rate / 100));
-    const step1 = apply(base, Number(b2[2]), b2[3] as string);
-    const step2 = apply(step1, Number(b2[4]), b2[5] as string);
+    const step1 = outcome(numericPercentAdjust(base, Number(b2[2]), (b2[3] as string).startsWith("増") ? "increase" : "decrease"));
+    if (step1 === null) return null;
+    const step2 = outcome(numericPercentAdjust(step1, Number(b2[5]), (b2[6] as string).startsWith("増") ? "increase" : "decrease"));
+    if (step2 === null) return null;
     return make(
       "A-02",
-      `${formatNumber(base, 6)}円を${b2[2]}%${b2[3]}てから${b2[4]}%${b2[5]}`,
+      `${formatNumber(base, 6)}円を${b2[2]}%${b2[3]}${b2[4]}${b2[5]}%${b2[6]}`,
       formatYen(step2),
       `途中: ${formatYen(step1)}`,
+    );
+  }
+  // A-02d: price wording 「64000円の商品を35%値上げした後、さらに
+  // 20%値下げすると最終価格はいくらですか」 (production probe A2).
+  const d = core.match(new RegExp(
+    `^${YEN_TOKEN}円の商品を${NUM}%(値上げ|値下げ)した後、?さらに${NUM}%(値上げ|値下げ)すると最終価格はいくらですか$`,
+  ));
+  if (d) {
+    const base = parseYenToken(d[1] as string);
+    if (base === null) return null;
+    const step1 = outcome(numericPercentAdjust(base, Number(d[2]), d[3] === "値上げ" ? "increase" : "decrease"));
+    if (step1 === null) return null;
+    const step2 = outcome(numericPercentAdjust(step1, Number(d[4]), d[5] === "値上げ" ? "increase" : "decrease"));
+    if (step2 === null) return null;
+    return make(
+      "A-02",
+      `${formatNumber(base, 6)}円の商品を${d[2]}%${d[3]}した後、さらに${d[4]}%${d[5]}した最終価格`,
+      formatYen(step2),
+      `途中: ${d[2]}%${d[3]}後は${formatYen(step1)}`,
+    );
+  }
+  // A-06 coupon variant: 「定価48000円の商品を15%引きし、さらに
+  // クーポンで2000円引くと最終価格はいくらですか」 (probe A6).
+  // Percent-off first, then the fixed amount — order is stated, so
+  // the chain is unambiguous; a coupon above the discounted price
+  // fails in the primitive and does not fire.
+  const coupon = core.match(new RegExp(
+    `^定価${YEN_TOKEN}円の商品を${NUM}%引きし、?さらにクーポンで${YEN_TOKEN}円引くと最終価格はいくらですか$`,
+  ));
+  if (coupon) {
+    const base = parseYenToken(coupon[1] as string);
+    const amount = parseYenToken(coupon[3] as string);
+    if (base === null || amount === null) return null;
+    const discounted = outcome(numericPercentAdjust(base, Number(coupon[2]), "decrease"));
+    if (discounted === null) return null;
+    const final = outcome(numericFixedAmountOff(discounted, amount));
+    if (final === null) return null;
+    return make(
+      "A-06",
+      `定価${formatNumber(base, 6)}円の商品を${coupon[2]}%引きし、さらにクーポンで${formatNumber(amount, 6)}円引いた最終価格`,
+      formatYen(final),
+      `途中: ${coupon[2]}%引き後は${formatYen(discounted)}`,
     );
   }
   // A-02c: 「400円の125%はいくらですか[?。]元の金額から何%増えていますか」
@@ -513,6 +560,28 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
       `税額は${formatYen(chain.taxYen)}`,
     );
   }
+  // Tax first, then discount on the tax-included price:
+  // 「税抜価格12000円の商品に消費税10%を加え、その税込価格から
+  // 5%割引した支払額はいくらですか」 (production probe A4). The
+  // order is stated explicitly; the reverse order (discount, then
+  // tax) is shape `a` above and is not interchangeable in wording.
+  const taxThenDiscount = core.match(new RegExp(
+    `^税抜価格${YEN_TOKEN}円(?:の商品)?に消費税${NUM}%を加え、?その税込価格から${NUM}%割引した支払額はいくらですか$`,
+  ));
+  if (taxThenDiscount) {
+    const base = parseYenToken(taxThenDiscount[1] as string);
+    if (base === null) return null;
+    const chain = outcome(numericTaxChain(base, null, Number(taxThenDiscount[2])));
+    if (chain === null) return null;
+    const payment = outcome(numericPercentAdjust(chain.totalYen, Number(taxThenDiscount[3]), "decrease"));
+    if (payment === null) return null;
+    return make(
+      "A-06",
+      `税抜価格${formatNumber(base, 6)}円に消費税${taxThenDiscount[2]}%を加え、その税込価格から${taxThenDiscount[3]}%割引した支払額`,
+      formatYen(payment),
+      `途中: 税込価格は${formatYen(chain.totalYen)}`,
+    );
+  }
   // Kanji shape: 「三千円の二割引きはいくらですか」
   const kanji = core.match(/^([一二三四五六七八九十百千万億]+)円の([一二三四五六七八九])割引きはいくらですか$/);
   if (kanji) {
@@ -592,6 +661,24 @@ function parsePerUnit(core: string): OriginDeterministicNumericQuestion | null {
       "A-08",
       `${formatNumber(total, 6)}円を${remainder[2]}人で等しく分けた場合`,
       `1人${formatYen(div.quotient)}で、余りは${formatYen(div.remainder)}`,
+    );
+  }
+  // Split with the remainder asked in 何円 wording:
+  // 「23500円を7人で割り勘すると、1人あたり何円で、余りは何円
+  // ですか」 (production probe A5).
+  const splitRemainder = core.match(new RegExp(
+    `^${YEN_TOKEN}円を(\\d+)人で割り勘すると、?1人あたり(?:何円|いくら)で、?余りは(?:何円|いくら)ですか$`,
+  ));
+  if (splitRemainder) {
+    const total = parseYenToken(splitRemainder[1] as string);
+    const people = Number(splitRemainder[2]);
+    if (total === null || !Number.isInteger(total) || people < 1) return null;
+    const div = outcome(numericDivisionRemainder(total, people));
+    if (div === null) return null;
+    return make(
+      "A-08",
+      `${formatNumber(total, 6)}円を${splitRemainder[2]}人で割り勘した場合`,
+      `1人あたり${formatYen(div.quotient)}で、余りは${formatYen(div.remainder)}`,
     );
   }
   const speed = core.match(new RegExp(`^${NUM}kmを${NUM}時間で走る車の平均速度は時速何kmですか$`));

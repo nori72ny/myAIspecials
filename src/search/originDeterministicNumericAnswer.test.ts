@@ -127,3 +127,61 @@ describe("parseOriginDeterministicNumericQuestion — near-misses stay unparsed"
     expect(parseOriginDeterministicNumericQuestion("1200円")).toBeNull();
   });
 });
+
+describe("2026-12-30 production paraphrases fire (A2/A2b/A4/A5/A6)", () => {
+  it("A2/A2b percent chains in 値上げ・値下げ and した後 wording", () => {
+    const a2 = answerFor("64000円の商品を35%値上げした後、さらに20%値下げすると最終価格はいくらですか");
+    expect(a2).toContain("69,120円");
+    expect(a2).toContain("86,400円");
+    expect(answerFor("64000円を35%増やした後、20%減らすといくらになりますか")).toContain("69,120円");
+    // The pre-existing てから shape still fires after the primitive refactor.
+    expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toContain("49,500円");
+  });
+  it("A4 tax-included price then percent discount", () => {
+    const a4 = answerFor("税抜価格12000円の商品に消費税10%を加え、その税込価格から5%割引した支払額はいくらですか");
+    expect(a4).toContain("12,540円");
+    expect(a4).toContain("13,200円");
+  });
+  it("A5 split with remainder in 何円 wording", () => {
+    const a5 = answerFor("23500円を7人で割り勘すると、1人あたり何円で、余りは何円ですか");
+    expect(a5).toContain("3,357円");
+    expect(a5).toContain("余りは1円");
+  });
+  it("A6 percent-off then fixed coupon amount", () => {
+    const a6 = answerFor("定価48000円の商品を15%引きし、さらにクーポンで2000円引くと最終価格はいくらですか");
+    expect(a6).toContain("38,800円");
+    expect(a6).toContain("40,800円");
+  });
+  it("answers carry no LaTeX markers and grouped digits throughout", () => {
+    for (const q of [
+      "64000円の商品を35%値上げした後、さらに20%値下げすると最終価格はいくらですか",
+      "税抜価格12000円の商品に消費税10%を加え、その税込価格から5%割引した支払額はいくらですか",
+      "定価48000円の商品を15%引きし、さらにクーポンで2000円引くと最終価格はいくらですか",
+    ]) {
+      const a = answerFor(q) ?? "";
+      expect(a).not.toContain("$");
+      expect(a).not.toContain("\\");
+      expect(a).not.toMatch(/\d{5,}円/);
+    }
+  });
+});
+
+describe("2026-12-30 paraphrase near-misses stay unparsed", () => {
+  it("percent chain missing the second rate, or with a research request attached", () => {
+    expect(parseOriginDeterministicNumericQuestion("64000円の商品を35%値上げした後、さらに値下げすると最終価格はいくらですか")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("64000円を35%増やした後、20%減らすといくらになりますか。最新の価格動向も調べてください")).toBeNull();
+    expect(parseOriginDeterministicNumericQuestion("64000円の商品を35%値上げするかもしれない場合、最終価格はいくらですか")).toBeNull();
+  });
+  it("tax chain with the discount rate missing", () => {
+    expect(parseOriginDeterministicNumericQuestion("税抜価格12000円の商品に消費税10%を加え、その税込価格から割引した支払額はいくらですか")).toBeNull();
+  });
+  it("split with the headcount missing", () => {
+    expect(parseOriginDeterministicNumericQuestion("23500円を割り勘すると、1人あたり何円で、余りは何円ですか")).toBeNull();
+  });
+  it("coupon above the discounted price does not fire (no negative price)", () => {
+    expect(parseOriginDeterministicNumericQuestion("定価48000円の商品を15%引きし、さらにクーポンで50000円引くと最終価格はいくらですか")).toBeNull();
+  });
+  it("X1: standard deviation without population/sample marker still does not fire (2026-11-30 ruling)", () => {
+    expect(parseOriginDeterministicNumericQuestion("データ 5, 9, 13, 17 の標準偏差を求めてください")).toBeNull();
+  });
+});
