@@ -277,3 +277,19 @@
     margin-bottom: max(4px, env(safe-area-inset-bottom));
   }
 }
+
+/* UI/UX re-inspection round 5 (2026-12-30): single focus frame.
+   The composer box already shows focus via focus-within border, and
+   the starter chip pill carries its own border; the global
+   :focus-visible outline on the inner textarea / chip button drew a
+   second frame inside the first. Keep one frame: the container's. */
+.origin-composer textarea:focus-visible {
+  outline: none;
+}
+.origin-starter-chip:focus-visible {
+  outline: none;
+}
+.origin-starter-chip:focus-visible .origin-starter-chip__pill {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
