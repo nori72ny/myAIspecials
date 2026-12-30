@@ -15,10 +15,10 @@ assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(testUrl.hostname), 'Only 
 assert.equal(testUrl.pathname, '/origin_coding_test');
 assert.equal(testUrl.search, '', 'Connection query overrides are not allowed');
 const databaseName = `origin_owner_auth_test_${randomBytes(8).toString('hex')}`;
-const admin = new Pool({ connectionString: rawUrl, max: 1, connectionTimeoutMillis: 3000 });
+const admin = new Pool({ connectionString: rawUrl, max: 1, connectionTimeoutMillis: 10000 });
 testUrl.pathname = `/${databaseName}`;
-const poolA = new Pool({ connectionString: testUrl.toString(), max: 4, connectionTimeoutMillis: 3000 });
-const poolB = new Pool({ connectionString: testUrl.toString(), max: 4, connectionTimeoutMillis: 3000 });
+const poolA = new Pool({ connectionString: testUrl.toString(), max: 4, connectionTimeoutMillis: 10000 });
+const poolB = new Pool({ connectionString: testUrl.toString(), max: 4, connectionTimeoutMillis: 10000 });
 const storeA = new PostgresOwnerSessionStore(poolA);
 const storeB = new PostgresOwnerSessionStore(poolB);
 const SID = 'a'.repeat(64);
@@ -163,7 +163,7 @@ describe('owner session store on real Postgres', () => {
     const appUrl = new URL(testUrl.toString());
     appUrl.username = role;
     appUrl.password = password;
-    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 10000 });
     try {
       await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
       await poolA.query(`grant usage on schema public to "${role}"`);
@@ -208,7 +208,7 @@ describe('owner session store on real Postgres', () => {
     const appUrl = new URL(testUrl.toString());
     appUrl.username = role;
     appUrl.password = password;
-    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 10000 });
     try {
       await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
       await poolA.query(`grant usage on schema public to "${role}"`);
@@ -326,7 +326,7 @@ describe('owner session store on real Postgres', () => {
     const appUrl = new URL(testUrl.toString());
     appUrl.username = role;
     appUrl.password = password;
-    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 10000 });
     try {
       await poolA.query(`grant connect on database "${databaseName}" to "${role}"`);
       await poolA.query(`grant usage on schema public to "${role}"`);
@@ -365,7 +365,7 @@ describe('owner session store on real Postgres', () => {
     const appUrl = new URL(testUrl.toString());
     appUrl.username = role;
     appUrl.password = password;
-    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 3000 });
+    const appPool = new Pool({ connectionString: appUrl.toString(), max: 2, connectionTimeoutMillis: 10000 });
     const authenticatorExisted = (await admin.query(
       "select 1 from pg_roles where rolname = 'authenticator'",
     )).rows.length > 0;
@@ -455,7 +455,7 @@ describe('owner session store on real Postgres', () => {
     await admin.query(`grant pg_monitor to "${executor}"`);
     const url = new URL(testUrl.toString());
     url.pathname = `/${precheckDb}`;
-    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 3000 });
+    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 10000 });
     const template = await readFile(
       new URL('../docs/OWNER_AUTH_REAL_DB_PRECHECK_2026-12-28.sql', import.meta.url),
       'utf8',
@@ -642,6 +642,17 @@ describe('owner session store on real Postgres', () => {
       // （Supabase等）を再現する。実DBでは行わない。
       await admin.query(`revoke pg_monitor from "${executor}"`);
       await pool.query('revoke execute on function pg_control_system() from public');
+      await pool.query(
+        `revoke execute on function pg_control_system() from "${executor}"`,
+      ).catch(() => undefined);
+      // 剥奪が実際に効いたことを先に固定する（効いていない環境では
+      // 後段の例外停止assertが理由不明の失敗になるため、ここで切り分ける）。
+      const canExecute = (await pool.query(
+        `select has_function_privilege($1, 'pg_control_system()', 'execute')
+           as allowed`,
+        [executor],
+      )).rows[0] as { allowed: boolean };
+      assert.equal(canExecute.allowed, false);
       await assert.rejects(
         runPrecheck(role, executor),
         /precheck project fingerprint unreadable; stopping/,
@@ -676,7 +687,7 @@ describe('owner session store on real Postgres', () => {
     await admin.query(`create database "${rollbackDb}"`);
     const url = new URL(testUrl.toString());
     url.pathname = `/${rollbackDb}`;
-    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 3000 });
+    const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 10000 });
     const template = await readFile(
       new URL('../docs/OWNER_AUTH_ROLLBACK_2026-12-29.sql', import.meta.url),
       'utf8',
