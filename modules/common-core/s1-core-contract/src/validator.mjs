@@ -35,8 +35,20 @@ export function deepFreeze(value, seen = new WeakSet()) {
   return Object.freeze(value);
 }
 export const MAX_SNAPSHOT_DEPTH = 64;
-export function snapshotFrozen(value, seen = new Map(), depth = 0) {
+// L1 (Claude v8): depth alone did not bound work -- a sparse array of
+// length 3e7 cost ~1.2s / ~1.1GB. Total node budget + per-array /
+// per-object caps make oversized input a named refusal, fast.
+export const MAX_SNAPSHOT_NODES = 200000;
+export const MAX_SNAPSHOT_ARRAY_LENGTH = 100000;
+export const MAX_SNAPSHOT_KEYS = 10000;
+export function snapshotFrozen(value, seen = new Map(), depth = 0, budget = { nodes: 0 }) {
   if (!value || typeof value !== 'object') return value;
+  budget.nodes += 1;
+  if (budget.nodes > MAX_SNAPSHOT_NODES) {
+    const e = new Error('INPUT_TOO_LARGE');
+    e.code = 'INPUT_TOO_LARGE';
+    throw e;
+  }
   // F-8 (Claude v6): unbounded recursion turned a deeply nested
   // unknown field into a RangeError instead of a deny/blocked
   // decision. Depth beyond the limit is a named, catchable error;
@@ -48,9 +60,14 @@ export function snapshotFrozen(value, seen = new Map(), depth = 0) {
   }
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
+    if (value.length > MAX_SNAPSHOT_ARRAY_LENGTH) {
+      const e = new Error('INPUT_TOO_LARGE');
+      e.code = 'INPUT_TOO_LARGE';
+      throw e;
+    }
     const out = [];
     seen.set(value, out);
-    for (let i = 0; i < value.length; i++) out.push(snapshotFrozen(value[i], seen, depth + 1));
+    for (let i = 0; i < value.length; i++) out.push(snapshotFrozen(value[i], seen, depth + 1, budget));
     return Object.freeze(out);
   }
   const proto = Object.getPrototypeOf(value);
@@ -64,6 +81,11 @@ export function snapshotFrozen(value, seen = new Map(), depth = 0) {
     e.code = 'NON_PLAIN_OBJECT';
     throw e;
   }
+  if (Object.keys(value).length > MAX_SNAPSHOT_KEYS) {
+    const e = new Error('INPUT_TOO_LARGE');
+    e.code = 'INPUT_TOO_LARGE';
+    throw e;
+  }
   const out = {};
   seen.set(value, out);
   // defineProperty, not assignment (Claude v5): an own '__proto__' key
@@ -71,14 +93,15 @@ export function snapshotFrozen(value, seen = new Map(), depth = 0) {
   // field checks can see and reject it; `out['__proto__'] = v` would
   // silently set the snapshot's prototype and drop the field.
   for (const k of Object.keys(value)) {
-    Object.defineProperty(out, k, { value: snapshotFrozen(value[k], seen, depth + 1), enumerable: true });
+    Object.defineProperty(out, k, { value: snapshotFrozen(value[k], seen, depth + 1, budget), enumerable: true });
   }
   return Object.freeze(out);
 }
 export const isTooDeep = (e) => e?.code === 'INPUT_TOO_DEEP';
 // Any snapshot failure (too deep, non-plain, throwing getter/proxy)
 // is a refusal at judgement entry points, never an exception (D6).
-export const snapshotErrorCode = (e) => (isTooDeep(e) ? 'INPUT_TOO_DEEP' : 'INPUT_NOT_SNAPSHOTABLE');
+export const snapshotErrorCode = (e) => (isTooDeep(e) ? 'INPUT_TOO_DEEP'
+  : e?.code === 'INPUT_TOO_LARGE' ? 'INPUT_TOO_LARGE' : 'INPUT_NOT_SNAPSHOTABLE');
 export const CONTRACT = deepFreeze(JSON.parse(
   readFileSync(join(here, '..', 'contract', 'core-contract.json'), 'utf8'),
 ));
@@ -201,7 +224,7 @@ function checkTrustedApproval(holder, binding, opts, now) {
   // resolver's object (or a shifting getter) cannot rebind the card.
   let record;
   try { record = snapshotFrozen(rawRecord); } catch (e) {
-    errors.push(isTooDeep(e) ? 'APPROVAL_RECORD_TOO_DEEP' : 'APPROVAL_RECORD_NOT_SNAPSHOTABLE');
+    errors.push(snapshotErrorCode(e) === 'INPUT_TOO_DEEP' ? 'APPROVAL_RECORD_TOO_DEEP' : snapshotErrorCode(e));
     return errors;
   }
   if (!Object.isFrozen(record)) errors.push('APPROVAL_RECORD_NOT_FROZEN');
@@ -289,6 +312,16 @@ function validateShareRequestInternal(rawReq, opts = {}, checkApprovalCard = tru
   // L4 (credentials/secrets) is denied everywhere, local included, in
   // both S1 and S3 (D7). L3 may stay local, never be sent (H-1).
   if (req.dataClass === 'L4') errors.push('L4_SHARE_DENIED');
+  // H2 (Claude v8): content and recipient are bound, not optional.
+  // Every send (peer included) names its payload hash; an external
+  // send also names its endpoint. Without these an allow could be
+  // re-pointed at different content / a different recipient.
+  if (['peer', 'external', 'model-inference'].includes(req.destination)
+      && !isHex64(req.payloadHash)) errors.push('PAYLOAD_HASH_REQUIRED');
+  if (req.destination === 'external'
+      && !(typeof req.endpoint === 'string' && req.endpoint.length > 0)) {
+    errors.push('ENDPOINT_REQUIRED');
+  }
   if (req.dataClass === 'L3' && req.destination !== 'local') errors.push('L3_SHARE_DENIED');
   if (req.dataClass === 'L2') {
     if (req.destination === 'peer') {
@@ -507,7 +540,12 @@ function snapshotUsable(snap, now, { requirePassed = true } = {}) {
   if (!requirePassed && typeof snap.passed !== 'boolean') return false;
   const measured = parseDateOrInstant(snap.measuredAt);
   if (!Number.isFinite(measured) || !Number.isFinite(now)) return false;
-  if (snap.expiresAt !== undefined && !(parseIsoInstant(snap.expiresAt) > now)) return false;
+  // D-04 (Perplexity v8): an explicit sourced expiry is REQUIRED for
+  // R5. Absent expiry is not "fresh for 30 days by default", and a
+  // far-future expiry cannot extend usability past the measured-age
+  // window below. Records without a sourced expiry (most of the
+  // ledger) simply never drive a capability override.
+  if (!(parseIsoInstant(snap.expiresAt) > now)) return false;
   // D4 (Perplexity v7, integrated): a redacted expiry is unknown, not
   // fresh; a masked-form snapshot cannot prove it is still within
   // its window, so it never drives a capability override.
@@ -546,6 +584,10 @@ function structuralChecks(obj, def, tag, invalid) {
     invalid.push(`${tag}UNKNOWN_DESTINATION`);
   }
   if (obj.payloadHash !== undefined && !isHex64(obj.payloadHash)) invalid.push(`${tag}PAYLOAD_HASH_INVALID`);
+  if (obj.endpoint !== undefined
+      && !(typeof obj.endpoint === 'string' && obj.endpoint.length > 0)) {
+    invalid.push(`${tag}ENDPOINT_INVALID`);
+  }
   if (obj.approval !== undefined && obj.approval !== null) {
     if (!isPlainObject(obj.approval)) invalid.push(`${tag}APPROVAL_NOT_OBJECT`);
     else for (const k of unknownFields(obj.approval, 'approval')) invalid.push(`${tag}APPROVAL_UNKNOWN_FIELD:${k}`);
@@ -595,6 +637,7 @@ export function decideRouting(rawInput, rawOpts = {}) {
       stepApprovals: rawOpts.stepApprovals,
       capability: rawOpts.capability,
       consumeApproval: rawOpts.consumeApproval,
+      originSystem: rawOpts.originSystem,
     };
   } catch {
     return deepFreeze({
@@ -769,8 +812,13 @@ function decideRoutingInner(input, opts = {}) {
     // whether the requester remembered to declare a destination.
     // This covers non-STRICT peer-share too: omitting `destination`
     // on a peer-fixed type is a peer share, not a local operation.
+    // Secret flag is required for every described top-level operation,
+    // destination declared or derived (D-OMIT-SECRET closed for
+    // local-fixed STRICT types too, irreversible or not).
+    if (tag === '' && obj.containsSecretValue === undefined) {
+      invalid.push('SECRET_FLAG_REQUIRED');
+    }
     if (fixed && fixed !== 'local' && obj.destination === undefined) {
-      if (obj.containsSecretValue === undefined) invalid.push(`${tag}SECRET_FLAG_REQUIRED`);
       if (dataClass === 'L1' && (fixed === 'external' || fixed === 'model-inference')
           && obj.sanitized !== true) invalid.push(`${tag}L1_SANITIZED_REQUIRED`);
       // D3 (Perplexity v7, integrated): omitting `destination` on an
@@ -786,9 +834,10 @@ function decideRoutingInner(input, opts = {}) {
       }
     }
     if (!STRICT_OPERATION_TYPES.includes(binding.operationType)) return;
-    if (obj.irreversible !== true && obj.destination === undefined) {
-      invalid.push(`${tag}OPERATION_TYPE_REQUIRES_IRREVERSIBLE_OR_DESTINATION`);
-    }
+    // D-09 (Perplexity v8): destination omission no longer needs the
+    // irreversible-or-destination declaration guard; the effective
+    // destination is derived from the type in both gates and STRICT
+    // approval is required regardless of the irreversible flag.
     if ((dataClass === 'L2' || dataClass === 'L3')
         && !LOCAL_DATA_TYPES.has(binding.operationType)
         && !(binding.operationType === 'model-inference' && dataClass === 'L2')) {
@@ -892,7 +941,7 @@ function decideRoutingInner(input, opts = {}) {
           containsSecretValue: step.containsSecretValue,
           modelSendConsent: step.modelSendConsent, zdrRoute: step.zdrRoute,
           sanitized: step.sanitized, costUsd: step.costUsd,
-          payloadHash: step.payloadHash, approval: step.approval,
+          payloadHash: step.payloadHash, endpoint: step.endpoint, approval: step.approval,
         }, {
           now,
           resolveApproval: opts.resolveApproval,
@@ -953,8 +1002,12 @@ function decideRoutingInner(input, opts = {}) {
   {
     const shareErrors = [];
     const topDest = effectiveDestination(input, topBinding);
-    if (input.dataClass === 'L2' && (topDest === undefined || topDest === 'local')
-        && input.destination === undefined) {
+    // F-01: top-level L2 routing requires the item-consent trio when
+    // no destination is declared (derived local included); S3 mirrors
+    // this for local ops (D-09 alignment). Composite steps keep the
+    // step policy (local step needs no trio in S1; unified entry is
+    // stricter via the gate).
+    if (input.dataClass === 'L2' && (topDest === undefined || topDest === 'local')) {
       if (input.itemConsent !== true) shareErrors.push('L2_ITEM_CONSENT_REQUIRED');
       if (input.normalized !== true) shareErrors.push('L2_NORMALIZED_ITEM_REQUIRED');
       if (input.containsFreeText !== false) shareErrors.push('L2_FREE_TEXT_DENIED');
@@ -970,7 +1023,7 @@ function decideRoutingInner(input, opts = {}) {
         containsFreeText: input.containsFreeText, containsSecretValue: input.containsSecretValue,
         modelSendConsent: input.modelSendConsent, zdrRoute: input.zdrRoute,
         sanitized: input.sanitized, costUsd: input.costUsd,
-        payloadHash: input.payloadHash, approval: input.approval,
+        payloadHash: input.payloadHash, endpoint: input.endpoint, approval: input.approval,
       }, {
         now,
         resolveApproval: opts.resolveApproval,
@@ -1008,7 +1061,17 @@ function decideRoutingInner(input, opts = {}) {
   }
 
   if (input.artifactKind === 'composite') {
-    const coordinator = leadForKind(input.finalArtifactKind) ?? CONTRACT.routing.defaultLead;
+    // M1 (Claude v8): a composite carrying personal data (any unit
+    // L2/L3) keeps coordination on the originating system when the
+    // trusted side names it (opts.originSystem); interopAllowed is
+    // already false there. Without a named origin the final-kind
+    // coordinator stands -- wiring must supply originSystem, see
+    // WIRING_REQUIREMENTS (residual, not silently safe).
+    const personal = [input.dataClass, ...list.map((s) => effectiveClass(s))]
+      .some((c) => c === 'L2' || c === 'L3');
+    const coordinator = personal && ['ORIGIN', 'SOLA'].includes(opts.originSystem)
+      ? opts.originSystem
+      : leadForKind(input.finalArtifactKind) ?? CONTRACT.routing.defaultLead;
     return {
       ...base, status: 'routed', lead: coordinator, coordinator,
       stepLeads: list.map((s) => ({ stepId: s.stepId, lead: leadForKind(s.artifactKind) })),
@@ -1029,7 +1092,10 @@ function decideRoutingInner(input, opts = {}) {
     const threshold = CONTRACT.capabilityOverride.passThresholdAllAxesMin;
     const sameTask = (x) => typeof input.taskCategory === 'string' && x?.taskCategory === input.taskCategory;
     if (
-      sameTask(mine) && sameTask(theirs)
+      // M1 (Claude v8): capability override moves the lead to the peer;
+      // on personal data (interop not allowed) the lead must not move.
+      interop
+      && sameTask(mine) && sameTask(theirs)
       && snapshotUsable(mine, now, { requirePassed: false }) && snapshotUsable(theirs, now)
       && mine.allAxesMin < threshold && theirs.allAxesMin >= threshold
     ) {

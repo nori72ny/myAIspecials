@@ -23,7 +23,7 @@ const payloadDigest = operationHash(descriptor);
 const publishOp = {
   id: 'pub', type: 'production-publish', destination: 'external', dataClass: 'L1',
   containsSecretValue: false, costUsd: 0, irreversible: true, sanitized: true,
-  payloadDigest, approvalId: 'appr-test-1',
+  payloadDigest, endpoint: 'https://example.invalid/publish', approvalId: 'appr-test-1',
 };
 publishOp.targetHash = operationDigest(normalizeOp(publishOp));
 const targetHash = publishOp.targetHash;
@@ -235,11 +235,13 @@ const signedFor = (op, approvalId = 'appr-x') => signApproval(approvalPayload({
 const gateCtx = (op) => ({
   now: NOW,
   verifiedApprovals: new Map([['appr-x', {
-    operationType: op.type, targetHash: op.targetHash,
+    approvalId: 'appr-x', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
     expiresAt: '2026-12-30T13:00:00+09:00',
     // Full gate-checked shape (Claude v5).
     issuedAt: '2026-12-30T11:00:00+09:00', status: 'approved', costUsd: 0,
   }]]),
+  // v8 M2: the execution entry requires a trusted descriptor.
+  describeOperation: () => ({ operationType: op.type, targetHash: op.targetHash }),
 });
 
 test('regression X-4: L2 model inference needs modelSendConsent + zdrRoute in S3 too', () => {
@@ -344,10 +346,10 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
   // No consumption store: approval-bearing allow is refused.
   assert.equal(decideRequestAndConsume({ ops: [op], routingInput }, ctx, {}).decision, 'deny');
   // D4: hand-built verifiedApprovals without signature proof refuse.
-  const unsigned = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
+  const unsigned = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir, expectedHeadHash: '0'.repeat(64) });
   assert.equal(unsigned.decision, 'deny');
   assert.ok(unsigned.premiseErrors.includes('SIGNATURE_VERIFICATION_REQUIRED'));
-  const execOpts = { storeDir: dir, signedApprovals: [signedFor(op)], publicKey };
+  const execOpts = { storeDir: dir, signedApprovals: [signedFor(op)], publicKey, expectedHeadHash: '0'.repeat(64) };
   const first = decideRequestAndConsume({ ops: [op], routingInput }, ctx, execOpts);
   assert.equal(first.decision, 'allow');
   assert.deepEqual(first.consumedApprovalIds, ['appr-x']);
@@ -376,6 +378,7 @@ test('regression D-2: all 16 STRICT types pass both gates with one card', () => 
         costUsd: 0, irreversible: true, sanitized: true, itemConsent: true,
         normalized: true, containsFreeText: false, modelSendConsent: true,
         zdrRoute: true, payloadDigest: HASH64,
+        ...(destination === 'external' ? { endpoint: 'https://example.invalid/strict' } : {}),
       };
       const digest = operationDigest(op0);
       const op = { ...op0, targetHash: digest, approvalId: 'appr-1' };
@@ -385,7 +388,11 @@ test('regression D-2: all 16 STRICT types pass both gates with one card', () => 
         costUsd: 0, irreversible: true, containsSecretValue: false,
         sanitized: true, itemConsent: true, normalized: true,
         containsFreeText: false, modelSendConsent: true, zdrRoute: true,
-        payloadHash: digest, approval: { approvalId: 'appr-1' },
+        // v8 H2: peer routing names the gate op's payloadDigest;
+        // external/model routing names the approval targetHash.
+        payloadHash: destination === 'peer' ? HASH64 : digest,
+        approval: { approvalId: 'appr-1' },
+        ...(destination === 'external' ? { endpoint: 'https://example.invalid/strict' } : {}),
       };
       const ctx = {
         now: NOW,
@@ -500,7 +507,7 @@ test('regression D-1: joint entry checks composite steps under an L3 top', () =>
 test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decideRequest never consumes', () => {
   const op = boundGateOp();
   const good = {
-    operationType: op.type, targetHash: op.targetHash,
+    approvalId: 'appr-x', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
     status: 'approved', costUsd: 0,
   };
@@ -537,7 +544,7 @@ test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decide
   assert.deepEqual(consumed, []);
   const dir = mkdtempSync(join(tmpdir(), 's3-claude-v5-'));
   const exec = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
-    { storeDir: dir, signedApprovals: [signedFor(op)], publicKey });
+    { storeDir: dir, signedApprovals: [signedFor(op)], publicKey, expectedHeadHash: '0'.repeat(64) });
   assert.equal(exec.decision, 'allow');
   assert.deepEqual(exec.consumedApprovalIds, ['appr-x']);
   assert.deepEqual(consumed, []);
@@ -551,12 +558,14 @@ test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', 
     ...consent,
     steps: [{
       stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0,
-      containsSecretValue: false, destination: 'peer', dataClass: 'L2', ...stepOver,
+      containsSecretValue: false, destination: 'peer', dataClass: 'L2',
+      payloadHash: HASH64, ...stepOver,
     }],
   });
   const gateOp = (over = {}) => ({
     id: 'a', type: 'peer-share', destination: 'peer', dataClass: 'L2',
-    containsSecretValue: false, costUsd: 0, irreversible: false, ...over,
+    containsSecretValue: false, costUsd: 0, irreversible: false,
+    payloadDigest: HASH64, ...over,
   });
   // Consent only on the parent: gate denies, routing blocks (it used
   // to route by borrowing), joint denies — both gates agree.
@@ -638,7 +647,7 @@ test('regression D2/D4/D6 (Claude v7): getter cannot re-consume; execution needs
     nonce: '0123456789abcdef0123',
   }), other.privateKey);
   const denied = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
-    { storeDir: dir3, signedApprovals: [wrongKey], publicKey });
+    { storeDir: dir3, signedApprovals: [wrongKey], publicKey, expectedHeadHash: '0'.repeat(64) });
   assert.equal(denied.decision, 'deny');
   assert.ok(denied.premiseErrors.some((e) => e.startsWith('SIGNATURE_INVALID:appr-x:')));
   assert.equal(denied.consumedHeadHash, null);

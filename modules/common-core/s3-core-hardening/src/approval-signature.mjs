@@ -177,17 +177,15 @@ export function verifiedApprovalsFromRecords(records, { publicKey, now } = {}) {
   for (const record of list) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) {
-      // Carry the full gate-checked shape (Claude v5): the S3 gate
-      // re-checks status/costUsd/issuedAt/TTL, so stripping them here
-      // would make every legitimately signed record fail the gate.
-      map.set(payload.approvalId, Object.freeze({
-        operationType: payload.operationType,
-        targetHash: payload.targetHash,
-        expiresAt: payload.expiresAt,
-        issuedAt: payload.issuedAt,
-        status: payload.status,
-        costUsd: payload.costUsd,
-      }));
+      // Carry the FULL signed payload shape (D-08, Perplexity v8):
+      // the S3 gate now re-checks the record with S1 validateApproval
+      // (approvalId, operationCount, payloadType, nonce included), so
+      // stripping fields here would make every legitimately signed
+      // record fail the gate. The approvalId inside the record is
+      // the identity the gate compares (C1, Claude v8); the Map key
+      // alone is never trusted. Snapshot-frozen so later mutation
+      // of the source record cannot rewrite a verified approval.
+      map.set(payload.approvalId, Object.freeze({ ...payload }));
     }
   }
   return map;

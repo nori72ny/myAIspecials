@@ -18,8 +18,9 @@
   0／TEST-COVERED 2／EXECUTED 6／PRODUCTION-VERIFIED 6／
   INDEPENDENTLY-PASSED 0）。構造・件数・段階・分子／分母・測定値・
   passed は実データ台帳と同一で、接続方法・運用状態・証跡期限・
-  経路構成・出典詳細のみ除去／一般化した。`expiresAt` は持たない
-  （鮮度は30日判定のみ）。
+  経路構成・出典詳細のみ除去／一般化した。`expiresAt` は持たず、実データで期限を持つ2件には
+  `expiresAtRedacted: true` 標識を付与済み（D-02、v8統合。鮮度は
+  fresh 20/22・unknown 2で、unknownをfreshと表示しない）。
 - `data/ledger-pin.json` — データ側pin（digest等。期限値は持たない。
   外部アンカーではない）。
 - `src/ledger.mjs` — 読み込み・台帳検証・集計・鮮度判定・
@@ -31,13 +32,16 @@
   統合）：`expiresAtRedacted: true`のレコードは鮮度unknown
   （`fresh: null`＋`expiryStatus: 'redacted-private'`）でfreshに
   数えず、CLIはunknown件数を分けて表示する。ただし年齢で証明
-  できる陳腐化は`fresh: false`のまま失敗する。実マスクデータ
-  への標識付与は未実施のため、現データの表示は従来どおりで、
-  付与（マスク生成側＋ピン再生成）まで鮮度表示を正としない。
-  分母はasOf時点値である旨もCLIが常時表示する（Perplexity D5）。
+  できる陳腐化は`fresh: false`のまま失敗する。分母はasOf時点値
+  である旨もCLIが常時表示する（Perplexity D5）。v8統合：CLIは
+  pin digestを必ず照合し（M3、ピン欠落はfail closed）、評価時刻は
+  `--now=<ISO>` で再現可能、鮮度切れのみはexit 2・検証欠陥は
+  exit 1（D-07）。位置引数（台帳・ピンのパス）と `--now` は
+  順序を問わず併用できる。
 - `test/capability-ledger.node-check.mjs` — Node標準テスト24件。
   コードは private 側と同一で、データ束縛の期待値はpinから読む。
-  マスク形では台帳自体の攻撃面走査もこのテストに含む。
+  公開側テストの走査は構造検査のみ（C2、v8統合。除去語彙による
+  走査はprivate側マスク生成手順で行い、語彙を公開側へ書かない）。
 
 ## 実行
 ```sh

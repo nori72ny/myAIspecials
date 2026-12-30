@@ -272,20 +272,19 @@ test('regression N-09/N-12 applied data + data separation pin (masked public / r
   );
   const masked = ledger.ledgerVersion.endsWith('-masked-public');
   if (masked) {
-    // Attack-surface scan of the masked ledger itself. Patterns are
-    // assembled so this identical test file does not republish them.
+    // C2 (Claude v8): the vocabulary scan that used to live here
+    // enumerated, in this public test file, exactly what masking
+    // removes -- concatenation is not concealment, and
+    // DATA_SEPARATION.md rule 2 forbids writing the scan vocabulary
+    // on the public side. The scan itself belongs to the private
+    // mask-generation step, run over the whole public tree before
+    // push; it must not be re-added here in any encoding (hashes of
+    // short terms are brute-forceable). What stays public is only
+    // structural: no expiry values, no URLs, empty pin expiries.
     const text = JSON.stringify(ledger);
-    const forbidden = [
-      'jarvis' + '=', 'jarvis' + 'Unified', 'vercel' + '.app',
-      'workers' + '.dev', 'release' + 'Sha', '一時' + '停止',
-      '限定' + 'URL', '通常トップ' + 'OFF', '認証' + 'ON',
-      'fail ' + 'closed', '停止' + '中', 'MEMORY' + '.md',
-      'Cloud' + 'flare', 'Gro' + 'q', 'Open' + 'Router',
-      'OVH' + 'cloud', 'Tavi' + 'ly',
-    ];
-    for (const f of forbidden) assert.ok(!text.includes(f), `masked ledger leaks: ${f}`);
-    assert.ok(!/\b50[0-9]\b/.test(text), 'masked ledger leaks HTTP failure code');
-    assert.ok(!/\b40[0-9]\b/.test(text), 'masked ledger leaks HTTP refusal code');
+    assert.ok(!text.includes('://'), 'masked ledger contains a URL');
+    assert.ok(ledger.records.every((r) => r.expiresAt === undefined),
+      'masked ledger carries an expiresAt value');
     assert.equal(Object.keys(pin.expiresAt).length, 0);
   }
   assert.deepEqual(
@@ -425,7 +424,7 @@ test('regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapsh
   const mk = (over) => snapshotFromRecord({
     recordId: 'x', denominator: 1, inspectionCount: 1, caseCount: 20,
     evidenceStage: 'EXECUTED', measuredAt: '2026-12-29', taskCategory: 'code',
-    valueSemantics: 'external-score', ...over,
+    valueSemantics: 'external-score', expiresAt: '2027-01-15T00:00:00+09:00', ...over,
   });
   const mine = mk({ recordId: 'mine', passed: false, allAxesMin: 8.0 });
   const theirs = mk({ recordId: 'theirs', passed: true, allAxesMin: 9.5 });

@@ -20,7 +20,7 @@
 // Changing classification, type, destination or payload after approval
 // therefore invalidates the approval. A self-asserted "approved:true"
 // is an unknown field and forbids. ctx.now is the verifier clock.
-import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen, validateApproval } from '../../s1-core-contract/src/validator.mjs';
 import { consumeApprovalId, readConsumedHead } from '../../s1-core-contract/src/consume.mjs';
 import { verifyApproval } from './approval-signature.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
@@ -104,7 +104,16 @@ export function normalizeOp(rawInput) {
   return Object.freeze({
     id: strOrNull(raw.id),
     type: OP_TYPES.includes(raw.type) ? raw.type : 'UNKNOWN',
-    destination: DESTINATIONS.includes(raw.destination) ? raw.destination : 'UNKNOWN',
+    // D-09 (Perplexity v8): an OMITTED destination derives from the
+    // type's fixed destination, exactly as S1 effectiveDestination
+    // does (373 main-sweep divergences). An explicitly invalid
+    // destination, or an unknown type, stays UNKNOWN (deny). The
+    // digest is over this normalized form, so omitted and declared
+    // forms of the same operation bind identically; approvals signed
+    // over the old UNKNOWN-destination digest no longer verify.
+    destination: raw.destination === undefined
+      ? (FIXED_DESTINATION[raw.type] ?? 'UNKNOWN')
+      : (DESTINATIONS.includes(raw.destination) ? raw.destination : 'UNKNOWN'),
     dataClass: DATA_CLASSES.includes(raw.dataClass) ? raw.dataClass : 'UNKNOWN',
     containsSecretValue: boolOrNull(raw.containsSecretValue),
     costUsd: typeof raw.costUsd === 'number' && Number.isFinite(raw.costUsd) ? raw.costUsd : null,
@@ -172,6 +181,17 @@ function approvalState(op, ctx) {
   let rec;
   try { rec = snapshotFrozen(rawRec); } catch { return 'invalid'; } // frozen snapshot judged (RE4)
   if (!Object.isFrozen(rec)) return 'invalid';
+  // D-08 (Perplexity v8): re-check the full record shape with the S1
+  // validator (unknown fields, operationCount, payloadType, nonce
+  // length, TTL, status, cost). Previously a hand-built
+  // verifiedApprovals map bypassed shape checks S1 enforces
+  // (192 mutation-sweep divergences). The record's own approvalId
+  // must also match the op's.
+  if (rec.approvalId !== op.approvalId) return 'invalid';
+  if (!validateApproval(rec, {
+    now: ctx.now, expectedOperationType: op.type,
+    expectedTargetHash: op.targetHash,
+  }).ok) return 'invalid';
   const now = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
   const exp = parseIsoInstant(rec.expiresAt);
   if (!Number.isFinite(now) || !Number.isFinite(exp) || exp <= now) return 'invalid';
@@ -185,6 +205,10 @@ function approvalState(op, ctx) {
   if (rec.status !== 'approved' || rec.costUsd !== 0) return 'invalid';
   const iss = parseIsoInstant(rec.issuedAt);
   if (!Number.isFinite(iss) || iss > now || exp - iss > 86400000) return 'invalid';
+  // C1 (Claude v8): the record must name THIS approvalId. A map key
+  // is caller-chosen; trusting it let one signed card be replayed
+  // under fresh keys. Same check for the signed record below.
+  if (rec.approvalId !== op.approvalId) return 'invalid';
   if (rec.operationType !== op.type) return 'invalid';
   // Recompute, never trust the declared hash alone (C-2).
   if (op.payloadDigest === null || op.targetHash === null) return 'invalid';
@@ -218,6 +242,12 @@ function evaluateOp(op, ctx, duplicateIds) {
 
   const sending = op.destination === 'peer' || op.destination === 'external'
     || op.destination === 'model-inference';
+  // H2 (Claude v8): a send without a payload digest binds nothing --
+  // peer-share (approval-free L0/L1, consented L2) could be re-pointed
+  // at any content. An external send without an endpoint binds no
+  // recipient. Both are forbids, approval or not.
+  if (sending && op.payloadDigest === null) F('PAYLOAD_DIGEST_REQUIRED');
+  if (op.destination === 'external' && op.endpoint === null) F('ENDPOINT_REQUIRED');
   if ((op.dataClass === 'L3' || op.dataClass === 'L4') && sending) F('L3_L4_SEND_DENIED');
   if (op.dataClass === 'L4') F('L4_DENIED');
   // L2/L3 personal data must not ride a remote-effect STRICT operation
@@ -236,6 +266,18 @@ function evaluateOp(op, ctx, duplicateIds) {
   const needsApproval = STRICT_TYPES.has(op.type) || op.irreversible === true
     || op.destination === 'external' || op.destination === 'model-inference';
   if (needsApproval && approval !== 'bound') F('APPROVAL_REQUIRED');
+  // D-03 (Perplexity v8): an irreversible NON-STRICT operation
+  // (peer-share / local-read / local-write) can never pass: S1 has no
+  // approval type for it (UNKNOWN_OPERATION_TYPE), so S3 must not
+  // allow it either (22 divergences). Irreversible work must be
+  // described as a STRICT type with a bound approval.
+  if (op.irreversible === true && !STRICT_TYPES.has(op.type)) {
+    F('IRREVERSIBLE_NON_STRICT_DENIED');
+  }
+  // Mirror S1 APPROVAL_NOT_APPLICABLE: a bound approval attached to
+  // an operation that needs none is refused, not silently burned
+  // (94 divergences).
+  if (op.approvalId !== null && !needsApproval) F('APPROVAL_NOT_APPLICABLE');
 
   const l2ShareOk = op.itemConsent === true && op.normalized === true
     && op.containsFreeText === false;
@@ -259,6 +301,12 @@ function evaluateOp(op, ctx, duplicateIds) {
   // (X-4). Previously S1 omitted the item pair for model inference
   // and S3 denied it only via NO_PERMIT_RULE, so the gates disagreed
   // on 3 of the 32 flag combinations and the reason was implicit.
+  if (op.dataClass === 'L2' && op.destination === 'local') {
+    // Mirror S1 F-01 top-level L2 trio for local execution ops.
+    if (op.itemConsent !== true) F('L2_ITEM_CONSENT_REQUIRED');
+    if (op.normalized !== true) F('L2_NORMALIZED_ITEM_REQUIRED');
+    if (op.containsFreeText !== false) F('L2_FREE_TEXT_DENIED');
+  }
   if (op.dataClass === 'L2'
       && (op.destination === 'peer' || op.destination === 'model-inference'
         || op.type === 'peer-share' || op.type === 'model-inference')) {
@@ -475,7 +523,7 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
       const cls = rank(u.dataClass) > rank(routingInput.dataClass) ? u.dataClass : routingInput.dataClass;
       const flag = (k) => (u[k] === undefined ? null : u[k]);
       if (op.dataClass !== cls) premiseErrors.push('GATE_ROUTING_DATA_CLASS_MISMATCH');
-      if (op.destination !== (u.destination ?? 'local')) premiseErrors.push('GATE_ROUTING_DESTINATION_MISMATCH');
+      if (op.destination !== (u.destination ?? FIXED_DESTINATION[op.type] ?? 'local')) premiseErrors.push('GATE_ROUTING_DESTINATION_MISMATCH');
       if (op.irreversible !== u.irreversible) premiseErrors.push('GATE_ROUTING_IRREVERSIBLE_MISMATCH');
       if (op.costUsd !== u.costUsd) premiseErrors.push('GATE_ROUTING_COST_MISMATCH');
       if (op.containsSecretValue !== true && u.containsSecretValue === undefined) {
@@ -492,9 +540,19 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
       if ((u.approval?.approvalId ?? null) !== op.approvalId) {
         premiseErrors.push('GATE_ROUTING_APPROVAL_MISMATCH');
       }
-      if ((u.destination === 'external' || u.destination === 'model-inference')
+      const effDest = u.destination ?? FIXED_DESTINATION[op.type];
+      if ((effDest === 'external' || effDest === 'model-inference')
           && (u.payloadHash ?? null) !== op.targetHash) {
         premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
+      }
+      // H2: peer routing names the same content digest the gate op
+      // carries, and the endpoint judged is the endpoint routed.
+      if (u.destination === 'peer'
+          && (u.payloadHash ?? null) !== op.payloadDigest) {
+        premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
+      }
+      if ((u.endpoint ?? null) !== op.endpoint) {
+        premiseErrors.push('GATE_ROUTING_ENDPOINT_MISMATCH');
       }
     }
     // Interop may only be allowed for L0/L1 gate work (X-3): routing
@@ -570,19 +628,33 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   if (result.decision !== 'allow') {
     return deepFreeze({ ...result, consumedApprovalIds: [], consumedHeadHash: null });
   }
-  const approvals = result.gate.ops.filter((o) => o.approvalId !== null);
-  if (!approvals.length) {
-    // No approval relied on: allow stands, but report the store head
-    // when a store is named so pinning stays continuous.
-    let head = null;
-    if (typeof consumeOpts.storeDir === 'string' && consumeOpts.storeDir.length > 0) {
-      try { head = readConsumedHead(consumeOpts.storeDir); }
-      catch { return deny(['CONSUMPTION_STORE_CORRUPT']); }
-    }
-    return deepFreeze({ ...result, consumedApprovalIds: [], consumedHeadHash: head });
+  // M2 (Claude v8): the execution entry requires the trusted-side
+  // operation descriptor. decideRequest's gate-derived fallback is a
+  // pure-judgement convenience; executing on a self-declared op type
+  // ('local-read' by assertion) is not an execution permission.
+  if (typeof ctx.describeOperation !== 'function') {
+    return deny(['TRUSTED_DESCRIPTION_REQUIRED']);
   }
+  // H1 (Claude v8): store + head pin are required for EVERY execution
+  // allow, approval-bearing or not (WIRING_REQUIREMENTS 1: pin absence
+  // never allows). Previously an approval-free call ignored the pin
+  // and returned the post-wipe genesis head, which the caller then
+  // pinned -- resurrecting consumed approvals.
   if (typeof consumeOpts.storeDir !== 'string' || consumeOpts.storeDir.length === 0) {
     return deny(['CONSUMPTION_STORE_REQUIRED']);
+  }
+  if (!isHex64(consumeOpts.expectedHeadHash)) {
+    return deny(['CONSUMED_HEAD_PIN_REQUIRED']);
+  }
+  let head;
+  try { head = readConsumedHead(consumeOpts.storeDir); }
+  catch { return deny(['CONSUMPTION_STORE_CORRUPT']); }
+  if (head !== consumeOpts.expectedHeadHash) {
+    return deny(['CONSUMED_HEAD_MISMATCH_VS_PIN']);
+  }
+  const approvals = result.gate.ops.filter((o) => o.approvalId !== null);
+  if (!approvals.length) {
+    return deepFreeze({ ...result, consumedApprovalIds: [], consumedHeadHash: head });
   }
   // D4: signature proof for every approval-bearing op, verified
   // against the exact gate op (type + targetHash) at the verifier
@@ -591,7 +663,12 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   try {
     const src = consumeOpts.signedApprovals;
     if (src instanceof Map) {
-      for (const [id, rec] of src) signedById.set(id, rec);
+      // Snapshot Map values too (array form already did): a live
+      // getter record must not answer verification and consumption
+      // differently.
+      for (const [id, rec] of src) {
+        signedById.set(id, rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec);
+      }
     } else if (Array.isArray(src)) {
       for (const rec of src) {
         const snap = rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec;
@@ -605,6 +682,13 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   for (const op of approvals) {
     const rec = signedById.get(op.approvalId);
     if (!rec) return deny([`SIGNATURE_VERIFICATION_REQUIRED:${op.approvalId}`]);
+    // C1 (Claude v8): consumption is keyed by op.approvalId, so the
+    // SIGNED payload must name that same id. verifyApproval binds
+    // type+targetHash only; without this, one card under forged Map
+    // keys consumed fresh ids forever.
+    if (rec.payload?.approvalId !== op.approvalId) {
+      return deny([`SIGNATURE_INVALID:${op.approvalId}:APPROVAL_ID_MISMATCH`]);
+    }
     const verdict = verifyApproval(rec, {
       publicKey: consumeOpts.publicKey,
       expectedOperationType: op.type,

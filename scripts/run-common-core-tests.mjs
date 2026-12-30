@@ -7,21 +7,29 @@
 // not SKIP with exit 0. The module root is resolved from this
 // script's own location, never process.cwd(), so running the runner
 // from another directory still runs the real suite. Every expected
-// test FILE is required by name: deleting one of the seven files
-// cannot silently shrink the suite while CI stays green.
+// test FILE is required by name: deleting one of the files cannot
+// silently shrink the suite while CI stays green.
+//
+// H3 (Claude v8): presence is not enough -- emptying
+// property.node-check.mjs still exited 0 with a smaller suite. Each
+// expected file now also has a minimum test count, enforced from the
+// file's own node --test summary. Raise a minimum when tests are
+// added; never lower one to make a shrink pass.
 import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const EXPECTED_FILES = [
-  's1-core-contract/test/core-contract.node-check.mjs',
-  's2-capability-ledger/test/capability-ledger.node-check.mjs',
-  's3-core-hardening/test/approval-signature.node-check.mjs',
-  's3-core-hardening/test/cross-product-differential.node-check.mjs',
-  's3-core-hardening/test/inspection-gaps.node-check.mjs',
-  's3-core-hardening/test/ledger-chain.node-check.mjs',
-  's3-core-hardening/test/property.node-check.mjs',
+  ['s1-core-contract/test/core-contract.node-check.mjs', 65],
+  ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
+  ['s3-core-hardening/test/approval-signature.node-check.mjs', 20],
+  ['s3-core-hardening/test/claude-v8-regression.node-check.mjs', 12],
+  ['s3-core-hardening/test/cross-product-differential.node-check.mjs', 6],
+  ['s3-core-hardening/test/inspection-gaps.node-check.mjs', 5],
+  ['s3-core-hardening/test/ledger-chain.node-check.mjs', 8],
+  ['s3-core-hardening/test/perplexity-v8-regressions.node-check.mjs', 7],
+  ['s3-core-hardening/test/property.node-check.mjs', 12],
 ];
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,23 +38,54 @@ if (!existsSync(root)) {
   console.error('[common-core] FAIL: modules/common-core absent (runner present but modules missing; refusing silent SKIP)');
   process.exit(1);
 }
-const missing = EXPECTED_FILES.filter((f) => !existsSync(join(root, f)));
+const missing = EXPECTED_FILES.filter(([f]) => !existsSync(join(root, f)));
 if (missing.length > 0) {
-  console.error(`[common-core] FAIL: expected test file(s) missing: ${missing.join(', ')}`);
+  console.error(`[common-core] FAIL: expected test file(s) missing: ${missing.map(([f]) => f).join(', ')}`);
   process.exit(1);
 }
-const files = EXPECTED_FILES.map((f) => join(root, f));
-// Any additional module/test files are run too, never ignored.
+const planned = EXPECTED_FILES.map(([f, min]) => ({ file: join(root, f), min }));
+// Any additional module/test files are run too, never ignored
+// (minimum 1: an empty extra file is still a silent shrink).
 for (const d of readdirSync(root, { withFileTypes: true })) {
   if (!d.isDirectory()) continue;
   const t = join(root, d.name, 'test');
   if (!existsSync(t)) continue;
   for (const f of readdirSync(t).filter((x) => x.endsWith('.node-check.mjs'))) {
     const full = join(t, f);
-    if (!files.includes(full)) files.push(full);
+    if (!planned.some((p) => p.file === full)) planned.push({ file: full, min: 1 });
   }
 }
-files.sort();
-console.log(`[common-core] running ${files.length} test file(s)`);
-const r = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' });
-process.exit(r.status ?? 1);
+planned.sort((a, b) => (a.file < b.file ? -1 : 1));
+console.log(`[common-core] running ${planned.length} test file(s)`);
+
+let totalTests = 0;
+let totalPass = 0;
+let failed = false;
+for (const { file, min } of planned) {
+  const rel = relative(root, file);
+  const r = spawnSync(process.execPath, ['--test', file],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  process.stdout.write(r.stdout ?? '');
+  process.stderr.write(r.stderr ?? '');
+  const count = (label) => {
+    const m = (r.stdout ?? '').match(new RegExp(`^[^\\n]*\\b${label} (\\d+)\\s*$`, 'm'));
+    return m ? Number(m[1]) : null;
+  };
+  const tests = count('tests');
+  const pass = count('pass');
+  const fail = count('fail');
+  if (r.status !== 0 || tests === null || pass === null || fail === null
+      || fail !== 0 || pass !== tests) {
+    console.error(`[common-core] FAIL: ${rel} exit=${r.status} tests=${tests} pass=${pass} fail=${fail}`);
+    failed = true;
+  } else if (tests < min) {
+    console.error(`[common-core] FAIL: ${rel} ran ${tests} test(s), below minimum ${min} (silent shrink refused)`);
+    failed = true;
+  } else {
+    console.log(`[common-core] ${rel}: ${pass}/${tests} (minimum ${min})`);
+  }
+  totalTests += tests ?? 0;
+  totalPass += pass ?? 0;
+}
+console.log(`[common-core] total ${totalPass}/${totalTests}`);
+process.exit(failed ? 1 : 0);

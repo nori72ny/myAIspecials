@@ -67,11 +67,13 @@
 //    never pass it (peer-share is not a STRICT approval type, so
 //    validateApproval returns UNKNOWN_OPERATION_TYPE). Irreversible
 //    local-read/local-write are unpassable in both gates.
-//  D-APPROVAL-SHAPE (192 in mutation sweep): S3 approvalState does
+//  D-APPROVAL-SHAPE (160 in mutation sweep): S3 approvalState does
 //    not re-check record shape (unknown fields, operationCount,
-//    payloadType, nonce length, record approvalId) that S1
-//    validateApproval rejects; a hand-built verifiedApprovals map
-//    therefore allows at S3 while S1 blocks. Unified denies.
+//    payloadType, nonce length) that S1 validateApproval rejects; a
+//    hand-built verifiedApprovals map therefore allows at S3 while
+//    S1 blocks. Unified denies. (Record approvalId mismatch was in
+//    this class at 192; v8 C1 made S3 refuse it too, so it moved to
+//    the hard mutations both gates refuse.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decideRouting, CONTRACT } from '../../s1-core-contract/src/validator.mjs';
@@ -118,9 +120,18 @@ function build(args) {
   // destructuring defaults would silently turn it back into 0/false.
   const costUsd = 'costUsd' in args ? args.costUsd : 0;
   const secret = 'secret' in args ? args.secret : false;
+  // v8 H2: sends bind content + recipient. The effective
+  // destination (declared, else the type's fixed destination)
+  // decides: external binds an endpoint on both forms; peer
+  // routing names the gate op's payloadDigest, external/model
+  // routing names the approval targetHash.
+  const effectiveDest = destination ?? FIXED[type];
+  const endpoint = effectiveDest === 'external'
+    ? 'https://example.invalid/cross' : undefined;
   const op = {
     id: 'req-1', type, dataClass, costUsd, irreversible,
     ...flags, payloadDigest: HASH,
+    ...(endpoint ? { endpoint } : {}),
   };
   if (destination !== undefined) op.destination = destination;
   if (secret !== undefined) op.containsSecretValue = secret;
@@ -141,7 +152,9 @@ function build(args) {
   };
   const routing = {
     requestId: 'req-1', artifactKind: 'execution', dataClass,
-    costUsd, irreversible, ...flags, payloadHash: op.targetHash,
+    costUsd, irreversible, ...flags,
+    payloadHash: effectiveDest === 'peer' ? HASH : op.targetHash,
+    ...(endpoint ? { endpoint } : {}),
   };
   if (destination !== undefined) routing.destination = destination;
   if (secret !== undefined) routing.containsSecretValue = secret;
@@ -251,10 +264,17 @@ test('cross-product: 19 types x 5 destinations x L0-L4 x 9 consent profiles x ap
   // 16 STRICT types are the subset STRICT_TYPES of the 19; both-pass
   // includes STRICT local/peer/external/model permits and the 3
   // non-STRICT permits.
+  // Perplexity v8 (D-03/D-05/D-08/D-09): destination derivation,
+  // irreversible non-STRICT denial and approval-shape re-check close
+  // every pinned divergence class. bothPass rises because omitted
+  // destinations now judge identically to declared ones in BOTH
+  // gates (373 former D-OMIT + STRICT reversible-omitted cases that
+  // were neither-pass); superfluous-approval and peer-irreversible
+  // cases move to neitherPass. Divergence total 489 -> 0.
   assert.deepEqual(counts, {
-    total: 17100, bothPass: 692, neitherPass: 15919,
-    'D-OMIT': 373, 'D-OMIT-MODEL-CONSENT': 0,
-    'D-SUPERFLUOUS-APPROVAL': 94, 'D-PEER-IRREVERSIBLE': 22,
+    total: 17100, bothPass: 1324, neitherPass: 15776,
+    'D-OMIT': 0, 'D-OMIT-MODEL-CONSENT': 0,
+    'D-SUPERFLUOUS-APPROVAL': 0, 'D-PEER-IRREVERSIBLE': 0,
   });
   console.log(`cross-product counts: ${JSON.stringify(counts)}`);
 });
@@ -307,7 +327,7 @@ test('cross-product secret sweep: secret true/unknown denied at S3 always, at S1
   }
   assert.equal(total, 1900);
   assert.deepEqual(failures.slice(0, 25), []);
-  assert.equal(omitSecret, 16); // D-OMIT-SECRET characterization pin
+  assert.equal(omitSecret, 0); // D-OMIT-SECRET closed (Perplexity v8): secret flag required for every described top-level op
 });
 
 test('consent cube: all 64 flag combinations on peer/model/external, declared and omitted (768 cases)', () => {
@@ -347,15 +367,21 @@ test('consent cube: all 64 flag combinations on peer/model/external, declared an
             failures.push(`consent verdict ${at} expected=${expected} s1=${p1} s3=${p3}`);
           }
         } else {
-          if (p3) failures.push(`S3 omitted-destination pass ${at}`);
+          // D-09: omitted destination derives the fixed destination
+          // in both gates, so the verdict must equal the declared
+          // lane's verdict exactly.
+          if (p1 !== p3) failures.push(`omitted-destination divergence ${at} s1=${p1} s3=${p3}`);
+          const expected = dataClass === 'L2'
+            ? (lane.type === 'peer-share' ? trio
+              : lane.type === 'model-inference'
+                ? trio && flags.modelSendConsent && flags.zdrRoute
+                : false)
+            : (lane.type === 'peer-share' ? true : flags.sanitized);
+          if (p1 !== expected || p3 !== expected) {
+            failures.push(`omitted consent verdict ${at} expected=${expected} s1=${p1} s3=${p3}`);
+          }
           if (lane.type === 'model-inference' && dataClass === 'L2' && p1
             && !(flags.modelSendConsent && flags.zdrRoute)) omitModelConsent += 1;
-          if (lane.type === 'external-send' && dataClass === 'L2' && p1) {
-            failures.push(`S1 L2 external-type omitted-destination pass ${at}`);
-          }
-          if (lane.type === 'peer-share' && dataClass === 'L2' && p1 !== trio) {
-            failures.push(`S1 L2 peer-type omitted-destination verdict ${at}`);
-          }
         }
       }
     }
@@ -390,15 +416,18 @@ test('approval mutation sweep: 16 STRICT types x fixed destination x L0/L1 x 15 
         issuedAt: '2026-12-30T12:30:00+09:00', expiresAt: '2026-12-30T13:30:00+09:00',
       },
     },
+    // v8 C1: the verified record must name the approvalId it is
+    // filed under; S3 now refuses a mismatch like S1 (was a pinned
+    // D-APPROVAL-SHAPE divergence, now a hard mutation).
+    'record-id-mismatch': { recordOver: { approvalId: 'appr-OTHER' } },
   };
-  // D-APPROVAL-SHAPE: S1 refuses, S3 allows (pinned divergence).
+  // D-APPROVAL-SHAPE (D-08, Perplexity v8): both gates refuse.
   const shapeMutations = {
     'extra-field': { approved: true },
     'operation-count-2': { operationCount: 2 },
     'operation-count-missing': { operationCount: undefined },
     'payload-type-wrong': { payloadType: 'bogus' },
     'nonce-short': { nonce: 'short' },
-    'record-id-mismatch': { approvalId: 'appr-OTHER' },
   };
   let total = 0;
   let shapeDivergences = 0;
@@ -420,13 +449,13 @@ test('approval mutation sweep: 16 STRICT types x fixed destination x L0/L1 x 15 
         const { p1, p3 } = judge({ ...base, approval: true, recordOver });
         total += 1;
         if (!p1 && p3) shapeDivergences += 1;
-        else failures.push(`shape mutation not pinned divergence ${name} ${type}/${dataClass} s1=${p1} s3=${p3}`);
+        else if (p1 || p3) failures.push(`shape mutation pass ${name} ${type}/${dataClass} s1=${p1} s3=${p3}`);
       }
     }
   }
   assert.equal(total, 480);
   assert.deepEqual(failures.slice(0, 25), []);
-  assert.equal(shapeDivergences, 192); // 6 mutations x 16 types x 2 classes
+  assert.equal(shapeDivergences, 0); // was 192 before D-08 shape re-check
 });
 
 test('composite sweep: step consent is never borrowed from the parent (1125 cases)', () => {
@@ -453,6 +482,8 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
             id: 'step-1', type: lane.type, destination: lane.destination,
             dataClass: effective, containsSecretValue: false, costUsd: 0,
             irreversible: lane.type === 'data-delete', ...flags, payloadDigest: HASH,
+            ...(lane.destination === 'external'
+              ? { endpoint: 'https://example.invalid/composite' } : {}),
           };
           if (lane.approval) op.approvalId = 'appr-1';
           op.targetHash = operationDigest(normalizeOp(op));
@@ -466,7 +497,12 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
             stepId: 'step-1', artifactKind: 'execution', dataClass: stepClass,
             destination: lane.destination, costUsd: 0,
             irreversible: op.irreversible, containsSecretValue: false,
-            payloadHash: op.targetHash, ...flags,
+            // v8 H2: peer step names the payloadDigest; external
+            // step binds the same endpoint as the gate op.
+            payloadHash: lane.destination === 'peer' ? HASH : op.targetHash,
+            ...(lane.destination === 'external'
+              ? { endpoint: 'https://example.invalid/composite' } : {}),
+            ...flags,
           };
           if (lane.approval) step.approval = { approvalId: 'appr-1' };
           const routing = {

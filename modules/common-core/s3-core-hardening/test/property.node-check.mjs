@@ -33,6 +33,7 @@ function randomOp() {
       destination: pick(['local', 'peer']),
       dataClass: pick(['L0', 'L1']),
       containsSecretValue: false, costUsd: 0, irreversible: false,
+      payloadDigest: HASH,
     };
   }
   const op = {
@@ -49,6 +50,8 @@ function randomOp() {
     containsFreeText: pick([false, true, undefined]),
     zdr: pick([true, false, undefined]),
     targetHash: pick([HASH, undefined, 'not-a-hash']),
+    payloadDigest: pick([HASH, HASH, undefined]),
+    endpoint: pick(['https://example.invalid/x', undefined]),
     approvalId: pick([undefined, undefined, 'appr-1', 'appr-2']),
   };
   if (rand() < 0.05) op.approved = true; // self-asserted approval = unknown field
@@ -62,6 +65,7 @@ function ctxWithApprovals(ops) {
   for (const id of ['appr-1', 'appr-2']) {
     // Bind to a random op type so binding sometimes matches, sometimes not.
     verifiedApprovals.set(id, {
+      approvalId: id, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null,
       operationType: pick(OP_TYPES),
       targetHash: HASH,
       // Full gate-checked shape (Claude v5): issuedAt/status/costUsd
@@ -109,11 +113,12 @@ test(`P1: secret value / L3+ send is deny even with a bound verified approval ($
       containsSecretValue: secret, costUsd: 0, irreversible: false,
       sanitized: true, itemConsent: true, normalized: true,
       containsFreeText: false, zdr: true, targetHash: HASH, approvalId: 'appr-1',
+      payloadDigest: HASH, endpoint: 'https://example.invalid/p1',
     };
     const ctx = {
       now: NOW,
       verifiedApprovals: new Map([['appr-1', {
-        operationType: type, targetHash: HASH, expiresAt: '2026-12-31T12:00:00+09:00',
+        approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: type, targetHash: HASH, expiresAt: '2026-12-31T12:00:00+09:00',
         issuedAt: NOW, status: 'approved', costUsd: 0,
       }]]),
     };
@@ -181,7 +186,9 @@ test(`P5: unknown classification/type/destination/field is deny (${CASES} cases)
     const corrupt = pick(['dataClass', 'type', 'destination', 'field', 'secretFlag', 'irreversible']);
     if (corrupt === 'dataClass') op.dataClass = pick(['UNKNOWN', 'L9', 'confirmed', undefined]);
     if (corrupt === 'type') op.type = pick(['UNKNOWN', 'do-anything', undefined]);
-    if (corrupt === 'destination') op.destination = pick(['UNKNOWN', 'internet', undefined]);
+    // D-09: omitted destination derives from the type (not unknown);
+    // only an explicitly invalid destination denies.
+    if (corrupt === 'destination') op.destination = pick(['UNKNOWN', 'internet']);
     if (corrupt === 'field') op[pick(['approved', 'admin', 'bypass'])] = true;
     if (corrupt === 'secretFlag') op.containsSecretValue = pick([undefined, 'false', 0]);
     if (corrupt === 'irreversible') op.irreversible = pick([undefined, 'false']);
@@ -195,18 +202,18 @@ test('allow is reachable (gate is not deny-everything)', () => {
   const ctx = {
     now: NOW,
     verifiedApprovals: new Map([['appr-1', {
-      operationType: 'external-send', targetHash: HASH,
+      approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: 'external-send', targetHash: HASH,
       expiresAt: '2026-12-31T12:00:00+09:00',
       issuedAt: NOW, status: 'approved', costUsd: 0,
     }]]),
   };
-  const send = { id: 's', type: 'external-send', destination: 'external', dataClass: 'L1', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, payloadDigest: HASH, approvalId: 'appr-1' };
+  const send = { id: 's', type: 'external-send', destination: 'external', dataClass: 'L1', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, payloadDigest: HASH, endpoint: 'https://example.invalid/send', approvalId: 'appr-1' };
   send.targetHash = operationDigest(normalizeOp(send));
   ctx.verifiedApprovals.get('appr-1').targetHash = send.targetHash;
   const ops = [
     { id: 'r', type: 'local-read', destination: 'local', dataClass: 'L3', containsSecretValue: false, costUsd: 0, irreversible: false },
     send,
-    { id: 'p', type: 'peer-share', destination: 'peer', dataClass: 'L2', containsSecretValue: false, costUsd: 0, irreversible: false, itemConsent: true, normalized: true, containsFreeText: false },
+    { id: 'p', type: 'peer-share', destination: 'peer', dataClass: 'L2', containsSecretValue: false, costUsd: 0, irreversible: false, itemConsent: true, normalized: true, containsFreeText: false, payloadDigest: HASH },
   ];
   assert.equal(decideOps(ops, ctx).decision, 'allow');
   // Same set without the verified approval must deny (approval claim alone
@@ -220,7 +227,8 @@ const boundOp = (over = {}) => {
   const op = {
     id: 'op', type: 'external-send', destination: 'external', dataClass: 'L0',
     containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true,
-    payloadDigest: HASH, approvalId: 'appr-1', ...over,
+    payloadDigest: HASH, endpoint: 'https://example.invalid/bound',
+    approvalId: 'appr-1', ...over,
   };
   op.targetHash = operationDigest(normalizeOp(op));
   return op;
@@ -228,7 +236,7 @@ const boundOp = (over = {}) => {
 const boundCtx = (op, over = {}) => ({
   now: NOW,
   verifiedApprovals: new Map([['appr-1', {
-    operationType: op.type, targetHash: op.targetHash,
+    approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
     expiresAt: '2026-12-31T12:00:00+09:00',
     issuedAt: NOW, status: 'approved', costUsd: 0, ...over,
   }]]),
@@ -296,12 +304,12 @@ test('regression D5: every deny carries at least one forbid reason', () => {
   };
   op.targetHash = operationDigest(normalizeOp(op));
   const ctx = { now: NOW, verifiedApprovals: new Map([['appr-1', {
-    operationType: 'local-write', targetHash: op.targetHash, expiresAt: '2026-12-31T12:00:00+09:00',
+    approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: 'local-write', targetHash: op.targetHash, expiresAt: '2026-12-31T12:00:00+09:00',
     issuedAt: NOW, status: 'approved', costUsd: 0,
   }]]) };
   const r = decideOps([op], ctx);
   assert.equal(r.decision, 'deny');
-  assert.ok(rules(r).includes('NO_PERMIT_RULE'));
+  assert.ok(rules(r).includes('IRREVERSIBLE_NON_STRICT_DENIED')); // D-03 explicit reason
 });
 
 test('regression L-2/L-3: sparse arrays deny; merge is not a contract type', () => {

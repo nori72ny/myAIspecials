@@ -85,6 +85,85 @@
 - 受入テスト: マスク形に限定URL・本番参照・期限実値が含まれないこと
   （走査0件）。期限除去レコードが fresh と表示されないこと。
 
+## 8. Claude v8 追加要件（2026-12-31、隔離修正と対）
+
+- 実行入口（`decideRequestAndConsume`）は信頼側記述子
+  （`describeOperation`）・消費ストア・ヘッドピン
+  （`expectedHeadHash`）の3点が揃わない限り許可しない（M2/H1）。
+  ピンは外部アンカーから注入し、結果の `consumedHeadHash` を
+  次回ピンとして外部へ固定する。ピン不在・不一致は理由コード付き拒否。
+- 送信は中身と宛先を束縛する（H2）：peer/external/model 送信は
+  payload digest（S1側 `payloadHash`）必須、external は `endpoint`
+  必須で、ゲート操作とルーティング単位で一致すること。L2同意は
+  同意記録自体に同じ digest を持たせて照合する配線が別途必要
+  （現行はフラグのみで、同意と中身の暗号的束縛は未実装）。
+- 主導の決定（M1）：能力上書き（R5）は連携可能（L0/L1）な場合のみ。
+  個人区分（L2/L3）を含む複合依頼の調整役は発生元システムに固定する
+  ため、配線は信頼側 opts で `originSystem`（`ORIGIN`/`SOLA`）を
+  必ず渡すこと。渡さない場合の調整役は最終成果物種別で決まるため、
+  個人区分では配線不備として扱い有効化しない。
+- マスク走査（C2）：除去語彙による公開ツリー全体の走査は private 側の
+  マスク生成手順でのみ行い、語彙そのものを public 側のコード・
+  テスト・文書へ書かない（連結・ハッシュ化も不可）。公開側テストは
+  構造検査（期限値なし・URLなし）のみを持つ。既公開分の回収ではない
+  ことは DATA_SEPARATION.md の限界どおり。
+- 台帳CLI（M3）はピンの digest を必ず照合する。ピンがデータ隣接で
+  ある限界は変わらないため、外部固定（項目1）を別途行う。
+
+
+## 9. ビルドとテストの分離（D-01、Perplexity v8）
+
+- 要件: 本番ビルド（`npm run build`）に common-core テストを挿入しない。
+  SOLA はマージ＝本番公開であり、ビルド失敗とテスト失敗を混同すると
+  切り分けと切り戻しを誤る。テストは `test:common-core` /
+  `verify:prepush` と CI の独立ステップで実行し、故意失敗が CI を
+  赤くすることを配線時に実測する。
+- 既存機構: `scripts/run-common-core-tests.mjs`（期待ファイル9件を
+  名指し必須、欠落は FAIL）。SOLA `package.json` の build から
+  ランナーを除去済み（隔離修正、push前）。
+- 受入テスト: テストを故意に落として CI が失敗し、本番ビルド単体は
+  テスト結果に依存しないこと。Preview 失敗時はビルドログで
+  generateIcons / securityAudit / tsc / vite のどこか特定できること。
+
+## 10. 宛先省略の導出（D-09、Perplexity v8）
+
+- 要件: 宛先省略は種別の固定宛先へ導出する（S1 実効宛先＝S3
+  normalizeOp）。明示された不正宛先・未知種別は UNKNOWN で deny。
+  承認 digest は正規化形（導出後）で計算し、旧 UNKNOWN 宛先 digest
+  で署名されたカードは無効（fail closed、再発行が必要）。
+- 受入テスト: 省略形と宣言形で判定・digest が一致すること
+  （総当たり主スイープ不一致 489→0）。
+
+## 11. 不可逆な非STRICT操作と承認形状（D-03/D-08、Perplexity v8）
+
+- 要件: peer-share / local-read / local-write の不可逆操作は両ゲート
+  deny（`IRREVERSIBLE_NON_STRICT_DENIED`）。不可逆作業は STRICT 種別
+  ＋束縛承認で記述する。承認レコードは S3 でも S1
+  `validateApproval` で形状再検査する（operationCount・payloadType・
+  nonce・未知フィールド・approvalId 一致）。手組み
+  `verifiedApprovals` は完全形状でなければ deny。
+  `verifiedApprovalsFromRecords` は署名済み payload 全形を渡す。
+- 受入テスト: 形状変異6種×STRICT16種×L0/L1 の不一致 192→0。
+
+## 12. R5 期限とマスク標識（D-02/D-04、Perplexity v8）
+
+- 要件: R5 主導交代は両スナップショットに明示 `expiresAt` 必須。
+  期限なしレコードは交代を駆動しない。マスク生成は `expiresAt`
+  除去時に必ず `expiresAtRedacted: true` を付け、鮮度は unknown
+  （fresh と表示しない）。標識は期限値・出典・経路を含まないため
+  生成側で捏造なしに付与できる（実台帳で期限を持つレコードを
+  特定して付与し、pin digest を再生成する）。
+- 受入テスト: マスク形 fresh 20/22・unknown 2、実データ形は
+  期限2件・標識0件。期限なしスナップショットで R5 が発火しないこと。
+
+## 13. 台帳鮮度の評価時刻（D-07、Perplexity v8）
+
+- 要件: `validate-ledger.mjs` は評価時刻を明示表示し
+  `--now=<ISO>` で再現可能にする。鮮度切れのみの失敗は exit 2
+  （台帳更新が必要）とし、検証欠陥 exit 1 と区別する。最古レコード
+  2026-12-06 は 2027-01-06 に30日窓を出るため、それまでに台帳更新
+  するか stale を正しく報告する。日付で無言に赤くなる配線にしない。
+
 ## 未実施（配線承認とは別に必要）
 
 - 上記受入テストの実配線での実測、実機確認、外部再検査。

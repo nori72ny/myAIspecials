@@ -29,7 +29,8 @@ function boundPublishOp(over = {}) {
     id: 'pub', type: 'production-publish', destination: 'external',
     dataClass: 'L1', containsSecretValue: false, costUsd: 0,
     irreversible: true, sanitized: true,
-    payloadDigest: HASH, approvalId: 'appr-1', ...over,
+    payloadDigest: HASH, endpoint: 'https://example.invalid/publish',
+    approvalId: 'appr-1', ...over,
   };
   op.targetHash = operationDigest(normalizeOp(op));
   return op;
@@ -38,7 +39,7 @@ function gateCtx(op) {
   return {
     now: NOW,
     verifiedApprovals: new Map([['appr-1', {
-      operationType: op.type, targetHash: op.targetHash,
+      approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
       issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', status: 'approved', costUsd: 0,
     }]]),
@@ -105,6 +106,7 @@ test('F-2: decideRequest premise mismatches each deny by name', () => {
     requestId: 'req-1', artifactKind: 'execution', dataClass: 'L1',
     costUsd: 0, irreversible: true, containsSecretValue: false,
     sanitized: true, destination: 'external',
+    endpoint: 'https://example.invalid/publish',
     payloadHash: 'c'.repeat(64), approval: { approvalId: 'appr-1' },
   };
   const sendD = decideRequest(
@@ -133,7 +135,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const d = decideRouting({
     requestId: 'r', artifactKind: 'execution', dataClass: 'L1', costUsd: 0,
     irreversible: true, containsSecretValue: false, sanitized: true,
-    payloadHash: HASH,
+    payloadHash: HASH, endpoint: 'https://example.invalid/publish',
     approval: { approvalId: 'appr-1' },
   }, {
     now: NOW,
@@ -146,6 +148,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const v = validateShareRequest({
     dataClass: 'L1', destination: 'external', containsSecretValue: false,
     sanitized: true, costUsd: 0, payloadHash: 'b'.repeat(64),
+    endpoint: 'https://example.invalid/publish',
     approval: { approvalId: 'appr-1' },
   }, {
     now: NOW, expectedOperationType: 'external-send', expectedTargetHash: HASH,

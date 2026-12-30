@@ -54,6 +54,7 @@ const trustedSteps = (records, bindings) => ({
 const here = dirname(fileURLToPath(import.meta.url));
 const NOW = '2026-12-28T00:00:00.000Z';
 const HASH = 'a'.repeat(64);
+const ENDPOINT = 'https://example.invalid/endpoint'; // v8 H2: external sends bind an endpoint
 
 const approval = (over = {}) => ({
   approvalId: 'appr-1',
@@ -77,6 +78,7 @@ const snap = (over = {}) => ({
   recordId: 'ev-1',
   taskCategory: 'code',
   passed: true,
+  expiresAt: '2027-01-15T00:00:00.000Z',
   ...over,
 });
 const route = (over = {}) => ({
@@ -93,6 +95,9 @@ const route = (over = {}) => ({
   // full share inspection for their fixed destination, payloadHash
   // included; the benign default declares it.
   payloadHash: HASH,
+  // v8 H2: external-fixed STRICT types (e.g. production-publish)
+  // require a bound endpoint even when destination is omitted.
+  endpoint: ENDPOINT,
   taskCategory: 'code',
   now: NOW,
   ...over,
@@ -119,8 +124,8 @@ test('data class to interop mapping L0-L4, unknown fails closed', () => {
 });
 
 test('share: L0/L1 peer share allowed', () => {
-  assert.equal(validateShareRequest({ dataClass: 'L0', destination: 'peer', containsSecretValue: false, costUsd: 0 }).ok, true);
-  assert.equal(validateShareRequest({ dataClass: 'L1', destination: 'peer', containsSecretValue: false, costUsd: 0 }).ok, true);
+  assert.equal(validateShareRequest({ dataClass: 'L0', destination: 'peer', containsSecretValue: false, costUsd: 0, payloadHash: HASH }).ok, true);
+  assert.equal(validateShareRequest({ dataClass: 'L1', destination: 'peer', containsSecretValue: false, costUsd: 0, payloadHash: HASH }).ok, true);
 });
 
 test('share: L3/L4 always denied, secret value denied', () => {
@@ -133,7 +138,7 @@ test('share: L3/L4 always denied, secret value denied', () => {
 });
 
 test('share: L2 conditional peer and model-inference rules', () => {
-  const good = { dataClass: 'L2', destination: 'peer', itemConsent: true, normalized: true, containsFreeText: false, containsSecretValue: false, costUsd: 0 };
+  const good = { dataClass: 'L2', destination: 'peer', itemConsent: true, normalized: true, containsFreeText: false, containsSecretValue: false, costUsd: 0, payloadHash: HASH };
   assert.equal(validateShareRequest(good).ok, true);
   assert.equal(validateShareRequest({ ...good, itemConsent: false }).ok, false);
   assert.equal(validateShareRequest({ ...good, normalized: false }).ok, false);
@@ -321,7 +326,7 @@ test('regression: L2 has no broad interop; external send is STRICT and $0', () =
   const l2 = decideRouting(route({ dataClass: 'L2' }));
   assert.equal(l2.interopAllowed, false);
   assert.equal(l2.status, 'blocked');
-  const ext = { dataClass: 'L1', destination: 'external', containsSecretValue: false, sanitized: true, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+  const ext = { dataClass: 'L1', destination: 'external', containsSecretValue: false, sanitized: true, costUsd: 0, payloadHash: HASH, endpoint: ENDPOINT, approval: { approvalId: 'appr-1' } };
   const extOpts = { now: NOW, ...trusted(approval({ operationType: 'external-send' }), 'external-send') };
   assert.equal(validateShareRequest(ext, extOpts).ok, true);
   for (const over of [{ approval: undefined }, { costUsd: null }, { sanitized: false }, { payloadHash: undefined }, { containsSecretValue: 'true' }]) {
@@ -370,7 +375,7 @@ test('regression F-02: L0/L1 external and model sends are approval-bound', () =>
     for (const destination of ['external', 'model-inference']) {
       const type = destination === 'external' ? 'external-send' : 'model-inference';
       const opts = { now: NOW, ...trusted(approval({ operationType: type }), type) };
-      const base = { dataClass, destination, containsSecretValue: false, sanitized: true, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+      const base = { dataClass, destination, containsSecretValue: false, sanitized: true, costUsd: 0, payloadHash: HASH, ...(destination === 'external' ? { endpoint: ENDPOINT } : {}), approval: { approvalId: 'appr-1' } };
       assert.equal(validateShareRequest(base, opts).ok, true, `${dataClass}/${destination}`);
       for (const over of [{ approval: undefined }, { payloadHash: undefined }, { costUsd: null }, { costUsd: 0.01 }]) {
         assert.equal(validateShareRequest({ ...base, ...over }, opts).ok, false, `${dataClass}/${destination} ${JSON.stringify(over)}`);
@@ -421,7 +426,7 @@ test('regression F-05: composite steps are checked per step', () => {
   // Irreversible step without its own bound approval.
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0 }])).status, 'approval-required');
   assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0 }])).status, 'blocked');
-  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, approval: { approvalId: 'appr-1' } }; // F-1: external-effect step declares secret flag + sanitized
+  const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, endpoint: ENDPOINT, approval: { approvalId: 'appr-1' } }; // F-1: external-effect step declares secret flag + sanitized
   const stepOpts = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: HASH } });
   assert.equal(decideRouting(comp([boundStep]), stepOpts).status, 'routed');
   const wrongHash = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: 'b'.repeat(64) } });
@@ -455,7 +460,7 @@ test('regression R5/F-5: peer must pass; overridden side is measured below thres
 
 // PR #17 external re-inspection (Claude, Sonnet 5.6) probe P1-P12 as
 // assert-backed regressions. Each case routed / passed before the fix.
-const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, ...over });
+const step = (over = {}) => ({ stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, endpoint: ENDPOINT, ...over });
 const compRoute = (steps, over = {}) =>
   route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps, ...over });
 
@@ -590,12 +595,14 @@ test('regression D2/C-3/C-4: self-declared binding and self-made cards never rou
   assert.equal(selfDeclared.status, 'blocked');
   assert.ok(selfDeclared.shareErrors.some((e) => e.includes('EXPECTED_BINDING_IN_PAYLOAD_DENIED')));
   // Every STRICT type described by the executor with irreversible:false
-  // and no destination is blocked, not routed (C-4).
+  // and no destination stops at approval-required, never routed (C-4;
+  // D-09: destination derives from the type, STRICT approval still
+  // required regardless of the irreversible flag).
   for (const type of ['billing', 'production-publish', 'data-delete', 'credential-change', 'external-send', 'merge-outside-conditional-approval']) {
     const d = decideRouting(route({ irreversible: false }), {
       describeOperation: () => ({ operationType: type, targetHash: HASH }),
     });
-    assert.equal(d.status, 'blocked', type);
+    assert.equal(d.status, 'approval-required', type);
   }
   // Executor-described strict op with approvalId but no resolver.
   const noResolver = decideRouting(route({ irreversible: true, approval: { approvalId: 'appr-1' } }), {
@@ -818,12 +825,12 @@ test('regression X-1: no trusted operation description never routes (S1 alone)',
 test('regression X-2: peer share has no $0 exception', () => {
   for (const costUsd of [5, 'free', undefined, null, -1, NaN]) {
     const v = validateShareRequest(
-      { dataClass: 'L1', destination: 'peer', containsSecretValue: false, costUsd });
+      { dataClass: 'L1', destination: 'peer', containsSecretValue: false, costUsd, payloadHash: HASH });
     assert.equal(v.ok, false, String(costUsd));
     assert.ok(v.errors.includes('COST_NONZERO_DENIED'), String(costUsd));
   }
   assert.equal(validateShareRequest(
-    { dataClass: 'L1', destination: 'peer', containsSecretValue: false, costUsd: 0 }).ok, true);
+    { dataClass: 'L1', destination: 'peer', containsSecretValue: false, costUsd: 0, payloadHash: HASH }).ok, true);
 });
 
 test('regression X-5: consumeApproval couples judgement to single use; replay blocked', async () => {
@@ -933,7 +940,7 @@ test('regression D-2: external-fixed STRICT types keep their own approval type i
   for (const type of externalTypes) {
     const req = {
       dataClass: 'L1', destination: 'external', sanitized: true,
-      containsSecretValue: false, costUsd: 0, payloadHash: HASH,
+      containsSecretValue: false, costUsd: 0, payloadHash: HASH, endpoint: ENDPOINT,
       approval: { approvalId: 'appr-1' },
     };
     const opts = { now: NOW, ...trusted(approval({ operationType: type }), type) };
@@ -949,7 +956,7 @@ test('regression D-2: external-fixed STRICT types keep their own approval type i
   // No described type: destination default external-send still applies.
   const plain = {
     dataClass: 'L0', destination: 'external', containsSecretValue: false,
-    costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' },
+    costUsd: 0, payloadHash: HASH, endpoint: ENDPOINT, approval: { approvalId: 'appr-1' },
   };
   assert.equal(validateShareRequest(plain, {
     now: NOW, expectedTargetHash: HASH,
@@ -1143,12 +1150,17 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's1-core-contract/test/core-contract.node-check.mjs',
     's2-capability-ledger/test/capability-ledger.node-check.mjs',
     's3-core-hardening/test/approval-signature.node-check.mjs',
+    's3-core-hardening/test/claude-v8-regression.node-check.mjs',
     's3-core-hardening/test/cross-product-differential.node-check.mjs',
     's3-core-hardening/test/inspection-gaps.node-check.mjs',
     's3-core-hardening/test/ledger-chain.node-check.mjs',
     's3-core-hardening/test/property.node-check.mjs',
+    's3-core-hardening/test/perplexity-v8-regressions.node-check.mjs',
   ];
-  const dummy = "import { test } from 'node:test';\ntest('dummy', () => {});\n";
+  // v8 H3: the runner also enforces a per-file minimum test count,
+  // so each staged dummy carries enough tests to clear every minimum.
+  const dummy = "import { test } from 'node:test';\n"
+    + Array.from({ length: 70 }, (_, i) => `test('dummy ${i}', () => {});`).join('\n') + '\n';
   // Stage a fake repo: scripts/runner + modules/common-core/<expected>.
   // Run it from an unrelated cwd: script-relative resolution must
   // still find the modules (F-3; cwd-relative used to FAIL/SKIP).
@@ -1157,9 +1169,15 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     mkdirSync(join(dir, 'scripts'), { recursive: true });
     copyFileSync(runnerSrc, join(dir, 'scripts', 'run-common-core-tests.mjs'));
     setup(dir);
+    // The staged runner is an independent process: clear the outer
+    // test-runner context, or its inner `node --test` runs are
+    // skipped as recursive and report no counts (v8 runner parses
+    // per-file summaries, so a skipped inner run must not pass).
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
     const r = spawnSync(process.execPath,
       [join(dir, 'scripts', 'run-common-core-tests.mjs')],
-      { cwd: tmpdir(), encoding: 'utf8' });
+      { cwd: tmpdir(), encoding: 'utf8', env });
     return { status: r.status, out: `${r.stdout}${r.stderr}` };
   };
   const addFiles = (dir, files) => {
@@ -1176,16 +1194,17 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // One expected file deleted (suite would silently shrink): FAIL by name.
   const shrunk = stage((d) => addFiles(d, EXPECTED.slice(0, -1)));
   assert.equal(shrunk.status, 1);
-  assert.match(shrunk.out, /property\.node-check\.mjs/);
+  assert.match(shrunk.out, /perplexity-v8-regressions\.node-check\.mjs/);
   // Empty modules dir: every expected file named.
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
   assert.match(empty.out, /core-contract\.node-check\.mjs/);
-  // All expected files present, run from foreign cwd: runs all 7
-  // (cross-product differential added at v7 integration).
+  // All expected files present, run from foreign cwd: runs all 9
+  // (cross-product at v7; Claude v8 and Perplexity v8 regression
+  // files added at v8 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 7 test file\(s\)/);
+  assert.match(full.out, /running 9 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {

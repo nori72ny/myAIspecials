@@ -112,6 +112,7 @@
       "owner": "ORIGIN",
       "passed": false,
       "recordId": "origin-image-additional24-20261228",
+      "expiresAtRedacted": true,
       "sourceRefs": [
         {
           "file": "private-source (masked)",
@@ -239,6 +240,7 @@
       "passed": true,
       "productionRef": "masked:production-ref (real ref in private ledger)",
       "recordId": "origin-chat-free-route-20261229",
+      "expiresAtRedacted": true,
       "sourceRefs": [
         {
           "file": "private-source (masked)",

@@ -15,7 +15,9 @@ ORIGIN（`nori72ny/myAIspecials`）は public リポジトリ、SOLA
     （`ledgerVersion` が `-masked-public` で終わる）。構造・レコード
     件数・証拠段階・分子／分母・測定値・passed は実データと同一だが、
     接続方法・運用状態・証跡期限・経路構成・出典詳細は除去／一般化
-    し、`expiresAt` は持たない。`data/ledger-pin.json` も期限値を
+    し、`expiresAt` は持たない。期限を除去したレコードには
+    `expiresAtRedacted: true` を付け鮮度 unknown とする（D-02、
+    Perplexity v8。標識は期限値を含まない）。`data/ledger-pin.json` も期限値を
     持たない。
   - SOLA（private）のみ：実データ台帳（出典・期限・詳細つき）。
     実データを public 側へ置かない。
@@ -30,9 +32,15 @@ ORIGIN（`nori72ny/myAIspecials`）は public リポジトリ、SOLA
 
 1. 台帳を更新するときは、まず private 側の実データを更新し、次に
    マスク変換を適用して公開側を生成する。公開側を直接編集しない。
+   マスク変換は `expiresAt` 除去時に `expiresAtRedacted: true` を
+   必ず付け、pin digest を再生成する。
 2. マスク後の台帳と公開側ツリー全体を、接続クエリ・本番URL・
    運用状態・証跡期限・経路構成の語彙で走査し、0件を確認してから
-   push する（走査語彙そのものは public 側に書かない）。
+   push する（走査語彙そのものは public 側に書かない）。走査は
+   private 側のマスク生成手順でのみ行う。語彙を public 側の
+   コード・テスト・文書へ、文字列連結やハッシュ化など復元可能な
+   形でも書かない（Claude v8 C2：公開テスト内の語彙一覧がこの規則
+   違反だった）。公開側に残せるのは構造検査のみである。
 3. 数値・件数・段階はマスクで変えない（水増しも目減りもしない）。
    外部合格0件・全軸9.0以上0件の表示は両形とも維持する。
 4. pin はデータの隣に置くため外部アンカーではない（改ざん検出は
