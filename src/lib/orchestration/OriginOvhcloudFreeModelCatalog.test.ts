@@ -12,9 +12,16 @@ import {
   buildOriginOvhcloudRoutePlan,
   type OriginExecutionPlan,
 } from "./OriginExecutionPolicy";
+import { evidenceAfterAllReviewMs } from "./OriginEvidenceWindow.fixtures";
 
+// DURING_MS deliberately exercises the historical 2026-11-25 entry (the
+// route-plan test pins that entry's reviewAfter), so it stays hardcoded:
+// append-only history does not move on refresh. AFTER_REVIEW_MS is derived
+// so a refresh moves it with the new head entry.
 const DURING_MS = Date.parse("2026-11-27T12:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2027-01-21T00:00:00.000Z");
+const AFTER_REVIEW_MS = evidenceAfterAllReviewMs(
+  DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG,
+);
 
 const sourcePlan: OriginExecutionPlan = {
   providerId: "openrouter-free",
