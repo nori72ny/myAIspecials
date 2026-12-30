@@ -21,7 +21,8 @@ import {
   JARVIS_VOICE_NOT_READY_MESSAGE, jarvisGuideShownMessage,
 } from '../../agent/originJarvisMessages';
 import { jarvisGuideDelayMs } from '../../agent/originJarvisGuideDelay';
-import { classifyJarvisRequest, jarvisSilenceMessage } from '../../agent/originJarvisGuard';
+import { classifyJarvisRequest, jarvisSilenceMessage, type JarvisRequestClass } from '../../agent/originJarvisGuard';
+import { jarvisClassDisplay, jarvisStatusLine } from '../../agent/originJarvisStatusLine';
 
 /**
  * JARVIS統一コアの限定接続パネル（?jarvis=preview&jarvisUnified=1 のときだけ表示、既定OFF）。
@@ -111,6 +112,8 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     setMessage('結果を画面上部のカードに表示しています。');
   };
   const [guideStep, setGuideStep] = useState<JarvisGuideStep | null>(null);
+  // 直近依頼のガード分類（表示のみ。判定・実行には使わない）。
+  const [lastClass, setLastClass] = useState<JarvisRequestClass | null>(null);
   const [annotation, setAnnotation] = useState<{
     label: string; top: number; left: number; width: number; height: number;
     labelLeft: number; labelTop: number; labelWidth: number;
@@ -353,6 +356,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     // 実行しない旨を必ず返す。不可逆・操作代行は従来どおり計画側が
     // 理由＋次の手つきで拒否する（文言の二重化を避ける）。
     const guardVerdict = classifyJarvisRequest(requestText);
+    setLastClass(guardVerdict.classification);
     if (guardVerdict.negated) {
       dispatchJarvisCloseSidebar();
       setGuideStep(null);
@@ -718,6 +722,16 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
             : (state.planWindowOpen ? '読み取り専用・計画窓が開いています' : '読み取り専用・待機中')}
         </p>
       </div>
+      <p data-testid="origin-jarvis-status-line" role="status" aria-live="polite" className="origin-jarvis__card-note">
+        {jarvisStatusLine({
+          stopped: stop.state !== 'running',
+          pendingApproval: card !== null && stop.state === 'running',
+          busy: guideProcessing,
+        })}
+        {lastClass && stop.state === 'running' && (
+          <> 分類：{jarvisClassDisplay(lastClass).label}。{jarvisClassDisplay(lastClass).action}</>
+        )}
+      </p>
       {/* 停止確認はスクロール領域の外（ヘッダー直下）に固定する。390px実測で
           領域内だと初期位置で下部バーに覆われ中心が押せなかったため（2026-12-26）。 */}
       {stop.state === 'stop_requested' && (
