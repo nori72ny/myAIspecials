@@ -1373,12 +1373,16 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByTestId('restore-last-known-good')).toHaveProperty('disabled', true);
   });
 
-  it('sends sandbox INIT only once and recovers instead of posting artifact HTML after a second load', () => {
+  it('sends sandbox INIT only once, allows the INIT rewrite load, and recovers on a later load', () => {
     render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
     const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
     const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
     fireEvent.load(frame);
     expect(postMessage.mock.calls.filter(([message]) => (message as { source?: string }).source === 'ORIGIN_SANDBOX_INIT')).toHaveLength(1);
+    fireEvent.load(frame);
+    expect(postMessage.mock.calls.filter(([message]) => (message as { source?: string }).source === 'ORIGIN_SANDBOX_INIT')).toHaveLength(1);
+    expect(screen.queryByTestId('sandbox-runtime-boundary')).toBeNull();
+    expect(screen.getByTitle('プレビュー')).toBe(frame);
     fireEvent.load(frame);
     expect(postMessage.mock.calls.filter(([message]) => (message as { source?: string }).source === 'ORIGIN_SANDBOX_INIT')).toHaveLength(1);
     expect(screen.getByTestId('sandbox-runtime-boundary').textContent).toContain('安全な表示範囲の外');

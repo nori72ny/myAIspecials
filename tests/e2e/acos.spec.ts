@@ -695,6 +695,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(workspace).toBeVisible({ timeout: 15_000 });
     const preview = workspace.getByTitle('プレビュー');
     const sandbox = preview.contentFrame();
+    await page.getByTestId('artifact-action-edit').click();
     await sandbox.locator('body').evaluate(() => parent.postMessage({ source: 'ORIGIN_DIRECT_TOUCH', type: 'commit', edits: [{ index: 0, text: 'Updated visual text' }], timestamp: Date.now() }, '*'));
     await expect(page.getByText('更新あり', { exact: true })).toBeVisible();
     await page.getByTestId('artifact-action-details').click();
