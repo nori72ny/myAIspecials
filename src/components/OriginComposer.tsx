@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useRef, type TextareaHTMLAttributes } from 'react';
+import React, { forwardRef, useEffect, useRef, useState, type TextareaHTMLAttributes } from 'react';
 
 /**
  * UI/UX P1-7 第1段：主入力4本（チャット／オリンにおまかせ／コード／
@@ -21,6 +21,21 @@ const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
   function OriginComposer({ autoResize, mobileEnterNewline, className, style, onCompositionStart, onCompositionEnd, onKeyDown, enterKeyHint, value, ...props }, ref) {
     const innerRef = useRef<HTMLTextAreaElement | null>(null);
     const composingRef = useRef(false);
+    // enterKeyHintはタッチ端末（pointer: coarse）の仮想キーボード向け。
+    // 物理キーボード環境では付けず、入力デバイスの変化にも追従する。
+    const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() => (
+      typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(pointer: coarse)').matches
+    ));
+    useEffect(() => {
+      if (!mobileEnterNewline || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+      const query = window.matchMedia('(pointer: coarse)');
+      const update = () => setIsCoarsePointer(query.matches);
+      update();
+      query.addEventListener?.('change', update);
+      return () => query.removeEventListener?.('change', update);
+    }, [mobileEnterNewline]);
 
     useEffect(() => {
       if (!autoResize || composingRef.current || !innerRef.current) return;
@@ -41,12 +56,14 @@ const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
         data-origin-composer="shared"
         onCompositionStart={(event) => { composingRef.current = true; onCompositionStart?.(event); }}
         onCompositionEnd={(event) => { composingRef.current = false; onCompositionEnd?.(event); }}
-        enterKeyHint={enterKeyHint ?? (mobileEnterNewline ? 'enter' : undefined)}
+        enterKeyHint={enterKeyHint ?? (mobileEnterNewline && isCoarsePointer ? 'enter' : undefined)}
         onKeyDown={(event) => {
           if (
             mobileEnterNewline
             && event.key === 'Enter'
             && !event.shiftKey
+            && !event.ctrlKey
+            && !event.metaKey
             && !event.nativeEvent.isComposing
             && typeof window !== 'undefined'
             && typeof window.matchMedia === 'function'
