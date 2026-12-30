@@ -16,6 +16,7 @@ import {
 } from "../research/groundedResearchSynthesisV12.js";
 import { buildQuoteFirstContractInstruction, buildQuoteFirstRegistry, buildQuoteFirstRegistrySection, describeQuoteFirstEngagement, resolveQuoteFirstMode } from "../research/groundedResearchQuoteFirst.js";
 import { executeGroundedResearchRecordsSynthesis, isGroundedResearchRecordsEnabled, RECORDS_PACKET_EXCERPT_CHARS } from "../research/groundedResearchRecordsV13.js";
+import { evaluateSynthesisTriageShadow, resolveSynthesisTriageShadowEnabled, type SynthesisTriageShadowRecord } from "../research/groundedResearchSynthesisTriageShadow.js";
 import { isRefinementOfPreviousAnswer, originClientPolicy, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { isSelfContainedCodeTaskRequest, resolveOriginCodeTaskRoutingMode } from "./originChatResponsePolicy.js";
 import { buildResearchReport } from "./originResearchReport.js";
@@ -442,6 +443,12 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
     // PR-A observation: the V12 synthesis request's payload size,
     // recorded with the attempt record (see the chat router).
     let synthesisPayloadChars: number | undefined;
+    // Synthesis triage stage 1, shadow half
+    // (SYNTHESIS_RELIABILITY_DESIGN_2026-11-27 §8.2 / §9 PR-B):
+    // same wiring as the chat router — evaluated immediately
+    // before the synthesis dispatch, recorded on every
+    // downstream routing block, never alters delivery.
+    let synthesisTriageShadow: SynthesisTriageShadowRecord | undefined;
     let synthesisProviderRetryRoute: 2 | 3 | null = null;
     let synthesisProviderRetrySkipDetail: string | null = null;
     let synthesisProviderRetryFailed = false;
@@ -468,6 +475,35 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
         { freeModelCatalog: options.freeModelCatalog, nowMs: catalogNow() },
       );
       if (synthesisPlan.ok === true) {
+        // Triage shadow (§8.2): same wiring as the chat router —
+        // evaluated on the exact pool the dispatch is about to
+        // read, before either the records or the text path runs;
+        // recorded (log + routing, counts and codes only) and
+        // otherwise ignored. Switch
+        // ORIGIN_SYNTHESIS_TRIAGE_MODE=off disables recording.
+        if (resolveSynthesisTriageShadowEnabled(env)) {
+          synthesisTriageShadow = evaluateSynthesisTriageShadow({
+            question: query,
+            sources: safeSources,
+            nowMs: catalogNow(),
+            language,
+          });
+          console.info("[origin-research] synthesis triage shadow", {
+            synthesisTriageWouldTriage: synthesisTriageShadow.wouldTriage,
+            synthesisTriageAnswerType: synthesisTriageShadow.answerType,
+            synthesisTriageMissReasons: synthesisTriageShadow.missReasons,
+            ...(synthesisTriageShadow.voteStatus
+              ? { synthesisTriageVoteStatus: synthesisTriageShadow.voteStatus }
+              : {}),
+            ...(synthesisTriageShadow.resolution
+              ? { synthesisTriageResolution: synthesisTriageShadow.resolution }
+              : {}),
+            synthesisTriageAnchorConfigured: synthesisTriageShadow.anchor.configured,
+            synthesisTriageAnchorFetched: synthesisTriageShadow.anchor.fetched,
+            synthesisTriageValueSentenceSourceCount:
+              synthesisTriageShadow.anchor.valueSentenceSourceCount,
+          });
+        }
         // Records path (SYNTHESIS_RECORDS_DESIGN_2026-11-14 §14.3,
         // R-PR-3): the shared records helper is offered the synthesis.
         // With the kill switch OFF it reports not-attempted and the
@@ -538,6 +574,7 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
                   synthesisSourceCount: recordsOutcome.usedSourceIds.length,
                   ...(recordsOutcome.partial ? { synthesisPartial: true } : {}),
                   sourceCount: safeSources.length,
+                  ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
                 },
                 research: {
                   source: result.searchProvider ?? "DuckDuckGo",
@@ -856,6 +893,7 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
                 ...(retryOutcome.retried ? { synthesisRetried: true } : {}),
                 ...(synthesisProviderRetryRoute ? { synthesisProviderRetried: true, synthesisProviderRetryRoute } : {}),
                 sourceCount: safeSources.length,
+                ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
               },
               research: {
                 source: result.searchProvider ?? "DuckDuckGo",
@@ -972,7 +1010,7 @@ export function createOriginResearchRouter(options: OriginResearchRouterOptions 
         ? "無料公開Web検索で取得した証拠をレコード形式で検証しましたが、検証を通ったレコードが不足し、検証済みの回答を組み立てられませんでした。要約した回答は作成せず、確認できた範囲と出典の一覧のみを示しています。主張の真偽・網羅性・媒体の権威性は独立検証していません。"
         : "Retrieved public evidence was checked in records form, but too few records passed verification to assemble a verified answer. No summarized answer was produced; only the confirmed scope and the source list are shown. Claim truth, completeness, and publisher authority were not independently verified."
       : language === "ja" ? "無料公開Web検索が実行され、取得した複数ソースを回答に添付しました。証拠レベルを各ソースに明示しています。独立AIレビューは実行していません。" : "The free public web search executed and attached multiple retrieved sources. Evidence level is explicit for each source. No independent AI review was performed.";
-    return res.status(200).json({ status: 200, content, answer: envelope(content, language, "not-run", reason, evidence), routing: { model: "ORIGIN 無料公開Web検索", provider: result.searchProvider ?? "DuckDuckGo", cost: 0, actualCostUsd: 0, costEvidenceStatus: "NOT_MEASURED", freeOnly: true, verificationStatus: "not-run", synthesisStatus }, research: { source: result.searchProvider ?? "DuckDuckGo", sources: result.sources, report, sourceAssessments, comparison, fallback: result.fallback, ...(result.grounding ? { grounding: result.grounding } : {}), synthesis: { status: synthesisStatus, ...(synthesisFailureCode ? { failureCode: synthesisFailureCode } : {}), ...(synthesisProviderAttempts.length > 0 ? { attempts: synthesisProviderAttempts } : {}), ...(synthesisPayloadChars !== undefined ? { payloadChars: synthesisPayloadChars } : {}), ...(synthesisProviderRetrySkipDetail ? { providerRetrySkipDetail: synthesisProviderRetrySkipDetail } : {}), ...(synthesisProviderRetryFailed ? { providerRetryFailed: true } : {}) } } });
+    return res.status(200).json({ status: 200, content, answer: envelope(content, language, "not-run", reason, evidence), routing: { model: "ORIGIN 無料公開Web検索", provider: result.searchProvider ?? "DuckDuckGo", cost: 0, actualCostUsd: 0, costEvidenceStatus: "NOT_MEASURED", freeOnly: true, verificationStatus: "not-run", synthesisStatus, ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}) }, research: { source: result.searchProvider ?? "DuckDuckGo", sources: result.sources, report, sourceAssessments, comparison, fallback: result.fallback, ...(result.grounding ? { grounding: result.grounding } : {}), synthesis: { status: synthesisStatus, ...(synthesisFailureCode ? { failureCode: synthesisFailureCode } : {}), ...(synthesisProviderAttempts.length > 0 ? { attempts: synthesisProviderAttempts } : {}), ...(synthesisPayloadChars !== undefined ? { payloadChars: synthesisPayloadChars } : {}), ...(synthesisProviderRetrySkipDetail ? { providerRetrySkipDetail: synthesisProviderRetrySkipDetail } : {}), ...(synthesisProviderRetryFailed ? { providerRetryFailed: true } : {}) } } });
   });
   return router;
 }
