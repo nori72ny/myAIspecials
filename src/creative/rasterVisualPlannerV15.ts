@@ -134,7 +134,13 @@ function quotedText(input: string): string[] {
   if (values.length === 0) {
     const explicit = input.match(/(?:文字|テキスト|コピー|見出し|title|headline|caption|text)\s*(?:は|:|：)\s*([^。\n]{1,120})/i)?.[1];
     const normalizedExplicit = explicit ? explicit.trim().replace(/[。,.，]+$/g, '') : '';
-    if (normalizedExplicit && !values.includes(normalizedExplicit)) values.push(normalizedExplicit);
+    // A negation directive ("文字は入れないで", "文字は不要です") is an
+    // instruction to keep text OUT, never a required string. Capturing
+    // it as exactText made every no-text scene fail closed as
+    // TEXT_UNVERIFIED (retro style 0/12, 2026-12-27..30: textHandling
+    // defect count 1, all other axes clean, score 93, below floor).
+    const isNegationDirective = /^(?:入れない|表示しない|載せない|なし|無し|不要|いらない|要らない)/.test(normalizedExplicit);
+    if (normalizedExplicit && !isNegationDirective && !values.includes(normalizedExplicit)) values.push(normalizedExplicit);
   }
   if (values.length === 0) {
     // Clarification continuation (2026-11-29 repair): the app resumes a
@@ -324,8 +330,11 @@ export function planRasterVisualRequestV15(
     .trim();
   const purpose = purposeFor(classificationText, classification.style);
   const template = resolveRasterVisualTemplateV15(classificationText, requestedSize);
-  const exactText = quotedText(classificationText);
   const noText = explicitlyRequestsNoText(classificationText);
+  // An explicit no-text request wins over any quoted string in the
+  // same request: nothing is required text, so nothing can fail the
+  // deterministic text verification (see quotedText note above).
+  const exactText = noText ? [] : quotedText(classificationText);
   const questions = questionsFor(classificationText, requestedSize);
   const base = {
     version: 'raster-visual-plan-v1' as const,
