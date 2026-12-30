@@ -9,15 +9,15 @@
 - ここでのテスト合格はTEST-COVERED（隔離）であり、本番進捗・外部合格ではない。**外部合格は0件、全軸9.0以上のレコードは0件、合格ではない。**
 
 ## 内容
-- `data/capability-ledger.json` — 初期台帳（asOf 2026-12-30T03:39+09:00、22レコード）。
+- `data/capability-ledger.json` — 台帳（ledgerVersion 0.2.0-s2-shadow-readonly、asOf 2026-12-30T16:34+09:00、22レコード、expiresAt 2/22・taskCategory 17/22付与済み。付与は2026-12-30承認の隔離実施で、pushは別承認）。
   - ORIGIN 11件：エージェント（UNVERIFIED）、コード本番47件37/47（PRODUCTION-VERIFIED）、コードPR #1969外部4.5/10（EXECUTED）、画像追加24件成功3/24（EXECUTED）、音声（UNVERIFIED）、JARVIS本人操作0/12（UNVERIFIED・限定URLのみ）、本物認証PR #1922外部9.28/10・運用8.9（EXECUTED、不合格）、interop 0/2・503（PRODUCTION-VERIFIED）、無料経路Cloudflare 1本（PRODUCTION-VERIFIED、狭い指標のみ）、相棒テスト355/355（TEST-COVERED）、全体目安45/100（UNVERIFIED・目安）。
   - SOLA 8件：回答本番再測定121は149/154（PRODUCTION-VERIFIED、保守側）、外部第23回7.8/10・5軸判断不可（EXECUTED、不合格）、検索・ニュース／分析／資料作成（UNVERIFIED）、計算は本番消費税出典0/1（PRODUCTION-VERIFIED）、個人情報ガードconfirmed拒否1/1（PRODUCTION-VERIFIED、2026-12-06）、全体目安63/100（UNVERIFIED・目安）。
   - shared 3件：マロなし自走実効0/29（EXECUTED）、S1契約隔離テスト18/18（TEST-COVERED、台帳記録時点の値。現行S1テストは35件で台帳側の更新はデータ変更として承認待ち）、外部7者監査合格0/7（EXECUTED）。
   - 証拠段階の内訳：UNVERIFIED 8／CODE-PROVEN 0／TEST-COVERED 2／EXECUTED 6／PRODUCTION-VERIFIED 6／INDEPENDENTLY-PASSED 0。
 - `src/ledger.mjs` — 読み込み・台帳検証（S1検証器＋台帳固有の誠実性規則）・集計・鮮度判定・スナップショット変換・シャドウ判定10件の定義と実行。
 - `src/validate-ledger.mjs` — CLI。検証結果・内訳・鮮度・シャドウ判定10件を表示し、失敗時は非0終了。
-- `test/capability-ledger.node-check.mjs` — Node標準テスト16件（正常系・改ざん拒否・シャドウ判定の期待値・決定性・PR #17再検査probe L1〜L5回帰）。
-- `test-output.log` — 実行ログ（検証OK、シャドウ10/10、テスト16/16）。
+- `test/capability-ledger.node-check.mjs` — Node標準テスト20件（正常系・改ざん拒否・シャドウ判定の期待値・決定性・PR #17再検査probe L1〜L5回帰・expiresAt/taskCategory付与期待値とdigest固定）。
+- `test-output.log` — 実行ログ（テスト20/20。検証OK・シャドウ10/10は `src/validate-ledger.mjs` 実行で確認）。
 
 ## 実行
 ```sh
@@ -28,7 +28,7 @@ node --test test/capability-ledger.node-check.mjs
 ## 台帳の出典・鮮度
 - 出典は各レコードの `sourceRefs`（ファイル＋所在）が正。主な出典は `~/MEMORY.md` の「現在地（2026-12-30未明）」と `~/memory/topics/origin-sola-current-status-2026-12-28.md`、計画書 `../PLAN_COMMON_CORE_2026-12-28.md`。数値は出典から転記したものだけで、推定で補っていない。
 - `measuredAt` は測定日（UNVERIFIEDは出典記録日）。時刻まで出典で特定できないものは日付のみ。
-- 鮮度は採用済み暫定値30日で判定する。asOf時点で22/22件が鮮度内だが、最古は個人情報ガード（2026-12-06）で2027-01-05頃に鮮度切れになる。Cloudflare・画像価格の証跡期限2026-12-31 20:17 JSTを過ぎたら、無料経路と画像のレコードは失効として扱い直すこと。
+- 鮮度は採用済み暫定値30日で判定する。asOf時点で22/22件が鮮度内だが、最古は個人情報ガード（2026-12-06）で2027-01-05頃に鮮度切れになる。証跡期限はexpiresAtに付与済みで、無料経路（Cloudflare証跡2026-12-31 20:17 JST）と画像（価格証拠2027-01-07 18:28 JST、次回再確認2027-01-04まで）は期限到達時点で鮮度判定が非freshになる。その他20件は証跡期限の出典が無いためexpiresAt無し（鮮度30日のみ）。
 - UNVERIFIEDの分子・分母・測定値はS1検証器の必須項目を満たすための未検証マーカー（`valueSemantics`）であり、実力値ではない。全体目安45/100・63/100も目安であり実測ではない。
 - `allAxesMin` は出典が最小軸を特定できる本物認証（運用8.9）のみに付けた。平均・総合点から推定しないため、能力上書き（R5）は現台帳では発火しない。これが正しい状態であり、発火させるために数値を作らない。
 
@@ -83,3 +83,12 @@ node --test test/capability-ledger.node-check.mjs
 - 台帳データ（`data/capability-ledger.json`）は無変更。数値・段階・記載は変更しておらず、INDEPENDENTLY-PASSED 0件・全軸9.0以上0件のまま。
 - Perplexity分（SOLA PR #17 v5、D-1〜D-5）にS2の変更はなく、本統合でもS2はH5のみ。
 - テスト20件（既存19件維持＋新規1件）、シャドウ判定10/10 valid＋deterministic。S1 59件＋S2 20件＋S3 41件＝120件。未配線・合格ではない。CI未追加・Preview未確認・外部再検査未実施、台帳データ（expiresAt・taskCategory）未付与は残課題（別承認）。
+
+## 台帳データ付与（2026-12-30 16:34 JST承認・隔離実施、pushは別承認、合格ではない）
+- 付与案（`ledger-expiry-proposal-20261230/`）どおり、expiresAt 2件（無料経路 `origin-chat-free-route-20261229`＝2026-12-31T20:17:00+09:00、画像 `origin-image-additional24-20261228`＝2027-01-07T18:28:00+09:00）とtaskCategory 17件を付与した。証跡期限の出典が無い20件にはexpiresAtを付けず、全体目安2件＋shared所有3件にはtaskCategoryを付けていない。数値・証拠段階・passed・allAxesMinは変更していない。
+- 画像レコードのnotes旧期限（2026-12-31 20:17 JST・PR #1970未マージ未公開）を、新期限2027-01-07 18:28 JST（PR #1970公開で延長、次回再確認2027-01-04まで）へ更新した。
+- 台帳版上げ：ledgerVersion／package.json version とも 0.1.0-s2-shadow-readonly → 0.2.0-s2-shadow-readonly、asOf を承認時刻2026-12-30T16:34:00+09:00へ更新。digest再固定：canonical `ledgerDigest`＝`9c39cf11ce20c95d3adfc3786eacfe6e503413328196c8ae9b3b9f60bd8ed216`（テストに固定）、台帳ファイルsha256＝`5e2c10d176f0f9d4b8a0e9903b25b476ea5ff72b38c68ce4e80770f8fa1e5a2e`、md5＝`9d0734426beefd385b35ed519f084922`。外部アンカー配線は未実施のまま（N-08残課題）で、同梱内のdigest固定は外部アンカーではない。
+- 効果は期限側：無料経路は2026-12-31 20:17 JST到達で、画像は2027-01-07 18:28 JST到達で鮮度判定が非freshになる（境界は排他的）。従来の「証跡期限を過ぎても30日鮮度内でfresh」という既知ギャップはこの2件について解消した。
+- R5（CAPABILITY_OVERRIDE）は付与後も発火0件（全ペア314通り走査）。ORIGINとSOLAで同一taskCategoryの組は0組、allAxesMin保持は認証8.9の1件のみ（分母1・passed=false）。加えて構造的矛盾が残る：R5は既定主導側（mine）にもpassed=trueとallAxesMin<9.0を同時に要求するが、台帳検証はallAxesMinをexternal-scoreのみに許し、そのpassed=trueには全軸9.0以上を要求するため、台帳経由のmineは両条件を満たせず、実測が揃っても現行規則のままではR5は発火不能。本付与では設計変更をせず、この矛盾の明記のみとする。mine側条件の設計変更は別途承認事項。
+- 基盤系6件（jarvis-operation／authentication／interop-session／chat-route／companion-app／privacy-guard）のtaskCategoryは台帳の検索・表示用ラベルで、R5比較対象ではない前提。現行スキーマに「R5対象外」フラグは無く、追加はスキーマ変更の承認事項。シャドウ依頼側の語彙（code／market-analysis／image）と台帳語彙（code-generation／analysis／image-generation等）の統一も未実施で、別途判断事項。
+- テスト20件（既知ギャップ期待値を付与後の期待値へ更新、件数維持）、シャドウ判定10/10 valid＋deterministic、CAPABILITY_OVERRIDE発火0件。S1 59件＋S2 20件＋S3 41件＝120件。未配線・合格ではない。push・マージ・公開・CI・Preview・外部再検査は未実施（別承認）。上記の外部検査対応各節にある「expiresAt 0/22・taskCategory 0/22」「台帳データ無変更」は付与前の履歴記録であり、現行データは本節が正。

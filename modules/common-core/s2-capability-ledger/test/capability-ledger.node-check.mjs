@@ -97,9 +97,10 @@ test('freshness: all records within 30 days at asOf, oldest is the 2026-12-06 gu
   assert.ok(report.every((f) => f.fresh), JSON.stringify(report.filter((f) => !f.fresh)));
   const oldest = [...report].sort((a, b) => b.ageDays - a.ageDays)[0];
   assert.equal(oldest.recordId, 'sola-privacy-guard-20261206');
-  // measuredAt is date-only (parsed as UTC midnight), asOf is +09:00,
-  // so the floored age is 23 days for a 2026-12-06 measurement.
-  assert.equal(oldest.ageDays, 23);
+  // measuredAt is date-only (parsed as UTC midnight), asOf is
+  // 2026-12-30T16:34+09:00, so the floored age is 24 days for a
+  // 2026-12-06 measurement.
+  assert.equal(oldest.ageDays, 24);
 });
 
 test('tampered records are rejected', () => {
@@ -235,16 +236,75 @@ test('regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinne
   }
 });
 
-test('regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 (data change pending approval)', () => {
-  // Characterizes the current data, not the desired state: adding
-  // expiresAt (e.g. free-route evidence expiry 2026-12-31T20:17+09:00) and
-  // taskCategory values is a ledger data change requiring approval.
-  assert.equal(ledger.records.filter((r) => r.expiresAt).length, 0);
-  assert.equal(ledger.records.filter((r) => r.taskCategory).length, 0);
-  const free = freshnessReport(ledger, '2027-01-01T00:00:00+09:00')
-    .find((f) => f.recordId === 'origin-chat-free-route-20261229');
-  assert.equal(free.fresh, true); // 30-day window only; no expiresAt in data yet
-  // Once present, expiresAt/taskCategory are strictly validated.
+test('regression N-09/N-12 applied data: expiresAt 2/22 and taskCategory 17/22 (approved 2026-12-30)', () => {
+  // Approved ledger data change (isolated; push is a separate approval):
+  // expiresAt only where an evidence expiry is sourced (2/22, the other
+  // 20 stay without one rather than inventing a date), taskCategory on
+  // 17/22 (overall estimates x2 and shared records x3 stay unassigned).
+  assert.equal(ledger.ledgerVersion, '0.2.0-s2-shadow-readonly');
+  assert.equal(ledger.asOf, '2026-12-30T16:34:00+09:00');
+  // Digest re-pinned for this ledger version. This pin lives in the
+  // reviewed bundle; wiring an external anchor is still a residual task
+  // (N-08), so this alone is not an external anchor.
+  assert.equal(ledgerDigest(ledger),
+    '9c39cf11ce20c95d3adfc3786eacfe6e503413328196c8ae9b3b9f60bd8ed216');
+  assert.deepEqual(
+    Object.fromEntries(ledger.records.filter((r) => r.expiresAt)
+      .map((r) => [r.recordId, r.expiresAt])),
+    {
+      'origin-image-additional24-20261228': '2027-01-07T18:28:00+09:00',
+      'origin-chat-free-route-20261229': '2026-12-31T20:17:00+09:00',
+    },
+  );
+  assert.deepEqual(
+    Object.fromEntries(ledger.records.filter((r) => r.taskCategory)
+      .map((r) => [r.recordId, r.taskCategory])),
+    {
+      'origin-agent-execution-20261229': 'agent-execution',
+      'origin-code-production-47-20261228': 'code-generation',
+      'origin-code-external-pr1969-20261229': 'code-generation',
+      'origin-image-additional24-20261228': 'image-generation',
+      'origin-voice-20261229': 'voice-interaction',
+      'origin-jarvis-operator12-20261229': 'jarvis-operation',
+      'origin-auth-external-pr1922-20261229': 'authentication',
+      'origin-interop-session-20261225': 'interop-session',
+      'origin-chat-free-route-20261229': 'chat-route',
+      'origin-companion-tests-20261229': 'companion-app',
+      'sola-answer-production-121-20261228': 'answer-accuracy',
+      'sola-external-round23-20261228': 'answer-accuracy',
+      'sola-search-news-20261228': 'search-news',
+      'sola-analysis-20261229': 'analysis',
+      'sola-document-20261229': 'document-creation',
+      'sola-calculation-production-20261229': 'calculation',
+      'sola-privacy-guard-20261206': 'privacy-guard',
+    },
+  );
+  assert.deepEqual(
+    ledger.records.filter((r) => !r.taskCategory).map((r) => r.recordId),
+    [
+      'origin-overall-world-level-20261229',
+      'sola-overall-world-level-20261229',
+      'shared-self-update-effectiveness-20261229',
+      'shared-s1-core-contract-20261228',
+      'shared-external-audit7-20261228',
+    ],
+  );
+  // The image record note no longer carries the superseded expiry.
+  const image = findRecord(ledger, 'origin-image-additional24-20261228');
+  assert.ok(image.notes.includes('2027-01-07 18:28 JST'));
+  assert.ok(!image.notes.includes('未マージ・未公開'));
+  // Freshness now honours the evidence expiries (boundary is exclusive:
+  // at the expiry instant the record is already not fresh).
+  const freshAt = (now, id) => freshnessReport(ledger, now)
+    .find((f) => f.recordId === id).fresh;
+  assert.equal(freshAt('2026-12-31T20:16:00+09:00', 'origin-chat-free-route-20261229'), true);
+  assert.equal(freshAt('2026-12-31T20:17:00+09:00', 'origin-chat-free-route-20261229'), false);
+  assert.equal(freshAt('2026-12-31T20:18:00+09:00', 'origin-chat-free-route-20261229'), false);
+  assert.equal(freshAt('2027-01-01T00:00:00+09:00', 'origin-chat-free-route-20261229'), false);
+  assert.equal(freshAt('2027-01-07T18:27:00+09:00', 'origin-image-additional24-20261228'), true);
+  assert.equal(freshAt('2027-01-07T18:28:00+09:00', 'origin-image-additional24-20261228'), false);
+  assert.equal(freshAt('2027-01-07T18:29:00+09:00', 'origin-image-additional24-20261228'), false);
+  // expiresAt/taskCategory are strictly validated and reach snapshots.
   for (const mutate of [
     (l) => { l.records[0].expiresAt = 'December 31, 2026'; },
     (l) => { l.records[0].expiresAt = '2026-12-31T20:17:00'; }, // no timezone
@@ -252,13 +312,9 @@ test('regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 
     (l) => { l.records[0].taskCategory = ''; },
     (l) => { l.records[0].independent = 'yes'; },
   ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
-  const withExpiry = clone();
-  findRecord(withExpiry, 'origin-chat-free-route-20261229').expiresAt = '2026-12-31T20:17:00+09:00';
-  assert.equal(validateLedger(withExpiry).ok, true);
-  assert.equal(freshnessReport(withExpiry, '2027-01-01T00:00:00+09:00')
-    .find((f) => f.recordId === 'origin-chat-free-route-20261229').fresh, false);
-  assert.equal(snapshotFromRecord(findRecord(withExpiry, 'origin-chat-free-route-20261229')).expiresAt,
-    '2026-12-31T20:17:00+09:00');
+  const freeSnap = snapshotFromRecord(findRecord(ledger, 'origin-chat-free-route-20261229'));
+  assert.equal(freeSnap.expiresAt, '2026-12-31T20:17:00+09:00');
+  assert.equal(freeSnap.taskCategory, 'chat-route');
 });
 
 test('regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload', async () => {

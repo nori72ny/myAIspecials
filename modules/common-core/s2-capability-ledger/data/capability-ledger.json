@@ -1,5 +1,5 @@
 {
-  "asOf": "2026-12-30T03:39:00+09:00",
+  "asOf": "2026-12-30T16:34:00+09:00",
   "contractRef": "../s1-core-contract/contract/core-contract.json",
   "honestyNotes": [
     "外部合格は0件。全軸9.0以上（allAxesMin>=9.0）のレコードは0件で、INDEPENDENTLY-PASSEDは0件。",
@@ -9,7 +9,7 @@
     "measuredAtは測定日（UNVERIFIEDは出典記録日）。時刻まで出典で特定できないものは日付のみとし、時刻を捏造しない。"
   ],
   "ledgerId": "origin-sola-capability-ledger",
-  "ledgerVersion": "0.1.0-s2-shadow-readonly",
+  "ledgerVersion": "0.2.0-s2-shadow-readonly",
   "planRef": "../PLAN_COMMON_CORE_2026-12-28.md (S2)",
   "policyRef": "../FORMAL_POLICY_V1_2026-12-28.md",
   "provisionalThresholds": {
@@ -40,6 +40,7 @@
           "locator": "現在地（2026-12-30未明）：画面ボタン承認・browserモード・SOLA interop新規発行は本物認証まで一時停止中"
         }
       ],
+      "taskCategory": "agent-execution",
       "unit": "count",
       "valueSemantics": "unverified-marker-not-a-measurement"
     },
@@ -64,6 +65,7 @@
           "locator": "現在地：本番47件はHTTP 200が37/47・503が10件で単一版完走は未達"
         }
       ],
+      "taskCategory": "code-generation",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -91,6 +93,7 @@
           "locator": "2026-12-29日中〜夜の進展"
         }
       ],
+      "taskCategory": "code-generation",
       "unit": "score10",
       "valueSemantics": "external-score"
     },
@@ -98,12 +101,13 @@
       "capabilityId": "origin.image-generation",
       "denominator": 24,
       "evidenceStage": "EXECUTED",
+      "expiresAt": "2027-01-07T18:28:00+09:00",
       "independent": false,
       "labelJa": "ORIGIN 画像生成 追加24件第1日（成功件数）",
       "measuredAt": "2026-12-28",
       "measuredValue": 3,
       "metricDefinition": "追加24件第1日：送信6/24・成功3/24。レトロR01〜R03は422で疑似文字評価不可。盲検・外部検査未了",
-      "notes": "画像価格証拠の期限は2026-12-31 20:17 JST。PR #1970は未マージ・未公開で、期限切れで画像生成全停止のリスクあり（~/MEMORY.md現在地）。",
+      "notes": "画像価格証拠の期限は2027-01-07 18:28 JST（PR #1970公開で延長、次回再確認は2027-01-04まで）。旧期限2026-12-31 20:17 JSTの記載は失効。",
       "numerator": 3,
       "owner": "ORIGIN",
       "passed": false,
@@ -114,6 +118,7 @@
           "locator": "ORIGIN 2026-12-28 03:00時点：画像追加24件第1日は送信6/24・成功3/24"
         }
       ],
+      "taskCategory": "image-generation",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -137,6 +142,7 @@
           "locator": "現在地：相棒0.21.10の実機確認・ガイド読み上げ・「ハイ、ピクセル」成功率・外部検査は未了"
         }
       ],
+      "taskCategory": "voice-interaction",
       "unit": "count",
       "valueSemantics": "unverified-marker-not-a-measurement"
     },
@@ -160,6 +166,7 @@
           "locator": "現在地：JARVIS落ち着いた配色PR #1971公開（releaseSha 206c4d36）だが12件再測定未開始、本人操作12件・実機・実音声・外部再検査第4回は未了"
         }
       ],
+      "taskCategory": "jarvis-operation",
       "unit": "count",
       "valueSemantics": "unverified-marker-not-a-measurement"
     },
@@ -184,6 +191,7 @@
           "locator": "現在地：Draft PR #1922は外部9.28/10、運用8.9のみ9.0未達で不合格・重大0"
         }
       ],
+      "taskCategory": "authentication",
       "unit": "score10",
       "valueSemantics": "external-score"
     },
@@ -212,6 +220,7 @@
           "locator": "C7：interop契約は2026-12-06本番実測済みだが現在session発行503で一時停止中"
         }
       ],
+      "taskCategory": "interop-session",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -219,6 +228,7 @@
       "capabilityId": "origin.chat-route",
       "denominator": 1,
       "evidenceStage": "PRODUCTION-VERIFIED",
+      "expiresAt": "2026-12-31T20:17:00+09:00",
       "independent": false,
       "labelJa": "ORIGIN通常チャット無料経路（到達可経路数）",
       "measuredAt": "2026-12-29",
@@ -236,6 +246,7 @@
           "locator": "現在地：ORIGIN通常チャットの無料経路はCloudflare 1本のみ。Cloudflare証跡は2026-12-31 20:17 JSTまで"
         }
       ],
+      "taskCategory": "chat-route",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -259,6 +270,7 @@
           "locator": "現在地：相棒アプリは0.21.10（テスト355/355）を配置済み、実機確認等は未了"
         }
       ],
+      "taskCategory": "companion-app",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -306,6 +318,7 @@
           "locator": "現在地：SOLA再測定121は149/154・151/154で残り失敗は全てニュース"
         }
       ],
+      "taskCategory": "answer-accuracy",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -329,6 +342,7 @@
           "locator": "現在地：外部第23回は確認4軸平均7.8/10・5軸判断できない不合格"
         }
       ],
+      "taskCategory": "answer-accuracy",
       "unit": "score10",
       "valueSemantics": "external-score"
     },
@@ -352,6 +366,7 @@
           "locator": "現在地：再測定121の残り失敗は全てニュース（上位3件2媒体・速度超過）"
         }
       ],
+      "taskCategory": "search-news",
       "unit": "count",
       "valueSemantics": "unverified-marker-not-a-measurement"
     },
@@ -379,6 +394,7 @@
           "locator": "SOLA最重点は分析力・解析力、壁は「仮説でSWOTを埋めて実数がない」こと"
         }
       ],
+      "taskCategory": "analysis",
       "unit": "count",
       "valueSemantics": "unverified-marker-not-a-measurement"
     },
@@ -402,6 +418,7 @@
           "locator": "§2-5 能力管理：能力の機械可読台帳（実測値・分母・最終測定日・証拠段階）なし"
         }
       ],
+      "taskCategory": "document-creation",
       "unit": "count",
       "valueSemantics": "unverified-marker-not-a-measurement"
     },
@@ -426,6 +443,7 @@
           "locator": "現在地：本番の消費税出典0件未回答と富士山二重結論は残る。指定金額置換は2026-12-29巡回で解消を確認"
         }
       ],
+      "taskCategory": "calculation",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
@@ -450,6 +468,7 @@
           "locator": "§2-2 記憶管理／§2-4 相互連携：confirmedは403全面拒否（2026-12-06実測）"
         }
       ],
+      "taskCategory": "privacy-guard",
       "unit": "count",
       "valueSemantics": "measured-count"
     },
