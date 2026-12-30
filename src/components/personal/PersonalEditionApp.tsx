@@ -360,21 +360,28 @@ const PersonalEditionApp = React.memo(function PersonalEditionApp({
           aria-label={isEn ? 'ORIGIN back to top' : 'ORIGIN トップ画面へ戻る'}
           title={isEn ? 'Back to top' : 'トップ画面へ戻る'}
           onClick={handleGoHome}
-          className={`${sidebarOpen ? 'lg:hidden ' : ''}inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-xl px-1 transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]`}
+          className={`${sidebarOpen ? 'lg:hidden ' : ''}${workspace === 'chat' && documentsTitleActive ? 'max-[639px]:hidden ' : ''}inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-xl px-1 transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]`}
         >
           <OriginBrandLockup decorative />
         </button>
-        <span className="min-w-0 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
+        {/* flex-1（flex-basis:0）が必須：index.css の旧ヘッダー規則
+            `.origin-header > div > span { flex-shrink: 0 }` が効くため、
+            basis:auto のままだと長い画面名（ピクセルにおまかせ）が
+            縮まず、320px で履歴ボタンが画面外へ押し出される
+            （PR #1976 CI、full-interaction mobile-320 実測364.6px）。 */}
+        <span className="min-w-0 flex-1 truncate text-sm font-bold">{isEn ? WORKSPACE_TITLES[workspace].en : WORKSPACE_TITLES[workspace].ja}</span>
         {/* 資料作成モードチップ（デザインP1）：見出しを合成状態で差し替えず、
             モードであることと解除方法をチップで示す。解除しても入力欄の
-            下書きは消さない。 */}
+            下書きは消さない。640px未満ではロゴを畳み、ラベルは短縮形
+            （資料／Docs）にして320pxでも履歴ボタンを画面内に収める。
+            全文は読み上げ用に残す。 */}
         {workspace === 'chat' && documentsTitleActive && (
           <span data-testid="documents-mode-chip" role="status" className="origin-surface-muted inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full py-1 pl-3 pr-1 text-sm">
-            <span className="whitespace-nowrap font-semibold">{isEn ? 'Documents mode' : '資料作成モード'}</span>
+            <span className="sr-only whitespace-nowrap font-semibold min-[640px]:not-sr-only">{isEn ? 'Documents mode' : '資料作成モード'}</span>
+            <span aria-hidden="true" className="whitespace-nowrap font-semibold min-[640px]:hidden">{isEn ? 'Docs' : '資料'}</span>
             <button type="button" data-testid="documents-mode-chip-close" aria-label={isEn ? 'Exit documents mode' : '資料作成モードを外す'} title={isEn ? 'Exit documents mode' : '資料作成モードを外す'} onClick={() => setDocumentsTitleActive(false)} className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full px-2 text-sm font-semibold"><X aria-hidden="true" size={18} /></button>
           </span>
         )}
-        <span aria-hidden="true" className="min-w-0 flex-1" />
         <div className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap sm:gap-2">
           <HistoryDrawer sessions={effectiveSessions} currentMessages={messages} artifacts={artifacts} onRestoreSession={handleHeaderRestoreSession} onOpenArtifact={handleOpenArtifact} onDeleteSession={parentOnDeleteSession} onRenameSession={parentOnRenameSession} language={settings?.language ?? 'ja'} open={shellV66 ? historyOpen : undefined} onOpenChange={shellV66 ? handleHistoryOpenChange : undefined} fullView={shellV66} />
         </div>
