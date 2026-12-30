@@ -544,8 +544,10 @@ describe('AgentWorkspaceView v3', () => {
       if (url === '/api/agent/v3/status') return json({ ...readyStatus(), browserApprovalEnabled: true });
       if (url === '/api/agent/v3/plan') return json(planResponse(), 201);
       if (url.startsWith('/api/agent/v3/runs?')) return json({ ok: true, runs: [] });
+      if (url === '/api/owner/session/status') return json({ ok: true, authenticated: true, csrfToken: 'owner-csrf-token' });
       if (url === '/api/agent/v3/browser-approval') {
         expect(new Headers(init?.headers).get('authorization')).toBeNull();
+        expect(new Headers(init?.headers).get('x-origin-csrf')).toBe('owner-csrf-token');
         const body = JSON.parse(String(init?.body));
         expect(body).toMatchObject({ runId: 'run-test-1', planToken: 'signed-plan-token', toolName: 'document_generator', confirm: true });
         expect(body.params).toEqual({ content: '文書案を作ってください' });
@@ -602,12 +604,14 @@ describe('AgentWorkspaceView v3', () => {
       '/api/agent/v3/runs/run-test-1/advance',
       '/api/agent/v3/runs?limit=50',
       '/api/agent/v3/status',
+      '/api/owner/session/status',
     ]);
     // The dependent chain keeps its order: plan, then browser approval,
     // then run creation, then advancement of the created run.
     expect(calledUrls.filter((url) => url !== '/api/agent/v3/runs?limit=50')).toEqual([
       '/api/agent/v3/status',
       '/api/agent/v3/plan',
+      '/api/owner/session/status',
       '/api/agent/v3/browser-approval',
       '/api/agent/v3/runs',
       '/api/agent/v3/runs/run-test-1/advance',
