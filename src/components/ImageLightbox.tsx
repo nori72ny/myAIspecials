@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { OriginLanguage } from '../i18n';
 
@@ -20,13 +20,37 @@ export default function ImageLightbox({ imageUrl, language, onClose }: ImageLigh
   const ja = language === 'ja';
   const title = ja ? '画像の拡大表示' : 'Enlarged image';
 
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+
+  // Same focus discipline as ImageGenerationPanel: initial focus on the
+  // close button, Tab trapped inside, focus restored on unmount.
   // Escape closes the dialog (same discipline as KenBurnsVideoDialog).
   useEffect(() => {
+    closeRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') { onClose(); return; }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), textarea:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], summary, [tabindex]:not([tabindex="-1"])',
+      ) ?? []);
+      if (!focusable.length) { event.preventDefault(); return; }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialogRef.current?.contains(document.activeElement))) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialogRef.current?.contains(document.activeElement))) {
+        event.preventDefault(); first.focus();
+      }
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      previouslyFocusedRef.current?.focus();
+    };
   }, [onClose]);
 
   return (
@@ -36,6 +60,7 @@ export default function ImageLightbox({ imageUrl, language, onClose }: ImageLigh
       role="presentation"
     >
       <section
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -46,6 +71,7 @@ export default function ImageLightbox({ imageUrl, language, onClose }: ImageLigh
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-bold">{title}</h2>
           <button
+            ref={closeRef}
             type="button"
             onClick={onClose}
             data-gesture-allow="lightbox-close" data-gesture-action="close"
