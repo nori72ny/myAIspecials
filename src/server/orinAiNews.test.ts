@@ -597,6 +597,7 @@ describe("selectOrinAiNewsHeadlines same-story and freshness (2026-12-30 product
       ...(publishedAt ? { publishedAt } : {}),
       urlReason: "resolved" as const,
       dateReason: publishedAt ? "article-metadata" as const : "blocked" as const,
+      category: classifyOrinAiNewsHeadline(title, source).category,
     };
   }
   const NOW = Date.parse("2026-12-30T12:30:00Z");
