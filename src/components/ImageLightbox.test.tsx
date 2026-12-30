@@ -36,6 +36,29 @@ describe('ImageLightbox (Q7-07)', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('moves initial focus to the close button and traps Tab inside', () => {
+    render(<ImageLightbox imageUrl="blob:origin-generated-image" language="ja" onClose={vi.fn()} />);
+    const close = screen.getByRole('button', { name: '閉じる' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(close);
+  });
+
+  it('restores focus to the previously focused element on unmount', () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = render(
+      <ImageLightbox imageUrl="blob:origin-generated-image" language="ja" onClose={vi.fn()} />,
+    );
+    expect(document.activeElement).not.toBe(opener);
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
   it('closes on Escape', () => {
     const onClose = vi.fn();
     render(<ImageLightbox imageUrl="blob:origin-generated-image" language="ja" onClose={onClose} />);
