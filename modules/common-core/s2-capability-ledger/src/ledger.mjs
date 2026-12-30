@@ -161,6 +161,12 @@ export function validateLedger(ledger, opts = {}) {
         errors.push(`${id}: INDEPENDENTLY_PASSED_REQUIRES_ALL_AXES_MIN_9`);
       }
     }
+    // Claude v5: allAxesMin is an external-score concept. A measured
+    // count carrying allAxesMin 9.5 would otherwise validate and flow
+    // through snapshotFromRecord into R5 as if externally scored.
+    if (record.allAxesMin !== undefined && record.valueSemantics !== 'external-score') {
+      errors.push(`${id}: ALL_AXES_MIN_ONLY_FOR_EXTERNAL_SCORE`);
+    }
     if (record.valueSemantics === 'external-score' && record.unit !== 'score10') {
       errors.push(`${id}: EXTERNAL_SCORE_UNIT_MUST_BE_SCORE10`);
     }

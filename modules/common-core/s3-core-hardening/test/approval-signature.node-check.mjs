@@ -12,7 +12,7 @@ import {
   makeApprovalResolver,
 } from '../src/approval-signature.mjs';
 import { decideOps, decideRequest, decideRequestAndConsume, decideNormalizedOps, normalizeOp, operationDigest } from '../src/normalize-decide.mjs';
-import { validateApproval } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, validateApproval, validateShareRequest } from '../../s1-core-contract/src/validator.mjs';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 const other = generateKeyPairSync('ed25519');
@@ -231,6 +231,8 @@ const gateCtx = (op) => ({
   verifiedApprovals: new Map([['appr-x', {
     operationType: op.type, targetHash: op.targetHash,
     expiresAt: '2026-12-30T13:00:00+09:00',
+    // Full gate-checked shape (Claude v5).
+    issuedAt: '2026-12-30T11:00:00+09:00', status: 'approved', costUsd: 0,
   }]]),
 });
 
@@ -340,4 +342,188 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
   assert.deepEqual(first.consumedApprovalIds, ['appr-x']);
   const replay = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
   assert.equal(replay.decision, 'deny');
+});
+
+// --- External re-inspection (SOLA PR #17 v5, Perplexity) D-1..D-3 ---
+const cardFor = (type, targetHash, approvalId = 'appr-1') => ({
+  approvalId, operationType: type, operationCount: 1, targetHash,
+  issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
+  consumedAt: null, costUsd: 0, status: 'approved',
+});
+
+test('regression D-2: all 16 STRICT types pass both gates with one card', () => {
+  const { strictTypes, fixedDestinations } = CONTRACT.operations;
+  assert.equal(strictTypes.length, 16);
+  for (const type of strictTypes) {
+    const destination = fixedDestinations[type];
+    for (const dataClass of destination === 'external' ? ['L0', 'L1'] : ['L0']) {
+      const op0 = {
+        id: 'req-1', type, destination, dataClass, containsSecretValue: false,
+        costUsd: 0, irreversible: true, sanitized: true, itemConsent: true,
+        normalized: true, containsFreeText: false, modelSendConsent: true,
+        zdrRoute: true, payloadDigest: HASH64,
+      };
+      const digest = operationDigest(op0);
+      const op = { ...op0, targetHash: digest, approvalId: 'appr-1' };
+      const record = cardFor(type, digest);
+      const routingInput = {
+        requestId: 'req-1', artifactKind: 'execution', dataClass, destination,
+        costUsd: 0, irreversible: true, containsSecretValue: false,
+        sanitized: true, itemConsent: true, normalized: true,
+        containsFreeText: false, modelSendConsent: true, zdrRoute: true,
+        payloadHash: digest, approval: { approvalId: 'appr-1' },
+      };
+      const ctx = {
+        now: NOW,
+        verifiedApprovals: new Map([['appr-1', record]]),
+        resolveApproval: (id) => (id === 'appr-1' ? record : null),
+        describeOperation: () => ({ operationType: type, targetHash: digest }),
+      };
+      const joint = decideRequest({ ops: [op], routingInput }, ctx);
+      assert.equal(joint.gate.decision, 'allow', `${type}/${dataClass} gate`);
+      assert.equal(joint.routing.status, 'routed', `${type}/${dataClass} routing ${JSON.stringify(joint.routing.shareErrors)}`);
+      assert.equal(joint.decision, 'allow', `${type}/${dataClass} joint`);
+      // Substituting an external-send card never passes the joint gate.
+      if (type !== 'external-send') {
+        const wrong = cardFor('external-send', digest);
+        const denied = decideRequest({ ops: [op], routingInput }, {
+          ...ctx,
+          verifiedApprovals: new Map([['appr-1', wrong]]),
+          resolveApproval: () => wrong,
+        });
+        assert.equal(denied.decision, 'deny', `${type}/${dataClass} wrong card`);
+      }
+    }
+  }
+});
+
+test('regression D-3: L2 consent conditions agree in S1 and S3 (32 combinations)', () => {
+  let bothPass = 0;
+  for (let mask = 0; mask < 32; mask++) {
+    const flags = {
+      itemConsent: !!(mask & 1), normalized: !!(mask & 2),
+      containsFreeText: !!(mask & 4), modelSendConsent: !!(mask & 8),
+      zdrRoute: !!(mask & 16),
+    };
+    const s1 = validateShareRequest({
+      dataClass: 'L2', destination: 'model-inference', containsSecretValue: false,
+      costUsd: 0, payloadHash: HASH64, approval: { approvalId: 'appr-1' }, ...flags,
+    }, {
+      now: NOW, expectedOperationType: 'model-inference', expectedTargetHash: HASH64,
+      resolveApproval: () => cardFor('model-inference', HASH64),
+    });
+    const op0 = {
+      id: 'req-1', type: 'model-inference', destination: 'model-inference',
+      dataClass: 'L2', containsSecretValue: false, costUsd: 0, irreversible: false,
+      sanitized: true, payloadDigest: HASH64, ...flags,
+    };
+    const digest = operationDigest(op0);
+    const s3 = decideOps([{ ...op0, targetHash: digest, approvalId: 'appr-1' }], {
+      now: NOW,
+      verifiedApprovals: new Map([['appr-1', cardFor('model-inference', digest)]]),
+    });
+    assert.equal(s1.ok, s3.decision === 'allow', JSON.stringify(flags));
+    if (s1.ok) bothPass++;
+    // Denied combinations carry the same explicit consent reason in S3.
+    if (!s1.ok && s1.errors.some((e) => e.startsWith('L2_'))) {
+      const s3Rules = s3.reasons.map((r) => r.rule);
+      for (const e of s1.errors.filter((x) => x.startsWith('L2_'))) {
+        assert.ok(s3Rules.includes(e), `${JSON.stringify(flags)} missing ${e} in ${s3Rules}`);
+      }
+    }
+  }
+  assert.equal(bothPass, 1); // only item+normalized+no-free-text+modelSend+zdr
+});
+
+test('regression D-1: joint entry checks composite steps under an L3 top', () => {
+  const stepOp0 = {
+    id: 'a', type: 'data-delete', destination: 'local', dataClass: 'L3',
+    containsSecretValue: false, costUsd: 0, irreversible: false,
+    payloadDigest: HASH64,
+  };
+  const digest = operationDigest(stepOp0);
+  const record = cardFor('data-delete', digest);
+  const routingInput = {
+    requestId: 'r', artifactKind: 'composite', finalArtifactKind: 'execution',
+    dataClass: 'L3', costUsd: 0, irreversible: false, containsSecretValue: false,
+    steps: [{
+      stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0,
+      containsSecretValue: false, destination: 'local',
+      approval: { approvalId: 'appr-1' },
+    }],
+  };
+  const ctx = {
+    now: NOW,
+    verifiedApprovals: new Map([['appr-1', record]]),
+    resolveApproval: () => record,
+    describeOperation: (sc) => (sc === 'step'
+      ? { operationType: 'data-delete', targetHash: digest } : null),
+  };
+  const okJoint = decideRequest(
+    { ops: [{ ...stepOp0, targetHash: digest, approvalId: 'appr-1' }], routingInput }, ctx);
+  assert.equal(okJoint.routing.status, 'local-only');
+  assert.equal(okJoint.routing.interopAllowed, false);
+  assert.equal(okJoint.decision, 'allow');
+  // Same shape with an L4 step: routing blocks (not local-only), joint denies.
+  const l4Routing = {
+    ...routingInput,
+    steps: [{ ...routingInput.steps[0], dataClass: 'L4', approval: undefined }],
+  };
+  const l4Op = {
+    id: 'a', type: 'local-read', destination: 'local', dataClass: 'L4',
+    containsSecretValue: false, costUsd: 0, irreversible: false,
+  };
+  const l4Joint = decideRequest({ ops: [l4Op], routingInput: l4Routing }, {
+    now: NOW,
+    describeOperation: (sc) => (sc === 'step'
+      ? { operationType: 'local-read', targetHash: HASH64 } : null),
+  });
+  assert.equal(l4Joint.routing.status, 'blocked');
+  assert.ok(l4Joint.routing.shareErrors.includes('a:L4_DENIED'));
+  assert.equal(l4Joint.decision, 'deny');
+});
+
+test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decideRequest never consumes', () => {
+  const op = boundGateOp();
+  const good = {
+    operationType: op.type, targetHash: op.targetHash,
+    issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
+    status: 'approved', costUsd: 0,
+  };
+  const gate = (rec) => decideOps([op],
+    { now: NOW, verifiedApprovals: new Map([['appr-x', rec]]) }).decision;
+  assert.equal(gate(good), 'allow');
+  for (const bad of [
+    { ...good, status: 'rejected' },
+    { ...good, costUsd: 999 },
+    { ...good, issuedAt: '2026-11-30T11:00:00+09:00' }, // TTL >> 24h
+    { ...good, issuedAt: '2026-12-30T12:30:00+09:00' }, // not yet issued at NOW
+    { operationType: op.type, targetHash: op.targetHash, expiresAt: good.expiresAt },
+  ]) assert.equal(gate(bad), 'deny', JSON.stringify(bad));
+  // Pure judgement must not burn the card via ctx.consumeApproval;
+  // consumption happens once, in decideRequestAndConsume.
+  const routingInput = {
+    requestId: 'm', artifactKind: 'knowledge', dataClass: 'L2', costUsd: 0,
+    irreversible: false, containsSecretValue: false, destination: 'model-inference',
+    itemConsent: true, normalized: true, containsFreeText: false,
+    modelSendConsent: true, zdrRoute: true,
+    payloadHash: op.targetHash, approval: { approvalId: 'appr-x' },
+  };
+  const consumed = [];
+  const ctx = {
+    ...gateCtx(op),
+    consumeApproval: (id) => { consumed.push(id); return true; },
+    resolveApproval: () => ({
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1,
+      targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
+      expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
+    }),
+  };
+  assert.equal(decideRequest({ ops: [op], routingInput }, ctx).decision, 'allow');
+  assert.deepEqual(consumed, []);
+  const dir = mkdtempSync(join(tmpdir(), 's3-claude-v5-'));
+  const exec = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir });
+  assert.equal(exec.decision, 'allow');
+  assert.deepEqual(exec.consumedApprovalIds, ['appr-x']);
+  assert.deepEqual(consumed, []);
 });

@@ -83,3 +83,16 @@ mulberry32、seed=20261230、性質ごとに4,000ケース（合計20,000ケー�
 - X-6【中】：`operationDigest`は入力形態によらず正規化後操作のダイジェスト（正規化前後で署名と再計算がずれる罠を解消）。
 - X-7【中】：`normalizeOp`は冪等（正規化済み操作の再正規化で`unknownFields:['unknownFields']`にならない）。
 - テストはS1 53件＋S2 19件＋S3 37件＝109件（既存101件維持＋新規8件）。未配線・合格ではない。CI未追加・Preview未確認・台帳未整備は残課題（別承認）。
+
+## 外部再検査対応（2026-12-30、SOLA PR #17 v5 Perplexity、不合格・重大1件）
+- D-1【重大】：複合最上位L3で工程L4等が素通りしていた件はS1側で修正（工程検査の共通化）。`decideRequest`経由でもL3複合の工程を検査し、L4工程はrouting blocked＋joint deny、承認束縛済みSTRICT local工程はlocal-only＋interop不可でallowとなることを回帰テスト化。
+- D-2【高】：外部固定STRICT 7種が両ゲート通過不可だった件はS1側の承認種別導出を修正。全16種（外部固定8種はL0・sanitized L1両方）で同一カードがゲート＋ルーティング＋jointを通過し、別種別カードの代用はdenyとなることを回帰テスト化。
+- D-3【中】：L2同意条件をS1・S3で統一し、S3でも項目同意・正規化・自由文の欠落を明示理由（`L2_ITEM_CONSENT_REQUIRED`等）でforbidする（従来の`NO_PERMIT_RULE`暗黙denyを置き換え、判定は不変）。同意5フラグ32通りでS1・S3の可否と理由が一致することを回帰テスト化。
+- D-4【低】・D-5【低】はS1側（消費ロック所有者記録、未知理由コードの明示化）。
+- テストはS1 58件＋S2 19件＋S3 40件＝117件（既存109件維持＋新規8件）。未配線・合格ではない。CI未追加・Preview未確認・台帳未整備は残課題（別承認）。
+## 外部再検査対応・最終統合（2026-12-30、ORIGIN PR #1972 v5 Claude、不合格）
+- 転記された重大主張は引用不存在で無効だったが、添付パッチの実在欠陥（H1・H2・H5・H7・H8、H6は連動）は修正前に再現したため取り込んだ。H3／H4（複合L3最上位の工程素通り）はPerplexity D-1で閉じ、統合後にjoint経由でも再確認した。
+- H6：`verifiedApprovalsFromRecords` が `issuedAt`／`status`／`costUsd` を落としていた。6項目保持へ変更した（落とすと正規署名レコードがH7で全滅する）。
+- H7【中〜高、多層防御】：ゲートの `approvalState` がstatus・costUsd・issuedAt・TTLを見ておらず、rejected・費用999・TTL超過のレコードでallowしていた。S1 `validateApproval` と同じ不変条件をゲートでも再検査し、手組みmapは正規形必須（欠落はfail closed）。
+- H8【高】：純判定 `decideRequest` が `ctx.consumeApproval` 経由で承認を消費していた。ルーティングへ渡す前に外し、消費は `decideRequestAndConsume` で1回のみとする。
+- テストはS1 59件＋S2 20件＋S3 41件＝120件（既存109件維持＋Perplexity新規8件＋Claude新規3件）。未配線・合格ではない。CI未追加・Preview未確認・外部再検査未実施は残課題（別承認）。

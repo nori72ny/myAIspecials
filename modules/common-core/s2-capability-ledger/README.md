@@ -78,3 +78,8 @@ node --test test/capability-ledger.node-check.mjs
 ## 外部再々々検査対応（2026-12-30、ORIGIN PR #1972 Genspark、X-8）
 - X-8【中】R5（能力上書き）は実データでは発火不能、は既知のまま明記する：現台帳22件に`taskCategory`・`expiresAt`は0/22、`allAxesMin`は本物認証（運用8.9・分母1）のみで、全軸9.0以上・分母10以上・鮮度30日以内・passed=true・同一taskCategoryを満たす組は0件。したがって台帳スナップショットからR5は発火せず、シャドウでも`CAPABILITY_OVERRIDE`は0件。これを発火させるための数値作成・分類付けはしない。発火可能化は、実測（全軸9.0以上）と台帳データ変更（taskCategory・expiresAt追加）の承認が揃った後の別工程。
 - シャドウ判定はS1の記述必須化（X-1）に合わせ、実行側記述（通常local-read、shadow-08はproduction-publish）を信頼側optsで渡す。台帳データは無変更。テスト19件維持。合格ではない。
+## 外部再検査対応・最終統合（2026-12-30、ORIGIN PR #1972 v5 Claude、不合格）
+- H5【中・正直さ】：`allAxesMin` がexternal-score以外のレコード（measured-count等）でも通っていた。`ALL_AXES_MIN_ONLY_FOR_EXTERNAL_SCORE` で拒否する。実台帳はexternal-score 1件のみが `allAxesMin` を保持し、検証OKを維持する。
+- 台帳データ（`data/capability-ledger.json`）は無変更。数値・段階・記載は変更しておらず、INDEPENDENTLY-PASSED 0件・全軸9.0以上0件のまま。
+- Perplexity分（SOLA PR #17 v5、D-1〜D-5）にS2の変更はなく、本統合でもS2はH5のみ。
+- テスト20件（既存19件維持＋新規1件）、シャドウ判定10/10 valid＋deterministic。S1 59件＋S2 20件＋S3 41件＝120件。未配線・合格ではない。CI未追加・Preview未確認・外部再検査未実施、台帳データ（expiresAt・taskCategory）未付与は残課題（別承認）。

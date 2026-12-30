@@ -1,27 +1,28 @@
-✔ ledger validates with S1 validator + ledger honesty rules (4.298089ms)
-✔ every record individually passes S1 validateCapabilityRecord (0.700403ms)
-✔ record count and evidence-stage breakdown are honest (no external pass) (0.686031ms)
-✔ every record cites a source and defines its denominator (0.298979ms)
-✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (0.213561ms)
-✔ key measured values match their sources (no inflation) (0.513762ms)
-✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (0.521244ms)
-✔ tampered records are rejected (5.825774ms)
-✔ snapshot conversion never invents allAxesMin (0.364498ms)
-✔ shadow routing: 10 representative requests, all valid and deterministic (4.344919ms)
-✔ regression: estimates, markers and counts cannot be relabelled (1.820286ms)
-✔ regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured) (0.719692ms)
-✔ regression: passed cannot be flipped on a partial count or sub-9 external score (2.515189ms)
-✔ regression N-08: external-score consistency (L3/L4) rejected without any pin (1.729269ms)
-✔ regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinned digest/record set (9.292534ms)
-✔ regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 (data change pending approval) (3.790646ms)
-✔ regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload (0.510557ms)
-✔ regression: ledger thresholds/unknown fields cannot drift from contract (1.564971ms)
-✔ regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name (0.731148ms)
-ℹ tests 19
+✔ ledger validates with S1 validator + ledger honesty rules (4.706897ms)
+✔ every record individually passes S1 validateCapabilityRecord (0.597987ms)
+✔ record count and evidence-stage breakdown are honest (no external pass) (0.682103ms)
+✔ every record cites a source and defines its denominator (0.271717ms)
+✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (0.223485ms)
+✔ key measured values match their sources (no inflation) (0.357756ms)
+✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (0.509814ms)
+✔ tampered records are rejected (5.968229ms)
+✔ snapshot conversion never invents allAxesMin (0.363104ms)
+✔ shadow routing: 10 representative requests, all valid and deterministic (5.063282ms)
+✔ regression: estimates, markers and counts cannot be relabelled (1.846008ms)
+✔ regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured) (0.839509ms)
+✔ regression: passed cannot be flipped on a partial count or sub-9 external score (2.333138ms)
+✔ regression N-08: external-score consistency (L3/L4) rejected without any pin (1.730976ms)
+✔ regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinned digest/record set (9.120415ms)
+✔ regression N-09/N-12 known data gaps: expiresAt and taskCategory are 0/22 (data change pending approval) (3.519276ms)
+✔ regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload (0.524176ms)
+✔ regression: ledger thresholds/unknown fields cannot drift from contract (1.585618ms)
+✔ regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name (0.805398ms)
+✔ regression Claude-v5: allAxesMin is external-score only (0.982393ms)
+ℹ tests 20
 ℹ suites 0
-ℹ pass 19
+ℹ pass 20
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 175.793609
+ℹ duration_ms 203.810708

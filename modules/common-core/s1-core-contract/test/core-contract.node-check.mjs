@@ -13,6 +13,7 @@ import {
   decideRouting as decideRoutingRaw,
   validateRoutingDecision as validateRoutingDecisionRaw,
   REASON_RULE,
+  snapshotFrozen,
 } from '../src/validator.mjs';
 
 // Trusted-clock injection (N-06): tests pin the trusted now; production
@@ -131,7 +132,8 @@ test('share: L2 conditional peer and model-inference rules', () => {
   assert.equal(validateShareRequest({ ...good, normalized: false }).ok, false);
   assert.equal(validateShareRequest({ ...good, containsFreeText: true }).ok, false);
   assert.equal(validateShareRequest({ dataClass: 'L2', destination: 'external' }).ok, false);
-  const model = { dataClass: 'L2', destination: 'model-inference', containsSecretValue: false, modelSendConsent: true, zdrRoute: true, containsFreeText: false, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
+  // D-3: itemConsent + normalized are required for model inference too.
+  const model = { dataClass: 'L2', destination: 'model-inference', containsSecretValue: false, itemConsent: true, normalized: true, modelSendConsent: true, zdrRoute: true, containsFreeText: false, costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' } };
   const modelOpts = { now: NOW, ...trusted(approval({ operationType: 'model-inference' }), 'model-inference') };
   assert.equal(validateShareRequest(model, modelOpts).ok, true);
   assert.equal(validateShareRequest({ ...model, zdrRoute: false }, modelOpts).ok, false);
@@ -842,4 +844,201 @@ test('regression X-9: reasonCode/ruleId pairs come from one map', () => {
   const v = validateRoutingDecision(mismatched, route());
   assert.equal(v.ok, false);
   assert.ok(v.errors.includes('REASON_RULE_MISMATCH'));
+});
+
+// --- External re-inspection (SOLA PR #17 v5, Perplexity) D-1..D-5 ---
+test('regression D-1: composite top L3 never skips step checks (25 combinations)', () => {
+  const consent = { itemConsent: true, normalized: true, containsFreeText: false };
+  const localStep = (over = {}) => ({
+    stepId: 'a', artifactKind: 'execution', irreversible: false, costUsd: 0,
+    containsSecretValue: false, destination: 'local', ...over,
+  });
+  const comp = (steps, over = {}) => route({
+    artifactKind: 'composite', finalArtifactKind: 'execution', steps, ...over,
+  });
+  // Full direct product: top class x step class, benign local step.
+  for (const top of ['L0', 'L1', 'L2', 'L3', 'L4']) {
+    for (const st of ['L0', 'L1', 'L2', 'L3', 'L4']) {
+      const d = decideRouting(comp([localStep({ dataClass: st, ...consent })],
+        { dataClass: top, ...consent }));
+      const want = (top === 'L4' || st === 'L4') ? 'blocked'
+        : top === 'L3' ? 'local-only' : 'routed';
+      assert.equal(d.status, want, `top=${top} step=${st}`);
+      if (['L3', 'L4'].includes(top) || ['L3', 'L4'].includes(st)) {
+        assert.equal(d.interopAllowed, false, `top=${top} step=${st} interop`);
+      }
+    }
+  }
+  // The major case by name: L4 step under an L3 top is blocked, named.
+  const l4 = decideRouting(comp([localStep({ dataClass: 'L4' })], { dataClass: 'L3' }));
+  assert.equal(l4.status, 'blocked');
+  assert.ok(l4.shareErrors.includes('a:L4_DENIED'));
+  // STRICT step under L3 top needs its own bound approval...
+  const strictOpts = {
+    describeOperation: (sc) => (sc === 'step'
+      ? { operationType: 'data-delete', targetHash: HASH }
+      : { operationType: 'local-read', targetHash: HASH }),
+  };
+  const noCard = decideRouting(comp([localStep()], { dataClass: 'L3' }), strictOpts);
+  assert.equal(noCard.status, 'approval-required');
+  assert.equal(noCard.reasonCode, 'STEP_IRREVERSIBLE_APPROVAL_REQUIRED');
+  // ...and with one it stays local-only, leads and approval flag set.
+  const withCard = decideRouting(
+    comp([localStep({ approval: { approvalId: 'appr-1' } })], { dataClass: 'L3' }),
+    { ...strictOpts, resolveApproval: () => approval({ operationType: 'data-delete' }) },
+  );
+  assert.equal(withCard.status, 'local-only');
+  assert.equal(withCard.requiresApproval, true);
+  assert.deepEqual(withCard.stepLeads, [{ stepId: 'a', lead: 'ORIGIN' }]);
+  assert.equal(withCard.interopAllowed, false);
+  // A step declaring a non-local destination under L3 is denied.
+  const peerStep = decideRouting(
+    comp([localStep({ destination: 'peer' })], { dataClass: 'L3' }));
+  assert.equal(peerStep.status, 'blocked');
+  // Top-level approval-required must not mask an L4 step either.
+  const masked = decideRouting(comp([localStep({ dataClass: 'L4' })],
+    { irreversible: true }));
+  assert.equal(masked.status, 'blocked');
+  assert.ok(masked.shareErrors.includes('a:L4_DENIED'));
+});
+
+test('regression D-2: external-fixed STRICT types keep their own approval type in S1', () => {
+  const { strictTypes, fixedDestinations } = CONTRACT.operations;
+  const externalTypes = strictTypes.filter((t) => fixedDestinations[t] === 'external');
+  assert.equal(externalTypes.length, 8); // external-send + the 7 that could not pass
+  for (const type of externalTypes) {
+    const req = {
+      dataClass: 'L1', destination: 'external', sanitized: true,
+      containsSecretValue: false, costUsd: 0, payloadHash: HASH,
+      approval: { approvalId: 'appr-1' },
+    };
+    const opts = { now: NOW, ...trusted(approval({ operationType: type }), type) };
+    assert.equal(validateShareRequest(req, opts).ok, true, type);
+    // A card of another type (incl. external-send) does not substitute.
+    if (type !== 'external-send') {
+      const wrong = validateShareRequest(req,
+        { now: NOW, ...trusted(approval({ operationType: 'external-send' }), type) });
+      assert.equal(wrong.ok, false, type);
+      assert.ok(wrong.errors.includes('OPERATION_TYPE_MISMATCH'), type);
+    }
+  }
+  // No described type: destination default external-send still applies.
+  const plain = {
+    dataClass: 'L0', destination: 'external', containsSecretValue: false,
+    costUsd: 0, payloadHash: HASH, approval: { approvalId: 'appr-1' },
+  };
+  assert.equal(validateShareRequest(plain, {
+    now: NOW, expectedTargetHash: HASH,
+    resolveApproval: () => approval({ operationType: 'external-send' }),
+  }).ok, true);
+  // A described type fixed elsewhere is a mismatch, not re-derived.
+  const mismatched = validateShareRequest(plain, {
+    now: NOW, ...trusted(approval({ operationType: 'data-delete' }), 'data-delete'),
+  });
+  assert.equal(mismatched.ok, false);
+  assert.ok(mismatched.errors.includes('OPERATION_TYPE_DESTINATION_MISMATCH'));
+});
+
+test('regression D-3: L2 model inference requires itemConsent + normalized in S1', () => {
+  const model = {
+    dataClass: 'L2', destination: 'model-inference', containsSecretValue: false,
+    itemConsent: true, normalized: true, modelSendConsent: true, zdrRoute: true,
+    containsFreeText: false, costUsd: 0, payloadHash: HASH,
+    approval: { approvalId: 'appr-1' },
+  };
+  const opts = { now: NOW, ...trusted(approval({ operationType: 'model-inference' }), 'model-inference') };
+  assert.equal(validateShareRequest(model, opts).ok, true);
+  for (const [over, code] of [
+    [{ itemConsent: false }, 'L2_ITEM_CONSENT_REQUIRED'],
+    [{ itemConsent: undefined }, 'L2_ITEM_CONSENT_REQUIRED'],
+    [{ normalized: false }, 'L2_NORMALIZED_ITEM_REQUIRED'],
+    [{ normalized: undefined }, 'L2_NORMALIZED_ITEM_REQUIRED'],
+  ]) {
+    const v = validateShareRequest({ ...model, ...over }, opts);
+    assert.equal(v.ok, false, JSON.stringify(over));
+    assert.ok(v.errors.includes(code), JSON.stringify(over));
+  }
+});
+
+test('regression D-4: stale consumption lock is never stolen from a live owner', async () => {
+  const { consumeApprovalId, readConsumedLog, consumedLogPath } =
+    await import('../src/consume.mjs');
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } =
+    await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const old = new Date(Date.now() - 3600_000);
+  // Live owner (this process), old-looking lock: timeout, lock intact.
+  const dir = mkdtempSync(join(tmpdir(), 'consume-d4-live-'));
+  const lockDir = join(dir, '.consumed.lock');
+  mkdirSync(lockDir);
+  writeFileSync(join(lockDir, 'owner.json'),
+    JSON.stringify({ pid: process.pid, token: 'live-holder' }));
+  utimesSync(lockDir, old, old);
+  const live = consumeApprovalId(dir, 'appr-live', { lockTimeoutMs: 100, lockStaleMs: 1000 });
+  assert.equal(live.ok, false);
+  assert.ok(live.errors.includes('CONSUMED_LOG_LOCK_TIMEOUT'));
+  assert.equal(JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf8')).token, 'live-holder');
+  // Dead owner, stale lock: recovered (D8 behaviour preserved).
+  const dir2 = mkdtempSync(join(tmpdir(), 'consume-d4-dead-'));
+  const lock2 = join(dir2, '.consumed.lock');
+  mkdirSync(lock2);
+  writeFileSync(join(lock2, 'owner.json'),
+    JSON.stringify({ pid: 999999, token: 'dead-holder' }));
+  utimesSync(lock2, old, old);
+  assert.equal(consumeApprovalId(dir2, 'appr-dead',
+    { lockTimeoutMs: 100, lockStaleMs: 1000 }).ok, true);
+  assert.equal(existsSync(lock2), false); // our lock released after use
+  // Lock taken from us mid-consume (simulated by swapping the owner
+  // token through an opts getter): abort before marker/log write,
+  // successor lock survives, approval is not burned.
+  const dir3 = mkdtempSync(join(tmpdir(), 'consume-d4-lost-'));
+  let swapped = false;
+  const opts = {
+    get expectedHeadHash() {
+      if (!swapped) {
+        swapped = true;
+        writeFileSync(join(dir3, '.consumed.lock', 'owner.json'),
+          JSON.stringify({ pid: process.pid, token: 'successor' }));
+      }
+      return undefined;
+    },
+  };
+  const lost = consumeApprovalId(dir3, 'appr-lost', opts);
+  assert.equal(lost.ok, false);
+  assert.ok(lost.errors.includes('CONSUMED_LOCK_LOST'));
+  assert.equal(JSON.parse(readFileSync(join(dir3, '.consumed.lock', 'owner.json'), 'utf8')).token,
+    'successor');
+  assert.equal(readConsumedLog(consumedLogPath(dir3)).length, 0);
+  rmSync(join(dir3, '.consumed.lock'), { recursive: true, force: true });
+  assert.equal(consumeApprovalId(dir3, 'appr-lost').ok, true);
+});
+
+test('regression D-5: unknown reason code is named, never silently R1', () => {
+  assert.equal(REASON_RULE.UNKNOWN_REASON_CODE, 'R1-SAFETY');
+  const good = decideRouting(route());
+  const v = validateRoutingDecision(
+    { ...good, reasonCode: 'TOTALLY_UNKNOWN_CODE', ruleId: 'R1-SAFETY' }, route());
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.includes('UNKNOWN_REASON_CODE'));
+  assert.ok(v.errors.includes('REASON_RULE_MISMATCH'));
+});
+
+test('regression Claude-v5: __proto__ field survives snapshot and is rejected; unused approval never consumed', () => {
+  const parsed = JSON.parse('{"requestId":"r1","artifactKind":"execution","dataClass":"L0",'
+    + '"costUsd":0,"irreversible":false,"__proto__":{"x":1}}');
+  assert.ok(Object.keys(snapshotFrozen(parsed)).includes('__proto__'));
+  const d = decideRouting(parsed);
+  assert.equal(d.status, 'blocked');
+  assert.ok(d.shareErrors.includes('UNKNOWN_FIELD:__proto__'), JSON.stringify(d.shareErrors));
+  // An approvalId on a benign reversible local-read unit is not
+  // applicable: blocked by name, and the consumption coupling must
+  // not burn a card that was never validated.
+  const consumed = [];
+  const benign = decideRouting(
+    route({ dataClass: 'L0', approval: { approvalId: 'victim-card' } }),
+    { consumeApproval: (id) => { consumed.push(id); return true; } },
+  );
+  assert.equal(benign.status, 'blocked');
+  assert.ok(benign.shareErrors.includes('APPROVAL_NOT_APPLICABLE'));
+  assert.deepEqual(consumed, []);
 });

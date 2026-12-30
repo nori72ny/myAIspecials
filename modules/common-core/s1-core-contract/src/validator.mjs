@@ -47,7 +47,13 @@ export function snapshotFrozen(value, seen = new Map()) {
   if (proto !== Object.prototype && proto !== null) return value;
   const out = {};
   seen.set(value, out);
-  for (const k of Object.keys(value)) out[k] = snapshotFrozen(value[k], seen);
+  // defineProperty, not assignment (Claude v5): an own '__proto__' key
+  // (e.g. from JSON.parse) must survive as an own property so unknown-
+  // field checks can see and reject it; `out['__proto__'] = v` would
+  // silently set the snapshot's prototype and drop the field.
+  for (const k of Object.keys(value)) {
+    Object.defineProperty(out, k, { value: snapshotFrozen(value[k], seen), enumerable: true });
+  }
   return Object.freeze(out);
 }
 export const CONTRACT = deepFreeze(JSON.parse(
@@ -225,6 +231,12 @@ export function validateShareRequest(rawReq, opts = {}) {
       if (req.normalized !== true) errors.push('L2_NORMALIZED_ITEM_REQUIRED');
       if (req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     } else if (req.destination === 'model-inference') {
+      // D-3 (Perplexity): L2 model inference carries the SAME item
+      // consent pair as peer share, plus modelSendConsent + zdrRoute.
+      // S3 already required all five conditions; S1 previously let
+      // itemConsent/normalized lapse, so the two gates disagreed.
+      if (req.itemConsent !== true) errors.push('L2_ITEM_CONSENT_REQUIRED');
+      if (req.normalized !== true) errors.push('L2_NORMALIZED_ITEM_REQUIRED');
       if (req.modelSendConsent !== true) errors.push('L2_MODEL_SEND_CONSENT_REQUIRED');
       if (req.zdrRoute !== true) errors.push('L2_ZDR_ROUTE_REQUIRED');
       if (req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
@@ -237,16 +249,30 @@ export function validateShareRequest(rawReq, opts = {}) {
   if (req.costUsd !== 0) errors.push('COST_NONZERO_DENIED');
   // STRICT: anything leaving the pair (external send AND model inference,
   // L0/L1/L2 alike) needs a verified approval bound by the executor to
-  // the exact payload hash. The approval operationType is derived from
-  // the destination, so model inference uses 'model-inference' in both
-  // S1 and S3 and one card can pass both gates (D10).
+  // the exact payload hash. D-2 (Perplexity): the approval
+  // operationType is the executor-described STRICT type whenever that
+  // type's fixed destination is this destination (production-publish,
+  // billing, merge-..., external-connection, ... are all fixed to
+  // 'external'), so one card of that type passes S1 and the S3 gate,
+  // which binds rec.operationType === op.type. Deriving
+  // 'external-send' unconditionally made those 7 types unpassable
+  // through both gates. Without a described type the destination
+  // default applies (external-send / model-inference, D10); a described
+  // type fixed elsewhere is a mismatch, never silently re-derived.
+  // opts.expectedOperationType is trusted-side only: the payload
+  // cannot set it (unknown field above).
   if (req.destination === 'external' || req.destination === 'model-inference') {
     if (req.dataClass === 'L1' && req.sanitized !== true) errors.push('L1_SANITIZED_REQUIRED');
     if (!isHex64(req.payloadHash)) errors.push('PAYLOAD_HASH_REQUIRED');
-    const derivedType = req.destination === 'external' ? 'external-send' : 'model-inference';
-    if (opts.expectedOperationType !== undefined && opts.expectedOperationType !== derivedType) {
+    const fallbackType = req.destination === 'external' ? 'external-send' : 'model-inference';
+    const expected = opts.expectedOperationType;
+    const expectedAllowed = expected !== undefined
+      && STRICT_OPERATION_TYPES.includes(expected)
+      && FIXED_DESTINATION[expected] === req.destination;
+    if (expected !== undefined && !expectedAllowed) {
       errors.push('OPERATION_TYPE_DESTINATION_MISMATCH');
     }
+    const derivedType = expectedAllowed ? expected : fallbackType;
     if (!isHex64(opts.expectedTargetHash)) errors.push('EXPECTED_TARGET_HASH_REQUIRED');
     else if (isHex64(req.payloadHash) && req.payloadHash !== opts.expectedTargetHash) {
       errors.push('PAYLOAD_HASH_MISMATCH');
@@ -443,6 +469,7 @@ export const REASON_RULE = deepFreeze({
   SAFETY_CONFIRMED_LOCAL_ONLY: 'R1-SAFETY',
   SHARE_CONDITIONS_NOT_MET: 'R1-SAFETY',
   STEP_SHARE_CONDITIONS_NOT_MET: 'R1-SAFETY',
+  UNKNOWN_REASON_CODE: 'R1-SAFETY',
   IRREVERSIBLE_APPROVAL_REQUIRED: 'R2-IRREVERSIBLE',
   STEP_IRREVERSIBLE_APPROVAL_REQUIRED: 'R2-IRREVERSIBLE',
   APPROVAL_CONSUMPTION_FAILED: 'R2-IRREVERSIBLE',
@@ -491,10 +518,25 @@ export function decideRouting(rawInput, opts = {}) {
 }
 function decideRoutingInner(input, opts = {}) {
   const base = { stepLeads: [], approvalErrors: [], shareErrors: [], capabilityEvidenceRefs: [] };
-  const blocked = (reasonCode, shareErrors = [], ruleId = REASON_RULE[reasonCode] ?? 'R1-SAFETY') => ({
-    ...base, status: 'blocked', lead: null, coordinator: null,
-    reasonCode, ruleId, interopAllowed: false, requiresApproval: false, shareErrors,
-  });
+  // D-5 (Perplexity): an unknown reasonCode must never silently
+  // become R1. It is rewritten to the explicit UNKNOWN_REASON_CODE
+  // (itself in the table) with the offending code named in
+  // shareErrors, so a future internal caller cannot mislabel a block.
+  const blocked = (reasonCode, shareErrors = []) => {
+    const ruleId = REASON_RULE[reasonCode];
+    if (!ruleId) {
+      return {
+        ...base, status: 'blocked', lead: null, coordinator: null,
+        reasonCode: 'UNKNOWN_REASON_CODE', ruleId: REASON_RULE.UNKNOWN_REASON_CODE,
+        interopAllowed: false, requiresApproval: false,
+        shareErrors: [...shareErrors, `UNKNOWN_REASON_CODE:${String(reasonCode)}`],
+      };
+    }
+    return {
+      ...base, status: 'blocked', lead: null, coordinator: null,
+      reasonCode, ruleId, interopAllowed: false, requiresApproval: false, shareErrors,
+    };
+  };
   if (!isPlainObject(input)) return blocked('ROUTING_INPUT_REQUIRED');
   const now = resolveNow(opts.now);
   if (!Number.isFinite(now)) return blocked('INVALID_TRUSTED_NOW');
@@ -622,14 +664,81 @@ function decideRoutingInner(input, opts = {}) {
       }
     }
   }
-  if (invalid.length) return blocked('REQUEST_STRUCTURE_DENIED', [...new Set(invalid)]);
   const isStrict = (b) => !!b && STRICT_OPERATION_TYPES.includes(b.operationType);
+  // Claude v5: an approvalId attached to a unit that needs no approval
+  // (reversible, non-STRICT, not an external/model send) is never
+  // validated, yet decideRouting's consumption coupling would burn it.
+  // Reject it as not applicable instead of silently consuming a card
+  // nobody checked (approval-burning by attaching a victim's id).
+  const unusedApproval = (u, b) => !!u?.approval?.approvalId
+    && !(u.irreversible === true || isStrict(b)
+      || u.destination === 'external' || u.destination === 'model-inference');
+  if (unusedApproval(input, topBinding)) invalid.push('APPROVAL_NOT_APPLICABLE');
+  for (const s of list) {
+    if (isPlainObject(s) && unusedApproval(s, stepBindings.get(s.stepId))) {
+      invalid.push(`${s.stepId}:APPROVAL_NOT_APPLICABLE`);
+    }
+  }
+  if (invalid.length) return blocked('REQUEST_STRUCTURE_DENIED', [...new Set(invalid)]);
 
   const interop = [input.dataClass, ...list.map((s) => effectiveClass(s))]
     .every((c) => interopContainsPersonal(c) === 'none');
 
+  // D-1 (Perplexity, major): composite step checks are one shared
+  // routine and run on EVERY path that can return routed/local-only,
+  // including the L3 local-only path. Previously the L3 branch
+  // returned before the step loop, so a composite whose top level was
+  // L3 waved through an L4 step (and a STRICT step with no approval).
+  // In localOnly context a step with no declared destination is local
+  // (the whole request stays local), not a peer share; a step
+  // declaring a non-local destination is denied outright.
+  const checkSteps = ({ localOnly = false } = {}) => {
+    for (const step of list) {
+      const stepClass = effectiveClass(step);
+      const binding = stepBindings.get(step.stepId);
+      if (stepClass === 'L4') {
+        return blocked('STEP_SHARE_CONDITIONS_NOT_MET', [`${step.stepId}:L4_DENIED`]);
+      }
+      if (localOnly && step.destination !== undefined && step.destination !== 'local') {
+        return blocked('STEP_SHARE_CONDITIONS_NOT_MET',
+          [`${step.stepId}:SEND_DENIED_ON_CONFIRMED`]);
+      }
+      if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3') {
+        const raised = (DATA_CLASS_RANK[step.dataClass] ?? -1) > (DATA_CLASS_RANK[input.dataClass] ?? 4);
+        const v = validateShareRequest({
+          dataClass: stepClass,
+          destination: step.destination ?? (localOnly ? 'local' : 'peer'),
+          itemConsent: raised ? step.itemConsent : (step.itemConsent ?? input.itemConsent),
+          normalized: raised ? step.normalized : (step.normalized ?? input.normalized),
+          containsFreeText: raised ? step.containsFreeText : (step.containsFreeText ?? input.containsFreeText),
+          containsSecretValue: step.containsSecretValue ?? input.containsSecretValue,
+          modelSendConsent: step.modelSendConsent, zdrRoute: step.zdrRoute,
+          sanitized: step.sanitized, costUsd: step.costUsd,
+          payloadHash: step.payloadHash, approval: step.approval,
+        }, {
+          now,
+          resolveApproval: opts.resolveApproval,
+          expectedTargetHash: binding?.targetHash,
+          expectedOperationType: binding?.operationType,
+        });
+        if (!v.ok) {
+          return blocked('STEP_SHARE_CONDITIONS_NOT_MET', v.errors.map((e) => `${step.stepId}:${e}`));
+        }
+      }
+      const stepSendBound = step.destination === 'external' || step.destination === 'model-inference';
+      if ((step.irreversible === true || isStrict(binding)) && !stepSendBound) {
+        const errs = checkTrustedApproval(step, binding, opts, now);
+        if (errs.length) {
+          return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'STEP_IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs.map((e) => `${step.stepId}:${e}`) };
+        }
+      }
+    }
+    return null;
+  };
+
   // L4 / unknown classification: blocked everywhere (D7). L3: local-only
-  // only when nothing is sent anywhere (H-1/D7).
+  // only when nothing is sent anywhere (H-1/D7) AND every composite
+  // step passes the same checks as on the routed path (D-1).
   if (input.dataClass === 'L4' || !DATA_CLASSES.includes(input.dataClass)) {
     return blocked(input.dataClass === 'L4' ? 'L4_DENIED' : 'UNKNOWN_DATA_CLASS_FAIL_CLOSED',
       [input.dataClass === 'L4' ? 'L4_DENIED' : 'UNKNOWN_DATA_CLASS_FAIL_CLOSED']);
@@ -638,13 +747,21 @@ function decideRoutingInner(input, opts = {}) {
     if (input.destination !== undefined && input.destination !== 'local') {
       return blocked('SEND_DENIED_ON_CONFIRMED', ['SEND_DENIED_ON_CONFIRMED']);
     }
+    const stepDecision = checkSteps({ localOnly: true });
+    if (stepDecision) return stepDecision;
     if (input.irreversible || isStrict(topBinding)) {
       const errs = checkTrustedApproval(input, topBinding, opts, now);
       if (errs.length) {
         return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs };
       }
     }
-    return { ...base, status: 'local-only', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'SAFETY_CONFIRMED_LOCAL_ONLY', ruleId: 'R1-SAFETY', interopAllowed: false, requiresApproval: input.irreversible === true || isStrict(topBinding) };
+    return {
+      ...base, status: 'local-only', lead: provisionalLead, coordinator: provisionalLead,
+      stepLeads: list.map((s) => ({ stepId: s.stepId, lead: leadForKind(s.artifactKind) })),
+      reasonCode: 'SAFETY_CONFIRMED_LOCAL_ONLY', ruleId: 'R1-SAFETY', interopAllowed: false,
+      requiresApproval: input.irreversible === true || isStrict(topBinding)
+        || list.some((s) => s.irreversible === true || isStrict(stepBindings.get(s.stepId))),
+    };
   }
 
   // Share conditions for the top level.
@@ -674,6 +791,14 @@ function decideRoutingInner(input, opts = {}) {
     if (shareErrors.length) return blocked('SHARE_CONDITIONS_NOT_MET', [...new Set(shareErrors)]);
   }
 
+  // Composite steps are checked before the top-level approval return
+  // too (D-1): an approval-required top level must not mask an L4 /
+  // share-denied step, and no path returns routed with unchecked steps.
+  if (input.artifactKind === 'composite') {
+    const stepDecision = checkSteps();
+    if (stepDecision) return stepDecision;
+  }
+
   // Irreversible top level not already approval-bound by a send.
   const sendBound = input.destination === 'external' || input.destination === 'model-inference';
   // RE4/P1: a STRICT operation needs a bound approval whatever the
@@ -687,41 +812,6 @@ function decideRoutingInner(input, opts = {}) {
   }
 
   if (input.artifactKind === 'composite') {
-    for (const step of list) {
-      const stepClass = effectiveClass(step);
-      const binding = stepBindings.get(step.stepId);
-      if (stepClass === 'L4') {
-        return blocked('STEP_SHARE_CONDITIONS_NOT_MET', [`${step.stepId}:L4_DENIED`]);
-      }
-      if (step.destination !== undefined || stepClass === 'L2' || stepClass === 'L3') {
-        const raised = (DATA_CLASS_RANK[step.dataClass] ?? -1) > (DATA_CLASS_RANK[input.dataClass] ?? 4);
-        const v = validateShareRequest({
-          dataClass: stepClass, destination: step.destination ?? 'peer',
-          itemConsent: raised ? step.itemConsent : (step.itemConsent ?? input.itemConsent),
-          normalized: raised ? step.normalized : (step.normalized ?? input.normalized),
-          containsFreeText: raised ? step.containsFreeText : (step.containsFreeText ?? input.containsFreeText),
-          containsSecretValue: step.containsSecretValue ?? input.containsSecretValue,
-          modelSendConsent: step.modelSendConsent, zdrRoute: step.zdrRoute,
-          sanitized: step.sanitized, costUsd: step.costUsd,
-          payloadHash: step.payloadHash, approval: step.approval,
-        }, {
-          now,
-          resolveApproval: opts.resolveApproval,
-          expectedTargetHash: binding?.targetHash,
-          expectedOperationType: binding?.operationType,
-        });
-        if (!v.ok) {
-          return blocked('STEP_SHARE_CONDITIONS_NOT_MET', v.errors.map((e) => `${step.stepId}:${e}`));
-        }
-      }
-      const stepSendBound = step.destination === 'external' || step.destination === 'model-inference';
-      if ((step.irreversible === true || isStrict(binding)) && !stepSendBound) {
-        const errs = checkTrustedApproval(step, binding, opts, now);
-        if (errs.length) {
-          return { ...base, status: 'approval-required', lead: provisionalLead, coordinator: provisionalLead, reasonCode: 'STEP_IRREVERSIBLE_APPROVAL_REQUIRED', ruleId: 'R2-IRREVERSIBLE', interopAllowed: false, requiresApproval: true, approvalErrors: errs.map((e) => `${step.stepId}:${e}`) };
-        }
-      }
-    }
     const coordinator = leadForKind(input.finalArtifactKind) ?? CONTRACT.routing.defaultLead;
     return {
       ...base, status: 'routed', lead: coordinator, coordinator,
@@ -775,6 +865,12 @@ export function validateRoutingDecision(decision, input, opts = {}) {
   const errors = [];
   if (typeof decision.reasonCode !== 'string' || decision.reasonCode.length === 0) errors.push('REASON_CODE_REQUIRED');
   if (typeof decision.ruleId !== 'string' || decision.ruleId.length === 0) errors.push('RULE_ID_REQUIRED');
+  // D-5: name an unknown reason code as such; pairing it with
+  // R1-SAFETY does not make it a known safety block.
+  if (typeof decision.reasonCode === 'string' && decision.reasonCode.length > 0
+      && !Object.hasOwn(REASON_RULE, decision.reasonCode)) {
+    errors.push('UNKNOWN_REASON_CODE');
+  }
   if (REASON_RULE[decision.reasonCode] !== decision.ruleId) errors.push('REASON_RULE_MISMATCH');
   // Validating a decision must never consume an approval (X-5).
   const { consumeApproval, ...judgeOpts } = opts;

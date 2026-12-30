@@ -4,20 +4,29 @@
 // append-only, hash-chained log (`consumed.log` inside storeDir):
 // each entry carries seq + prevHash + entryHash, appends are fsync'd
 // (file and directory), and check-and-append is serialized with an
-// exclusive lock directory. A lock left behind by a crashed holder is
-// recovered once it is stale (D8); a fresh lock fails closed.
+// exclusive lock directory carrying an owner record (pid + random
+// token + hostname). A lock left behind by a crashed holder is
+// recovered once it is stale AND its owner is demonstrably gone
+// (D8 + D-4 Perplexity); a lock whose owner is still alive is never
+// stolen however old it looks (slow fsync / stopped process), and
+// release only removes a lock still carrying our own token, never a
+// successor's. A fresh lock fails closed.
 //
 // Honest limit: deleting the whole log resets consumption. That is
 // only detectable against a pinned head hash held elsewhere
 // (opts.expectedHeadHash / readConsumedHead); wiring must pin it in a
 // place the requester cannot rewrite. Multi-host durability is out of
-// scope for this isolated slice.
+// scope for this isolated slice: pid liveness is same-host only, a
+// foreign-host owner is treated as alive (fail closed), and pid
+// reuse can make a dead holder look alive (timeout, manual removal)
+// but never makes a live holder look dead on the same host.
 import {
   appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync,
-  readFileSync, renameSync, rmSync, statSync,
+  readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 
 export const CONSUMED_LOG_NAME = 'consumed.log';
 export const GENESIS_PREV_HASH = '0'.repeat(64);
@@ -71,30 +80,84 @@ const sleepSync = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
+const LOCK_OWNER_FILE = 'owner.json';
+function readLockOwner(lockDir) {
+  try {
+    const owner = JSON.parse(readFileSync(join(lockDir, LOCK_OWNER_FILE), 'utf8'));
+    if (!owner || typeof owner !== 'object' || Array.isArray(owner)) return null;
+    if (!Number.isInteger(owner.pid) || owner.pid <= 0) return null;
+    if (typeof owner.token !== 'string' || owner.token.length === 0) return null;
+    return owner;
+  } catch { return null; }
+}
+function ownerAlive(owner) {
+  if (!owner) return false;
+  // Foreign host: pid means nothing here; fail closed (never steal).
+  if (owner.hostname !== undefined && owner.hostname !== hostname()) return true;
+  try { process.kill(owner.pid, 0); return true; }
+  catch (e) { return e.code === 'EPERM'; }
+}
 function acquireLock(storeDir, { lockTimeoutMs = 1000, lockStaleMs = 30000 } = {}) {
   const lockDir = join(storeDir, '.consumed.lock');
   const deadline = Date.now() + lockTimeoutMs;
   for (;;) {
     try {
       mkdirSync(lockDir);
-      return lockDir;
+      const token = randomUUID();
+      try {
+        writeFileSync(join(lockDir, LOCK_OWNER_FILE),
+          JSON.stringify({ pid: process.pid, token, hostname: hostname() }),
+          { flag: 'wx' });
+        fsyncDir(lockDir);
+      } catch (e) {
+        rmSync(lockDir, { recursive: true, force: true });
+        throw e;
+      }
+      return { lockDir, token };
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
     }
-    // Stale-lock recovery (D8): a crashed holder must not DoS every
-    // later consumption forever. Only one contender wins the rename.
+    // Stale-lock recovery (D8 + D-4): age alone never steals. The
+    // lock is recoverable only when it is stale AND its owner is gone
+    // (dead pid on this host), or it carries no readable owner at all
+    // (crash between mkdir and owner write; pre-owner-format lock).
+    // A live owner is waited on until the deadline, then fail closed.
+    // Only one contender wins the rename; the owner token is
+    // re-checked immediately before renaming so a successor's fresh
+    // lock is not the one moved.
     try {
+      const owner = readLockOwner(lockDir);
       const age = Date.now() - statSync(lockDir).mtimeMs;
-      if (age > lockStaleMs) {
-        const trash = `${lockDir}.stale-${process.pid}-${Date.now()}`;
-        renameSync(lockDir, trash);
-        rmSync(trash, { recursive: true, force: true });
-        continue;
+      if (age > lockStaleMs && !ownerAlive(owner)) {
+        const again = readLockOwner(lockDir);
+        const stillStale = Date.now() - statSync(lockDir).mtimeMs > lockStaleMs;
+        if (stillStale && (again?.token ?? null) === (owner?.token ?? null)
+            && !ownerAlive(again)) {
+          const trash = `${lockDir}.stale-${process.pid}-${Date.now()}-${randomUUID()}`;
+          renameSync(lockDir, trash);
+          const moved = readLockOwner(trash);
+          if ((moved?.token ?? null) !== (owner?.token ?? null)) {
+            // Moved a successor's lock in the residual race: put it
+            // back if the path is still free, never delete it.
+            try { renameSync(trash, lockDir); } catch { /* path retaken; leave trash */ }
+          } else {
+            rmSync(trash, { recursive: true, force: true });
+          }
+          continue;
+        }
       }
     } catch { /* lock vanished or was recovered by another contender */ }
     if (Date.now() >= deadline) return null;
     sleepSync(5);
   }
+}
+function lockStillOurs(lock) {
+  return readLockOwner(lock.lockDir)?.token === lock.token;
+}
+function releaseLock(lock) {
+  // Only remove the lock if it still carries our token; a stolen /
+  // recovered lock now belongs to a successor and must survive us.
+  if (lockStillOurs(lock)) rmSync(lock.lockDir, { recursive: true, force: true });
 }
 
 // Consume approvalId exactly once. Returns {ok, errors, headHash?}.
@@ -108,9 +171,10 @@ export function consumeApprovalId(storeDir, approvalId, opts = {}) {
     return { ok: false, errors: ['APPROVAL_ID_REQUIRED'] };
   }
   mkdirSync(storeDir, { recursive: true });
-  const lockDir = acquireLock(storeDir, opts);
-  if (!lockDir) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'] };
+  const lock = acquireLock(storeDir, opts);
+  if (!lock) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'] };
   try {
+    try { const t = new Date(); utimesSync(lock.lockDir, t, t); } catch { /* age is advisory */ }
     const logPath = consumedLogPath(storeDir);
     const entries = readConsumedLog(logPath); // corrupt log throws, fail closed
     const head = entries.length ? entries[entries.length - 1].entryHash : GENESIS_PREV_HASH;
@@ -129,6 +193,9 @@ export function consumeApprovalId(storeDir, approvalId, opts = {}) {
       prevHash: head,
     };
     entry.entryHash = sha256Hex(canon(entry));
+    // D-4: if the lock was taken from us anyway (manual removal,
+    // foreign tooling), abort before writing anything.
+    if (!lockStillOurs(lock)) return { ok: false, errors: ['CONSUMED_LOCK_LOST'] };
     // Atomic single-use marker (RE4, inspector patch verified): an
     // O_EXCL create per approvalId holds even if the directory lock is
     // broken/stale-recovered under a live holder. Marker precedes the
@@ -143,6 +210,10 @@ export function consumeApprovalId(storeDir, approvalId, opts = {}) {
       throw e;
     }
     fsyncDir(idsDir);
+    // Re-check before the append: losing the lock after the marker
+    // fails closed (marker stands, approval is burned, log chain is
+    // not forked by two holders appending the same seq).
+    if (!lockStillOurs(lock)) return { ok: false, errors: ['CONSUMED_LOCK_LOST'] };
     const fd = openSync(logPath, 'a');
     try {
       appendFileSync(fd, JSON.stringify(entry) + '\n');
@@ -151,7 +222,7 @@ export function consumeApprovalId(storeDir, approvalId, opts = {}) {
     fsyncDir(storeDir);
     return { ok: true, errors: [], headHash: entry.entryHash };
   } finally {
-    rmSync(lockDir, { recursive: true, force: true });
+    releaseLock(lock);
   }
 }
 

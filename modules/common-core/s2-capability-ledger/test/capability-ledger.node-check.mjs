@@ -293,3 +293,16 @@ test('regression H-5: INDEPENDENTLY-PASSED without independence is rejected by n
   });
   assert.ok(validateLedger(l).errors.includes('origin-auth-external-pr1922-20261229: INDEPENDENCE_REQUIRED'));
 });
+
+test('regression Claude-v5: allAxesMin is external-score only', () => {
+  const l = clone();
+  const rec = l.records.find((r) => r.valueSemantics === 'measured-count');
+  rec.allAxesMin = 9.5;
+  const v = validateLedger(l);
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.includes(`${rec.recordId}: ALL_AXES_MIN_ONLY_FOR_EXTERNAL_SCORE`),
+    JSON.stringify(v.errors));
+  // The real ledger is untouched by this rule (only its one
+  // external-score record carries allAxesMin).
+  assert.equal(validateLedger(ledger).ok, true);
+});

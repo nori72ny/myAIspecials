@@ -156,10 +156,16 @@ export function verifiedApprovalsFromRecords(records, { publicKey, now } = {}) {
   for (const record of records ?? []) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) {
+      // Carry the full gate-checked shape (Claude v5): the S3 gate
+      // re-checks status/costUsd/issuedAt/TTL, so stripping them here
+      // would make every legitimately signed record fail the gate.
       map.set(payload.approvalId, Object.freeze({
         operationType: payload.operationType,
         targetHash: payload.targetHash,
         expiresAt: payload.expiresAt,
+        issuedAt: payload.issuedAt,
+        status: payload.status,
+        costUsd: payload.costUsd,
       }));
     }
   }

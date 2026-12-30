@@ -158,6 +158,15 @@ function approvalState(op, ctx) {
   const exp = parseIsoInstant(rec.expiresAt);
   if (!Number.isFinite(now) || !Number.isFinite(exp) || exp <= now) return 'invalid';
   if (rec.consumedAt !== undefined && rec.consumedAt !== null) return 'invalid';
+  // Claude v5: the gate re-checks the same card invariants S1
+  // validateApproval does. A verifiedApprovals entry that is rejected,
+  // paid, not yet issued, or issued with a TTL over 24h is invalid
+  // here too, not only when it arrived via signature verification.
+  // Hand-built maps must therefore carry issuedAt/status/costUsd
+  // (verifiedApprovalsFromRecords does); missing fields fail closed.
+  if (rec.status !== 'approved' || rec.costUsd !== 0) return 'invalid';
+  const iss = parseIsoInstant(rec.issuedAt);
+  if (!Number.isFinite(iss) || iss > now || exp - iss > 86400000) return 'invalid';
   if (rec.operationType !== op.type) return 'invalid';
   // Recompute, never trust the declared hash alone (C-2).
   if (op.payloadDigest === null || op.targetHash === null) return 'invalid';
@@ -225,9 +234,22 @@ function evaluateOp(op, ctx, duplicateIds) {
     && (op.dataClass === 'L0' || (op.dataClass === 'L1' && op.sanitized === true))) {
     P('PERMIT_EXTERNAL_SEND');
   }
-  // X-4: L2 model inference needs the same consent pair as S1 —
-  // modelSendConsent AND zdrRoute — on top of item consent etc.
-  if (op.type === 'model-inference' && op.dataClass === 'L2') {
+  // D-3 (Perplexity): L2 consent conditions are identical in S1 and
+  // S3, with the same explicit reason codes. Peer share and model
+  // inference both require itemConsent + normalized + no free text;
+  // model inference additionally requires modelSendConsent + zdrRoute
+  // (X-4). Previously S1 omitted the item pair for model inference
+  // and S3 denied it only via NO_PERMIT_RULE, so the gates disagreed
+  // on 3 of the 32 flag combinations and the reason was implicit.
+  if (op.dataClass === 'L2'
+      && (op.destination === 'peer' || op.destination === 'model-inference'
+        || op.type === 'peer-share' || op.type === 'model-inference')) {
+    if (op.itemConsent !== true) F('L2_ITEM_CONSENT_REQUIRED');
+    if (op.normalized !== true) F('L2_NORMALIZED_ITEM_REQUIRED');
+    if (op.containsFreeText !== false) F('L2_FREE_TEXT_DENIED');
+  }
+  if (op.dataClass === 'L2'
+      && (op.type === 'model-inference' || op.destination === 'model-inference')) {
     if (op.modelSendConsent !== true) F('L2_MODEL_SEND_CONSENT_REQUIRED');
     if (op.zdrRoute !== true) F('L2_ZDR_ROUTE_REQUIRED');
   }
@@ -344,7 +366,12 @@ export function decideRequest({ ops, routingInput: rawRoutingInput } = {}, ctx =
     }
     return binding;
   };
-  const routing = decideRouting(routingInput, { ...ctx, describeOperation });
+  // Claude v5: decideRequest is pure judgement and must never consume.
+  // ctx.consumeApproval is stripped before routing; consumption happens
+  // exactly once, in decideRequestAndConsume, after allow. Passing it
+  // through burned the card during judgement (and double-consumed on
+  // the execution path).
+  const routing = decideRouting(routingInput, { ...ctx, consumeApproval: undefined, describeOperation });
   const routingOk = routing.status === 'routed' || routing.status === 'local-only';
   // RE4/P3 + X-3: gate ops and routing units must describe the SAME
   // work — id, described type/target, effective data class,

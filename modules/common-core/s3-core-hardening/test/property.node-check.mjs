@@ -65,6 +65,9 @@ function ctxWithApprovals(ops) {
     verifiedApprovals.set(id, {
       operationType: pick(OP_TYPES),
       targetHash: HASH,
+      // Full gate-checked shape (Claude v5): issuedAt/status/costUsd
+      // are required by approvalState; TTL is exactly 24h at NOW.
+      issuedAt: NOW, status: 'approved', costUsd: 0,
       expiresAt: pick(['2026-12-31T12:00:00+09:00', '2026-12-29T12:00:00+09:00']),
     });
   }
@@ -112,6 +115,7 @@ test(`P1: secret value / L3+ send is deny even with a bound verified approval ($
       now: NOW,
       verifiedApprovals: new Map([['appr-1', {
         operationType: type, targetHash: HASH, expiresAt: '2026-12-31T12:00:00+09:00',
+        issuedAt: NOW, status: 'approved', costUsd: 0,
       }]]),
     };
     assert.equal(decideOps([op], ctx).decision, 'deny', JSON.stringify(op));
@@ -194,6 +198,7 @@ test('allow is reachable (gate is not deny-everything)', () => {
     verifiedApprovals: new Map([['appr-1', {
       operationType: 'external-send', targetHash: HASH,
       expiresAt: '2026-12-31T12:00:00+09:00',
+      issuedAt: NOW, status: 'approved', costUsd: 0,
     }]]),
   };
   const send = { id: 's', type: 'external-send', destination: 'external', dataClass: 'L1', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, payloadDigest: HASH, approvalId: 'appr-1' };
@@ -225,7 +230,8 @@ const boundCtx = (op, over = {}) => ({
   now: NOW,
   verifiedApprovals: new Map([['appr-1', {
     operationType: op.type, targetHash: op.targetHash,
-    expiresAt: '2026-12-31T12:00:00+09:00', ...over,
+    expiresAt: '2026-12-31T12:00:00+09:00',
+    issuedAt: NOW, status: 'approved', costUsd: 0, ...over,
   }]]),
 });
 const rules = (r) => r.reasons.filter((x) => x.effect === 'forbid').map((x) => x.rule);
@@ -292,6 +298,7 @@ test('regression D5: every deny carries at least one forbid reason', () => {
   op.targetHash = operationDigest(normalizeOp(op));
   const ctx = { now: NOW, verifiedApprovals: new Map([['appr-1', {
     operationType: 'local-write', targetHash: op.targetHash, expiresAt: '2026-12-31T12:00:00+09:00',
+    issuedAt: NOW, status: 'approved', costUsd: 0,
   }]]) };
   const r = decideOps([op], ctx);
   assert.equal(r.decision, 'deny');
@@ -312,7 +319,8 @@ test('regression H-5: gate forbid reasons are individually asserted', () => {
   const cases = [
     [{ dataClass: 'L1', sanitized: false }, 'NO_PERMIT_RULE'], // unsanitized L1: no permit
     [{ type: 'model-inference', destination: 'model-inference', dataClass: 'L2', itemConsent: false, normalized: true, containsFreeText: false, zdr: true }, null],
-    [{ type: 'peer-share', destination: 'peer', dataClass: 'L2', itemConsent: false, normalized: true, containsFreeText: false, approvalId: undefined }, 'NO_PERMIT_RULE'],
+    // D-3: explicit consent reason (was NO_PERMIT_RULE), same deny.
+    [{ type: 'peer-share', destination: 'peer', dataClass: 'L2', itemConsent: false, normalized: true, containsFreeText: false, approvalId: undefined }, 'L2_ITEM_CONSENT_REQUIRED'],
   ];
   for (const [over, rule] of cases) {
     const op = boundOp(over);
