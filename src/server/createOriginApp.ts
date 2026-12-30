@@ -29,7 +29,7 @@ import { createRasterImageV15Router } from "../creative/rasterImageV15Router.js"
 import { createWorldClassImageV16Router } from "../creative/worldClassImageV16Router.js";
 import { createImageGatewayEvalPreflightRouter } from "../creative/imageGatewayEvalPreflightRouter.js";
 import { createMcpManagementRouter, type McpManagementDependencies } from "../mcp/mcpManagementRouter.js";
-import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscribeRouter.js";
+import { createOriginVoiceTranscribeRouter, requireSafeOriginVoiceTranscribe } from "../voice/originVoiceTranscribeRouter.js";
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
 import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
@@ -81,6 +81,8 @@ export function createOriginApp(
   // rule itself. It still gets the shared chat rate limiter, and its raw
   // body parser (2 MB cap) is isolated from the 64kb JSON boundary below,
   // in the same style as the reference-image edit mounts.
+  // M-04: Origin/Fetch-Metadata ガードは本文解析（2MB）より前。
+  app.use("/api/voice/transcribe", requireSafeOriginVoiceTranscribe(env));
   app.use("/api/voice", createOriginChatRateLimiter(Date.now, ["POST"]));
   app.use("/api/voice/transcribe", express.raw({ limit: "2mb", type: ["audio/*", "application/octet-stream"] }));
   const voiceBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {

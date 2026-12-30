@@ -147,6 +147,11 @@ describe('MCP owner session lifecycle', () => {
     const missingIntent = await request(app).post('/api/mcp/session/login')
       .set('Origin', appOrigin).send({ email: 'owner@example.com', password: 'fixture-password' });
     expect(missingIntent.status).toBe(403);
+    // N-03: 正規Origin＋intentでも fetch metadata 矛盾は403。
+    const contradictory = await mutation(request(app).post('/api/mcp/session/login'))
+      .set('Sec-Fetch-Site', 'cross-site')
+      .send({ email: 'owner@example.com', password: 'fixture-password' });
+    expect(contradictory.status).toBe(403);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
