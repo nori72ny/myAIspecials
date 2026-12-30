@@ -54,6 +54,24 @@ export function classifyOriginCodeTaskKind(message: string): OriginCodeTaskKind 
   return "none";
 }
 
+/**
+ * Genuine review/security findings request (2026-12-31 short-answer
+ * 502 fix): supplied material in a code fence plus a review/audit
+ * ask in the prose around it. classifyTask defaults every
+ * keyword-less ordinary question to "review", so taskType alone
+ * must never select the findings-JSON contract — production
+ * 2026-12-30/31 measured 5/5 short questions answered in 3-10
+ * chars of plain prose and rejected as not-json (HTTP 502). A
+ * missed genuine review (unfenced material) degrades to an
+ * ordinary prose answer, never to a rejection.
+ */
+export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
+  if (!message) return false;
+  const { prose, fenceCount } = splitFences(message);
+  if (fenceCount === 0) return false;
+  return /レビュー|review|監査|脆弱|セキュリティ|security|指摘|問題点|audit/i.test(prose);
+}
+
 export function decideOriginCodeTaskRoute(message: string): OriginCodeTaskRouteDecision {
   const kind = classifyOriginCodeTaskKind(message);
   switch (kind) {

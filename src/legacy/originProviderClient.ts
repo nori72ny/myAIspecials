@@ -5,6 +5,7 @@ import {
 } from "../lib/orchestration/OriginExecutionPolicy.js";
 import { sanitizePreEgress, sanitizePreEgressPayload } from "../services/securitySanitizer.js";
 import { ORIGIN_ZERO_COST_OPENROUTER_POLICY_STAGES } from "./zeroCostRoutingPolicy.js";
+import { isOriginGenuineReviewFindingsRequest } from "./originCodeTaskRoute.js";
 
 export interface OriginChatMessage { role: "user" | "ai" | "assistant" | "model"; content: string; }
 export interface OriginProviderRequiredTool {
@@ -874,6 +875,20 @@ export function originRequestCompletionBudget(request: OriginProviderExecutionRe
   }
   const base = originCompletionTokenBudget(request.plan.taskType, Boolean(request.requiredTool));
   if (request.requiredTool) return base;
+  // 2026-12-31 short-answer 502 fix: the 2,048 review/security
+  // ceiling belongs to the genuine findings-JSON route only.
+  // classifyTask defaults keyword-less ordinary questions to
+  // "review"; keeping the ceiling for them (compressed instruction,
+  // thinking unsuppressed) would swap the not-json rejection for a
+  // length-empty one, so they return to the ordinary 4,096 band.
+  if ((request.plan.taskType === "review" || request.plan.taskType === "security")
+    && typeof request.synthesisSourceCount !== "number") {
+    const lastUserMessage = [...request.messages].reverse()
+      .find((message) => message.role === "user")?.content;
+    if (!isOriginGenuineReviewFindingsRequest(lastUserMessage)) {
+      return Math.max(base, 4096);
+    }
+  }
   if (typeof request.synthesisSourceCount === "number") {
     return request.synthesisSourceCount >= ORIGIN_SYNTHESIS_RICH_SOURCE_COUNT
       ? Math.max(base, ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS)

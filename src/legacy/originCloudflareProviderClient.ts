@@ -30,6 +30,7 @@ import {
 import { recordOriginCloudflareNeuronEstimate } from "./originProviderCapacityLedger.js";
 import {
   decideOriginCodeTaskRoute,
+  isOriginGenuineReviewFindingsRequest,
   originLightweightCodeTaskInstruction,
 } from "./originCodeTaskRoute.js";
 import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.js";
@@ -692,13 +693,23 @@ async function prepareOriginCloudflareInference(
     ? null
     : decideOriginCodeTaskRoute(lastUserMessage);
   const lightweightCodeTask = codeTaskRoute?.lightweight === true;
+  // Defense layer for the 2026-12-31 short-answer 502: the findings
+  // contract applies only to a genuine review of supplied material.
+  // A marker-carrying instruction on any other request (stale or
+  // future caller) falls back to the ordinary system instruction,
+  // so a short plain answer is never rejected as not-json.
+  const genuineReviewFindings = providerRequest.splitReviewUnitRequest !== true && !lightweightCodeTask
+    && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction)
+    && isOriginGenuineReviewFindingsRequest(lastUserMessage);
   const messages = [
     {
       role: "system",
       content: sanitizePreEgress(
         lightweightCodeTask
           ? originLightweightCodeTaskInstruction(codeTaskRoute?.kind ?? "none")
-          : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
+          : isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction) && !genuineReviewFindings
+            ? providerRequest.systemInstruction
+            : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
       ),
     },
     ...providerRequest.messages.map((message) => ({
@@ -730,8 +741,7 @@ async function prepareOriginCloudflareInference(
     // A split unit carries its own JSON schema; the single-batch
     // findings parse/render must not touch it (it would reject every
     // unit as a contract violation).
-    findingsJson: !splitReviewUnit && !lightweightCodeTask
-      && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction),
+    findingsJson: genuineReviewFindings,
     splitReviewUnit,
     suppressThinking: lightweightCodeTask && codeTaskRoute?.suppressThinking === true,
   };

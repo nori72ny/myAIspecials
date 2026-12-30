@@ -440,8 +440,10 @@ describe("executeOriginCloudflareProvider", () => {
     const inferenceBody = JSON.parse(String(inferenceInit.body)) as { messages: Array<{ role: string; content: string }>; max_tokens: number };
     expect(inferenceBody.messages[0]).toEqual({ role: "system", content: "安全に回答してください。" });
     expect(inferenceBody.messages[1]).toEqual({ role: "user", content: "確認してください" });
-    // taskType "review" dedicated ceiling (E-05 timeout fix).
-    expect(inferenceBody.max_tokens).toBe(2048);
+    // Ordinary question carrying the default "review" label (no
+    // supplied material, no review ask): ordinary 4,096 band, not
+    // the genuine findings route's 2,048 ceiling (2026-12-31 fix).
+    expect(inferenceBody.max_tokens).toBe(4096);
     // Non-findings bodies keep exactly the pre-suppression shape.
     expect(Object.keys(inferenceBody).sort()).toEqual(["max_tokens", "messages", "temperature"]);
   });
@@ -509,6 +511,7 @@ describe("executeOriginCloudflareProvider", () => {
     const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
     const jsonRequest: OriginProviderExecutionRequest = {
       ...request,
+      messages: [{ role: "user", content: "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```" }],
       cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
     };
     const payload = JSON.stringify({
@@ -580,6 +583,39 @@ describe("executeOriginCloudflareProvider", () => {
     });
   });
 
+  it("returns a short plain answer instead of rejecting it as not-json (2026-12-31 502 fix)", async () => {
+    const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
+    // Production shape: ordinary question classified "review", the
+    // model answers in a few plain characters with finish stop.
+    // Even if a marker-carrying instruction reaches this executor,
+    // the answer must be returned, not rejected as not-json.
+    const fetchMock = fullFetch(async () => cloudflareJson({
+      response: "2です。",
+      usage: { prompt_tokens: 671, completion_tokens: 4 },
+    }));
+    const result = await executeOriginCloudflareProvider(
+      {
+        ...request,
+        messages: [{ role: "user", content: "1たす1は何ですか？短く答えてください" }],
+        cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
+      },
+      enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS },
+    );
+    expect(result.text).toBe("2です。");
+    const calls = fetchMock.mock.calls as Array<[string, RequestInit?]>;
+    const inference = calls.find((call) => String(call[0]).includes("/ai/run/"));
+    const body = JSON.parse(String(inference?.[1]?.body)) as {
+      max_tokens: number;
+      chat_template_kwargs?: unknown;
+      messages: Array<{ role: string; content: string }>;
+    };
+    // Ordinary shape restored: 4,096 band, no thinking suppression,
+    // and the findings instruction is not sent to the model.
+    expect(body.max_tokens).toBe(4096);
+    expect(body.chat_template_kwargs).toBeUndefined();
+    expect(body.messages[0].content).toBe(request.systemInstruction);
+  });
+
   it("split-review unit: 1,024 cap, thinking off, raw unit JSON returned unparsed", async () => {
     const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
     const unitBody = JSON.stringify({ findings: [{ severity: "high", location: "L3", title: "x" }] });
@@ -609,19 +645,19 @@ describe("executeOriginCloudflareProvider", () => {
   it("flags the result as truncated when completion tokens reach the requested budget", async () => {
     const fetchMock = fullFetch(async () => cloudflareJson({
       response: "確認結果です。",
-      usage: { prompt_tokens: 100, completion_tokens: 2048 },
+      usage: { prompt_tokens: 100, completion_tokens: 4096 },
     }));
     const result = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS });
     expect(result.truncated).toBe(true);
     const calls = fetchMock.mock.calls as Array<[string, RequestInit?]>;
     const inferenceBody = JSON.parse(String(calls[3][1]?.body)) as { max_tokens: number };
-    expect(inferenceBody.max_tokens).toBe(2048);
+    expect(inferenceBody.max_tokens).toBe(4096);
   });
 
   it("does not flag truncation when completion tokens stay below the requested budget", async () => {
     const fetchMock = fullFetch(async () => cloudflareJson({
       response: "確認結果です。",
-      usage: { prompt_tokens: 100, completion_tokens: 2047 },
+      usage: { prompt_tokens: 100, completion_tokens: 4095 },
     }));
     const result = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS });
     expect(result.truncated).toBeUndefined();
@@ -888,7 +924,7 @@ describe("executeOriginCloudflareProviderStream", () => {
     const fetchMock = streamFetch(async (init) => {
       const body = JSON.parse(String(init?.body));
       expect(body.stream).toBe(true);
-      expect(body.max_tokens).toBe(2048);
+      expect(body.max_tokens).toBe(4096);
       expect(Object.keys(body).sort()).toEqual(["max_tokens", "messages", "stream", "temperature"]);
       return sseResponse([
         cfEvent({ response: "第2" }),
@@ -1028,7 +1064,7 @@ describe("executeOriginCloudflareProviderStream", () => {
     });
     const deltas: string[] = [];
     const result = await executeOriginCloudflareProviderStream(
-      { ...request, cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION },
+      { ...request, messages: [{ role: "user", content: "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```" }], cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION },
       { onDelta: (text) => deltas.push(text) },
       enabledEnv,
       fetchMock as unknown as OriginFetch,

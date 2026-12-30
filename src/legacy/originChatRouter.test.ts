@@ -84,14 +84,14 @@ describe("createOriginChatRouter", () => {
   });
 
   it("carries the deduplicated route-2 instruction on the dispatch request without shrinking the standard instruction", async () => {
-    const response = await request(createApp(execute)).post("/api/chat").send({ messages: [{ role: "user", content: "認証処理をレビューしてください" }] });
+    const response = await request(createApp(execute)).post("/api/chat").send({ messages: [{ role: "user", content: "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```" }] });
     expect(response.status).toBe(200);
     expect(executeMock).toHaveBeenCalledTimes(1);
     const call = executeMock.mock.calls[0]?.[0];
     // Route-2 wiring: the Cloudflare executor receives the deduplicated
     // variant via this field; routes 1 and 3 keep their own instructions
     // and the standard instruction itself is unchanged.
-    expect(call?.cloudflareSystemInstruction).toBe(originCloudflareRouteSystemInstruction(call!.systemInstruction, call!.plan.taskType));
+    expect(call?.cloudflareSystemInstruction).toBe(originCloudflareRouteSystemInstruction(call!.systemInstruction, call!.plan.taskType, "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```"));
     expect(call!.cloudflareSystemInstruction!.length).toBeLessThan(call!.systemInstruction.length);
     expect(call?.systemInstruction).toContain("- Deliverable First after clarification");
     expect(call?.cloudflareSystemInstruction).not.toContain("- Deliverable First after clarification");

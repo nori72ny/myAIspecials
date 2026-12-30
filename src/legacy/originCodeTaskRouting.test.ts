@@ -9,6 +9,7 @@ import {
   resolveOriginCodeTaskRoutingMode,
 } from "./originChatResponsePolicy";
 import { classifyOriginRequestIntent } from "../lib/orchestration/OriginRequestIntent";
+import { isOriginGenuineReviewFindingsRequest } from "./originCodeTaskRoute";
 
 // CB-1 / CB-3 (CODEBENCH_REMAINING_DIAGNOSIS_2026-11-23): self-contained
 // code tasks — code pasted by the user plus an operation request on it —
@@ -432,5 +433,33 @@ describe("explicit research intent is prose-only (code-fail8 N-03)", () => {
   it("explicit research in prose still grounds", () => {
     expect(requiresOriginGroundedResearch("最新の料金を検索してください")).toBe(true);
     expect(requiresOriginGroundedResearch("please search for the latest price")).toBe(true);
+  });
+});
+
+describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)", () => {
+  it("requires supplied material plus a review ask in the prose", () => {
+    expect(isOriginGenuineReviewFindingsRequest(E05_PROMPT)).toBe(true);
+    expect(isOriginGenuineReviewFindingsRequest(
+      "次のSQLの脆弱性を監査してください。\n```sql\nSELECT 1\n```",
+    )).toBe(true);
+    // Ordinary questions classifyTask defaults to "review" are not
+    // review requests, even when they mention review/security words.
+    for (const question of [
+      "1たす1は何ですか？短く答えてください",
+      "映画のレビューを書いてください",
+      "認証とは何ですか？短く答えてください",
+      "確認してください",
+      undefined,
+      "",
+    ]) {
+      expect(isOriginGenuineReviewFindingsRequest(question)).toBe(false);
+    }
+    // Fenced material without a review ask (bugfix shape) is not a
+    // findings request; the lightweight code-task route owns it.
+    expect(isOriginGenuineReviewFindingsRequest(B01_PROMPT)).toBe(false);
+    // A review word inside the fence does not count.
+    expect(isOriginGenuineReviewFindingsRequest(
+      "次のコードを説明してください。\n```python\n# レビュー\ndef f():\n    return 1\n```",
+    )).toBe(false);
   });
 });

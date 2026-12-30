@@ -80,14 +80,17 @@ describe("answer-length budgets (items 2, 3, 6)", () => {
     ])).toBe(false);
   });
 
-  it("pins review/security to the dedicated 2,048 ceiling, detail request included (E-05 timeout fix)", () => {
+  it("pins genuine review/security to the dedicated 2,048 ceiling, detail request included (E-05 timeout fix)", () => {
     expect(ORIGIN_REVIEW_SECURITY_COMPLETION_BUDGET_TOKENS).toBe(2_048);
     for (const taskType of ["review", "security"] as const) {
       expect(originCompletionTokenBudget(taskType)).toBe(2_048);
-      expect(originRequestCompletionBudget(requestWith(taskType, "教えてください"))).toBe(2_048);
+      expect(originRequestCompletionBudget(requestWith(taskType, "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```"))).toBe(2_048);
       // The ceiling holds even on an explicit detail request, or
       // the 90s-timeout shape (HTTP 504) returns.
-      expect(originRequestCompletionBudget(requestWith(taskType, "詳しく教えてください"))).toBe(2_048);
+      expect(originRequestCompletionBudget(requestWith(taskType, "詳しくレビューしてください。\n```python\ndef f():\n    return 1\n```"))).toBe(2_048);
+      // 2026-12-31: an ordinary question carrying only the default
+      // "review" label returns to the ordinary 4,096 band.
+      expect(originRequestCompletionBudget(requestWith(taskType, "1たす1は何ですか？短く答えてください"))).toBe(4_096);
     }
   });
 
@@ -181,7 +184,7 @@ describe("Groq direct-chat reasoning bound and truncation flag (items 1, 4)", ()
   it("applies the detail raise and the synthesis floor at the send (items 3, 6)", async () => {
     // chatRequest is review: the dedicated 2,048 ceiling holds at
     // the send even on an explicit detail request (E-05 timeout fix).
-    const reviewDetail = await captureGroqBody({ ...chatRequest, messages: [{ role: "user", content: "詳しく教えてください" }] });
+    const reviewDetail = await captureGroqBody({ ...chatRequest, messages: [{ role: "user", content: "詳しくレビューしてください。\n```python\ndef f():\n    return 1\n```" }] });
     expect(reviewDetail.body.max_tokens).toBe(2_048);
     const detail = await captureGroqBody({
       plan: groqPlan("research"),
@@ -303,17 +306,17 @@ describe("Cloudflare raised budgets at the send (items 3, 6)", () => {
   it("sends the dedicated 2,048 review ceiling with or without a detail request (E-05 timeout fix)", async () => {
     await expect(captureCfMaxTokens({
       plan: cfPlan("review"),
-      messages: [{ role: "user", content: "詳しく教えてください" }],
+      messages: [{ role: "user", content: "詳しくレビューしてください。\n```python\ndef f():\n    return 1\n```" }],
       systemInstruction: "安全に回答してください。",
     })).resolves.toBe(2_048);
     await expect(captureCfMaxTokens({
       plan: cfPlan("review"),
-      messages: [{ role: "user", content: "教えてください" }],
+      messages: [{ role: "user", content: "詳しくレビューしてください。\n```python\ndef f():\n    return 1\n```" }],
       systemInstruction: "安全に回答してください。",
     })).resolves.toBe(2_048);
     await expect(captureCfMaxTokens({
       plan: cfPlan("security"),
-      messages: [{ role: "user", content: "教えてください" }],
+      messages: [{ role: "user", content: "詳しくレビューしてください。\n```python\ndef f():\n    return 1\n```" }],
       systemInstruction: "安全に回答してください。",
     })).resolves.toBe(2_048);
   });

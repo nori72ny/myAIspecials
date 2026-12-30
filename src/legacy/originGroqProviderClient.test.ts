@@ -148,8 +148,10 @@ describe("executeOriginGroqProvider", () => {
     expect(headers.Authorization).toBe(`Bearer ${SYNTHETIC_KEY}`);
     const body = JSON.parse(String(init.body)) as { model: string; max_tokens: number; messages: Array<{ role: string; content: string }> };
     expect(body.model).toBe(ORIGIN_GROQ_FREE_MODEL_ID);
-    // taskType "review" budgets 2,048 completion tokens (E-05 timeout fix); the small input leaves it uncapped.
-    expect(body.max_tokens).toBe(2048);
+    // Ordinary question with the default "review" label budgets the
+    // ordinary 4,096 band (2026-12-31 fix); the small input leaves
+    // it under the TPM clamp.
+    expect(body.max_tokens).toBe(4096);
     expect(body.messages[0].role).toBe("system");
     expect(body.messages[1]).toEqual({ role: "user", content: "確認してください" });
   });
@@ -1192,9 +1194,10 @@ describe("Groq deck completion-budget floor (DOCUMENT_WAVE2 unit 3)", () => {
   it("leaves a small deck request's payload shape otherwise unchanged", async () => {
     const standard = await captureBody(request);
     const deck = await captureBody({ ...request, deckRequest: true });
-    // taskType "review" budgets 2,048 (E-05 timeout fix); the deck
-    // floor raises deck requests to 4,096, messages unchanged.
-    expect(standard.max_tokens).toBe(2_048);
+    // Ordinary question with the default "review" label already
+    // budgets the ordinary 4,096 band (2026-12-31 fix), level with
+    // the deck floor; messages unchanged either way.
+    expect(standard.max_tokens).toBe(4_096);
     expect(deck.max_tokens).toBe(4_096);
     expect(deck.messages).toEqual(standard.messages);
   });
