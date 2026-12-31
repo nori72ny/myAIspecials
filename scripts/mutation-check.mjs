@@ -1,6 +1,7 @@
-// F-7 (Perplexity v13) + D-6 (Perplexity v14): mutation check
-// expanded 2 -> 6 mutants (canonical-IPv4 guard, endpoint format,
-// DNS-answer check, ledger STALE). Still a spot check, not
+// F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
+// v15): mutation check expanded 2 -> 6 -> 8 mutants (canonical-IPv4
+// guard, endpoint format, DNS-answer check, ledger STALE, port-0
+// guard, special-purpose IPv4 guard). Still a spot check, not
 // exhaustive mutation analysis; a surviving mutant exits 1.
 // (isolated copy;
 // the real tree is never mutated). Each mutant must make the named
@@ -39,6 +40,16 @@ const MUTANTS = [
     from: "answers.some((a) => !isPublicIpAddress(a))) reasons.push('DNS_ANSWER_NOT_PUBLIC');",
     to: "false) reasons.push('DNS_ANSWER_NOT_PUBLIC'); // MUTANT",
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v13-regressions.node-check.mjs' },
+  { name: 'port-0 guard removed (D-2 v15)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "|| rawPort === '0'",
+    to: '|| false /* MUTANT */',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v15-regressions.node-check.mjs' },
+  { name: 'special-purpose IPv4 guard removed (D-4 v15)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'if (a === 192 && ((b === 31 && c === 196)',
+    to: 'if (false && a === 192 && ((b === 31 && c === 196) /* MUTANT */',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v15-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',

@@ -7,5 +7,5 @@
 - `s3-core-hardening/` — 操作正規化・承認署名・単回消費・台帳連鎖
 - `DATA_SEPARATION.md` — コード同一・データ分離の正本
 - `WIRING_REQUIREMENTS.md` — 配線受入要件（配線自体は別承認）
-- テスト: `node scripts/run-common-core-tests.mjs`（241件、期待ファイル18件必須。件数由来: 凍結167＋ChatGPT v9 12＋Claude v9 8＋Perplexity v9・L-1〜L-3 12＋Claude v10 14＋Claude v11パッチ 4＋v11回帰 7＝224、＋Perplexity v12 4＝228、＋Perplexity v13 6＝234、＋Perplexity v14 7＝241。詳細表はランナー冒頭。CIでの実行は未確認）
+- テスト: `node scripts/run-common-core-tests.mjs`（249件、期待ファイル19件必須。件数由来: 凍結167＋ChatGPT v9 12＋Claude v9 8＋Perplexity v9・L-1〜L-3 12＋Claude v10 14＋Claude v11パッチ 4＋v11回帰 7＝224、＋Perplexity v12 4＝228、＋Perplexity v13 6＝234、＋Perplexity v14 7＝241、＋Perplexity v15 8＝249。詳細表はランナー冒頭。CIでの実行は未確認）
 - 件数の条件（D-11、Claude v10）: 上記は同梱台帳・実行日時点のローカル実走値であり、形と日付で変わる。マスク形と実データ形では台帳依存テストの前提が異なり（実データ形の全台帳JSONは公開側に同梱されない）、台帳の鮮度境界（最古レコードの30日窓）を過ぎると台帳検証は stale（exit 2）になる。過去の「199/199」等の数値を条件なしに引用しないこと。CI・Preview・実配線・外部再検査の合格を意味しない。

@@ -99,7 +99,13 @@ function isPrivateIpv4(host) {
   if (!isCanonicalIpv4(host)) return true; // non-canonical: fail closed
   const o = m.slice(1).map(Number);
   if (o.some((n) => n > 255)) return true;
-  const [a, b] = o;
+  const [a, b, c] = o;
+  // D-4 (Perplexity v15): IANA special-purpose ranges beyond the
+  // private blocks -- AS112-v4 192.31.196.0/24, AMT 192.52.193.0/24,
+  // direct-delegation AS112 192.175.48.0/24 -- are not public
+  // destinations either (they were judged public and allowlistable).
+  if (a === 192 && ((b === 31 && c === 196) || (b === 52 && c === 193)
+      || (b === 175 && c === 48))) return true;
   return a === 0 || a === 10 || a === 127 || a >= 224
     || (a === 100 && b >= 64 && b <= 127)
     || (a === 169 && b === 254)
@@ -184,19 +190,50 @@ export function isPublicIpAddress(value) {
   const v4 = isPrivateIpv4(host);
   return v4 === false;
 }
+// D-1 (Perplexity v15): a host whose every label is numeric or hex
+// is an IP-literal attempt in some layer's grammar (WHATWG/inet_aton
+// read 0x08080808, 134744072 and 8.8.2056 all as 8.8.8.8, and
+// 0x7f000001 / 2130706433 / 127.1 as loopback). Only the canonical
+// dotted-decimal form may pass; every other numeric/hex form fails
+// closed instead of being silently normalised to a public host that
+// the DNS-answer and allowlist layers would refuse as written.
+export function isNumericHostLiteral(host) {
+  if (typeof host !== 'string' || host.length === 0) return false;
+  const h = host.toLowerCase().replace(/\.$/, '');
+  return h.split('.').every((label) => /^(0x[0-9a-f]+|[0-9]+)$/.test(label));
+}
 export function isValidEndpoint(value) {
   if (typeof value !== 'string' || value.length === 0
       || value.length > MAX_OP_STRING_LENGTH
       || /[\s\u0000-\u001f\u007f]/.test(value)) return false;
-  // D-1 v14: judge the RAW authority, not only the URL-normalised
-  // host (new URL('https://010.0.0.1/').hostname === '8.0.0.1', which
+  // D-1 v14+v15: judge the RAW authority, not only the URL-normalised
+  // host (new URL('https://010.0.0.1/').hostname === '8.0.0.1' and
+  // new URL('https://0x08080808/').hostname === '8.8.8.8', which
   // would silently bless a non-canonical literal every other layer
   // must refuse). Bracketed IPv6 with a dotted tail likewise.
   const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(value)?.[1] ?? '';
-  const rawHost = authority.slice(authority.lastIndexOf('@') + 1)
-    .replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  const bracketed = hostPort.startsWith('[');
+  const rawHost = bracketed
+    ? hostPort.slice(1, hostPort.indexOf(']'))
+    : hostPort.replace(/:[^:]*$/, '');
+  const rawPort = bracketed
+    ? (hostPort.slice(hostPort.indexOf(']') + 1).startsWith(':')
+      ? hostPort.slice(hostPort.indexOf(']') + 2) : undefined)
+    : (hostPort.includes(':') ? hostPort.slice(hostPort.lastIndexOf(':') + 1) : undefined);
+  // D-2 (Perplexity v15): port 0 is reserved/invalid, an empty port
+  // and leading-zero ports are non-canonical spellings other layers
+  // may read differently; refuse all three in the raw authority
+  // (URL parsing keeps :0, drops :0443 to the default, drops ':').
+  if (rawPort !== undefined
+      && (!/^[0-9]+$/.test(rawPort) || rawPort === '0'
+        || (rawPort.length > 1 && rawPort.startsWith('0'))
+        || Number(rawPort) > 65535)) return false;
+  if (rawHost.includes('%')) return false; // percent-encoded host: no layer may decode it for us
   const rawDotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(rawHost)?.[1];
   if (rawDotted && !isCanonicalIpv4(rawDotted)) return false;
+  if (!bracketed && isNumericHostLiteral(rawHost)
+      && !isCanonicalIpv4(rawHost)) return false;
   let url;
   try { url = new URL(value); } catch { return false; }
   if (url.protocol !== 'https:' || url.username || url.password
@@ -237,7 +274,9 @@ export function decideEndpointDestination(endpoint, opts = {}) {
       const exact = allowlist.some((e) => e && typeof e === 'object'
         && e.scheme === 'https'
         && typeof e.host === 'string' && !e.host.includes('*')
-        && !(/^[0-9.]+$/.test(e.host) && !isCanonicalIpv4(e.host))
+        && !(isNumericHostLiteral(e.host) && !isCanonicalIpv4(e.host))
+        && (e.port === undefined
+          || (Number.isInteger(e.port) && e.port >= 1 && e.port <= 65535))
         && e.host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '') === host
         && (e.port === undefined ? 443 : e.port) === port);
       if (!exact) reasons.push('ENDPOINT_NOT_ALLOWLISTED');
