@@ -162,6 +162,14 @@ describe("parseOriginDeterministicCalculationQuestion — request phrasings (202
     expect(answerFor("500ひく300は？")).toBe("500 - 300 = 200です。");
   });
 
+  it.each([
+    "987×76を計算して下さい",
+    "987×76を教えてください",
+    "987×76の計算をお願いします",
+  ])("answers the polite request phrasing %s (external inspection 2026-12-31)", (message) => {
+    expect(answerFor(message)).toBe("987 × 76 = 75,012です。");
+  });
+
   it("keeps larger requests and method asks unparsed", () => {
     for (const message of [
       "987×76の計算方法を教えてください",
@@ -173,6 +181,25 @@ describe("parseOriginDeterministicCalculationQuestion — request phrasings (202
     ]) {
       expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
     }
+  });
+});
+
+describe("parseOriginDeterministicCalculationQuestion — precision guard (external inspection 2026-12-31)", () => {
+  it.each([
+    // Result exceeds Number.MAX_SAFE_INTEGER: not exactly statable.
+    "9007199254740991×2",
+    "9007199254740991kmは何mですか",
+    // Non-zero result below 1e-6: the 6-decimal display would show 0.
+    "1÷10000000",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it.each([
+    ["9007199254740991+0", "9,007,199,254,740,991 + 0 = 9,007,199,254,740,991です。"],
+    ["1÷1000000", "1 ÷ 1,000,000 = 0.000001です。"],
+  ])("still answers the exact boundary %s", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
   });
 });
 

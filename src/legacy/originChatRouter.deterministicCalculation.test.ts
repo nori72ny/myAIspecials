@@ -185,4 +185,33 @@ describe("streaming router delegation", () => {
     expect(response.body).toEqual({ delegated: true });
     expect(streamExecute).not.toHaveBeenCalled();
   });
+
+  it("delegates a whole-question calculation even on a refinement-marked send (external inspection 2026-12-31)", async () => {
+    const streamExecute = vi.fn(async () => {
+      throw new Error("streaming model must not run for a deterministic calculation");
+    }) as unknown as OriginProviderStreamExecutor;
+    const app = express();
+    app.use(express.json());
+    app.use(createOriginStreamingChatRouter({
+      env: { OPENROUTER_API_KEY: "synthetic-test-key" },
+      streamExecute,
+      catalogNow: () => verifiedCatalogTime,
+      createRequestId: () => "origin-q901-stream-refinement-test",
+    }));
+    app.post("/api/chat", (_req, res) => res.status(418).json({ delegated: true }));
+    const response = await request(app)
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({
+        refinementOfPreviousAnswer: true,
+        messages: [
+          { role: "user", content: "前の質問" },
+          { role: "assistant", content: "前の回答" },
+          { role: "user", content: "987×76を計算して下さい" },
+        ],
+      });
+    expect(response.status).toBe(418);
+    expect(response.body).toEqual({ delegated: true });
+    expect(streamExecute).not.toHaveBeenCalled();
+  });
 });

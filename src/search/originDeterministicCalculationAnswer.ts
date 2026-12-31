@@ -666,10 +666,28 @@ function stripCalculationRequestWrapper(core: string): string {
     "",
   );
   stripped = stripped.replace(
-    /(?:を計算(?:してください|して|しなさい)|の答え(?:は|を教えてください|を教えて)|を求めて(?:ください)?|は答えは何(?:ですか)?|は何(?:ですか)?|[。、]?短く(?:答えて|教えて)ください)$/,
+    /(?:の計算をお願いします|を計算(?:してください|して下さい|して|しなさい)|の答え(?:は|を教えてください|を教えて)|を教えてください|を求めて(?:ください)?|は答えは何(?:ですか)?|は何(?:ですか)?|[。、]?短く(?:答えて|教えて)ください)$/,
     "",
   );
   return stripped.trim();
+}
+
+/**
+ * Precision guard (external inspection 2026-12-31): a result whose
+ * magnitude exceeds Number.MAX_SAFE_INTEGER cannot be stated
+ * exactly with JS numbers, and a non-zero result below 1e-6 would
+ * be rounded to 0 by the 6-decimal display — both would present a
+ * wrong value as exact. Such questions are not answered
+ * deterministically; they keep their existing (model) route.
+ * Exactly MAX_SAFE_INTEGER and exactly 1e-6 remain answerable, as
+ * does an exact zero.
+ */
+function isExactlyStatableResult(question: OriginDeterministicCalculationQuestion): boolean {
+  if (question.kind === "division-by-zero") return true;
+  const result = "resultYen" in question ? question.resultYen : question.resultValue;
+  if (!Number.isFinite(result)) return false;
+  const magnitude = Math.abs(result);
+  return magnitude <= Number.MAX_SAFE_INTEGER && (magnitude === 0 || magnitude >= 1e-6);
 }
 
 export function parseOriginDeterministicCalculationQuestion(
@@ -677,12 +695,12 @@ export function parseOriginDeterministicCalculationQuestion(
 ): OriginDeterministicCalculationQuestion | null {
   const core = stripCalculationRequestWrapper(questionCore(message ?? ""));
   if (!core || !/\d/.test(core)) return null;
-  return (
+  const parsed =
     parseTaxConstructions(core)
     ?? parsePercentConstructions(core)
     ?? parseArithmetic(core)
-    ?? parseUnitConversion(core)
-  );
+    ?? parseUnitConversion(core);
+  return parsed && isExactlyStatableResult(parsed) ? parsed : null;
 }
 
 /**
