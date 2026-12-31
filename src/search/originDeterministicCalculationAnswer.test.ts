@@ -334,6 +334,37 @@ describe("sub-銭 yen results are answered exactly, never refused to the model (
   });
 });
 
+describe("date/idiom general questions, sub-yen tax, request phrasings (Claude external inspection 2026-12-31)", () => {
+  it.each([
+    // Date / idiom look-alikes asked generally are not division
+    // or subtraction; their existing route decides.
+    "9/11は何ですか",
+    "24/7は何ですか",
+    "1-1は何ですか",
+  ])("does not calculate the general question %s", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it("still calculates the same pair on an explicit calculation request", () => {
+    expect(answerFor("9/11を計算してください")).toBe("9 ÷ 11 = 約0.818182です。");
+    expect(answerFor("1-1を計算してください")).toBe("1 - 1 = 0です。");
+  });
+
+  it("never states 0円 for a non-zero tax amount below 1円", () => {
+    const answer = answerFor("税込4円（消費税10%込み）のうち消費税額は？");
+    expect(answer).toBe("消費税10%込みの4円のうち消費税額は、4/11円（約0.363636円、1円未満）です。");
+    expect(answer).not.toContain("は、0円");
+  });
+
+  it.each([
+    "987×76を計算してもらえますか",
+    "987×76の計算結果を教えてください",
+    "987×76を解いてください",
+  ])("answers the request phrasing %s", (message) => {
+    expect(answerFor(message)).toBe("987 × 76 = 75,012です。");
+  });
+});
+
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");

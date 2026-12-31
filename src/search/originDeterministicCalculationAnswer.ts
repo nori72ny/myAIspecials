@@ -390,6 +390,23 @@ function formatSubSenYen(value: ExactRational): string {
 }
 
 /**
+ * A non-zero tax result below 1円 stated at its exact value
+ * (external inspection 2026-12-31, Claude): whole-yen rounding
+ * stated 0円 for a non-zero tax amount （税込4円・消費税10%の
+ * 消費税額 4/11円 → 「0円です（円未満は四捨五入しました）」),
+ * the same false-zero class as the sub-銭 case one grain up.
+ * Terminating values are shown digit for digit, non-terminating
+ * ones as the exact fraction with a significant-figure
+ * approximation beside it; 0円 is stated only for an exact zero.
+ */
+function formatSubYenTax(value: ExactRational): string {
+  if (isSubSenYen(value)) return formatSubSenYen(value);
+  const exact = exactDecimalText(value, 200);
+  if (exact !== null) return `${withCommas(exact)}円（1円未満）`;
+  return `${value.numerator}/${value.denominator}円（約${approximateSignificantDecimalText(value)}円、1円未満）`;
+}
+
+/**
  * A yen result at the 銭 (2-decimal) grain: exact within 2 places
  * as-is, otherwise rounded to 2 places and marked 約. A whole
  * 万円 form rides along when it is exact at the 100-yen grain:
@@ -948,7 +965,7 @@ function stripCalculationRequestWrapper(core: string): string {
     "",
   );
   stripped = stripped.replace(
-    /(?:の計算をお願いします|を計算(?:してください|して下さい|して|しなさい)|の答え(?:は|を教えてください|を教えて)|を教えてください|を求めて(?:ください)?|は答えは何(?:ですか)?|は何(?:ですか)?|[。、]?短く(?:答えて|教えて)ください)$/,
+    /(?:の計算をお願いします|の(?:計算)?結果を教えて(?:ください|下さい)?|を計算(?:してもらえますか|していただけますか|してください|して下さい|して|しなさい)|を解いて(?:ください|下さい)?|の答え(?:は|を教えてください|を教えて)|を教えてください|を求めて(?:ください)?|は答えは何(?:ですか)?|は何(?:ですか)?|[。、]?短く(?:答えて|教えて)ください)$/,
     "",
   );
   return stripped.trim();
@@ -988,10 +1005,38 @@ function isExactlyStatableResult(question: OriginDeterministicCalculationQuestio
   return true;
 }
 
+/**
+ * Date / idiom look-alikes asked as a general question are not a
+ * calculation (external inspection 2026-12-31, Claude):
+ * 「9/11は何ですか」「24/7は何ですか」「1-1は何ですか」 were
+ * stripped of their は何ですか tail and answered as division /
+ * subtraction (約0.818182, 約3.428571, 0), swallowing a question
+ * about a date or an idiom into arithmetic. A slash/hyphen pair
+ * that reads as a date (month 1–12, day 1–31) or as the 24/7
+ * idiom, followed by a general ask （とは/って/は + 何・どういう
+ * 意味・何の日・について…), keeps its existing (model/search)
+ * route. An explicit calculation request （を計算してください,
+ * を解いてください), a quantity ask （はいくつですか), or a bare
+ * expression still calculates: the guard fires only on the
+ * general-question tail.
+ */
+function isDateOrIdiomGeneralQuestion(core: string): boolean {
+  const match = core.match(
+    /^(\d{1,2})\s*([/-])\s*(\d{1,2})\s*(?:とは|って|は|について)(?:何の日|何日|何|なに|なん|どういう意味|どんな日|意味|日付|記念日|事件)?(?:ですか|です|でしょう|かな|の|こと)?(?:を)?(?:教えて(?:ください|下さい)?)?$/,
+  );
+  if (!match) return false;
+  const first = Number(match[1]);
+  const second = Number(match[3]);
+  if (match[2] === "/" && first === 24 && second === 7) return true;
+  return first >= 1 && first <= 12 && second >= 1 && second <= 31;
+}
+
 export function parseOriginDeterministicCalculationQuestion(
   message: string,
 ): OriginDeterministicCalculationQuestion | null {
-  const core = stripCalculationRequestWrapper(questionCore(message ?? ""));
+  const rawCore = questionCore(message ?? "");
+  if (isDateOrIdiomGeneralQuestion(rawCore)) return null;
+  const core = stripCalculationRequestWrapper(rawCore);
   if (!core || !/\d/.test(core)) return null;
   const parsed =
     parseTaxConstructions(core)
@@ -1015,11 +1060,12 @@ export function buildOriginDeterministicCalculationAnswer(
     case "tax-included":
     case "tax-excluded":
     case "tax-amount": {
-      // A sub-銭 tax result bypasses whole-yen rounding, which
-      // would state 0円 for a non-zero amount; the exact value
-      // is the final answer instead.
-      if (isSubSenYen(question.resultYen)) {
-        return `${question.leadSurface}は、${formatSubSenYen(question.resultYen)}です。`;
+      // A non-zero tax result below 1円 bypasses whole-yen
+      // rounding, which would state 0円 for a non-zero amount
+      // (sub-銭 included); the exact value is the final answer
+      // instead. An exact zero still states plain 0円.
+      if (!isZeroRational(question.resultYen) && !absAtLeast(question.resultYen, rationalFromInteger(1n))) {
+        return `${question.leadSurface}は、${formatSubYenTax(question.resultYen)}です。`;
       }
       const roundingNote = question.rounded ? "（円未満は四捨五入しました）" : "";
       return `${question.leadSurface}は、${formatYen(roundYen(question.resultYen).result)}です${roundingNote}。`;
