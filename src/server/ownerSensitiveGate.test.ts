@@ -255,6 +255,31 @@ describe("owner sensitive gate (S3/S4 shadow, default OFF)", () => {
     expect(schemaChecks).toBe(0);
   });
 
+  // 外部8.42→7.55/10重大2是正（P0）: 発行口でもAPP_URL例外を一切
+  // 適用しない。ヘッダ無し＋APP_URL Origin明示は、有効セッション＋
+  // CSRFがあっても403でストア未到達（越境Originでの発行を許さない）。
+  it("common-guard equivalence: APP_URL cross-host Origin blocks minting before store", async () => {
+    const e = env({ APP_URL: "https://app.example" });
+    let schemaChecks = 0;
+    const inner = new InMemoryOwnerSessionStore();
+    const counting: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, exp) => inner.revoke(h, exp),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => { schemaChecks++; return true; },
+    };
+    const app = createOriginApp(e, { ownerSessionStore: counting });
+    const s = session(e);
+    for (const path of [BROWSER_APPROVAL, INTEROP_SESSION]) {
+      const res = await request(app).post(path).set("Origin", "https://app.example")
+        .set("Cookie", s.cookie).set("x-origin-csrf", s.csrf).send({ confirm: true });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    }
+    expect(schemaChecks).toBe(0);
+  });
+
   // 外部8.42/10是正: 発行口でもAPP_URL http降格は例外にならない。
   // 有効セッション＋CSRFがあっても403で、ストア照会へ到達しない。
   it("common-guard equivalence: APP_URL http downgrade blocks minting before store", async () => {

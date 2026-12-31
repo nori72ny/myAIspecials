@@ -1,7 +1,6 @@
 import express, { type Router } from "express";
 import { rateLimit } from "express-rate-limit";
-import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
-import { isAllowedOriginHeader, isFetchMetadataBlocked } from "./originSecurity.js";
+import { isFetchMetadataBlocked, isStrictSameHostOriginHeader } from "./originSecurity.js";
 import {
   OWNER_SESSION_ABSOLUTE_MS,
   OWNER_SESSION_TTL_MS,
@@ -68,14 +67,15 @@ export function createOwnerSessionRouter(
    * 入口（login/logout）も chat系と同一判定に揃える。矛盾する
    * Fetch Metadata（cross-site/same-site/none・navigate/no-cors等）と
    * 非直列化Origin（path/userinfo・http降格）は、同Host Origin明示でも
-   * 403。APP_URL越境例外は認証入口には適用しない（SameSite=Strict
-   * Cookieは越境では成立しないため）。共有ストア照会より前に判定し、未認証の越境要求で
+   * 403。APP_URL越境例外は認証入口には一切適用しない（外部7.55/10
+   * 重大2是正: Fetch Metadata・Origin・同Hostの全判定で例外を排除し、
+   * ヘッダ無し＋APP_URL Origin明示も403。SameSite=Strict Cookieは
+   * 越境では成立しないため）。共有ストア照会より前に判定し、未認証の越境要求で
    * DBを叩かせない。既定OFF時の503は従来どおり先に返る。
    */
   function browserGuardOk(req: express.Request): boolean {
-    return !isFetchMetadataBlocked(req, { ...env, APP_URL: undefined })
-      && isAllowedOriginHeader(req, env)
-      && isSameOriginBrowserRequest(req, env);
+    return !isFetchMetadataBlocked(req, {})
+      && isStrictSameHostOriginHeader(req, true);
   }
   function storeUnavailable(res: express.Response): void {
     res.status(503).json({ ok: false, code: "OWNER_AUTH_STORE_UNAVAILABLE", authenticated: false });
@@ -194,7 +194,7 @@ export function createOwnerSessionRouter(
     }
     // status は csrfToken を返す情報面。越境ブラウザ発（img/navigation等）
     // と非直列化Originは遮断する。Origin欠落の非ブラウザは従来どおり。
-    if (isFetchMetadataBlocked(req, { ...env, APP_URL: undefined }) || !isAllowedOriginHeader(req, env)) {
+    if (isFetchMetadataBlocked(req, {}) || !isStrictSameHostOriginHeader(req, false)) {
       res.status(403).json({ ok: false, code: "OWNER_AUTH_ORIGIN_REQUIRED", authenticated: false });
       return;
     }

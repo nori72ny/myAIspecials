@@ -1,6 +1,5 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
-import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
-import { isAllowedOriginHeader, isFetchMetadataBlocked } from "./originSecurity.js";
+import { isFetchMetadataBlocked, isStrictSameHostOriginHeader } from "./originSecurity.js";
 import {
   isFreshOwnerAuth,
   ownerAuthShadowEnabled,
@@ -74,8 +73,9 @@ export function createOwnerSensitiveGate(
     }
     // 共通CORE同等化（PR #1980共通ガード）: 矛盾Fetch Metadataと
     // 非直列化Originは共有ストア照会より前に403（未認証越境でDBを叩かない）。
-    if (isFetchMetadataBlocked(req, { ...env, APP_URL: undefined }) || !isAllowedOriginHeader(req, env)
-      || !isSameOriginBrowserRequest(req, env)) {
+    // APP_URL例外は発行口でも一切適用しない（外部7.55/10重大2是正:
+    // ヘッダ無し＋APP_URL Origin明示＋有効セッションでも発行させない）。
+    if (isFetchMetadataBlocked(req, {}) || !isStrictSameHostOriginHeader(req, true)) {
       deny(res, 403, "OWNER_AUTH_ORIGIN_REQUIRED");
       return;
     }

@@ -296,10 +296,10 @@ describe("owner session router (shadow, default OFF)", () => {
       .set("Sec-Fetch-Mode", "cors").set("Sec-Fetch-Dest", "empty").send({ passphrase: PASSPHRASE });
     expect(ok.status).toBe(200);
   });
-  // 外部8.42/10是正: 認証入口のAPP_URL実Host境界。ブラウザ越境
-  // （Sec-Fetch cross-site）はAPP_URL Origin明示でも403でストア未到達。
-  // ヘッダ無し非ブラウザはガード通過だが本体認証（401）は不変。
-  // APP_URL http降格は例外にならず403。
+  // 外部8.42→7.55/10重大2是正（P0）: 認証入口ではAPP_URL例外を
+  // 一切適用しない。ブラウザ越境（Sec-Fetch cross-site）だけでなく
+  // ヘッダ無し＋APP_URL Origin明示（正パスフレーズでも）403で
+  // ストア未到達・セッション未発行。APP_URL http降格も403。
   it("common-guard equivalence: APP_URL cross-host browser request is blocked before store", async () => {
     let schemaChecks = 0;
     const inner = new InMemoryOwnerSessionStore();
@@ -322,11 +322,22 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(status.status).toBe(403);
     expect(status.body.csrfToken).toBeUndefined();
     expect(schemaChecks).toBe(0);
-    // ヘッダ無し＋APP_URL https Origin: ガードは通過し、誤パスフレーズは401
+    // ヘッダ無し＋APP_URL https Origin: 例外排除により正パスフレーズでも403
     const headerless = await request(app).post("/api/owner/session/login")
-      .set("Origin", "https://app.example").send({ passphrase: "wrong-passphrase" });
-    expect(headerless.status).toBe(401);
+      .set("Origin", "https://app.example").send({ passphrase: PASSPHRASE });
+    expect(headerless.status).toBe(403);
+    expect(headerless.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
     expect(headerless.headers["set-cookie"]).toBeUndefined();
+    // logout/statusも同じくAPP_URL例外なし（statusはcsrfTokenを返さない）
+    const logout = await request(app).post("/api/owner/session/logout")
+      .set("Origin", "https://app.example").send({});
+    expect(logout.status).toBe(403);
+    const headerlessStatus = await request(app).get("/api/owner/session/status")
+      .set("Origin", "https://app.example");
+    expect(headerlessStatus.status).toBe(403);
+    expect(headerlessStatus.body.csrfToken).toBeUndefined();
+    // 全て共有ストア（DB）へ到達しない
+    expect(schemaChecks).toBe(0);
   });
 
   it("common-guard equivalence: APP_URL http downgrade is not an exception", async () => {

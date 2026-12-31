@@ -203,32 +203,73 @@ export function isFetchMetadataBlocked(
  * かつ APP_URL設定Origin完全一致か、同Host＋https
  * （httpはlocalhost/127.0.0.1/[::1]の開発経路のみ）。
  */
-export function isAllowedOriginHeader(
-  req: Request,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const raw = req.get("origin");
-  if (raw === undefined) return true;
-  if (/[\s,\\]/.test(raw)) return false;
+function parseSerializedOrigin(raw: string): URL | null {
+  if (/[\s,\\]/.test(raw)) return null;
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    return false;
+    return null;
   }
   if (
     (parsed.protocol !== "https:" && parsed.protocol !== "http:")
     || parsed.username || parsed.password || parsed.search || parsed.hash
     || parsed.pathname !== "/"
   ) {
-    return false;
+    return null;
   }
+  return parsed;
+}
+
+export function isAllowedOriginHeader(
+  req: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = req.get("origin");
+  if (raw === undefined) return true;
+  const parsed = parseSerializedOrigin(raw);
+  if (!parsed) return false;
   const configuredOrigin = configuredAppOrigin(env);
   if (configuredOrigin && parsed.origin === configuredOrigin) return true;
   const requestHost = req.get("host");
   if (!requestHost || parsed.host.toLowerCase() !== requestHost.toLowerCase()) return false;
   if (parsed.protocol === "https:") return true;
   return isLocalHostname(parsed.hostname);
+}
+
+/**
+ * 認証入口専用の厳格同Host判定（外部8.42→7.55/10重大2、P0是正）:
+ * APP_URL例外を構造的に排除する（envを受け取らず設定Originを一切
+ * 参照しない）。login/logout/status・発行口ゲートでは、Fetch
+ * Metadata側で例外を外しても Origin判定・同Host判定側に例外が
+ * 残ると、ヘッダ無し＋APP_URL Origin明示で越境要求が通ってしまう
+ * （SameSite=Strict Cookieは越境では成立せず、正規ブラウザの
+ * 認証入口要求は必ず同Host Originになるため例外は不要）。
+ * 通過条件は直列化Origin＋同Host（既定ポート明示は同一視）＋https、
+ * httpはlocalhost系開発経路のみ（localhost系だけポート差を許容）。
+ * Origin欠落は requireOrigin=false の情報面（status）でのみ通過。
+ */
+export function isStrictSameHostOriginHeader(
+  req: Request,
+  requireOrigin: boolean,
+): boolean {
+  const raw = req.get("origin");
+  if (raw === undefined) return !requireOrigin;
+  const parsed = parseSerializedOrigin(raw);
+  if (!parsed) return false;
+  const rawHost = req.get("host");
+  if (!rawHost || /[\s,\\@/]/.test(rawHost)) return false;
+  let requestHost = rawHost.toLowerCase();
+  if (parsed.protocol === "https:" && requestHost.endsWith(":443")) requestHost = requestHost.slice(0, -4);
+  if (parsed.protocol === "http:" && requestHost.endsWith(":80")) requestHost = requestHost.slice(0, -3);
+  if (parsed.host.toLowerCase() === requestHost) {
+    if (parsed.protocol === "https:") return true;
+    return isLocalHostname(parsed.hostname);
+  }
+  const requestHostname = requestHost.startsWith("[")
+    ? requestHost.slice(0, requestHost.indexOf("]") + 1)
+    : requestHost.split(":")[0];
+  return isLocalHostname(parsed.hostname) && parsed.hostname === requestHostname;
 }
 
 export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.env) {
