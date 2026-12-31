@@ -248,11 +248,6 @@ describe("exact rational arithmetic (Claude external re-re-inspection 2026-12-31
   });
 
   it.each([
-    // Non-zero yen result below 0.01円: never stated as 約0円.
-    "1円の0.001%はいくらですか",
-    "1円×0.001%",
-    "100円の0.009%はいくらですか",
-    "税込1円（消費税0.001%込み）のうち消費税額は？",
     // Result beyond MAX_SAFE_INTEGER stays refused (range guard),
     // even though the operand itself is now exact.
     "9007199254740993+0",
@@ -280,6 +275,62 @@ describe("exact rational arithmetic (Claude external re-re-inspection 2026-12-31
     ["華氏0度は摂氏何度ですか", "華氏0度は、摂氏約-17.777778度です。"],
   ])("answers %s at the exact/約 boundary", (message, expected) => {
     expect(answerFor(message)).toBe(expected);
+  });
+});
+
+describe("sub-銭 yen results are answered exactly, never refused to the model (ChatGPT 8.3 P1, 2026-12-31)", () => {
+  it.each([
+    // The mandatory case: exact value stated, 約0円 never stated,
+    // and the deterministic branch is the final answer (the
+    // router tests pin model/search non-invocation).
+    ["1円の0.001%はいくらですか", "1円の0.001%は、0.00001円（1銭未満）です。"],
+    ["1円×0.001%", "1円の0.001%は、0.00001円（1銭未満）です。"],
+    ["1円の0.001%を計算してください", "1円の0.001%は、0.00001円（1銭未満）です。"],
+    // Just below / exactly at / just above the 1銭 boundary.
+    ["100円の0.009%はいくらですか", "100円の0.009%は、0.009円（1銭未満）です。"],
+    ["100円の0.0099%はいくらですか", "100円の0.0099%は、0.0099円（1銭未満）です。"],
+    ["100円の0.01%はいくらですか", "100円の0.01%は、0.01円です。"],
+    ["100円の0.0101%はいくらですか", "100円の0.0101%は、約0.01円です。"],
+    // Below 1e-6 as well: yen results state the exact value
+    // instead of falling to the model route.
+    ["1円の0.0000001%はいくらですか", "1円の0.0000001%は、0.000000001円（1銭未満）です。"],
+    // Non-terminating sub-銭: exact fraction first, significant-
+    // figure approximation beside it, never 約0.
+    ["税込1円（消費税0.001%込み）のうち消費税額は？",
+      "消費税0.001%込みの1円のうち消費税額は、1/100001円（約0.0000099999円、1銭未満）です。"],
+    ["消費税10%込みで0.001円の商品の税抜価格は？",
+      "消費税10%込みの0.001円の税抜金額は、1/1100円（約0.000909091円、1銭未満）です。"],
+    ["0.01円÷3", "0.01円 ÷ 3 = 1/300円（約0.00333333円、1銭未満）です。"],
+    // Tax-included sub-銭 bypasses whole-yen rounding (not 0円).
+    ["0.001円の消費税10%込みの金額は？", "0.001円の消費税10%込みの金額は、0.0011円（1銭未満）です。"],
+    // Negative sub-銭 magnitudes are stated exactly too.
+    ["1円の100.001%引きの金額は？", "1円の100.001%引きは、-0.00001円（1銭未満）です。"],
+    ["0.009円-0.01円", "0.009円 - 0.01円 = -0.001円（1銭未満）です。"],
+    ["0.001円+0円", "0.001円 + 0円 = 0.001円（1銭未満）です。"],
+    // Exact zero is plain 0円, with no sub-銭 note.
+    ["0円+0円", "0円 + 0円 = 0円です。"],
+  ])("answers %s at its exact value", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+    expect(answerFor(message)).not.toContain("約0円");
+  });
+
+  it.each([
+    // Non-yen results below 1e-6 keep the range-guard refusal.
+    "1人の0.00001%は何人ですか",
+    "1÷10000000",
+    // Yen results beyond MAX_SAFE_INTEGER keep the refusal.
+    "9007199254740991円+1円",
+    // A sub-銭 calculation embedded in a larger request is not
+    // swallowed by the deterministic branch.
+    "1円の0.001%を調べてください",
+    "1円の0.001%の計算方法を教えてください",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it("classifies the sub-銭 question as no_search (search never runs)", () => {
+    const classification = classifyOriginSearchQuestion("1円の0.001%はいくらですか");
+    expect(classification.type).toBe("no_search");
   });
 });
 

@@ -345,15 +345,61 @@ function formatResult(value: ExactRational): string {
   return `約${withCommas(scaledDecimalText(scaled, 6))}`;
 }
 
+/** 1銭 = 0.01円: the grain below which a yen result needs its exact value stated. */
+const MIN_YEN_MAGNITUDE: ExactRational = { numerator: 1n, denominator: 100n };
+
+/** A non-zero yen result whose magnitude is below 1銭 (0.01円). */
+function isSubSenYen(value: ExactRational): boolean {
+  return !isZeroRational(value) && !absAtLeast(value, MIN_YEN_MAGNITUDE);
+}
+
+/**
+ * Approximate decimal text at 6 significant figures for a small
+ * non-zero value, however many leading zeros it carries
+ * (1/100001 = 約0.0000099999, never 約0.000000). Used only beside
+ * the exact fraction, so the approximation is never the sole
+ * statement of the value.
+ */
+function approximateSignificantDecimalText(value: ExactRational): string {
+  const significant = 6;
+  let scaled = value;
+  let places = 0;
+  while (places < 1000 && !absAtLeast(scaled, rationalFromInteger(1n))) {
+    scaled = multiplyRational(scaled, rationalFromInteger(10n));
+    places += 1;
+  }
+  const { scaled: rounded } = roundRationalToPlaces(scaled, significant - 1);
+  return scaledDecimalText(rounded, places + significant - 1);
+}
+
+/**
+ * A sub-銭 yen result stated at its exact value, as the final
+ * deterministic answer (external re-inspection 2026-12-31,
+ * ChatGPT 8.3 P1): refusing it here would hand the question to
+ * the model route, which can state 約0円 for a non-zero amount.
+ * A terminating value is shown digit for digit
+ * (1円の0.001% = 0.00001円）; a non-terminating one is shown as
+ * its exact fraction with a significant-figure approximation
+ * beside it （税込1円の消費税額 = 1/100001円（約0.0000099999円）).
+ * 約0円 is never stated, and the model/search routes never run.
+ */
+function formatSubSenYen(value: ExactRational): string {
+  const exact = exactDecimalText(value, 200);
+  if (exact !== null) return `${withCommas(exact)}円（1銭未満）`;
+  return `${value.numerator}/${value.denominator}円（約${approximateSignificantDecimalText(value)}円、1銭未満）`;
+}
+
 /**
  * A yen result at the 銭 (2-decimal) grain: exact within 2 places
  * as-is, otherwise rounded to 2 places and marked 約. A whole
  * 万円 form rides along when it is exact at the 100-yen grain:
  * 5,580,000円（558万円） — the form the asker most likely expects
- * back for a magnitude amount. Non-zero results below 0.01円 are
- * refused before this point, so 約0円 can never be stated.
+ * back for a magnitude amount. A non-zero result below 0.01円
+ * bypasses the 銭 grain entirely and is stated exactly
+ * (formatSubSenYen), so 約0円 can never be stated.
  */
 function formatYen(value: ExactRational): string {
+  if (isSubSenYen(value)) return formatSubSenYen(value);
   const exact = exactDecimalText(value, 2);
   if (exact === null) {
     const { scaled } = roundRationalToPlaces(value, 2);
@@ -911,30 +957,33 @@ function stripCalculationRequestWrapper(core: string): string {
 /**
  * Range guard (external inspection 2026-12-31, kept under exact
  * arithmetic): a result whose magnitude exceeds
- * Number.MAX_SAFE_INTEGER, or a non-zero result below 1e-6 (which
- * the 6-decimal 約 display would round to 約0.000000), is not
- * answered deterministically; it keeps its existing (model)
- * route. Exactly MAX_SAFE_INTEGER and exactly 1e-6 remain
- * answerable, as does an exact zero — so
+ * Number.MAX_SAFE_INTEGER, or a non-yen non-zero result below
+ * 1e-6 (which the 6-decimal 約 display would round to
+ * 約0.000000), is not answered deterministically; it keeps its
+ * existing (model) route. Exactly MAX_SAFE_INTEGER and exactly
+ * 1e-6 remain answerable, as does an exact zero — so
  * 9007199254740993−2 = 9007199254740991 answers exactly, with the
- * operand stated digit for digit. Yen results additionally
- * refuse a non-zero magnitude below 0.01円 (1銭): 1円の0.001% is
- * 0.00001円 and must never be stated as 約0円
- * (external re-re-inspection 2026-12-31).
+ * operand stated digit for digit.
+ *
+ * A yen result is the exception at the small end (external
+ * re-inspection 2026-12-31, ChatGPT 8.3 P1): a non-zero magnitude
+ * below 0.01円 (1銭) — even below 1e-6 — is answered here at its
+ * exact value (formatSubSenYen) instead of being refused into
+ * the model route, where 1円の0.001% could come back as 約0円.
+ * The deterministic branch is the final answer; no model and no
+ * search run for it.
  */
 const MAX_RESULT_MAGNITUDE = rationalFromInteger(BigInt(Number.MAX_SAFE_INTEGER));
 const MIN_RESULT_MAGNITUDE: ExactRational = { numerator: 1n, denominator: 1_000_000n };
-const MIN_YEN_MAGNITUDE: ExactRational = { numerator: 1n, denominator: 100n };
 
 function isExactlyStatableResult(question: OriginDeterministicCalculationQuestion): boolean {
   if (question.kind === "division-by-zero") return true;
   const result = "resultYen" in question ? question.resultYen : question.resultValue;
   if (!absAtMost(result, MAX_RESULT_MAGNITUDE)) return false;
-  if (!isZeroRational(result) && !absAtLeast(result, MIN_RESULT_MAGNITUDE)) return false;
   const yenDenominated = "resultYen" in question
     || ("unitSurface" in question && question.unitSurface === "円");
-  if (yenDenominated && !isZeroRational(result) && !absAtLeast(result, MIN_YEN_MAGNITUDE)) {
-    return false;
+  if (!isZeroRational(result) && !absAtLeast(result, MIN_RESULT_MAGNITUDE)) {
+    return yenDenominated;
   }
   return true;
 }
@@ -966,6 +1015,12 @@ export function buildOriginDeterministicCalculationAnswer(
     case "tax-included":
     case "tax-excluded":
     case "tax-amount": {
+      // A sub-銭 tax result bypasses whole-yen rounding, which
+      // would state 0円 for a non-zero amount; the exact value
+      // is the final answer instead.
+      if (isSubSenYen(question.resultYen)) {
+        return `${question.leadSurface}は、${formatSubSenYen(question.resultYen)}です。`;
+      }
       const roundingNote = question.rounded ? "（円未満は四捨五入しました）" : "";
       return `${question.leadSurface}は、${formatYen(roundYen(question.resultYen).result)}です${roundingNote}。`;
     }
@@ -977,8 +1032,14 @@ export function buildOriginDeterministicCalculationAnswer(
       return `${question.leadSurface}は、${formatYen(question.resultYen)}です。`;
     }
     case "percent-of-unit":
+      if (question.unitSurface === "円" && isSubSenYen(question.resultValue)) {
+        return `${question.leadSurface}は、${formatSubSenYen(question.resultValue)}です。`;
+      }
       return `${question.leadSurface}は、${formatResult(question.resultValue)}${question.unitSurface}です。`;
     case "arithmetic":
+      if (question.unitSurface === "円" && isSubSenYen(question.resultValue)) {
+        return `${question.expressionSurface} = ${formatSubSenYen(question.resultValue)}です。`;
+      }
       return `${question.expressionSurface} = ${formatResult(question.resultValue)}${question.unitSurface}です。`;
     case "unit-conversion":
       return `${question.leadSurface}は、${formatResult(question.resultValue)}${question.unitSurface}です。`;
