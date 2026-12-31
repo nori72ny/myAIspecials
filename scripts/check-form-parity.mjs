@@ -1,0 +1,39 @@
+// F-3 (Perplexity v13): form-parity digest (read-only). Hashes the
+// files that must be IDENTICAL between masked (ORIGIN) and real-data
+// (SOLA) forms, and reports which form this tree is. Run in both
+// trees: equal digest + full suite green in BOTH is the only basis
+// for a both-forms claim; one form never proves the other.
+// --compare <digest> exits 1 on mismatch.
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const core = join(repoRoot, 'modules', 'common-core');
+// Excluded by design (form-specific): ledger data, pin, S2 README,
+// test-output.log files, package.json.
+const EXCLUDE = [/s2-capability-ledger\/data\//, /s2-capability-ledger\/README\.md$/,
+  /test-output\.log$/, /package\.json$/];
+const files = [];
+const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) {
+  const p = join(d, e.name); if (e.isDirectory()) walk(p); else files.push(p); } };
+walk(core); walk(join(repoRoot, 'scripts'));
+const shared = files.map((p) => relative(repoRoot, p)).sort()
+  .filter((r) => !EXCLUDE.some((re) => re.test(r)));
+const h = createHash('sha256');
+for (const rel of shared) { h.update(rel); h.update('\0');
+  h.update(readFileSync(join(repoRoot, rel))); h.update('\0'); }
+const digest = h.digest('hex');
+const ledgerPath = join(core, 's2-capability-ledger', 'data', 'capability-ledger.json');
+let form = 'unknown';
+if (existsSync(ledgerPath)) {
+  const text = readFileSync(ledgerPath, 'utf8');
+  form = text.includes('expiresAtRedacted') ? 'masked' : 'real';
+}
+console.log(`[form-parity] form=${form} sharedFiles=${shared.length} sha256=${digest}`);
+const i = process.argv.indexOf('--compare');
+if (i !== -1 && process.argv[i + 1] !== digest) {
+  console.error('[form-parity] FAIL: digest mismatch (forms diverge)');
+  process.exit(1);
+}

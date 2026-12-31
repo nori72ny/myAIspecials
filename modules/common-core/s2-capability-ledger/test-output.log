@@ -1,29 +1,29 @@
-# s2-capability-ledger test-output.log -- v11 isolated run 2026-12-31 (masked form, regenerated E-7; not CI evidence, not a pass)
+# s2-capability-ledger test-output.log -- v13 isolated run 2026-12-31 (masked form, tests=24 pass=24; regenerated F-1; not CI evidence, not a pass)
 environment: node=v24.22.1 platform=linux arch=x64 timezone=UTC
-✔ ledger validates with S1 validator + ledger honesty rules (71.574181ms)
-✔ every record individually passes S1 validateCapabilityRecord (1.369074ms)
-✔ record count and evidence-stage breakdown are honest (no external pass) (1.249895ms)
-✔ every record cites a source and defines its denominator (2.15296ms)
-✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (0.372258ms)
-✔ key measured values match their sources (no inflation) (0.628673ms)
-✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (0.853661ms)
-✔ tampered records are rejected (80.73339ms)
-✔ snapshot conversion never invents allAxesMin (0.721822ms)
-✔ shadow routing: 10 representative requests, all valid and deterministic (14.039529ms)
-✔ regression: estimates, markers and counts cannot be relabelled (11.609764ms)
-✔ regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured) (4.977256ms)
-✔ regression: passed cannot be flipped on a partial count or sub-9 external score (75.531476ms)
-✔ regression N-08: external-score consistency (L3/L4) rejected without any pin (13.964577ms)
-✔ regression N-08/F-04: consistent rewrites need the external pin; omission refuses (99.858787ms)
-✔ regression N-09/N-12 applied data + data separation pin (masked public / real private) (10.967912ms)
-✔ regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload (0.88049ms)
-✔ regression: ledger thresholds/unknown fields cannot drift from contract (5.239609ms)
-✔ regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name (62.692969ms)
-✔ regression Claude-v5: allAxesMin is external-score only (3.757386ms)
-✔ regression F-4 (Claude v6): stale denominator is flagged against current count (7.432199ms)
-✔ regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapshot (3.361502ms)
-✔ regression D5/D6 (Claude v7): freshness judged at trusted now, not fixed asOf; hostile ledger refuses (5.199559ms)
-✔ regression D4 (Perplexity v7): redacted expiry is freshness-unknown, never fresh (9.721092ms)
+✔ ledger validates with S1 validator + ledger honesty rules (78.857666ms)
+✔ every record individually passes S1 validateCapabilityRecord (4.144734ms)
+✔ record count and evidence-stage breakdown are honest (no external pass) (3.450994ms)
+✔ every record cites a source and defines its denominator (0.371918ms)
+✔ UNVERIFIED records are markers/estimates, never passed, never allAxesMin (0.522203ms)
+✔ key measured values match their sources (no inflation) (0.703775ms)
+✔ freshness: all records within 30 days at asOf, oldest is the 2026-12-06 guard record (1.186809ms)
+✔ tampered records are rejected (21.292946ms)
+✔ snapshot conversion never invents allAxesMin (0.923154ms)
+✔ shadow routing: 10 representative requests, all valid and deterministic (70.77003ms)
+✔ regression: estimates, markers and counts cannot be relabelled (13.582184ms)
+✔ regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured) (2.335151ms)
+✔ regression: passed cannot be flipped on a partial count or sub-9 external score (16.659259ms)
+✔ regression N-08: external-score consistency (L3/L4) rejected without any pin (11.893472ms)
+✔ regression N-08/F-04: consistent rewrites need the external pin; omission refuses (148.314919ms)
+✔ regression N-09/N-12 applied data + data separation pin (masked public / real private) (9.805472ms)
+✔ regression D3/M-1: snapshots carry ledger provenance; shadow capability stays out of payload (0.916003ms)
+✔ regression: ledger thresholds/unknown fields cannot drift from contract (7.144182ms)
+✔ regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name (2.010134ms)
+✔ regression Claude-v5: allAxesMin is external-score only (4.361118ms)
+✔ regression F-4 (Claude v6): stale denominator is flagged against current count (7.832493ms)
+✔ regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapshot (66.071135ms)
+✔ regression D5/D6 (Claude v7): freshness judged at trusted now, not fixed asOf; hostile ledger refuses (6.508108ms)
+✔ regression D4 (Perplexity v7): redacted expiry is freshness-unknown, never fresh (8.864982ms)
 ℹ tests 24
 ℹ suites 0
 ℹ pass 24
@@ -31,5 +31,4 @@ environment: node=v24.22.1 platform=linux arch=x64 timezone=UTC
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 1375.157276
-exit=0
+ℹ duration_ms 1177.661608

@@ -181,6 +181,44 @@ export function isValidEndpoint(value) {
   return host.includes('.') && !host.startsWith('.') && !host.endsWith('.')
     && !host.includes('..') && /^[a-z0-9.-]+$/.test(host);
 }
+// F-4 (Perplexity v13): allowlist + DNS re-check as a PURE decision
+// (still unwired: no resolver, no socket, no pinning here). The wiring
+// side supplies the trusted allowlist (exact scheme/host/port triples;
+// wildcards are refused as entries, not expanded) and EVERY A/AAAA
+// answer it resolved; this returns allowed only if the endpoint is
+// format-valid, exactly allowlisted, and every answer is a public IP
+// (mixed public/private answers deny). Hostnames without answers deny
+// (unresolved is not public). IP-literal endpoints need no answers but
+// any supplied answers are still all checked. Redirects/reconnects must
+// re-run this per hop (WIRING §19 D-2 / §20 F-4); pinning + TLS SNI
+// remain wiring obligations this function cannot discharge.
+export function decideEndpointDestination(endpoint, opts = {}) {
+  const reasons = [];
+  if (!isValidEndpoint(endpoint)) reasons.push('ENDPOINT_INVALID');
+  const allowlist = Array.isArray(opts?.allowlist) ? opts.allowlist : null;
+  const answers = opts?.dnsAnswers;
+  let url = null;
+  try { url = new URL(endpoint); } catch { /* already ENDPOINT_INVALID */ }
+  if (url && reasons.length === 0) {
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const port = url.port === '' ? 443 : Number(url.port);
+    if (!allowlist || allowlist.length === 0) reasons.push('ALLOWLIST_REQUIRED');
+    else {
+      const exact = allowlist.some((e) => e && typeof e === 'object'
+        && e.scheme === 'https'
+        && typeof e.host === 'string' && !e.host.includes('*')
+        && e.host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '') === host
+        && (e.port === undefined ? 443 : e.port) === port);
+      if (!exact) reasons.push('ENDPOINT_NOT_ALLOWLISTED');
+    }
+    const isIpLiteral = host.includes(':') || /^[0-9.]+$/.test(host);
+    if (answers !== undefined && !Array.isArray(answers)) reasons.push('DNS_ANSWERS_INVALID');
+    else if (!isIpLiteral && (!answers || answers.length === 0)) reasons.push('DNS_ANSWERS_REQUIRED');
+    else if (Array.isArray(answers)
+        && answers.some((a) => !isPublicIpAddress(a))) reasons.push('DNS_ANSWER_NOT_PUBLIC');
+  }
+  return Object.freeze({ allowed: reasons.length === 0, reasons: Object.freeze(reasons) });
+}
 // Reason-safe rendering of an untrusted key/id: never echo it whole.
 export const reasonKey = (k) => (typeof k === 'string' && k.length <= 128 ? k : '(long-key)');
 export function snapshotFrozen(value) {
