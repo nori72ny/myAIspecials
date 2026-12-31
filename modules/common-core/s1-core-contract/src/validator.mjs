@@ -76,9 +76,27 @@ export const isApprovalAudience = (v) => APPROVAL_AUDIENCES.includes(v);
 // Format only: https, no userinfo, no fragment, a dotted hostname or
 // a public IP literal. The destination ALLOWLIST itself remains a
 // wiring requirement (WIRING §18); format validity is not trust.
+// D-1 (Perplexity v14): canonical dotted-decimal only, ONE rule for
+// endpoint / allowlist / DNS-answer judgement. Leading-zero octets
+// are refused outright, never reinterpreted: WHATWG URL parsing reads
+// 012.0.0.1 as octal 10.0.0.1 (private) and 010.0.0.1 as 8.0.0.1
+// (public), inet_aton-style resolvers do the same, while a decimal
+// judge saw 12.0.0.1 / 172.037.0.1 as public -- so a DNS answer of
+// 012.0.0.1 passed isPublicIpAddress yet could connect to 10.0.0.1.
+// 08.8.8.8 was likewise public here but unparseable as a URL host.
+// Non-canonical forms (leading zeros, hex, integer, short forms)
+// fail closed everywhere instead of being normalised differently
+// by each layer.
+export function isCanonicalIpv4(host) {
+  if (typeof host !== 'string') return false;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  return m.slice(1).every((octet) => octet === '0' || !octet.startsWith('0'));
+}
 function isPrivateIpv4(host) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!m) return null;
+  if (!isCanonicalIpv4(host)) return true; // non-canonical: fail closed
   const o = m.slice(1).map(Number);
   if (o.some((n) => n > 255)) return true;
   const [a, b] = o;
@@ -107,6 +125,9 @@ function parseIpv6(host) {
   if (zone !== -1) return null; // zone ids are link-local shorthand
   const dotted = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (dotted) {
+    // D-1 v14: embedded dotted form must be canonical too
+    // (::ffff:012.0.0.1 must not slip past as decimal-public).
+    if (!isCanonicalIpv4(dotted[0])) return null;
     const o = dotted.slice(1).map(Number);
     if (o.some((n) => n > 255)) return null;
     const hi = ((o[0] << 8) | o[1]).toString(16);
@@ -167,6 +188,15 @@ export function isValidEndpoint(value) {
   if (typeof value !== 'string' || value.length === 0
       || value.length > MAX_OP_STRING_LENGTH
       || /[\s\u0000-\u001f\u007f]/.test(value)) return false;
+  // D-1 v14: judge the RAW authority, not only the URL-normalised
+  // host (new URL('https://010.0.0.1/').hostname === '8.0.0.1', which
+  // would silently bless a non-canonical literal every other layer
+  // must refuse). Bracketed IPv6 with a dotted tail likewise.
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(value)?.[1] ?? '';
+  const rawHost = authority.slice(authority.lastIndexOf('@') + 1)
+    .replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  const rawDotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(rawHost)?.[1];
+  if (rawDotted && !isCanonicalIpv4(rawDotted)) return false;
   let url;
   try { url = new URL(value); } catch { return false; }
   if (url.protocol !== 'https:' || url.username || url.password
@@ -207,6 +237,7 @@ export function decideEndpointDestination(endpoint, opts = {}) {
       const exact = allowlist.some((e) => e && typeof e === 'object'
         && e.scheme === 'https'
         && typeof e.host === 'string' && !e.host.includes('*')
+        && !(/^[0-9.]+$/.test(e.host) && !isCanonicalIpv4(e.host))
         && e.host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '') === host
         && (e.port === undefined ? 443 : e.port) === port);
       if (!exact) reasons.push('ENDPOINT_NOT_ALLOWLISTED');

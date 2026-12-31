@@ -1177,6 +1177,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's3-core-hardening/test/v11-regressions.node-check.mjs',
     's3-core-hardening/test/perplexity-v12-regressions.node-check.mjs',
     's3-core-hardening/test/perplexity-v13-regressions.node-check.mjs',
+    's3-core-hardening/test/perplexity-v14-regressions.node-check.mjs',
   ];
   // v8 H3: the runner also enforces a per-file minimum test count,
   // so each staged dummy carries enough tests to clear every minimum.
@@ -1215,18 +1216,18 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // One expected file deleted (suite would silently shrink): FAIL by name.
   const shrunk = stage((d) => addFiles(d, EXPECTED.slice(0, -1)));
   assert.equal(shrunk.status, 1);
-  assert.match(shrunk.out, /perplexity-v13-regressions\.node-check\.mjs/);
+  assert.match(shrunk.out, /perplexity-v14-regressions\.node-check\.mjs/);
   // Empty modules dir: every expected file named.
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
   assert.match(empty.out, /core-contract\.node-check\.mjs/);
-  // All expected files present, run from foreign cwd: runs all 17
+  // All expected files present, run from foreign cwd: runs all 18
   // (cross-product at v7; Claude v8 and Perplexity v8 regression
   // files added at v8 integration; ChatGPT v9, Claude v9 and
   // Perplexity v9 at v9 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 17 test file\(s\)/);
+  assert.match(full.out, /running 18 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {

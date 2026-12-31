@@ -52,7 +52,7 @@ test('F-4: allowlist exact match + all-public DNS answers only', () => {
 test('F-1: test-output.log files are the current form, not stale', () => {
   const r = run('check-test-output-logs.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, /s3-core-hardening: 142\/142 current/);
+  assert.match(r.stdout, /s3-core-hardening: 149\/149 current/); // v14: 142+7
 });
 
 test('F-5: ledger deadline is reported read-only, stale exits 2', () => {
@@ -77,14 +77,14 @@ test('F-3: form-parity digest detects divergence, names the form', () => {
   assert.equal(run('check-form-parity.mjs', ['--compare', '0'.repeat(64)]).status, 1);
 });
 
-test('F-6: README, WIRING and runner counts agree (234 / 17 files)', () => {
+test('F-6: README, WIRING and runner counts agree (241 / 18 files)', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 17);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 234);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('234件'), 'doc states 234');
+  assert.equal(mins.length, 18);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 241);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('241件'), 'doc states 241');
   assert.ok(!readme.includes('224件、期待ファイル15件'), 'stale README count gone');
 });
 

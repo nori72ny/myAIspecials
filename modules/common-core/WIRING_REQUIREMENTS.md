@@ -118,7 +118,7 @@
   切り分けと切り戻しを誤る。テストは `test:common-core` /
   `verify:prepush` と CI の独立ステップで実行し、故意失敗が CI を
   赤くすることを配線時に実測する。
-- 既存機構: `scripts/run-common-core-tests.mjs`（期待ファイル17件（最低件数＝実数、合計234件）を
+- 既存機構: `scripts/run-common-core-tests.mjs`（期待ファイル18件（最低件数＝実数、合計241件）を
   名指し必須、欠落は FAIL）。SOLA `package.json` の build から
   ランナーを除去済み（隔離修正、push前）。
 - 受入テスト: テストを故意に落として CI が失敗し、本番ビルド単体は
@@ -257,9 +257,10 @@
 - 承認カード: `payloadType`と`nonce`（16〜2048文字）は必須
   （L-2）。欠落カードはS1・S3とも拒否する。発行側は両方を
   署名対象に含めること。
-- 件数由来: テスト234件＝凍結167＋ChatGPT 12＋Claude v9 8＋
+- 件数由来: テスト241件＝凍結167＋ChatGPT 12＋Claude v9 8＋
   Perplexity・L 12＋Claude v10 14＋Claude v11パッチ 4＋v11回帰 7
-  ＝224、＋Perplexity v12 4＝228、＋Perplexity v13 6＝234
+  ＝224、＋Perplexity v12 4＝228、＋Perplexity v13 6＝234、
+  ＋Perplexity v14 7＝241
   （L-3、表はランナー冒頭）。最低件数は実数と
   一致させ、追加時は同じ変更で上げる。
 - 未解決のまま: 実配線・外部ピン保管・鍵custody・承認者認証・
@@ -466,3 +467,60 @@ A2／A5判断できない）指摘F-1〜F-7への対応。1者の指摘への
   の3分割を基本とし、各PRで件数・headを本文へ同期する。
   周知文案は照合記録（TRIAGE_V13）に用意し、本文更新は
   push承認と同時に行う。合格ではない。
+
+## 21. v14外部検査追加要件（2026-12-31、隔離修正と対）
+
+状態: **未配線のまま。合格ではない。** Perplexity v14
+（不合格・重大0・A1 8.8／A3 8.7／A4 8.4／A6 8.2／A7 8.3、
+A2／A5判断できない）指摘D-1〜D-7への対応。1者の指摘への
+対応に過ぎず、A2／A5の一次証拠不足は未解消。件数は241件・
+18ファイル（234維持＋v14回帰7）。
+
+- D-1 IPv4先頭ゼロ統一（実装済み・隔離）: 先頭ゼロのIPv4は
+  endpoint・allowlist・DNS回答・IPv6埋め込み（`::ffff:012.0.0.1`）
+  の全経路で一律拒否し、どの層でも8進等へ再解釈しない。
+  `isCanonicalIpv4`（S1単一源）が正規形（先頭ゼロなし10進
+  4オクテット）のみを通し、`isValidEndpoint` はURL正規化後の
+  hostだけでなく生のauthorityを判定する（`010.0.0.1`→`8.0.0.1`
+  のような黙った正規化で通さない）。配線側も接続先IPを
+  文字列のままresolverへ渡さず、検査済みIPへ接続固定すること
+  （§19 D-2）。正規形でない宛先を「正規化すれば公開」と
+  主張しない。
+- D-2 CI証拠（未取得）: §20 F-2の受入3点（run URL／ID＋
+  head SHA、総数・環境行、故意失敗で赤）は未充足のまま。
+  ワークフロー案にhead／base SHA記録と総数 `total N/N` の
+  厳密grep（不一致で赤）を追加したが、案文・ローカル実走を
+  CI証拠と言わない。独立ワークフローは403で未push。
+- D-3 CI赤／base（未解消）: ORIGINのbuild-and-test 2件failureと
+  SOLA Cloudflare Preview Failedは原因未確定で、baseは分岐時点
+  のmain（現main進行済み・rebase未実施）。マージ検討前に
+  現mainへrebaseし、同一baseでbase赤かPR赤かを切り分け
+  （base SHA併記）、ジョブログで原因を確定すること。赤を
+  「既存起因」と未確定のまま主張しない。common-core独立
+  ジョブは無関係な赤に隠れない形を維持する（§9）。
+- D-4 台帳STALE（更新未実施）: 実データ形は証跡expiresAt経過で
+  STALE、マスク形は30日窓内だがexpiresAtはredactedで未判定。
+  `check-ledger-deadline.mjs` はstale理由
+  （`staleReason=expiresAt|window-30d`）を明示し、redactedが
+  あれば `state=fresh-with-redacted-unknown` と表示して
+  「fresh」と言い切らない。期限（2027-01-05 09:00 JST）前の
+  実データ更新は別承認作業で未実施。日付書き換えで延命せず、
+  STALE形を鮮度ありとして出さない。
+- D-5 配線要件（未配線）: 配線は§1〜§20の全受入条件
+  （allowlist信頼側固定・DNS全回答再検査・接続固定・TLS SNI・
+  リダイレクト再検査・鍵custody・承認者認証・同意出所・
+  信頼時刻・既定OFF維持）を同一変更で満たし、実行可能な
+  検査と証拠で示すこと。純判定（`decideEndpointDestination`等）
+  の存在を配線済み・信頼済みと言わない。配線承認は別途必要。
+- D-6 変異拡充（実施済み・隔離）: `mutation-check.mjs` は
+  代表変異2件から6件へ拡充（公開IP常時許可、allowlist常時
+  一致、正規IPv4判定常時許可、endpoint形式常時許可、DNS回答
+  検査除去、台帳STALE無効化）。全件killedを実測するが
+  網羅的変異解析ではない。変異が生き残れば非0で落とす。
+- D-7 既存公開分（棚卸し要件）: 既に本番公開済みの部分と
+  Draft PR内の未公開部分を混ぜて報告しない。公開済み分に
+  D-1級の欠陥が含まれるかは本番実体（release SHA・配線状態・
+  既定OFF）で確認し、未配線なら到達可能性を根拠付きで明示、
+  到達可能なら通常の公開手順（プレビュー検査→承認→公開後
+  再検査）で直す。Draftの修正を本番へ反映済みと言わない。
+  合格ではない。

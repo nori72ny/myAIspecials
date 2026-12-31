@@ -1,8 +1,12 @@
-// F-7 (Perplexity v13): representative mutation check (isolated copy;
+// F-7 (Perplexity v13) + D-6 (Perplexity v14): mutation check
+// expanded 2 -> 6 mutants (canonical-IPv4 guard, endpoint format,
+// DNS-answer check, ledger STALE). Still a spot check, not
+// exhaustive mutation analysis; a surviving mutant exits 1.
+// (isolated copy;
 // the real tree is never mutated). Each mutant must make the named
 // regression file FAIL; a surviving mutant exits 1. This is a spot
 // check of guard strength, not exhaustive mutation analysis.
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -20,6 +24,26 @@ const MUTANTS = [
     from: 'const exact = allowlist.some(',
     to: 'const exact = true || allowlist.some(',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v13-regressions.node-check.mjs' },
+  { name: 'isCanonicalIpv4 always true (leading-zero bypass returns)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'export function isCanonicalIpv4(host) {',
+    to: 'export function isCanonicalIpv4(host) { return true; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v14-regressions.node-check.mjs' },
+  { name: 'isValidEndpoint always true',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'export function isValidEndpoint(value) {',
+    to: 'export function isValidEndpoint(value) { return true; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/v11-regressions.node-check.mjs' },
+  { name: 'DNS answer public check removed',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "answers.some((a) => !isPublicIpAddress(a))) reasons.push('DNS_ANSWER_NOT_PUBLIC');",
+    to: "false) reasons.push('DNS_ANSWER_NOT_PUBLIC'); // MUTANT",
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v13-regressions.node-check.mjs' },
+  { name: 'ledger deadline never STALE',
+    file: 'scripts/check-ledger-deadline.mjs',
+    from: 'const stale = now > deadline;',
+    to: 'const stale = false; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v13-regressions.node-check.mjs' },
 ];
 let failed = false;
 for (const m of MUTANTS) {
@@ -30,10 +54,12 @@ for (const m of MUTANTS) {
   const src = readFileSync(p, 'utf8');
   if (!src.includes(m.from)) { console.error(`[mutation] FAIL ${m.name}: anchor missing`); failed = true; continue; }
   writeFileSync(p, src.replace(m.from, m.to));
-  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  const env = { ...process.env, COMMON_CORE_MUTATION_NESTED: '1' }; delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, ['--test', join(dir, m.test)],
     { encoding: 'utf8', env, timeout: 120000 });
   if (r.status === 0) { console.error(`[mutation] SURVIVED: ${m.name}`); failed = true; }
   else console.log(`[mutation] killed: ${m.name} (test exit=${r.status})`);
+  // D-6 v14: always remove the mutant copy (leaked copies filled /tmp).
+  rmSync(dir, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);

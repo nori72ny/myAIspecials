@@ -32,7 +32,15 @@ const windowEnd = oldest === null ? null : oldest + 30 * DAY;
 const deadline = [windowEnd, earliestExpiry].filter((x) => x !== null)
   .reduce((a, b) => Math.min(a, b), Infinity);
 const stale = now > deadline;
+// D-4 (Perplexity v14): name WHY it is stale, and never let a masked
+// form read as plainly fresh when expiry values are redacted away:
+// state=fresh-with-redacted-unknown means the 30-day window is fresh
+// but expiresAt freshness is UNJUDGED here (the real form was STALE
+// on a passed expiresAt while the masked form printed fresh).
+const staleReason = !stale ? 'none'
+  : (earliestExpiry !== null && now > earliestExpiry ? 'expiresAt' : 'window-30d');
+const state = stale ? 'STALE' : (redacted > 0 ? 'fresh-with-redacted-unknown' : 'fresh');
 console.log(`[ledger-deadline] records=${records.length} oldest=${new Date(oldest).toISOString()} `
   + `deadline=${new Date(deadline).toISOString()} daysLeft=${((deadline - now) / DAY).toFixed(2)} `
-  + `expiresAtRedacted=${redacted} state=${stale ? 'STALE' : 'fresh'}`);
+  + `expiresAtRedacted=${redacted} state=${state} staleReason=${staleReason}`);
 process.exit(stale ? 2 : 0);
