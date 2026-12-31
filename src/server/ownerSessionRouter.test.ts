@@ -260,4 +260,101 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(login.status).toBe(503);
     expect(login.body.code).toBe("OWNER_AUTH_DISABLED");
   });
+
+  it("common-guard equivalence: contradictory fetch-metadata blocks login/logout/status before store", async () => {
+    let schemaChecks = 0;
+    const inner = new InMemoryOwnerSessionStore();
+    const counting: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, e) => inner.revoke(h, e),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => { schemaChecks++; return true; },
+    };
+    const app = createOriginApp(env(), { ownerSessionStore: counting });
+    for (const site of ["cross-site", "same-site", "none"]) {
+      const login = await request(app).post("/api/owner/session/login")
+        .set("Origin", ORIGIN).set("Sec-Fetch-Site", site).send({ passphrase: PASSPHRASE });
+      expect(login.status).toBe(403);
+      expect(login.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+      expect(login.headers["set-cookie"]).toBeUndefined();
+    }
+    const navigate = await request(app).post("/api/owner/session/logout")
+      .set("Origin", ORIGIN).set("Sec-Fetch-Site", "same-origin")
+      .set("Sec-Fetch-Mode", "navigate").set("Sec-Fetch-Dest", "document").send({});
+    expect(navigate.status).toBe(403);
+    const status = await request(app).get("/api/owner/session/status")
+      .set("Sec-Fetch-Site", "cross-site").set("Sec-Fetch-Mode", "no-cors").set("Sec-Fetch-Dest", "image");
+    expect(status.status).toBe(403);
+    expect(status.body.authenticated).toBe(false);
+    expect(status.body.csrfToken).toBeUndefined();
+    // 矛盾要求は共有ストア（DB）へ到達しない
+    expect(schemaChecks).toBe(0);
+    // 正規 same-origin fetch は従来どおり通る
+    const ok = await request(app).post("/api/owner/session/login")
+      .set("Origin", ORIGIN).set("Sec-Fetch-Site", "same-origin")
+      .set("Sec-Fetch-Mode", "cors").set("Sec-Fetch-Dest", "empty").send({ passphrase: PASSPHRASE });
+    expect(ok.status).toBe(200);
+  });
+  // 外部8.42→7.55/10重大2是正（P0）: 認証入口ではAPP_URL例外を
+  // 一切適用しない。ブラウザ越境（Sec-Fetch cross-site）だけでなく
+  // ヘッダ無し＋APP_URL Origin明示（正パスフレーズでも）403で
+  // ストア未到達・セッション未発行。APP_URL http降格も403。
+  it("common-guard equivalence: APP_URL cross-host browser request is blocked before store", async () => {
+    let schemaChecks = 0;
+    const inner = new InMemoryOwnerSessionStore();
+    const counting: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, e) => inner.revoke(h, e),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => { schemaChecks++; return true; },
+    };
+    const app = createOriginApp(env({ APP_URL: "https://app.example" }), { ownerSessionStore: counting });
+    const login = await request(app).post("/api/owner/session/login")
+      .set("Origin", "https://app.example").set("Sec-Fetch-Site", "cross-site")
+      .set("Sec-Fetch-Mode", "cors").set("Sec-Fetch-Dest", "empty")
+      .send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(403);
+    expect(login.headers["set-cookie"]).toBeUndefined();
+    const status = await request(app).get("/api/owner/session/status")
+      .set("Origin", "https://app.example").set("Sec-Fetch-Site", "cross-site");
+    expect(status.status).toBe(403);
+    expect(status.body.csrfToken).toBeUndefined();
+    expect(schemaChecks).toBe(0);
+    // ヘッダ無し＋APP_URL https Origin: 例外排除により正パスフレーズでも403
+    const headerless = await request(app).post("/api/owner/session/login")
+      .set("Origin", "https://app.example").send({ passphrase: PASSPHRASE });
+    expect(headerless.status).toBe(403);
+    expect(headerless.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    expect(headerless.headers["set-cookie"]).toBeUndefined();
+    // logout/statusも同じくAPP_URL例外なし（statusはcsrfTokenを返さない）
+    const logout = await request(app).post("/api/owner/session/logout")
+      .set("Origin", "https://app.example").send({});
+    expect(logout.status).toBe(403);
+    const headerlessStatus = await request(app).get("/api/owner/session/status")
+      .set("Origin", "https://app.example");
+    expect(headerlessStatus.status).toBe(403);
+    expect(headerlessStatus.body.csrfToken).toBeUndefined();
+    // 全て共有ストア（DB）へ到達しない
+    expect(schemaChecks).toBe(0);
+  });
+
+  it("common-guard equivalence: APP_URL http downgrade is not an exception", async () => {
+    const app = appWithStore({ APP_URL: "http://app.example" });
+    const res = await request(app).post("/api/owner/session/login")
+      .set("Origin", "http://app.example").send({ passphrase: PASSPHRASE });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("common-guard equivalence: non-serialized Origin (path/userinfo) is blocked", async () => {
+    const app = appWithStore();
+    for (const bad of [`${ORIGIN}/path`, "http://user@127.0.0.1"]) {
+      const res = await request(app).post("/api/owner/session/login").set("Origin", bad).send({ passphrase: PASSPHRASE });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    }
+  });
 });
