@@ -491,4 +491,44 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
       expect(isOriginGenuineReviewFindingsRequest(message), message).toBe(expected);
     }
   });
+
+  // ChatGPT external reinspection 2026-12-31 (8.77/10): B01-B10
+  // relation cases. The review target must be the supplied
+  // technical material, not merely co-present with it.
+  it("B01-B10: review target relation, misses safe", () => {
+    const py = "\n```python\ndef hello():\n    return \"hello\"\n```";
+    const cases: Array<[string, boolean]> = [
+      [`このコードの説明をしてください。${py}`, false], // B01 explain, not review
+      [`このコードをレビューしてください。${py}`, true], // B02
+      [`映画のレビューを書いてください。コード部分は無視して。${py}`, false], // B03 ignore material
+      ["このSQLの説明をしてください。\n```sql\nSELECT * FROM users\n```", false], // B04
+      ["このSQLのセキュリティ監査をしてください。\n```sql\nSELECT * FROM users\n```", true], // B05
+      [`次のコードをレビューしてください。${py}\n\`\`\`sql\nSELECT 1`, false], // B06 one unclosed -> safe
+      ["次のコードをレビューしてください。\n``` Python \ndef f():\n    return 1\n```", true], // B07 lang case/space
+      [`Please review this code for bugs.${py}`, true], // B08 en ask + fence
+      [`${"背景の説明です。".repeat(200)}次のコードをレビューしてください。${py}`, true], // B09 long prose
+      [`このレストランのレビューを書いてください。${py}`, false], // B10 general target + technical fence
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
+  // External reinspection P0: fence scanning must stay linear on
+  // adversarial input (repeated fences, malformed headers, huge
+  // unclosed fence). Bounds are generous; a quadratic scan of
+  // ~1M chars would take orders of magnitude longer.
+  it("adversarial fence input stays linear and safe-side", () => {
+    const attacks = [
+      "次のコードをレビューしてください。\n" + "```".repeat(333_333),
+      "次のコードをレビューしてください。\n" + "```".repeat(100_000) + "x\n",
+      "次のコードをレビューしてください。\n```python\n" + "x".repeat(1_000_000),
+      "次のコードをレビューしてください。\n" + "```a`".repeat(200_000) + "\n",
+    ];
+    for (const attack of attacks) {
+      const started = performance.now();
+      expect(isOriginGenuineReviewFindingsRequest(attack)).toBe(false);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
+  });
 });

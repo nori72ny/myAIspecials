@@ -28,12 +28,69 @@ export interface OriginCodeTaskRouteDecision {
   completionBudgetTokens: number | null;
 }
 
+interface ScannedFence {
+  lang: string;
+  body: string;
+}
+
+/**
+ * Single-pass fence scanner (2026-12-31, PR #1995 external
+ * reinspection 8.77/10 P0). The previous fence regex was flagged by
+ * CodeQL as polynomial, and the indexOf retry loop that replaced it
+ * could rescan the same newline for every malformed header
+ * ("```".repeat(n) + "x\n"), which is quadratic. This state machine
+ * examines each character a bounded number of times: prose is
+ * scanned once for an opening fence, fence content once for its
+ * closing fence, and scanning resumes after the close. An unclosed
+ * fence ends the scan (the remainder stays prose), so no position
+ * is ever rescanned. Total work is O(message length).
+ */
+function scanFences(message: string): {
+  prose: string;
+  fences: ScannedFence[];
+  hasUnclosedFence: boolean;
+} {
+  const proseParts: string[] = [];
+  const fences: ScannedFence[] = [];
+  const n = message.length;
+  let proseStart = 0;
+  let i = 0;
+  let hasUnclosedFence = false;
+  while (i + 2 < n) {
+    if (message[i] !== "`" || message[i + 1] !== "`" || message[i + 2] !== "`") {
+      i += 1;
+      continue;
+    }
+    // Opening fence at i: scan once for the closing fence.
+    let close = -1;
+    for (let j = i + 3; j + 2 < n; j += 1) {
+      if (message[j] === "`" && message[j + 1] === "`" && message[j + 2] === "`") {
+        close = j;
+        break;
+      }
+    }
+    if (close < 0) {
+      hasUnclosedFence = true;
+      break;
+    }
+    proseParts.push(message.slice(proseStart, i), " ");
+    const inner = message.slice(i + 3, close);
+    const newline = inner.indexOf("\n");
+    fences.push(
+      newline < 0
+        ? { lang: inner, body: "" }
+        : { lang: inner.slice(0, newline), body: inner.slice(newline + 1) },
+    );
+    i = close + 3;
+    proseStart = i;
+  }
+  proseParts.push(message.slice(proseStart));
+  return { prose: proseParts.join(""), fences, hasUnclosedFence };
+}
+
 function splitFences(message: string): { prose: string; fenceCount: number } {
-  const fences = message.match(/```[\s\S]*?```/g) ?? [];
-  return {
-    prose: fences.length === 0 ? message : message.replace(/```[\s\S]*?```/g, " "),
-    fenceCount: fences.length,
-  };
+  const { prose, fences } = scanFences(message);
+  return { prose, fenceCount: fences.length };
 }
 
 export function classifyOriginCodeTaskKind(message: string): OriginCodeTaskKind {
@@ -70,38 +127,34 @@ const TECHNICAL_OBJECT = /コード|プログラム|スクリプト|関数|実�
 const TECHNICAL_REVIEW_ASK = /脆弱|セキュリティ|security|vulnerabilit|監査|audit/i;
 const GENERAL_REVIEW_OBJECT = /映画|ドラマ|アニメ|漫画|マンガ|小説|書籍|本|商品|製品|作品|音楽|楽曲|ゲーム|レストラン|飲食店|ホテル|旅行|movie|film|book|novel|product|restaurant|hotel|game|song|music/i;
 
-function hasTechnicalMaterial(message: string): boolean {
-  // Linear indexOf scan, no fence regex: CodeQL flagged the previous
-  // fence-matching regex as polynomial on uncontrolled input
-  // (2026-12-31, PR #1995 CI).
-  let from = 0;
-  for (;;) {
-    const open = message.indexOf("```", from);
-    if (open < 0) return false;
-    const langEnd = message.indexOf("\n", open + 3);
-    if (langEnd < 0) return false;
-    const lang = message.slice(open + 3, langEnd);
-    if (lang.includes("`")) {
-      from = open + 3;
-      continue;
-    }
-    const close = message.indexOf("```", langEnd + 1);
-    if (close < 0) return false;
-    const body = message.slice(langEnd + 1, close);
-    if (TECHNICAL_FENCE_LANG.test(lang.trim())) return true;
+function hasTechnicalMaterial(fences: readonly ScannedFence[]): boolean {
+  return fences.some(({ lang, body }) => {
+    // Language label: case/space tolerant, first token wins
+    // (" Python ", "python title=x").
+    const langToken = lang.trim().split(/\s+/, 1)[0] ?? "";
+    if (TECHNICAL_FENCE_LANG.test(langToken)) return true;
     // Unlabelled fence: require code/config shape, not plain prose.
-    if (/(?:^|\n)\s*(?:def |function |class |const |let |var |import |from \S+ import|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|CREATE\b|#include|public |private |return\b|if\s*\(|for\s*\(|while\s*\()/i.test(body)
-      || /[{};]\s*$|=>|:=|==|!=|&&|\|\|/m.test(body)) return true;
-    from = close + 3;
-  }
+    // Inspect only a bounded prefix so a huge body cannot make the
+    // shape regexes the bottleneck; material shape shows up early.
+    const head = body.length > 8192 ? body.slice(0, 8192) : body;
+    return /(?:^|\n)[ \t]*(?:def |function |class |const |let |var |import |from \S+ import|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|CREATE\b|#include|public |private |return\b|if\s*\(|for\s*\(|while\s*\()/i.test(head)
+      || /[{};][ \t]*$|=>|:=|==|!=|&&|\|\|/m.test(head);
+  });
 }
+
+const IGNORE_MATERIAL = /(?:コード|code)[^。\n]{0,12}(?:無視|ignore)|(?:ignore|disregard)[^.\n]{0,20}\bcode\b/i;
 
 export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
   if (!message) return false;
-  const { prose, fenceCount } = splitFences(message);
+  const { prose, fences, hasUnclosedFence } = scanFences(message);
   // No fenced material (incl. unclosed fence / past-turn-only code):
-  // safe ordinary prose review, never findings-JSON rejection.
-  if (fenceCount === 0 || !hasTechnicalMaterial(message)) return false;
+  // safe ordinary prose review, never findings-JSON rejection. A
+  // trailing unclosed fence also stays safe-side: the material
+  // boundary is ambiguous, so do not force the findings contract.
+  if (fences.length === 0 || hasUnclosedFence || !hasTechnicalMaterial(fences)) return false;
+  // Explicitly ignoring the supplied code ("コード部分は無視して")
+  // means the review target is something else (external B03).
+  if (IGNORE_MATERIAL.test(prose)) return false;
   const reviewAsk = /レビュー|review|監査|脆弱|セキュリティ|security|指摘|問題点|audit/i.test(prose);
   if (!reviewAsk) return false;
   const technicalObject = TECHNICAL_OBJECT.test(prose);
