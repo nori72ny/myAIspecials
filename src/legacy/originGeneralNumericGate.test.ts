@@ -14,11 +14,21 @@ import type { OriginProviderStreamExecutor } from "./originProviderStreamClient"
 // contradicts the request's own amount gets the concrete disclosure
 // note on both chat routes; a correct answer is delivered untouched.
 // TOTAL_PROSE_MISMATCH is only ever logged, never noted.
+//
+// The gate cases use a request the deterministic calculation parser
+// does not claim: it asks for the amount AND its breakdown table,
+// so it is not a whole-question calculation and reaches the model
+// route the gate guards (2026-12-31: the previous phrasing,
+// 「…の金額を計算してください」, became a deterministic tax answer
+// when request wrappers started being stripped, so the model route
+// — and this gate — never ran). That phrasing is pinned separately
+// below as a deterministic-answer case.
 
 const evidence = DEFAULT_ORIGIN_FREE_MODEL_CATALOG[0];
 const catalogNow = () => Date.parse(evidence.verifiedAt) + 1;
 
-const TAX_REQUEST = "200万円の消費税10%込みの金額を計算してください";
+const TAX_REQUEST = "200万円の消費税10%込みの金額と、その内訳を表で示してください";
+const DETERMINISTIC_TAX_REQUEST = "200万円の消費税10%込みの金額を計算してください";
 const BREAKDOWN_REQUEST = "200万円の内訳を表で示してください";
 const INCIDENT_ANSWER = [
   "200万円に消費税10%を加えた税込金額は、220万円です。",
@@ -78,19 +88,19 @@ function streamingApp(answer: string) {
 }
 
 function jsonApp(answer: string) {
-  const execute = vi.fn(async () => result(answer)) as unknown as OriginChatExecutor;
+  const execute = vi.fn(async () => result(answer));
   const app = express();
   app.use(express.json());
   app.use(createOriginChatRouter({
     env: { OPENROUTER_API_KEY: "synthetic-key" },
-    execute,
+    execute: execute as unknown as OriginChatExecutor,
     research: async () => ({ ok: false, sources: [], failure: { stage: "web-search", code: "NO_RESULTS" } }),
     researchSynthesis: null,
     now: (() => { let current = 1_000; return () => { current += 25; return current; }; })(),
     catalogNow,
     createRequestId: () => "origin-gnc-json-test",
   }));
-  return app;
+  return { app, execute };
 }
 
 describe("general numeric consistency gate (DR-P20)", () => {
@@ -142,7 +152,7 @@ describe("general numeric consistency gate (DR-P20)", () => {
 
   it("JSON route: delivers the incident answer with the note appended", async () => {
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
-    const response = await request(jsonApp(INCIDENT_ANSWER))
+    const response = await request(jsonApp(INCIDENT_ANSWER).app)
       .post("/api/chat")
       .send({ messages: [{ role: "user", content: TAX_REQUEST }] });
 
@@ -159,11 +169,25 @@ describe("general numeric consistency gate (DR-P20)", () => {
 
   it("JSON route: the correct answer is delivered exactly as generated", async () => {
     vi.spyOn(console, "info").mockImplementation(() => {});
-    const response = await request(jsonApp(CORRECT_ANSWER))
+    const response = await request(jsonApp(CORRECT_ANSWER).app)
       .post("/api/chat")
       .send({ messages: [{ role: "user", content: TAX_REQUEST }] });
 
     expect(response.status).toBe(200);
     expect(response.body.content).toBe(CORRECT_ANSWER);
+  });
+
+  it("JSON route: the whole-question tax phrasing is answered deterministically, model untouched", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const { app, execute } = jsonApp(INCIDENT_ANSWER);
+    const response = await request(app)
+      .post("/api/chat")
+      .send({ messages: [{ role: "user", content: DETERMINISTIC_TAX_REQUEST }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe("200万円の消費税10%込みの金額は、2,200,000円（220万円）です。");
+    expect(response.body.content).not.toContain(NOTE_MARKER);
+    expect(execute).not.toHaveBeenCalled();
+    expect(shadowCalls(infoSpy).length).toBe(0);
   });
 });
