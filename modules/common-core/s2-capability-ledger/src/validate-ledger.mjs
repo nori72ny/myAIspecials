@@ -80,6 +80,11 @@ const validation = validateLedger(ledger, {
 const summary = summarizeLedger(ledger);
 const freshness = freshnessReport(ledger, nowIso);
 console.log(`evaluatedAt: ${nowIso}${nowArg ? ' (--now)' : ' (run time)'}`);
+// M-3 (Claude v11): record the execution environment with every
+// ledger verdict, so a result can be reproduced / compared across
+// machines instead of floating free of node/platform/timezone.
+console.log(`environment: node=${process.version} platform=${process.platform} arch=${process.arch} ` +
+  `timezone=${Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'unknown'}`);
 // Validation verdict prints before shadow routing so a broken ledger
 // still reports NG by name instead of dying inside the rehearsal.
 console.log(`validation: ${validation.ok ? 'OK' : 'NG'}`);
@@ -108,8 +113,15 @@ const unknownFresh = freshness.filter((f) => f.fresh === null);
 console.log(`fresh (<=30d at run time): ${freshness.filter((f) => f.fresh === true).length}/${freshness.length}` +
   (unknownFresh.length ? ` unknown=${unknownFresh.length} (${unknownFresh.map((f) => f.recordId).join(',')})` : '') +
   (freshness.some((f) => f.fresh === false) ? ` stale=${freshness.filter((f) => f.fresh === false).map((f) => f.recordId).join(',')}` : ''));
-console.log(`note: record denominators are asOf=${ledger.asOf} values and may differ from current measurements; ` +
-  'pass currentCounts to validateLedger for staleness detection (not a pass)');
+// E-5 (Perplexity v11): the denominator note must name the actual
+// CLI flag and must not claim "unchecked" after --counts was given.
+console.log(countsArg
+  ? `note: record denominators are asOf=${ledger.asOf} values; staleness was checked ` +
+    'against the --counts file supplied (a mismatch fails validation; not a pass)'
+  : `note: record denominators are asOf=${ledger.asOf} values and may differ from current ` +
+    'measurements (e.g. a test-count record can lag the current suite); denominator ' +
+    'staleness was NOT checked -- pass --counts=<json file {recordId: currentDenominator}> ' +
+    'to check it (not a pass)');
 console.log('shadow routing (decision only, nothing executed):');
 for (const s of shadow) {
   const d = s.decision;

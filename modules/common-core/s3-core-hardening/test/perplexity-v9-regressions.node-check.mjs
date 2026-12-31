@@ -190,8 +190,8 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
   const mins = Object.fromEntries(
     [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)]
       .map((m) => [m[1], Number(m[2])]));
-  // Actual counts measured 2026-12-31 on the integrated tree (213 total
-  // after Claude v10 +14; provenance table in the runner, L-3).
+  // Actual counts measured 2026-12-31 on the integrated tree (224 total
+  // after Claude v11 patch +4 and v11 regressions +7; runner table, L-3).
   // Raise a minimum in the same change that adds tests; never lower one.
   assert.deepEqual(mins, {
     's1-core-contract/test/core-contract.node-check.mjs': 68,
@@ -207,6 +207,8 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
     's3-core-hardening/test/perplexity-v8-regressions.node-check.mjs': 7,
     's3-core-hardening/test/perplexity-v9-regressions.node-check.mjs': 12,
     's3-core-hardening/test/property.node-check.mjs': 13,
+    's3-core-hardening/test/gate-v11.node-check.mjs': 4,
+    's3-core-hardening/test/v11-regressions.node-check.mjs': 7,
   });
 });
 
@@ -233,11 +235,11 @@ test('L-2: payloadType and nonce are required approval fields in S1', () => {
 test('L-1/L-3: README test count and runner provenance agree with actuals', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const readme = readFileSync(join(here, '..', '..', 'README.md'), 'utf8');
-  assert.ok(readme.includes('213件'), 'common-core README must state the integrated count');
-  assert.ok(readme.includes('期待ファイル13件'), 'common-core README must state the file count');
+  assert.ok(readme.includes('224件'), 'common-core README must state the integrated count');
+  assert.ok(readme.includes('期待ファイル15件'), 'common-core README must state the file count');
   const runner = readFileSync(join(here, '..', '..', '..', '..', 'scripts', 'run-common-core-tests.mjs'), 'utf8');
-  // Provenance: 167 + 12 + 8 + 12 + Claude v10 14 = 213.
-  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', '= 213']) {
+  // Provenance: 167 + 12 + 8 + 12 + Claude v10 14 + v11 patch 4 + v11 regressions 7 = 224.
+  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', 'Claude v11 patch +4', 'v11 regressions +7', '= 224']) {
     assert.ok(runner.includes(frag), `runner provenance missing: ${frag}`);
   }
 });

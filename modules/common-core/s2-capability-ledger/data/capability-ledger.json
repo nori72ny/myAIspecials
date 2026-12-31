@@ -7,7 +7,8 @@
     "外部点（/10）・本番再測定（件数）・世界比較目安（/100）は分母が異なるため混ぜない。metricDefinitionに各レコードの分母の意味を明記する。",
     "allAxesMinは出典が全軸の最小値を特定できる場合のみ入れる。平均点や総合点から推定しない。",
     "measuredAtは測定日（UNVERIFIEDは出典記録日）。時刻まで出典で特定できないものは日付のみとし、時刻を捏造しない。",
-    "公開側（ORIGIN）用マスク台帳：構造・件数・証拠段階・数値は実データ台帳と同一だが、接続方法・運用状態・証跡期限・出典詳細などの攻撃面記載は除去／一般化した。実データはprivate側（SOLA）のみに保持する。"
+    "公開側（ORIGIN）用マスク台帳：構造・件数・証拠段階・数値は実データ台帳と同一だが、接続方法・運用状態・証跡期限・出典詳細などの攻撃面記載は除去／一般化した。実データはprivate側（SOLA）のみに保持する。",
+    "分母はasOf時点の値であり現行測定と異なる場合がある（例：S1契約レコードの分母18は現行テスト68件より古い）。--counts未指定の検証では分母陳腐化は未確認であり、鮮度（30日窓）とは別に扱う。"
   ],
   "ledgerId": "origin-sola-capability-ledger",
   "ledgerVersion": "0.2.0-s2-shadow-readonly-masked-public",
@@ -38,7 +39,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-agent-execution-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "agent-execution",
@@ -63,7 +64,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-code-production-47-20261228#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "code-generation",
@@ -87,11 +88,11 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-code-external-pr1969-20261229#1 (masked; source detail held in private ledger)"
         },
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-code-external-pr1969-20261229#2 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "code-generation",
@@ -116,7 +117,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-image-additional24-20261228#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "image-generation",
@@ -140,7 +141,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-voice-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "voice-interaction",
@@ -164,7 +165,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-jarvis-operator12-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "jarvis-operation",
@@ -189,7 +190,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-auth-external-pr1922-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "authentication",
@@ -214,11 +215,11 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-interop-session-20261225#1 (masked; source detail held in private ledger)"
         },
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-interop-session-20261225#2 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "interop-session",
@@ -244,7 +245,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-chat-free-route-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "chat-route",
@@ -268,7 +269,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-companion-tests-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "companion-app",
@@ -292,7 +293,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:origin-overall-world-level-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "unit": "percent",
@@ -316,7 +317,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-answer-production-121-20261228#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "answer-accuracy",
@@ -340,7 +341,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-external-round23-20261228#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "answer-accuracy",
@@ -364,7 +365,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-search-news-20261228#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "search-news",
@@ -388,11 +389,11 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-analysis-20261229#1 (masked; source detail held in private ledger)"
         },
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-analysis-20261229#2 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "analysis",
@@ -416,7 +417,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-document-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "document-creation",
@@ -441,7 +442,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-calculation-production-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "calculation",
@@ -466,7 +467,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-privacy-guard-20261206#1 (masked; source detail held in private ledger)"
         }
       ],
       "taskCategory": "privacy-guard",
@@ -490,7 +491,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:sola-overall-world-level-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "unit": "percent",
@@ -513,7 +514,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:shared-self-update-effectiveness-20261229#1 (masked; source detail held in private ledger)"
         }
       ],
       "unit": "count",
@@ -536,11 +537,11 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:shared-s1-core-contract-20261228#1 (masked; source detail held in private ledger)"
         },
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:shared-s1-core-contract-20261228#2 (masked; source detail held in private ledger)"
         }
       ],
       "unit": "count",
@@ -563,7 +564,7 @@
       "sourceRefs": [
         {
           "file": "private-source (masked)",
-          "locator": "出典詳細はprivate台帳に保持（公開側では一般化）"
+          "locator": "private-ledger:shared-external-audit7-20261228#1 (masked; source detail held in private ledger)"
         }
       ],
       "unit": "count",

@@ -258,6 +258,10 @@ export function consumeApprovalIds(storeDir, rawEntries, rawOpts = {}) {
   if (new Set(entries.map((e) => e.approvalId)).size !== entries.length) {
     return { ok: false, errors: ['APPROVAL_REUSED_ACROSS_OPERATIONS'], consumedApprovalIds: [] };
   }
+  if (opts.now !== undefined && !(typeof opts.now === 'number'
+      && Number.isFinite(opts.now) && Math.abs(opts.now) <= 8.64e15)) {
+    return { ok: false, errors: ['TRUSTED_NOW_INVALID'], consumedApprovalIds: [] };
+  }
   mkdirSync(storeDir, { recursive: true });
   const lock = acquireLock(storeDir, opts);
   if (!lock) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'], consumedApprovalIds: [] };

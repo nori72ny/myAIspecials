@@ -133,8 +133,11 @@ function validatePayload(p) {
   if (p.status !== 'approved') errors.push('APPROVAL_NOT_APPROVED');
   if (p.consumedAt !== null) errors.push('CONSUMED_AT_MUST_BE_NULL');
   if (!isHex64(p.targetHash)) errors.push('TARGET_HASH_INVALID');
-  if (typeof p.nonce !== 'string' || p.nonce.length < 16
-      || p.nonce.length > MAX_IDENTIFIER_LENGTH) errors.push('NONCE_TOO_SHORT');
+  if (typeof p.nonce === 'string' && p.nonce.length > MAX_IDENTIFIER_LENGTH) {
+    errors.push('IDENTIFIER_TOO_LONG:nonce');
+  } else if (typeof p.nonce !== 'string' || p.nonce.length < 16) {
+    errors.push('NONCE_TOO_SHORT');
+  }
   const issued = parseIsoInstant(p.issuedAt);
   const expires = parseIsoInstant(p.expiresAt);
   if (!Number.isFinite(issued)) errors.push('ISSUED_AT_INVALID');

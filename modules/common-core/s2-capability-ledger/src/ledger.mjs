@@ -84,8 +84,14 @@ export function validateLedger(rawLedger, rawOpts = {}) {
   for (const k of ledgerUnk.slice(0, MAX_UNKNOWN_FIELD_ENUM)) {
     errors.push(`UNKNOWN_LEDGER_FIELD:${reasonKey(k)}`);
   }
-  if (!isBoundedId(ledger.ledgerId)) errors.push('LEDGER_ID_REQUIRED');
-  if (!isBoundedId(ledger.ledgerVersion)) errors.push('LEDGER_VERSION_REQUIRED');
+  for (const f of ['ledgerId', 'ledgerVersion']) {
+    if (!isBoundedId(ledger[f])) {
+      errors.push(typeof ledger[f] === 'string'
+        && ledger[f].length > MAX_IDENTIFIER_LENGTH
+        ? `IDENTIFIER_TOO_LONG:${f}`
+        : `${f === 'ledgerId' ? 'LEDGER_ID' : 'LEDGER_VERSION'}_REQUIRED`);
+    }
+  }
   // Header honesty fields are structural claims, not decoration: the
   // CLI prints status, so an unvalidated status could claim a pass.
   if (ledger.status !== 'shadow-unwired-readonly') errors.push('LEDGER_STATUS_INVALID');
@@ -208,6 +214,14 @@ export function validateLedger(rawLedger, rawOpts = {}) {
           || s.locator.length > 2048
           || Object.keys(s).some((k) => !['file', 'locator'].includes(k)))) {
       errors.push(`${id}: SOURCE_REF_REQUIRED`);
+    } else if (new Set(record.sourceRefs.map((s) => `${s.file}\u0000${s.locator}`)).size
+        !== record.sourceRefs.length) {
+      // E-4 (Perplexity v11): duplicated citations cite nothing twice.
+      // The masked form previously carried one identical generic
+      // locator for all 26 refs, so no record could be traced to its
+      // own source entry; masked locators are now record-specific
+      // (private-ledger:<recordId>#n, detail stays private).
+      errors.push(`${id}: SOURCE_REF_DUPLICATE`);
     }
     // Time consistency: measuredAt after asOf is rejected by the S1
     // record validator (now = ledger.asOf); expiresAt must follow
@@ -224,7 +238,10 @@ export function validateLedger(rawLedger, rawOpts = {}) {
       }
     }
     if (record.taskCategory !== undefined && !isBoundedId(record.taskCategory)) {
-      errors.push(`${id}: TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING`);
+      errors.push(`${id}: ${typeof record.taskCategory === 'string'
+        && record.taskCategory.length > MAX_IDENTIFIER_LENGTH
+        ? 'IDENTIFIER_TOO_LONG:taskCategory'
+        : 'TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING'}`);
     }
     // D4 (Perplexity v7, integrated): expiresAtRedacted marks a
     // masked-form record whose private expiry was removed. It must
@@ -240,7 +257,10 @@ export function validateLedger(rawLedger, rawOpts = {}) {
     }
     for (const field of ['creatorId', 'evaluatorId']) {
       if (record[field] !== undefined && !isBoundedId(record[field])) {
-        errors.push(`${id}: ${field.toUpperCase()}_MUST_BE_NON_EMPTY_STRING`);
+        errors.push(`${id}: ${typeof record[field] === 'string'
+          && record[field].length > MAX_IDENTIFIER_LENGTH
+          ? `IDENTIFIER_TOO_LONG:${field}`
+          : `${field.toUpperCase()}_MUST_BE_NON_EMPTY_STRING`}`);
       }
     }
     if (record.evidenceStage === 'UNVERIFIED') {

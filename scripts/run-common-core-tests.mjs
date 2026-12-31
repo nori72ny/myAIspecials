@@ -32,7 +32,9 @@ import { fileURLToPath } from 'node:url';
 //   Claude v9 +8    (claude-v9-regression)
 //   Perplexity v9 + L-1..L-3 +12 (perplexity-v9-regressions: 9+3)
 //   Claude v10 +14 (claude-v10-regression)
-//   total           = 213  (13 expected files)
+//   Claude v11 patch +4 (gate-v11)
+//   v11 regressions +7 (v11-regressions: Perplexity E-1..E-8 / Claude M-1..M-3)
+//   total           = 224  (15 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -47,6 +49,8 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v8-regressions.node-check.mjs', 7],
   ['s3-core-hardening/test/perplexity-v9-regressions.node-check.mjs', 12],
   ['s3-core-hardening/test/property.node-check.mjs', 13],
+  ['s3-core-hardening/test/gate-v11.node-check.mjs', 4],
+  ['s3-core-hardening/test/v11-regressions.node-check.mjs', 7],
 ];
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -74,6 +78,9 @@ for (const d of readdirSync(root, { withFileTypes: true })) {
 }
 planned.sort((a, b) => (a.file < b.file ? -1 : 1));
 console.log(`[common-core] running ${planned.length} test file(s)`);
+// M-3/E-6 (v11): record execution environment with the run so local
+// and CI evidence can be compared; a local run is not CI evidence.
+console.log(`[common-core] environment: node=${process.version} platform=${process.platform} arch=${process.arch} timezone=${Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'unknown'}`);
 
 let totalTests = 0;
 let totalPass = 0;

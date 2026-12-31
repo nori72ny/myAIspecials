@@ -69,6 +69,62 @@ export const APPROVAL_AUDIENCES = Object.freeze(['ORIGIN', 'SOLA']);
 export const isBoundedId = (v) => typeof v === 'string' && v.length > 0
   && v.length <= MAX_IDENTIFIER_LENGTH;
 export const isApprovalAudience = (v) => APPROVAL_AUDIENCES.includes(v);
+// E-1 (Perplexity v11): endpoint FORMAT validation, single source for
+// S1/S3. Previously any non-empty string (http://169.254.169.254/…,
+// userinfo URLs, 'not a url') satisfied the recipient binding, so an
+// approval could be bound to a metadata/private/plaintext recipient.
+// Format only: https, no userinfo, no fragment, a dotted hostname or
+// a public IP literal. The destination ALLOWLIST itself remains a
+// wiring requirement (WIRING §18); format validity is not trust.
+function isPrivateIpv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  if (o.some((n) => n > 255)) return true;
+  const [a, b] = o;
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && (b === 0 || b === 88 || b === 168))
+    || (a === 198 && (b === 18 || b === 19 || b === 51))
+    || (a === 203 && b === 0);
+}
+function isPrivateIpv6(host) {
+  const h = host.toLowerCase();
+  if (h === '::1' || h === '::') return true;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h);
+  if (mapped) return isPrivateIpv4(mapped[1]) !== false;
+  // URL normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1.
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16); const lo = parseInt(mappedHex[2], 16);
+    return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`) !== false;
+  }
+  const first = h.split(':')[0];
+  const n = first === '' ? 0 : parseInt(first, 16);
+  if (Number.isNaN(n)) return true;
+  return (n & 0xffc0) === 0xfe80 || (n & 0xfe00) === 0xfc00
+    || (n & 0xff00) === 0xff00 || h.startsWith('2001:db8:') || h === '2001:db8::';
+}
+export function isValidEndpoint(value) {
+  if (typeof value !== 'string' || value.length === 0
+      || value.length > MAX_OP_STRING_LENGTH
+      || /[\s\u0000-\u001f\u007f]/.test(value)) return false;
+  let url;
+  try { url = new URL(value); } catch { return false; }
+  if (url.protocol !== 'https:' || url.username || url.password
+      || url.hash || !url.hostname) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (host === 'localhost' || host.endsWith('.localhost')
+      || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (host.includes(':')) return !isPrivateIpv6(host);
+  const v4 = isPrivateIpv4(host);
+  if (v4 !== null) return !v4;
+  // Dotted DNS name only; single labels are intranet shorthand.
+  return host.includes('.') && !host.startsWith('.') && !host.endsWith('.')
+    && !host.includes('..') && /^[a-z0-9.-]+$/.test(host);
+}
 // Reason-safe rendering of an untrusted key/id: never echo it whole.
 export const reasonKey = (k) => (typeof k === 'string' && k.length <= 128 ? k : '(long-key)');
 export function snapshotFrozen(value) {
@@ -430,10 +486,14 @@ function validateShareRequestInternal(rawReq, rawOpts = {}, checkApprovalCard = 
       && req.destination === 'peer' && req.payloadDigest !== req.payloadHash) {
     errors.push('PAYLOAD_DIGEST_MISMATCH');
   }
-  if (req.destination === 'external'
-      && !(typeof req.endpoint === 'string' && req.endpoint.length > 0
-        && req.endpoint.length <= MAX_OP_STRING_LENGTH)) {
-    errors.push('ENDPOINT_REQUIRED');
+  if (req.destination === 'external') {
+    if (req.endpoint === undefined || req.endpoint === null || req.endpoint === '') {
+      errors.push('ENDPOINT_REQUIRED');
+    } else if (!isValidEndpoint(req.endpoint)) {
+      errors.push('ENDPOINT_INVALID');
+    }
+  } else if (req.endpoint !== undefined && !isValidEndpoint(req.endpoint)) {
+    errors.push('ENDPOINT_INVALID');
   }
   if (req.dataClass === 'L3' && req.destination !== 'local') errors.push('L3_SHARE_DENIED');
   if (req.dataClass === 'L2') {
@@ -453,6 +513,17 @@ function validateShareRequestInternal(rawReq, rawOpts = {}, checkApprovalCard = 
       if (req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     } else if (req.destination === 'external') {
       errors.push('L2_EXTERNAL_SEND_DENIED');
+    } else if (req.destination === 'local') {
+      // E-3 (Perplexity v11): L2 local consent is ONE rule. Top-level
+      // routing (F-01) and the S3 gate already required the trio for
+      // local L2, but a composite local STEP (and a direct local
+      // share request) needed none, so the same unit routed in S1
+      // and denied in S3. The trio now applies here, which covers
+      // steps via checkSteps; consent is still per-unit, never
+      // borrowed from the composite parent.
+      if (req.itemConsent !== true) errors.push('L2_ITEM_CONSENT_REQUIRED');
+      if (req.normalized !== true) errors.push('L2_NORMALIZED_ITEM_REQUIRED');
+      if (req.containsFreeText !== false) errors.push('L2_FREE_TEXT_DENIED');
     }
   }
   // X-2: $0 is absolute for every destination, peer included. A peer
@@ -541,8 +612,10 @@ export function validateApproval(rawApproval, rawOpts = {}) {
   if (approval.payloadType !== CONTRACT.approval.payloadType) {
     errors.push('UNKNOWN_PAYLOAD_TYPE');
   }
-  if (!(typeof approval.nonce === 'string' && approval.nonce.length >= 16
-      && approval.nonce.length <= MAX_IDENTIFIER_LENGTH)) {
+  if (typeof approval.nonce === 'string'
+      && approval.nonce.length > MAX_IDENTIFIER_LENGTH) {
+    errors.push('IDENTIFIER_TOO_LONG:nonce');
+  } else if (!(typeof approval.nonce === 'string' && approval.nonce.length >= 16)) {
     errors.push('NONCE_TOO_SHORT');
   }
   if (!opts.expectedOperationType) errors.push('EXPECTED_OPERATION_TYPE_REQUIRED');
@@ -614,7 +687,11 @@ export function validateCapabilityRecord(rawRecord, rawOpts = {}) {
   let record;
   try { record = snapshotFrozen(rawRecord); } catch (e) { return ng([snapshotErrorCode(e)]); }
   const errors = cappedUnknownErrors(record, 'capabilityRecord');
-  if (!isBoundedId(record.capabilityId)) errors.push('CAPABILITY_ID_REQUIRED');
+  if (!isBoundedId(record.capabilityId)) {
+    errors.push(typeof record.capabilityId === 'string'
+      && record.capabilityId.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:capabilityId' : 'CAPABILITY_ID_REQUIRED');
+  }
   if (!['ORIGIN', 'SOLA', 'shared'].includes(record.owner)) errors.push('UNKNOWN_OWNER');
   if (!EVIDENCE_STAGES.includes(record.evidenceStage)) errors.push('UNKNOWN_EVIDENCE_STAGE');
   if (!(Number.isInteger(record.denominator) && record.denominator > 0)) errors.push('DENOMINATOR_REQUIRED');
@@ -743,9 +820,7 @@ function structuralChecks(obj, def, tag, invalid) {
   // meaning depended on destination and must not be the only binding.
   if (obj.operationHash !== undefined && !isHex64(obj.operationHash)) invalid.push(`${tag}OPERATION_HASH_INVALID`);
   if (obj.payloadDigest !== undefined && !isHex64(obj.payloadDigest)) invalid.push(`${tag}PAYLOAD_DIGEST_INVALID`);
-  if (obj.endpoint !== undefined
-      && !(typeof obj.endpoint === 'string' && obj.endpoint.length > 0
-        && obj.endpoint.length <= MAX_OP_STRING_LENGTH)) {
+  if (obj.endpoint !== undefined && !isValidEndpoint(obj.endpoint)) {
     invalid.push(`${tag}ENDPOINT_INVALID`);
   }
   if (obj.approval !== undefined && obj.approval !== null) {
@@ -1255,11 +1330,9 @@ function decideRoutingInner(input, opts = {}) {
   {
     const shareErrors = [];
     const topDest = effectiveDestination(input, topBinding);
-    // F-01: top-level L2 routing requires the item-consent trio when
-    // no destination is declared (derived local included); S3 mirrors
-    // this for local ops (D-09 alignment). Composite steps keep the
-    // step policy (local step needs no trio in S1; unified entry is
-    // stricter via the gate).
+    // F-01/E-3: L2 local requires the item-consent trio at the top
+    // level, on composite steps (via share inspection) and in S3 --
+    // one rule, per unit, never borrowed from the parent.
     if (input.dataClass === 'L2' && (topDest === undefined || topDest === 'local')) {
       if (input.itemConsent !== true) shareErrors.push('L2_ITEM_CONSENT_REQUIRED');
       if (input.normalized !== true) shareErrors.push('L2_NORMALIZED_ITEM_REQUIRED');

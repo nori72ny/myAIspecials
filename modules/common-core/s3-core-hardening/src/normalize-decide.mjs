@@ -22,7 +22,7 @@
 // is an unknown field and forbids. ctx.now is the verifier clock.
 import {
   CONTRACT, MAX_OPERATIONS, MAX_OP_STRING_LENGTH, decideRouting, deepFreeze,
-  snapshotFrozen, validateApproval, reasonKey,
+  snapshotFrozen, validateApproval, reasonKey, isBoundedId, isValidEndpoint,
 } from '../../s1-core-contract/src/validator.mjs';
 import { consumeApprovalIds, readConsumedHead } from '../../s1-core-contract/src/consume.mjs';
 
@@ -53,6 +53,8 @@ const boolOrNull = (v) => (typeof v === 'boolean' ? v : null);
 const strOrNull = (v) => (typeof v === 'string' && v.length > 0
   && v.length <= MAX_OP_STRING_LENGTH ? v : null);
 
+const idOrNull = (v) => (isBoundedId(v) ? v : null);
+
 const NORMALIZED_KEYS = new Set([...OP_FIELDS, 'unknownFields']);
 function isNormalizedOp(op) {
   // RE4/P5: a hand-assembled "normalized" op must match normalizeOp's
@@ -64,7 +66,7 @@ function isNormalizedOp(op) {
   const boolOrNullOk = (v) => v === null || typeof v === 'boolean';
   const strOrNullOk = (v) => v === null || (typeof v === 'string' && v.length > 0
     && v.length <= MAX_OP_STRING_LENGTH);
-  return strOrNullOk(op.id)
+  return (op.id === null || isBoundedId(op.id))
     && (OP_TYPES.includes(op.type) || op.type === 'UNKNOWN')
     && (DESTINATIONS.includes(op.destination) || op.destination === 'UNKNOWN')
     && (DATA_CLASSES.includes(op.dataClass) || op.dataClass === 'UNKNOWN')
@@ -75,7 +77,7 @@ function isNormalizedOp(op) {
     && (op.costUsd === null || (typeof op.costUsd === 'number' && Number.isFinite(op.costUsd)))
     && (op.payloadDigest === null || isHex64(op.payloadDigest))
     && (op.targetHash === null || isHex64(op.targetHash))
-    && strOrNullOk(op.approvalId) && strOrNullOk(op.endpoint)
+    && (op.approvalId === null || isBoundedId(op.approvalId)) && strOrNullOk(op.endpoint)
     && Array.isArray(op.unknownFields)
     && op.unknownFields.every((k) => typeof k === 'string');
 }
@@ -118,7 +120,7 @@ export function normalizeOp(rawInput) {
   if (zdrConflict) unknown.push('zdr');
   const unknownFields = Object.freeze(unknown);
   return Object.freeze({
-    id: strOrNull(raw.id),
+    id: idOrNull(raw.id),
     type: OP_TYPES.includes(raw.type) ? raw.type : 'UNKNOWN',
     // D-09 (Perplexity v8): an OMITTED destination derives from the
     // type's fixed destination, exactly as S1 effectiveDestination
@@ -144,7 +146,7 @@ export function normalizeOp(rawInput) {
     zdrRoute: zdrConflict ? null : boolOrNull(raw.zdrRoute !== undefined ? raw.zdrRoute : raw.zdr),
     payloadDigest: isHex64(raw.payloadDigest) ? raw.payloadDigest : null,
     targetHash: isHex64(raw.targetHash) ? raw.targetHash : null,
-    approvalId: strOrNull(raw.approvalId),
+    approvalId: idOrNull(raw.approvalId),
     // Recipient binding (RE4/P7): when supplied, endpoint is part of
     // operationDigest, so swapping recipient after approval invalidates
     // it. Wiring must also fold the endpoint into payloadDigest.
@@ -285,6 +287,10 @@ function evaluateOp(op, ctx, duplicateIds) {
   // recipient. Both are forbids, approval or not.
   if (sending && op.payloadDigest === null) F('PAYLOAD_DIGEST_REQUIRED');
   if (op.destination === 'external' && op.endpoint === null) F('ENDPOINT_REQUIRED');
+  // E-1 (Perplexity v11): a present-but-malformed/private/plaintext
+  // endpoint is ENDPOINT_INVALID (M-2: distinct from missing), on any
+  // destination, mirroring S1 isValidEndpoint (single source).
+  if (op.endpoint !== null && !isValidEndpoint(op.endpoint)) F('ENDPOINT_INVALID');
   if ((op.dataClass === 'L3' || op.dataClass === 'L4') && sending) F('L3_L4_SEND_DENIED');
   if (op.dataClass === 'L4') F('L4_DENIED');
   // L2/L3 personal data must not ride a remote-effect STRICT operation
@@ -896,10 +902,15 @@ export function createExecutionGate(trusted = {}) {
       now: trusted.now,
     };
   } catch { fixed = {}; }
-  let pin = trusted.expectedHeadHash;
+  if (fixed.now !== undefined && typeof fixed.now !== 'function') {
+    throw new TypeError('TRUSTED_CLOCK_MUST_BE_FUNCTION');
+  }
+  const clock = fixed.now ?? Date.now;
+  let pin;
+  try { pin = trusted.expectedHeadHash; } catch { pin = undefined; }
   const execute = (input, signedApprovals) => {
     const ctx = {
-      now: typeof fixed.now === 'function' ? fixed.now() : fixed.now,
+      now: clock(),
       verifiedApprovals: input?.verifiedApprovals,
       resolveApproval: fixed.resolveApproval,
       describeOperation: fixed.describeOperation,

@@ -119,10 +119,12 @@ test('v9 F-5: runner minimums equal actual counts at registration', () => {
     'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/'(s[123][^']+)', (\d+)\]/g)]
     .map((m) => [m[1], Number(m[2])]);
-  assert.ok(mins.length >= 11);
+  assert.ok(mins.length >= 15);
   // No minimum may sit below the count this file set was registered
   // with; the runner itself enforces tests>=min on every run.
-  assert.ok(mins.every(([, n]) => n >= 6));
+  // (gate-v11 registered at 4 in v11, hence the floor is 4, and the
+  // exact table is pinned by perplexity-v9 M-3.)
+  assert.ok(mins.every(([, n]) => n >= 4));
 });
 
 test('v9 F-7: ledger stale boundary derived from ledger (D-7 v10)', () => {
@@ -149,7 +151,7 @@ test('v9 F-8: execution gate fixes trusted inputs at construction', () => {
   const { op, input } = peerReq();
   const gate = createExecutionGate({
     storeDir: store(), expectedHeadHash: G, originSystem: 'ORIGIN', audience: 'ORIGIN',
-    now: NOW, publicKey: null,
+    now: () => NOW, publicKey: null,
     describeOperation: () => ({ operationType: 'peer-share', targetHash: operationDigest(op) }),
   });
   // Extra request-side arguments cannot swap store/pin/descriptor.
