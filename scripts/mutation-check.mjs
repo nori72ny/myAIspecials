@@ -1,8 +1,10 @@
 // F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
-// v15) + D-E (Perplexity v16): mutation check expanded 2 -> 6 -> 8
-// -> 10 mutants (canonical-IPv4 guard, endpoint format, DNS-answer
-// check, ledger STALE, port-0 guard, special-purpose IPv4 guard,
-// backslash guard, canonical-authority-host guard). Still a spot check, not
+// v15) + D-E (Perplexity v16) + D-4 (Perplexity v17): mutation
+// check expanded 2 -> 6 -> 8 -> 10 -> 13 mutants (canonical-IPv4
+// guard, endpoint format, DNS-answer check, ledger STALE, port-0
+// guard, special-purpose IPv4 guard, backslash guard,
+// canonical-authority-host guard, ::/96 guard, reserved-name
+// guard, pre-path '@' guard). Still a spot check, not
 // exhaustive mutation analysis; a surviving mutant exits 1.
 // (isolated copy;
 // the real tree is never mutated). Each mutant must make the named
@@ -61,6 +63,21 @@ const MUTANTS = [
     from: 'if (!isCanonicalAuthorityHost(rawHost)) return false;',
     to: 'if (false) return false; // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v16-regressions.node-check.mjs' },
+  { name: '::/96 v4-compatible guard removed (D-1 v17)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'if (zeros(6)) return true; // ::/96 v4-compatible: refuse outright',
+    to: 'if (zeros(6)) return embeddedV4Private(g[6], g[7]); // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v17-regressions.node-check.mjs' },
+  { name: 'reserved-name suffix guard removed (D-2 v17)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "|| RESERVED_SUFFIXES.some((sfx) => host.endsWith(sfx))) return false;",
+    to: '|| false) return false; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v17-regressions.node-check.mjs' },
+  { name: 'pre-path at-sign guard removed (D-3 v17)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "if (prePath.includes('@')) return false;",
+    to: 'if (false) return false; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v17-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',

@@ -128,16 +128,16 @@ test('D-3: no stale present-tense 234 count remains in current docs', () => {
   assert.ok(!wiring.includes('現行形（234件）'), 'stale current-form 234');
   assert.ok(!wiring.includes('234/234を'), 'stale both-forms 234/234');
   assert.ok(!wiring.includes('件数（234件'), 'stale doc-count 234');
-  assert.ok(wiring.includes('257件') && readme.includes('257件'), 'current count stated');
+  assert.ok(wiring.includes('265件') && readme.includes('265件'), 'current count stated');
 });
 
-test('D-9: mutation check covers ten mutants and all are killed', () => {
+test('D-9: mutation check covers thirteen mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 10, 'ten mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 13, 'thirteen mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 10, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 13, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -151,7 +151,7 @@ test('D-5/D-6/D-7: WIRING §22 keeps CI, base and ledger residuals open', () => 
   }
 });
 
-test('D-8/D-10: WIRING §22 keeps wiring unwired; counts agree at 257 / 20', () => {
+test('D-8/D-10: WIRING §22 keeps wiring unwired; counts agree at 265 / 21', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s22 = wiring.slice(wiring.indexOf('## 22.'));
   for (const needle of ['D-8', 'D-10', '未配線', '接続固定', 'TLS SNI',
@@ -161,8 +161,8 @@ test('D-8/D-10: WIRING §22 keeps wiring unwired; counts agree at 257 / 20', () 
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 20);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 257);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('257件'), 'doc states 257');
+  assert.equal(mins.length, 21);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 265);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('265件'), 'doc states 265');
   assert.ok(runner.includes('Perplexity v15 D-1..D-10 +8'), 'runner provenance');
 });

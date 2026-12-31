@@ -165,7 +165,13 @@ function isPrivateIpv6(host) {
   const zeros = (n) => g.slice(0, n).every((x) => x === 0);
   // IPv4-embedded forms: re-judge the embedded address.
   if (zeros(5) && g[5] === 0xffff) return embeddedV4Private(g[6], g[7]); // ::ffff:0:0/96 mapped
-  if (zeros(6)) return embeddedV4Private(g[6], g[7]); // ::/96 v4-compatible (incl. ::, ::1)
+  // D-1 (Perplexity v17): ::/96 IPv4-compatible is deprecated and
+  // refused outright, embedded address notwithstanding. It was
+  // re-judged by the embedded IPv4, so ::8.8.8.8 / ::808:808 were
+  // judged public and allowlistable even though the prefix is not
+  // global unicast and layers differ on whether/how they connect
+  // to the embedded IPv4 (incl. ::, ::1, ::127.0.0.1 spellings).
+  if (zeros(6)) return true; // ::/96 v4-compatible: refuse outright
   if (a === 0x64 && b === 0xff9b && c === 0
       && g[3] === 0 && g[4] === 0 && g[5] === 0) {
     return embeddedV4Private(g[6], g[7]); // 64:ff9b::/96 NAT64 well-known
@@ -258,6 +264,18 @@ export function isValidEndpoint(value) {
   // ('https://@example.com/' parsed to a bare host here while
   // other layers may keep an empty userinfo component).
   if (authority.includes('@')) return false;
+  // D-3 (Perplexity v17): '?@' with no path slash. In
+  // 'https://example.com?@127.0.0.1/' WHATWG reads host
+  // example.com with query '@127.0.0.1/', but a layer that scans
+  // for the authority as [^/]* and splits userinfo at the last
+  // '@' reads the host as 127.0.0.1 -- allowed=true for a
+  // spelling whose destination depends on the reader, the same
+  // class as the v16 backslash bypass. Refuse '@' anywhere
+  // before the first path '/' (authority and pre-path query);
+  // '@' after a path slash ('/@user', '/path?x=@y') keeps its
+  // previous judgement.
+  const prePath = value.slice(value.indexOf('://') + 3).split('/')[0];
+  if (prePath.includes('@')) return false;
   const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
   const bracketed = hostPort.startsWith('[');
   const rawHost = bracketed
@@ -289,8 +307,24 @@ export function isValidEndpoint(value) {
   if (url.protocol !== 'https:' || url.username || url.password
       || url.hash || !url.hostname) return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (host === 'localhost' || host.endsWith('.localhost')
-      || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  // D-2 (Perplexity v17): reserved / locally-resolved names beyond
+  // localhost/.local/.internal. localhost.localdomain and
+  // *.localdomain (hosts-file / search-domain names),
+  // broadcasthost, *.home.arpa and the rest of .arpa
+  // (infrastructure), .onion (alternative resolution), .alt, and
+  // the undelegated intranet suffixes .lan/.home/.corp/.intranet/
+  // .private were judged public DNS names and allowlistable with
+  // a public DNS answer. Refuse the suffixes outright; a public
+  // endpoint must use a delegated public name. (.invalid/.example/
+  // .test stay format-valid: they cannot resolve at all, and
+  // example.invalid is the suite's non-routable fixture; wiring
+  // must still fail closed on resolution, WIRING section 24.)
+  const RESERVED_SUFFIXES = ['.localhost', '.local', '.internal',
+    '.localdomain', '.broadcasthost', '.arpa', '.onion', '.alt',
+    '.lan', '.home', '.corp', '.intranet', '.private'];
+  if (host === 'localhost' || host === 'localdomain'
+      || host === 'broadcasthost'
+      || RESERVED_SUFFIXES.some((sfx) => host.endsWith(sfx))) return false;
   if (host.includes(':')) return !isPrivateIpv6(host);
   const v4 = isPrivateIpv4(host);
   if (v4 !== null) return !v4;
