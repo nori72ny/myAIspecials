@@ -120,7 +120,7 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
   it("answers symbolic yen arithmetic", () => {
     expect(answerFor("200円+300円は？")).toBe("200円 + 300円 = 500円です。");
     expect(answerFor("100 ÷ 4")).toBe("100 ÷ 4 = 25です。");
-    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 3.333333です。");
+    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 約3.333333です。");
   });
 
   it("answers division by zero with a deterministic explanation, not a refusal", () => {
@@ -203,10 +203,37 @@ describe("parseOriginDeterministicCalculationQuestion — precision guard (exter
   });
 });
 
+describe("decimal precision display (ChatGPT external re-inspection 2026-12-31, 8.3/10)", () => {
+  it.each([
+    // Non-terminating decimals: rounded display is marked 約, never exact.
+    ["1÷3", "1 ÷ 3 = 約0.333333です。"],
+    ["1÷7", "1 ÷ 7 = 約0.142857です。"],
+    // Operand and result both keep all 7 decimals exactly.
+    ["0.1234567+0", "0.1234567 + 0 = 0.1234567です。"],
+    // Binary float noise only: 0.3 is the exact decimal answer.
+    ["0.1+0.2", "0.1 + 0.2 = 0.3です。"],
+    // Exact small boundary stays exact and unmarked.
+    ["1÷1000000", "1 ÷ 1,000,000 = 0.000001です。"],
+    // Exact safe-integer boundary stays exact and unmarked.
+    ["9007199254740991+0", "9,007,199,254,740,991 + 0 = 9,007,199,254,740,991です。"],
+  ])("answers %s with an honest precision marker", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+
+  it.each([
+    // Below the 6-decimal display grain: deterministic refusal.
+    "1÷10000000",
+    // Beyond MAX_SAFE_INTEGER: deterministic refusal.
+    "9007199254740991×2",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+});
+
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");
-    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、3.106856マイルです。");
+    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、約3.106856マイルです。");
   });
 
   it("converts weight via the 換算 form", () => {

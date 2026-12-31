@@ -214,4 +214,47 @@ describe("streaming router delegation", () => {
     expect(response.body).toEqual({ delegated: true });
     expect(streamExecute).not.toHaveBeenCalled();
   });
+
+  it("streaming request reaches the real non-streaming router and answers 約-marked 1÷3 (external re-inspection 2026-12-31)", async () => {
+    const streamExecute = vi.fn(async () => {
+      throw new Error("streaming model must not run for a deterministic calculation");
+    }) as unknown as OriginProviderStreamExecutor;
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const app = express();
+    app.use(express.json());
+    app.use(createOriginStreamingChatRouter({
+      env: { OPENROUTER_API_KEY: "synthetic-test-key" },
+      streamExecute,
+      catalogNow: () => verifiedCatalogTime,
+      createRequestId: () => "origin-q901-stream-real-test",
+    }));
+    app.use(createOriginChatRouter({
+      env: { OPENROUTER_API_KEY: "synthetic-test-key" },
+      execute: executeMock as unknown as OriginChatExecutor,
+      research: researchMock as unknown as OriginResearchExecutor,
+      researchSynthesis: null,
+      now: () => NOW,
+      catalogNow: () => verifiedCatalogTime,
+      createRequestId: () => "origin-q901-stream-real-test",
+    }));
+    const response = await request(app)
+      .post("/api/chat")
+      .set("Accept", "text/event-stream")
+      .send({
+        refinementOfPreviousAnswer: true,
+        messages: [
+          { role: "user", content: "前の質問" },
+          { role: "assistant", content: "前の回答" },
+          { role: "user", content: "1÷3を計算してください" },
+        ],
+      });
+    expect(response.status).toBe(200);
+    // The non-streaming router answers an SSE-accepting request with
+    // its phased event stream; the deterministic answer rides in it.
+    expect(response.text).toContain("1 ÷ 3 = 約0.333333です。");
+    expect(streamExecute).not.toHaveBeenCalled();
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
 });

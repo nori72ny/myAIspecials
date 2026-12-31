@@ -167,6 +167,61 @@ function formatNumber(value: number, maxDecimals: number): string {
   return `${signed ? "-" : ""}${withCommas}${rest.length > 0 ? `.${rest.join(".")}` : ""}`;
 }
 
+/**
+ * Expand JS exponent notation ("1e-7", "1.5e+21") into a plain
+ * decimal string, so an operand or an exactly-representable result
+ * can be shown digit for digit instead of rounded to the display
+ * grain. Non-exponent input is returned unchanged.
+ */
+function expandExponentNotation(text: string): string {
+  const match = text.match(/^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
+  if (!match) return text;
+  const [, sign, integerDigits, fractionDigits = "", exponentText] = match;
+  const digits = integerDigits + fractionDigits;
+  const decimalIndex = integerDigits.length + Number(exponentText);
+  if (decimalIndex <= 0) return `${sign}0.${"0".repeat(-decimalIndex)}${digits}`;
+  if (decimalIndex >= digits.length) return `${sign}${digits}${"0".repeat(decimalIndex - digits.length)}`;
+  return `${sign}${digits.slice(0, decimalIndex)}.${digits.slice(decimalIndex)}`;
+}
+
+function withCommas(decimalText: string): string {
+  const [integerPart, ...rest] = decimalText.split(".");
+  const signed = integerPart.startsWith("-");
+  const digits = signed ? integerPart.slice(1) : integerPart;
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${signed ? "-" : ""}${grouped}${rest.length > 0 ? `.${rest.join(".")}` : ""}`;
+}
+
+/**
+ * An operand as the asker wrote it (shortest round-trip decimal):
+ * 0.1234567 stays 0.1234567 instead of being rounded to 0.123457
+ * in the stated expression (external re-inspection 2026-12-31).
+ */
+function formatOperand(value: number): string {
+  return withCommas(expandExponentNotation(String(value === 0 ? 0 : value)));
+}
+
+/**
+ * A result with its honesty marker. When the computed value has a
+ * short exact decimal form (<=10 decimal places, <=15 significant
+ * digits — 0.1234567, 0.000001), that form is shown as-is. When it
+ * does not (1÷3, 1÷7, unit conversions), the value is rounded to
+ * the display grain and prefixed with 約, unless the rounding only
+ * removes binary float noise (0.1+0.2 = 0.3 exactly in decimal).
+ * A rounded value is never presented as exact.
+ */
+function formatResult(value: number, maxDecimals: number): string {
+  const exactText = expandExponentNotation(String(value === 0 ? 0 : value));
+  const fraction = exactText.split(".")[1] ?? "";
+  const significantDigits = exactText.replace("-", "").replace(".", "").replace(/^0+/, "").length;
+  if (fraction.length <= 10 && significantDigits <= 15) return withCommas(exactText);
+  const factor = 10 ** maxDecimals;
+  const rounded = Math.round(value * factor) / factor;
+  const floatNoise = Math.max(1e-12, Math.abs(value) * 1e-12);
+  const approximate = Math.abs(value - rounded) > floatNoise;
+  return `${approximate ? "約" : ""}${formatNumber(value, maxDecimals)}`;
+}
+
 function formatYen(value: number): string {
   const rounded = Math.round(value * 100) / 100;
   const body = Number.isInteger(rounded)
@@ -432,7 +487,7 @@ function arithmeticResult(
   b: number,
   bUnit: string,
 ): OriginDeterministicCalculationQuestion | null {
-  const aSurface = `${formatNumber(a, 6)}${aUnit}`;
+  const aSurface = `${formatOperand(a)}${aUnit}`;
   // A percent second operand makes the operation a percent-of,
   // whatever the operator glyph (「40人×75%」, 「200円の10%」の
   // 乗算形）: the result carries the first operand's unit.
@@ -441,7 +496,7 @@ function arithmeticResult(
     return {
       kind: "percent-of-unit",
       language: "ja",
-      leadSurface: `${aSurface}の${formatNumber(b, 6)}%`,
+      leadSurface: `${aSurface}の${formatOperand(b)}%`,
       resultValue: (a * b) / 100,
       unitSurface: aUnit,
     };
@@ -451,7 +506,7 @@ function arithmeticResult(
   if (op === "÷" && b === 0) return { kind: "division-by-zero", language: "ja" };
   const resultValue = op === "+" ? a + b : op === "-" ? a - b : op === "×" ? a * b : a / b;
   if (!Number.isFinite(resultValue)) return null;
-  const bSurface = `${formatNumber(b, 6)}${bUnit}`;
+  const bSurface = `${formatOperand(b)}${bUnit}`;
   return {
     kind: "arithmetic",
     language: "ja",
@@ -558,7 +613,7 @@ function conversionResult(
   return {
     kind: "unit-conversion",
     language: "ja",
-    leadSurface: `${formatNumber(value, 6)}${fromSurface}`,
+    leadSurface: `${formatOperand(value)}${fromSurface}`,
     resultValue: (value * from.toBase) / to.toBase,
     resultPrefix: "",
     unitSurface: toSurface,
@@ -588,7 +643,7 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     return {
       kind: "temperature-conversion",
       language: "ja",
-      leadSurface: `摂氏${formatNumber(value, 6)}度`,
+      leadSurface: `摂氏${formatOperand(value)}度`,
       resultValue: (value * 9) / 5 + 32,
       resultPrefix: "華氏",
       unitSurface: "度",
@@ -602,7 +657,7 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     return {
       kind: "temperature-conversion",
       language: "ja",
-      leadSurface: `華氏${formatNumber(value, 6)}度`,
+      leadSurface: `華氏${formatOperand(value)}度`,
       resultValue: ((value - 32) * 5) / 9,
       resultPrefix: "摂氏",
       unitSurface: "度",
@@ -616,7 +671,7 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     return {
       kind: "temperature-conversion",
       language: "ja",
-      leadSurface: `${formatNumber(value, 6)}°C`,
+      leadSurface: `${formatOperand(value)}°C`,
       resultValue: (value * 9) / 5 + 32,
       resultPrefix: "",
       unitSurface: "°F",
@@ -630,7 +685,7 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     return {
       kind: "temperature-conversion",
       language: "ja",
-      leadSurface: `${formatNumber(value, 6)}°F`,
+      leadSurface: `${formatOperand(value)}°F`,
       resultValue: ((value - 32) * 5) / 9,
       resultPrefix: "",
       unitSurface: "°C",
@@ -720,16 +775,22 @@ export function buildOriginDeterministicCalculationAnswer(
     case "percent-of":
     case "percent-off": {
       const roundingNote = question.rounded ? "（円未満は四捨五入しました）" : "";
-      return `${question.leadSurface}は、${formatYen(question.resultYen)}です${roundingNote}。`;
+      // Percent-of/off yen results are not whole-yen rounded; if the
+      // 2-decimal yen display still rounds the value, say 約 instead
+      // of presenting the rounded figure as exact.
+      const yenRounded = Math.round(question.resultYen * 100) / 100;
+      const approximate = !question.rounded
+        && Math.abs(question.resultYen - yenRounded) > Math.max(1e-12, Math.abs(question.resultYen) * 1e-12);
+      return `${question.leadSurface}は、${approximate ? "約" : ""}${formatYen(question.resultYen)}です${roundingNote}。`;
     }
     case "percent-of-unit":
-      return `${question.leadSurface}は、${formatNumber(question.resultValue, 2)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${formatResult(question.resultValue, 2)}${question.unitSurface}です。`;
     case "arithmetic":
-      return `${question.expressionSurface} = ${formatNumber(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.expressionSurface} = ${formatResult(question.resultValue, 6)}${question.unitSurface}です。`;
     case "unit-conversion":
-      return `${question.leadSurface}は、${formatNumber(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${formatResult(question.resultValue, 6)}${question.unitSurface}です。`;
     case "temperature-conversion":
-      return `${question.leadSurface}は、${question.resultPrefix}${formatNumber(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${question.resultPrefix}${formatResult(question.resultValue, 6)}${question.unitSurface}です。`;
     case "division-by-zero":
       return "0で割ることはできないため、計算できません。";
   }
