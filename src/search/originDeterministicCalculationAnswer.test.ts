@@ -135,6 +135,47 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
   });
 });
 
+describe("parseOriginDeterministicCalculationQuestion — request phrasings (2026-12-31 production no-answer)", () => {
+  it("answers 987×76 in every enumerated request phrasing, exactly", () => {
+    for (const message of [
+      "987×76",
+      "987×76は？",
+      "987×76はいくつですか？",
+      "987×76はいくつですか。短く答えてください",
+      "987×76を計算してください",
+      "987×76を計算して",
+      "計算してください：987×76",
+      "次の計算をしてください。987×76",
+      "987×76の答えは？",
+      "987×76は何ですか？",
+      "987×76を求めてください",
+      "987かける76は？",
+      "987に76をかけると？",
+    ]) {
+      expect(answerFor(message), message).toBe("987 × 76 = 75,012です。");
+    }
+  });
+
+  it("answers the other bare verbal operators", () => {
+    expect(answerFor("100わる4は？")).toBe("100 ÷ 4 = 25です。");
+    expect(answerFor("200たす300は？")).toBe("200 + 300 = 500です。");
+    expect(answerFor("500ひく300は？")).toBe("500 - 300 = 200です。");
+  });
+
+  it("keeps larger requests and method asks unparsed", () => {
+    for (const message of [
+      "987×76の計算方法を教えてください",
+      "987×76を計算して表にしてください",
+      "987×76と123×45を計算してください",
+      "987×76を調べてください",
+      "計算してください：消費税とは何ですか",
+      "987×76の答えと理由を教えてください",
+    ]) {
+      expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+    }
+  });
+});
+
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");

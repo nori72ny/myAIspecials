@@ -1293,13 +1293,20 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
     // input inside the question, so a question asking FOR a
     // current rate, a tax history question, or a calculation
     // embedded in a larger request never lands here.
-    if (!refinementOfPreviousAnswer) {
+    // The calculation branch fires even on a refinement-marked
+    // send: the parser is whole-question strict, so a message
+    // that IS a calculation question is answered exactly instead
+    // of falling to the model route (2026-12-31: a short plain
+    // model answer there was rejected and returned no answer).
+    {
       const calculationQuestion = parseOriginDeterministicCalculationQuestion(lastUserMessage);
       if (calculationQuestion) {
         const content = buildOriginDeterministicCalculationAnswer(calculationQuestion);
         const reason = "質問内の数値から、検索もモデルも使わずに決定的に計算して回答しました。";
         return res.json({ content, answer: answerEnvelope(content, calculationQuestion.language, "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "deterministic-calculation" } });
       }
+    }
+    if (!refinementOfPreviousAnswer) {
       const numericQuestion = parseOriginDeterministicNumericQuestion(lastUserMessage);
       if (numericQuestion) {
         const content = buildOriginDeterministicNumericAnswer(numericQuestion);

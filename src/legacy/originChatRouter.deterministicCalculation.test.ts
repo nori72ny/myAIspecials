@@ -125,6 +125,37 @@ describe("routing determination pins (the bisection, fixed)", () => {
   });
 });
 
+describe("deterministic calculation branch — 987×76 request phrasings and refinement (2026-12-31)", () => {
+  it("answers 987×76を計算してください deterministically: no research, no model", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask("987×76を計算してください");
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe("987 × 76 = 75,012です。");
+    expect(response.body.routing.answerMode).toBe("deterministic-calculation");
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
+
+  it("answers a whole-question calculation even on a refinement-marked send", async () => {
+    executeMock.mockClear();
+    const response = await request(createApp())
+      .post("/api/chat")
+      .send({
+        refinementOfPreviousAnswer: true,
+        messages: [
+          { role: "user", content: "前の質問" },
+          { role: "assistant", content: "前の回答" },
+          { role: "user", content: "987×76" },
+        ],
+      });
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe("987 × 76 = 75,012です。");
+    expect(response.body.routing.answerMode).toBe("deterministic-calculation");
+    expect(executeMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("streaming router delegation", () => {
   it("delegates a deterministic calculation question to the non-streaming router", async () => {
     const streamExecute = vi.fn(async (_providerRequest, handlers) => {

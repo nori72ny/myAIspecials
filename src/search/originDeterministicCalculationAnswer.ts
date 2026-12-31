@@ -488,6 +488,11 @@ function parseArithmetic(core: string): OriginDeterministicCalculationQuestion |
     { pattern: /^(\d+(?:\.\d+)?)\s*(円)?から(\d+(?:\.\d+)?)\s*(円)?を(?:引くと|引いた(?:金額|残り|値段)?(?:は)?)(?:いくら|何円)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "-" },
     { pattern: /^(\d+(?:\.\d+)?)\s*(円)?に(\d+(?:\.\d+)?)を(?:掛けると|かけると)(?:いくら|何円|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "×" },
     { pattern: /^(\d+(?:\.\d+)?)\s*(円)?を(\d+(?:\.\d+)?)\s*(人)?(?:で割ると|で等分すると|等分すると)(?:1人|一人)?(?:あたり)?(?:いくら|何円|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "÷" },
+    // Bare verbal operators: 「987かける76は？」 (2026-12-31).
+    { pattern: /^(\d+(?:\.\d+)?)\s*(円)?(?:かける|掛ける)(\d+(?:\.\d+)?)\s*(円)?(?:は)?(?:いくら|何円|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "×" },
+    { pattern: /^(\d+(?:\.\d+)?)\s*(円)?(?:わる|割る)(\d+(?:\.\d+)?)\s*(円)?(?:は)?(?:いくら|何円|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "÷" },
+    { pattern: /^(\d+(?:\.\d+)?)\s*(円)?(?:たす|足す)(\d+(?:\.\d+)?)\s*(円)?(?:は)?(?:いくら|何円|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "+" },
+    { pattern: /^(\d+(?:\.\d+)?)\s*(円)?(?:ひく|引く)(\d+(?:\.\d+)?)\s*(円)?(?:は)?(?:いくら|何円|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/, op: "-" },
   ];
   for (const { pattern, op } of verbal) {
     const match = core.match(pattern);
@@ -644,10 +649,33 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
  * set — extending them is a deliberate act (each new shape must
  * keep the both-direction tests green), not a parser relaxation.
  */
+/**
+ * Enumerated request wrappers around a whole calculation
+ * (2026-12-31 production defect: 「987×76」 asked with a request
+ * phrasing escaped every enumerated shape, fell to the model
+ * route, and the short plain answer was rejected there twice —
+ * the same no-answer failure as the short-question 502). The
+ * wrapper is stripped once, then the SAME whole-question strict
+ * parsers decide: a calculation embedded in a larger request
+ * (「〜を計算して表にしてください」, 「〜の計算方法を教えて」)
+ * still does not parse.
+ */
+function stripCalculationRequestWrapper(core: string): string {
+  let stripped = core.replace(
+    /^(?:次の計算を(?:してください|して)[。:：]?|計算を(?:してください|して)[。:：]?|計算(?:してください|して|しなさい)[:：]?)\s*/,
+    "",
+  );
+  stripped = stripped.replace(
+    /(?:を計算(?:してください|して|しなさい)|の答え(?:は|を教えてください|を教えて)|を求めて(?:ください)?|は答えは何(?:ですか)?|は何(?:ですか)?|[。、]?短く(?:答えて|教えて)ください)$/,
+    "",
+  );
+  return stripped.trim();
+}
+
 export function parseOriginDeterministicCalculationQuestion(
   message: string,
 ): OriginDeterministicCalculationQuestion | null {
-  const core = questionCore(message ?? "");
+  const core = stripCalculationRequestWrapper(questionCore(message ?? ""));
   if (!core || !/\d/.test(core)) return null;
   return (
     parseTaxConstructions(core)

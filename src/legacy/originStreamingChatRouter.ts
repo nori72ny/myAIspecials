@@ -209,7 +209,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // branch computes the answer exactly — the streamed model
       // path must not re-decide arithmetic the question already
       // determines.
-      || (parseOriginDeterministicCalculationQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
+      || parseOriginDeterministicCalculationQuestion(lastUserMessage) !== null
       // Numeric Phase 1 shapes (A/S patterns) delegate the same way.
       || (parseOriginDeterministicNumericQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
       || (parseOriginDeterministicFinanceProbabilityQuestion(lastUserMessage) !== null && !refinementOfPreviousAnswer)
