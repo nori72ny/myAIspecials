@@ -30,7 +30,7 @@ const offEnv = {
   ORIGIN_AGENT_APPROVAL_SECRET: SECRET,
   APP_URL: 'https://example.test',
 } as NodeJS.ProcessEnv;
-const ORIGIN = { Origin: 'https://example.test' };
+const ORIGIN = { Origin: 'https://example.test', Host: 'example.test' };
 
 const browserRunOwnerBinding = (planToken: string) => createHash('sha256').update(`origin.agent.runs.owner.browser.v1:${planToken}`).digest('hex');
 const browserAttachmentOwnerBinding = (uploadToken: string) => createHash('sha256').update(`origin.agent.attachments.owner.browser.v1:${uploadToken}`).digest('hex');

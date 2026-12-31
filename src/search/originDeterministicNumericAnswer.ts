@@ -797,7 +797,126 @@ function parseDispersion(core: string): OriginDeterministicNumericQuestion | nul
 /* S-04: percent change / contribution                                 */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Supplied-value growth rate / multiplier (production probe A3,
+ * 2026-12-30): 「昨年の売上が420万円、今年の売上が546万円のとき、
+ * 増加率は何%で、何倍ですか」 supplies both values, yet no parser
+ * owned the shape, so the freshness marker （今年） promoted it to
+ * the grounded path, which abstained for stale sources. The
+ * classifier and both routers already try this parser BEFORE any
+ * search determination, so owning the whole-question shape here is
+ * the entire fix — no classifier relaxation, and a question that
+ * asks FOR a current rate (「日本の最新の実質GDP成長率」) supplies
+ * no pair of values and never lands here. Both the rate and the
+ * multiplier are always stated, whichever was asked; a decrease is
+ * named 減少率 (with the signed 増減率 alongside), never dressed as
+ * a negative 増加率. A zero base fails in the primitive and does
+ * not fire (fail closed), as does any extra clause.
+ */
+const GROWTH_ASK =
+  "(?:(?:増加率|減少率|増減率)は何%で、?何倍ですか"
+  + "|何倍で、?(?:増加率|減少率|増減率)は何%ですか"
+  + "|(?:増加率|減少率|増減率)と倍率を教えてください"
+  + "|倍率と(?:増加率|減少率|増減率)を教えてください"
+  + "|(?:増加率|減少率|増減率)は何%(?:ですか)?"
+  + "|何倍(?:ですか)?"
+  + "|(?:増加率|減少率|増減率)と倍率は(?:何%と何倍ですか)?)";
+
+function growthRateResult(from: number, to: number): string | null {
+  const change = outcome(numericPercentChange(from, to));
+  const ratio = outcome(numericRatio(to, from));
+  if (change === null || ratio === null) return null;
+  const multiplier = `倍率は${formatNumber(ratio, 4)}倍`;
+  if (change.rateFraction > 0) {
+    return `増加率は${formatSignedPercent(change.rateFraction)}で、${multiplier}`;
+  }
+  if (change.rateFraction < 0) {
+    return `減少率は${formatPercent(Math.abs(change.rateFraction) * 100)}`
+      + `（増減率では${formatSignedPercent(change.rateFraction)}）で、${multiplier}`;
+  }
+  return `増減率は±0%（変化なし）で、${multiplier}`;
+}
+
+function parseSuppliedGrowthRate(core: string): OriginDeterministicNumericQuestion | null {
+  // Period pair with a shared noun: the two subjects must name the
+  // same quantity in two periods, so an unrelated pair
+  // (「昨年の売上…今年の利益…」) stays unparsed.
+  const periodPair = core.match(new RegExp(
+    `^(?:昨年|去年|前年|前月|先月|前期|前回)の(?<noun>[^\\d、。]{1,20}?)(?:が|は)(?<from>${YEN_TOKEN})円、`
+    + `(?:今年|本年|今月|今期|今回)の\\k<noun>(?:が|は)(?<to>${YEN_TOKEN})円(?:のとき、|です。)${GROWTH_ASK}$`,
+  ));
+  if (periodPair?.groups) {
+    const from = parseYenToken(periodPair.groups.from as string);
+    const to = parseYenToken(periodPair.groups.to as string);
+    if (from === null || to === null) return null;
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    return make(
+      "S-04",
+      `${periodPair.groups.noun}の${formatNumber(from, 6)}円から${formatNumber(to, 6)}円への変化`,
+      result,
+    );
+  }
+  // Same period pair in a plain count unit, identical on both sides.
+  const countPair = core.match(new RegExp(
+    `^(?:昨年|去年|前年|前月|先月|前期|前回)の(?<noun>[^\\d、。]{1,20}?)(?:が|は)(?<from>${NUM})(?<unit>人|個|件|台|本|枚)、`
+    + `(?:今年|本年|今月|今期|今回)の\\k<noun>(?:が|は)(?<to>${NUM})\\k<unit>(?:のとき、|です。)${GROWTH_ASK}$`,
+  ));
+  if (countPair?.groups) {
+    const from = Number(countPair.groups.from);
+    const to = Number(countPair.groups.to);
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    const unit = countPair.groups.unit as string;
+    return make(
+      "S-04",
+      `${countPair.groups.noun}の${formatNumber(from, 6)}${unit}から${formatNumber(to, 6)}${unit}への変化`,
+      result,
+    );
+  }
+  // One subject, from→to stated as a completed change.
+  const completed = core.match(new RegExp(
+    `^(?<subj>[^\\d、。]{1,30}?)(?:が|は)(?<from>${YEN_TOKEN})円から(?<to>${YEN_TOKEN})円に`
+    + `(?:なりました|増えました|減りました|変化しました)。${GROWTH_ASK}$`,
+  ));
+  if (completed?.groups) {
+    const from = parseYenToken(completed.groups.from as string);
+    const to = parseYenToken(completed.groups.to as string);
+    if (from === null || to === null) return null;
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    return make(
+      "S-04",
+      `${completed.groups.subj}の${formatNumber(from, 6)}円から${formatNumber(to, 6)}円への変化`,
+      result,
+    );
+  }
+  // Bare from→to with the rate / multiplier ask (extends the
+  // 増減率は shape below to also state the multiplier, and to the
+  // 増加率・減少率・倍率 wordings).
+  const bare = core.match(new RegExp(
+    `^(?<subj>[^\\d、。]{0,20}?)(?<from>${YEN_TOKEN})円から(?<to>${YEN_TOKEN})円への`
+    + `(?:(?:増加率|減少率|増減率)(?:と倍率)?|倍率(?:と(?:増加率|減少率|増減率))?)は$`,
+  ));
+  if (bare?.groups) {
+    const from = parseYenToken(bare.groups.from as string);
+    const to = parseYenToken(bare.groups.to as string);
+    if (from === null || to === null) return null;
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    const subj = bare.groups.subj as string;
+    return make(
+      "S-04",
+      `${subj ? `${subj}の` : ""}${formatNumber(from, 6)}円から${formatNumber(to, 6)}円への変化`,
+      result,
+    );
+  }
+  return null;
+}
+
 function parseChangeAndContribution(core: string): OriginDeterministicNumericQuestion | null {
+  const growth = parseSuppliedGrowthRate(core);
+  if (growth) return growth;
   const change = core.match(new RegExp(`^(?:売上)?${NUM}(万円|円)?から${NUM}(?:万円|円)?への増減率は$`));
   if (change) {
     const unitScale = change[2] === "万円" ? 10_000 : 1;

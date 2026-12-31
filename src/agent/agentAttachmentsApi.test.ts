@@ -11,7 +11,7 @@ const SECRET = 'test-only-'.repeat(5);
 const offEnv = { ORIGIN_AGENT_APPROVAL_SECRET: SECRET };
 const onEnv = { ...offEnv, ORIGIN_AGENT_ATTACHMENTS_ENABLED: 'true' };
 const browserEnv = { ...onEnv, APP_URL: 'https://example.test' };
-const ORIGIN = { Origin: 'https://example.test' };
+const ORIGIN = { Origin: 'https://example.test', Host: 'example.test' };
 const MARKER = 'UNIQUE-ATTACHMENT-BODY-MARKER-7f3a';
 
 function makeConsumptionStore() {
@@ -219,6 +219,14 @@ describe('agent v3 attachment sets API', () => {
   it('supports the browser token flow and keeps browser sets invisible to the operator binding', async () => {
     const attachmentStore = new InMemoryAgentAttachmentStore();
     const app = appFor(browserEnv, { attachmentStore });
+
+    // The browser path is strict same-Host: an Origin naming the
+    // configured APP_URL host does not substitute for a matching Host.
+    const mismatchedHost = await request(app).post('/api/agent/v3/attachment-sets')
+      .set({ Origin: 'https://example.test', Host: 'other.example.test' })
+      .send({});
+    expect(mismatchedHost.status).toBe(401);
+    expect(mismatchedHost.body.code).toBe('AGENT_AUTHENTICATION_REQUIRED');
 
     const created = await request(app).post('/api/agent/v3/attachment-sets')
       .set(ORIGIN)
