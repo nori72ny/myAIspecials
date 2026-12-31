@@ -140,18 +140,18 @@ function build(args) {
   if (approval) op.approvalId = 'appr-1';
   op.targetHash = operationDigest(normalizeOp(op));
   const record = {
-    approvalId: 'appr-1', operationType: type, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+    approvalId: 'appr-1', operationType: type, operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
     targetHash: op.targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00',
     consumedAt: null, costUsd: 0, status: 'approved', ...recordOver,
   };
   const ctx = {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     verifiedApprovals: new Map(approval ? [['appr-1', record]] : []),
     resolveApproval: (id) => (approval && id === 'appr-1' ? record : null),
     describeOperation: () => ({ operationType: type, targetHash: op.targetHash }),
-    originSystem: 'ORIGIN', // F-3 v9 trusted origin for L2/L3 lanes
+    originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9 trusted origin for L2/L3 lanes
   };
   const routing = {
     requestId: 'req-1', artifactKind: 'execution', dataClass,
@@ -491,7 +491,7 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
           if (lane.approval) op.approvalId = 'appr-1';
           op.targetHash = operationDigest(normalizeOp(op));
           const record = {
-            approvalId: 'appr-1', operationType: lane.type, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+            approvalId: 'appr-1', operationType: lane.type, operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
             targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
             expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null,
             costUsd: 0, status: 'approved',
@@ -515,9 +515,9 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
             ...GOOD, steps: [step],
           };
           const ctx = {
-            now: NOW,
+            now: NOW, audience: 'ORIGIN',
             verifiedApprovals: new Map(lane.approval ? [['appr-1', record]] : []),
-            resolveApproval: () => record, originSystem: 'ORIGIN',
+            resolveApproval: () => record, originSystem: 'ORIGIN', audience: 'ORIGIN',
           };
           const uni = decideRequest({ ops: [op], routingInput: routing }, ctx);
           total += 1;

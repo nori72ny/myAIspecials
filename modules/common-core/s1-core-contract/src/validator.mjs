@@ -56,6 +56,21 @@ export const MAX_SNAPSHOT_DEPTH = 64;
 export const MAX_SNAPSHOT_NODES = 200000;
 export const MAX_SNAPSHOT_ARRAY_LENGTH = 100000;
 export const MAX_SNAPSHOT_KEYS = 10000;
+// D-3/D-5/D-8 (Claude v10): identifiers are bounded far below the
+// generic string cap, unknown-field enumeration in reasons is capped,
+// and snapshot work is budgeted by total string/key material as well
+// as node count. A 139KB identifier previously rode into every
+// per-step reason tag; 5000 unknown fields produced 5001 reasons.
+export const MAX_IDENTIFIER_LENGTH = 256;
+export const MAX_UNKNOWN_FIELD_ENUM = 64;
+export const MAX_SNAPSHOT_STRING_LENGTH = 16384;
+export const MAX_SNAPSHOT_TOTAL_CHARS = 1000000;
+export const APPROVAL_AUDIENCES = Object.freeze(['ORIGIN', 'SOLA']);
+export const isBoundedId = (v) => typeof v === 'string' && v.length > 0
+  && v.length <= MAX_IDENTIFIER_LENGTH;
+export const isApprovalAudience = (v) => APPROVAL_AUDIENCES.includes(v);
+// Reason-safe rendering of an untrusted key/id: never echo it whole.
+export const reasonKey = (k) => (typeof k === 'string' && k.length <= 128 ? k : '(long-key)');
 export function snapshotFrozen(value) {
   // F-03: Proxy traps (revoked proxy, throwing ownKeys/getPrototypeOf)
   // surface as the named INPUT_NOT_SNAPSHOTABLE refusal, never as the
@@ -68,6 +83,16 @@ export function snapshotFrozen(value) {
   }
 }
 function snapshotInner(value, seen, depth, budget) {
+  if (typeof value === 'string') {
+    budget.chars = (budget.chars ?? 0) + value.length;
+    if (value.length > MAX_SNAPSHOT_STRING_LENGTH
+        || budget.chars > MAX_SNAPSHOT_TOTAL_CHARS) {
+      const e = new Error('INPUT_TOO_LARGE');
+      e.code = 'INPUT_TOO_LARGE';
+      throw e;
+    }
+    return value;
+  }
   if (!value || typeof value !== 'object') return value;
   budget.nodes += 1;
   if (budget.nodes > MAX_SNAPSHOT_NODES) {
@@ -86,6 +111,15 @@ function snapshotInner(value, seen, depth, budget) {
   }
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
+    // D-6 (Claude v10): holes count. Nested sparse arrays previously
+    // bypassed the node budget (undefined returns before counting)
+    // while snapshot still iterated every hole of every inner array.
+    budget.nodes += value.length;
+    if (budget.nodes > MAX_SNAPSHOT_NODES) {
+      const e = new Error('INPUT_TOO_LARGE');
+      e.code = 'INPUT_TOO_LARGE';
+      throw e;
+    }
     if (value.length > MAX_SNAPSHOT_ARRAY_LENGTH) {
       const e = new Error('INPUT_TOO_LARGE');
       e.code = 'INPUT_TOO_LARGE';
@@ -119,6 +153,12 @@ function snapshotInner(value, seen, depth, budget) {
   // field checks can see and reject it; `out['__proto__'] = v` would
   // silently set the snapshot's prototype and drop the field.
   for (const k of Object.keys(value)) {
+    budget.chars = (budget.chars ?? 0) + k.length;
+    if (k.length > MAX_IDENTIFIER_LENGTH || budget.chars > MAX_SNAPSHOT_TOTAL_CHARS) {
+      const e = new Error('INPUT_TOO_LARGE');
+      e.code = 'INPUT_TOO_LARGE';
+      throw e;
+    }
     Object.defineProperty(out, k, { value: snapshotInner(value[k], seen, depth + 1, budget), enumerable: true });
   }
   return Object.freeze(out);
@@ -159,6 +199,16 @@ export const isPlainObject = (v) => {
 function unknownFields(obj, def) {
   if (!isPlainObject(obj)) return ['<not-an-object>'];
   return Object.keys(obj).filter((k) => !FIELDS[def].has(k)).sort();
+}
+// D-5/D-8 (Claude v10): enumerate at most MAX_UNKNOWN_FIELD_ENUM
+// unknown fields, each rendered reason-safe; the excess is named
+// once, never listed whole.
+export function cappedUnknownErrors(obj, def, prefix = 'UNKNOWN_FIELD') {
+  const unk = unknownFields(obj, def);
+  const out = unk.slice(0, MAX_UNKNOWN_FIELD_ENUM)
+    .map((k) => `${prefix}:${reasonKey(k)}`);
+  if (unk.length > MAX_UNKNOWN_FIELD_ENUM) out.push('TOO_MANY_UNKNOWN_FIELDS');
+  return out;
 }
 
 const DATA_CLASSES = Object.keys(CONTRACT.dataClasses);
@@ -235,8 +285,9 @@ function checkTrustedApproval(holder, binding, opts, now) {
   }
   if (!OPERATION_TYPES.includes(binding.operationType)) errors.push('UNKNOWN_OPERATION_TYPE');
   const approvalId = holder?.approval?.approvalId;
-  if (typeof approvalId !== 'string' || approvalId.length === 0) {
-    errors.push('APPROVAL_ID_REQUIRED');
+  if (!isBoundedId(approvalId)) {
+    errors.push(typeof approvalId === 'string' && approvalId.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:approvalId' : 'APPROVAL_ID_REQUIRED');
     return errors;
   }
   let resolveApproval;
@@ -261,10 +312,19 @@ function checkTrustedApproval(holder, binding, opts, now) {
   }
   if (!Object.isFrozen(record)) errors.push('APPROVAL_RECORD_NOT_FROZEN');
   if (record.approvalId !== approvalId) errors.push('APPROVAL_ID_MISMATCH');
+  // D-2 (Claude v10): the expected audience is the trusted-side
+  // EXECUTING system identity (opts.audience), never a payload field
+  // and not originSystem (origin = requester, audience = the side
+  // allowed to execute/consume; they differ on cross-system work).
+  // A card minted for the peer system must not pass here even with
+  // the same signing key and a separate consume store.
+  let expectedAudience;
+  try { expectedAudience = opts.audience; } catch { expectedAudience = undefined; }
   errors.push(...validateApproval(record, {
     now,
     expectedOperationType: binding.operationType,
     expectedTargetHash: binding.targetHash,
+    expectedAudience,
   }).errors);
   return errors;
 }
@@ -338,14 +398,15 @@ export function validateShareRequest(rawReq, opts = {}) {
 // the card for external/model-inference sends.
 function validateShareRequestInternal(rawReq, rawOpts = {}, checkApprovalCard = true) {
   let opts = readTrustedOpts(rawOpts,
-    ['now', 'resolveApproval', 'expectedOperationType', 'expectedTargetHash']);
+    ['now', 'resolveApproval', 'expectedOperationType', 'expectedTargetHash',
+      'originSystem', 'audience']);
   if (!opts) return ng(['TRUSTED_OPTS_NOT_READABLE'], { interopContainsPersonal: 'confirmed' });
   if (!isPlainObject(rawReq)) return ng(['SHARE_REQUEST_REQUIRED']);
   let req;
   try { req = snapshotFrozen(rawReq); } catch (e) {
     return ng([snapshotErrorCode(e)], { interopContainsPersonal: 'confirmed' });
   }
-  const errors = unknownFields(req, 'shareRequest').map((k) => `UNKNOWN_FIELD:${k}`);
+  const errors = cappedUnknownErrors(req, 'shareRequest');
   if (req.containsSecretValue === undefined) errors.push('SECRET_FLAG_REQUIRED');
   else if (req.containsSecretValue !== false) errors.push('SECRET_VALUE_PROHIBITED');
   if (!DATA_CLASSES.includes(req.dataClass)) {
@@ -370,7 +431,8 @@ function validateShareRequestInternal(rawReq, rawOpts = {}, checkApprovalCard = 
     errors.push('PAYLOAD_DIGEST_MISMATCH');
   }
   if (req.destination === 'external'
-      && !(typeof req.endpoint === 'string' && req.endpoint.length > 0)) {
+      && !(typeof req.endpoint === 'string' && req.endpoint.length > 0
+        && req.endpoint.length <= MAX_OP_STRING_LENGTH)) {
     errors.push('ENDPOINT_REQUIRED');
   }
   if (req.dataClass === 'L3' && req.destination !== 'local') errors.push('L3_SHARE_DENIED');
@@ -449,17 +511,27 @@ function validateShareRequestInternal(rawReq, rawOpts = {}, checkApprovalCard = 
 
 export function validateApproval(rawApproval, rawOpts = {}) {
   const opts = readTrustedOpts(rawOpts,
-    ['now', 'expectedOperationType', 'expectedTargetHash']);
+    ['now', 'expectedOperationType', 'expectedTargetHash', 'expectedAudience']);
   if (!opts) return ng(['TRUSTED_OPTS_NOT_READABLE']);
   if (!isPlainObject(rawApproval)) return ng(['APPROVAL_REQUIRED']);
   let approval;
   try { approval = snapshotFrozen(rawApproval); } catch (e) {
     return ng([snapshotErrorCode(e)]);
   }
-  const errors = unknownFields(approval, 'approval').map((k) => `UNKNOWN_FIELD:${k}`);
+  const errors = cappedUnknownErrors(approval, 'approval');
   const now = resolveNow(opts.now);
   if (!Number.isFinite(now)) errors.push('INVALID_NOW');
-  if (typeof approval.approvalId !== 'string' || approval.approvalId.length === 0) errors.push('APPROVAL_ID_REQUIRED');
+  if (!isBoundedId(approval.approvalId)) {
+    errors.push(typeof approval.approvalId === 'string'
+      && approval.approvalId.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:approvalId' : 'APPROVAL_ID_REQUIRED');
+  }
+  // D-2 (Claude v10): audience is a required, signed card field and
+  // the verifier must name the audience it expects (trusted side).
+  if (!isApprovalAudience(approval.audience)) errors.push('AUDIENCE_REQUIRED');
+  if (!isApprovalAudience(opts.expectedAudience)) errors.push('EXPECTED_AUDIENCE_REQUIRED');
+  else if (isApprovalAudience(approval.audience)
+      && approval.audience !== opts.expectedAudience) errors.push('AUDIENCE_MISMATCH');
   if (!STRICT_OPERATION_TYPES.includes(approval.operationType)) errors.push('UNKNOWN_OPERATION_TYPE');
   // L-2 (Perplexity v9, integrated): payloadType and nonce are
   // REQUIRED approval fields, not optional-if-present. S3 signature
@@ -470,7 +542,7 @@ export function validateApproval(rawApproval, rawOpts = {}) {
     errors.push('UNKNOWN_PAYLOAD_TYPE');
   }
   if (!(typeof approval.nonce === 'string' && approval.nonce.length >= 16
-      && approval.nonce.length <= MAX_OP_STRING_LENGTH)) {
+      && approval.nonce.length <= MAX_IDENTIFIER_LENGTH)) {
     errors.push('NONCE_TOO_SHORT');
   }
   if (!opts.expectedOperationType) errors.push('EXPECTED_OPERATION_TYPE_REQUIRED');
@@ -501,27 +573,30 @@ export function validateEvidenceClaim(rawClaim, rawOpts = {}) {
   if (!isPlainObject(rawClaim)) return ng(['EVIDENCE_CLAIM_REQUIRED']);
   let claim;
   try { claim = snapshotFrozen(rawClaim); } catch (e) { return ng([snapshotErrorCode(e)]); }
-  const errors = unknownFields(claim, 'evidenceClaim').map((k) => `UNKNOWN_FIELD:${k}`);
+  const errors = cappedUnknownErrors(claim, 'evidenceClaim');
   if (!EVIDENCE_STAGES.includes(claim.stage)) errors.push('UNKNOWN_EVIDENCE_STAGE');
   if (typeof claim.passed !== 'boolean') errors.push('PASSED_FLAG_REQUIRED');
   if (claim.stage === 'UNVERIFIED' && claim.passed === true) errors.push('UNVERIFIED_CANNOT_PASS');
   const measuredStages = ['EXECUTED', 'PRODUCTION-VERIFIED', 'INDEPENDENTLY-PASSED'];
   if (measuredStages.includes(claim.stage)) {
     if (!(Number.isInteger(claim.denominator) && claim.denominator > 0)) errors.push('DENOMINATOR_REQUIRED');
-    if (claim.numerator !== undefined && !(Number.isInteger(claim.numerator) && claim.numerator >= 0)) {
-      errors.push('NUMERATOR_MUST_BE_NON_NEGATIVE_INTEGER');
+    // A measured claim without a numerator is not a measurement; in
+    // particular passed=true must name what passed.
+    if (!(Number.isInteger(claim.numerator) && claim.numerator >= 0)) {
+      errors.push('NUMERATOR_REQUIRED');
     }
     if (typeof claim.numerator === 'number' && typeof claim.denominator === 'number' && claim.numerator > claim.denominator) {
       errors.push('NUMERATOR_EXCEEDS_DENOMINATOR');
     }
     if (!Number.isFinite(parseDateOrInstant(claim.measuredAt))) errors.push('MEASURED_AT_REQUIRED');
   }
-  if (claim.stage === 'PRODUCTION-VERIFIED' && !(typeof claim.productionRef === 'string' && claim.productionRef.length > 0)) {
+  if (claim.stage === 'PRODUCTION-VERIFIED' && !(typeof claim.productionRef === 'string' && claim.productionRef.length > 0 && claim.productionRef.length <= MAX_OP_STRING_LENGTH)) {
     errors.push('PRODUCTION_REF_REQUIRED');
   }
   if (claim.stage === 'INDEPENDENTLY-PASSED') {
     if (claim.independent !== true) errors.push('INDEPENDENCE_REQUIRED');
-    if (!claim.creatorId || !claim.evaluatorId || claim.creatorId === claim.evaluatorId) {
+    if (!isBoundedId(claim.creatorId) || !isBoundedId(claim.evaluatorId)
+        || claim.creatorId === claim.evaluatorId) {
       errors.push('EVALUATOR_MUST_DIFFER_FROM_CREATOR');
     }
   }
@@ -538,13 +613,19 @@ export function validateCapabilityRecord(rawRecord, rawOpts = {}) {
   if (!isPlainObject(rawRecord)) return ng(['CAPABILITY_RECORD_REQUIRED']);
   let record;
   try { record = snapshotFrozen(rawRecord); } catch (e) { return ng([snapshotErrorCode(e)]); }
-  const errors = unknownFields(record, 'capabilityRecord').map((k) => `UNKNOWN_FIELD:${k}`);
-  if (typeof record.capabilityId !== 'string' || record.capabilityId.length === 0) errors.push('CAPABILITY_ID_REQUIRED');
+  const errors = cappedUnknownErrors(record, 'capabilityRecord');
+  if (!isBoundedId(record.capabilityId)) errors.push('CAPABILITY_ID_REQUIRED');
   if (!['ORIGIN', 'SOLA', 'shared'].includes(record.owner)) errors.push('UNKNOWN_OWNER');
   if (!EVIDENCE_STAGES.includes(record.evidenceStage)) errors.push('UNKNOWN_EVIDENCE_STAGE');
   if (!(Number.isInteger(record.denominator) && record.denominator > 0)) errors.push('DENOMINATOR_REQUIRED');
-  if (record.numerator !== undefined && !(Number.isInteger(record.numerator) && record.numerator >= 0)) {
-    errors.push('NUMERATOR_MUST_BE_NON_NEGATIVE_INTEGER');
+  if (!(Number.isInteger(record.numerator) && record.numerator >= 0)) {
+    errors.push('NUMERATOR_REQUIRED');
+  }
+  if (typeof record.passed !== 'boolean') errors.push('PASSED_FLAG_REQUIRED');
+  if (typeof record.independent !== 'boolean') errors.push('INDEPENDENT_FLAG_REQUIRED');
+  if (record.expiresAt !== undefined
+      && !Number.isFinite(parseIsoInstant(record.expiresAt))) {
+    errors.push('EXPIRES_AT_MUST_BE_ISO_INSTANT');
   }
   if (typeof record.numerator === 'number' && typeof record.denominator === 'number' && record.numerator > record.denominator) {
     errors.push('NUMERATOR_EXCEEDS_DENOMINATOR');
@@ -552,10 +633,10 @@ export function validateCapabilityRecord(rawRecord, rawOpts = {}) {
   const ranges = { score10: [0, 10], percent: [0, 100], ratio: [0, 1], count: [0, Infinity], ms: [0, Infinity] };
   const range = ranges[record.unit];
   if (!range) errors.push('UNKNOWN_UNIT');
-  else if (!(typeof record.measuredValue === 'number' && record.measuredValue >= range[0] && record.measuredValue <= range[1])) {
+  else if (!(typeof record.measuredValue === 'number' && Number.isFinite(record.measuredValue) && record.measuredValue >= range[0] && record.measuredValue <= range[1])) {
     errors.push('MEASURED_VALUE_OUT_OF_RANGE');
   }
-  if (record.allAxesMin !== undefined && !(typeof record.allAxesMin === 'number' && record.allAxesMin >= 0 && record.allAxesMin <= 10)) {
+  if (record.allAxesMin !== undefined && !(typeof record.allAxesMin === 'number' && Number.isFinite(record.allAxesMin) && record.allAxesMin >= 0 && record.allAxesMin <= 10)) {
     errors.push('ALL_AXES_MIN_OUT_OF_RANGE');
   }
   const measured = parseDateOrInstant(record.measuredAt);
@@ -574,14 +655,17 @@ function leadForKind(kind) {
 function peerOf(lead) {
   return lead === 'ORIGIN' ? 'SOLA' : 'ORIGIN';
 }
-function snapshotUsable(snap, now, { requirePassed = true } = {}) {
+function snapshotUsable(snap, now, { requirePassed = true, expectedOwner = null } = {}) {
   // Ledger-resolved only (D3/M-1): provenance must name the ledger
   // record it came from; inline/self-declared snapshots never reach
   // here because the payload field is rejected outright.
   if (!isPlainObject(snap)) return false;
   if (unknownFields(snap, 'capabilitySnapshot').length) return false;
   if (snap.source !== 'capability-ledger') return false;
-  if (typeof snap.recordId !== 'string' || snap.recordId.length === 0) return false;
+  // Owner binding: a snapshot resolved for one system must not be
+  // presented as the peer's (or vice versa) to drive R5.
+  if (expectedOwner !== null && snap.owner !== expectedOwner) return false;
+  if (!isBoundedId(snap.recordId)) return false;
   if (snap.evidenceRef !== `capability-ledger:${snap.recordId}`) return false;
   const { minDenominator, maxAgeDays } = CONTRACT.capabilityOverride;
   if (!(typeof snap.allAxesMin === 'number' && snap.allAxesMin >= 0 && snap.allAxesMin <= 10)) return false;
@@ -620,7 +704,9 @@ function snapshotUsable(snap, now, { requirePassed = true } = {}) {
 
 const BOOL_FIELDS = ['itemConsent', 'normalized', 'containsFreeText', 'modelSendConsent', 'zdrRoute', 'sanitized'];
 function structuralChecks(obj, def, tag, invalid) {
-  for (const k of unknownFields(obj, def)) {
+  const unk = unknownFields(obj, def);
+  if (unk.length > MAX_UNKNOWN_FIELD_ENUM) invalid.push(`${tag}TOO_MANY_UNKNOWN_FIELDS`);
+  for (const k of unk.slice(0, MAX_UNKNOWN_FIELD_ENUM)) {
     if (k === 'expectedOperationType' || k === 'expectedTargetHash') {
       invalid.push(`${tag}EXPECTED_BINDING_IN_PAYLOAD_DENIED:${k}`);
     } else if (k === 'capability') {
@@ -628,7 +714,7 @@ function structuralChecks(obj, def, tag, invalid) {
     } else if (k === 'steps') {
       invalid.push(`${tag}NESTED_STEPS_DENIED`);
     } else {
-      invalid.push(`${tag}UNKNOWN_FIELD:${k}`);
+      invalid.push(`${tag}UNKNOWN_FIELD:${reasonKey(k)}`);
     }
   }
   for (const f of BOOL_FIELDS) {
@@ -664,7 +750,13 @@ function structuralChecks(obj, def, tag, invalid) {
   }
   if (obj.approval !== undefined && obj.approval !== null) {
     if (!isPlainObject(obj.approval)) invalid.push(`${tag}APPROVAL_NOT_OBJECT`);
-    else for (const k of unknownFields(obj.approval, 'approval')) invalid.push(`${tag}APPROVAL_UNKNOWN_FIELD:${k}`);
+    else {
+      const unk = unknownFields(obj.approval, 'approval');
+      if (unk.length > MAX_UNKNOWN_FIELD_ENUM) invalid.push(`${tag}TOO_MANY_UNKNOWN_FIELDS`);
+      for (const k of unk.slice(0, MAX_UNKNOWN_FIELD_ENUM)) {
+        invalid.push(`${tag}APPROVAL_UNKNOWN_FIELD:${reasonKey(k)}`);
+      }
+    }
   }
 }
 
@@ -715,6 +807,7 @@ export function decideRouting(rawInput, rawOpts = {}) {
       consumeApproval: rawOpts.consumeApproval,
       consumeApprovals: rawOpts.consumeApprovals,
       originSystem: rawOpts.originSystem,
+      audience: rawOpts.audience,
     };
   } catch {
     return deepFreeze({
@@ -873,14 +966,20 @@ function decideRoutingInner(input, opts = {}) {
   // Whole-request structural checks before any early return (D1/C-4/H-1).
   const invalid = [];
   structuralChecks(input, 'routingInput', '', invalid);
-  if (typeof input.requestId !== 'string' || input.requestId.length === 0) invalid.push('REQUEST_ID_REQUIRED');
+  if (!isBoundedId(input.requestId)) {
+    invalid.push(typeof input.requestId === 'string'
+      && input.requestId.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:requestId' : 'REQUEST_ID_REQUIRED');
+  }
   if (!['execution', 'knowledge', 'composite', 'unknown'].includes(input.artifactKind)) {
     invalid.push('UNKNOWN_ARTIFACT_KIND');
   }
   if (input.dataClass === undefined) invalid.push('DATA_CLASS_REQUIRED');
-  if (input.taskCategory !== undefined
-      && !(typeof input.taskCategory === 'string' && input.taskCategory.length > 0)) {
-    invalid.push('TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING');
+  if (input.taskCategory !== undefined && !isBoundedId(input.taskCategory)) {
+    invalid.push(typeof input.taskCategory === 'string'
+      && input.taskCategory.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:taskCategory'
+      : 'TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING');
   }
   if (input.finalArtifactKind !== undefined) {
     if (input.artifactKind !== 'composite') invalid.push('FINAL_ARTIFACT_KIND_ONLY_FOR_COMPOSITE');
@@ -911,9 +1010,12 @@ function decideRoutingInner(input, opts = {}) {
   };
   for (const s of list) {
     if (!isPlainObject(s)) { invalid.push('STEP_NOT_OBJECT'); continue; }
-    const sid = typeof s.stepId === 'string' && s.stepId.length > 0 ? s.stepId : '(missing stepId)';
+    const sid = isBoundedId(s.stepId) ? s.stepId
+      : (typeof s.stepId === 'string' && s.stepId.length > MAX_IDENTIFIER_LENGTH
+        ? '(long stepId)' : '(missing stepId)');
     structuralChecks(s, 'routingStep', `${sid}:`, invalid);
-    if (sid === '(missing stepId)') invalid.push('STEP_ID_REQUIRED');
+    if (sid === '(long stepId)') invalid.push('IDENTIFIER_TOO_LONG:stepId');
+    else if (sid === '(missing stepId)') invalid.push('STEP_ID_REQUIRED');
     else if (seenStepIds.has(sid)) invalid.push(`${sid}:DUPLICATE_STEP_ID`);
     else seenStepIds.add(sid);
     if (!leadForKind(s.artifactKind)) invalid.push(`${sid}:UNKNOWN_STEP_ARTIFACT_KIND`);
@@ -1097,6 +1199,7 @@ function decideRoutingInner(input, opts = {}) {
           resolveApproval: opts.resolveApproval,
           expectedTargetHash: binding?.targetHash,
           expectedOperationType: binding?.operationType,
+          originSystem: opts.originSystem, audience: opts.audience,
         }, false);
         if (!v.ok) {
           return blocked('STEP_SHARE_CONDITIONS_NOT_MET', v.errors.map((e) => `${step.stepId}:${e}`));
@@ -1179,6 +1282,7 @@ function decideRoutingInner(input, opts = {}) {
         resolveApproval: opts.resolveApproval,
         expectedTargetHash: topBinding?.targetHash,
         expectedOperationType: topBinding?.operationType,
+        originSystem: opts.originSystem, audience: opts.audience,
       }, false);
       if (!v.ok) shareErrors.push(...v.errors);
     }
@@ -1249,7 +1353,8 @@ function decideRoutingInner(input, opts = {}) {
       // on personal data (interop not allowed) the lead must not move.
       interop
       && sameTask(mine) && sameTask(theirs)
-      && snapshotUsable(mine, now, { requirePassed: false }) && snapshotUsable(theirs, now)
+      && snapshotUsable(mine, now, { requirePassed: false, expectedOwner: kindLead })
+      && snapshotUsable(theirs, now, { expectedOwner: peer })
       && mine.allAxesMin < threshold && theirs.allAxesMin >= threshold
     ) {
       return {

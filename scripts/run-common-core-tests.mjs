@@ -14,7 +14,10 @@
 // property.node-check.mjs still exited 0 with a smaller suite. Each
 // expected file now also has a minimum test count, enforced from the
 // file's own node --test summary. Raise a minimum when tests are
-// added; never lower one to make a shrink pass.
+// added; never lower one to make a shrink pass. Each file runs with
+// a timeout and counts come from the LAST summary block, so a test
+// printing summary-like lines cannot forge its counts; skipped or
+// cancelled tests fail the run.
 import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative } from 'node:path';
@@ -28,7 +31,8 @@ import { fileURLToPath } from 'node:url';
 //   ChatGPT v9 +12  (chatgpt-v9-regression)
 //   Claude v9 +8    (claude-v9-regression)
 //   Perplexity v9 + L-1..L-3 +12 (perplexity-v9-regressions: 9+3)
-//   total           = 199  (12 expected files)
+//   Claude v10 +14 (claude-v10-regression)
+//   total           = 213  (13 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -36,6 +40,7 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/chatgpt-v9-regression.node-check.mjs', 12],
   ['s3-core-hardening/test/claude-v8-regression.node-check.mjs', 12],
   ['s3-core-hardening/test/claude-v9-regression.node-check.mjs', 8],
+  ['s3-core-hardening/test/claude-v10-regression.node-check.mjs', 14],
   ['s3-core-hardening/test/cross-product-differential.node-check.mjs', 7],
   ['s3-core-hardening/test/inspection-gaps.node-check.mjs', 6],
   ['s3-core-hardening/test/ledger-chain.node-check.mjs', 9],
@@ -76,18 +81,23 @@ let failed = false;
 for (const { file, min } of planned) {
   const rel = relative(root, file);
   const r = spawnSync(process.execPath, ['--test', file],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
   process.stdout.write(r.stdout ?? '');
   process.stderr.write(r.stderr ?? '');
+  // The node --test summary is the LAST summary-shaped block; a test
+  // printing summary-like lines earlier must not forge the counts.
   const count = (label) => {
-    const m = (r.stdout ?? '').match(new RegExp(`^[^\\n]*\\b${label} (\\d+)\\s*$`, 'm'));
-    return m ? Number(m[1]) : null;
+    const all = [...(r.stdout ?? '').matchAll(
+      new RegExp(`^[^\\n]*\\b${label} (\\d+)\\s*$`, 'gm'))];
+    return all.length ? Number(all[all.length - 1][1]) : null;
   };
   const tests = count('tests');
   const pass = count('pass');
   const fail = count('fail');
-  if (r.status !== 0 || tests === null || pass === null || fail === null
-      || fail !== 0 || pass !== tests) {
+  const skipped = count('skipped');
+  const cancelled = count('cancelled');
+  if (r.error || r.status !== 0 || tests === null || pass === null || fail === null
+      || fail !== 0 || pass !== tests || skipped !== 0 || cancelled !== 0) {
     console.error(`[common-core] FAIL: ${rel} exit=${r.status} tests=${tests} pass=${pass} fail=${fail}`);
     failed = true;
   } else if (tests < min) {

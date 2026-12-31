@@ -27,7 +27,10 @@ import {
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { MAX_OPERATIONS } from './validator.mjs';
+import {
+  MAX_OPERATIONS, MAX_IDENTIFIER_LENGTH, isBoundedId, isApprovalAudience,
+  parseIsoInstant,
+} from './validator.mjs';
 
 export const CONSUMED_LOG_NAME = 'consumed.log';
 export const GENESIS_PREV_HASH = '0'.repeat(64);
@@ -48,12 +51,22 @@ export function readConsumedLog(logPath) {
   if (text.length === 0) return [];
   if (!text.endsWith('\n')) throw new Error('CONSUMED_LOG_TRUNCATED_LINE');
   const entries = text.slice(0, -1).split('\n').map((line) => {
+    // D-3 (Claude v10): a legitimate line is a few hundred bytes
+    // (bounded approvalId + hashes); an unbounded line is corruption,
+    // not something to hash/parse at attacker-chosen size.
+    if (line.length > 4096) throw new Error('CONSUMED_LOG_CORRUPT');
     const entry = JSON.parse(line);
+    const ENTRY_FIELDS = ['seq', 'approvalId', 'targetHash', 'audience',
+      'consumedAt', 'prevHash', 'entryHash'];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)
-        || typeof entry.approvalId !== 'string' || entry.approvalId.length === 0
+        || Object.keys(entry).length !== ENTRY_FIELDS.length
+        || Object.keys(entry).some((k) => !ENTRY_FIELDS.includes(k))
+        || !isBoundedId(entry.approvalId)
+        || !isHex64(entry.targetHash)
+        || !isApprovalAudience(entry.audience)
         || !Number.isInteger(entry.seq) || entry.seq < 0
         || !isHex64(entry.prevHash) || !isHex64(entry.entryHash)
-        || typeof entry.consumedAt !== 'string') {
+        || !Number.isFinite(parseIsoInstant(entry.consumedAt))) {
       throw new Error('CONSUMED_LOG_CORRUPT');
     }
     return entry;
@@ -210,14 +223,37 @@ export function consumeApprovalIds(storeDir, rawEntries, rawOpts = {}) {
       const e = rawEntries[i];
       entries.push({
         approvalId: e?.approvalId,
-        targetHash: isHex64(e?.targetHash) ? e.targetHash : null,
+        targetHash: e?.targetHash,
+        audience: e?.audience,
       });
     }
   } catch {
     return { ok: false, errors: ['APPROVAL_ENTRIES_NOT_READABLE'], consumedApprovalIds: [] };
   }
-  if (entries.some((e) => typeof e.approvalId !== 'string' || e.approvalId.length === 0)) {
-    return { ok: false, errors: ['APPROVAL_ID_REQUIRED'], consumedApprovalIds: [] };
+  if (entries.some((e) => !isBoundedId(e.approvalId))) {
+    return { ok: false, errors: [entries.some((e) => typeof e.approvalId === 'string'
+      && e.approvalId.length > MAX_IDENTIFIER_LENGTH)
+      ? 'IDENTIFIER_TOO_LONG:approvalId' : 'APPROVAL_ID_REQUIRED'],
+      consumedApprovalIds: [] };
+  }
+  // D-4 (Claude v10): consumption records WHAT was consumed, for
+  // WHOM. A missing/invalid targetHash or audience is a named
+  // refusal, never silently recorded as null.
+  if (entries.some((e) => !isHex64(e.targetHash))) {
+    return { ok: false, errors: ['TARGET_HASH_REQUIRED'], consumedApprovalIds: [] };
+  }
+  if (entries.some((e) => !isApprovalAudience(e.audience))) {
+    return { ok: false, errors: ['AUDIENCE_REQUIRED'], consumedApprovalIds: [] };
+  }
+  // Lock timing options must be finite and bounded: NaN previously
+  // made the deadline NaN and the wait loop never exit (hang), and
+  // an unbounded timeout is a self-inflicted stall.
+  for (const [name, v, max] of [['lockTimeoutMs', opts.lockTimeoutMs, 60000],
+    ['lockStaleMs', opts.lockStaleMs, 3600000]]) {
+    if (v !== undefined && !(typeof v === 'number' && Number.isFinite(v)
+        && v >= 0 && v <= max)) {
+      return { ok: false, errors: [`LOCK_OPTION_INVALID:${name}`], consumedApprovalIds: [] };
+    }
   }
   if (new Set(entries.map((e) => e.approvalId)).size !== entries.length) {
     return { ok: false, errors: ['APPROVAL_REUSED_ACROSS_OPERATIONS'], consumedApprovalIds: [] };
@@ -271,6 +307,7 @@ export function consumeApprovalIds(storeDir, rawEntries, rawOpts = {}) {
         seq: existing.length + i,
         approvalId: e.approvalId,
         targetHash: e.targetHash,
+        audience: e.audience,
         consumedAt: new Date(nowMs).toISOString(),
         prevHash,
       };
@@ -299,16 +336,19 @@ export function consumeApprovalId(storeDir, approvalId, rawOpts = {}) {
   let opts;
   try {
     opts = {
-      targetHash: rawOpts.targetHash, now: rawOpts.now,
+      targetHash: rawOpts.targetHash, audience: rawOpts.audience,
+      now: rawOpts.now,
       expectedHeadHash: rawOpts.expectedHeadHash,
       lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
     };
   } catch { return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] }; }
-  if (typeof approvalId !== 'string' || approvalId.length === 0) {
-    return { ok: false, errors: ['APPROVAL_ID_REQUIRED'] };
+  if (!isBoundedId(approvalId)) {
+    return { ok: false, errors: [typeof approvalId === 'string'
+      && approvalId.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:approvalId' : 'APPROVAL_ID_REQUIRED'] };
   }
   const r = consumeApprovalIds(storeDir,
-    [{ approvalId, targetHash: opts.targetHash }], opts);
+    [{ approvalId, targetHash: opts.targetHash, audience: opts.audience }], opts);
   return r.ok ? { ok: true, errors: [], headHash: r.headHash }
     : { ok: false, errors: r.errors };
 }
@@ -317,6 +357,7 @@ export function consumeApprovalId(storeDir, approvalId, rawOpts = {}) {
 // consumed here is consumed for S3 as well, and vice versa. The
 // external head pin is required here too (F-04); without it this
 // returns false and consumes nothing.
-export function consumeApproval(storeDir, approvalId, expectedHeadHash) {
-  return consumeApprovalId(storeDir, approvalId, { expectedHeadHash }).ok;
+export function consumeApproval(storeDir, approvalId, expectedHeadHash, opts = {}) {
+  return consumeApprovalId(storeDir, approvalId,
+    { expectedHeadHash, targetHash: opts.targetHash, audience: opts.audience }).ok;
 }

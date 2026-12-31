@@ -435,12 +435,12 @@ test('regression F-4 (Claude v6): stale denominator is flagged against current c
 test('regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapshot', async () => {
   const { decideRouting } = await import('../../s1-core-contract/src/validator.mjs');
   const mk = (over) => snapshotFromRecord({
-    recordId: 'x', denominator: 1, inspectionCount: 1, caseCount: 20,
+    recordId: 'x', owner: 'ORIGIN', denominator: 1, inspectionCount: 1, caseCount: 20,
     evidenceStage: 'EXECUTED', measuredAt: '2026-12-29', taskCategory: 'code',
     valueSemantics: 'external-score', expiresAt: '2027-01-15T00:00:00+09:00', ...over,
   });
-  const mine = mk({ recordId: 'mine', passed: false, allAxesMin: 8.0 });
-  const theirs = mk({ recordId: 'theirs', passed: true, allAxesMin: 9.5 });
+  const mine = mk({ recordId: 'mine', owner: 'ORIGIN', passed: false, allAxesMin: 8.0 });
+  const theirs = mk({ recordId: 'theirs', owner: 'SOLA', passed: true, allAxesMin: 9.5 });
   assert.equal(mine.caseCount, 20);
   assert.equal(mine.inspectionCount, 1);
   const input = {
@@ -460,9 +460,9 @@ test('regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapsh
   // Each condition removed in turn: no override.
   for (const [m, t] of [
     [mk({ recordId: 'mine', passed: false, allAxesMin: 9.0 }), theirs],
-    [mine, mk({ recordId: 'theirs', passed: false, allAxesMin: 9.5 })],
+    [mine, mk({ recordId: 'theirs', owner: 'SOLA', passed: false, allAxesMin: 9.5 })],
     [mk({ recordId: 'mine', passed: false, allAxesMin: 8.0, caseCount: 9 }), theirs],
-    [mine, mk({ recordId: 'theirs', passed: true, allAxesMin: 9.5, caseCount: undefined })],
+    [mine, mk({ recordId: 'theirs', owner: 'SOLA', passed: true, allAxesMin: 9.5, caseCount: undefined })],
     [mk({ recordId: 'mine', passed: false, allAxesMin: 8.0, evidenceStage: 'TEST-COVERED' }), theirs],
   ]) {
     assert.equal(decideRouting(input, opts({ ORIGIN: m, SOLA: t })).lead, 'ORIGIN');

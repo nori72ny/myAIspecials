@@ -95,7 +95,7 @@ test('v9 F-02: a replaced iterator cannot hide an indexed operation', () => {
 
 test('v9 F-02: replaced Map/array accessors do not answer for records', () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const card = signApproval(approvalPayload({
+  const card = signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: 'ap1', operationType: 'data-delete', targetHash: H,
     nonce: 'n'.repeat(20), issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z',
@@ -107,11 +107,11 @@ test('v9 F-02: replaced Map/array accessors do not answer for records', () => {
     yield card;
     yield { ...card, payload: { ...card.payload, approvalId: 'ap2' } };
   };
-  const map = verifiedApprovalsFromRecords(records, { publicKey, now: NOW });
+  const map = verifiedApprovalsFromRecords(records, { publicKey, now: NOW, expectedAudience: 'ORIGIN' });
   assert.deepEqual([...map.keys()], ['ap1']);
   // Oversized record collections register nothing.
   const many = Array.from({ length: MAX_OPERATIONS + 1 }, () => card);
-  assert.equal(verifiedApprovalsFromRecords(many, { publicKey, now: NOW }).size, 0);
+  assert.equal(verifiedApprovalsFromRecords(many, { publicKey, now: NOW, expectedAudience: 'ORIGIN' }).size, 0);
 });
 
 test('v9 F-03: revoked Proxies refuse by name at every public entry', () => {
@@ -168,7 +168,7 @@ test('v9 F-04: consumption pin is required; a wiped store stays dead', () => {
   const dir = store();
   assert.deepEqual(consumeApprovalId(dir, 'a1', { now: NOW }).errors,
     ['CONSUMED_HEAD_PIN_REQUIRED']);
-  const first = consumeApprovalId(dir, 'a1', { now: NOW, expectedHeadHash: GENESIS });
+  const first = consumeApprovalId(dir, 'a1', { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: GENESIS });
   assert.equal(first.ok, true);
   rmSync(dir, { recursive: true, force: true });
   const dir2 = store();
@@ -176,17 +176,17 @@ test('v9 F-04: consumption pin is required; a wiped store stays dead', () => {
   // omitting the pin no longer resurrects the approval.
   assert.equal(consumeApprovalId(dir2, 'a1', { now: NOW }).ok, false);
   assert.deepEqual(
-    consumeApprovalId(dir2, 'a1', { now: NOW, expectedHeadHash: first.headHash }).errors,
+    consumeApprovalId(dir2, 'a1', { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: first.headHash }).errors,
     ['CONSUMED_HEAD_MISMATCH_VS_PIN']);
   // Signed consumption inherits the requirement.
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const card = signApproval(approvalPayload({
+  const card = signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: 'ap1', operationType: 'data-delete', targetHash: H,
     nonce: 'n'.repeat(20), issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z',
   }), privateKey);
   const opts = {
-    publicKey, expectedOperationType: 'data-delete', expectedTargetHash: H,
+    publicKey, expectedOperationType: 'data-delete', expectedTargetHash: H, expectedAudience: 'ORIGIN',
     now: NOW, storeDir: store(),
   };
   assert.deepEqual(consumeSignedApproval(card, opts).errors,
@@ -210,11 +210,11 @@ test('v9 F-04: chain verification has no unpinned mode', () => {
 
 test('v9 F-07: batch consumption burns nothing when one id is spent', () => {
   const dir = store();
-  const pre = consumeApprovalId(dir, 'ap2', { now: NOW, expectedHeadHash: GENESIS });
+  const pre = consumeApprovalId(dir, 'ap2', { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: GENESIS });
   assert.equal(pre.ok, true);
   const batch = consumeApprovalIds(dir,
-    [{ approvalId: 'ap1' }, { approvalId: 'ap2' }],
-    { now: NOW, expectedHeadHash: pre.headHash });
+    [{ approvalId: 'ap1', targetHash: H, audience: 'ORIGIN' }, { approvalId: 'ap2', targetHash: H, audience: 'ORIGIN' }],
+    { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: pre.headHash });
   assert.equal(batch.ok, false);
   assert.deepEqual(batch.errors, ['ALREADY_CONSUMED']);
   assert.deepEqual(batch.consumedApprovalIds, []); // ap1 NOT burned
@@ -222,7 +222,7 @@ test('v9 F-07: batch consumption burns nothing when one id is spent', () => {
     readConsumedLog(join(dir, 'consumed.log')).map((e) => e.approvalId), ['ap2']);
   // The unburned id still consumes under the same pin.
   assert.equal(consumeApprovalId(dir, 'ap1',
-    { now: NOW, expectedHeadHash: pre.headHash }).ok, true);
+    { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: pre.headHash }).ok, true);
 });
 
 test('v9 F-07: execution entry denies without partial consumption', () => {
@@ -239,18 +239,18 @@ test('v9 F-07: execution entry denies without partial consumption', () => {
   const op1 = mkOp('s1', 'ap1');
   const op2 = mkOp('s2', 'ap2');
   const fake = (op) => ({
-    approvalId: op.approvalId, operationType: 'data-delete', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+    approvalId: op.approvalId, operationType: 'data-delete', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
     targetHash: op.targetHash, issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z', status: 'approved', costUsd: 0,
   });
-  const card = (op) => signApproval(approvalPayload({
+  const card = (op) => signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: op.approvalId, operationType: 'data-delete',
     targetHash: op.targetHash, nonce: 'n'.repeat(20),
     issuedAt: '2026-12-30T23:00:00Z', expiresAt: '2026-12-31T10:00:00Z',
   }), privateKey);
   const dir = store();
   const pre = consumeApprovalId(dir, 'ap2',
-    { targetHash: op2.targetHash, now: NOW, expectedHeadHash: GENESIS });
+    { targetHash: op2.targetHash, audience: 'ORIGIN', now: NOW, expectedHeadHash: GENESIS });
   const step = (op) => ({
     stepId: op.id, artifactKind: 'execution', dataClass: 'L0',
     destination: 'local', containsSecretValue: false, costUsd: 0,
@@ -261,7 +261,7 @@ test('v9 F-07: execution entry denies without partial consumption', () => {
       requestId: 'r', artifactKind: 'composite', finalArtifactKind: 'execution',
       dataClass: 'L0', containsSecretValue: false, costUsd: 0,
       irreversible: false, steps: [step(op1), step(op2)] } },
-    { now: NOW,
+    { now: NOW, audience: 'ORIGIN',
       verifiedApprovals: new Map([['ap1', fake(op1)], ['ap2', fake(op2)]]),
       resolveApproval: (id) => fake(id === 'ap1' ? op1 : op2),
       describeOperation: (scope, obj) => (scope !== 'step'
@@ -290,12 +290,12 @@ test('v9 F-07: routing consumption of many approvals needs one batch', () => {
     })),
   };
   const card = (approvalId) => ({
-    approvalId, operationType: 'data-delete', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+    approvalId, operationType: 'data-delete', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
     targetHash: H, issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z', status: 'approved', costUsd: 0,
   });
   const ctx = {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     describeOperation: (scope) => (scope === 'step'
       ? { operationType: 'data-delete', targetHash: H }
       : { operationType: 'local-read', targetHash: null }),

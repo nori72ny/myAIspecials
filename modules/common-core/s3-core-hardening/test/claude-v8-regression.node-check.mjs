@@ -38,14 +38,14 @@ const billingOp = (approvalId, payloadDigest = H) => {
   op.targetHash = operationDigest(op);
   return op;
 };
-const cardFor = (approvalId, targetHash) => signApproval(approvalPayload({
+const cardFor = (approvalId, targetHash) => signApproval(approvalPayload({ audience: 'ORIGIN',
   approvalId, operationType: 'billing', targetHash, nonce: 'n'.repeat(20),
   issuedAt: '2026-12-30T23:00:00Z', expiresAt: '2026-12-31T10:00:00Z',
 }), privateKey);
 function execute(approvalId, card, dir, pin) {
   const op = billingOp(approvalId);
   const fake = {
-    approvalId, operationType: 'billing', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash: op.targetHash,
+    approvalId, operationType: 'billing', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', targetHash: op.targetHash,
     issuedAt: '2026-12-30T23:00:00Z', expiresAt: '2026-12-31T10:00:00Z',
     status: 'approved', costUsd: 0,
   };
@@ -55,7 +55,7 @@ function execute(approvalId, card, dir, pin) {
       destination: 'external', endpoint: op.endpoint, payloadHash: op.targetHash,
       operationHash: op.targetHash, payloadDigest: op.payloadDigest,
       approval: { approvalId } } },
-    { now: NOW, verifiedApprovals: new Map([[approvalId, fake]]),
+    { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([[approvalId, fake]]),
       resolveApproval: () => fake,
       describeOperation: () => ({ operationType: 'billing', targetHash: op.targetHash }) },
     { storeDir: dir, publicKey, expectedHeadHash: pin,
@@ -81,7 +81,7 @@ test('v8 C1: a signed card cannot be replayed under another Map key', () => {
     status: 'approved', costUsd: 0,
   };
   assert.equal(decideOps([op],
-    { now: NOW, verifiedApprovals: new Map([['a1', wrong]]) }).decision, 'deny');
+    { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([['a1', wrong]]) }).decision, 'deny');
 });
 
 test('v8 H3: execution entry binds the signature to the gate op target', () => {
@@ -110,7 +110,7 @@ test('v8 H1: approval-free execution honours the pin; pin/store are required', (
   assert.equal(unpinned.decision, 'deny');
   assert.ok(unpinned.premiseErrors.includes('CONSUMED_HEAD_PIN_REQUIRED'));
   const noStore = decideRequestAndConsume(freeRequest, freeCtx,
-    { expectedHeadHash: GENESIS });
+    { targetHash: H, audience: 'ORIGIN', expectedHeadHash: GENESIS });
   assert.equal(noStore.decision, 'deny');
   assert.ok(noStore.premiseErrors.includes('CONSUMPTION_STORE_REQUIRED'));
   const ok = decideRequestAndConsume(freeRequest, freeCtx,
@@ -147,7 +147,7 @@ test('v8 H2: sends bind payload digest and external endpoint', () => {
     issuedAt: '2026-12-30T23:00:00Z', expiresAt: '2026-12-31T10:00:00Z',
     status: 'approved', costUsd: 0 };
   const noEndpoint = decideOps([{ ...ext0, targetHash: digest }],
-    { now: NOW, verifiedApprovals: new Map([['a1', rec]]) });
+    { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([['a1', rec]]) });
   assert.equal(noEndpoint.decision, 'deny');
   assert.ok(noEndpoint.reasons.some((r) => r.rule === 'ENDPOINT_REQUIRED'));
   // S1 share inspection agrees.
@@ -158,7 +158,7 @@ test('v8 H2: sends bind payload digest and external endpoint', () => {
     approval: { approvalId: 'a1' } }).errors.includes('ENDPOINT_REQUIRED'));
   // Endpoint swap between gate and routing is a premise violation.
   const op = billingOp('a1');
-  const fake = { approvalId: 'a1', operationType: 'billing', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+  const fake = { approvalId: 'a1', operationType: 'billing', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
     targetHash: op.targetHash, issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z', status: 'approved', costUsd: 0 };
   const swapped = decideRequest(
@@ -166,7 +166,7 @@ test('v8 H2: sends bind payload digest and external endpoint', () => {
       requestId: 'r1', artifactKind: 'execution', dataClass: 'L0', ...base,
       destination: 'external', endpoint: 'https://example.invalid/other',
       payloadHash: op.targetHash, approval: { approvalId: 'a1' } } },
-    { now: NOW, verifiedApprovals: new Map([['a1', fake]]),
+    { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([['a1', fake]]),
       resolveApproval: () => fake,
       describeOperation: () => ({ operationType: 'billing', targetHash: op.targetHash }) });
   assert.equal(swapped.decision, 'deny');
@@ -182,9 +182,9 @@ test('v8 H3: L4 is denied for peer share at the public S1 entry', () => {
 
 test('v8 H3: consumption-log prevHash chain break is detected', () => {
   const dir = store();
-  const first = consumeApprovalId(dir, 'one', { now: NOW, expectedHeadHash: GENESIS });
+  const first = consumeApprovalId(dir, 'one', { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: GENESIS });
   assert.equal(first.ok, true);
-  const second = consumeApprovalId(dir, 'two', { now: NOW, expectedHeadHash: first.headHash });
+  const second = consumeApprovalId(dir, 'two', { now: NOW, targetHash: H, audience: 'ORIGIN', expectedHeadHash: first.headHash });
   assert.equal(second.ok, true);
   const logPath = join(dir, 'consumed.log');
   const lines = readFileSync(logPath, 'utf8').trim().split('\n');
@@ -246,7 +246,7 @@ test('v8 M1: capability override does not move the lead on personal data', () =>
     // also requires the consent trio in both gates; without it the
     // request blocks before lead selection and M1 is not exercised.
     itemConsent: true, normalized: true, containsFreeText: false,
-  }, { now: NOW, describeOperation: describe, capability, originSystem: 'ORIGIN' });
+  }, { now: NOW, describeOperation: describe, capability, originSystem: 'ORIGIN', audience: 'ORIGIN' });
   assert.notEqual(personal.reasonCode, 'CAPABILITY_OVERRIDE');
   assert.equal(personal.lead, 'ORIGIN');
   assert.equal(personal.interopAllowed, false);

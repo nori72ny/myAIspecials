@@ -22,7 +22,7 @@
 // is an unknown field and forbids. ctx.now is the verifier clock.
 import {
   CONTRACT, MAX_OPERATIONS, MAX_OP_STRING_LENGTH, decideRouting, deepFreeze,
-  snapshotFrozen, validateApproval,
+  snapshotFrozen, validateApproval, reasonKey,
 } from '../../s1-core-contract/src/validator.mjs';
 import { consumeApprovalIds, readConsumedHead } from '../../s1-core-contract/src/consume.mjs';
 
@@ -107,11 +107,16 @@ export function normalizeOp(rawInput) {
       unknownFields: Object.freeze(['<not-an-object>']),
     });
   }
-  const unknown = Object.keys(raw).filter((k) => !OP_INPUT_FIELDS.has(k));
+  const unknownAll = Object.keys(raw).filter((k) => !OP_INPUT_FIELDS.has(k)).sort();
+  // D-5 (Claude v10): cap enumeration; excess is one marker, and the
+  // gate forbids on any unknown field regardless of the cap.
+  const unknownNamed = unknownAll.map((k) => reasonKey(k));
+  const unknown = unknownNamed.length > 64
+    ? [...unknownNamed.slice(0, 64), '<too-many-unknown-fields>'] : unknownNamed;
   // Alias conflict (zdr vs zdrRoute disagreeing) is unknown, not a pick.
   const zdrConflict = raw.zdr !== undefined && raw.zdrRoute !== undefined && raw.zdr !== raw.zdrRoute;
   if (zdrConflict) unknown.push('zdr');
-  const unknownFields = Object.freeze(unknown.sort());
+  const unknownFields = Object.freeze(unknown);
   return Object.freeze({
     id: strOrNull(raw.id),
     type: OP_TYPES.includes(raw.type) ? raw.type : 'UNKNOWN',
@@ -123,7 +128,9 @@ export function normalizeOp(rawInput) {
     // forms of the same operation bind identically; approvals signed
     // over the old UNKNOWN-destination digest no longer verify.
     destination: raw.destination === undefined
-      ? (FIXED_DESTINATION[raw.type] ?? 'UNKNOWN')
+      ? (OP_TYPES.includes(raw.type) && Object.hasOwn(FIXED_DESTINATION, raw.type)
+          && DESTINATIONS.includes(FIXED_DESTINATION[raw.type])
+          ? FIXED_DESTINATION[raw.type] : 'UNKNOWN')
       : (DESTINATIONS.includes(raw.destination) ? raw.destination : 'UNKNOWN'),
     dataClass: DATA_CLASSES.includes(raw.dataClass) ? raw.dataClass : 'UNKNOWN',
     containsSecretValue: boolOrNull(raw.containsSecretValue),
@@ -219,6 +226,8 @@ function approvalState(op, ctx) {
   if (!validateApproval(rec, {
     now: ctx.now, expectedOperationType: op.type,
     expectedTargetHash: op.targetHash,
+    // D-2: executing-system audience from the trusted ctx only.
+    expectedAudience: ctx.audience,
   }).ok) return 'invalid';
   const now = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
   const exp = parseIsoInstant(rec.expiresAt);
@@ -289,6 +298,13 @@ function evaluateOp(op, ctx, duplicateIds) {
     F('PERSONAL_DATA_ON_REMOTE_EFFECT_DENIED');
   }
 
+  // D-4 (Claude v10): a declared targetHash is never taken on trust.
+  // It must equal operationDigest(op) recomputed here, approval or
+  // not; previously an approval-free local/peer op could carry an
+  // arbitrary self-declared hash and allow.
+  if (op.targetHash !== null && op.targetHash !== operationDigest(op)) {
+    F('TARGET_HASH_NOT_OPERATION_DIGEST');
+  }
   const approval = approvalState(op, ctx);
   if (approval === 'invalid') F('APPROVAL_INVALID_OR_UNBOUND');
   const needsApproval = STRICT_TYPES.has(op.type) || op.irreversible === true
@@ -396,8 +412,12 @@ export function decideNormalizedOps(rawOps, rawCtx = {}) {
   // field is judged (isNormalizedOp on a live getter object could
   // answer shape checks and evaluation differently).
   let ctx;
-  try { ctx = { now: rawCtx.now, verifiedApprovals: rawCtx.verifiedApprovals }; }
-  catch { ctx = { now: undefined, verifiedApprovals: undefined }; }
+  try {
+    ctx = {
+      now: rawCtx.now, verifiedApprovals: rawCtx.verifiedApprovals,
+      audience: rawCtx.audience,
+    };
+  } catch { ctx = { now: undefined, verifiedApprovals: undefined, audience: undefined }; }
   let list;
   try {
     // F-01/F-02: true arrays only, index-read, capped. A custom
@@ -479,7 +499,7 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
       expectedOperationType: rawCtx.expectedOperationType,
       expectedTargetHash: rawCtx.expectedTargetHash,
       stepApprovals: rawCtx.stepApprovals, capability: rawCtx.capability,
-      originSystem: rawCtx.originSystem,
+      originSystem: rawCtx.originSystem, audience: rawCtx.audience,
       requireTrustedDigest: rawCtx.requireTrustedDigest === true,
     };
   } catch {
@@ -510,7 +530,9 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
       try { binding = ctx.describeOperation(scope, obj, routingInput); } catch { binding = null; }
     } else {
       const op = gateById.get(id);
-      if (op) binding = { operationType: op.type, targetHash: op.targetHash };
+      // D-4: gate-derived binding names the recomputed digest, never
+      // the op's self-declared targetHash.
+      if (op) binding = { operationType: op.type, targetHash: operationDigest(op) };
     }
     if (binding && typeof binding === 'object') {
       // D2: freeze the binding values read here and hand ROUTING the
@@ -574,10 +596,10 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
         // or no hash -- denies. Wiring must build the descriptor from
         // real content + consent store, not hash the requester's op
         // back (WIRING_REQUIREMENTS sec.15); otherwise this is vacuous.
-        const expected = op.targetHash ?? (ctx.requireTrustedDigest
-          && typeof ctx.describeOperation === 'function'
-            ? operationDigest(op) : null);
-        if (expected !== null && binding.targetHash !== expected) {
+        // D-4: descriptor must name the recomputed operation digest.
+        // Comparing against op.targetHash let a descriptor echo the
+        // requester's self-declared hash and pass.
+        if (binding.targetHash !== operationDigest(op)) {
           premiseErrors.push('GATE_ROUTING_TARGET_HASH_MISMATCH');
         }
       }
@@ -701,7 +723,7 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       expectedOperationType: rawCtx.expectedOperationType,
       expectedTargetHash: rawCtx.expectedTargetHash,
       stepApprovals: rawCtx.stepApprovals, capability: rawCtx.capability,
-      originSystem: rawCtx.originSystem,
+      originSystem: rawCtx.originSystem, audience: rawCtx.audience,
     };
     consumeOpts = {
       storeDir: rawConsumeOpts.storeDir,
@@ -778,11 +800,20 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       for (let i = 0; i < src.length; i++) {
         const rec = src[i];
         const snap = rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec;
-        if (snap?.payload?.approvalId) signedById.set(snap.payload.approvalId, snap);
+        if (snap?.payload?.approvalId) {
+          const prior = signedById.get(snap.payload.approvalId);
+          // Ambiguous duplicate ids never resolve last-wins.
+          if (prior && JSON.stringify(prior) !== JSON.stringify(snap)) {
+            signedById.set(snap.payload.approvalId, null);
+          } else if (!prior) {
+            signedById.set(snap.payload.approvalId, snap);
+          }
+        }
       }
     }
   } catch { return deny(['SIGNED_APPROVALS_NOT_READABLE']); }
-  if (!consumeOpts.publicKey || signedById.size === 0) {
+  if (!consumeOpts.publicKey || signedById.size === 0
+      || [...signedById.values()].some((v) => v === null)) {
     return deny(['SIGNATURE_VERIFICATION_REQUIRED']);
   }
   for (const op of approvals) {
@@ -799,6 +830,7 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       publicKey: consumeOpts.publicKey,
       expectedOperationType: op.type,
       expectedTargetHash: op.targetHash,
+      expectedAudience: ctx.audience,
       now: ctx.now,
     });
     if (!verdict.ok) {
@@ -814,7 +846,10 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   let r;
   try {
     r = consumeApprovalIds(consumeOpts.storeDir,
-      approvals.map((op) => ({ approvalId: op.approvalId, targetHash: op.targetHash })),
+      approvals.map((op) => ({
+        approvalId: op.approvalId, targetHash: op.targetHash,
+        audience: ctx.audience,
+      })),
       {
         now: nowMs, expectedHeadHash: consumeOpts.expectedHeadHash,
         lockTimeoutMs: consumeOpts.lockTimeoutMs,
@@ -855,6 +890,7 @@ export function createExecutionGate(trusted = {}) {
       storeDir: trusted.storeDir,
       describeOperation: trusted.describeOperation,
       originSystem: trusted.originSystem,
+      audience: trusted.audience,
       resolveApproval: trusted.resolveApproval,
       capability: trusted.capability,
       now: trusted.now,
@@ -868,6 +904,7 @@ export function createExecutionGate(trusted = {}) {
       resolveApproval: fixed.resolveApproval,
       describeOperation: fixed.describeOperation,
       originSystem: fixed.originSystem,
+      audience: fixed.audience,
       capability: fixed.capability,
     };
     const r = decideRequestAndConsume(input, ctx, {

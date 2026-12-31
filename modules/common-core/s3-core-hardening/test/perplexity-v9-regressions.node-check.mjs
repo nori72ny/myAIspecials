@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decideRouting, validateApproval } from '../../s1-core-contract/src/validator.mjs';
 import {
-  decideNormalizedOps, decideOps, decideRequest, normalizeOps,
+  decideNormalizedOps, decideOps, decideRequest, normalizeOps, operationDigest,
   MAX_OPERATIONS, MAX_OP_STRING_LENGTH,
 } from '../src/normalize-decide.mjs';
 
@@ -130,9 +130,11 @@ test('M-2: local payloadHash without gate payloadDigest is a mismatch, not an al
     { ops: [{ ...localOp('r1'), payloadDigest: HASH }],
       routingInput: localRouting({ payloadHash: HASH }) }, { now: NOW });
   assert.equal(byDigest.decision, 'allow', JSON.stringify(byDigest.premiseErrors));
+  const targetOp = { ...localOp('r1'), payloadDigest: HASH };
+  targetOp.targetHash = operationDigest(targetOp);
   const byTarget = decideRequest(
-    { ops: [{ ...localOp('r1'), payloadDigest: HASH, targetHash: HASH2 }],
-      routingInput: localRouting({ payloadHash: HASH2 }) }, { now: NOW });
+    { ops: [targetOp],
+      routingInput: localRouting({ payloadHash: targetOp.targetHash }) }, { now: NOW });
   assert.equal(byTarget.decision, 'allow', JSON.stringify(byTarget.premiseErrors));
   // Neither side declares a digest/hash: prior local semantics stand.
   const neither = decideRequest(
@@ -188,8 +190,8 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
   const mins = Object.fromEntries(
     [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)]
       .map((m) => [m[1], Number(m[2])]));
-  // Actual counts measured 2026-12-31 on the integrated tree (199 total;
-  // provenance table in scripts/run-common-core-tests.mjs, L-3).
+  // Actual counts measured 2026-12-31 on the integrated tree (213 total
+  // after Claude v10 +14; provenance table in the runner, L-3).
   // Raise a minimum in the same change that adds tests; never lower one.
   assert.deepEqual(mins, {
     's1-core-contract/test/core-contract.node-check.mjs': 68,
@@ -198,6 +200,7 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
     's3-core-hardening/test/chatgpt-v9-regression.node-check.mjs': 12,
     's3-core-hardening/test/claude-v8-regression.node-check.mjs': 12,
     's3-core-hardening/test/claude-v9-regression.node-check.mjs': 8,
+    's3-core-hardening/test/claude-v10-regression.node-check.mjs': 14,
     's3-core-hardening/test/cross-product-differential.node-check.mjs': 7,
     's3-core-hardening/test/inspection-gaps.node-check.mjs': 6,
     's3-core-hardening/test/ledger-chain.node-check.mjs': 9,
@@ -210,12 +213,12 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
 test('L-2: payloadType and nonce are required approval fields in S1', () => {
   const card = {
     approvalId: 'appr-1', operationType: 'data-delete', operationCount: 1,
-    payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+    payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
     targetHash: HASH, issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z', consumedAt: null,
     costUsd: 0, status: 'approved',
   };
-  const opts = { now: NOW, expectedOperationType: 'data-delete', expectedTargetHash: HASH };
+  const opts = { now: NOW, expectedOperationType: 'data-delete', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' };
   assert.equal(validateApproval(card, opts).ok, true);
   const noType = { ...card }; delete noType.payloadType;
   const v1 = validateApproval(noType, opts);
@@ -230,11 +233,11 @@ test('L-2: payloadType and nonce are required approval fields in S1', () => {
 test('L-1/L-3: README test count and runner provenance agree with actuals', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const readme = readFileSync(join(here, '..', '..', 'README.md'), 'utf8');
-  assert.ok(readme.includes('199件'), 'common-core README must state the integrated count');
-  assert.ok(readme.includes('期待ファイル12件'), 'common-core README must state the file count');
+  assert.ok(readme.includes('213件'), 'common-core README must state the integrated count');
+  assert.ok(readme.includes('期待ファイル13件'), 'common-core README must state the file count');
   const runner = readFileSync(join(here, '..', '..', '..', '..', 'scripts', 'run-common-core-tests.mjs'), 'utf8');
-  // Provenance: 167 frozen + 12 ChatGPT + 8 Claude + 12 Perplexity/L = 199.
-  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', '= 199']) {
+  // Provenance: 167 + 12 + 8 + 12 + Claude v10 14 = 213.
+  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', '= 213']) {
     assert.ok(runner.includes(frag), `runner provenance missing: ${frag}`);
   }
 });

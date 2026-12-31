@@ -15,14 +15,21 @@ import {
   parseDateOrInstant,
   snapshotFrozen,
   snapshotErrorCode,
+  MAX_IDENTIFIER_LENGTH,
+  MAX_UNKNOWN_FIELD_ENUM,
+  isBoundedId,
+  reasonKey,
 } from '../../s1-core-contract/src/validator.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const LEDGER_PATH = join(here, '..', 'data', 'capability-ledger.json');
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
+export const MAX_LEDGER_FILE_BYTES = 8 * 1024 * 1024;
 export function loadLedger(path = LEDGER_PATH) {
-  return JSON.parse(readFileSync(path, 'utf8'));
+  const text = readFileSync(path, 'utf8');
+  if (text.length > MAX_LEDGER_FILE_BYTES) throw new Error('LEDGER_FILE_TOO_LARGE');
+  return JSON.parse(text);
 }
 
 const VALUE_SEMANTICS = [
@@ -72,16 +79,33 @@ export function validateLedger(rawLedger, rawOpts = {}) {
   } catch (e) {
     return { ok: false, errors: [snapshotErrorCode(e)] };
   }
-  for (const k of Object.keys(ledger)) {
-    if (!LEDGER_FIELDS.has(k)) errors.push(`UNKNOWN_LEDGER_FIELD:${k}`);
+  const ledgerUnk = Object.keys(ledger).filter((k) => !LEDGER_FIELDS.has(k)).sort();
+  if (ledgerUnk.length > MAX_UNKNOWN_FIELD_ENUM) errors.push('TOO_MANY_UNKNOWN_FIELDS');
+  for (const k of ledgerUnk.slice(0, MAX_UNKNOWN_FIELD_ENUM)) {
+    errors.push(`UNKNOWN_LEDGER_FIELD:${reasonKey(k)}`);
   }
-  if (typeof ledger.ledgerId !== 'string' || ledger.ledgerId.length === 0) errors.push('LEDGER_ID_REQUIRED');
-  if (typeof ledger.ledgerVersion !== 'string' || ledger.ledgerVersion.length === 0) errors.push('LEDGER_VERSION_REQUIRED');
+  if (!isBoundedId(ledger.ledgerId)) errors.push('LEDGER_ID_REQUIRED');
+  if (!isBoundedId(ledger.ledgerVersion)) errors.push('LEDGER_VERSION_REQUIRED');
+  // Header honesty fields are structural claims, not decoration: the
+  // CLI prints status, so an unvalidated status could claim a pass.
+  if (ledger.status !== 'shadow-unwired-readonly') errors.push('LEDGER_STATUS_INVALID');
+  if (!Array.isArray(ledger.honestyNotes) || ledger.honestyNotes.length === 0
+      || ledger.honestyNotes.length > 64
+      || ledger.honestyNotes.some((n) => typeof n !== 'string' || !n || n.length > 2048)) {
+    errors.push('HONESTY_NOTES_REQUIRED');
+  }
+  for (const f of ['contractRef', 'planRef', 'policyRef']) {
+    if (!(typeof ledger[f] === 'string' && ledger[f].length > 0
+        && ledger[f].length <= 2048)) errors.push(`${f.toUpperCase()}_REQUIRED`);
+  }
   // Thresholds cited by the ledger must match the contract (single
   // source); a ledger quietly carrying different override thresholds
   // than the routing table would be a time-consistency style drift.
   const th = ledger.provisionalThresholds;
-  if (!th || typeof th !== 'object'
+  if (!th || typeof th !== 'object' || Array.isArray(th)
+      || Object.keys(th).some((k) => !['adoptedByOwnerAt',
+        'capabilityOverrideMaxAgeDays', 'capabilityOverrideMinDenominator',
+        'defaultLead', 'passThresholdAllAxesMin'].includes(k))
       || th.capabilityOverrideMaxAgeDays !== CONTRACT.capabilityOverride.maxAgeDays
       || th.capabilityOverrideMinDenominator !== CONTRACT.capabilityOverride.minDenominator
       || th.passThresholdAllAxesMin !== CONTRACT.capabilityOverride.passThresholdAllAxesMin
@@ -107,16 +131,20 @@ export function validateLedger(rawLedger, rawOpts = {}) {
     let expected = null;
     try {
       if (Array.isArray(opts.expectedRecordIds)
-          && opts.expectedRecordIds.length <= 100000) {
+          && opts.expectedRecordIds.length <= 10000) {
         expected = [];
         for (let i = 0; i < opts.expectedRecordIds.length; i++) {
           expected.push(opts.expectedRecordIds[i]);
         }
       }
     } catch { expected = null; }
-    if (!expected || expected.some((id) => typeof id !== 'string')
+    const actualSet = new Set(actual);
+    const expectedSet = expected ? new Set(expected) : null;
+    if (!expected || expected.some((id) => !isBoundedId(id))
         || actual.length !== expected.length
-        || expected.some((id) => !actual.includes(id))) {
+        || actualSet.size !== actual.length
+        || expectedSet.size !== expected.length
+        || expected.some((id) => !actualSet.has(id))) {
       errors.push('LEDGER_RECORD_SET_MISMATCH');
     }
   }
@@ -153,24 +181,31 @@ export function validateLedger(rawLedger, rawOpts = {}) {
   const seenRecordIds = new Set();
   for (const record of ledger.records) {
     if (!record || typeof record !== 'object') { errors.push('RECORD_NOT_OBJECT'); continue; }
-    const id = record.recordId ?? '(missing recordId)';
+    const id = isBoundedId(record.recordId) ? record.recordId : '(invalid recordId)';
     const s1 = validateCapabilityRecord(record, { now: ledger.asOf });
     for (const e of s1.errors) errors.push(`${id}: ${e}`);
 
-    if (typeof record.recordId !== 'string' || record.recordId.length === 0) {
-      errors.push(`${id}: RECORD_ID_REQUIRED`);
+    if (!isBoundedId(record.recordId)) {
+      errors.push(`${id}: ${typeof record.recordId === 'string'
+        && record.recordId.length > MAX_IDENTIFIER_LENGTH
+        ? 'IDENTIFIER_TOO_LONG:recordId' : 'RECORD_ID_REQUIRED'}`);
     } else if (seenRecordIds.has(record.recordId)) {
       errors.push(`${id}: DUPLICATE_RECORD_ID`);
     } else {
       seenRecordIds.add(record.recordId);
     }
-    if (typeof record.labelJa !== 'string' || record.labelJa.length === 0) errors.push(`${id}: LABEL_REQUIRED`);
-    if (typeof record.metricDefinition !== 'string' || record.metricDefinition.length === 0) {
+    if (typeof record.labelJa !== 'string' || record.labelJa.length === 0
+        || record.labelJa.length > 2048) errors.push(`${id}: LABEL_REQUIRED`);
+    if (typeof record.metricDefinition !== 'string' || record.metricDefinition.length === 0
+        || record.metricDefinition.length > 2048) {
       errors.push(`${id}: METRIC_DEFINITION_REQUIRED`);
     }
     if (!VALUE_SEMANTICS.includes(record.valueSemantics)) errors.push(`${id}: UNKNOWN_VALUE_SEMANTICS`);
-    if (!Array.isArray(record.sourceRefs) || record.sourceRefs.length === 0 ||
-        record.sourceRefs.some((s) => !s || typeof s.file !== 'string' || !s.file || typeof s.locator !== 'string' || !s.locator
+    if (!Array.isArray(record.sourceRefs) || record.sourceRefs.length === 0
+        || record.sourceRefs.length > 64 ||
+        record.sourceRefs.some((s) => !s || typeof s.file !== 'string' || !s.file
+          || s.file.length > 2048 || typeof s.locator !== 'string' || !s.locator
+          || s.locator.length > 2048
           || Object.keys(s).some((k) => !['file', 'locator'].includes(k)))) {
       errors.push(`${id}: SOURCE_REF_REQUIRED`);
     }
@@ -188,8 +223,7 @@ export function validateLedger(rawLedger, rawOpts = {}) {
         errors.push(`${id}: ${field === 'caseCount' ? 'CASE_COUNT' : 'INSPECTION_COUNT'}_MUST_BE_POSITIVE_INTEGER`);
       }
     }
-    if (record.taskCategory !== undefined
-        && !(typeof record.taskCategory === 'string' && record.taskCategory.length > 0)) {
+    if (record.taskCategory !== undefined && !isBoundedId(record.taskCategory)) {
       errors.push(`${id}: TASK_CATEGORY_MUST_BE_NON_EMPTY_STRING`);
     }
     // D4 (Perplexity v7, integrated): expiresAtRedacted marks a
@@ -205,7 +239,7 @@ export function validateLedger(rawLedger, rawOpts = {}) {
       else if (!(exp > parseDateOrInstant(record.measuredAt))) errors.push(`${id}: EXPIRES_AT_MUST_FOLLOW_MEASURED_AT`);
     }
     for (const field of ['creatorId', 'evaluatorId']) {
-      if (record[field] !== undefined && !(typeof record[field] === 'string' && record[field].length > 0)) {
+      if (record[field] !== undefined && !isBoundedId(record[field])) {
         errors.push(`${id}: ${field.toUpperCase()}_MUST_BE_NON_EMPTY_STRING`);
       }
     }
@@ -275,7 +309,12 @@ export function validateLedger(rawLedger, rawOpts = {}) {
     }
   }
   if (opts.currentCounts !== undefined) {
-    for (const st of stalenessReport(ledger, opts.currentCounts)) {
+    const countsOk = opts.currentCounts && typeof opts.currentCounts === 'object'
+      && !Array.isArray(opts.currentCounts)
+      && Object.values(opts.currentCounts).every(
+        (v) => Number.isInteger(v) && v >= 0 && v <= 1000000000);
+    if (!countsOk) errors.push('CURRENT_COUNTS_INVALID');
+    for (const st of countsOk ? stalenessReport(ledger, opts.currentCounts) : []) {
       if (st.stale) {
         errors.push(`${st.recordId}: STALE_RECORD_DENOMINATOR_${st.recordedDenominator}_VS_CURRENT_${st.currentDenominator}`);
       }
@@ -320,20 +359,21 @@ export function summarizeLedger(rawLedger) {
   let ledger;
   try { ledger = snapshotFrozen(rawLedger); } catch { ledger = null; }
   const records = ledger && Array.isArray(ledger.records) ? ledger.records : [];
-  const byStage = {};
-  const byOwner = {};
+  const byStage = Object.create(null);
+  const byOwner = Object.create(null);
   for (const stage of CONTRACT.evidenceStages) byStage[stage] = 0;
   for (const record of records) {
+    if (!record || typeof record !== 'object') continue;
     byStage[record.evidenceStage] = (byStage[record.evidenceStage] ?? 0) + 1;
     byOwner[record.owner] = (byOwner[record.owner] ?? 0) + 1;
   }
   return {
     total: records.length,
-    byStage,
-    byOwner,
-    independentlyPassed: records.filter((r) => r.evidenceStage === 'INDEPENDENTLY-PASSED').length,
+    byStage: { ...byStage },
+    byOwner: { ...byOwner },
+    independentlyPassed: records.filter((r) => r?.evidenceStage === 'INDEPENDENTLY-PASSED').length,
     allAxesMinAtLeast9: records.filter(
-      (r) => typeof r.allAxesMin === 'number' && r.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin,
+      (r) => typeof r?.allAxesMin === 'number' && r.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin,
     ).length,
     unverified: byStage.UNVERIFIED ?? 0,
   };
@@ -357,6 +397,9 @@ export function freshnessReport(rawLedger, now = Date.now()) {
   const at = typeof now === 'number' ? now : parseIsoInstant(now);
   const maxAgeMs = CONTRACT.capabilityOverride.maxAgeDays * DAY_MS;
   return ledger.records.map((record) => {
+    if (!record || typeof record !== 'object') {
+      return { recordId: null, measuredAt: null, ageDays: null, fresh: false };
+    }
     const ageMs = at - parseDateOrInstant(record.measuredAt);
     const expiresOk = record.expiresAt === undefined
       || (Number.isFinite(parseIsoInstant(record.expiresAt)) && parseIsoInstant(record.expiresAt) > at);
@@ -389,7 +432,9 @@ export function findRecord(ledger, recordId) {
       }
     }
   } catch { record = null; }
-  if (!record) throw new Error(`record not found: ${recordId}`);
+  if (!record) {
+    throw new Error(`record not found: ${isBoundedId(recordId) ? recordId : '(invalid recordId)'}`);
+  }
   return record;
 }
 
@@ -407,6 +452,7 @@ export function snapshotFromRecord(record) {
     // only from the trusted side with ledger provenance attached.
     source: 'capability-ledger',
     recordId: record.recordId,
+    owner: record.owner,
     passed: record.passed === true,
   };
   if (record.taskCategory) snapshot.taskCategory = record.taskCategory;

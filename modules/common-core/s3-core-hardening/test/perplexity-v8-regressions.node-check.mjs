@@ -28,13 +28,13 @@ function build(type, destination, dataClass = 'L0', irreversible = false, record
   op.targetHash = operationDigest(normalizeOp(op));
   const record = {
     approvalId: 'appr-1', operationType: type, operationCount: 1,
-    payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+    payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
     targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null,
     costUsd: 0, status: 'approved', ...recordOver,
   };
   const ctx = {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     verifiedApprovals: new Map([['appr-1', record]]),
     resolveApproval: (id) => (id === 'appr-1' ? record : null),
     describeOperation: () => ({ operationType: type, targetHash: op.targetHash }),
@@ -81,7 +81,7 @@ test('D-04: R5 requires an explicit sourced expiry on both snapshots', () => {
   const snap = (over = {}) => ({
     allAxesMin: 9.5, denominator: 20, evidenceStage: 'EXECUTED',
     measuredAt: '2026-12-20T00:00:00.000Z', evidenceRef: 'capability-ledger:ev-1',
-    source: 'capability-ledger', recordId: 'ev-1', taskCategory: 'code',
+    source: 'capability-ledger', owner: 'ORIGIN', recordId: 'ev-1', taskCategory: 'code',
     passed: true, expiresAt: '2027-01-15T00:00:00.000Z', ...over,
   });
   const route = {
@@ -94,15 +94,15 @@ test('D-04: R5 requires an explicit sourced expiry on both snapshots', () => {
     capability,
   });
   assert.equal(decideRouting(route, ctx({
-    ORIGIN: snap({ allAxesMin: 8 }), SOLA: snap(),
+    ORIGIN: snap({ allAxesMin: 8 }), SOLA: snap({ owner: 'SOLA' }),
   })).reasonCode, 'CAPABILITY_OVERRIDE');
-  const noExpiry = snap(); delete noExpiry.expiresAt;
+  const noExpiry = snap({ owner: 'SOLA' }); delete noExpiry.expiresAt;
   assert.equal(decideRouting(route, ctx({
     ORIGIN: snap({ allAxesMin: 8 }), SOLA: noExpiry,
   })).lead, 'ORIGIN');
   const mineNoExpiry = snap({ allAxesMin: 8 }); delete mineNoExpiry.expiresAt;
   assert.equal(decideRouting(route, ctx({
-    ORIGIN: mineNoExpiry, SOLA: snap(),
+    ORIGIN: mineNoExpiry, SOLA: snap({ owner: 'SOLA' }),
   })).lead, 'ORIGIN');
 });
 

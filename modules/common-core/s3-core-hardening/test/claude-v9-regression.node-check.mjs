@@ -28,7 +28,7 @@ function peerReq(cls = 'L0', flags = {}) {
     operationHash: operationDigest(op), payloadDigest: H, ...flags } } };
 }
 const execPeer = (input, desc) => decideRequestAndConsume(input,
-  { now: NOW, describeOperation: desc, originSystem: 'ORIGIN' },
+  { now: NOW, describeOperation: desc, originSystem: 'ORIGIN', audience: 'ORIGIN' },
   { storeDir: store(), expectedHeadHash: G });
 
 test('v9 F-1: trusted descriptor binds content even when targetHash omitted', () => {
@@ -69,7 +69,7 @@ test('v9 F-3: L2/L3 lead stays at origin; missing/invalid origin blocks', () => 
     const inp = { requestId: 'r', artifactKind: 'knowledge', dataClass: cls,
       containsSecretValue: false, costUsd: 0, irreversible: false,
       destination: 'local', itemConsent: true, normalized: true, containsFreeText: false };
-    const ok = decideRouting(inp, { now: NOW, describeOperation: desc, originSystem: 'ORIGIN' });
+    const ok = decideRouting(inp, { now: NOW, describeOperation: desc, originSystem: 'ORIGIN', audience: 'ORIGIN' });
     assert.equal(ok.lead, 'ORIGIN', cls); assert.equal(ok.coordinator, 'ORIGIN', cls);
     assert.equal(ok.reasonCode, 'PERSONAL_DATA_ORIGIN_KEEPS_LEAD', cls);
     for (const os of [undefined, 'origin', 'OTHER']) {
@@ -85,7 +85,7 @@ test('v9 F-3: L2/L3 lead stays at origin; missing/invalid origin blocks', () => 
       destination: 'local', containsSecretValue: false, costUsd: 0,
       irreversible: false, itemConsent: true, normalized: true, containsFreeText: false }] };
   const stepDesc = (sc) => (sc === 'step' ? { operationType: 'local-read', targetHash: H } : null);
-  const ok = decideRouting(comp, { now: NOW, describeOperation: stepDesc, originSystem: 'ORIGIN' });
+  const ok = decideRouting(comp, { now: NOW, describeOperation: stepDesc, originSystem: 'ORIGIN', audience: 'ORIGIN' });
   assert.equal(ok.coordinator, 'ORIGIN'); assert.equal(ok.stepLeads[0].lead, 'ORIGIN');
   for (const os of [undefined, 'origin']) {
     assert.equal(decideRouting(comp,
@@ -95,7 +95,7 @@ test('v9 F-3: L2/L3 lead stays at origin; missing/invalid origin blocks', () => 
 
 test('v9 F-4: operationHash and payloadDigest checked separately', () => {
   const { op, input } = peerReq();
-  const ctx = { now: NOW, originSystem: 'ORIGIN',
+  const ctx = { now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN',
     describeOperation: () => ({ operationType: 'peer-share', targetHash: operationDigest(op) }) };
   assert.equal(decideRequest(input, ctx).decision, 'allow');
   // Swapping the two hashes denies (content digest as operation hash).
@@ -125,20 +125,30 @@ test('v9 F-5: runner minimums equal actual counts at registration', () => {
   assert.ok(mins.every(([, n]) => n >= 6));
 });
 
-test('v9 F-7: ledger stale boundary is 2027-01-05 09:00 JST', () => {
+test('v9 F-7: ledger stale boundary derived from ledger (D-7 v10)', () => {
   const cli = join(here, '..', '..', 's2-capability-ledger', 'src', 'validate-ledger.mjs');
   const run = (now) => spawnSync(process.execPath, [cli, `--now=${now}`],
     { encoding: 'utf8' });
-  assert.equal(run('2027-01-05T08:59:59+09:00').status, 0);
-  const after = run('2027-01-05T09:00:01+09:00');
+  // D-7 (Claude v10): derive the boundary from the ledger itself
+  // (earliest measuredAt+30d or visible expiresAt) instead of a
+  // fixed date, so the same test holds for masked and real forms
+  // and after ledger updates.
+  const ledger = JSON.parse(readFileSync(join(here, '..', '..',
+    's2-capability-ledger', 'data', 'capability-ledger.json'), 'utf8'));
+  const DAY = 24 * 60 * 60 * 1000;
+  const boundary = Math.min(...ledger.records.map((r) => Math.min(
+    Date.parse(r.measuredAt) + 30 * DAY,
+    r.expiresAt ? Date.parse(r.expiresAt) : Infinity)));
+  assert.equal(run(new Date(boundary - 1000).toISOString()).status, 0);
+  const after = run(new Date(boundary + 1000).toISOString());
   assert.equal(after.status, 2);
-  assert.ok(after.stdout.includes('sola-privacy-guard-20261206: RECORD_STALE_AT_NOW'));
+  assert.ok(after.stdout.includes('RECORD_STALE_AT_NOW'));
 });
 
 test('v9 F-8: execution gate fixes trusted inputs at construction', () => {
   const { op, input } = peerReq();
   const gate = createExecutionGate({
-    storeDir: store(), expectedHeadHash: G, originSystem: 'ORIGIN',
+    storeDir: store(), expectedHeadHash: G, originSystem: 'ORIGIN', audience: 'ORIGIN',
     now: NOW, publicKey: null,
     describeOperation: () => ({ operationType: 'peer-share', targetHash: operationDigest(op) }),
   });
@@ -151,7 +161,7 @@ test('v9 F-8: execution gate fixes trusted inputs at construction', () => {
   assert.equal(gate.execute(evil.input).decision, 'deny');
 });
 
-test('v9 F-9/F-10: counts CLI flags stale denominator; masked label generalized', () => {
+test('v9 F-9/F-10: counts CLI flags stale denominator; structural ledger checks', () => {
   const cli = join(here, '..', '..', 's2-capability-ledger', 'src', 'validate-ledger.mjs');
   const dir = store(); const counts = join(dir, 'counts.json');
   writeFileSync(counts, JSON.stringify({ 'shared-s1-core-contract-20261228': 68 }));
@@ -159,8 +169,17 @@ test('v9 F-9/F-10: counts CLI flags stale denominator; masked label generalized'
     [cli, '--now=2026-12-31T00:00:00Z', `--counts=${counts}`], { encoding: 'utf8' });
   assert.notEqual(r.status, 0);
   assert.ok(r.stdout.includes('STALE_RECORD_DENOMINATOR'), r.stdout);
+  // D-1 (Claude v10): structural checks only. The public test must
+  // not contain the mask-removal vocabulary itself; vocabulary
+  // scanning belongs to the private mask-generation procedure
+  // (DATA_SEPARATION rule 2).
   const ledger = JSON.parse(readFileSync(join(here, '..', '..',
     's2-capability-ledger', 'data', 'capability-ledger.json'), 'utf8'));
-  const rec = ledger.records.find((x) => x.recordId === 'origin-chat-free-route-20261229');
-  assert.ok(!/1本|無料経路/.test(`${rec.labelJa}${rec.metricDefinition}${rec.notes}`));
+  assert.ok(Array.isArray(ledger.records) && ledger.records.length > 0);
+  for (const rec of ledger.records) {
+    assert.equal(typeof rec.recordId, 'string');
+    if (ledger.ledgerVersion.endsWith('-masked-public')) {
+      assert.equal(rec.expiresAt, undefined);
+    }
+  }
 });

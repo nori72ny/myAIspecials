@@ -37,9 +37,9 @@ function boundPublishOp(over = {}) {
 }
 function gateCtx(op) {
   return {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     verifiedApprovals: new Map([['appr-1', {
-      approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
+      approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
       issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', status: 'approved', costUsd: 0,
     }]]),
@@ -114,7 +114,7 @@ test('F-2: decideRequest premise mismatches each deny by name', () => {
     { ...gateCtx(sendOp),
       resolveApproval: () => ({
         approvalId: 'appr-1', operationType: 'production-publish',
-        operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash: sendOp.targetHash,
+        operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', targetHash: sendOp.targetHash,
         issuedAt: '2026-12-30T11:00:00+09:00',
         expiresAt: '2026-12-30T13:00:00+09:00',
         consumedAt: null, costUsd: 0, status: 'approved',
@@ -127,7 +127,7 @@ test('F-2: decideRequest premise mismatches each deny by name', () => {
 test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const card = {
     approvalId: 'appr-OTHER', operationType: 'production-publish',
-    operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash: HASH,
+    operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', targetHash: HASH,
     issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00',
     consumedAt: null, costUsd: 0, status: 'approved',
@@ -151,7 +151,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
     endpoint: 'https://example.invalid/publish',
     approval: { approvalId: 'appr-1' },
   }, {
-    now: NOW, expectedOperationType: 'external-send', expectedTargetHash: HASH,
+    now: NOW, expectedOperationType: 'external-send', expectedTargetHash: HASH, expectedAudience: 'ORIGIN',
     resolveApproval: () => ({ ...card, approvalId: 'appr-1', operationType: 'external-send' }),
   });
   assert.equal(v.ok, false);
@@ -161,7 +161,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
 test('F-2/F-10: consumed-log tamper refuses; truncated tail recovers per procedure', () => {
   const dir = mkdtempSync(join(tmpdir(), 'inspection-gaps-log-'));
   const nowMs = Date.parse(NOW);
-  const first = consumeApprovalId(dir, 'appr-a', { targetHash: HASH, now: nowMs, expectedHeadHash: '0'.repeat(64) });
+  const first = consumeApprovalId(dir, 'appr-a', { targetHash: HASH, audience: 'ORIGIN', now: nowMs, expectedHeadHash: '0'.repeat(64) });
   assert.equal(first.ok, true);
   // Tamper: rewrite the recorded approvalId; hash chain must refuse.
   const logPath = consumedLogPath(dir);
@@ -173,7 +173,7 @@ test('F-2/F-10: consumed-log tamper refuses; truncated tail recovers per procedu
   appendFileSync(logPath, '{"approvalId":"partial"');
   assert.throws(() => readConsumedLog(logPath), /CONSUMED_LOG_TRUNCATED_LINE/);
   assert.throws(
-    () => consumeApprovalId(dir, 'appr-b', { targetHash: HASH, now: nowMs, expectedHeadHash: first.headHash }),
+    () => consumeApprovalId(dir, 'appr-b', { targetHash: HASH, audience: 'ORIGIN', now: nowMs, expectedHeadHash: first.headHash }),
     /CONSUMED_LOG_TRUNCATED_LINE/);
   // Documented manual recovery (S1 README): verify the complete-line
   // prefix head equals the external pin, drop ONLY the partial tail,
@@ -186,9 +186,9 @@ test('F-2/F-10: consumed-log tamper refuses; truncated tail recovers per procedu
   assert.equal(entries[0].entryHash, first.headHash); // pin match
   // Already-consumed stays consumed (marker + log), new id consumes.
   assert.equal(consumeApprovalId(dir, 'appr-a',
-    { targetHash: HASH, now: nowMs, expectedHeadHash: first.headHash }).ok, false);
+    { targetHash: HASH, audience: 'ORIGIN', now: nowMs, expectedHeadHash: first.headHash }).ok, false);
   assert.equal(consumeApprovalId(dir, 'appr-b',
-    { targetHash: HASH, now: nowMs, expectedHeadHash: first.headHash }).ok, true);
+    { targetHash: HASH, audience: 'ORIGIN', now: nowMs, expectedHeadHash: first.headHash }).ok, true);
 });
 
 test('F-7 (Claude v6): non-Ed25519 keys never verify or sign as Ed25519', () => {
@@ -198,7 +198,7 @@ test('F-7 (Claude v6): non-Ed25519 keys never verify or sign as Ed25519', () => 
   // same-length (64-byte) forgery is covered separately by passing
   // arbitrary 64 bytes as the signature under an Ed25519 alg label.
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const payload = approvalPayload({
+  const payload = approvalPayload({ audience: 'ORIGIN',
     approvalId: 'appr-rsa', operationType: 'production-publish',
     targetHash: HASH, issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00', nonce: '0123456789abcdef0123',
@@ -208,7 +208,7 @@ test('F-7 (Claude v6): non-Ed25519 keys never verify or sign as Ed25519', () => 
   const v = verifyApproval(
     { alg: 'Ed25519', payload, signature: sig.toString('base64') },
     { publicKey: rsa.publicKey, expectedOperationType: 'production-publish',
-      expectedTargetHash: HASH, now: NOW });
+      expectedTargetHash: HASH, expectedAudience: 'ORIGIN', now: NOW });
   assert.equal(v.ok, false);
   assert.ok(v.errors.includes('PUBLIC_KEY_NOT_ED25519'));
   assert.throws(() => signApproval(payload, rsa.privateKey), /PRIVATE_KEY_NOT_ED25519/);
@@ -217,21 +217,21 @@ test('F-7 (Claude v6): non-Ed25519 keys never verify or sign as Ed25519', () => 
   const forged = verifyApproval(
     { alg: 'Ed25519', payload, signature: Buffer.alloc(64, 7).toString('base64') },
     { publicKey, expectedOperationType: 'production-publish',
-      expectedTargetHash: HASH, now: NOW });
+      expectedTargetHash: HASH, expectedAudience: 'ORIGIN', now: NOW });
   assert.equal(forged.ok, false);
   // Same trap under the RSA key itself (Perplexity v7 D2, integrated):
   // refused by key type, by name.
   const trap = verifyApproval(
     { alg: 'Ed25519', payload, signature: Buffer.alloc(64, 7).toString('base64') },
     { publicKey: rsa.publicKey, expectedOperationType: 'production-publish',
-      expectedTargetHash: HASH, now: NOW });
+      expectedTargetHash: HASH, expectedAudience: 'ORIGIN', now: NOW });
   assert.equal(trap.ok, false);
   assert.ok(trap.errors.includes('PUBLIC_KEY_NOT_ED25519'));
   // Genuine Ed25519 still verifies.
   const good = signApproval(payload, privateKey);
   assert.equal(verifyApproval(good, {
     publicKey, expectedOperationType: 'production-publish',
-    expectedTargetHash: HASH, now: NOW,
+    expectedTargetHash: HASH, expectedAudience: 'ORIGIN', now: NOW,
   }).ok, true);
 });
 

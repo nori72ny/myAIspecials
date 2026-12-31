@@ -9,8 +9,32 @@ import { loadLedger, validateLedger, summarizeLedger, freshnessReport, runShadow
 // Optional args: [ledgerPath] [pinPath] [--now=<ISO>] in any order
 // (tests point the paths at copies; v8 integration: --now must not
 // be mistaken for the ledger path, nor a path for the instant).
-const positional = process.argv.slice(2).filter((a) => !a.startsWith('--now=') && !a.startsWith('--counts='));
-const ledger = loadLedger(positional[0]);
+const argv = process.argv.slice(2);
+const unknownFlags = argv.filter((a) => a.startsWith('--')
+  && !a.startsWith('--now=') && !a.startsWith('--counts='));
+if (unknownFlags.length > 0 || argv.filter((a) => a.startsWith('--now=')).length > 1
+    || argv.filter((a) => a.startsWith('--counts=')).length > 1) {
+  console.log('validation: NG');
+  console.log('  error: UNKNOWN_CLI_FLAG');
+  process.exit(1);
+}
+const positional = argv.filter((a) => !a.startsWith('--now=') && !a.startsWith('--counts='));
+if (positional.length > 2) {
+  console.log('validation: NG');
+  console.log('  error: TOO_MANY_CLI_ARGUMENTS');
+  process.exit(1);
+}
+let ledger;
+try { ledger = loadLedger(positional[0]); } catch {
+  console.log('validation: NG');
+  console.log('  error: LEDGER_UNREADABLE');
+  process.exit(1);
+}
+if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) {
+  console.log('validation: NG');
+  console.log('  error: LEDGER_REQUIRED');
+  process.exit(1);
+}
 // M3 (Claude v8): the CLI must actually use the pin. Without
 // expectedDigest a consistently rewritten ledger (e.g. 37/47 ->
 // 47/47 passed) validated OK here. The pin sits beside the data, so
@@ -35,12 +59,12 @@ if (!pin || typeof pin.digest !== 'string' || pin.digest.length === 0) {
 // 30-day window at 2027-01-05T09:00:00+09:00 (date-only measuredAt is UTC midnight; F-7 Claude v9)) is never a silent self-NG. Stale-only
 // failure exits 2, distinct from validation/shadow failure (1), so
 // automation can tell "ledger needs updating" from "ledger invalid".
-const nowArg = process.argv.slice(2).find((a) => a.startsWith('--now='));
+const nowArg = argv.find((a) => a.startsWith('--now='));
 const nowIso = nowArg ? nowArg.slice('--now='.length) : new Date().toISOString();
 // F-9 (Claude v9): --counts=<json file {recordId: currentDenominator}>
 // lets the CLI detect stale denominators (STALE_RECORD_DENOMINATOR);
 // without it the note below says denominators are asOf values.
-const countsArg = process.argv.slice(2).find((a) => a.startsWith('--counts='));
+const countsArg = argv.find((a) => a.startsWith('--counts='));
 let currentCounts;
 if (countsArg) {
   try { currentCounts = JSON.parse(readFileSync(countsArg.slice('--counts='.length), 'utf8')); }
@@ -56,7 +80,19 @@ const validation = validateLedger(ledger, {
 const summary = summarizeLedger(ledger);
 const freshness = freshnessReport(ledger, nowIso);
 console.log(`evaluatedAt: ${nowIso}${nowArg ? ' (--now)' : ' (run time)'}`);
-const shadow = runShadowRouting(ledger);
+// Validation verdict prints before shadow routing so a broken ledger
+// still reports NG by name instead of dying inside the rehearsal.
+console.log(`validation: ${validation.ok ? 'OK' : 'NG'}`);
+for (const e of validation.errors.slice(0, 200)) console.log(`  error: ${e}`);
+if (validation.errors.length > 200) {
+  console.log(`  error: TOO_MANY_VALIDATION_ERRORS (${validation.errors.length} total)`);
+}
+let shadow;
+try { shadow = runShadowRouting(ledger); } catch {
+  console.log('shadow: NG');
+  console.log('  error: SHADOW_ROUTING_FAILED');
+  process.exit(1);
+}
 
 console.log(`ledger: ${ledger.ledgerId} ${ledger.ledgerVersion} asOf=${ledger.asOf} status=${ledger.status}`);
 console.log(`records: ${summary.total} byOwner=${JSON.stringify(summary.byOwner)}`);
@@ -74,8 +110,6 @@ console.log(`fresh (<=30d at run time): ${freshness.filter((f) => f.fresh === tr
   (freshness.some((f) => f.fresh === false) ? ` stale=${freshness.filter((f) => f.fresh === false).map((f) => f.recordId).join(',')}` : ''));
 console.log(`note: record denominators are asOf=${ledger.asOf} values and may differ from current measurements; ` +
   'pass currentCounts to validateLedger for staleness detection (not a pass)');
-console.log(`validation: ${validation.ok ? 'OK' : 'NG'}`);
-for (const e of validation.errors) console.log(`  error: ${e}`);
 console.log('shadow routing (decision only, nothing executed):');
 for (const s of shadow) {
   const d = s.decision;

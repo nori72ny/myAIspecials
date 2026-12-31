@@ -65,7 +65,7 @@ function ctxWithApprovals(ops) {
   for (const id of ['appr-1', 'appr-2']) {
     // Bind to a random op type so binding sometimes matches, sometimes not.
     verifiedApprovals.set(id, {
-      approvalId: id, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null,
+      approvalId: id, operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null,
       operationType: pick(OP_TYPES),
       targetHash: HASH,
       // Full gate-checked shape (Claude v5): issuedAt/status/costUsd
@@ -74,7 +74,7 @@ function ctxWithApprovals(ops) {
       expiresAt: pick(['2026-12-31T12:00:00+09:00', '2026-12-29T12:00:00+09:00']),
     });
   }
-  return { now: NOW, verifiedApprovals };
+  return { now: NOW, audience: 'ORIGIN', verifiedApprovals };
 }
 const CASES = 4000;
 
@@ -116,9 +116,9 @@ test(`P1: secret value / L3+ send is deny even with a bound verified approval ($
       payloadDigest: HASH, endpoint: 'https://example.invalid/p1',
     };
     const ctx = {
-      now: NOW,
+      now: NOW, audience: 'ORIGIN',
       verifiedApprovals: new Map([['appr-1', {
-        approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: type, targetHash: HASH, expiresAt: '2026-12-31T12:00:00+09:00',
+        approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: type, targetHash: HASH, expiresAt: '2026-12-31T12:00:00+09:00',
         issuedAt: NOW, status: 'approved', costUsd: 0,
       }]]),
     };
@@ -200,9 +200,9 @@ test(`P5: unknown classification/type/destination/field is deny (${CASES} cases)
 
 test('allow is reachable (gate is not deny-everything)', () => {
   const ctx = {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     verifiedApprovals: new Map([['appr-1', {
-      approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: 'external-send', targetHash: HASH,
+      approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: 'external-send', targetHash: HASH,
       expiresAt: '2026-12-31T12:00:00+09:00',
       issuedAt: NOW, status: 'approved', costUsd: 0,
     }]]),
@@ -234,9 +234,9 @@ const boundOp = (over = {}) => {
   return op;
 };
 const boundCtx = (op, over = {}) => ({
-  now: NOW,
+  now: NOW, audience: 'ORIGIN',
   verifiedApprovals: new Map([['appr-1', {
-    approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
+    approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
     expiresAt: '2026-12-31T12:00:00+09:00',
     issuedAt: NOW, status: 'approved', costUsd: 0, ...over,
   }]]),
@@ -303,8 +303,8 @@ test('regression D5: every deny carries at least one forbid reason', () => {
     payloadDigest: HASH, approvalId: 'appr-1',
   };
   op.targetHash = operationDigest(normalizeOp(op));
-  const ctx = { now: NOW, verifiedApprovals: new Map([['appr-1', {
-    approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: 'local-write', targetHash: op.targetHash, expiresAt: '2026-12-31T12:00:00+09:00',
+  const ctx = { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([['appr-1', {
+    approvalId: 'appr-1', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: 'local-write', targetHash: op.targetHash, expiresAt: '2026-12-31T12:00:00+09:00',
     issuedAt: NOW, status: 'approved', costUsd: 0,
   }]]) };
   const r = decideOps([op], ctx);

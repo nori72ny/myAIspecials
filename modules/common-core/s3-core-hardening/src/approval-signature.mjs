@@ -8,15 +8,23 @@
 // One approval format (H-3): the signed payload is a superset of the
 // S1 approval card, so one card passes both S1 validateApproval and
 // S3 verifyApproval:
-//   {payloadType, approvalId, operationType, operationCount:1,
+//   {payloadType, approvalId, audience, operationType, operationCount:1,
 //    targetHash, issuedAt, expiresAt, consumedAt:null, costUsd:0,
 //    status:'approved', nonce}
+// audience (D-2, Claude v10) is the executing system the card is
+// minted for (ORIGIN or SOLA), inside the signature. Verifiers must
+// name the audience they expect; a card for the peer system does not
+// verify here even under the same key with a separate consume store.
 // payloadType is inside the signature (DSSE-style type binding), and
 // operationType must be a STRICT type from the S1 contract.
 import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
-import { CONTRACT, MAX_OPERATIONS, deepFreeze, snapshotFrozen, snapshotErrorCode } from '../../s1-core-contract/src/validator.mjs';
+import {
+  CONTRACT, MAX_OPERATIONS, MAX_IDENTIFIER_LENGTH, MAX_UNKNOWN_FIELD_ENUM,
+  isBoundedId, isApprovalAudience, reasonKey,
+  deepFreeze, snapshotFrozen, snapshotErrorCode,
+} from '../../s1-core-contract/src/validator.mjs';
 import {
   consumeApprovalId, readConsumedLog, consumedLogPath,
 } from '../../s1-core-contract/src/consume.mjs';
@@ -24,7 +32,7 @@ import {
 export const MAX_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000; // aligned with s1
 export const APPROVAL_PAYLOAD_TYPE = CONTRACT.approval.payloadType;
 const PAYLOAD_FIELDS = new Set([
-  'payloadType', 'approvalId', 'operationType', 'operationCount',
+  'payloadType', 'approvalId', 'audience', 'operationType', 'operationCount',
   'targetHash', 'issuedAt', 'expiresAt', 'consumedAt', 'costUsd',
   'status', 'nonce',
 ]);
@@ -40,12 +48,28 @@ export function approvalPayload(rawFields) {
   // a throwing Proxy/getter is a named TypeError, not the trap's.
   let f;
   try {
+    if (!rawFields || typeof rawFields !== 'object' || Array.isArray(rawFields)) {
+      throw new TypeError('INVALID_APPROVAL_PAYLOAD:PAYLOAD_FIELDS_NOT_OBJECT');
+    }
+    const allowed = new Set(['approvalId', 'audience', 'operationType',
+      'targetHash', 'issuedAt', 'expiresAt', 'nonce']);
+    const unknown = Object.keys(rawFields).filter((k) => !allowed.has(k)).sort();
+    if (unknown.length > 0) {
+      const named = unknown.slice(0, MAX_UNKNOWN_FIELD_ENUM)
+        .map((k) => 'UNKNOWN_FIELD:' + reasonKey(k));
+      if (unknown.length > MAX_UNKNOWN_FIELD_ENUM) named.push('TOO_MANY_UNKNOWN_FIELDS');
+      throw new TypeError('INVALID_APPROVAL_PAYLOAD:' + named.join(','));
+    }
     f = {
-      approvalId: rawFields.approvalId, operationType: rawFields.operationType,
+      approvalId: rawFields.approvalId, audience: rawFields.audience,
+      operationType: rawFields.operationType,
       targetHash: rawFields.targetHash, issuedAt: rawFields.issuedAt,
       expiresAt: rawFields.expiresAt, nonce: rawFields.nonce,
     };
-  } catch { throw new TypeError('INVALID_APPROVAL_PAYLOAD:INPUT_NOT_READABLE'); }
+  } catch (e) {
+    if (e instanceof TypeError && e.message.startsWith('INVALID_APPROVAL_PAYLOAD:')) throw e;
+    throw new TypeError('INVALID_APPROVAL_PAYLOAD:INPUT_NOT_READABLE');
+  }
   return Object.freeze({
     payloadType: APPROVAL_PAYLOAD_TYPE,
     ...f, operationCount: 1, consumedAt: null, costUsd: 0,
@@ -91,16 +115,26 @@ export function signApproval(rawPayload, privateKey) {
 function validatePayload(p) {
   const errors = [];
   if (!p || typeof p !== 'object' || Array.isArray(p)) return ['PAYLOAD_NOT_OBJECT'];
-  for (const k of Object.keys(p)) if (!PAYLOAD_FIELDS.has(k)) errors.push('UNKNOWN_FIELD:' + k);
+  const unk = Object.keys(p).filter((k) => !PAYLOAD_FIELDS.has(k)).sort();
+  if (unk.length > MAX_UNKNOWN_FIELD_ENUM) errors.push('TOO_MANY_UNKNOWN_FIELDS');
+  for (const k of unk.slice(0, MAX_UNKNOWN_FIELD_ENUM)) {
+    errors.push('UNKNOWN_FIELD:' + reasonKey(k));
+  }
   if (p.payloadType !== APPROVAL_PAYLOAD_TYPE) errors.push('PAYLOAD_TYPE_INVALID');
-  if (typeof p.approvalId !== 'string' || p.approvalId.length === 0) errors.push('APPROVAL_ID_REQUIRED');
+  if (!isBoundedId(p.approvalId)) {
+    errors.push(typeof p.approvalId === 'string'
+      && p.approvalId.length > MAX_IDENTIFIER_LENGTH
+      ? 'IDENTIFIER_TOO_LONG:approvalId' : 'APPROVAL_ID_REQUIRED');
+  }
+  if (!isApprovalAudience(p.audience)) errors.push('AUDIENCE_REQUIRED');
   if (!CONTRACT.approval.operationTypes.includes(p.operationType)) errors.push('UNKNOWN_OPERATION_TYPE');
   if (p.operationCount !== 1) errors.push('ONE_CARD_ONE_OPERATION_REQUIRED');
   if (p.costUsd !== 0) errors.push('COST_NONZERO_DENIED');
   if (p.status !== 'approved') errors.push('APPROVAL_NOT_APPROVED');
   if (p.consumedAt !== null) errors.push('CONSUMED_AT_MUST_BE_NULL');
   if (!isHex64(p.targetHash)) errors.push('TARGET_HASH_INVALID');
-  if (typeof p.nonce !== 'string' || p.nonce.length < 16) errors.push('NONCE_TOO_SHORT');
+  if (typeof p.nonce !== 'string' || p.nonce.length < 16
+      || p.nonce.length > MAX_IDENTIFIER_LENGTH) errors.push('NONCE_TOO_SHORT');
   const issued = parseIsoInstant(p.issuedAt);
   const expires = parseIsoInstant(p.expiresAt);
   if (!Number.isFinite(issued)) errors.push('ISSUED_AT_INVALID');
@@ -115,7 +149,11 @@ function validatePayload(p) {
 function signatureOk(record, publicKey) {
   try {
     if (publicKey?.asymmetricKeyType !== 'ed25519') return 'PUBLIC_KEY_NOT_ED25519';
-    const sig = Buffer.from(String(record.signature ?? ''), 'base64');
+    // Ed25519 base64 is exactly 88 chars; never decode unbounded input.
+    if (typeof record.signature !== 'string' || record.signature.length !== 88) {
+      return 'SIGNATURE_MALFORMED';
+    }
+    const sig = Buffer.from(record.signature, 'base64');
     if (sig.length !== 64 || sig.toString('base64') !== record.signature) return 'SIGNATURE_MALFORMED';
     return cryptoVerify(null, Buffer.from(canonicalize(record.payload), 'utf8'), publicKey, sig)
       ? null : 'SIGNATURE_INVALID';
@@ -128,9 +166,11 @@ function signatureOk(record, publicKey) {
 // against `now`, never against a requester-supplied time.
 export function verifyApproval(rawRecord, rawOpts = {}) {
   const opts = readOpts(rawOpts,
-    ['publicKey', 'expectedOperationType', 'expectedTargetHash', 'now']);
+    ['publicKey', 'expectedOperationType', 'expectedTargetHash', 'now',
+      'expectedAudience']);
   if (!opts) return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] };
-  const { publicKey, expectedOperationType, expectedTargetHash, now } = opts;
+  const { publicKey, expectedOperationType, expectedTargetHash, now,
+    expectedAudience } = opts;
   let record;
   try {
     record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
@@ -142,8 +182,11 @@ export function verifyApproval(rawRecord, rawOpts = {}) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     return { ok: false, errors: ['RECORD_NOT_OBJECT'] };
   }
-  for (const k of Object.keys(record)) {
-    if (!['alg', 'payload', 'signature'].includes(k)) errors.push('UNKNOWN_FIELD:' + k);
+  const recUnk = Object.keys(record)
+    .filter((k) => !['alg', 'payload', 'signature'].includes(k)).sort();
+  if (recUnk.length > MAX_UNKNOWN_FIELD_ENUM) errors.push('TOO_MANY_UNKNOWN_FIELDS');
+  for (const k of recUnk.slice(0, MAX_UNKNOWN_FIELD_ENUM)) {
+    errors.push('UNKNOWN_FIELD:' + reasonKey(k));
   }
   if (record.alg !== 'Ed25519') errors.push('ALG_NOT_ED25519');
   errors.push(...validatePayload(record.payload));
@@ -154,6 +197,9 @@ export function verifyApproval(rawRecord, rawOpts = {}) {
   }
   if (!isHex64(expectedTargetHash)) errors.push('EXPECTED_TARGET_HASH_REQUIRED');
   else if (record.payload?.targetHash !== expectedTargetHash) errors.push('TARGET_HASH_MISMATCH');
+  if (!isApprovalAudience(expectedAudience)) errors.push('EXPECTED_AUDIENCE_REQUIRED');
+  else if (isApprovalAudience(record.payload?.audience)
+      && record.payload.audience !== expectedAudience) errors.push('AUDIENCE_MISMATCH');
   const nowMs = typeof now === 'number' ? now : parseIsoInstant(now);
   if (!Number.isFinite(nowMs)) errors.push('VERIFIER_NOW_REQUIRED');
   const issued = parseIsoInstant(record.payload?.issuedAt);
@@ -172,9 +218,10 @@ export function verifyApproval(rawRecord, rawOpts = {}) {
 // concrete operation is checked by the caller (S1 validateApproval /
 // gate), which knows the executor-described operation.
 export function resolveSignedApproval(rawRecord, rawOpts = {}) {
-  const opts = readOpts(rawOpts, ['publicKey', 'now']);
+  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience']);
   if (!opts) return null;
-  const { publicKey, now } = opts;
+  const { publicKey, now, expectedAudience } = opts;
+  if (!isApprovalAudience(expectedAudience)) return null;
   let record;
   try {
     record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
@@ -182,8 +229,15 @@ export function resolveSignedApproval(rawRecord, rawOpts = {}) {
   } catch {
     return null;
   }
-  if (!record || typeof record !== 'object' || record.alg !== 'Ed25519') return null;
+  if (!record || typeof record !== 'object' || Array.isArray(record)
+      || record.alg !== 'Ed25519') return null;
+  // Same top-level shape as verifyApproval: unsigned extra fields
+  // (including anything audience-shaped) never ride along.
+  if (Object.keys(record).some((k) => !['alg', 'payload', 'signature'].includes(k))) {
+    return null;
+  }
   if (validatePayload(record.payload).length) return null;
+  if (record.payload.audience !== expectedAudience) return null;
   if (signatureOk(record, publicKey)) return null;
   const nowMs = typeof now === 'number' ? now : parseIsoInstant(now);
   if (!Number.isFinite(nowMs)) return null;
@@ -196,23 +250,34 @@ export function resolveSignedApproval(rawRecord, rawOpts = {}) {
 // Wiring helpers so verified approvals are registered mechanically,
 // never hand-copied (A6): build the S1 resolveApproval function and
 // the gate's verifiedApprovals map from signed records.
-export function makeApprovalResolver(records, rawOpts = {}) {
-  const { publicKey, now } = readOpts(rawOpts, ['publicKey', 'now']) ?? {};
+// Same approvalId with differing signed payloads is ambiguous, never
+// last-wins: the id is excluded entirely. Exact duplicates dedupe.
+function unambiguousPayloads(records, opts) {
   const byId = new Map();
-  const list = readRecords(records);
-  for (const record of list) {
-    const payload = resolveSignedApproval(record, { publicKey, now });
-    if (payload) byId.set(payload.approvalId, payload);
+  const ambiguous = new Set();
+  for (const record of readRecords(records)) {
+    const payload = resolveSignedApproval(record, opts);
+    if (!payload) continue;
+    const prior = byId.get(payload.approvalId);
+    if (prior && canonicalize(prior) !== canonicalize(payload)) {
+      ambiguous.add(payload.approvalId);
+    } else if (!prior) {
+      byId.set(payload.approvalId, payload);
+    }
   }
+  for (const id of ambiguous) byId.delete(id);
+  return byId;
+}
+export function makeApprovalResolver(records, rawOpts = {}) {
+  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience']) ?? {};
+  const byId = unambiguousPayloads(records, opts);
   return (approvalId) => byId.get(approvalId) ?? null;
 }
 export function verifiedApprovalsFromRecords(records, rawOpts = {}) {
-  const { publicKey, now } = readOpts(rawOpts, ['publicKey', 'now']) ?? {};
+  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience']) ?? {};
   const map = new Map();
-  const list = readRecords(records);
-  for (const record of list) {
-    const payload = resolveSignedApproval(record, { publicKey, now });
-    if (payload) {
+  for (const payload of unambiguousPayloads(records, opts).values()) {
+    {
       // Carry the FULL signed payload shape (D-08, Perplexity v8):
       // the S3 gate now re-checks the record with S1 validateApproval
       // (approvalId, operationCount, payloadType, nonce included), so
@@ -248,6 +313,7 @@ export function consumeSignedApproval(rawRecord, rawOpts = {}) {
       publicKey: rawOpts.publicKey,
       expectedOperationType: rawOpts.expectedOperationType,
       expectedTargetHash: rawOpts.expectedTargetHash,
+      expectedAudience: rawOpts.expectedAudience,
       now: rawOpts.now, expectedHeadHash: rawOpts.expectedHeadHash,
       lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
     };
@@ -268,6 +334,7 @@ export function consumeSignedApproval(rawRecord, rawOpts = {}) {
   const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
   return consumeApprovalId(storeDir, record.payload.approvalId, {
     targetHash: record.payload.targetHash,
+    audience: record.payload.audience,
     now: nowMs,
     expectedHeadHash: opts.expectedHeadHash,
     lockTimeoutMs: opts.lockTimeoutMs,

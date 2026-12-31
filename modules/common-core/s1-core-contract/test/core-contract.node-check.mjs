@@ -23,7 +23,7 @@ import {
 // intend (benign local-read, or the shorthand/step bindings a case
 // passes); raw-import cases below prove absence is blocked.
 const withDescriptor = (opts) => {
-  const o = { now: NOW, originSystem: 'ORIGIN', ...opts }; // F-3 v9: trusted origin; raw cases prove absence blocks
+  const o = { now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN', ...opts }; // F-3 v9: trusted origin; raw cases prove absence blocks
   if (typeof o.describeOperation !== 'function') {
     o.describeOperation = (scope, obj) => {
       if (scope === 'step') return o.stepApprovals?.[obj?.stepId]
@@ -42,11 +42,13 @@ const validateRoutingDecision = (decision, input, opts = {}) =>
 // Trusted-side approval plumbing (D2/C-3): payload carries only an
 // approvalId; resolver + executor binding travel in opts.
 const trusted = (record, operationType = 'production-publish', targetHash = HASH) => ({
+  audience: 'ORIGIN',
   resolveApproval: (id) => (record && record.approvalId === id ? record : null),
   expectedOperationType: operationType,
-  expectedTargetHash: targetHash,
+  expectedTargetHash: targetHash, expectedAudience: 'ORIGIN',
 });
 const trustedSteps = (records, bindings) => ({
+  audience: 'ORIGIN',
   resolveApproval: (id) => records[id] ?? null,
   stepApprovals: bindings,
 });
@@ -59,7 +61,7 @@ const ENDPOINT = 'https://example.invalid/endpoint'; // v8 H2: external sends bi
 const approval = (over = {}) => ({
   approvalId: 'appr-1',
   operationType: 'production-publish',
-  operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+  operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
   targetHash: HASH,
   issuedAt: '2026-12-27T23:00:00.000Z',
   expiresAt: '2026-12-28T01:00:00.000Z',
@@ -75,6 +77,7 @@ const snap = (over = {}) => ({
   measuredAt: '2026-12-20T00:00:00.000Z',
   evidenceRef: 'capability-ledger:ev-1',
   source: 'capability-ledger',
+  owner: 'ORIGIN',
   recordId: 'ev-1',
   taskCategory: 'code',
   passed: true,
@@ -153,27 +156,27 @@ test('share: L2 conditional peer and model-inference rules', () => {
 });
 
 test('approval: valid STRICT approval passes', () => {
-  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, true);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, true);
   // Bare hex64 only, unified with S3 (D6): prefixed hashes are rejected.
-  assert.equal(validateApproval(approval({ targetHash: `sha256:${HASH}` }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ targetHash: `sha256:${HASH}` }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
 });
 
 test('approval: expiry boundary, consumed, future issue denied', () => {
-  assert.equal(validateApproval(approval({ expiresAt: NOW }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ expiresAt: '2026-12-28T00:00:00.001Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, true);
-  assert.equal(validateApproval(approval({ consumedAt: '2026-12-27T23:30:00.000Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ issuedAt: '2026-12-28T00:00:01.000Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval({ expiresAt: NOW }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ expiresAt: '2026-12-28T00:00:00.001Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, true);
+  assert.equal(validateApproval(approval({ consumedAt: '2026-12-27T23:30:00.000Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ issuedAt: '2026-12-28T00:00:01.000Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
 });
 
 test('approval: hash binding, one operation, status, non-zero cost denied', () => {
-  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: 'b'.repeat(64) }).ok, false);
-  assert.equal(validateApproval(approval({ targetHash: 'xyz' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ operationCount: 2 }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ status: 'pending' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ costUsd: 0.01 }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ costUsd: null }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(approval({ operationType: 'unknown-op' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
-  assert.equal(validateApproval(null, { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: 'b'.repeat(64), expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ targetHash: 'xyz' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ operationCount: 2 }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ status: 'pending' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ costUsd: 0.01 }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ costUsd: null }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(approval({ operationType: 'unknown-op' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
+  assert.equal(validateApproval(null, { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
 });
 
 test('evidence: stages, denominators, independence, production ref', () => {
@@ -190,7 +193,7 @@ test('evidence: stages, denominators, independence, production ref', () => {
 });
 
 test('capability record: valid and boundary rejections', () => {
-  const rec = { capabilityId: 'cap-1', owner: 'ORIGIN', measuredValue: 9.2, allAxesMin: 9.0, unit: 'score10', numerator: 17, denominator: 17, evidenceStage: 'EXECUTED', measuredAt: NOW };
+  const rec = { capabilityId: 'cap-1', owner: 'ORIGIN', measuredValue: 9.2, allAxesMin: 9.0, unit: 'score10', numerator: 17, denominator: 17, evidenceStage: 'EXECUTED', measuredAt: NOW, passed: true, independent: false };
   assert.equal(validateCapabilityRecord(rec, { now: NOW }).ok, true);
   assert.equal(validateCapabilityRecord({ ...rec, denominator: 0 }, { now: NOW }).ok, false);
   assert.equal(validateCapabilityRecord({ ...rec, measuredValue: 10.1 }, { now: NOW }).ok, false);
@@ -257,27 +260,27 @@ test('routing R5: capability override only on measured fail/pass', () => {
   const d = decideRouting(route(), {
     capability: {
       ORIGIN: snap({ allAxesMin: 8.9, recordId: 'origin-ev', evidenceRef: 'capability-ledger:origin-ev' }),
-      SOLA: snap({ allAxesMin: 9.0, recordId: 'sola-ev', evidenceRef: 'capability-ledger:sola-ev' }),
+      SOLA: snap({ owner: 'SOLA', allAxesMin: 9.0, recordId: 'sola-ev', evidenceRef: 'capability-ledger:sola-ev' }),
     },
   });
   assert.equal(d.lead, 'SOLA');
   assert.equal(d.reasonCode, 'CAPABILITY_OVERRIDE');
   assert.deepEqual(d.capabilityEvidenceRefs, ['capability-ledger:origin-ev', 'capability-ledger:sola-ev']);
   // Default lead exactly at threshold: no override.
-  const noOverride = decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 9.0 }), SOLA: snap({ allAxesMin: 10 }) } });
+  const noOverride = decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 9.0 }), SOLA: snap({ owner: 'SOLA', allAxesMin: 10 }) } });
   assert.equal(noOverride.lead, 'ORIGIN');
   // Peer below threshold: no override.
-  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ allAxesMin: 8.9 }) } }).lead, 'ORIGIN');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ owner: 'SOLA', allAxesMin: 8.9 }) } }).lead, 'ORIGIN');
 });
 
 test('routing R5 boundaries: stale, small denominator, UNVERIFIED, future', () => {
-  const base = { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ allAxesMin: 9.5 }) };
+  const base = { ORIGIN: snap({ allAxesMin: 8.0 }), SOLA: snap({ owner: 'SOLA', allAxesMin: 9.5 }) };
   // Exactly 30 days old is fresh.
   assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-11-28T00:00:00.000Z' }), SOLA: base.SOLA } }).lead, 'SOLA');
   // 30 days + 1ms is stale.
   assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-11-27T23:59:59.999Z' }), SOLA: base.SOLA } }).lead, 'ORIGIN');
   // Denominator exactly at minimum is sufficient; below is not.
-  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 10 }), SOLA: snap({ allAxesMin: 9.5, denominator: 10 }) } }).lead, 'SOLA');
+  assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 10 }), SOLA: snap({ owner: 'SOLA', allAxesMin: 9.5, denominator: 10 }) } }).lead, 'SOLA');
   assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, denominator: 9 }), SOLA: base.SOLA } }).lead, 'ORIGIN');
   assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, evidenceStage: 'UNVERIFIED' }), SOLA: base.SOLA } }).lead, 'ORIGIN');
   assert.equal(decideRouting(route(), { capability: { ORIGIN: snap({ allAxesMin: 8.0, measuredAt: '2026-12-29T00:00:00.000Z' }), SOLA: base.SOLA } }).lead, 'ORIGIN');
@@ -316,7 +319,7 @@ test('regression: approval must be bound to the requested operation and target',
   const mismatch = decideRouting(route(bound), trusted(approval(), 'production-publish', 'b'.repeat(64)));
   assert.equal(mismatch.status, 'blocked');
   assert.ok(mismatch.shareErrors.includes('PAYLOAD_HASH_MISMATCH'));
-  assert.equal(decideRouting(route(bound), { expectedOperationType: 'production-publish', expectedTargetHash: HASH }).status, 'approval-required');
+  assert.equal(decideRouting(route(bound), { expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).status, 'approval-required');
   assert.equal(decideRouting(route({ irreversible: true, approval: approval() })).status, 'approval-required');
   assert.equal(decideRouting(route(bound), trusted(approval())).status, 'routed');
   for (const irreversible of [undefined, 'true', 1]) assert.equal(decideRouting(route({ irreversible })).status, 'blocked');
@@ -341,7 +344,7 @@ test('regression: tampered decision fields and unrelated capability override are
   for (const over of [{ requiresApproval: false }, { interopAllowed: true }, { coordinator: 'SOLA' }, { ruleId: 'X' }]) {
     assert.equal(validateRoutingDecision({ ...d, ...over }, input).ok, false);
   }
-  const capability = { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ taskCategory: 'news' }) };
+  const capability = { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ owner: 'SOLA', taskCategory: 'news' }) };
   assert.equal(decideRouting(route(), { capability }).lead, 'ORIGIN');
 });
 
@@ -352,9 +355,9 @@ test('regression: an approval card can be consumed only once, and TTL is capped'
   const dir = mkdtempSync(join(tmpdir(), 'appr-'));
   // F-04: the external head pin is required (genesis for a fresh store).
   assert.equal(consumeApproval(dir, 'a-1'), false);
-  assert.equal(consumeApproval(dir, 'a-1', '0'.repeat(64)), true);
-  assert.equal(consumeApproval(dir, 'a-1', readConsumedHead(dir)), false);
-  assert.equal(validateApproval(approval({ expiresAt: '2126-01-01T00:00:00Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+  assert.equal(consumeApproval(dir, 'a-1', '0'.repeat(64), { targetHash: HASH, audience: 'ORIGIN' }), true);
+  assert.equal(consumeApproval(dir, 'a-1', readConsumedHead(dir), { targetHash: HASH, audience: 'ORIGIN' }), false);
+  assert.equal(validateApproval(approval({ expiresAt: '2126-01-01T00:00:00Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
 });
 
 test('regression F-01: L2 routing requires consent, normalization, no free text', () => {
@@ -398,7 +401,7 @@ test('regression F-02: L0/L1 external and model sends are approval-bound', () =>
 test('regression F-03: validateApproval rejects omitted binding', () => {
   assert.equal(validateApproval(approval(), { now: NOW }).ok, false);
   assert.equal(validateApproval(approval(), { now: NOW, expectedOperationType: 'production-publish' }).ok, false);
-  assert.equal(validateApproval(approval(), { now: NOW, expectedTargetHash: HASH }).ok, false);
+  assert.equal(validateApproval(approval(), { now: NOW, expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
   const v = validateApproval(approval(), { now: NOW });
   assert.ok(v.errors.includes('EXPECTED_OPERATION_TYPE_REQUIRED'));
   assert.ok(v.errors.includes('EXPECTED_TARGET_HASH_REQUIRED'));
@@ -446,7 +449,7 @@ test('regression F-05: composite steps are checked per step', () => {
 });
 
 test('regression R5/F-5: peer must pass; overridden side is measured below threshold (passed=false allowed)', () => {
-  const cap = (mine, theirs) => ({ ORIGIN: snap({ allAxesMin: 8.0, ...mine }), SOLA: snap({ allAxesMin: 9.5, ...theirs }) });
+  const cap = (mine, theirs) => ({ ORIGIN: snap({ allAxesMin: 8.0, ...mine }), SOLA: snap({ owner: 'SOLA', allAxesMin: 9.5, ...theirs }) });
   assert.equal(decideRouting(route(), { capability: cap({}, {}) }).lead, 'SOLA');
   // F-5: mine passed=false with allAxesMin<9 is exactly the ledger-
   // representable below-threshold state; it now overrides.
@@ -553,14 +556,14 @@ test('regression N-07: L2 free-text omission denied; L2 step has no broad intero
 });
 
 test('regression N-11: only strict ISO instants with timezone are accepted (P12)', () => {
-  const opts = { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+  const opts = { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' };
   for (const bad of ['December 27, 2026 23:00 UTC', '2026-12-27T23:00:00', '2026-12-27 23:00:00Z', '2026-02-30T23:00:00Z', '2026-12-27']) {
     assert.equal(validateApproval(approval({ issuedAt: bad }), opts).ok, false, bad);
     assert.equal(validateApproval(approval({ expiresAt: bad }), opts).ok, false, bad);
   }
   assert.equal(validateApproval(approval({ issuedAt: '2026-12-28T08:00:00+09:00', expiresAt: '2026-12-28T10:00:00+09:00' }), opts).ok, true);
   // Date-only measurement days remain valid for capability records.
-  const rec = { capabilityId: 'cap-1', owner: 'ORIGIN', measuredValue: 1, unit: 'count', numerator: 1, denominator: 1, evidenceStage: 'EXECUTED', measuredAt: '2026-12-27' };
+  const rec = { capabilityId: 'cap-1', owner: 'ORIGIN', measuredValue: 1, unit: 'count', numerator: 1, denominator: 1, evidenceStage: 'EXECUTED', measuredAt: '2026-12-27', passed: true, independent: false };
   assert.equal(validateCapabilityRecord(rec, { now: NOW }).ok, true);
   assert.equal(validateCapabilityRecord({ ...rec, measuredAt: 'December 27, 2026' }, { now: NOW }).ok, false);
   assert.equal(validateCapabilityRecord({ ...rec, numerator: 0.5 }, { now: NOW }).ok, false);
@@ -592,7 +595,7 @@ test('regression D2/C-3/C-4: self-declared binding and self-made cards never rou
   // Requester declares expected values matching its own card: rejected.
   const selfDeclared = decideRouting(route({
     irreversible: true, approval: approval({ operationType: 'data-delete' }),
-    expectedOperationType: 'data-delete', expectedTargetHash: HASH,
+    expectedOperationType: 'data-delete', expectedTargetHash: HASH, expectedAudience: 'ORIGIN',
   }));
   assert.equal(selfDeclared.status, 'blocked');
   assert.ok(selfDeclared.shareErrors.some((e) => e.includes('EXPECTED_BINDING_IN_PAYLOAD_DENIED')));
@@ -616,13 +619,13 @@ test('regression D2/C-3/C-4: self-declared binding and self-made cards never rou
 
 test('regression D3/M-1: inline capability denied; provenance-less snapshot cannot override', () => {
   const inline = decideRouting(route({
-    capability: { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ allAxesMin: 9.9 }) },
+    capability: { ORIGIN: snap({ allAxesMin: 1 }), SOLA: snap({ owner: 'SOLA', allAxesMin: 9.9 }) },
   }));
   assert.equal(inline.status, 'blocked');
   assert.ok(inline.shareErrors.some((e) => e.includes('INLINE_CAPABILITY_DENIED')));
   const forged = {
     ORIGIN: snap({ allAxesMin: 1, source: undefined, recordId: undefined, evidenceRef: 'made-up' }),
-    SOLA: snap({ allAxesMin: 9.9, source: undefined, recordId: undefined, evidenceRef: 'made-up' }),
+    SOLA: snap({ owner: 'SOLA', allAxesMin: 9.9, source: undefined, recordId: undefined, evidenceRef: 'made-up' }),
   };
   assert.equal(decideRouting(route(), { capability: forged }).lead, 'ORIGIN');
 });
@@ -678,7 +681,7 @@ test('regression D10: model-inference approval type is the same in share and rou
 });
 
 test('regression D6: datetime rules are the strict unified form', () => {
-  const opts = { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH };
+  const opts = { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' };
   for (const bad of ['2026-12-27T23:00Z', '2026-12-27T23:00:00.123456Z', '2026-12-27T23:00:00+14:30', '2026-12-27T23:00:60Z']) {
     assert.equal(validateApproval(approval({ issuedAt: bad }), opts).ok, false, bad);
   }
@@ -691,26 +694,26 @@ test('regression D8/H-4: unified consumption, stale lock recovery, head pin', as
   const { mkdtempSync, mkdirSync, utimesSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const dir = mkdtempSync(join(tmpdir(), 'consume-unified-'));
-  const first = consumeApprovalId(dir, 'appr-x', { targetHash: HASH, expectedHeadHash: '0'.repeat(64) });
+  const first = consumeApprovalId(dir, 'appr-x', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: '0'.repeat(64) });
   assert.equal(first.ok, true);
   // Same ID through the legacy boolean API is already consumed (one store).
-  assert.equal(consumeApproval(dir, 'appr-x', first.headHash), false);
+  assert.equal(consumeApproval(dir, 'appr-x', first.headHash, { targetHash: HASH, audience: 'ORIGIN' }), false);
   assert.equal(readConsumedHead(dir), first.headHash);
   assert.equal(readConsumedLog(consumedLogPath(dir)).length, 1);
   // Wrong pinned head (e.g. log deleted/replaced) fails closed.
-  assert.equal(consumeApprovalId(dir, 'appr-y', { expectedHeadHash: 'b'.repeat(64) }).ok, false);
-  const second = consumeApprovalId(dir, 'appr-y', { expectedHeadHash: first.headHash });
+  assert.equal(consumeApprovalId(dir, 'appr-y', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: 'b'.repeat(64) }).ok, false);
+  const second = consumeApprovalId(dir, 'appr-y', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: first.headHash });
   assert.equal(second.ok, true);
   // Stale lock from a crashed holder is recovered, not a permanent DoS.
   const lockDir = join(dir, '.consumed.lock');
   mkdirSync(lockDir);
   const old = new Date(Date.now() - 3600_000);
   utimesSync(lockDir, old, old);
-  const third = consumeApprovalId(dir, 'appr-z', { lockStaleMs: 1000, expectedHeadHash: second.headHash });
+  const third = consumeApprovalId(dir, 'appr-z', { targetHash: HASH, audience: 'ORIGIN', lockStaleMs: 1000, expectedHeadHash: second.headHash });
   assert.equal(third.ok, true);
   // Fresh lock fails closed with a reason.
   mkdirSync(lockDir);
-  const locked = consumeApprovalId(dir, 'appr-w', { lockTimeoutMs: 50, lockStaleMs: 3600_000, expectedHeadHash: third.headHash });
+  const locked = consumeApprovalId(dir, 'appr-w', { targetHash: HASH, audience: 'ORIGIN', lockTimeoutMs: 50, lockStaleMs: 3600_000, expectedHeadHash: third.headHash });
   assert.equal(locked.ok, false);
   assert.ok(locked.errors.includes('CONSUMED_LOG_LOCK_TIMEOUT'));
 });
@@ -738,7 +741,7 @@ test('regression RE4-1: every STRICT type needs approval even irreversible:false
   }), { describeOperation: (sc) => (sc === 'step' ? { operationType: 'data-delete', targetHash: HASH } : null) });
   assert.equal(comp.status, 'approval-required');
   const l3 = decideRouting(route({ dataClass: 'L3', destination: 'local' }),
-    { expectedOperationType: 'data-delete', expectedTargetHash: HASH });
+    { expectedOperationType: 'data-delete', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' });
   assert.equal(l3.status, 'approval-required');
   assert.equal(l3.requiresApproval, true);
 });
@@ -790,10 +793,10 @@ test('regression RE4-5: consume marker holds even if the log is empty/lock broke
   const dir = mkdtempSync(join(tmpdir(), 'appr-re4-'));
   mkdirSync(join(dir, 'ids'), { recursive: true });
   writeFileSync(join(dir, 'ids', createHash('sha256').update('a-9').digest('hex')), '');
-  assert.deepEqual(consumeApprovalId(dir, 'a-9', { expectedHeadHash: '0'.repeat(64) }).errors, ['ALREADY_CONSUMED']);
-  const a10 = consumeApprovalId(dir, 'a-10', { expectedHeadHash: '0'.repeat(64) });
+  assert.deepEqual(consumeApprovalId(dir, 'a-9', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: '0'.repeat(64) }).errors, ['ALREADY_CONSUMED']);
+  const a10 = consumeApprovalId(dir, 'a-10', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: '0'.repeat(64) });
   assert.equal(a10.ok, true);
-  assert.deepEqual(consumeApprovalId(dir, 'a-10', { expectedHeadHash: a10.headHash }).errors, ['ALREADY_CONSUMED']);
+  assert.deepEqual(consumeApprovalId(dir, 'a-10', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: a10.headHash }).errors, ['ALREADY_CONSUMED']);
 });
 
 // --- External re-re-re-inspection (ORIGIN PR #1972, Genspark) X-1..X-9 ---
@@ -824,7 +827,7 @@ test('regression X-1: no trusted operation description never routes (S1 alone)',
   assert.equal(compTopSend.status, 'blocked');
   assert.ok(compTopSend.shareErrors.includes('OPERATION_DESCRIPTION_REQUIRED'));
   // Shorthand binding without a known operationType is not a description.
-  assert.equal(decideRoutingRaw(route(), { now: NOW, expectedTargetHash: HASH }).status, 'blocked');
+  assert.equal(decideRoutingRaw(route(), { now: NOW, expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).status, 'blocked');
 });
 
 test('regression X-2: peer share has no $0 exception', () => {
@@ -846,7 +849,7 @@ test('regression X-5: consumeApproval couples judgement to single use; replay bl
   const dir = mkdtempSync(join(tmpdir(), 'appr-x5-'));
   const opts = {
     ...trusted(approval()),
-    consumeApproval: (id) => consumeApprovalId(dir, id, { targetHash: HASH, expectedHeadHash: '0'.repeat(64) }),
+    consumeApproval: (id) => consumeApprovalId(dir, id, { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: '0'.repeat(64) }),
   };
   const input = route({ irreversible: true, approval: { approvalId: 'appr-1' } });
   assert.equal(decideRouting(input, opts).status, 'routed');
@@ -964,7 +967,7 @@ test('regression D-2: external-fixed STRICT types keep their own approval type i
     costUsd: 0, payloadHash: HASH, endpoint: ENDPOINT, approval: { approvalId: 'appr-1' },
   };
   assert.equal(validateShareRequest(plain, {
-    now: NOW, expectedTargetHash: HASH,
+    now: NOW, expectedTargetHash: HASH, audience: 'ORIGIN',
     resolveApproval: () => approval({ operationType: 'external-send' }),
   }).ok, true);
   // A described type fixed elsewhere is a mismatch, not re-derived.
@@ -1010,7 +1013,7 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
   writeFileSync(join(lockDir, 'owner.json'),
     JSON.stringify({ pid: process.pid, token: 'live-holder' }));
   utimesSync(lockDir, old, old);
-  const live = consumeApprovalId(dir, 'appr-live', { lockTimeoutMs: 100, lockStaleMs: 1000, expectedHeadHash: '0'.repeat(64) });
+  const live = consumeApprovalId(dir, 'appr-live', { targetHash: HASH, audience: 'ORIGIN', lockTimeoutMs: 100, lockStaleMs: 1000, expectedHeadHash: '0'.repeat(64) });
   assert.equal(live.ok, false);
   assert.ok(live.errors.includes('CONSUMED_LOG_LOCK_TIMEOUT'));
   assert.equal(JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf8')).token, 'live-holder');
@@ -1022,7 +1025,7 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
     JSON.stringify({ pid: 999999, token: 'dead-holder' }));
   utimesSync(lock2, old, old);
   assert.equal(consumeApprovalId(dir2, 'appr-dead',
-    { lockTimeoutMs: 100, lockStaleMs: 1000, expectedHeadHash: '0'.repeat(64) }).ok, true);
+    { targetHash: HASH, audience: 'ORIGIN', lockTimeoutMs: 100, lockStaleMs: 1000, expectedHeadHash: '0'.repeat(64) }).ok, true);
   assert.equal(existsSync(lock2), false); // our lock released after use
   // D2 (Claude v7): opts getters are read exactly once BEFORE the
   // lock is taken, so a getter can no longer swap the lock owner
@@ -1042,7 +1045,7 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
   assert.equal(lost.ok, false);
   assert.ok(lost.errors.includes('TRUSTED_OPTS_NOT_READABLE'));
   assert.equal(readConsumedLog(consumedLogPath(dir3)).length, 0);
-  assert.equal(consumeApprovalId(dir3, 'appr-lost', { expectedHeadHash: '0'.repeat(64) }).ok, true);
+  assert.equal(consumeApprovalId(dir3, 'appr-lost', { targetHash: HASH, audience: 'ORIGIN', expectedHeadHash: '0'.repeat(64) }).ok, true);
 });
 
 test('regression D-5: unknown reason code is named, never silently R1', () => {
@@ -1158,6 +1161,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's3-core-hardening/test/chatgpt-v9-regression.node-check.mjs',
     's3-core-hardening/test/claude-v8-regression.node-check.mjs',
     's3-core-hardening/test/claude-v9-regression.node-check.mjs',
+    's3-core-hardening/test/claude-v10-regression.node-check.mjs',
     's3-core-hardening/test/cross-product-differential.node-check.mjs',
     's3-core-hardening/test/inspection-gaps.node-check.mjs',
     's3-core-hardening/test/ledger-chain.node-check.mjs',
@@ -1207,13 +1211,13 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
   assert.match(empty.out, /core-contract\.node-check\.mjs/);
-  // All expected files present, run from foreign cwd: runs all 12
+  // All expected files present, run from foreign cwd: runs all 13
   // (cross-product at v7; Claude v8 and Perplexity v8 regression
   // files added at v8 integration; ChatGPT v9, Claude v9 and
   // Perplexity v9 at v9 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 12 test file\(s\)/);
+  assert.match(full.out, /running 13 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {
@@ -1240,7 +1244,7 @@ test('regression F-1 (Claude v6): destination-omitted external STRICT cannot ski
   const okRoute = decideRoutingRaw(route({
     irreversible: true, approval: { approvalId: 'appr-1' },
   }), {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     describeOperation: () => ({ operationType: 'production-publish', targetHash: HASH }),
     resolveApproval: () => approval(),
   });
@@ -1289,7 +1293,7 @@ test('regression F-8 (Claude v6): deep nesting blocks with INPUT_TOO_DEEP, never
     dataClass: 'L0', destination: 'peer', containsSecretValue: false, costUsd: 0, junk: deep,
   }).ok, false);
   assert.equal(validateApproval({ ...approval(), junk: deep },
-    { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
+    { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH, expectedAudience: 'ORIGIN' }).ok, false);
 });
 
 test('regression D1/D3 (Claude v7): destination omission never downgrades the fixed destination', () => {
@@ -1330,7 +1334,7 @@ test('regression D1/D3 (Claude v7): destination omission never downgrades the fi
     dataClass: 'L2', irreversible: true, ...consent,
     modelSendConsent: true, zdrRoute: true, approval: { approvalId: 'appr-1' },
   }), {
-    now: NOW, originSystem: 'ORIGIN', // F-3 v9
+    now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9
     describeOperation: () => ({ operationType: 'model-inference', targetHash: HASH }),
     resolveApproval: () => approval({ operationType: 'model-inference' }),
   });
@@ -1369,7 +1373,7 @@ test('regression D1/D3 (Claude v7): destination omission never downgrades the fi
   assert.ok(d3s.shareErrors.some((e) => e.includes('SEND_DENIED_ON_CONFIRMED')));
   // L3 local work with destination omitted stays local-only.
   const l3local = decideRoutingRaw(route({ dataClass: 'L3' }), {
-    now: NOW, originSystem: 'ORIGIN',
+    now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN',
     describeOperation: () => ({ operationType: 'local-read', targetHash: HASH }),
   });
   assert.equal(l3local.status, 'local-only');

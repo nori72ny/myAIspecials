@@ -6,7 +6,18 @@
 // Object keys are sorted by UTF-16 code unit; strings use JSON escaping.
 export function canonicalize(value) {
   const seen = new Set();
+  // Work/output budget (Claude v10 D-3/D-6 class): a shared-subobject
+  // DAG expands exponentially under naive canonicalization, and a
+  // huge string/array hashes at attacker-chosen size. Bound nodes,
+  // string length and total output; refusal is named, never partial.
+  let nodes = 0; let chars = 0;
   const enc = (v, depth = 0) => {
+    nodes += 1;
+    if (nodes > 200000) throw new TypeError('INPUT_TOO_LARGE');
+    if (typeof v === 'string') {
+      chars += v.length;
+      if (v.length > 16384 || chars > 1000000) throw new TypeError('INPUT_TOO_LARGE');
+    }
     // F-8: same depth ceiling as S1 snapshotFrozen; a RangeError
     // must never escape a judgement entry point.
     if (depth > 64) throw new TypeError('INPUT_TOO_DEEP');
@@ -21,6 +32,8 @@ export function canonicalize(value) {
     }
     if (typeof v === 'string') return JSON.stringify(v);
     if (Array.isArray(v)) {
+      nodes += v.length; // holes count (D-6)
+      if (nodes > 200000) throw new TypeError('INPUT_TOO_LARGE');
       if (seen.has(v)) throw new TypeError('CIRCULAR');
       seen.add(v);
       // F-02 (ChatGPT v9): index-read; a replaced map/iterator on the
@@ -37,6 +50,9 @@ export function canonicalize(value) {
       if (seen.has(v)) throw new TypeError('CIRCULAR');
       seen.add(v);
       const keys = Object.keys(v).sort();
+      if (keys.length > 10000 || keys.some((k) => k.length > 256)) {
+        throw new TypeError('INPUT_TOO_LARGE');
+      }
       const out = '{' + keys.map((k) => JSON.stringify(k) + ':' + enc(v[k], depth + 1)).join(',') + '}';
       seen.delete(v);
       return out;
@@ -46,8 +62,8 @@ export function canonicalize(value) {
   // F-03: Proxy traps surface as one named refusal, never the trap's
   // own exception.
   try { return enc(value); } catch (e) {
-    const named = ['INPUT_TOO_DEEP', 'NON_FINITE_NUMBER', 'UNSAFE_INTEGER',
-      'CIRCULAR', 'NON_PLAIN_OBJECT'];
+    const named = ['INPUT_TOO_DEEP', 'INPUT_TOO_LARGE', 'NON_FINITE_NUMBER',
+      'UNSAFE_INTEGER', 'CIRCULAR', 'NON_PLAIN_OBJECT'];
     if (e instanceof TypeError
         && (named.includes(e.message) || e.message.startsWith('UNSUPPORTED_TYPE:'))) throw e;
     throw new TypeError('INPUT_NOT_CANONICALIZABLE');

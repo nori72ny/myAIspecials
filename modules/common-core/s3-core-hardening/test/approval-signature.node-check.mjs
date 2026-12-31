@@ -28,14 +28,14 @@ const publishOp = {
 };
 publishOp.targetHash = operationDigest(normalizeOp(publishOp));
 const targetHash = publishOp.targetHash;
-const payload = approvalPayload({
+const payload = approvalPayload({ audience: 'ORIGIN',
   approvalId: 'appr-test-1', operationType: 'production-publish', targetHash,
   issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
   nonce: '0123456789abcdef0123',
 });
 const record = signApproval(payload, privateKey);
 const verifyOpts = {
-  publicKey, expectedOperationType: 'production-publish', expectedTargetHash: targetHash, now: NOW,
+  publicKey, expectedOperationType: 'production-publish', expectedTargetHash: targetHash, expectedAudience: 'ORIGIN', now: NOW,
 };
 
 test('valid signed approval verifies; operation hash is descriptor-bound', () => {
@@ -80,11 +80,11 @@ test('expired / not-yet-valid / over-long TTL are rejected at the verifier clock
 
 test('approval cannot be diverted to another operation or type', () => {
   const otherHash = operationHash({ ...descriptor, commit: 'evil' });
-  assert.ok(verifyApproval(record, { ...verifyOpts, expectedTargetHash: otherHash })
+  assert.ok(verifyApproval(record, { ...verifyOpts, expectedTargetHash: otherHash, expectedAudience: 'ORIGIN' })
     .errors.includes('TARGET_HASH_MISMATCH'));
   assert.ok(verifyApproval(record, { ...verifyOpts, expectedOperationType: 'data-delete' })
     .errors.includes('OPERATION_TYPE_MISMATCH'));
-  assert.ok(verifyApproval(record, { ...verifyOpts, expectedTargetHash: undefined })
+  assert.ok(verifyApproval(record, { ...verifyOpts, expectedTargetHash: undefined, expectedAudience: 'ORIGIN' })
     .errors.includes('EXPECTED_TARGET_HASH_REQUIRED'));
 });
 
@@ -123,19 +123,19 @@ test('integration: only a verified approval reaches the decision gate', () => {
   assert.equal(decideOps([op], { now: NOW }).decision, 'deny');
   // After signature verification the wiring layer may register it.
   assert.equal(verifyApproval(record, verifyOpts).ok, true);
-  const verifiedApprovals = verifiedApprovalsFromRecords([record], { publicKey, now: NOW });
+  const verifiedApprovals = verifiedApprovalsFromRecords([record], { publicKey, now: NOW, expectedAudience: 'ORIGIN' });
   assert.equal(verifiedApprovals.size, 1);
   // One card, both layers (H-3): the signed payload is an S1 card, and
   // the resolver hands S1 exactly the verified record.
   assert.equal(validateApproval(payload, {
-    now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: targetHash,
+    now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: targetHash, expectedAudience: 'ORIGIN',
   }).ok, true);
-  const resolver = makeApprovalResolver([record], { publicKey, now: NOW });
+  const resolver = makeApprovalResolver([record], { publicKey, now: NOW, expectedAudience: 'ORIGIN' });
   assert.equal(resolver(payload.approvalId).targetHash, targetHash);
   assert.equal(resolver('nope'), null);
-  assert.equal(decideOps([op], { now: NOW, verifiedApprovals }).decision, 'allow');
+  assert.equal(decideOps([op], { now: NOW, audience: 'ORIGIN', verifiedApprovals }).decision, 'allow');
   // Same approval stretched over two operations: deny.
-  assert.equal(decideOps([op, { ...op, id: 'pub2' }], { now: NOW, verifiedApprovals }).decision, 'deny');
+  assert.equal(decideOps([op, { ...op, id: 'pub2' }], { now: NOW, audience: 'ORIGIN', verifiedApprovals }).decision, 'deny');
 });
 
 test('regression D10/H-3: one signed model-inference card passes gate + routing together', () => {
@@ -145,7 +145,7 @@ test('regression D10/H-3: one signed model-inference card passes gate + routing 
     payloadDigest: operationHash({ prompt: 'synthetic' }), approvalId: 'appr-model-1',
   };
   op.targetHash = operationDigest(normalizeOp(op));
-  const modelRecord = signApproval(approvalPayload({
+  const modelRecord = signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: 'appr-model-1', operationType: 'model-inference', targetHash: op.targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
     nonce: '0123456789abcdef0123',
@@ -156,9 +156,9 @@ test('regression D10/H-3: one signed model-inference card passes gate + routing 
     sanitized: true, payloadHash: op.targetHash, approval: { approvalId: 'appr-model-1' },
   };
   const ctx = {
-    now: NOW,
-    verifiedApprovals: verifiedApprovalsFromRecords([modelRecord], { publicKey, now: NOW }),
-    resolveApproval: makeApprovalResolver([modelRecord], { publicKey, now: NOW }),
+    now: NOW, audience: 'ORIGIN',
+    verifiedApprovals: verifiedApprovalsFromRecords([modelRecord], { publicKey, now: NOW, expectedAudience: 'ORIGIN' }),
+    resolveApproval: makeApprovalResolver([modelRecord], { publicKey, now: NOW, expectedAudience: 'ORIGIN' }),
     describeOperation: () => ({ operationType: 'model-inference', targetHash: op.targetHash }),
   };
   const joint = decideRequest({ ops: [op], routingInput }, ctx);
@@ -201,18 +201,18 @@ test('regression RE4: malformed normalized op, frozen ops, endpoint binding (P5/
   raw.endpoint = 'https://example.invalid/b';
   assert.equal(normalized.endpoint, 'https://example.invalid/a');
   const targetHash = operationDigest(normalized);
-  const rec = signApproval(approvalPayload({
+  const rec = signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: 'appr-e', operationType: 'external-send', targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
     nonce: '0123456789abcdef0123',
   }), privateKey);
   assert.ok(Object.isFrozen(rec) && Object.isFrozen(rec.payload));
-  const verified = verifiedApprovalsFromRecords([rec], { publicKey, now: NOW });
+  const verified = verifiedApprovalsFromRecords([rec], { publicKey, now: NOW, expectedAudience: 'ORIGIN' });
   assert.ok(Object.isFrozen(verified.get('appr-e')));
   const withHash = { ...raw, endpoint: 'https://example.invalid/a', targetHash };
-  assert.equal(decideOps([withHash], { now: NOW, verifiedApprovals: verified }).decision, 'allow');
+  assert.equal(decideOps([withHash], { now: NOW, audience: 'ORIGIN', verifiedApprovals: verified }).decision, 'allow');
   // Recipient swap after approval: digest recomputation invalidates it.
-  assert.equal(decideOps([{ ...withHash, endpoint: 'https://example.invalid/b' }], { now: NOW, verifiedApprovals: verified }).decision, 'deny');
+  assert.equal(decideOps([{ ...withHash, endpoint: 'https://example.invalid/b' }], { now: NOW, audience: 'ORIGIN', verifiedApprovals: verified }).decision, 'deny');
 });
 
 // --- External re-re-re-inspection (ORIGIN PR #1972, Genspark) X-3..X-7 ---
@@ -229,22 +229,22 @@ const boundGateOp = (over = {}) => {
   return op;
 };
 // D4 (Claude v7): execution requires the signed record + publicKey.
-const signedFor = (op, approvalId = 'appr-x') => signApproval(approvalPayload({
+const signedFor = (op, approvalId = 'appr-x') => signApproval(approvalPayload({ audience: 'ORIGIN',
   approvalId, operationType: op.type, targetHash: op.targetHash,
   issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
   nonce: '0123456789abcdef0123',
 }), privateKey);
 const gateCtx = (op) => ({
-  now: NOW,
+  now: NOW, audience: 'ORIGIN',
   verifiedApprovals: new Map([['appr-x', {
-    approvalId: 'appr-x', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
+    approvalId: 'appr-x', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
     expiresAt: '2026-12-30T13:00:00+09:00',
     // Full gate-checked shape (Claude v5).
     issuedAt: '2026-12-30T11:00:00+09:00', status: 'approved', costUsd: 0,
   }]]),
   // v8 M2: the execution entry requires a trusted descriptor.
   describeOperation: () => ({ operationType: op.type, targetHash: op.targetHash }),
-  originSystem: 'ORIGIN', // F-3 v9
+  originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9
 });
 
 test('regression X-4: L2 model inference needs modelSendConsent + zdrRoute in S3 too', () => {
@@ -317,7 +317,7 @@ test('regression X-3: decideRequest cross-checks both inputs, incl. composite to
   const ctx = {
     ...gateCtx(op),
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
@@ -341,7 +341,7 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
   const ctx = {
     ...gateCtx(op),
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
@@ -365,7 +365,7 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
 
 // --- External re-inspection (SOLA PR #17 v5, Perplexity) D-1..D-3 ---
 const cardFor = (type, targetHash, approvalId = 'appr-1') => ({
-  approvalId, operationType: type, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash,
+  approvalId, operationType: type, operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', targetHash,
   issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
   consumedAt: null, costUsd: 0, status: 'approved',
 });
@@ -398,7 +398,7 @@ test('regression D-2: all 16 STRICT types pass both gates with one card', () => 
         ...(destination === 'external' ? { endpoint: 'https://example.invalid/strict' } : {}),
       };
       const ctx = {
-        now: NOW,
+        now: NOW, audience: 'ORIGIN',
         verifiedApprovals: new Map([['appr-1', record]]),
         resolveApproval: (id) => (id === 'appr-1' ? record : null),
         describeOperation: () => ({ operationType: type, targetHash: digest }),
@@ -433,7 +433,7 @@ test('regression D-3: L2 consent conditions agree in S1 and S3 (32 combinations)
       dataClass: 'L2', destination: 'model-inference', containsSecretValue: false,
       costUsd: 0, payloadHash: HASH64, approval: { approvalId: 'appr-1' }, ...flags,
     }, {
-      now: NOW, expectedOperationType: 'model-inference', expectedTargetHash: HASH64,
+      now: NOW, expectedOperationType: 'model-inference', expectedTargetHash: HASH64, audience: 'ORIGIN',
       resolveApproval: () => cardFor('model-inference', HASH64),
     });
     const op0 = {
@@ -443,7 +443,7 @@ test('regression D-3: L2 consent conditions agree in S1 and S3 (32 combinations)
     };
     const digest = operationDigest(op0);
     const s3 = decideOps([{ ...op0, targetHash: digest, approvalId: 'appr-1' }], {
-      now: NOW,
+      now: NOW, audience: 'ORIGIN',
       verifiedApprovals: new Map([['appr-1', cardFor('model-inference', digest)]]),
     });
     assert.equal(s1.ok, s3.decision === 'allow', JSON.stringify(flags));
@@ -477,12 +477,12 @@ test('regression D-1: joint entry checks composite steps under an L3 top', () =>
     }],
   };
   const ctx = {
-    now: NOW,
+    now: NOW, audience: 'ORIGIN',
     verifiedApprovals: new Map([['appr-1', record]]),
     resolveApproval: () => record,
     describeOperation: (sc) => (sc === 'step'
       ? { operationType: 'data-delete', targetHash: digest } : null),
-    originSystem: 'ORIGIN', // F-3 v9
+    originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9
   };
   const okJoint = decideRequest(
     { ops: [{ ...stepOp0, targetHash: digest, approvalId: 'appr-1' }], routingInput }, ctx);
@@ -511,12 +511,12 @@ test('regression D-1: joint entry checks composite steps under an L3 top', () =>
 test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decideRequest never consumes', () => {
   const op = boundGateOp();
   const good = {
-    approvalId: 'appr-x', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
+    approvalId: 'appr-x', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123', consumedAt: null, operationType: op.type, targetHash: op.targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
     status: 'approved', costUsd: 0,
   };
   const gate = (rec) => decideOps([op],
-    { now: NOW, verifiedApprovals: new Map([['appr-x', rec]]) }).decision;
+    { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([['appr-x', rec]]) }).decision;
   assert.equal(gate(good), 'allow');
   for (const bad of [
     { ...good, status: 'rejected' },
@@ -539,7 +539,7 @@ test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decide
     ...gateCtx(op),
     consumeApproval: (id) => { consumed.push(id); return true; },
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
@@ -574,7 +574,7 @@ test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', 
   // Consent only on the parent: gate denies, routing blocks (it used
   // to route by borrowing), joint denies — both gates agree.
   const borrowed = decideRequest(
-    { ops: [gateOp()], routingInput: routingInput() }, { now: NOW, originSystem: 'ORIGIN' });
+    { ops: [gateOp()], routingInput: routingInput() }, { now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN' });
   assert.equal(borrowed.gate.decision, 'deny');
   assert.ok(borrowed.gate.reasons.some((r) => r.rule === 'L2_ITEM_CONSENT_REQUIRED'));
   assert.equal(borrowed.routing.status, 'blocked');
@@ -583,14 +583,14 @@ test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', 
   // Consent smuggled onto the gate op only: premise mismatch, and
   // routing no longer routes either.
   const smuggled = decideRequest(
-    { ops: [gateOp(consent)], routingInput: routingInput() }, { now: NOW, originSystem: 'ORIGIN' });
+    { ops: [gateOp(consent)], routingInput: routingInput() }, { now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN' });
   assert.equal(smuggled.gate.decision, 'allow');
   assert.equal(smuggled.routing.status, 'blocked');
   assert.ok(smuggled.premiseErrors.includes('GATE_ROUTING_FLAG_MISMATCH:itemConsent'));
   assert.equal(smuggled.decision, 'deny');
   // The step's own consent: both gates allow.
   const own = decideRequest(
-    { ops: [gateOp(consent)], routingInput: routingInput(consent) }, { now: NOW, originSystem: 'ORIGIN' });
+    { ops: [gateOp(consent)], routingInput: routingInput(consent) }, { now: NOW, originSystem: 'ORIGIN', audience: 'ORIGIN' });
   assert.equal(own.gate.decision, 'allow');
   assert.equal(own.routing.status, 'routed');
   assert.deepEqual(own.premiseErrors, []);
@@ -640,13 +640,13 @@ test('regression D2/D4/D6 (Claude v7): getter cannot re-consume; execution needs
   const ctx = {
     ...gateCtx(op),
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', audience: 'ORIGIN', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
   };
   const dir3 = mkdtempSync(join(tmpdir(), 's3-claude-v7-exec-'));
-  const wrongKey = signApproval(approvalPayload({
+  const wrongKey = signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: 'appr-x', operationType: 'model-inference', targetHash: op.targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
     nonce: '0123456789abcdef0123',

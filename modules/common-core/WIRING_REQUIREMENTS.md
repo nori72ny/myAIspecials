@@ -118,7 +118,7 @@
   切り分けと切り戻しを誤る。テストは `test:common-core` /
   `verify:prepush` と CI の独立ステップで実行し、故意失敗が CI を
   赤くすることを配線時に実測する。
-- 既存機構: `scripts/run-common-core-tests.mjs`（期待ファイル12件（最低件数＝実数、合計199件）を
+- 既存機構: `scripts/run-common-core-tests.mjs`（期待ファイル13件（最低件数＝実数、合計213件）を
   名指し必須、欠落は FAIL）。SOLA `package.json` の build から
   ランナーを除去済み（隔離修正、push前）。
 - 受入テスト: テストを故意に落として CI が失敗し、本番ビルド単体は
@@ -255,10 +255,53 @@
 - 承認カード: `payloadType`と`nonce`（16〜2048文字）は必須
   （L-2）。欠落カードはS1・S3とも拒否する。発行側は両方を
   署名対象に含めること。
-- 件数由来: テスト199件＝凍結167＋ChatGPT 12＋Claude 8＋
-  Perplexity・L 12（L-3、表はランナー冒頭）。最低件数は実数と
+- 件数由来: テスト213件＝凍結167＋ChatGPT 12＋Claude v9 8＋
+  Perplexity・L 12＋Claude v10 14（L-3、表はランナー冒頭）。最低件数は実数と
   一致させ、追加時は同じ変更で上げる。
 - 未解決のまま: 実配線・外部ピン保管・鍵custody・承認者認証・
   失効・同意／dataClass／originSystemの信頼側供給・信頼時刻、
   台帳期限2027-01-05 09:00 JSTまでの台帳更新、U-1確認、U-2別PR、
   F-3オーナー仕様確認。合格ではない。
+
+
+## 17. Claude v10 追加要件（2026-12-31、隔離修正と対）
+
+状態: **未配線のまま。合格ではない。** 以下は破壊的変更を含むため、
+配線側が供給できない項目がある場合は有効化しない。
+
+- D-2 audience束縛: 承認カードは署名対象に `audience`
+  （`ORIGIN`/`SOLA`、実行・消費を許される側）を持つ。検証側は信頼側
+  から期待audienceを必須で渡す（`expectedAudience` / ctx `audience`）。
+  `originSystem`（依頼元）で代用しない。旧形式カード（audienceなし）は
+  拒否されるため、発行側は再発行が必要。同一approvalIdで内容の異なる
+  署名レコードが複数ある場合は曖昧として全て拒否する（後勝ち禁止）。
+- D-3 識別子上限: approvalId・requestId・stepId・taskCategory・
+  capabilityId・recordId・creator/evaluator・nonce等は256文字まで。
+  未知フィールドの理由列挙は64件まで（超過は
+  `TOO_MANY_UNKNOWN_FIELDS`）、長キー名は理由へ原文を出さない。
+  スナップショット／canonical化にはノード・文字列・合計文字数の予算が
+  あり、疎配列の穴と共有参照DAGも数える。超過は名前付き拒否。
+- D-4 targetHash再計算: 宣言された `op.targetHash` は承認要否に
+  かかわらず再計算した `operationDigest(op)` と一致必須。信頼側記述子も
+  自己申告値ではなく再計算digestと比較する。ただしpayloadDigest自体の
+  出所（実内容・同意ストアから信頼側が計算すること）は配線責務のまま。
+- 消費形式変更: 消費には `targetHash`（hex64）と `audience` が必須で、
+  ログentryにも記録する。旧形式ログ（audienceなし）は読取で拒否される
+  ため、既存消費ストアがある場合は移行手順を別途決めること（黙って
+  読み替えない）。ロック時間optsは有限・範囲内のみ。
+- D-10 台帳期限運用: 最古レコードは2027-01-05 09:00 JSTに30日窓を
+  出る。更新手順は (1) private側実データを更新し出典・測定日を実測で
+  置き換える、(2) digestとpinを再生成する、(3) マスク生成し
+  `expiresAtRedacted` を付ける、(4) private側走査で公開ツリー0件を
+  確認する、(5) 両形でCLI（`--now` 明示）とテストを実走し、件数と
+  条件を併記して報告する。期限を過ぎた台帳は stale（exit 2）として
+  正しく報告し、日付を書き換えて延命しない。
+- D-11 件数主張の条件: テスト件数は同梱台帳・実行日・形（マスク／
+  実データ）を併記する。条件なしの「全件合格」を公開文面に書かない。
+- D-9 validator分割は今回見送り（900行超の混在は残る）。分割は挙動を
+  変えない別スライスで、総当たり差分0を維持して行うこと。
+- 残課題（配線前に判断）: endpointのURL形式・宛先allowlist
+  （https限定・userinfo拒否・プライベートIP拒否等）は未実装で、
+  配線側の送信先固定と合わせて決める。share経路の
+  operationHash/payloadDigest束縛は実行経路ほど強くない。
+  実配線・実鍵・CI・Preview・実機・外部再検査は未実施。
