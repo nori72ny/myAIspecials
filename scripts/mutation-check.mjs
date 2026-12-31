@@ -1,7 +1,8 @@
 // F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
-// v15): mutation check expanded 2 -> 6 -> 8 mutants (canonical-IPv4
-// guard, endpoint format, DNS-answer check, ledger STALE, port-0
-// guard, special-purpose IPv4 guard). Still a spot check, not
+// v15) + D-E (Perplexity v16): mutation check expanded 2 -> 6 -> 8
+// -> 10 mutants (canonical-IPv4 guard, endpoint format, DNS-answer
+// check, ledger STALE, port-0 guard, special-purpose IPv4 guard,
+// backslash guard, canonical-authority-host guard). Still a spot check, not
 // exhaustive mutation analysis; a surviving mutant exits 1.
 // (isolated copy;
 // the real tree is never mutated). Each mutant must make the named
@@ -50,6 +51,16 @@ const MUTANTS = [
     from: 'if (a === 192 && ((b === 31 && c === 196)',
     to: 'if (false && a === 192 && ((b === 31 && c === 196) /* MUTANT */',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v15-regressions.node-check.mjs' },
+  { name: 'backslash guard removed (C-1 v16)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "if (value.includes('\\\\') || !/^https:\\/\\//i.test(value)) return false;",
+    to: 'if (!/^https:\\/\\//i.test(value)) return false; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v16-regressions.node-check.mjs' },
+  { name: 'canonical authority host guard removed (C-1 v16)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'if (!isCanonicalAuthorityHost(rawHost)) return false;',
+    to: 'if (false) return false; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v16-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',

@@ -199,19 +199,65 @@ export function isPublicIpAddress(value) {
 // the DNS-answer and allowlist layers would refuse as written.
 export function isNumericHostLiteral(host) {
   if (typeof host !== 'string' || host.length === 0) return false;
-  const h = host.toLowerCase().replace(/\.$/, '');
-  return h.split('.').every((label) => /^(0x[0-9a-f]+|[0-9]+)$/.test(label));
+  // C-1 (Perplexity v16): fullwidth / other Unicode decimal digits
+  // are numeric labels too. WHATWG+IDNA maps \uFF18.\uFF18.\uFF18.\uFF18
+  // to 8.8.8.8 (and circled digits to 127...), so a judge that only
+  // recognises ASCII digits saw a DNS name where the URL layer saw
+  // an IP literal. Ideographic/fullwidth dots are label separators
+  // in that mapping as well. Recognise the attempt, then let the
+  // canonical-ASCII rule below refuse every non-canonical spelling.
+  const h = host.toLowerCase().replace(/[\u3002\uFF0E\uFF61]/g, '.')
+    .replace(/\.$/, '');
+  return h.split('.').every((label) =>
+    /^(?:0x[0-9a-f]+|\uFF10[\uFF58\uFF38][0-9a-f\uFF41-\uFF46]+|[0-9\p{Nd}\p{No}]+)$/u
+      .test(label));
+}
+// C-1 (Perplexity v16): canonical authority spelling, ONE rule for
+// endpoint and allowlist hosts. A raw authority may contain only
+// ASCII host characters (letters/digits/hyphen/dot, or a bracketed
+// IPv6 literal with colons/dots). Anything IDNA would silently map
+// or drop -- fullwidth letters/digits, ideographic dots, soft
+// hyphens, zero-width characters -- is refused as written instead
+// of being blessed as the ASCII host it maps to; international
+// names must arrive in punycode (xn--) form. Backslash is refused
+// separately in isValidEndpoint (WHATWG treats it as '/' for
+// special schemes, other layers do not).
+export function isCanonicalAuthorityHost(host) {
+  if (typeof host !== 'string' || host.length === 0) return false;
+  const h = host.replace(/^\[|\]$/g, '');
+  if (h.includes(':')) return /^[0-9a-fA-F:.]+$/.test(h);
+  return /^[a-zA-Z0-9.-]+$/.test(h)
+    && !(isNumericHostLiteral(h) && !isCanonicalIpv4(h.replace(/\.$/, '')));
 }
 export function isValidEndpoint(value) {
   if (typeof value !== 'string' || value.length === 0
       || value.length > MAX_OP_STRING_LENGTH
       || /[\s\u0000-\u001f\u007f]/.test(value)) return false;
+  // C-1 (Perplexity v16, major): backslash bypass. WHATWG URL
+  // parsing treats '\\' as '/' for special schemes, so
+  // 'https://example.com\\@127.0.0.1/' has host example.com here
+  // while the raw-authority judge below read the host as
+  // 127.0.0.1 (and vice versa for other layers that keep '\\'
+  // literal) -- decideEndpointDestination returned allowed=true
+  // for a spelling whose destination depends on which layer reads
+  // it. The scheme-separator forms 'https:\\\\0x08080808\\',
+  // 'https:/\\example.com:0/' and 'https:example.com' also slipped
+  // past the raw-authority checks entirely (authority regex found
+  // no '://'), reviving the v15 hex-literal and port-0 bypasses.
+  // Canonical spelling only: exactly 'https://' (scheme case may
+  // vary) and no backslash anywhere in the endpoint; a literal
+  // backslash in a path must arrive percent-encoded (%5C).
+  if (value.includes('\\') || !/^https:\/\//i.test(value)) return false;
   // D-1 v14+v15: judge the RAW authority, not only the URL-normalised
   // host (new URL('https://010.0.0.1/').hostname === '8.0.0.1' and
   // new URL('https://0x08080808/').hostname === '8.8.8.8', which
   // would silently bless a non-canonical literal every other layer
   // must refuse). Bracketed IPv6 with a dotted tail likewise.
   const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(value)?.[1] ?? '';
+  // C-1 v16: no userinfo spelling at all, empty included
+  // ('https://@example.com/' parsed to a bare host here while
+  // other layers may keep an empty userinfo component).
+  if (authority.includes('@')) return false;
   const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
   const bracketed = hostPort.startsWith('[');
   const rawHost = bracketed
@@ -230,6 +276,10 @@ export function isValidEndpoint(value) {
         || (rawPort.length > 1 && rawPort.startsWith('0'))
         || Number(rawPort) > 65535)) return false;
   if (rawHost.includes('%')) return false; // percent-encoded host: no layer may decode it for us
+  // C-1 v16: non-ASCII / IDNA-mapped raw host (fullwidth digits or
+  // letters, ideographic dots, dropped zero-width/soft-hyphen
+  // characters) is refused as written; see isCanonicalAuthorityHost.
+  if (!isCanonicalAuthorityHost(rawHost)) return false;
   const rawDotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(rawHost)?.[1];
   if (rawDotted && !isCanonicalIpv4(rawDotted)) return false;
   if (!bracketed && isNumericHostLiteral(rawHost)
@@ -274,6 +324,7 @@ export function decideEndpointDestination(endpoint, opts = {}) {
       const exact = allowlist.some((e) => e && typeof e === 'object'
         && e.scheme === 'https'
         && typeof e.host === 'string' && !e.host.includes('*')
+        && isCanonicalAuthorityHost(e.host)
         && !(isNumericHostLiteral(e.host) && !isCanonicalIpv4(e.host))
         && (e.port === undefined
           || (Number.isInteger(e.port) && e.port >= 1 && e.port <= 65535))
