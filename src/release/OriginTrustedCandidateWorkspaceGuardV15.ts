@@ -125,6 +125,14 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // dependency-only lockfile blob after review of the
     // two-entry lockfile delta.
     '38ce7c9eec7f89c5fab5ea322edf2a32bf15237d',
+    // 2026-12-31 ws 8.23.1 -> 8.23.4 (transitive via @google/genai) for
+    // GHSA-rx28-c24h-x234 / GHSA-w7p6-25gg-jppr (both High; vulnerable
+    // range 8.0.0 - 8.23.1, fixed in 8.23.2+). The CI production
+    // dependency audit (npm audit --omit=dev --audit-level=low) began
+    // failing on these advisories on 2026-12-31 (PR #1997); exact
+    // dependency-only lockfile blob after review of the single-entry
+    // lockfile delta.
+    'b03798c45bd4fb8e75d01741a8277b21140aba35',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
