@@ -36,12 +36,14 @@
 //     unified deny by construction, as decideRequest recomputes the
 //     same two judgements deterministically).
 //
-// Known divergence classes. Preparation-time counts (2026-12-30,
-// v7 origin-masked tree, baseline 134/134) -> integrated-tree
-// re-measurement (Claude v7 + Perplexity v7 semantic merge):
-// main-sweep divergence 497 -> 489. These are recorded as defects /
-// semantic gaps; this test does not fix them and passing it is NOT
-// a pass verdict for the CORE:
+// Known divergence classes. HISTORICAL preparation-time counts
+// (2026-12-30, v7) are kept below for provenance only; they do NOT
+// describe the current tree. Current measured pins (v9 integrated,
+// 2026-12-31): main sweep 17,100 cases, bothPass 1324,
+// neitherPass 15776, every named divergence class 0 -- S1/S3 agree
+// on the whole main sweep. Passing this test is still NOT a pass
+// verdict for the CORE (unwired; external re-inspection pending).
+// Historical classes (497 -> 489 at v7 integration):
 //  D-OMIT (379 -> 373): destination omitted -> S1 routes
 //    (routing-only judgement), S3 denies UNKNOWN_DESTINATION,
 //    unified denies (GATE_ROUTING_DESTINATION_MISMATCH). Safe only
@@ -138,7 +140,7 @@ function build(args) {
   if (approval) op.approvalId = 'appr-1';
   op.targetHash = operationDigest(normalizeOp(op));
   const record = {
-    approvalId: 'appr-1', operationType: type, operationCount: 1,
+    approvalId: 'appr-1', operationType: type, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
     targetHash: op.targetHash,
     issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00',
@@ -149,6 +151,7 @@ function build(args) {
     verifiedApprovals: new Map(approval ? [['appr-1', record]] : []),
     resolveApproval: (id) => (approval && id === 'appr-1' ? record : null),
     describeOperation: () => ({ operationType: type, targetHash: op.targetHash }),
+    originSystem: 'ORIGIN', // F-3 v9 trusted origin for L2/L3 lanes
   };
   const routing = {
     requestId: 'req-1', artifactKind: 'execution', dataClass,
@@ -488,7 +491,7 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
           if (lane.approval) op.approvalId = 'appr-1';
           op.targetHash = operationDigest(normalizeOp(op));
           const record = {
-            approvalId: 'appr-1', operationType: lane.type, operationCount: 1,
+            approvalId: 'appr-1', operationType: lane.type, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
             targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
             expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null,
             costUsd: 0, status: 'approved',
@@ -514,7 +517,7 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
           const ctx = {
             now: NOW,
             verifiedApprovals: new Map(lane.approval ? [['appr-1', record]] : []),
-            resolveApproval: () => record,
+            resolveApproval: () => record, originSystem: 'ORIGIN',
           };
           const uni = decideRequest({ ops: [op], routingInput: routing }, ctx);
           total += 1;

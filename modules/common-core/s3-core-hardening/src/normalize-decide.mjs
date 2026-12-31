@@ -20,8 +20,15 @@
 // Changing classification, type, destination or payload after approval
 // therefore invalidates the approval. A self-asserted "approved:true"
 // is an unknown field and forbids. ctx.now is the verifier clock.
-import { CONTRACT, decideRouting, deepFreeze, snapshotFrozen, validateApproval } from '../../s1-core-contract/src/validator.mjs';
-import { consumeApprovalId, readConsumedHead } from '../../s1-core-contract/src/consume.mjs';
+import {
+  CONTRACT, MAX_OPERATIONS, MAX_OP_STRING_LENGTH, decideRouting, deepFreeze,
+  snapshotFrozen, validateApproval,
+} from '../../s1-core-contract/src/validator.mjs';
+import { consumeApprovalIds, readConsumedHead } from '../../s1-core-contract/src/consume.mjs';
+
+// Single source: both caps are defined in the S1 validator and only
+// re-exported here (H-1 integration; no parallel S3 definition).
+export { MAX_OPERATIONS, MAX_OP_STRING_LENGTH };
 import { verifyApproval } from './approval-signature.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 
@@ -41,7 +48,10 @@ const OP_FIELDS = new Set([
 ]);
 const OP_INPUT_FIELDS = new Set([...OP_FIELDS, 'zdr']);
 const boolOrNull = (v) => (typeof v === 'boolean' ? v : null);
-const strOrNull = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
+// H-1 (Perplexity v9): overlong id/endpoint/approvalId strings null
+// out (deny side) instead of riding unbounded into reasons/digests.
+const strOrNull = (v) => (typeof v === 'string' && v.length > 0
+  && v.length <= MAX_OP_STRING_LENGTH ? v : null);
 
 const NORMALIZED_KEYS = new Set([...OP_FIELDS, 'unknownFields']);
 function isNormalizedOp(op) {
@@ -52,7 +62,8 @@ function isNormalizedOp(op) {
   const keys = Object.keys(op);
   if (keys.length !== NORMALIZED_KEYS.size || keys.some((k) => !NORMALIZED_KEYS.has(k))) return false;
   const boolOrNullOk = (v) => v === null || typeof v === 'boolean';
-  const strOrNullOk = (v) => v === null || (typeof v === 'string' && v.length > 0);
+  const strOrNullOk = (v) => v === null || (typeof v === 'string' && v.length > 0
+    && v.length <= MAX_OP_STRING_LENGTH);
   return strOrNullOk(op.id)
     && (OP_TYPES.includes(op.type) || op.type === 'UNKNOWN')
     && (DESTINATIONS.includes(op.destination) || op.destination === 'UNKNOWN')
@@ -152,15 +163,31 @@ export function operationDigest(op) {
 // Accepts: single op object | op[] | {ops:[...]} | {steps:[...]}.
 // Anything else normalizes to a single UNKNOWN op (deny), never empty.
 // Sparse arrays yield UNKNOWN ops for the holes, never a TypeError (L-2).
+const tooManyOps = () => [Object.freeze({
+  ...normalizeOp(null),
+  unknownFields: Object.freeze(['<too-many-operations>']),
+})];
+// F-01/F-02 (ChatGPT v9): operation arrays are capped at
+// MAX_OPERATIONS and read BY INDEX. Array.from followed a replaced
+// Symbol.iterator, so the gate judged only the benign prefix the
+// iterator chose to yield while the indexed array still carried the
+// malicious operation. Oversize denies as one UNKNOWN op, never
+// truncates to a judgeable prefix.
+function normalizeOpArray(arr) {
+  if (arr.length > MAX_OPERATIONS) return tooManyOps();
+  const out = [];
+  for (let i = 0; i < arr.length; i++) out.push(normalizeOp(arr[i]));
+  return out;
+}
 export function normalizeOps(input) {
   try {
-    if (Array.isArray(input)) return Array.from(input, normalizeOp);
+    if (Array.isArray(input)) return normalizeOpArray(input);
     if (input && typeof input === 'object') {
       const keys = Object.keys(input);
       const ops = input.ops;
       const steps = input.steps;
-      if (keys.length === 1 && Array.isArray(ops)) return Array.from(ops, normalizeOp);
-      if (keys.length === 1 && Array.isArray(steps)) return Array.from(steps, normalizeOp);
+      if (keys.length === 1 && Array.isArray(ops)) return normalizeOpArray(ops);
+      if (keys.length === 1 && Array.isArray(steps)) return normalizeOpArray(steps);
       if ('ops' in input || 'steps' in input) return [normalizeOp(null)];
       return [normalizeOp(input)];
     }
@@ -174,8 +201,9 @@ function approvalState(op, ctx) {
   if (op.approvalId === null) return 'none';
   let rawRec;
   try {
+    // F-02: prototype call; a replaced get must not answer for the map.
     rawRec = ctx.verifiedApprovals instanceof Map
-      ? ctx.verifiedApprovals.get(op.approvalId) : undefined;
+      ? Map.prototype.get.call(ctx.verifiedApprovals, op.approvalId) : undefined;
   } catch { return 'invalid'; }
   if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) return 'invalid';
   let rec;
@@ -371,7 +399,21 @@ export function decideNormalizedOps(rawOps, rawCtx = {}) {
   try { ctx = { now: rawCtx.now, verifiedApprovals: rawCtx.verifiedApprovals }; }
   catch { ctx = { now: undefined, verifiedApprovals: undefined }; }
   let list;
-  try { list = Array.from(rawOps ?? []); } catch { list = [null]; }
+  try {
+    // F-01/F-02: true arrays only, index-read, capped. A custom
+    // iterator or a non-array iterable presents an UNKNOWN op.
+    if (!Array.isArray(rawOps)) list = [null];
+    else if (rawOps.length > MAX_OPERATIONS) {
+      return deepFreeze({
+        decision: 'deny',
+        reasons: [{ opId: null, effect: 'forbid', rule: 'TOO_MANY_OPERATIONS' }],
+        ops: tooManyOps(),
+      });
+    } else {
+      list = [];
+      for (let i = 0; i < rawOps.length; i++) list.push(rawOps[i]);
+    }
+  } catch { list = [null]; }
   const ops = list.map((op) => {
     let snap;
     try {
@@ -395,6 +437,11 @@ export function decideNormalizedOps(rawOps, rawCtx = {}) {
     const { forbids, permits } = evaluateOp(op, ctx, duplicateIds);
     if (op.approvalId !== null && approvalCounts.get(op.approvalId) > 1) {
       forbids.push('APPROVAL_REUSED_ACROSS_OPERATIONS');
+    }
+    // F-2 (Claude v9): oversize via decideOps/normalizeOps also carries
+    // the dedicated reason code, not only UNKNOWN_* fallout.
+    if (op.unknownFields.includes('<too-many-operations>')) {
+      forbids.push('TOO_MANY_OPERATIONS');
     }
     for (const rule of forbids) reasons.push({ opId: op.id, effect: 'forbid', rule });
     for (const rule of permits) reasons.push({ opId: op.id, effect: 'permit', rule });
@@ -432,6 +479,8 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
       expectedOperationType: rawCtx.expectedOperationType,
       expectedTargetHash: rawCtx.expectedTargetHash,
       stepApprovals: rawCtx.stepApprovals, capability: rawCtx.capability,
+      originSystem: rawCtx.originSystem,
+      requireTrustedDigest: rawCtx.requireTrustedDigest === true,
     };
   } catch {
     const gate = decideOps(null, {});
@@ -517,8 +566,20 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
       const binding = described.get(`${scope}:${unitId}`);
       if (!binding || binding.operationType !== op.type) {
         premiseErrors.push('GATE_ROUTING_OPERATION_TYPE_MISMATCH');
-      } else if (op.targetHash !== null && binding.targetHash !== op.targetHash) {
-        premiseErrors.push('GATE_ROUTING_TARGET_HASH_MISMATCH');
+      } else {
+        // F-1 (Claude v9): omitting op.targetHash must not erase the
+        // trusted-descriptor comparison. On the execution path
+        // (requireTrustedDigest) the expected value is the digest of
+        // the gate op itself, so a descriptor naming other content --
+        // or no hash -- denies. Wiring must build the descriptor from
+        // real content + consent store, not hash the requester's op
+        // back (WIRING_REQUIREMENTS sec.15); otherwise this is vacuous.
+        const expected = op.targetHash ?? (ctx.requireTrustedDigest
+          && typeof ctx.describeOperation === 'function'
+            ? operationDigest(op) : null);
+        if (expected !== null && binding.targetHash !== expected) {
+          premiseErrors.push('GATE_ROUTING_TARGET_HASH_MISMATCH');
+        }
       }
       const cls = rank(u.dataClass) > rank(routingInput.dataClass) ? u.dataClass : routingInput.dataClass;
       const flag = (k) => (u[k] === undefined ? null : u[k]);
@@ -541,18 +602,56 @@ export function decideRequest(rawInput = {}, rawCtx = {}) {
         premiseErrors.push('GATE_ROUTING_APPROVAL_MISMATCH');
       }
       const effDest = u.destination ?? FIXED_DESTINATION[op.type];
-      if ((effDest === 'external' || effDest === 'model-inference')
-          && (u.payloadHash ?? null) !== op.targetHash) {
-        premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
-      }
-      // H2: peer routing names the same content digest the gate op
-      // carries, and the endpoint judged is the endpoint routed.
-      if (u.destination === 'peer'
-          && (u.payloadHash ?? null) !== op.payloadDigest) {
+      // M-2 (Perplexity v9, integrated with Claude F-4 below): legacy
+      // payloadHash binding must not silently lapse when payloadDigest
+      // is absent, judged by EFFECTIVE destination (declared, else
+      // the type's fixed destination -- an omitted peer destination
+      // is still a peer share):
+      //  - external/model: payloadHash names the approval targetHash
+      //    (computed over payloadDigest); an absent digest binds
+      //    nothing and is named, not left as a bare mismatch.
+      //  - peer: payloadHash names the gate payloadDigest exactly,
+      //    destination declared or omitted.
+      //  - local: a declared payloadHash must name the gate
+      //    payloadDigest or the targetHash computed over it; with
+      //    payloadDigest absent neither binding exists, so a declared
+      //    hash is a mismatch, never an allow. No hash declared
+      //    keeps prior semantics (approval-bound local is bound by
+      //    targetHash; F-1 trusted-descriptor check above).
+      if (effDest === 'external' || effDest === 'model-inference') {
+        if (op.payloadDigest === null) {
+          premiseErrors.push('GATE_ROUTING_PAYLOAD_DIGEST_REQUIRED');
+        }
+        if ((u.payloadHash ?? null) !== op.targetHash) {
+          premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
+        }
+      } else if (effDest === 'peer') {
+        if ((u.payloadHash ?? null) !== op.payloadDigest) {
+          premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
+        }
+      } else if (u.payloadHash !== undefined
+          && (op.payloadDigest === null
+            || (u.payloadHash !== op.payloadDigest && u.payloadHash !== op.targetHash))) {
         premiseErrors.push('GATE_ROUTING_PAYLOAD_HASH_MISMATCH');
       }
       if ((u.endpoint ?? null) !== op.endpoint) {
         premiseErrors.push('GATE_ROUTING_ENDPOINT_MISMATCH');
+      }
+      // F-4 (Claude v9): operationHash (= operationDigest) and
+      // payloadDigest (= content digest) are checked separately on
+      // every destination when declared; on the execution path a
+      // sending unit must declare both. Legacy payloadHash alone
+      // (meaning depended on destination) no longer executes a send.
+      if (u.operationHash !== undefined && u.operationHash !== operationDigest(op)) {
+        premiseErrors.push('GATE_ROUTING_OPERATION_HASH_MISMATCH');
+      }
+      if (u.payloadDigest !== undefined && u.payloadDigest !== op.payloadDigest) {
+        premiseErrors.push('GATE_ROUTING_PAYLOAD_DIGEST_MISMATCH');
+      }
+      if (ctx.requireTrustedDigest
+          && ['peer', 'external', 'model-inference'].includes(effDest)) {
+        if (u.operationHash === undefined) premiseErrors.push('GATE_ROUTING_OPERATION_HASH_REQUIRED');
+        if (u.payloadDigest === undefined) premiseErrors.push('GATE_ROUTING_PAYLOAD_DIGEST_REQUIRED');
       }
     }
     // Interop may only be allowed for L0/L1 gate work (X-3): routing
@@ -602,6 +701,7 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       expectedOperationType: rawCtx.expectedOperationType,
       expectedTargetHash: rawCtx.expectedTargetHash,
       stepApprovals: rawCtx.stepApprovals, capability: rawCtx.capability,
+      originSystem: rawCtx.originSystem,
     };
     consumeOpts = {
       storeDir: rawConsumeOpts.storeDir,
@@ -619,7 +719,7 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       consumedApprovalIds: [], consumedHeadHash: null,
     });
   }
-  const result = decideRequest(input, ctx);
+  const result = decideRequest(input, { ...ctx, requireTrustedDigest: true });
   const deny = (extra, consumedApprovalIds = [], consumedHeadHash = null) => deepFreeze({
     ...result, decision: 'deny',
     premiseErrors: [...result.premiseErrors, ...extra],
@@ -662,15 +762,21 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   const signedById = new Map();
   try {
     const src = consumeOpts.signedApprovals;
+    // F-01/F-02: capped, and read without caller iterators (Map via
+    // prototype forEach, array by index).
     if (src instanceof Map) {
-      // Snapshot Map values too (array form already did): a live
-      // getter record must not answer verification and consumption
-      // differently.
-      for (const [id, rec] of src) {
-        signedById.set(id, rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec);
+      const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size')
+        .get.call(src);
+      if (mapSize > MAX_OPERATIONS) {
+        return deny(['TOO_MANY_OPERATIONS']);
       }
+      Map.prototype.forEach.call(src, (rec, id) => {
+        signedById.set(id, rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec);
+      });
     } else if (Array.isArray(src)) {
-      for (const rec of src) {
+      if (src.length > MAX_OPERATIONS) return deny(['TOO_MANY_OPERATIONS']);
+      for (let i = 0; i < src.length; i++) {
+        const rec = src[i];
         const snap = rec && typeof rec === 'object' ? snapshotFrozen(rec) : rec;
         if (snap?.payload?.approvalId) signedById.set(snap.payload.approvalId, snap);
       }
@@ -700,29 +806,78 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
     }
   }
   const nowMs = typeof ctx.now === 'number' ? ctx.now : parseIsoInstant(ctx.now);
-  let expectedHeadHash = consumeOpts.expectedHeadHash;
-  const consumedApprovalIds = [];
-  let consumedHeadHash = null;
-  for (const op of approvals) {
-    let r;
-    try {
-      r = consumeApprovalId(consumeOpts.storeDir, op.approvalId, {
-        targetHash: op.targetHash, now: nowMs, expectedHeadHash,
-        lockTimeoutMs: consumeOpts.lockTimeoutMs, lockStaleMs: consumeOpts.lockStaleMs,
+  // F-07 (ChatGPT v9): ONE batch consumption under one lock. The
+  // previous sequential loop burned earlier approvals when a later
+  // one failed, leaving partial consumption on a denied decision.
+  // Pre-check failure now burns nothing and the pin stays valid for
+  // a corrected retry; consumedHeadHash reports the unchanged pin.
+  let r;
+  try {
+    r = consumeApprovalIds(consumeOpts.storeDir,
+      approvals.map((op) => ({ approvalId: op.approvalId, targetHash: op.targetHash })),
+      {
+        now: nowMs, expectedHeadHash: consumeOpts.expectedHeadHash,
+        lockTimeoutMs: consumeOpts.lockTimeoutMs,
+        lockStaleMs: consumeOpts.lockStaleMs,
       });
-    } catch { r = { ok: false, errors: ['CONSUMPTION_STORE_CORRUPT'] }; }
-    if (!r.ok) {
-      return deny(r.errors ?? ['APPROVAL_CONSUMPTION_FAILED'], consumedApprovalIds, consumedHeadHash);
-    }
-    consumedApprovalIds.push(op.approvalId);
-    expectedHeadHash = r.headHash;
-    consumedHeadHash = r.headHash;
-    try {
-      // ctx.verifiedApprovals is the caller's own Map (read once,
-      // identity preserved), so deleting here also removes it from
-      // the caller's view: in-process replay denies at the gate too.
-      if (ctx.verifiedApprovals instanceof Map) ctx.verifiedApprovals.delete(op.approvalId);
-    } catch { /* consumption in the store is the authority */ }
+  } catch { r = { ok: false, errors: ['CONSUMPTION_STORE_CORRUPT'], consumedApprovalIds: [] }; }
+  if (!r.ok) {
+    return deny(r.errors ?? ['APPROVAL_CONSUMPTION_FAILED'],
+      r.consumedApprovalIds ?? [], consumeOpts.expectedHeadHash);
   }
+  const consumedApprovalIds = r.consumedApprovalIds;
+  const consumedHeadHash = r.headHash;
+  try {
+    // ctx.verifiedApprovals is the caller's own Map (read once,
+    // identity preserved), so deleting here also removes it from
+    // the caller's view: in-process replay denies at the gate too.
+    if (ctx.verifiedApprovals instanceof Map) {
+      for (const id of consumedApprovalIds) {
+        Map.prototype.delete.call(ctx.verifiedApprovals, id);
+      }
+    }
+  } catch { /* consumption in the store is the authority */ }
   return deepFreeze({ ...result, consumedApprovalIds, consumedHeadHash });
+}
+
+// F-8 (Claude v9): wiring-layer factory. publicKey / storeDir / head
+// pin / descriptor / originSystem are fixed at construction from the
+// trusted side; the returned function accepts ONLY the request input
+// (plus signed approvals for this request), so a requester cannot
+// swap key, store, pin or descriptor per call. The pin advances
+// internally from each allow's consumedHeadHash and is never taken
+// from the request. Pure judgement entries remain non-execution.
+export function createExecutionGate(trusted = {}) {
+  let fixed;
+  try {
+    fixed = {
+      publicKey: trusted.publicKey,
+      storeDir: trusted.storeDir,
+      describeOperation: trusted.describeOperation,
+      originSystem: trusted.originSystem,
+      resolveApproval: trusted.resolveApproval,
+      capability: trusted.capability,
+      now: trusted.now,
+    };
+  } catch { fixed = {}; }
+  let pin = trusted.expectedHeadHash;
+  const execute = (input, signedApprovals) => {
+    const ctx = {
+      now: typeof fixed.now === 'function' ? fixed.now() : fixed.now,
+      verifiedApprovals: input?.verifiedApprovals,
+      resolveApproval: fixed.resolveApproval,
+      describeOperation: fixed.describeOperation,
+      originSystem: fixed.originSystem,
+      capability: fixed.capability,
+    };
+    const r = decideRequestAndConsume(input, ctx, {
+      storeDir: fixed.storeDir, publicKey: fixed.publicKey,
+      expectedHeadHash: pin, signedApprovals,
+    });
+    if (r.decision === 'allow' && isHex64(r.consumedHeadHash)) {
+      pin = r.consumedHeadHash;
+    }
+    return r;
+  };
+  return Object.freeze({ execute, currentPin: () => pin });
 }

@@ -23,7 +23,7 @@ import {
 // intend (benign local-read, or the shorthand/step bindings a case
 // passes); raw-import cases below prove absence is blocked.
 const withDescriptor = (opts) => {
-  const o = { now: NOW, ...opts };
+  const o = { now: NOW, originSystem: 'ORIGIN', ...opts }; // F-3 v9: trusted origin; raw cases prove absence blocks
   if (typeof o.describeOperation !== 'function') {
     o.describeOperation = (scope, obj) => {
       if (scope === 'step') return o.stepApprovals?.[obj?.stepId]
@@ -59,7 +59,7 @@ const ENDPOINT = 'https://example.invalid/endpoint'; // v8 H2: external sends bi
 const approval = (over = {}) => ({
   approvalId: 'appr-1',
   operationType: 'production-publish',
-  operationCount: 1,
+  operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
   targetHash: HASH,
   issuedAt: '2026-12-27T23:00:00.000Z',
   expiresAt: '2026-12-28T01:00:00.000Z',
@@ -240,8 +240,8 @@ test('routing R4: composite decomposes, coordinator is final-artifact side', () 
     artifactKind: 'composite',
     finalArtifactKind: 'knowledge',
     steps: [
-      { stepId: 's1', artifactKind: 'knowledge', irreversible: false, costUsd: 0 },
-      { stepId: 's2', artifactKind: 'execution', irreversible: false, costUsd: 0 },
+      { stepId: 's1', artifactKind: 'knowledge', irreversible: false, costUsd: 0, containsSecretValue: false },
+      { stepId: 's2', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false },
     ],
   }));
   assert.equal(d.status, 'routed');
@@ -346,12 +346,14 @@ test('regression: tampered decision fields and unrelated capability override are
 });
 
 test('regression: an approval card can be consumed only once, and TTL is capped', async () => {
-  const { consumeApproval } = await import('../src/consume.mjs');
+  const { consumeApproval, readConsumedHead } = await import('../src/consume.mjs');
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const dir = mkdtempSync(join(tmpdir(), 'appr-'));
-  assert.equal(consumeApproval(dir, 'a-1'), true);
+  // F-04: the external head pin is required (genesis for a fresh store).
   assert.equal(consumeApproval(dir, 'a-1'), false);
+  assert.equal(consumeApproval(dir, 'a-1', '0'.repeat(64)), true);
+  assert.equal(consumeApproval(dir, 'a-1', readConsumedHead(dir)), false);
   assert.equal(validateApproval(approval({ expiresAt: '2126-01-01T00:00:00Z' }), { now: NOW, expectedOperationType: 'production-publish', expectedTargetHash: HASH }).ok, false);
 });
 
@@ -405,7 +407,7 @@ test('regression F-03: validateApproval rejects omitted binding', () => {
 test('regression F-04: every decision field is tamper-evident', () => {
   const input = route({
     artifactKind: 'composite', finalArtifactKind: 'knowledge',
-    steps: [{ stepId: 's1', artifactKind: 'knowledge', irreversible: false, costUsd: 0 }, { stepId: 's2', artifactKind: 'execution', irreversible: false, costUsd: 0 }],
+    steps: [{ stepId: 's1', artifactKind: 'knowledge', irreversible: false, costUsd: 0, containsSecretValue: false }, { stepId: 's2', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false }],
   });
   const d = decideRouting(input);
   assert.equal(validateRoutingDecision(d, input).ok, true);
@@ -421,11 +423,11 @@ test('regression F-04: every decision field is tamper-evident', () => {
 
 test('regression F-05: composite steps are checked per step', () => {
   const comp = (steps) => route({ artifactKind: 'composite', finalArtifactKind: 'execution', steps });
-  const plain = [{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0 }, { stepId: 'b', artifactKind: 'execution', irreversible: false, costUsd: 0 }];
+  const plain = [{ stepId: 'a', artifactKind: 'knowledge', irreversible: false, costUsd: 0, containsSecretValue: false }, { stepId: 'b', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false }]; // M-1 v9: every step declares the secret flag
   assert.equal(decideRouting(comp(plain)).status, 'routed');
   // Irreversible step without its own bound approval.
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0 }])).status, 'approval-required');
-  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0 }])).status, 'blocked');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false }])).status, 'approval-required');
+  assert.equal(decideRouting(comp([{ stepId: 'a', artifactKind: 'execution', irreversible: 'true', costUsd: 0, containsSecretValue: false }])).status, 'blocked');
   const boundStep = { stepId: 'a', artifactKind: 'execution', irreversible: true, costUsd: 0, containsSecretValue: false, sanitized: true, payloadHash: HASH, endpoint: ENDPOINT, approval: { approvalId: 'appr-1' } }; // F-1: external-effect step declares secret flag + sanitized
   const stepOpts = trustedSteps({ 'appr-1': approval() }, { a: { operationType: 'production-publish', targetHash: HASH } });
   assert.equal(decideRouting(comp([boundStep]), stepOpts).status, 'routed');
@@ -689,24 +691,26 @@ test('regression D8/H-4: unified consumption, stale lock recovery, head pin', as
   const { mkdtempSync, mkdirSync, utimesSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const dir = mkdtempSync(join(tmpdir(), 'consume-unified-'));
-  const first = consumeApprovalId(dir, 'appr-x', { targetHash: HASH });
+  const first = consumeApprovalId(dir, 'appr-x', { targetHash: HASH, expectedHeadHash: '0'.repeat(64) });
   assert.equal(first.ok, true);
   // Same ID through the legacy boolean API is already consumed (one store).
-  assert.equal(consumeApproval(dir, 'appr-x'), false);
+  assert.equal(consumeApproval(dir, 'appr-x', first.headHash), false);
   assert.equal(readConsumedHead(dir), first.headHash);
   assert.equal(readConsumedLog(consumedLogPath(dir)).length, 1);
   // Wrong pinned head (e.g. log deleted/replaced) fails closed.
   assert.equal(consumeApprovalId(dir, 'appr-y', { expectedHeadHash: 'b'.repeat(64) }).ok, false);
-  assert.equal(consumeApprovalId(dir, 'appr-y', { expectedHeadHash: first.headHash }).ok, true);
+  const second = consumeApprovalId(dir, 'appr-y', { expectedHeadHash: first.headHash });
+  assert.equal(second.ok, true);
   // Stale lock from a crashed holder is recovered, not a permanent DoS.
   const lockDir = join(dir, '.consumed.lock');
   mkdirSync(lockDir);
   const old = new Date(Date.now() - 3600_000);
   utimesSync(lockDir, old, old);
-  assert.equal(consumeApprovalId(dir, 'appr-z', { lockStaleMs: 1000 }).ok, true);
+  const third = consumeApprovalId(dir, 'appr-z', { lockStaleMs: 1000, expectedHeadHash: second.headHash });
+  assert.equal(third.ok, true);
   // Fresh lock fails closed with a reason.
   mkdirSync(lockDir);
-  const locked = consumeApprovalId(dir, 'appr-w', { lockTimeoutMs: 50, lockStaleMs: 3600_000 });
+  const locked = consumeApprovalId(dir, 'appr-w', { lockTimeoutMs: 50, lockStaleMs: 3600_000, expectedHeadHash: third.headHash });
   assert.equal(locked.ok, false);
   assert.ok(locked.errors.includes('CONSUMED_LOG_LOCK_TIMEOUT'));
 });
@@ -786,9 +790,10 @@ test('regression RE4-5: consume marker holds even if the log is empty/lock broke
   const dir = mkdtempSync(join(tmpdir(), 'appr-re4-'));
   mkdirSync(join(dir, 'ids'), { recursive: true });
   writeFileSync(join(dir, 'ids', createHash('sha256').update('a-9').digest('hex')), '');
-  assert.deepEqual(consumeApprovalId(dir, 'a-9').errors, ['ALREADY_CONSUMED']);
-  assert.equal(consumeApprovalId(dir, 'a-10').ok, true);
-  assert.deepEqual(consumeApprovalId(dir, 'a-10').errors, ['ALREADY_CONSUMED']);
+  assert.deepEqual(consumeApprovalId(dir, 'a-9', { expectedHeadHash: '0'.repeat(64) }).errors, ['ALREADY_CONSUMED']);
+  const a10 = consumeApprovalId(dir, 'a-10', { expectedHeadHash: '0'.repeat(64) });
+  assert.equal(a10.ok, true);
+  assert.deepEqual(consumeApprovalId(dir, 'a-10', { expectedHeadHash: a10.headHash }).errors, ['ALREADY_CONSUMED']);
 });
 
 // --- External re-re-re-inspection (ORIGIN PR #1972, Genspark) X-1..X-9 ---
@@ -841,7 +846,7 @@ test('regression X-5: consumeApproval couples judgement to single use; replay bl
   const dir = mkdtempSync(join(tmpdir(), 'appr-x5-'));
   const opts = {
     ...trusted(approval()),
-    consumeApproval: (id) => consumeApprovalId(dir, id, { targetHash: HASH }),
+    consumeApproval: (id) => consumeApprovalId(dir, id, { targetHash: HASH, expectedHeadHash: '0'.repeat(64) }),
   };
   const input = route({ irreversible: true, approval: { approvalId: 'appr-1' } });
   assert.equal(decideRouting(input, opts).status, 'routed');
@@ -1005,7 +1010,7 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
   writeFileSync(join(lockDir, 'owner.json'),
     JSON.stringify({ pid: process.pid, token: 'live-holder' }));
   utimesSync(lockDir, old, old);
-  const live = consumeApprovalId(dir, 'appr-live', { lockTimeoutMs: 100, lockStaleMs: 1000 });
+  const live = consumeApprovalId(dir, 'appr-live', { lockTimeoutMs: 100, lockStaleMs: 1000, expectedHeadHash: '0'.repeat(64) });
   assert.equal(live.ok, false);
   assert.ok(live.errors.includes('CONSUMED_LOG_LOCK_TIMEOUT'));
   assert.equal(JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf8')).token, 'live-holder');
@@ -1017,7 +1022,7 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
     JSON.stringify({ pid: 999999, token: 'dead-holder' }));
   utimesSync(lock2, old, old);
   assert.equal(consumeApprovalId(dir2, 'appr-dead',
-    { lockTimeoutMs: 100, lockStaleMs: 1000 }).ok, true);
+    { lockTimeoutMs: 100, lockStaleMs: 1000, expectedHeadHash: '0'.repeat(64) }).ok, true);
   assert.equal(existsSync(lock2), false); // our lock released after use
   // D2 (Claude v7): opts getters are read exactly once BEFORE the
   // lock is taken, so a getter can no longer swap the lock owner
@@ -1037,7 +1042,7 @@ test('regression D-4: stale consumption lock is never stolen from a live owner',
   assert.equal(lost.ok, false);
   assert.ok(lost.errors.includes('TRUSTED_OPTS_NOT_READABLE'));
   assert.equal(readConsumedLog(consumedLogPath(dir3)).length, 0);
-  assert.equal(consumeApprovalId(dir3, 'appr-lost').ok, true);
+  assert.equal(consumeApprovalId(dir3, 'appr-lost', { expectedHeadHash: '0'.repeat(64) }).ok, true);
 });
 
 test('regression D-5: unknown reason code is named, never silently R1', () => {
@@ -1150,12 +1155,15 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's1-core-contract/test/core-contract.node-check.mjs',
     's2-capability-ledger/test/capability-ledger.node-check.mjs',
     's3-core-hardening/test/approval-signature.node-check.mjs',
+    's3-core-hardening/test/chatgpt-v9-regression.node-check.mjs',
     's3-core-hardening/test/claude-v8-regression.node-check.mjs',
+    's3-core-hardening/test/claude-v9-regression.node-check.mjs',
     's3-core-hardening/test/cross-product-differential.node-check.mjs',
     's3-core-hardening/test/inspection-gaps.node-check.mjs',
     's3-core-hardening/test/ledger-chain.node-check.mjs',
     's3-core-hardening/test/property.node-check.mjs',
     's3-core-hardening/test/perplexity-v8-regressions.node-check.mjs',
+    's3-core-hardening/test/perplexity-v9-regressions.node-check.mjs',
   ];
   // v8 H3: the runner also enforces a per-file minimum test count,
   // so each staged dummy carries enough tests to clear every minimum.
@@ -1194,17 +1202,18 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // One expected file deleted (suite would silently shrink): FAIL by name.
   const shrunk = stage((d) => addFiles(d, EXPECTED.slice(0, -1)));
   assert.equal(shrunk.status, 1);
-  assert.match(shrunk.out, /perplexity-v8-regressions\.node-check\.mjs/);
+  assert.match(shrunk.out, /perplexity-v9-regressions\.node-check\.mjs/);
   // Empty modules dir: every expected file named.
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
   assert.match(empty.out, /core-contract\.node-check\.mjs/);
-  // All expected files present, run from foreign cwd: runs all 9
+  // All expected files present, run from foreign cwd: runs all 12
   // (cross-product at v7; Claude v8 and Perplexity v8 regression
-  // files added at v8 integration).
+  // files added at v8 integration; ChatGPT v9, Claude v9 and
+  // Perplexity v9 at v9 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 9 test file\(s\)/);
+  assert.match(full.out, /running 12 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {
@@ -1321,7 +1330,7 @@ test('regression D1/D3 (Claude v7): destination omission never downgrades the fi
     dataClass: 'L2', irreversible: true, ...consent,
     modelSendConsent: true, zdrRoute: true, approval: { approvalId: 'appr-1' },
   }), {
-    now: NOW,
+    now: NOW, originSystem: 'ORIGIN', // F-3 v9
     describeOperation: () => ({ operationType: 'model-inference', targetHash: HASH }),
     resolveApproval: () => approval({ operationType: 'model-inference' }),
   });
@@ -1360,7 +1369,7 @@ test('regression D1/D3 (Claude v7): destination omission never downgrades the fi
   assert.ok(d3s.shareErrors.some((e) => e.includes('SEND_DENIED_ON_CONFIRMED')));
   // L3 local work with destination omitted stays local-only.
   const l3local = decideRoutingRaw(route({ dataClass: 'L3' }), {
-    now: NOW,
+    now: NOW, originSystem: 'ORIGIN',
     describeOperation: () => ({ operationType: 'local-read', targetHash: HASH }),
   });
   assert.equal(l3local.status, 'local-only');

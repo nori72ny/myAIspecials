@@ -27,6 +27,7 @@ import {
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
+import { MAX_OPERATIONS } from './validator.mjs';
 
 export const CONSUMED_LOG_NAME = 'consumed.log';
 export const GENESIS_PREV_HASH = '0'.repeat(64);
@@ -160,8 +161,137 @@ function releaseLock(lock) {
   if (lockStillOurs(lock)) rmSync(lock.lockDir, { recursive: true, force: true });
 }
 
+// Consume approvals exactly once, as ONE batch under ONE lock
+// (F-07, ChatGPT v9): every id is checked (pin, log, markers,
+// duplicates) before anything is written, then all markers are
+// created and all log lines appended in a single write. A failure
+// found in pre-check therefore burns nothing -- previously the
+// execution entry consumed sequentially and a later failure left
+// earlier approvals burned on a denied decision. A filesystem
+// failure while creating markers can still burn the markers already
+// created (fail closed, never reusable); those ids are reported in
+// consumedApprovalIds so the caller can re-pin honestly.
+//
+// F-04 (ChatGPT v9): expectedHeadHash is REQUIRED. Omitting the
+// external pin previously let a wiped store resurrect consumed
+// approvals; pin absence is now a named refusal with no side effect.
+// The pin must come from an external anchor (reviewed commit /
+// signed manifest), never derived from the store itself at call time
+// by an untrusted requester.
+// opts: {now (epoch ms), expectedHeadHash, lockTimeoutMs, lockStaleMs}
+// entries: [{approvalId, targetHash}] read by index, never by a
+// caller-supplied iterator (F-02).
+export function consumeApprovalIds(storeDir, rawEntries, rawOpts = {}) {
+  let opts;
+  try {
+    opts = {
+      now: rawOpts.now,
+      expectedHeadHash: rawOpts.expectedHeadHash,
+      lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
+    };
+  } catch { return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'], consumedApprovalIds: [] }; }
+  if (typeof storeDir !== 'string' || storeDir.length === 0) {
+    return { ok: false, errors: ['STORE_DIR_REQUIRED'], consumedApprovalIds: [] };
+  }
+  if (!isHex64(opts.expectedHeadHash)) {
+    return { ok: false, errors: ['CONSUMED_HEAD_PIN_REQUIRED'], consumedApprovalIds: [] };
+  }
+  let entries;
+  try {
+    if (!Array.isArray(rawEntries)) throw new Error('not-array');
+    if (rawEntries.length === 0) {
+      return { ok: false, errors: ['APPROVAL_ID_REQUIRED'], consumedApprovalIds: [] };
+    }
+    if (rawEntries.length > MAX_OPERATIONS) {
+      return { ok: false, errors: ['TOO_MANY_OPERATIONS'], consumedApprovalIds: [] };
+    }
+    entries = [];
+    for (let i = 0; i < rawEntries.length; i++) {
+      const e = rawEntries[i];
+      entries.push({
+        approvalId: e?.approvalId,
+        targetHash: isHex64(e?.targetHash) ? e.targetHash : null,
+      });
+    }
+  } catch {
+    return { ok: false, errors: ['APPROVAL_ENTRIES_NOT_READABLE'], consumedApprovalIds: [] };
+  }
+  if (entries.some((e) => typeof e.approvalId !== 'string' || e.approvalId.length === 0)) {
+    return { ok: false, errors: ['APPROVAL_ID_REQUIRED'], consumedApprovalIds: [] };
+  }
+  if (new Set(entries.map((e) => e.approvalId)).size !== entries.length) {
+    return { ok: false, errors: ['APPROVAL_REUSED_ACROSS_OPERATIONS'], consumedApprovalIds: [] };
+  }
+  mkdirSync(storeDir, { recursive: true });
+  const lock = acquireLock(storeDir, opts);
+  if (!lock) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'], consumedApprovalIds: [] };
+  try {
+    try { const t = new Date(); utimesSync(lock.lockDir, t, t); } catch { /* age is advisory */ }
+    const logPath = consumedLogPath(storeDir);
+    const existing = readConsumedLog(logPath); // corrupt log throws, fail closed
+    const head = existing.length ? existing[existing.length - 1].entryHash : GENESIS_PREV_HASH;
+    if (opts.expectedHeadHash !== head) {
+      return { ok: false, errors: ['CONSUMED_HEAD_MISMATCH_VS_PIN'], consumedApprovalIds: [] };
+    }
+    const idsDir = join(storeDir, 'ids');
+    // Pre-check EVERY id before burning any (F-07).
+    for (const e of entries) {
+      if (existing.some((x) => x.approvalId === e.approvalId)
+          || existsSync(join(idsDir, sha256Hex(e.approvalId)))) {
+        return { ok: false, errors: ['ALREADY_CONSUMED'], consumedApprovalIds: [] };
+      }
+    }
+    if (!lockStillOurs(lock)) {
+      return { ok: false, errors: ['CONSUMED_LOCK_LOST'], consumedApprovalIds: [] };
+    }
+    // Atomic single-use markers (RE4): O_EXCL create per approvalId
+    // holds even if the directory lock is broken under a live holder.
+    // Markers precede the log append, so a crash between them fails
+    // closed (consumed), never reusable.
+    mkdirSync(idsDir, { recursive: true });
+    const burned = [];
+    for (const e of entries) {
+      try { closeSync(openSync(join(idsDir, sha256Hex(e.approvalId)), 'wx')); }
+      catch (err) {
+        if (err.code === 'EEXIST') {
+          return { ok: false, errors: ['ALREADY_CONSUMED'], consumedApprovalIds: burned };
+        }
+        throw err;
+      }
+      burned.push(e.approvalId);
+    }
+    fsyncDir(idsDir);
+    if (!lockStillOurs(lock)) {
+      return { ok: false, errors: ['CONSUMED_LOCK_LOST'], consumedApprovalIds: burned };
+    }
+    const nowMs = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+    let prevHash = head;
+    const lines = entries.map((e, i) => {
+      const entry = {
+        seq: existing.length + i,
+        approvalId: e.approvalId,
+        targetHash: e.targetHash,
+        consumedAt: new Date(nowMs).toISOString(),
+        prevHash,
+      };
+      entry.entryHash = sha256Hex(canon(entry));
+      prevHash = entry.entryHash;
+      return JSON.stringify(entry);
+    });
+    const fd = openSync(logPath, 'a');
+    try {
+      appendFileSync(fd, lines.join('\n') + '\n');
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    fsyncDir(storeDir);
+    return { ok: true, errors: [], headHash: prevHash, consumedApprovalIds: burned };
+  } finally {
+    releaseLock(lock);
+  }
+}
+
 // Consume approvalId exactly once. Returns {ok, errors, headHash?}.
-// opts: {targetHash, now (epoch ms), expectedHeadHash,
+// opts: {targetHash, now (epoch ms), expectedHeadHash (REQUIRED, F-04),
 //        lockTimeoutMs, lockStaleMs}
 export function consumeApprovalId(storeDir, approvalId, rawOpts = {}) {
   // D2: opts read exactly once (a shifting expectedHeadHash getter
@@ -174,70 +304,19 @@ export function consumeApprovalId(storeDir, approvalId, rawOpts = {}) {
       lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
     };
   } catch { return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] }; }
-  if (typeof storeDir !== 'string' || storeDir.length === 0) {
-    return { ok: false, errors: ['STORE_DIR_REQUIRED'] };
-  }
   if (typeof approvalId !== 'string' || approvalId.length === 0) {
     return { ok: false, errors: ['APPROVAL_ID_REQUIRED'] };
   }
-  mkdirSync(storeDir, { recursive: true });
-  const lock = acquireLock(storeDir, opts);
-  if (!lock) return { ok: false, errors: ['CONSUMED_LOG_LOCK_TIMEOUT'] };
-  try {
-    try { const t = new Date(); utimesSync(lock.lockDir, t, t); } catch { /* age is advisory */ }
-    const logPath = consumedLogPath(storeDir);
-    const entries = readConsumedLog(logPath); // corrupt log throws, fail closed
-    const head = entries.length ? entries[entries.length - 1].entryHash : GENESIS_PREV_HASH;
-    if (opts.expectedHeadHash !== undefined && opts.expectedHeadHash !== head) {
-      return { ok: false, errors: ['CONSUMED_HEAD_MISMATCH_VS_PIN'] };
-    }
-    if (entries.some((e) => e.approvalId === approvalId)) {
-      return { ok: false, errors: ['ALREADY_CONSUMED'] };
-    }
-    const nowMs = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
-    const entry = {
-      seq: entries.length,
-      approvalId,
-      targetHash: isHex64(opts.targetHash) ? opts.targetHash : null,
-      consumedAt: new Date(nowMs).toISOString(),
-      prevHash: head,
-    };
-    entry.entryHash = sha256Hex(canon(entry));
-    // D-4: if the lock was taken from us anyway (manual removal,
-    // foreign tooling), abort before writing anything.
-    if (!lockStillOurs(lock)) return { ok: false, errors: ['CONSUMED_LOCK_LOST'] };
-    // Atomic single-use marker (RE4, inspector patch verified): an
-    // O_EXCL create per approvalId holds even if the directory lock is
-    // broken/stale-recovered under a live holder. Marker precedes the
-    // log append, so a crash between them fails closed (consumed),
-    // never reusable. Deleting the whole store still resets both —
-    // head pinning remains the wiring premise.
-    const idsDir = join(storeDir, 'ids');
-    mkdirSync(idsDir, { recursive: true });
-    try { closeSync(openSync(join(idsDir, sha256Hex(approvalId)), 'wx')); }
-    catch (e) {
-      if (e.code === 'EEXIST') return { ok: false, errors: ['ALREADY_CONSUMED'] };
-      throw e;
-    }
-    fsyncDir(idsDir);
-    // Re-check before the append: losing the lock after the marker
-    // fails closed (marker stands, approval is burned, log chain is
-    // not forked by two holders appending the same seq).
-    if (!lockStillOurs(lock)) return { ok: false, errors: ['CONSUMED_LOCK_LOST'] };
-    const fd = openSync(logPath, 'a');
-    try {
-      appendFileSync(fd, JSON.stringify(entry) + '\n');
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    fsyncDir(storeDir);
-    return { ok: true, errors: [], headHash: entry.entryHash };
-  } finally {
-    releaseLock(lock);
-  }
+  const r = consumeApprovalIds(storeDir,
+    [{ approvalId, targetHash: opts.targetHash }], opts);
+  return r.ok ? { ok: true, errors: [], headHash: r.headHash }
+    : { ok: false, errors: r.errors };
 }
 
 // Legacy boolean API, now backed by the same unified log (H-4): an ID
-// consumed here is consumed for S3 as well, and vice versa.
-export function consumeApproval(storeDir, approvalId) {
-  return consumeApprovalId(storeDir, approvalId).ok;
+// consumed here is consumed for S3 as well, and vice versa. The
+// external head pin is required here too (F-04); without it this
+// returns false and consumes nothing.
+export function consumeApproval(storeDir, approvalId, expectedHeadHash) {
+  return consumeApprovalId(storeDir, approvalId, { expectedHeadHash }).ok;
 }

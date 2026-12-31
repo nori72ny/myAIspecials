@@ -20,16 +20,28 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// M-3/F-5 (Perplexity+Claude v9, integrated): minimums equal the
+// actual counts; a silent shrink of even one test fails. Raise a
+// minimum in the same change that adds tests; never lower one.
+// L-3 test-count provenance (2026-12-31, integrated tree):
+//   frozen v9 package baseline            167
+//   ChatGPT v9 +12  (chatgpt-v9-regression)
+//   Claude v9 +8    (claude-v9-regression)
+//   Perplexity v9 + L-1..L-3 +12 (perplexity-v9-regressions: 9+3)
+//   total           = 199  (12 expected files)
 const EXPECTED_FILES = [
-  ['s1-core-contract/test/core-contract.node-check.mjs', 65],
+  ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
-  ['s3-core-hardening/test/approval-signature.node-check.mjs', 20],
+  ['s3-core-hardening/test/approval-signature.node-check.mjs', 21],
+  ['s3-core-hardening/test/chatgpt-v9-regression.node-check.mjs', 12],
   ['s3-core-hardening/test/claude-v8-regression.node-check.mjs', 12],
-  ['s3-core-hardening/test/cross-product-differential.node-check.mjs', 6],
-  ['s3-core-hardening/test/inspection-gaps.node-check.mjs', 5],
-  ['s3-core-hardening/test/ledger-chain.node-check.mjs', 8],
+  ['s3-core-hardening/test/claude-v9-regression.node-check.mjs', 8],
+  ['s3-core-hardening/test/cross-product-differential.node-check.mjs', 7],
+  ['s3-core-hardening/test/inspection-gaps.node-check.mjs', 6],
+  ['s3-core-hardening/test/ledger-chain.node-check.mjs', 9],
   ['s3-core-hardening/test/perplexity-v8-regressions.node-check.mjs', 7],
-  ['s3-core-hardening/test/property.node-check.mjs', 12],
+  ['s3-core-hardening/test/perplexity-v9-regressions.node-check.mjs', 12],
+  ['s3-core-hardening/test/property.node-check.mjs', 13],
 ];
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');

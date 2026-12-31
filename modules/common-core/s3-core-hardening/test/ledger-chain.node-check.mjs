@@ -68,7 +68,8 @@ test('rewriting the LAST entry is detected only against a pinned head (honest li
   entries[2] = forged;
   // Without a pin this is undetectable from the chain alone — asserted so
   // the limitation is explicit, not hidden.
-  assert.equal(verifyChain(entries, { now: NOW, sourceContents: sources, allowUnpinned: true }).integrityOk, true);
+  // F-04 (ChatGPT v9): no unpinned mode; allowUnpinned is not an escape.
+  assert.equal(verifyChain(entries, { now: NOW, sourceContents: sources, allowUnpinned: true }).ok, false);
   assert.ok(verifyChain(entries, { now: NOW, sourceContents: sources }).errors.includes('PINNED_HEAD_HASH_REQUIRED'));
   const v = verifyChain(entries, { now: NOW, sourceContents: sources, pinnedHeadHash: pinned });
   assert.equal(v.ok, false);

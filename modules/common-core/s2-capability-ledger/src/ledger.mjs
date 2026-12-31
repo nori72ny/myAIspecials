@@ -53,7 +53,12 @@ const LEDGER_FIELDS = new Set([
 ]);
 export function validateLedger(rawLedger, rawOpts = {}) {
   const errors = [];
-  if (!rawLedger || typeof rawLedger !== 'object' || Array.isArray(rawLedger)) return { ok: false, errors: ['LEDGER_REQUIRED'] };
+  // F-03 (ChatGPT v9): revoked/throwing Proxy refuses by name.
+  let rawIsObject = false;
+  try {
+    rawIsObject = !!rawLedger && typeof rawLedger === 'object' && !Array.isArray(rawLedger);
+  } catch { rawIsObject = false; }
+  if (!rawIsObject) return { ok: false, errors: ['LEDGER_REQUIRED'] };
   // D6: judge a frozen snapshot read once; hostile getters refuse.
   let ledger; let opts;
   try {
@@ -83,13 +88,35 @@ export function validateLedger(rawLedger, rawOpts = {}) {
       || th.defaultLead !== CONTRACT.routing.defaultLead) {
     errors.push('PROVISIONAL_THRESHOLDS_MISMATCH_CONTRACT');
   }
-  if (opts.expectedDigest !== undefined && ledgerDigest(ledger) !== opts.expectedDigest) {
+  // F-04 (ChatGPT v9): the external digest pin is REQUIRED. Omitting
+  // it previously validated a consistently rewritten ledger (37/47 ->
+  // 47/47 passed=true) on internal consistency alone. The pin must
+  // come from an external anchor (reviewed commit / signed manifest);
+  // a digest computed from the ledger being judged proves nothing and
+  // wiring must never supply it that way.
+  if (!(typeof opts.expectedDigest === 'string'
+      && /^[0-9a-f]{64}$/.test(opts.expectedDigest))) {
+    errors.push('LEDGER_DIGEST_PIN_REQUIRED');
+  } else if (ledgerDigest(ledger) !== opts.expectedDigest) {
     errors.push('LEDGER_DIGEST_MISMATCH');
   }
   if (opts.expectedRecordIds !== undefined) {
     const actual = Array.isArray(ledger.records) ? ledger.records.map((r) => r?.recordId) : [];
-    const expected = [...opts.expectedRecordIds];
-    if (actual.length !== expected.length || expected.some((id) => !actual.includes(id))) {
+    // F-02: read the pinned id set by index; a caller-supplied
+    // iterator must not present a different set than the indexed one.
+    let expected = null;
+    try {
+      if (Array.isArray(opts.expectedRecordIds)
+          && opts.expectedRecordIds.length <= 100000) {
+        expected = [];
+        for (let i = 0; i < opts.expectedRecordIds.length; i++) {
+          expected.push(opts.expectedRecordIds[i]);
+        }
+      }
+    } catch { expected = null; }
+    if (!expected || expected.some((id) => typeof id !== 'string')
+        || actual.length !== expected.length
+        || expected.some((id) => !actual.includes(id))) {
       errors.push('LEDGER_RECORD_SET_MISMATCH');
     }
   }
@@ -105,7 +132,11 @@ export function validateLedger(rawLedger, rawOpts = {}) {
   // not be in the future and every record must still be inside the
   // 30-day window and unexpired at that now. Without opts.now this
   // stays a reproducible structural check and claims no freshness.
-  if (opts.now !== undefined) {
+  // F-04: a trusted evaluation time is likewise required; without it
+  // a stale ledger validated forever against its own fixed asOf.
+  if (opts.now === undefined) {
+    errors.push('TRUSTED_NOW_REQUIRED');
+  } else {
     const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
     if (!Number.isFinite(nowMs)) errors.push('INVALID_NOW');
     else {
@@ -261,31 +292,47 @@ export function validateLedger(rawLedger, rawOpts = {}) {
 // map as opts.currentCounts and then refuses stale records. Updating
 // the record's numbers remains an owner-approved data change.
 export function stalenessReport(ledger, currentCounts = {}) {
-  return ledger.records
-    .filter((r) => Object.hasOwn(currentCounts, r.recordId))
-    .map((r) => ({
-      recordId: r.recordId,
-      recordedDenominator: r.denominator,
-      currentDenominator: currentCounts[r.recordId],
-      passed: r.passed,
-      stale: r.denominator !== currentCounts[r.recordId],
-    }));
+  // F-02/F-03: index-read records; hostile shapes report nothing
+  // rather than throwing or following a replaced iterator.
+  try {
+    if (!ledger || !Array.isArray(ledger.records)) return [];
+    const out = [];
+    for (let i = 0; i < ledger.records.length; i++) {
+      const r = ledger.records[i];
+      if (r && Object.hasOwn(currentCounts, r.recordId)) {
+        out.push({
+          recordId: r.recordId,
+          recordedDenominator: r.denominator,
+          currentDenominator: currentCounts[r.recordId],
+          passed: r.passed,
+          stale: r.denominator !== currentCounts[r.recordId],
+        });
+      }
+    }
+    return out;
+  } catch { return []; }
 }
 
-export function summarizeLedger(ledger) {
+export function summarizeLedger(rawLedger) {
+  // F-02/F-03: summarize the frozen snapshot (index-copied), so a
+  // replaced records iterator cannot inflate/deflate the counts and
+  // a hostile ledger summarizes as empty instead of throwing.
+  let ledger;
+  try { ledger = snapshotFrozen(rawLedger); } catch { ledger = null; }
+  const records = ledger && Array.isArray(ledger.records) ? ledger.records : [];
   const byStage = {};
   const byOwner = {};
   for (const stage of CONTRACT.evidenceStages) byStage[stage] = 0;
-  for (const record of ledger.records) {
+  for (const record of records) {
     byStage[record.evidenceStage] = (byStage[record.evidenceStage] ?? 0) + 1;
     byOwner[record.owner] = (byOwner[record.owner] ?? 0) + 1;
   }
   return {
-    total: ledger.records.length,
+    total: records.length,
     byStage,
     byOwner,
-    independentlyPassed: ledger.records.filter((r) => r.evidenceStage === 'INDEPENDENTLY-PASSED').length,
-    allAxesMinAtLeast9: ledger.records.filter(
+    independentlyPassed: records.filter((r) => r.evidenceStage === 'INDEPENDENTLY-PASSED').length,
+    allAxesMinAtLeast9: records.filter(
       (r) => typeof r.allAxesMin === 'number' && r.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin,
     ).length,
     unverified: byStage.UNVERIFIED ?? 0,
@@ -331,7 +378,17 @@ export function freshnessReport(rawLedger, now = Date.now()) {
 }
 
 export function findRecord(ledger, recordId) {
-  const record = ledger.records.find((r) => r.recordId === recordId);
+  // Index read (F-02); returns the live record by design (callers in
+  // tests mutate clones). Hostile shapes are 'not found', not a trap
+  // exception (F-03).
+  let record = null;
+  try {
+    if (ledger && Array.isArray(ledger.records)) {
+      for (let i = 0; i < ledger.records.length; i++) {
+        if (ledger.records[i]?.recordId === recordId) { record = ledger.records[i]; break; }
+      }
+    }
+  } catch { record = null; }
   if (!record) throw new Error(`record not found: ${recordId}`);
   return record;
 }
@@ -393,8 +450,8 @@ export function shadowRequests(ledger) {
       input: {
         ...base, artifactKind: 'composite', finalArtifactKind: 'execution',
         steps: [
-          { stepId: 'research', artifactKind: 'knowledge', irreversible: false, costUsd: 0 },
-          { stepId: 'implement', artifactKind: 'execution', irreversible: false, costUsd: 0 },
+          { stepId: 'research', artifactKind: 'knowledge', irreversible: false, costUsd: 0, containsSecretValue: false },
+          { stepId: 'implement', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false },
         ],
       },
     },
@@ -404,8 +461,8 @@ export function shadowRequests(ledger) {
       input: {
         ...base, artifactKind: 'composite', finalArtifactKind: 'knowledge',
         steps: [
-          { stepId: 'generate-image', artifactKind: 'execution', irreversible: false, costUsd: 0 },
-          { stepId: 'write-report', artifactKind: 'knowledge', irreversible: false, costUsd: 0 },
+          { stepId: 'generate-image', artifactKind: 'execution', irreversible: false, costUsd: 0, containsSecretValue: false },
+          { stepId: 'write-report', artifactKind: 'knowledge', irreversible: false, costUsd: 0, containsSecretValue: false },
         ],
       },
     },
@@ -462,7 +519,7 @@ export function runShadowRouting(ledger) {
     const describeOperation = () => (id === 'shadow-08-irreversible-no-approval'
       ? { operationType: 'production-publish', targetHash: '0'.repeat(64) }
       : { operationType: 'local-read', targetHash: '0'.repeat(64) });
-    const opts = { now: ledger.asOf, capability, describeOperation };
+    const opts = { now: ledger.asOf, capability, describeOperation, originSystem: 'ORIGIN' }; // F-3 v9 shadow origin
     const decision = decideRouting(input, opts);
     const validation = validateRoutingDecision(decision, input, opts);
     // Determinism: same input must reproduce the same decision.

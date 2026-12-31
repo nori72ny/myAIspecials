@@ -16,7 +16,7 @@
 import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
-import { CONTRACT, deepFreeze, snapshotFrozen, snapshotErrorCode } from '../../s1-core-contract/src/validator.mjs';
+import { CONTRACT, MAX_OPERATIONS, deepFreeze, snapshotFrozen, snapshotErrorCode } from '../../s1-core-contract/src/validator.mjs';
 import {
   consumeApprovalId, readConsumedLog, consumedLogPath,
 } from '../../s1-core-contract/src/consume.mjs';
@@ -34,22 +34,51 @@ export function operationHash(descriptor) {
 }
 
 // Build a signable payload with the constant STRICT fields filled in.
-export function approvalPayload({ approvalId, operationType, targetHash, issuedAt, expiresAt, nonce }) {
+export function approvalPayload(rawFields) {
   // Frozen at construction exit (RE4): the binding object handed to the
-  // signer cannot be mutated afterwards.
+  // signer cannot be mutated afterwards. F-03: fields are read once;
+  // a throwing Proxy/getter is a named TypeError, not the trap's.
+  let f;
+  try {
+    f = {
+      approvalId: rawFields.approvalId, operationType: rawFields.operationType,
+      targetHash: rawFields.targetHash, issuedAt: rawFields.issuedAt,
+      expiresAt: rawFields.expiresAt, nonce: rawFields.nonce,
+    };
+  } catch { throw new TypeError('INVALID_APPROVAL_PAYLOAD:INPUT_NOT_READABLE'); }
   return Object.freeze({
     payloadType: APPROVAL_PAYLOAD_TYPE,
-    approvalId, operationType, operationCount: 1, targetHash,
-    issuedAt, expiresAt, consumedAt: null, costUsd: 0,
-    status: 'approved', nonce,
+    ...f, operationCount: 1, consumedAt: null, costUsd: 0,
+    status: 'approved',
   });
+}
+
+// F-03: opts read exactly once into a plain object.
+function readOpts(rawOpts, fields) {
+  try {
+    const out = {};
+    for (const f of fields) out[f] = rawOpts?.[f];
+    return out;
+  } catch { return null; }
+}
+// F-01/F-02: record collections are true arrays read by index, capped
+// at MAX_OPERATIONS; iterables/custom iterators present nothing.
+function readRecords(records) {
+  try {
+    if (!Array.isArray(records) || records.length > MAX_OPERATIONS) return [];
+    const out = [];
+    for (let i = 0; i < records.length; i++) out.push(records[i]);
+    return out;
+  } catch { return []; }
 }
 
 export function signApproval(rawPayload, privateKey) {
   // F-7 (Claude v6): alg label must match the actual key type; an
   // RSA-512 key produces 64-byte signatures that previously verified
   // as 'Ed25519'.
-  if (privateKey?.asymmetricKeyType !== 'ed25519') {
+  let keyType;
+  try { keyType = privateKey?.asymmetricKeyType; } catch { keyType = null; }
+  if (keyType !== 'ed25519') {
     throw new TypeError('PRIVATE_KEY_NOT_ED25519');
   }
   const payload = snapshotFrozen(rawPayload);
@@ -84,8 +113,8 @@ function validatePayload(p) {
 }
 
 function signatureOk(record, publicKey) {
-  if (publicKey?.asymmetricKeyType !== 'ed25519') return 'PUBLIC_KEY_NOT_ED25519';
   try {
+    if (publicKey?.asymmetricKeyType !== 'ed25519') return 'PUBLIC_KEY_NOT_ED25519';
     const sig = Buffer.from(String(record.signature ?? ''), 'base64');
     if (sig.length !== 64 || sig.toString('base64') !== record.signature) return 'SIGNATURE_MALFORMED';
     return cryptoVerify(null, Buffer.from(canonicalize(record.payload), 'utf8'), publicKey, sig)
@@ -97,7 +126,11 @@ function signatureOk(record, publicKey) {
 
 // now: verifier clock (epoch ms or strict ISO). Expiry is judged
 // against `now`, never against a requester-supplied time.
-export function verifyApproval(rawRecord, { publicKey, expectedOperationType, expectedTargetHash, now } = {}) {
+export function verifyApproval(rawRecord, rawOpts = {}) {
+  const opts = readOpts(rawOpts,
+    ['publicKey', 'expectedOperationType', 'expectedTargetHash', 'now']);
+  if (!opts) return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] };
+  const { publicKey, expectedOperationType, expectedTargetHash, now } = opts;
   let record;
   try {
     record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
@@ -138,7 +171,10 @@ export function verifyApproval(rawRecord, { publicKey, expectedOperationType, ex
 // valid and it is unexpired at the verifier clock. Binding to the
 // concrete operation is checked by the caller (S1 validateApproval /
 // gate), which knows the executor-described operation.
-export function resolveSignedApproval(rawRecord, { publicKey, now } = {}) {
+export function resolveSignedApproval(rawRecord, rawOpts = {}) {
+  const opts = readOpts(rawOpts, ['publicKey', 'now']);
+  if (!opts) return null;
+  const { publicKey, now } = opts;
   let record;
   try {
     record = rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
@@ -160,20 +196,20 @@ export function resolveSignedApproval(rawRecord, { publicKey, now } = {}) {
 // Wiring helpers so verified approvals are registered mechanically,
 // never hand-copied (A6): build the S1 resolveApproval function and
 // the gate's verifiedApprovals map from signed records.
-export function makeApprovalResolver(records, { publicKey, now } = {}) {
+export function makeApprovalResolver(records, rawOpts = {}) {
+  const { publicKey, now } = readOpts(rawOpts, ['publicKey', 'now']) ?? {};
   const byId = new Map();
-  let list;
-  try { list = Array.from(records ?? []); } catch { list = []; }
+  const list = readRecords(records);
   for (const record of list) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) byId.set(payload.approvalId, payload);
   }
   return (approvalId) => byId.get(approvalId) ?? null;
 }
-export function verifiedApprovalsFromRecords(records, { publicKey, now } = {}) {
+export function verifiedApprovalsFromRecords(records, rawOpts = {}) {
+  const { publicKey, now } = readOpts(rawOpts, ['publicKey', 'now']) ?? {};
   const map = new Map();
-  let list;
-  try { list = Array.from(records ?? []); } catch { list = []; }
+  const list = readRecords(records);
   for (const record of list) {
     const payload = resolveSignedApproval(record, { publicKey, now });
     if (payload) {

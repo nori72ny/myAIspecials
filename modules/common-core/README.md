@@ -7,4 +7,4 @@
 - `s3-core-hardening/` — 操作正規化・承認署名・単回消費・台帳連鎖
 - `DATA_SEPARATION.md` — コード同一・データ分離の正本
 - `WIRING_REQUIREMENTS.md` — 配線受入要件（配線自体は別承認）
-- テスト: `node scripts/run-common-core-tests.mjs`（167件、期待ファイル9件必須）
+- テスト: `node scripts/run-common-core-tests.mjs`（199件、期待ファイル12件必須。件数由来: 凍結167＋ChatGPT v9 12＋Claude v9 8＋Perplexity v9・L-1〜L-3 12＝199。詳細表はランナー冒頭）

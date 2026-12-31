@@ -114,7 +114,7 @@ test('F-2: decideRequest premise mismatches each deny by name', () => {
     { ...gateCtx(sendOp),
       resolveApproval: () => ({
         approvalId: 'appr-1', operationType: 'production-publish',
-        operationCount: 1, targetHash: sendOp.targetHash,
+        operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash: sendOp.targetHash,
         issuedAt: '2026-12-30T11:00:00+09:00',
         expiresAt: '2026-12-30T13:00:00+09:00',
         consumedAt: null, costUsd: 0, status: 'approved',
@@ -127,7 +127,7 @@ test('F-2: decideRequest premise mismatches each deny by name', () => {
 test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const card = {
     approvalId: 'appr-OTHER', operationType: 'production-publish',
-    operationCount: 1, targetHash: HASH,
+    operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash: HASH,
     issuedAt: '2026-12-30T11:00:00+09:00',
     expiresAt: '2026-12-30T13:00:00+09:00',
     consumedAt: null, costUsd: 0, status: 'approved',
@@ -161,7 +161,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
 test('F-2/F-10: consumed-log tamper refuses; truncated tail recovers per procedure', () => {
   const dir = mkdtempSync(join(tmpdir(), 'inspection-gaps-log-'));
   const nowMs = Date.parse(NOW);
-  const first = consumeApprovalId(dir, 'appr-a', { targetHash: HASH, now: nowMs });
+  const first = consumeApprovalId(dir, 'appr-a', { targetHash: HASH, now: nowMs, expectedHeadHash: '0'.repeat(64) });
   assert.equal(first.ok, true);
   // Tamper: rewrite the recorded approvalId; hash chain must refuse.
   const logPath = consumedLogPath(dir);
@@ -173,7 +173,7 @@ test('F-2/F-10: consumed-log tamper refuses; truncated tail recovers per procedu
   appendFileSync(logPath, '{"approvalId":"partial"');
   assert.throws(() => readConsumedLog(logPath), /CONSUMED_LOG_TRUNCATED_LINE/);
   assert.throws(
-    () => consumeApprovalId(dir, 'appr-b', { targetHash: HASH, now: nowMs }),
+    () => consumeApprovalId(dir, 'appr-b', { targetHash: HASH, now: nowMs, expectedHeadHash: first.headHash }),
     /CONSUMED_LOG_TRUNCATED_LINE/);
   // Documented manual recovery (S1 README): verify the complete-line
   // prefix head equals the external pin, drop ONLY the partial tail,

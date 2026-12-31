@@ -45,7 +45,7 @@ const cardFor = (approvalId, targetHash) => signApproval(approvalPayload({
 function execute(approvalId, card, dir, pin) {
   const op = billingOp(approvalId);
   const fake = {
-    approvalId, operationType: 'billing', operationCount: 1, targetHash: op.targetHash,
+    approvalId, operationType: 'billing', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash: op.targetHash,
     issuedAt: '2026-12-30T23:00:00Z', expiresAt: '2026-12-31T10:00:00Z',
     status: 'approved', costUsd: 0,
   };
@@ -53,6 +53,7 @@ function execute(approvalId, card, dir, pin) {
     { ops: [op], routingInput: {
       requestId: 'r1', artifactKind: 'execution', dataClass: 'L0', ...base,
       destination: 'external', endpoint: op.endpoint, payloadHash: op.targetHash,
+      operationHash: op.targetHash, payloadDigest: op.payloadDigest,
       approval: { approvalId } } },
     { now: NOW, verifiedApprovals: new Map([[approvalId, fake]]),
       resolveApproval: () => fake,
@@ -96,7 +97,7 @@ const freeRequest = {
 };
 const freeCtx = {
   now: NOW,
-  describeOperation: () => ({ operationType: 'local-read', targetHash: null }),
+  describeOperation: () => ({ operationType: 'local-read', targetHash: operationDigest(freeRequest.ops[0]) }), // F-1 v9
 };
 
 test('v8 H1: approval-free execution honours the pin; pin/store are required', () => {
@@ -157,7 +158,7 @@ test('v8 H2: sends bind payload digest and external endpoint', () => {
     approval: { approvalId: 'a1' } }).errors.includes('ENDPOINT_REQUIRED'));
   // Endpoint swap between gate and routing is a premise violation.
   const op = billingOp('a1');
-  const fake = { approvalId: 'a1', operationType: 'billing', operationCount: 1,
+  const fake = { approvalId: 'a1', operationType: 'billing', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
     targetHash: op.targetHash, issuedAt: '2026-12-30T23:00:00Z',
     expiresAt: '2026-12-31T10:00:00Z', status: 'approved', costUsd: 0 };
   const swapped = decideRequest(
@@ -181,8 +182,9 @@ test('v8 H3: L4 is denied for peer share at the public S1 entry', () => {
 
 test('v8 H3: consumption-log prevHash chain break is detected', () => {
   const dir = store();
-  assert.equal(consumeApprovalId(dir, 'one', { now: NOW }).ok, true);
-  const second = consumeApprovalId(dir, 'two', { now: NOW });
+  const first = consumeApprovalId(dir, 'one', { now: NOW, expectedHeadHash: GENESIS });
+  assert.equal(first.ok, true);
+  const second = consumeApprovalId(dir, 'two', { now: NOW, expectedHeadHash: first.headHash });
   assert.equal(second.ok, true);
   const logPath = join(dir, 'consumed.log');
   const lines = readFileSync(logPath, 'utf8').trim().split('\n');
@@ -209,7 +211,7 @@ test('v8 H3: a stale lock with a live owner is never stolen', () => {
   const old = new Date(Date.now() - 60000);
   utimesSync(lockDir, old, old);
   const r = consumeApprovalId(dir, 'x',
-    { now: NOW, lockTimeoutMs: 50, lockStaleMs: 0 });
+    { now: NOW, lockTimeoutMs: 50, lockStaleMs: 0, expectedHeadHash: GENESIS });
   assert.equal(r.ok, false);
   assert.ok(existsSync(join(lockDir, 'owner.json')), 'live lock must survive');
 });
@@ -244,7 +246,7 @@ test('v8 M1: capability override does not move the lead on personal data', () =>
     // also requires the consent trio in both gates; without it the
     // request blocks before lead selection and M1 is not exercised.
     itemConsent: true, normalized: true, containsFreeText: false,
-  }, { now: NOW, describeOperation: describe, capability });
+  }, { now: NOW, describeOperation: describe, capability, originSystem: 'ORIGIN' });
   assert.notEqual(personal.reasonCode, 'CAPABILITY_OVERRIDE');
   assert.equal(personal.lead, 'ORIGIN');
   assert.equal(personal.interopAllowed, false);

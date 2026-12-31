@@ -23,7 +23,11 @@ export function canonicalize(value) {
     if (Array.isArray(v)) {
       if (seen.has(v)) throw new TypeError('CIRCULAR');
       seen.add(v);
-      const out = '[' + v.map((x) => enc(x, depth + 1)).join(',') + ']';
+      // F-02 (ChatGPT v9): index-read; a replaced map/iterator on the
+      // array must not present different elements to the hash.
+      const parts = [];
+      for (let i = 0; i < v.length; i++) parts.push(enc(v[i], depth + 1));
+      const out = '[' + parts.join(',') + ']';
       seen.delete(v);
       return out;
     }
@@ -39,7 +43,15 @@ export function canonicalize(value) {
     }
     throw new TypeError('UNSUPPORTED_TYPE:' + typeof v);
   };
-  return enc(value);
+  // F-03: Proxy traps surface as one named refusal, never the trap's
+  // own exception.
+  try { return enc(value); } catch (e) {
+    const named = ['INPUT_TOO_DEEP', 'NON_FINITE_NUMBER', 'UNSAFE_INTEGER',
+      'CIRCULAR', 'NON_PLAIN_OBJECT'];
+    if (e instanceof TypeError
+        && (named.includes(e.message) || e.message.startsWith('UNSUPPORTED_TYPE:'))) throw e;
+    throw new TypeError('INPUT_NOT_CANONICALIZABLE');
+  }
 }
 
 import { createHash } from 'node:crypto';

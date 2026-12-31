@@ -78,7 +78,7 @@ node --test test/core-contract.node-check.mjs
 ## 外部再々々検査対応（2026-12-30、ORIGIN PR #1972 Genspark、不合格・重大2件）
 - X-1【重大】：信頼できる操作記述（`opts.describeOperation`、または既知の操作種別を持つ短縮束縛）を全ルーティング単位で必須化した。記述なし・null・例外・種別不明は`OPERATION_DESCRIPTION_REQUIRED`でblocked。`irreversible:false`＋`destination:'local'`と申告しても、記述がSTRICT種別（data-delete等6種）なら束縛承認必須のまま。複合の最上位は、宛先・不可逆・承認を自ら宣言する場合のみ記述必須（工程は常時必須）。
 - X-2【重大】：peer共有の費用例外を廃止。`validateShareRequest`は宛先によらず`costUsd===0`必須（5・`'free'`・省略・nullは`COST_NONZERO_DENIED`）。
-- X-5【中】：`opts.consumeApproval(approvalId)`を渡すと判定と単回消費が結合し、再判定（リプレイ）は`APPROVAL_CONSUMPTION_FAILED`でblocked。コールバックなしの純判定は実行許可ではない。`validateRoutingDecision`は消費しない。
+- X-5【中】：`opts.consumeApproval(approvalId)`（単一）／`opts.consumeApprovals(ids)`（複数・一括）を渡すと判定と単回消費が結合し、再判定（リプレイ）は`APPROVAL_CONSUMPTION_FAILED`でblocked。複数承認を単一コールバックだけで消費しようとすると部分消費防止のため`APPROVAL_BATCH_CONSUMPTION_REQUIRED`で何も消費せずblocked（v9 F-07）。消費APIは外部headピン`expectedHeadHash`必須（v9 F-04）。コールバックなしの純判定は実行許可ではない。`validateRoutingDecision`は消費しない。
 - X-9【低】：`reasonCode`→`ruleId`対応を単一表`REASON_RULE`にし、判定は表から組み立てる。組ずれは`REASON_RULE_MISMATCH`で拒否（複合の既定統括は`COMPOSITE_DEFAULT_COORDINATOR`／R4）。
 - テスト53件（既存49件維持：ヘルパーが実行側記述を明示し、peer共有入力に`costUsd:0`を明示。新規4件）。未配線・合格ではない。
 
@@ -124,3 +124,9 @@ node --test test/core-contract.node-check.mjs
 - Perplexity D3：宛先省略のexternal／model固定種別は`payloadHash`必須＋束縛targetHash一致が必須で、不一致・欠落は`PAYLOAD_HASH_REQUIRED`／`PAYLOAD_HASH_MISMATCH`でblocked（top／step共通）。
 - Perplexity D4：`expiresAtRedacted: true`（スキーマのcapabilityRecord／capabilitySnapshot）を追加。期限除去スナップショットは鮮度を証明できずR5上書きに使えない。実マスクデータへの標識付与は未実施（マスク生成側＋ピン再生成が必要）。
 - テスト68件（Claude 66件＋Perplexity新規2件）。S1 68件＋S2 24件＋S3 56件（総当たり7件含む）＝148件。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。
+
+## v9三者統合（2026-12-31、ChatGPT＋Claude＋Perplexity、隔離）
+- M-1【中】：秘密フラグは全ルーティング単位（top・各工程、宛先・分類によらず）必須。省略は`<stepId>:SECRET_FLAG_REQUIRED`でblocked。影リクエスト（S2）の工程にも明示した。
+- H-1/F-01【高】：工程数上限は`MAX_OPERATIONS`（64、S1単一源）で、超過は`TOO_MANY_STEPS`でblocked。id／endpoint文字列は2048文字上限。
+- L-2【低】：承認カードの`payloadType`・`nonce`を必須化（スキーマrequiredにも追加）。欠落は`UNKNOWN_PAYLOAD_TYPE`／`NONCE_TOO_SHORT`で拒否し、S3署名検証と一致させた。
+- テストは統合ツリーで199件（由来表はランナー冒頭）。未配線・合格ではない。push・マージ・公開・外部再検査は未実施（別承認）。

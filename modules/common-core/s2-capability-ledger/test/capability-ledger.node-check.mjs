@@ -16,9 +16,20 @@ const ledger = loadLedger();
 // part of the data side -- the masked pin carries no expiry values.
 const pin = JSON.parse(readFileSync(new URL('../data/ledger-pin.json', import.meta.url), 'utf8'));
 const clone = () => JSON.parse(JSON.stringify(ledger));
+// F-04 (ChatGPT v9): validateLedger requires the external digest pin
+// and a trusted now. Structural-mutation tests pin the mutated ledger
+// itself so the structural error under test is what fails; that is a
+// test convenience only -- wiring must pin from an external anchor.
+const validatePinned = (l, opts = {}) => {
+  let digest;
+  try { digest = ledgerDigest(l); } catch { digest = '0'.repeat(64); }
+  let asOf;
+  try { asOf = l?.asOf; } catch { asOf = undefined; }
+  return validateLedger(l, { expectedDigest: digest, now: asOf, ...opts });
+};
 
 test('ledger validates with S1 validator + ledger honesty rules', () => {
-  const v = validateLedger(ledger);
+  const v = validatePinned(ledger);
   assert.deepEqual(v.errors, []);
   assert.equal(v.ok, true);
 });
@@ -135,7 +146,7 @@ test('tampered records are rejected', () => {
   for (const mutate of cases) {
     const tampered = clone();
     mutate(tampered);
-    assert.equal(validateLedger(tampered).ok, false);
+    assert.equal(validatePinned(tampered).ok, false);
   }
 });
 
@@ -188,7 +199,7 @@ test('regression: estimates, markers and counts cannot be relabelled', () => {
     (l) => Object.assign(findRecord(l, 'origin-overall-world-level-20261229'), { evidenceStage: 'PRODUCTION-VERIFIED', passed: true, productionRef: 'x' }),
     (l) => Object.assign(findRecord(l, 'origin-voice-20261229'), { evidenceStage: 'TEST-COVERED', passed: true }),
     (l) => { findRecord(l, 'origin-code-production-47-20261228').measuredValue = 47; },
-  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+  ]) { const l = clone(); mutate(l); assert.equal(validatePinned(l).ok, false); }
 });
 
 test('regression: freshness is exact (30d+1ms and 30d23h are stale, expiresAt honoured)', () => {
@@ -213,7 +224,7 @@ test('regression: passed cannot be flipped on a partial count or sub-9 external 
     (l) => { findRecord(l, 'sola-answer-production-121-20261228').passed = true; }, // 149/154
     (l) => { findRecord(l, 'origin-code-external-pr1969-20261229').passed = true; }, // 4.5/10
     (l) => { findRecord(l, 'origin-auth-external-pr1922-20261229').passed = true; }, // allAxesMin 8.9
-  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+  ]) { const l = clone(); mutate(l); assert.equal(validatePinned(l).ok, false); }
   // Snapshot carries passed through (R5 requires passed=true).
   assert.equal(snapshotFromRecord(findRecord(ledger, 'origin-chat-free-route-20261229')).passed, true);
   assert.equal(snapshotFromRecord(findRecord(ledger, 'origin-code-production-47-20261228')).passed, false);
@@ -227,14 +238,14 @@ test('regression N-08: external-score consistency (L3/L4) rejected without any p
       evidenceStage: 'INDEPENDENTLY-PASSED', allAxesMin: 9.5, passed: true, creatorId: 'me', evaluatorId: 'me2',
     }),
     (l) => Object.assign(findRecord(l, 'origin-auth-external-pr1922-20261229'), { allAxesMin: 9.5, passed: true }), // min > score 9.28
-  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+  ]) { const l = clone(); mutate(l); assert.equal(validatePinned(l).ok, false); }
 });
 
-test('regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinned digest/record set', () => {
+test('regression N-08/F-04: consistent rewrites need the external pin; omission refuses', () => {
   const digest = ledgerDigest(ledger);
   const ids = ledger.records.map((r) => r.recordId);
   assert.equal(ledgerDigest(clone()), digest); // deterministic
-  assert.equal(validateLedger(clone(), { expectedDigest: digest, expectedRecordIds: ids }).ok, true);
+  assert.equal(validatePinned(clone(), { expectedDigest: digest, expectedRecordIds: ids }).ok, true);
   const rewrites = [
     (l) => Object.assign(findRecord(l, 'origin-code-production-47-20261228'), { numerator: 47, measuredValue: 47, passed: true }), // L1
     (l) => Object.assign(findRecord(l, 'origin-overall-world-level-20261229'), { valueSemantics: 'measured-count', evidenceStage: 'PRODUCTION-VERIFIED', productionRef: 'x' }), // L2
@@ -245,12 +256,14 @@ test('regression N-08: consistent rewrites (L1/L2/L5) detected only with a pinne
   ];
   for (const mutate of rewrites) {
     const l = clone(); mutate(l);
-    // Known gap, characterized: without an external anchor these pass
-    // internal consistency. The pin must come from a reviewed commit /
-    // signed manifest; wiring that anchor is a residual task (N-08).
-    assert.equal(validateLedger(l).ok, true);
-    assert.equal(validateLedger(l, { expectedDigest: digest }).ok, false);
-    assert.equal(validateLedger(l, { expectedRecordIds: ids }).ok, l.records.length === ids.length);
+    // F-04 (ChatGPT v9): without the external anchor these no longer
+    // validate at all -- pin omission is a named refusal, and a
+    // record-id set without the digest pin is not a pin.
+    assert.equal(validateLedger(l).ok, false);
+    assert.ok(validateLedger(l).errors.includes('LEDGER_DIGEST_PIN_REQUIRED'));
+    assert.equal(validateLedger(l, { now: l.asOf, expectedRecordIds: ids }).ok, false);
+    assert.equal(validatePinned(l, { expectedDigest: digest }).ok, false);
+    assert.equal(validatePinned(l, { expectedDigest: digest, expectedRecordIds: ids }).ok, false);
   }
 });
 
@@ -339,7 +352,7 @@ test('regression N-09/N-12 applied data + data separation pin (masked public / r
     (l) => { l.records[0].expiresAt = '2026-01-01T00:00:00Z'; }, // before measuredAt
     (l) => { l.records[0].taskCategory = ''; },
     (l) => { l.records[0].independent = 'yes'; },
-  ]) { const l = clone(); mutate(l); assert.equal(validateLedger(l).ok, false); }
+  ]) { const l = clone(); mutate(l); assert.equal(validatePinned(l).ok, false); }
   const freeSnap = snapshotFromRecord(findRecord(ledger, 'origin-chat-free-route-20261229'));
   assert.equal(freeSnap.expiresAt, pin.expiresAt['origin-chat-free-route-20261229']);
   assert.equal(freeSnap.taskCategory, 'chat-route');
@@ -360,13 +373,13 @@ test('regression D3/M-1: snapshots carry ledger provenance; shadow capability st
 test('regression: ledger thresholds/unknown fields cannot drift from contract', () => {
   const drift = clone();
   drift.provisionalThresholds.passThresholdAllAxesMin = 5;
-  assert.ok(validateLedger(drift).errors.includes('PROVISIONAL_THRESHOLDS_MISMATCH_CONTRACT'));
+  assert.ok(validatePinned(drift).errors.includes('PROVISIONAL_THRESHOLDS_MISMATCH_CONTRACT'));
   const extra = clone();
   extra.surprise = true;
-  assert.equal(validateLedger(extra).ok, false);
+  assert.equal(validatePinned(extra).ok, false);
   const recExtra = clone();
   recExtra.records[0].surprise = true;
-  assert.equal(validateLedger(recExtra).ok, false);
+  assert.equal(validatePinned(recExtra).ok, false);
 });
 
 test('regression H-5: INDEPENDENTLY-PASSED without independence is rejected by name', () => {
@@ -375,20 +388,20 @@ test('regression H-5: INDEPENDENTLY-PASSED without independence is rejected by n
     evidenceStage: 'INDEPENDENTLY-PASSED', measuredValue: 9.5, allAxesMin: 9.5,
     passed: true, independent: false, creatorId: 'me', evaluatorId: 'other',
   });
-  assert.ok(validateLedger(l).errors.includes('origin-auth-external-pr1922-20261229: INDEPENDENCE_REQUIRED'));
+  assert.ok(validatePinned(l).errors.includes('origin-auth-external-pr1922-20261229: INDEPENDENCE_REQUIRED'));
 });
 
 test('regression Claude-v5: allAxesMin is external-score only', () => {
   const l = clone();
   const rec = l.records.find((r) => r.valueSemantics === 'measured-count');
   rec.allAxesMin = 9.5;
-  const v = validateLedger(l);
+  const v = validatePinned(l);
   assert.equal(v.ok, false);
   assert.ok(v.errors.includes(`${rec.recordId}: ALL_AXES_MIN_ONLY_FOR_EXTERNAL_SCORE`),
     JSON.stringify(v.errors));
   // The real ledger is untouched by this rule (only its one
   // external-score record carries allAxesMin).
-  assert.equal(validateLedger(ledger).ok, true);
+  assert.equal(validatePinned(ledger).ok, true);
 });
 
 test('regression F-4 (Claude v6): stale denominator is flagged against current count', async () => {
@@ -411,11 +424,11 @@ test('regression F-4 (Claude v6): stale denominator is flagged against current c
   }]);
   // validateLedger refuses it when current counts are supplied, and
   // accepts a matching count (no false stale).
-  const v = validateLedger(ledger,
+  const v = validatePinned(ledger,
     { currentCounts: { 'shared-s1-core-contract-20261228': actualS1 } });
   assert.equal(v.ok, false);
   assert.ok(v.errors.some((e) => e.includes('STALE_RECORD_DENOMINATOR')), JSON.stringify(v.errors));
-  assert.equal(validateLedger(ledger,
+  assert.equal(validatePinned(ledger,
     { currentCounts: { 'shared-s1-core-contract-20261228': rec.denominator } }).ok, true);
 });
 
@@ -457,26 +470,26 @@ test('regression F-5 (Claude v6): caseCount/inspectionCount split reaches snapsh
   // Malformed counts are rejected by ledger validation by name.
   const bad = clone();
   bad.records[0].caseCount = 0;
-  assert.ok(validateLedger(bad).errors.some((e) => e.includes('CASE_COUNT_MUST_BE_POSITIVE_INTEGER')));
+  assert.ok(validatePinned(bad).errors.some((e) => e.includes('CASE_COUNT_MUST_BE_POSITIVE_INTEGER')));
 });
 
 test('regression D5/D6 (Claude v7): freshness judged at trusted now, not fixed asOf; hostile ledger refuses', () => {
   const future = '2027-03-01T00:00:00+09:00';
   // At a future trusted now every record is stale and validation fails.
-  const v = validateLedger(ledger, { now: future });
+  const v = validatePinned(ledger, { now: future });
   assert.equal(v.ok, false);
   assert.ok(v.errors.some((e) => e.includes('RECORD_STALE_AT_NOW')), JSON.stringify(v.errors.slice(0, 3)));
   assert.equal(freshnessReport(ledger, future).every((f) => !f.fresh), true);
   // At asOf (explicit) the same ledger is fresh and validates.
-  assert.equal(validateLedger(ledger, { now: ledger.asOf }).ok, true);
+  assert.equal(validatePinned(ledger, { now: ledger.asOf }).ok, true);
   // asOf in the future relative to trusted now is refused.
-  assert.equal(validateLedger(ledger, { now: '2026-12-01T00:00:00+09:00' }).ok, false);
+  assert.equal(validatePinned(ledger, { now: '2026-12-01T00:00:00+09:00' }).ok, false);
   // Hostile getter ledger: refusal, never a throw.
   const thrower = {};
   Object.defineProperty(thrower, 'records', {
     enumerable: true, get() { throw new Error('boom'); },
   });
-  assert.equal(validateLedger(thrower).ok, false);
+  assert.equal(validatePinned(thrower).ok, false);
   assert.equal(freshnessReport(thrower)[0].fresh, false);
 });
 
@@ -484,7 +497,7 @@ test('regression D4 (Perplexity v7): redacted expiry is freshness-unknown, never
   const masked = clone();
   delete masked.records[0].expiresAt;
   masked.records[0].expiresAtRedacted = true;
-  assert.equal(validateLedger(masked).ok, true);
+  assert.equal(validatePinned(masked).ok, true);
   const report = freshnessReport(masked, masked.asOf);
   assert.equal(report[0].fresh, null);
   assert.equal(report[0].expiryStatus, 'redacted-private');
@@ -494,16 +507,16 @@ test('regression D4 (Perplexity v7): redacted expiry is freshness-unknown, never
   const both = clone();
   both.records[0].expiresAt = '2027-01-01T00:00:00+09:00';
   both.records[0].expiresAtRedacted = true;
-  assert.ok(validateLedger(both).errors
+  assert.ok(validatePinned(both).errors
     .some((e) => e.includes('EXPIRES_AT_REDACTED_MUST_BE_TRUE_WITHOUT_EXPIRES_AT')));
   const falsy = clone();
   falsy.records[0].expiresAtRedacted = false;
-  assert.ok(validateLedger(falsy).errors
+  assert.ok(validatePinned(falsy).errors
     .some((e) => e.includes('EXPIRES_AT_REDACTED_MUST_BE_TRUE_WITHOUT_EXPIRES_AT')));
   // Integration (Claude D5 x Perplexity D4): unknown is not stale at
   // a trusted now inside the age window, and age-provable staleness
   // of a redacted record still reports false, never null.
-  assert.equal(validateLedger(masked, { now: masked.asOf }).ok, true);
+  assert.equal(validatePinned(masked, { now: masked.asOf }).ok, true);
   const aged = freshnessReport(masked, '2027-03-01T00:00:00+09:00');
   assert.equal(aged[0].fresh, false);
   assert.equal(aged[0].expiryStatus, 'redacted-private');

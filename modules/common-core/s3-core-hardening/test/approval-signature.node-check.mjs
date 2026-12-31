@@ -17,6 +17,7 @@ import { CONTRACT, validateApproval, validateShareRequest } from '../../s1-core-
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 const other = generateKeyPairSync('ed25519');
 const NOW = '2026-12-30T12:00:00+09:00';
+const GENESIS = '0'.repeat(64); // F-04: external head pin for a fresh store
 const descriptor = { type: 'production-publish', target: 'origin-personal', commit: 'abc123' };
 const payloadDigest = operationHash(descriptor);
 // The approval target is the digest of the exact operation (C-2).
@@ -90,20 +91,21 @@ test('approval cannot be diverted to another operation or type', () => {
 test('single consumption via append-only log; reuse is rejected', () => {
   const dir = mkdtempSync(join(tmpdir(), 's3-approval-'));
   const logPath = join(dir, 'consumed.log');
-  const first = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir });
+  const first = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir, expectedHeadHash: GENESIS });
   assert.equal(first.ok, true);
   assert.match(first.headHash, /^[0-9a-f]{64}$/);
-  const again = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir });
+  const again = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir, expectedHeadHash: first.headHash });
   assert.equal(again.ok, false);
   assert.ok(again.errors.includes('ALREADY_CONSUMED'));
   // Log is append-only lines; a second distinct approval appends, not rewrites.
   const second = signApproval({ ...payload, approvalId: 'appr-test-2', nonce: 'fedcba9876543210fedc' }, privateKey);
-  assert.equal(consumeSignedApproval(second, { ...verifyOpts, storeDir: dir }).ok, true);
+  const secondResult = consumeSignedApproval(second, { ...verifyOpts, storeDir: dir, expectedHeadHash: first.headHash });
+  assert.equal(secondResult.ok, true);
   const lines = readFileSync(logPath, 'utf8').trim().split('\n');
   assert.equal(lines.length, 2);
   assert.equal(readConsumedLog(logPath)[0].approvalId, 'appr-test-1');
   // Expired approvals are not consumed (and do not burn the log).
-  const expired = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir, now: '2026-12-30T14:00:00+09:00' });
+  const expired = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir, expectedHeadHash: secondResult.headHash, now: '2026-12-30T14:00:00+09:00' });
   assert.equal(expired.ok, false);
   assert.equal(readConsumedLog(logPath).length, 2);
 });
@@ -112,7 +114,7 @@ test('corrupt consumed log fails closed (throws, never silently allows)', () => 
   const dir = mkdtempSync(join(tmpdir(), 's3-approval-corrupt-'));
   const logPath = join(dir, 'consumed.log');
   writeFileSync(logPath, '{"approvalId":"appr-test-1"}\n{"truncated"');
-  assert.throws(() => consumeSignedApproval(record, { ...verifyOpts, storeDir: dir }));
+  assert.throws(() => consumeSignedApproval(record, { ...verifyOpts, storeDir: dir, expectedHeadHash: GENESIS }));
 });
 
 test('integration: only a verified approval reaches the decision gate', () => {
@@ -242,6 +244,7 @@ const gateCtx = (op) => ({
   }]]),
   // v8 M2: the execution entry requires a trusted descriptor.
   describeOperation: () => ({ operationType: op.type, targetHash: op.targetHash }),
+  originSystem: 'ORIGIN', // F-3 v9
 });
 
 test('regression X-4: L2 model inference needs modelSendConsent + zdrRoute in S3 too', () => {
@@ -309,12 +312,12 @@ test('regression X-3: decideRequest cross-checks both inputs, incl. composite to
     requestId: 'm', artifactKind: 'knowledge', dataClass: 'L2', costUsd: 0,
     irreversible: false, containsSecretValue: false, destination: 'model-inference',
     itemConsent: true, normalized: true, containsFreeText: false,
-    zdrRoute: true, payloadHash: op.targetHash, approval: { approvalId: 'appr-x' },
+    zdrRoute: true, payloadHash: op.targetHash, operationHash: op.targetHash, payloadDigest: HASH64, approval: { approvalId: 'appr-x' },
   };
   const ctx = {
     ...gateCtx(op),
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1,
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
@@ -333,12 +336,12 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
     irreversible: false, containsSecretValue: false, destination: 'model-inference',
     itemConsent: true, normalized: true, containsFreeText: false,
     modelSendConsent: true, zdrRoute: true,
-    payloadHash: op.targetHash, approval: { approvalId: 'appr-x' },
+    payloadHash: op.targetHash, operationHash: op.targetHash, payloadDigest: HASH64, approval: { approvalId: 'appr-x' },
   };
   const ctx = {
     ...gateCtx(op),
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1,
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
@@ -362,7 +365,7 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
 
 // --- External re-inspection (SOLA PR #17 v5, Perplexity) D-1..D-3 ---
 const cardFor = (type, targetHash, approvalId = 'appr-1') => ({
-  approvalId, operationType: type, operationCount: 1, targetHash,
+  approvalId, operationType: type, operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123', targetHash,
   issuedAt: '2026-12-30T11:00:00+09:00', expiresAt: '2026-12-30T13:00:00+09:00',
   consumedAt: null, costUsd: 0, status: 'approved',
 });
@@ -479,6 +482,7 @@ test('regression D-1: joint entry checks composite steps under an L3 top', () =>
     resolveApproval: () => record,
     describeOperation: (sc) => (sc === 'step'
       ? { operationType: 'data-delete', targetHash: digest } : null),
+    originSystem: 'ORIGIN', // F-3 v9
   };
   const okJoint = decideRequest(
     { ops: [{ ...stepOp0, targetHash: digest, approvalId: 'appr-1' }], routingInput }, ctx);
@@ -528,14 +532,14 @@ test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decide
     irreversible: false, containsSecretValue: false, destination: 'model-inference',
     itemConsent: true, normalized: true, containsFreeText: false,
     modelSendConsent: true, zdrRoute: true,
-    payloadHash: op.targetHash, approval: { approvalId: 'appr-x' },
+    payloadHash: op.targetHash, operationHash: op.targetHash, payloadDigest: HASH64, approval: { approvalId: 'appr-x' },
   };
   const consumed = [];
   const ctx = {
     ...gateCtx(op),
     consumeApproval: (id) => { consumed.push(id); return true; },
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1,
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),
@@ -570,7 +574,7 @@ test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', 
   // Consent only on the parent: gate denies, routing blocks (it used
   // to route by borrowing), joint denies — both gates agree.
   const borrowed = decideRequest(
-    { ops: [gateOp()], routingInput: routingInput() }, { now: NOW });
+    { ops: [gateOp()], routingInput: routingInput() }, { now: NOW, originSystem: 'ORIGIN' });
   assert.equal(borrowed.gate.decision, 'deny');
   assert.ok(borrowed.gate.reasons.some((r) => r.rule === 'L2_ITEM_CONSENT_REQUIRED'));
   assert.equal(borrowed.routing.status, 'blocked');
@@ -579,14 +583,14 @@ test('regression M-1: S1 and S3 agree on same-class L2 composite step consent', 
   // Consent smuggled onto the gate op only: premise mismatch, and
   // routing no longer routes either.
   const smuggled = decideRequest(
-    { ops: [gateOp(consent)], routingInput: routingInput() }, { now: NOW });
+    { ops: [gateOp(consent)], routingInput: routingInput() }, { now: NOW, originSystem: 'ORIGIN' });
   assert.equal(smuggled.gate.decision, 'allow');
   assert.equal(smuggled.routing.status, 'blocked');
   assert.ok(smuggled.premiseErrors.includes('GATE_ROUTING_FLAG_MISMATCH:itemConsent'));
   assert.equal(smuggled.decision, 'deny');
   // The step's own consent: both gates allow.
   const own = decideRequest(
-    { ops: [gateOp(consent)], routingInput: routingInput(consent) }, { now: NOW });
+    { ops: [gateOp(consent)], routingInput: routingInput(consent) }, { now: NOW, originSystem: 'ORIGIN' });
   assert.equal(own.gate.decision, 'allow');
   assert.equal(own.routing.status, 'routed');
   assert.deepEqual(own.premiseErrors, []);
@@ -606,20 +610,21 @@ test('regression D2/D4/D6 (Claude v7): getter cannot re-consume; execution needs
       return n % 3 === 1 ? payload : { ...payload, approvalId: `fresh-${n}` };
     },
   };
-  const first = consumeSignedApproval(evil, { ...verifyOpts, storeDir: dir });
-  const second = consumeSignedApproval(evil, { ...verifyOpts, storeDir: dir });
+  const first = consumeSignedApproval(evil, { ...verifyOpts, storeDir: dir, expectedHeadHash: GENESIS });
+  const second = consumeSignedApproval(evil, { ...verifyOpts, storeDir: dir, expectedHeadHash: first.headHash ?? GENESIS });
   assert.ok(!(first.ok && second.ok), 'same signed card consumed twice via getter');
   // Clean record still consumes exactly once in a fresh store.
   const dir2 = mkdtempSync(join(tmpdir(), 's3-claude-v7-clean-'));
-  assert.equal(consumeSignedApproval(record, { ...verifyOpts, storeDir: dir2 }).ok, true);
-  assert.equal(consumeSignedApproval(record, { ...verifyOpts, storeDir: dir2 }).ok, false);
+  const clean = consumeSignedApproval(record, { ...verifyOpts, storeDir: dir2, expectedHeadHash: GENESIS });
+  assert.equal(clean.ok, true);
+  assert.equal(consumeSignedApproval(record, { ...verifyOpts, storeDir: dir2, expectedHeadHash: clean.headHash }).ok, false);
   // D6: throwing-getter record / ops deny, never throw.
   const thrower = {};
   Object.defineProperty(thrower, 'payload', {
     enumerable: true, get() { throw new Error('boom'); },
   });
   assert.equal(verifyApproval(thrower, verifyOpts).ok, false);
-  assert.equal(consumeSignedApproval(thrower, { ...verifyOpts, storeDir: dir2 }).ok, false);
+  assert.equal(consumeSignedApproval(thrower, { ...verifyOpts, storeDir: dir2, expectedHeadHash: clean.headHash }).ok, false);
   assert.equal(decideOps(thrower, { now: NOW }).decision, 'deny');
   assert.equal(decideRequest(thrower, { now: NOW }).decision, 'deny');
   assert.equal(decideRequestAndConsume(thrower, { now: NOW }, { storeDir: dir2 }).decision, 'deny');
@@ -630,12 +635,12 @@ test('regression D2/D4/D6 (Claude v7): getter cannot re-consume; execution needs
     irreversible: false, containsSecretValue: false, destination: 'model-inference',
     itemConsent: true, normalized: true, containsFreeText: false,
     modelSendConsent: true, zdrRoute: true,
-    payloadHash: op.targetHash, approval: { approvalId: 'appr-x' },
+    payloadHash: op.targetHash, operationHash: op.targetHash, payloadDigest: HASH64, approval: { approvalId: 'appr-x' },
   };
   const ctx = {
     ...gateCtx(op),
     resolveApproval: () => ({
-      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1,
+      approvalId: 'appr-x', operationType: 'model-inference', operationCount: 1, payloadType: 'origin-sola-approval/v1', nonce: '0123456789abcdef0123',
       targetHash: op.targetHash, issuedAt: '2026-12-30T11:00:00+09:00',
       expiresAt: '2026-12-30T13:00:00+09:00', consumedAt: null, costUsd: 0, status: 'approved',
     }),

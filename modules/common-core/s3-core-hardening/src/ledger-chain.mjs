@@ -7,10 +7,10 @@
 // Honest limit (same shape as s2 finding N-08): rewriting the LAST entry
 // and recomputing its hash, or truncating the tail, is only detectable
 // against a pinned head hash held elsewhere. The pin is therefore
-// REQUIRED (M-2): verifyChain fails without pinnedHeadHash unless the
-// caller explicitly passes allowUnpinned:true to characterize the
-// unpinned limitation in tests. Wiring must pin the head in a reviewed
-// commit / signed manifest, never derive it from the chain itself.
+// REQUIRED (M-2, hardened F-04 ChatGPT v9): verifyChain fails without
+// pinnedHeadHash, with no allowUnpinned escape hatch. Wiring must pin
+// the head in a reviewed commit / signed manifest, never derive it
+// from the chain itself.
 import { canonicalHash, sha256Hex, parseIsoInstant, isHex64 } from './canonical.mjs';
 import { snapshotFrozen } from '../../s1-core-contract/src/validator.mjs';
 
@@ -21,13 +21,22 @@ const ENTRY_FIELDS = new Set([
 ]);
 
 export function computeEntryHash(entry) {
-  const { entryHash, ...rest } = entry;
+  // F-03: snapshot first; a Proxy entry refuses by name.
+  let snap;
+  try { snap = snapshotFrozen(entry); } catch {
+    throw new TypeError('ENTRY_NOT_CANONICALIZABLE');
+  }
+  const { entryHash, ...rest } = snap;
   return canonicalHash(rest);
 }
 
 // Build the next entry on top of `prev` (null for genesis). Prototype
 // helper for tests/shadow; real ledger data is not touched by this module.
-export function buildEntry(prev, fields) {
+export function buildEntry(prev, rawFields) {
+  let fields;
+  try { fields = snapshotFrozen(rawFields); } catch {
+    throw new TypeError('ENTRY_NOT_CANONICALIZABLE');
+  }
   const entry = {
     seq: prev ? prev.seq + 1 : 0,
     prevHash: prev ? prev.entryHash : GENESIS_PREV_HASH,
@@ -52,7 +61,10 @@ export function verifyChain(rawEntries, rawOpts = {}) {
   const errors = [];
   const expired = [];
   const superseded = [];
-  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
+  let rawLength = 0;
+  try { rawLength = Array.isArray(rawEntries) ? rawEntries.length : 0; }
+  catch { rawLength = 0; } // F-03: revoked Proxy is an empty chain, not a throw
+  if (!rawLength) {
     return { ok: false, integrityOk: false, errors: ['EMPTY_CHAIN'], expired, superseded, active: [] };
   }
   // D2/D6: judge a frozen snapshot read once; a getter entry cannot
@@ -65,7 +77,6 @@ export function verifyChain(rawEntries, rawOpts = {}) {
       now: rawOpts.now, sourceContents: rawOpts.sourceContents,
       requireSourceContents: rawOpts.requireSourceContents,
       pinnedHeadHash: rawOpts.pinnedHeadHash,
-      allowUnpinned: rawOpts.allowUnpinned,
     };
   } catch {
     return { ok: false, integrityOk: false, errors: ['INPUT_NOT_SNAPSHOTABLE'], expired, superseded, active: [] };
@@ -117,8 +128,11 @@ export function verifyChain(rawEntries, rawOpts = {}) {
       || typeof entry.source.ref !== 'string' || entry.source.ref.length === 0
       || !isHex64(entry.source.sha256)) {
       errors.push(`${tag}:SOURCE_INVALID`);
-    } else if (opts.sourceContents instanceof Map && opts.sourceContents.has(entry.source.ref)) {
-      if (sourceHash(opts.sourceContents.get(entry.source.ref)) !== entry.source.sha256) {
+    } else if (opts.sourceContents instanceof Map
+        && Map.prototype.has.call(opts.sourceContents, entry.source.ref)) {
+      // F-02: prototype call; a replaced has/get must not answer for
+      // the real map contents.
+      if (sourceHash(Map.prototype.get.call(opts.sourceContents, entry.source.ref)) !== entry.source.sha256) {
         errors.push(`${tag}:SOURCE_HASH_MISMATCH`);
       }
     } else if (opts.requireSourceContents === true) {
@@ -154,7 +168,7 @@ export function verifyChain(rawEntries, rawOpts = {}) {
     liveByRecord.set(entry.recordId, entry.seq);
   }
   if (opts.pinnedHeadHash === undefined) {
-    if (opts.allowUnpinned !== true) errors.push('PINNED_HEAD_HASH_REQUIRED');
+    errors.push('PINNED_HEAD_HASH_REQUIRED'); // F-04: no unpinned mode
   } else if (!isHex64(opts.pinnedHeadHash)) errors.push('PINNED_HEAD_HASH_INVALID');
   else if (entries[entries.length - 1]?.entryHash !== opts.pinnedHeadHash) {
     errors.push('HEAD_HASH_MISMATCH_VS_PIN');

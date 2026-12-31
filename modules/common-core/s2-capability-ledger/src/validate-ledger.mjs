@@ -9,7 +9,7 @@ import { loadLedger, validateLedger, summarizeLedger, freshnessReport, runShadow
 // Optional args: [ledgerPath] [pinPath] [--now=<ISO>] in any order
 // (tests point the paths at copies; v8 integration: --now must not
 // be mistaken for the ledger path, nor a path for the instant).
-const positional = process.argv.slice(2).filter((a) => !a.startsWith('--now='));
+const positional = process.argv.slice(2).filter((a) => !a.startsWith('--now=') && !a.startsWith('--counts='));
 const ledger = loadLedger(positional[0]);
 // M3 (Claude v8): the CLI must actually use the pin. Without
 // expectedDigest a consistently rewritten ledger (e.g. 37/47 ->
@@ -32,13 +32,26 @@ if (!pin || typeof pin.digest !== 'string' || pin.digest.length === 0) {
 // reproducible (--now=<ISO instant>, e.g. --now=<ledger.asOf> for the
 // at-asOf view); without it the run time is used and printed, so a
 // date-driven stale result (oldest record 2026-12-06 leaves the
-// 30-day window on 2027-01-06) is never a silent self-NG. Stale-only
+// 30-day window at 2027-01-05T09:00:00+09:00 (date-only measuredAt is UTC midnight; F-7 Claude v9)) is never a silent self-NG. Stale-only
 // failure exits 2, distinct from validation/shadow failure (1), so
 // automation can tell "ledger needs updating" from "ledger invalid".
 const nowArg = process.argv.slice(2).find((a) => a.startsWith('--now='));
 const nowIso = nowArg ? nowArg.slice('--now='.length) : new Date().toISOString();
+// F-9 (Claude v9): --counts=<json file {recordId: currentDenominator}>
+// lets the CLI detect stale denominators (STALE_RECORD_DENOMINATOR);
+// without it the note below says denominators are asOf values.
+const countsArg = process.argv.slice(2).find((a) => a.startsWith('--counts='));
+let currentCounts;
+if (countsArg) {
+  try { currentCounts = JSON.parse(readFileSync(countsArg.slice('--counts='.length), 'utf8')); }
+  catch { currentCounts = null; }
+  if (!currentCounts || typeof currentCounts !== 'object' || Array.isArray(currentCounts)) {
+    console.log('validation: NG'); console.log('  error: CURRENT_COUNTS_UNREADABLE');
+    process.exit(1);
+  }
+}
 const validation = validateLedger(ledger, {
-  now: nowIso, expectedDigest: pin.digest,
+  now: nowIso, expectedDigest: pin.digest, currentCounts,
 });
 const summary = summarizeLedger(ledger);
 const freshness = freshnessReport(ledger, nowIso);
