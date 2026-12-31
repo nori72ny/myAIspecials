@@ -230,6 +230,59 @@ describe("decimal precision display (ChatGPT external re-inspection 2026-12-31, 
   });
 });
 
+describe("exact rational arithmetic (Claude external re-re-inspection 2026-12-31, 5 mandatory cases)", () => {
+  it.each([
+    // Large integer part: the float display treated its own
+    // rounding error as noise and dropped the 約 marker.
+    ["1000000÷3", "1,000,000 ÷ 3 = 約333,333.333333です。"],
+    ["1000000kmは何マイルですか", "1,000,000kmは、約621,371.192237マイルです。"],
+    // Operand beyond MAX_SAFE_INTEGER is stated digit for digit,
+    // never rewritten through a float (…993, not …992).
+    ["9007199254740993-2", "9,007,199,254,740,993 - 2 = 9,007,199,254,740,991です。"],
+    // Exact decimal subtraction carries no 約: the float error
+    // 0.100000000093… is not part of the answer.
+    ["1000000.1-1000000", "1,000,000.1 - 1,000,000 = 0.1です。"],
+    ["0.1+0.2", "0.1 + 0.2 = 0.3です。"],
+  ])("answers %s exactly / 約-marked as the exact value requires", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+
+  it.each([
+    // Non-zero yen result below 0.01円: never stated as 約0円.
+    "1円の0.001%はいくらですか",
+    "1円×0.001%",
+    "100円の0.009%はいくらですか",
+    "税込1円（消費税0.001%込み）のうち消費税額は？",
+    // Result beyond MAX_SAFE_INTEGER stays refused (range guard),
+    // even though the operand itself is now exact.
+    "9007199254740993+0",
+    // Operand beyond the 40-digit input cap is refused, not rounded.
+    "12345678901234567890123456789012345678901+0",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it.each([
+    // Exactly 0.01円 is answerable; 銭-grain rounding is 約-marked.
+    ["100円の0.01%はいくらですか", "100円の0.01%は、0.01円です。"],
+    ["100円の0.123%はいくらですか", "100円の0.123%は、約0.12円です。"],
+    // Exact decimal form within 10 places is shown as-is…
+    ["1÷1024", "1 ÷ 1,024 = 0.0009765625です。"],
+    ["40人の33.3333333%は何人ですか", "40人の33.3333333%は、13.33333332人です。"],
+    ["1マイルは何mですか", "1マイルは、1,609.344mです。"],
+    ["1ポンドは何kgですか", "1ポンドは、0.45359237kgです。"],
+    ["摂氏-40度は華氏何度ですか", "摂氏-40度は、華氏-40度です。"],
+    // …beyond 10 places (or non-terminating) it is 6-decimal 約.
+    ["1÷2048", "1 ÷ 2,048 = 約0.000488です。"],
+    ["0.12345678901+0", "0.12345678901 + 0 = 約0.123457です。"],
+    ["1人の33.333333333%は何人ですか", "1人の33.333333333%は、約0.333333人です。"],
+    ["華氏100度は摂氏何度ですか", "華氏100度は、摂氏約37.777778度です。"],
+    ["華氏0度は摂氏何度ですか", "華氏0度は、摂氏約-17.777778度です。"],
+  ])("answers %s at the exact/約 boundary", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+});
+
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");

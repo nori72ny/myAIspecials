@@ -39,14 +39,30 @@
  * No search, no model, no freshness gate.
  */
 
+/**
+ * An exact rational value: numerator / denominator with BigInt
+ * parts, denominator positive, fraction reduced. Every operand is
+ * parsed from its decimal text into this form and every operation
+ * (四則・単位/温度変換・数量割合・税/割合の円計算) is carried out
+ * on it, so no binary float ever rewrites an input
+ * (9007199254740993 stays itself, not …992) or invents error
+ * (1000000.1 − 1000000 is exactly 0.1, 1000000 ÷ 3 is exactly
+ * 1000000/3 and its rounded display is marked 約). External
+ * re-re-inspection 2026-12-31 (Claude, 5 mandatory cases).
+ */
+export interface ExactRational {
+  numerator: bigint;
+  denominator: bigint;
+}
+
 export type OriginDeterministicCalculationQuestion =
   | {
       kind: "tax-included" | "tax-excluded" | "tax-amount" | "percent-of" | "percent-off";
       language: "ja";
       /** The noun phrase naming what is computed, e.g. 「200万円の消費税10%込みの金額」. */
       leadSurface: string;
-      /** The computed result, in yen (rounded per the kind's rule). */
-      resultYen: number;
+      /** The exact computed result, in yen (display rounding per the kind's rule). */
+      resultYen: ExactRational;
       /** True when whole-yen rounding changed the value (stated in the answer). */
       rounded: boolean;
     }
@@ -54,7 +70,7 @@ export type OriginDeterministicCalculationQuestion =
       kind: "percent-of-unit";
       language: "ja";
       leadSurface: string;
-      resultValue: number;
+      resultValue: ExactRational;
       /** The unit surface the result is expressed in (the amount's own surface). */
       unitSurface: string;
     }
@@ -63,14 +79,14 @@ export type OriginDeterministicCalculationQuestion =
       language: "ja";
       /** The equation as displayed, e.g. 「200円 + 300円」. */
       expressionSurface: string;
-      resultValue: number;
+      resultValue: ExactRational;
       unitSurface: string;
     }
   | {
       kind: "unit-conversion" | "temperature-conversion";
       language: "ja";
       leadSurface: string;
-      resultValue: number;
+      resultValue: ExactRational;
       /** Word-form temperature answers carry a 華氏/摂氏 prefix before the number. */
       resultPrefix: string;
       unitSurface: string;
@@ -84,10 +100,99 @@ export type OriginDeterministicCalculationQuestion =
 /* Shared pieces                                                       */
 /* ------------------------------------------------------------------ */
 
-const MAGNITUDE_MULTIPLIER: Readonly<Record<string, number>> = {
-  "億": 100_000_000,
-  "万": 10_000,
+const MAGNITUDE_MULTIPLIER: Readonly<Record<string, bigint>> = {
+  "億": 100_000_000n,
+  "万": 10_000n,
 };
+
+/* ------------------------------------------------------------------ */
+/* Exact rational arithmetic (BigInt numerator / denominator)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Input digit cap: an operand written with more digits than this
+ * is not answered deterministically. BigInt keeps every accepted
+ * operand exact; the cap only bounds absurd inputs (and the size
+ * of the exact products they could force).
+ */
+const MAX_OPERAND_DIGITS = 40;
+
+function bigintGcd(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const rest = x % y;
+    x = y;
+    y = rest;
+  }
+  return x === 0n ? 1n : x;
+}
+
+function makeRational(numerator: bigint, denominator: bigint): ExactRational {
+  if (denominator === 0n) throw new Error("rational with zero denominator");
+  const sign = denominator < 0n ? -1n : 1n;
+  const divisor = bigintGcd(numerator, denominator);
+  return {
+    numerator: (sign * numerator) / divisor,
+    denominator: (sign * denominator) / divisor,
+  };
+}
+
+function rationalFromInteger(value: bigint): ExactRational {
+  return { numerator: value, denominator: 1n };
+}
+
+/**
+ * Parse a decimal text ("-12.340", "9007199254740993") into the
+ * exact rational it denotes — never through Number, so no digit
+ * is ever rewritten. Null when the digit cap is exceeded.
+ */
+function parseDecimalRational(text: string): ExactRational | null {
+  const match = text.match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  const [, sign, integerDigits, fractionDigits = ""] = match;
+  if (integerDigits.length + fractionDigits.length > MAX_OPERAND_DIGITS) return null;
+  const numerator = BigInt(integerDigits + fractionDigits) * (sign === "-" ? -1n : 1n);
+  return makeRational(numerator, 10n ** BigInt(fractionDigits.length));
+}
+
+function addRational(a: ExactRational, b: ExactRational): ExactRational {
+  return makeRational(
+    a.numerator * b.denominator + b.numerator * a.denominator,
+    a.denominator * b.denominator,
+  );
+}
+
+function subtractRational(a: ExactRational, b: ExactRational): ExactRational {
+  return makeRational(
+    a.numerator * b.denominator - b.numerator * a.denominator,
+    a.denominator * b.denominator,
+  );
+}
+
+function multiplyRational(a: ExactRational, b: ExactRational): ExactRational {
+  return makeRational(a.numerator * b.numerator, a.denominator * b.denominator);
+}
+
+function divideRational(a: ExactRational, b: ExactRational): ExactRational {
+  return makeRational(a.numerator * b.denominator, a.denominator * b.numerator);
+}
+
+function isZeroRational(value: ExactRational): boolean {
+  return value.numerator === 0n;
+}
+
+/** |value| <= bound, compared exactly. */
+function absAtMost(value: ExactRational, bound: ExactRational): boolean {
+  const magnitude = value.numerator < 0n ? -value.numerator : value.numerator;
+  return magnitude * bound.denominator <= bound.numerator * value.denominator;
+}
+
+/** |value| >= bound, compared exactly. */
+function absAtLeast(value: ExactRational, bound: ExactRational): boolean {
+  const magnitude = value.numerator < 0n ? -value.numerator : value.numerator;
+  return magnitude * bound.denominator >= bound.numerator * value.denominator;
+}
 
 /**
  * A yen amount token: digit runs joined by magnitude units
@@ -97,29 +202,33 @@ const MAGNITUDE_MULTIPLIER: Readonly<Record<string, number>> = {
  */
 const AMOUNT_TOKEN = String.raw`((?:\d+(?:\.\d+)?\s*[億万]\s*)+|\d+(?:\.\d+)?)`;
 
-function parseYenAmountToken(token: string): number | null {
-  let total = 0;
+function parseYenAmountToken(token: string): ExactRational | null {
+  let total = rationalFromInteger(0n);
   let matched = false;
   for (const segment of token.replace(/\s+/g, "").matchAll(/(\d+(?:\.\d+)?)(億|万)?/g)) {
     matched = true;
-    total += Number(segment[1]) * (segment[2] ? MAGNITUDE_MULTIPLIER[segment[2]] : 1);
+    const segmentValue = parseDecimalRational(segment[1]);
+    if (segmentValue === null) return null;
+    const multiplier = segment[2] ? MAGNITUDE_MULTIPLIER[segment[2]] : 1n;
+    total = addRational(total, multiplyRational(segmentValue, rationalFromInteger(multiplier)));
   }
-  return matched && Number.isFinite(total) ? total : null;
+  return matched ? total : null;
 }
 
 /** A rate token: a number with % / パーセント / 割 (a 割 rate converts ×10). */
 const RATE_TOKEN = String.raw`(\d+(?:\.\d+)?)\s*(%|パーセント|割)`;
 
 interface ParsedRate {
-  percent: number;
+  percent: ExactRational;
   surface: string;
 }
 
-function rateFromMatch(match: RegExpMatchArray, numberIndex: number, unitIndex: number): ParsedRate {
-  const value = Number(match[numberIndex]);
+function rateFromMatch(match: RegExpMatchArray, numberIndex: number, unitIndex: number): ParsedRate | null {
+  const value = parseDecimalRational(match[numberIndex]);
+  if (value === null) return null;
   const unit = match[unitIndex];
   return {
-    percent: unit === "割" ? value * 10 : value,
+    percent: unit === "割" ? multiplyRational(value, rationalFromInteger(10n)) : value,
     surface: `${match[numberIndex]}${unit}`,
   };
 }
@@ -152,37 +261,8 @@ function questionCore(message: string): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* Number / yen formatting (the grounded fallback's established form)  */
+/* Exact decimal formatting (the grounded fallback's established form) */
 /* ------------------------------------------------------------------ */
-
-/** Trim a computed number to at most `maxDecimals` decimals, without trailing zeros. */
-function formatNumber(value: number, maxDecimals: number): string {
-  const factor = 10 ** maxDecimals;
-  const rounded = Math.round(value * factor) / factor;
-  const text = String(rounded === 0 ? 0 : rounded);
-  const [integerPart, ...rest] = text.split(".");
-  const signed = integerPart.startsWith("-");
-  const digits = signed ? integerPart.slice(1) : integerPart;
-  const withCommas = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return `${signed ? "-" : ""}${withCommas}${rest.length > 0 ? `.${rest.join(".")}` : ""}`;
-}
-
-/**
- * Expand JS exponent notation ("1e-7", "1.5e+21") into a plain
- * decimal string, so an operand or an exactly-representable result
- * can be shown digit for digit instead of rounded to the display
- * grain. Non-exponent input is returned unchanged.
- */
-function expandExponentNotation(text: string): string {
-  const match = text.match(/^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
-  if (!match) return text;
-  const [, sign, integerDigits, fractionDigits = "", exponentText] = match;
-  const digits = integerDigits + fractionDigits;
-  const decimalIndex = integerDigits.length + Number(exponentText);
-  if (decimalIndex <= 0) return `${sign}0.${"0".repeat(-decimalIndex)}${digits}`;
-  if (decimalIndex >= digits.length) return `${sign}${digits}${"0".repeat(decimalIndex - digits.length)}`;
-  return `${sign}${digits.slice(0, decimalIndex)}.${digits.slice(decimalIndex)}`;
-}
 
 function withCommas(decimalText: string): string {
   const [integerPart, ...rest] = decimalText.split(".");
@@ -193,73 +273,135 @@ function withCommas(decimalText: string): string {
 }
 
 /**
- * An operand as the asker wrote it (shortest round-trip decimal):
- * 0.1234567 stays 0.1234567 instead of being rounded to 0.123457
- * in the stated expression (external re-inspection 2026-12-31).
+ * The exact decimal expansion of a rational when it terminates
+ * within `maxPlaces` decimal places, else null. A reduced
+ * denominator of the form 2^a·5^b terminates in max(a, b) places;
+ * any other denominator (1000000/3, km→マイル) never terminates,
+ * however large the integer part — the case the float display
+ * got wrong by treating its own rounding error as noise.
  */
-function formatOperand(value: number): string {
-  return withCommas(expandExponentNotation(String(value === 0 ? 0 : value)));
+function exactDecimalText(value: ExactRational, maxPlaces: number): string | null {
+  let rest = value.denominator;
+  let twos = 0;
+  while (rest % 2n === 0n) { rest /= 2n; twos += 1; }
+  let fives = 0;
+  while (rest % 5n === 0n) { rest /= 5n; fives += 1; }
+  if (rest !== 1n) return null;
+  const places = Math.max(twos, fives);
+  if (places > maxPlaces) return null;
+  const scaled = value.numerator * 2n ** BigInt(places - twos) * 5n ** BigInt(places - fives);
+  return scaledDecimalText(scaled, places);
+}
+
+/** Decimal text for scaled / 10^places, trailing fraction zeros trimmed. */
+function scaledDecimalText(scaled: bigint, places: number): string {
+  const sign = scaled < 0n ? "-" : "";
+  const digits = (scaled < 0n ? -scaled : scaled).toString().padStart(places + 1, "0");
+  const integerPart = places === 0 ? digits : digits.slice(0, -places);
+  const fractionPart = places === 0 ? "" : digits.slice(-places).replace(/0+$/, "");
+  return `${sign}${integerPart}${fractionPart ? `.${fractionPart}` : ""}`;
 }
 
 /**
- * A result with its honesty marker. When the computed value has a
- * short exact decimal form (<=10 decimal places, <=15 significant
- * digits — 0.1234567, 0.000001), that form is shown as-is. When it
- * does not (1÷3, 1÷7, unit conversions), the value is rounded to
- * the display grain and prefixed with 約, unless the rounding only
- * removes binary float noise (0.1+0.2 = 0.3 exactly in decimal).
- * A rounded value is never presented as exact.
+ * Round a rational to `places` decimals, half away from zero
+ * （四捨五入 on the magnitude), returning the scaled integer
+ * round(value × 10^places) and whether rounding changed the value.
  */
-function formatResult(value: number, maxDecimals: number): string {
-  const exactText = expandExponentNotation(String(value === 0 ? 0 : value));
-  const fraction = exactText.split(".")[1] ?? "";
-  const significantDigits = exactText.replace("-", "").replace(".", "").replace(/^0+/, "").length;
-  if (fraction.length <= 10 && significantDigits <= 15) return withCommas(exactText);
-  const factor = 10 ** maxDecimals;
-  const rounded = Math.round(value * factor) / factor;
-  const floatNoise = Math.max(1e-12, Math.abs(value) * 1e-12);
-  const approximate = Math.abs(value - rounded) > floatNoise;
-  return `${approximate ? "約" : ""}${formatNumber(value, maxDecimals)}`;
+function roundRationalToPlaces(value: ExactRational, places: number): { scaled: bigint; changed: boolean } {
+  const scaledNumerator = value.numerator * 10n ** BigInt(places);
+  const magnitude = scaledNumerator < 0n ? -scaledNumerator : scaledNumerator;
+  const quotient = magnitude / value.denominator;
+  const remainder = magnitude % value.denominator;
+  const roundedMagnitude = remainder * 2n >= value.denominator ? quotient + 1n : quotient;
+  const scaled = scaledNumerator < 0n ? -roundedMagnitude : roundedMagnitude;
+  return { scaled, changed: remainder !== 0n };
 }
 
-function formatYen(value: number): string {
-  const rounded = Math.round(value * 100) / 100;
-  const body = Number.isInteger(rounded)
-    ? String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
-    : formatNumber(rounded, 2);
-  // A whole 万円 form rides along when it is exact at the
-  // 100-yen grain: 5,580,000円（558万円） — the form the asker
-  // most likely expects back for a magnitude amount.
-  if (Number.isInteger(rounded) && rounded >= 10_000 && rounded % 100 === 0) {
-    return `${body}円（${formatNumber(rounded / 10_000, 2)}万円）`;
+/**
+ * An operand as the asker wrote it, digit for digit:
+ * 0.1234567 stays 0.1234567 and 9007199254740993 stays itself
+ * instead of being rewritten through a float
+ * (external re-re-inspection 2026-12-31).
+ */
+function formatOperand(value: ExactRational): string {
+  const exact = exactDecimalText(value, MAX_OPERAND_DIGITS);
+  // Operands are parsed from decimal text, so they always terminate.
+  return withCommas(exact ?? value.numerator.toString());
+}
+
+/**
+ * A result with its honesty marker, decided on the exact value:
+ * a result whose exact decimal form fits in 10 decimal places is
+ * shown as-is (0.1234567, 0.000001, 1000000.1−1000000 = 0.1);
+ * anything else — non-terminating (1000000÷3, 1000000km→マイル)
+ * or longer than 10 places — is rounded to 6 decimals and
+ * prefixed with 約. A rounded value is never presented as exact,
+ * and an exact value is never marked approximate.
+ */
+function formatResult(value: ExactRational): string {
+  const exact = exactDecimalText(value, 10);
+  if (exact !== null) return withCommas(exact);
+  const { scaled } = roundRationalToPlaces(value, 6);
+  return `約${withCommas(scaledDecimalText(scaled, 6))}`;
+}
+
+/**
+ * A yen result at the 銭 (2-decimal) grain: exact within 2 places
+ * as-is, otherwise rounded to 2 places and marked 約. A whole
+ * 万円 form rides along when it is exact at the 100-yen grain:
+ * 5,580,000円（558万円） — the form the asker most likely expects
+ * back for a magnitude amount. Non-zero results below 0.01円 are
+ * refused before this point, so 約0円 can never be stated.
+ */
+function formatYen(value: ExactRational): string {
+  const exact = exactDecimalText(value, 2);
+  if (exact === null) {
+    const { scaled } = roundRationalToPlaces(value, 2);
+    return `約${withCommas(scaledDecimalText(scaled, 2))}円`;
+  }
+  const body = withCommas(exact);
+  if (value.denominator === 1n && value.numerator >= 10_000n && value.numerator % 100n === 0n) {
+    const manYen = exactDecimalText(
+      makeRational(value.numerator, 10_000n),
+      2,
+    );
+    if (manYen !== null) return `${body}円（${withCommas(manYen)}万円）`;
   }
   return `${body}円`;
 }
 
 /** Whole-yen rounding for tax results; the flag is stated in the answer when it bites. */
-function roundYen(value: number): { result: number; rounded: boolean } {
-  const result = Math.round(value);
-  return { result, rounded: Math.abs(value - result) > 1e-9 };
+function roundYen(value: ExactRational): { result: ExactRational; rounded: boolean } {
+  const { scaled, changed } = roundRationalToPlaces(value, 0);
+  return { result: rationalFromInteger(scaled), rounded: changed };
 }
 
 /* ------------------------------------------------------------------ */
 /* Tax constructions                                                   */
 /* ------------------------------------------------------------------ */
 
-function taxIncluded(amountYen: number, amountSurface: string, rate: ParsedRate, leadSurface?: string): OriginDeterministicCalculationQuestion {
-  const { result, rounded } = roundYen((amountYen * (100 + rate.percent)) / 100);
+const HUNDRED = rationalFromInteger(100n);
+
+function taxIncluded(amountYen: ExactRational, amountSurface: string, rate: ParsedRate, leadSurface?: string): OriginDeterministicCalculationQuestion {
+  const resultYen = divideRational(
+    multiplyRational(amountYen, addRational(HUNDRED, rate.percent)),
+    HUNDRED,
+  );
   return {
     kind: "tax-included",
     language: "ja",
     leadSurface: leadSurface ?? `${amountSurface}の消費税${rate.surface}込みの金額`,
-    resultYen: result,
-    rounded,
+    resultYen,
+    rounded: roundYen(resultYen).rounded,
   };
 }
 
-function taxExcluded(amountYen: number, leadSurface: string, rate: ParsedRate): OriginDeterministicCalculationQuestion {
-  const { result, rounded } = roundYen((amountYen * 100) / (100 + rate.percent));
-  return { kind: "tax-excluded", language: "ja", leadSurface, resultYen: result, rounded };
+function taxExcluded(amountYen: ExactRational, leadSurface: string, rate: ParsedRate): OriginDeterministicCalculationQuestion {
+  const resultYen = divideRational(
+    multiplyRational(amountYen, HUNDRED),
+    addRational(HUNDRED, rate.percent),
+  );
+  return { kind: "tax-excluded", language: "ja", leadSurface, resultYen, rounded: roundYen(resultYen).rounded };
 }
 
 function parseTaxConstructions(core: string): OriginDeterministicCalculationQuestion | null {
@@ -271,8 +413,9 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
   ));
   if (a1) {
     const amountYen = parseYenAmountToken(a1[1]);
-    if (amountYen === null) return null;
-    return taxIncluded(amountYen, `${a1[1].replace(/\s+/g, "")}円`, rateFromMatch(a1, 2, 3));
+    const rate = rateFromMatch(a1, 2, 3);
+    if (amountYen === null || rate === null) return null;
+    return taxIncluded(amountYen, `${a1[1].replace(/\s+/g, "")}円`, rate);
   }
   // A2: 「200万円に消費税10%を加えた金額は？」 / 「200万円に10%の消費税を加えた金額は？」
   // Conditional verb forms are the same whole-question calculation:
@@ -288,6 +431,7 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     const amountYen = parseYenAmountToken(a2[1]);
     if (amountYen === null) return null;
     const rate = a2[2] !== undefined ? rateFromMatch(a2, 2, 3) : rateFromMatch(a2, 4, 5);
+    if (rate === null) return null;
     return taxIncluded(amountYen, `${a2[1].replace(/\s+/g, "")}円`, rate);
   }
   // A3: the same addition without naming the tax:
@@ -299,6 +443,7 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     const amountYen = parseYenAmountToken(a3[1]);
     if (amountYen === null) return null;
     const rate = a3[2] !== undefined ? rateFromMatch(a3, 2, 3) : rateFromMatch(a3, 4, 5);
+    if (rate === null) return null;
     const amountSurface = `${a3[1].replace(/\s+/g, "")}円`;
     return taxIncluded(amountYen, amountSurface, rate, `${amountSurface}に${rate.surface}を加えた金額`);
   }
@@ -310,6 +455,7 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     const amountYen = parseYenAmountToken(b1[1]);
     if (amountYen === null) return null;
     const rate = rateFromMatch(b1, 2, 3);
+    if (rate === null) return null;
     const amountSurface = `${b1[1].replace(/\s+/g, "")}円`;
     return taxExcluded(amountYen, `${amountSurface}（消費税${rate.surface}込み）の税抜金額`, rate);
   }
@@ -321,6 +467,7 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     const amountYen = parseYenAmountToken(b2[3]);
     if (amountYen === null) return null;
     const rate = rateFromMatch(b2, 1, 2);
+    if (rate === null) return null;
     const amountSurface = `${b2[3].replace(/\s+/g, "")}円`;
     return taxExcluded(amountYen, `消費税${rate.surface}込みの${amountSurface}の税抜金額`, rate);
   }
@@ -332,6 +479,7 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     const amountYen = parseYenAmountToken(b3[1]);
     if (amountYen === null) return null;
     const rate = rateFromMatch(b3, 2, 3);
+    if (rate === null) return null;
     const amountSurface = `${b3[1].replace(/\s+/g, "")}円`;
     return taxExcluded(amountYen, `${amountSurface}の消費税${rate.surface}抜きの金額`, rate);
   }
@@ -347,15 +495,18 @@ function parseTaxConstructions(core: string): OriginDeterministicCalculationQues
     const rate = b4[1] !== undefined ? rateFromMatch(b4, 1, 2) : rateFromMatch(b4, 5, 6);
     const amountToken = b4[1] !== undefined ? b4[3] : b4[4];
     const amountYen = parseYenAmountToken(amountToken ?? "");
-    if (amountYen === null) return null;
+    if (amountYen === null || rate === null) return null;
     const amountSurface = `${(amountToken ?? "").replace(/\s+/g, "")}円`;
-    const { result, rounded } = roundYen(amountYen - (amountYen * 100) / (100 + rate.percent));
+    const resultYen = subtractRational(
+      amountYen,
+      divideRational(multiplyRational(amountYen, HUNDRED), addRational(HUNDRED, rate.percent)),
+    );
     return {
       kind: "tax-amount",
       language: "ja",
       leadSurface: `消費税${rate.surface}込みの${amountSurface}のうち消費税額`,
-      resultYen: result,
-      rounded,
+      resultYen,
+      rounded: roundYen(resultYen).rounded,
     };
   }
   return null;
@@ -419,14 +570,14 @@ function parsePercentConstructions(core: string): OriginDeterministicCalculation
   ));
   if (off) {
     const amountYen = parseYenAmountToken(off[1]);
-    if (amountYen === null) return null;
     const rate = rateFromMatch(off, 2, 3);
+    if (amountYen === null || rate === null) return null;
     const amountSurface = `${off[1].replace(/\s+/g, "")}円`;
     return {
       kind: "percent-off",
       language: "ja",
       leadSurface: `${amountSurface}の${rate.surface}引き`,
-      resultYen: (amountYen * (100 - rate.percent)) / 100,
+      resultYen: divideRational(multiplyRational(amountYen, subtractRational(HUNDRED, rate.percent)), HUNDRED),
       rounded: false,
     };
   }
@@ -438,14 +589,14 @@ function parsePercentConstructions(core: string): OriginDeterministicCalculation
   ));
   if (ofYen) {
     const amountYen = parseYenAmountToken(ofYen[1]);
-    if (amountYen === null) return null;
     const rate = rateFromMatch(ofYen, 3, 4);
+    if (amountYen === null || rate === null) return null;
     const amountSurface = `${ofYen[1].replace(/\s+/g, "")}円`;
     return {
       kind: "percent-of",
       language: "ja",
       leadSurface: `${amountSurface}の${ofYen[2] ?? ""}${rate.surface}`,
-      resultYen: (amountYen * rate.percent) / 100,
+      resultYen: divideRational(multiplyRational(amountYen, rate.percent), HUNDRED),
       rounded: false,
     };
   }
@@ -462,12 +613,13 @@ function parsePercentConstructions(core: string): OriginDeterministicCalculation
     }
     if (tail === "いくつ" && !["人", "個", "本", "枚", "台", "件", "冊", "匹", "頭", "羽", "杯", "箱", "袋", "セット"].includes(unitSurface)) return null;
     const rate = rateFromMatch(ofUnit, 3, 4);
-    const amount = Number(ofUnit[1]);
+    const amount = parseDecimalRational(ofUnit[1]);
+    if (rate === null || amount === null) return null;
     return {
       kind: "percent-of-unit",
       language: "ja",
-      leadSurface: `${ofUnit[1]}${unitSurface}の${rate.surface}`,
-      resultValue: (amount * rate.percent) / 100,
+      leadSurface: `${formatOperand(amount)}${unitSurface}の${rate.surface}`,
+      resultValue: divideRational(multiplyRational(amount, rate.percent), HUNDRED),
       unitSurface,
     };
   }
@@ -481,12 +633,15 @@ function parsePercentConstructions(core: string): OriginDeterministicCalculation
 const ARITHMETIC_UNIT_PATTERN = PERCENT_UNIT_PATTERN;
 
 function arithmeticResult(
-  a: number,
+  aText: string,
   aUnit: string,
   op: "+" | "-" | "×" | "÷",
-  b: number,
+  bText: string,
   bUnit: string,
 ): OriginDeterministicCalculationQuestion | null {
+  const a = parseDecimalRational(aText);
+  const b = parseDecimalRational(bText);
+  if (a === null || b === null) return null;
   const aSurface = `${formatOperand(a)}${aUnit}`;
   // A percent second operand makes the operation a percent-of,
   // whatever the operator glyph (「40人×75%」, 「200円の10%」の
@@ -497,15 +652,17 @@ function arithmeticResult(
       kind: "percent-of-unit",
       language: "ja",
       leadSurface: `${aSurface}の${formatOperand(b)}%`,
-      resultValue: (a * b) / 100,
+      resultValue: divideRational(multiplyRational(a, b), HUNDRED),
       unitSurface: aUnit,
     };
   }
   const unitSurface = aUnit || bUnit;
   if (aUnit && bUnit && aUnit !== bUnit) return null;
-  if (op === "÷" && b === 0) return { kind: "division-by-zero", language: "ja" };
-  const resultValue = op === "+" ? a + b : op === "-" ? a - b : op === "×" ? a * b : a / b;
-  if (!Number.isFinite(resultValue)) return null;
+  if (op === "÷" && isZeroRational(b)) return { kind: "division-by-zero", language: "ja" };
+  const resultValue = op === "+" ? addRational(a, b)
+    : op === "-" ? subtractRational(a, b)
+    : op === "×" ? multiplyRational(a, b)
+    : divideRational(a, b);
   const bSurface = `${formatOperand(b)}${bUnit}`;
   return {
     kind: "arithmetic",
@@ -531,7 +688,7 @@ function parseArithmetic(core: string): OriginDeterministicCalculationQuestion |
     const bUnitRaw = symbolic[5] ?? "";
     if (aUnit !== "" && aUnit !== "円" && bUnitRaw !== "%" && bUnitRaw !== "パーセント") return null;
     const op = symbolic[3] === "*" || symbolic[3] === "✕" ? "×" : symbolic[3] === "/" ? "÷" : symbolic[3] as "+" | "-" | "×" | "÷";
-    return arithmeticResult(Number(symbolic[1]), aUnit, op, Number(symbolic[4]), bUnitRaw);
+    return arithmeticResult(symbolic[1], aUnit, op, symbolic[4], bUnitRaw);
   }
   // Verbal forms over yen / bare numbers.
   const verbal: ReadonlyArray<{
@@ -555,7 +712,7 @@ function parseArithmetic(core: string): OriginDeterministicCalculationQuestion |
     const aUnit = match[2] ?? "";
     const bUnit = op === "÷" ? "" : (match[4] ?? "");
     if (aUnit && bUnit && aUnit !== bUnit) return null;
-    return arithmeticResult(Number(match[1]), aUnit, op, Number(match[3]), bUnit);
+    return arithmeticResult(match[1], aUnit, op, match[3], bUnit);
   }
   return null;
 }
@@ -566,36 +723,36 @@ function parseArithmetic(core: string): OriginDeterministicCalculationQuestion |
 
 interface ConversionUnit {
   dimension: "length" | "weight" | "volume";
-  /** Factor to the dimension's base unit (m / kg / L). */
-  toBase: number;
+  /** Exact factor to the dimension's base unit (m / kg / L), as decimal text. */
+  toBase: string;
 }
 
 const CONVERSION_UNITS: Readonly<Record<string, ConversionUnit>> = {
-  "キロメートル": { dimension: "length", toBase: 1000 },
-  "km": { dimension: "length", toBase: 1000 },
-  "メートル": { dimension: "length", toBase: 1 },
-  "m": { dimension: "length", toBase: 1 },
-  "センチメートル": { dimension: "length", toBase: 0.01 },
-  "cm": { dimension: "length", toBase: 0.01 },
-  "ミリメートル": { dimension: "length", toBase: 0.001 },
-  "mm": { dimension: "length", toBase: 0.001 },
-  "マイル": { dimension: "length", toBase: 1609.344 },
-  "インチ": { dimension: "length", toBase: 0.0254 },
-  "フィート": { dimension: "length", toBase: 0.3048 },
-  "ヤード": { dimension: "length", toBase: 0.9144 },
-  "トン": { dimension: "weight", toBase: 1000 },
-  "t": { dimension: "weight", toBase: 1000 },
-  "キログラム": { dimension: "weight", toBase: 1 },
-  "kg": { dimension: "weight", toBase: 1 },
-  "グラム": { dimension: "weight", toBase: 0.001 },
-  "g": { dimension: "weight", toBase: 0.001 },
-  "ポンド": { dimension: "weight", toBase: 0.45359237 },
-  "リットル": { dimension: "volume", toBase: 1 },
-  "L": { dimension: "volume", toBase: 1 },
-  "l": { dimension: "volume", toBase: 1 },
-  "ミリリットル": { dimension: "volume", toBase: 0.001 },
-  "ml": { dimension: "volume", toBase: 0.001 },
-  "cc": { dimension: "volume", toBase: 0.001 },
+  "キロメートル": { dimension: "length", toBase: "1000" },
+  "km": { dimension: "length", toBase: "1000" },
+  "メートル": { dimension: "length", toBase: "1" },
+  "m": { dimension: "length", toBase: "1" },
+  "センチメートル": { dimension: "length", toBase: "0.01" },
+  "cm": { dimension: "length", toBase: "0.01" },
+  "ミリメートル": { dimension: "length", toBase: "0.001" },
+  "mm": { dimension: "length", toBase: "0.001" },
+  "マイル": { dimension: "length", toBase: "1609.344" },
+  "インチ": { dimension: "length", toBase: "0.0254" },
+  "フィート": { dimension: "length", toBase: "0.3048" },
+  "ヤード": { dimension: "length", toBase: "0.9144" },
+  "トン": { dimension: "weight", toBase: "1000" },
+  "t": { dimension: "weight", toBase: "1000" },
+  "キログラム": { dimension: "weight", toBase: "1" },
+  "kg": { dimension: "weight", toBase: "1" },
+  "グラム": { dimension: "weight", toBase: "0.001" },
+  "g": { dimension: "weight", toBase: "0.001" },
+  "ポンド": { dimension: "weight", toBase: "0.45359237" },
+  "リットル": { dimension: "volume", toBase: "1" },
+  "L": { dimension: "volume", toBase: "1" },
+  "l": { dimension: "volume", toBase: "1" },
+  "ミリリットル": { dimension: "volume", toBase: "0.001" },
+  "ml": { dimension: "volume", toBase: "0.001" },
+  "cc": { dimension: "volume", toBase: "0.001" },
 };
 
 const CONVERSION_UNIT_PATTERN = Object.keys(CONVERSION_UNITS)
@@ -603,48 +760,69 @@ const CONVERSION_UNIT_PATTERN = Object.keys(CONVERSION_UNITS)
   .join("|");
 
 function conversionResult(
-  value: number,
+  valueText: string,
   fromSurface: string,
   toSurface: string,
 ): OriginDeterministicCalculationQuestion | null {
   const from = CONVERSION_UNITS[fromSurface];
   const to = CONVERSION_UNITS[toSurface];
   if (!from || !to || from.dimension !== to.dimension) return null;
+  const value = parseDecimalRational(valueText);
+  const fromFactor = parseDecimalRational(from.toBase);
+  const toFactor = parseDecimalRational(to.toBase);
+  if (value === null || fromFactor === null || toFactor === null) return null;
   return {
     kind: "unit-conversion",
     language: "ja",
     leadSurface: `${formatOperand(value)}${fromSurface}`,
-    resultValue: (value * from.toBase) / to.toBase,
+    resultValue: divideRational(multiplyRational(value, fromFactor), toFactor),
     resultPrefix: "",
     unitSurface: toSurface,
   };
+}
+
+function celsiusToFahrenheit(value: ExactRational): ExactRational {
+  return addRational(
+    divideRational(multiplyRational(value, rationalFromInteger(9n)), rationalFromInteger(5n)),
+    rationalFromInteger(32n),
+  );
+}
+
+function fahrenheitToCelsius(value: ExactRational): ExactRational {
+  return divideRational(
+    multiplyRational(subtractRational(value, rationalFromInteger(32n)), rationalFromInteger(5n)),
+    rationalFromInteger(9n),
+  );
 }
 
 function parseUnitConversion(core: string): OriginDeterministicCalculationQuestion | null {
   const e1 = core.match(new RegExp(
     `^(\\d+(?:\\.\\d+)?)\\s*(${CONVERSION_UNIT_PATTERN})は(?:何|いくつ)(${CONVERSION_UNIT_PATTERN})(?:ですか|です|でしょう|かな|だ|なの|の)?$`,
   ));
-  if (e1) return conversionResult(Number(e1[1]), e1[2], e1[3]);
+  if (e1) return conversionResult(e1[1], e1[2], e1[3]);
   const e2 = core.match(new RegExp(
     `^(\\d+(?:\\.\\d+)?)\\s*(${CONVERSION_UNIT_PATTERN})は(${CONVERSION_UNIT_PATTERN})で(?:いくつ|何)?(?:ですか|です|でしょう|かな|だ|なの|の)?$`,
   ));
-  if (e2) return conversionResult(Number(e2[1]), e2[2], e2[3]);
+  if (e2) return conversionResult(e2[1], e2[2], e2[3]);
   const e3 = core.match(new RegExp(
     `^(\\d+(?:\\.\\d+)?)\\s*(${CONVERSION_UNIT_PATTERN})を(${CONVERSION_UNIT_PATTERN})に(?:換算|変換)すると(?:いくつ|何)?(?:ですか|です|でしょう|かな|だ|なの|の)?$`,
   ));
-  if (e3) return conversionResult(Number(e3[1]), e3[2], e3[3]);
+  if (e3) return conversionResult(e3[1], e3[2], e3[3]);
   // Temperature: the only dimension whose conversion is not a
-  // ratio. NFKC folds ℃/℉ to °C/°F.
+  // ratio. NFKC folds ℃/℉ to °C/°F. Exact: °F = °C×9/5+32,
+  // °C = (°F−32)×5/9 on the rational value (華氏100度 = 340/9,
+  // displayed 約37.777778, never a float-rounded exact).
   const t1 = core.match(
     /^摂氏(-?\d+(?:\.\d+)?)度は華氏(?:何度)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/,
   );
   if (t1) {
-    const value = Number(t1[1]);
+    const value = parseDecimalRational(t1[1]);
+    if (value === null) return null;
     return {
       kind: "temperature-conversion",
       language: "ja",
       leadSurface: `摂氏${formatOperand(value)}度`,
-      resultValue: (value * 9) / 5 + 32,
+      resultValue: celsiusToFahrenheit(value),
       resultPrefix: "華氏",
       unitSurface: "度",
     };
@@ -653,12 +831,13 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     /^華氏(-?\d+(?:\.\d+)?)度は摂氏(?:何度)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/,
   );
   if (t2) {
-    const value = Number(t2[1]);
+    const value = parseDecimalRational(t2[1]);
+    if (value === null) return null;
     return {
       kind: "temperature-conversion",
       language: "ja",
       leadSurface: `華氏${formatOperand(value)}度`,
-      resultValue: ((value - 32) * 5) / 9,
+      resultValue: fahrenheitToCelsius(value),
       resultPrefix: "摂氏",
       unitSurface: "度",
     };
@@ -667,12 +846,13 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     /^(-?\d+(?:\.\d+)?)\s*°Cは°?Fで(?:何度|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/,
   );
   if (t3) {
-    const value = Number(t3[1]);
+    const value = parseDecimalRational(t3[1]);
+    if (value === null) return null;
     return {
       kind: "temperature-conversion",
       language: "ja",
       leadSurface: `${formatOperand(value)}°C`,
-      resultValue: (value * 9) / 5 + 32,
+      resultValue: celsiusToFahrenheit(value),
       resultPrefix: "",
       unitSurface: "°F",
     };
@@ -681,12 +861,13 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
     /^(-?\d+(?:\.\d+)?)\s*°Fは°?Cで(?:何度|いくつ)?(?:ですか|です|でしょう|かな|だ|なの|の)?$/,
   );
   if (t4) {
-    const value = Number(t4[1]);
+    const value = parseDecimalRational(t4[1]);
+    if (value === null) return null;
     return {
       kind: "temperature-conversion",
       language: "ja",
       leadSurface: `${formatOperand(value)}°F`,
-      resultValue: ((value - 32) * 5) / 9,
+      resultValue: fahrenheitToCelsius(value),
       resultPrefix: "",
       unitSurface: "°C",
     };
@@ -728,21 +909,34 @@ function stripCalculationRequestWrapper(core: string): string {
 }
 
 /**
- * Precision guard (external inspection 2026-12-31): a result whose
- * magnitude exceeds Number.MAX_SAFE_INTEGER cannot be stated
- * exactly with JS numbers, and a non-zero result below 1e-6 would
- * be rounded to 0 by the 6-decimal display — both would present a
- * wrong value as exact. Such questions are not answered
- * deterministically; they keep their existing (model) route.
- * Exactly MAX_SAFE_INTEGER and exactly 1e-6 remain answerable, as
- * does an exact zero.
+ * Range guard (external inspection 2026-12-31, kept under exact
+ * arithmetic): a result whose magnitude exceeds
+ * Number.MAX_SAFE_INTEGER, or a non-zero result below 1e-6 (which
+ * the 6-decimal 約 display would round to 約0.000000), is not
+ * answered deterministically; it keeps its existing (model)
+ * route. Exactly MAX_SAFE_INTEGER and exactly 1e-6 remain
+ * answerable, as does an exact zero — so
+ * 9007199254740993−2 = 9007199254740991 answers exactly, with the
+ * operand stated digit for digit. Yen results additionally
+ * refuse a non-zero magnitude below 0.01円 (1銭): 1円の0.001% is
+ * 0.00001円 and must never be stated as 約0円
+ * (external re-re-inspection 2026-12-31).
  */
+const MAX_RESULT_MAGNITUDE = rationalFromInteger(BigInt(Number.MAX_SAFE_INTEGER));
+const MIN_RESULT_MAGNITUDE: ExactRational = { numerator: 1n, denominator: 1_000_000n };
+const MIN_YEN_MAGNITUDE: ExactRational = { numerator: 1n, denominator: 100n };
+
 function isExactlyStatableResult(question: OriginDeterministicCalculationQuestion): boolean {
   if (question.kind === "division-by-zero") return true;
   const result = "resultYen" in question ? question.resultYen : question.resultValue;
-  if (!Number.isFinite(result)) return false;
-  const magnitude = Math.abs(result);
-  return magnitude <= Number.MAX_SAFE_INTEGER && (magnitude === 0 || magnitude >= 1e-6);
+  if (!absAtMost(result, MAX_RESULT_MAGNITUDE)) return false;
+  if (!isZeroRational(result) && !absAtLeast(result, MIN_RESULT_MAGNITUDE)) return false;
+  const yenDenominated = "resultYen" in question
+    || ("unitSurface" in question && question.unitSurface === "円");
+  if (yenDenominated && !isZeroRational(result) && !absAtLeast(result, MIN_YEN_MAGNITUDE)) {
+    return false;
+  }
+  return true;
 }
 
 export function parseOriginDeterministicCalculationQuestion(
@@ -771,26 +965,25 @@ export function buildOriginDeterministicCalculationAnswer(
   switch (question.kind) {
     case "tax-included":
     case "tax-excluded":
-    case "tax-amount":
+    case "tax-amount": {
+      const roundingNote = question.rounded ? "（円未満は四捨五入しました）" : "";
+      return `${question.leadSurface}は、${formatYen(roundYen(question.resultYen).result)}です${roundingNote}。`;
+    }
     case "percent-of":
     case "percent-off": {
-      const roundingNote = question.rounded ? "（円未満は四捨五入しました）" : "";
-      // Percent-of/off yen results are not whole-yen rounded; if the
-      // 2-decimal yen display still rounds the value, say 約 instead
-      // of presenting the rounded figure as exact.
-      const yenRounded = Math.round(question.resultYen * 100) / 100;
-      const approximate = !question.rounded
-        && Math.abs(question.resultYen - yenRounded) > Math.max(1e-12, Math.abs(question.resultYen) * 1e-12);
-      return `${question.leadSurface}は、${approximate ? "約" : ""}${formatYen(question.resultYen)}です${roundingNote}。`;
+      // Percent-of/off yen results are stated at the 銭 grain;
+      // formatYen marks 約 itself when that grain rounds the
+      // exact value.
+      return `${question.leadSurface}は、${formatYen(question.resultYen)}です。`;
     }
     case "percent-of-unit":
-      return `${question.leadSurface}は、${formatResult(question.resultValue, 2)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${formatResult(question.resultValue)}${question.unitSurface}です。`;
     case "arithmetic":
-      return `${question.expressionSurface} = ${formatResult(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.expressionSurface} = ${formatResult(question.resultValue)}${question.unitSurface}です。`;
     case "unit-conversion":
-      return `${question.leadSurface}は、${formatResult(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${formatResult(question.resultValue)}${question.unitSurface}です。`;
     case "temperature-conversion":
-      return `${question.leadSurface}は、${question.resultPrefix}${formatResult(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${question.resultPrefix}${formatResult(question.resultValue)}${question.unitSurface}です。`;
     case "division-by-zero":
       return "0で割ることはできないため、計算できません。";
   }
