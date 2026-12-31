@@ -190,8 +190,8 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
   const mins = Object.fromEntries(
     [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)]
       .map((m) => [m[1], Number(m[2])]));
-  // Actual counts measured 2026-12-31 on the integrated tree (224 total
-  // after Claude v11 patch +4 and v11 regressions +7; runner table, L-3).
+  // Actual counts measured 2026-12-31 on the integrated tree (228 total
+  // after v12 regressions +4; runner table, L-3).
   // Raise a minimum in the same change that adds tests; never lower one.
   assert.deepEqual(mins, {
     's1-core-contract/test/core-contract.node-check.mjs': 68,
@@ -209,6 +209,7 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
     's3-core-hardening/test/property.node-check.mjs': 13,
     's3-core-hardening/test/gate-v11.node-check.mjs': 4,
     's3-core-hardening/test/v11-regressions.node-check.mjs': 7,
+    's3-core-hardening/test/perplexity-v12-regressions.node-check.mjs': 4,
   });
 });
 

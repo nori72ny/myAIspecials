@@ -90,22 +90,78 @@ function isPrivateIpv4(host) {
     || (a === 198 && (b === 18 || b === 19 || b === 51))
     || (a === 203 && b === 0);
 }
-function isPrivateIpv6(host) {
-  const h = host.toLowerCase();
-  if (h === '::1' || h === '::') return true;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h);
-  if (mapped) return isPrivateIpv4(mapped[1]) !== false;
-  // URL normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1.
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16); const lo = parseInt(mappedHex[2], 16);
-    return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`) !== false;
+// D-1 (Perplexity v12): parse IPv6 into hextets and judge by prefix,
+// not by string prefix. The v11 form let translation/embedding
+// prefixes through (64:ff9b::a9fe:a9fe = NAT64 to 169.254.169.254,
+// 2002:a9fe:a9fe:: = 6to4 to the same, ::7f00:1 v4-compatible),
+// plus discard 100::/64, IETF-special 2001::/23 and any non-global
+// space (4000::1). Embedded IPv4 is re-judged with isPrivateIpv4;
+// the local-use NAT64 prefix 64:ff9b:1::/48 is refused outright
+// (translator-local semantics, embedding position is not a global
+// destination). Everything else must be global unicast 2000::/3
+// outside the special ranges inside it (2001::/23, 2001:db8::/32,
+// 3fff::/20 documentation). Unparseable input fails closed.
+function parseIpv6(host) {
+  let h = host.toLowerCase();
+  const zone = h.indexOf('%');
+  if (zone !== -1) return null; // zone ids are link-local shorthand
+  const dotted = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (dotted) {
+    const o = dotted.slice(1).map(Number);
+    if (o.some((n) => n > 255)) return null;
+    const hi = ((o[0] << 8) | o[1]).toString(16);
+    const lo = ((o[2] << 8) | o[3]).toString(16);
+    h = `${h.slice(0, dotted.index)}${hi}:${lo}`;
   }
-  const first = h.split(':')[0];
-  const n = first === '' ? 0 : parseInt(first, 16);
-  if (Number.isNaN(n)) return true;
-  return (n & 0xffc0) === 0xfe80 || (n & 0xfe00) === 0xfc00
-    || (n & 0xff00) === 0xff00 || h.startsWith('2001:db8:') || h === '2001:db8::';
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const part = (t) => (t === '' ? [] : t.split(':'));
+  const head = part(halves[0]);
+  const tail = halves.length === 2 ? part(halves[1]) : null;
+  let groups;
+  if (tail === null) {
+    if (head.length !== 8) return null;
+    groups = head;
+  } else {
+    if (head.length + tail.length > 7) return null;
+    groups = [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail];
+  }
+  if (groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => parseInt(g, 16));
+}
+const embeddedV4Private = (hi, lo) => isPrivateIpv4(
+  `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`) !== false;
+function isPrivateIpv6(host) {
+  const g = parseIpv6(host);
+  if (g === null) return true;
+  const [a, b, c] = g;
+  const zeros = (n) => g.slice(0, n).every((x) => x === 0);
+  // IPv4-embedded forms: re-judge the embedded address.
+  if (zeros(5) && g[5] === 0xffff) return embeddedV4Private(g[6], g[7]); // ::ffff:0:0/96 mapped
+  if (zeros(6)) return embeddedV4Private(g[6], g[7]); // ::/96 v4-compatible (incl. ::, ::1)
+  if (a === 0x64 && b === 0xff9b && c === 0
+      && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    return embeddedV4Private(g[6], g[7]); // 64:ff9b::/96 NAT64 well-known
+  }
+  if (a === 0x64 && b === 0xff9b && c === 0x1) return true; // 64:ff9b:1::/48 local-use NAT64
+  if (a === 0x2002) return embeddedV4Private(b, c); // 2002::/16 6to4
+  // Global unicast only, minus special ranges inside 2000::/3.
+  if ((a & 0xe000) !== 0x2000) return true; // incl. 100::/64, fc00::/7, fe80::/10, ff00::/8, 5f00::/16
+  if (a === 0x2001 && b < 0x200) return true; // 2001::/23 IETF special (Teredo, benchmarking, ORCHID, ...)
+  if (a === 0x2001 && b === 0xdb8) return true; // 2001:db8::/32 documentation
+  if (a === 0x3fff && (b & 0xf000) === 0) return true; // 3fff::/20 documentation
+  return false;
+}
+// D-2 (Perplexity v12): single source for the wiring-side DNS
+// re-check. A resolved A/AAAA answer is a public destination only
+// if this returns true for EVERY answer; format-valid hostnames
+// alone never prove the resolved address is public (rebinding).
+export function isPublicIpAddress(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  const host = value.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host.includes(':')) return !isPrivateIpv6(host);
+  const v4 = isPrivateIpv4(host);
+  return v4 === false;
 }
 export function isValidEndpoint(value) {
   if (typeof value !== 'string' || value.length === 0
