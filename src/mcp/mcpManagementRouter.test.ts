@@ -49,7 +49,7 @@ function fixture(failProbe = false) {
   const app = express(); app.use(express.json());
   // Header identity is ONLY a test adapter; never use this in production.
   app.use(createMcpManagementRouter({ appOrigin: origin, service, authenticate: async req => req.get('test-user') ? { subjectId: req.get('test-user')! } : null }));
-  const headers = { origin, 'x-origin-mcp-intent': 'manage', 'test-user': 'alice' };
+  const headers = { origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage', 'test-user': 'alice' };
   async function register() { return (await request(app).post('/api/mcp/connections').set(headers).send({ serverId: 'docs' }).expect(201)).body.connection as McpConnectionRecord; }
   return { app, records, granted, toolCatalog, store, toolGrants, token, service, close, connect, createProbe, resolveCredential, disconnectCredential, headers, register };
 }
@@ -89,6 +89,10 @@ describe('MCP management ownership, credentials and concurrency', () => {
       // 外部8.42/10是正: same-origin申告は実Host一致が前提（本番相当に明示）
       .set({ ...f.headers, host: 'origin.example.com', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })
       .send({ serverId: 'docs' }).expect(201);
+    // 外部8.05/10是正: 正規Origin＋intentでも実Hostが別なら403。
+    const g = fixture();
+    await request(g.app).post('/api/mcp/connections')
+      .set({ ...g.headers, host: 'other.example.com' }).send({ serverId: 'docs' }).expect(403);
   });
   it('requires mutation intent for deletes and rejects spoofed identity/secret fields', async () => {
     const f = fixture(); const record = await f.register();
@@ -110,9 +114,9 @@ describe('MCP management ownership, credentials and concurrency', () => {
       authenticate: async () => ({ subjectId: 'alice', sessionBinding: '33333333-3333-4333-8333-333333333333' }) }));
     current = Date.parse(server.zeroCostEvidence.expiresAt);
     expect((await request(app).get('/api/mcp/status').expect(200)).body.servers).toEqual([]);
-    await request(app).post('/api/mcp/connections').set({ origin, 'x-origin-mcp-intent': 'manage' }).send({ serverId: 'docs' }).expect(409);
-    await request(app).post(`/api/mcp/connections/${existing.id}/check`).set({ origin, 'x-origin-mcp-intent': 'manage' }).send({ version: 1 }).expect(409);
-    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
+    await request(app).post('/api/mcp/connections').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({ serverId: 'docs' }).expect(409);
+    await request(app).post(`/api/mcp/connections/${existing.id}/check`).set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({ version: 1 }).expect(409);
+    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
     await request(app).get('/api/mcp/oauth/docs/callback?state=x&code=y').expect(409);
     expect(begin).not.toHaveBeenCalled(); expect(complete).not.toHaveBeenCalled(); expect(f.createProbe).not.toHaveBeenCalled();
     expect(f.resolveCredential).toHaveBeenCalledTimes(1);
@@ -224,7 +228,7 @@ describe('MCP management ownership, credentials and concurrency', () => {
       oauth: { begin, complete, supports },
       authenticate: async req => req.get('test-user') ? { subjectId: req.get('test-user')!, sessionBinding: req.get('test-session') ?? undefined } : null,
     }));
-    const headers = { origin, 'x-origin-mcp-intent': 'manage', 'test-user': 'alice', 'test-session': '33333333-3333-4333-8333-333333333333' };
+    const headers = { origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage', 'test-user': 'alice', 'test-session': '33333333-3333-4333-8333-333333333333' };
     const status = await request(app).get('/api/mcp/status').set({ 'test-user': 'alice', 'test-session': headers['test-session'] }).expect(200);
     expect(status.body.servers).toEqual([{ id: 'docs', label: 'Documents', authMode: 'oauth' }]);
 
@@ -256,7 +260,7 @@ describe('MCP management ownership, credentials and concurrency', () => {
     app.use(createMcpManagementRouter({ appOrigin: origin, service: f.service,
       oauth: { supports: () => false, begin: vi.fn(), complete: vi.fn() },
       authenticate: async () => ({ subjectId: 'alice', sessionBinding: '33333333-3333-4333-8333-333333333333' }) }));
-    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
+    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
   });
   it('keeps OAuth disabled when no server broker is configured', async () => {
     const f = fixture();

@@ -99,6 +99,7 @@ describe('POST /api/interop/v1/session', () => {
     const { app, auditEvents } = appFor();
     const response = await request(app)
       .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
       .set('Origin', 'https://origin.example')
       .send({ scopes: ['agent.run'] });
     expect(response.status).toBe(201);
@@ -130,10 +131,24 @@ describe('POST /api/interop/v1/session', () => {
     expect(auditEvents.some((event) => event.event === 'session-issued')).toBe(false);
   });
 
+  // 外部8.05/10是正: ヘッダ無し＋APP_URL Origin明示・別Hostでも発行しない。
+  it('refuses headerless APP_URL origin on a different host', async () => {
+    const { app, auditEvents } = appFor();
+    const response = await request(app)
+      .post('/api/interop/v1/session')
+      .set('Host', 'other.example')
+      .set('Origin', 'https://origin.example')
+      .send({ scopes: ['agent.run'] });
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe('AUTH_REQUIRED');
+    expect(auditEvents.some((event) => event.event === 'session-issued')).toBe(false);
+  });
+
   it('refuses scopes for capabilities this slice does not implement', async () => {
     const { app } = appFor();
     const response = await request(app)
       .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
       .set('Origin', 'https://origin.example')
       .send({ scopes: ['image.generate'] });
     expect(response.status).toBe(422);
@@ -655,6 +670,7 @@ describe('POST /api/interop/v1/session default-off (unauthenticated-chain fix)',
     });
     const response = await request(app)
       .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
       .set('Origin', 'https://origin.example')
       .send({ scopes: ['agent.run'] });
     expect(response.status).toBe(503);
@@ -669,6 +685,7 @@ describe('POST /api/interop/v1/session default-off (unauthenticated-chain fix)',
     });
     const response = await request(app)
       .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
       .set('Origin', 'https://origin.example')
       .send({ scopes: ['agent.run'] });
     expect(response.status).toBe(503);

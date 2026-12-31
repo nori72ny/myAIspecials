@@ -37,7 +37,7 @@ function build(fetchImpl: typeof fetch) {
 }
 
 function mutation(target: request.Test) {
-  return target.set('Origin', appOrigin).set('X-Origin-MCP-Intent', 'manage').set('Content-Type', 'application/json');
+  return target.set('Host', 'origin.example.com').set('Origin', appOrigin).set('X-Origin-MCP-Intent', 'manage').set('Content-Type', 'application/json');
 }
 
 function setCookies(res: request.Response): string[] {
@@ -152,6 +152,12 @@ describe('MCP owner session lifecycle', () => {
       .set('Sec-Fetch-Site', 'cross-site')
       .send({ email: 'owner@example.com', password: 'fixture-password' });
     expect(contradictory.status).toBe(403);
+    expect(fetchImpl).not.toHaveBeenCalled();    expect(contradictory.status).toBe(403);
+    // 外部8.05/10是正: 正規Origin＋intentでも実Hostが別なら403・上流未到達。
+    const otherHost = await mutation(request(app).post('/api/mcp/session/login'))
+      .set('Host', 'other.example.com')
+      .send({ email: 'owner@example.com', password: 'fixture-password' });
+    expect(otherHost.status).toBe(403);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
