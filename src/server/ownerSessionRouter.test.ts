@@ -296,6 +296,48 @@ describe("owner session router (shadow, default OFF)", () => {
       .set("Sec-Fetch-Mode", "cors").set("Sec-Fetch-Dest", "empty").send({ passphrase: PASSPHRASE });
     expect(ok.status).toBe(200);
   });
+  // 外部8.42/10是正: 認証入口のAPP_URL実Host境界。ブラウザ越境
+  // （Sec-Fetch cross-site）はAPP_URL Origin明示でも403でストア未到達。
+  // ヘッダ無し非ブラウザはガード通過だが本体認証（401）は不変。
+  // APP_URL http降格は例外にならず403。
+  it("common-guard equivalence: APP_URL cross-host browser request is blocked before store", async () => {
+    let schemaChecks = 0;
+    const inner = new InMemoryOwnerSessionStore();
+    const counting: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, e) => inner.revoke(h, e),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => { schemaChecks++; return true; },
+    };
+    const app = createOriginApp(env({ APP_URL: "https://app.example" }), { ownerSessionStore: counting });
+    const login = await request(app).post("/api/owner/session/login")
+      .set("Origin", "https://app.example").set("Sec-Fetch-Site", "cross-site")
+      .set("Sec-Fetch-Mode", "cors").set("Sec-Fetch-Dest", "empty")
+      .send({ passphrase: PASSPHRASE });
+    expect(login.status).toBe(403);
+    expect(login.headers["set-cookie"]).toBeUndefined();
+    const status = await request(app).get("/api/owner/session/status")
+      .set("Origin", "https://app.example").set("Sec-Fetch-Site", "cross-site");
+    expect(status.status).toBe(403);
+    expect(status.body.csrfToken).toBeUndefined();
+    expect(schemaChecks).toBe(0);
+    // ヘッダ無し＋APP_URL https Origin: ガードは通過し、誤パスフレーズは401
+    const headerless = await request(app).post("/api/owner/session/login")
+      .set("Origin", "https://app.example").send({ passphrase: "wrong-passphrase" });
+    expect(headerless.status).toBe(401);
+    expect(headerless.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("common-guard equivalence: APP_URL http downgrade is not an exception", async () => {
+    const app = appWithStore({ APP_URL: "http://app.example" });
+    const res = await request(app).post("/api/owner/session/login")
+      .set("Origin", "http://app.example").send({ passphrase: PASSPHRASE });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
   it("common-guard equivalence: non-serialized Origin (path/userinfo) is blocked", async () => {
     const app = appWithStore();
     for (const bad of [`${ORIGIN}/path`, "http://user@127.0.0.1"]) {

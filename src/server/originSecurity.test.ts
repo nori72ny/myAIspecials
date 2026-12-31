@@ -27,7 +27,7 @@ describe('applyOriginSecurityHeaders Permissions-Policy', () => {
 });
 
 describe('requireSafeOriginChatRequest Sec-Fetch-Site (共通ガード 2026-12-30)', () => {
-  function runChat(method: string, headers: Record<string, string> = {}) {
+  function runChat(method: string, headers: Record<string, string> = {}, env: Record<string, string> = { APP_URL: 'https://origin-personal.vercel.app' }) {
     const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const req = {
       method,
@@ -42,7 +42,7 @@ describe('requireSafeOriginChatRequest Sec-Fetch-Site (共通ガード 2026-12-3
       json(payload: unknown) { this.body = payload; return this; },
     };
     const next = vi.fn();
-    requireSafeOriginChatRequest({ APP_URL: 'https://origin-personal.vercel.app' })(req, res as never, next);
+    requireSafeOriginChatRequest(env)(req, res as never, next);
     return { next, res };
   }
   const HOST = { host: 'origin-personal.vercel.app' };
@@ -192,6 +192,64 @@ describe('requireSafeOriginChatRequest Sec-Fetch-Site (共通ガード 2026-12-3
     const { next } = runChat('POST', {
       host: 'localhost:5173',
       origin: 'http://localhost:5173',
+      'sec-fetch-site': 'same-origin',
+    });
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  // 外部8.42/10是正: APP_URL例外の実Host境界とFetch Metadata矛盾の
+  // 攻撃テスト行列。same-origin申告＋別Host Origin（APP_URL含む）は
+  // 矛盾として403。none＋APP_URLも例外対象外で403。same-site＋
+  // APP_URL（https）は設定済み越境経路として通過を固定する。
+  it('POST same-origin申告＋APP_URL別Host Origin（矛盾）は403', () => {
+    const { next, res } = runChat('POST', {
+      host: 'api.example',
+      origin: 'https://origin-personal.vercel.app',
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-dest': 'empty',
+    });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('POST APP_URL別Host Origin＋same-siteは通過、noneは403', () => {
+    const base = { host: 'api.example', origin: 'https://origin-personal.vercel.app' };
+    expect(runChat('POST', { ...base, 'sec-fetch-site': 'same-site' }).next).toHaveBeenCalledTimes(1);
+    expect(runChat('POST', { ...base, 'sec-fetch-site': 'none' }).res.statusCode).toBe(403);
+  });
+
+  // http降格: APP_URLがhttp非localhostでも越境例外にならない。
+  // cross-site申告でもヘッダ無しでも403（設定ミスで例外が広がらない）。
+  it('POST APP_URL http降格（非localhost）は例外にならず403', () => {
+    const env = { APP_URL: 'http://app.example' };
+    const base = { host: 'api.example', origin: 'http://app.example' };
+    expect(runChat('POST', { ...base, 'sec-fetch-site': 'cross-site' }, env).res.statusCode).toBe(403);
+    expect(runChat('POST', base, env).res.statusCode).toBe(403);
+  });
+
+  // ヘッダ無し非ブラウザ境界の固定: APP_URL https Origin明示は
+  // ガードを通過する（認証・トークン等の本体判定は後段の責務。
+  // ブラウザはOriginを偽装できず、越境はSec-Fetchで塞ぐ）。
+  it('POST ヘッダ無し＋APP_URL https Originは通過する（非ブラウザ境界）', () => {
+    const { next } = runChat('POST', {
+      host: 'api.example',
+      origin: 'https://origin-personal.vercel.app',
+    });
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['null', 'https://origin-personal.vercel.app:443/path', ' https://origin-personal.vercel.app'])(
+    'POST 不正Origin %j は403',
+    (origin) => {
+      expect(runChat('POST', { ...HOST, origin }).res.statusCode).toBe(403);
+    },
+  );
+
+  it('POST 既定ポート明示・Host大文字の同Originは通過する', () => {
+    const { next } = runChat('POST', {
+      host: 'ORIGIN-PERSONAL.VERCEL.APP',
+      origin: 'https://origin-personal.vercel.app:443',
       'sec-fetch-site': 'same-origin',
     });
     expect(next).toHaveBeenCalledTimes(1);

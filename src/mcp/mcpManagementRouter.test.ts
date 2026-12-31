@@ -86,7 +86,8 @@ describe('MCP management ownership, credentials and concurrency', () => {
     await request(f.app).post('/api/mcp/connections')
       .set({ ...f.headers, 'sec-fetch-site': 'cross-site' }).send({ serverId: 'docs' }).expect(403);
     await request(f.app).post('/api/mcp/connections')
-      .set({ ...f.headers, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })
+      // 外部8.42/10是正: same-origin申告は実Host一致が前提（本番相当に明示）
+      .set({ ...f.headers, host: 'origin.example.com', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })
       .send({ serverId: 'docs' }).expect(201);
   });
   it('requires mutation intent for deletes and rejects spoofed identity/secret fields', async () => {

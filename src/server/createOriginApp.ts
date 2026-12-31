@@ -232,7 +232,10 @@ export function createOriginApp(
       console.error("[origin-ai-news] headline fetch failed", failure);
     },
   });
-  app.get("/api/orin/ai-news", async (_req, res) => {
+  // 外部8.42/10是正（全ルート到達可能性）: 上流RSS取得を消費する
+  // GETのため、越境ブラウザ発（img/navigation）は共通ガードで403。
+  // ヘッダ無し・same-origin fetchは従来どおり。
+  app.get("/api/orin/ai-news", requireSafeOriginChatRequest(env), async (_req, res) => {
     try {
       const result = await aiNewsService.getHeadlines();
       res.status(200).json({

@@ -54,6 +54,30 @@ function safeOrigin(value: string | undefined): string | null {
   }
 }
 
+function isLocalHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+/**
+ * APP_URL例外の実Host境界（外部8.42/10、検証・運用減点の是正）:
+ * 設定Originとして例外を認めるのは https（開発用に限り http
+ * localhost系）だけ。http の非localhost APP_URL を設定しても
+ * 越境例外にはならず、http降格Originは同Host判定でも通らない。
+ * 設定ミス時に例外が静かに広がる形を fail closed にする。
+ */
+function configuredAppOrigin(env: NodeJS.ProcessEnv): string | null {
+  if (!env.APP_URL) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(env.APP_URL);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === "https:") return parsed.origin;
+  if (parsed.protocol === "http:" && isLocalHostname(parsed.hostname)) return parsed.origin;
+  return null;
+}
+
 export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const isProduction = env.NODE_ENV === "production";
@@ -108,8 +132,10 @@ export function applyOriginSecurityHeaders(env: NodeJS.ProcessEnv = process.env)
  * Sec-Fetch-Site が付いた変更系要求は、自アプリ発なら same-origin の
  * はずである。cross-site / same-site / none、未知値・重複連結値・
  * 空値は、Origin欠落でも同Host Origin明示（矛盾）でも塞ぐ。
- * 唯一の例外は APP_URL 設定Origin（別Host）からの cross-site /
- * same-site で、設定済みの越境経路として従来どおり通す。
+ * 唯一の例外は APP_URL 設定Origin（別Host・httpsのみ、httpは
+ * localhost開発経路だけ）からの cross-site / same-site で、
+ * 設定済みの越境経路として従来どおり通す。same-origin申告と
+ * 別Host Originの併存は矛盾として塞ぐ（外部8.42/10是正）。
  * ヘッダ自体が無い要求（非ブラウザ・サーバー間連携）は従来どおり
  * Origin判定のみに委ねる。判定は完全一致のみ。
  */
@@ -133,10 +159,30 @@ export function isFetchMetadataBlocked(
   const raw = req.get("sec-fetch-site");
   if (raw === undefined) return false;
   const value = raw.trim().toLowerCase();
-  if (value === "same-origin") return false;
+  if (value === "same-origin") {
+    // 外部8.42/10是正: same-origin申告なのに Origin が別Host
+    // （APP_URL設定Origin含む）なら矛盾。ブラウザは越境なら
+    // cross-site/same-site と申告するため、正規経路は壊れない。
+    // Origin欠落（GET等）・同Host Originは従来どおり通過。
+    const originHeader = req.get("origin");
+    if (originHeader === undefined) return false;
+    const requestOrigin = safeOrigin(originHeader);
+    if (!requestOrigin) return true;
+    const parsedOrigin = new URL(requestOrigin);
+    let requestHost = (req.get("host") ?? "").toLowerCase();
+    // 既定ポート明示のHost（host:443等）はOrigin表記と同一視する。
+    if (parsedOrigin.protocol === "https:" && requestHost.endsWith(":443")) requestHost = requestHost.slice(0, -4);
+    if (parsedOrigin.protocol === "http:" && requestHost.endsWith(":80")) requestHost = requestHost.slice(0, -3);
+    if (parsedOrigin.host.toLowerCase() === requestHost) return false;
+    // localhost系の開発経路だけポート差を許容（本番Hostは厳格一致）。
+    const requestHostname = requestHost.startsWith("[")
+      ? requestHost.slice(0, requestHost.indexOf("]") + 1)
+      : requestHost.split(":")[0];
+    return !(isLocalHostname(parsedOrigin.hostname) && parsedOrigin.hostname === requestHostname);
+  }
   if (value === "cross-site" || value === "same-site") {
     const requestOrigin = safeOrigin(req.get("origin"));
-    const configuredOrigin = safeOrigin(env.APP_URL);
+    const configuredOrigin = configuredAppOrigin(env);
     if (
       requestOrigin
       && configuredOrigin
@@ -177,14 +223,12 @@ export function isAllowedOriginHeader(
   ) {
     return false;
   }
-  const configuredOrigin = safeOrigin(env.APP_URL);
+  const configuredOrigin = configuredAppOrigin(env);
   if (configuredOrigin && parsed.origin === configuredOrigin) return true;
   const requestHost = req.get("host");
   if (!requestHost || parsed.host.toLowerCase() !== requestHost.toLowerCase()) return false;
   if (parsed.protocol === "https:") return true;
-  return parsed.hostname === "localhost"
-    || parsed.hostname === "127.0.0.1"
-    || parsed.hostname === "[::1]";
+  return isLocalHostname(parsed.hostname);
 }
 
 export function requireSafeOriginChatRequest(env: NodeJS.ProcessEnv = process.env) {
