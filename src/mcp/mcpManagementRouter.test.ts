@@ -80,6 +80,15 @@ describe('MCP management ownership, credentials and concurrency', () => {
   it.each(['https://evil.example.com', 'null', 'https://origin.example.com.evil.com'])('blocks cross-origin registration from %s', async unsafeOrigin => {
     const f = fixture(); await request(f.app).post('/api/mcp/connections').set({ ...f.headers, origin: unsafeOrigin }).send({ serverId: 'docs' }).expect(403);
   });
+  // N-03: 正規Origin＋intentでも fetch metadata 矛盾（cross-site）は403。
+  it('blocks contradictory fetch metadata on mutations', async () => {
+    const f = fixture();
+    await request(f.app).post('/api/mcp/connections')
+      .set({ ...f.headers, 'sec-fetch-site': 'cross-site' }).send({ serverId: 'docs' }).expect(403);
+    await request(f.app).post('/api/mcp/connections')
+      .set({ ...f.headers, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })
+      .send({ serverId: 'docs' }).expect(201);
+  });
   it('requires mutation intent for deletes and rejects spoofed identity/secret fields', async () => {
     const f = fixture(); const record = await f.register();
     await request(f.app).delete(`/api/mcp/connections/${record.id}`).set({ origin, 'test-user': 'alice' }).send({ version: 1 }).expect(403);

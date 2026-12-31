@@ -231,4 +231,27 @@ describe("owner sensitive gate (S3/S4 shadow, default OFF)", () => {
       expect(res.body.code).toBe("OWNER_AUTH_SCHEMA_NOT_APPLIED");
     }
   });
+
+  it("common-guard equivalence: contradictory fetch-metadata blocks minting before store", async () => {
+    const e = env();
+    let schemaChecks = 0;
+    const inner = new InMemoryOwnerSessionStore();
+    const counting: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, exp) => inner.revoke(h, exp),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => { schemaChecks++; return true; },
+    };
+    const app = createOriginApp(e, { ownerSessionStore: counting });
+    const s = session(e);
+    for (const path of [BROWSER_APPROVAL, INTEROP_SESSION]) {
+      const res = await request(app).post(path).set("Origin", ORIGIN)
+        .set("Sec-Fetch-Site", "cross-site")
+        .set("Cookie", s.cookie).set("x-origin-csrf", s.csrf).send({ confirm: true });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    }
+    expect(schemaChecks).toBe(0);
+  });
 });

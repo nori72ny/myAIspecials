@@ -260,4 +260,48 @@ describe("owner session router (shadow, default OFF)", () => {
     expect(login.status).toBe(503);
     expect(login.body.code).toBe("OWNER_AUTH_DISABLED");
   });
+
+  it("common-guard equivalence: contradictory fetch-metadata blocks login/logout/status before store", async () => {
+    let schemaChecks = 0;
+    const inner = new InMemoryOwnerSessionStore();
+    const counting: OwnerSessionSharedStore = {
+      kind: "postgres",
+      revoke: (h, e) => inner.revoke(h, e),
+      isRevoked: (h, n) => inner.isRevoked(h, n),
+      hitLoginAttempt: (h, l, w, n) => inner.hitLoginAttempt(h, l, w, n),
+      verifySchema: async () => { schemaChecks++; return true; },
+    };
+    const app = createOriginApp(env(), { ownerSessionStore: counting });
+    for (const site of ["cross-site", "same-site", "none"]) {
+      const login = await request(app).post("/api/owner/session/login")
+        .set("Origin", ORIGIN).set("Sec-Fetch-Site", site).send({ passphrase: PASSPHRASE });
+      expect(login.status).toBe(403);
+      expect(login.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+      expect(login.headers["set-cookie"]).toBeUndefined();
+    }
+    const navigate = await request(app).post("/api/owner/session/logout")
+      .set("Origin", ORIGIN).set("Sec-Fetch-Site", "same-origin")
+      .set("Sec-Fetch-Mode", "navigate").set("Sec-Fetch-Dest", "document").send({});
+    expect(navigate.status).toBe(403);
+    const status = await request(app).get("/api/owner/session/status")
+      .set("Sec-Fetch-Site", "cross-site").set("Sec-Fetch-Mode", "no-cors").set("Sec-Fetch-Dest", "image");
+    expect(status.status).toBe(403);
+    expect(status.body.authenticated).toBe(false);
+    expect(status.body.csrfToken).toBeUndefined();
+    // 矛盾要求は共有ストア（DB）へ到達しない
+    expect(schemaChecks).toBe(0);
+    // 正規 same-origin fetch は従来どおり通る
+    const ok = await request(app).post("/api/owner/session/login")
+      .set("Origin", ORIGIN).set("Sec-Fetch-Site", "same-origin")
+      .set("Sec-Fetch-Mode", "cors").set("Sec-Fetch-Dest", "empty").send({ passphrase: PASSPHRASE });
+    expect(ok.status).toBe(200);
+  });
+  it("common-guard equivalence: non-serialized Origin (path/userinfo) is blocked", async () => {
+    const app = appWithStore();
+    for (const bad of [`${ORIGIN}/path`, "http://user@127.0.0.1"]) {
+      const res = await request(app).post("/api/owner/session/login").set("Origin", bad).send({ passphrase: PASSPHRASE });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("OWNER_AUTH_ORIGIN_REQUIRED");
+    }
+  });
 });

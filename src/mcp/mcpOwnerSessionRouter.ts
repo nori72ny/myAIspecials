@@ -1,5 +1,5 @@
 import { Router, type Request, type Response as ExpressResponse } from 'express';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked } from '../server/originSecurity.js';
 import {
   MCP_ACCESS_SESSION_COOKIE,
   createSupabaseMcpAccessTokenVerifier,
@@ -122,7 +122,7 @@ export function createSupabaseMcpOwnerSessionRouter(options: McpOwnerSessionRout
   router.use('/api/mcp/session', createOriginChatRateLimiter(Date.now, ['POST']));
 
   function mutation(req: Request): void {
-    if (req.get('origin') !== appOrigin || req.get('x-origin-mcp-intent') !== 'manage') throw new McpOwnerSessionError('MCP_CROSS_ORIGIN_BLOCKED', 403);
+    if (req.get('origin') !== appOrigin || req.get('x-origin-mcp-intent') !== 'manage' || isFetchMetadataBlocked(req, {})) throw new McpOwnerSessionError('MCP_CROSS_ORIGIN_BLOCKED', 403);
     if (!req.is('application/json')) throw new McpOwnerSessionError('MCP_JSON_REQUIRED', 415);
   }
 

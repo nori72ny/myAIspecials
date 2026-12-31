@@ -1,5 +1,6 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
+import { isAllowedOriginHeader, isFetchMetadataBlocked } from "./originSecurity.js";
 import {
   isFreshOwnerAuth,
   ownerAuthShadowEnabled,
@@ -71,6 +72,13 @@ export function createOwnerSensitiveGate(
       deny(res, 503, "OWNER_AUTH_NOT_CONFIGURED");
       return;
     }
+    // 共通CORE同等化（PR #1980共通ガード）: 矛盾Fetch Metadataと
+    // 非直列化Originは共有ストア照会より前に403（未認証越境でDBを叩かない）。
+    if (isFetchMetadataBlocked(req, { ...env, APP_URL: undefined }) || !isAllowedOriginHeader(req, env)
+      || !isSameOriginBrowserRequest(req, env)) {
+      deny(res, 403, "OWNER_AUTH_ORIGIN_REQUIRED");
+      return;
+    }
     // 必須化では共有ストア（Postgres）が必須。プロセス内ストアでは
     // ログアウト失効がインスタンス間で共有されず、リプレイを許す。
     if (store.kind !== "postgres") {
@@ -81,10 +89,6 @@ export function createOwnerSensitiveGate(
     // 自動で止める（開示だけに頼らない）。
     if (!(await store.verifySchema())) {
       deny(res, 503, "OWNER_AUTH_SCHEMA_NOT_APPLIED");
-      return;
-    }
-    if (!isSameOriginBrowserRequest(req, env)) {
-      deny(res, 403, "OWNER_AUTH_ORIGIN_REQUIRED");
       return;
     }
     const at = now();

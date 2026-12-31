@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked } from '../server/originSecurity.js';
 import type { ConnectorAuditEntry, ConnectorAuditRecorder } from './connectorAuditLog.js';
 import { McpConnectionService, McpManagementError } from './mcpConnections.js';
 import type { McpOAuthBroker } from './mcpOAuthBroker.js';
@@ -53,7 +53,7 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
     return { ownerId: user.subjectId, sessionBinding: user.sessionBinding };
   }
   function mutation(req: Request) {
-    if (!deps || req.get('origin') !== deps.appOrigin || req.get('x-origin-mcp-intent') !== 'manage') throw new McpManagementError('MCP_CROSS_ORIGIN_BLOCKED', 403);
+    if (!deps || req.get('origin') !== deps.appOrigin || req.get('x-origin-mcp-intent') !== 'manage' || isFetchMetadataBlocked(req, {})) throw new McpManagementError('MCP_CROSS_ORIGIN_BLOCKED', 403);
     if (!req.is('application/json')) throw new McpManagementError('MCP_JSON_REQUIRED', 415);
   }
   function body(req: Request, keys: string[]) {

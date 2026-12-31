@@ -1,6 +1,7 @@
 import express, { type Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { isSameOriginBrowserRequest } from "../agent/agentOrchestratorV3.js";
+import { isAllowedOriginHeader, isFetchMetadataBlocked } from "./originSecurity.js";
 import {
   OWNER_SESSION_ABSOLUTE_MS,
   OWNER_SESSION_TTL_MS,
@@ -62,6 +63,20 @@ export function createOwnerSessionRouter(
     }
     return false;
   }
+  /**
+   * 共通CORE同等化（PR #1980共通ガード、2026-12-31隔離）: 認証有効化の
+   * 入口（login/logout）も chat系と同一判定に揃える。矛盾する
+   * Fetch Metadata（cross-site/same-site/none・navigate/no-cors等）と
+   * 非直列化Origin（path/userinfo・http降格）は、同Host Origin明示でも
+   * 403。APP_URL越境例外は認証入口には適用しない（SameSite=Strict
+   * Cookieは越境では成立しないため）。共有ストア照会より前に判定し、未認証の越境要求で
+   * DBを叩かせない。既定OFF時の503は従来どおり先に返る。
+   */
+  function browserGuardOk(req: express.Request): boolean {
+    return !isFetchMetadataBlocked(req, { ...env, APP_URL: undefined })
+      && isAllowedOriginHeader(req, env)
+      && isSameOriginBrowserRequest(req, env);
+  }
   function storeUnavailable(res: express.Response): void {
     res.status(503).json({ ok: false, code: "OWNER_AUTH_STORE_UNAVAILABLE", authenticated: false });
   }
@@ -86,11 +101,11 @@ export function createOwnerSessionRouter(
       res.status(503).json({ ok: false, code: "OWNER_AUTH_NOT_CONFIGURED" });
       return;
     }
-    if (await sharedStoreGate(res)) return;
-    if (!isSameOriginBrowserRequest(req, env)) {
+    if (!browserGuardOk(req)) {
       res.status(403).json({ ok: false, code: "OWNER_AUTH_ORIGIN_REQUIRED" });
       return;
     }
+    if (await sharedStoreGate(res)) return;
     const now = Date.now();
     try {
       // IP別5回/分＋全体10回/分を共有ストアで原子的に数える（IP分散対策）。
@@ -129,7 +144,7 @@ export function createOwnerSessionRouter(
       res.status(503).json({ ok: false, code: "OWNER_AUTH_DISABLED" });
       return;
     }
-    if (!isSameOriginBrowserRequest(req, env)) {
+    if (!browserGuardOk(req)) {
       res.status(403).json({ ok: false, code: "OWNER_AUTH_ORIGIN_REQUIRED" });
       return;
     }
@@ -175,6 +190,12 @@ export function createOwnerSessionRouter(
     const config = readOwnerAuthConfig(env);
     if (!config) {
       res.status(503).json({ ok: false, code: "OWNER_AUTH_NOT_CONFIGURED", authenticated: false });
+      return;
+    }
+    // status は csrfToken を返す情報面。越境ブラウザ発（img/navigation等）
+    // と非直列化Originは遮断する。Origin欠落の非ブラウザは従来どおり。
+    if (isFetchMetadataBlocked(req, { ...env, APP_URL: undefined }) || !isAllowedOriginHeader(req, env)) {
+      res.status(403).json({ ok: false, code: "OWNER_AUTH_ORIGIN_REQUIRED", authenticated: false });
       return;
     }
     if (await sharedStoreGate(res)) return;
