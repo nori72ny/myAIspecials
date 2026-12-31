@@ -244,6 +244,29 @@ describe('purpose classification input separation 2026-12-24 (G0)', () => {
     expect(plan.requiresDeterministicTypography).toBe(false);
   });
 
+  it('never treats a no-text directive as required exact text', () => {
+    // Retro-style scenes all failed closed as TEXT_UNVERIFIED because
+    // "文字は入れないで" was captured as the required string
+    // "入れないで" (2026-12-27..30, 0/12, textHandling count 1).
+    for (const request of [
+      '温泉街の夕景を描いて。看板や文字は入れないで',
+      '駅前の商店街を描いて。看板や文字は入れないで',
+      '夜の繁華街の通りを描いて。ネオン看板や文字は入れないで',
+      '港町の風景を描いて。文字は不要です',
+      '「春の感謝祭」という文字は入れないで、桜のイラストを描いて',
+    ]) {
+      const plan = planRasterVisualRequestV15(request);
+      expect(plan.exactText).toEqual([]);
+      expect(plan.requiresDeterministicTypography).toBe(false);
+    }
+  });
+
+  it('still extracts genuinely required text', () => {
+    const plan = planRasterVisualRequestV15('「春の感謝祭」という文字入りのポスター、桜のイラスト付き');
+    expect(plan.exactText).toEqual(['春の感謝祭']);
+    expect(plan.requiresDeterministicTypography).toBe(true);
+  });
+
   it('still honours explicit purpose requests', () => {
     expect(planRasterVisualRequestV15('猫とリボンのロゴを作って').purpose).toBe('logo');
     expect(planRasterVisualRequestV15('logo design for a coffee shop').purpose).toBe('logo');

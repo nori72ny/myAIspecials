@@ -107,6 +107,7 @@ import {
 import { buildComparisonRows, createComparisonBuildDiagnostics, renderComparisonFailureNote, renderComparisonTableAnswer, sanitizeComparisonRowsForDelivery, validateComparisonTableDelivery, verifiedComparisonSources } from "../research/originComparisonTable.js";
 import { comparisonCatalogForCompanies, comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
+import { evaluateSynthesisTriageShadow, resolveSynthesisTriageShadowEnabled, type SynthesisTriageShadowRecord } from "../research/groundedResearchSynthesisTriageShadow.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
   analyzeRefusalLikeOutput,
@@ -1901,6 +1902,13 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // attempt record so a slow or rejected dispatch can be
       // attributed to its payload from the response alone.
       let synthesisPayloadChars: number | undefined;
+      // Synthesis triage stage 1, shadow half
+      // (SYNTHESIS_RELIABILITY_DESIGN_2026-11-27 §8.2 / §9 PR-B):
+      // evaluated immediately before the synthesis dispatch below
+      // and recorded on every downstream routing block. Records
+      // only — delivery, route order, and validation are
+      // untouched; enforce is a separate coordinator ruling.
+      let synthesisTriageShadow: SynthesisTriageShadowRecord | undefined;
 
       // Research-latency design: the synthesis stage starts only
       // while more than the reserve is left; past that, the landing
@@ -1970,6 +1978,39 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         );
         if (synthesisPlan.ok === true) {
           const synthesisStartedAt = now();
+          // Triage shadow (§8.2): would the deterministic route
+          // have been able to deliver this latest-value scalar
+          // with zero model calls? Evaluated on the exact pool
+          // the dispatch is about to read, before either the
+          // records or the text path runs. The verdict is
+          // recorded (log + routing, counts and codes only) and
+          // otherwise ignored — synthesis proceeds exactly as
+          // before. Switch ORIGIN_SYNTHESIS_TRIAGE_MODE=off
+          // disables recording.
+          if (resolveSynthesisTriageShadowEnabled(env)) {
+            synthesisTriageShadow = evaluateSynthesisTriageShadow({
+              question: lastUserMessage,
+              sources: grounded.sources,
+              nowMs: now(),
+              language: grounded.language,
+            });
+            console.info("[origin-chat] synthesis triage shadow", {
+              requestId,
+              synthesisTriageWouldTriage: synthesisTriageShadow.wouldTriage,
+              synthesisTriageAnswerType: synthesisTriageShadow.answerType,
+              synthesisTriageMissReasons: synthesisTriageShadow.missReasons,
+              ...(synthesisTriageShadow.voteStatus
+                ? { synthesisTriageVoteStatus: synthesisTriageShadow.voteStatus }
+                : {}),
+              ...(synthesisTriageShadow.resolution
+                ? { synthesisTriageResolution: synthesisTriageShadow.resolution }
+                : {}),
+              synthesisTriageAnchorConfigured: synthesisTriageShadow.anchor.configured,
+              synthesisTriageAnchorFetched: synthesisTriageShadow.anchor.fetched,
+              synthesisTriageValueSentenceSourceCount:
+                synthesisTriageShadow.anchor.valueSentenceSourceCount,
+            });
+          }
           // Records path (SYNTHESIS_RECORDS_DESIGN_2026-11-14 §14.3,
           // R-PR-3): when no output form was requested (§7.4 keeps
           // supervisor-artifact and inline-form requests on the text
@@ -2153,6 +2194,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                       ...(recordsResult.attempts ? { providerRouteAttempts: recordsResult.attempts } : {}),
                       ...(synthesisProviderAttempts.length > 0 ? { synthesisProviderAttempts } : {}),
                       ...(recordsOutcome.payloadChars !== undefined ? { recordsPayloadChars: recordsOutcome.payloadChars } : {}),
+                      ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
                       requestedOutputs: researchRequestedOutputs,
                       supervisorMode: researchRequestedOutputs.length > 0 ? ORIGIN_SUPERVISOR_VERSION_V2 : "research-only",
                       supervisorStatus: supervisorArtifacts.status,
@@ -2767,6 +2809,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   ...(synthesisResult.attempts ? { providerRouteAttempts: synthesisResult.attempts } : {}),
                   ...(synthesisProviderAttempts.length > 0 ? { synthesisProviderAttempts } : {}),
                   ...(synthesisPayloadChars !== undefined ? { synthesisPayloadChars } : {}),
+                  ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
                   requestedOutputs: researchRequestedOutputs,
                   supervisorMode: researchRequestedOutputs.length > 0 ? ORIGIN_SUPERVISOR_VERSION_V2 : "research-only",
                   supervisorStatus: supervisorArtifacts.status,
@@ -3332,6 +3375,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             ? { synthesisProviderAttempts }
             : {}),
           ...(synthesisPayloadChars !== undefined ? { synthesisPayloadChars } : {}),
+          ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
           requestedOutputs: researchRequestedOutputs,
           supervisorMode: researchRequestedOutputs.length > 0 ? "research-output-contract-v1" : "research-only",
           downstreamDeliverablePending: researchNeedsDownstreamDeliverable,
