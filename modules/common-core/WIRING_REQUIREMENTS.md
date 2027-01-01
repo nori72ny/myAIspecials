@@ -1041,3 +1041,79 @@ v21パッケージ（291件）送付前に、担当自作テストとは別の�
 - 残課題は§27のまま: CI証拠未取得、台帳STALE・期限前更新、
   Perplexity本文再照合、allowlist/DNS配線、移行手順の実施、
   A2一次証拠は未了。ローカル実走をCI証拠と言わない。
+
+## 30. 台帳鮮度・証拠整備 M-02隔離修正（2027-01-02、外部8.78重大2）
+
+状態: 隔離準備のみ。push・マージ・公開・外部送付なし。費用$0。
+**合格ではない**（外部8.58→8.78/10、6軸最小8.10、重大2件。
+M-01実行配線は本節の範囲外で未完）。
+
+- 台帳をasOf 2027-01-02T02:50+09:00・23レコードへ更新した。
+  期限切れだった通常チャット無料経路レコードは、原典
+  （2026-12-31本番health・証跡期限2027-01-09）照合で実形の
+  expiresAtを更新した（日付書き換えだけの延命ではない）。
+  画像価格証跡は2027-01-02公式再確認済みだが延長差分未反映の
+  ため期限2027-01-07を据え置いた。S1契約レコード分母は
+  18→68（現行S1テスト実数）へ更新した。外部再検査8.78・
+  重大2をEXECUTEDレコードとして登録し、passed=false・
+  INDEPENDENTLY-PASSED 0件・allAxesMin>=9.0 0件を維持した。
+- `evidenceReadiness(ledger, now)` を追加した。鮮度unknown・
+  期限切れ・期限切れpassed・unknown passed・
+  INDEPENDENTLY-PASSED 0・allAxesMin>=9.0 0・信頼時刻なしの
+  いずれかで `readyForPassCounting=false`（fail closed）。
+  CLIはreadiness行を常時表示する。マスク形はunknown 2件の
+  ためfreshと表示せず、実形は23/23 freshでも外部合格0件の
+  ためreadyにはならない。
+- `data/evidence-manifest.json` を追加した。digest・asOf・
+  recordId集合・外部検査8.78/重大2を固定し、CLIが不一致を
+  fail closedで拒否する。ただしマニフェストは台帳と同居する
+  ため**外部アンカーではない**（anchorStatus=
+  not-externally-anchored）。digest/record集合をレビュー済み
+  コミット・署名付きマニフェスト等の外部の信頼できる場所へ
+  固定する作業は未完であり、M-02は閉じていない。
+- 残課題: M-01実行ゲート配線・迂回遮断・署名鍵保管・承認者
+  認証、外部アンカー、作成者と別の検査者による攻撃的回帰、
+  最新headでの外部再検査（全6軸9.0以上・重大0）。
+
+## 31. M-01実行ゲート／M-02外部アンカー隔離修正（2027-01-02、外部8.78重大2）
+
+状態: 隔離準備のみ。push・マージ・公開・外部送付なし。費用$0。
+**合格ではない。M-01・M-02とも閉じていない**（実配線・鍵custody・
+承認者本人の認証・外部アンカーの実固定・外部再検査が未完）。
+
+- M-01: `createExecutionGate` は構築時に信頼側設定を全て検証し、
+  不足・不一致では構築自体を拒否する。必須は Ed25519公開鍵＋
+  外部固定した鍵指紋（`expectedPublicKeyFingerprint`、SPKI DERの
+  sha256）・承認者レジストリ（指紋→承認者ID／audience／STRICT
+  操作種別／期限／失効を束縛）・明示の失効リスト2種
+  （`revokedApprovalIds`／`revokedPublicKeyFingerprints`、空配列可・
+  省略不可）・消費ストア・headピン・信頼側記述子・originSystem・
+  audience・信頼時刻関数。承認者レジストリの失効・期限切れと
+  未登録操作種別は毎回信頼時刻で再判定し、消費前にdenyする。
+  `verifyApproval`／`resolveSignedApproval`／消費経路も失効カード・
+  失効鍵・指紋不一致を検証時点で拒否する。失効リストが不正形なら
+  「失効なし」と読まずdenyする。
+- M-02: `verifyEvidenceAnchor(ledger, anchor, now)` を追加した。
+  アンカーは digest・recordId集合（順序含む）・asOf・版・出所・
+  固定時刻を必須とし、不一致・未知フィールド・未来時刻・
+  `anchorStatus: not-externally-anchored` 宣言を拒否する。
+  `evidenceReadiness(ledger, now, anchor)` はアンカー無しでは
+  `EXTERNAL_ANCHOR_REQUIRED` で常に not-ready（鮮度・合格主張が
+  揃っても pass counting に数えない）。CLIは `--anchor=<file>` で
+  照合し、`--require-external-anchor` ではアンカー無しを exit 1 で
+  拒否する。データ隣接の pin／evidence-manifest は従来どおり
+  外部アンカーではない。
+- 受入条件（配線時、未実施）: ①秘密鍵が実行プロセスから読めない
+  custody と、署名前に承認者本人を認証する経路を実配線し、
+  レジストリ登録・失効・鍵ローテーション手順を運用文書化する。
+  ②全ての外部効果がこのゲート一経路を通り、迂回経路（直接API・
+  旧ボタン・cron）が無いことを実測する。③アンカーをレビュー済み
+  コミット／署名マニフェスト等の外部の信頼できる場所へ実際に
+  固定し、その出所・更新手順を明記する（アンカーファイルの
+  受け渡し機構だけでは出所は証明できない）。④作成者と別の
+  検査者による攻撃的回帰と、最新headでの外部再検査
+  （全6軸9.0以上・重大0）。
+- 履歴残存（マスク分離前の公開履歴に実データ形台帳が残る件）は
+  コード修正では回収できない。履歴書き換え＋PR作り直し（破壊的
+  操作、オーナー明示承認必須）か、残存を受け入れる判断のいずれか
+  が必要で、本節の修正では解消しない。

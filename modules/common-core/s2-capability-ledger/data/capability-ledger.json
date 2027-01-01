@@ -1,17 +1,17 @@
 {
-  "asOf": "2026-12-30T16:34:00+09:00",
+  "asOf": "2027-01-02T02:50:00+09:00",
   "contractRef": "../s1-core-contract/contract/core-contract.json",
   "honestyNotes": [
-    "外部合格は0件。全軸9.0以上（allAxesMin>=9.0）のレコードは0件で、INDEPENDENTLY-PASSEDは0件。",
+    "外部合格は0件。全軸9.0以上（allAxesMin>=9.0）のレコードは0件で、INDEPENDENTLY-PASSEDは0件。2027-01-02外部再検査（共通CORE PR #1972 head 6c882295）は8.78/10・重大2件で不合格（前回8.58）。",
     "UNVERIFIEDレコードの numerator/denominator/measuredValue は測定値ではなく、S1検証器の必須項目を満たすための未検証マーカー（valueSemantics参照）。能力の実力値として読まないこと。",
     "外部点（/10）・本番再測定（件数）・世界比較目安（/100）は分母が異なるため混ぜない。metricDefinitionに各レコードの分母の意味を明記する。",
     "allAxesMinは出典が全軸の最小値を特定できる場合のみ入れる。平均点や総合点から推定しない。",
     "measuredAtは測定日（UNVERIFIEDは出典記録日）。時刻まで出典で特定できないものは日付のみとし、時刻を捏造しない。",
     "公開側（ORIGIN）用マスク台帳：構造・件数・証拠段階・数値は実データ台帳と同一だが、接続方法・運用状態・証跡期限・出典詳細などの攻撃面記載は除去／一般化した。実データはprivate側（SOLA）のみに保持する。",
-    "分母はasOf時点の値であり現行測定と異なる場合がある（例：S1契約レコードの分母18は現行テスト68件より古い）。--counts未指定の検証では分母陳腐化は未確認であり、鮮度（30日窓）とは別に扱う。"
+    "分母はasOf時点の値であり現行測定と異なる場合がある。--counts未指定の検証では分母陳腐化は未確認であり、鮮度（30日窓）とは別に扱う。readyForPassCountingは鮮度unknown・期限切れ・INDEPENDENTLY-PASSED 0件のいずれかでfalse（fail closed）。"
   ],
   "ledgerId": "origin-sola-capability-ledger",
-  "ledgerVersion": "0.2.0-s2-shadow-readonly-masked-public",
+  "ledgerVersion": "0.3.0-s2-shadow-readonly-masked-public",
   "planRef": "../PLAN_COMMON_CORE_2026-12-28.md (S2)",
   "policyRef": "../FORMAL_POLICY_V1_2026-12-28.md",
   "provisionalThresholds": {
@@ -232,10 +232,10 @@
       "evidenceStage": "PRODUCTION-VERIFIED",
       "independent": false,
       "labelJa": "ORIGIN 通常チャット（到達可否）",
-      "measuredAt": "2026-12-29",
+      "measuredAt": "2026-12-31",
       "measuredValue": 1,
       "metricDefinition": "到達可否の確認1/1（構成の詳細はprivate台帳）",
-      "notes": "passed=trueは到達可否という狭い指標のみ。回答品質の合格ではない。詳細はprivate台帳。",
+      "notes": "passed=trueは到達可否という狭い指標のみ。回答品質の合格ではない。証跡期限はprivate台帳で更新済み（鮮度はunknownのまま、freshと表示しない）。詳細はprivate台帳。",
       "numerator": 1,
       "owner": "ORIGIN",
       "passed": true,
@@ -522,15 +522,15 @@
     },
     {
       "capabilityId": "shared.common-core-contract",
-      "denominator": 18,
+      "denominator": 68,
       "evidenceStage": "TEST-COVERED",
       "independent": false,
       "labelJa": "S1 共通CORE契約 隔離テスト",
-      "measuredAt": "2026-12-28",
-      "measuredValue": 18,
-      "metricDefinition": "S1契約の隔離テスト18/18。未配線・シャドウであり本番進捗ではない",
+      "measuredAt": "2027-01-01",
+      "measuredValue": 68,
+      "metricDefinition": "S1契約の隔離テスト68/68（共通CORE 309件の内訳）。未配線・シャドウであり本番進捗ではない",
       "notes": "暫定値（分母下限10件・鮮度30日・既定主導ORIGIN）は2026-12-28にノリ採用済み。",
-      "numerator": 18,
+      "numerator": 68,
       "owner": "shared",
       "passed": true,
       "recordId": "shared-s1-core-contract-20261228",
@@ -569,6 +569,31 @@
       ],
       "unit": "count",
       "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "shared.common-core",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "共通CORE外部再検査 2027-01-02（総合点）",
+      "measuredAt": "2027-01-02T02:49:00+09:00",
+      "measuredValue": 8.78,
+      "allAxesMin": 8.1,
+      "metricDefinition": "ChatGPT外部再検査（PR #1972 head 6c882295）総合8.78/10（前回8.58）、6軸最小8.10（完全性）、重大2件（M-01実行配線未完・M-02台帳鮮度/独立検証未完）で不合格。全軸9.0以上・重大0が合格条件",
+      "notes": "外部合格ではない。INDEPENDENTLY-PASSEDに数えない。M-02のうち台帳鮮度・証拠整備を隔離修正中、M-01配線と外部アンカーは未完。",
+      "numerator": 0,
+      "owner": "shared",
+      "passed": false,
+      "recordId": "shared-common-core-external-20270102",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:shared-common-core-external-20270102#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "external-audit",
+      "unit": "score10",
+      "valueSemantics": "external-score"
     }
   ],
   "status": "shadow-unwired-readonly"

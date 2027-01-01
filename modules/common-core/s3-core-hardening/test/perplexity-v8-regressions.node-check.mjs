@@ -59,8 +59,12 @@ test('D-02: masked ledger redacted-expiry markers are freshness-unknown (real fo
     ]);
     assert.equal(ledger.records.filter((r) => r.expiresAt).length, 0);
     const report = freshnessReport(ledger, ledger.asOf);
-    assert.equal(report.filter((f) => f.fresh === true).length, 20);
-    assert.equal(report.filter((f) => f.fresh === null).length, 2);
+    // M-02 ledger refresh: derive from the ledger itself (23 records
+    // at 2027-01-02) instead of a frozen fresh count.
+    assert.equal(report.filter((f) => f.fresh === true).length,
+      ledger.records.length - redacted.length);
+    assert.equal(report.filter((f) => f.fresh === null).length, redacted.length);
+    assert.equal(report.filter((f) => f.fresh === false).length, 0);
   } else {
     assert.equal(redacted.length, 0);
     assert.equal(ledger.records.filter((r) => r.expiresAt).length, 2);
@@ -108,12 +112,20 @@ test('D-04: R5 requires an explicit sourced expiry on both snapshots', () => {
 
 test('D-07: ledger CLI --now is reproducible; stale-only exits 2', () => {
   const cli = new URL('../../s2-capability-ledger/src/validate-ledger.mjs', import.meta.url).pathname;
+  // M-02 ledger refresh: judge at the ledger's own asOf and derive
+  // the stale boundary from the ledger, not frozen calendar dates.
+  const ledger = loadLedger();
   const okOut = execFileSync(process.execPath,
-    [cli, '--now=2026-12-30T16:34:00+09:00'], { encoding: 'utf8' });
-  assert.match(okOut, /evaluatedAt: 2026-12-30T16:34:00\+09:00 \(--now\)/);
+    [cli, `--now=${ledger.asOf}`], { encoding: 'utf8' });
+  assert.ok(okOut.includes(`evaluatedAt: ${ledger.asOf} (--now)`));
+  const DAY = 24 * 60 * 60 * 1000;
+  const boundary = Math.min(...ledger.records.map((r) => Math.min(
+    Date.parse(r.measuredAt) + 30 * DAY,
+    r.expiresAt ? Date.parse(r.expiresAt) : Infinity)));
   let stale;
   try {
-    execFileSync(process.execPath, [cli, '--now=2027-01-06T00:00:00+09:00'],
+    execFileSync(process.execPath,
+      [cli, `--now=${new Date(boundary + 1000).toISOString()}`],
       { encoding: 'utf8' });
   } catch (e) { stale = e; }
   assert.equal(stale.status, 2);

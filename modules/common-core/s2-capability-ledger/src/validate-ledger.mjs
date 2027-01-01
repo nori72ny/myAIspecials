@@ -4,21 +4,27 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadLedger, validateLedger, summarizeLedger, freshnessReport, runShadowRouting } from './ledger.mjs';
+import { existsSync } from 'node:fs';
+import { loadLedger, validateLedger, summarizeLedger, freshnessReport, evidenceReadiness, verifyEvidenceAnchor, ledgerDigest, runShadowRouting } from './ledger.mjs';
 
 // Optional args: [ledgerPath] [pinPath] [--now=<ISO>] in any order
 // (tests point the paths at copies; v8 integration: --now must not
 // be mistaken for the ledger path, nor a path for the instant).
 const argv = process.argv.slice(2);
 const unknownFlags = argv.filter((a) => a.startsWith('--')
-  && !a.startsWith('--now=') && !a.startsWith('--counts='));
+  && !a.startsWith('--now=') && !a.startsWith('--counts=')
+  && !a.startsWith('--anchor=') && a !== '--require-external-anchor');
 if (unknownFlags.length > 0 || argv.filter((a) => a.startsWith('--now=')).length > 1
-    || argv.filter((a) => a.startsWith('--counts=')).length > 1) {
+    || argv.filter((a) => a.startsWith('--counts=')).length > 1
+    || argv.filter((a) => a.startsWith('--anchor=')).length > 1
+    || argv.filter((a) => a === '--require-external-anchor').length > 1) {
   console.log('validation: NG');
   console.log('  error: UNKNOWN_CLI_FLAG');
   process.exit(1);
 }
-const positional = argv.filter((a) => !a.startsWith('--now=') && !a.startsWith('--counts='));
+const positional = argv.filter((a) => !a.startsWith('--now=')
+  && !a.startsWith('--counts=') && !a.startsWith('--anchor=')
+  && a !== '--require-external-anchor');
 if (positional.length > 2) {
   console.log('validation: NG');
   console.log('  error: TOO_MANY_CLI_ARGUMENTS');
@@ -50,6 +56,35 @@ if (!pin || typeof pin.digest !== 'string' || pin.digest.length === 0) {
   console.log('  error: LEDGER_PIN_REQUIRED');
   process.exit(1);
 }
+
+// M-02 evidence manifest: when present beside the pin, it must match
+// the ledger digest / asOf / record-id set exactly, or validation
+// fails closed. The manifest is NOT an external anchor (it travels
+// with the ledger); anchorStatus is printed so nobody reads it as one.
+const manifestPath = join(dirname(pinPath), 'evidence-manifest.json');
+let manifestStatus = 'absent';
+if (existsSync(manifestPath)) {
+  let manifest = null;
+  try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); } catch { manifest = null; }
+  const recordIds = Array.isArray(ledger.records)
+    ? ledger.records.map((r) => r?.recordId) : [];
+  const manifestOk = manifest
+    && manifest.ledgerDigest === ledgerDigest(ledger)
+    && manifest.asOf === ledger.asOf
+    && manifest.ledgerVersion === ledger.ledgerVersion
+    && Array.isArray(manifest.recordIds)
+    && manifest.recordIds.length === recordIds.length
+    && manifest.recordIds.every((id, i) => id === recordIds[i])
+    && manifest.readyForPassCounting === false
+    && manifest.anchorStatus === 'not-externally-anchored';
+  if (!manifestOk) {
+    console.log('validation: NG');
+    console.log('  error: EVIDENCE_MANIFEST_MISMATCH');
+    process.exit(1);
+  }
+  manifestStatus = `verified anchorStatus=${manifest.anchorStatus} externalInspection=${manifest.externalInspection?.score ?? 'unknown'}`;
+}
+
 // D5: freshness is judged at run time, not at the ledger's fixed
 // asOf; a stale ledger fails this CLI instead of printing OK.
 // D-07 (Perplexity v8): the evaluation instant is explicit and
@@ -74,10 +109,44 @@ if (countsArg) {
     process.exit(1);
   }
 }
+// M-02 external anchor: --anchor=<json file> supplies the digest /
+// record-id set / asOf / version pinned outside this tree (reviewed
+// commit or signed manifest). --require-external-anchor makes its
+// absence a hard failure, so wiring/automation can never read a
+// data-adjacent pin+manifest validation as externally anchored.
+// Without either flag the CLI still validates (drift detection) but
+// prints anchorStatus=not-externally-anchored and readiness stays
+// not-ready for pass counting.
+const anchorArg = argv.find((a) => a.startsWith('--anchor='));
+const requireAnchor = argv.includes('--require-external-anchor');
+let anchor = null;
+if (anchorArg) {
+  try { anchor = JSON.parse(readFileSync(anchorArg.slice('--anchor='.length), 'utf8')); }
+  catch { anchor = null; }
+  if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) {
+    console.log('validation: NG');
+    console.log('  error: EVIDENCE_ANCHOR_UNREADABLE');
+    process.exit(1);
+  }
+} else if (requireAnchor) {
+  console.log('validation: NG');
+  console.log('  error: EXTERNAL_ANCHOR_REQUIRED');
+  process.exit(1);
+}
+const anchorVerdict = anchor
+  ? verifyEvidenceAnchor(ledger, anchor, nowIso)
+  : { ok: false, errors: ['EVIDENCE_ANCHOR_REQUIRED'],
+      anchorStatus: 'not-externally-anchored' };
+if (anchor && !anchorVerdict.ok) {
+  console.log('validation: NG');
+  for (const e of anchorVerdict.errors) console.log(`  error: ${e}`);
+  process.exit(1);
+}
 const validation = validateLedger(ledger, {
   now: nowIso, expectedDigest: pin.digest, currentCounts,
 });
-const summary = summarizeLedger(ledger);
+const summary = summarizeLedger(ledger, nowIso);
+const readiness = evidenceReadiness(ledger, nowIso, anchor ?? undefined);
 const freshness = freshnessReport(ledger, nowIso);
 console.log(`evaluatedAt: ${nowIso}${nowArg ? ' (--now)' : ' (run time)'}`);
 // M-3 (Claude v11): record the execution environment with every
@@ -103,6 +172,13 @@ console.log(`ledger: ${ledger.ledgerId} ${ledger.ledgerVersion} asOf=${ledger.as
 console.log(`records: ${summary.total} byOwner=${JSON.stringify(summary.byOwner)}`);
 console.log(`byStage: ${JSON.stringify(summary.byStage)}`);
 console.log(`INDEPENDENTLY-PASSED: ${summary.independentlyPassed} / allAxesMin>=9.0: ${summary.allAxesMinAtLeast9} (external pass = 0, not a pass)`);
+console.log(`evidence readiness: fresh=${readiness.fresh}/${readiness.total} stale=${readiness.stale} unknown=${readiness.unknown} ` +
+  `stalePassed=${readiness.stalePassedRecordIds.length} unknownPassed=${readiness.unknownPassedRecordIds.length} ` +
+  `readyForPassCounting=${readiness.readyForPassCounting} reasons=${readiness.reasons.join(',') || 'none'} (not a pass)`);
+console.log(`evidence manifest: ${manifestStatus} (manifest beside the ledger is not an external anchor)`);
+console.log(anchor
+  ? `evidence anchor: verified anchorStatus=${anchorVerdict.anchorStatus} source=${anchor.anchorSource} anchoredAt=${anchor.anchoredAt} (provenance of the anchor file is a wiring acceptance item)`
+  : 'evidence anchor: absent anchorStatus=not-externally-anchored (pass --anchor=<file> pinned outside this tree; --require-external-anchor fails closed without it)');
 // D4 (Perplexity v7, integrated): redacted-expiry records are
 // unknown, counted separately; "fresh N/N" must never cover them.
 // D5 (Perplexity v7): denominators/numerators are asOf-time values

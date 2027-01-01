@@ -182,18 +182,20 @@ test('E-4: masked sourceRefs are record-specific; duplicates rejected', () => {
 
 test('E-5/M-3: ledger CLI records environment and denominator check state', () => {
   const cli = join(core, 's2-capability-ledger', 'src', 'validate-ledger.mjs');
+  // M-02: evaluate at the ledger's own asOf so a refreshed ledger
+  // does not self-NG on a hard-coded past instant.
   const run = (extra) => execFileSync(process.execPath,
-    [cli, '--now=2026-12-31T00:00:00Z', ...extra], { encoding: 'utf8' });
+    [cli, `--now=${loadLedger().asOf}`, ...extra], { encoding: 'utf8' });
   const plain = run([]);
   assert.match(plain, /environment: node=v\d+\.\d+\.\d+ platform=\S+ arch=\S+ timezone=\S+/);
   assert.match(plain, /denominator staleness was NOT checked -- pass --counts=/);
   const dir = mkdtempSync(join(tmpdir(), 'v11-counts-'));
   const countsPath = join(dir, 'counts.json');
-  writeFileSync(countsPath, JSON.stringify({ 'shared-s1-core-contract-20261228': 68 }));
+  writeFileSync(countsPath, JSON.stringify({ 'shared-s1-core-contract-20261228': 69 }));
   let out = '';
   try { out = run([`--counts=${countsPath}`]); } catch (e) { out = e.stdout; }
   assert.match(out, /staleness was checked against the --counts file/);
-  assert.match(out, /STALE_RECORD_DENOMINATOR_18_VS_CURRENT_68/);
+  assert.match(out, /STALE_RECORD_DENOMINATOR_68_VS_CURRENT_69/);
 });
 
 test('E-6/E-7: CI evidence is explicit and test-output logs are current', () => {

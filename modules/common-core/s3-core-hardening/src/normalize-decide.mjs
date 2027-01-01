@@ -29,7 +29,7 @@ import { consumeApprovalIds, readConsumedHead } from '../../s1-core-contract/src
 // Single source: both caps are defined in the S1 validator and only
 // re-exported here (H-1 integration; no parallel S3 definition).
 export { MAX_OPERATIONS, MAX_OP_STRING_LENGTH };
-import { verifyApproval } from './approval-signature.mjs';
+import { verifyApproval, publicKeyFingerprint } from './approval-signature.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 
 export const OP_TYPES = CONTRACT.operations.types;
@@ -738,6 +738,9 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       lockStaleMs: rawConsumeOpts.lockStaleMs,
       signedApprovals: rawConsumeOpts.signedApprovals,
       publicKey: rawConsumeOpts.publicKey,
+      revokedApprovalIds: rawConsumeOpts.revokedApprovalIds,
+      expectedPublicKeyFingerprint: rawConsumeOpts.expectedPublicKeyFingerprint,
+      revokedPublicKeyFingerprints: rawConsumeOpts.revokedPublicKeyFingerprints,
     };
   } catch {
     const result = decideRequest(input, {});
@@ -837,6 +840,9 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       expectedOperationType: op.type,
       expectedTargetHash: op.targetHash,
       expectedAudience: ctx.audience,
+      revokedApprovalIds: consumeOpts.revokedApprovalIds,
+      expectedPublicKeyFingerprint: consumeOpts.expectedPublicKeyFingerprint,
+      revokedPublicKeyFingerprints: consumeOpts.revokedPublicKeyFingerprints,
       now: ctx.now,
     });
     if (!verdict.ok) {
@@ -881,18 +887,71 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   return deepFreeze({ ...result, consumedApprovalIds, consumedHeadHash });
 }
 
-// F-8 (Claude v9): wiring-layer factory. publicKey / storeDir / head
-// pin / descriptor / originSystem are fixed at construction from the
-// trusted side; the returned function accepts ONLY the request input
-// (plus signed approvals for this request), so a requester cannot
-// swap key, store, pin or descriptor per call. The pin advances
-// internally from each allow's consumedHeadHash and is never taken
-// from the request. Pure judgement entries remain non-execution.
+// F-8 (Claude v9) + M-01 (2027-01-02, 8.78/10, major 1): wiring-layer
+// factory. Every trusted input is fixed at construction and VALIDATED
+// there: public key + its externally pinned fingerprint, approver
+// registry entry binding that fingerprint to an approver identity,
+// audiences and STRICT operation types, revocation lists (explicit,
+// possibly empty -- absence is not "nothing revoked"), store, head
+// pin, descriptor, originSystem, audience, trusted clock. A gate
+// that cannot name its approver, prove which key may approve, and
+// consult revocation state refuses to construct, instead of allowing
+// approval-free work and signed cards under an unpinned key with no
+// way to revoke either. The returned function accepts ONLY the
+// request input (plus signed approvals for this request), so a
+// requester cannot swap key, store, pin, descriptor, registry or
+// revocation state per call. The pin advances internally from each
+// allow's consumedHeadHash and is never taken from the request.
+// Custody itself (private key unreadable by this process, human
+// authentication before signing) remains a wiring acceptance item:
+// this factory is the fail-closed socket it must plug into, not a
+// claim that custody/authentication already exist (WIRING sec.31).
+const REGISTRY_FIELDS = new Set(['approverId', 'publicKeyFingerprint',
+  'audiences', 'operationTypes', 'expiresAt', 'revoked']);
+function validateApproverRegistry(rawRegistry, fingerprint, audience) {
+  const errors = [];
+  let registry;
+  try { registry = snapshotFrozen(rawRegistry); } catch { registry = null; }
+  if (!Array.isArray(registry) || registry.length === 0
+      || registry.length > MAX_OPERATIONS) {
+    return { errors: ['APPROVER_REGISTRY_REQUIRED'], entry: null };
+  }
+  const matches = [];
+  for (const entry of registry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || Object.keys(entry).some((k) => !REGISTRY_FIELDS.has(k))
+        || !isBoundedId(entry.approverId)
+        || !isHex64(entry.publicKeyFingerprint)
+        || !Array.isArray(entry.audiences) || entry.audiences.length === 0
+        || entry.audiences.some((a) => !['ORIGIN', 'SOLA'].includes(a))
+        || !Array.isArray(entry.operationTypes)
+        || entry.operationTypes.some(
+          (t) => !CONTRACT.approval.operationTypes.includes(t))
+        || !Number.isFinite(parseIsoInstant(entry.expiresAt))
+        || (entry.revoked !== undefined && typeof entry.revoked !== 'boolean')) {
+      errors.push('APPROVER_REGISTRY_ENTRY_INVALID');
+      continue;
+    }
+    if (entry.publicKeyFingerprint === fingerprint) matches.push(entry);
+  }
+  if (matches.length === 0) errors.push('APPROVER_NOT_REGISTERED_FOR_KEY');
+  if (matches.length > 1) errors.push('APPROVER_REGISTRY_AMBIGUOUS_FOR_KEY');
+  const entry = matches.length === 1 ? matches[0] : null;
+  if (entry && !entry.audiences.includes(audience)) {
+    errors.push('APPROVER_AUDIENCE_NOT_REGISTERED');
+  }
+  return { errors, entry };
+}
+
 export function createExecutionGate(trusted = {}) {
   let fixed;
   try {
     fixed = {
       publicKey: trusted.publicKey,
+      expectedPublicKeyFingerprint: trusted.expectedPublicKeyFingerprint,
+      approverRegistry: trusted.approverRegistry,
+      revokedApprovalIds: trusted.revokedApprovalIds,
+      revokedPublicKeyFingerprints: trusted.revokedPublicKeyFingerprints,
       storeDir: trusted.storeDir,
       describeOperation: trusted.describeOperation,
       originSystem: trusted.originSystem,
@@ -900,17 +959,83 @@ export function createExecutionGate(trusted = {}) {
       resolveApproval: trusted.resolveApproval,
       capability: trusted.capability,
       now: trusted.now,
+      expectedHeadHash: trusted.expectedHeadHash,
     };
   } catch { fixed = {}; }
   if (fixed.now !== undefined && typeof fixed.now !== 'function') {
     throw new TypeError('TRUSTED_CLOCK_MUST_BE_FUNCTION');
   }
   const clock = fixed.now ?? Date.now;
-  let pin;
-  try { pin = trusted.expectedHeadHash; } catch { pin = undefined; }
+  const errors = [];
+  const fingerprint = publicKeyFingerprint(fixed.publicKey);
+  if (!fingerprint) errors.push('PUBLIC_KEY_NOT_ED25519');
+  if (!isHex64(fixed.expectedPublicKeyFingerprint)) {
+    errors.push('PUBLIC_KEY_FINGERPRINT_PIN_REQUIRED');
+  } else if (fingerprint
+      && fingerprint !== fixed.expectedPublicKeyFingerprint) {
+    errors.push('PUBLIC_KEY_FINGERPRINT_MISMATCH');
+  }
+  if (typeof fixed.storeDir !== 'string' || fixed.storeDir.length === 0) {
+    errors.push('CONSUMPTION_STORE_REQUIRED');
+  }
+  if (!isHex64(fixed.expectedHeadHash)) errors.push('CONSUMED_HEAD_PIN_REQUIRED');
+  if (typeof fixed.describeOperation !== 'function') {
+    errors.push('TRUSTED_DESCRIPTION_REQUIRED');
+  }
+  if (!['ORIGIN', 'SOLA'].includes(fixed.originSystem)) {
+    errors.push('ORIGIN_SYSTEM_REQUIRED');
+  }
+  if (!['ORIGIN', 'SOLA'].includes(fixed.audience)) {
+    errors.push('EXPECTED_AUDIENCE_REQUIRED');
+  }
+  if (!Array.isArray(fixed.revokedApprovalIds)) {
+    errors.push('REVOKED_APPROVAL_IDS_REQUIRED');
+  }
+  if (!Array.isArray(fixed.revokedPublicKeyFingerprints)) {
+    errors.push('REVOKED_PUBLIC_KEY_FINGERPRINTS_REQUIRED');
+  }
+  const registry = validateApproverRegistry(
+    fixed.approverRegistry, fingerprint, fixed.audience);
+  errors.push(...registry.errors);
+  if (errors.length > 0) {
+    throw new TypeError(
+      'EXECUTION_GATE_TRUSTED_CONFIG_INVALID:' + [...new Set(errors)].join(','));
+  }
+  const entry = registry.entry;
+  let pin = fixed.expectedHeadHash;
   const execute = (input, signedApprovals) => {
+    const nowMs = clock();
+    // Registry state is re-judged at the trusted clock on every call:
+    // an approver revoked or expired after construction stops the
+    // gate before anything is judged or consumed.
+    const registryErrors = [];
+    if (entry.revoked === true) registryErrors.push('APPROVER_REVOKED');
+    if (!Number.isFinite(nowMs)
+        || parseIsoInstant(entry.expiresAt) <= nowMs) {
+      registryErrors.push('APPROVER_REGISTRATION_EXPIRED');
+    }
+    try {
+      const ops = input?.ops;
+      if (Array.isArray(ops)) {
+        for (let i = 0; i < Math.min(ops.length, MAX_OPERATIONS); i++) {
+          const op = ops[i];
+          if (op?.approvalId && !entry.operationTypes.includes(op.type)) {
+            registryErrors.push(
+              `APPROVER_OPERATION_TYPE_NOT_REGISTERED:${reasonKey(op.type)}`);
+          }
+        }
+      }
+    } catch { registryErrors.push('INPUT_NOT_READABLE'); }
+    if (registryErrors.length > 0) {
+      const result = decideRequest(input, {});
+      return deepFreeze({
+        ...result, decision: 'deny',
+        premiseErrors: [...result.premiseErrors, ...new Set(registryErrors)],
+        consumedApprovalIds: [], consumedHeadHash: null,
+      });
+    }
     const ctx = {
-      now: clock(),
+      now: nowMs,
       verifiedApprovals: input?.verifiedApprovals,
       resolveApproval: fixed.resolveApproval,
       describeOperation: fixed.describeOperation,
@@ -921,11 +1046,17 @@ export function createExecutionGate(trusted = {}) {
     const r = decideRequestAndConsume(input, ctx, {
       storeDir: fixed.storeDir, publicKey: fixed.publicKey,
       expectedHeadHash: pin, signedApprovals,
+      revokedApprovalIds: fixed.revokedApprovalIds,
+      expectedPublicKeyFingerprint: fixed.expectedPublicKeyFingerprint,
+      revokedPublicKeyFingerprints: fixed.revokedPublicKeyFingerprints,
     });
     if (r.decision === 'allow' && isHex64(r.consumedHeadHash)) {
       pin = r.consumedHeadHash;
     }
     return r;
   };
-  return Object.freeze({ execute, currentPin: () => pin });
+  return Object.freeze({
+    execute, currentPin: () => pin, approverId: entry.approverId,
+    publicKeyFingerprint: fingerprint,
+  });
 }

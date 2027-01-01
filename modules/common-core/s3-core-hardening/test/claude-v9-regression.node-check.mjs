@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -147,11 +148,25 @@ test('v9 F-7: ledger stale boundary derived from ledger (D-7 v10)', () => {
   assert.ok(after.stdout.includes('RECORD_STALE_AT_NOW'));
 });
 
-test('v9 F-8: execution gate fixes trusted inputs at construction', () => {
+test('v9 F-8: execution gate fixes trusted inputs at construction', async () => {
   const { op, input } = peerReq();
+  // M-01: the wiring gate names its approver/key/revocation state
+  // even for approval-free work; publicKey:null no longer constructs.
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const { publicKeyFingerprint } = await import('../src/approval-signature.mjs');
+  const fingerprint = publicKeyFingerprint(publicKey);
+  assert.throws(() => createExecutionGate({
+    storeDir: store(), expectedHeadHash: G, originSystem: 'ORIGIN',
+    audience: 'ORIGIN', now: () => NOW, publicKey: null,
+    describeOperation: () => ({ operationType: 'peer-share', targetHash: operationDigest(op) }),
+  }), /EXECUTION_GATE_TRUSTED_CONFIG_INVALID/);
   const gate = createExecutionGate({
     storeDir: store(), expectedHeadHash: G, originSystem: 'ORIGIN', audience: 'ORIGIN',
-    now: () => NOW, publicKey: null,
+    now: () => NOW, publicKey, expectedPublicKeyFingerprint: fingerprint,
+    approverRegistry: [{ approverId: 'approver-1',
+      publicKeyFingerprint: fingerprint, audiences: ['ORIGIN'],
+      operationTypes: [], expiresAt: '2027-01-01T00:00:00Z' }],
+    revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
     describeOperation: () => ({ operationType: 'peer-share', targetHash: operationDigest(op) }),
   });
   // Extra request-side arguments cannot swap store/pin/descriptor.
@@ -166,9 +181,11 @@ test('v9 F-8: execution gate fixes trusted inputs at construction', () => {
 test('v9 F-9/F-10: counts CLI flags stale denominator; structural ledger checks', () => {
   const cli = join(here, '..', '..', 's2-capability-ledger', 'src', 'validate-ledger.mjs');
   const dir = store(); const counts = join(dir, 'counts.json');
-  writeFileSync(counts, JSON.stringify({ 'shared-s1-core-contract-20261228': 68 }));
+  writeFileSync(counts, JSON.stringify({ 'shared-s1-core-contract-20261228': 69 }));
+  const asOf = JSON.parse(readFileSync(join(here, '..', '..',
+    's2-capability-ledger', 'data', 'capability-ledger.json'), 'utf8')).asOf;
   const r = spawnSync(process.execPath,
-    [cli, '--now=2026-12-31T00:00:00Z', `--counts=${counts}`], { encoding: 'utf8' });
+    [cli, `--now=${asOf}`, `--counts=${counts}`], { encoding: 'utf8' });
   assert.notEqual(r.status, 0);
   assert.ok(r.stdout.includes('STALE_RECORD_DENOMINATOR'), r.stdout);
   // D-1 (Claude v10): structural checks only. The public test must

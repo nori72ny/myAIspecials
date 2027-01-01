@@ -13,14 +13,14 @@
   合格ではない。**
 
 ## 内容
-- `data/capability-ledger.json` — マスク台帳（22レコード。ORIGIN
-  11件・SOLA 8件・shared 3件。証拠段階：UNVERIFIED 8／CODE-PROVEN
-  0／TEST-COVERED 2／EXECUTED 6／PRODUCTION-VERIFIED 6／
+- `data/capability-ledger.json` — マスク台帳（23レコード。ORIGIN
+  11件・SOLA 8件・shared 4件。証拠段階：UNVERIFIED 8／CODE-PROVEN
+  0／TEST-COVERED 2／EXECUTED 7／PRODUCTION-VERIFIED 6／
   INDEPENDENTLY-PASSED 0）。構造・件数・段階・分子／分母・測定値・
   passed は実データ台帳と同一で、接続方法・運用状態・証跡期限・
   経路構成・出典詳細のみ除去／一般化した。`expiresAt` は持たず、実データで期限を持つ2件には
   `expiresAtRedacted: true` 標識を付与済み（D-02、v8統合。鮮度は
-  fresh 20/22・unknown 2で、unknownをfreshと表示しない）。
+  fresh 21/23・unknown 2で、unknownをfreshと表示しない）。
 - `data/ledger-pin.json` — データ側pin（digest等。期限値は持たない。
   外部アンカーではない）。
 - `src/ledger.mjs` — 読み込み・台帳検証・集計・鮮度判定・
@@ -56,3 +56,21 @@ node --test test/capability-ledger.node-check.mjs
    確認してから push 判断に回す。
 3. 既に公開された履歴分はマスクで回収できない（限界は
    `../DATA_SEPARATION.md`）。
+
+
+## M-02 台帳鮮度・証拠整備（2027-01-02隔離修正）
+
+外部再検査8.78/10・重大2件（M-02）への隔離対応。台帳は23レコード
+（外部再検査レコード追加、S1分母68へ更新、期限切れ経路レコードは
+原典照合で実形期限を更新）。`evidenceReadiness` とCLIのreadiness行、
+`data/evidence-manifest.json`（digest/record集合固定、不一致は
+fail closed）を追加した。マニフェストは外部アンカーではなく、
+`readyForPassCounting` はINDEPENDENTLY-PASSED 0件のためfalseのまま。
+合格ではない。詳細は `../WIRING_REQUIREMENTS.md` §30。
+
+## M-02 外部アンカー機構（2027-01-02隔離修正、§31）
+
+`verifyEvidenceAnchor` と CLI `--anchor=<file>` /
+`--require-external-anchor` を追加した。アンカー無しでは
+`evidenceReadiness` は常に not-ready。アンカーを外部の信頼できる
+場所へ実際に固定する作業は未完で、合格ではない。

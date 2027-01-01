@@ -1,7 +1,7 @@
 {
   "note": "Masked public ledger pin. No evidence-expiry values by design (2026-12-30 owner decision); records whose private expiry was removed carry expiresAtRedacted:true (freshness unknown, D-02 Perplexity v8); real expiries live only in the private ledger.",
-  "ledgerVersion": "0.2.0-s2-shadow-readonly-masked-public",
-  "asOf": "2026-12-30T16:34:00+09:00",
-  "digest": "398f1542244ec7ca5506e45ebbe2b33214e9abf6f91f43d0553fdb8f25590600",
+  "ledgerVersion": "0.3.0-s2-shadow-readonly-masked-public",
+  "asOf": "2027-01-02T02:50:00+09:00",
+  "digest": "ee54bb718355f60af6af30173d378ecd2e28629a7c407208c8fc679152e0af1e",
   "expiresAt": {}
 }

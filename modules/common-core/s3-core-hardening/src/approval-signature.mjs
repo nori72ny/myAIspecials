@@ -17,7 +17,7 @@
 // verify here even under the same key with a separate consume store.
 // payloadType is inside the signature (DSSE-style type binding), and
 // operationType must be a STRICT type from the S1 contract.
-import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
+import { sign as cryptoSign, verify as cryptoVerify, createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { canonicalize, canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 import {
@@ -96,6 +96,63 @@ function readRecords(records) {
   } catch { return []; }
 }
 
+// M-01 key identity (2027-01-02, 8.78/10, major 1): a stable
+// fingerprint of the Ed25519 public key (sha256 of SPKI DER), so the
+// wiring layer can pin WHICH key may approve -- from an external
+// anchor / approver registry -- instead of trusting whichever key
+// object happens to be handed to the verifier. Null for non-Ed25519
+// or unexportable keys (fail closed at the caller).
+export function publicKeyFingerprint(publicKey) {
+  try {
+    if (publicKey?.asymmetricKeyType !== 'ed25519') return null;
+    const der = publicKey.export({ type: 'spki', format: 'der' });
+    return createHash('sha256').update(der).digest('hex');
+  } catch { return null; }
+}
+
+// Revocation lists are trusted-side inputs, read once and capped.
+// undefined = not supplied (pure judgement helpers); a supplied but
+// malformed list is INVALID and must deny, never silently empty --
+// a truncated/garbled revocation list that reads as "nothing
+// revoked" would resurrect revoked cards and keys.
+const MAX_REVOCATION_ENTRIES = 10000;
+function readRevocationList(value, kind) {
+  if (value === undefined) return null;
+  try {
+    if (!Array.isArray(value) || value.length > MAX_REVOCATION_ENTRIES) return 'INVALID';
+    const out = new Set();
+    for (let i = 0; i < value.length; i++) {
+      const v = value[i];
+      if (kind === 'id' ? !isBoundedId(v) : !isHex64(v)) return 'INVALID';
+      out.add(v);
+    }
+    return out;
+  } catch { return 'INVALID'; }
+}
+function revocationErrors(opts, approvalId) {
+  const errors = [];
+  const revokedIds = readRevocationList(opts.revokedApprovalIds, 'id');
+  const revokedKeys = readRevocationList(opts.revokedPublicKeyFingerprints, 'hex');
+  if (revokedIds === 'INVALID' || revokedKeys === 'INVALID') {
+    errors.push('REVOCATION_LIST_INVALID');
+  }
+  if (revokedIds instanceof Set && approvalId && revokedIds.has(approvalId)) {
+    errors.push('APPROVAL_REVOKED');
+  }
+  const fingerprint = publicKeyFingerprint(opts.publicKey);
+  if (opts.expectedPublicKeyFingerprint !== undefined) {
+    if (!isHex64(opts.expectedPublicKeyFingerprint)) {
+      errors.push('PUBLIC_KEY_FINGERPRINT_PIN_INVALID');
+    } else if (fingerprint !== opts.expectedPublicKeyFingerprint) {
+      errors.push('PUBLIC_KEY_FINGERPRINT_MISMATCH');
+    }
+  }
+  if (revokedKeys instanceof Set && fingerprint && revokedKeys.has(fingerprint)) {
+    errors.push('PUBLIC_KEY_REVOKED');
+  }
+  return errors;
+}
+
 export function signApproval(rawPayload, privateKey) {
   // F-7 (Claude v6): alg label must match the actual key type; an
   // RSA-512 key produces 64-byte signatures that previously verified
@@ -170,7 +227,8 @@ function signatureOk(record, publicKey) {
 export function verifyApproval(rawRecord, rawOpts = {}) {
   const opts = readOpts(rawOpts,
     ['publicKey', 'expectedOperationType', 'expectedTargetHash', 'now',
-      'expectedAudience']);
+      'expectedAudience', 'revokedApprovalIds',
+      'expectedPublicKeyFingerprint', 'revokedPublicKeyFingerprints']);
   if (!opts) return { ok: false, errors: ['TRUSTED_OPTS_NOT_READABLE'] };
   const { publicKey, expectedOperationType, expectedTargetHash, now,
     expectedAudience } = opts;
@@ -213,6 +271,10 @@ export function verifyApproval(rawRecord, rawOpts = {}) {
     const sigError = signatureOk(record, publicKey);
     if (sigError) errors.push(sigError);
   }
+  // M-01: revocation + key-identity pin are checked at verification
+  // time (not only at issuance), so a card/key revoked after minting
+  // stops verifying everywhere this entry is used.
+  errors.push(...revocationErrors(opts, record.payload?.approvalId));
   return { ok: errors.length === 0, errors };
 }
 
@@ -221,7 +283,9 @@ export function verifyApproval(rawRecord, rawOpts = {}) {
 // concrete operation is checked by the caller (S1 validateApproval /
 // gate), which knows the executor-described operation.
 export function resolveSignedApproval(rawRecord, rawOpts = {}) {
-  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience']);
+  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience',
+    'revokedApprovalIds', 'expectedPublicKeyFingerprint',
+    'revokedPublicKeyFingerprints']);
   if (!opts) return null;
   const { publicKey, now, expectedAudience } = opts;
   if (!isApprovalAudience(expectedAudience)) return null;
@@ -240,6 +304,7 @@ export function resolveSignedApproval(rawRecord, rawOpts = {}) {
     return null;
   }
   if (validatePayload(record.payload).length) return null;
+  if (revocationErrors(opts, record.payload.approvalId).length) return null;
   if (record.payload.audience !== expectedAudience) return null;
   if (signatureOk(record, publicKey)) return null;
   const nowMs = typeof now === 'number' ? now : parseIsoInstant(now);
@@ -272,12 +337,16 @@ function unambiguousPayloads(records, opts) {
   return byId;
 }
 export function makeApprovalResolver(records, rawOpts = {}) {
-  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience']) ?? {};
+  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience',
+    'revokedApprovalIds', 'expectedPublicKeyFingerprint',
+    'revokedPublicKeyFingerprints']) ?? {};
   const byId = unambiguousPayloads(records, opts);
   return (approvalId) => byId.get(approvalId) ?? null;
 }
 export function verifiedApprovalsFromRecords(records, rawOpts = {}) {
-  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience']) ?? {};
+  const opts = readOpts(rawOpts, ['publicKey', 'now', 'expectedAudience',
+    'revokedApprovalIds', 'expectedPublicKeyFingerprint',
+    'revokedPublicKeyFingerprints']) ?? {};
   const map = new Map();
   for (const payload of unambiguousPayloads(records, opts).values()) {
     {
@@ -317,6 +386,9 @@ export function consumeSignedApproval(rawRecord, rawOpts = {}) {
       expectedOperationType: rawOpts.expectedOperationType,
       expectedTargetHash: rawOpts.expectedTargetHash,
       expectedAudience: rawOpts.expectedAudience,
+      revokedApprovalIds: rawOpts.revokedApprovalIds,
+      expectedPublicKeyFingerprint: rawOpts.expectedPublicKeyFingerprint,
+      revokedPublicKeyFingerprints: rawOpts.revokedPublicKeyFingerprints,
       now: rawOpts.now, expectedHeadHash: rawOpts.expectedHeadHash,
       lockTimeoutMs: rawOpts.lockTimeoutMs, lockStaleMs: rawOpts.lockStaleMs,
     };

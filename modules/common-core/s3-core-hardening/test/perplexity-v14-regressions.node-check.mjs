@@ -73,7 +73,9 @@ test('D-4: ledger STALE names its reason; redacted expiry is not plain fresh', (
   // report redacted-unknown; the real form reports plain fresh here
   // (its expiresAt deadline is later that day). Form-aware so the
   // shared suite passes in BOTH forms (push-time parity correction).
-  const bundled = run('check-ledger-deadline.mjs', ['--now', '2026-12-31T00:00:00Z']);
+  const bundledAsOf = JSON.parse(readFileSync(join(core,
+    's2-capability-ledger', 'data', 'capability-ledger.json'), 'utf8')).asOf;
+  const bundled = run('check-ledger-deadline.mjs', ['--now', bundledAsOf]);
   assert.equal(bundled.status, 0, `${bundled.stdout}${bundled.stderr}`);
   assert.match(bundled.stdout, /staleReason=none/);
   if (/expiresAtRedacted=[1-9]/.test(bundled.stdout)) {

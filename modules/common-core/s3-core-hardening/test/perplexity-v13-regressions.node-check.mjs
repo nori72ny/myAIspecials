@@ -57,7 +57,8 @@ test('F-1: test-output.log files are the current form, not stale', () => {
 test('F-5: ledger deadline is reported read-only, stale exits 2', () => {
   const ledger = join(core, 's2-capability-ledger', 'data', 'capability-ledger.json');
   const before = createHash('sha256').update(readFileSync(ledger)).digest('hex');
-  const fresh = run('check-ledger-deadline.mjs', ['--now', '2026-12-31T00:00:00Z']);
+  const asOf = JSON.parse(readFileSync(ledger, 'utf8')).asOf;
+  const fresh = run('check-ledger-deadline.mjs', ['--now', asOf]);
   assert.equal(fresh.status, 0, `${fresh.stdout}${fresh.stderr}`);
   assert.match(fresh.stdout, /state=fresh/);
   const stale = run('check-ledger-deadline.mjs', ['--now', '2027-01-06T00:00:00Z']);

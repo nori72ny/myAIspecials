@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExecutionGate, normalizeOp, operationDigest } from '../src/normalize-decide.mjs';
-import { approvalPayload, signApproval, verifiedApprovalsFromRecords } from '../src/approval-signature.mjs';
+import { approvalPayload, signApproval, verifiedApprovalsFromRecords, publicKeyFingerprint } from '../src/approval-signature.mjs';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 const NOW = Date.parse('2026-12-01T00:30:00Z');
@@ -27,8 +27,14 @@ function card(id) {
       { publicKey, now: NOW, expectedAudience: 'SOLA' }) };
   return { h, rec, input };
 }
+const fingerprint = publicKeyFingerprint(publicKey);
+const registry = [{ approverId: 'approver-1', publicKeyFingerprint: fingerprint,
+  audiences: ['SOLA'], operationTypes: ['production-publish'],
+  expiresAt: '2026-12-02T00:00:00Z' }];
 const gate = (cards, extra = {}) => createExecutionGate({ publicKey, originSystem: 'SOLA',
   audience: 'SOLA', storeDir: mkdtempSync(join(tmpdir(), 'gate-')), expectedHeadHash: '0'.repeat(64),
+  expectedPublicKeyFingerprint: fingerprint, approverRegistry: registry,
+  revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
   now: () => NOW,
   describeOperation: () => ({ operationType: 'production-publish', targetHash: cards[0].h }),
   resolveApproval: (id) => cards.find((c) => c.rec.payload.approvalId === id)?.rec.payload,
@@ -49,6 +55,41 @@ test('requester cannot replace the trusted descriptor', () => {
 });
 test('constant trusted clock is refused', () => {
   assert.throws(() => gate([card('c4')], { now: NOW }), /TRUSTED_CLOCK_MUST_BE_FUNCTION/);
+  // M-01 (2027-01-02): a gate without approver registry, key
+  // fingerprint pin, or explicit revocation lists refuses to
+  // construct; a revoked card denies and is not consumed; a revoked
+  // or expired approver registration stops the gate.
+  const c5 = card('c5');
+  assert.throws(() => gate([c5], { approverRegistry: undefined }),
+    /APPROVER_REGISTRY_REQUIRED/);
+  assert.throws(() => gate([c5], { expectedPublicKeyFingerprint: undefined }),
+    /PUBLIC_KEY_FINGERPRINT_PIN_REQUIRED/);
+  assert.throws(() => gate([c5], { revokedApprovalIds: undefined }),
+    /REVOKED_APPROVAL_IDS_REQUIRED/);
+  assert.throws(() => gate([c5],
+    { expectedPublicKeyFingerprint: 'b'.repeat(64) }),
+    /PUBLIC_KEY_FINGERPRINT_MISMATCH/);
+  const revoked = gate([c5], { revokedApprovalIds: ['c5'] })
+    .execute(c5.input, [c5.rec]);
+  assert.equal(revoked.decision, 'deny');
+  assert.ok(revoked.premiseErrors.some((e) => e.includes('APPROVAL_REVOKED')),
+    JSON.stringify(revoked.premiseErrors));
+  assert.deepEqual(revoked.consumedApprovalIds, []);
+  const keyRevoked = gate([c5],
+    { revokedPublicKeyFingerprints: [fingerprint] }).execute(c5.input, [c5.rec]);
+  assert.equal(keyRevoked.decision, 'deny');
+  assert.ok(keyRevoked.premiseErrors.some((e) => e.includes('PUBLIC_KEY_REVOKED')));
+  const approverRevoked = gate([c5], { approverRegistry: [
+    { ...registry[0], revoked: true }] }).execute(c5.input, [c5.rec]);
+  assert.equal(approverRevoked.decision, 'deny');
+  assert.ok(approverRevoked.premiseErrors.includes('APPROVER_REVOKED'));
+  const approverExpired = gate([c5], { approverRegistry: [
+    { ...registry[0], expiresAt: '2026-12-01T00:00:00Z' }] })
+    .execute(c5.input, [c5.rec]);
+  assert.equal(approverExpired.decision, 'deny');
+  assert.ok(approverExpired.premiseErrors
+    .includes('APPROVER_REGISTRATION_EXPIRED'));
+  assert.equal(gate([c5]).approverId, 'approver-1');
 });
 test('S3 op identifiers use the 256 cap', () => {
   assert.equal(normalizeOp({ id: 'i'.repeat(257) }).id, null);

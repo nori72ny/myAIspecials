@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validateCapabilityRecord } from '../../s1-core-contract/src/validator.mjs';
 import {
-  loadLedger, validateLedger, ledgerDigest, summarizeLedger, freshnessReport,
+  loadLedger, validateLedger, ledgerDigest, summarizeLedger, freshnessReport, evidenceReadiness,
+  verifyEvidenceAnchor,
   snapshotFromRecord, findRecord, runShadowRouting,
 } from '../src/ledger.mjs';
 
@@ -43,8 +44,8 @@ test('every record individually passes S1 validateCapabilityRecord', () => {
 
 test('record count and evidence-stage breakdown are honest (no external pass)', () => {
   const s = summarizeLedger(ledger);
-  assert.equal(s.total, 22);
-  assert.deepEqual(s.byOwner, { ORIGIN: 11, SOLA: 8, shared: 3 });
+  assert.equal(s.total, 23);
+  assert.deepEqual(s.byOwner, { ORIGIN: 11, SOLA: 8, shared: 4 });
   assert.equal(s.byStage['INDEPENDENTLY-PASSED'], 0);
   assert.equal(s.independentlyPassed, 0);
   assert.equal(s.allAxesMinAtLeast9, 0);
@@ -127,9 +128,53 @@ test('freshness: all records within 30 days at asOf, oldest is the 2026-12-06 gu
   const oldest = [...report].sort((a, b) => b.ageDays - a.ageDays)[0];
   assert.equal(oldest.recordId, 'sola-privacy-guard-20261206');
   // measuredAt is date-only (parsed as UTC midnight), asOf is
-  // 2026-12-30T16:34+09:00, so the floored age is 24 days for a
+  // 2027-01-02T02:50+09:00, so the floored age is 26 days for a
   // 2026-12-06 measurement.
-  assert.equal(oldest.ageDays, 24);
+  assert.equal(oldest.ageDays, 26);
+  // M-02 (2027-01-02 external 8.78, major 2): readiness is fail
+  // closed -- unknown/stale and INDEPENDENTLY-PASSED=0 keep
+  // readyForPassCounting false in both data forms, and a missing
+  // trusted now is unknown, never fresh.
+  const readiness = evidenceReadiness(ledger, ledger.asOf);
+  assert.equal(readiness.readyForPassCounting, false);
+  assert.equal(readiness.stale, 0);
+  assert.equal(readiness.unknown, redactedIds.length);
+  assert.ok(readiness.reasons.includes('INDEPENDENTLY_PASSED_ZERO'));
+  assert.ok(readiness.reasons.includes('ALL_AXES_MIN_9_ZERO'));
+  if (redactedIds.length) {
+    assert.ok(readiness.reasons.includes('FRESHNESS_UNKNOWN_RECORDS_PRESENT'));
+  }
+  const noNow = evidenceReadiness(ledger);
+  assert.equal(noNow.readyForPassCounting, false);
+  assert.ok(noNow.reasons.includes('TRUSTED_NOW_REQUIRED'));
+  // A passed record aged past expiry is stale-passed, never counted.
+  const aged = evidenceReadiness(ledger, '2027-03-01T00:00:00+09:00');
+  assert.equal(aged.readyForPassCounting, false);
+  assert.ok(aged.stalePassedRecordIds.length >= 1);
+  assert.ok(aged.reasons.includes('STALE_PASSED_RECORDS_PRESENT'));
+  assert.equal(summarizeLedger(ledger, ledger.asOf).readiness.readyForPassCounting, false);
+  // M-02 anchor: without an external anchor readiness is never
+  // ready; a matching anchor verifies, a rewritten ledger or a
+  // data-adjacent manifest shape does not.
+  assert.equal(readiness.anchorStatus, 'not-externally-anchored');
+  assert.ok(readiness.reasons.includes('EXTERNAL_ANCHOR_REQUIRED'));
+  const anchor = { ledgerDigest: ledgerDigest(ledger),
+    recordIds: ledger.records.map((r) => r.recordId), asOf: ledger.asOf,
+    ledgerVersion: ledger.ledgerVersion, anchorSource: 'reviewed-commit',
+    anchoredAt: ledger.asOf };
+  assert.equal(verifyEvidenceAnchor(ledger, anchor, ledger.asOf).ok, true);
+  const anchored = evidenceReadiness(ledger, ledger.asOf, anchor);
+  assert.equal(anchored.anchorStatus, 'externally-anchored');
+  assert.ok(!anchored.reasons.includes('EXTERNAL_ANCHOR_REQUIRED'));
+  assert.equal(anchored.readyForPassCounting, false);
+  const rewritten = clone(); rewritten.records[0].passed = true;
+  assert.equal(verifyEvidenceAnchor(rewritten, anchor, ledger.asOf).ok, false);
+  assert.ok(evidenceReadiness(rewritten, ledger.asOf, anchor).reasons
+    .includes('EVIDENCE_ANCHOR_MISMATCH'));
+  assert.equal(verifyEvidenceAnchor(ledger,
+    { ...anchor, anchorStatus: 'not-externally-anchored' }, ledger.asOf).ok, false);
+  assert.equal(verifyEvidenceAnchor(ledger,
+    { ...anchor, recordIds: [...anchor.recordIds].reverse() }, ledger.asOf).ok, false);
 });
 
 test('tampered records are rejected', () => {
@@ -137,7 +182,7 @@ test('tampered records are rejected', () => {
     (l) => { l.records[0].passed = true; }, // UNVERIFIED cannot pass
     (l) => { l.records[0].sourceRefs = []; }, // source required
     (l) => { l.records[1].numerator = 99; }, // numerator > denominator
-    (l) => { l.records[1].measuredAt = '2027-01-01'; }, // future measurement
+    (l) => { l.records[1].measuredAt = '2027-01-03'; }, // future measurement
     (l) => { l.records[2].evidenceStage = 'INDEPENDENTLY-PASSED'; }, // no allAxesMin>=9 / not passed
     (l) => { l.records[3].recordId = l.records[2].recordId; }, // duplicate id
     (l) => { l.records[0].allAxesMin = 9.5; }, // UNVERIFIED claiming all-axes min
@@ -269,8 +314,8 @@ test('regression N-08/F-04: consistent rewrites need the external pin; omission 
 
 test('regression N-09/N-12 applied data + data separation pin (masked public / real private)', () => {
   // expiresAt only where an evidence expiry is sourced (real ledger
-  // 2/22; masked public ledger 0/22 -- exact expiry timing is attack
-  // surface and stays in the private ledger), taskCategory on 17/22
+  // 2/23; masked public ledger 0/23 -- exact expiry timing is attack
+  // surface and stays in the private ledger), taskCategory on 18/23
   // (overall estimates x2 and shared records x3 stay unassigned).
   assert.equal(ledger.ledgerVersion, pin.ledgerVersion);
   assert.equal(ledger.asOf, pin.asOf);
@@ -278,6 +323,19 @@ test('regression N-09/N-12 applied data + data separation pin (masked public / r
   // lives beside the data it pins, so it is not an external anchor
   // (N-08 residual); it only catches drift between data and pin.
   assert.equal(ledgerDigest(ledger), pin.digest);
+  // M-02 evidence manifest: matches digest/asOf/record set, states
+  // not-externally-anchored and readyForPassCounting=false. It is
+  // drift detection beside the ledger, not an external anchor.
+  const manifest = JSON.parse(readFileSync(
+    new URL('../data/evidence-manifest.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.ledgerDigest, pin.digest);
+  assert.equal(manifest.asOf, ledger.asOf);
+  assert.deepEqual(manifest.recordIds, ledger.records.map((r) => r.recordId));
+  assert.equal(manifest.anchorStatus, 'not-externally-anchored');
+  assert.equal(manifest.readyForPassCounting, false);
+  assert.equal(manifest.independentlyPassed, 0);
+  assert.equal(manifest.externalInspection.score, 8.78);
+  assert.equal(manifest.externalInspection.majorFindings, 2);
   assert.deepEqual(
     Object.fromEntries(ledger.records.filter((r) => r.expiresAt)
       .map((r) => [r.recordId, r.expiresAt])),
@@ -321,6 +379,7 @@ test('regression N-09/N-12 applied data + data separation pin (masked public / r
       'sola-document-20261229': 'document-creation',
       'sola-calculation-production-20261229': 'calculation',
       'sola-privacy-guard-20261206': 'privacy-guard',
+      'shared-common-core-external-20270102': 'external-audit',
     },
   );
   assert.deepEqual(
@@ -414,18 +473,22 @@ test('regression F-4 (Claude v6): stale denominator is flagged against current c
     '../../s1-core-contract/test/core-contract.node-check.mjs'), 'utf8');
   const actualS1 = (s1Src.match(/^test\(/gm) ?? []).length;
   const rec = findRecord(ledger, 'shared-s1-core-contract-20261228');
-  // The record is a 2026-12-28 measurement (18/18); S1 has since grown.
-  assert.ok(actualS1 > rec.denominator, `S1 tests ${actualS1} vs ledger ${rec.denominator}`);
+  // M-02 ledger refresh (2027-01-02): the record now matches the
+  // current S1 suite (68/68); simulate the next growth to prove the
+  // stale-denominator guard still fires.
+  assert.equal(rec.denominator, actualS1,
+    `S1 tests ${actualS1} vs ledger ${rec.denominator}`);
+  const grown = actualS1 + 1;
   const report = stalenessReport(ledger,
-    { 'shared-s1-core-contract-20261228': actualS1 });
+    { 'shared-s1-core-contract-20261228': grown });
   assert.deepEqual(report, [{
     recordId: rec.recordId, recordedDenominator: rec.denominator,
-    currentDenominator: actualS1, passed: true, stale: true,
+    currentDenominator: grown, passed: true, stale: true,
   }]);
   // validateLedger refuses it when current counts are supplied, and
   // accepts a matching count (no false stale).
   const v = validatePinned(ledger,
-    { currentCounts: { 'shared-s1-core-contract-20261228': actualS1 } });
+    { currentCounts: { 'shared-s1-core-contract-20261228': grown } });
   assert.equal(v.ok, false);
   assert.ok(v.errors.some((e) => e.includes('STALE_RECORD_DENOMINATOR')), JSON.stringify(v.errors));
   assert.equal(validatePinned(ledger,

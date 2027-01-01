@@ -372,7 +372,148 @@ export function stalenessReport(ledger, currentCounts = {}) {
   } catch { return []; }
 }
 
-export function summarizeLedger(rawLedger) {
+
+// M-02 external anchor (2027-01-02, 8.78/10, major 2): the digest /
+// record-id set / asOf / version pinned OUTSIDE this tree (reviewed
+// commit, signed manifest, or another trust domain). This function
+// verifies a caller-supplied anchor against the ledger; it cannot
+// prove where the anchor file came from -- provenance of the anchor
+// (who pinned it, where, how it is updated) is a wiring acceptance
+// item (WIRING_REQUIREMENTS sec.31). The data-adjacent evidence
+// manifest is explicitly NOT an anchor: an anchor object declaring
+// anchorStatus 'not-externally-anchored' is refused here.
+const ANCHOR_FIELDS = new Set(['ledgerDigest', 'recordIds', 'asOf',
+  'ledgerVersion', 'anchorSource', 'anchoredAt']);
+export function verifyEvidenceAnchor(rawLedger, rawAnchor, now) {
+  const fail = (errors) => Object.freeze({
+    ok: false, errors, anchorStatus: 'not-externally-anchored' });
+  let ledger; let anchor;
+  try {
+    ledger = snapshotFrozen(rawLedger);
+    anchor = snapshotFrozen(rawAnchor);
+  } catch { return fail(['EVIDENCE_ANCHOR_NOT_READABLE']); }
+  if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)
+      || !Array.isArray(ledger.records)) return fail(['LEDGER_REQUIRED']);
+  if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) {
+    return fail(['EVIDENCE_ANCHOR_REQUIRED']);
+  }
+  const errors = [];
+  for (const k of Object.keys(anchor).sort()) {
+    if (!ANCHOR_FIELDS.has(k)) errors.push('UNKNOWN_FIELD:' + reasonKey(k));
+  }
+  if (typeof anchor.ledgerDigest !== 'string'
+      || !/^[0-9a-f]{64}$/.test(anchor.ledgerDigest)) {
+    errors.push('ANCHOR_DIGEST_INVALID');
+  } else if (anchor.ledgerDigest !== ledgerDigest(ledger)) {
+    errors.push('ANCHOR_DIGEST_MISMATCH');
+  }
+  const recordIds = ledger.records.map((r) => r?.recordId);
+  if (!Array.isArray(anchor.recordIds)
+      || anchor.recordIds.length !== recordIds.length
+      || anchor.recordIds.some((id, i) => id !== recordIds[i] || !isBoundedId(id))
+      || new Set(anchor.recordIds).size !== anchor.recordIds.length) {
+    errors.push('ANCHOR_RECORD_IDS_MISMATCH');
+  }
+  if (anchor.asOf !== ledger.asOf) errors.push('ANCHOR_AS_OF_MISMATCH');
+  if (anchor.ledgerVersion !== ledger.ledgerVersion) {
+    errors.push('ANCHOR_LEDGER_VERSION_MISMATCH');
+  }
+  if (!isBoundedId(anchor.anchorSource)) errors.push('ANCHOR_SOURCE_REQUIRED');
+  const anchoredAt = parseIsoInstant(anchor.anchoredAt);
+  if (!Number.isFinite(anchoredAt)) errors.push('ANCHOR_ANCHORED_AT_INVALID');
+  const at = typeof now === 'number' ? now : parseIsoInstant(now);
+  if (Number.isFinite(at) && Number.isFinite(anchoredAt) && anchoredAt > at) {
+    errors.push('ANCHOR_FROM_FUTURE');
+  }
+  return errors.length ? fail(errors) : Object.freeze({
+    ok: true, errors: [], anchorStatus: 'externally-anchored' });
+}
+
+// M-02 (external re-inspection 2027-01-02, 8.78/10, major 2):
+// freshness/evidence readiness in one fail-closed summary. A stale or
+// freshness-unknown record -- above all a passed=true one -- must never
+// be counted toward a pass, and INDEPENDENTLY-PASSED=0 stays explicit.
+// readyForPassCounting is true only when every record is provably
+// fresh at a trusted now, an independently passed, all-axes>=9.0
+// record exists, AND a caller-supplied external anchor verifies
+// against this exact ledger. Without an anchor the readiness is
+// never ready, however fresh or green the ledger claims to be: a
+// consistently rewritten ledger must not count toward a pass.
+export function evidenceReadiness(rawLedger, now, anchor) {
+  const anchorVerdict = anchor === undefined || anchor === null
+    ? { ok: false, errors: ['EVIDENCE_ANCHOR_REQUIRED'],
+        anchorStatus: 'not-externally-anchored' }
+    : verifyEvidenceAnchor(rawLedger, anchor, now);
+  const anchorReasons = anchorVerdict.ok ? []
+    : [anchorVerdict.errors.includes('EVIDENCE_ANCHOR_REQUIRED')
+      ? 'EXTERNAL_ANCHOR_REQUIRED' : 'EVIDENCE_ANCHOR_MISMATCH'];
+  // Count directly (not via summarizeLedger) to avoid recursion:
+  // summarizeLedger embeds this readiness summary.
+  let snap;
+  try { snap = snapshotFrozen(rawLedger); } catch { snap = null; }
+  const allRecords = snap && Array.isArray(snap.records) ? snap.records : [];
+  const summary = {
+    total: allRecords.length,
+    independentlyPassed: allRecords.filter((r) => r?.evidenceStage === 'INDEPENDENTLY-PASSED').length,
+    allAxesMinAtLeast9: allRecords.filter(
+      (r) => typeof r?.allAxesMin === 'number' && r.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin,
+    ).length,
+  };
+  const base = {
+    total: summary.total,
+    independentlyPassed: summary.independentlyPassed,
+    allAxesMinAtLeast9: summary.allAxesMinAtLeast9,
+    readyForPassCounting: false,
+  };
+  const at = typeof now === 'number' ? now : parseIsoInstant(now);
+  if (!Number.isFinite(at)) {
+    return {
+      ...base, evaluatedAt: null, fresh: 0, stale: 0,
+      unknown: summary.total, staleRecordIds: [],
+      unknownRecordIds: [], stalePassedRecordIds: [],
+      unknownPassedRecordIds: [],
+      anchorStatus: anchorVerdict.anchorStatus,
+      anchorErrors: anchorVerdict.errors,
+      reasons: ['TRUSTED_NOW_REQUIRED', ...anchorReasons,
+        ...(summary.independentlyPassed === 0 ? ['INDEPENDENTLY_PASSED_ZERO'] : []),
+        ...(summary.allAxesMinAtLeast9 === 0 ? ['ALL_AXES_MIN_9_ZERO'] : [])],
+    };
+  }
+  let ledger;
+  try { ledger = snapshotFrozen(rawLedger); } catch { ledger = null; }
+  const records = ledger && Array.isArray(ledger.records) ? ledger.records : [];
+  const passedById = new Map(records.map((r) => [r?.recordId, r?.passed === true]));
+  const report = freshnessReport(ledger, at);
+  const ids = (pred) => report.filter(pred).map((f) => f.recordId);
+  const staleRecordIds = ids((f) => f.fresh === false);
+  const unknownRecordIds = ids((f) => f.fresh === null);
+  const stalePassedRecordIds = staleRecordIds.filter((id) => passedById.get(id));
+  const unknownPassedRecordIds = unknownRecordIds.filter((id) => passedById.get(id));
+  const reasons = [
+    ...anchorReasons,
+    ...(staleRecordIds.length ? ['STALE_RECORDS_PRESENT'] : []),
+    ...(unknownRecordIds.length ? ['FRESHNESS_UNKNOWN_RECORDS_PRESENT'] : []),
+    ...(stalePassedRecordIds.length ? ['STALE_PASSED_RECORDS_PRESENT'] : []),
+    ...(unknownPassedRecordIds.length ? ['UNKNOWN_PASSED_RECORDS_PRESENT'] : []),
+    ...(summary.independentlyPassed === 0 ? ['INDEPENDENTLY_PASSED_ZERO'] : []),
+    ...(summary.allAxesMinAtLeast9 === 0 ? ['ALL_AXES_MIN_9_ZERO'] : []),
+  ];
+  return {
+    ...base,
+    evaluatedAt: new Date(at).toISOString(),
+    fresh: report.filter((f) => f.fresh === true).length,
+    stale: staleRecordIds.length,
+    unknown: unknownRecordIds.length,
+    staleRecordIds, unknownRecordIds,
+    stalePassedRecordIds, unknownPassedRecordIds,
+    anchorStatus: anchorVerdict.anchorStatus,
+    anchorErrors: anchorVerdict.errors,
+    reasons,
+    readyForPassCounting: reasons.length === 0 && summary.total > 0,
+  };
+}
+
+export function summarizeLedger(rawLedger, now) {
   // F-02/F-03: summarize the frozen snapshot (index-copied), so a
   // replaced records iterator cannot inflate/deflate the counts and
   // a hostile ledger summarizes as empty instead of throwing.
@@ -396,6 +537,9 @@ export function summarizeLedger(rawLedger) {
       (r) => typeof r?.allAxesMin === 'number' && r.allAxesMin >= CONTRACT.capabilityOverride.passThresholdAllAxesMin,
     ).length,
     unverified: byStage.UNVERIFIED ?? 0,
+    // M-02: without a trusted now, readiness is unknown and
+    // readyForPassCounting stays false (fail closed).
+    readiness: evidenceReadiness(rawLedger, now),
   };
 }
 
