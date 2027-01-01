@@ -429,7 +429,10 @@ describe("createOriginChatRouter", () => {
       researchMock,
     )).post("/api/chat").send(question);
     expect(enforced.status).toBe(200);
-    expect(enforced.body.content).toContain("公表情報では2.4%です");
+    // Contested-resolution slice (2027-01-01): the value binds to
+    // the reference period its statements state (2026年9月), not
+    // to the page publication date.
+    expect(enforced.body.content).toContain("2026年9月の公表値では2.4%です");
     expect(enforced.body.content).not.toBe(baseline.body.content);
     expect(enforced.body.routing.recoveryTemplate).toBe(true);
     expect(enforced.body.routing.researchTier).toBe("T0");
