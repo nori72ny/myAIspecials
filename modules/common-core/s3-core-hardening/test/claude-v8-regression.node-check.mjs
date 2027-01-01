@@ -33,7 +33,7 @@ const store = () => mkdtempSync(join(tmpdir(), 'v8-'));
 const billingOp = (approvalId, payloadDigest = H) => {
   const op = {
     id: 'r1', type: 'billing', destination: 'external', dataClass: 'L0',
-    ...base, payloadDigest, endpoint: 'https://example.invalid/x', approvalId,
+    ...base, payloadDigest, endpoint: 'https://endpoint.example.com/x', approvalId,
   };
   op.targetHash = operationDigest(op);
   return op;
@@ -164,7 +164,7 @@ test('v8 H2: sends bind payload digest and external endpoint', () => {
   const swapped = decideRequest(
     { ops: [op], routingInput: {
       requestId: 'r1', artifactKind: 'execution', dataClass: 'L0', ...base,
-      destination: 'external', endpoint: 'https://example.invalid/other',
+      destination: 'external', endpoint: 'https://endpoint.example.com/other',
       payloadHash: op.targetHash, approval: { approvalId: 'a1' } } },
     { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([['a1', fake]]),
       resolveApproval: () => fake,

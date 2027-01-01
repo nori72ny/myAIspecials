@@ -129,7 +129,7 @@ function build(args) {
   // routing names the approval targetHash.
   const effectiveDest = destination ?? FIXED[type];
   const endpoint = effectiveDest === 'external'
-    ? 'https://example.invalid/cross' : undefined;
+    ? 'https://endpoint.example.com/cross' : undefined;
   const op = {
     id: 'req-1', type, dataClass, costUsd, irreversible,
     ...flags, payloadDigest: HASH,
@@ -486,7 +486,7 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
             dataClass: effective, containsSecretValue: false, costUsd: 0,
             irreversible: lane.type === 'data-delete', ...flags, payloadDigest: HASH,
             ...(lane.destination === 'external'
-              ? { endpoint: 'https://example.invalid/composite' } : {}),
+              ? { endpoint: 'https://endpoint.example.com/composite' } : {}),
           };
           if (lane.approval) op.approvalId = 'appr-1';
           op.targetHash = operationDigest(normalizeOp(op));
@@ -504,7 +504,7 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
             // step binds the same endpoint as the gate op.
             payloadHash: lane.destination === 'peer' ? HASH : op.targetHash,
             ...(lane.destination === 'external'
-              ? { endpoint: 'https://example.invalid/composite' } : {}),
+              ? { endpoint: 'https://endpoint.example.com/composite' } : {}),
             ...flags,
           };
           if (lane.approval) step.approval = { approvalId: 'appr-1' };

@@ -183,6 +183,11 @@ function isPrivateIpv6(host) {
   if (a === 0x2001 && b < 0x200) return true; // 2001::/23 IETF special (Teredo, benchmarking, ORCHID, ...)
   if (a === 0x2001 && b === 0xdb8) return true; // 2001:db8::/32 documentation
   if (a === 0x3fff && (b & 0xf000) === 0) return true; // 3fff::/20 documentation
+  // E-2 (Perplexity v18): 3ffe::/16 is the deprecated 6bone
+  // prefix, returned by RFC 3701. Inside 2000::/3 it was judged
+  // global unicast, so [3ffe::1] was a public endpoint and a
+  // public DNS answer; refuse the whole /16 outright.
+  if (a === 0x3ffe) return true; // 3ffe::/16 6bone (deprecated)
   return false;
 }
 // D-2 (Perplexity v12): single source for the wiring-side DNS
@@ -315,13 +320,18 @@ export function isValidEndpoint(value) {
   // the undelegated intranet suffixes .lan/.home/.corp/.intranet/
   // .private were judged public DNS names and allowlistable with
   // a public DNS answer. Refuse the suffixes outright; a public
-  // endpoint must use a delegated public name. (.invalid/.example/
-  // .test stay format-valid: they cannot resolve at all, and
-  // example.invalid is the suite's non-routable fixture; wiring
-  // must still fail closed on resolution, WIRING section 24.)
+  // endpoint must use a delegated public name.
+  // E-1 (Perplexity v18): the RFC 6761 reserved TLDs .test /
+  // .invalid / .example join the refused suffixes. They were left
+  // format-valid in v17 because they cannot resolve, but a pure
+  // destination judge must not bless foo.test as public and
+  // allowlistable with a supplied public DNS answer; the suite's
+  // fixture host moved off the reserved TLD to
+  // endpoint.example.com (WIRING section 25).
   const RESERVED_SUFFIXES = ['.localhost', '.local', '.internal',
     '.localdomain', '.broadcasthost', '.arpa', '.onion', '.alt',
-    '.lan', '.home', '.corp', '.intranet', '.private'];
+    '.lan', '.home', '.corp', '.intranet', '.private',
+    '.test', '.invalid', '.example'];
   if (host === 'localhost' || host === 'localdomain'
       || host === 'broadcasthost'
       || RESERVED_SUFFIXES.some((sfx) => host.endsWith(sfx))) return false;

@@ -24,7 +24,7 @@ function build(type, destination, dataClass = 'L0', irreversible = false, record
   };
   if (destination !== undefined) op.destination = destination;
   // H2 (Claude v8, integrated): external ops must bind an endpoint.
-  if (destination === 'external') op.endpoint = 'https://example.invalid/x';
+  if (destination === 'external') op.endpoint = 'https://endpoint.example.com/x';
   op.targetHash = operationDigest(normalizeOp(op));
   const record = {
     approvalId: 'appr-1', operationType: type, operationCount: 1,

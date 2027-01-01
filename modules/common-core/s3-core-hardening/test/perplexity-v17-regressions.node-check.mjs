@@ -102,11 +102,12 @@ test('D-2: decide refuses reserved names that were allowed with public DNS', () 
     assert.equal(d.allowed, false, host);
     assert.ok(d.reasons.includes('ENDPOINT_INVALID'), host);
   }
-  // Delegated public names that merely contain a reserved label,
-  // and the non-resolving fixture suffixes, keep previous judgement.
+  // Delegated public names that merely contain a reserved label
+  // keep previous judgement. (v18 E-1: the RFC 6761 reserved
+  // TLDs .test/.invalid/.example, left format-valid here, are now
+  // refused; see perplexity-v18-regressions.)
   for (const u of ['https://localdomain.example.com/',
-    'https://broadcasthost.example.com/', 'https://example.invalid/',
-    'https://foo.example/', 'https://foo.test/']) {
+    'https://broadcasthost.example.com/', 'https://endpoint.example.com/']) {
     assert.equal(isValidEndpoint(u), true, u);
   }
 });
@@ -144,17 +145,17 @@ test('D-3: decide refuses ?@ that was allowed; post-path @ keeps judgement', () 
   assert.equal(ok.allowed, true);
 });
 
-test('D-4: mutation check covers thirteen mutants and all are killed', () => {
+test('D-4: mutation check covers fifteen mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 13, 'thirteen mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 15, 'fifteen mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 13, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 15, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
-test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 265 / 21', () => {
+test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 273 / 22', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s24 = wiring.slice(wiring.indexOf('## 24.'));
   assert.ok(s24.length > 0, 'WIRING section 24 exists');
@@ -168,8 +169,8 @@ test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 265 /
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 21);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 265);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('265件'), 'doc states 265');
+  assert.equal(mins.length, 22);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 273);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('273件'), 'doc states 273');
   assert.ok(runner.includes('Perplexity v17 D-1..D-7 +8'), 'runner provenance');
 });

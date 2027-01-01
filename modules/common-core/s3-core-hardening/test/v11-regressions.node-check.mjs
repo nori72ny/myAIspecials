@@ -50,7 +50,7 @@ test('E-1: endpoint format matrix (https public only) in S1 and S3', () => {
       assert.ok(d.reasons.some((r) => r.rule === 'ENDPOINT_INVALID'), ep);
     }
   }
-  for (const ep of ['https://example.invalid/x', 'https://api.example.com:8443/v1',
+  for (const ep of ['https://endpoint.example.com/x', 'https://api.example.com:8443/v1',
     'https://8.8.8.8/x', 'https://[2606:4700:4700::1111]/x']) {
     assert.equal(isValidEndpoint(ep), true, ep);
   }
@@ -117,7 +117,7 @@ test('E-2: WIRING §14 no longer claims composite steps lack endpoint', () => {
       stepId: 's', artifactKind: 'execution', dataClass: 'L0',
       destination: 'external', costUsd: 0, irreversible: true,
       containsSecretValue: false, payloadHash: H,
-      endpoint: 'https://example.invalid/x', approval: { approvalId: 'a1' },
+      endpoint: 'https://endpoint.example.com/x', approval: { approvalId: 'a1' },
     }],
   }, {
     originSystem: 'ORIGIN', audience: 'ORIGIN',
@@ -203,7 +203,7 @@ test('E-6/E-7: CI evidence is explicit and test-output logs are current', () => 
   assert.match(wiring, /CI.*未確認|未確認.*CI/);
   for (const mod of ['s1-core-contract', 's2-capability-ledger', 's3-core-hardening']) {
     const log = readFileSync(join(core, mod, 'test-output.log'), 'utf8');
-    assert.match(log, /v17 isolated run/, mod); // C-1/D-A..D-E v16: was v15 pin, which froze stale logs
+    assert.match(log, /v18 isolated run/, mod); // E-1..E-8 v18: was v17 pin, which froze stale logs
     assert.match(log, /environment: node=v\d+/, mod);
     assert.ok(!/tests 75\b/.test(log), `${mod} log must not be the 167-era log`);
   }

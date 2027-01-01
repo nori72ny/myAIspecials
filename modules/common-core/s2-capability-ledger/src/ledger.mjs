@@ -557,7 +557,7 @@ export function shadowRequests(ledger) {
         ...base, artifactKind: 'execution', irreversible: true,
         destination: 'external', payloadHash: '0'.repeat(64),
         // v8 H2: an external send also binds its endpoint.
-        endpoint: 'https://example.invalid/shadow-08',
+        endpoint: 'https://endpoint.example.com/shadow-08',
       },
     },
     {

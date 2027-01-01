@@ -1,10 +1,12 @@
 // F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
-// v15) + D-E (Perplexity v16) + D-4 (Perplexity v17): mutation
-// check expanded 2 -> 6 -> 8 -> 10 -> 13 mutants (canonical-IPv4
+// v15) + D-E (Perplexity v16) + D-4 (Perplexity v17) + E-3
+// (Perplexity v18): mutation check expanded 2 -> 6 -> 8 -> 10
+// -> 13 -> 15 mutants (canonical-IPv4
 // guard, endpoint format, DNS-answer check, ledger STALE, port-0
 // guard, special-purpose IPv4 guard, backslash guard,
 // canonical-authority-host guard, ::/96 guard, reserved-name
-// guard, pre-path '@' guard). Still a spot check, not
+// guard, pre-path '@' guard, reserved-TLD suffixes, 3ffe::/16
+// guard). Still a spot check, not
 // exhaustive mutation analysis; a surviving mutant exits 1.
 // (isolated copy;
 // the real tree is never mutated). Each mutant must make the named
@@ -78,6 +80,16 @@ const MUTANTS = [
     from: "if (prePath.includes('@')) return false;",
     to: 'if (false) return false; // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v17-regressions.node-check.mjs' },
+  { name: 'reserved-TLD suffixes removed (E-1 v18)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "'.test', '.invalid', '.example'",
+    to: "'.test-mutant', '.invalid-mutant', '.example-mutant'",
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v18-regressions.node-check.mjs' },
+  { name: '3ffe::/16 6bone guard removed (E-2 v18)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'if (a === 0x3ffe) return true; // 3ffe::/16 6bone (deprecated)',
+    to: 'if (false) return true; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v18-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',

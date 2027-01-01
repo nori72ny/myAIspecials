@@ -13,7 +13,7 @@ const D = 'a'.repeat(64);
 function card(id) {
   const base = { id: 's1', type: 'production-publish', destination: 'external', dataClass: 'L0',
     containsSecretValue: false, costUsd: 0, irreversible: true, payloadDigest: D,
-    endpoint: 'https://example.invalid/x', approvalId: id };
+    endpoint: 'https://endpoint.example.com/x', approvalId: id };
   const h = operationDigest(base);
   const rec = signApproval(approvalPayload({ approvalId: id, audience: 'SOLA', operationType: base.type,
     targetHash: h, issuedAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-01T01:00:00Z',

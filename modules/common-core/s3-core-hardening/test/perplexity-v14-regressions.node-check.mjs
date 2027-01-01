@@ -119,15 +119,15 @@ test('D-4: ledger STALE names its reason; redacted expiry is not plain fresh', (
   assert.equal(createHash('sha256').update(readFileSync(fixture)).digest('hex'), before);
 });
 
-test('D-6: mutation check covers thirteen mutants and all are killed', () => {
+test('D-6: mutation check covers fifteen mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 13, 'thirteen mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 15, 'fifteen mutants declared');
   // Inside a mutant copy this file is the kill target; spawning the
   // mutation check again would recurse. Declaration count only there.
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 13, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 15, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -150,14 +150,14 @@ test('D-5/D-7: WIRING §21 keeps wiring unwired and published parts separate', (
   }
 });
 
-test('D-1..D-7: counts agree at 265 / 21 files with v14 provenance', () => {
+test('D-1..D-7: counts agree at 273 / 22 files with v14 provenance', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 21);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 265);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('265件'), 'doc states 265');
+  assert.equal(mins.length, 22);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 273);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('273件'), 'doc states 273');
   assert.ok(runner.includes('Perplexity v14 D-1..D-7 +7'), 'runner provenance');
   assert.ok(wiring.includes('isCanonicalIpv4'), '§21 names the single source');
 });

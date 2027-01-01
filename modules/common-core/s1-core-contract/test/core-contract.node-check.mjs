@@ -56,7 +56,7 @@ const trustedSteps = (records, bindings) => ({
 const here = dirname(fileURLToPath(import.meta.url));
 const NOW = '2026-12-28T00:00:00.000Z';
 const HASH = 'a'.repeat(64);
-const ENDPOINT = 'https://example.invalid/endpoint'; // v8 H2: external sends bind an endpoint
+const ENDPOINT = 'https://endpoint.example.com/endpoint'; // v8 H2: external sends bind an endpoint
 
 const approval = (over = {}) => ({
   approvalId: 'appr-1',
@@ -1181,6 +1181,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's3-core-hardening/test/perplexity-v15-regressions.node-check.mjs',
     's3-core-hardening/test/perplexity-v16-regressions.node-check.mjs',
     's3-core-hardening/test/perplexity-v17-regressions.node-check.mjs',
+    's3-core-hardening/test/perplexity-v18-regressions.node-check.mjs',
   ];
   // v8 H3: the runner also enforces a per-file minimum test count,
   // so each staged dummy carries enough tests to clear every minimum.
@@ -1219,7 +1220,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // One expected file deleted (suite would silently shrink): FAIL by name.
   const shrunk = stage((d) => addFiles(d, EXPECTED.slice(0, -1)));
   assert.equal(shrunk.status, 1);
-  assert.match(shrunk.out, /perplexity-v17-regressions\.node-check\.mjs/);
+  assert.match(shrunk.out, /perplexity-v18-regressions\.node-check\.mjs/);
   // Empty modules dir: every expected file named.
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
@@ -1230,7 +1231,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // Perplexity v9 at v9 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 21 test file\(s\)/);
+  assert.match(full.out, /running 22 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {

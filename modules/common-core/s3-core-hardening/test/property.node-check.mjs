@@ -51,7 +51,7 @@ function randomOp() {
     zdr: pick([true, false, undefined]),
     targetHash: pick([HASH, undefined, 'not-a-hash']),
     payloadDigest: pick([HASH, HASH, undefined]),
-    endpoint: pick(['https://example.invalid/x', undefined]),
+    endpoint: pick(['https://endpoint.example.com/x', undefined]),
     approvalId: pick([undefined, undefined, 'appr-1', 'appr-2']),
   };
   if (rand() < 0.05) op.approved = true; // self-asserted approval = unknown field
@@ -113,7 +113,7 @@ test(`P1: secret value / L3+ send is deny even with a bound verified approval ($
       containsSecretValue: secret, costUsd: 0, irreversible: false,
       sanitized: true, itemConsent: true, normalized: true,
       containsFreeText: false, zdr: true, targetHash: HASH, approvalId: 'appr-1',
-      payloadDigest: HASH, endpoint: 'https://example.invalid/p1',
+      payloadDigest: HASH, endpoint: 'https://endpoint.example.com/p1',
     };
     const ctx = {
       now: NOW, audience: 'ORIGIN',
@@ -207,7 +207,7 @@ test('allow is reachable (gate is not deny-everything)', () => {
       issuedAt: NOW, status: 'approved', costUsd: 0,
     }]]),
   };
-  const send = { id: 's', type: 'external-send', destination: 'external', dataClass: 'L1', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, payloadDigest: HASH, endpoint: 'https://example.invalid/send', approvalId: 'appr-1' };
+  const send = { id: 's', type: 'external-send', destination: 'external', dataClass: 'L1', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, payloadDigest: HASH, endpoint: 'https://endpoint.example.com/send', approvalId: 'appr-1' };
   send.targetHash = operationDigest(normalizeOp(send));
   ctx.verifiedApprovals.get('appr-1').targetHash = send.targetHash;
   const ops = [
@@ -227,7 +227,7 @@ const boundOp = (over = {}) => {
   const op = {
     id: 'op', type: 'external-send', destination: 'external', dataClass: 'L0',
     containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true,
-    payloadDigest: HASH, endpoint: 'https://example.invalid/bound',
+    payloadDigest: HASH, endpoint: 'https://endpoint.example.com/bound',
     approvalId: 'appr-1', ...over,
   };
   op.targetHash = operationDigest(normalizeOp(op));

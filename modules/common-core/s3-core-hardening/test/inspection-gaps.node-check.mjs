@@ -29,7 +29,7 @@ function boundPublishOp(over = {}) {
     id: 'pub', type: 'production-publish', destination: 'external',
     dataClass: 'L1', containsSecretValue: false, costUsd: 0,
     irreversible: true, sanitized: true,
-    payloadDigest: HASH, endpoint: 'https://example.invalid/publish',
+    payloadDigest: HASH, endpoint: 'https://endpoint.example.com/publish',
     approvalId: 'appr-1', ...over,
   };
   op.targetHash = operationDigest(normalizeOp(op));
@@ -106,7 +106,7 @@ test('F-2: decideRequest premise mismatches each deny by name', () => {
     requestId: 'req-1', artifactKind: 'execution', dataClass: 'L1',
     costUsd: 0, irreversible: true, containsSecretValue: false,
     sanitized: true, destination: 'external',
-    endpoint: 'https://example.invalid/publish',
+    endpoint: 'https://endpoint.example.com/publish',
     payloadHash: 'c'.repeat(64), approval: { approvalId: 'appr-1' },
   };
   const sendD = decideRequest(
@@ -135,7 +135,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const d = decideRouting({
     requestId: 'r', artifactKind: 'execution', dataClass: 'L1', costUsd: 0,
     irreversible: true, containsSecretValue: false, sanitized: true,
-    payloadHash: HASH, endpoint: 'https://example.invalid/publish',
+    payloadHash: HASH, endpoint: 'https://endpoint.example.com/publish',
     approval: { approvalId: 'appr-1' },
   }, {
     now: NOW,
@@ -148,7 +148,7 @@ test('F-2: S1 approval-id and payload-hash mismatches refuse by name', () => {
   const v = validateShareRequest({
     dataClass: 'L1', destination: 'external', containsSecretValue: false,
     sanitized: true, costUsd: 0, payloadHash: 'b'.repeat(64),
-    endpoint: 'https://example.invalid/publish',
+    endpoint: 'https://endpoint.example.com/publish',
     approval: { approvalId: 'appr-1' },
   }, {
     now: NOW, expectedOperationType: 'external-send', expectedTargetHash: HASH, expectedAudience: 'ORIGIN',

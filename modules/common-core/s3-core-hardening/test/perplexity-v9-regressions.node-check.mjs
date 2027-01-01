@@ -68,7 +68,7 @@ test('H-1: normalizeOps marks over-limit; overlong id/endpoint deny', () => {
   const longEndpoint = {
     id: 'e', type: 'external-send', destination: 'external', dataClass: 'L0',
     containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true,
-    payloadDigest: HASH, endpoint: `https://example.invalid/${'x'.repeat(MAX_OP_STRING_LENGTH)}`,
+    payloadDigest: HASH, endpoint: `https://endpoint.example.com/${'x'.repeat(MAX_OP_STRING_LENGTH)}`,
   };
   const d = decideOps([longEndpoint], { now: NOW });
   assert.equal(d.decision, 'deny');
@@ -170,13 +170,13 @@ test('M-2: external send with absent payloadDigest is named in premise errors', 
   const op = {
     id: 'r1', type: 'external-send', destination: 'external', dataClass: 'L0',
     containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true,
-    endpoint: 'https://example.invalid/send', targetHash: HASH,
+    endpoint: 'https://endpoint.example.com/send', targetHash: HASH,
   };
   const d = decideRequest({
     ops: [op],
     routingInput: localRouting({
       destination: 'external', sanitized: true, payloadHash: HASH,
-      endpoint: 'https://example.invalid/send',
+      endpoint: 'https://endpoint.example.com/send',
     }),
   }, { now: NOW });
   assert.equal(d.decision, 'deny');
@@ -215,6 +215,7 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
     's3-core-hardening/test/perplexity-v15-regressions.node-check.mjs': 8,
     's3-core-hardening/test/perplexity-v16-regressions.node-check.mjs': 8,
     's3-core-hardening/test/perplexity-v17-regressions.node-check.mjs': 8,
+    's3-core-hardening/test/perplexity-v18-regressions.node-check.mjs': 8,
   });
 });
 
@@ -241,11 +242,11 @@ test('L-2: payloadType and nonce are required approval fields in S1', () => {
 test('L-1/L-3: README test count and runner provenance agree with actuals', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const readme = readFileSync(join(here, '..', '..', 'README.md'), 'utf8');
-  assert.ok(readme.includes('265件'), 'common-core README must state the integrated count');
-  assert.ok(readme.includes('期待ファイル21件'), 'common-core README must state the file count');
+  assert.ok(readme.includes('273件'), 'common-core README must state the integrated count');
+  assert.ok(readme.includes('期待ファイル22件'), 'common-core README must state the file count');
   const runner = readFileSync(join(here, '..', '..', '..', '..', 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   // Provenance: 167+12+8+12+14+4+7=224, +v12 4=228, +v13 6=234, +v14 7=241, +v15 8=249, +v16 8=257.
-  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', 'Claude v11 patch +4', 'v11 regressions +7', '= 224', 'Perplexity v13 F-1..F-7 +6', '= 234', 'Perplexity v14 D-1..D-7 +7', '= 241', 'Perplexity v15 D-1..D-10 +8', '= 249', 'Perplexity v16 C-1/D-A..D-E +8', '= 257', 'Perplexity v17 D-1..D-7 +8', '= 265']) {
+  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', 'Claude v11 patch +4', 'v11 regressions +7', '= 224', 'Perplexity v13 F-1..F-7 +6', '= 234', 'Perplexity v14 D-1..D-7 +7', '= 241', 'Perplexity v15 D-1..D-10 +8', '= 249', 'Perplexity v16 C-1/D-A..D-E +8', '= 257', 'Perplexity v17 D-1..D-7 +8', '= 265', 'Perplexity v18 E-1..E-8 +8', '= 273']) {
     assert.ok(runner.includes(frag), `runner provenance missing: ${frag}`);
   }
 });

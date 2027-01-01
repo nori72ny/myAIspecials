@@ -24,7 +24,7 @@ const payloadDigest = operationHash(descriptor);
 const publishOp = {
   id: 'pub', type: 'production-publish', destination: 'external', dataClass: 'L1',
   containsSecretValue: false, costUsd: 0, irreversible: true, sanitized: true,
-  payloadDigest, endpoint: 'https://example.invalid/publish', approvalId: 'appr-test-1',
+  payloadDigest, endpoint: 'https://endpoint.example.com/publish', approvalId: 'appr-test-1',
 };
 publishOp.targetHash = operationDigest(normalizeOp(publishOp));
 const targetHash = publishOp.targetHash;
@@ -195,11 +195,11 @@ test('regression RE4: malformed normalized op, frozen ops, endpoint binding (P5/
   const { decideNormalizedOps } = await import('../src/normalize-decide.mjs');
   const bad = decideNormalizedOps([{ id: 'p', type: 'peer-share', destination: 'peer', dataClass: 'L1', containsSecretValue: false, costUsd: 0, irreversible: 'yes', approvalId: null, unknownFields: [] }], { now: NOW });
   assert.equal(bad.decision, 'deny');
-  const raw = { id: 'e', type: 'external-send', destination: 'external', dataClass: 'L0', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, endpoint: 'https://example.invalid/a', payloadDigest: operationHash({ x: 1 }), approvalId: 'appr-e' };
+  const raw = { id: 'e', type: 'external-send', destination: 'external', dataClass: 'L0', containsSecretValue: false, costUsd: 0, irreversible: false, sanitized: true, endpoint: 'https://endpoint.example.com/a', payloadDigest: operationHash({ x: 1 }), approvalId: 'appr-e' };
   const normalized = normalizeOp(raw);
   assert.ok(Object.isFrozen(normalized) && Object.isFrozen(normalized.unknownFields));
-  raw.endpoint = 'https://example.invalid/b';
-  assert.equal(normalized.endpoint, 'https://example.invalid/a');
+  raw.endpoint = 'https://endpoint.example.com/b';
+  assert.equal(normalized.endpoint, 'https://endpoint.example.com/a');
   const targetHash = operationDigest(normalized);
   const rec = signApproval(approvalPayload({ audience: 'ORIGIN',
     approvalId: 'appr-e', operationType: 'external-send', targetHash,
@@ -209,10 +209,10 @@ test('regression RE4: malformed normalized op, frozen ops, endpoint binding (P5/
   assert.ok(Object.isFrozen(rec) && Object.isFrozen(rec.payload));
   const verified = verifiedApprovalsFromRecords([rec], { publicKey, now: NOW, expectedAudience: 'ORIGIN' });
   assert.ok(Object.isFrozen(verified.get('appr-e')));
-  const withHash = { ...raw, endpoint: 'https://example.invalid/a', targetHash };
+  const withHash = { ...raw, endpoint: 'https://endpoint.example.com/a', targetHash };
   assert.equal(decideOps([withHash], { now: NOW, audience: 'ORIGIN', verifiedApprovals: verified }).decision, 'allow');
   // Recipient swap after approval: digest recomputation invalidates it.
-  assert.equal(decideOps([{ ...withHash, endpoint: 'https://example.invalid/b' }], { now: NOW, audience: 'ORIGIN', verifiedApprovals: verified }).decision, 'deny');
+  assert.equal(decideOps([{ ...withHash, endpoint: 'https://endpoint.example.com/b' }], { now: NOW, audience: 'ORIGIN', verifiedApprovals: verified }).decision, 'deny');
 });
 
 // --- External re-re-re-inspection (ORIGIN PR #1972, Genspark) X-3..X-7 ---
@@ -381,7 +381,7 @@ test('regression D-2: all 16 STRICT types pass both gates with one card', () => 
         costUsd: 0, irreversible: true, sanitized: true, itemConsent: true,
         normalized: true, containsFreeText: false, modelSendConsent: true,
         zdrRoute: true, payloadDigest: HASH64,
-        ...(destination === 'external' ? { endpoint: 'https://example.invalid/strict' } : {}),
+        ...(destination === 'external' ? { endpoint: 'https://endpoint.example.com/strict' } : {}),
       };
       const digest = operationDigest(op0);
       const op = { ...op0, targetHash: digest, approvalId: 'appr-1' };
@@ -395,7 +395,7 @@ test('regression D-2: all 16 STRICT types pass both gates with one card', () => 
         // external/model routing names the approval targetHash.
         payloadHash: destination === 'peer' ? HASH64 : digest,
         approval: { approvalId: 'appr-1' },
-        ...(destination === 'external' ? { endpoint: 'https://example.invalid/strict' } : {}),
+        ...(destination === 'external' ? { endpoint: 'https://endpoint.example.com/strict' } : {}),
       };
       const ctx = {
         now: NOW, audience: 'ORIGIN',

@@ -166,13 +166,13 @@ test('C-1: canonical spellings keep their previous judgement', () => {
   assert.equal(ok.allowed, true);
 });
 
-test('D-E: mutation check covers thirteen mutants and all are killed', () => {
+test('D-E: mutation check covers fifteen mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 13, 'thirteen mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 15, 'fifteen mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 13, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 15, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -187,7 +187,7 @@ test('D-A/D-B/D-C: WIRING §23 keeps CI, base and ledger residuals open', () => 
   }
 });
 
-test('D-D/D-E: WIRING §23 keeps wiring unwired; counts agree at 265 / 21', () => {
+test('D-D/D-E: WIRING §23 keeps wiring unwired; counts agree at 273 / 22', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s23 = wiring.slice(wiring.indexOf('## 23.'));
   for (const needle of ['D-D', 'D-E', 'C-1', 'バックスラッシュ', '全角',
@@ -198,8 +198,8 @@ test('D-D/D-E: WIRING §23 keeps wiring unwired; counts agree at 265 / 21', () =
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 21);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 265);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('265件'), 'doc states 265');
+  assert.equal(mins.length, 22);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 273);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('273件'), 'doc states 273');
   assert.ok(runner.includes('Perplexity v16 C-1/D-A..D-E +8'), 'runner provenance');
 });
