@@ -37,7 +37,18 @@ import {
   type PutAgentRunStepArtifactInput,
 } from './agentRunRecord.js';
 import { containsLikelySecret } from './safeFilePolicy.js';
-import { observeAgentRunCompletionGateShadowFromEnv } from './agentRunCompletionGateShadow.js';
+import {
+  agentCompletionGateShadowEnabled,
+  observeAgentRunCompletionGateShadow,
+  type AgentRunCompletionGateShadowSink,
+} from './agentRunCompletionGateShadow.js';
+import {
+  appendAgentRunDispatchEvent,
+  deriveDispatchSequenceFromStepEvidence,
+  dispatchSequenceFromLog,
+  normalizeAgentRunDispatchLog,
+  type AgentRunDispatchEvent,
+} from './agentRunDispatchLog.js';
 import type { AgentModelCallTiming } from './agentModelCall.js';
 import {
   AGENT_RUN_MAX_DELEGATED_STEPS_PER_ADVANCE,
@@ -1066,6 +1077,17 @@ export interface AgentRunAdvancerDeps {
    * ORIGIN_AGENT_RATE_LIMIT_HOLD_ENABLED env decides; either way the
    * default is OFF and OFF changes nothing about this advance. */
   rateLimitHoldEnabled?: boolean;
+  /** Completion-gate shadow switch (dispatch wiring, 2027-01-02).
+   * When absent, ORIGIN_AGENT_COMPLETION_GATE_SHADOW_ENABLED decides;
+   * default OFF. ON is record-only: each actual dispatch is appended
+   * to the run's dispatch log and saved with the step-start progress
+   * write, and the shadow verdict is supplied the real dispatch
+   * sequence. OFF appends, saves and supplies nothing — the advance
+   * is byte-identical to before the wiring. */
+  completionGateShadowEnabled?: boolean;
+  /** Shadow record sink; defaults to the console.info line the
+   * shadow wiring shipped with. Injectable for measurement/tests. */
+  completionGateShadowSink?: AgentRunCompletionGateShadowSink;
   toolContext?: ToolExecutionContext;
   runTool?: AgentRunToolRunner;
   verifyArtifact?: AgentRunArtifactVerifier;
@@ -1143,6 +1165,8 @@ export async function advanceAgentRun(
   const leaseSeconds = options.leaseSeconds ?? AGENT_RUN_ADVANCE_DEFAULT_LEASE_SECONDS;
   const stepArtifactsOn = deps.stepArtifactsEnabled ?? agentStepArtifactsEnabled(process.env);
   const rateLimitHoldOn = deps.rateLimitHoldEnabled ?? agentRateLimitHoldEnabled(process.env);
+  const completionGateShadowOn = deps.completionGateShadowEnabled
+    ?? agentCompletionGateShadowEnabled(process.env);
 
   const lease = await runStore.claim(snapshot.runId, driverId, leaseSeconds);
   if (!lease) return { kind: 'busy', record: snapshot };
@@ -1154,6 +1178,21 @@ export async function advanceAgentRun(
   }
 
   const stepsState: AgentRunStepState[] = plan.map((_, index) => stepStateFor(record, index));
+  // Dispatch evidence (shadow-only, see deps): seeded from the
+  // persisted log so a resumed advance continues the same sequence.
+  // A malformed persisted log is not repaired into evidence: it
+  // disables further appends for this advance and the shadow supply
+  // falls back to step-evidence derivation (or nothing).
+  let dispatchLog: AgentRunDispatchEvent[] = [];
+  let dispatchLogUsable = completionGateShadowOn;
+  if (completionGateShadowOn && record.dispatchLog !== undefined) {
+    const seeded = normalizeAgentRunDispatchLog(record.dispatchLog);
+    if (seeded.valid) {
+      dispatchLog = seeded.events;
+    } else {
+      dispatchLogUsable = false;
+    }
+  }
   const executionApproval = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
   const runTool: AgentRunToolRunner = deps.runTool
     ?? ((name, input) => executeToolWithPermission(name, input, executionApproval, {
@@ -1622,7 +1661,47 @@ export async function advanceAgentRun(
           : {}),
         ...(startLiveDetail ? { liveDetail: startLiveDetail } : {}),
       };
-      if (!await runStore.updateProgress(record.runId, driverId, { stepsState })) {
+      // Dispatch append (shadow-only): recorded BEFORE the tool
+      // runs, in the same fenced write as the running mark, so the
+      // evidence exists even if the tool then throws. A step whose
+      // params failed to resolve never dispatches and is not
+      // recorded. Attempt is the executor's numbering (prior
+      // attempts + 1). Shadow must never break the run: if the
+      // dispatch-carrying write throws, retry once without the log
+      // and stop appending for this advance.
+      let dispatchPatch: { dispatchLog: AgentRunDispatchEvent[] } | undefined;
+      if (dispatchLogUsable && !('error' in resolved)) {
+        const appended = appendAgentRunDispatchEvent(dispatchLog, {
+          stepIndex: index,
+          attempt: stepStateBeforeExecution.attempts + 1,
+          toolName: step.toolName,
+          dispatchedAt: stepStartedAt,
+        });
+        if (appended.appended) {
+          dispatchLog = appended.log;
+          dispatchPatch = { dispatchLog };
+        } else if (appended.reason === 'cap_exceeded') {
+          // A capped log is partial evidence: stop appending and
+          // do not supply it as a complete trajectory.
+          dispatchLogUsable = false;
+          dispatchLog = [];
+        }
+        // 'duplicate' is a replay of an already-recorded attempt:
+        // the persisted log already carries it; nothing to save.
+      }
+      let stepStartSaved: boolean;
+      try {
+        stepStartSaved = await runStore.updateProgress(record.runId, driverId, {
+          stepsState,
+          ...(dispatchPatch ?? {}),
+        });
+      } catch (error) {
+        if (!dispatchPatch) throw error;
+        dispatchLogUsable = false;
+        dispatchLog = [];
+        stepStartSaved = await runStore.updateProgress(record.runId, driverId, { stepsState });
+      }
+      if (!stepStartSaved) {
         await releaseWriteLock();
         return { kind: 'busy', record: { ...record, stepsState, status: 'running' } };
       }
@@ -1986,12 +2065,25 @@ export async function advanceAgentRun(
   // Shadow mode (record-only): evaluate the deterministic completion
   // gate and log its verdict; never branch on the result. Off unless
   // ORIGIN_AGENT_COMPLETION_GATE_SHADOW_ENABLED === 'true'.
-  observeAgentRunCompletionGateShadowFromEnv(process.env, {
+  // Trajectory supply: the recorded dispatch sequence when this
+  // advance (or an earlier shadow-ON advance) actually recorded
+  // dispatches; otherwise the honest step-evidence derivation for
+  // runs recorded before the wiring, which refuses (null) rather
+  // than substituting plan order. No supply = trajectory stays
+  // unevaluated, exactly as before the wiring.
+  const executedToolNames = completionGateShadowOn
+    ? (dispatchLogUsable && dispatchLog.length > 0
+      ? dispatchSequenceFromLog(dispatchLog)
+      : deriveDispatchSequenceFromStepEvidence(plan, stepsState).sequence ?? undefined)
+    : undefined;
+  observeAgentRunCompletionGateShadow({
     plan,
     stepsState,
-    sink: (shadowRecord) => {
+    ...(executedToolNames ? { executedToolNames } : {}),
+    enabled: completionGateShadowOn,
+    sink: deps.completionGateShadowSink ?? ((shadowRecord) => {
       console.info('ORIGIN_AGENT_COMPLETION_GATE_SHADOW', JSON.stringify(shadowRecord));
-    },
+    }),
   });
   const finished = await runStore.finish(record.runId, driverId, 'completed');
   if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };

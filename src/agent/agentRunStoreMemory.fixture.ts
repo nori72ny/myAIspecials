@@ -13,6 +13,7 @@ import {
   normalizeAgentRunPlanDigest,
   normalizeAgentRunPriority,
   normalizeAgentRunQuotaLedger,
+  normalizeAgentRunDispatchLogForWrite,
   normalizeAgentRunStepsState,
   validateCreateAgentRunInput,
   validatePutAgentRunStepArtifacts,
@@ -218,11 +219,12 @@ export class InMemoryAgentRunStore implements AgentRunStore {
     if (!AGENT_RUN_ID_PATTERN.test(runId) || !AGENT_RUN_DRIVER_ID_PATTERN.test(driverId)) {
       throw new Error('AGENT_RUN_PROGRESS_INPUT_INVALID');
     }
-    if (patch.stepsState === undefined && patch.quotaLedger === undefined && patch.artifacts === undefined) {
+    if (patch.stepsState === undefined && patch.quotaLedger === undefined && patch.artifacts === undefined && patch.dispatchLog === undefined) {
       throw new Error('AGENT_RUN_PROGRESS_INPUT_INVALID');
     }
     const stepsState = patch.stepsState === undefined ? undefined : normalizeAgentRunStepsState(patch.stepsState);
     const quotaLedger = patch.quotaLedger === undefined ? undefined : normalizeAgentRunQuotaLedger(patch.quotaLedger);
+    const dispatchLog = patch.dispatchLog === undefined ? undefined : normalizeAgentRunDispatchLogForWrite(patch.dispatchLog);
     const artifacts = patch.artifacts === undefined ? undefined : validatePutAgentRunStepArtifacts(patch.artifacts);
     const stored = this.leasedTo(runId, driverId);
     if (!stored) return false;
@@ -230,6 +232,7 @@ export class InMemoryAgentRunStore implements AgentRunStore {
       ...stored,
       ...(stepsState !== undefined ? { stepsState } : {}),
       ...(quotaLedger !== undefined ? { quotaLedger } : {}),
+      ...(dispatchLog !== undefined ? { dispatchLog } : {}),
       version: stored.version + 1,
       updatedAt: this.now(),
     });

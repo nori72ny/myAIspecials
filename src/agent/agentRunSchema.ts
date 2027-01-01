@@ -295,6 +295,22 @@ alter table public.origin_agent_run_artifacts
       or (char_length(artifact) <= 703148 and artifact_bytes between 0 and 703148 and artifact like '%"contentBase64":"%')
     );`;
 
+export const AGENT_RUN_MIGRATION_SQL_DISPATCH_LOG = `-- Append-only dispatch evidence for durable agent runs (2027-01-02
+-- dispatch wiring). One jsonb array per run: seq, step index,
+-- attempt, tool name and dispatch time per actual tool dispatch,
+-- in dispatch order. Written only while the completion-gate shadow
+-- switch is ON; the default empty array keeps every existing row
+-- and every shadow-OFF run byte-identical in behavior. Counts,
+-- indexes and tool names only -- never params, goal or bodies.
+
+alter table public.origin_agent_runs
+  add column if not exists dispatch_log jsonb not null default '[]'::jsonb;
+alter table public.origin_agent_runs
+  drop constraint if exists origin_agent_run_dispatch_log_shape;
+alter table public.origin_agent_runs
+  add constraint origin_agent_run_dispatch_log_shape
+    check (jsonb_typeof(dispatch_log) = 'array' and jsonb_array_length(dispatch_log) <= 1024 and octet_length(dispatch_log::text) <= 131072);`;
+
 /** The runs schema migrations in application order. */
 export const AGENT_RUN_SCHEMA_MIGRATIONS: readonly string[] = [
   AGENT_RUN_MIGRATION_SQL_RUNS,
@@ -303,6 +319,7 @@ export const AGENT_RUN_SCHEMA_MIGRATIONS: readonly string[] = [
   AGENT_RUN_MIGRATION_SQL_CONSUMED_RUNS,
   AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS,
   AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS_DELIVERABLE,
+  AGENT_RUN_MIGRATION_SQL_DISPATCH_LOG,
 ];
 
 const SAFE_SCHEMA_ENSURE_ERROR_FIELD = /^[A-Za-z0-9_.:-]{1,80}$/;

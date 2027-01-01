@@ -7,6 +7,7 @@ import {
   AGENT_RUN_MIGRATION_SQL_RUNS,
   AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS,
   AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS_DELIVERABLE,
+  AGENT_RUN_MIGRATION_SQL_DISPATCH_LOG,
   AGENT_RUN_MIGRATION_SQL_WRITE_LOCKS,
   AGENT_RUN_SCHEMA_MIGRATIONS,
 } from './agentRunSchema.js';
@@ -155,6 +156,7 @@ describe('agent run schema constants mirror the migration files', () => {
     { constant: AGENT_RUN_MIGRATION_SQL_CONSUMED_RUNS, file: '../../supabase/migrations/20261108120000_origin_agent_consumed_runs.sql' },
     { constant: AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS, file: '../../supabase/migrations/20261122090000_origin_agent_run_artifacts.sql' },
     { constant: AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS_DELIVERABLE, file: '../../supabase/migrations/20261123090000_origin_agent_run_artifacts_deliverable.sql' },
+    { constant: AGENT_RUN_MIGRATION_SQL_DISPATCH_LOG, file: '../../supabase/migrations/20270102090000_origin_agent_run_dispatch_log.sql' },
   ];
 
   it('keeps every schema constant identical to its migration file', async () => {
@@ -172,6 +174,7 @@ describe('agent run schema constants mirror the migration files', () => {
       AGENT_RUN_MIGRATION_SQL_CONSUMED_RUNS,
       AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS,
       AGENT_RUN_MIGRATION_SQL_RUN_ARTIFACTS_DELIVERABLE,
+      AGENT_RUN_MIGRATION_SQL_DISPATCH_LOG,
     ]);
   });
 });
