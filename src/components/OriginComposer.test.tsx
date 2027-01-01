@@ -54,12 +54,12 @@ describe('OriginComposer (P1-7 第1段 共通入力部品)', () => {
     }
   });
 
-  it('mobileEnterNewline: 物理キーボード環境ではenterKeyHintを付けない', () => {
+  it('mobileEnterNewline: 物理キーボード環境ではenterKeyHintがsend（Enter送信と意味一致）', () => {
     const original = window.matchMedia;
     try {
       window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
       render(<OriginComposer mobileEnterNewline aria-label="依頼" value="" onChange={() => {}} />);
-      expect(screen.getByLabelText('依頼').getAttribute('enterkeyhint')).toBeNull();
+      expect(screen.getByLabelText('依頼').getAttribute('enterkeyhint')).toBe('send');
     } finally {
       window.matchMedia = original;
     }
