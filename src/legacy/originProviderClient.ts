@@ -187,9 +187,9 @@ export type OriginProviderFindingsJsonRejectDetail = "conclusion-missing" | "con
  * a not-json 502 (2027-01-01, PR #1995 structural fallback). Fixed
  * enum plus body length only; the body itself is the answer text. */
 export type OriginProviderFindingsPlainTextFallbackDetail = "no-object" | "prose-unstructured";
-export interface OriginProviderFindingsPlainTextFallback { detail: OriginProviderFindingsPlainTextFallbackDetail; responseBodyChars: number; }
+export interface OriginProviderFindingsPlainTextFallback { detail: OriginProviderFindingsPlainTextFallbackDetail; responseBodyChars: number; /** True for prose-unstructured adoptions: countable separately from structured successes. */ unstructured?: boolean; }
 export type OriginProviderEmptyResponseShape = "result-missing" | "response-empty" | "choices-empty" | "content-empty" | "content-non-string" | "stream-no-done" | "stream-empty";
-export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail; findingsJsonPlainTextFallbackDetail?: OriginProviderFindingsPlainTextFallbackDetail; responseBodyChars?: number; }
+export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail; findingsJsonPlainTextFallbackDetail?: OriginProviderFindingsPlainTextFallbackDetail; findingsJsonUnstructured?: boolean; responseBodyChars?: number; }
 /**
  * One model-level attempt inside a single route whose client rotates
  * between models internally (PR-A observation, design
@@ -297,7 +297,7 @@ export interface OriginProviderAttemptDiagnostic {
   emptyResponseShape?: OriginProviderEmptyResponseShape;
   findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason;
   findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail;
-  findingsJsonPlainTextFallbackDetail?: OriginProviderFindingsPlainTextFallbackDetail;
+  findingsJsonPlainTextFallbackDetail?: OriginProviderFindingsPlainTextFallbackDetail; findingsJsonUnstructured?: boolean;
   responseBodyChars?: number;
 }
 
@@ -538,6 +538,7 @@ function summarizeOriginProviderAttempt(attempt: OriginProviderAttemptEvidence):
   if (findingsJsonRejectDetail) summary.findingsJsonRejectDetail = findingsJsonRejectDetail;
   const findingsJsonPlainTextFallbackDetail = safeOriginFindingsPlainTextFallbackDetail(attempt.findingsJsonPlainTextFallbackDetail);
   if (findingsJsonPlainTextFallbackDetail) summary.findingsJsonPlainTextFallbackDetail = findingsJsonPlainTextFallbackDetail;
+  if (typeof attempt.findingsJsonUnstructured === "boolean") summary.findingsJsonUnstructured = attempt.findingsJsonUnstructured;
   const responseBodyChars = safeResponseBodyChars(attempt.responseBodyChars);
   if (responseBodyChars !== undefined) summary.responseBodyChars = responseBodyChars;
   const modelAttempts = summarizeOriginProviderModelAttempts(attempt.modelAttempts);

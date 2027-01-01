@@ -1088,6 +1088,7 @@ function composeFailoverResult(
     ...(cloudflareResult.findingsJsonPlainTextFallback
       ? {
           findingsJsonPlainTextFallbackDetail: cloudflareResult.findingsJsonPlainTextFallback.detail,
+          findingsJsonUnstructured: cloudflareResult.findingsJsonPlainTextFallback.unstructured === true,
           responseBodyChars: cloudflareResult.findingsJsonPlainTextFallback.responseBodyChars,
         }
       : {}),

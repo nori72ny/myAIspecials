@@ -545,10 +545,13 @@ describe("executeOriginCloudflareProvider", () => {
       usage: { prompt_tokens: 800, completion_tokens: 20 },
     }));
     const proseResult = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, proseFetch as unknown as OriginFetch, { nowMs: NOW_MS });
-    expect(proseResult.text).toBe("結論です。");
+    // Short review-cue prose is labelled unstructured explicitly.
+    expect(proseResult.text).toContain("結論です。");
+    expect(proseResult.text).toContain("構造化された指摘形式では取得できなかったため");
     expect(proseResult.findingsJsonPlainTextFallback).toEqual({
       detail: "no-object",
       responseBodyChars: "結論です。".length,
+      unstructured: false,
     });
     // Longer unstructured prose (300-6,000 chars) adopts the same way.
     const longProse = "このコードは入力をそのまま連結しています。".repeat(20);
@@ -557,12 +560,15 @@ describe("executeOriginCloudflareProvider", () => {
       usage: { prompt_tokens: 800, completion_tokens: 200 },
     }));
     const longProseResult = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, longProseFetch as unknown as OriginFetch, { nowMs: NOW_MS });
-    expect(longProseResult.text).toBe(longProse);
+    expect(longProseResult.text).toContain(longProse);
+    expect(longProseResult.text).toContain("指摘の件数・重要度は集計できません");
     expect(longProseResult.findingsJsonPlainTextFallback?.detail).toBe("prose-unstructured");
+    expect(longProseResult.findingsJsonPlainTextFallback?.unstructured).toBe(true);
     // Broken JSON keeps rejecting exactly as before, including
     // attempted JSON after prose and refusal wording inside JSON.
     for (const broken of [
       "{broken",
+      '結果です {"severity": "high", "title": "文字列連結", "mechanism": ',
       '結果です {"conclusion": "x", "findings": [',
       'エラーが発生します {"conclusion": ',
       JSON.stringify({ findings: [] }),
@@ -595,6 +601,8 @@ describe("executeOriginCloudflareProvider", () => {
     expect(partial.text).toContain("## 結論");
     expect(partial.text).toContain("指摘4");
     expect(partial.text).not.toContain("指摘5");
+    // The over-cap sixth finding is disclosed, not silently dropped.
+    expect(partial.text).toContain("指摘1件を表示できていません");
     // Truly empty body on the findings route: reason "empty".
     const emptyFetch = fullFetch(async () => cloudflareJson({
       choices: [{ message: { content: "" }, finish_reason: "stop" }],
@@ -1126,6 +1134,7 @@ describe("executeOriginCloudflareProviderStream", () => {
     expect(result.findingsJsonPlainTextFallback).toEqual({
       detail: "no-object",
       responseBodyChars: "問題は見つかりませんでした。".length,
+      unstructured: false,
     });
     const brokenFetch = streamFetch(async () => sseResponse([
       cfEvent({ response: "{broken" }),

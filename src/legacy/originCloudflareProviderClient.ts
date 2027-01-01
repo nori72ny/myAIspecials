@@ -25,6 +25,7 @@ import {
 import {
   isOriginReviewFindingsJsonInstruction,
   isOriginReviewFindingsPlainTextFallback,
+  renderOriginReviewFindingsPlainTextFallback,
   parseOriginReviewFindingsJsonWithDiagnostic,
   renderOriginReviewFindings,
   type OriginReviewFindingsParseResult,
@@ -828,6 +829,10 @@ function plainTextFallbackRecord(
   const record = {
     detail: parsedFindings.rejectDetail,
     responseBodyChars: parsedFindings.bodyChars,
+    // Aggregation (2027-01-01): unstructured adoptions are countable
+    // separately from structured successes in logs and attempt
+    // evidence, never folded silently into the success count.
+    unstructured: parsedFindings.rejectDetail === "prose-unstructured",
   } as const;
   console.info("[origin-cloudflare] findings plain-text fallback adopted", record);
   return record;
@@ -913,7 +918,11 @@ export async function executeOriginCloudflareProvider(
         responseBodyChars: parsedFindings?.bodyChars ?? rawText.length,
       });
     }
-    const text = findings ? renderOriginReviewFindings(findings) : rawText;
+    const text = findings
+      ? renderOriginReviewFindings(findings)
+      : plainTextFallback
+        ? renderOriginReviewFindingsPlainTextFallback(rawText, plainTextFallback.detail)
+        : rawText;
     const usage = extractUsage(body);
     return composeOriginCloudflareResult(text, transport, providerRequest, usage, completionTokenBudget, plainTextFallback);
   } catch (error) {
@@ -1097,7 +1106,11 @@ export async function executeOriginCloudflareProviderStream(
         });
       }
       const result = composeOriginCloudflareResult(
-        findings ? renderOriginReviewFindings(findings) : output.trim(),
+        findings
+          ? renderOriginReviewFindings(findings)
+          : plainTextFallback
+            ? renderOriginReviewFindingsPlainTextFallback(output.trim(), plainTextFallback.detail)
+            : output.trim(),
         transport, providerRequest, usage, prepared.completionTokenBudget, plainTextFallback,
       );
       // Hold mode releases the verified full text once, at the end, exactly
