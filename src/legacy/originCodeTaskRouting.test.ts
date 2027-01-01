@@ -633,6 +633,61 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
   // adversarial input (repeated fences, malformed headers, huge
   // unclosed fence). Bounds are generous; a quadratic scan of
   // ~1M chars would take orders of magnitude longer.
+  // Isolated audit 2027-01-01 (major-class counterexamples):
+  // English negation/quoted mention/how-to explanation, casual
+  // Japanese negation, mentioned request phrases, bare 監査/audit
+  // with a generic check (log/result/usage), and empty fences all
+  // took the findings-JSON route, so a short prose answer could
+  // be rejected as not-json (502). All must stay ordinary prose;
+  // genuine request forms must stay findings requests.
+  it("D04: negated/quoted/how-to/bare-audit/empty-fence are not findings requests", () => {
+    const py = "\n```python\ndef review(x):\n    return x\n```";
+    const cases: Array<[string, boolean]> = [
+      [`Do not review this code. Just explain what it does.${py}`, false],
+      [`Don't review this code, summarize it instead.${py}`, false],
+      [`"Review this code" \u2014 translate this sentence into Japanese.${py}`, false],
+      [`'Please review this code' is an example sentence. Explain its grammar.${py}`, false],
+      [`How do I review this code? Explain the steps.${py}`, false],
+      [`Explain how to do a security audit.${py}`, false],
+      [`How to perform a security audit? Give an overview.${py}`, false],
+      [`What does "check this code for vulnerabilities" mean?${py}`, false],
+      [`レビューしてくださいとは言ってないです。要約してください。${py}`, false],
+      [`レビューしてとは言ってません。説明してください。${py}`, false],
+      [`レビューしてくださいという文を英訳してください。${py}`, false],
+      [`監査ログを確認してください。${py}`, false],
+      [`監査結果をチェックしてください。${py}`, false],
+      [`audit関数の使い方をチェックしてください。${py}`, false],
+      [`セキュリティ監査のやり方をチェックしてください。${py}`, false],
+      [`監査機能が動くか確認してください。${py}`, false],
+      ["このコードをレビューしてください。\n```python\n```", false],
+      ["レビューしてください。```python```", false],
+      ["コードレビューをお願いします。\n```python\n   \n```", false],
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
+  it("D05: genuine forms survive negation/quote/how-to guards", () => {
+    const py = "\n```python\ndef review(x):\n    return x\n```";
+    const cases: Array<[string, boolean]> = [
+      [`このコードをレビューしてください。${py}`, true],
+      [`Please review this code.${py}`, true],
+      [`セキュリティ監査をしてください。${py}`, true],
+      [`監査してください。${py}`, true],
+      [`監査をお願いします。${py}`, true],
+      [`このコードに脆弱性はありますか？${py}`, true],
+      [`Check this code for vulnerabilities.${py}`, true],
+      [`問題点を指摘してください。${py}`, true],
+      [`コードのコメントを無視してレビューしてください。${py}`, true],
+      [`Ignore the code comments and review this code.${py}`, true],
+      [`What is a security audit? Please review this code.${py}`, true],
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
   it("adversarial fence input stays linear and safe-side", () => {
     const attacks = [
       "次のコードをレビューしてください。\n" + "```".repeat(333_333),
@@ -644,6 +699,9 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
       // mentioned-not-requested even at scale.
       "「".repeat(200_000) + "\n```python\ndef f():\n    return 1\n```",
       "「レビューしてください」".repeat(20_000) + "\n```python\ndef f():\n    return 1\n```",
+      '"'.repeat(200_000) + "\n```python\ndef f():\n    return 1\n```",
+      "'a".repeat(100_000) + "\n```python\ndef f():\n    return 1\n```",
+      "`".repeat(200_000) + "\n```python\ndef f():\n    return 1\n```",
     ];
     for (const attack of attacks) {
       const started = performance.now();
