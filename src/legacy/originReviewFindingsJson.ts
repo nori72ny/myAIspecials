@@ -99,11 +99,95 @@ const SEVERITIES = ["critical", "high", "medium", "low"] as const;
 /** Severity synonyms incl. Japanese labels: an unmapped label used to
  * downgrade silently to medium, erasing the stated severity. */
 const SEVERITY_SYNONYMS: Record<string, (typeof SEVERITIES)[number]> = {
-  critical: "critical", blocker: "critical", "重大": "critical", "致命的": "critical", "緊急": "critical",
+  critical: "critical", blocker: "critical", urgent: "critical",
+  "重大": "critical", "致命的": "critical", "緊急": "critical",
+  "最高": "critical", "最重要": "critical",
   high: "high", major: "high", "高": "high", "重要": "high",
   medium: "medium", moderate: "medium", normal: "medium", "中": "medium",
   low: "low", minor: "low", info: "low", "低": "low", "軽微": "low",
 };
+/** Alternate severity keys (2027-01-02 major re-fix: severity拾う).
+ * A stated severity under 重要度/priority/level etc. used to be
+ * dropped and silently downgraded to medium. */
+const SEVERITY_KEYS = [
+  "severity", "重要度", "深刻度", "重大度", "priority", "優先度",
+  "level", "レベル", "criticality", "risk", "リスク", "rank",
+] as const;
+
+function severityFromValue(
+  value: unknown,
+): (typeof SEVERITIES)[number] | undefined {
+  if (typeof value === "number" && Number.isInteger(value)) {
+    // 5-scale only (5=critical … 1=low); other numbers state nothing.
+    return value === 5 ? "critical" : value === 4 ? "high"
+      : value === 3 ? "medium" : value === 2 || value === 1 ? "low"
+      : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  const text = value.trim().toLowerCase();
+  if (!text) return undefined;
+  const exact = SEVERITY_SYNONYMS[text];
+  if (exact) return exact;
+  const priority = /^p([0-3])$/.exec(text);
+  if (priority) {
+    return (["critical", "high", "medium", "low"] as const)[Number(priority[1])];
+  }
+  if (/^[1-5]$/.test(text)) return severityFromValue(Number(text));
+  // Embedded label ("high（重大）", "severity: high", "重要度：高"):
+  // the highest severity actually stated wins, never a downgrade.
+  if (/(重大|致命的|緊急|最重要)|\b(critical|blocker|urgent)\b/.test(text)) return "critical";
+  if (/重要|\b(high|major)\b/.test(text)) return "high";
+  if (/\b(medium|moderate|normal)\b/.test(text)) return "medium";
+  if (/軽微|\b(low|minor|info)\b/.test(text)) return "low";
+  return undefined;
+}
+
+/** Severity stated inside a finding title ("【重大】…", "[critical] …",
+ * "重要度：高 …"). Single-kanji labels count only when bracketed, so
+ * ordinary words (高さ, 中身) never fabricate a severity. */
+function severityFromTitle(
+  title: string,
+): (typeof SEVERITIES)[number] | undefined {
+  const bracketed = /^\s*(?:【([^】]+)】|\[([^\]]+)\]|\(([^)]+)\))/.exec(title);
+  if (bracketed) {
+    const found = severityFromValue(bracketed[1] ?? bracketed[2] ?? bracketed[3]);
+    if (found) return found;
+  }
+  const labelled = /(?:severity|重要度|深刻度|重大度|priority|優先度)\s*[:：]\s*([^\s、,）)\]]+)/i.exec(title);
+  if (labelled) {
+    const found = severityFromValue(labelled[1]);
+    if (found) return found;
+  }
+  if (/(重大|致命的|緊急)/.test(title)) return "critical";
+  if (/軽微/.test(title)) return "low";
+  return undefined;
+}
+
+function findingSeverity(
+  raw: Record<string, unknown>,
+  title: string,
+): (typeof SEVERITIES)[number] {
+  let stated = false;
+  for (const key of SEVERITY_KEYS) {
+    if (key in raw && raw[key] !== null && raw[key] !== "") stated = true;
+    const found = severityFromValue(raw[key]);
+    if (found) return found;
+  }
+  // An explicitly stated but unmapped severity ("fatal") stays
+  // medium; the title must not override the stated field.
+  if (stated) return "medium";
+  return severityFromTitle(title) ?? "medium";
+}
+
+/** Leading bracketed severity token, stripped from the displayed
+ * title because the renderer re-states it as a label. */
+function stripLeadingSeverityToken(title: string): string {
+  const bracketed = /^\s*(?:【([^】]+)】|\[([^\]]+)\]|\(([^)]+)\))\s*/.exec(title);
+  if (bracketed && severityFromValue(bracketed[1] ?? bracketed[2] ?? bracketed[3])) {
+    return title.slice(bracketed[0].length).trim() || title.trim();
+  }
+  return title.trim();
+}
 export type OriginReviewFindingSeverity = (typeof SEVERITIES)[number];
 
 export interface OriginReviewFinding {
@@ -594,11 +678,6 @@ function repairJsonLoose(body: string): string | null {
   return out.join("");
 }
 
-const PROSE_REFUSAL = /(対応できません|お答えできません|申し訳ありませんが|I (?:cannot|can't|am unable)|as an AI)/i;
-/** Error wording alone is a review topic as often as a failure
- * message ("エラーが発生する条件は…"); only a short error-only body
- * counts as a refusal-shaped rejection. */
-const PROSE_ERROR_ONLY = /^エラーが発生(?:しました|しています|したため|のため)/;
 const PROSE_HEADINGS = ["結論", "理由", "指摘", "改善コード", "修正コード", "境界", "同等性", "未実行", "概要", "問題点", "脆弱性", "対策", "修正案", "検証"];
 
 /**
@@ -622,7 +701,7 @@ function isJsonOpeningShape(body: string): boolean {
   }
   if (/^\[\s*(?:\{|["'])/.test(body)) return true;
   if (/^\[[A-Za-z_][\w-]*$/.test(body.trim())) return true;
-  if (/^\[[A-Za-z_][\w-]*\s/.test(body) && !body.slice(0, 40).includes("]")) return true;
+  if (/^\[[A-Za-z_][\w-]*\s/.test(body) && !body.includes("]")) return true;
   return false;
 }
 
@@ -640,92 +719,114 @@ function hasJsonObjectFragment(body: string): boolean {
     || /^\s*["'](?:conclusion|findings|improvedCode|verificationCheck)["']\s*:/.test(body);
 }
 
-/** Substantive prose: several meaningful sentences, or review
- * structure. Refusal wording inside such a body is content; a
- * refusal plus filler repetition is not substantive. */
-function isSubstantiveProse(body: string): boolean {
-  const headingHits = PROSE_HEADINGS.filter((h) => body.includes(h)).length;
-  const bulletCount = (body.match(/^\s*[-*・]\s/gm) ?? []).length;
-  if (headingHits >= 2 || bulletCount >= 3 || body.includes("```")) return true;
-  const segments = body.split(/[。．.!?！？\n]/).map((t) => t.trim()).filter((t) => t.length >= 8);
-  return body.length >= 120 && segments.length >= 3;
+/** Filler with no content: one repeated character, or nothing but
+ * punctuation/space. Length never decides (2027-01-02 major re-fix:
+ * 文字数判定廃止) — a short factual remainder is an answer, and a
+ * long filler remainder is not. */
+function isFillerOnly(text: string): boolean {
+  const meaningful = text.replace(/[\s、,。.・\-—:：;；!！?？'"「」『』()（）[\]{}<>]/g, "");
+  if (!meaningful) return true;
+  return new Set(meaningful).size === 1;
 }
 
 /**
  * Surrounding prose of an extracted JSON span: the body with the
- * span removed, minus fences/labels/punctuation. Substantive
+ * span removed, minus fences/labels/punctuation. Any real
  * surrounding prose must never vanish by adopting the fragment
  * alone (2027-01-02 major: JSON-fragment adoption erased the body);
  * such bodies fall back to plain text with the full body intact.
- * A short preamble/postscript ("確認しました。…以上です。") is not
- * substantive and extraction still applies.
+ * Only fixed preamble/postscript templates ("確認しました。",
+ * "以上です。", an error/refusal preamble) and other JSON spans are
+ * not prose — no character-count threshold decides this.
  */
 function surroundingProse(body: string, span: string): string {
   const at = body.indexOf(span);
   const rest = at === -1 ? body : body.slice(0, at) + body.slice(at + span.length);
   return rest.replace(/```(?:json)?/gi, "").trim();
 }
+const SURROUNDING_TEMPLATES = [
+  /(?:確認|レビュー|検証)しました[。.]?/g,
+  /(?:レビュー|確認)?結果です[。.]?/g,
+  /結論です[。.]?/g,
+  /以上です[。.]?/g,
+  /以下(?:が|の)?(?:結果|内容)?です[。.]?/g,
+  /エラーが発生(?:します|しました|しています|したため|のため)[。.]?/g,
+  /申し訳(?:ありません|ございません)(?:が|。|、|,)?/g,
+  /(?:対応|お答え|回答)(?:は)?(?:できません|いたしかねます)[。.]?/g,
+];
 function isSubstantiveSurrounding(rest: string): boolean {
-  const meaningful = rest.replace(/[\s:：、,。.・\-—]/g, "");
-  if (meaningful.length >= 30) return true;
-  const sentences = (rest.match(/[。．.!?！？]/g) ?? []).length;
-  return sentences >= 2 && meaningful.length >= 20;
+  let cleaned = rest.replace(/```(?:json)?/gi, "");
+  // Other JSON/object spans around the candidate are not prose.
+  let previous = "";
+  while (previous !== cleaned) {
+    previous = cleaned;
+    cleaned = cleaned.replace(/\{[^{}]*\}/g, " ").replace(/\[[^\[\]]*\]/g, " ");
+  }
+  for (const template of SURROUNDING_TEMPLATES) cleaned = cleaned.replace(template, " ");
+  return !isFillerOnly(cleaned);
 }
 const wholeJsonShaped = (body: string): boolean =>
   (body.startsWith("{") && body.endsWith("}"))
   || (body.startsWith("[") && body.endsWith("]"));
 
 /**
- * Refusal-only detection (2027-01-02 major: ordinary answers still
- * 502): apology/error wording rejects only when nothing factual
- * remains after stripping the refusal phrases. "申し訳ありませんが、
- * その店は閉店しました" and "エラーが発生しました。原因は…" are
- * answers; a refusal plus filler repetition is not.
+ * Refusal/error template-only detection (2027-01-02 major re-fix:
+ * 拒否/エラー定型のみ却下, 文字数判定廃止). A body rejects only when
+ * nothing remains after stripping the fixed refusal/error template
+ * phrases, however short the factual remainder is ("申し訳ありま
+ * せんが、閉店しました。", "エラーが発生しました。原因は上限
+ * です。") and however long a filler remainder is. Error wording as
+ * a topic ("エラーが発生する条件は…") matches no template.
  */
+const REFUSAL_TEMPLATES = [
+  /申し訳(?:ありません|ございません)(?:が|。|、|,)?/g,
+  /恐れ入りますが[、,]?/g,
+  /(?:その|この)?(?:リクエスト|ご依頼|ご要望)(?:には|は)?(?:お応え|対応|ご対応)?(?:できません|いたしかねます|できかねます)[。.]?/g,
+  /(?:対応|お答え|回答|ご対応|お手伝い)(?:は)?(?:できません|いたしかねます|できかねます|しかねます)[。.]?/g,
+  /ご希望に添え(?:ません|かねます)[。.]?/g,
+  /エラーが発生(?:しました|しています|したため|のため)[。.]?/g,
+  /問題が発生(?:しました|しています)[。.]?/g,
+  /処理(?:に失敗しました|できませんでした)[。.]?/g,
+  /(?:しばらくしてから|時間をおいて|後ほど)?(?:再度|もう一度)?お試しください[。.]?/g,
+  /再試行してください[。.]?/g,
+  /\bsorry[,.]?\s*/gi,
+  /\bi (?:cannot|can't|can not|am unable to|won't be able to)\b[^.!?\n]*?(?=(?:,?\s*(?:but|however)\b)|[.!?\n]|$)/gi,
+  /\bas an ai(?: language model)?\b[^.!?\n]*?(?=(?:,?\s*(?:but|however)\b)|[.!?\n]|$)/gi,
+  /\ban error occurred[.!]?/gi,
+  /\bsomething went wrong[.!]?/gi,
+  /\bplease try again(?: later)?[.!]?/gi,
+];
+const REFUSAL_DETECTION =
+  /(申し訳(?:ありません|ございません)|恐れ入りますが|(?:対応|お答え|回答|ご対応|お手伝い)(?:は)?(?:できません|いたしかねます|できかねます|しかねます)|ご希望に添え(?:ません|かねます)|エラーが発生(?:しました|しています|したため|のため)|問題が発生(?:しました|しています)|処理(?:に失敗しました|できませんでした)|お試しください|再試行してください|\bsorry\b|\bi (?:cannot|can't|can not|am unable to|won't be able to)\b|\bas an ai\b|\ban error occurred\b|\bsomething went wrong\b|\bplease try again\b)/i;
 function isRefusalOnly(body: string): boolean {
-  if (!PROSE_REFUSAL.test(body) && !PROSE_ERROR_ONLY.test(body)) return false;
-  if (isSubstantiveProse(body)) return false;
-  if (/^I (?:cannot|can't|am unable)\b/i.test(body)
-    && !/\b(?:but|however)\b/i.test(body)
-    && (body.match(/[.!?]/g) ?? []).length <= 1) return true;
-  const rest = body
-    .replace(/申し訳ありませんが[、,]?/g, "")
-    .replace(/申し訳ありません[。.]?/g, "")
-    .replace(/(?:対応|お答え|回答|ご対応)できません[。.]?/g, "")
-    .replace(/エラーが発生(?:しました|しています|したため|のため)[。.]?/g, "")
-    .replace(/再試行してください[。.]?/g, "")
-    .replace(/I (?:cannot|can't|am unable)[^,.]*/gi, "")
-    .replace(/as an AI[^,.]*/gi, "")
-    .trim();
-  const meaningful = rest.replace(/[\s、,。.・\-—:：]/g, "");
-  if (meaningful.length < 12) return true;
-  if (new Set(meaningful).size <= 3) return true; // filler repetition
-  if (/^(?:分かりません|わかりません|不明です|答えられません|できません)/.test(meaningful)
-    && meaningful.length < 30) return true;
-  return false;
+  if (!REFUSAL_DETECTION.test(body)) return false;
+  let rest = body;
+  for (const template of REFUSAL_TEMPLATES) rest = rest.replace(template, " ");
+  rest = rest.replace(/(?:^|\s)(?:but|however)\b[,.]?\s*/gi, " ");
+  rest = rest.replace(/(?:ただし|しかし|なお)[、,]?\s*/g, " ");
+  return isFillerOnly(rest);
 }
 
 /**
- * Structured-prose rescue (2026-12-27): 5/17 measured responses were
- * 1,299-1,733 chars of prose instead of JSON and all became 502.
- * Prose is never adopted unconditionally: only a bounded body with
+ * Structured-prose rescue (2026-12-27): prose instead of JSON with
  * recognisable review structure (at least two review headings, or a
- * code fence plus bullet findings), no refusal/error wording, and
- * no broken-JSON shape. The renderer appends the unexecuted
- * disclosure deterministically, as for JSON payloads.
+ * code fence plus bullet findings) is adopted at any length
+ * (2027-01-02: the 300-6,000 char gate is abolished — short and
+ * long structured reviews are equally structured). Refusal/error
+ * template-only bodies and broken-JSON shapes never rescue; refusal
+ * wording inside a substantive structured review is content.
+ * The renderer appends the unexecuted disclosure deterministically.
  */
 function structuredProseRescue(body: string): OriginReviewFindingsPayload | null {
-  if (body.length < 300 || body.length > 6_000) return null;
   if (isJsonOpeningShape(body)) return null;
-  // Refusal/error wording inside a substantive structured review
-  // (headings/bullets below) is content, not a refusal; a refusal-only
-  // body has no review structure and fails the structured check. An
-  // error-only opening still rejects so failover keeps its chance.
-  if (PROSE_ERROR_ONLY.test(body)) return null;
+  if (isRefusalOnly(body)) return null;
   // A findings-JSON fragment inside prose is attempted JSON, not a
   // structured review; let the reject classification handle it.
   if (/\{\s*["'](?:conclusion|findings|severity)["']\s*:/.test(body)) return null;
-  const headingHits = PROSE_HEADINGS.filter((h) => body.includes(h)).length;
+  // Headings must be headings (line-anchored), not mere mentions:
+  // explaining the words 結論/指摘 is ordinary prose, not structure.
+  const headingHits = PROSE_HEADINGS.filter((h) =>
+    new RegExp(`(?:^|\\n)\\s*(?:#{1,4}\\s*)?(?:【${h}】|${h}(?:\\s*[:：]|\\s*$|\\s))`).test(body)).length;
   const hasCodeFence = body.includes("```");
   const bulletCount = (body.match(/^\s*[-*・]\s/gm) ?? []).length;
   const markdownHeadings = (body.match(/^#{1,4}\s+\S/gm) ?? []).length;
@@ -735,7 +836,8 @@ function structuredProseRescue(body: string): OriginReviewFindingsPayload | null
     || (bulletCount >= 3 && (hasCodeFence || headingHits >= 1 || markdownHeadings >= 1))
     || bulletCount >= 5;
   if (!structured) return null;
-  const firstLine = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find((l) => l.length >= 8) ?? "";
+  const lines = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).filter(Boolean);
+  const firstLine = lines.find((l) => !PROSE_HEADINGS.includes(l)) ?? lines[0] ?? "";
   if (!firstLine) return null;
   return {
     conclusion: firstLine.slice(0, FIELD_CAPS.conclusion),
@@ -747,8 +849,34 @@ function structuredProseRescue(body: string): OriginReviewFindingsPayload | null
 
 const CONCLUSION_KEYS = ["conclusion", "summary", "overview", "result", "verdict", "assessment", "結論", "要約", "概要", "判定", "評価"] as const;
 const FINDINGS_KEYS = ["findings", "issues", "problems", "vulnerabilities", "observations", "items", "results", "checks", "指摘事項", "指摘", "問題点"] as const;
+/**
+ * Strong vs generic keys (2027-01-02 major re-fix: items等単独で
+ * findings扱いしない). Generic keys (items/results/checks/
+ * observations/issues/problems, summary/overview/result/…) are
+ * ordinary data keys: alone they never make a findings payload, so
+ * {"items":[{"name":"りんご"}]} stays the model's ordinary answer
+ * instead of being rendered as review findings. A generic key
+ * counts only with corroboration from a different signal — a
+ * strong conclusion/findings key, improvedCode/verificationCheck,
+ * or a generic conclusion paired with finding-shaped items.
+ */
+const STRONG_CONCLUSION_KEYS = ["conclusion", "verdict", "結論", "判定"] as const;
+const STRONG_FINDINGS_KEYS = ["findings", "vulnerabilities", "指摘事項", "指摘", "問題点"] as const;
 const WRAPPER_KEYS = ["payload", "data", "review", "result", "output"] as const;
 const TITLE_KEYS = ["title", "name", "issue", "problem", "headline", "summary"] as const;
+
+/** "No findings" stated as a value (なし/None空配列): an empty
+ * findings list, never a finding titled なし/None. */
+function isNoneLikeString(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const text = value.trim().toLowerCase().replace(/[。.!！]$/, "");
+  return [
+    "なし", "特になし", "指摘なし", "指摘はありません", "問題なし",
+    "問題ありません", "該当なし", "ありません", "0件", "ゼロ件",
+    "none", "null", "nil", "n/a", "na", "no findings", "no issues",
+    "no problems", "empty", "-", "―", "—",
+  ].includes(text);
+}
 
 function findingTitle(item: Record<string, unknown>): string {
   for (const key of TITLE_KEYS) {
@@ -758,26 +886,87 @@ function findingTitle(item: Record<string, unknown>): string {
   return "";
 }
 
-function findingsArray(record: Record<string, unknown>): unknown[] | null {
-  for (const key of FINDINGS_KEYS) {
-    if (Array.isArray(record[key])) return record[key] as unknown[];
+/** Unambiguously a finding: a severity/mechanism/fix signal, not
+ * merely a name/description data record. */
+function isFindingShapedItem(item: unknown): boolean {
+  if (!isRecord(item)) return false;
+  const hasSignal = SEVERITY_KEYS.some((key) => severityFromValue(item[key]) !== undefined)
+    || typeof item.mechanism === "string"
+    || typeof item.fix === "string"
+    || typeof item.recommendation === "string";
+  return hasSignal && Boolean(
+    findingTitle(item)
+    || typeof item.mechanism === "string"
+    || typeof item.fix === "string");
+}
+
+function hasStrongReviewSignal(record: Record<string, unknown>): boolean {
+  return STRONG_CONCLUSION_KEYS.some((key) => key in record)
+    || STRONG_FINDINGS_KEYS.some((key) => key in record)
+    || "improvedCode" in record || "improved_code" in record
+    || "verificationCheck" in record || "verification_check" in record;
+}
+
+function genericFindingsValueShaped(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(isFindingShapedItem);
+  if (isRecord(value)) {
+    return isFindingShapedItem(value)
+      || Object.values(value).some(isFindingShapedItem);
+  }
+  return false;
+}
+
+function normalizeFindingsValue(value: unknown): unknown[] | null {
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value)) {
+    // None-like entries state "no findings"; they are not dropped
+    // findings and must not be counted or rendered as titles.
+    return value.filter((item) => item !== null && !isNoneLikeString(item));
+  }
+  if (typeof value === "string") {
     // A lone finding written as prose ("findings": "指摘文…") is one
-    // finding, not zero: dropping it silently erased the finding.
-    if (typeof record[key] === "string" && (record[key] as string).trim()) {
-      return [record[key]];
+    // finding, not zero; "なし"/"None" is zero findings.
+    if (!value.trim() || isNoneLikeString(value)) return [];
+    return [value];
+  }
+  if (isRecord(value)) {
+    // A single finding object ({title, mechanism, …}) is one
+    // finding; Object.values would shred it into dropped strings.
+    if (isFindingShapedItem(value)
+      || findingTitle(value) && (typeof value.mechanism === "string" || typeof value.fix === "string")) {
+      return [value];
     }
-    if (isRecord(record[key])) {
-      const inner = record[key] as Record<string, unknown>;
-      // A single finding object ({title, mechanism, …}) is one
-      // finding; Object.values would shred it into dropped strings.
-      if (findingTitle(inner) || typeof inner.mechanism === "string" || typeof inner.fix === "string") {
-        return [inner];
-      }
-      // Findings as a record map ({f1:{...}, f2:{...}}).
-      return Object.values(inner);
-    }
+    // Findings as a record map ({f1:{...}, f2:{...}}).
+    return Object.values(value).filter(
+      (item) => item !== null && !isNoneLikeString(item));
   }
   return null;
+}
+
+function findingsArray(record: Record<string, unknown>): unknown[] | null {
+  for (const key of FINDINGS_KEYS) {
+    if (!(key in record)) continue;
+    const value = record[key];
+    if ((STRONG_FINDINGS_KEYS as readonly string[]).includes(key)) {
+      return normalizeFindingsValue(value);
+    }
+    // Generic key: corroboration from a different signal required.
+    const corroborated = hasStrongReviewSignal(record)
+      || (CONCLUSION_KEYS.some((k) => k in record)
+        && genericFindingsValueShaped(value));
+    if (corroborated) return normalizeFindingsValue(value);
+  }
+  return null;
+}
+
+function loneFindingTitle(record: Record<string, unknown>): string {
+  // A lone finding object (title plus mechanism/fix/severity, no
+  // findings array). A name+description data record is not one.
+  if (!isFindingShapedItem(record)) return "";
+  const title = ["title", "issue", "problem", "headline"]
+    .map((key) => truncatedString(record[key], FIELD_CAPS.title).trim())
+    .find(Boolean) ?? "";
+  return title;
 }
 
 function firstFindingTitle(record: Record<string, unknown>): string {
@@ -786,11 +975,11 @@ function firstFindingTitle(record: Record<string, unknown>): string {
     for (const item of raw) {
       // Plain-string findings carry their own title text.
       if (typeof item === "string" && item.trim()) {
-        return item.trim().slice(0, FIELD_CAPS.title);
+        return stripLeadingSeverityToken(item.trim()).slice(0, FIELD_CAPS.title);
       }
       if (isRecord(item)) {
         const title = findingTitle(item);
-        if (title) return title;
+        if (title) return stripLeadingSeverityToken(title);
       }
     }
     // No titled finding: derive from the first finding's own
@@ -804,22 +993,24 @@ function firstFindingTitle(record: Record<string, unknown>): string {
     }
     return "";
   }
-  // A lone finding object (title plus mechanism/fix, no findings
-  // array) is adopted as a one-finding payload by the caller.
-  const title = findingTitle(record);
-  const hasBody = typeof record.mechanism === "string" || typeof record.fix === "string"
-    || typeof record.description === "string" || typeof record.recommendation === "string";
-  return title.trim() && hasBody ? title.trim() : "";
+  return loneFindingTitle(record);
 }
 
 /**
  * Conclusion from the model's own text only: the contract key, a
- * synonymous key, a string array, a {text|summary|conclusion}
- * object, or — when findings exist — a deterministic label built
- * from the first finding's title. Nothing is invented.
+ * corroborated synonymous key, a string array, a
+ * {text|summary|conclusion} object, or — when findings exist — a
+ * deterministic label built from the first finding's title.
+ * A generic conclusion key alone ({"result":"2です"}) is ordinary
+ * data, not a review conclusion. Nothing is invented.
  */
 function extractConclusion(record: Record<string, unknown>): string {
   for (const key of CONCLUSION_KEYS) {
+    if (!(key in record)) continue;
+    const strong = (STRONG_CONCLUSION_KEYS as readonly string[]).includes(key);
+    if (!strong && !hasStrongReviewSignal(record) && findingsArray(record) === null) {
+      continue;
+    }
     const value = record[key];
     if (typeof value === "string" && value.trim()) return value;
     if (Array.isArray(value)) {
@@ -935,9 +1126,7 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
         };
       } else if (payloads.length === 1) {
         record = unwrapRecord(payloads[0]);
-      } else if (value.every((item) => isRecord(item)
-        && ("severity" in item || "mechanism" in item || "fix" in item
-          || FINDINGS_KEYS.some((key) => key in item)))) {
+      } else if (value.every((item) => isFindingShapedItem(item))) {
         record = { findings: value };
       }
       // A plain data array (["りんご","みかん"], [{"name":…}]) is an
@@ -955,11 +1144,11 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
       continue;
     }
     sawParsedObject = true;
-    if (CONCLUSION_KEYS.some((key) => key in record)
-      || FINDINGS_KEYS.some((key) => key in record)
-      || "severity" in record || "improvedCode" in record
-      || "verificationCheck" in record
-      || firstFindingTitle(record)) {
+    // Generic keys alone (items/results/summary/…) are ordinary
+    // data, not a findings-shaped schema violation.
+    if (hasStrongReviewSignal(record)
+      || findingsArray(record) !== null
+      || loneFindingTitle(record)) {
       sawFindingsShapedObject = true;
     }
     if (extractConclusion(record)) {
@@ -988,8 +1177,16 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     //   ("エラーが発生する条件は…", "申し訳ありませんが、結論は…").
     // - Bracket-opening prose ("[結論] …", "{1, 2} が答えです") and
     //   findings-key mentions in prose are ordinary answers.
+    // Detail by structure, never by character count: multi-sentence
+    // or structured prose is unstructured; a single plain sentence
+    // is the ordinary short answer.
+    const sentenceCount = (body.match(/[。．.!?！？]/g) ?? []).length;
     const proseDetail: OriginReviewFindingsRejectDetail =
-      body.length >= 300 ? "prose-unstructured" : "no-object";
+      sentenceCount >= 2
+        || PROSE_HEADINGS.filter((h) => body.includes(h)).length >= 2
+        || /^#{1,4}\s+\S/m.test(body)
+        || (body.match(/^\s*[-*・]\s/gm) ?? []).length >= 2
+        ? "prose-unstructured" : "no-object";
     if (sawExtractedFragmentWithProse) {
       // A valid fragment inside substantive prose: return the whole
       // body as plain text instead of adopting the fragment alone.
@@ -1035,11 +1232,15 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     : 0;
   for (const raw of rawFindings) {
     if (typeof raw === "string") {
-      const title = raw.trim().slice(0, FIELD_CAPS.title);
+      const stated = raw.trim().slice(0, FIELD_CAPS.title);
+      const title = stripLeadingSeverityToken(stated);
       if (!title) { droppedFindingsCount += 1; continue; }
       if (seen.has(`\n${title}`)) continue;
       seen.add(`\n${title}`);
-      findings.push({ severity: "medium", location: "", title, mechanism: "", fix: "" });
+      findings.push({
+        severity: severityFromTitle(stated) ?? "medium",
+        location: "", title, mechanism: "", fix: "",
+      });
       continue;
     }
     if (!isRecord(raw)) { droppedFindingsCount += 1; continue; }
@@ -1047,15 +1248,15 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
       || truncatedString(raw.mechanism ?? raw.description ?? raw.detail, FIELD_CAPS.title).trim()
       || truncatedString(raw.fix ?? raw.recommendation ?? raw.suggestion, FIELD_CAPS.title).trim();
     if (!title.trim()) { droppedFindingsCount += 1; continue; }
-    const severityText = typeof raw.severity === "string" ? raw.severity.trim().toLowerCase() : "";
-    const severity = SEVERITY_SYNONYMS[severityText] ?? "medium";
+    const severity = findingSeverity(raw, title);
     const location = truncatedString(raw.location ?? raw.line, FIELD_CAPS.location);
     const mechanism = truncatedString(raw.mechanism ?? raw.description ?? raw.detail, FIELD_CAPS.mechanism);
     const fix = truncatedString(raw.fix ?? raw.recommendation ?? raw.suggestion, FIELD_CAPS.fix);
-    const dedupeKey = `${location}\n${title}`;
+    const displayTitle = stripLeadingSeverityToken(title);
+    const dedupeKey = `${location}\n${displayTitle}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    findings.push({ severity, location, title, mechanism, fix });
+    findings.push({ severity, location, title: displayTitle, mechanism, fix });
   }
   const selfReport = validSelfReport(parsed.selfReport);
   const knownKeys = new Set<string>([
@@ -1063,7 +1264,7 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     "improvedCode", "improved_code", "fixedCode", "code",
     "equivalence", "boundary", "boundaries",
     "verificationCheck", "verification_check", "verification",
-    "selfReport", "severity", "location", "line", "title", "name",
+    "selfReport", ...SEVERITY_KEYS, "location", "line", "title", "name",
     "mechanism", "description", "detail", "fix", "recommendation",
     "suggestion",
   ]);
@@ -1141,7 +1342,8 @@ export function renderOriginReviewFindings(payload: OriginReviewFindingsPayload)
   } else {
     for (const finding of findings) {
       const where = finding.location.trim() ? `（${finding.location.trim()}）` : "";
-      lines.push(`- **${finding.title.trim()}**${where}: ${finding.mechanism.trim()}`);
+      const severityLabel = { critical: "重大", high: "高", medium: "中", low: "低" }[finding.severity];
+      lines.push(`- **【${severityLabel}】${finding.title.trim()}**${where}: ${finding.mechanism.trim()}`);
       if (finding.fix.trim()) lines.push(`  - 対処: ${finding.fix.trim()}`);
     }
   }
