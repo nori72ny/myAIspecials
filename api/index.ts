@@ -12,12 +12,16 @@ async function loadOriginApp(): Promise<Express> {
   originAppPromise ??= Promise.all([
     import("../src/server/createOriginApp.js"),
     import("../src/mcp/mcpProductionRuntime.js"),
-  ]).then(([{ createOriginApp }, { createMcpProductionRuntimeFromEnv, createMcpProductionSessionRouterFromEnv }]) => {
-    const mcp = createMcpProductionRuntimeFromEnv(process.env);
+    import("../src/server/gate/gateFetch.js"),
+  ]).then(([{ createOriginApp }, { createMcpProductionRuntimeFromEnv, createMcpProductionSessionRouterFromEnv }, { createGateFetch }]) => {
+    // Gate shadow wiring: one instance at the composition root, default OFF.
+    const gateFetch = createGateFetch(process.env);
+    const mcp = createMcpProductionRuntimeFromEnv(process.env, gateFetch);
     return createOriginApp(process.env, {
       mcp,
       mcpAgent: mcp?.agentRouter,
-      mcpSession: createMcpProductionSessionRouterFromEnv(process.env),
+      mcpSession: createMcpProductionSessionRouterFromEnv(process.env, gateFetch),
+      gateFetch,
     });
   });
   return originAppPromise;

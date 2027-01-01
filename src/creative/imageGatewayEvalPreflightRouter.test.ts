@@ -6,7 +6,7 @@ import { createImageGatewayEvalPreflightRouter } from './imageGatewayEvalPreflig
 
 function app(env: NodeJS.ProcessEnv) {
   const instance = express();
-  instance.use(createImageGatewayEvalPreflightRouter(env));
+  instance.use(createImageGatewayEvalPreflightRouter(env, globalThis.fetch));
   return instance;
 }
 
