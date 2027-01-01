@@ -166,7 +166,15 @@ function hasTechnicalMaterial(fences: readonly ScannedFence[]): boolean {
 const IGNORE_MATERIAL = /(?:コード(?:部分|全体|ブロック|そのもの)?|code\s*block)(?:は|を|も|については|のことは)?(?:無視|ignore|見ないで|見ずに|触れないで)|\b(?:ignore|disregard)\s+(?:(?:the|this|that|supplied|following)\s+)*(?:code|snippet)(?:\s+block)?(?!\s+(?:comments?|commentary|formatting|style|whitespace))\b/i;
 // A negated ask is not an ask ("レビューしてくださいとは言っていません").
 // Safe-side only: a missed genuine review degrades to prose.
-const NEGATED_ASK = /(?:レビュー|監査|指摘|チェック|診断)(?:してほしい|して欲しい|してください|して)?とは言って(?:いません|いない|ません|ない)|(?:レビュー|監査|チェック|診断)(?:は)?(?:しないで|しなくて|不要です|不要|いりません|要りません|いらない|結構です)|(?:レビュー|監査|指摘|チェック|診断)(?:する)?わけでは(?:ありません|ない)|\b(?:do not|don't|dont|never)\s+(?:please\s+)?(?:review|audit|check)\b|\bno\s+(?:review|audit|check)\s+(?:needed|necessary|required)\b|\bnot\s+asking\s+(?:you\s+)?to\s+(?:review|audit|check)\b/i;
+const NEGATED_ASK = /(?:レビュー|監査|指摘|チェック|診断)(?:してほしい|して欲しい|してください|して)?とは言って(?:いません|いない|ません|ない)|(?:レビュー|監査|チェック|診断)(?:は)?(?:しないで|しなくて|不要です|不要|いりません|要りません|いらない|結構です)|(?:レビュー|監査|指摘|チェック|診断)(?:する)?わけでは(?:ありません|ない)|(?:レビュー|監査|チェック|診断)(?:する)?必要(?:は)?(?:ありません|ないです|ない|なし)|必要(?:は)?(?:ありません|ない)(?:ので|ため)?[^。\n]{0,20}(?:レビュー|監査|チェック|診断)|\b(?:do not|don't|dont|never)\s+(?:please\s+)?(?:review|audit|check)\b|\bno\s+(?:review|audit|check)\s+(?:needed|necessary|required)\b|\bno\s+need\s+(?:for\s+(?:you|us|me|anyone)\s+)?to\s+(?:review|audit|check)\b|\bno\s+need\s+for\s+(?:a\s+|the\s+)?(?:review|audit|check)\b|\b(?:do not|don't|doesn't|does not|didn't|did not)\s+need\s+to\s+(?:review|audit|check)\b|\bneedn't\s+(?:review|audit|check)\b|\bnot\s+(?:necessary|needed|required)\s+to\s+(?:review|audit|check)\b|\b(?:isn't|is not|wasn't|was not)\s+(?:necessary|needed|required)\s+to\s+(?:review|audit|check)\b|\b(?:reviewing|auditing|checking)\b[^.\n]{0,40}\bnot\s+(?:necessary|needed|required)\b|\bnot\s+asking\s+(?:you\s+)?to\s+(?:review|audit|check)\b/i;
+// Past-tense report is not a present ask (Claude reinspection
+// 2027-01-01, major): "昨日レビューしてもらいました" /
+// "I asked you to review this code yesterday" plus a fence took
+// the findings route on the embedded request form, so a short
+// summary answer could be rejected as not-json (502). Past
+// phrases are removed before detection, so a separate present
+// ask in the same message still counts.
+const PAST_ASK_PHRASE = /(?:レビュー|監査|チェック|診断|確認)(?:を)?(?:して)?(?:くださいました|もらいました|もらった|いただきました|いただいた|くれました|しました|した|済みです|済み|完了しました|完了した|終わりました|終わった)|(?:レビュー|監査|チェック|診断)(?:を)?依頼(?:しました|した)|\basked\s+(?:you\s+)?to\s+(?:review|audit|check)\b[^.\n]*|\b(?:was|were|been|being)\s+(?:reviewed|audited|checked)\b|\b(?:review|audit|check)\s+(?:was\s+)?(?:completed|done|finished)\b/gi;
 // A request phrase mentioned as a phrase ("レビューしてくださいという文を
 // 英訳して") is a translation/explanation task, not a request.
 const MENTIONED_ASK = /(?:レビュー|監査|指摘|チェック|診断)(?:してください|してほしい|して欲しい|して)という(?:文|依頼文|表現|言葉|言い方)/;
@@ -181,7 +189,7 @@ const MENTIONED_ASK = /(?:レビュー|監査|指摘|チェック|診断)(?:し�
 // question (脆弱性はありますか), or an English imperative
 // (review/audit/check this..., please review, security audit
 // please). A missed noun-only ask degrades to prose, never 502.
-const REVIEW_REQUEST_FORM = /(?:レビュー|監査|指摘|チェック|診断|確認)(?:を)?(?:してほしい|して欲しい|してください|して|お願い(?:します|です)?|頼みます|頼む)|(?:レビュー|監査|指摘)のお願い|問題点(?:を|が|は)?(?:指摘|教えて|洗い出|あれば|ありますか|あるか|ないか)|脆弱性(?:は|が)?(?:ありますか|あるか|ないか)|脆弱性を(?:見て|確認して|チェックして|診断して|指摘して)|セキュリティを(?:見て|確認して|チェックして)|\bplease\s+(?:review|audit|check)\b|\bplease\s+(?:do|perform|run)\s+(?:a\s+)?(?:security\s+)?(?:audit|review|check)\b|\b(?:do|perform|run)\s+a\s+security\s+(?:audit|review|check)\b|\b(?:review|audit)\s+(?:this|the following|the|it)\b|\bcheck\s+(?:this|the following|the|it|for)\b|\b(?:security|vulnerability)\s+(?:audit|review|check|scan)\s+please\b/i;
+const REVIEW_REQUEST_FORM = /(?:レビュー|監査|指摘|チェック|診断|確認)(?:を)?(?:してほしい|して欲しい|してください|して|お願い(?:します|です)?|頼みます|頼む)|(?:レビュー|監査|指摘)のお願い|問題点(?:を|が|は)?(?:指摘|教えて|洗い出|あれば|ありますか|あるか|ないか)|脆弱性(?:は|が)?(?:ありますか|あるか|ないか)|脆弱性を(?:見て|確認して|チェックして|診断して|指摘して)|セキュリティを(?:見て|確認して|チェックして)|\bplease\s+(?:review|audit|check)\b|\bplease\s+(?:do|perform|run)\s+(?:a\s+)?(?:security\s+)?(?:audit|review|check)\b|\b(?:do|perform|run)\s+a\s+security\s+(?:audit|review|check)\b|\b(?:review|audit)\s+(?:this|the following|the|it)\b|\bcheck\s+(?:this|the following|the|it|for)\b|\b(?:security|vulnerability)\s+(?:audit|review|check|scan)\s+please\b|\bwould\s+you\s+mind\s+(?:reviewing|auditing|checking)\b|\b(?:do|perform|conduct|run)\s+(?:a\s+)?(?:code\s+|security\s+)?(?:review|audit|check)\b|(?:問題|不具合|脆弱性)(?:が|は)?(?:ないか|あるか|ありますか)(?:を)?(?:確認|見て|チェック|診断)/i;
 
 /**
  * Remove quoted spans (「…」『…』 "…" “…” '…' and inline `…`
@@ -200,6 +208,12 @@ function stripQuotedSpans(prose: string): string {
     "『": "』",
     '"': '"',
     "\u201c": "\u201d",
+    "\u2018": "\u2019",
+    "\u00ab": "\u00bb",
+    "\u201e": "\u201c",
+    "\u2039": "\u203a",
+    "\u300a": "\u300b",
+    "\u3008": "\u3009",
     "'": "'",
     "`": "`",
   };
@@ -219,7 +233,20 @@ function stripQuotedSpans(prose: string): string {
       i += 1;
       continue;
     }
-    const close = prose.indexOf(closeCh, i + 1);
+    let close = prose.indexOf(closeCh, i + 1);
+    // A curly apostrophe inside a word ("‘don’t review…’") is not
+    // the closing quote; keep searching past word-internal ones.
+    // Each skipped candidate is passed once, so this stays linear.
+    while (
+      close >= 0 &&
+      (closeCh === "\u2019" || closeCh === "'") &&
+      close > 0 &&
+      close + 1 < n &&
+      /[A-Za-z]/.test(prose[close - 1]) &&
+      /[A-Za-z]/.test(prose[close + 1])
+    ) {
+      close = prose.indexOf(closeCh, close + 1);
+    }
     if (close < 0) break;
     // A single-quote span must end at a word boundary, otherwise
     // the closing candidate is an apostrophe, not a quote end.
@@ -246,13 +273,40 @@ export function isOriginGenuineReviewFindingsRequest(message: string | undefined
   // という文を英訳して" plus a fence is a translation task, and the
   // short translated answer must not be JSON-rejected. Ask/target
   // detection runs on prose with quoted spans removed (safe-side).
-  const ask = stripQuotedSpans(prose);
+  // Curly apostrophe in a contraction ("don’t review") must reach
+  // the negation patterns in straight form; a curly opening
+  // apostrophe used the same way ("don‘t") likewise.
+  const normalizedProse = prose.replace(/([A-Za-z])[\u2018\u2019]([A-Za-z])/g, "$1'$2");
+  let ask = stripQuotedSpans(normalizedProse);
+  // A single quoted request that is the whole prose ("“Review
+  // this code.”" / "「このコードをレビューしてください」" plus a
+  // fence) is the request itself, not a mention of one; quoted
+  // mentions carry outside text (translate/explain/said) and stay
+  // stripped. Repeated quoted spans are not a single request.
+  const trimmedProse = normalizedProse.trim();
+  const QUOTE_PAIRS: Record<string, string> = {
+    "「": "」", "『": "』", '"': '"', "\u201c": "\u201d",
+    "\u2018": "\u2019", "\u00ab": "\u00bb", "'": "'",
+  };
+  const opener = trimmedProse[0];
+  const closer = opener !== undefined ? QUOTE_PAIRS[opener] : undefined;
+  if (closer !== undefined) {
+    const rest = trimmedProse.slice(1).replace(/[。.!！?？\s]+$/u, "");
+    if (
+      rest.endsWith(closer) &&
+      trimmedProse.split(opener).length === 2 &&
+      ask.trim().length === 0
+    ) {
+      ask = rest.slice(0, -closer.length);
+    }
+  }
+  ask = ask.replace(PAST_ASK_PHRASE, " ");
   // Explicitly ignoring the supplied code ("コード部分は無視して")
   // means the review target is something else (external B03).
   if (IGNORE_MATERIAL.test(ask)) return false;
   if (NEGATED_ASK.test(ask)) return false;
   if (MENTIONED_ASK.test(ask)) return false;
-  const reviewAsk = /レビュー|review|監査|指摘|問題点|audit|脆弱性(?:は|が|を)?(?:ありますか|あるか|ないか|診断|チェック|監査|見て|確認|指摘)|セキュリティ(?:監査|診断|チェック|レビュー|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)|vulnerabilit(?:y|ies)/i.test(ask);
+  const reviewAsk = /レビュー|review|監査|指摘|問題点|audit|脆弱性(?:は|が|を)?(?:ありますか|あるか|ないか|診断|チェック|監査|見て|確認|指摘)|セキュリティ(?:監査|診断|チェック|レビュー|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)|vulnerabilit(?:y|ies)|(?:問題|不具合)(?:が|は)?(?:ないか|あるか|ありますか)|\bcheck\s+(?:this|the\s+following|the\s+(?:code|snippet|program|script|implementation)|it)\b/i.test(ask);
   if (!reviewAsk) return false;
   // Request-form gate: noun/identifier mentions and explanation
   // questions ("review関数は何をしますか", "コードレビューの
@@ -267,7 +321,7 @@ export function isOriginGenuineReviewFindingsRequest(message: string | undefined
   // English how-to / meaning questions are explanations, not asks
   // ("How do I review this code?", "Explain how to do a security
   // audit"), unless a separate please-review ask is also present.
-  if (!explicitAsk && /\b(?:how\s+(?:do|can|should)\s+(?:i|we|you)\b[^.\n]{0,60}\b(?:review|audit|check)\b|how\s+to\s+(?:do\s+|perform\s+|run\s+|conduct\s+)?(?:a\s+)?(?:security\s+)?(?:review|audit|check)\b|what\s+does\b[^.\n]{0,80}\bmean\b|explain\s+how\s+to\b)/i.test(ask)) return false;
+  if (!explicitAsk && /\b(?:how\s+(?:do|can|should)\s+(?:i|we|you)\b[^.\n]{0,60}\b(?:review|audit|check)\b|how\s+to\s+(?:do\s+|perform\s+|run\s+|conduct\s+)?(?:a\s+)?(?:security\s+|code\s+)?(?:review|audit|check)\b|how\s+to\s+(?:review|audit|check)\b|what\s+does\b[^.\n]{0,80}\bmean\b|explain\s+how\s+to\b)/i.test(ask)) return false;
   const technicalTarget = TECHNICAL_TARGET.test(ask);
   // General-content review (movie/product/book...) with an unrelated
   // fence is not a technical review, unless the technical material
@@ -279,7 +333,7 @@ export function isOriginGenuineReviewFindingsRequest(message: string | undefined
   if (technicalTarget || TECHNICAL_REVIEW_ASK.test(ask)) return true;
   // Bare ask over the supplied fence ("詳しくレビューしてください" +
   // technical fence) still targets that material.
-  return /レビュー(?:を)?(?:して|ください|お願い|してほしい|して欲しい)|監査(?:を)?(?:して|ください|お願い)|監査のお願い|問題点(?:を|が|は|の)?(?:指摘|教えて|あれば|洗い出|チェック|確認)|指摘(?:して|ください|お願い)|指摘をお願い|\b(?:review|audit) (?:this|the following|the|it)\b|\bcheck (?:this|the following|it|for)\b|\bcheck\b[^.\n]{0,40}\bvulnerabilit(?:y|ies)\b|\baudit please\b|\bplease (?:review|audit|check)\b/i.test(ask);
+  return /レビュー(?:を)?(?:して|ください|お願い|してほしい|して欲しい)|監査(?:を)?(?:して|ください|お願い)|監査のお願い|問題点(?:を|が|は|の)?(?:指摘|教えて|あれば|洗い出|チェック|確認)|指摘(?:して|ください|お願い)|指摘をお願い|\b(?:review|audit) (?:this|the following|the|it)\b|\bcheck (?:this|the following|it|for)\b|\bcheck\b[^.\n]{0,40}\bvulnerabilit(?:y|ies)\b|\baudit please\b|\bplease (?:review|audit|check)\b|\bcheck\s+(?:the\s+(?:code|snippet|program|script|implementation)\b|the\s+following\b)|\bwould\s+you\s+mind\s+(?:reviewing|auditing|checking)\b|\b(?:do|perform|conduct|run)\s+(?:a\s+)?(?:code\s+|security\s+)?(?:review|audit|check)\b|(?:問題|不具合|脆弱性)(?:が|は)?(?:ないか|あるか|ありますか)(?:を)?(?:確認|見て|チェック|診断)/i.test(ask);
 }
 
 export function decideOriginCodeTaskRoute(message: string): OriginCodeTaskRouteDecision {
