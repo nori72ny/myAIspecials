@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
   isOriginReviewFindingsJsonInstruction,
+  isOriginReviewFindingsPlainTextFallback,
   parseOriginReviewFindingsJson,
   parseOriginReviewFindingsJsonWithDiagnostic,
   renderOriginReviewFindings,
@@ -108,6 +109,44 @@ describe("originReviewFindingsJson", () => {
       .toBe("broken-json");
     expect(noConclusion.bodyChars).toBeGreaterThan(0);
     expect(parseOriginReviewFindingsJson("結論です。")).toBeNull();
+  });
+
+  it("plain-text fallback predicate: prose only, never broken/schema/refusal/empty (2027-01-01)", () => {
+    const plain = [
+      "2です。",
+      "問題は見つかりませんでした。",
+      "このコードは入力をそのまま連結しています。".repeat(20),
+      "集合 {1, 2} が答えです。",
+    ];
+    for (const body of plain) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      )).toBe(true);
+    }
+    const rejecting = [
+      "",
+      "   ",
+      "{broken",
+      "[broken",
+      '結果です {"conclusion": "x", "findings": [',
+      'エラーが発生します {"conclusion": ',
+      JSON.stringify({ findings: [] }),
+      JSON.stringify({ conclusion: "  ", findings: [] }),
+      "申し訳ありませんが対応できません。",
+      "I cannot review this code.",
+    ];
+    for (const body of rejecting) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      )).toBe(false);
+    }
+    expect(isOriginReviewFindingsPlainTextFallback(null)).toBe(false);
+    expect(isOriginReviewFindingsPlainTextFallback(undefined)).toBe(false);
+    // Shape before wording: broken JSON containing refusal wording
+    // is broken-json, not prose-refusal.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      'エラーが発生します {"conclusion": ',
+    ).rejectDetail).toBe("broken-json");
   });
 
   it("renders self-report fence and zero findings", () => {

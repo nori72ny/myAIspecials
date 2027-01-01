@@ -1082,6 +1082,15 @@ function composeFailoverResult(
     rateLimitHit: false,
     transportRequestCount: cloudflareResult.transportRequestCount,
     ...(cloudflareDurationMs !== undefined ? { durationMs: cloudflareDurationMs } : {}),
+    // Plain-text fallback adoption record (2027-01-01): the attempt
+    // succeeded with prose instead of findings JSON; keep the
+    // fixed-enum detail and body length on the attempt evidence.
+    ...(cloudflareResult.findingsJsonPlainTextFallback
+      ? {
+          findingsJsonPlainTextFallbackDetail: cloudflareResult.findingsJsonPlainTextFallback.detail,
+          responseBodyChars: cloudflareResult.findingsJsonPlainTextFallback.responseBodyChars,
+        }
+      : {}),
   });
   const priorTransport = priorAttempts.reduce((sum, attempt) => sum + (attempt.transportRequestCount ?? 0), 0);
   return {

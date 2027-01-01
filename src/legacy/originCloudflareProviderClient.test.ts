@@ -507,7 +507,7 @@ describe("executeOriginCloudflareProvider", () => {
     expect(inferenceBody.messages[1]).toEqual({ role: "user", content: "確認してください" });
   });
 
-  it("renders findings-JSON deterministically and rejects prose (E-05 method shift)", async () => {
+  it("renders findings-JSON deterministically, adopts plain prose, rejects broken/empty (E-05 + 2027-01-01 structural fallback)", async () => {
     const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
     const jsonRequest: OriginProviderExecutionRequest = {
       ...request,
@@ -537,21 +537,47 @@ describe("executeOriginCloudflareProvider", () => {
     expect(result.text).toContain("## 結論");
     expect(result.text).toContain("## 未実行の開示");
     expect(result.text).not.toContain('"conclusion"');
+    // Structural fallback (2027-01-01): plain prose on the findings
+    // route is the ordinary answer, never a not-json 502, and the
+    // adoption is recorded with detail + body length only.
     const proseFetch = fullFetch(async () => cloudflareJson({
       response: "結論です。",
       usage: { prompt_tokens: 800, completion_tokens: 20 },
     }));
-    const proseError = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, proseFetch as unknown as OriginFetch, { nowMs: NOW_MS })
-      .catch((caught: unknown) => caught) as OriginProviderError;
-    expect(proseError.code).toBe("PROVIDER_INVALID_RESPONSE");
-    // Non-empty contract violation: reason code + body length, and no
-    // content-empty mislabel (the measured E-05 stop/575 shape).
-    expect(proseError.diagnostic).toMatchObject({
-      findingsJsonRejectReason: "not-json",
-      findingsJsonRejectDetail: "no-object",
+    const proseResult = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, proseFetch as unknown as OriginFetch, { nowMs: NOW_MS });
+    expect(proseResult.text).toBe("結論です。");
+    expect(proseResult.findingsJsonPlainTextFallback).toEqual({
+      detail: "no-object",
       responseBodyChars: "結論です。".length,
     });
-    expect(proseError.diagnostic?.emptyResponseShape).toBeUndefined();
+    // Longer unstructured prose (300-6,000 chars) adopts the same way.
+    const longProse = "このコードは入力をそのまま連結しています。".repeat(20);
+    const longProseFetch = fullFetch(async () => cloudflareJson({
+      response: longProse,
+      usage: { prompt_tokens: 800, completion_tokens: 200 },
+    }));
+    const longProseResult = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, longProseFetch as unknown as OriginFetch, { nowMs: NOW_MS });
+    expect(longProseResult.text).toBe(longProse);
+    expect(longProseResult.findingsJsonPlainTextFallback?.detail).toBe("prose-unstructured");
+    // Broken JSON keeps rejecting exactly as before, including
+    // attempted JSON after prose and refusal wording inside JSON.
+    for (const broken of [
+      "{broken",
+      '結果です {"conclusion": "x", "findings": [',
+      'エラーが発生します {"conclusion": ',
+      JSON.stringify({ findings: [] }),
+      "申し訳ありませんが対応できません。",
+    ]) {
+      const brokenFetch = fullFetch(async () => cloudflareJson({
+        response: broken,
+        usage: { prompt_tokens: 800, completion_tokens: 20 },
+      }));
+      const brokenError = await executeOriginCloudflareProvider(jsonRequest, enabledEnv, brokenFetch as unknown as OriginFetch, { nowMs: NOW_MS })
+        .catch((caught: unknown) => caught) as OriginProviderError;
+      expect(brokenError.code).toBe("PROVIDER_INVALID_RESPONSE");
+      expect(brokenError.diagnostic?.findingsJsonRejectReason).not.toBe("empty");
+      expect(brokenError.diagnostic?.emptyResponseShape).toBeUndefined();
+    }
     // Partial adoption: over-cap conclusion, sixth finding, bad
     // severity and invalid selfReport still render an answer.
     const partialFetch = fullFetch(async () => cloudflareJson({
@@ -1077,6 +1103,44 @@ describe("executeOriginCloudflareProviderStream", () => {
     );
     expect(result.text).toContain("## 結論");
     expect(deltas.join("")).not.toContain('"conclusion"');
+  });
+
+  it("adopts plain prose on the findings stream route and records it; broken JSON still rejects", async () => {
+    const { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } = await import("./originReviewFindingsJson.js");
+    const jsonRequest = { ...request, messages: [{ role: "user" as const, content: "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```" }], cloudflareSystemInstruction: ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION };
+    const proseFetch = streamFetch(async () => sseResponse([
+      cfEvent({ response: "問題は見つかりませんでした。" }),
+      cfEvent({ usage: { prompt_tokens: 800, completion_tokens: 30, total_tokens: 830 } }),
+      "data: [DONE]\n\n",
+    ]));
+    const deltas: string[] = [];
+    const result = await executeOriginCloudflareProviderStream(
+      jsonRequest,
+      { onDelta: (text) => deltas.push(text) },
+      enabledEnv,
+      proseFetch as unknown as OriginFetch,
+      { nowMs: NOW_MS },
+    );
+    expect(result.text).toBe("問題は見つかりませんでした。");
+    expect(deltas).toEqual(["問題は見つかりませんでした。"]);
+    expect(result.findingsJsonPlainTextFallback).toEqual({
+      detail: "no-object",
+      responseBodyChars: "問題は見つかりませんでした。".length,
+    });
+    const brokenFetch = streamFetch(async () => sseResponse([
+      cfEvent({ response: "{broken" }),
+      "data: [DONE]\n\n",
+    ]));
+    await expect(executeOriginCloudflareProviderStream(
+      jsonRequest,
+      { onDelta: () => undefined },
+      enabledEnv,
+      brokenFetch as unknown as OriginFetch,
+      { nowMs: NOW_MS },
+    )).rejects.toMatchObject({
+      code: "PROVIDER_INVALID_RESPONSE",
+      diagnostic: { findingsJsonRejectReason: "not-json", findingsJsonRejectDetail: "broken-json" },
+    });
   });
 
   it("skips the route before any network call when the flag is unset", async () => {

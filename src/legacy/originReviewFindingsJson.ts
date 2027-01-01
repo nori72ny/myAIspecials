@@ -184,6 +184,15 @@ export type OriginReviewFindingsRejectDetail =
   | "prose-refusal"
   | "prose-unstructured";
 
+/** Plain-prose sub-shapes eligible for the structural plain-text
+ * fallback (2027-01-01): the model answered in prose instead of
+ * findings JSON, so the caller returns that prose as the ordinary
+ * answer instead of HTTP 502. Broken JSON, schema violations,
+ * refusals and empty bodies are NOT eligible and keep rejecting. */
+export type OriginReviewFindingsPlainTextFallbackDetail =
+  | "no-object"
+  | "prose-unstructured";
+
 export interface OriginReviewFindingsParseResult {
   payload: OriginReviewFindingsPayload | null;
   /** Rescue tier that produced the payload, when not plain JSON. */
@@ -194,6 +203,28 @@ export interface OriginReviewFindingsParseResult {
   rejectDetail?: OriginReviewFindingsRejectDetail;
   /** Trimmed body length in chars; the body itself is never recorded. */
   bodyChars: number;
+}
+
+/**
+ * Structural plain-text fallback predicate (2027-01-01, PR #1995):
+ * true only when the findings parse rejected a non-empty prose body
+ * as not-json with a plain-prose sub-shape. This is the safety net
+ * under the genuine-review classifier: even when a request was
+ * routed into the findings contract, a plain answer is an answer,
+ * never a 502. Attempted-but-broken JSON (broken-json), a parsed
+ * object without a conclusion (schema), refusal prose
+ * (prose-refusal) and empty bodies keep the previous rejection.
+ */
+export function isOriginReviewFindingsPlainTextFallback(
+  result: OriginReviewFindingsParseResult | null | undefined,
+): result is OriginReviewFindingsParseResult & {
+  rejectReason: "not-json";
+  rejectDetail: OriginReviewFindingsPlainTextFallbackDetail;
+} {
+  return result?.payload === null
+    && result.rejectReason === "not-json"
+    && (result.rejectDetail === "no-object"
+      || result.rejectDetail === "prose-unstructured");
 }
 
 function truncatedString(value: unknown, cap: number): string {
@@ -726,13 +757,21 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     if (sawParsedObject) {
       return { payload: null, rejectReason: "schema", rejectDetail: schemaDetail ?? "conclusion-missing", bodyChars };
     }
-    const rejectDetail: OriginReviewFindingsRejectDetail = PROSE_REFUSAL.test(body)
-      ? "prose-refusal"
-      : body.startsWith("{") || body.startsWith("[")
+    // Shape before wording (2027-01-01): a body that opens as JSON,
+    // or carries findings-JSON keys anywhere, is attempted JSON and
+    // stays broken-json even when it also contains refusal/error
+    // wording, so the plain-text fallback never adopts raw broken
+    // JSON fragments. Refusal prose without a JSON shape keeps its
+    // own detail and keeps rejecting (it is not an answer).
+    const rejectDetail: OriginReviewFindingsRejectDetail =
+      body.startsWith("{") || body.startsWith("[")
+        || /["'](?:conclusion|findings|improvedCode|verificationCheck)["']\s*:/.test(body)
         ? "broken-json"
-        : body.length >= 300 && body.length <= 6_000
-          ? "prose-unstructured"
-          : "no-object";
+        : PROSE_REFUSAL.test(body)
+          ? "prose-refusal"
+          : body.length >= 300 && body.length <= 6_000
+            ? "prose-unstructured"
+            : "no-object";
     return { payload: null, rejectReason: "not-json", rejectDetail, bodyChars };
   }
   const conclusion = extractConclusion(parsed).slice(0, FIELD_CAPS.conclusion);
