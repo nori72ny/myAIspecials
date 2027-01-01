@@ -124,8 +124,17 @@ export function classifyOriginCodeTaskKind(message: string): OriginCodeTaskKind 
  */
 const TECHNICAL_FENCE_LANG = /^(?:python|py|javascript|js|typescript|ts|tsx|jsx|sql|java|c|cpp|c\+\+|csharp|cs|go|rust|rs|ruby|rb|php|swift|kotlin|scala|sh|bash|shell|zsh|powershell|ps1|html|css|scss|json|jsonc|yaml|yml|toml|ini|env|dockerfile|xml|graphql|prisma)$/i;
 const TECHNICAL_OBJECT = /コード|プログラム|スクリプト|関数|実装|クエリ|設定ファイル|構成ファイル|認証処理|認可処理|\bcode\b|\bsql\b|\bfunction\b|\bimplementation\b|\bscript\b|\bquery\b|\bconfig(?:uration)?\b/i;
-const TECHNICAL_REVIEW_ASK = /脆弱|セキュリティ|security|vulnerabilit|監査|audit/i;
-const GENERAL_REVIEW_OBJECT = /映画|ドラマ|アニメ|漫画|マンガ|小説|書籍|本|商品|製品|作品|音楽|楽曲|ゲーム|レストラン|飲食店|ホテル|旅行|movie|film|book|novel|product|restaurant|hotel|game|song|music/i;
+// A bare security/vulnerability word is not a review ask: it may be
+// an identifier or a definitional question ("security変数の意味は？"
+// with fenced code still took the findings route and 502'd on the
+// short plain answer, Claude reinspection 2027-01-01). Only an
+// audit/check/presence phrasing counts as a technical review ask.
+const TECHNICAL_REVIEW_ASK = /監査|audit|脆弱性(?:は|が)?(?:ありますか|あるか|ないか|診断|チェック|監査|を(?:見て|確認|チェック|指摘))|セキュリティ(?:監査|診断|チェック|レビュー|上の(?:問題|リスク|脆弱)|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)|vulnerabilit(?:y|ies)\s+(?:audit|check|scan|review)/i;
+// "本" must not substring-match 本番/本日/本人 (「本番の脆弱性を監査」
+// was excluded as a book review); only a book as the review object
+// counts. English objects are word-bounded for the same reason
+// (notebook, gameplay).
+const GENERAL_REVIEW_OBJECT = /映画|ドラマ|アニメ|漫画|マンガ|小説|書籍|絵本|文庫本|単行本|(?:^|[、。\sはがをの])本(?:の|を|は|が|について|レビュー)|商品|製品|作品|音楽|楽曲|ゲーム|レストラン|飲食店|ホテル|旅行|\b(?:movie|film|book|novel|product|restaurant|hotel|game|song|music)s?\b/i;
 
 function hasTechnicalMaterial(fences: readonly ScannedFence[]): boolean {
   return fences.some(({ lang, body }) => {
@@ -142,7 +151,11 @@ function hasTechnicalMaterial(fences: readonly ScannedFence[]): boolean {
   });
 }
 
-const IGNORE_MATERIAL = /(?:コード|code)[^。\n]{0,12}(?:無視|ignore)|(?:ignore|disregard)[^.\n]{0,20}\bcode\b/i;
+// Only ignoring the supplied code itself counts. Ignoring part of
+// it ("コードのコメントを無視してレビュー", "ignore the code
+// comments and review this code") is still a genuine review of the
+// material; the previous proximity pattern excluded those too.
+const IGNORE_MATERIAL = /(?:コード(?:部分|全体|ブロック|そのもの)?|code\s*block)(?:は|を|も|については)?(?:無視|ignore)|\b(?:ignore|disregard)\s+(?:(?:the|this|that|supplied|following)\s+)*(?:code|snippet)(?:\s+block)?(?!\s+(?:comments?|commentary|formatting|style|whitespace))\b/i;
 
 export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
   if (!message) return false;
@@ -155,8 +168,14 @@ export function isOriginGenuineReviewFindingsRequest(message: string | undefined
   // Explicitly ignoring the supplied code ("コード部分は無視して")
   // means the review target is something else (external B03).
   if (IGNORE_MATERIAL.test(prose)) return false;
-  const reviewAsk = /レビュー|review|監査|脆弱|セキュリティ|security|指摘|問題点|audit/i.test(prose);
+  const reviewAsk = /レビュー|review|監査|指摘|問題点|audit|脆弱性(?:は|が)?(?:ありますか|あるか|ないか|診断|チェック|監査)|セキュリティ(?:監査|診断|チェック|レビュー|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)/i.test(prose);
   if (!reviewAsk) return false;
+  // Definitional question about a word ("security変数の意味は？",
+  // "レビューとは何ですか？") with fenced code is an ordinary short
+  // question, not a findings request, unless an explicit review /
+  // audit / findings ask is also present.
+  const explicitAsk = /レビュー(?:して|ください|お願い)|監査(?:して|ください)|指摘(?:して|ください)|\breview (?:this|the|it)\b/i.test(prose);
+  if (!explicitAsk && /(?:意味|とは何|どういう意味)/.test(prose)) return false;
   const technicalObject = TECHNICAL_OBJECT.test(prose);
   // General-content review (movie/product/book...) with an unrelated
   // fence is not a technical review, unless a technical object is

@@ -91,6 +91,11 @@ describe("answer-length budgets (items 2, 3, 6)", () => {
       // 2026-12-31: an ordinary question carrying only the default
       // "review" label returns to the ordinary 4,096 band.
       expect(originRequestCompletionBudget(requestWith(taskType, "1たす1は何ですか？短く答えてください"))).toBe(4_096);
+      // 2027-01-01 (Claude reinspection, 4,096 timeout exposure):
+      // the ordinary band is a ceiling, not a target, and an
+      // explicit detail request must not lift a non-genuine
+      // review/security label to the 6,144 detail band.
+      expect(originRequestCompletionBudget(requestWith(taskType, "詳しく教えてください"))).toBe(4_096);
     }
   });
 

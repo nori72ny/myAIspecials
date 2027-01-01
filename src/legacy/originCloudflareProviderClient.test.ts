@@ -640,6 +640,11 @@ describe("executeOriginCloudflareProvider", () => {
     const body = JSON.parse(String(inference?.[1]?.body)) as Record<string, unknown>;
     expect(body.max_tokens).toBe(1024);
     expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+    // 2027-01-01 (Claude reinspection): the findings-marker fallback
+    // must not swap a split unit's own instruction out for
+    // systemInstruction.
+    const sentMessages = body.messages as Array<{ role: string; content: string }>;
+    expect(sentMessages[0].content).toBe(ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION);
   });
 
   it("flags the result as truncated when completion tokens reach the requested budget", async () => {

@@ -707,7 +707,11 @@ async function prepareOriginCloudflareInference(
       content: sanitizePreEgress(
         lightweightCodeTask
           ? originLightweightCodeTaskInstruction(codeTaskRoute?.kind ?? "none")
-          : isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction) && !genuineReviewFindings
+          // A split-review unit carries its own instruction contract;
+          // the findings-marker fallback must never swap it out for
+          // systemInstruction (Claude reinspection 2027-01-01).
+          : providerRequest.splitReviewUnitRequest !== true
+              && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction) && !genuineReviewFindings
             ? providerRequest.systemInstruction
             : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
       ),

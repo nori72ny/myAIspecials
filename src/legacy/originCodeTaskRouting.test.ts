@@ -514,6 +514,37 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
     }
   });
 
+  // Claude reinspection 2027-01-01 (5 findings): substring and
+  // proximity overreach in the relation predicate.
+  it("C01-C03: 本番 is not a book, ignoring comments is still a review, bare security word is not an ask", () => {
+    const py = "\n```python\ndef hello():\n    return \"hello\"\n```";
+    const cases: Array<[string, boolean]> = [
+      // 1: 本 substring-matched 本番 and excluded a genuine audit.
+      [`本番の脆弱性を監査してください。${py}`, true],
+      [`本番環境のセキュリティ監査をしてください。${py}`, true],
+      [`この本のレビューを書いてください。${py}`, false],
+      [`絵本のレビューを書いてください。${py}`, false],
+      // 2: ignoring only the comments is still reviewing the code.
+      [`コードのコメントを無視して、このコードをレビューしてください。${py}`, true],
+      [`コメントを無視してレビューしてください。${py}`, true],
+      [`Ignore the code comments and review this code.${py}`, true],
+      [`映画のレビューを書いてください。コードを無視して。${py}`, false],
+      [`Ignore the supplied code and write a movie review.${py}`, false],
+      // 3: a bare security identifier / definitional question with
+      // fenced code is an ordinary short question (502 residual).
+      ["security変数の意味は？\n```python\nsecurity = True\n```", false],
+      [`セキュリティとは何ですか？${py}`, false],
+      [`脆弱性の意味は？${py}`, false],
+      [`レビューとは何ですか？${py}`, false],
+      [`このコードのセキュリティ監査をしてください。${py}`, true],
+      [`このコードに脆弱性はありますか？${py}`, true],
+      [`このコードのセキュリティ上の問題点を指摘してください。${py}`, true],
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
   // External reinspection P0: fence scanning must stay linear on
   // adversarial input (repeated fences, malformed headers, huge
   // unclosed fence). Bounds are generous; a quadratic scan of
