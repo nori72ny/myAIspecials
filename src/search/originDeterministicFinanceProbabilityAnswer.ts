@@ -46,7 +46,9 @@ import {
   numericGrossProfit,
   numericIndependentAll,
   numericIndependentAtLeastOne,
+  numericIndependentPair,
   numericLoanPayment,
+  numericMonthlyAnnuityFutureValue,
   numericPermutation,
   numericSimpleFutureValue,
   numericTwoDiceSum,
@@ -55,10 +57,10 @@ import {
 
 export type OriginFinanceProbabilityPatternId =
   | "F-01-fv" | "F-01-pv" | "F-01-simple" | "F-01-diff"
-  | "F-02-fv" | "F-02-pv" | "F-03" | "F-04" | "F-05-qty" | "F-05-margin"
+  | "F-02-fv" | "F-02-monthly-fv" | "F-02-pv" | "F-03" | "F-04" | "F-05-qty" | "F-05-margin"
   | "F-06-gross" | "F-06-from-margin"
   | "P-01" | "P-02" | "P-03-ev" | "P-03-ev-sd" | "P-03-dice-ev"
-  | "P-04-all" | "P-04-at-least-one"
+  | "P-04-all" | "P-04-at-least-one" | "P-04-pair"
   | "P-05-combination" | "P-05-permutation"
   | "PC-die-parity" | "PC-dice-both" | "PC-dice-sum" | "PC-coin-exactly"
   | "PC-ball-single" | "PC-ball-sequence" | "PC-card-face" | "PC-lottery-replace";
@@ -192,6 +194,47 @@ function parseFinance(core: string): OriginDeterministicFinanceProbabilityQuesti
     const payment = parseAmountToken(m[1]);
     if (payment !== null) return make("F-02-pv", { payment, rate: Number(m[3]), periods: Number(m[2]) });
   }
+  // Monthly deposits at a stated monthly rate (production probe F2):
+  // 「毎月末に30000円を積み立て、年利2.4%(月利0.2%)で3年間(36回)
+  // 複利運用すると、最終積立額はいくらですか」. The annual and
+  // monthly rates must agree (年利÷12=月利) and the count must match
+  // the years — otherwise which rate governs is ambiguous and the
+  // shape does not fire. A monthly-deposit shape stating ONLY an
+  // annual rate likewise does not fire (monthly vs annual
+  // compounding is unstated).
+  if ((m = core.match(new RegExp(`^毎月末に${AMOUNT}を積み立て、年利${NUM}%\\(月利${NUM}%\\)で(\\d+)年間\\((\\d+)回\\)複利運用すると、最終積立額はいくらですか$`)))) {
+    const payment = parseAmountToken(m[1]);
+    const annualRate = Number(m[2]);
+    const monthlyRate = Number(m[3]);
+    const years = Number(m[4]);
+    const months = Number(m[5]);
+    if (payment !== null && payment > 0 && months === years * 12
+      && Math.abs(annualRate / 12 - monthlyRate) <= 1e-9) {
+      return make("F-02-monthly-fv", { payment, monthlyRate, months });
+    }
+    return null;
+  }
+  if ((m = core.match(new RegExp(`^毎月末に${AMOUNT}を積み立て、月利${NUM}%で(\\d+)回複利運用すると、最終積立額はいくらですか$`)))) {
+    const payment = parseAmountToken(m[1]);
+    if (payment !== null && payment > 0) {
+      return make("F-02-monthly-fv", { payment, monthlyRate: Number(m[2]), months: Number(m[3]) });
+    }
+    return null;
+  }
+  // Loan in 毎月均等返済 wording (production probe F3):
+  // 「3000000円を年利1.8%で借り、5年間(60回)毎月均等返済するとき、
+  // 毎月の返済額と総返済額はいくらですか」. Equal monthly payments
+  // are 元利均等 by definition; the builder states that condition
+  // (and ボーナス払いなし). 元金均等 wording never matches here.
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年利${NUM}%で借り、(\\d+)年間\\((\\d+)回\\)毎月均等返済するとき、毎月の返済額と総返済額はいくらですか$`)))) {
+    const principal = parseAmountToken(m[1]);
+    const years = Number(m[3]);
+    const months = Number(m[4]);
+    if (principal !== null && principal > 0 && months === years * 12) {
+      return make("F-03", { principal, rate: Number(m[2]), months });
+    }
+    return null;
+  }
   const loanTail = "、元利均等で借りると、?";
   if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%[、で](\\d+)年\\((\\d+)回\\)${loanTail}毎月の返済額と利息の総額はおよそいくらですか$`)))
     || (m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%[、で](\\d+)年\\((\\d+)回\\)${loanTail}毎月の返済額はおよそいくらですか$`)))
@@ -256,6 +299,56 @@ function parseProbability(core: string): OriginDeterministicFinanceProbabilityQu
   if ((m = core.match(new RegExp(`^迷惑メールの割合が${NUM}%、感度${NUM}%、偽陽性率${NUM}%のフィルタで「迷惑」と判定されました。本当に迷惑メールである確率は$`)))) {
     return make("P-02", { prevalence: Number(m[1]), sensitivity: Number(m[2]), falsePositive: Number(m[3]) },
       { target: "迷惑メール", healthy: "通常のメール", unit: "通" });
+  }
+  // Bayes with 特異度 (specificity) stated instead of the
+  // false-positive rate (production probe P1): 「ある病気の有病率が
+  // 1%、検査の感度が90%、特異度が95%のとき、検査で陽性になった人
+  // が実際に病気である確率を求めてください」. 偽陽性率=100−特異度
+  // by definition; the builder always carries the natural-frequency
+  // breakdown. Out-of-range inputs do not fire.
+  if ((m = core.match(new RegExp(`^ある病気の有病率が${NUM}%、検査の感度が${NUM}%、特異度が${NUM}%のとき、検査で陽性になった人が実際に病気である確率を求めてください$`)))
+    || (m = core.match(new RegExp(`^有病率${NUM}%、感度${NUM}%、特異度${NUM}%の検査で陽性でした。本当に病気である確率は$`)))) {
+    const prevalence = Number(m[1]);
+    const sensitivity = Number(m[2]);
+    const specificity = Number(m[3]);
+    if ([prevalence, sensitivity, specificity].every((p) => p >= 0 && p <= 100)
+      && numericBayesPosterior(prevalence, sensitivity, 100 - specificity).ok) {
+      return make("P-02", { prevalence, sensitivity, falsePositive: 100 - specificity },
+        { target: "病気", healthy: "健康", unit: "人" });
+    }
+    return null;
+  }
+  // Expected value over three stated outcomes (production probes
+  // P2/P2b), in both orders. The probabilities must sum to 100 —
+  // checked through the primitive itself, so a shape whose outcomes
+  // do not exhaust the possibilities does not fire.
+  if ((m = core.match(new RegExp(`^くじで${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}がもらえるとき、期待値はいくらですか$`)))
+    || (m = core.match(new RegExp(`^期待値を求めてください。${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}です$`)))) {
+    const v1 = parseAmountToken(m[2]);
+    const v2 = parseAmountToken(m[4]);
+    const v3 = parseAmountToken(m[6]);
+    if (v1 !== null && v2 !== null && v3 !== null) {
+      const operands = { p1: Number(m[1]), v1, p2: Number(m[3]), v2, p3: Number(m[5]), v3 };
+      const check = numericExpectedValue([
+        { probabilityPercent: operands.p1, value: v1 },
+        { probabilityPercent: operands.p2, value: v2 },
+        { probabilityPercent: operands.p3, value: v3 },
+      ]);
+      if (check.ok) return make("P-03-ev", operands);
+    }
+    return null;
+  }
+  // Two distinct independent events (production probe P3):
+  // 「独立な事象Aが起こる確率が40%、独立な事象Bが起こる確率が30%
+  // のとき、両方起こる確率と、少なくとも一方が起こる確率を求めて
+  // ください」. Independence must be stated for both events; the
+  // same question without it (probe X2 family) does not fire.
+  if ((m = core.match(new RegExp(`^独立な事象Aが起こる確率が${NUM}%、独立な事象Bが起こる確率が${NUM}%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください$`)))
+    || (m = core.match(new RegExp(`^事象Aと事象Bは独立で、Aが起こる確率が${NUM}%、Bが起こる確率が${NUM}%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください$`)))) {
+    const pA = Number(m[1]);
+    const pB = Number(m[2]);
+    if (numericIndependentPair(pA, pB).ok) return make("P-04-pair", { pA, pB });
+    return null;
   }
   if ((m = core.match(new RegExp(`^${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}、残り${NUM}%は0円がもらえるくじの期待値は$`)))) {
     const v1 = parseAmountToken(m[2]);
@@ -371,6 +464,11 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       if (v === null) return "";
       return ensureEnding(`毎年末に${formatYen(o.payment)}ずつ${o.periods}回積み立てると、${o.periods}回目の積立直後の合計は${formatYen(v.total)}です(内訳:積立総額${formatYen(v.contributions)}+利息${formatYen(v.interest)}。計算条件:年率${o.rate}%、年1回複利)`);
     }
+    case "F-02-monthly-fv": {
+      const v = outcome(numericMonthlyAnnuityFutureValue(o.payment, o.monthlyRate, o.months));
+      if (v === null) return "";
+      return ensureEnding(`最終積立額は約${formatYen(v.total)}です(内訳:積立総額${formatYen(v.contributions)}+利息約${formatYen(v.interest)}。計算条件:毎月末に${formatYen(o.payment)}を${o.months}回積み立てる期末払い、月利${o.monthlyRate}%の複利、税・手数料は含みません)`);
+    }
     case "F-02-pv": {
       const v = outcome(numericAnnuityPresentValue(o.payment, o.rate, o.periods));
       if (v === null) return "";
@@ -434,7 +532,7 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
         { probabilityPercent: o.p3, value: o.v3 },
       ]));
       if (v === null) return "";
-      return ensureEnding(`期待値は${formatYen(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)}+${o.p3}%×0円)`);
+      return ensureEnding(`期待値は${formatYen(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)}+${o.p3}%×${formatYen(o.v3)})`);
     }
     case "P-03-ev-sd": {
       const v = outcome(numericExpectedValue([
@@ -461,6 +559,13 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       if (v === null) return "";
       const p = formatPercent(v);
       return ensureEnding(`少なくとも1回成功する確率は${p.rounded ? "約" : ""}${p.text}です(1回も成功しない確率の余事象。各回が独立である前提で計算しています)`);
+    }
+    case "P-04-pair": {
+      const v = outcome(numericIndependentPair(o.pA, o.pB));
+      if (v === null) return "";
+      const both = formatPercent(v.bothPercent);
+      const either = formatPercent(v.atLeastOnePercent);
+      return ensureEnding(`事象Aと事象Bが独立である前提で、両方起こる確率は${both.rounded ? "約" : ""}${both.text}(${o.pA}%×${o.pB}%)、少なくとも一方が起こる確率は${either.rounded ? "約" : ""}${either.text}です(どちらも起こらない確率の余事象)`);
     }
     case "P-05-combination": {
       const v = outcome(numericCombination(o.n, o.r));

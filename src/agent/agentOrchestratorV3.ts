@@ -34,7 +34,7 @@ import {
   type AgentRunRecordStatus,
   type AgentRunResumeCondition,
 } from './agentRunRecord.js';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked, isStrictSameHostOriginHeader } from '../server/originSecurity.js';
 import {
   agentAttachmentsEnabled,
   agentAttachmentSetTotals,
@@ -258,23 +258,22 @@ function stepInputsFromPlanSnapshot(plan: readonly AgentRunPlanStep[]): AgentSte
 
 /**
  * Browser approval is only meaningful for requests a browser actually made:
- * fetch POSTs always carry an Origin header, and it must be same-origin
- * (matching Host, or the configured APP_URL) under the same rule the chat
- * boundary applies. Requests without a valid same-origin Origin header fall
- * back to the operator credential path.
+ * fetch POSTs always carry an Origin header, and it must be strictly
+ * same-host (serialized Origin + matching Host + https; http only for
+ * localhost development) with non-contradictory Fetch Metadata.
+ * 外部8.05/10是正: the configured APP_URL cross-host exception that the
+ * chat boundary keeps for its configured route does NOT apply to browser
+ * approval / browser-mode execution / interop session issuance — the
+ * same exclusion the owner-auth entrances already enforce (7.55/10
+ * major-2 fix). A page on the canonical origin calling a different host
+ * is cross-origin (SameSite=Strict cookies do not ride it), so no
+ * legitimate browser flow needs the exception. `env` is retained only
+ * for call-site compatibility and is deliberately not consulted.
+ * Requests without a valid same-origin Origin header fall back to the
+ * operator credential path.
  */
-export function isSameOriginBrowserRequest(req: express.Request, env: NodeJS.ProcessEnv): boolean {
-  const origin = req.get('origin');
-  if (!origin) return false;
-  let parsed: URL;
-  try { parsed = new URL(origin); } catch { return false; }
-  const host = req.get('host');
-  if (host && parsed.host === host) return true;
-  const configured = env.APP_URL;
-  if (configured) {
-    try { if (new URL(configured).origin === parsed.origin) return true; } catch { /* fall through */ }
-  }
-  return false;
+export function isSameOriginBrowserRequest(req: express.Request, _env: NodeJS.ProcessEnv): boolean {
+  return !isFetchMetadataBlocked(req, {}) && isStrictSameHostOriginHeader(req, true);
 }
 
 function extractExplicitPath(normalized: string): string | undefined {
