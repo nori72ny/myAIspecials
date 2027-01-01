@@ -6,6 +6,15 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// D-1 (Perplexity v23): every evidence-producing entry point pins
+// the same Node majors as the runner (D-3 v21). A guard only on the
+// runner left mutation/deadline/parity/log-check free to emit
+// evidence-looking output on an unmeasured runtime.
+const SUPPORTED_NODE_MAJORS = [22, 24];
+if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
+  console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
+  process.exit(1);
+}
 // Holdout 2027-01-01: unknown arguments fail closed instead of
 // being silently ignored (the v20 CLI-strictness class).
 if (process.argv.length > 2) {

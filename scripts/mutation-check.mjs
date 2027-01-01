@@ -1,13 +1,18 @@
 // F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
 // v15) + D-E (Perplexity v16) + D-4 (Perplexity v17) + E-3
 // (Perplexity v18) + D-4 (Perplexity v19) + D-5 (Perplexity v20)
-// + D-2/D-4 (Perplexity v21):
+// + D-2/D-4 (Perplexity v21) + D-3 (Perplexity v23):
 // mutation check expanded 2 -> 6 -> 8 -> 10 -> 13 -> 15 -> 18 -> 22
-// -> 24 mutants (v20 adds approval-signature verify, ledger-chain
-// prev-hash, ledger-deadline invalid-record and log-check
-// unlisted-file guards, so mutants are no longer validator-only;
-// v21 adds the NAT64 outright-refusal and ledger null-expiry
-// guards)
+// -> 24 -> 30 mutants (v20 adds approval-signature verify,
+// ledger-chain prev-hash, ledger-deadline invalid-record and
+// log-check unlisted-file guards, so mutants are no longer
+// validator-only; v21 adds the NAT64 outright-refusal and ledger
+// null-expiry guards; v23 adds the holdout H-1 TLD, H-2 bracketed
+// IPv4, H-3 canonical hidden-property and H-5 log-check CLI guards
+// that shipped in the 309 form without mutants, plus the v23
+// runner env-sanitisation and ledger duplicate-key guards. H-4
+// snapshot and H-6 parity non-regular guards still have no mutant:
+// the H-6 mutant would block on a FIFO read instead of failing)
 // (canonical-IPv4 guard, endpoint format, DNS-answer check,
 // ledger STALE, port-0 guard, special-purpose IPv4 guard,
 // backslash guard, canonical-authority-host guard, ::/96 guard,
@@ -30,6 +35,37 @@ if (process.argv.length > 2) {
   console.error('[mutation] FAIL: bad argument (no arguments accepted)');
   process.exit(1);
 }
+// D-1 (Perplexity v23): every evidence-producing entry point pins
+// the same Node majors as the runner (D-3 v21). A guard only on the
+// runner left mutation/deadline/parity/log-check free to emit
+// evidence-looking output on an unmeasured runtime.
+const SUPPORTED_NODE_MAJORS = [22, 24];
+if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
+  console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
+  process.exit(1);
+}
+
+// D-1 (Perplexity v23): sanitising child env is not enough -- a
+// caller's NODE_OPTIONS preload already ran inside THIS process
+// before any guard could execute. If the caller environment carries
+// injection/colour/timezone variables, re-exec once under a pinned
+// environment so the evidence process itself is the pinned one.
+if (!process.env.COMMON_CORE_ENV_PINNED
+    && (process.env.NODE_OPTIONS || process.env.NODE_PATH
+      || process.env.FORCE_COLOR
+      || (process.env.TZ && process.env.TZ !== 'UTC'))) {
+  const pinnedEnv = { ...process.env, COMMON_CORE_ENV_PINNED: '1',
+    NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
+  delete pinnedEnv.NODE_OPTIONS;
+  delete pinnedEnv.NODE_PATH;
+  delete pinnedEnv.FORCE_COLOR;
+  const { spawnSync: respawn } = await import('node:child_process');
+  const r = respawn(process.execPath,
+    [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+    { env: pinnedEnv, stdio: 'inherit' });
+  process.exit(r.status ?? 1);
+}
+
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MUTANTS = [
@@ -148,6 +184,36 @@ const MUTANTS = [
     from: 'const hasExpiry = r.expiresAt !== undefined;',
     to: 'const hasExpiry = r.expiresAt !== undefined && r.expiresAt !== null; // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs' },
+  { name: 'impossible-TLD guard removed (H-1 holdout, D-3 v23)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: '(/^[a-z]{2,}$/.test(tld) || /^xn--[a-z0-9-]{2,}$/.test(tld))',
+    to: 'true /* MUTANT */',
+    test: 'modules/common-core/s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs' },
+  { name: 'bracketed-IPv4 DNS guard removed (H-2 holdout, D-3 v23)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: "&& value.slice(1, -1).includes(':'))) return false;",
+    to: '&& true)) return false; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs' },
+  { name: 'canonical hidden-property guard removed (H-3 holdout, D-3 v23)',
+    file: 'modules/common-core/s3-core-hardening/src/canonical.mjs',
+    from: 'if (typeof k === \'symbol\' || !d?.enumerable) {',
+    to: 'if (false) { // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs' },
+  { name: 'log-check unknown-argument guard removed (H-5 holdout, D-3 v23)',
+    file: 'scripts/check-test-output-logs.mjs',
+    from: 'if (process.argv.length > 2) {',
+    to: 'if (false) { // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs' },
+  { name: 'runner env sanitisation removed (D-1 v23)',
+    file: 'scripts/run-common-core-tests.mjs',
+    from: 'delete pinnedEnv.NODE_OPTIONS;',
+    to: '/* MUTANT: preload inherited by pinned re-exec */',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs' },
+  { name: 'ledger duplicate-key guard removed (D-4 v23)',
+    file: 'scripts/check-ledger-deadline.mjs',
+    from: 'if (dupKey !== null) {',
+    to: 'if (false) { // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',
@@ -163,8 +229,16 @@ for (const m of MUTANTS) {
   const src = readFileSync(p, 'utf8');
   if (!src.includes(m.from)) { console.error(`[mutation] FAIL ${m.name}: anchor missing`); failed = true; continue; }
   writeFileSync(p, src.replace(m.from, m.to));
-  const env = { ...process.env, COMMON_CORE_MUTATION_NESTED: '1' }; delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, ['--test', join(dir, m.test)],
+  // D-1 (Perplexity v23): same env pinning as the runner, so a
+  // caller's FORCE_COLOR/NODE_OPTIONS cannot change kill verdicts.
+  const env = { ...process.env, COMMON_CORE_MUTATION_NESTED: '1',
+    NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PATH;
+  delete env.FORCE_COLOR;
+  const r = spawnSync(process.execPath,
+    ['--test', '--test-reporter=spec', join(dir, m.test)],
     { encoding: 'utf8', env, timeout: 120000 });
   if (r.status === 0) { console.error(`[mutation] SURVIVED: ${m.name}`); failed = true; }
   else console.log(`[mutation] killed: ${m.name} (test exit=${r.status})`);

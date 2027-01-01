@@ -29,6 +29,27 @@ if (process.argv.length > 2) {
   process.exit(1);
 }
 
+// D-1 (Perplexity v23): sanitising child env is not enough -- a
+// caller's NODE_OPTIONS preload already ran inside THIS process
+// before any guard could execute. If the caller environment carries
+// injection/colour/timezone variables, re-exec once under a pinned
+// environment so the evidence process itself is the pinned one.
+if (!process.env.COMMON_CORE_ENV_PINNED
+    && (process.env.NODE_OPTIONS || process.env.NODE_PATH
+      || process.env.FORCE_COLOR
+      || (process.env.TZ && process.env.TZ !== 'UTC'))) {
+  const pinnedEnv = { ...process.env, COMMON_CORE_ENV_PINNED: '1',
+    NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
+  delete pinnedEnv.NODE_OPTIONS;
+  delete pinnedEnv.NODE_PATH;
+  delete pinnedEnv.FORCE_COLOR;
+  const { spawnSync: respawn } = await import('node:child_process');
+  const r = respawn(process.execPath,
+    [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+    { env: pinnedEnv, stdio: 'inherit' });
+  process.exit(r.status ?? 1);
+}
+
 // M-3/F-5 (Perplexity+Claude v9, integrated): minimums equal the
 // actual counts; a silent shrink of even one test fails. Raise a
 // minimum in the same change that adds tests; never lower one.
@@ -63,6 +84,8 @@ if (process.argv.length > 2) {
 //   total           = 301  (25 expected files)
 //   holdout 2027-01-01 H-1..H-8 +8 (holdout-20270101-regressions)
 //   total           = 309  (26 expected files)
+//   Perplexity v23 D-1..D-5 +10 (perplexity-v23-regressions)
+//   total           = 319  (27 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -90,6 +113,7 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs', 10],
   ['s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs', 10],
   ['s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs', 8],
+  ['s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs', 10],
 ];
 
 // D-3 (Perplexity v21): pin the Node majors this suite may produce
@@ -134,13 +158,29 @@ console.log(`[common-core] running ${planned.length} test file(s)`);
 // and CI evidence can be compared; a local run is not CI evidence.
 console.log(`[common-core] environment: node=${process.version} platform=${process.platform} arch=${process.arch} timezone=${Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'unknown'}`);
 
+// D-1 (Perplexity v23): the suite must not depend on the caller's
+// Node environment. FORCE_COLOR made node --test summary lines carry
+// ANSI codes so the count parse below found nothing (tests=null);
+// NODE_OPTIONS/NODE_PATH were inherited by every test child (a
+// --require preload ran inside the evidence); TZ/LANG made the same
+// suite print different environment lines. Pin the reporter and
+// sanitise the child environment so 22/24, TTY/pipe and CI/local
+// produce the same-shaped evidence. Judgement code never reads
+// these variables; this is about reproducible evidence only.
+const childEnv = { ...process.env, NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
+delete childEnv.NODE_OPTIONS;
+delete childEnv.NODE_PATH;
+delete childEnv.FORCE_COLOR;
+delete childEnv.NODE_TEST_CONTEXT;
 let totalTests = 0;
 let totalPass = 0;
 let failed = false;
 for (const { file, min } of planned) {
   const rel = relative(root, file);
-  const r = spawnSync(process.execPath, ['--test', file],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
+  const r = spawnSync(process.execPath,
+    ['--test', '--test-reporter=spec', file],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 120000,
+      env: childEnv });
   process.stdout.write(r.stdout ?? '');
   process.stderr.write(r.stderr ?? '');
   // The node --test summary is the LAST summary-shaped block; a test

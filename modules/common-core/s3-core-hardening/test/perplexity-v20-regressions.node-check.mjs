@@ -31,14 +31,19 @@ const run = (script, args = [], cwd = repo) => {
   return spawnSync(process.execPath, [join(cwd, 'scripts', script), ...args],
     { encoding: 'utf8', env, cwd, timeout: 120000 });
 };
-const fixture = (records) => {
+// D-4 (Perplexity v23): fixtures carry asOf + recordId, which the
+// deadline check now requires; the cases below keep their meaning.
+const fixture = (records, now) => {
   const dir = mkdtempSync(join(tmpdir(), 'v20-ledger-'));
   const p = join(dir, 'ledger.json');
-  writeFileSync(p, JSON.stringify({ records }));
+  const withIds = records.map((r, i) => (r && typeof r === 'object'
+    && !Array.isArray(r) ? { recordId: `fixture-${i}`, ...r } : r));
+  writeFileSync(p, JSON.stringify({ asOf: now, records: withIds }));
   return p;
 };
 const deadline = (records, now = '2027-01-02T00:00:00Z') =>
-  run('check-ledger-deadline.mjs', ['--ledger', fixture(records), '--now', now]);
+  run('check-ledger-deadline.mjs',
+    ['--ledger', fixture(records, now), '--now', now]);
 
 test('D-2: unparseable or non-object ledger records fail closed, never fresh', () => {
   for (const records of [
@@ -102,7 +107,7 @@ test('D-3: log check fails on an unlisted test file; current tree passes', () =>
   assert.match(r.stderr, /unlisted test file extra-unlisted/);
   const ok = run('check-test-output-logs.mjs');
   assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
-  assert.match(ok.stdout, /s3-core-hardening: 217\/217 current/);
+  assert.match(ok.stdout, /s3-core-hardening: 227\/227 current/);
 });
 
 test('D-3: parity check refuses symlinks and bad arguments', () => {
@@ -123,9 +128,9 @@ test('D-3: parity check refuses symlinks and bad arguments', () => {
   assert.equal(run('check-form-parity.mjs', ['--compare', digest]).status, 0);
 });
 
-test('D-5: mutation check covers twenty-four mutants and all are killed', () => {
+test('D-5: mutation check covers thirty mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 24, 'twenty-four mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 30, 'thirty mutants declared');
   for (const needle of ['approval signature verify always ok',
     'ledger-chain prev-hash break ignored',
     'ledger deadline invalid record accepted',
@@ -135,7 +140,7 @@ test('D-5: mutation check covers twenty-four mutants and all are killed', () => 
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 24, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 30, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -170,14 +175,14 @@ test('D-6: WIRING section 27 gives a migration procedure with rollback', () => {
   }
 });
 
-test('D-3: counts agree at 309 / 26 with v20 provenance', () => {
+test('D-3: counts agree at 319 / 27 with v20 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 26);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 309);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('309件'), 'doc states 309');
+  assert.equal(mins.length, 27);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 319);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('319件'), 'doc states 319');
   assert.ok(runner.includes('Perplexity v20 D-1..D-6 +10'), 'runner provenance');
   const s27 = wiring.slice(wiring.indexOf('## 27.'));
   for (const needle of ['D-2', 'D-3', 'D-5', '24件', 'STALE', 'PR本文']) {
