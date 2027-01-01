@@ -723,7 +723,7 @@ export function tryRecoveryTemplateFallback(
     // wins; a tie or a dateless pool does not fire (see the module
     // header for the pool cap and why this cannot contradict PR-3's
     // date-conflict guard).
-    const pool = [...eligibleKeys]
+    const rankedEligible = [...eligibleKeys]
       .map((key) => ({ key, entry: stats.get(key) }))
       .filter((item): item is { key: string; entry: GroupStats } => Boolean(item.entry))
       .sort(
@@ -731,8 +731,29 @@ export function tryRecoveryTemplateFallback(
           b.entry.baseScore - a.entry.baseScore ||
           b.entry.candidateCount - a.entry.candidateCount ||
           (a.key < b.key ? -1 : 1),
-      )
-      .slice(0, 2);
+      );
+    const pool = rankedEligible.slice(0, 2);
+    // Contested-resolution slice (2027-01-01; design §7.3 type B):
+    // the two-strongest cap exists to keep a weakly supported
+    // fringe value from winning on date alone, but it also
+    // excluded the one group that is not a fringe claim at all —
+    // the newest edition's value carrying an official source's
+    // headline statement — whenever two period-less values
+    // happened to hold wider domain support. That group is
+    // always admitted to the arbitration (the strongest such
+    // group, when support ranks it below the cap). Nothing else
+    // about the arbitration changes: it still wins only on a
+    // strictly newest edition / publication point, and a tie
+    // still leaves the question unanswered.
+    if (poolNewestEditionSortKey !== undefined) {
+      const officialNewest = rankedEligible.find(
+        (item) =>
+          !pool.some((pooled) => pooled.key === item.key) &&
+          item.entry.editionSortKey === poolNewestEditionSortKey &&
+          groupHasOfficialHeadlineRecord(records, item.key),
+      );
+      if (officialNewest) pool.push(officialNewest);
+    }
     // Round 7 (measure S-1): the arbitration compares EDITIONS
     // before publication points — a stale value restated in a
     // newer article must not win on its article's date (defect B
@@ -833,6 +854,30 @@ export function tryRecoveryTemplateFallback(
     if (!periodIdentified) {
       return { ...base, reason: "value-period-unidentified", voteStatus: vote.status };
     }
+    // Contested-resolution slice (2027-01-01): a winner bound
+    // ONLY to annual periods （年平均 / 年分 / 年度） is an annual
+    // figure, not the latest periodic value. The extraction now
+    // reads those periods (so they no longer contest the latest
+    // month), which also means an annual-only pool's winner is
+    // period-identified where it previously was not — stating it
+    // as the current value would present last year's average as
+    // the latest figure. It fires only when the question itself
+    // asks for the annual figure; otherwise the question falls
+    // back to the ordinary path (abstention over a misbound
+    // value, as everywhere in this module).
+    const questionAsksAnnual = /年平均|年分|年間|年度平均|年度の|年度は/.test(
+      input.question.normalize("NFKC"),
+    );
+    const winnerPeriodKinds = winnerCandidates
+      .map((candidate) => candidate.periodKind)
+      .filter((kind) => kind !== undefined);
+    if (
+      !questionAsksAnnual &&
+      winnerPeriodKinds.length > 0 &&
+      winnerPeriodKinds.every((kind) => kind === "annual-average" || kind === "annual")
+    ) {
+      return { ...base, reason: "value-period-unidentified", voteStatus: vote.status };
+    }
   }
 
   // Freshness window (design): the value's newest publication point
@@ -900,7 +945,26 @@ export function tryRecoveryTemplateFallback(
     .map((source) => parseOriginOfficialEdition(source.title))
     .filter((edition): edition is OriginOfficialEdition => edition !== null)
     .sort((a, b) => b.sortKey - a.sortKey)[0];
-  const periodLabel = periodEdition ? periodLabelOf(periodEdition, language) : undefined;
+  // Contested-resolution slice (2027-01-01): when no confirming
+  // title states an edition, bind the opening sentence to the
+  // period the winning statements themselves state (the newest
+  // bound period among the winner's candidates — a plain monthly
+  // form, an annual average the question asked for) instead of
+  // leaving a page's publication date posing as the statistic's
+  // point in time.
+  const winnerBoundPeriodLabel = candidates
+    .filter(
+      (candidate) =>
+        groupKey(candidate.normalizedValue, candidate.unit) === winnerKey &&
+        candidate.editionSortKey !== undefined &&
+        candidate.editionLabel !== undefined,
+    )
+    .sort((a, b) => (b.editionSortKey ?? 0) - (a.editionSortKey ?? 0))[0]?.editionLabel;
+  const periodLabel = periodEdition
+    ? periodLabelOf(periodEdition, language)
+    : language === "ja"
+      ? winnerBoundPeriodLabel
+      : undefined;
 
   const text = buildTemplateText({
     language,
