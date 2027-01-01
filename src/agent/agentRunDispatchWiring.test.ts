@@ -284,6 +284,32 @@ describe('Postgres store dispatch_log persistence', () => {
     expect(database.calls[0].values[7]).toBe(JSON.stringify(log));
   });
 
+  it('updateProgress with artifacts keeps the shipped parameter numbering', async () => {
+    // Regression (PR #2014 CI): dispatch_log first rode at $7/$8 in
+    // the artifacts statement too, renumbering the artifact batch
+    // ($7 -> $9) and breaking agentRunStepArtifacts.test.ts, which
+    // pins the shipped numbering. In that statement the dispatch
+    // log rides after the artifact parameters instead.
+    const database = new Recorder();
+    database.responses.push([{ run_id: 'run-12345678-abcd' }]);
+    const store = new PostgresAgentRunStore(database);
+    const log = [{ seq: 0, stepIndex: 0, attempt: 1, toolName: 'file_reader', dispatchedAt: now }];
+    await expect(store.updateProgress('run-12345678-abcd', 'driver-alpha-1', {
+      dispatchLog: log,
+      artifacts: [{
+        stepIndex: 0,
+        stepFingerprint: 'a'.repeat(64),
+        attempt: 1,
+        artifact: 'first',
+      }],
+    })).resolves.toBe(true);
+    const { text, values } = database.calls[0];
+    expect(text).toContain('jsonb_to_recordset($7::jsonb)');
+    expect(text).toContain('dispatch_log = case when $10 then $11::jsonb');
+    expect(values[9]).toBe(true);
+    expect(values[10]).toBe(JSON.stringify(log));
+  });
+
   it('updateProgress refuses a malformed dispatch log before any SQL', async () => {
     const database = new Recorder();
     const store = new PostgresAgentRunStore(database);

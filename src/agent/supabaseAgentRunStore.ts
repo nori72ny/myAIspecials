@@ -556,12 +556,17 @@ export class PostgresAgentRunStore implements AgentRunStore {
       artifact_sha256: artifact.artifactSha256,
     })));
     const batchTotalChars = artifacts.reduce((sum, artifact) => sum + artifact.charCount, 0);
+    // Parameter order is part of the existing statement contract
+    // (batch $7, batch chars $8, cap $9 — pinned by
+    // agentRunStepArtifacts.test.ts): the dispatch log rides after
+    // the artifact parameters ($10/$11) so adding it renumbers
+    // nothing that already shipped.
     const result = await this.database.query(
       `with progress as (
          update public.origin_agent_runs
          set steps_state = case when $3 then $4::jsonb else steps_state end,
              quota_ledger = case when $5 then $6::jsonb else quota_ledger end,
-             dispatch_log = case when $7 then $8::jsonb else dispatch_log end,
+             dispatch_log = case when $10 then $11::jsonb else dispatch_log end,
              updated_at = clock_timestamp(), version = version + 1
          where run_id = $1 and driver_id = $2 and status = 'running'
            and lease_expires_at > clock_timestamp() and expires_at > clock_timestamp()
@@ -570,7 +575,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
        incoming as (
          select incoming.step_index, incoming.step_fingerprint, incoming.attempt,
                 incoming.artifact, incoming.artifact_bytes, incoming.artifact_sha256
-         from jsonb_to_recordset($9::jsonb) as incoming(
+         from jsonb_to_recordset($7::jsonb) as incoming(
            step_index integer, step_fingerprint text, attempt integer,
            artifact text, artifact_bytes integer, artifact_sha256 text)
        ),
@@ -586,7 +591,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
            from public.origin_agent_run_artifacts a
            where a.run_id = p.run_id
              and not (a.step_index in (select step_index from incoming))
-         ) + $10::integer <= $11::integer
+         ) + $8::integer <= $9::integer
          on conflict (run_id, step_index) do update
            set step_fingerprint = excluded.step_fingerprint,
                attempt = excluded.attempt,
@@ -600,8 +605,8 @@ export class PostgresAgentRunStore implements AgentRunStore {
        select progress.run_id from progress`,
       [
         runId, driverId, hasStepsState, stepsStateJson, hasLedger, ledgerJson,
-        hasDispatchLog, dispatchLogJson,
         batchJson, batchTotalChars, MAX_AGENT_RUN_ARTIFACTS_TOTAL_CHARS,
+        hasDispatchLog, dispatchLogJson,
       ],
     );
     return result.rowCount === 1;
