@@ -46,8 +46,9 @@ test('D-1: NAT64/6to4/v4-compatible embedded IPv4 is re-judged', () => {
     assert.equal(d.decision, 'deny', ep);
     assert.ok(d.reasons.some((r) => r.rule === 'ENDPOINT_INVALID'), ep);
   }
-  // Public embedded addresses stay allowed (same rule as ::ffff:).
-  for (const ep of ['https://[64:ff9b::808:808]/x', 'https://[2002:808:808::]/x',
+  // Public embedded 6to4/mapped stay allowed (same rule as ::ffff:).
+  // NAT64 public-embedded moved to outright refusal at v21 D-2.
+  for (const ep of ['https://[2002:808:808::]/x',
     'https://[::ffff:808:808]/x']) {
     assert.equal(isValidEndpoint(ep), true, ep);
   }
@@ -81,11 +82,11 @@ test('D-1: special/non-global IPv6 ranges refused, boundaries pinned', () => {
 
 test('D-2: isPublicIpAddress is the DNS re-check single source', () => {
   for (const ip of ['8.8.8.8', '2606:4700:4700::1111', '[2606:4700:4700::1111]',
-    '64:ff9b::808:808', '2002:808:808::']) {
+    '2002:808:808::']) {
     assert.equal(isPublicIpAddress(ip), true, ip);
   }
   for (const ip of ['127.0.0.1', '169.254.169.254', '10.0.0.1', '100.64.0.1',
-    '::1', 'fe80::1', 'fd00::1', '64:ff9b::a9fe:a9fe', '64:ff9b:1::808:808',
+    '::1', 'fe80::1', 'fd00::1', '64:ff9b::a9fe:a9fe', '64:ff9b::808:808', '64:ff9b:1::808:808',
     '2002:a9fe:a9fe::', '100::1', '2001::1', '2001:db8::1', '4000::1',
     'example.com', '', 'not-an-ip', '999.1.1.1', null, undefined, 42]) {
     assert.equal(isPublicIpAddress(ip), false, String(ip));

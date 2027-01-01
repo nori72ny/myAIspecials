@@ -119,10 +119,8 @@ function isPrivateIpv4(host) {
 // prefixes through (64:ff9b::a9fe:a9fe = NAT64 to 169.254.169.254,
 // 2002:a9fe:a9fe:: = 6to4 to the same, ::7f00:1 v4-compatible),
 // plus discard 100::/64, IETF-special 2001::/23 and any non-global
-// space (4000::1). Embedded IPv4 is re-judged with isPrivateIpv4;
-// the local-use NAT64 prefix 64:ff9b:1::/48 is refused outright
-// (translator-local semantics, embedding position is not a global
-// destination). Everything else must be global unicast 2000::/3
+// space (4000::1). Embedded IPv4 is re-judged with isPrivateIpv4
+// for mapped/6to4; NAT64 is refused outright (D-2 v21, below). Everything else must be global unicast 2000::/3
 // outside the special ranges inside it (2001::/23, 2001:db8::/32,
 // 3fff::/20 documentation). Unparseable input fails closed.
 function parseIpv6(host) {
@@ -172,11 +170,17 @@ function isPrivateIpv6(host) {
   // global unicast and layers differ on whether/how they connect
   // to the embedded IPv4 (incl. ::, ::1, ::127.0.0.1 spellings).
   if (zeros(6)) return true; // ::/96 v4-compatible: refuse outright
-  if (a === 0x64 && b === 0xff9b && c === 0
-      && g[3] === 0 && g[4] === 0 && g[5] === 0) {
-    return embeddedV4Private(g[6], g[7]); // 64:ff9b::/96 NAT64 well-known
-  }
-  if (a === 0x64 && b === 0xff9b && c === 0x1) return true; // 64:ff9b:1::/48 local-use NAT64
+  // D-2 (Perplexity v21): NAT64 refused outright, embedded address
+  // notwithstanding. The well-known 64:ff9b::/96 prefix was re-judged
+  // by the embedded IPv4, so 64:ff9b::808:808 was a public endpoint,
+  // allowlistable, and a public DNS answer -- but the destination a
+  // NAT64 address reaches is chosen by the translator (and by
+  // DNS64 synthesis), not by the address as written, so the
+  // allowlist host and the connected host are different parties.
+  // Same class as ::/96 (v17): a translation prefix is not a global
+  // unicast destination. Covers well-known /96, local-use
+  // 64:ff9b:1::/48, and every other 64:ff9b::/32 spelling.
+  if (a === 0x64 && b === 0xff9b) return true; // NAT64: refuse outright (D-2 v21)
   if (a === 0x2002) return embeddedV4Private(b, c); // 2002::/16 6to4
   // Global unicast only, minus special ranges inside 2000::/3.
   if ((a & 0xe000) !== 0x2000) return true; // incl. 100::/64, fc00::/7, fe80::/10, ff00::/8, 5f00::/16

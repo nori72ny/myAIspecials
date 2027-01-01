@@ -102,7 +102,7 @@ test('D-3: log check fails on an unlisted test file; current tree passes', () =>
   assert.match(r.stderr, /unlisted test file extra-unlisted/);
   const ok = run('check-test-output-logs.mjs');
   assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
-  assert.match(ok.stdout, /s3-core-hardening: 199\/199 current/);
+  assert.match(ok.stdout, /s3-core-hardening: 209\/209 current/);
 });
 
 test('D-3: parity check refuses symlinks and bad arguments', () => {
@@ -123,9 +123,9 @@ test('D-3: parity check refuses symlinks and bad arguments', () => {
   assert.equal(run('check-form-parity.mjs', ['--compare', digest]).status, 0);
 });
 
-test('D-5: mutation check covers twenty-two mutants and all are killed', () => {
+test('D-5: mutation check covers twenty-four mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 22, 'twenty-two mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 24, 'twenty-four mutants declared');
   for (const needle of ['approval signature verify always ok',
     'ledger-chain prev-hash break ignored',
     'ledger deadline invalid record accepted',
@@ -135,7 +135,7 @@ test('D-5: mutation check covers twenty-two mutants and all are killed', () => {
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 22, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 24, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -170,17 +170,17 @@ test('D-6: WIRING section 27 gives a migration procedure with rollback', () => {
   }
 });
 
-test('D-3: counts agree at 291 / 24 with v20 provenance', () => {
+test('D-3: counts agree at 301 / 25 with v20 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 24);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 291);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('291件'), 'doc states 291');
+  assert.equal(mins.length, 25);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
   assert.ok(runner.includes('Perplexity v20 D-1..D-6 +10'), 'runner provenance');
   const s27 = wiring.slice(wiring.indexOf('## 27.'));
-  for (const needle of ['D-2', 'D-3', 'D-5', '22件', 'STALE', 'PR本文']) {
+  for (const needle of ['D-2', 'D-3', 'D-5', '24件', 'STALE', 'PR本文']) {
     assert.ok(s27.includes(needle), `section 27 mentions ${needle}`);
   }
 });

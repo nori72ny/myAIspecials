@@ -53,6 +53,8 @@ import { fileURLToPath } from 'node:url';
 //   total           = 281  (23 expected files)
 //   Perplexity v20 D-1..D-6 +10 (perplexity-v20-regressions)
 //   total           = 291  (24 expected files)
+//   Perplexity v21 D-1..D-6 +10 (perplexity-v21-regressions)
+//   total           = 301  (25 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -78,8 +80,22 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v18-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v19-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs', 10],
+  ['s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs', 10],
 ];
 
+// D-3 (Perplexity v21): pin the Node majors this suite may produce
+// evidence on. Local evidence is node v24.22.1; the CI proposal
+// pins 22, which is a CANDIDATE, not measured evidence -- allowing
+// a major here does not claim it was run. Any other major fails
+// closed instead of silently producing a log that looks like the
+// pinned evidence. Module package.json engines states the same
+// range (22.x || 24.x); keep the two in one change.
+const SUPPORTED_NODE_MAJORS = [22, 24];
+const nodeMajor = Number(process.versions.node.split('.')[0]);
+if (!SUPPORTED_NODE_MAJORS.includes(nodeMajor)) {
+  console.error(`[common-core] FAIL: unsupported node major ${nodeMajor} (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-3 v21)`);
+  process.exit(1);
+}
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const root = join(repoRoot, 'modules', 'common-core');
 if (!existsSync(root)) {

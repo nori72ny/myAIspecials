@@ -48,7 +48,7 @@ test('D-1: ::/96 IPv4-compatible is refused outright, embedded or not', () => {
   }
 });
 
-test('D-1: decide refuses ::/96 that was allowed; mapped/NAT64/6to4 keep v12 rule', () => {
+test('D-1: decide refuses ::/96 that was allowed; mapped/6to4 keep v12 rule, NAT64 refused at v21', () => {
   const d = decideEndpointDestination('https://[::8.8.8.8]/', {
     allowlist: [{ scheme: 'https', host: '::808:808' }],
   });
@@ -60,12 +60,12 @@ test('D-1: decide refuses ::/96 that was allowed; mapped/NAT64/6to4 keep v12 rul
   });
   assert.equal(dns.allowed, false);
   assert.ok(dns.reasons.includes('DNS_ANSWER_NOT_PUBLIC'));
-  // v12/v14 design retained: translation prefixes are re-judged by
-  // the embedded IPv4 (public embedded stays public, private not).
-  for (const a of ['::ffff:8.8.8.8', '64:ff9b::8.8.8.8', '2002:808:808::']) {
+  // v12/v14 design retained for mapped/6to4: re-judged by the
+  // embedded IPv4. NAT64 moved to outright refusal at v21 D-2.
+  for (const a of ['::ffff:8.8.8.8', '2002:808:808::']) {
     assert.equal(isPublicIpAddress(a), true, a);
   }
-  for (const a of ['::ffff:127.0.0.1', '64:ff9b::a9fe:a9fe', '2002:a9fe:a9fe::']) {
+  for (const a of ['::ffff:127.0.0.1', '64:ff9b::a9fe:a9fe', '64:ff9b::8.8.8.8', '2002:a9fe:a9fe::']) {
     assert.equal(isPublicIpAddress(a), false, a);
   }
 });
@@ -145,17 +145,17 @@ test('D-3: decide refuses ?@ that was allowed; post-path @ keeps judgement', () 
   assert.equal(ok.allowed, true);
 });
 
-test('D-4: mutation check covers twenty-two mutants and all are killed', () => {
+test('D-4: mutation check covers twenty-four mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 22, 'twenty-two mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 24, 'twenty-four mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 22, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 24, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
-test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 291 / 24', () => {
+test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 301 / 25', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s24 = wiring.slice(wiring.indexOf('## 24.'));
   assert.ok(s24.length > 0, 'WIRING section 24 exists');
@@ -169,8 +169,8 @@ test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 291 /
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 24);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 291);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('291件'), 'doc states 291');
+  assert.equal(mins.length, 25);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
   assert.ok(runner.includes('Perplexity v17 D-1..D-7 +8'), 'runner provenance');
 });

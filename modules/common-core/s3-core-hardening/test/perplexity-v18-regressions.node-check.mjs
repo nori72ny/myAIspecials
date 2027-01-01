@@ -93,22 +93,22 @@ test('E-2: decide refuses 3ffe::/16 that was allowed; neighbours keep judgement'
   });
   assert.equal(dns.allowed, false);
   assert.ok(dns.reasons.includes('DNS_ANSWER_NOT_PUBLIC'));
-  // Adjacent global unicast and the v17 translation-prefix rule
-  // are unchanged.
+  // Adjacent global unicast and the mapped/6to4 rule are unchanged;
+  // NAT64 moved to outright refusal at v21 D-2.
   for (const a of ['3ffd::1', '3fff:1000::1', '2606:4700:4700::1111',
-    '::ffff:8.8.8.8', '64:ff9b::8.8.8.8', '2002:808:808::']) {
+    '::ffff:8.8.8.8', '2002:808:808::']) {
     assert.equal(isPublicIpAddress(a), true, a);
   }
   assert.equal(isValidEndpoint('https://[2606:4700:4700::1111]/'), true);
 });
 
-test('E-3: mutation check covers twenty-two mutants and all are killed', () => {
+test('E-3: mutation check covers twenty-four mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 22, 'twenty-two mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 24, 'twenty-four mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 22, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 24, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -133,13 +133,13 @@ test('E-6/E-7: WIRING section 25 keeps wiring unwired and published parts separa
   }
 });
 
-test('E-8: counts agree at 291 / 24 with v18 provenance', () => {
+test('E-8: counts agree at 301 / 25 with v18 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 24);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 291);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('291件'), 'doc states 291');
+  assert.equal(mins.length, 25);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
   assert.ok(runner.includes('Perplexity v18 E-1..E-8 +8'), 'runner provenance');
 });

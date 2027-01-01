@@ -34,7 +34,26 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const parseStamp = (v, allowDate) => {
   if (typeof v !== 'string') return NaN;
-  if (ISO_INSTANT.test(v)) return Date.parse(v);
+  // D-4 (Perplexity v21): Date.parse rolls nonexistent instants
+  // over instead of rejecting them (2026-02-30T00:00:00Z parsed as
+  // 2026-03-02, T24:00:00 as the next day), so a rolled-over
+  // expiresAt read fresh and a rolled-over --now silently shifted
+  // the judgement day. Validate every component against the real
+  // calendar/clock; leap second 23:59:60 is refused too (no layer
+  // here can represent it).
+  const inst = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(v);
+  if (inst) {
+    const [, y, mo, d, hh, mm, ss, tz] = inst;
+    const day = new Date(Date.UTC(+y, +mo - 1, +d));
+    const realDay = day.getUTCFullYear() === +y
+      && day.getUTCMonth() === +mo - 1 && day.getUTCDate() === +d;
+    const realClock = +hh <= 23 && +mm <= 59 && +ss <= 59;
+    const realOffset = tz === 'Z'
+      || (Number(tz.slice(1, 3)) <= 14 && Number(tz.slice(4, 6)) <= 59
+        && !(Number(tz.slice(1, 3)) === 14 && Number(tz.slice(4, 6)) !== 0));
+    return realDay && realClock && realOffset ? Date.parse(v) : NaN;
+  }
+  if (ISO_INSTANT.test(v)) return NaN; // shape matched but unvalidated above
   if (allowDate && ISO_DATE.test(v)) {
     const t = Date.parse(`${v}T00:00:00Z`);
     // Reject rolled-over dates (2026-02-30) instead of normalising.
@@ -66,7 +85,11 @@ for (const [i, r] of records.entries()) {
   if (!Number.isFinite(m)) bad('measuredAt unparseable');
   if (m > now) bad('measuredAt in the future');
   if (oldest === null || m < oldest) oldest = m;
-  const hasExpiry = r.expiresAt !== undefined && r.expiresAt !== null;
+  // D-4 (Perplexity v21): an explicit expiresAt:null was treated as
+  // absent, so expiry was unjudged yet the state printed plain
+  // fresh (not even fresh-with-redacted-unknown). Present means
+  // present: null must fail the parse below like any bad stamp.
+  const hasExpiry = r.expiresAt !== undefined;
   const hasRedacted = r.expiresAtRedacted !== undefined;
   if (hasRedacted && r.expiresAtRedacted !== true) bad('expiresAtRedacted not true');
   if (hasExpiry && hasRedacted) bad('expiresAt and expiresAtRedacted both present');

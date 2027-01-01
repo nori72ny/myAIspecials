@@ -1,10 +1,13 @@
 // F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
 // v15) + D-E (Perplexity v16) + D-4 (Perplexity v17) + E-3
-// (Perplexity v18) + D-4 (Perplexity v19) + D-5 (Perplexity v20):
+// (Perplexity v18) + D-4 (Perplexity v19) + D-5 (Perplexity v20)
+// + D-2/D-4 (Perplexity v21):
 // mutation check expanded 2 -> 6 -> 8 -> 10 -> 13 -> 15 -> 18 -> 22
-// mutants (v20 adds approval-signature verify, ledger-chain prev-hash,
-// ledger-deadline invalid-record and log-check unlisted-file guards,
-// so mutants are no longer validator-only)
+// -> 24 mutants (v20 adds approval-signature verify, ledger-chain
+// prev-hash, ledger-deadline invalid-record and log-check
+// unlisted-file guards, so mutants are no longer validator-only;
+// v21 adds the NAT64 outright-refusal and ledger null-expiry
+// guards)
 // (canonical-IPv4 guard, endpoint format, DNS-answer check,
 // ledger STALE, port-0 guard, special-purpose IPv4 guard,
 // backslash guard, canonical-authority-host guard, ::/96 guard,
@@ -129,6 +132,16 @@ const MUTANTS = [
     from: "if (!listed.includes(`${mod}/test/${f}`)) {",
     to: 'if (false) { // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs' },
+  { name: 'NAT64 outright-refusal guard removed (D-2 v21)',
+    file: 'modules/common-core/s1-core-contract/src/validator.mjs',
+    from: 'if (a === 0x64 && b === 0xff9b) return true; // NAT64: refuse outright (D-2 v21)',
+    to: 'if (a === 0x64 && b === 0xff9b && c === 0) return embeddedV4Private(g[6], g[7]); // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs' },
+  { name: 'ledger deadline null expiry accepted (D-4 v21)',
+    file: 'scripts/check-ledger-deadline.mjs',
+    from: 'const hasExpiry = r.expiresAt !== undefined;',
+    to: 'const hasExpiry = r.expiresAt !== undefined && r.expiresAt !== null; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',
