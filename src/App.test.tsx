@@ -332,7 +332,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     const chipRow = screen.getByTestId('origin-starter-chips');
     const chips = within(chipRow).getAllByRole('button');
-    expect(chips.map((chip) => chip.textContent)).toEqual(['今日のニュースを3行で', '企画資料のたたき台', '公園のイラストを描いて', 'お礼メールの下書き']);
+    expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを3行で', '企画資料たたき台', '公園の絵を描いて', 'お礼メール下書き']);
     for (const chip of chips) {
       // Top-screen simplification (2026-11-29, spec §3): the visible
       // pill stays a 36px pill in one row (h-9), carried by an inner
@@ -367,7 +367,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
 
-      fireEvent.click(screen.getByRole('button', { name: 'お礼メールの下書き' }));
+      fireEvent.click(screen.getByRole('button', { name: 'お礼メール下書き' }));
 
       // 相手・内容が無いと作れない依頼は即送信せず、埋めるだけの
       // 下書きを入力欄へ入れて確認してから送る（他のチップは即送信）。
@@ -390,7 +390,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
       fireEvent.change(input, { target: { value: '書きかけの文章' } });
-      fireEvent.click(screen.getByRole('button', { name: '今日のニュースを3行で' }));
+      fireEvent.click(screen.getByRole('button', { name: 'ニュースを3行で' }));
       // 即送信せず、書きかけも消さず、確認を出す
       expect(input.value).toBe('書きかけの文章');
       expect(screen.getByTestId('starter-chip-draft-notice')).toBeTruthy();
@@ -410,10 +410,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     render(<App language="ja" />);
     const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '残したい下書き' } });
-    fireEvent.click(screen.getByRole('button', { name: '公園のイラストを描いて' }));
+    fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
     fireEvent.click(screen.getByTestId('starter-chip-keep'));
     expect(input.value).toBe('残したい下書き');
-    fireEvent.click(screen.getByRole('button', { name: '公園のイラストを描いて' }));
+    fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
     fireEvent.click(screen.getByTestId('starter-chip-replace'));
     expect(input.value).toContain('緑の多い公園');
     expect(input.value).not.toContain('残したい下書き');
@@ -494,7 +494,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
         const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
 
         // 1タップ化：ニュースはチップ1回で調査送信まで進む（送信ボタン不要）
-        fireEvent.click(screen.getByRole('button', { name: '今日のニュースを3行で' }));
+        fireEvent.click(screen.getByRole('button', { name: 'ニュースを3行で' }));
         await vi.waitFor(() => {
           expect(fetchMock.mock.calls.filter(([req]) => requestPath(req).includes('/api/research'))).toHaveLength(1);
         });
@@ -502,20 +502,20 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
         cleanup();
         render(<App language="ja" />);
-        fireEvent.click(screen.getByRole('button', { name: '企画資料のたたき台' }));
+        fireEvent.click(screen.getByRole('button', { name: '企画資料たたき台' }));
         expect(screen.getByTestId('composer-mode-chip').textContent).toContain('資料を作る');
         expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('テーマ：');
 
         cleanup();
         render(<App language="ja" />);
         // 1タップ化：画像はチップ1回でプロンプト入りパネルが開く（生成はパネル確認）
-        fireEvent.click(screen.getByRole('button', { name: '公園のイラストを描いて' }));
+        fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
         expect(screen.getByTestId('origin-image-generation-panel')).toBeTruthy();
         expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
 
         cleanup();
         render(<App language="ja" />);
-        fireEvent.click(screen.getByRole('button', { name: 'お礼メールの下書き' }));
+        fireEvent.click(screen.getByRole('button', { name: 'お礼メール下書き' }));
         expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
         expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('相手：');
         expect(fetchMock.mock.calls.filter(([req]) => requestPath(req) === '/api/chat')).toHaveLength(0);
@@ -528,7 +528,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       render(<App language="ja" />);
       const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
       fireEvent.change(input, { target: { value: '残したい下書き' } });
-      fireEvent.click(screen.getByRole('button', { name: '公園のイラストを描いて' }));
+      fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
       expect(screen.getByTestId('starter-chip-draft-notice')).toBeTruthy();
       expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
       fireEvent.click(screen.getByTestId('starter-chip-keep'));
