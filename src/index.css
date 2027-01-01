@@ -3,7 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Noto Sans JP", system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
+  --font-sans: "M PLUS Rounded 1c", "Noto Sans JP", system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
   --font-brand: "M PLUS Rounded 1c", "Noto Sans JP", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --color-origin-paper: var(--bg-primary);
@@ -45,12 +45,19 @@
      which only raises that pairing's contrast. The splash keeps
      its own plain white (.origin-ultra-splash) and the dark theme
      overrides both tokens. */
-  --bg-primary: #F0FDF9; /* design spec 2026-12-28 */
+  --bg-primary: #F7F8F7; /* calm business-casual 2026-12-30: achromatic surface, mint retired from full background */
   /* Spacing tokens (UI/UX P1-8 stage 1, 2026-12-24): 8px grid
      with a 4px half-step. Stage 1 only replaces values already
      on the grid in origin-top-ui.css (orin selectors excluded
      for PR #1896 serialization), so rendering is unchanged.
      Off-grid absorption and rem unification are later stages. */
+  --surface: var(--bg-primary);
+  --surface-container: #FFFFFF;
+  --on-surface: #1F2A2E;
+  --on-surface-variant: #4B5A5E;
+  --primary: #0F766E;
+  --on-primary: #FFFFFF;
+  --primary-container: #E6F2EF;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -62,10 +69,10 @@
 
 /* Ensure central heading and description are crisp dark slate against white canvas. */
 .origin-app main div:has(> [data-testid="origin-core-logo"]) > h1 {
-  color: #0F172A !important;
+  color: var(--text-primary) !important;
 }
 .origin-app main div:has(> [data-testid="origin-core-logo"]) > p {
-  color: #475569 !important;
+  color: var(--text-secondary) !important;
 }
 
 :root,
@@ -79,7 +86,7 @@
      panel reads as a step below the main ground), card / composer
      99.5% (the lightest). The reading surface keeps its own
      treatment; selection is the pale navy wash in --accent-soft. */
-  --bg-primary: #F0FDF9; /* design spec 2026-12-28 */
+  --bg-primary: #F7F8F7; /* calm business-casual 2026-12-30: achromatic surface, mint retired from full background */
   --bg-surface: oklch(0.995 0.004 85);
   --bg-sidebar: oklch(0.945 0.014 85);
   --bg-surface-muted: oklch(0.968 0.003 258);
@@ -129,8 +136,8 @@
      teal layer a selected row wears — sidebar active item, badges,
      pressed answer tools. --accent-strong text on it stays well
      above 9:1. */
-  --accent-soft: #CCFBF1;
-  --accent-border: #5EEAD4;
+  --accent-soft: #E6F2EF; /* primaryContainer: small areas only */
+  --accent-border: #5E8F86; /* muted teal border, calm unify 2026-12-30 */
   /* User bubbles: a single flat tone with dark text (design
      redesign D-PR-1). The lavender gradient and the bubble border
      are retired; --bubble-to is kept equal to --bubble-from
@@ -141,8 +148,8 @@
      from the answer. The bubble now wears the established
      selection wash (--accent-soft), clearly distinct from the
      page while staying in the same quiet register. */
-  --bubble-from: #CCFBF1;
-  --bubble-to: #CCFBF1;
+  --bubble-from: #E6F2EF;
+  --bubble-to: #E6F2EF;
   /* Same warm black as --text-primary (typography fix 2026-11-28):
      the bubble sits on the reading surface, so its text follows the
      surface temperature. */

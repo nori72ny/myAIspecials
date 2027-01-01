@@ -25,6 +25,22 @@ describe('originImageStyle', () => {
     expect(out).toContain('no existing franchise characters');
     expect(applyOriginImageStyle(out, 'manga')).toBe(out);
   });
+  it('retro directive removes signboards and small written items entirely', () => {
+    // External inspection 2026-12-31: 3/12 pass, every failure was
+    // pseudo-text on small signs/tags/labels. The directive must
+    // remove the objects, not just blank them.
+    const out = applyOriginImageStyle('温泉街の夕景を描いて', 'retro');
+    expect(out).toContain('No shop signs, no signboards, no banners');
+    expect(out).toContain('no paper tags, no price cards, no labels');
+    expect(out).toContain('no markings on vehicles, post boxes or walls');
+    expect(out).not.toContain('blank unlettered signboards');
+    // External re-inspection 2027-01-01 (8/12 pass): remaining
+    // pseudo-text sat on a door mat, a license plate, a wooden
+    // stall board and a stone lantern engraving.
+    expect(out).toContain('no license plates');
+    expect(out).toContain('no engravings or carvings');
+    expect(out).toContain('no letter-like patterns on mats');
+  });
   it('auto leaves unstyled requests unchanged', () => {
     expect(applyOriginImageStyle('夕焼けの海を描いて')).toBe('夕焼けの海を描いて');
     expect(applyOriginImageStyle('イラストで海を描いて')).toContain('digital illustration');

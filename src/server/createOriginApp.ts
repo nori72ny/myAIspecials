@@ -28,8 +28,8 @@ import { createVisualArtifactV15Router } from "../creative/visualArtifactV15Rout
 import { createRasterImageV15Router } from "../creative/rasterImageV15Router.js";
 import { createWorldClassImageV16Router } from "../creative/worldClassImageV16Router.js";
 import { createImageGatewayEvalPreflightRouter } from "../creative/imageGatewayEvalPreflightRouter.js";
-import { createMcpManagementRouter, type McpManagementDependencies } from "../mcp/mcpManagementRouter.js";
-import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscribeRouter.js";
+import { createMcpManagementMutationGuard, createMcpManagementRouter, type McpManagementDependencies } from "../mcp/mcpManagementRouter.js";
+import { createOriginVoiceTranscribeRouter, requireSafeOriginVoiceTranscribe } from "../voice/originVoiceTranscribeRouter.js";
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
 import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
@@ -82,6 +82,8 @@ export function createOriginApp(
   // body parser (2 MB cap) is isolated from the 64kb JSON boundary below,
   // in the same style as the reference-image edit mounts.
   app.use("/api/voice", createOriginChatRateLimiter(Date.now, ["POST"]));
+  // M-04 (PR #1980 rebase): Origin/Fetch-Metadata guard before 2MB body parsing.
+  app.use("/api/voice/transcribe", requireSafeOriginVoiceTranscribe(env));
   app.use("/api/voice/transcribe", express.raw({ limit: "2mb", type: ["audio/*", "application/octet-stream"] }));
   const voiceBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
     if (error && typeof error === "object" && "type" in error && error.type === "entity.too.large") {
@@ -104,6 +106,9 @@ export function createOriginApp(
   // 64kb boundary below is unchanged for every other route; the router
   // applies the stricter per-file and per-set checks itself.
   app.use("/api/agent/v3/attachment-sets", express.json({ limit: "8mb", strict: true, type: ["application/json", "application/*+json"] }));
+  // M-01: MCP管理mutationはbody解析より前にヘッダ判定で早期拒否する
+  // （越境要求にJSON解析・認証照会をさせない。判定はルーター内でも再実行）。
+  app.use(createMcpManagementMutationGuard(integrations.mcp));
   app.use(express.json({ limit: "64kb", strict: true, type: ["application/json", "application/*+json"] }));
 
   const invalidJsonHandler: ErrorRequestHandler = (error, _req, res, next) => {
@@ -230,7 +235,10 @@ export function createOriginApp(
       console.error("[origin-ai-news] headline fetch failed", failure);
     },
   });
-  app.get("/api/orin/ai-news", async (_req, res) => {
+  // 外部8.42/10是正（全ルート到達可能性）: 上流RSS取得を消費する
+  // GETのため、越境ブラウザ発（img/navigation）は共通ガードで403。
+  // ヘッダ無し・same-origin fetchは従来どおり。
+  app.get("/api/orin/ai-news", requireSafeOriginChatRequest(env), async (_req, res) => {
     try {
       const result = await aiNewsService.getHeadlines();
       res.status(200).json({

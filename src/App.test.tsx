@@ -572,6 +572,8 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       expect(note.textContent).toContain('個人情報チェック');
 
       // 引き継ぎモードではファイル名だけが運ばれることを送信前に示す
+      // 段階開示A案（2026-12-30）: プリセット行は入力開始後に現れる
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '引き継いで' } });
       fireEvent.click(screen.getByTestId('composer-preset-agent'));
       expect(screen.getByTestId('attachment-boundary-note').textContent).toContain('ファイル名だけ');
       expect(onOpenAgent).not.toHaveBeenCalled();
