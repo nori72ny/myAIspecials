@@ -277,3 +277,40 @@
     margin-bottom: max(4px, env(safe-area-inset-bottom));
   }
 }
+
+/* UI/UX re-inspection round 5 (2026-12-30): single focus frame.
+   The composer box already shows focus via focus-within border, and
+   the starter chip pill carries its own border; the global
+   :focus-visible outline on the inner textarea / chip button drew a
+   second frame inside the first. Keep one frame: the container's. */
+.origin-composer textarea:focus-visible {
+  outline: none;
+}
+.origin-starter-chip:focus-visible {
+  outline: none;
+}
+.origin-starter-chip:focus-visible .origin-starter-chip__pill {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* UI/UX re-inspection round 6 (2027-01-01): at 320px the last mode
+   preset tab (資料) was clipped. Cause: the preset row is
+   flex-nowrap + overflow-x-auto (App.tsx) and five shrink-0 tabs at
+   px-3 / text-sm need ~340px (14 full-width chars x 14px + 24px
+   padding x 5 + 6px gaps x 4), wider than the 304px available inside
+   the p-2 chat scroller at 320px, so the row scrolled and 資料 sat
+   off-screen. Below 380px the tabs compact (13px text, 8px inline
+   padding, 44px minimum width so the tap target never shrinks):
+   worst case 57+70+57+44+44 (incl. 1px borders) + 24px gaps
+   = 296px <= 304px, so all
+   five tabs fit one line without scrolling. Height stays min-h-11.
+   The conversation rail variant keeps overflow-x-auto as a fallback
+   for its narrower strip; it only gets shorter there. */
+@media (max-width: 379px) {
+  [data-testid="composer-preset-row"] > button {
+    min-width: 44px;
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+}

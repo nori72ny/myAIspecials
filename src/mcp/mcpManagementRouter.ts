@@ -1,5 +1,5 @@
-import { Router, type Request, type Response } from 'express';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked, isStrictSameHostOriginHeader } from '../server/originSecurity.js';
 import type { ConnectorAuditEntry, ConnectorAuditRecorder } from './connectorAuditLog.js';
 import { McpConnectionService, McpManagementError } from './mcpConnections.js';
 import type { McpOAuthBroker } from './mcpOAuthBroker.js';
@@ -18,6 +18,42 @@ export interface McpManagementDependencies {
   oauth?: Pick<McpOAuthBroker, 'begin' | 'complete' | 'supports'>;
   /** Optional connector audit recorder (PR-1a). Absent = operations are not recorded. */
   audit?: ConnectorAuditRecorder;
+}
+/**
+ * M-01: MCP管理mutationの早期拒否。Origin完全一致＋intent＋fetch
+ * metadata＋実Host一致＋JSON content-type はヘッダだけで判定できるため、
+ * 認証（上流Auth／共有ストア照会）・設定照会・body解析より前に弾く。
+ * 未構成（deps無し）は従来どおり503で、越境かどうかで応答を変えない。
+ */
+function assertMcpManagementMutation(deps: McpManagementDependencies | undefined, req: Request) {
+  if (!deps) throw new McpManagementError('MCP_NOT_CONFIGURED', 503);
+  if (req.get('origin') !== deps.appOrigin || req.get('x-origin-mcp-intent') !== 'manage' || isFetchMetadataBlocked(req, {}) || !isStrictSameHostOriginHeader(req, true)) throw new McpManagementError('MCP_CROSS_ORIGIN_BLOCKED', 403);
+  if (!req.is('application/json')) throw new McpManagementError('MCP_JSON_REQUIRED', 415);
+}
+const MCP_MANAGEMENT_MUTATION_ROUTES: Array<{ method: string; pattern: RegExp }> = [
+  { method: 'POST', pattern: /^\/api\/mcp\/connections\/?$/ },
+  { method: 'POST', pattern: /^\/api\/mcp\/connections\/[^/]+\/(?:check|grants)\/?$/ },
+  { method: 'DELETE', pattern: /^\/api\/mcp\/connections\/[^/]+\/?$/ },
+  { method: 'POST', pattern: /^\/api\/mcp\/oauth\/[^/]+\/start\/?$/ },
+];
+/**
+ * Body parser より前に配線する早期拒否ガード（M-01）。管理mutation
+ * 経路だけを対象とし、/api/mcp/chat・/api/mcp/session 等の別経路と
+ * 安全メソッドには介入しない。ルーター内でも同じ判定を認証前に
+ * 再実行するため、単体配線でも早期拒否は保たれる。
+ */
+export function createMcpManagementMutationGuard(deps?: McpManagementDependencies) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!MCP_MANAGEMENT_MUTATION_ROUTES.some(route => route.method === req.method && route.pattern.test(req.path))) return next();
+    try {
+      assertMcpManagementMutation(deps, req);
+      return next();
+    } catch (error) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(error instanceof McpManagementError ? error.status : 503)
+        .json({ ok: false, code: error instanceof McpManagementError ? error.code : 'MCP_MANAGEMENT_UNAVAILABLE' });
+    }
+  };
 }
 export function createMcpManagementRouter(deps?: McpManagementDependencies) {
   const router = Router();
@@ -52,10 +88,7 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
     if (!user.sessionBinding || user.sessionBinding.length < 32 || user.sessionBinding.length > 8192) throw new McpManagementError('MCP_AUTHENTICATION_REQUIRED', 401);
     return { ownerId: user.subjectId, sessionBinding: user.sessionBinding };
   }
-  function mutation(req: Request) {
-    if (!deps || req.get('origin') !== deps.appOrigin || req.get('x-origin-mcp-intent') !== 'manage') throw new McpManagementError('MCP_CROSS_ORIGIN_BLOCKED', 403);
-    if (!req.is('application/json')) throw new McpManagementError('MCP_JSON_REQUIRED', 415);
-  }
+  function mutation(req: Request) { assertMcpManagementMutation(deps, req); }
   function body(req: Request, keys: string[]) {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).some(key => !keys.includes(key))) throw new McpManagementError('MCP_REQUEST_INVALID', 400);
     return req.body as Record<string, unknown>;
@@ -97,11 +130,12 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
   });
   router.post('/api/mcp/oauth/:serverId/start', async (req, res) => {
     try {
+      mutation(req);
       if (!deps?.oauth) throw new McpManagementError('MCP_OAUTH_NOT_CONFIGURED', 503);
       const requestedServerId = serverId(req);
       if (!deps.oauth.supports(requestedServerId)) throw new McpManagementError('MCP_OAUTH_NOT_CONFIGURED', 409);
       if (!deps.service.allows(requestedServerId)) throw new McpManagementError('MCP_ZERO_COST_EVIDENCE_EXPIRED', 409);
-      const who = await oauthIdentity(req); mutation(req); body(req, []);
+      const who = await oauthIdentity(req); body(req, []);
       const result = await deps.oauth.begin(who, requestedServerId);
       const authorizationUrl = new URL(result.authorizationUrl);
       if (authorizationUrl.protocol !== 'https:' || result.authorizationUrl.length > 8192) throw new Error('MCP_OAUTH_AUTHORIZATION_URL_INVALID');
@@ -135,7 +169,7 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
   });
   router.post('/api/mcp/connections', async (req, res) => {
     try {
-      const owner = await principal(req); mutation(req);
+      mutation(req); const owner = await principal(req);
       const { serverId: requestedServerId } = body(req, ['serverId']);
       if (typeof requestedServerId !== 'string') throw new McpManagementError('MCP_REQUEST_INVALID', 400);
       const started = Date.now();
@@ -151,7 +185,7 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
   });
   router.post('/api/mcp/connections/:id/check', async (req, res) => {
     try {
-      const owner = await principal(req); mutation(req); const { id, version } = reference(req);
+      mutation(req); const owner = await principal(req); const { id, version } = reference(req);
       const started = Date.now();
       try {
         const result = await deps!.service.probe(owner, id, version);
@@ -177,7 +211,7 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
   });
   router.post('/api/mcp/connections/:id/grants', async (req, res) => {
     try {
-      const owner = await principal(req); mutation(req);
+      mutation(req); const owner = await principal(req);
       const input = body(req, ['version', 'grants']); const id = req.params.id;
       const version = input.version; const grants = input.grants;
       if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || !Number.isSafeInteger(version) || Number(version) < 1
@@ -201,7 +235,7 @@ export function createMcpManagementRouter(deps?: McpManagementDependencies) {
   });
   router.delete('/api/mcp/connections/:id', async (req, res) => {
     try {
-      const owner = await principal(req); mutation(req); const { id, version } = reference(req);
+      mutation(req); const owner = await principal(req); const { id, version } = reference(req);
       const started = Date.now();
       try {
         await deps!.service.remove(owner, id, version);

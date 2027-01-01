@@ -21,8 +21,10 @@ const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
   function OriginComposer({ autoResize, mobileEnterNewline, className, style, onCompositionStart, onCompositionEnd, onKeyDown, enterKeyHint, value, ...props }, ref) {
     const innerRef = useRef<HTMLTextAreaElement | null>(null);
     const composingRef = useRef(false);
-    // enterKeyHintはタッチ端末（pointer: coarse）の仮想キーボード向け。
-    // 物理キーボード環境では付けず、入力デバイスの変化にも追従する。
+    // enterKeyHintは仮想キーボードのEnterキー表示向け。タッチ端末
+    // （pointer: coarse）では改行なので'enter'、物理キーボード環境では
+    // Enter送信が実挙動なので'send'と意味を一致させる（第6回外部指摘）。
+    // 入力デバイスの変化にも追従する。
     const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() => (
       typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
@@ -56,7 +58,7 @@ const OriginComposer = forwardRef<HTMLTextAreaElement, OriginComposerProps>(
         data-origin-composer="shared"
         onCompositionStart={(event) => { composingRef.current = true; onCompositionStart?.(event); }}
         onCompositionEnd={(event) => { composingRef.current = false; onCompositionEnd?.(event); }}
-        enterKeyHint={enterKeyHint ?? (mobileEnterNewline && isCoarsePointer ? 'enter' : undefined)}
+        enterKeyHint={enterKeyHint ?? (mobileEnterNewline ? (isCoarsePointer ? 'enter' : 'send') : undefined)}
         onKeyDown={(event) => {
           if (
             mobileEnterNewline

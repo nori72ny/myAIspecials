@@ -440,6 +440,10 @@ export function createAgentInteropV1Router(
     if (!interopConfigured(env)) {
       return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
     }
+    // M-04＋外部8.05/10是正: 発行口は同Host厳格判定のみ。APP_URL越境
+    // 例外・Fetch Metadata矛盾・非直列化Originでは発行しない。
+    // requests側はSOLAの越境呼出が設計どおりのため対象外
+    // （トークン認証が本体）。
     if (!isSameOriginBrowserRequest(req, env)) {
       return reject(res, 403, 'AUTH_REQUIRED');
     }

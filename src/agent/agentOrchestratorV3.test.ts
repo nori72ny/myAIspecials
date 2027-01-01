@@ -578,7 +578,7 @@ describe('agent orchestrator v3', () => {
 describe('agent orchestrator v3 browser approval', () => {
   const browserEnv = { ...env, APP_URL: 'https://example.test' };
   const store: AgentRunConsumptionStore = { consume: async () => true };
-  const origin = { Origin: 'https://example.test' };
+  const origin = { Origin: 'https://example.test', Host: 'example.test' };
 
   const planInBrowser = async (app: express.Express, goal: string) => {
     const plan = await request(app).post('/api/agent/v3/plan').send({ goal });
@@ -606,6 +606,32 @@ describe('agent orchestrator v3 browser approval', () => {
       .send({ runId: plan.runId, planToken: plan.planToken, steps: plan.steps });
     expect(noConfirm.status).toBe(400);
     expect(noConfirm.body.code).toBe('AGENT_CONFIRMATION_REQUIRED');
+  });
+
+  // 外部8.05/10是正: APP_URL例外・http降格・非直列化Origin・
+  // Fetch Metadata矛盾はブラウザ承認でも一切通さない（同Host厳格）。
+  it('refuses APP_URL cross-host, downgrade, non-serialized and contradictory browser approvals', async () => {
+    const app = appFor(browserEnv, store);
+    const plan = await planInBrowser(app, 'Inspect repository structure');
+    const body = { runId: plan.runId, planToken: plan.planToken, steps: plan.steps, confirm: true };
+    const cases: Array<Record<string, string>> = [
+      // ヘッダ無し＋APP_URL Origin明示・別Host（旧: 201）
+      { Origin: 'https://example.test', Host: 'other.example' },
+      // http降格・同Host（旧: 201）
+      { Origin: 'http://example.test', Host: 'example.test' },
+      // path付き非直列化Origin（旧: 201）
+      { Origin: 'https://example.test/path', Host: 'example.test' },
+      // userinfo付き（旧: 201）
+      { Origin: 'https://user@example.test', Host: 'example.test' },
+      // 同Host Origin＋cross-site申告の矛盾（旧: 201）
+      { Origin: 'https://example.test', Host: 'example.test', 'Sec-Fetch-Site': 'cross-site' },
+      { Origin: 'https://example.test', Host: 'example.test', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' },
+    ];
+    for (const headers of cases) {
+      const res = await request(app).post('/api/agent/v3/browser-approval').set(headers).send(body);
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('AGENT_BROWSER_ORIGIN_REQUIRED');
+    }
   });
 
   it('lets a browser user approve and execute without the operator credential', async () => {

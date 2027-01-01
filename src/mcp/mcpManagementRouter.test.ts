@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { McpConnectionService, type McpConnectionRecord, type McpConnectionStore } from './mcpConnections.js';
-import { createMcpManagementRouter } from './mcpManagementRouter.js';
+import { createMcpManagementMutationGuard, createMcpManagementRouter } from './mcpManagementRouter.js';
 import type { ConnectorAuditEntry, ConnectorAuditRecorder } from './connectorAuditLog.js';
 
 const origin = 'https://origin.example.com';
@@ -49,7 +49,7 @@ function fixture(failProbe = false) {
   const app = express(); app.use(express.json());
   // Header identity is ONLY a test adapter; never use this in production.
   app.use(createMcpManagementRouter({ appOrigin: origin, service, authenticate: async req => req.get('test-user') ? { subjectId: req.get('test-user')! } : null }));
-  const headers = { origin, 'x-origin-mcp-intent': 'manage', 'test-user': 'alice' };
+  const headers = { origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage', 'test-user': 'alice' };
   async function register() { return (await request(app).post('/api/mcp/connections').set(headers).send({ serverId: 'docs' }).expect(201)).body.connection as McpConnectionRecord; }
   return { app, records, granted, toolCatalog, store, toolGrants, token, service, close, connect, createProbe, resolveCredential, disconnectCredential, headers, register };
 }
@@ -66,7 +66,8 @@ describe('MCP management ownership, credentials and concurrency', () => {
   });
   it('requires authentication before reads and all writes', async () => {
     const f = fixture(); expect((await request(f.app).get('/api/mcp/status')).body).toEqual({ configured: true, authenticated: false });
-    await request(f.app).post('/api/mcp/connections').set('origin', origin).send({ serverId: 'docs' }).expect(401);
+    // M-01: mutation条件を満たす正規形だけが認証へ進み、未認証は401。
+    await request(f.app).post('/api/mcp/connections').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({ serverId: 'docs' }).expect(401);
     expect(f.resolveCredential).not.toHaveBeenCalled();
   });
   it('hides another owner’s connections and blocks probing/deleting them', async () => {
@@ -79,6 +80,20 @@ describe('MCP management ownership, credentials and concurrency', () => {
   });
   it.each(['https://evil.example.com', 'null', 'https://origin.example.com.evil.com'])('blocks cross-origin registration from %s', async unsafeOrigin => {
     const f = fixture(); await request(f.app).post('/api/mcp/connections').set({ ...f.headers, origin: unsafeOrigin }).send({ serverId: 'docs' }).expect(403);
+  });
+  // N-03: 正規Origin＋intentでも fetch metadata 矛盾（cross-site）は403。
+  it('blocks contradictory fetch metadata on mutations', async () => {
+    const f = fixture();
+    await request(f.app).post('/api/mcp/connections')
+      .set({ ...f.headers, 'sec-fetch-site': 'cross-site' }).send({ serverId: 'docs' }).expect(403);
+    await request(f.app).post('/api/mcp/connections')
+      // 外部8.42/10是正: same-origin申告は実Host一致が前提（本番相当に明示）
+      .set({ ...f.headers, host: 'origin.example.com', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })
+      .send({ serverId: 'docs' }).expect(201);
+    // 外部8.05/10是正: 正規Origin＋intentでも実Hostが別なら403。
+    const g = fixture();
+    await request(g.app).post('/api/mcp/connections')
+      .set({ ...g.headers, host: 'other.example.com' }).send({ serverId: 'docs' }).expect(403);
   });
   it('requires mutation intent for deletes and rejects spoofed identity/secret fields', async () => {
     const f = fixture(); const record = await f.register();
@@ -100,9 +115,9 @@ describe('MCP management ownership, credentials and concurrency', () => {
       authenticate: async () => ({ subjectId: 'alice', sessionBinding: '33333333-3333-4333-8333-333333333333' }) }));
     current = Date.parse(server.zeroCostEvidence.expiresAt);
     expect((await request(app).get('/api/mcp/status').expect(200)).body.servers).toEqual([]);
-    await request(app).post('/api/mcp/connections').set({ origin, 'x-origin-mcp-intent': 'manage' }).send({ serverId: 'docs' }).expect(409);
-    await request(app).post(`/api/mcp/connections/${existing.id}/check`).set({ origin, 'x-origin-mcp-intent': 'manage' }).send({ version: 1 }).expect(409);
-    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
+    await request(app).post('/api/mcp/connections').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({ serverId: 'docs' }).expect(409);
+    await request(app).post(`/api/mcp/connections/${existing.id}/check`).set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({ version: 1 }).expect(409);
+    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
     await request(app).get('/api/mcp/oauth/docs/callback?state=x&code=y').expect(409);
     expect(begin).not.toHaveBeenCalled(); expect(complete).not.toHaveBeenCalled(); expect(f.createProbe).not.toHaveBeenCalled();
     expect(f.resolveCredential).toHaveBeenCalledTimes(1);
@@ -214,7 +229,7 @@ describe('MCP management ownership, credentials and concurrency', () => {
       oauth: { begin, complete, supports },
       authenticate: async req => req.get('test-user') ? { subjectId: req.get('test-user')!, sessionBinding: req.get('test-session') ?? undefined } : null,
     }));
-    const headers = { origin, 'x-origin-mcp-intent': 'manage', 'test-user': 'alice', 'test-session': '33333333-3333-4333-8333-333333333333' };
+    const headers = { origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage', 'test-user': 'alice', 'test-session': '33333333-3333-4333-8333-333333333333' };
     const status = await request(app).get('/api/mcp/status').set({ 'test-user': 'alice', 'test-session': headers['test-session'] }).expect(200);
     expect(status.body.servers).toEqual([{ id: 'docs', label: 'Documents', authMode: 'oauth' }]);
 
@@ -246,7 +261,7 @@ describe('MCP management ownership, credentials and concurrency', () => {
     app.use(createMcpManagementRouter({ appOrigin: origin, service: f.service,
       oauth: { supports: () => false, begin: vi.fn(), complete: vi.fn() },
       authenticate: async () => ({ subjectId: 'alice', sessionBinding: '33333333-3333-4333-8333-333333333333' }) }));
-    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
+    await request(app).post('/api/mcp/oauth/docs/start').set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' }).send({}).expect(409);
   });
   it('keeps OAuth disabled when no server broker is configured', async () => {
     const f = fixture();
@@ -256,6 +271,53 @@ describe('MCP management ownership, credentials and concurrency', () => {
     const app = express(); app.use(express.json()); app.use(createMcpManagementRouter());
     expect((await request(app).get('/api/mcp/status')).body).toEqual({ configured: false, authenticated: false });
     await request(app).post('/api/mcp/connections').send({ serverId: 'docs' }).expect(503);
+  });
+});
+
+describe('MCP management mutation early rejection (M-01)', () => {
+  it('rejects cross-origin mutations before authentication on every mutation route', async () => {
+    const f = fixture();
+    const authenticate = vi.fn(async () => ({ subjectId: 'alice', sessionBinding: '33333333-3333-4333-8333-333333333333' }));
+    const begin = vi.fn();
+    const app = express(); app.use(express.json());
+    app.use(createMcpManagementRouter({ appOrigin: origin, service: f.service,
+      oauth: { supports: () => true, begin, complete: vi.fn() }, authenticate }));
+    const id = '11111111-1111-4111-8111-111111111111';
+    const evil = { origin: 'https://evil.example.com', host: 'origin.example.com', 'x-origin-mcp-intent': 'manage' };
+    await request(app).post('/api/mcp/connections').set(evil).send({ serverId: 'docs' }).expect(403);
+    await request(app).post(`/api/mcp/connections/${id}/check`).set(evil).send({ version: 1 }).expect(403);
+    await request(app).post(`/api/mcp/connections/${id}/grants`).set(evil).send({ version: 1, grants: [] }).expect(403);
+    await request(app).delete(`/api/mcp/connections/${id}`).set(evil).send({ version: 1 }).expect(403);
+    await request(app).post('/api/mcp/oauth/docs/start').set(evil).send({}).expect(403);
+    // intent欠落・Host不一致も認証前に403（401で認証状態を漏らさない）。
+    await request(app).post('/api/mcp/connections').set({ origin, host: 'origin.example.com' }).send({ serverId: 'docs' }).expect(403);
+    await request(app).post('/api/mcp/connections').set({ origin, host: 'other.example.com', 'x-origin-mcp-intent': 'manage' }).send({ serverId: 'docs' }).expect(403);
+    expect(authenticate).not.toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalled();
+    expect(f.records.size).toBe(0);
+  });
+  it('guard rejects before JSON body parsing and leaves other MCP paths alone', async () => {
+    const f = fixture();
+    const authenticate = vi.fn(async () => ({ subjectId: 'alice' }));
+    const deps = { appOrigin: origin, service: f.service, authenticate };
+    const app = express();
+    app.use(createMcpManagementMutationGuard(deps));
+    app.use(express.json());
+    app.use(createMcpManagementRouter(deps));
+    app.post('/api/mcp/chat', (_req, res) => res.json({ ok: true }));
+    // 越境＋壊れたJSON: 解析エラー400ではなく403が先に返る。
+    const blocked = await request(app).post('/api/mcp/connections')
+      .set({ origin: 'https://evil.example.com', host: 'origin.example.com', 'x-origin-mcp-intent': 'manage', 'content-type': 'application/json' })
+      .send('{broken').expect(403);
+    expect(blocked.body.code).toBe('MCP_CROSS_ORIGIN_BLOCKED');
+    expect(authenticate).not.toHaveBeenCalled();
+    // 正規形＋壊れたJSONは従来どおり解析エラー（ガードは通過させる）。
+    await request(app).post('/api/mcp/connections')
+      .set({ origin, host: 'origin.example.com', 'x-origin-mcp-intent': 'manage', 'content-type': 'application/json' })
+      .send('{broken').expect(400);
+    // 別経路（chat）と安全メソッドには介入しない。
+    await request(app).post('/api/mcp/chat').set({ origin: 'https://evil.example.com' }).send({}).expect(200);
+    await request(app).get('/api/mcp/status').expect(200);
   });
 });
 
