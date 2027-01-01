@@ -22,12 +22,18 @@ import { freshnessReport, loadLedger } from '../../s2-capability-ledger/src/ledg
 import {
   decideOps, decideRequest, decideRequestAndConsume, operationDigest,
 } from '../src/normalize-decide.mjs';
-import { approvalPayload, signApproval } from '../src/approval-signature.mjs';
+import { approvalPayload, signApproval, publicKeyFingerprint } from '../src/approval-signature.mjs';
 
 const NOW = Date.parse('2026-12-31T00:00:00Z');
 const H = 'a'.repeat(64);
 const GENESIS = '0'.repeat(64);
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const fingerprint = publicKeyFingerprint(publicKey);
+const trustedExec = { publicKey, expectedPublicKeyFingerprint: fingerprint,
+  revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
+  approverRegistry: [{ approverId: 'approver-1',
+    publicKeyFingerprint: fingerprint, audiences: ['ORIGIN'],
+    operationTypes: ['billing'], expiresAt: '2027-01-01T00:00:00Z' }] };
 const base = { containsSecretValue: false, costUsd: 0, irreversible: true, sanitized: true };
 const store = () => mkdtempSync(join(tmpdir(), 'v8-'));
 const billingOp = (approvalId, payloadDigest = H) => {
@@ -58,7 +64,7 @@ function execute(approvalId, card, dir, pin) {
     { now: NOW, audience: 'ORIGIN', verifiedApprovals: new Map([[approvalId, fake]]),
       resolveApproval: () => fake,
       describeOperation: () => ({ operationType: 'billing', targetHash: op.targetHash }) },
-    { storeDir: dir, publicKey, expectedHeadHash: pin,
+    { ...trustedExec, storeDir: dir, expectedHeadHash: pin,
       signedApprovals: new Map([[approvalId, card]]) });
 }
 
@@ -96,7 +102,7 @@ const freeRequest = {
     ...base, irreversible: false, destination: 'local' },
 };
 const freeCtx = {
-  now: NOW,
+  now: NOW, audience: 'ORIGIN', originSystem: 'ORIGIN',
   describeOperation: () => ({ operationType: 'local-read', targetHash: operationDigest(freeRequest.ops[0]) }), // F-1 v9
 };
 
@@ -114,7 +120,7 @@ test('v8 H1: approval-free execution honours the pin; pin/store are required', (
   assert.equal(noStore.decision, 'deny');
   assert.ok(noStore.premiseErrors.includes('CONSUMPTION_STORE_REQUIRED'));
   const ok = decideRequestAndConsume(freeRequest, freeCtx,
-    { storeDir: dir, expectedHeadHash: GENESIS });
+    { ...trustedExec, storeDir: dir, expectedHeadHash: GENESIS });
   assert.equal(ok.decision, 'allow');
   assert.equal(ok.consumedHeadHash, GENESIS);
 });

@@ -29,7 +29,9 @@ import { consumeApprovalIds, readConsumedHead } from '../../s1-core-contract/src
 // Single source: both caps are defined in the S1 validator and only
 // re-exported here (H-1 integration; no parallel S3 definition).
 export { MAX_OPERATIONS, MAX_OP_STRING_LENGTH };
-import { verifyApproval, publicKeyFingerprint } from './approval-signature.mjs';
+import {
+  verifyApproval, publicKeyFingerprint, revocationListErrors,
+} from './approval-signature.mjs';
 import { canonicalHash, parseIsoInstant, isHex64 } from './canonical.mjs';
 
 export const OP_TYPES = CONTRACT.operations.types;
@@ -741,6 +743,7 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
       revokedApprovalIds: rawConsumeOpts.revokedApprovalIds,
       expectedPublicKeyFingerprint: rawConsumeOpts.expectedPublicKeyFingerprint,
       revokedPublicKeyFingerprints: rawConsumeOpts.revokedPublicKeyFingerprints,
+      approverRegistry: rawConsumeOpts.approverRegistry,
     };
   } catch {
     const result = decideRequest(input, {});
@@ -783,6 +786,51 @@ export function decideRequestAndConsume(input, rawCtx = {}, rawConsumeOpts = {})
   if (head !== consumeOpts.expectedHeadHash) {
     return deny(['CONSUMED_HEAD_MISMATCH_VS_PIN']);
   }
+  // Residual bypass (2027-01-02): this exported execution entry
+  // previously needed NO approver registry, key-fingerprint pin or
+  // revocation state, so calling it directly (old button / cron /
+  // direct API) with a self-minted key bypassed every M-01 check
+  // createExecutionGate enforces. The full trusted-side
+  // configuration is therefore required here too, for approval-free
+  // allows as well: a revoked approver key stops the gate, it does
+  // not merely stop signed cards. Trusted inputs remain the wiring
+  // layer's responsibility; what is closed is executing with none.
+  const trustedErrors = [];
+  const fingerprint = publicKeyFingerprint(consumeOpts.publicKey);
+  if (!fingerprint) trustedErrors.push('PUBLIC_KEY_NOT_ED25519');
+  if (!isHex64(consumeOpts.expectedPublicKeyFingerprint)) {
+    trustedErrors.push('PUBLIC_KEY_FINGERPRINT_PIN_REQUIRED');
+  } else if (fingerprint
+      && fingerprint !== consumeOpts.expectedPublicKeyFingerprint) {
+    trustedErrors.push('PUBLIC_KEY_FINGERPRINT_MISMATCH');
+  }
+  trustedErrors.push(...revocationListErrors(consumeOpts.revokedApprovalIds,
+    consumeOpts.revokedPublicKeyFingerprints));
+  if (Array.isArray(consumeOpts.revokedPublicKeyFingerprints)
+      && fingerprint
+      && consumeOpts.revokedPublicKeyFingerprints.includes(fingerprint)) {
+    trustedErrors.push('PUBLIC_KEY_REVOKED');
+  }
+  const registry = validateApproverRegistry(
+    consumeOpts.approverRegistry, fingerprint, ctx.audience);
+  trustedErrors.push(...registry.errors);
+  const nowForRegistry = typeof ctx.now === 'number'
+    ? ctx.now : parseIsoInstant(ctx.now);
+  if (registry.entry) {
+    if (registry.entry.revoked === true) trustedErrors.push('APPROVER_REVOKED');
+    if (!Number.isFinite(nowForRegistry)
+        || parseIsoInstant(registry.entry.expiresAt) <= nowForRegistry) {
+      trustedErrors.push('APPROVER_REGISTRATION_EXPIRED');
+    }
+    for (const op of result.gate.ops) {
+      if (op.approvalId !== null
+          && !registry.entry.operationTypes.includes(op.type)) {
+        trustedErrors.push(
+          `APPROVER_OPERATION_TYPE_NOT_REGISTERED:${reasonKey(op.type)}`);
+      }
+    }
+  }
+  if (trustedErrors.length > 0) return deny([...new Set(trustedErrors)]);
   const approvals = result.gate.ops.filter((o) => o.approvalId !== null);
   if (!approvals.length) {
     return deepFreeze({ ...result, consumedApprovalIds: [], consumedHeadHash: head });
@@ -988,12 +1036,11 @@ export function createExecutionGate(trusted = {}) {
   if (!['ORIGIN', 'SOLA'].includes(fixed.audience)) {
     errors.push('EXPECTED_AUDIENCE_REQUIRED');
   }
-  if (!Array.isArray(fixed.revokedApprovalIds)) {
-    errors.push('REVOKED_APPROVAL_IDS_REQUIRED');
-  }
-  if (!Array.isArray(fixed.revokedPublicKeyFingerprints)) {
-    errors.push('REVOKED_PUBLIC_KEY_FINGERPRINTS_REQUIRED');
-  }
+  // Contents, not just presence: a malformed revocation list must
+  // refuse construction, never ride along until an approval-free
+  // op slips past it (2027-01-02 residual bypass).
+  errors.push(...revocationListErrors(fixed.revokedApprovalIds,
+    fixed.revokedPublicKeyFingerprints));
   const registry = validateApproverRegistry(
     fixed.approverRegistry, fingerprint, fixed.audience);
   errors.push(...registry.errors);
@@ -1003,40 +1050,36 @@ export function createExecutionGate(trusted = {}) {
   }
   const entry = registry.entry;
   let pin = fixed.expectedHeadHash;
-  const execute = (input, signedApprovals) => {
+  const execute = (rawInput, signedApprovals) => {
     const nowMs = clock();
-    // Registry state is re-judged at the trusted clock on every call:
-    // an approver revoked or expired after construction stops the
-    // gate before anything is judged or consumed.
-    const registryErrors = [];
-    if (entry.revoked === true) registryErrors.push('APPROVER_REVOKED');
-    if (!Number.isFinite(nowMs)
-        || parseIsoInstant(entry.expiresAt) <= nowMs) {
-      registryErrors.push('APPROVER_REGISTRATION_EXPIRED');
-    }
+    // Residual bypass (2027-01-02): requester input fields are read
+    // exactly once into a plain object. Previously the registry
+    // pre-check read input.ops and the gate then re-read it, so a
+    // getter could present a registered operation type to the
+    // pre-check and an unregistered STRICT type to judgement.
+    // Registry / revocation / operation-type state is now judged
+    // inside decideRequestAndConsume over the normalized gate ops,
+    // against the LIVE trusted registry and revocation lists, so
+    // an approver or card revoked after construction stops the
+    // next call (the construction snapshot alone kept allowing).
+    let input;
     try {
-      const ops = input?.ops;
-      if (Array.isArray(ops)) {
-        for (let i = 0; i < Math.min(ops.length, MAX_OPERATIONS); i++) {
-          const op = ops[i];
-          if (op?.approvalId && !entry.operationTypes.includes(op.type)) {
-            registryErrors.push(
-              `APPROVER_OPERATION_TYPE_NOT_REGISTERED:${reasonKey(op.type)}`);
-          }
-        }
-      }
-    } catch { registryErrors.push('INPUT_NOT_READABLE'); }
-    if (registryErrors.length > 0) {
-      const result = decideRequest(input, {});
+      input = {
+        ops: rawInput?.ops,
+        routingInput: rawInput?.routingInput,
+        verifiedApprovals: rawInput?.verifiedApprovals,
+      };
+    } catch {
+      const result = decideRequest(null, {});
       return deepFreeze({
         ...result, decision: 'deny',
-        premiseErrors: [...result.premiseErrors, ...new Set(registryErrors)],
+        premiseErrors: [...result.premiseErrors, 'INPUT_NOT_READABLE'],
         consumedApprovalIds: [], consumedHeadHash: null,
       });
     }
     const ctx = {
       now: nowMs,
-      verifiedApprovals: input?.verifiedApprovals,
+      verifiedApprovals: input.verifiedApprovals,
       resolveApproval: fixed.resolveApproval,
       describeOperation: fixed.describeOperation,
       originSystem: fixed.originSystem,
@@ -1049,6 +1092,7 @@ export function createExecutionGate(trusted = {}) {
       revokedApprovalIds: fixed.revokedApprovalIds,
       expectedPublicKeyFingerprint: fixed.expectedPublicKeyFingerprint,
       revokedPublicKeyFingerprints: fixed.revokedPublicKeyFingerprints,
+      approverRegistry: fixed.approverRegistry,
     });
     if (r.decision === 'allow' && isHex64(r.consumedHeadHash)) {
       pin = r.consumedHeadHash;

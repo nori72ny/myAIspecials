@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import {
   operationHash, approvalPayload, signApproval, verifyApproval,
   consumeSignedApproval, readConsumedLog, verifiedApprovalsFromRecords,
-  makeApprovalResolver,
+  makeApprovalResolver, publicKeyFingerprint,
 } from '../src/approval-signature.mjs';
 import { decideOps, decideRequest, decideRequestAndConsume, decideNormalizedOps, normalizeOp, operationDigest } from '../src/normalize-decide.mjs';
 import { CONTRACT, validateApproval, validateShareRequest } from '../../s1-core-contract/src/validator.mjs';
@@ -34,8 +34,22 @@ const payload = approvalPayload({ audience: 'ORIGIN',
   nonce: '0123456789abcdef0123',
 });
 const record = signApproval(payload, privateKey);
+const fingerprint = publicKeyFingerprint(publicKey);
+// Trusted-side execution config (2027-01-02 residual bypass):
+// state-changing entries require the key pin, explicit revocation
+// lists and an approver registry; pure verify helpers accept them.
+const trustedExec = {
+  publicKey, expectedPublicKeyFingerprint: fingerprint,
+  revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
+  approverRegistry: [{ approverId: 'approver-1',
+    publicKeyFingerprint: fingerprint, audiences: ['ORIGIN'],
+    operationTypes: ['production-publish', 'model-inference'],
+    expiresAt: '2027-01-01T00:00:00+09:00' }],
+};
 const verifyOpts = {
   publicKey, expectedOperationType: 'production-publish', expectedTargetHash: targetHash, expectedAudience: 'ORIGIN', now: NOW,
+  expectedPublicKeyFingerprint: fingerprint,
+  revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
 };
 
 test('valid signed approval verifies; operation hash is descriptor-bound', () => {
@@ -349,10 +363,10 @@ test('regression X-5: decideRequestAndConsume allows once; replay denies', () =>
   // No consumption store: approval-bearing allow is refused.
   assert.equal(decideRequestAndConsume({ ops: [op], routingInput }, ctx, {}).decision, 'deny');
   // D4: hand-built verifiedApprovals without signature proof refuse.
-  const unsigned = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { storeDir: dir, expectedHeadHash: '0'.repeat(64) });
+  const unsigned = decideRequestAndConsume({ ops: [op], routingInput }, ctx, { ...trustedExec, storeDir: dir, expectedHeadHash: '0'.repeat(64) });
   assert.equal(unsigned.decision, 'deny');
   assert.ok(unsigned.premiseErrors.includes('SIGNATURE_VERIFICATION_REQUIRED'));
-  const execOpts = { storeDir: dir, signedApprovals: [signedFor(op)], publicKey, expectedHeadHash: '0'.repeat(64) };
+  const execOpts = { ...trustedExec, storeDir: dir, signedApprovals: [signedFor(op)], expectedHeadHash: '0'.repeat(64) };
   const first = decideRequestAndConsume({ ops: [op], routingInput }, ctx, execOpts);
   assert.equal(first.decision, 'allow');
   assert.deepEqual(first.consumedApprovalIds, ['appr-x']);
@@ -548,7 +562,7 @@ test('regression Claude-v5: gate re-checks status/cost/issuedAt/TTL; pure decide
   assert.deepEqual(consumed, []);
   const dir = mkdtempSync(join(tmpdir(), 's3-claude-v5-'));
   const exec = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
-    { storeDir: dir, signedApprovals: [signedFor(op)], publicKey, expectedHeadHash: '0'.repeat(64) });
+    { ...trustedExec, storeDir: dir, signedApprovals: [signedFor(op)], expectedHeadHash: '0'.repeat(64) });
   assert.equal(exec.decision, 'allow');
   assert.deepEqual(exec.consumedApprovalIds, ['appr-x']);
   assert.deepEqual(consumed, []);
@@ -652,7 +666,7 @@ test('regression D2/D4/D6 (Claude v7): getter cannot re-consume; execution needs
     nonce: '0123456789abcdef0123',
   }), other.privateKey);
   const denied = decideRequestAndConsume({ ops: [op], routingInput }, ctx,
-    { storeDir: dir3, signedApprovals: [wrongKey], publicKey, expectedHeadHash: '0'.repeat(64) });
+    { ...trustedExec, storeDir: dir3, signedApprovals: [wrongKey], expectedHeadHash: '0'.repeat(64) });
   assert.equal(denied.decision, 'deny');
   assert.ok(denied.premiseErrors.some((e) => e.startsWith('SIGNATURE_INVALID:appr-x:')));
   assert.equal(denied.consumedHeadHash, null);

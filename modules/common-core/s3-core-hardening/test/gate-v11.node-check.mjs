@@ -4,8 +4,8 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createExecutionGate, normalizeOp, operationDigest } from '../src/normalize-decide.mjs';
-import { approvalPayload, signApproval, verifiedApprovalsFromRecords, publicKeyFingerprint } from '../src/approval-signature.mjs';
+import { createExecutionGate, decideRequestAndConsume, normalizeOp, operationDigest } from '../src/normalize-decide.mjs';
+import { approvalPayload, signApproval, verifiedApprovalsFromRecords, publicKeyFingerprint, consumeSignedApproval } from '../src/approval-signature.mjs';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 const NOW = Date.parse('2026-12-01T00:30:00Z');
@@ -90,6 +90,71 @@ test('constant trusted clock is refused', () => {
   assert.ok(approverExpired.premiseErrors
     .includes('APPROVER_REGISTRATION_EXPIRED'));
   assert.equal(gate([c5]).approverId, 'approver-1');
+  // Residual bypasses (2027-01-02): direct execution/consumption
+  // entries without trusted config, ops-getter TOCTOU against the
+  // registry check, revoked key on approval-free work, malformed
+  // revocation contents, and post-construction registry revocation
+  // must all deny without consuming.
+  const direct = decideRequestAndConsume(c5.input,
+    { now: NOW, verifiedApprovals: c5.input.verifiedApprovals,
+      originSystem: 'SOLA', audience: 'SOLA',
+      describeOperation: () => ({ operationType: 'production-publish', targetHash: c5.h }),
+      resolveApproval: () => c5.rec.payload },
+    { storeDir: mkdtempSync(join(tmpdir(), 'gate-')),
+      expectedHeadHash: '0'.repeat(64), signedApprovals: [c5.rec], publicKey });
+  assert.equal(direct.decision, 'deny');
+  assert.ok(direct.premiseErrors.includes('APPROVER_REGISTRY_REQUIRED'));
+  assert.deepEqual(direct.consumedApprovalIds, []);
+  const directConsume = consumeSignedApproval(c5.rec,
+    { publicKey, now: NOW, expectedOperationType: 'production-publish',
+      expectedTargetHash: c5.h, expectedAudience: 'SOLA',
+      storeDir: mkdtempSync(join(tmpdir(), 'gate-')),
+      expectedHeadHash: '0'.repeat(64) });
+  assert.equal(directConsume.ok, false);
+  assert.ok(directConsume.errors.includes('PUBLIC_KEY_FINGERPRINT_PIN_REQUIRED'));
+  let opsReads = 0;
+  const getterInput = { routingInput: c5.input.routingInput,
+    verifiedApprovals: c5.input.verifiedApprovals,
+    get ops() { opsReads += 1; return c5.input.ops; } };
+  assert.equal(gate([c5]).execute(getterInput, [c5.rec]).decision, 'allow');
+  assert.equal(opsReads, 1);
+  const billing = (() => {
+    const base = { id: 's1', type: 'billing', destination: 'external',
+      dataClass: 'L0', containsSecretValue: false, costUsd: 0,
+      irreversible: true, payloadDigest: D,
+      endpoint: 'https://endpoint.example.com/x', approvalId: 'c6' };
+    const h = operationDigest(base);
+    const rec = signApproval(approvalPayload({ approvalId: 'c6',
+      audience: 'SOLA', operationType: 'billing', targetHash: h,
+      issuedAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-01T01:00:00Z',
+      nonce: 'n'.repeat(20) }), privateKey);
+    return { h, rec, input: { ops: [normalizeOp({ ...base, targetHash: h })],
+      routingInput: { requestId: 's1', artifactKind: 'execution',
+        dataClass: 'L0', costUsd: 0, irreversible: true,
+        containsSecretValue: false, destination: 'external',
+        endpoint: base.endpoint, payloadHash: h, operationHash: h,
+        payloadDigest: D, approval: { approvalId: 'c6' } },
+      verifiedApprovals: verifiedApprovalsFromRecords([rec],
+        { publicKey, now: NOW, expectedAudience: 'SOLA' }) } };
+  })();
+  const unregistered = gate([billing], {
+    describeOperation: () => ({ operationType: 'billing', targetHash: billing.h }),
+    resolveApproval: () => billing.rec.payload,
+  }).execute(billing.input, [billing.rec]);
+  assert.equal(unregistered.decision, 'deny');
+  assert.ok(unregistered.premiseErrors
+    .includes('APPROVER_OPERATION_TYPE_NOT_REGISTERED:billing'));
+  assert.deepEqual(unregistered.consumedApprovalIds, []);
+  assert.throws(() => gate([c5], { revokedApprovalIds: [123] }),
+    /REVOCATION_LIST_INVALID/);
+  const c7 = card('c7');
+  const liveRegistry = [{ ...registry[0] }];
+  const liveGate = gate([c7], { approverRegistry: liveRegistry });
+  liveRegistry[0].revoked = true;
+  const revokedLater = liveGate.execute(c7.input, [c7.rec]);
+  assert.equal(revokedLater.decision, 'deny');
+  assert.ok(revokedLater.premiseErrors.includes('APPROVER_REVOKED'));
+  assert.deepEqual(revokedLater.consumedApprovalIds, []);
 });
 test('S3 op identifiers use the 256 cap', () => {
   assert.equal(normalizeOp({ id: 'i'.repeat(257) }).id, null);

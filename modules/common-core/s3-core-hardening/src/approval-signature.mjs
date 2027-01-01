@@ -129,6 +129,26 @@ function readRevocationList(value, kind) {
     return out;
   } catch { return 'INVALID'; }
 }
+// Execution/consumption entries (not pure judgement helpers) must
+// carry explicit, well-formed revocation state: absence is not
+// "nothing revoked", and a malformed list never reads as empty.
+// Returns named errors; empty array means both lists are present
+// and valid. Shared by consumeSignedApproval and the execution
+// gate so no entry point can skip revocation by omitting it.
+export function revocationListErrors(revokedApprovalIds,
+  revokedPublicKeyFingerprints) {
+  const errors = [];
+  if (revokedApprovalIds === undefined) errors.push('REVOKED_APPROVAL_IDS_REQUIRED');
+  else if (readRevocationList(revokedApprovalIds, 'id') === 'INVALID') {
+    errors.push('REVOCATION_LIST_INVALID');
+  }
+  if (revokedPublicKeyFingerprints === undefined) {
+    errors.push('REVOKED_PUBLIC_KEY_FINGERPRINTS_REQUIRED');
+  } else if (readRevocationList(revokedPublicKeyFingerprints, 'hex') === 'INVALID') {
+    errors.push('REVOCATION_LIST_INVALID');
+  }
+  return [...new Set(errors)];
+}
 function revocationErrors(opts, approvalId) {
   const errors = [];
   const revokedIds = readRevocationList(opts.revokedApprovalIds, 'id');
@@ -406,6 +426,23 @@ export function consumeSignedApproval(rawRecord, rawOpts = {}) {
   }
   const verdict = verifyApproval(record, opts);
   if (!verdict.ok) return verdict;
+  // Residual bypass (2027-01-02): this is a state-changing entry,
+  // so the trusted-side configuration is REQUIRED here, not
+  // optional as in the pure verify helpers. Without a pinned key
+  // fingerprint and explicit revocation lists, any self-minted key
+  // could consume cards through this entry while bypassing the
+  // execution gate's registry/pin/revocation checks entirely.
+  // Head-pin absence keeps its established error precedence.
+  if (!isHex64(opts.expectedHeadHash)) {
+    return { ok: false, errors: ['CONSUMED_HEAD_PIN_REQUIRED'] };
+  }
+  const trustedErrors = [];
+  if (!isHex64(opts.expectedPublicKeyFingerprint)) {
+    trustedErrors.push('PUBLIC_KEY_FINGERPRINT_PIN_REQUIRED');
+  }
+  trustedErrors.push(...revocationListErrors(opts.revokedApprovalIds,
+    opts.revokedPublicKeyFingerprints));
+  if (trustedErrors.length > 0) return { ok: false, errors: trustedErrors };
   const nowMs = typeof opts.now === 'number' ? opts.now : parseIsoInstant(opts.now);
   return consumeApprovalId(storeDir, record.payload.approvalId, {
     targetHash: record.payload.targetHash,

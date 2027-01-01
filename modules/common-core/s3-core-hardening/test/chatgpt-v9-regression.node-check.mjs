@@ -23,7 +23,7 @@ import {
 } from '../src/normalize-decide.mjs';
 import {
   approvalPayload, consumeSignedApproval, signApproval, verifyApproval,
-  verifiedApprovalsFromRecords,
+  verifiedApprovalsFromRecords, publicKeyFingerprint,
 } from '../src/approval-signature.mjs';
 import { buildEntry, sourceHash, verifyChain } from '../src/ledger-chain.mjs';
 
@@ -188,6 +188,8 @@ test('v9 F-04: consumption pin is required; a wiped store stays dead', () => {
   const opts = {
     publicKey, expectedOperationType: 'data-delete', expectedTargetHash: H, expectedAudience: 'ORIGIN',
     now: NOW, storeDir: store(),
+    expectedPublicKeyFingerprint: publicKeyFingerprint(publicKey),
+    revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
   };
   assert.deepEqual(consumeSignedApproval(card, opts).errors,
     ['CONSUMED_HEAD_PIN_REQUIRED']);
@@ -269,6 +271,12 @@ test('v9 F-07: execution entry denies without partial consumption', () => {
         : { operationType: 'data-delete',
             targetHash: (obj.stepId === 's1' ? op1 : op2).targetHash }) },
     { storeDir: dir, publicKey, expectedHeadHash: pre.headHash,
+      expectedPublicKeyFingerprint: publicKeyFingerprint(publicKey),
+      revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
+      approverRegistry: [{ approverId: 'approver-1',
+        publicKeyFingerprint: publicKeyFingerprint(publicKey),
+        audiences: ['ORIGIN'], operationTypes: ['data-delete'],
+        expiresAt: '2027-01-01T00:00:00Z' }],
       signedApprovals: [card(op1), card(op2)] });
   assert.equal(r.decision, 'deny');
   assert.ok(r.premiseErrors.includes('ALREADY_CONSUMED'));

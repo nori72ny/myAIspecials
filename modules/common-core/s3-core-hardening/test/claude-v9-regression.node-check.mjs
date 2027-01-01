@@ -13,6 +13,7 @@ import {
   createExecutionGate, decideOps, decideRequest, decideRequestAndConsume,
   operationDigest, MAX_OPERATIONS,
 } from '../src/normalize-decide.mjs';
+import { publicKeyFingerprint } from '../src/approval-signature.mjs';
 
 const NOW = Date.parse('2026-12-31T00:00:00Z');
 const H = 'a'.repeat(64); const G = '0'.repeat(64);
@@ -28,9 +29,17 @@ function peerReq(cls = 'L0', flags = {}) {
     destination: 'peer', payloadHash: H,
     operationHash: operationDigest(op), payloadDigest: H, ...flags } } };
 }
+const { publicKey: gatePublicKey } = generateKeyPairSync('ed25519');
+const gateFingerprint = publicKeyFingerprint(gatePublicKey);
+const trustedExec = { publicKey: gatePublicKey,
+  expectedPublicKeyFingerprint: gateFingerprint,
+  revokedApprovalIds: [], revokedPublicKeyFingerprints: [],
+  approverRegistry: [{ approverId: 'approver-1',
+    publicKeyFingerprint: gateFingerprint, audiences: ['ORIGIN'],
+    operationTypes: [], expiresAt: '2027-01-01T00:00:00Z' }] };
 const execPeer = (input, desc) => decideRequestAndConsume(input,
   { now: NOW, describeOperation: desc, originSystem: 'ORIGIN', audience: 'ORIGIN' },
-  { storeDir: store(), expectedHeadHash: G });
+  { ...trustedExec, storeDir: store(), expectedHeadHash: G });
 
 test('v9 F-1: trusted descriptor binds content even when targetHash omitted', () => {
   const { op, input } = peerReq();
