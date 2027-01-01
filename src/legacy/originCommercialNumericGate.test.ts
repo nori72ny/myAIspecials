@@ -197,3 +197,68 @@ describe("applyOriginCommercialNumericGate rebase hardening (2027-01-02)", () =>
     expect(gate.text).toBe(answer);
   });
 });
+
+describe("kanji numeral scan is linear (CodeQL polynomial-redos, alert 1070)", () => {
+  const filler = "概要として、導入前に条件を確認することが大切です。サポート体制や解約条件も合わせて見ておくと安心です。";
+
+  it("handles a long kanji run with no following unit without removing", () => {
+    // The old /([一…億]+)\s*(円|…)/g backtracked at every start
+    // position inside such a run (quadratic in the run length).
+    const answer = `年会費は${"一万".repeat(10_000)}の区分です。${filler}`;
+    const gate = applyOriginCommercialNumericGate("年会費は", answer);
+    expect(gate.removedCount).toBe(0);
+    expect(gate.text).toBe(answer);
+  });
+
+  it("handles a long kanji run in the question without hanging", () => {
+    const question = `年会費は${"一万".repeat(10_000)}ですか`;
+    const answer = `年会費は一万二千円です。${filler}`;
+    const gate = applyOriginCommercialNumericGate(question, answer);
+    expect(gate.removedCount).toBe(1);
+    expect(gate.text).not.toContain("一万二千円");
+  });
+
+  it("still removes a long kanji run that does end in a unit", () => {
+    const answer = `年会費は${"一".repeat(5_000)}円です。${filler}`;
+    const gate = applyOriginCommercialNumericGate("年会費は", answer);
+    expect(gate.removedCount).toBe(1);
+  });
+
+  it.each([
+    "年会費は一万二千 円です。",
+    "年会費は一万二千　円です。",
+    "年会費は一万二千\t円です。",
+    "会員数は三千人です。",
+    "提携施設数は一万施設です。",
+    "年会費は一万円で、会員数は三千人です。",
+    "区分は一二三で、年会費は一万円です。",
+  ])("removes kanji figure at scan boundaries: %s", (sentence) => {
+    const gate = applyOriginCommercialNumericGate("年会費と会員数は", `${sentence}${filler}`);
+    expect(gate.removedCount).toBe(1);
+  });
+
+  it.each([
+    "年会費は一万二千ほどです。",
+    "提携施設数は一万施です。",
+    "年会費は一万二千の区分です。",
+  ])("keeps kanji run without a complete unit: %s", (sentence) => {
+    const answer = `${sentence}${filler}`;
+    const gate = applyOriginCommercialNumericGate("年会費と提携施設数は", answer);
+    expect(gate.removedCount).toBe(0);
+    expect(gate.text).toBe(answer);
+  });
+
+  it("keeps a figure the question supplied in kanji numerals", () => {
+    const answer = `年会費は12,000円ですね。${filler}`;
+    const gate = applyOriginCommercialNumericGate("年会費は一万二千円のカードについて", answer);
+    expect(gate.removedCount).toBe(0);
+    expect(gate.text).toBe(answer);
+  });
+
+  it("keeps a kanji figure derived from the question's kanji figure", () => {
+    const answer = `年間の料金は六万円です。${filler}`;
+    const gate = applyOriginCommercialNumericGate("月額五千円のプランの年間料金は", answer);
+    expect(gate.removedCount).toBe(0);
+    expect(gate.text).toBe(answer);
+  });
+});

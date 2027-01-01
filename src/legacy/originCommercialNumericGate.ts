@@ -66,7 +66,11 @@ const COMMERCIAL_NUMERIC_KEYWORD =
 const NUMERIC_VALUE_WITH_UNIT =
   /(\d[\d,]*(?:\.\d+)?)\s*(万|億|千)?\s*(円|ドル|ユーロ|ウォン|ポイント|パーセント|%|割|店舗|施設|件|社|人|か所|箇所|店|名|yen|JPY|dollars?|points?)/gi;
 const DOLLAR_VALUE = /[$¥]\s*(\d[\d,]*(?:\.\d+)?)/g;
-const KANJI_VALUE = /([一二三四五六七八九十百千万億]+)\s*(円|ドル|ポイント|人|件|社|店|施設)/g;
+// Kanji-numeral values are scanned by extractKanjiValues below, not
+// by a regular expression: /([一…億]+)\s*(円|…)/ on a long kanji run
+// with no following unit backtracks at every start position inside
+// the run, which is polynomial in the run length on uncontrolled
+// answer/question text (CodeQL js/polynomial-redos, alert 1070).
 
 const HYPOTHETICAL_FRAMING =
   /仮定|前提として|想定|シナリオ|仮に|もし|の場合|ならば/;
@@ -147,6 +151,54 @@ function parseKanjiNumeral(text: string): number | null {
   return seen ? total + section + current : null;
 }
 
+const KANJI_NUMERAL_CHARS = new Set("一二三四五六七八九十百千万億");
+const KANJI_VALUE_UNITS = ["円", "ドル", "ポイント", "人", "件", "社", "店", "施設"];
+
+/** The exact character set JavaScript's \s matches, checked by code. */
+function isRegexWhitespace(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    code === 0x09 || code === 0x0a || code === 0x0b || code === 0x0c ||
+    code === 0x0d || code === 0x20 || code === 0xa0 || code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) || code === 0x2028 ||
+    code === 0x2029 || code === 0x202f || code === 0x205f ||
+    code === 0x3000 || code === 0xfeff
+  );
+}
+
+/**
+ * Kanji-numeral values followed by a commercial unit, in one
+ * left-to-right pass. This preserves the old
+ * /([一二三四五六七八九十百千万億]+)\s*(円|ドル|ポイント|人|件|社|店|施設)/g
+ * semantics exactly: a maximal kanji run, optional whitespace, then
+ * a unit. A run not followed by a unit cannot match at any inner
+ * start position either (the next character there is still a kanji
+ * numeral, never whitespace or a unit head), so the whole run is
+ * skipped at once and total work stays linear in the input length.
+ * After a match, scanning resumes right after the unit, as with
+ * matchAll. Unit heads are all distinct, so check order is moot.
+ */
+function extractKanjiValues(text: string): number[] {
+  const values: number[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (!KANJI_NUMERAL_CHARS.has(text[i])) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < text.length && KANJI_NUMERAL_CHARS.has(text[i])) i += 1;
+    let j = i;
+    while (j < text.length && isRegexWhitespace(text[j])) j += 1;
+    const unit = KANJI_VALUE_UNITS.find((u) => text.startsWith(u, j));
+    if (unit === undefined) continue; // i already past the whole run
+    const value = parseKanjiNumeral(text.slice(start, i));
+    if (value !== null) values.push(value);
+    i = j + unit.length;
+  }
+  return values;
+}
+
 const SCALE: Record<string, number> = { 千: 1_000, 万: 10_000, 億: 100_000_000 };
 
 /** Commercial-unit values stated in a sentence (scaled to base units). */
@@ -160,10 +212,7 @@ function extractCommercialValues(sentence: string): number[] {
   for (const match of text.matchAll(DOLLAR_VALUE)) {
     values.push(Number(match[1].replace(/,/g, "")));
   }
-  for (const match of text.matchAll(KANJI_VALUE)) {
-    const value = parseKanjiNumeral(match[1]);
-    if (value !== null) values.push(value);
-  }
+  values.push(...extractKanjiValues(text));
   return values;
 }
 
@@ -181,10 +230,7 @@ function questionNumericValues(question: string): number[] {
     // The unscaled reading also counts (e.g. "2万" answering "2").
     if (match[2]) values.push(base);
   }
-  for (const match of text.matchAll(KANJI_VALUE)) {
-    const value = parseKanjiNumeral(match[1]);
-    if (value !== null) values.push(value);
-  }
+  values.push(...extractKanjiValues(text));
   return values.slice(0, 16);
 }
 
