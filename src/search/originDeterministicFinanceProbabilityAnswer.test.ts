@@ -83,6 +83,11 @@ describe("2026-12-30 production paraphrases fire (F2/F3/P1/P2/P3)", () => {
     expect(a).toContain("3,139,273円");
     expect(a).toContain("元利均等");
     expect(a).toContain("ボーナス払いなし");
+    // The 13円 gap between displayed monthly×60 (3,139,260円) and the
+    // displayed total must be explained, not left as an apparent error
+    // (2027-01-01 external inspection, rounding axis).
+    expect(a).toContain("総返済額は丸め前の月額×60回で計算しているため");
+    expect(a).toContain("表示上の月額×60回とは13円多くなります");
   });
   it("P1 Bayes with 特異度 stated carries the natural-frequency breakdown", () => {
     const a = answerFor("ある病気の有病率が1%、検査の感度が90%、特異度が95%のとき、検査で陽性になった人が実際に病気である確率を求めてください");
@@ -139,5 +144,24 @@ describe("2026-12-30 paraphrase near-misses stay unparsed", () => {
   });
   it("two events without stated independence (X2 family)", () => {
     expect(parseOriginDeterministicFinanceProbabilityQuestion("事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください")).toBeNull();
+  });
+});
+
+describe("silent-rounding marker (2027-01-02 boundary slice)", () => {
+  it("compound result that rounds to whole yen carries 約; exact simple interest does not", () => {
+    const compound = answerFor("1000000円を年率3%の複利で5年運用すると、いくらになりますか");
+    expect(compound).toContain("約1,159,274円");
+    const simple = answerFor("500000円を年率2%の単利で3年運用すると、いくらになりますか");
+    expect(simple).toContain("530,000円");
+    expect(simple).not.toContain("約530,000円");
+  });
+  it("non-integer expected value carries 約", () => {
+    // 10%×50,005円 + 30%×10,000円 + 60%×0円 = 8,000.5円 → 約8,001円
+    const ev = answerFor("くじで10%の確率で50005円、30%の確率で10000円、60%の確率で0円がもらえるとき、期待値はいくらですか");
+    expect(ev).toContain("約8,001円");
+  });
+  it("sub-yen and beyond-safe-integer amounts do not fire", () => {
+    expect(parseAmountToken("100.5")).toBeNull();
+    expect(parseAmountToken("12345678901234567890")).toBeNull();
   });
 });

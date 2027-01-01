@@ -194,9 +194,19 @@ describe("2026-12-30 production paraphrases fire (A2/A2b/A4/A5/A6)", () => {
     const a2 = answerFor("64000円の商品を35%値上げした後、さらに20%値下げすると最終価格はいくらですか");
     expect(a2).toContain("69,120円");
     expect(a2).toContain("86,400円");
-    expect(answerFor("64000円を35%増やした後、20%減らすといくらになりますか")).toContain("69,120円");
+    // Exact sentence pinned: the lead surface must be nominalised
+    // (〜した金額は、), never the question's dictionary-form verb + は
+    // (「…20%減らすは、」 was flagged by the 2027-01-01 external inspection).
+    expect(answerFor("64000円を35%増やした後、20%減らすといくらになりますか")).toBe(
+      "64,000円を35%増やした後、さらに20%減らした金額は、69,120円です（途中: 35%増やした後は86,400円）。",
+    );
     // The pre-existing てから shape still fires after the primitive refactor.
-    expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toContain("49,500円");
+    expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toBe(
+      "50,000円を10%増やした後、さらに10%減らした金額は、49,500円です（途中: 10%増やした後は55,000円）。",
+    );
+    expect(answerFor("10000円を10%減らした後、10%増やすといくらになりますか")).toBe(
+      "10,000円を10%減らした後、さらに10%増やした金額は、9,900円です（途中: 10%減らした後は9,000円）。",
+    );
   });
   it("A4 tax-included price then percent discount", () => {
     const a4 = answerFor("税抜価格12000円の商品に消費税10%を加え、その税込価格から5%割引した支払額はいくらですか");
@@ -244,5 +254,16 @@ describe("2026-12-30 paraphrase near-misses stay unparsed", () => {
   });
   it("X1: standard deviation without population/sample marker still does not fire (2026-11-30 ruling)", () => {
     expect(parseOriginDeterministicNumericQuestion("データ 5, 9, 13, 17 の標準偏差を求めてください")).toBeNull();
+  });
+});
+
+describe("silent-rounding marker (2027-01-02 boundary slice)", () => {
+  it("percent-chain result that rounds to whole yen carries 約 (B18/B22)", () => {
+    expect(answerFor("999円を10%増やした後、20%減らすといくらになりますか")).toContain("約879円");
+    expect(answerFor("999999999円を35%増やした後、20%減らすといくらになりますか")).toContain("約1,079,999,999円");
+  });
+  it("sub-yen input and beyond-safe-integer base do not fire (B24/B21)", () => {
+    expect(answerFor("100.5円を10%増やした後、10%減らすといくらになりますか")).toBeNull();
+    expect(answerFor("12345678901234567890円を10%増やした後、10%減らすといくらになりますか")).toBeNull();
   });
 });
