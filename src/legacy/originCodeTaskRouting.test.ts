@@ -545,6 +545,90 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
     }
   });
 
+  // Isolated audit 2027-01-01 (fix83): mere mention of code must
+  // not cancel the general-review exclusion, quoted/negated asks
+  // are not asks, and 脆弱性をチェック/診断・問題点を洗い出 are
+  // genuine findings requests.
+  it("D01: mention is not target, quoted/negated asks are not asks", () => {
+    const py = "\n```python\ndef hello():\n    return 'hi'\n```";
+    const cases: Array<[string, boolean]> = [
+      [`映画のレビューを書いてください。コードは関係ありません。${py}`, false],
+      [`「レビューしてください」という文を英語に訳してください。${py}`, false],
+      [`レビューしてくださいとは言っていません。要約してください。${py}`, false],
+      [`コードのことは無視して、映画のレビューを書いてください。${py}`, false],
+      [`添付コードは見ないで、この本のレビューを書いてください。${py}`, false],
+      [`このコードの脆弱性をチェックしてください。${py}`, true],
+      [`このコードの脆弱性を診断してください。${py}`, true],
+      [`問題点を洗い出してください。${py}`, true],
+      [`次のPythonコードをレビューしてください。${py}`, true],
+      [`本番の脆弱性を監査してください。${py}`, true],
+      ["1たす1は何ですか？短く答えてください", false],
+      ["security変数の意味は？\n```python\nsecurity = True\n```", false],
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
+  // Claude reinspection 2027-01-01 (major finding): request form
+  // only. A review/audit word as a noun or identifier, and
+  // explanation questions about it, are ordinary prose even with
+  // a technical fence; only explicit request forms take the
+  // findings-JSON route.
+  it("D02: noun/identifier/explanation questions are not findings requests", () => {
+    const py = "\n```python\ndef review(x):\n    return x\n```";
+    const cases: Array<[string, boolean]> = [
+      [`review関数は何をしますか？${py}`, false],
+      [`review関数何しますか${py}`, false],
+      [`このreview関数の役割を教えてください。${py}`, false],
+      [`audit関数は何をしますか？${py}`, false],
+      [`レビュー関数は何をしますか？${py}`, false],
+      [`監査関数は何をしますか？${py}`, false],
+      [`このコードのreview処理を説明してください。${py}`, false],
+      [`What does the review function do?${py}`, false],
+      [`Explain the review function.${py}`, false],
+      [`この関数はレビュー用ですか？${py}`, false],
+      [`コードレビューのやり方を教えてください。${py}`, false],
+      [`セキュリティ監査とは何ですか？${py}`, false],
+      [`What is a security audit?${py}`, false],
+      [`脆弱性について教えてください。${py}`, false],
+      [`このコードのレビュー結果を教えてください。${py}`, false],
+      [`レビュー機能の使い方を説明してください。${py}`, false],
+      [`監査ログの見方を教えてください。${py}`, false],
+      [`問題点のチェックのやり方を教えてください。${py}`, false],
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
+  it("D03: explicit request forms stay genuine findings requests", () => {
+    const py = "\n```python\ndef review(x):\n    return x\n```";
+    const cases: Array<[string, boolean]> = [
+      [`このコードをレビューしてください。${py}`, true],
+      [`レビューをお願いします。${py}`, true],
+      [`コードレビューをお願いします。${py}`, true],
+      [`問題点を指摘してください。${py}`, true],
+      [`問題点の指摘をお願いします。${py}`, true],
+      [`問題点を教えてください。${py}`, true],
+      [`このコードに脆弱性はありますか？${py}`, true],
+      [`セキュリティ監査をしてください。${py}`, true],
+      [`セキュリティ監査をお願いします。${py}`, true],
+      [`脆弱性診断をお願いします。${py}`, true],
+      [`脆弱性チェックをしてください。${py}`, true],
+      [`このコードをレビューしてほしいです。${py}`, true],
+      [`Please review this code.${py}`, true],
+      [`Review this code.${py}`, true],
+      [`Audit this code.${py}`, true],
+      [`Check this code for vulnerabilities.${py}`, true],
+      [`Security audit please.${py}`, true],
+      [`Please do a security audit.${py}`, true],
+    ];
+    for (const [message, expected] of cases) {
+      expect(isOriginGenuineReviewFindingsRequest(message), message.slice(0, 60)).toBe(expected);
+    }
+  });
+
   // External reinspection P0: fence scanning must stay linear on
   // adversarial input (repeated fences, malformed headers, huge
   // unclosed fence). Bounds are generous; a quadratic scan of

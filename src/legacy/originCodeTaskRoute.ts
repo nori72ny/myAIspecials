@@ -123,13 +123,17 @@ export function classifyOriginCodeTaskKind(message: string): OriginCodeTaskKind 
  * ordinary prose answer, never to a rejection.
  */
 const TECHNICAL_FENCE_LANG = /^(?:python|py|javascript|js|typescript|ts|tsx|jsx|sql|java|c|cpp|c\+\+|csharp|cs|go|rust|rs|ruby|rb|php|swift|kotlin|scala|sh|bash|shell|zsh|powershell|ps1|html|css|scss|json|jsonc|yaml|yml|toml|ini|env|dockerfile|xml|graphql|prisma)$/i;
-const TECHNICAL_OBJECT = /コード|プログラム|スクリプト|関数|実装|クエリ|設定ファイル|構成ファイル|認証処理|認可処理|\bcode\b|\bsql\b|\bfunction\b|\bimplementation\b|\bscript\b|\bquery\b|\bconfig(?:uration)?\b/i;
 // A bare security/vulnerability word is not a review ask: it may be
 // an identifier or a definitional question ("security変数の意味は？"
 // with fenced code still took the findings route and 502'd on the
 // short plain answer, Claude reinspection 2027-01-01). Only an
 // audit/check/presence phrasing counts as a technical review ask.
-const TECHNICAL_REVIEW_ASK = /監査|audit|脆弱性(?:は|が)?(?:ありますか|あるか|ないか|診断|チェック|監査|を(?:見て|確認|チェック|指摘))|セキュリティ(?:監査|診断|チェック|レビュー|上の(?:問題|リスク|脆弱)|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)|vulnerabilit(?:y|ies)\s+(?:audit|check|scan|review)/i;
+const TECHNICAL_REVIEW_ASK = /監査|audit|脆弱性(?:は|が|を)?(?:ありますか|あるか|ないか|診断|チェック|監査|見て|確認|指摘)|セキュリティ(?:監査|診断|チェック|レビュー|上の(?:問題|リスク|脆弱)|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)|vulnerabilit(?:y|ies)\s+(?:audit|check|scan|review)/i;
+// The technical material must be the review target, not merely
+// mentioned: "映画のレビューを書いて。コードは関係ありません" plus a
+// fence took the findings route on the bare コード mention and a
+// short prose answer would 502 (isolated audit 2027-01-01).
+const TECHNICAL_TARGET = /(?:コード|プログラム|スクリプト|関数|実装|クエリ|設定ファイル|構成ファイル|認証処理|認可処理|code|sql)(?:を|の|について|は)?(?:レビュー|監査|チェック|診断|指摘|問題点)|(?:コード|プログラム|スクリプト|関数|実装)(?:レビュー|監査|チェック|診断)|\breview\s+(?:this|the following|the|it)\b|\bcode\s+review\b/i;
 // "本" must not substring-match 本番/本日/本人 (「本番の脆弱性を監査」
 // was excluded as a book review); only a book as the review object
 // counts. English objects are word-bounded for the same reason
@@ -155,7 +159,22 @@ function hasTechnicalMaterial(fences: readonly ScannedFence[]): boolean {
 // it ("コードのコメントを無視してレビュー", "ignore the code
 // comments and review this code") is still a genuine review of the
 // material; the previous proximity pattern excluded those too.
-const IGNORE_MATERIAL = /(?:コード(?:部分|全体|ブロック|そのもの)?|code\s*block)(?:は|を|も|については)?(?:無視|ignore)|\b(?:ignore|disregard)\s+(?:(?:the|this|that|supplied|following)\s+)*(?:code|snippet)(?:\s+block)?(?!\s+(?:comments?|commentary|formatting|style|whitespace))\b/i;
+const IGNORE_MATERIAL = /(?:コード(?:部分|全体|ブロック|そのもの)?|code\s*block)(?:は|を|も|については|のことは)?(?:無視|ignore|見ないで|見ずに|触れないで)|\b(?:ignore|disregard)\s+(?:(?:the|this|that|supplied|following)\s+)*(?:code|snippet)(?:\s+block)?(?!\s+(?:comments?|commentary|formatting|style|whitespace))\b/i;
+// A negated ask is not an ask ("レビューしてくださいとは言っていません").
+// Safe-side only: a missed genuine review degrades to prose.
+const NEGATED_ASK = /(?:レビュー|監査|指摘|チェック|診断)(?:してほしい|して欲しい|してください|して)?とは言っていません|(?:レビュー|監査|チェック|診断)(?:は)?(?:しないで|しなくて|不要です|不要|いりません|要りません)/;
+// Request form only (Claude reinspection 2027-01-01, major finding):
+// a review/audit word used as a noun or identifier is not an ask.
+// "review関数は何をしますか", "audit関数は何をしますか",
+// "監査関数は何をしますか", "コードレビューのやり方を教えて" and
+// "What does the review function do?" plus a technical fence took
+// the findings route on the bare word, so a short prose explanation
+// could be rejected as not-json (502). Only an explicit request
+// form counts: 〜して/してください/お願い/してほしい, a presence
+// question (脆弱性はありますか), or an English imperative
+// (review/audit/check this..., please review, security audit
+// please). A missed noun-only ask degrades to prose, never 502.
+const REVIEW_REQUEST_FORM = /(?:レビュー|監査|指摘|チェック|診断|確認)(?:を)?(?:してほしい|して欲しい|してください|して|お願い(?:します|です)?|頼みます|頼む)|(?:レビュー|監査|指摘)のお願い|問題点(?:を|が|は)?(?:指摘|教えて|洗い出|あれば|ありますか|あるか|ないか)|脆弱性(?:は|が)?(?:ありますか|あるか|ないか)|脆弱性を(?:見て|確認して|チェックして|診断して|指摘して)|セキュリティを(?:見て|確認して|チェックして)|\bplease\s+(?:review|audit|check)\b|\bplease\s+(?:do|perform|run)\s+(?:a\s+)?(?:security\s+)?(?:audit|review|check)\b|\b(?:do|perform|run)\s+a\s+security\s+(?:audit|review|check)\b|\b(?:review|audit)\s+(?:this|the following|the|it)\b|\bcheck\s+(?:this|the following|the|it|for)\b|\b(?:security|vulnerability)\s+(?:audit|review|check|scan)\s+please\b/i;
 
 export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
   if (!message) return false;
@@ -165,29 +184,39 @@ export function isOriginGenuineReviewFindingsRequest(message: string | undefined
   // trailing unclosed fence also stays safe-side: the material
   // boundary is ambiguous, so do not force the findings contract.
   if (fences.length === 0 || hasUnclosedFence || !hasTechnicalMaterial(fences)) return false;
+  // Quoted text is mentioned, not requested: "「レビューしてください」
+  // という文を英訳して" plus a fence is a translation task, and the
+  // short translated answer must not be JSON-rejected. Ask/target
+  // detection runs on prose with quoted spans removed (safe-side).
+  const ask = prose.replace(/「[^」]*」|『[^』]*』/g, " ");
   // Explicitly ignoring the supplied code ("コード部分は無視して")
   // means the review target is something else (external B03).
-  if (IGNORE_MATERIAL.test(prose)) return false;
-  const reviewAsk = /レビュー|review|監査|指摘|問題点|audit|脆弱性(?:は|が)?(?:ありますか|あるか|ないか|診断|チェック|監査)|セキュリティ(?:監査|診断|チェック|レビュー|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)/i.test(prose);
+  if (IGNORE_MATERIAL.test(ask)) return false;
+  if (NEGATED_ASK.test(ask)) return false;
+  const reviewAsk = /レビュー|review|監査|指摘|問題点|audit|脆弱性(?:は|が|を)?(?:ありますか|あるか|ないか|診断|チェック|監査|見て|確認|指摘)|セキュリティ(?:監査|診断|チェック|レビュー|を(?:見て|確認|チェック))|security\s+(?:audit|review|check)|vulnerabilit(?:y|ies)/i.test(ask);
   if (!reviewAsk) return false;
+  // Request-form gate: noun/identifier mentions and explanation
+  // questions ("review関数は何をしますか", "コードレビューの
+  // やり方") are ordinary prose, never findings-JSON.
+  if (!REVIEW_REQUEST_FORM.test(ask)) return false;
   // Definitional question about a word ("security変数の意味は？",
   // "レビューとは何ですか？") with fenced code is an ordinary short
   // question, not a findings request, unless an explicit review /
   // audit / findings ask is also present.
-  const explicitAsk = /レビュー(?:して|ください|お願い)|監査(?:して|ください)|指摘(?:して|ください)|\breview (?:this|the|it)\b/i.test(prose);
-  if (!explicitAsk && /(?:意味|とは何|どういう意味)/.test(prose)) return false;
-  const technicalObject = TECHNICAL_OBJECT.test(prose);
+  const explicitAsk = /レビュー(?:して|ください|お願い)|監査(?:して|ください)|指摘(?:して|ください)|\breview (?:this|the|it)\b/i.test(ask);
+  if (!explicitAsk && /(?:意味|とは何|どういう意味)/.test(ask)) return false;
+  const technicalTarget = TECHNICAL_TARGET.test(ask);
   // General-content review (movie/product/book...) with an unrelated
-  // fence is not a technical review, unless a technical object is
-  // explicitly the review target.
-  if (GENERAL_REVIEW_OBJECT.test(prose) && !technicalObject) return false;
+  // fence is not a technical review, unless the technical material
+  // is explicitly the review target (mere mention is not enough).
+  if (GENERAL_REVIEW_OBJECT.test(ask) && !technicalTarget) return false;
   // Writing a review is authorship, not inspecting supplied material,
-  // unless the technical object is explicit.
-  if ((/レビューを(?:書いて|作成|作って)/.test(prose) || /\bwrite (?:a |the )?review\b/i.test(prose)) && !technicalObject) return false;
-  if (technicalObject || TECHNICAL_REVIEW_ASK.test(prose)) return true;
+  // unless the technical target is explicit.
+  if ((/レビューを(?:書いて|作成|作って)/.test(ask) || /\bwrite (?:a |the )?review\b/i.test(ask)) && !technicalTarget) return false;
+  if (technicalTarget || TECHNICAL_REVIEW_ASK.test(ask)) return true;
   // Bare ask over the supplied fence ("詳しくレビューしてください" +
   // technical fence) still targets that material.
-  return /レビュー(?:して|ください|お願い)|問題点(?:を|が|は)?(?:指摘|教えて|あれば)|指摘(?:して|ください)|\breview (?:this|the following|it)\b|\bplease review\b/i.test(prose);
+  return /レビュー(?:を)?(?:して|ください|お願い|してほしい|して欲しい)|問題点(?:を|が|は|の)?(?:指摘|教えて|あれば|洗い出|チェック|確認)|指摘(?:して|ください|お願い)|指摘をお願い|\b(?:review|audit) (?:this|the following|the|it)\b|\bcheck (?:this|the following|it|for)\b|\bcheck\b[^.\n]{0,40}\bvulnerabilit(?:y|ies)\b|\bplease (?:review|audit|check)\b/i.test(ask);
 }
 
 export function decideOriginCodeTaskRoute(message: string): OriginCodeTaskRouteDecision {
