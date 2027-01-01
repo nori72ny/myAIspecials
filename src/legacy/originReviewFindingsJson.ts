@@ -134,6 +134,12 @@ export interface OriginReviewFindingsPayload {
    * discloses incompleteness instead of presenting a partial list
    * as the complete result. */
   incompleteResponse?: boolean;
+  /** Unknown top-level string fields (e.g. "note") preserved verbatim
+   * instead of vanishing when a JSON fragment is adopted. */
+  extraNotes?: string[];
+  /** True when a field exceeded its length cap and was truncated;
+   * the renderer discloses the omission instead of hiding it. */
+  truncatedFields?: boolean;
 }
 
 /**
@@ -605,7 +611,15 @@ const PROSE_HEADINGS = ["結論", "理由", "指摘", "改善コード", "修正
  */
 function isJsonOpeningShape(body: string): boolean {
   if (/^\{\s*(?:["']|[A-Za-z_][\w-]*\s*:|\}|$)/.test(body)) return true;
-  if (/^\{\s*[A-Za-z_]/.test(body)) return true;
+  // "{ x | x > 0 } が集合です" / "{userName} を置換します": a closed
+  // brace group without a key colon, followed by prose, is an
+  // ordinary answer. An unclosed "{broken" stays attempted JSON.
+  if (/^\{\s*[A-Za-z_]/.test(body)) {
+    const close = body.indexOf("}");
+    if (close !== -1 && !body.slice(0, close).includes(":")
+      && body.slice(close + 1).trim().length > 0) return false;
+    return true;
+  }
   if (/^\[\s*(?:\{|["'])/.test(body)) return true;
   if (/^\[[A-Za-z_][\w-]*$/.test(body.trim())) return true;
   if (/^\[[A-Za-z_][\w-]*\s/.test(body) && !body.slice(0, 40).includes("]")) return true;
@@ -635,6 +649,60 @@ function isSubstantiveProse(body: string): boolean {
   if (headingHits >= 2 || bulletCount >= 3 || body.includes("```")) return true;
   const segments = body.split(/[。．.!?！？\n]/).map((t) => t.trim()).filter((t) => t.length >= 8);
   return body.length >= 120 && segments.length >= 3;
+}
+
+/**
+ * Surrounding prose of an extracted JSON span: the body with the
+ * span removed, minus fences/labels/punctuation. Substantive
+ * surrounding prose must never vanish by adopting the fragment
+ * alone (2027-01-02 major: JSON-fragment adoption erased the body);
+ * such bodies fall back to plain text with the full body intact.
+ * A short preamble/postscript ("確認しました。…以上です。") is not
+ * substantive and extraction still applies.
+ */
+function surroundingProse(body: string, span: string): string {
+  const at = body.indexOf(span);
+  const rest = at === -1 ? body : body.slice(0, at) + body.slice(at + span.length);
+  return rest.replace(/```(?:json)?/gi, "").trim();
+}
+function isSubstantiveSurrounding(rest: string): boolean {
+  const meaningful = rest.replace(/[\s:：、,。.・\-—]/g, "");
+  if (meaningful.length >= 30) return true;
+  const sentences = (rest.match(/[。．.!?！？]/g) ?? []).length;
+  return sentences >= 2 && meaningful.length >= 20;
+}
+const wholeJsonShaped = (body: string): boolean =>
+  (body.startsWith("{") && body.endsWith("}"))
+  || (body.startsWith("[") && body.endsWith("]"));
+
+/**
+ * Refusal-only detection (2027-01-02 major: ordinary answers still
+ * 502): apology/error wording rejects only when nothing factual
+ * remains after stripping the refusal phrases. "申し訳ありませんが、
+ * その店は閉店しました" and "エラーが発生しました。原因は…" are
+ * answers; a refusal plus filler repetition is not.
+ */
+function isRefusalOnly(body: string): boolean {
+  if (!PROSE_REFUSAL.test(body) && !PROSE_ERROR_ONLY.test(body)) return false;
+  if (isSubstantiveProse(body)) return false;
+  if (/^I (?:cannot|can't|am unable)\b/i.test(body)
+    && !/\b(?:but|however)\b/i.test(body)
+    && (body.match(/[.!?]/g) ?? []).length <= 1) return true;
+  const rest = body
+    .replace(/申し訳ありませんが[、,]?/g, "")
+    .replace(/申し訳ありません[。.]?/g, "")
+    .replace(/(?:対応|お答え|回答|ご対応)できません[。.]?/g, "")
+    .replace(/エラーが発生(?:しました|しています|したため|のため)[。.]?/g, "")
+    .replace(/再試行してください[。.]?/g, "")
+    .replace(/I (?:cannot|can't|am unable)[^,.]*/gi, "")
+    .replace(/as an AI[^,.]*/gi, "")
+    .trim();
+  const meaningful = rest.replace(/[\s、,。.・\-—:：]/g, "");
+  if (meaningful.length < 12) return true;
+  if (new Set(meaningful).size <= 3) return true; // filler repetition
+  if (/^(?:分かりません|わかりません|不明です|答えられません|できません)/.test(meaningful)
+    && meaningful.length < 30) return true;
+  return false;
 }
 
 /**
@@ -805,6 +873,7 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
   let rescued: OriginReviewFindingsParseResult["rescued"];
   let sawParsedObject = false;
   let sawFindingsShapedObject = false;
+  let sawExtractedFragmentWithProse = false;
   let schemaDetail: OriginReviewFindingsRejectDetail | null = null;
   // Longest span first: the outer object is the payload, while the
   // nested finding objects that follow it in document order used to
@@ -819,10 +888,10 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
   // A truncated body has no balanced outer span; its completed
   // form is tried last so intact candidates always win.
   const completed = completeTruncatedJson(body);
-  const attempts: Array<{ text: string; tier?: OriginReviewFindingsParseResult["rescued"] }> =
+  const attempts: Array<{ text: string; tier?: OriginReviewFindingsParseResult["rescued"]; span?: string }> =
     candidates.flatMap((candidate) => [
-      { text: candidate, tier: candidate !== body ? "extracted-json" as const : undefined },
-      { text: repairJson(candidate), tier: "repaired-json" as const },
+      { text: candidate, tier: candidate !== body ? "extracted-json" as const : undefined, span: candidate },
+      { text: repairJson(candidate), tier: "repaired-json" as const, span: candidate },
     ]);
   if (completed) {
     attempts.push({ text: completed, tier: "completed-json" });
@@ -831,8 +900,12 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
   // Top-level array: either [{...payload...}] or a bare findings
   // array [{finding}, ...] / ["finding", ...].
   if (body.startsWith("[")) {
-    attempts.push({ text: body, tier: "extracted-json" });
-    attempts.push({ text: repairJson(body), tier: "repaired-json" });
+    // Array first: span candidates inside would otherwise adopt the
+    // first object alone and erase its siblings.
+    attempts.unshift(
+      { text: body, tier: "extracted-json" },
+      { text: repairJson(body), tier: "repaired-json" },
+    );
   }
   // Last resort (third round): token-level loose repair of the
   // whole body, only reached when every stricter attempt failed
@@ -847,13 +920,45 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     let record: Record<string, unknown> | null = null;
     if (isRecord(value)) record = unwrapRecord(value);
     else if (Array.isArray(value) && value.length > 0) {
-      const first = value.find((item) => isRecord(item) && extractConclusion(unwrapRecord(item)));
-      record = first && isRecord(first) ? unwrapRecord(first) : { findings: value };
+      const payloads = value.filter(
+        (item): item is Record<string, unknown> =>
+          isRecord(item) && Boolean(extractConclusion(unwrapRecord(item))));
+      if (payloads.length >= 2) {
+        // Several payload objects: merge instead of adopting the
+        // first and erasing the rest.
+        const unwrapped = payloads.map((item) => unwrapRecord(item));
+        record = {
+          conclusion: unwrapped.map((item) => extractConclusion(item)).join(" "),
+          findings: unwrapped.flatMap((item) => findingsArray(item) ?? []),
+          improvedCode: unwrapped.map((item) => item.improvedCode).find(
+            (v) => typeof v === "string" && v.trim()) ?? "",
+        };
+      } else if (payloads.length === 1) {
+        record = unwrapRecord(payloads[0]);
+      } else if (value.every((item) => isRecord(item)
+        && ("severity" in item || "mechanism" in item || "fix" in item
+          || FINDINGS_KEYS.some((key) => key in item)))) {
+        record = { findings: value };
+      }
+      // A plain data array (["りんご","みかん"], [{"name":…}]) is an
+      // ordinary answer, not findings: leave record null so the
+      // plain-text fallback returns the body unchanged.
+      if (!record) sawParsedObject = true;
     }
     if (!record) continue;
+    // Fragment adoption must not erase substantive surrounding
+    // prose: skip this candidate; classification then falls back
+    // to plain text with the full body preserved.
+    if (attempt.span && attempt.span !== body && !wholeJsonShaped(body)
+      && isSubstantiveSurrounding(surroundingProse(body, attempt.span))) {
+      sawExtractedFragmentWithProse = true;
+      continue;
+    }
     sawParsedObject = true;
     if (CONCLUSION_KEYS.some((key) => key in record)
       || FINDINGS_KEYS.some((key) => key in record)
+      || "severity" in record || "improvedCode" in record
+      || "verificationCheck" in record
       || firstFindingTitle(record)) {
       sawFindingsShapedObject = true;
     }
@@ -885,20 +990,29 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     //   findings-key mentions in prose are ordinary answers.
     const proseDetail: OriginReviewFindingsRejectDetail =
       body.length >= 300 ? "prose-unstructured" : "no-object";
+    if (sawExtractedFragmentWithProse) {
+      // A valid fragment inside substantive prose: return the whole
+      // body as plain text instead of adopting the fragment alone.
+      return { payload: null, rejectReason: "not-json", rejectDetail: proseDetail, bodyChars };
+    }
     if (sawParsedObject && !sawFindingsShapedObject) {
-      // Pure non-findings object: keep the schema rejection. The same
-      // object embedded as an example inside prose (balanced braces,
-      // prose around it) is an ordinary answer, not a 502.
-      const balanced = (body.match(/\{/g) ?? []).length === (body.match(/\}/g) ?? []).length;
-      if (!balanced || body.startsWith("{") || !/[ぁ-んァ-ヶ一-龠]/.test(body)) {
-        return { payload: null, rejectReason: "schema", rejectDetail: schemaDetail ?? "conclusion-missing", bodyChars };
-      }
+      // A parsed non-findings object ({"answer":2}, {"name":"太郎"})
+      // is the model's ordinary answer in JSON form, not a findings
+      // contract violation: plain-text fallback, never a 502.
+      // Findings-shaped schema violations reject above.
       return { payload: null, rejectReason: "not-json", rejectDetail: proseDetail, bodyChars };
     }
     if (isJsonOpeningShape(body) || hasJsonObjectFragment(body)) {
+      // Broken fragment embedded in substantive prose (an invalid-JSON
+      // example being explained) is an ordinary answer; a fragment
+      // after a mere preamble stays broken-json for failover.
+      const withoutFragments = body.replace(/\{[^{}]*\}/g, "").replace(/\{[^}]*$/, "");
+      if (!isJsonOpeningShape(body) && isSubstantiveSurrounding(withoutFragments)) {
+        return { payload: null, rejectReason: "not-json", rejectDetail: proseDetail, bodyChars };
+      }
       return { payload: null, rejectReason: "not-json", rejectDetail: "broken-json", bodyChars };
     }
-    if ((PROSE_REFUSAL.test(body) || PROSE_ERROR_ONLY.test(body)) && !isSubstantiveProse(body)) {
+    if (isRefusalOnly(body)) {
       return { payload: null, rejectReason: "not-json", rejectDetail: "prose-refusal", bodyChars };
     }
     return { payload: null, rejectReason: "not-json", rejectDetail: proseDetail, bodyChars };
@@ -944,6 +1058,32 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
     findings.push({ severity, location, title, mechanism, fix });
   }
   const selfReport = validSelfReport(parsed.selfReport);
+  const knownKeys = new Set<string>([
+    ...CONCLUSION_KEYS, ...FINDINGS_KEYS, ...WRAPPER_KEYS,
+    "improvedCode", "improved_code", "fixedCode", "code",
+    "equivalence", "boundary", "boundaries",
+    "verificationCheck", "verification_check", "verification",
+    "selfReport", "severity", "location", "line", "title", "name",
+    "mechanism", "description", "detail", "fix", "recommendation",
+    "suggestion",
+  ]);
+  const extraNotes = Object.entries(parsed)
+    .filter(([key, value]) => !knownKeys.has(key)
+      && typeof value === "string" && value.trim().length > 0)
+    .map(([key, value]) => `${key}: ${(value as string).trim().slice(0, 800)}`)
+    .slice(0, 5);
+  const rawConclusion = extractConclusion(parsed);
+  const overCap = (value: unknown, cap: number): boolean =>
+    typeof value === "string" && value.length > cap;
+  const truncatedFields = rawConclusion.length > FIELD_CAPS.conclusion
+    || overCap(parsed.improvedCode, FIELD_CAPS.improvedCode)
+    || overCap(parsed.equivalence, FIELD_CAPS.equivalence)
+    || overCap(parsed.boundary, FIELD_CAPS.boundary)
+    || overCap(parsed.verificationCheck, FIELD_CAPS.verificationCheck)
+    || (rawArray ?? []).some((item) => isRecord(item) && (
+      overCap(item.title, FIELD_CAPS.title)
+      || overCap(item.mechanism, FIELD_CAPS.mechanism)
+      || overCap(item.fix, FIELD_CAPS.fix)));
   return {
     payload: {
       conclusion,
@@ -954,6 +1094,8 @@ export function parseOriginReviewFindingsJsonWithDiagnostic(
       verificationCheck: truncatedString(parsed.verificationCheck ?? parsed.verification_check ?? parsed.verification, FIELD_CAPS.verificationCheck),
       selfReport: selfReport === undefined ? null : selfReport,
       ...(droppedFindingsCount > 0 ? { droppedFindingsCount } : {}),
+      ...(extraNotes.length > 0 ? { extraNotes } : {}),
+      ...(truncatedFields ? { truncatedFields: true } : {}),
       ...(rescued === "completed-json" ? { incompleteResponse: true } : {}),
     },
     ...(rescued ? { rescued } : {}),
@@ -1008,6 +1150,12 @@ export function renderOriginReviewFindings(payload: OriginReviewFindingsPayload)
   }
   if (payload.incompleteResponse) {
     lines.push("※応答が途中で途切れたため、後続の指摘が欠けている可能性があります。表示は完全な一覧ではありません。");
+  }
+  if (payload.truncatedFields) {
+    lines.push("※長さの上限のため、一部の文章を省略して表示しています。");
+  }
+  for (const note of payload.extraNotes ?? []) {
+    lines.push(`※補足: ${note}`);
   }
   lines.push("", "## 改善コード");
   if (payload.improvedCode.trim()) {

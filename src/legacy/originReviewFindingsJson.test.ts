@@ -246,6 +246,76 @@ describe("originReviewFindingsJson", () => {
       .toContain("後続の指摘が欠けている可能性があります");
   });
 
+  it("major3: ordinary answers are not 502 and JSON fragments do not erase the body (2027-01-02)", () => {
+    const ordinary = [
+      '{"answer": 2}',
+      '{"name": "太郎", "age": 30}',
+      '{name: "太郎"} です。',
+      "{ x | x > 0 } が答えの集合です。",
+      "{userName} を名前に置き換えて使います。",
+      "申し訳ありませんが、その店は昨年閉店しました。",
+      "申し訳ありませんが、東京の今日の天気は晴れです。",
+      "エラーが発生しました。原因は入力値の上限超過で、上限は100件です。",
+      "I cannot help with that, but the capital of Japan is Tokyo.",
+      '["りんご", "みかん"]',
+      '[{"name":"太郎"},{"name":"花子"}]',
+      // Broken fragment explained inside substantive prose.
+      '設定例 {"conclusion": } は無効なJSONです。理由は値が欠けているためで、正しくは文字列を入れる必要があります。',
+    ];
+    for (const body of ordinary) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(true);
+    }
+    // Valid fragment inside substantive prose: whole body preserved
+    // via plain-text fallback, fragment not adopted alone.
+    const withFragment = [
+      '結論は問題なしです。詳細として、入力検証は十分で、境界条件でも同等性が保たれ、追加の対処は不要だと確認しました。 {"conclusion":"問題なし","findings":[]}',
+      '例えば次の形式です。{"conclusion":"例の結論","findings":[]} この形式で書くと、結論と指摘が分かれて読みやすくなります。',
+    ];
+    for (const body of withFragment) {
+      const result = parseOriginReviewFindingsJsonWithDiagnostic(body);
+      expect(result.payload, body).toBeNull();
+      expect(isOriginReviewFindingsPlainTextFallback(result), body).toBe(true);
+    }
+    // Short preamble/postscript extraction still adopts.
+    const embedded = parseOriginReviewFindingsJsonWithDiagnostic(
+      `確認しました。\n${JSON.stringify(payload)}\n以上です。`);
+    expect(embedded.payload?.conclusion).toBe(payload.conclusion);
+    // Multiple payload objects merge; none is erased.
+    const merged = parseOriginReviewFindingsJson(
+      '[{"conclusion":"一つ目","findings":[]},{"conclusion":"二つ目","findings":[]}]');
+    expect(merged?.conclusion).toContain("一つ目");
+    expect(merged?.conclusion).toContain("二つ目");
+    // Unknown top-level string fields are preserved and rendered.
+    const noted = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。", findings: [],
+      note: "重要な補足がここにあります。境界条件の説明です。",
+    }));
+    expect(renderOriginReviewFindings(noted!)).toContain("重要な補足がここにあります");
+    // Over-cap truncation is disclosed, not silent.
+    const long = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "あ".repeat(400), findings: [],
+    }));
+    expect(long?.truncatedFields).toBe(true);
+    expect(renderOriginReviewFindings(long!)).toContain("省略して表示しています");
+    // Refusal-only / broken / findings-schema still reject.
+    for (const body of [
+      "申し訳ありませんが対応できません。",
+      "エラーが発生しました。再試行してください。",
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`,
+      "I cannot review this code.",
+      "{broken",
+      '結果です {"severity": "high", "title": "文字列連結", "mechanism": ',
+      JSON.stringify({ findings: [] }),
+      JSON.stringify({ conclusion: "  ", findings: [] }),
+    ]) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(false);
+    }
+  });
+
   it("renders self-report fence and zero findings", () => {
     const parsed = parseOriginReviewFindingsJson(JSON.stringify({
       ...payload,
