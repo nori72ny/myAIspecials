@@ -1,0 +1,173 @@
+{
+  "note": "許可リスト初期案。全件承認待ち(PENDING)。ToolExecutorのhttps送信は要調査のため意図的に未掲載。",
+  "entries": [
+    {
+      "kind": "httpsRequest",
+      "file": "src/mcp/mcpNodeFetch.ts",
+      "reason": "MCP経路の集約済み実送信口(許可オリジン・公開IP検査・ヘッダ許可リスト)。門番側実送信として残す案",
+      "approvalRef": "PENDING-APPROVAL: shadow-prep 03 §6.3 / 許可リスト初期内容の承認"
+    },
+    {
+      "kind": "netAgent",
+      "file": "src/mcp/mcpNodeFetch.ts",
+      "reason": "同上(https Agent構築)",
+      "approvalRef": "PENDING-APPROVAL: shadow-prep 03 §6.3"
+    },
+    {
+      "kind": "nodeNetImport",
+      "file": "src/mcp/mcpNodeFetch.ts",
+      "reason": "同上(node:https/node:net import)",
+      "approvalRef": "PENDING-APPROVAL: shadow-prep 03 §6.3"
+    },
+    {
+      "kind": "nodeNetImport",
+      "file": "src/mcp/mcpOAuthAuthorization.ts",
+      "reason": "isIPによるアドレス検査のみ。送信口ではない",
+      "approvalRef": "PENDING-APPROVAL: 許可リスト初期内容の承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/codingDatabaseStoresV14.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/codingDatabaseStoresV14.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/codingJobResultStoreV14.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/codingJobResultStoreV14.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/supabaseAgentAttachmentStore.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/supabaseAgentAttachmentStore.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/supabaseAgentRunStore.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/supabaseAgentRunStore.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/supabaseAgentRunWriteLockStore.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/supabaseAgentRunWriteLockStore.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/supabaseCodingJobStoreV14.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/supabaseCodingJobStoreV14.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/agent/supabaseRunConsumptionStore.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/agent/supabaseRunConsumptionStore.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/builder/webPublicationStoreV131.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/builder/webPublicationStoreV131.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/mcp/mcpPostgresStore.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/mcp/mcpPostgresStore.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/mcp/mcpProductionRuntime.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/mcp/mcpProductionRuntime.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "pgPool",
+      "file": "src/server/ownerSessionSharedStore.ts",
+      "reason": "pg接続。門番対象は接続先許可リスト照合とdb-connect観測までとする案(行データ走査なし)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認 (shadow-prep 03 §6.1)"
+    },
+    {
+      "kind": "pgImport",
+      "file": "src/server/ownerSessionSharedStore.ts",
+      "reason": "同上(pg import)",
+      "approvalRef": "PENDING-APPROVAL: pg接続先検査の範囲承認"
+    },
+    {
+      "kind": "childProcessImport",
+      "file": "src/agent/verificationRunner.ts",
+      "reason": "child_process。D4:本番クラウドで実コマンド実行しない。到達条件確認とcommand-classify観測のみの案",
+      "approvalRef": "PENDING-APPROVAL: D4到達条件確認 (shadow-prep 03 §6.2)"
+    },
+    {
+      "kind": "childProcessImport",
+      "file": "src/agent/codingJobExecutionEvidenceV14.ts",
+      "reason": "child_process。D4:本番クラウドで実コマンド実行しない。到達条件確認とcommand-classify観測のみの案",
+      "approvalRef": "PENDING-APPROVAL: D4到達条件確認 (shadow-prep 03 §6.2)"
+    }
+  ]
+}
