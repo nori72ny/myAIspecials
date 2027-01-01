@@ -1,4 +1,5 @@
 import { ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION } from "./originReviewFindingsJson.js";
+import { isOriginGenuineReviewFindingsRequest } from "./originCodeTaskRoute.js";
 import {
   originRequestIntentInstruction,
   type OriginRequestIntent,
@@ -2074,8 +2075,15 @@ function originAssembledDateLine(assembledInstruction: string): string {
   return line ? `\n\n${line}` : "";
 }
 
-export function originCloudflareRouteSystemInstruction(assembledInstruction: string, taskType?: string): string {
-  if (taskType === "review" || taskType === "security") {
+export function originCloudflareRouteSystemInstruction(assembledInstruction: string, taskType?: string, lastUserMessage?: string): string {
+  // 2026-12-31: taskType alone is not a review request — classifyTask
+  // defaults keyword-less ordinary questions to "review", and the
+  // findings-JSON contract then rejected their short plain answers
+  // as not-json (HTTP 502, 5/5 measured). Only a genuine review of
+  // supplied material takes the findings instruction; everything
+  // else keeps the compressed ordinary instruction below.
+  if ((taskType === "review" || taskType === "security")
+    && isOriginGenuineReviewFindingsRequest(lastUserMessage)) {
     // The alter-ego persona is a user-selected mode, not an unrelated
     // block: when the assembly carries it, the compact persona block
     // (same text route 3 uses) rides along so the mode still surfaces

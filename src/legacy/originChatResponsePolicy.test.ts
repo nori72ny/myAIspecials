@@ -1945,7 +1945,7 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
     const assembled = originChatSystemInstruction()
       + "\n\n" + originCurrentDateInstruction(Date.UTC(2026, 11, 26, 0), "ja");
     for (const taskType of ["review", "security"]) {
-      const variant = originCloudflareRouteSystemInstruction(assembled, taskType);
+      const variant = originCloudflareRouteSystemInstruction(assembled, taskType, "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```");
       // Date line is carried; the dedicated text is otherwise exact.
       expect(variant.startsWith(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION)).toBe(true);
       expect(variant).toContain("現在の日付（Asia/Tokyo）");
@@ -1999,13 +1999,50 @@ describe("calculator creation guidance (2026-12-04 completion fix)", () => {
     ];
     for (const assembled of assemblies) {
       for (const taskType of ["review", "security"]) {
-        const variant = originCloudflareRouteSystemInstruction(assembled, taskType);
+        const variant = originCloudflareRouteSystemInstruction(assembled, taskType, "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```");
         expect(variant.startsWith(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION)).toBe(true);
         expect(variant).toContain("Alter-ego mode");
         expect(variant).toContain("現在の日付（Asia/Tokyo）");
         expect(estimateOriginGroqInputTokens([variant, "x".repeat(387)]))
           .toBeLessThanOrEqual(ORIGIN_REVIEW_SECURITY_ROUTE2_INPUT_TOKEN_BUDGET);
       }
+    }
+  });
+});
+
+describe("short ordinary questions never take the findings-JSON route (2026-12-31 502 fix)", () => {
+  it("keeps the compressed ordinary instruction for keyword-less questions classified as review", () => {
+    const assembled = originChatSystemInstruction();
+    // Production 2026-12-30/31: these five questions, classified
+    // "review" by classifyTask's default, were answered in 3-10
+    // chars of plain prose and rejected as not-json (HTTP 502, 5/5).
+    for (const question of [
+      "1たす1は何ですか？短く答えてください",
+      "「ありがとう」を英語で言うと何ですか？短く答えてください",
+      "日本の首都はどこですか？短く答えてください",
+      "水の化学式は何ですか？短く答えてください",
+      "1週間は何日ですか？短く答えてください",
+      "映画のレビューを書いてください",
+      "認証とは何ですか？短く答えてください",
+    ]) {
+      for (const taskType of ["review", "security"]) {
+        const variant = originCloudflareRouteSystemInstruction(assembled, taskType, question);
+        expect(variant).not.toContain("ORIGIN-REVIEW-FINDINGS-JSON-V1");
+      }
+    }
+    // No message at all also stays on the ordinary instruction.
+    expect(originCloudflareRouteSystemInstruction(assembled, "review"))
+      .not.toContain("ORIGIN-REVIEW-FINDINGS-JSON-V1");
+  });
+
+  it("still takes the findings instruction for a genuine review of supplied code", () => {
+    const assembled = originChatSystemInstruction();
+    for (const message of [
+      "次のPythonコードをレビューしてください。\n```python\ndef f():\n    return 1\n```",
+      "次のSQLの脆弱性を監査してください。\n```sql\nSELECT * FROM users WHERE name = 'x'\n```",
+    ]) {
+      const variant = originCloudflareRouteSystemInstruction(assembled, "review", message);
+      expect(variant.startsWith(ORIGIN_REVIEW_SECURITY_ROUTE2_INSTRUCTION)).toBe(true);
     }
   });
 });

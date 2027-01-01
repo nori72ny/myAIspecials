@@ -5,6 +5,7 @@ import {
 } from "../lib/orchestration/OriginExecutionPolicy.js";
 import { sanitizePreEgress, sanitizePreEgressPayload } from "../services/securitySanitizer.js";
 import { ORIGIN_ZERO_COST_OPENROUTER_POLICY_STAGES } from "./zeroCostRoutingPolicy.js";
+import { isOriginGenuineReviewFindingsRequest } from "./originCodeTaskRoute.js";
 
 export interface OriginChatMessage { role: "user" | "ai" | "assistant" | "model"; content: string; }
 export interface OriginProviderRequiredTool {
@@ -182,8 +183,13 @@ export type OriginProviderFindingsJsonRejectReason = "empty" | "not-json" | "sch
 /** Fixed-enum sub-shape of a findings-JSON rejection (2026-12-27);
  * never body-derived text, so a residual 502 stays attributable. */
 export type OriginProviderFindingsJsonRejectDetail = "conclusion-missing" | "conclusion-empty" | "conclusion-non-string" | "no-object" | "broken-json" | "prose-refusal" | "prose-unstructured";
+/** Plain-prose sub-shape adopted as the ordinary answer instead of
+ * a not-json 502 (2027-01-01, PR #1995 structural fallback). Fixed
+ * enum plus body length only; the body itself is the answer text. */
+export type OriginProviderFindingsPlainTextFallbackDetail = "no-object" | "prose-unstructured";
+export interface OriginProviderFindingsPlainTextFallback { detail: OriginProviderFindingsPlainTextFallbackDetail; responseBodyChars: number; /** True for prose-unstructured adoptions: countable separately from structured successes. */ unstructured?: boolean; }
 export type OriginProviderEmptyResponseShape = "result-missing" | "response-empty" | "choices-empty" | "content-empty" | "content-non-string" | "stream-no-done" | "stream-empty";
-export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail; responseBodyChars?: number; }
+export interface OriginProviderAttemptEvidence { providerId: string; modelId: string; outcome: "succeeded" | "availability-error" | "failed" | "skipped"; errorCode?: OriginProviderErrorCode; skipReason?: string; upstreamStatus?: number; upstreamErrorType?: string; upstreamErrorCode?: string; transportRequestCount?: number; durationMs?: number; rateLimitHit?: boolean; rateLimit?: OriginRateLimitSnapshot; modelAttempts?: readonly OriginProviderModelAttemptEvidence[]; finishReason?: string; usagePromptTokens?: number; usageCompletionTokens?: number; usageReasoningTokens?: number; completionLimitReached?: boolean; emptyResponseShape?: OriginProviderEmptyResponseShape; findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason; findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail; findingsJsonPlainTextFallbackDetail?: OriginProviderFindingsPlainTextFallbackDetail; findingsJsonUnstructured?: boolean; responseBodyChars?: number; }
 /**
  * One model-level attempt inside a single route whose client rotates
  * between models internally (PR-A observation, design
@@ -208,7 +214,15 @@ export interface OriginProviderExecutionResult { text: string; transportRequestC
    * answer with an explicit incomplete marker rather than discarding it as a
    * failure (the pre-PKG-2 behavior). Absent on every other route and result.
    */
-  truncated?: boolean; }
+  truncated?: boolean;
+  /**
+   * Set only when a findings-JSON request was answered in plain
+   * prose and that prose was returned as the ordinary answer
+   * instead of rejecting as not-json (2027-01-01). Recording only:
+   * fixed-enum detail plus body length, never extra body text.
+   * Absent on every JSON-rendered and ordinary-route result.
+   */
+  findingsJsonPlainTextFallback?: OriginProviderFindingsPlainTextFallback; }
 export type OriginProviderErrorCode = "PROVIDER_NOT_CONFIGURED" | "PROVIDER_POLICY_VIOLATION" | "PROVIDER_COST_UNVERIFIED" | "PROVIDER_ROUTING_UNVERIFIED" | "PROVIDER_RATE_LIMITED" | "PROVIDER_UNAVAILABLE" | "PROVIDER_TIMEOUT" | "PROVIDER_INVALID_RESPONSE" | "PROVIDER_REQUIRED_TOOL_MISSING" | "PROVIDER_REQUIRED_TOOL_AMBIGUOUS" | "PROVIDER_REQUIRED_TOOL_INVALID" | "PROVIDER_REQUIRED_TOOL_ARGUMENTS_INVALID" | "PROVIDER_REQUIRED_TOOL_TRUNCATED" | "PROVIDER_TRANSPORT_UNVERIFIED" | "PROVIDER_INTERNAL_ERROR";
 /**
  * How a streaming response failed its terminal validation, recorded by the
@@ -283,6 +297,7 @@ export interface OriginProviderAttemptDiagnostic {
   emptyResponseShape?: OriginProviderEmptyResponseShape;
   findingsJsonRejectReason?: OriginProviderFindingsJsonRejectReason;
   findingsJsonRejectDetail?: OriginProviderFindingsJsonRejectDetail;
+  findingsJsonPlainTextFallbackDetail?: OriginProviderFindingsPlainTextFallbackDetail; findingsJsonUnstructured?: boolean;
   responseBodyChars?: number;
 }
 
@@ -381,6 +396,9 @@ export function safeOriginFindingsJsonRejectReason(value: unknown): OriginProvid
 const ORIGIN_PROVIDER_FINDINGS_REJECT_DETAIL_SET: ReadonlySet<string> = new Set(["conclusion-missing", "conclusion-empty", "conclusion-non-string", "no-object", "broken-json", "prose-refusal", "prose-unstructured"]);
 export function safeOriginFindingsJsonRejectDetail(value: unknown): OriginProviderFindingsJsonRejectDetail | undefined {
   return typeof value === "string" && ORIGIN_PROVIDER_FINDINGS_REJECT_DETAIL_SET.has(value) ? value as OriginProviderFindingsJsonRejectDetail : undefined;
+}
+export function safeOriginFindingsPlainTextFallbackDetail(value: unknown): OriginProviderFindingsPlainTextFallbackDetail | undefined {
+  return value === "no-object" || value === "prose-unstructured" ? value : undefined;
 }
 function safeResponseBodyChars(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 10_000_000 ? Number(value) : undefined;
@@ -518,6 +536,9 @@ function summarizeOriginProviderAttempt(attempt: OriginProviderAttemptEvidence):
   if (findingsJsonRejectReason) summary.findingsJsonRejectReason = findingsJsonRejectReason;
   const findingsJsonRejectDetail = safeOriginFindingsJsonRejectDetail(attempt.findingsJsonRejectDetail);
   if (findingsJsonRejectDetail) summary.findingsJsonRejectDetail = findingsJsonRejectDetail;
+  const findingsJsonPlainTextFallbackDetail = safeOriginFindingsPlainTextFallbackDetail(attempt.findingsJsonPlainTextFallbackDetail);
+  if (findingsJsonPlainTextFallbackDetail) summary.findingsJsonPlainTextFallbackDetail = findingsJsonPlainTextFallbackDetail;
+  if (typeof attempt.findingsJsonUnstructured === "boolean") summary.findingsJsonUnstructured = attempt.findingsJsonUnstructured;
   const responseBodyChars = safeResponseBodyChars(attempt.responseBodyChars);
   if (responseBodyChars !== undefined) summary.responseBodyChars = responseBodyChars;
   const modelAttempts = summarizeOriginProviderModelAttempts(attempt.modelAttempts);
@@ -874,6 +895,20 @@ export function originRequestCompletionBudget(request: OriginProviderExecutionRe
   }
   const base = originCompletionTokenBudget(request.plan.taskType, Boolean(request.requiredTool));
   if (request.requiredTool) return base;
+  // 2026-12-31 short-answer 502 fix: the 2,048 review/security
+  // ceiling belongs to the genuine findings-JSON route only.
+  // classifyTask defaults keyword-less ordinary questions to
+  // "review"; keeping the ceiling for them (compressed instruction,
+  // thinking unsuppressed) would swap the not-json rejection for a
+  // length-empty one, so they return to the ordinary 4,096 band.
+  if ((request.plan.taskType === "review" || request.plan.taskType === "security")
+    && typeof request.synthesisSourceCount !== "number") {
+    const lastUserMessage = [...request.messages].reverse()
+      .find((message) => message.role === "user")?.content;
+    if (!isOriginGenuineReviewFindingsRequest(lastUserMessage)) {
+      return Math.max(base, 4096);
+    }
+  }
   if (typeof request.synthesisSourceCount === "number") {
     return request.synthesisSourceCount >= ORIGIN_SYNTHESIS_RICH_SOURCE_COUNT
       ? Math.max(base, ORIGIN_SYNTHESIS_RICH_SOURCE_BUDGET_TOKENS)

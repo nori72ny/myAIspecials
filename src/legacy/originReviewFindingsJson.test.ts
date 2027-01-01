@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
   isOriginReviewFindingsJsonInstruction,
+  isOriginReviewFindingsPlainTextFallback,
   parseOriginReviewFindingsJson,
   parseOriginReviewFindingsJsonWithDiagnostic,
   renderOriginReviewFindings,
+  renderOriginReviewFindingsPlainTextFallback,
 } from "./originReviewFindingsJson.js";
 
 const payload = {
@@ -108,6 +110,301 @@ describe("originReviewFindingsJson", () => {
       .toBe("broken-json");
     expect(noConclusion.bodyChars).toBeGreaterThan(0);
     expect(parseOriginReviewFindingsJson("結論です。")).toBeNull();
+  });
+
+  it("plain-text fallback predicate: prose only, never broken/schema/refusal/empty (2027-01-01)", () => {
+    const plain = [
+      "2です。",
+      "問題は見つかりませんでした。",
+      "このコードは入力をそのまま連結しています。".repeat(20),
+      "集合 {1, 2} が答えです。",
+    ];
+    for (const body of plain) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      )).toBe(true);
+    }
+    const rejecting = [
+      "",
+      "   ",
+      "{broken",
+      "[broken",
+      '結果です {"conclusion": "x", "findings": [',
+      'エラーが発生します {"conclusion": ',
+      JSON.stringify({ findings: [] }),
+      JSON.stringify({ conclusion: "  ", findings: [] }),
+      "申し訳ありませんが対応できません。",
+      "I cannot review this code.",
+    ];
+    for (const body of rejecting) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      )).toBe(false);
+    }
+    expect(isOriginReviewFindingsPlainTextFallback(null)).toBe(false);
+    expect(isOriginReviewFindingsPlainTextFallback(undefined)).toBe(false);
+    // Shape before wording: broken JSON containing refusal wording
+    // is broken-json, not prose-refusal.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      'エラーが発生します {"conclusion": ',
+    ).rejectDetail).toBe("broken-json");
+  });
+
+
+  it("Claude re-inspection: normal review prose is not a 502, broken JSON is not a success (2027-01-01)", () => {
+    const adoptable = [
+      // Bracket-opening prose and key mentions are ordinary answers.
+      "[結論] 文字列連結によるSQLインジェクションがあります。入力がそのまま埋め込まれます。",
+      "{1, 2} が答えです。",
+      "[1, 2, 3] が答えです。",
+      'JSONの "conclusion": は結論を入れるキーです。findingsには指摘の一覧を入れます。',
+      // Error/refusal wording inside a substantive review is content.
+      "エラーが発生する条件は、入力に引用符が含まれる場合です。文字列連結のため条件式を書き換えられます。対策はプレースホルダ化であり、入力検証だけでは不十分です。",
+      "申し訳ありませんが、結論から述べます。文字列連結によるSQLインジェクションがあります。攻撃文字列で条件を書き換えられるため、プレースホルダ化が必要です。入力検証は補助にすぎません。",
+      // A non-findings JSON example embedded in prose is an answer.
+      '例えば {"a": 1} のような入力でも、文字列連結のままでは条件を書き換えられます。プレースホルダ化が必要です。',
+    ];
+    for (const body of adoptable) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(true);
+    }
+    const rejecting = [
+      // Broken JSON after a preamble must not become a plain success.
+      '結果です {"severity": "high", "title": "文字列連結", "mechanism": ',
+      '結果です {conclusion: "結論", findings: [',
+      "[{\"severity\": \"high\", \"title\": \"x\"",
+      // Refusal/error-only bodies still reject for failover.
+      "申し訳ありませんが対応できません。",
+      "エラーが発生しました。再試行してください。",
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`,
+    ];
+    for (const body of rejecting) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(false);
+    }
+    // Structured review mentioning error wording rescues as prose and
+    // is labelled unstructured with the unexecuted disclosure.
+    const structured = [
+      "## 結論", "エラーが発生する条件は引用符を含む入力です。文字列連結によるSQLインジェクションがあります。",
+      "## 理由", "- 攻撃例で全件が返ります。", "- パラメータ化が必要です。",
+      "## 境界条件", "該当なしの場合は空の結果が返ります。通常の名前では従来どおり一致する行だけが返ります。攻撃文字列が値として扱われるため条件の書き換えは起きず、通常入力の結果も変わりません。入力検証は補助であり、パラメータ化の代わりにはなりません。複数文の実行が必要な攻撃は単文実行の前提では成立せず、攻撃例の前提条件を分けて述べる必要があります。同等性はプレースホルダの型変換を前提に保たれ、空文字や該当なしの場合も従来と同じ結果が返ることを机上で確認しました。",
+    ].join("\n");
+    const rescued = parseOriginReviewFindingsJsonWithDiagnostic(structured);
+    expect(rescued.rescued).toBe("structured-prose");
+    const renderedRescued = renderOriginReviewFindings(rescued.payload!);
+    expect(renderedRescued).toContain("構造化された指摘形式では取得できなかったため");
+    expect(renderedRescued).toContain("未実行の開示");
+    // Unstructured disclosure: long prose and review-cue prose are
+    // labelled; a short plain answer is unchanged.
+    expect(renderOriginReviewFindingsPlainTextFallback("あ".repeat(400), "prose-unstructured"))
+      .toContain("指摘の件数・重要度は集計できません");
+    expect(renderOriginReviewFindingsPlainTextFallback("結論です。", "no-object"))
+      .toContain("構造化された指摘形式では取得できなかったため");
+    expect(renderOriginReviewFindingsPlainTextFallback("2です。", "no-object")).toBe("2です。");
+  });
+
+  it("Claude re-inspection: findings do not silently vanish (2027-01-01)", () => {
+    // Findings as prose / single object / Japanese severity survive.
+    const proseFinding = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。", findings: "文字列連結によるSQLインジェクション",
+    }));
+    expect(proseFinding?.findings).toHaveLength(1);
+    expect(proseFinding?.findings[0].title).toContain("SQLインジェクション");
+    const singleObject = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。",
+      findings: { severity: "重大", title: "文字列連結", mechanism: "仕組み", fix: "対処" },
+    }));
+    expect(singleObject?.findings).toHaveLength(1);
+    expect(singleObject?.findings[0].severity).toBe("critical");
+    const japanese = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。",
+      findings: [{ severity: "高", title: "文字列連結", mechanism: "仕組み", fix: "対処" }],
+    }));
+    expect(japanese?.findings[0].severity).toBe("high");
+    // Unrenderable / over-cap findings are counted and disclosed;
+    // "no findings" is never claimed when some were dropped.
+    const dropped = parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({
+      conclusion: "結論です。",
+      findings: [{}, 42, { severity: "high", title: "文字列連結", mechanism: "仕組み", fix: "対処" }],
+    }));
+    expect(dropped.payload?.droppedFindingsCount).toBe(2);
+    const renderedDropped = renderOriginReviewFindings(dropped.payload!);
+    expect(renderedDropped).toContain("指摘2件を表示できていません");
+    const allDropped = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。", findings: [{}],
+    }));
+    const renderedAllDropped = renderOriginReviewFindings(allDropped!);
+    expect(renderedAllDropped).not.toContain("対象範囲に指摘はありません");
+    expect(renderedAllDropped).toContain("指摘1件を表示できていません");
+    // Truncated JSON adopted by completion discloses incompleteness.
+    const truncated = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"SQLインジェクションがあります。","findings":[{"severity":"critical","title":"文字列連結","mechanism":"入力がそのまま埋め込まれます","fix":"プレースホルダ化"');
+    expect(truncated.payload?.incompleteResponse).toBe(true);
+    expect(renderOriginReviewFindings(truncated.payload!))
+      .toContain("後続の指摘が欠けている可能性があります");
+  });
+
+  it("major3: ordinary answers are not 502 and JSON fragments do not erase the body (2027-01-02)", () => {
+    const ordinary = [
+      '{"answer": 2}',
+      '{"name": "太郎", "age": 30}',
+      '{name: "太郎"} です。',
+      "{ x | x > 0 } が答えの集合です。",
+      "{userName} を名前に置き換えて使います。",
+      "申し訳ありませんが、その店は昨年閉店しました。",
+      "申し訳ありませんが、東京の今日の天気は晴れです。",
+      "エラーが発生しました。原因は入力値の上限超過で、上限は100件です。",
+      "I cannot help with that, but the capital of Japan is Tokyo.",
+      '["りんご", "みかん"]',
+      '[{"name":"太郎"},{"name":"花子"}]',
+      // Broken fragment explained inside substantive prose.
+      '設定例 {"conclusion": } は無効なJSONです。理由は値が欠けているためで、正しくは文字列を入れる必要があります。',
+    ];
+    for (const body of ordinary) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(true);
+    }
+    // Valid fragment inside substantive prose: whole body preserved
+    // via plain-text fallback, fragment not adopted alone.
+    const withFragment = [
+      '結論は問題なしです。詳細として、入力検証は十分で、境界条件でも同等性が保たれ、追加の対処は不要だと確認しました。 {"conclusion":"問題なし","findings":[]}',
+      '例えば次の形式です。{"conclusion":"例の結論","findings":[]} この形式で書くと、結論と指摘が分かれて読みやすくなります。',
+    ];
+    for (const body of withFragment) {
+      const result = parseOriginReviewFindingsJsonWithDiagnostic(body);
+      expect(result.payload, body).toBeNull();
+      expect(isOriginReviewFindingsPlainTextFallback(result), body).toBe(true);
+    }
+    // Short preamble/postscript extraction still adopts.
+    const embedded = parseOriginReviewFindingsJsonWithDiagnostic(
+      `確認しました。\n${JSON.stringify(payload)}\n以上です。`);
+    expect(embedded.payload?.conclusion).toBe(payload.conclusion);
+    // Multiple payload objects merge; none is erased.
+    const merged = parseOriginReviewFindingsJson(
+      '[{"conclusion":"一つ目","findings":[]},{"conclusion":"二つ目","findings":[]}]');
+    expect(merged?.conclusion).toContain("一つ目");
+    expect(merged?.conclusion).toContain("二つ目");
+    // Unknown top-level string fields are preserved and rendered.
+    const noted = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。", findings: [],
+      note: "重要な補足がここにあります。境界条件の説明です。",
+    }));
+    expect(renderOriginReviewFindings(noted!)).toContain("重要な補足がここにあります");
+    // Over-cap truncation is disclosed, not silent.
+    const long = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "あ".repeat(400), findings: [],
+    }));
+    expect(long?.truncatedFields).toBe(true);
+    expect(renderOriginReviewFindings(long!)).toContain("省略して表示しています");
+    // Refusal-only / broken / findings-schema still reject.
+    for (const body of [
+      "申し訳ありませんが対応できません。",
+      "エラーが発生しました。再試行してください。",
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`,
+      "I cannot review this code.",
+      "{broken",
+      '結果です {"severity": "high", "title": "文字列連結", "mechanism": ',
+      JSON.stringify({ findings: [] }),
+      JSON.stringify({ conclusion: "  ", findings: [] }),
+    ]) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(false);
+    }
+  });
+
+  it("major3 re-fix: no length gates, generic keys alone are data, refusal templates only, none-like empty, severity picked up (2027-01-02)", () => {
+    // 文字数判定廃止: short and over-6,000-char structured prose
+    // both rescue; a short factual remainder after an apology is
+    // an answer, and short surrounding prose is not erased.
+    const shortStructured = "## 結論\n危険です。\n## 理由\n- 連結しています。\n- 対処が必要です。";
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(shortStructured).rescued)
+      .toBe("structured-prose");
+    const longStructured = `## 結論\n危険です。\n## 理由\n${"説明です。".repeat(1300)}`;
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(longStructured).rescued)
+      .toBe("structured-prose");
+    for (const body of [
+      "申し訳ありませんが、閉店しました。",
+      "申し訳ありませんが、はい。",
+      "エラーが発生しました。原因は上限です。",
+      '重要です。 {"conclusion":"問題なし","findings":[]} 以上、確認済みです。',
+      '例 {"conclusion": } は無効です。',
+    ]) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(true);
+    }
+    // items等単独でfindings扱いしない: generic keys alone are the
+    // ordinary answer (plain fallback), never rendered findings and
+    // never a schema 502. Corroborated generic keys still adopt.
+    for (const body of [
+      JSON.stringify({ items: [{ name: "りんご" }, { name: "みかん" }] }),
+      JSON.stringify({ items: ["りんご", "みかん"] }),
+      JSON.stringify({ results: [{ name: "a" }] }),
+      JSON.stringify({ checks: ["a", "b"] }),
+      JSON.stringify({ result: "2です" }),
+      JSON.stringify({ summary: "要約です" }),
+      JSON.stringify({ name: "太郎", description: "営業です" }),
+    ]) {
+      const result = parseOriginReviewFindingsJsonWithDiagnostic(body);
+      expect(result.payload, body).toBeNull();
+      expect(isOriginReviewFindingsPlainTextFallback(result), body).toBe(true);
+    }
+    const corroborated = parseOriginReviewFindingsJson(JSON.stringify({
+      summary: "要約です。",
+      items: [{ severity: "high", title: "文字列連結", mechanism: "仕組み" }],
+    }));
+    expect(corroborated?.conclusion).toBe("要約です。");
+    expect(corroborated?.findings[0]?.severity).toBe("high");
+    // 拒否/エラー定型のみ却下: template-only bodies reject in every
+    // wording; any factual remainder adopts.
+    for (const body of [
+      "申し訳ございませんが、そのリクエストにはお応えできません。",
+      "恐れ入りますが、対応いたしかねます。",
+      "エラーが発生しました。しばらくしてから再度お試しください。",
+      "Sorry, I can't help with that.",
+      "An error occurred. Please try again later.",
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`,
+    ]) {
+      expect(isOriginReviewFindingsPlainTextFallback(
+        parseOriginReviewFindingsJsonWithDiagnostic(body),
+      ), body).toBe(false);
+    }
+    // なし/None空配列: none-like findings are zero findings, never
+    // a finding titled なし/None and never a dropped count.
+    for (const findings of ["なし", "特になし", "None", ["なし"], ["指摘はありません"], null] as const) {
+      const parsed = parseOriginReviewFindingsJson(JSON.stringify({
+        conclusion: "問題ありません。", findings,
+      }));
+      expect(parsed?.findings, JSON.stringify(findings)).toEqual([]);
+      expect(parsed?.droppedFindingsCount).toBeUndefined();
+      expect(renderOriginReviewFindings(parsed!)).toContain("対象範囲に指摘はありません。");
+    }
+    expect(parseOriginReviewFindingsJson(
+      '{conclusion:"問題ありません。",findings:None}')?.findings).toEqual([]);
+    // severity拾う: alternate keys, P0, numeric level, embedded and
+    // bracketed labels are picked up and rendered, not downgraded.
+    const severities = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。",
+      findings: [
+        { 重要度: "重大", title: "a", mechanism: "m" },
+        { priority: "P1", title: "b", mechanism: "m" },
+        { level: 3, title: "c", mechanism: "m" },
+        { severity: "high（重大）", title: "d", mechanism: "m" },
+        "[critical] 文字列連結",
+      ],
+    }));
+    expect(severities?.findings.map((f) => f.severity))
+      .toEqual(["critical", "high", "medium", "critical", "critical"]);
+    expect(renderOriginReviewFindings(severities!)).toContain("【重大】");
+    const titled = parseOriginReviewFindingsJson(JSON.stringify({
+      conclusion: "結論です。",
+      findings: [{ title: "【重大】文字列連結", mechanism: "m" }],
+    }));
+    expect(titled?.findings[0]).toMatchObject({ severity: "critical", title: "文字列連結" });
   });
 
   it("renders self-report fence and zero findings", () => {

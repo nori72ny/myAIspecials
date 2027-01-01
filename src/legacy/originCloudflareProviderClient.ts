@@ -24,12 +24,16 @@ import {
 } from "./originProviderClient.js";
 import {
   isOriginReviewFindingsJsonInstruction,
+  isOriginReviewFindingsPlainTextFallback,
+  renderOriginReviewFindingsPlainTextFallback,
   parseOriginReviewFindingsJsonWithDiagnostic,
   renderOriginReviewFindings,
+  type OriginReviewFindingsParseResult,
 } from "./originReviewFindingsJson.js";
 import { recordOriginCloudflareNeuronEstimate } from "./originProviderCapacityLedger.js";
 import {
   decideOriginCodeTaskRoute,
+  isOriginGenuineReviewFindingsRequest,
   originLightweightCodeTaskInstruction,
 } from "./originCodeTaskRoute.js";
 import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.js";
@@ -692,13 +696,27 @@ async function prepareOriginCloudflareInference(
     ? null
     : decideOriginCodeTaskRoute(lastUserMessage);
   const lightweightCodeTask = codeTaskRoute?.lightweight === true;
+  // Defense layer for the 2026-12-31 short-answer 502: the findings
+  // contract applies only to a genuine review of supplied material.
+  // A marker-carrying instruction on any other request (stale or
+  // future caller) falls back to the ordinary system instruction,
+  // so a short plain answer is never rejected as not-json.
+  const genuineReviewFindings = providerRequest.splitReviewUnitRequest !== true && !lightweightCodeTask
+    && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction)
+    && isOriginGenuineReviewFindingsRequest(lastUserMessage);
   const messages = [
     {
       role: "system",
       content: sanitizePreEgress(
         lightweightCodeTask
           ? originLightweightCodeTaskInstruction(codeTaskRoute?.kind ?? "none")
-          : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
+          // A split-review unit carries its own instruction contract;
+          // the findings-marker fallback must never swap it out for
+          // systemInstruction (Claude reinspection 2027-01-01).
+          : providerRequest.splitReviewUnitRequest !== true
+              && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction) && !genuineReviewFindings
+            ? providerRequest.systemInstruction
+            : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
       ),
     },
     ...providerRequest.messages.map((message) => ({
@@ -730,8 +748,7 @@ async function prepareOriginCloudflareInference(
     // A split unit carries its own JSON schema; the single-batch
     // findings parse/render must not touch it (it would reject every
     // unit as a contract violation).
-    findingsJson: !splitReviewUnit && !lightweightCodeTask
-      && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction),
+    findingsJson: genuineReviewFindings,
     splitReviewUnit,
     suppressThinking: lightweightCodeTask && codeTaskRoute?.suppressThinking === true,
   };
@@ -744,6 +761,7 @@ function composeOriginCloudflareResult(
   providerRequest: OriginProviderExecutionRequest,
   usage: { promptTokens: number; completionTokens: number; totalTokens: number },
   completionTokenBudget: number,
+  findingsJsonPlainTextFallback?: OriginProviderExecutionResult["findingsJsonPlainTextFallback"],
 ): OriginProviderExecutionResult {
   const neurons = Math.round(
     (usage.promptTokens / 1_000_000) * NEURONS_PER_MILLION_INPUT_TOKENS
@@ -777,6 +795,7 @@ function composeOriginCloudflareResult(
       neurons,
     },
     usage: { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens, costUsd: 0 },
+    ...(findingsJsonPlainTextFallback ? { findingsJsonPlainTextFallback } : {}),
   };
   assertOriginCloudflareExecutionResult(result);
   return result;
@@ -792,6 +811,31 @@ function withCloudflareTransportCount(error: unknown, transport: { count: number
     });
   }
   return error;
+}
+
+/**
+ * Structural plain-text fallback record (2027-01-01, PR #1995): when
+ * the findings contract was applied but the model answered in plain
+ * prose, that prose is returned as the ordinary answer instead of
+ * HTTP 502, and the adoption is recorded (fixed-enum detail plus
+ * body length, never extra body text) on the result and in the log.
+ * Broken JSON, schema violations, refusals and empty bodies do not
+ * reach here; they keep the previous rejection.
+ */
+function plainTextFallbackRecord(
+  parsedFindings: OriginReviewFindingsParseResult | null,
+): OriginProviderExecutionResult["findingsJsonPlainTextFallback"] {
+  if (!isOriginReviewFindingsPlainTextFallback(parsedFindings)) return undefined;
+  const record = {
+    detail: parsedFindings.rejectDetail,
+    responseBodyChars: parsedFindings.bodyChars,
+    // Aggregation (2027-01-01): unstructured adoptions are countable
+    // separately from structured successes in logs and attempt
+    // evidence, never folded silently into the success count.
+    unstructured: parsedFindings.rejectDetail === "prose-unstructured",
+  } as const;
+  console.info("[origin-cloudflare] findings plain-text fallback adopted", record);
+  return record;
 }
 
 export async function executeOriginCloudflareProvider(
@@ -862,7 +906,10 @@ export async function executeOriginCloudflareProvider(
     // non-empty body.
     const parsedFindings = prepared.findingsJson ? parseOriginReviewFindingsJsonWithDiagnostic(rawText) : null;
     const findings = parsedFindings?.payload ?? null;
-    if (prepared.findingsJson && findings === null) {
+    const plainTextFallback = prepared.findingsJson && findings === null
+      ? plainTextFallbackRecord(parsedFindings)
+      : undefined;
+    if (prepared.findingsJson && findings === null && !plainTextFallback) {
       const { emptyResponseShape: _shape, ...diagnostic } = emptyResponseDiagnostic(body, completionTokenBudget);
       throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
         ...diagnostic,
@@ -871,9 +918,13 @@ export async function executeOriginCloudflareProvider(
         responseBodyChars: parsedFindings?.bodyChars ?? rawText.length,
       });
     }
-    const text = findings ? renderOriginReviewFindings(findings) : rawText;
+    const text = findings
+      ? renderOriginReviewFindings(findings)
+      : plainTextFallback
+        ? renderOriginReviewFindingsPlainTextFallback(rawText, plainTextFallback.detail)
+        : rawText;
     const usage = extractUsage(body);
-    return composeOriginCloudflareResult(text, transport, providerRequest, usage, completionTokenBudget);
+    return composeOriginCloudflareResult(text, transport, providerRequest, usage, completionTokenBudget, plainTextFallback);
   } catch (error) {
     throw withCloudflareTransportCount(error, transport);
   }
@@ -1039,7 +1090,10 @@ export async function executeOriginCloudflareProviderStream(
       }
       const parsedFindings = prepared.findingsJson ? parseOriginReviewFindingsJsonWithDiagnostic(output.trim()) : null;
       const findings = parsedFindings?.payload ?? null;
-      if (prepared.findingsJson && findings === null) {
+      const plainTextFallback = prepared.findingsJson && findings === null
+        ? plainTextFallbackRecord(parsedFindings)
+        : undefined;
+      if (prepared.findingsJson && findings === null && !plainTextFallback) {
         throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
           ...(streamFinishReason ? { finishReason: streamFinishReason } : {}),
           usagePromptTokens: usage.promptTokens,
@@ -1052,8 +1106,12 @@ export async function executeOriginCloudflareProviderStream(
         });
       }
       const result = composeOriginCloudflareResult(
-        findings ? renderOriginReviewFindings(findings) : output.trim(),
-        transport, providerRequest, usage, prepared.completionTokenBudget,
+        findings
+          ? renderOriginReviewFindings(findings)
+          : plainTextFallback
+            ? renderOriginReviewFindingsPlainTextFallback(output.trim(), plainTextFallback.detail)
+            : output.trim(),
+        transport, providerRequest, usage, prepared.completionTokenBudget, plainTextFallback,
       );
       // Hold mode releases the verified full text once, at the end, exactly
       // like the blocking executor's single delivery; incremental mode has
