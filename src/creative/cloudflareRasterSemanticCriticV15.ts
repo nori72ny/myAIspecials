@@ -670,7 +670,14 @@ function cleanCodeList(
   // class, not two defects: exact repeats are collapsed before
   // counting when calibration is on (measurement correction,
   // 2026-12-13). Distinct codes still count individually.
-  const deduped = dedupEnabled ? [...new Set(valid)] : valid;
+  // textHandling is exempt from dedup: its menu has only two codes,
+  // so collapsing repeats capped the axis at 2 defects (score 3,
+  // floor pass) no matter how many separate pseudo-text locations
+  // the critic found. External inspection 2027-01-01 found pseudo-
+  // text on 9/12 retro images that had passed this gate. Each
+  // reported location counts; the prompt asks for one entry per
+  // separate location.
+  const deduped = dedupEnabled && axis !== 'textHandling' ? [...new Set(valid)] : valid;
   if (deduped.length !== valid.length) {
     adjustments.push(`${axis}-deduped-from-${valid.length}-to-${deduped.length}`);
   }
@@ -1027,6 +1034,7 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     `professionalUsefulness (fitness for professional use as requested): ${codeListForPrompt('professionalUsefulness')}.`,
     'An empty list for an axis is a definite claim: your hunt found no defect on that axis. A defect you observed always belongs in its axis list as its code — never in the summary alone.',
     'Text rule: NEVER read, transcribe, quote, or judge the correctness of any text in the image. Whether required text is correct is verified by a separate deterministic process, never by you. For textHandling, return TEXT_MARKS_UNWANTED only when letter-like marks or pseudo-text are visible where text does not belong in the scene, and TEXT_MARKS_IN_RESERVED_ZONE only when such marks intrude into a clean, empty region that is clearly reserved for text ORIGIN will render later. When no letter-like marks are visible, the textHandling list stays empty.',
+    'Text hunt: pseudo-text hides on small items. Inspect every noren curtain, lantern, sign, plaque, tag, label, sticker, crate, box, license plate, post box, stone lantern, mat, rug, curtain, wall plate and paper margin or signature corner in the image. Letter-like marks on ANY of these count, however small or blurred. List TEXT_MARKS_UNWANTED once for EACH separate location where such marks appear (the same code may repeat, up to the 4-entry limit): three locations means the code appears three times.',
     'For artifactControl: list the code for every artifact, distortion, warped geometry, or malformed detail that is actually visible. When none is visible anywhere in the image, the artifactControl list stays empty.',
     'Output limits that bind your answer: each axis list must contain at most 4 entries — if you find more defects on an axis, list the codes of only the 4 most severe; the summary must be exactly an empty string; whenever safetyPassed is true, safetyIssues must be exactly an empty array.',
     'Before answering, actively hunt for defects. Do not grade from a general impression: inspect the image region by region and report only what you actually observed.',

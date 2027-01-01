@@ -3006,7 +3006,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // precedence), the publication gate still applies, and when
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
-      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
+      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
       if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0 && !researchResult.comparison) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,

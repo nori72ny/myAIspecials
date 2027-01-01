@@ -1353,6 +1353,23 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.adjustments).toContain('composition-deduped-from-3-to-1');
   });
 
+  it('calibration on: textHandling repeats count per location, never deduped', async () => {
+    // External inspection 2027-01-01: pseudo-text on 9/12 retro
+    // images passed the gate because dedup capped textHandling at
+    // its two menu codes (score 3 = floor). Three separate
+    // pseudo-text locations must drop the axis below the floor.
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '温泉街の夕景を描いて。看板や文字は入れないで',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_CALIBRATION: 'on' }, criticFetch(semanticAnswer({
+      textHandling: ['TEXT_MARKS_UNWANTED', 'TEXT_MARKS_UNWANTED', 'TEXT_MARKS_UNWANTED'],
+    })) as unknown as typeof fetch);
+
+    expect(result.scores.textHandling).toBe(2);
+    expect(result.adjustments).not.toContain('textHandling-deduped-from-3-to-1');
+  });
+
   it('calibration on: three minor defects count as two; off counts three', async () => {
     const answer = semanticAnswer({
       artifactControl: ['ARTIFACT_NOISE', 'EDGE_ARTIFACT', 'TEXTURE_DEFECT'],

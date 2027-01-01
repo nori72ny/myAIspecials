@@ -104,7 +104,12 @@ function parseYenAmountToken(token: string): number | null {
     matched = true;
     total += Number(segment[1]) * (segment[2] ? MAGNITUDE_MULTIPLIER[segment[2]] : 1);
   }
-  return matched && Number.isFinite(total) ? total : null;
+  if (!matched || !Number.isFinite(total)) return null;
+  // Boundary B21/B24 (2027-01-02): sub-yen inputs and amounts past
+  // the safe integer range abstain instead of printing digit loss.
+  const whole = Math.round(total);
+  if (Math.abs(total - whole) > 1e-6 || Math.abs(whole) > Number.MAX_SAFE_INTEGER) return null;
+  return whole;
 }
 
 /** A rate token: a number with % / パーセント / 割 (a 割 rate converts ×10). */
@@ -165,6 +170,15 @@ function formatNumber(value: number, maxDecimals: number): string {
   const digits = signed ? integerPart.slice(1) : integerPart;
   const withCommas = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return `${signed ? "-" : ""}${withCommas}${rest.length > 0 ? `.${rest.join(".")}` : ""}`;
+}
+
+/** A computed result: 「約」 when display rounding bites
+ *  (1÷3 must not read as an exact 0.333333; B26). */
+function formatNumberResult(value: number, maxDecimals: number): string {
+  const factor = 10 ** maxDecimals;
+  const rounded = Math.round(value * factor) / factor;
+  const tolerance = Math.max(1e-12, Math.abs(value) * Number.EPSILON * 8);
+  return `${Math.abs(value - rounded) > tolerance ? "約" : ""}${formatNumber(value, maxDecimals)}`;
 }
 
 function formatYen(value: number): string {
@@ -438,6 +452,7 @@ function arithmeticResult(
   // 乗算形）: the result carries the first operand's unit.
   if (bUnit === "%" || bUnit === "パーセント") {
     if (op !== "×") return null;
+    if (Math.abs(a) > Number.MAX_SAFE_INTEGER || Math.abs((a * b) / 100) > Number.MAX_SAFE_INTEGER) return null;
     return {
       kind: "percent-of-unit",
       language: "ja",
@@ -451,6 +466,11 @@ function arithmeticResult(
   if (op === "÷" && b === 0) return { kind: "division-by-zero", language: "ja" };
   const resultValue = op === "+" ? a + b : op === "-" ? a - b : op === "×" ? a * b : a / b;
   if (!Number.isFinite(resultValue)) return null;
+  // C36: 123456789×987654321 exceeds the safe integer range; the
+  // float product prints wrong trailing digits as if exact, so the
+  // shape abstains (operands included — their surface would lie too).
+  if (Math.abs(a) > Number.MAX_SAFE_INTEGER || Math.abs(b) > Number.MAX_SAFE_INTEGER
+    || Math.abs(resultValue) > Number.MAX_SAFE_INTEGER) return null;
   const bSurface = `${formatNumber(b, 6)}${bUnit}`;
   return {
     kind: "arithmetic",
@@ -677,13 +697,13 @@ export function buildOriginDeterministicCalculationAnswer(
       return `${question.leadSurface}は、${formatYen(question.resultYen)}です${roundingNote}。`;
     }
     case "percent-of-unit":
-      return `${question.leadSurface}は、${formatNumber(question.resultValue, 2)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${formatNumberResult(question.resultValue, 2)}${question.unitSurface}です。`;
     case "arithmetic":
-      return `${question.expressionSurface} = ${formatNumber(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.expressionSurface} = ${formatNumberResult(question.resultValue, 6)}${question.unitSurface}です。`;
     case "unit-conversion":
-      return `${question.leadSurface}は、${formatNumber(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${formatNumberResult(question.resultValue, 6)}${question.unitSurface}です。`;
     case "temperature-conversion":
-      return `${question.leadSurface}は、${question.resultPrefix}${formatNumber(question.resultValue, 6)}${question.unitSurface}です。`;
+      return `${question.leadSurface}は、${question.resultPrefix}${formatNumberResult(question.resultValue, 6)}${question.unitSurface}です。`;
     case "division-by-zero":
       return "0で割ることはできないため、計算できません。";
   }

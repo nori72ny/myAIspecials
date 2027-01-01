@@ -63,6 +63,7 @@ import {
   type RecoveryTemplateFallbackResult,
 } from "./groundedResearchTemplateFallback.js";
 import { extractRecoveryValues } from "./groundedResearchValueExtraction.js";
+import { tryBuildRankListAnswer } from "./groundedResearchRankList.js";
 import {
   buildOriginFactRecords,
   type OriginFactRecord,
@@ -83,7 +84,7 @@ export const GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES = 5;
  */
 export const GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS = 240;
 
-export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences";
+export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list";
 
 export interface GroundedResearchReconstructionAttempt {
   established: boolean;
@@ -495,6 +496,26 @@ export function tryGroundedResearchReconstruction(input: {
     ...(vote.reason ? { voteReason: vote.reason } : {}),
     ...(vote.factLedger ? { factLedger: vote.factLedger } : {}),
   };
+  // Rank-order questions (2027-01-01 lake remeasurement): the
+  // requested shape is a rank list, and neither the scalar vote
+  // nor the excerpt dump answers in that shape. When the excerpts
+  // state explicit ranks, the deterministic rank list
+  // (groundedResearchRankList.ts) carries the landing — confirmed
+  // ranks only, unresolved upper groups and gaps named, nothing
+  // filled from memory. It precedes the ledger/packet stages for
+  // this shape only; non-rank questions never reach it.
+  if (sources.length > 0) {
+    const rankList = tryBuildRankListAnswer({ question, sources, language });
+    if (rankList) {
+      return {
+        ...base,
+        established: true,
+        via: "rank-list",
+        text: `${rankList.text}\n\n${buildReconstructionSourceList(sources, language)}`,
+        sentenceCount: rankList.entryCount,
+      };
+    }
+  }
   // Fact-ledger L4: the partial-answer stage sits between the
   // vote and the raw packet sentences — when the vote cannot
   // settle the pool but the ledger holds confirmed facts, the
