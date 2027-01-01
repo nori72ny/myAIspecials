@@ -19,7 +19,11 @@ const STYLE_DIRECTIVES: Record<OriginImageStyle, string> = {
   lineart: 'Style: clean line art, confident ink contours, minimal or no fill color, generous white space, not a photograph.',
   cinematic: 'Style: cinematic scene, dramatic lighting, shallow depth of field, film color grading, wide composition.',
   fantasy: 'Style: dreamlike fantasy artwork, ethereal glow, magical atmosphere, rich imaginative detail, original designs only, not a photograph.',
-  retro: 'Style: retro vintage poster artwork, muted nostalgic palette, grain texture, period composition with completely blank unlettered signboards and no lettering anywhere, not a photograph.',
+  // External inspection 2026-12-31 (3/12 pass): every failure was
+  // pseudo-text left on small signs, tags, labels and markings.
+  // "Blank signboards" still invites signboards; remove the objects
+  // themselves and name the small-item traps explicitly.
+  retro: 'Style: retro vintage poster artwork, muted nostalgic palette, grain texture, period composition, not a photograph. No shop signs, no signboards, no banners, no hanging plaques: facades are plain weathered wood and plaster with awnings, noren curtains and blank lanterns instead of signs. No text, no lettering, no kanji, no kana, no calligraphy anywhere, and no small written items either: no paper tags, no price cards, no labels, no stickers, no crate stencils, no markings on vehicles, post boxes or walls, no license plates, no engravings or carvings on stone, wood or metal, no letter-like patterns on mats, rugs, fabrics or curtains, and no wooden boards above stalls or doorways.',
   minimal: 'Style: minimalist artwork, few elements, generous negative space, restrained palette, simple shapes, not a photograph.',
 };
 const ALL_STYLE_DIRECTIVES = Object.values(STYLE_DIRECTIVES);

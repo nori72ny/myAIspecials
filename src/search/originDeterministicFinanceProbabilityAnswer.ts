@@ -93,6 +93,16 @@ function formatYen(value: number): string {
   return `${Math.round(value).toLocaleString("en-US")}円`;
 }
 
+/** Computed yen result: 「約」 only when whole-yen rounding bites.
+ *  Same contract as originDeterministicNumericAnswer.formatYenResult.
+ *  Sites that already print 約 (F-02-monthly-fv, F-02-pv, F-03) and
+ *  input echoes (principal, formula operands) keep plain formatYen. */
+function formatYenResult(value: number): string {
+  const tolerance = Math.max(1e-6, Math.abs(value) * Number.EPSILON * 8);
+  const rounded = Math.abs(value - Math.round(value)) > tolerance;
+  return `${rounded ? "約" : ""}${formatYen(value)}`;
+}
+
 function formatCount(value: number): string {
   return Math.round(value).toLocaleString("en-US");
 }
@@ -123,7 +133,12 @@ const KANJI_DIGIT: Readonly<Record<string, number>> = {
 export function parseAmountToken(token: string): number | null {
   const s = token.replace(/,/g, "").trim();
   if (s === "") return null;
-  if (/^\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const value = Number(s);
+    // Same boundary as the numeric module (B21/B24): sub-yen or
+    // beyond-safe-integer yen amounts abstain, never digit-loss.
+    return Number.isInteger(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER ? value : null;
+  }
   const tokens = s.match(/\d+|[一二三四五六七八九]|十|百|千|万|億/g);
   if (!tokens || tokens.join("") !== s) return null;
   let total = 0;
@@ -147,7 +162,7 @@ export function parseAmountToken(token: string): number | null {
     saw = true;
   }
   total += section + (current ?? 0);
-  return saw && Number.isFinite(total) ? total : null;
+  return saw && Number.isFinite(total) && Math.abs(total) <= Number.MAX_SAFE_INTEGER ? total : null;
 }
 
 function outcome<T>(r: NumericPrimitiveOutcome<T>): T | null {
@@ -441,28 +456,28 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
     case "F-01-fv": {
       const v = outcome(numericCompoundFutureValue(o.principal, o.rate, o.years));
       if (v === null) return "";
-      return ensureEnding(`${formatYen(o.principal)}を年率${o.rate}%の複利で${o.years}年運用すると、${formatYen(v)}になります(計算条件:年1回複利)`);
+      return ensureEnding(`${formatYen(o.principal)}を年率${o.rate}%の複利で${o.years}年運用すると、${formatYenResult(v)}になります(計算条件:年1回複利)`);
     }
     case "F-01-simple": {
       const v = outcome(numericSimpleFutureValue(o.principal, o.rate, o.years));
       if (v === null) return "";
-      return ensureEnding(`${formatYen(o.principal)}を年率${o.rate}%の単利で${o.years}年運用すると、${formatYen(v)}になります(単利では利息は元本に対してのみ付きます)`);
+      return ensureEnding(`${formatYen(o.principal)}を年率${o.rate}%の単利で${o.years}年運用すると、${formatYenResult(v)}になります(単利では利息は元本に対してのみ付きます)`);
     }
     case "F-01-pv": {
       const v = outcome(numericCompoundPresentValue(o.future, o.rate, o.years));
       if (v === null) return "";
-      return ensureEnding(`${o.years}年後の${formatYen(o.future)}を年率${o.rate}%で割り引いた現在価値は、${formatYen(v)}です(計算条件:年1回複利)`);
+      return ensureEnding(`${o.years}年後の${formatYen(o.future)}を年率${o.rate}%で割り引いた現在価値は、${formatYenResult(v)}です(計算条件:年1回複利)`);
     }
     case "F-01-diff": {
       const compound = outcome(numericCompoundFutureValue(o.principal, o.rate, o.years));
       const simple = outcome(numericSimpleFutureValue(o.principal, o.rate, o.years));
       if (compound === null || simple === null) return "";
-      return ensureEnding(`複利では${formatYen(compound)}、単利では${formatYen(simple)}になり、差は${formatYen(compound - simple)}です(計算条件:年1回複利)`);
+      return ensureEnding(`複利では${formatYenResult(compound)}、単利では${formatYenResult(simple)}になり、差は${formatYenResult(compound - simple)}です(計算条件:年1回複利)`);
     }
     case "F-02-fv": {
       const v = outcome(numericAnnuityFutureValue(o.payment, o.rate, o.periods));
       if (v === null) return "";
-      return ensureEnding(`毎年末に${formatYen(o.payment)}ずつ${o.periods}回積み立てると、${o.periods}回目の積立直後の合計は${formatYen(v.total)}です(内訳:積立総額${formatYen(v.contributions)}+利息${formatYen(v.interest)}。計算条件:年率${o.rate}%、年1回複利)`);
+      return ensureEnding(`毎年末に${formatYen(o.payment)}ずつ${o.periods}回積み立てると、${o.periods}回目の積立直後の合計は${formatYenResult(v.total)}です(内訳:積立総額${formatYen(v.contributions)}+利息${formatYenResult(v.interest)}。計算条件:年率${o.rate}%、年1回複利)`);
     }
     case "F-02-monthly-fv": {
       const v = outcome(numericMonthlyAnnuityFutureValue(o.payment, o.monthlyRate, o.months));
@@ -477,7 +492,18 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
     case "F-03": {
       const v = outcome(numericLoanPayment(o.principal, o.rate, o.months));
       if (v === null) return "";
-      const roundingNote = Number.isInteger(v.monthly) ? "" : "(割り切れないため円未満を四捨五入)";
+      // Totals use the UNROUNDED monthly payment (see numericLoanPayment),
+      // so displayed-monthly × months can differ from the displayed total
+      // (F3 probe: 52,321円×60回=3,139,260円 vs 総返済額3,139,273円, a 13円
+      // gap the 2027-01-01 external inspection flagged as unexplained).
+      // State the convention and the exact gap instead of leaving the
+      // reader to find an apparent inconsistency.
+      const roundingGapYen = Math.round(v.totalPayment) - Math.round(v.monthly) * o.months;
+      const roundingNote = Number.isInteger(v.monthly)
+        ? ""
+        : roundingGapYen === 0
+          ? "(月額・総額とも円未満を四捨五入して表示。総返済額は丸め前の月額で合計しています)"
+          : `(月額・総額とも円未満を四捨五入して表示。総返済額は丸め前の月額×${o.months}回で計算しているため、表示上の月額×${o.months}回とは${Math.abs(roundingGapYen).toLocaleString("en-US")}円${roundingGapYen > 0 ? "多く" : "少なく"}なります)`;
       return ensureEnding(`毎月の返済額は約${formatYen(v.monthly)}、総返済額は約${formatYen(v.totalPayment)}、利息の総額は約${formatYen(v.totalInterest)}です(条件:元利均等、ボーナス払いなし)${roundingNote}`);
     }
     case "F-04": {
@@ -490,24 +516,24 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       if (!r.ok) {
         return ensureEnding(`損益分岐点は存在しません。販売価格(${formatYen(o.price)})が1個あたり変動費(${formatYen(o.variable)})を下回るため、売るほど赤字が増えます`);
       }
-      return ensureEnding(`損益分岐点の販売数量は${formatCount(r.value.quantity)}個、売上高は${formatYen(r.value.sales)}です`);
+      return ensureEnding(`損益分岐点の販売数量は${formatCount(r.value.quantity)}個、売上高は${formatYenResult(r.value.sales)}です`);
     }
     case "F-05-margin": {
       const v = outcome(numericBreakEvenSalesByMargin(o.fixed, o.marginRate));
       if (v === null) return "";
-      return ensureEnding(`損益分岐点売上高は${formatYen(v)}です(固定費${formatYen(o.fixed)}÷粗利率${o.marginRate}%)`);
+      return ensureEnding(`損益分岐点売上高は${formatYenResult(v)}です(固定費${formatYen(o.fixed)}÷粗利率${o.marginRate}%)`);
     }
     case "F-06-gross": {
       const v = outcome(numericGrossProfit(o.sales, o.cost));
       if (v === null) return "";
       const margin = formatPercent(v.marginPercent);
       const costRatio = formatPercent(v.costRatioPercent);
-      return ensureEnding(`粗利は${formatYen(v.profit)}、粗利率は${margin.rounded ? "約" : ""}${margin.text}、原価率は${costRatio.rounded ? "約" : ""}${costRatio.text}です`);
+      return ensureEnding(`粗利は${formatYenResult(v.profit)}、粗利率は${margin.rounded ? "約" : ""}${margin.text}、原価率は${costRatio.rounded ? "約" : ""}${costRatio.text}です`);
     }
     case "F-06-from-margin": {
       const v = outcome(numericGrossFromMargin(o.sales, o.marginRate));
       if (v === null) return "";
-      return ensureEnding(`粗利は${formatYen(v.profit)}、原価は${formatYen(v.cost)}です`);
+      return ensureEnding(`粗利は${formatYenResult(v.profit)}、原価は${formatYenResult(v.cost)}です`);
     }
     case "P-01": {
       const v = outcome(numericConditionalProbability(o.base, o.both));
@@ -532,7 +558,7 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
         { probabilityPercent: o.p3, value: o.v3 },
       ]));
       if (v === null) return "";
-      return ensureEnding(`期待値は${formatYen(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)}+${o.p3}%×${formatYen(o.v3)})`);
+      return ensureEnding(`期待値は${formatYenResult(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)}+${o.p3}%×${formatYen(o.v3)})`);
     }
     case "P-03-ev-sd": {
       const v = outcome(numericExpectedValue([
@@ -540,13 +566,13 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
         { probabilityPercent: o.p2, value: o.v2 },
       ]));
       if (v === null) return "";
-      return ensureEnding(`期待値は${formatYen(v.expected)}、標準偏差は${formatYen(v.standardDeviation)}です(分散は${formatCount(v.variance)})`);
+      return ensureEnding(`期待値は${formatYenResult(v.expected)}、標準偏差は${formatYenResult(v.standardDeviation)}です(分散は${formatCount(v.variance)})`);
     }
     case "P-03-dice-ev": {
       const outcomes = [1, 2, 3, 4, 5, 6].map((face) => ({ probabilityPercent: 100 / 6, value: face * o.unitYen }));
       const v = outcome(numericExpectedValue(outcomes));
       if (v === null) return "";
-      return ensureEnding(`期待値は${formatYen(v.expected)}です(出目の平均3.5×${formatYen(o.unitYen)})`);
+      return ensureEnding(`期待値は${formatYenResult(v.expected)}です(出目の平均3.5×${formatYen(o.unitYen)})`);
     }
     case "P-04-all": {
       const v = outcome(numericIndependentAll(o.probability, o.trials));

@@ -3,6 +3,7 @@ import {
   buildOriginDeterministicNumericAnswer,
   parseOriginDeterministicNumericQuestion,
 } from "./originDeterministicNumericAnswer";
+import { classifyOriginSearchQuestion } from "./originSearchClassifier";
 
 function answerFor(message: string): string | null {
   const parsed = parseOriginDeterministicNumericQuestion(message);
@@ -93,6 +94,66 @@ describe("parseOriginDeterministicNumericQuestion — statistics shapes fire", (
     expect(answerFor("500円から425円への増減率は？")).toContain("15%");
     expect(answerFor("全体の売上が200万円増え、うち部門Xの増加分が50万円でした。全体の増加に対する部門Xの寄与度は？")).toContain("25%");
   });
+  // Production probe A3 (2026-12-30): both values supplied, yet the
+  // freshness marker promoted the question to search, which
+  // abstained. The parser now owns the shape, so the classifier's
+  // existing deterministic guard keeps it off search entirely.
+  it("S-04 supplied-value growth rate states rate and multiplier (A3)", () => {
+    const a = answerFor("昨年の売上が420万円、今年の売上が546万円のとき、増加率は何%で、何倍ですか");
+    expect(a).toContain("増加率は+30%");
+    expect(a).toContain("倍率は1.3倍");
+    const classification = classifyOriginSearchQuestion(
+      "昨年の売上が420万円、今年の売上が546万円のとき、増加率は何%で、何倍ですか",
+    );
+    expect(classification.type).toBe("no_search");
+    expect(classification.rule).toBe("deterministic-numeric-answer");
+    // Rate-only and multiplier-only asks still state both.
+    expect(answerFor("昨年の売上が420万円、今年の売上が546万円のとき、増加率は何%ですか？"))
+      .toContain("倍率は1.3倍");
+    expect(answerFor("昨年の売上が420万円、今年の売上が546万円のとき、何倍ですか？"))
+      .toContain("増加率は+30%");
+    // Amount paraphrases: plain yen against 万円, count units,
+    // the completed-change and bare from→to wordings.
+    expect(answerFor("昨年の売上が4,200,000円、今年の売上が546万円です。増加率は何%ですか？"))
+      .toContain("増加率は+30%");
+    expect(answerFor("昨年の来場者数が1200人、今年の来場者数が1500人のとき、増加率は何%で、何倍ですか"))
+      .toContain("増加率は+25%");
+    expect(answerFor("売上は420万円から546万円になりました。増加率と倍率を教えてください"))
+      .toContain("倍率は1.3倍");
+    expect(answerFor("420万円から546万円への増加率は？")).toContain("増加率は+30%");
+  });
+  it("S-04 a decrease is named 減少率 with the signed rate and multiplier", () => {
+    const a = answerFor("昨年の売上が500万円、今年の売上が400万円のとき、増加率は何%で、何倍ですか");
+    expect(a).toContain("減少率は20%");
+    expect(a).toContain("増減率では-20%");
+    expect(a).toContain("倍率は0.8倍");
+    expect(a).not.toContain("増加率は-");
+    const flat = answerFor("昨年の売上が420万円、今年の売上が420万円のとき、増減率は何%で、何倍ですか");
+    expect(flat).toContain("±0%");
+    expect(flat).toContain("倍率は1倍");
+  });
+  it("S-04 growth rate fails closed without a supplied pair (search kept)", () => {
+    // Zero base: the rate is undefined, so the shape does not fire.
+    expect(parseOriginDeterministicNumericQuestion(
+      "昨年の売上が0円、今年の売上が546万円のとき、増加率は何%で、何倍ですか",
+    )).toBeNull();
+    // Only one value supplied: the other would have to be looked up.
+    expect(parseOriginDeterministicNumericQuestion(
+      "今年の売上は546万円です。増加率は何%ですか",
+    )).toBeNull();
+    // Different quantities in the two periods are not a growth rate.
+    expect(parseOriginDeterministicNumericQuestion(
+      "昨年の売上が420万円、今年の利益が546万円のとき、増加率は何%で、何倍ですか",
+    )).toBeNull();
+    // An extra deliverable (the cause) is not this calculation.
+    expect(parseOriginDeterministicNumericQuestion(
+      "昨年の売上が420万円、今年の売上が546万円のとき、増加率とその要因を教えてください",
+    )).toBeNull();
+    // A genuinely current rate supplies no pair and stays on search.
+    const current = classifyOriginSearchQuestion("日本の最新の実質GDP成長率は何%ですか");
+    expect(current.type).toBe("fresh_general");
+    expect(current.rule).toBe("freshness-marker");
+  });
   it("S-05 CAGR, S-06 moving average, S-07 correlation", () => {
     expect(answerFor("100万円が2年で121万円になりました。年平均成長率（CAGR）は？")).toContain("10%");
     expect(answerFor("1,000万円が3年で1,331万円になりました。年平均成長率（CAGR）は？")).toContain("10%");
@@ -133,9 +194,19 @@ describe("2026-12-30 production paraphrases fire (A2/A2b/A4/A5/A6)", () => {
     const a2 = answerFor("64000円の商品を35%値上げした後、さらに20%値下げすると最終価格はいくらですか");
     expect(a2).toContain("69,120円");
     expect(a2).toContain("86,400円");
-    expect(answerFor("64000円を35%増やした後、20%減らすといくらになりますか")).toContain("69,120円");
+    // Exact sentence pinned: the lead surface must be nominalised
+    // (〜した金額は、), never the question's dictionary-form verb + は
+    // (「…20%減らすは、」 was flagged by the 2027-01-01 external inspection).
+    expect(answerFor("64000円を35%増やした後、20%減らすといくらになりますか")).toBe(
+      "64,000円を35%増やした後、さらに20%減らした金額は、69,120円です（途中: 35%増やした後は86,400円）。",
+    );
     // The pre-existing てから shape still fires after the primitive refactor.
-    expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toContain("49,500円");
+    expect(answerFor("50,000円を10%増やしてから、10%減らすといくらになりますか？")).toBe(
+      "50,000円を10%増やした後、さらに10%減らした金額は、49,500円です（途中: 10%増やした後は55,000円）。",
+    );
+    expect(answerFor("10000円を10%減らした後、10%増やすといくらになりますか")).toBe(
+      "10,000円を10%減らした後、さらに10%増やした金額は、9,900円です（途中: 10%減らした後は9,000円）。",
+    );
   });
   it("A4 tax-included price then percent discount", () => {
     const a4 = answerFor("税抜価格12000円の商品に消費税10%を加え、その税込価格から5%割引した支払額はいくらですか");
@@ -183,5 +254,16 @@ describe("2026-12-30 paraphrase near-misses stay unparsed", () => {
   });
   it("X1: standard deviation without population/sample marker still does not fire (2026-11-30 ruling)", () => {
     expect(parseOriginDeterministicNumericQuestion("データ 5, 9, 13, 17 の標準偏差を求めてください")).toBeNull();
+  });
+});
+
+describe("silent-rounding marker (2027-01-02 boundary slice)", () => {
+  it("percent-chain result that rounds to whole yen carries 約 (B18/B22)", () => {
+    expect(answerFor("999円を10%増やした後、20%減らすといくらになりますか")).toContain("約879円");
+    expect(answerFor("999999999円を35%増やした後、20%減らすといくらになりますか")).toContain("約1,079,999,999円");
+  });
+  it("sub-yen input and beyond-safe-integer base do not fire (B24/B21)", () => {
+    expect(answerFor("100.5円を10%増やした後、10%減らすといくらになりますか")).toBeNull();
+    expect(answerFor("12345678901234567890円を10%増やした後、10%減らすといくらになりますか")).toBeNull();
   });
 });

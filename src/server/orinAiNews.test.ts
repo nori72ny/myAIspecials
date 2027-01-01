@@ -405,6 +405,148 @@ describe("article verification and date unification (re-audit 2026-12-12)", () =
   });
 });
 
+describe("blocked fallback fetch (2027-01-02: mobile UA retry, once)", () => {
+  const NOW_MS = Date.parse("2026-12-12T00:00:00Z");
+
+  function serviceWithArticleHandler(
+    handler: (target: string, headers: Record<string, string>) => OriginSearchFetchResponse,
+  ) {
+    const articleCalls: { target: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+      const target = String(url);
+      if (target.includes("/rss/search")) return rssResponse();
+      if (target.includes("batchexecute")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => ")]}'\n\n[[\"wrb.fr\",\"Fbv4je\",\"[\\\"garturlres\\\",\\\"https://example.com/article\\\",1]\",null,null,null,\"generic\"]]",
+        };
+      }
+      if (target.endsWith("/AAA") || target.endsWith("/BBB")) {
+        return {
+          ok: true,
+          status: 200,
+          url: target,
+          text: async () => "<html><body><div data-n-a-sg=\"sig\" data-n-a-ts=\"1797036043\"></div></body></html>",
+        };
+      }
+      const headers = init?.headers ?? {};
+      articleCalls.push({ target, headers });
+      return handler(target, headers);
+    }) as unknown as OriginSearchFetch;
+    return {
+      service: createOrinAiNewsService({ fetchImpl, sleep: noSleep, now: () => NOW_MS }),
+      articleCalls,
+    };
+  }
+
+  const isMobile = (headers: Record<string, string>): boolean =>
+    String(headers["User-Agent"] ?? "").includes("Mobile");
+
+  it("recovers the article date via one mobile-UA retry when the desktop fetch is blocked", async () => {
+    const { service, articleCalls } = serviceWithArticleHandler((target, headers) => {
+      if (!isMobile(headers)) return { ok: false, status: 403, url: target, text: async () => "forbidden" };
+      return {
+        ok: true,
+        status: 200,
+        url: target,
+        text: async () => "<html><head><script type=\"application/ld+json\">{\"datePublished\":\"2026-12-11T15:00:00+09:00\"}</script></head></html>",
+      };
+    });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.url)).toEqual([
+      "https://example.com/article",
+      "https://example.com/article",
+    ]);
+    expect(result.items.map((item) => item.publishedAt)).toEqual([
+      "2026-12-11T06:00:00.000Z",
+      "2026-12-11T06:00:00.000Z",
+    ]);
+    expect(result.items.map((item) => item.dateReason)).toEqual([
+      "article-metadata",
+      "article-metadata",
+    ]);
+    // 見出しごとに本取得1回＋代替1回。代替は同じ URL で、
+    // Accept-Language を付ける。
+    expect(articleCalls).toHaveLength(4);
+    const fallbacks = articleCalls.filter((call) => isMobile(call.headers));
+    expect(fallbacks).toHaveLength(2);
+    expect(fallbacks.every((call) => call.target === "https://example.com/article")).toBe(true);
+    expect(fallbacks.every((call) => String(call.headers["Accept-Language"]).startsWith("ja"))).toBe(true);
+  });
+
+  it("keeps no-date + blocked when the fallback is also blocked, retrying only once", async () => {
+    const { service, articleCalls } = serviceWithArticleHandler((target) => ({
+      ok: false,
+      status: 403,
+      url: target,
+      text: async () => "forbidden",
+    }));
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.url)).toEqual([
+      "https://example.com/article",
+      "https://example.com/article",
+    ]);
+    expect(result.items.map((item) => item.publishedAt)).toEqual([undefined, undefined]);
+    expect(result.items.map((item) => item.dateReason)).toEqual(["blocked", "blocked"]);
+    // 本取得＋代替の計2回/件で打ち切る（無限に引き直さない）。
+    expect(articleCalls).toHaveLength(4);
+  });
+
+  it("applies the same freshness/plausibility checks to fallback dates", async () => {
+    const { service } = serviceWithArticleHandler((target, headers) => {
+      if (!isMobile(headers)) return { ok: false, status: 429, url: target, text: async () => "rate limited" };
+      // 代替で読めても、古すぎるメタデータ日時は採用しない。
+      return {
+        ok: true,
+        status: 200,
+        url: target,
+        text: async () => "<html><head><meta property=\"article:published_time\" content=\"2020-01-01T00:00:00Z\"></head></html>",
+      };
+    });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.publishedAt)).toEqual([undefined, undefined]);
+    // 記事ページ自体は読めたため、理由は no-metadata になる。
+    expect(result.items.map((item) => item.dateReason)).toEqual(["no-metadata", "no-metadata"]);
+    expect(result.items.map((item) => item.url)).toEqual([
+      "https://example.com/article",
+      "https://example.com/article",
+    ]);
+  });
+
+  it("rejects fallback dates that land on a different host", async () => {
+    const { service } = serviceWithArticleHandler((target, headers) => {
+      if (!isMobile(headers)) return { ok: false, status: 403, url: target, text: async () => "forbidden" };
+      return {
+        ok: true,
+        status: 200,
+        url: "https://other.example.net/article",
+        text: async () => "<html><head><script type=\"application/ld+json\">{\"datePublished\":\"2026-12-11T15:00:00+09:00\"}</script></head></html>",
+      };
+    });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.publishedAt)).toEqual([undefined, undefined]);
+    expect(result.items.map((item) => item.dateReason)).toEqual(["blocked", "blocked"]);
+    expect(result.items.map((item) => item.url)).toEqual([
+      "https://example.com/article",
+      "https://example.com/article",
+    ]);
+  });
+
+  it("does not drop the link when only the fallback answers 404", async () => {
+    const { service } = serviceWithArticleHandler((target, headers) => {
+      if (!isMobile(headers)) return { ok: false, status: 403, url: target, text: async () => "forbidden" };
+      return { ok: false, status: 404, url: target, text: async () => "not found" };
+    });
+    const result = await service.getHeadlines();
+    expect(result.items.map((item) => item.url)).toEqual([
+      "https://example.com/article",
+      "https://example.com/article",
+    ]);
+    expect(result.items.map((item) => item.dateReason)).toEqual(["blocked", "blocked"]);
+  });
+});
+
 describe("normalizeOrinAiNewsSource (re-audit 2026-12-12)", () => {
   it("strips bracketed descriptors and unifies width", () => {
     expect(normalizeOrinAiNewsSource("J-Net21[中小企業ビジネス支援サイト]")).toBe("J-Net21");
@@ -493,16 +635,16 @@ describe("selectOrinAiNewsHeadlines (re-audit 8.28: dedup and completeness)", ()
 
   it("ranks complete headlines first and slices to the display count", () => {
     const candidates = [
-      item("見出しその1、リンクなし", null),
-      item("見出しその2、リンクのみ", "https://example.com/2"),
-      item("見出しその3、リンクと日時", "https://example.com/3", "2026-12-11T00:00:00.000Z"),
-      item("見出しその4、リンクと日時", "https://example.com/4", "2026-12-11T00:00:00.000Z"),
+      item("量子コンピュータの誤り訂正で新記録を達成", null),
+      item("自動運転バスの実証実験が地方都市で開始", "https://example.com/2"),
+      item("生成AIの新しい基盤モデルが公開された", "https://example.com/3", "2026-12-11T00:00:00.000Z"),
+      item("半導体工場の増設計画が正式に発表された", "https://example.com/4", "2026-12-11T00:00:00.000Z"),
     ];
-    const selected = selectOrinAiNewsHeadlines(candidates, 3);
+    const selected = selectOrinAiNewsHeadlines(candidates, 3, Date.parse("2026-12-12T00:00:00Z"));
     expect(selected.map((entry) => entry.title)).toEqual([
-      "見出しその3、リンクと日時",
-      "見出しその4、リンクと日時",
-      "見出しその2、リンクのみ",
+      "生成AIの新しい基盤モデルが公開された",
+      "半導体工場の増設計画が正式に発表された",
+      "自動運転バスの実証実験が地方都市で開始",
     ]);
   });
 });
@@ -585,5 +727,49 @@ describe("classifyOrinAiNewsHeadline (2026-12-23: new version / new feature firs
       "ChatGPTに新機能を追加",
       "生成AIの導入事例が広がる",
     ]);
+  });
+});
+
+describe("selectOrinAiNewsHeadlines same-story and freshness (2026-12-30 production measurement)", () => {
+  function item(title: string, source: string, publishedAt?: string) {
+    return {
+      title,
+      url: "https://example.com/article",
+      source,
+      ...(publishedAt ? { publishedAt } : {}),
+      urlReason: "resolved" as const,
+      dateReason: publishedAt ? "article-metadata" as const : "blocked" as const,
+      category: classifyOrinAiNewsHeadline(title, source).category,
+    };
+  }
+  const NOW = Date.parse("2026-12-30T12:30:00Z");
+
+  it("merges the same story told with different headlines", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("Googleが不正アクセスを受けて「Gemini 4 Hydrogen」のコードが流出", "GIGAZINE", "2026-12-30T07:35:00.000Z"),
+      item("グーグル、不正アクセスでGeminiのコードが流出 「Gemini 4」2モデル", "Impress Watch", "2026-12-30T01:31:35.000Z"),
+      item("Googleにサイバー攻撃 主力AIモデル「Gemini 4」2種のコードが流出", "ITmedia", "2026-12-29T22:29:31.000Z"),
+      item("Anthropic、AIが使う新言語「Rattle」を公開", "ITmedia", "2026-12-29T21:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+  });
+
+  it("keeps stale-dated headlines out while fresher candidates exist", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("Meta、新デバイス対応のSDK最新バージョンやAIグラス向け開発環境", "ThinkIT", "2026-10-04T21:00:00.000Z"),
+      item("生成AIの新しい発表がありました", "出典A", "2026-12-30T00:00:00.000Z"),
+      item("大規模言語モデルの更新が公開されました", "出典B"),
+    ], 2, NOW);
+    expect(selected.map((entry) => entry.source)).not.toContain("ThinkIT");
+    expect(selected).toHaveLength(2);
+  });
+
+  it("uses stale headlines only as filler when candidates run short", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("Meta、新デバイス対応のSDK最新バージョンやAIグラス向け開発環境", "ThinkIT", "2026-10-04T21:00:00.000Z"),
+      item("生成AIの新しい発表がありました", "出典A", "2026-12-30T00:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+    expect(selected[selected.length - 1].source).toBe("ThinkIT");
   });
 });

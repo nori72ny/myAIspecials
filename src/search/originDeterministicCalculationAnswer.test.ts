@@ -120,7 +120,7 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
   it("answers symbolic yen arithmetic", () => {
     expect(answerFor("200円+300円は？")).toBe("200円 + 300円 = 500円です。");
     expect(answerFor("100 ÷ 4")).toBe("100 ÷ 4 = 25です。");
-    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 3.333333です。");
+    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 約3.333333です。");
   });
 
   it("answers division by zero with a deterministic explanation, not a refusal", () => {
@@ -138,7 +138,7 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");
-    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、3.106856マイルです。");
+    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、約3.106856マイルです。");
   });
 
   it("converts weight via the 換算 form", () => {

@@ -587,9 +587,17 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
     fireEvent.click(entry);
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
     expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
-    // 見出しは行き先に合わせ「資料を作る」（日次巡回2026-12-26：
-    // 「チャット」のままは再発欠陥）。通常遷移で戻る。
-    expect(screen.getByTestId('origin-shell-header').textContent).toContain('資料を作る');
+    // デザインP1：見出しは画面名（チャット）のまま、資料作成は
+    // 解除可能なモードチップで示す。操作行に aria-current は付けない。
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('チャット');
+    expect(screen.getByTestId('documents-mode-chip').textContent).toContain('資料作成モード');
+    expect(screen.getByTestId('sidebar-documents').getAttribute('aria-current')).toBeNull();
+    // チップの×でモードだけ外れる（画面はチャットのまま）。
+    fireEvent.click(screen.getByTestId('documents-mode-chip-close'));
+    expect(screen.queryByTestId('documents-mode-chip')).toBeNull();
+    expect(screen.getByTestId('sidebar-documents').className).not.toContain('origin-nav-active');
+    fireEvent.click(screen.getByTestId('sidebar-documents'));
+    expect(screen.getByTestId('documents-mode-chip')).toBeTruthy();
     // サイドバーの選択色も資料へ移り、チャットと二重にならない
     // （日次巡回2026-12-27）。
     expect(screen.getByTestId('sidebar-documents').className).toContain('origin-nav-active');
@@ -597,7 +605,7 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
     expect(screen.getByTestId('origin-sidebar').querySelectorAll('.origin-nav-active')).toHaveLength(1);
     fireEvent.click(screen.getByTestId('sidebar-nav-chat'));
     expect(screen.getByTestId('origin-shell-header').textContent).toContain('チャット');
-    expect(screen.getByTestId('origin-shell-header').textContent).not.toContain('資料を作る');
+    expect(screen.queryByTestId('documents-mode-chip')).toBeNull();
     expect(screen.getByTestId('sidebar-nav-chat').className).toContain('origin-nav-active');
     expect(screen.getByTestId('sidebar-documents').className).not.toContain('origin-nav-active');
     // 残っている依頼でも選択は1件だけ（日次巡回2026-12-27二重選択）。

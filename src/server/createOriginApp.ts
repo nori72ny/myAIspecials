@@ -28,22 +28,27 @@ import { createVisualArtifactV15Router } from "../creative/visualArtifactV15Rout
 import { createRasterImageV15Router } from "../creative/rasterImageV15Router.js";
 import { createWorldClassImageV16Router } from "../creative/worldClassImageV16Router.js";
 import { createImageGatewayEvalPreflightRouter } from "../creative/imageGatewayEvalPreflightRouter.js";
-import { createMcpManagementRouter, type McpManagementDependencies } from "../mcp/mcpManagementRouter.js";
-import { createOriginVoiceTranscribeRouter } from "../voice/originVoiceTranscribeRouter.js";
+import { createMcpManagementMutationGuard, createMcpManagementRouter, type McpManagementDependencies } from "../mcp/mcpManagementRouter.js";
+import { createOriginVoiceTranscribeRouter, requireSafeOriginVoiceTranscribe } from "../voice/originVoiceTranscribeRouter.js";
 import { voiceOutputEnabled } from "../voice/voiceOutputSwitch.js";
 import { isOriginVoiceTranscribeEnabled } from "../voice/cloudflareVoiceTranscription.js";
 import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
 import { OWNER_SENSITIVE_PATHS, createOwnerSensitiveGate, ownerSensitiveGateEnabled } from "./ownerSensitiveGate.js";
 import { InMemoryOwnerSessionStore, createOwnerSessionStoreFromEnv, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
+import { createGateFetch, type GateFetch } from "./gate/gateFetch.js";
 
 const FULL_GIT_SHA = /^[0-9a-f]{40}$/i;
 export function resolveOriginReleaseSha(env: NodeJS.ProcessEnv = process.env): string { const candidate = env.VERCEL_GIT_COMMIT_SHA ?? env.ORIGIN_RELEASE_SHA; return candidate && FULL_GIT_SHA.test(candidate) ? candidate.toLowerCase() : "unknown"; }
 
 export function createOriginApp(
   env: NodeJS.ProcessEnv = process.env,
-  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router; ownerSessionStore?: OwnerSessionSharedStore } = {},
+  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router; ownerSessionStore?: OwnerSessionSharedStore; gateFetch?: GateFetch } = {},
 ): Express {
+  // Gate shadow wiring (default OFF, shadow only): constructed once at the
+  // composition root. OFF returns the real fetch itself, so every route
+  // below behaves exactly as before. Shadow never blocks a request.
+  const gateFetch = integrations.gateFetch ?? createGateFetch(env);
   const app = express();
   app.disable("x-powered-by");
   if (env.NODE_ENV === "production") app.set("trust proxy", 1);
@@ -82,6 +87,8 @@ export function createOriginApp(
   // body parser (2 MB cap) is isolated from the 64kb JSON boundary below,
   // in the same style as the reference-image edit mounts.
   app.use("/api/voice", createOriginChatRateLimiter(Date.now, ["POST"]));
+  // M-04 (PR #1980 rebase): Origin/Fetch-Metadata guard before 2MB body parsing.
+  app.use("/api/voice/transcribe", requireSafeOriginVoiceTranscribe(env));
   app.use("/api/voice/transcribe", express.raw({ limit: "2mb", type: ["audio/*", "application/octet-stream"] }));
   const voiceBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
     if (error && typeof error === "object" && "type" in error && error.type === "entity.too.large") {
@@ -104,6 +111,9 @@ export function createOriginApp(
   // 64kb boundary below is unchanged for every other route; the router
   // applies the stricter per-file and per-set checks itself.
   app.use("/api/agent/v3/attachment-sets", express.json({ limit: "8mb", strict: true, type: ["application/json", "application/*+json"] }));
+  // M-01: MCP管理mutationはbody解析より前にヘッダ判定で早期拒否する
+  // （越境要求にJSON解析・認証照会をさせない。判定はルーター内でも再実行）。
+  app.use(createMcpManagementMutationGuard(integrations.mcp));
   app.use(express.json({ limit: "64kb", strict: true, type: ["application/json", "application/*+json"] }));
 
   const invalidJsonHandler: ErrorRequestHandler = (error, _req, res, next) => {
@@ -226,11 +236,15 @@ export function createOriginApp(
   // each fresh fetch wait for its failure first (order reversed
   // 2026-11-27, see orinAiNews.ts).
   const aiNewsService = createOrinAiNewsService({
+    fetchImpl: gateFetch("ai-news") as never,
     onFailure: (failure) => {
       console.error("[origin-ai-news] headline fetch failed", failure);
     },
   });
-  app.get("/api/orin/ai-news", async (_req, res) => {
+  // 外部8.42/10是正（全ルート到達可能性）: 上流RSS取得を消費する
+  // GETのため、越境ブラウザ発（img/navigation）は共通ガードで403。
+  // ヘッダ無し・same-origin fetchは従来どおり。
+  app.get("/api/orin/ai-news", requireSafeOriginChatRequest(env), async (_req, res) => {
     try {
       const result = await aiNewsService.getHeadlines();
       res.status(200).json({
@@ -265,7 +279,7 @@ export function createOriginApp(
   app.use(createVisualArtifactV15Router(env));
   app.use(createRasterImageV15Router(env));
   app.use(createWorldClassImageV16Router(env));
-  app.use(createImageGatewayEvalPreflightRouter(env));
+  app.use(createImageGatewayEvalPreflightRouter(env, gateFetch("image") as typeof fetch));
   // The research router gets the same verified zero-cost failover executor as
   // the chat router so freshness queries it intercepts are answered with the
   // citation-validated synthesis instead of a raw extractive dump; synthesis
