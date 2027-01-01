@@ -23,7 +23,7 @@ const STYLE_DIRECTIVES: Record<OriginImageStyle, string> = {
   // pseudo-text left on small signs, tags, labels and markings.
   // "Blank signboards" still invites signboards; remove the objects
   // themselves and name the small-item traps explicitly.
-  retro: 'Style: retro vintage poster artwork, muted nostalgic palette, grain texture, period composition, not a photograph. No shop signs, no signboards, no banners, no hanging plaques: facades are plain weathered wood and plaster with awnings, noren curtains and blank lanterns instead of signs. No text, no lettering, no kanji, no kana, no calligraphy anywhere, and no small written items either: no paper tags, no price cards, no labels, no stickers, no crate stencils, no markings on vehicles, post boxes or walls.',
+  retro: 'Style: retro vintage poster artwork, muted nostalgic palette, grain texture, period composition, not a photograph. No shop signs, no signboards, no banners, no hanging plaques: facades are plain weathered wood and plaster with awnings, noren curtains and blank lanterns instead of signs. No text, no lettering, no kanji, no kana, no calligraphy anywhere, and no small written items either: no paper tags, no price cards, no labels, no stickers, no crate stencils, no markings on vehicles, post boxes or walls, no license plates, no engravings or carvings on stone, wood or metal, no letter-like patterns on mats, rugs, fabrics or curtains, and no wooden boards above stalls or doorways.',
   minimal: 'Style: minimalist artwork, few elements, generous negative space, restrained palette, simple shapes, not a photograph.',
 };
 const ALL_STYLE_DIRECTIVES = Object.values(STYLE_DIRECTIVES);
