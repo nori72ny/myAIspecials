@@ -1122,7 +1122,7 @@
 /* 自動縮小のトランジション（2026-11-20 10:10）：絵の寸法変化を
    約200msで滑らかにする。対象はプレゼンス内の絵だけに絞る。 */
 .origin-orin-presence [data-testid="origin-cat-state"] {
-  transition: width var(--duration-base) ease-out, height 200ms ease-out;
+  transition: width var(--duration-base) ease-out, height var(--duration-base) ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .origin-orin-presence__status {

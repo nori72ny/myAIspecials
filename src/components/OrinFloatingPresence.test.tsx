@@ -498,7 +498,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     // だけ。スクロール中フェード（2026-11-20 15:36 の
     // is-scrolling、不透明度0.35）は P4 改訂（2026-11-23）で
     // 廃止した：フロー内の行では本文が下を通らない。
-    expect(discRule).toContain('transition: transform 200ms ease-out;');
+    expect(discRule).toContain('transition: transform var(--duration-base) ease-out;');
     expect(css).not.toContain('.origin-orin-presence__disc.is-scrolling');
     expect(css).not.toContain('opacity: 0.35;');
     // 作業コメントは一体吹き出しの中（レーンC、2026-12-16）：
@@ -511,7 +511,7 @@ describe('Orin presence (2026-11-14 08:59 revision, frameless form + floating au
     expect(statusRule).not.toContain('background:');
     // 自動縮小のトランジション：絵の寸法変化は約200ms、
     // reduced-motion では即時（既存の media 規則側で無効化）。
-    expect(css).toContain('transition: width 200ms ease-out, height 200ms ease-out;');
+    expect(css).toContain('transition: width var(--duration-base) ease-out, height var(--duration-base) ease-out;');
     // 作業中ドット（2026-11-20 18:17）：状態文の末尾の3ドットが
     // 順に点滅するアニメーションを持ち、reduced-motion では
     // 点滅を止める。
