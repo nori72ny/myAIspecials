@@ -34,6 +34,12 @@ describe('originImageStyle', () => {
     expect(out).toContain('no paper tags, no price cards, no labels');
     expect(out).toContain('no markings on vehicles, post boxes or walls');
     expect(out).not.toContain('blank unlettered signboards');
+    // External re-inspection 2027-01-01 (8/12 pass): remaining
+    // pseudo-text sat on a door mat, a license plate, a wooden
+    // stall board and a stone lantern engraving.
+    expect(out).toContain('no license plates');
+    expect(out).toContain('no engravings or carvings');
+    expect(out).toContain('no letter-like patterns on mats');
   });
   it('auto leaves unstyled requests unchanged', () => {
     expect(applyOriginImageStyle('夕焼けの海を描いて')).toBe('夕焼けの海を描いて');
