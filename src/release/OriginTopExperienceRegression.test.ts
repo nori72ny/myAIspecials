@@ -53,7 +53,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // K-20 (2026-11-24): the add-menu panel takes the panel radius (16px)
     // and the popover shadow token at every width.
     const addMenuPanelRule = topUi.match(/\.origin-add-menu__panel \{[^}]*\}/)?.[0] ?? '';
-    expect(addMenuPanelRule).toContain('border-radius: 16px;');
+    expect(addMenuPanelRule).toContain('border-radius: var(--radius-panel);');
     expect(addMenuPanelRule).toContain('box-shadow: var(--shadow-2);');
     expect(topUi).toContain('box-shadow: var(--shadow-2) !important;');
     expect(topUi).not.toContain('left: 0 !important;');
@@ -66,9 +66,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(functionalUi).toContain('top: 70px !important;');
     expect(functionalUi).toContain('max-height: calc(100dvh - 92px) !important;');
     expect(functionalUi).toContain('overflow-y: auto !important;');
-    expect(functionalUi).not.toContain('border-radius: 16px !important;');
+    expect(functionalUi).not.toContain('border-radius: var(--radius-panel) !important;');
     expect(topUi).toContain('[data-testid="history-drawer"]');
-    expect(topUi).toContain('border-radius: 16px !important;');
+    expect(topUi).toContain('border-radius: var(--radius-panel) !important;');
     expect(topUi).not.toContain('top: 70px !important;');
     expect(topUi).not.toContain('max-height: calc(100dvh - 92px) !important;');
     expect(topUi).not.toContain('overflow-y: auto !important;');

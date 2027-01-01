@@ -506,7 +506,7 @@ describe('answer actions icon row (audit 2026-12-05)', () => {
     expect(pillRule).toContain('border: 0');
     expect(pillRule).toContain('background: transparent');
     const pillLabelRule = css.match(/\.origin-answer-actions \.origin-answer-refinements button \.origin-answer-refinement-label \{[^}]*\}/)?.[0] ?? '';
-    expect(pillLabelRule).toContain('border-radius: 999px');
+    expect(pillLabelRule).toContain('border-radius: var(--radius-full)');
     expect(pillLabelRule).toContain('height: 32px');
     expect(pillLabelRule).toContain('background: transparent');
     expect(pillLabelRule).toContain('font-size: 14px');
