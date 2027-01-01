@@ -171,6 +171,31 @@ describe('JARVIS統一コア限定接続', () => {
     expect(screen.getByTestId('origin-jarvis-status').textContent).not.toContain('停止');
   });
 
+  it('A1: details未開の初期状態で緊急停止すると停止確認欄へ即時スクロールする（1回だけ）', () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
+      render(<OriginJarvisPreviewPanel />);
+      fireEvent.click(screen.getByTestId('origin-jarvis-toggle'));
+      expect(screen.getByTestId('origin-jarvis-unified-details').hasAttribute('open')).toBe(false);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('origin-jarvis-stop'));
+      const confirmBox = screen.getByTestId('origin-jarvis-unified-stop-confirm');
+      expect(confirmBox.closest('details')).toBeNull();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.instances[0]).toBe(confirmBox);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'auto' });
+      // ackで停止完了しても再スクロールしない（手動スクロールを邪魔しない）。
+      fireEvent.click(screen.getByTestId('origin-jarvis-unified-ack-not-connected'));
+      expect(screen.getByTestId('origin-jarvis-unified-state').textContent).toContain('緊急停止が完了しました');
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it('ON時: 破損した停止記録は fail-closed で停止状態から始まる', () => {
     window.localStorage.setItem('origin-jarvis-unified-stop-v1', '{"v":1,"state":"running","checksum":"forged"}');
     window.history.replaceState(null, '', '/?jarvis=preview&jarvisUnified=1');
