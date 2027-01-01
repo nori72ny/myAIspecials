@@ -37,7 +37,7 @@
 //              baseline 一致を要求する (減少時も更新必須) ことで、
 //              バッチPRの差分に「37→34」のような件数推移が残る。
 
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -75,15 +75,21 @@ function readRel(rel) {
   return result;
 }
 function readRelUncached(rel) {
+  // exists/stat で確認してから読む形は TOCTOU (CodeQL high) になるため、
+  // 直接読んで「無い・ディレクトリ」だけ null に落とす。
   if (OVERLAY) {
-    const over = join(OVERLAY, rel);
-    if (existsSync(over) && statSync(over).isFile()) {
-      return { text: readFileSync(over, 'utf8'), source: 'overlay' };
+    try {
+      return { text: readFileSync(join(OVERLAY, rel), 'utf8'), source: 'overlay' };
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'EISDIR' && error?.code !== 'ENOTDIR') throw error;
     }
   }
-  const p = join(ROOT, rel);
-  if (!existsSync(p) || !statSync(p).isFile()) return null;
-  return { text: readFileSync(p, 'utf8'), source: 'root' };
+  try {
+    return { text: readFileSync(join(ROOT, rel), 'utf8'), source: 'root' };
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'EISDIR' || error?.code === 'ENOTDIR') return null;
+    throw error;
+  }
 }
 
 function resolveSpecifier(fromRel, spec) {
