@@ -176,6 +176,35 @@ const NEGATED_ASK = /(?:レビュー|監査|指摘|チェック|診断)(?:して
 // please). A missed noun-only ask degrades to prose, never 502.
 const REVIEW_REQUEST_FORM = /(?:レビュー|監査|指摘|チェック|診断|確認)(?:を)?(?:してほしい|して欲しい|してください|して|お願い(?:します|です)?|頼みます|頼む)|(?:レビュー|監査|指摘)のお願い|問題点(?:を|が|は)?(?:指摘|教えて|洗い出|あれば|ありますか|あるか|ないか)|脆弱性(?:は|が)?(?:ありますか|あるか|ないか)|脆弱性を(?:見て|確認して|チェックして|診断して|指摘して)|セキュリティを(?:見て|確認して|チェックして)|\bplease\s+(?:review|audit|check)\b|\bplease\s+(?:do|perform|run)\s+(?:a\s+)?(?:security\s+)?(?:audit|review|check)\b|\b(?:do|perform|run)\s+a\s+security\s+(?:audit|review|check)\b|\b(?:review|audit)\s+(?:this|the following|the|it)\b|\bcheck\s+(?:this|the following|the|it|for)\b|\b(?:security|vulnerability)\s+(?:audit|review|check|scan)\s+please\b/i;
 
+/**
+ * Remove 「…」/『…』 quoted spans in one linear pass. The regex
+ * form (/「[^」]*」|『[^』]*』/g) was flagged by CodeQL as
+ * polynomial on many repeated opening brackets (2027-01-01).
+ * An unclosed quote keeps the remainder verbatim, matching the
+ * previous regex behavior; scanning resumes after each close, so
+ * no position is examined more than a bounded number of times.
+ */
+function stripQuotedSpans(prose: string): string {
+  const parts: string[] = [];
+  const n = prose.length;
+  let start = 0;
+  let i = 0;
+  while (i < n) {
+    const ch = prose[i];
+    if (ch !== "「" && ch !== "『") {
+      i += 1;
+      continue;
+    }
+    const close = prose.indexOf(ch === "「" ? "」" : "』", i + 1);
+    if (close < 0) break;
+    parts.push(prose.slice(start, i), " ");
+    i = close + 1;
+    start = i;
+  }
+  parts.push(prose.slice(start));
+  return parts.join("");
+}
+
 export function isOriginGenuineReviewFindingsRequest(message: string | undefined): boolean {
   if (!message) return false;
   const { prose, fences, hasUnclosedFence } = scanFences(message);
@@ -188,7 +217,7 @@ export function isOriginGenuineReviewFindingsRequest(message: string | undefined
   // という文を英訳して" plus a fence is a translation task, and the
   // short translated answer must not be JSON-rejected. Ask/target
   // detection runs on prose with quoted spans removed (safe-side).
-  const ask = prose.replace(/「[^」]*」|『[^』]*』/g, " ");
+  const ask = stripQuotedSpans(prose);
   // Explicitly ignoring the supplied code ("コード部分は無視して")
   // means the review target is something else (external B03).
   if (IGNORE_MATERIAL.test(ask)) return false;

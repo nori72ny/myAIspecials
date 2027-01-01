@@ -639,6 +639,11 @@ describe("isOriginGenuineReviewFindingsRequest (2026-12-31 short-answer 502 fix)
       "次のコードをレビューしてください。\n" + "```".repeat(100_000) + "x\n",
       "次のコードをレビューしてください。\n```python\n" + "x".repeat(1_000_000),
       "次のコードをレビューしてください。\n" + "```a`".repeat(200_000) + "\n",
+      // CodeQL 2027-01-01: quoted-span stripping must stay linear
+      // on many repeated opening brackets, and quoted asks stay
+      // mentioned-not-requested even at scale.
+      "「".repeat(200_000) + "\n```python\ndef f():\n    return 1\n```",
+      "「レビューしてください」".repeat(20_000) + "\n```python\ndef f():\n    return 1\n```",
     ];
     for (const attack of attacks) {
       const started = performance.now();
