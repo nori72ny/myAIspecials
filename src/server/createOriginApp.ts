@@ -36,14 +36,19 @@ import { createOwnerSessionRouter } from "./ownerSessionRouter.js";
 import { OWNER_SENSITIVE_PATHS, createOwnerSensitiveGate, ownerSensitiveGateEnabled } from "./ownerSensitiveGate.js";
 import { InMemoryOwnerSessionStore, createOwnerSessionStoreFromEnv, type OwnerSessionSharedStore } from "./ownerSessionSharedStore.js";
 import { createOrinAiNewsService, OrinAiNewsUnavailableError, type OrinAiNewsFailure } from "./orinAiNews.js";
+import { createGateFetch, type GateFetch } from "./gate/gateFetch.js";
 
 const FULL_GIT_SHA = /^[0-9a-f]{40}$/i;
 export function resolveOriginReleaseSha(env: NodeJS.ProcessEnv = process.env): string { const candidate = env.VERCEL_GIT_COMMIT_SHA ?? env.ORIGIN_RELEASE_SHA; return candidate && FULL_GIT_SHA.test(candidate) ? candidate.toLowerCase() : "unknown"; }
 
 export function createOriginApp(
   env: NodeJS.ProcessEnv = process.env,
-  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router; ownerSessionStore?: OwnerSessionSharedStore } = {},
+  integrations: { mcp?: McpManagementDependencies; mcpSession?: Router; mcpAgent?: Router; ownerSessionStore?: OwnerSessionSharedStore; gateFetch?: GateFetch } = {},
 ): Express {
+  // Gate shadow wiring (default OFF, shadow only): constructed once at the
+  // composition root. OFF returns the real fetch itself, so every route
+  // below behaves exactly as before. Shadow never blocks a request.
+  const gateFetch = integrations.gateFetch ?? createGateFetch(env);
   const app = express();
   app.disable("x-powered-by");
   if (env.NODE_ENV === "production") app.set("trust proxy", 1);
@@ -231,6 +236,7 @@ export function createOriginApp(
   // each fresh fetch wait for its failure first (order reversed
   // 2026-11-27, see orinAiNews.ts).
   const aiNewsService = createOrinAiNewsService({
+    fetchImpl: gateFetch("ai-news") as never,
     onFailure: (failure) => {
       console.error("[origin-ai-news] headline fetch failed", failure);
     },
@@ -273,7 +279,7 @@ export function createOriginApp(
   app.use(createVisualArtifactV15Router(env));
   app.use(createRasterImageV15Router(env));
   app.use(createWorldClassImageV16Router(env));
-  app.use(createImageGatewayEvalPreflightRouter(env));
+  app.use(createImageGatewayEvalPreflightRouter(env, gateFetch("image") as typeof fetch));
   // The research router gets the same verified zero-cost failover executor as
   // the chat router so freshness queries it intercepts are answered with the
   // citation-validated synthesis instead of a raw extractive dump; synthesis

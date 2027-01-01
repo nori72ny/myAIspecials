@@ -15,6 +15,8 @@ import type { McpManagementDependencies } from './mcpManagementRouter.js';
 import type { McpServerChoice } from './mcpConnections.js';
 import { createMcpAgentRouter } from './mcpAgentRouter.js';
 import { isMcpEnabled } from './mcpKillSwitch.js';
+import { createNodeMcpFetch } from './mcpNodeFetch.js';
+import type { GateFetch } from '../server/gate/gateFetch.js';
 
 const ENABLED = 'true';
 const CLIENT_SECRET_ENV = /^ORIGIN_MCP_[A-Z0-9_]+_CLIENT_SECRET$/;
@@ -246,7 +248,7 @@ function tokenCipher(raw: string): McpOAuthTokenCipher {
  */
 export type McpProductionRuntime = McpManagementDependencies & { agentRouter?: ReturnType<typeof createMcpAgentRouter> };
 
-export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = process.env): McpProductionRuntime | undefined {
+export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = process.env, gateFetch?: GateFetch): McpProductionRuntime | undefined {
   if (!isMcpEnabled(env)) return undefined;
   if (env.FREE_ONLY !== ENABLED) return invalid();
 
@@ -282,7 +284,22 @@ export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = proce
     verifyProvider: async provider => {
       const server = reviewed.servers.find(candidate => candidate.id === provider.serverId);
       if (!server) throw new Error('MCP_OAUTH_DISCOVERY_FAILED');
-      await verifyMcpOAuthDiscovery({ server, provider });
+      // Shadow only: the guarded Node fetch stays the real transport; the
+      // gate observes metadata around it and never blocks (default OFF
+      // returns the guarded fetch itself).
+      await verifyMcpOAuthDiscovery({
+        server,
+        provider,
+        ...(gateFetch ? {
+          guardedFetchFactory: (endpoint: string, fixedHeaders?: Readonly<Record<string, string>>) =>
+            gateFetch('mcp', createNodeMcpFetch({
+              endpoint,
+              allowedOrigins: [new URL(endpoint).origin],
+              maxResponseBytes: 32 * 1024,
+              fixedHeaders,
+            }) as never) as never,
+        } : {}),
+      });
     },
   });
 
@@ -339,10 +356,10 @@ export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = proce
  * If MCP is enabled but Auth/session configuration is incomplete, startup fails closed
  * rather than exposing a partially configured login or refresh surface.
  */
-export function createMcpProductionSessionRouterFromEnv(env: NodeJS.ProcessEnv = process.env) {
+export function createMcpProductionSessionRouterFromEnv(env: NodeJS.ProcessEnv = process.env, gateFetch?: GateFetch) {
   if (!isMcpEnabled(env)) return undefined;
   if (env.FREE_ONLY !== ENABLED) return invalid();
-  const router = createSupabaseMcpOwnerSessionRouterFromEnv(env);
+  const router = createSupabaseMcpOwnerSessionRouterFromEnv(env, gateFetch ? gateFetch('auth') : undefined);
   if (!router) return invalid();
   return router;
 }
