@@ -1002,7 +1002,7 @@ test('regression D-3: L2 model inference requires itemConsent + normalized in S1
 test('regression D-4: stale consumption lock is never stolen from a live owner', async () => {
   const { consumeApprovalId, readConsumedLog, consumedLogPath } =
     await import('../src/consume.mjs');
-  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } =
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, utimesSync } =
     await import('node:fs');
   const { tmpdir } = await import('node:os');
   const old = new Date(Date.now() - 3600_000);

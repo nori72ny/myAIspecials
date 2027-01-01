@@ -244,7 +244,7 @@ const gateCtx = (op) => ({
   }]]),
   // v8 M2: the execution entry requires a trusted descriptor.
   describeOperation: () => ({ operationType: op.type, targetHash: op.targetHash }),
-  originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9
+  originSystem: 'ORIGIN', // F-3 v9 (audience is set above; duplicate removed for CodeQL)
 });
 
 test('regression X-4: L2 model inference needs modelSendConsent + zdrRoute in S3 too', () => {
@@ -482,7 +482,7 @@ test('regression D-1: joint entry checks composite steps under an L3 top', () =>
     resolveApproval: () => record,
     describeOperation: (sc) => (sc === 'step'
       ? { operationType: 'data-delete', targetHash: digest } : null),
-    originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9
+    originSystem: 'ORIGIN', // F-3 v9 (audience is set above; duplicate removed for CodeQL)
   };
   const okJoint = decideRequest(
     { ops: [{ ...stepOp0, targetHash: digest, approvalId: 'appr-1' }], routingInput }, ctx);

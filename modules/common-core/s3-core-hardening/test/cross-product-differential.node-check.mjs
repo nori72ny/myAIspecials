@@ -151,7 +151,7 @@ function build(args) {
     verifiedApprovals: new Map(approval ? [['appr-1', record]] : []),
     resolveApproval: (id) => (approval && id === 'appr-1' ? record : null),
     describeOperation: () => ({ operationType: type, targetHash: op.targetHash }),
-    originSystem: 'ORIGIN', audience: 'ORIGIN', // F-3 v9 trusted origin for L2/L3 lanes
+    originSystem: 'ORIGIN', // F-3 v9 trusted origin for L2/L3 lanes (audience set above)
   };
   const routing = {
     requestId: 'req-1', artifactKind: 'execution', dataClass,
@@ -517,7 +517,7 @@ test('composite sweep: step consent is never borrowed from the parent (1125 case
           const ctx = {
             now: NOW, audience: 'ORIGIN',
             verifiedApprovals: new Map(lane.approval ? [['appr-1', record]] : []),
-            resolveApproval: () => record, originSystem: 'ORIGIN', audience: 'ORIGIN',
+            resolveApproval: () => record, originSystem: 'ORIGIN',
           };
           const uni = decideRequest({ ops: [op], routingInput: routing }, ctx);
           total += 1;
