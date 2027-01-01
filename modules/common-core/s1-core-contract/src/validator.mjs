@@ -237,8 +237,24 @@ export function isCanonicalAuthorityHost(host) {
   if (typeof host !== 'string' || host.length === 0) return false;
   const h = host.replace(/^\[|\]$/g, '');
   if (h.includes(':')) return /^[0-9a-fA-F:.]+$/.test(h);
+  // D-1/D-2 (Perplexity v19): DNS name shape, not just charset.
+  // Labels with a leading/trailing hyphen (-foo.example.com,
+  // foo-.example.com, example.com-), a label over 63 octets, and
+  // an FQDN over 253 chars (presentation form without the root
+  // trailing dot) cannot exist in DNS (RFC 1035), yet were judged
+  // public names and allowlistable with a public DNS answer.
+  // Refuse them here, in the single source both the endpoint and
+  // the allowlist entry pass through. Internal hyphens and
+  // punycode (xn--...) keep previous judgement; a 63-octet label
+  // and a 253-char FQDN (trailing dot included or not) are the
+  // largest legal forms and also keep it.
+  const name = h.replace(/\.$/, '');
+  if (name.length > 253) return false;
   return /^[a-zA-Z0-9.-]+$/.test(h)
-    && !(isNumericHostLiteral(h) && !isCanonicalIpv4(h.replace(/\.$/, '')));
+    && name.split('.').every((label) => label.length >= 1
+      && label.length <= 63
+      && !label.startsWith('-') && !label.endsWith('-'))
+    && !(isNumericHostLiteral(h) && !isCanonicalIpv4(name));
 }
 export function isValidEndpoint(value) {
   if (typeof value !== 'string' || value.length === 0

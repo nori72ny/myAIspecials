@@ -102,13 +102,13 @@ test('E-2: decide refuses 3ffe::/16 that was allowed; neighbours keep judgement'
   assert.equal(isValidEndpoint('https://[2606:4700:4700::1111]/'), true);
 });
 
-test('E-3: mutation check covers fifteen mutants and all are killed', () => {
+test('E-3: mutation check covers eighteen mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 15, 'fifteen mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 18, 'eighteen mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 15, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 18, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -133,13 +133,13 @@ test('E-6/E-7: WIRING section 25 keeps wiring unwired and published parts separa
   }
 });
 
-test('E-8: counts agree at 273 / 22 with v18 provenance', () => {
+test('E-8: counts agree at 281 / 23 with v18 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 22);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 273);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('273件'), 'doc states 273');
+  assert.equal(mins.length, 23);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 281);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('281件'), 'doc states 281');
   assert.ok(runner.includes('Perplexity v18 E-1..E-8 +8'), 'runner provenance');
 });
