@@ -486,11 +486,14 @@ describe("fact-ledger L4: the ledger-partial stage", () => {
   const UNEMPLOYMENT_QUESTION = "最新の完全失業率を教えてください";
 
   it("presents the confirmed range when one official value is stated on two pages of the same release", () => {
-    // The vote cannot confirm a single-domain group, and the
-    // official-headline licence needs exactly one statement —
-    // the same release stating its figure on two of its pages
-    // blocks both. The partial stage presents the confirmed
-    // fact, quoted from its own statement.
+    // The vote cannot confirm a single-domain group. The
+    // official-headline licence now settles it when every
+    // official headline statement leads with the same value
+    // (anchor-reinforcement slice, 2027-01-02) — the same
+    // release stating its figure on two of its pages is more
+    // official support, not less — so the deterministic
+    // template presents the value directly instead of the
+    // partial stage quoting it.
     const sources: OriginResearchSource[] = [
       source({
         title: "労働力調査 基本集計",
@@ -511,11 +514,11 @@ describe("fact-ledger L4: the ledger-partial stage", () => {
       language: "ja",
       nowMs: NOW,
     });
-    expect(attempt.voteFired).toBe(false);
+    expect(attempt.voteFired).toBe(true);
     expect(attempt.established).toBe(true);
-    expect(attempt.via).toBe("ledger-partial");
-    expect(attempt.text).toContain("確認できた範囲でお伝えします");
-    expect(attempt.text).toContain("2026年9月分の完全失業率（季節調整値）は2.4%でした");
+    expect(attempt.via).toBe("value-vote");
+    expect(attempt.text).toContain("2.4%");
+    expect(attempt.text).toContain("stat.go.jp");
   });
 
   it("states the disagreement when two official sources confirm different values", () => {

@@ -137,6 +137,20 @@ export type RecoveryValueSourceInput = Pick<
 /** Granularity of a value statement's reference period. */
 export type RecoveryPeriodKind = "month" | "quarter" | "annual-average" | "annual";
 
+/**
+ * The comparison basis a rate statement attaches to its value
+ * (anchor-reinforcement slice, 2027-01-02): 前期比 (quarter on
+ * quarter), 年率換算 (annualized), 前年同期比 (year on year).
+ * Values on different bases are different quantities stated in
+ * one sentence — the GDP release's 前期比0.3% and 年率換算1.2%
+ * do not contradict each other, exactly as values for different
+ * reference periods do not (contested-resolution slice). The
+ * basis is read only when its marker sits immediately before
+ * the value, so a change marker governing a different number
+ * ("前年同期比0.1ポイント低下し、2.4%") never labels the level.
+ */
+export type RecoveryRateBasis = "quarter-on-quarter" | "annualized" | "year-on-year";
+
 export interface RecoveryCandidateValue {
   type: RecoveryAnswerType;
   /** The value as written in the source (NFKC-normalized surface). */
@@ -199,6 +213,21 @@ export interface RecoveryCandidateValue {
   isComponentValue?: boolean;
   packetSentenceIndex?: number;
   sourceRole?: RecoverySourceRole;
+  /**
+   * Whether the value's own sentence names the asked figure
+   * (anchor-reinforcement slice, 2027-01-02): a substantive
+   * indicator term from the question occurs in the sentence.
+   * The lead rule reads it — a multi-indicator release's first
+   * candidate sentence is often a DIFFERENT indicator's figure
+   * （就業率 before 完全失業率 in the Labour Force Survey
+   * summary), and that sentence must not demote the asked
+   * figure's own statement to a component.
+   */
+  mentionsAskedIndicator?: boolean;
+  /** How many distinct indicator terms the sentence names. */
+  indicatorTermMentionCount?: number;
+  /** The comparison basis stated immediately before the value. */
+  rateBasis?: RecoveryRateBasis;
   /**
    * The applicability scope stated in the value's own sentence
    * (§68(b), 2026-12-03): a qualifier that limits WHO or WHEN the
@@ -1080,6 +1109,83 @@ function metaOfSource(source: RecoveryValueSourceInput): SourceMeta {
 // ---------------------------------------------------------------------------
 
 /**
+ * Question terms that name no figure: temporal / generic words a
+ * value sentence may carry without stating the asked indicator
+ * ("最新の調査では回答者の80%が…"). Excluded from the indicator
+ * keys below so such a sentence cannot claim the lead.
+ */
+const NON_INDICATOR_QUESTION_TERMS: ReadonlySet<string> = new Set([
+  "最新", "現在", "直近", "今月", "先月", "今年", "昨年", "日本",
+  "数値", "成長率", "教えて", "ください", "いくつ", "何人", "何歳",
+]);
+
+/**
+ * The asked figure's indicator terms, read off the question:
+ * kanji and katakana runs of two or more characters, minus the
+ * generic terms above. "最新の完全失業率" yields 完全失業率；
+ * "実質GDP成長率" yields 実質 (成長率 alone names no figure —
+ * a 名目GDP成長率 sentence must not claim a real-GDP lead).
+ * An empty result (a question naming no indicator term) leaves
+ * the lead rule exactly as it was.
+ */
+export function recoveryIndicatorTerms(question: string): string[] {
+  const normalized = (question ?? "").normalize("NFKC");
+  const terms: string[] = [];
+  for (const match of normalized.matchAll(/[\u4e00-\u9faf]{2,}|[ァ-ヶー]{2,}/g)) {
+    const term = match[0];
+    if (NON_INDICATOR_QUESTION_TERMS.has(term)) continue;
+    if (!terms.includes(term)) terms.push(term);
+    // The shortened form a release itself uses after naming the
+    // figure in full （完全失業率 → 失業率, 有効求人倍率 →
+    // 求人倍率）: the suffix of a rate/index term still names
+    // the asked figure, and a sentence using it is that
+    // figure's statement, not another indicator's.
+    if (term.length >= 4 && /(?:率|倍率|指数|金利)$/.test(term)) {
+      const shortened = term.slice(-3);
+      if (!terms.includes(shortened)) terms.push(shortened);
+    }
+  }
+  return terms;
+}
+
+const RATE_BASIS_MARKERS: readonly { marker: string; basis: RecoveryRateBasis }[] = [
+  { marker: "年率換算", basis: "annualized" },
+  { marker: "前年同期比", basis: "year-on-year" },
+  { marker: "前期比", basis: "quarter-on-quarter" },
+  { marker: "年率", basis: "annualized" },
+];
+
+/**
+ * The basis a rate value carries, when its marker sits
+ * immediately before it — only particles / sign between marker
+ * and value ("前期比0.3%", "年率換算では1.2%", "（年率換算1.2%）").
+ * A marker governing another number first ("前年同期比0.1
+ * ポイント低下し、2.4%") is not adjacent and reads as no
+ * basis: the level value is never dressed in a change's basis.
+ */
+export function recoveryRateBasisForValue(
+  sentence: string,
+  valueIndex: number | undefined,
+): RecoveryRateBasis | undefined {
+  if (valueIndex === undefined) return undefined;
+  let best: { end: number; basis: RecoveryRateBasis } | undefined;
+  for (const { marker, basis } of RATE_BASIS_MARKERS) {
+    let from = 0;
+    for (;;) {
+      const at = sentence.indexOf(marker, from);
+      if (at < 0 || at >= valueIndex) break;
+      const end = at + marker.length;
+      const between = sentence.slice(end, valueIndex);
+      if (/^[\s　]*(?:では|で|は|、|：|:)?[\s　]*[+＋\-−▲△]?[\s　]*$/.test(between)) {
+        if (!best || end > best.end) best = { end, basis };
+      }
+      from = at + marker.length;
+    }
+  }
+  return best?.basis;
+}
+
+/**
  * Extract typed candidate values from the evidence packet's
  * sentences. Each packet sentence is matched against the type's
  * patterns on an NFKC-normalized copy (full-width digits and the
@@ -1131,10 +1237,15 @@ export function extractRecoveryCandidateValues(
       }
     }
   }
+  const indicatorTerms = recoveryIndicatorTerms(question);
   const candidates: RecoveryCandidateValue[] = [];
   packet.sentences.forEach((sentence, sentenceIndex) => {
     const meta = metas[sentence.sourceIndex];
     const normalizedSentence = normalizeSurface(sentence.text);
+    const indicatorTermMentionCount = indicatorTerms.filter((term) =>
+      normalizedSentence.includes(term),
+    ).length;
+    const mentionsAskedIndicator = indicatorTermMentionCount > 0;
     const statedDate = latestStatedDate(normalizedSentence);
     const sourceEdition = sourceEditions.get(sentence.sourceIndex);
     // Contested-resolution slice (2027-01-01): a value whose own
@@ -1191,6 +1302,12 @@ export function extractRecoveryCandidateValues(
         isComponentValue: COMPONENT_MARKERS.test(normalizedSentence),
         packetSentenceIndex: sentenceIndex,
         ...(meta ? { sourceRole: meta.role } : {}),
+        mentionsAskedIndicator,
+        indicatorTermMentionCount,
+        ...(type === "rate_percent" &&
+        recoveryRateBasisForValue(normalizedSentence, raw.valueIndex)
+          ? { rateBasis: recoveryRateBasisForValue(normalizedSentence, raw.valueIndex) }
+          : {}),
       });
     }
   });
@@ -1204,11 +1321,50 @@ export function extractRecoveryCandidateValues(
   // exists to separate is a source's first statement of the
   // figure from its later restatements (the PV-2 background
   // sentence), and that separation is unchanged.
+  //
+  // Anchor-reinforcement slice (2027-01-02): "the figure" is
+  // the ASKED figure. A multi-indicator release states several
+  // figures in its summary, and the first candidate sentence
+  // is often a different indicator's — the Labour Force Survey
+  // summary states 就業率62.9% before 完全失業率2.4%, so the
+  // official statement of the asked figure was demoted to a
+  // component and the template refused a confirmed latest
+  // value for no-official-support even though the deterministic
+  // anchor was fetched into the pool. The lead is therefore
+  // the first excerpt sentence that names the asked indicator
+  // and states a value as the figure itself (not a component,
+  // not a forecast); a source whose value sentences never name
+  // the indicator (label/value shape) keeps the previous rule,
+  // as does a source with only component/forecast candidates.
   const leadValueSentenceBySource = new Map<number, number>();
+  const leadRank = (candidate: RecoveryCandidateValue): number => {
+    const statedAsFigure =
+      !candidate.isComponentValue && candidate.statementStatus !== "forecast";
+    if (!statedAsFigure) return 3;
+    // A background restatement never outranks a statement of
+    // the figure, however many indicator terms it names; and a
+    // sentence naming the indicator in full （完全失業率 +
+    // 失業率） outranks one naming only an incidental question
+    // term (a region: 東京都の就業率は…).
+    if (candidate.statementMeaning === "background") return 2;
+    const mentions = candidate.indicatorTermMentionCount ?? 0;
+    if (mentions >= 2) return 0;
+    if (mentions === 1) return 1;
+    return 2;
+  };
+  const leadRankBySource = new Map<number, number>();
   for (const candidate of candidates) {
     if (candidate.inTitleOnly || candidate.packetSentenceIndex === undefined) continue;
+    const rank = leadRank(candidate);
+    const currentRank = leadRankBySource.get(candidate.sourceIndex);
     const current = leadValueSentenceBySource.get(candidate.sourceIndex);
-    if (current === undefined || candidate.packetSentenceIndex < current) {
+    if (
+      currentRank === undefined ||
+      rank < currentRank ||
+      (rank === currentRank &&
+        (current === undefined || candidate.packetSentenceIndex < current))
+    ) {
+      leadRankBySource.set(candidate.sourceIndex, rank);
       leadValueSentenceBySource.set(candidate.sourceIndex, candidate.packetSentenceIndex);
     }
   }
