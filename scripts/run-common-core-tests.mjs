@@ -51,6 +51,8 @@ import { fileURLToPath } from 'node:url';
 //   total           = 273  (22 expected files)
 //   Perplexity v19 D-1..D-4 +8 (perplexity-v19-regressions)
 //   total           = 281  (23 expected files)
+//   Perplexity v20 D-1..D-6 +10 (perplexity-v20-regressions)
+//   total           = 291  (24 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -75,6 +77,7 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v17-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v18-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v19-regressions.node-check.mjs', 8],
+  ['s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs', 10],
 ];
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');

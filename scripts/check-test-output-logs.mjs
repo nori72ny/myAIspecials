@@ -14,6 +14,34 @@ const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)]
   .map((m) => [m[1], Number(m[2])]);
 const modules = [...new Set(mins.map(([f]) => f.split('/')[0]))];
 let failed = false;
+// D-3 (Perplexity v20): the runner also executes test files that are
+// not in its minimum table (minimum 1), so an unlisted file makes the
+// real total larger than the logged count while this check still said
+// current. Unlisted, missing or duplicated expected files fail here.
+{
+  const listed = mins.map(([f]) => f);
+  if (new Set(listed).size !== listed.length) {
+    console.error('[log-check] FAIL: duplicate expected file in runner table');
+    failed = true;
+  }
+  for (const mod of readdirSync(core, { withFileTypes: true })
+      .filter((d) => d.isDirectory()).map((d) => d.name)) {
+    const t = join(core, mod, 'test');
+    if (!existsSync(t)) continue;
+    for (const f of readdirSync(t).filter((x) => x.endsWith('.node-check.mjs'))) {
+      if (!listed.includes(`${mod}/test/${f}`)) {
+        console.error(`[log-check] FAIL ${mod}: unlisted test file ${f} (counts diverge)`);
+        failed = true;
+      }
+    }
+  }
+  for (const f of listed) {
+    if (!existsSync(join(core, f))) {
+      console.error(`[log-check] FAIL: expected test file missing ${f}`);
+      failed = true;
+    }
+  }
+}
 for (const mod of modules) {
   const expected = mins.filter(([f]) => f.startsWith(`${mod}/`))
     .reduce((s, [, n]) => s + n, 0);

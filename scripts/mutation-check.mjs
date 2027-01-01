@@ -1,7 +1,10 @@
 // F-7 (Perplexity v13) + D-6 (Perplexity v14) + D-9 (Perplexity
 // v15) + D-E (Perplexity v16) + D-4 (Perplexity v17) + E-3
-// (Perplexity v18) + D-4 (Perplexity v19): mutation check
-// expanded 2 -> 6 -> 8 -> 10 -> 13 -> 15 -> 18 mutants
+// (Perplexity v18) + D-4 (Perplexity v19) + D-5 (Perplexity v20):
+// mutation check expanded 2 -> 6 -> 8 -> 10 -> 13 -> 15 -> 18 -> 22
+// mutants (v20 adds approval-signature verify, ledger-chain prev-hash,
+// ledger-deadline invalid-record and log-check unlisted-file guards,
+// so mutants are no longer validator-only)
 // (canonical-IPv4 guard, endpoint format, DNS-answer check,
 // ledger STALE, port-0 guard, special-purpose IPv4 guard,
 // backslash guard, canonical-authority-host guard, ::/96 guard,
@@ -106,6 +109,26 @@ const MUTANTS = [
     from: 'if (name.length > 253) return false;',
     to: 'if (false) return false; // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v19-regressions.node-check.mjs' },
+  { name: 'approval signature verify always ok (D-5 v20)',
+    file: 'modules/common-core/s3-core-hardening/src/approval-signature.mjs',
+    from: "? null : 'SIGNATURE_INVALID';",
+    to: '? null : null; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/approval-signature.node-check.mjs' },
+  { name: 'ledger-chain prev-hash break ignored (D-5 v20)',
+    file: 'modules/common-core/s3-core-hardening/src/ledger-chain.mjs',
+    from: 'if (entry.prevHash !== expectedPrev) errors.push(`${tag}:PREV_HASH_BREAK`);',
+    to: 'if (false) errors.push(`${tag}:PREV_HASH_BREAK`); // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/ledger-chain.node-check.mjs' },
+  { name: 'ledger deadline invalid record accepted (D-2/D-5 v20)',
+    file: 'scripts/check-ledger-deadline.mjs',
+    from: "if (!Number.isFinite(m)) bad('measuredAt unparseable');",
+    to: "if (!Number.isFinite(m)) continue; // MUTANT",
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs' },
+  { name: 'log-check unlisted test file ignored (D-3/D-5 v20)',
+    file: 'scripts/check-test-output-logs.mjs',
+    from: "if (!listed.includes(`${mod}/test/${f}`)) {",
+    to: 'if (false) { // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',

@@ -8,25 +8,74 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
-const opt = (k) => { const i = args.indexOf(k); return i === -1 ? null : args[i + 1]; };
+// D-2 (Perplexity v20): strict argument parsing. A missing value or an
+// unknown flag previously fell back to the bundled ledger and could
+// print fresh for a ledger the caller never named (fail-open).
+const opt = (() => {
+  const seen = new Map();
+  for (let i = 0; i < args.length; i += 2) {
+    const k = args[i]; const v = args[i + 1];
+    if (!['--now', '--ledger'].includes(k) || v === undefined
+        || v.startsWith('--') || seen.has(k)) {
+      console.error(`[ledger-deadline] FAIL: bad argument ${k ?? ''}`);
+      process.exit(1);
+    }
+    seen.set(k, v);
+  }
+  return (k) => seen.get(k) ?? null;
+})();
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ledgerPath = opt('--ledger') ?? join(repoRoot, 'modules', 'common-core',
   's2-capability-ledger', 'data', 'capability-ledger.json');
-const now = opt('--now') ? Date.parse(opt('--now')) : Date.now();
+// Strict ISO instant for --now (seconds and timezone required), the
+// same shape the S1 validator accepts; Date.parse alone also accepts
+// locale strings whose meaning depends on the host.
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const parseStamp = (v, allowDate) => {
+  if (typeof v !== 'string') return NaN;
+  if (ISO_INSTANT.test(v)) return Date.parse(v);
+  if (allowDate && ISO_DATE.test(v)) {
+    const t = Date.parse(`${v}T00:00:00Z`);
+    // Reject rolled-over dates (2026-02-30) instead of normalising.
+    return Number.isFinite(t) && new Date(t).toISOString().startsWith(v) ? t : NaN;
+  }
+  return NaN;
+};
+const now = opt('--now') ? parseStamp(opt('--now'), false) : Date.now();
 if (!Number.isFinite(now)) { console.error('[ledger-deadline] FAIL: --now unparseable'); process.exit(1); }
 let ledger;
 try { ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')); }
 catch (e) { console.error(`[ledger-deadline] FAIL: unreadable (${e.code ?? 'parse'})`); process.exit(1); }
-const records = Array.isArray(ledger.records) ? ledger.records : [];
-if (records.length === 0) { console.error('[ledger-deadline] FAIL: no records'); process.exit(1); }
+const records = ledger && typeof ledger === 'object' && !Array.isArray(ledger)
+  && Array.isArray(ledger.records) ? ledger.records : null;
+if (!records || records.length === 0) { console.error('[ledger-deadline] FAIL: no records'); process.exit(1); }
 const DAY = 86400000;
 let oldest = null; let earliestExpiry = null; let redacted = 0;
-for (const r of records) {
-  const m = Date.parse(r.measuredAt);
-  if (Number.isFinite(m) && (oldest === null || m < oldest)) oldest = m;
-  if (r.expiresAt) { const x = Date.parse(r.expiresAt);
-    if (Number.isFinite(x) && (earliestExpiry === null || x < earliestExpiry)) earliestExpiry = x; }
-  if (r.expiresAtRedacted) redacted += 1;
+// D-2 (Perplexity v20): every record must carry a parseable, non-future
+// measuredAt and a parseable expiresAt when present. Unparseable or
+// future stamps were previously skipped, so a mixed ledger printed
+// fresh, and an all-invalid ledger crashed with a stack trace.
+for (const [i, r] of records.entries()) {
+  const bad = (why) => {
+    console.error(`[ledger-deadline] FAIL: record ${i} ${why}`);
+    process.exit(1);
+  };
+  if (!r || typeof r !== 'object' || Array.isArray(r)) bad('not an object');
+  const m = parseStamp(r.measuredAt, true);
+  if (!Number.isFinite(m)) bad('measuredAt unparseable');
+  if (m > now) bad('measuredAt in the future');
+  if (oldest === null || m < oldest) oldest = m;
+  const hasExpiry = r.expiresAt !== undefined && r.expiresAt !== null;
+  const hasRedacted = r.expiresAtRedacted !== undefined;
+  if (hasRedacted && r.expiresAtRedacted !== true) bad('expiresAtRedacted not true');
+  if (hasExpiry && hasRedacted) bad('expiresAt and expiresAtRedacted both present');
+  if (hasExpiry) {
+    const x = parseStamp(r.expiresAt, true);
+    if (!Number.isFinite(x)) bad('expiresAt unparseable');
+    if (earliestExpiry === null || x < earliestExpiry) earliestExpiry = x;
+  }
+  if (hasRedacted) redacted += 1;
 }
 const windowEnd = oldest === null ? null : oldest + 30 * DAY;
 const deadline = [windowEnd, earliestExpiry].filter((x) => x !== null)

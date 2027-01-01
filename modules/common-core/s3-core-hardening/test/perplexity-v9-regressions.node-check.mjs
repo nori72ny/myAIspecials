@@ -217,6 +217,7 @@ test('M-3: runner minimum counts equal the v9 actual counts', () => {
     's3-core-hardening/test/perplexity-v17-regressions.node-check.mjs': 8,
     's3-core-hardening/test/perplexity-v18-regressions.node-check.mjs': 8,
     's3-core-hardening/test/perplexity-v19-regressions.node-check.mjs': 8,
+    's3-core-hardening/test/perplexity-v20-regressions.node-check.mjs': 10,
   });
 });
 
@@ -243,11 +244,11 @@ test('L-2: payloadType and nonce are required approval fields in S1', () => {
 test('L-1/L-3: README test count and runner provenance agree with actuals', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const readme = readFileSync(join(here, '..', '..', 'README.md'), 'utf8');
-  assert.ok(readme.includes('281件'), 'common-core README must state the integrated count');
-  assert.ok(readme.includes('期待ファイル23件'), 'common-core README must state the file count');
+  assert.ok(readme.includes('291件'), 'common-core README must state the integrated count');
+  assert.ok(readme.includes('期待ファイル24件'), 'common-core README must state the file count');
   const runner = readFileSync(join(here, '..', '..', '..', '..', 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   // Provenance: 167+12+8+12+14+4+7=224, +v12 4=228, +v13 6=234, +v14 7=241, +v15 8=249, +v16 8=257.
-  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', 'Claude v11 patch +4', 'v11 regressions +7', '= 224', 'Perplexity v13 F-1..F-7 +6', '= 234', 'Perplexity v14 D-1..D-7 +7', '= 241', 'Perplexity v15 D-1..D-10 +8', '= 249', 'Perplexity v16 C-1/D-A..D-E +8', '= 257', 'Perplexity v17 D-1..D-7 +8', '= 265', 'Perplexity v18 E-1..E-8 +8', '= 273', 'Perplexity v19 D-1..D-4 +8', '= 281']) {
+  for (const frag of ['167', 'ChatGPT v9 +12', 'Claude v9 +8', 'Perplexity v9 + L-1..L-3 +12', 'Claude v10 +14', 'Claude v11 patch +4', 'v11 regressions +7', '= 224', 'Perplexity v13 F-1..F-7 +6', '= 234', 'Perplexity v14 D-1..D-7 +7', '= 241', 'Perplexity v15 D-1..D-10 +8', '= 249', 'Perplexity v16 C-1/D-A..D-E +8', '= 257', 'Perplexity v17 D-1..D-7 +8', '= 265', 'Perplexity v18 E-1..E-8 +8', '= 273', 'Perplexity v19 D-1..D-4 +8', '= 281', 'Perplexity v20 D-1..D-6 +10', '= 291']) {
     assert.ok(runner.includes(frag), `runner provenance missing: ${frag}`);
   }
 });

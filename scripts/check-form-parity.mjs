@@ -5,7 +5,7 @@
 // for a both-forms claim; one form never proves the other.
 // --compare <digest> exits 1 on mismatch.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,8 +16,16 @@ const core = join(repoRoot, 'modules', 'common-core');
 const EXCLUDE = [/s2-capability-ledger\/data\//, /s2-capability-ledger\/README\.md$/,
   /test-output\.log$/, /package\.json$/];
 const files = [];
+// D-3 (Perplexity v20): a symlinked shared file would hash content
+// from outside the tree, so two forms could agree on a digest neither
+// form actually contains. Refuse symlinks outright.
 const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) {
-  const p = join(d, e.name); if (e.isDirectory()) walk(p); else files.push(p); } };
+  const p = join(d, e.name);
+  if (e.isSymbolicLink() || lstatSync(p).isSymbolicLink()) {
+    console.error(`[form-parity] FAIL: symlinked file refused ${relative(repoRoot, p)}`);
+    process.exit(1);
+  }
+  if (e.isDirectory()) walk(p); else files.push(p); } };
 walk(core); walk(join(repoRoot, 'scripts'));
 const shared = files.map((p) => relative(repoRoot, p)).sort()
   .filter((r) => !EXCLUDE.some((re) => re.test(r)));
@@ -32,8 +40,14 @@ if (existsSync(ledgerPath)) {
   form = text.includes('expiresAtRedacted') ? 'masked' : 'real';
 }
 console.log(`[form-parity] form=${form} sharedFiles=${shared.length} sha256=${digest}`);
-const i = process.argv.indexOf('--compare');
-if (i !== -1 && process.argv[i + 1] !== digest) {
+const argv = process.argv.slice(2);
+if (argv.length !== 0 && !(argv.length === 2 && argv[0] === '--compare'
+    && /^[0-9a-f]{64}$/.test(argv[1]))) {
+  console.error('[form-parity] FAIL: bad argument (only --compare <sha256hex>)');
+  process.exit(1);
+}
+const i = argv.indexOf('--compare');
+if (i !== -1 && argv[i + 1] !== digest) {
   console.error('[form-parity] FAIL: digest mismatch (forms diverge)');
   process.exit(1);
 }

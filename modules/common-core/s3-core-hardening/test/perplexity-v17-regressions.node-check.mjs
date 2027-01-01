@@ -145,17 +145,17 @@ test('D-3: decide refuses ?@ that was allowed; post-path @ keeps judgement', () 
   assert.equal(ok.allowed, true);
 });
 
-test('D-4: mutation check covers eighteen mutants and all are killed', () => {
+test('D-4: mutation check covers twenty-two mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 18, 'eighteen mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 22, 'twenty-two mutants declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 18, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 22, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
-test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 281 / 23', () => {
+test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 291 / 24', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s24 = wiring.slice(wiring.indexOf('## 24.'));
   assert.ok(s24.length > 0, 'WIRING section 24 exists');
@@ -169,8 +169,8 @@ test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 281 /
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 23);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 281);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('281件'), 'doc states 281');
+  assert.equal(mins.length, 24);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 291);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('291件'), 'doc states 291');
   assert.ok(runner.includes('Perplexity v17 D-1..D-7 +8'), 'runner provenance');
 });
