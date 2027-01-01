@@ -51,24 +51,25 @@ describe('入口名＝到達先名（命名統一）', () => {
   });
 });
 
-describe('候補チップ名＝入口名（残り不一致の是正）', () => {
-  it('画像・資料チップ名がサイドバー入口名と一致する', () => {
+describe('候補チップは依頼例（入口名との三重重複の解消・オーナー承認2026-12-30）', () => {
+  it('チップは具体的な依頼例で、サイドバー入口名と重ならない', () => {
     const labels = getTranslations('ja').starterChips.map((chip) => chip.label);
-    expect(labels).toContain(ENTRY_LABELS.image.ja);
-    expect(labels).toContain(ENTRY_LABELS.documents.ja);
-    expect(labels).not.toContain('画像を描く');
-    expect(labels).not.toContain('企画書を作る');
+    expect(labels).toEqual(['今日のニュースを3行で', '企画資料のたたき台', '公園のイラストを描いて', 'お礼メールの下書き']);
+    expect(labels).not.toContain(ENTRY_LABELS.image.ja);
+    expect(labels).not.toContain(ENTRY_LABELS.documents.ja);
+    const enLabels = getTranslations('en').starterChips.map((chip) => chip.label);
+    expect(enLabels).toEqual(["Today's news in 3 lines", 'Draft a proposal deck', 'Draw a park illustration', 'Draft a thank-you email']);
   });
 });
 
 describe('チップ挙動統一（企画書は即送信せず、資料入口と同じ下書き）', () => {
   it('資料チップは送信前編集で、資料テンプレートと同一文', () => {
     const ja = getTranslations('ja');
-    const chip = ja.starterChips.find((candidate) => candidate.label === '資料を作る');
+    const chip = ja.starterChips.find((candidate) => candidate.label === '企画資料のたたき台');
     expect(chip?.editBeforeSend).toBe(true);
     expect(chip?.prompt).toBe(DOCUMENTS_DRAFT_JA);
     const en = getTranslations('en');
-    const enChip = en.starterChips.find((candidate) => candidate.label === 'Make documents');
+    const enChip = en.starterChips.find((candidate) => candidate.label === 'Draft a proposal deck');
     expect(enChip?.editBeforeSend).toBe(true);
     expect(enChip?.prompt).toBe(DOCUMENTS_DRAFT_EN);
   });
@@ -77,7 +78,7 @@ describe('チップ挙動統一（企画書は即送信せず、資料入口と�
     expect(DOCUMENTS_DRAFT_JA).toContain('不足だけ聞き返してください');
     expect(DOCUMENTS_DRAFT_JA).not.toContain('対象（誰向け）：');
     expect(DOCUMENTS_DRAFT_JA).not.toContain('入れたい内容：');
-    const mail = getTranslations('ja').starterChips.find((candidate) => candidate.label === 'メールの下書き');
+    const mail = getTranslations('ja').starterChips.find((candidate) => candidate.label === 'お礼メールの下書き');
     expect(mail?.prompt).toContain('不足だけ聞き返してください');
     expect(mail?.prompt).not.toContain('希望する雰囲気：');
   });
