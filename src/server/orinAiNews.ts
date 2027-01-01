@@ -147,6 +147,14 @@ export const ORIN_AI_NEWS_ENRICH_CONCURRENCY = 4;
  * 打ち切る（リンクは保ち、日時だけ出さない）。
  */
 export const ORIN_AI_NEWS_VERIFY_TIMEOUT_MS = 3_000;
+/**
+ * 遮断（blocked）時の代替取得1回分の上限（2027-01-02）。
+ * 本取得が遮断応答を返した場合だけ、同じ記事 URL を
+ * モバイル UA＋Accept 系ヘッダで1回だけ引き直す。全体の
+ * 追加待ちはこの上限まで（遮断された見出しだけ、並行数4の
+ * 枠組みは不変）で、本取得の期限（3秒）は削らない。
+ */
+export const ORIN_AI_NEWS_VERIFY_FALLBACK_TIMEOUT_MS = 2_000;
 export const ORIN_AI_NEWS_TIMEOUT_MS = 20_000;
 export const ORIN_AI_NEWS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const ORIN_AI_NEWS_STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
@@ -560,6 +568,23 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
  * 403・429・5xx・通信失敗・期限切れは、サーバー側が遮断
  * されているだけで利用者は到達できる可能性があるため、
  * リンクは保ち、日時だけ出さない（未検証の日時を混ぜない）。
+ *
+ * 遮断時の代替経路（2027-01-02、本番実測で日時欠落2件が
+ * 両方 blocked だったことへの対策）：遮断応答が返った場合
+ * だけ、同じ記事 URL をモバイル UA＋Accept／Accept-Language
+ * 付きで1回だけ引き直す。根拠は同日の実測で、BigGo
+ * ファイナンスの記事はデスクトップ UA では bot 確認ページ
+ * へ 302 されたが、モバイル UA では 200 で記事ページが
+ * 取れ datePublished も読めた（2/2）。AMP 変形
+ * （?output=1・/amp・?amp=1）は同媒体でもビジネス+IT
+ * でも効かず、URL を変えると別記事の日時を拾う危険も
+ * あるため採用しない。ビジネス+IT は全変形が 403
+ * （IP 側の遮断とみられる）で、この代替でも届かない
+ * 場合は従来どおり日時なし＋blocked を維持する。
+ * 日時の取得元は代替でも記事ページ自身のみで、抽出・
+ * 鮮度・妥当性の検査は本取得と同一の経路を通す。
+ * 代替が失敗・別ホストへ遷移・404 等でも、本取得の
+ * 結果（リンク保持＋blocked）を悪化させない。
  */
 interface OrinAiNewsVerification {
   url: string | null;
@@ -568,20 +593,20 @@ interface OrinAiNewsVerification {
   dateReason: OrinAiNewsDateReason;
 }
 
-async function verifyArticleUrl(
+/** 代替取得の UA（モバイル表示の記事ページを引くための汎用 UA）。 */
+const ORIN_AI_NEWS_FALLBACK_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+async function attemptVerifyArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
   signal: AbortSignal,
   nowMs: number,
+  headers: Record<string, string>,
 ): Promise<OrinAiNewsVerification> {
-  // 安全でない記事URLは取得もリンク表示もしない（SSRF遮断。
-  // 通信失敗時の「リンクは保つ」扱いとは分ける）。
-  if (!isSafeHttpsUrl(url)) {
-    return { url: null, urlReason: "unresolved", dateReason: "no-url" };
-  }
   try {
     const response = await fetchWithSafeHttpsRedirects(fetchImpl, url, {
-      headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+      headers,
       signal,
     });
     // redirect 先は hop ごとに検査済み。注入fetchが内部で辿った
@@ -608,6 +633,72 @@ async function verifyArticleUrl(
     }
     return { url, urlReason: "resolved", dateReason: "unreachable" };
   }
+}
+
+async function verifyArticleUrl(
+  fetchImpl: OriginSearchFetch,
+  url: string,
+  verifyTimeoutMs: number,
+  nowMs: number,
+): Promise<OrinAiNewsVerification> {
+  // 安全でない記事URLは取得もリンク表示もしない（SSRF遮断。
+  // 通信失敗時の「リンクは保つ」扱いとは分ける）。
+  if (!isSafeHttpsUrl(url)) {
+    return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+  }
+  const primaryController = new AbortController();
+  const primaryTimer = setTimeout(() => primaryController.abort(), verifyTimeoutMs);
+  let primary: OrinAiNewsVerification;
+  try {
+    primary = await attemptVerifyArticleUrl(
+      fetchImpl,
+      url,
+      primaryController.signal,
+      nowMs,
+      { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+    );
+  } finally {
+    clearTimeout(primaryTimer);
+  }
+  // 代替は遮断応答が返った場合だけ1回。期限切れ・通信失敗
+  // （unreachable）は予算を使い切っているか再取得でも回復
+  // しにくいため引き直さない。404／410 確定・日時取得済み・
+  // メタデータなしも引き直さない。
+  if (primary.dateReason !== "blocked" || !primary.url) return primary;
+  if (!isSafeHttpsUrl(primary.url) || isOrinAiNewsRedirectorUrl(primary.url)) return primary;
+  const primaryHostname = new URL(primary.url).hostname;
+  const fallbackController = new AbortController();
+  const fallbackTimer = setTimeout(
+    () => fallbackController.abort(),
+    ORIN_AI_NEWS_VERIFY_FALLBACK_TIMEOUT_MS,
+  );
+  let fallback: OrinAiNewsVerification;
+  try {
+    fallback = await attemptVerifyArticleUrl(
+      fetchImpl,
+      primary.url,
+      fallbackController.signal,
+      nowMs,
+      {
+        "User-Agent": ORIN_AI_NEWS_FALLBACK_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ja,en;q=0.8",
+      },
+    );
+  } finally {
+    clearTimeout(fallbackTimer);
+  }
+  // 代替で記事ページが読めた場合だけ採用する。遷移先が別
+  // ホスト（hostname 完全一致でない）なら別記事・ログイン
+  // ページ等の可能性があるため日時を採用しない。代替の
+  // 404・遮断・通信失敗でも本取得の結果を維持する。
+  if (!fallback.url || !isSafeHttpsUrl(fallback.url)) return primary;
+  if (new URL(fallback.url).hostname !== primaryHostname) return primary;
+  if (fallback.dateReason === "article-metadata" || fallback.dateReason === "article-visible") {
+    return fallback;
+  }
+  if (fallback.dateReason === "no-metadata") return fallback;
+  return primary;
 }
 
 
@@ -706,14 +797,9 @@ async function enrichHeadlineItem(
       const cls = classifyOrinAiNewsHeadline(item.title, item.source);
       return { title: item.title, url: null, source: item.source, category: cls.category, ...(cls.vendor ? { vendor: cls.vendor } : {}), urlReason: "unresolved", dateReason: "no-url" };
     }
-    const verifyController = new AbortController();
-    const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
-    let verified: OrinAiNewsVerification;
-    try {
-      verified = await verifyArticleUrl(fetchImpl, url, verifyController.signal, nowMs);
-    } finally {
-      clearTimeout(verifyTimer);
-    }
+    // 到達確認の期限管理は verifyArticleUrl 側（本取得
+    // verifyTimeoutMs＋遮断時の代替1回分まで）。
+    const verified = await verifyArticleUrl(fetchImpl, url, verifyTimeoutMs, nowMs);
     const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
