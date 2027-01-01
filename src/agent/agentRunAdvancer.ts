@@ -37,6 +37,7 @@ import {
   type PutAgentRunStepArtifactInput,
 } from './agentRunRecord.js';
 import { containsLikelySecret } from './safeFilePolicy.js';
+import { observeAgentRunCompletionGateShadowFromEnv } from './agentRunCompletionGateShadow.js';
 import type { AgentModelCallTiming } from './agentModelCall.js';
 import {
   AGENT_RUN_MAX_DELEGATED_STEPS_PER_ADVANCE,
@@ -1982,6 +1983,16 @@ export async function advanceAgentRun(
     if (!completionVerification.ok) return failRun('COMPLETION_VERIFICATION_FAILED');
   }
   await releaseWriteLock();
+  // Shadow mode (record-only): evaluate the deterministic completion
+  // gate and log its verdict; never branch on the result. Off unless
+  // ORIGIN_AGENT_COMPLETION_GATE_SHADOW_ENABLED === 'true'.
+  observeAgentRunCompletionGateShadowFromEnv(process.env, {
+    plan,
+    stepsState,
+    sink: (shadowRecord) => {
+      console.info('ORIGIN_AGENT_COMPLETION_GATE_SHADOW', JSON.stringify(shadowRecord));
+    },
+  });
   const finished = await runStore.finish(record.runId, driverId, 'completed');
   if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
   return {
