@@ -5,6 +5,7 @@ import "dotenv/config";
 
 import { createMcpProductionRuntimeFromEnv, createMcpProductionSessionRouterFromEnv } from "./src/mcp/mcpProductionRuntime";
 import { createOriginApp } from "./src/server/createOriginApp";
+import { createGateFetch } from "./src/server/gate/gateFetch";
 import { productionStaticProtection } from "./src/server/productionStatic";
 
 function resolvePort(): number {
@@ -19,11 +20,13 @@ function resolvePort(): number {
 }
 
 async function startServer() {
-  const mcp = createMcpProductionRuntimeFromEnv(process.env);
+  const gateFetch = createGateFetch(process.env);
+  const mcp = createMcpProductionRuntimeFromEnv(process.env, gateFetch);
   const app = createOriginApp(process.env, {
     mcp,
     mcpAgent: mcp?.agentRouter,
-    mcpSession: createMcpProductionSessionRouterFromEnv(process.env),
+    mcpSession: createMcpProductionSessionRouterFromEnv(process.env, gateFetch),
+    gateFetch,
   });
   const PORT = resolvePort();
 
