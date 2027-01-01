@@ -745,11 +745,22 @@ function normalizeTitleForDedup(title: string): string {
   return title.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
 }
 
+/** 正規化タイトルの文字バイグラム集合（同一記事判定用）。 */
+function titleBigrams(normalized: string): Set<string> {
+  const grams = new Set<string>();
+  for (let i = 0; i + 1 < normalized.length; i += 1) grams.add(normalized.slice(i, i + 2));
+  return grams;
+}
+
 /**
- * 同一記事の重複かどうか（再々監査 2026-12-12）。正規化
- * タイトルが一致するか、短い方（15文字以上）が長い方の
- * 前方に一致する場合を重複とする（出典違いの配信で末尾に
- * 媒体名等が付く形を拾う）。
+ * 同一記事の重複かどうか（再々監査 2026-12-12、同一記事の
+ * 寄せは 2026-12-30 本番実測で追加）。正規化タイトルが
+ * 一致するか、短い方（15文字以上）が長い方の前方に一致
+ * する場合に加え、文字バイグラムの Jaccard 類似度が 0.2
+ * 以上の場合も同一記事として寄せる（出典ごとに見出しの
+ * 言い回しが違う同一ニュースが表示7件中4件を占めた実測
+ * への対策。実測の同一記事ペアは 0.21〜0.49、別記事
+ * ペアは最大 0.04 で、閾値 0.2 はその中間に置く）。
  */
 function isDuplicateTitle(a: string, b: string): boolean {
   const left = normalizeTitleForDedup(a);
@@ -757,8 +768,17 @@ function isDuplicateTitle(a: string, b: string): boolean {
   if (!left || !right) return false;
   if (left === right) return true;
   const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
-  return shorter.length >= 15 && longer.startsWith(shorter);
+  if (shorter.length >= 15 && longer.startsWith(shorter)) return true;
+  const leftGrams = titleBigrams(left);
+  const rightGrams = titleBigrams(right);
+  if (leftGrams.size === 0 || rightGrams.size === 0) return false;
+  let intersection = 0;
+  for (const gram of leftGrams) if (rightGrams.has(gram)) intersection += 1;
+  return intersection / (leftGrams.size + rightGrams.size - intersection) >= 0.2;
 }
+
+/** 「最新」として表示する記事の鮮度上限（これより古い日付の記事は後回し）。 */
+export const ORIN_AI_NEWS_FRESH_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 見出しの完全さ（リンク＋日時＞リンクのみ＞日時のみ＞なし）。 */
 function completenessScore(item: OrinAiNewsHeadlineItem): number {
@@ -773,6 +793,7 @@ function completenessScore(item: OrinAiNewsHeadlineItem): number {
 export function selectOrinAiNewsHeadlines(
   candidates: OrinAiNewsHeadlineItem[],
   displayCount: number = ORIN_AI_NEWS_DISPLAY_COUNT,
+  nowMs: number = Date.now(),
 ): OrinAiNewsHeadlineItem[] {
   const kept: { item: OrinAiNewsHeadlineItem; index: number }[] = [];
   candidates.forEach((item, index) => {
@@ -785,15 +806,23 @@ export function selectOrinAiNewsHeadlines(
       kept[dupIndex] = { item, index: kept[dupIndex].index };
     }
   });
-  return kept
-    .sort((a, b) =>
-      classifyOrinAiNewsHeadline(b.item.title, b.item.source).priority
-        - classifyOrinAiNewsHeadline(a.item.title, a.item.source).priority
+  const ranked = kept.sort((a, b) =>
+    classifyOrinAiNewsHeadline(b.item.title, b.item.source).priority
+      - classifyOrinAiNewsHeadline(a.item.title, a.item.source).priority
       || completenessScore(b.item) - completenessScore(a.item)
       || (Date.parse(b.item.publishedAt ?? "") || 0) - (Date.parse(a.item.publishedAt ?? "") || 0)
-      || a.index - b.index)
-    .slice(0, displayCount)
-    .map((entry) => entry.item);
+      || a.index - b.index);
+  // 鮮度（2026-12-30 本番実測：86日前の記事が「最新」に
+  // 混入した）。記事日付が鮮度上限より古い見出しは、他に
+  // 候補がある限り表示から外し、足りない時だけ末尾で補う。
+  // 日時なしは古いとは限らないため対象にしない。
+  const isStale = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = Date.parse(item.publishedAt ?? "");
+    return Number.isFinite(ms) && nowMs - ms > ORIN_AI_NEWS_FRESH_LIMIT_MS;
+  };
+  const fresh = ranked.filter((entry) => !isStale(entry.item));
+  const stale = ranked.filter((entry) => isStale(entry.item));
+  return [...fresh, ...stale].slice(0, displayCount).map((entry) => entry.item);
 }
 
 /** 同時実行数を絞って候補を処理する（上流の制限との衝突を減らす）。 */
@@ -852,7 +881,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
         sleep,
       ),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched, ORIN_AI_NEWS_DISPLAY_COUNT, now()) };
   };
 
   const fetchWithRateLimitRetry = async (): Promise<OrinAiNewsResult> => {
@@ -906,7 +935,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       ORIN_AI_NEWS_ENRICH_CONCURRENCY,
       (item) => enrichHeadlineItem(fetchImpl, item, resolveTimeoutMs, ORIN_AI_NEWS_VERIFY_TIMEOUT_MS, now(), sleep),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched, ORIN_AI_NEWS_DISPLAY_COUNT, now()) };
   };
 
   return {
