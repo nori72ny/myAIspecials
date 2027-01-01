@@ -120,7 +120,7 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
   it("answers symbolic yen arithmetic", () => {
     expect(answerFor("200円+300円は？")).toBe("200円 + 300円 = 500円です。");
     expect(answerFor("100 ÷ 4")).toBe("100 ÷ 4 = 25です。");
-    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 3.333333です。");
+    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 約3.333333です。");
   });
 
   it("answers division by zero with a deterministic explanation, not a refusal", () => {
@@ -135,10 +135,240 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
   });
 });
 
+describe("parseOriginDeterministicCalculationQuestion — request phrasings (2026-12-31 production no-answer)", () => {
+  it("answers 987×76 in every enumerated request phrasing, exactly", () => {
+    for (const message of [
+      "987×76",
+      "987×76は？",
+      "987×76はいくつですか？",
+      "987×76はいくつですか。短く答えてください",
+      "987×76を計算してください",
+      "987×76を計算して",
+      "計算してください：987×76",
+      "次の計算をしてください。987×76",
+      "987×76の答えは？",
+      "987×76は何ですか？",
+      "987×76を求めてください",
+      "987かける76は？",
+      "987に76をかけると？",
+    ]) {
+      expect(answerFor(message), message).toBe("987 × 76 = 75,012です。");
+    }
+  });
+
+  it("answers the other bare verbal operators", () => {
+    expect(answerFor("100わる4は？")).toBe("100 ÷ 4 = 25です。");
+    expect(answerFor("200たす300は？")).toBe("200 + 300 = 500です。");
+    expect(answerFor("500ひく300は？")).toBe("500 - 300 = 200です。");
+  });
+
+  it.each([
+    "987×76を計算して下さい",
+    "987×76を教えてください",
+    "987×76の計算をお願いします",
+  ])("answers the polite request phrasing %s (external inspection 2026-12-31)", (message) => {
+    expect(answerFor(message)).toBe("987 × 76 = 75,012です。");
+  });
+
+  it("keeps larger requests and method asks unparsed", () => {
+    for (const message of [
+      "987×76の計算方法を教えてください",
+      "987×76を計算して表にしてください",
+      "987×76と123×45を計算してください",
+      "987×76を調べてください",
+      "計算してください：消費税とは何ですか",
+      "987×76の答えと理由を教えてください",
+    ]) {
+      expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+    }
+  });
+});
+
+describe("parseOriginDeterministicCalculationQuestion — precision guard (external inspection 2026-12-31)", () => {
+  it.each([
+    // Result exceeds Number.MAX_SAFE_INTEGER: not exactly statable.
+    "9007199254740991×2",
+    "9007199254740991kmは何mですか",
+    // Non-zero result below 1e-6: the 6-decimal display would show 0.
+    "1÷10000000",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it.each([
+    ["9007199254740991+0", "9,007,199,254,740,991 + 0 = 9,007,199,254,740,991です。"],
+    ["1÷1000000", "1 ÷ 1,000,000 = 0.000001です。"],
+  ])("still answers the exact boundary %s", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+});
+
+describe("decimal precision display (ChatGPT external re-inspection 2026-12-31, 8.3/10)", () => {
+  it.each([
+    // Non-terminating decimals: rounded display is marked 約, never exact.
+    ["1÷3", "1 ÷ 3 = 約0.333333です。"],
+    ["1÷7", "1 ÷ 7 = 約0.142857です。"],
+    // Operand and result both keep all 7 decimals exactly.
+    ["0.1234567+0", "0.1234567 + 0 = 0.1234567です。"],
+    // Binary float noise only: 0.3 is the exact decimal answer.
+    ["0.1+0.2", "0.1 + 0.2 = 0.3です。"],
+    // Exact small boundary stays exact and unmarked.
+    ["1÷1000000", "1 ÷ 1,000,000 = 0.000001です。"],
+    // Exact safe-integer boundary stays exact and unmarked.
+    ["9007199254740991+0", "9,007,199,254,740,991 + 0 = 9,007,199,254,740,991です。"],
+  ])("answers %s with an honest precision marker", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+
+  it.each([
+    // Below the 6-decimal display grain: deterministic refusal.
+    "1÷10000000",
+    // Beyond MAX_SAFE_INTEGER: deterministic refusal.
+    "9007199254740991×2",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+});
+
+describe("exact rational arithmetic (Claude external re-re-inspection 2026-12-31, 5 mandatory cases)", () => {
+  it.each([
+    // Large integer part: the float display treated its own
+    // rounding error as noise and dropped the 約 marker.
+    ["1000000÷3", "1,000,000 ÷ 3 = 約333,333.333333です。"],
+    ["1000000kmは何マイルですか", "1,000,000kmは、約621,371.192237マイルです。"],
+    // Operand beyond MAX_SAFE_INTEGER is stated digit for digit,
+    // never rewritten through a float (…993, not …992).
+    ["9007199254740993-2", "9,007,199,254,740,993 - 2 = 9,007,199,254,740,991です。"],
+    // Exact decimal subtraction carries no 約: the float error
+    // 0.100000000093… is not part of the answer.
+    ["1000000.1-1000000", "1,000,000.1 - 1,000,000 = 0.1です。"],
+    ["0.1+0.2", "0.1 + 0.2 = 0.3です。"],
+  ])("answers %s exactly / 約-marked as the exact value requires", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+
+  it.each([
+    // Result beyond MAX_SAFE_INTEGER stays refused (range guard),
+    // even though the operand itself is now exact.
+    "9007199254740993+0",
+    // Operand beyond the 40-digit input cap is refused, not rounded.
+    "12345678901234567890123456789012345678901+0",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it.each([
+    // Exactly 0.01円 is answerable; 銭-grain rounding is 約-marked.
+    ["100円の0.01%はいくらですか", "100円の0.01%は、0.01円です。"],
+    ["100円の0.123%はいくらですか", "100円の0.123%は、約0.12円です。"],
+    // Exact decimal form within 10 places is shown as-is…
+    ["1÷1024", "1 ÷ 1,024 = 0.0009765625です。"],
+    ["40人の33.3333333%は何人ですか", "40人の33.3333333%は、13.33333332人です。"],
+    ["1マイルは何mですか", "1マイルは、1,609.344mです。"],
+    ["1ポンドは何kgですか", "1ポンドは、0.45359237kgです。"],
+    ["摂氏-40度は華氏何度ですか", "摂氏-40度は、華氏-40度です。"],
+    // …beyond 10 places (or non-terminating) it is 6-decimal 約.
+    ["1÷2048", "1 ÷ 2,048 = 約0.000488です。"],
+    ["0.12345678901+0", "0.12345678901 + 0 = 約0.123457です。"],
+    ["1人の33.333333333%は何人ですか", "1人の33.333333333%は、約0.333333人です。"],
+    ["華氏100度は摂氏何度ですか", "華氏100度は、摂氏約37.777778度です。"],
+    ["華氏0度は摂氏何度ですか", "華氏0度は、摂氏約-17.777778度です。"],
+  ])("answers %s at the exact/約 boundary", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+  });
+});
+
+describe("sub-銭 yen results are answered exactly, never refused to the model (ChatGPT 8.3 P1, 2026-12-31)", () => {
+  it.each([
+    // The mandatory case: exact value stated, 約0円 never stated,
+    // and the deterministic branch is the final answer (the
+    // router tests pin model/search non-invocation).
+    ["1円の0.001%はいくらですか", "1円の0.001%は、0.00001円（1銭未満）です。"],
+    ["1円×0.001%", "1円の0.001%は、0.00001円（1銭未満）です。"],
+    ["1円の0.001%を計算してください", "1円の0.001%は、0.00001円（1銭未満）です。"],
+    // Just below / exactly at / just above the 1銭 boundary.
+    ["100円の0.009%はいくらですか", "100円の0.009%は、0.009円（1銭未満）です。"],
+    ["100円の0.0099%はいくらですか", "100円の0.0099%は、0.0099円（1銭未満）です。"],
+    ["100円の0.01%はいくらですか", "100円の0.01%は、0.01円です。"],
+    ["100円の0.0101%はいくらですか", "100円の0.0101%は、約0.01円です。"],
+    // Below 1e-6 as well: yen results state the exact value
+    // instead of falling to the model route.
+    ["1円の0.0000001%はいくらですか", "1円の0.0000001%は、0.000000001円（1銭未満）です。"],
+    // Non-terminating sub-銭: exact fraction first, significant-
+    // figure approximation beside it, never 約0.
+    ["税込1円（消費税0.001%込み）のうち消費税額は？",
+      "消費税0.001%込みの1円のうち消費税額は、1/100001円（約0.0000099999円、1銭未満）です。"],
+    ["消費税10%込みで0.001円の商品の税抜価格は？",
+      "消費税10%込みの0.001円の税抜金額は、1/1100円（約0.000909091円、1銭未満）です。"],
+    ["0.01円÷3", "0.01円 ÷ 3 = 1/300円（約0.00333333円、1銭未満）です。"],
+    // Tax-included sub-銭 bypasses whole-yen rounding (not 0円).
+    ["0.001円の消費税10%込みの金額は？", "0.001円の消費税10%込みの金額は、0.0011円（1銭未満）です。"],
+    // Negative sub-銭 magnitudes are stated exactly too.
+    ["1円の100.001%引きの金額は？", "1円の100.001%引きは、-0.00001円（1銭未満）です。"],
+    ["0.009円-0.01円", "0.009円 - 0.01円 = -0.001円（1銭未満）です。"],
+    ["0.001円+0円", "0.001円 + 0円 = 0.001円（1銭未満）です。"],
+    // Exact zero is plain 0円, with no sub-銭 note.
+    ["0円+0円", "0円 + 0円 = 0円です。"],
+  ])("answers %s at its exact value", (message, expected) => {
+    expect(answerFor(message)).toBe(expected);
+    expect(answerFor(message)).not.toContain("約0円");
+  });
+
+  it.each([
+    // Non-yen results below 1e-6 keep the range-guard refusal.
+    "1人の0.00001%は何人ですか",
+    "1÷10000000",
+    // Yen results beyond MAX_SAFE_INTEGER keep the refusal.
+    "9007199254740991円+1円",
+    // A sub-銭 calculation embedded in a larger request is not
+    // swallowed by the deterministic branch.
+    "1円の0.001%を調べてください",
+    "1円の0.001%の計算方法を教えてください",
+  ])("does not answer %s deterministically", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it("classifies the sub-銭 question as no_search (search never runs)", () => {
+    const classification = classifyOriginSearchQuestion("1円の0.001%はいくらですか");
+    expect(classification.type).toBe("no_search");
+  });
+});
+
+describe("date/idiom general questions, sub-yen tax, request phrasings (Claude external inspection 2026-12-31)", () => {
+  it.each([
+    // Date / idiom look-alikes asked generally are not division
+    // or subtraction; their existing route decides.
+    "9/11は何ですか",
+    "24/7は何ですか",
+    "1-1は何ですか",
+  ])("does not calculate the general question %s", (message) => {
+    expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+  });
+
+  it("still calculates the same pair on an explicit calculation request", () => {
+    expect(answerFor("9/11を計算してください")).toBe("9 ÷ 11 = 約0.818182です。");
+    expect(answerFor("1-1を計算してください")).toBe("1 - 1 = 0です。");
+  });
+
+  it("never states 0円 for a non-zero tax amount below 1円", () => {
+    const answer = answerFor("税込4円（消費税10%込み）のうち消費税額は？");
+    expect(answer).toBe("消費税10%込みの4円のうち消費税額は、4/11円（約0.363636円、1円未満）です。");
+    expect(answer).not.toContain("は、0円");
+  });
+
+  it.each([
+    "987×76を計算してもらえますか",
+    "987×76の計算結果を教えてください",
+    "987×76を解いてください",
+  ])("answers the request phrasing %s", (message) => {
+    expect(answerFor(message)).toBe("987 × 76 = 75,012です。");
+  });
+});
+
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");
-    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、3.106856マイルです。");
+    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、約3.106856マイルです。");
   });
 
   it("converts weight via the 換算 form", () => {
