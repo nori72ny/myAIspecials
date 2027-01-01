@@ -873,8 +873,9 @@ function completenessScore(item: OrinAiNewsHeadlineItem): number {
 
 /**
  * 候補から表示分を選ぶ（再々監査 2026-12-12）。重複は最も
- * 完全な1件に寄せ、完全さの順（同点は元の順序を保つ）に
- * 並べて表示数まで出す。
+ * 完全な1件に寄せ、カテゴリ優先→完全さ→日時降順（同点は
+ * 元の順序を保つ）に並べる。表示枠の埋め方は日時取得済み
+ * 優先（2027-01-02、下記）の3層で、表示数まで出す。
  */
 export function selectOrinAiNewsHeadlines(
   candidates: OrinAiNewsHeadlineItem[],
@@ -898,17 +899,51 @@ export function selectOrinAiNewsHeadlines(
       || completenessScore(b.item) - completenessScore(a.item)
       || (Date.parse(b.item.publishedAt ?? "") || 0) - (Date.parse(a.item.publishedAt ?? "") || 0)
       || a.index - b.index);
-  // 鮮度（2026-12-30 本番実測：86日前の記事が「最新」に
-  // 混入した）。記事日付が鮮度上限より古い見出しは、他に
-  // 候補がある限り表示から外し、足りない時だけ末尾で補う。
-  // 日時なしは古いとは限らないため対象にしない。
-  const isStale = (item: OrinAiNewsHeadlineItem): boolean => {
-    const ms = Date.parse(item.publishedAt ?? "");
+  // 日時取得済み優先（2027-01-02 本番実測：表示7件中、日時
+  // 5/7。欠落2件は blocked で、取得側の代替経路は本番出口
+  // IP では遮断され効かなかったため、選別側で対処する）。
+  // 診断：従来の並びはカテゴリ優先度が完全性より上にあり、
+  // 完全性（日時 +1）は同優先度内の tie-break に過ぎない。
+  // そのため優先度の高い日時なし記事（新バージョン 200＋
+  // ベンチマーク 20 等）は、日時取得済みの低優先度候補が
+  // 残っていてもそれを押しのけて表示に入っていた。鮮度判定
+  // でも日時なしは「古くない」側に置かれ、鮮度切れの日時
+  // 取得済みより前に来ていた。
+  // 対策：表示枠は「鮮度内の日時取得済み」→「日時なし」→
+  // 「鮮度切れの日時取得済み」の順に埋め、各層内では従来の
+  // 並び（カテゴリ優先→完全性→日時降順→安定順）を保つ。
+  // 日時なしは、鮮度内の日時取得済み候補が表示数に満たない
+  // 場合の補充に回る。重要カテゴリ（新バージョン・仕様変更
+  // 等）の日時なしにも例外は設けない：例外を設けると、遮断
+  // 媒体の日時なし記事が再び日時取得済み候補を押しのけ、
+  // 対策の目的を果たさないため。重要度は日時取得済み層内の
+  // 順序と、補充に回った日時なし層内の順序に反映される。
+  // 日時なしを鮮度切れより前に置くのは従来どおり（日時なし
+  // は古いとは限らず、鮮度切れは古いことが確定している
+  // ため。2026-12-30 本番実測で86日前の記事が「最新」に
+  // 混入したことへの鮮度上限もこの層分けで維持する）。
+  // publishedAt が解釈できない値の場合も日時なしとして扱う。
+  // 候補数（14件）は拡大しない：候補を増やすと解決・到達
+  // 確認の上流取得と待ち時間が比例して増える一方、本番で
+  // 鮮度内の日時取得済み候補が表示数に満たなかった証拠は
+  // まだ無い（分かっているのは表示が 5/7 だったことだけ）。
+  // 本番再測定で候補内の日時取得済み件数が表示数未満だと
+  // 分かれば、その時点で候補拡大を別途判断する。
+  const dateMs = (item: OrinAiNewsHeadlineItem): number => Date.parse(item.publishedAt ?? "");
+  const isDatedFresh = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
+    return Number.isFinite(ms) && nowMs - ms <= ORIN_AI_NEWS_FRESH_LIMIT_MS;
+  };
+  const isDatedStale = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
     return Number.isFinite(ms) && nowMs - ms > ORIN_AI_NEWS_FRESH_LIMIT_MS;
   };
-  const fresh = ranked.filter((entry) => !isStale(entry.item));
-  const stale = ranked.filter((entry) => isStale(entry.item));
-  return [...fresh, ...stale].slice(0, displayCount).map((entry) => entry.item);
+  const datedFresh = ranked.filter((entry) => isDatedFresh(entry.item));
+  const undated = ranked.filter((entry) => !Number.isFinite(dateMs(entry.item)));
+  const datedStale = ranked.filter((entry) => isDatedStale(entry.item));
+  return [...datedFresh, ...undated, ...datedStale]
+    .slice(0, displayCount)
+    .map((entry) => entry.item);
 }
 
 /** 同時実行数を絞って候補を処理する（上流の制限との衝突を減らす）。 */
