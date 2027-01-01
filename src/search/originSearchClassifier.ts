@@ -323,20 +323,140 @@ const SUPERLATIVE_NAME_MARKER =
   /(?:日本一|日本で一番|日本で最も|世界一|世界で一番|世界で最も|国内最大|国内最長|最大の|最長の|最も(?:長い|高い|大きい|深い|広い|古い))/;
 const SUPERLATIVE_NAME_IDENTITY_ASK =
   /(?:どこですか|何ですか|なんですか|何という|なんという|名前は|名称は|何と呼ば|なんと呼ば|名前を教え|名称を教え|名前を聞かせ|名前が知りたい|名前を知りたい|その名は|名前はなに|名称はなに)/;
+// Register §116 observation (2026-12-13, production): the bare
+// 「…湖は？」 identity form and the ranking-request form
+// (「面積の大きい順に教えてください」) carried neither identity
+// ask above, so 「日本で一番大きい湖は？面積の大きい順に教えて
+// ください。」 fell through to the direct path, which fabricated
+// the ranking (a nonexistent lake, a missing サロマ湖). A bare
+// category＋は？ is the same identity ask with the question word
+// dropped, and a ranking request over a superlative category
+// asks for ordered proper nouns — the same fabrication surface,
+// multiplied. Both forms therefore count as identity asks here,
+// which routes them through classification (stable /
+// superlative-name), the response-policy promotion, the
+// retrieval variants and name verification exactly like the
+// explicit name asks. Measure asks still carry neither form
+// (「…の長さは何kmですか」) and stay on the value path, as does
+// the location ask (「…はどこにありますか」 — は is not followed
+// by ？).
+const SUPERLATIVE_NAME_BARE_IDENTITY_ASK = new RegExp(
+  `${SUPERLATIVE_NAME_CATEGORY.source}は[？?]`,
+);
+const SUPERLATIVE_NAME_RANKING_ASK =
+  /(?:大きい順|小さい順|長い順|短い順|高い順|低い順|深い順|浅い順|広い順|狭い順|古い順|新しい順|面積順|長さ順|高さ順|順に|順番|ランキング|順位)/;
+
+// Ranking-only requests (the §116 residual): the same ordered-
+// proper-noun ask WITHOUT a superlative marker — 「日本の湖を
+// 面積の大きい順に教えて」「日本の山を高い順に教えて」. Measured
+// 2026-12-31, every such shape classified no_search/default, so
+// the direct path could fabricate the whole ranking exactly as
+// in §116. The shape is a conjunction, never a bare 順:
+//   - a GENERIC category noun: the category is the head noun
+//     (preceded by の／な or a boundary, followed by a particle),
+//     so a proper name that merely ends in the category kanji
+//     (琵琶湖・富士山・信濃川) and a supplied member list built
+//     from such names do not match;
+//   - a measurable ranking ask: a size/age adjective or a
+//     physical attribute tied to 順／ランキング／順位, a bare
+//     ランキング／順位 over the generic category, or トップN／
+//     上位N. A bare 順に／順番 (手順を順番に, 思いつく順に) is
+//     deliberately not enough on its own.
+// Vetoes keep the direct answers that are correct without a
+// source: creative / fictional / subjective sets (架空の湖,
+// 私の好きな湖, 人気ランキング), how-to and code requests
+// (並べる方法, プログラム), definitions (ランキングとは), and a
+// supplied value list after a colon (…：琵琶湖670、霞ヶ浦220),
+// whose sorting is arithmetic over given numbers. Sorting
+// supplied numbers or words carries no generic category noun
+// and never reaches this predicate at all.
+const RANKING_ONLY_CATEGORY =
+  /(?:^|[のなにとはやも、。「『\s])(河川|湖沼|川|山|湖|島|城|滝|橋|ダム|半島|岬|渓谷|砂漠|氷河)々?(?=[ををはがでの、。」』\s]|ランキング|トップ|上位|順位|$)/;
+const RANKING_ONLY_ATTRIBUTE =
+  /(流域面積|面積|長さ|全長|高さ|標高|深さ|水深|落差|幅|大きさ|古さ)/;
+const RANKING_ONLY_ADJECTIVE =
+  /(大きい|小さい|高い|低い|長い|短い|深い|浅い|広い|狭い|古い|新しい)/;
+const RANKING_ONLY_ASK = new RegExp(
+  `(?:${RANKING_ONLY_ADJECTIVE.source}(?:順|方から|ものから)`
+  + `|${RANKING_ONLY_ATTRIBUTE.source}の?(?:順|ランキング|順位|降順|昇順)`
+  + `|ランキング|順位|(?:トップ|上位)\\s*\\d|降順|昇順`
+  // A lexical order over an unnamed member set still asks the
+  // model to enumerate the proper nouns (日本の湖を五十音順に).
+  + `|五十音順|あいうえお順|アルファベット順|名前の順|名称の順)`,
+);
+const RANKING_ONLY_VETO =
+  /(?:架空|想像|創作|物語の中|小説の中|ゲームの中|私の|僕の|自分の|我が家|好きな|おすすめ|お勧め|人気(?:の)?(?:順|ランキング)|思いつく順|適当な順|方法|やり方|付け方|並べ方|プログラム|コード|関数|アルゴリズム|ソート|描いて|イラスト|絵を描|とは|の意味|定義を|仕組みを|翻訳して|英訳|和訳)/;
+/**
+ * A supplied value list after a colon (…：琵琶湖670、霞ヶ浦220):
+ * a digit, a list separator after it, and another digit after
+ * that, all in the colon's sentence. Scanned with indexOf, not
+ * a multi-segment regex, so the check stays linear on long
+ * input (the CodeQL polynomial-redos discipline used above).
+ */
+function hasRankingOnlySuppliedValueList(text: string): boolean {
+  const colons = [text.indexOf(":"), text.indexOf("：")].filter((index) => index >= 0);
+  if (colons.length === 0) return false;
+  const colon = Math.min(...colons);
+  const rest = text.slice(colon + 1).split(/[。\n]/)[0] ?? "";
+  const firstDigit = rest.search(/\d/);
+  if (firstDigit < 0) return false;
+  const separator = rest.slice(firstDigit).search(/[、,]/);
+  if (separator < 0) return false;
+  return /\d/.test(rest.slice(firstDigit + separator));
+}
+
+/**
+ * The feature category a ranking-only request asks to order
+ * (湖 for 「日本の湖を面積の大きい順に教えて」), or null when
+ * the request is not that shape. 河川／湖沼 normalize to the
+ * category their member names end in (川／湖), which is what
+ * name verification keys on.
+ */
+export function originRankingOnlyNameCategory(message: string): string | null {
+  const text = (message ?? "").normalize("NFKC").trim();
+  if (!text) return null;
+  if (RANKING_ONLY_VETO.test(text)) return null;
+  if (hasRankingOnlySuppliedValueList(text)) return null;
+  // A lexical sort of a supplied member list (…五十音順に並べて
+  // ：琵琶湖、霞ヶ浦) is deterministic; only the unnamed-set
+  // lexical enumeration above needs a source.
+  if (
+    /(?:五十音順|あいうえお順|アルファベット順|名前の順|名称の順)/.test(text)
+    && /[:：]\s*[^\s、。\n]{1,24}[、,]/.test(text)
+  ) return null;
+  if (!RANKING_ONLY_ASK.test(text)) return null;
+  const match = RANKING_ONLY_CATEGORY.exec(text);
+  if (!match) return null;
+  if (match[1] === "河川") return "川";
+  if (match[1] === "湖沼") return "湖";
+  return match[1];
+}
 
 /**
  * The feature category a superlative name question asks about
  * (川 for 「日本で一番長い川はどこですか？」), or null when the
  * question is not that shape. Asking for the feature's MEASURE
  * (「…の長さは何kmですか」) is not an identity ask and returns
- * null — that shape belongs to the value path.
+ * null — that shape belongs to the value path. A ranking-only
+ * request (no superlative marker, see originRankingOnlyNameCategory)
+ * returns its category here too: it asks for the same ordered
+ * proper nouns, so classification, the response-policy
+ * promotion, retrieval and name verification — which all key
+ * on this predicate — treat both shapes alike.
  */
 export function originSuperlativeNameCategory(message: string): string | null {
   const text = (message ?? "").normalize("NFKC").trim();
-  if (!SUPERLATIVE_NAME_MARKER.test(text)) return null;
-  if (!SUPERLATIVE_NAME_IDENTITY_ASK.test(text)) return null;
-  const match = SUPERLATIVE_NAME_CATEGORY.exec(text);
-  return match ? match[1] : null;
+  if (SUPERLATIVE_NAME_MARKER.test(text)) {
+    if (
+      SUPERLATIVE_NAME_IDENTITY_ASK.test(text)
+      || SUPERLATIVE_NAME_BARE_IDENTITY_ASK.test(text)
+      || SUPERLATIVE_NAME_RANKING_ASK.test(text)
+    ) {
+      const match = SUPERLATIVE_NAME_CATEGORY.exec(text);
+      if (match) return match[1];
+    }
+  }
+  return originRankingOnlyNameCategory(text);
 }
 
 /**
@@ -389,10 +509,58 @@ const SUPERLATIVE_RETRIEVAL_SCOPE =
 const SUPERLATIVE_RETRIEVAL_EXTREME = /(最大|最長)の/;
 const SUPERLATIVE_RETRIEVAL_ABBREVIATED = /(世界|日本)一(?!番)/;
 
+/**
+ * Retrieval phrasings for a ranking-only request: the ranking
+ * list article (日本の湖沼一覧 and its kin) is the source that
+ * states the whole order, so the variants pair the scoped
+ * category with the ranking criterion in the forms such a list
+ * is titled and described by — 「日本の湖 面積 ランキング」,
+ * 「日本 湖 面積順」, 「日本の湖 大きい順」. The scope is the
+ * place named before の＋category (日本, 北海道, 長野県, …),
+ * falling back to a known scope word anywhere in the request.
+ */
+function originRankingOnlyRetrievalQueries(text: string, category: string): string[] {
+  const scoped = /([一-龠ァ-ヶー]{2,8})の(?:河川|湖沼|川|山|湖|島|城|滝|橋|ダム|半島|岬|渓谷|砂漠|氷河)/.exec(text);
+  const knownScope = [...text.matchAll(SUPERLATIVE_RETRIEVAL_SCOPE)].pop()?.[0] ?? "";
+  const scope = scoped?.[1] ?? knownScope;
+  const attribute = RANKING_ONLY_ATTRIBUTE.exec(text)?.[1] ?? null;
+  const adjective = new RegExp(
+    `${RANKING_ONLY_ADJECTIVE.source}(?:順|方から|ものから)`,
+  ).exec(text)?.[1] ?? null;
+  const scopedCategory = scope ? `${scope}の${category}` : category;
+  const spacedCategory = scope ? `${scope} ${category}` : category;
+  const variants = attribute
+    ? [
+        `${scopedCategory} ${attribute} ランキング`,
+        `${spacedCategory} ${attribute}順`,
+        adjective ? `${scopedCategory} ${adjective}順` : `${scopedCategory} ランキング`,
+      ]
+    : adjective
+      ? [
+          `${scopedCategory} ${adjective}順`,
+          `${spacedCategory} ${adjective}順`,
+          `${scopedCategory} ランキング`,
+        ]
+      : [
+          `${scopedCategory} ランキング`,
+          `${spacedCategory} ランキング`,
+          `${scopedCategory} 順位`,
+        ];
+  return [...new Set(variants)];
+}
+
 export function originSuperlativeRetrievalQueries(message: string): string[] {
   const category = originSuperlativeNameCategory(message);
   if (!category) return [];
   const text = (message ?? "").normalize("NFKC").trim();
+  // Ranking-only shape: no superlative phrase to derive variants
+  // from, so the ranking-list phrasings above take its place.
+  if (
+    !SUPERLATIVE_NAME_MARKER.test(text)
+    && originRankingOnlyNameCategory(text) === category
+  ) {
+    return originRankingOnlyRetrievalQueries(text, category);
+  }
 
   // Locate the superlative adverb. The abbreviated 一 form
   // (世界一・日本一) carries its scope inside the match.
@@ -1140,9 +1308,17 @@ if (hasFreshnessMarker) return done("fresh_general", "freshness-marker");
 // derivation keys on, and the variants come back empty. The gate
 // is the established name-question detection, so measure asks
 // (「…の長さは何kmですか」) and every other default shape are
-// untouched.
+// untouched. The ranking-only shape (「日本の湖を面積の大きい
+// 順に教えて」, no superlative marker) takes the same stable
+// route under its own rule name, so diagnostics can tell the
+// two apart; its raw query likewise feeds the ranking-list
+// retrieval variants.
 if (originSuperlativeNameCategory(text)) {
-return done("stable", "superlative-name", { query: text });
+const isSuperlativeShape = SUPERLATIVE_NAME_MARKER.test(text)
+  && (SUPERLATIVE_NAME_IDENTITY_ASK.test(text)
+    || SUPERLATIVE_NAME_BARE_IDENTITY_ASK.test(text)
+    || SUPERLATIVE_NAME_RANKING_ASK.test(text));
+return done("stable", isSuperlativeShape ? "superlative-name" : "ranking-name", { query: text });
 }
 return done("no_search", "default");
 }
