@@ -119,7 +119,7 @@ export interface SynthesisTriageShadowRecord {
   /** Present when the vote ran (scalar, single-indicator). */
   voteStatus?: "confirmed" | "contested" | "single" | "none";
   /** How the value settled, when the template fired. */
-  resolution?: "vote" | "freshness-arbitration" | "official-headline";
+  resolution?: "vote" | "freshness-arbitration" | "official-headline" | "basis-arbitration";
   /** One code per failed evaluated condition; empty iff wouldTriage. */
   missReasons: SynthesisTriageMissReason[];
   sourceCount: number;
