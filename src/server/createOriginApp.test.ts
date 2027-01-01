@@ -594,6 +594,69 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     expect(response.body).toMatchObject({ ok: false, code: "AI_NEWS_UNAVAILABLE", reason: "rss-network" });
   });
 
+  it("blocks cross-site voice transcription before the 2mb body parser (403, not 413)", async () => {
+    const response = await request(createOriginApp({}))
+      .post("/api/voice/transcribe")
+      .set("Content-Type", "audio/webm")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send(Buffer.alloc(2 * 1024 * 1024 + 1));
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+  });
+
+  // 外部8.42/10是正（全ルート到達可能性の証明）: 越境ブラウザ発
+  // POSTは、消費系プレフィックス・legacy agent・MCP管理のいずれでも
+  // ハンドラ到達前に403。認証入口は既定OFFの503が先（不変）。
+  // healthは公開情報のため従来どおり200を固定する。
+  it("blocks cross-site POST on every consuming mount before handlers", async () => {
+    const app = createOriginApp({});
+    const paths = [
+      "/api/chat",
+      "/api/research/v1.1/query",
+      "/api/artifacts/v1.2/generate",
+      "/api/builder/projects",
+      "/api/coding/v1.4/jobs",
+      "/api/creative/v1.5/raster",
+      "/api/creative/v1.6/world-class",
+      "/api/generate-image",
+      "/api/agent/v3/plan",
+      "/api/agent/approval",
+    ];
+    for (const path of paths) {
+      const response = await request(app).post(path)
+        .set("Origin", "https://evil.example")
+        .set("Sec-Fetch-Site", "cross-site")
+        .set("Sec-Fetch-Mode", "cors")
+        .set("Sec-Fetch-Dest", "empty")
+        .send({});
+      expect(response.status, path).toBe(403);
+      expect(response.body.code, path).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    }
+    const mcp = await request(app).post("/api/mcp/connections")
+      .set("Origin", "https://evil.example")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send({});
+    // MCP未構成時は503で fail closed（構成時はmutation判定で403。
+    // 構成時の越境遮断は mcpManagementRouter.test が固定）。
+    expect(mcp.status).toBe(503);
+    expect(mcp.body.code).toBe("MCP_NOT_CONFIGURED");
+    const login = await request(app).post("/api/owner/session/login")
+      .set("Origin", "https://evil.example")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send({ passphrase: "x" });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_DISABLED");
+    const news = await request(app).get("/api/orin/ai-news")
+      .set("Sec-Fetch-Site", "cross-site")
+      .set("Sec-Fetch-Mode", "no-cors")
+      .set("Sec-Fetch-Dest", "image");
+    expect(news.status).toBe(403);
+    expect(news.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    const health = await request(app).get("/api/health")
+      .set("Sec-Fetch-Site", "cross-site");
+    expect(health.status).toBe(200);
+  });
+
   it("reports the primary route's upstream HTTP status in the 502 body", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("server error", { status: 500 })));
     const response = await request(createOriginApp({})).get("/api/orin/ai-news");
