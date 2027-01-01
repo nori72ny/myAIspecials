@@ -133,13 +133,13 @@ test('E-6/E-7: WIRING section 25 keeps wiring unwired and published parts separa
   }
 });
 
-test('E-8: counts agree at 301 / 25 with v18 provenance', () => {
+test('E-8: counts agree at 309 / 26 with v18 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 25);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
+  assert.equal(mins.length, 26);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 309);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('309件'), 'doc states 309');
   assert.ok(runner.includes('Perplexity v18 E-1..E-8 +8'), 'runner provenance');
 });

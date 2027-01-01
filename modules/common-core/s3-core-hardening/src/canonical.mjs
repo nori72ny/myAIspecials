@@ -15,6 +15,13 @@ export function canonicalize(value) {
     nodes += 1;
     if (nodes > 200000) throw new TypeError('INPUT_TOO_LARGE');
     if (typeof v === 'string') {
+      // Holdout 2027-01-01: a lone surrogate has no UTF-8 encoding;
+      // JSON.stringify emits the escape, other canonicalisers
+      // replace or refuse it, so the same logical string could
+      // hash differently per layer. Refuse it by name.
+      if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v)) {
+        throw new TypeError('LONE_SURROGATE');
+      }
       chars += v.length;
       if (v.length > 16384 || chars > 1000000) throw new TypeError('INPUT_TOO_LARGE');
     }
@@ -31,6 +38,22 @@ export function canonicalize(value) {
       return JSON.stringify(v);
     }
     if (typeof v === 'string') return JSON.stringify(v);
+    // Holdout 2027-01-01: hidden own properties (symbol-keyed,
+    // non-enumerable, array extras) were silently dropped, so two
+    // objects differing only there canonicalised -- and hashed --
+    // identically. Refuse them; array 'length' is exempt.
+    for (const k of Reflect.ownKeys(v)) {
+      const d = Object.getOwnPropertyDescriptor(v, k);
+      const arrayIndex = Array.isArray(v) && typeof k === 'string'
+        && /^(0|[1-9]\d*)$/.test(k) && Number(k) < v.length;
+      if (typeof k === 'symbol' || !d?.enumerable) {
+        if (!(Array.isArray(v) && k === 'length')) {
+          throw new TypeError('HIDDEN_PROPERTY');
+        }
+      } else if (Array.isArray(v) && !arrayIndex) {
+        throw new TypeError('HIDDEN_PROPERTY');
+      }
+    }
     if (Array.isArray(v)) {
       nodes += v.length; // holes count (D-6)
       if (nodes > 200000) throw new TypeError('INPUT_TOO_LARGE');
@@ -50,6 +73,9 @@ export function canonicalize(value) {
       if (seen.has(v)) throw new TypeError('CIRCULAR');
       seen.add(v);
       const keys = Object.keys(v).sort();
+      if (keys.some((k) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(k))) {
+        throw new TypeError('LONE_SURROGATE');
+      }
       if (keys.length > 10000 || keys.some((k) => k.length > 256)) {
         throw new TypeError('INPUT_TOO_LARGE');
       }
@@ -63,7 +89,8 @@ export function canonicalize(value) {
   // own exception.
   try { return enc(value); } catch (e) {
     const named = ['INPUT_TOO_DEEP', 'INPUT_TOO_LARGE', 'NON_FINITE_NUMBER',
-      'UNSAFE_INTEGER', 'CIRCULAR', 'NON_PLAIN_OBJECT'];
+      'UNSAFE_INTEGER', 'CIRCULAR', 'NON_PLAIN_OBJECT', 'HIDDEN_PROPERTY',
+      'LONE_SURROGATE'];
     if (e instanceof TypeError
         && (named.includes(e.message) || e.message.startsWith('UNSUPPORTED_TYPE:'))) throw e;
     throw new TypeError('INPUT_NOT_CANONICALIZABLE');

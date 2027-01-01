@@ -155,7 +155,7 @@ test('D-4: mutation check covers twenty-four mutants and all are killed', () => 
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
-test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 301 / 25', () => {
+test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 309 / 26', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s24 = wiring.slice(wiring.indexOf('## 24.'));
   assert.ok(s24.length > 0, 'WIRING section 24 exists');
@@ -169,8 +169,8 @@ test('D-5/D-6/D-7: WIRING section 24 keeps residuals open; counts agree at 301 /
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 25);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
+  assert.equal(mins.length, 26);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 309);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('309件'), 'doc states 309');
   assert.ok(runner.includes('Perplexity v17 D-1..D-7 +8'), 'runner provenance');
 });

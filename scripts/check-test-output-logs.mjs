@@ -6,6 +6,12 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Holdout 2027-01-01: unknown arguments fail closed instead of
+// being silently ignored (the v20 CLI-strictness class).
+if (process.argv.length > 2) {
+  console.error('[log-check] FAIL: bad argument (no arguments accepted)');
+  process.exit(1);
+}
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = join(repoRoot, 'modules', 'common-core');

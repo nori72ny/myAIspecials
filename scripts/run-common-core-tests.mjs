@@ -22,6 +22,12 @@ import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Holdout 2027-01-01: unknown arguments fail closed instead of
+// being silently ignored (the v20 CLI-strictness class).
+if (process.argv.length > 2) {
+  console.error('[common-core] FAIL: bad argument (no arguments accepted)');
+  process.exit(1);
+}
 
 // M-3/F-5 (Perplexity+Claude v9, integrated): minimums equal the
 // actual counts; a silent shrink of even one test fails. Raise a
@@ -55,6 +61,8 @@ import { fileURLToPath } from 'node:url';
 //   total           = 291  (24 expected files)
 //   Perplexity v21 D-1..D-6 +10 (perplexity-v21-regressions)
 //   total           = 301  (25 expected files)
+//   holdout 2027-01-01 H-1..H-8 +8 (holdout-20270101-regressions)
+//   total           = 309  (26 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -81,6 +89,7 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v19-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v20-regressions.node-check.mjs', 10],
   ['s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs', 10],
+  ['s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs', 8],
 ];
 
 // D-3 (Perplexity v21): pin the Node majors this suite may produce

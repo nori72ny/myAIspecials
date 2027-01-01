@@ -150,14 +150,14 @@ test('D-5/D-7: WIRING §21 keeps wiring unwired and published parts separate', (
   }
 });
 
-test('D-1..D-7: counts agree at 301 / 25 files with v14 provenance', () => {
+test('D-1..D-7: counts agree at 309 / 26 files with v14 provenance', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 25);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
+  assert.equal(mins.length, 26);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 309);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('309件'), 'doc states 309');
   assert.ok(runner.includes('Perplexity v14 D-1..D-7 +7'), 'runner provenance');
   assert.ok(wiring.includes('isCanonicalIpv4'), '§21 names the single source');
 });

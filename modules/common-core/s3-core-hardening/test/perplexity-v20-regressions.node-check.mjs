@@ -102,7 +102,7 @@ test('D-3: log check fails on an unlisted test file; current tree passes', () =>
   assert.match(r.stderr, /unlisted test file extra-unlisted/);
   const ok = run('check-test-output-logs.mjs');
   assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
-  assert.match(ok.stdout, /s3-core-hardening: 209\/209 current/);
+  assert.match(ok.stdout, /s3-core-hardening: 217\/217 current/);
 });
 
 test('D-3: parity check refuses symlinks and bad arguments', () => {
@@ -170,14 +170,14 @@ test('D-6: WIRING section 27 gives a migration procedure with rollback', () => {
   }
 });
 
-test('D-3: counts agree at 301 / 25 with v20 provenance', () => {
+test('D-3: counts agree at 309 / 26 with v20 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 25);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
+  assert.equal(mins.length, 26);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 309);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('309件'), 'doc states 309');
   assert.ok(runner.includes('Perplexity v20 D-1..D-6 +10'), 'runner provenance');
   const s27 = wiring.slice(wiring.indexOf('## 27.'));
   for (const needle of ['D-2', 'D-3', 'D-5', '24件', 'STALE', 'PR本文']) {

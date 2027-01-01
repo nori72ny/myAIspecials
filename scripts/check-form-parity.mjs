@@ -25,7 +25,13 @@ const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) {
     console.error(`[form-parity] FAIL: symlinked file refused ${relative(repoRoot, p)}`);
     process.exit(1);
   }
-  if (e.isDirectory()) walk(p); else files.push(p); } };
+  // Holdout 2027-01-01: non-regular files (FIFO/device/socket)
+  // would block or stream outside content into the digest; refuse.
+  if (e.isDirectory()) walk(p);
+  else if (!lstatSync(p).isFile()) {
+    console.error(`[form-parity] FAIL: non-regular file refused ${relative(repoRoot, p)}`);
+    process.exit(1);
+  } else files.push(p); } };
 walk(core); walk(join(repoRoot, 'scripts'));
 const shared = files.map((p) => relative(repoRoot, p)).sort()
   .filter((r) => !EXCLUDE.some((re) => re.test(r)));

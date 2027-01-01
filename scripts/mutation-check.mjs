@@ -24,6 +24,12 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+// Holdout 2027-01-01: unknown arguments fail closed instead of
+// being silently ignored (the v20 CLI-strictness class).
+if (process.argv.length > 2) {
+  console.error('[mutation] FAIL: bad argument (no arguments accepted)');
+  process.exit(1);
+}
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MUTANTS = [

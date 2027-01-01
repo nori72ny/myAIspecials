@@ -92,7 +92,7 @@ test('D-3: WIRING section 28 keeps Node 22 unmeasured, matrix required', () => {
   const s28 = wiring.slice(wiring.indexOf('## 28.'));
   assert.ok(s28.length > 0, 'WIRING section 28 exists');
   for (const needle of ['D-3', 'SUPPORTED_NODE_MAJORS', 'engines',
-    '22は候補であり実測証拠では', 'マトリクス', '301件',
+    '22は候補であり実測証拠では', 'マトリクス', '309件',
     '本文未取得', '再照合', '推定対応', '合格ではない']) {
     assert.ok(s28.includes(needle), `section 28 mentions ${needle}`);
   }
@@ -174,13 +174,13 @@ test('D-4/D-6: WIRING section 28 keeps ledger STALE and wiring unwired', () => {
   }
 });
 
-test('D-1..D-6: counts agree at 301 / 25 with v21 provenance', () => {
+test('D-1..D-6: counts agree at 309 / 26 with v21 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 25);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 301);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('301件'), 'doc states 301');
+  assert.equal(mins.length, 26);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 309);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('309件'), 'doc states 309');
   assert.ok(runner.includes('Perplexity v21 D-1..D-6 +10'), 'runner provenance');
 });

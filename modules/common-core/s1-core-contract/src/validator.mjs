@@ -200,6 +200,13 @@ function isPrivateIpv6(host) {
 // alone never prove the resolved address is public (rebinding).
 export function isPublicIpAddress(value) {
   if (typeof value !== 'string' || value.length === 0) return false;
+  // Holdout 2027-01-01: brackets are IPv6-literal syntax only. A
+  // bracketed IPv4 answer ('[8.8.8.8]') was stripped and judged
+  // public, blessing a spelling no resolver returns and other
+  // layers refuse; a stray bracket likewise fails closed.
+  const bracketed = value.startsWith('[') || value.endsWith(']');
+  if (bracketed && !(value.startsWith('[') && value.endsWith(']')
+      && value.slice(1, -1).includes(':'))) return false;
   const host = value.toLowerCase().replace(/^\[|\]$/g, '');
   if (host.includes(':')) return !isPrivateIpv6(host);
   const v4 = isPrivateIpv4(host);
@@ -279,6 +286,12 @@ export function isValidEndpoint(value) {
   // vary) and no backslash anywhere in the endpoint; a literal
   // backslash in a path must arrive percent-encoded (%5C).
   if (value.includes('\\') || !/^https:\/\//i.test(value)) return false;
+  // Holdout 2027-01-01: no fragment at all, empty included. The
+  // header rule said "no fragment", but 'https://example.com/#'
+  // passed because URL.hash is '' for an empty fragment; an empty
+  // query ('.../?') is the same non-canonical spelling. Refuse
+  // both as written; a real query ('?x=1') keeps its judgement.
+  if (value.includes('#') || value.endsWith('?')) return false;
   // D-1 v14+v15: judge the RAW authority, not only the URL-normalised
   // host (new URL('https://010.0.0.1/').hostname === '8.0.0.1' and
   // new URL('https://0x08080808/').hostname === '8.8.8.8', which
@@ -359,8 +372,16 @@ export function isValidEndpoint(value) {
   const v4 = isPrivateIpv4(host);
   if (v4 !== null) return !v4;
   // Dotted DNS name only; single labels are intranet shorthand.
+  // Holdout 2027-01-01: the final label must be a possible public
+  // TLD -- at least two letters, or a punycode label. 'a.b',
+  // 'example.c', 'example.1a' and 'example.a1' cannot be delegated
+  // public names yet were format-valid and allowlistable with a
+  // public DNS answer (the v19 DNS-impossible-name class, one
+  // label further right).
+  const tld = host.split('.').pop();
   return host.includes('.') && !host.startsWith('.') && !host.endsWith('.')
-    && !host.includes('..') && /^[a-z0-9.-]+$/.test(host);
+    && !host.includes('..') && /^[a-z0-9.-]+$/.test(host)
+    && (/^[a-z]{2,}$/.test(tld) || /^xn--[a-z0-9-]{2,}$/.test(tld));
 }
 // F-4 (Perplexity v13): allowlist + DNS re-check as a PURE decision
 // (still unwired: no resolver, no socket, no pinning here). The wiring
@@ -445,6 +466,28 @@ function snapshotInner(value, seen, depth, budget) {
     throw e;
   }
   if (seen.has(value)) return seen.get(value);
+  // Holdout 2027-01-01: hidden own properties (symbol-keyed,
+  // non-enumerable, array extras) were silently dropped, so an
+  // unknown field could ride past the unknown-field checks in a
+  // form the snapshot no longer showed. Refuse them by name; the
+  // judged snapshot must be the whole object. Array 'length' is
+  // the one legitimate non-enumerable own property.
+  for (const k of Reflect.ownKeys(value)) {
+    const d = Object.getOwnPropertyDescriptor(value, k);
+    const arrayIndex = Array.isArray(value) && typeof k === 'string'
+      && /^(0|[1-9]\d*)$/.test(k) && Number(k) < value.length;
+    if (typeof k === 'symbol' || !d?.enumerable) {
+      if (!(Array.isArray(value) && k === 'length')) {
+        const e = new Error('HIDDEN_PROPERTY');
+        e.code = 'HIDDEN_PROPERTY';
+        throw e;
+      }
+    } else if (Array.isArray(value) && !arrayIndex) {
+      const e = new Error('HIDDEN_PROPERTY');
+      e.code = 'HIDDEN_PROPERTY';
+      throw e;
+    }
+  }
   if (Array.isArray(value)) {
     // D-6 (Claude v10): holes count. Nested sparse arrays previously
     // bypassed the node budget (undefined returns before counting)
