@@ -311,10 +311,27 @@ function officialHeadlineLicenceState(
   records: readonly OriginFactRecord[],
   ledgerCandidates: readonly RecoveryCandidateValue[],
 ): OfficialHeadlineLicenceState {
+  // Headline-licence slice (2027-01-02 production measurement,
+  // build 27122b1e): qualifying used to require informationStatus
+  // exactly "published", but official lead phrasing rarely carries
+  // a fact marker — MHLW's lead ("令和8年11月の有効求人倍率は1.20倍
+  // で、前月と比べて0.01ポイント上昇。") and a bare unemployment
+  // lead classify "unknown", and a GDP 2次速報 lead classifies
+  // "revised" — so the qualifying set was empty in production
+  // (no-official-headline 6/6) with the official release selected
+  // into the pool and quoted in the answer. The §4 guard this
+  // licence rescues (groupHasOfficialHeadlineRecord) never
+  // required "published"; the licence was stricter than the guard.
+  // Qualifying is now headline + official domain, excluding the
+  // two statement kinds that must never licence a figure: a
+  // forecast statement and a background restatement of an earlier
+  // value. Split, superseded-edition, period and freshness guards
+  // below and downstream are unchanged.
   const qualifying = records.filter(
     (record) =>
       record.role === "headline" &&
-      record.informationStatus === "published" &&
+      record.informationStatus !== "forecast" &&
+      record.meaning !== "background" &&
       recordHasOfficialDomain(record),
   );
   if (qualifying.length === 0) return { failure: "no-official-headline" };
