@@ -23,6 +23,7 @@ function appFor(internalFetch: typeof fetch, verifyOidc = vi.fn(async () => oidc
   app.use(express.json());
   app.use(createCodingJobSmokeV14Router(env, {
     internalFetch,
+    oidcFetch: vi.fn(async () => { throw new Error('oidcFetch must not be called when verifyOidc is injected'); }) as never,
     verifyOidc,
     productionOrigin: 'https://origin.test',
   }));

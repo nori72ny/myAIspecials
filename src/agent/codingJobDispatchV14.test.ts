@@ -29,6 +29,11 @@ describe('V1.4 opaque GitHub Actions dispatch boundary', () => {
     expect(JSON.stringify(receipt)).not.toContain(env.ORIGIN_CODING_GITHUB_DISPATCH_TOKEN);
   });
 
+  it('fails closed without an injected fetch (no global-fetch fallback)', async () => {
+    const jobId = createCodingJobIdV14();
+    await expect(dispatchCodingJobV14(jobId, env, undefined as never)).rejects.toThrow('CODING_DISPATCH_FETCH_NOT_INJECTED');
+  });
+
   it('fails closed while classifying safe GitHub status codes without reading response bodies', async () => {
     const jobId = createCodingJobIdV14();
     await expect(dispatchCodingJobV14('coding-invalid', env, vi.fn() as unknown as typeof fetch)).rejects.toThrow('CODING_DISPATCH_JOB_ID_INVALID');

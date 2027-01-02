@@ -83,6 +83,6 @@ describe('agent coding delegation to the V14 job pipeline', () => {
   });
 
   it('returns no port when no job store is configured', () => {
-    expect(createAgentCodingDelegationV14({ env })).toBeUndefined();
+    expect(createAgentCodingDelegationV14({ env, dispatch: vi.fn() as never })).toBeUndefined();
   });
 });

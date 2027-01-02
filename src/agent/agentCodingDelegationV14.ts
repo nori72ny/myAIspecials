@@ -1,6 +1,6 @@
 import { createCodingJobEnvelopeV14, type CodingJobEnvelopeV14 } from './codingJobCryptoV14.js';
 import { CODING_JOB_OPERATOR_OWNER_BINDING_V14 } from './codingJobOperatorAuthV14.js';
-import { codingJobDispatchConfiguredV14, dispatchCodingJobV14, type CodingJobDispatchReceiptV14 } from './codingJobDispatchV14.js';
+import { codingJobDispatchConfiguredV14, type CodingJobDispatchReceiptV14 } from './codingJobDispatchV14.js';
 
 /**
  * Delegation port from Agent V3's `code_interpreter` tool to the V14 durable
@@ -57,12 +57,16 @@ export function composeCodingJobGoal(request: AgentCodeDelegationRequest): strin
 export function createAgentCodingDelegationV14(deps: {
   env?: NodeJS.ProcessEnv;
   jobStore?: AgentCodingJobStore;
-  dispatch?: (jobId: string, env: NodeJS.ProcessEnv) => Promise<CodingJobDispatchReceiptV14>;
+  // Required: dispatch bound to gateFetch('github-dispatch') at the
+  // composition root. No default sender fallback; a missing/non-function
+  // dispatch (type bypass) makes the port unavailable (fail closed).
+  dispatch: (jobId: string, env: NodeJS.ProcessEnv) => Promise<CodingJobDispatchReceiptV14>;
 }): AgentCodeDelegationPort | undefined {
   const env = deps.env ?? process.env;
   const jobStore = deps.jobStore;
   if (!jobStore) return undefined;
-  const dispatch = deps.dispatch ?? dispatchCodingJobV14;
+  const dispatch = deps.dispatch;
+  if (typeof dispatch !== 'function') return undefined;
 
   return {
     async dispatch(request: AgentCodeDelegationRequest): Promise<AgentCodeDelegationResult> {

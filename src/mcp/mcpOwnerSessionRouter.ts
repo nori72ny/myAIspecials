@@ -109,7 +109,7 @@ export function createSupabaseMcpOwnerSessionRouter(options: McpOwnerSessionRout
   const appOrigin = exactAppOrigin(options.appOrigin);
   if (!appOrigin) throw new Error('MCP_SESSION_CONFIG_INVALID');
   const verifyAccessToken = createSupabaseMcpAccessTokenVerifier(options);
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl; // 必須注入 (McpSupabaseAuthOptions)。既定送信口なし
   const timeoutMs = options.timeoutMs ?? 5_000;
   const supabaseOrigin = new URL(options.supabaseUrl).origin;
   const key = options.publishableKey;
@@ -210,8 +210,10 @@ export function createSupabaseMcpOwnerSessionRouter(options: McpOwnerSessionRout
 }
 
 export function createSupabaseMcpOwnerSessionRouterFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  fetchImpl?: McpSupabaseAuthFetch,
+  env: NodeJS.ProcessEnv,
+  // Required argument: gateFetch('auth'), or explicit undefined = not
+  // injected = no session router (fail closed, no global-fetch fallback).
+  fetchImpl: McpSupabaseAuthFetch | undefined,
 ) {
   const appOrigin = env.APP_URL?.trim();
   const auth = readSupabaseMcpAuthOptionsFromEnv(env, fetchImpl);

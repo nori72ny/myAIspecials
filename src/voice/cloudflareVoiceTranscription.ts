@@ -108,6 +108,7 @@ export const originVoiceDailyLimiter = createOriginVoiceDailyLimiter();
 
 export type OriginVoiceTranscriptionFailureCode =
   | 'VOICE_TRANSCRIBE_DISABLED'
+  | 'VOICE_FETCH_NOT_INJECTED'
   | 'VOICE_AUDIO_EMPTY'
   | 'VOICE_AUDIO_TOO_LARGE'
   | 'VOICE_AUDIO_TOO_LONG'
@@ -202,13 +203,22 @@ export async function transcribeOriginVoiceAudio(
   options: OriginVoiceTranscriptionOptions = {},
 ): Promise<OriginVoiceTranscriptionResult> {
   const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  // 既定送信口なし: gateFetch('voice') の注入が必須。
+  // kill switch OFF の間は従来どおり無条件で拒否し (差分0)、
+  // 有効化されているのに未注入なら fail closed する (下記 1.5)。
+  const fetchImpl = options.fetchImpl;
   const nowMs = options.nowMs ?? Date.now();
   const limiter = options.limiter ?? originVoiceDailyLimiter;
 
   // 1. Kill switch (default OFF): refuse everything, touch nothing.
   if (!isOriginVoiceTranscribeEnabled(env)) {
     return failure('VOICE_TRANSCRIBE_DISABLED', 503, false);
+  }
+
+  // 1.5 Single-egress: enabled but no injected gateFetch -> fail closed.
+  //     Never fall back to the global fetch.
+  if (typeof fetchImpl !== 'function') {
+    return failure('VOICE_FETCH_NOT_INJECTED', 503, false);
   }
 
   // 2. Input bounds.

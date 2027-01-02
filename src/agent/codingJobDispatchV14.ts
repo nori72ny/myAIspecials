@@ -52,9 +52,12 @@ export function codingJobDispatchConfiguredV14(env: NodeJS.ProcessEnv = process.
 export async function dispatchCodingJobV14(
   jobId: string,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'github-dispatch') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない。
+  fetchImpl: typeof fetch,
 ): Promise<CodingJobDispatchReceiptV14> {
   const body = buildCodingJobDispatchBodyV14(jobId);
+  if (typeof fetchImpl !== 'function') throw new Error('CODING_DISPATCH_FETCH_NOT_INJECTED');
   const token = dispatchToken(env);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
