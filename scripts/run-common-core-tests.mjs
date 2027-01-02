@@ -71,6 +71,8 @@ if (process.argv.length > 2) {
 //   total           = 327  (28 expected files)
 //   Perplexity v25 major-1 +8 (perplexity-v25-regressions)
 //   total           = 335  (29 expected files)
+//   Perplexity v26 D-1..D-7 +8 (perplexity-v26-regressions)
+//   total           = 343  (30 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -101,6 +103,7 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs', 10],
   ['s3-core-hardening/test/perplexity-v24-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v25-regressions.node-check.mjs', 8],
+  ['s3-core-hardening/test/perplexity-v26-regressions.node-check.mjs', 8],
 ];
 
 // D-3 (Perplexity v21) + major-1 (Perplexity v24): pin the Node

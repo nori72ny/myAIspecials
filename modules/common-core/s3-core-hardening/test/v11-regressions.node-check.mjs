@@ -205,7 +205,7 @@ test('E-6/E-7: CI evidence is explicit and test-output logs are current', () => 
   assert.match(wiring, /CI.*未確認|未確認.*CI/);
   for (const mod of ['s1-core-contract', 's2-capability-ledger', 's3-core-hardening']) {
     const log = readFileSync(join(core, mod, 'test-output.log'), 'utf8');
-    assert.match(log, /v25 isolated run/, mod); // 335 form: was v25 rebase pin
+    assert.match(log, /v26 isolated run/, mod); // 343 form: was v25 isolated pin
     assert.match(log, /environment: node=v\d+/, mod);
     assert.ok(!/tests 75\b/.test(log), `${mod} log must not be the 167-era log`);
   }

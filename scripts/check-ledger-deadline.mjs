@@ -205,7 +205,13 @@ const stale = now > deadline;
 const staleReason = !stale ? 'none'
   : (earliestExpiry !== null && now > earliestExpiry ? 'expiresAt' : 'window-30d');
 const state = stale ? 'STALE' : (redacted > 0 ? 'fresh-with-redacted-unknown' : 'fresh');
+// D-3 (Perplexity v26): one day before the deadline this check
+// still printed plain fresh/exit 0 with no warning, so the
+// 2027-01-05 09:00 JST re-update could be missed silently.
+// Warn inside 7 days (exit code unchanged; STALE stays exit 2).
+const warning = !stale && (deadline - now) <= 7 * DAY
+  ? 'deadline-within-7d' : 'none';
 console.log(`[ledger-deadline] records=${records.length} oldest=${new Date(oldest).toISOString()} `
   + `deadline=${new Date(deadline).toISOString()} daysLeft=${((deadline - now) / DAY).toFixed(2)} `
-  + `expiresAtRedacted=${redacted} state=${state} staleReason=${staleReason}`);
+  + `expiresAtRedacted=${redacted} state=${state} staleReason=${staleReason} warning=${warning}`);
 process.exit(stale ? 2 : 0);

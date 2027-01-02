@@ -35,14 +35,24 @@ import { fileURLToPath } from 'node:url';
 // whose meaning differs per tool -- triggers the pinned re-exec.
 export const HOSTILE_ENV_KEYS = [
   'NODE_OPTIONS', 'NODE_PATH',
-  'FORCE_COLOR', 'CLICOLOR_FORCE', 'CLICOLOR',
+  'FORCE_COLOR', 'CLICOLOR_FORCE', 'CLICOLOR', 'COLORTERM',
+  // D-6 (Perplexity v26): preload-class injection beyond Node.
+  // LD_PRELOAD/DYLD_* load native code into every child (v26 form:
+  // ld.so error fired in the pinned child too), OPENSSL_CONF can
+  // load engines, NODE_EXTRA_CA_CERTS changes the trust store.
+  'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH', 'OPENSSL_CONF', 'NODE_EXTRA_CA_CERTS',
 ];
 
 // True when the caller environment would make this process produce
 // evidence under unpinned conditions.
 export function needsPin(env = process.env) {
   return HOSTILE_ENV_KEYS.some((k) => env[k])
-    || Boolean(env.TZ && env.TZ !== 'UTC');
+    || Boolean(env.TZ && env.TZ !== 'UTC')
+    // D-6 (v26): locale survived pinnedEnv (LANG=ja_JP.UTF-8 kept),
+    // so message language / collation could vary the evidence.
+    || Boolean(env.LANG && !/^C(\.UTF-?8)?$/i.test(env.LANG))
+    || Boolean(env.LANGUAGE && env.LANGUAGE !== 'C');
 }
 
 // The one pinned child environment. Extra entries are applied
@@ -50,7 +60,8 @@ export function needsPin(env = process.env) {
 // them and every hostile key is deleted after them, so a caller
 // passing { FORCE_COLOR: '1' } as extra still gets a clean env.
 export function pinnedEnv(base = process.env, extra = {}) {
-  const env = { ...base, ...extra, NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
+  const env = { ...base, ...extra, NO_COLOR: '1', TZ: 'UTC',
+    LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' }; // D-6 v26 locale pin
   for (const k of HOSTILE_ENV_KEYS) delete env[k];
   delete env.NODE_TEST_CONTEXT;
   // Pin bookkeeping never leaks into children: a spawned entry
@@ -75,7 +86,18 @@ export function ensurePinnedEnv(metaUrl, argv = process.argv.slice(2)) {
   // under a leaked flag + TZ override). Judge the actual
   // environment; the pinned re-exec env is clean by construction
   // (hostile keys deleted, TZ=UTC), so this cannot loop.
-  if (!needsPin()) return false;
+  if (!needsPin()) {
+    // D-6 (v26): a caller preload already ran in the pre-pin
+    // process and its output cannot be retracted from the
+    // evidence stream. The pinned child marks where pinned
+    // evidence starts (stderr, so stdout evidence shape is
+    // unchanged); anything before the sentinel is pre-pin output.
+    if (process.env.COMMON_CORE_ENV_PINNED === '1'
+        && Number(process.env.COMMON_CORE_ENV_PIN_DEPTH) >= 1) {
+      console.error('[pin-env] pinned-evidence-start');
+    }
+    return false;
+  }
   const depth = Number(process.env.COMMON_CORE_ENV_PIN_DEPTH) || 0;
   if (depth >= 2) {
     // Pinning did not take (broken pin-env): refuse evidence
