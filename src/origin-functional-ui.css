@@ -341,9 +341,11 @@
    sticky bottom composer (voice guide + input, z-index 20) covered
    chips 2-4, leaving them invisible and untappable (layout axis
    7.5 -> 6.2, measured overlap 162px, centre hit-test failed for
-   all four chips). Two-part fix, short small screens only
-   (<=379px wide and <=640px tall; 390x844 is untouched and keeps
-   its 92px container):
+   all four chips). Two-part fix, short phone screens only
+   (<=639px wide and <=640px tall; widened from <=379px on
+   2027-01-02 after 390x480 measured a 123px overlap and 430x520
+   62px with the same sticky composer; 390x844 is untouched and
+   keeps its 92px container):
    1. Chips compact so two fit per row: 13px text (8 full-width
       chars = 104px) + 15px icon + 6px gap + 16px inline padding
       + 2px border = ~143px per pill, two pills + 8px gap = ~294px
@@ -360,7 +362,7 @@
    44px kept, no horizontal overflow, errors 0. Specificity
    (.origin-app main ...) outranks the base rules in
    origin-top-ui.css, which imports this file first. */
-@media (max-width: 379px) and (max-height: 640px) {
+@media (max-width: 639px) and (max-height: 640px) {
   .origin-app main [data-testid="origin-starter-chips"] {
     column-gap: 8px;
   }
@@ -385,5 +387,89 @@
   .origin-app main .origin-home-composer .origin-composer {
     padding: 4px !important;
     gap: 2px !important;
+  }
+}
+
+/* Short-height tiers (2027-01-02): widening the block above to
+   <=639px wide was not enough at 390x480 (overlap 123px before):
+   the stack header 66 + presence 108 + intro 107 + chips 90 +
+   voice 86 + composer 106 + bottom padding 24 = ~605px against a
+   480px viewport, so the sticky bottom block covered all four
+   chips. Below 560px tall the stack compacts further (disc
+   56px -> 40px, heading 22px, voice guide tighter with its full
+   text incl. old names still visible, composer input 40px,
+   bottom padding 24px -> 8px); below 500px tall one more step
+   (disc 32px, heading 20px, voice 11px/1.35, intro text 12px,
+   top padding removed) so 320x480 also clears. Chip tap height
+   stays 44px and no text is removed at any tier. Measured on the
+   production-asset mirror with this CSS injected: 390x480
+   overlap 123px -> 0px, 430x520 62px -> 0px, 320x480 -> 0px,
+   all chip centres hit-test to the chip; 320x568 unchanged
+   (container 90px, overlap 0px) and 390x844 untouched
+   (container 92px, overlap 0px), no horizontal overflow,
+   errors 0. At >=640px wide the chips sit below the composer
+   in flow, so short landscape heights scroll instead of being
+   covered; that layout is unchanged here. */
+@media (max-width: 639px) and (max-height: 560px) {
+  .origin-app main .origin-orin-presence__disc {
+    width: 40px !important;
+    height: 40px !important;
+  }
+  .origin-app main .origin-orin-presence__tap {
+    padding-block: 2px !important;
+  }
+  .origin-app main .origin-home-intro > h1 {
+    font-size: 22px !important;
+    line-height: 1.3 !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 4px !important;
+    font-size: 13px !important;
+    line-height: 1.45 !important;
+  }
+  .origin-app main [data-testid="voice-conversation-bar"] {
+    padding: 3px 8px !important;
+    line-height: 1.4 !important;
+  }
+  .origin-app main .origin-home-layout .origin-home-composer {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .origin-app main .origin-home-composer .origin-composer__input {
+    min-height: 40px !important;
+  }
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout > div.origin-home-composer:nth-of-type(2),
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout > div.origin-home-composer:nth-of-type(2) {
+    margin-top: 6px !important;
+  }
+}
+@media (max-width: 639px) and (max-height: 500px) {
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    padding-block: 0 !important;
+  }
+  .origin-app main .origin-home-intro {
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+  }
+  .origin-app main .origin-orin-presence__disc {
+    width: 32px !important;
+    height: 32px !important;
+  }
+  .origin-app main .origin-home-intro > h1 {
+    font-size: 20px !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+  }
+  .origin-app main [data-testid="voice-conversation-bar"] {
+    padding: 2px 8px !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+  .origin-app main .origin-home-composer .origin-composer__input {
+    font-size: 14px !important;
+    line-height: 1.35 !important;
+    padding-block: 4px !important;
   }
 }
