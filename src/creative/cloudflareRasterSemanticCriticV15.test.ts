@@ -121,11 +121,13 @@ function codeList(axis: string, count: number) {
 
 describe('cloudflareRasterSemanticCriticV15', () => {
   it('fails closed without server-only credentials', async () => {
+    const fetchMock = vi.fn();
     await expect(critiqueCloudflareRasterSemanticV15({
       originalRequest: '高級感のある商品広告',
       bytes: png(),
       mimeType: 'image/png',
-    }, {})).rejects.toThrow('CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED');
+    }, {}, fetchMock as unknown as typeof fetch)).rejects.toThrow('CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('re-verifies Workers Free before vision judgment and returns a defect-free verdict', async () => {
