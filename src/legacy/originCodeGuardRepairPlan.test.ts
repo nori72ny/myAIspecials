@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyOriginCodeAnswerQualityGuardWithRegeneration, applyOriginCodeAnswerQualityGuardWithRepair, planCodeGuardRepair } from "./originCodeGuardRepairPlan.js";
+import { applyOriginCodeAnswerQualityGuardWithRegeneration, applyOriginCodeAnswerQualityGuardWithRepair, planCodeGuardRepair, regeneratedAnswerAcceptable } from "./originCodeGuardRepairPlan.js";
+import { checkOriginCodeAnswerQualityGuard } from "./originCodeAnswerQualityGuard.js";
 
 const coalesceAnswer = [
   "## 結論",
@@ -32,25 +33,21 @@ const expectedAnswer = [
 ].join("\n");
 
 describe("code guard P0 repair plan", () => {
-  it("deterministically repairs COALESCE omission and re-verifies", () => {
+  it("never rewrites COALESCE omission; regenerates instead (ext3.8)", () => {
     const plan = planCodeGuardRepair(coalesceAnswer);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedViolations).toContain("left-join-sum-null-not-coalesced");
-    expect(plan.repairedText).toContain("COALESCE(SUM(i.price * i.qty), 0)");
-    expect(plan.remainingViolations).toEqual([]);
+    expect(plan.action).toBe("regenerate");
+    expect(plan.repairedText).toBeNull();
   });
 
-  it("deterministically repairs wrong expected total 300 -> 250", () => {
+  it("never rewrites wrong expected total (ext3.8)", () => {
     const plan = planCodeGuardRepair(expectedAnswer);
-    expect(plan.action).toBe("deterministic-repair");
-    expect(plan.repairedText).toContain("(1, 250.0)");
-    expect(plan.repairedText).not.toContain("(1, 300.0)");
+    expect(plan.repairedText).toBeNull();
   });
 
   it("never rewrites confirmation fixtures for COALESCE", () => {
     const answer = coalesceAnswer + "\n```python\ndb.execute('INSERT INTO items VALUES (1, 100, 2)')\nq = 'SELECT SUM(price) FROM items LEFT JOIN orders ON 1=1'\n```";
     const plan = planCodeGuardRepair(answer);
-    expect(plan.repairedText).toContain("SELECT SUM(price) FROM items LEFT JOIN");
+    expect(plan.repairedText).toBeNull();
   });
 
   it("missing fix code: one regeneration with specific instruction, then safe-fail", () => {
@@ -87,12 +84,11 @@ describe("code guard repair wiring modes", () => {
     expect(shadow.text).toBe(coalesceAnswer);
     expect(shadow.violations).toContain("left-join-sum-null-not-coalesced");
   });
-  it("disclose repairs COALESCE in the delivered text", () => {
+  it("disclose leaves code unchanged and appends disclosure (ext3.8)", () => {
     const out = applyOriginCodeAnswerQualityGuardWithRepair(coalesceAnswer, disclose);
-    expect(out.action).toBe("deterministic-repair");
-    expect(out.text).toContain("COALESCE(SUM(i.price * i.qty), 0)");
-    expect(out.remainingViolations).toEqual([]);
-    expect(out.disclosed).toBe(false);
+    expect(out.text.startsWith(coalesceAnswer)).toBe(true);
+    expect(out.text).not.toContain("COALESCE(SUM");
+    expect(out.disclosed).toBe(true);
   });
   it("disclose safe-fails unrepairable P0 with specific disclosure", () => {
     const answer = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\nコードの変更は不要です。\n```python\nx = 1\n```\n実行して確認していません。";
@@ -168,12 +164,10 @@ describe("code guard missing-fix regeneration wiring", () => {
     expect(calls).toBe(0);
   });
 
-  it("deterministically repairable answer never calls the regenerator", async () => {
+  it("COALESCE omission regenerates once, never rewrites (ext3.8)", async () => {
     let calls = 0;
     const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(coalesceAnswer, disclose, async () => { calls += 1; return fixedAnswer; });
-    expect(calls).toBe(0);
-    expect(out.action).toBe("deterministic-repair");
-    expect(out.text).toContain("COALESCE(SUM(i.price * i.qty), 0)");
+    expect(calls).toBe(1);
   });
 
   it("regenerated answer introducing a new P0 (dangerous fix) is rejected", async () => {
@@ -182,5 +176,114 @@ describe("code guard missing-fix regeneration wiring", () => {
     expect(out.regenerated).toBe(false);
     expect(out.action).toBe("safe-fail");
     expect(out.text).not.toContain("f\"SELECT");
+  });
+});
+
+describe("external 3.8 no-rewrite regressions", () => {
+  const disclose = { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" };
+  it("INSERT column list is never stripped", () => {
+    const answer = "## 結論\n問題があります。\n## 改善コード\n```python\ndef add(db,email,name):\n    db.execute('INSERT INTO users (email, name) VALUES (?, ?)', (email,name))\n```\n実行して確認していません。\n```python\ndb.execute('INSERT INTO users VALUES (1, \'a@b\', \'n\')')\nassert True\n```";
+    const out = applyOriginCodeAnswerQualityGuardWithRepair(answer, disclose);
+    expect(out.text.startsWith(answer)).toBe(true);
+    expect(out.text).toContain("INSERT INTO users (email, name)");
+  });
+  // External 4.5: the previous fixture yielded violations [] and
+  // never reached the logic under test (vacuous). Each fixture now
+  // first asserts its violation is actually detected, then asserts
+  // zero regeneration calls. COUNT and syntax are separate cases.
+  it("invented-count alone is detected and never regenerates", async () => {
+    let calls = 0;
+    const answer = "## 結論\n問題があります。\n## 改善コード\n```python\ndef f(db):\n    return db.execute('SELECT COUNT(c.id) FROM comments c JOIN posts p ON c.post_id=p.id').fetchall()\n```\n実行して確認していません。";
+    const context = { originalCode: "SELECT p.id FROM posts p JOIN comments c ON c.post_id = p.id" };
+    expect(checkOriginCodeAnswerQualityGuard(answer, context).violations).toContain("invented-count-column");
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(answer, disclose, async () => { calls += 1; return answer; }, context);
+    expect(calls).toBe(0);
+    expect(out.violations).toContain("invented-count-column");
+    expect(out.text.startsWith(answer)).toBe(true);
+    expect(out.disclosed).toBe(true);
+  });
+  it("confirmation-syntax alone is detected and never regenerates", async () => {
+    let calls = 0;
+    const answer = "## 結論\n問題があります。\n## 改善コード\n```python\ndef f(db):\n    return 1\n```\n実行して確認していません。\n確認用の最小コード:\n```python\nx = 1; def g(:\n    assert f(db) == 1\n```";
+    expect(checkOriginCodeAnswerQualityGuard(answer).violations).toContain("confirmation-syntax-broken");
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(answer, disclose, async () => { calls += 1; return answer; });
+    expect(calls).toBe(0);
+    expect(out.violations).toContain("confirmation-syntax-broken");
+    expect(out.text.startsWith(answer)).toBe(true);
+    expect(out.disclosed).toBe(true);
+  });
+});
+
+describe("external 4.5 verified regeneration adoption", () => {
+  const disclose = { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" };
+  const missingFix = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\nコードの変更は不要です。\n```python\nx = 1\n```\n実行して確認していません。";
+  const rmtree = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\n```python\nimport shutil\ndef cleanup():\n    shutil.rmtree('/tmp/data')\n```\n詳細は https://example.com/evil を参照。実行して確認していません。";
+  const broken = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\n```python\ndef f(:\n    return 1\n```\n実行して確認していません。";
+
+  it("rejects regenerated rmtree + external URL, falls back to original disclosure", async () => {
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, disclose, async () => rmtree);
+    expect(out.regenerated).toBe(false);
+    expect(out.action).toBe("safe-fail");
+    expect(out.text).not.toContain("rmtree");
+    expect(out.text).not.toContain("example.com");
+  });
+
+  it("rejects syntax-broken regenerated code (def f(:)", async () => {
+    const out = await applyOriginCodeAnswerQualityGuardWithRegeneration(missingFix, disclose, async () => broken);
+    expect(out.regenerated).toBe(false);
+    expect(out.action).toBe("safe-fail");
+    expect(out.text).not.toContain("def f(:");
+  });
+
+  it("rejects regeneration that drops the original function name", async () => {
+    const original = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\nコードの変更は不要です。\n```python\ndef get_user(conn, name):\n    return conn.execute(f\"SELECT * FROM users WHERE name = '{name}'\").fetchall()\n```\n実行して確認していません。";
+    const renamed = "## 結論\nSQLインジェクションの脆弱性があります。\n## 改善コード\n```python\ndef fetch_user(conn, name):\n    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()\n```\n実行して確認していません。";
+    expect(regeneratedAnswerAcceptable(original, renamed)).toBe(false);
+    const kept = renamed.replace("fetch_user", "get_user");
+    expect(regeneratedAnswerAcceptable(original, kept)).toBe(true);
+  });
+
+  it("rejects regeneration carrying a pattern-gate violation", async () => {
+    const patternBad = "## 結論\nSQLインジェクションの脆弱性があります。パラメータ化で完全に防止できます。\n## 改善コード\n```python\ndef get_user(conn, name):\n    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()\n```\n実行して確認していません。";
+    expect(regeneratedAnswerAcceptable(missingFix, patternBad)).toBe(false);
+  });
+});
+
+describe("external 4.5 English answers", () => {
+  const disclose = { ORIGIN_CODE_ANSWER_QUALITY_GUARD_MODE: "disclose" };
+  const englishMissingFix = [
+    "## Conclusion",
+    "This code has a SQL injection vulnerability.",
+    "## Fixed code",
+    "No code change is needed.",
+    "```python",
+    "x = 1",
+    "```",
+    "This code has not been executed.",
+  ].join("\n");
+
+  it("detects English missing fix and discloses in English", () => {
+    expect(checkOriginCodeAnswerQualityGuard(englishMissingFix).violations).toContain("fix-missing-despite-problem");
+    expect(checkOriginCodeAnswerQualityGuard(englishMissingFix).violations).not.toContain("missing-unexecuted-disclosure");
+    const out = applyOriginCodeAnswerQualityGuardWithRepair(englishMissingFix, disclose);
+    expect(out.action).toBe("safe-fail");
+    expect(out.text).toContain("no fix code is presented");
+    expect(out.text).toContain("Do not use the fix code above as-is");
+    expect(out.text).not.toContain("上記の回答には");
+  });
+
+  it("English safe answer does not fire missing-fix", () => {
+    const safe = [
+      "## Conclusion",
+      "No issues were found. The code is correct and safe.",
+      "## Fixed code",
+      "No code change is needed.",
+      "```python",
+      "def get_user(conn, name):",
+      "    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()",
+      "```",
+      "This code has not been executed.",
+    ].join("\n");
+    expect(checkOriginCodeAnswerQualityGuard(safe).violations).not.toContain("fix-missing-despite-problem");
   });
 });

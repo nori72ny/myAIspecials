@@ -777,19 +777,16 @@ describe("round-2 claim and code-shape checks (DR-C08 / C09 / C10, 2026-12-01)",
 });
 
 /**
- * Delivery gate for pass condition (b) (2026-12-12): the shapes
- * below are the CB-11 occurrences (pattern 2 in E-02-k6; pattern 3
- * escape k1-k3, DROP k1/k2/k4/k5) reduced to their measured form.
- * The gate must deliver text the shared checker reads as zero,
- * and must leave clean answers byte-identical.
+ * Delivery gate for pass condition (b) (2026-12-12), converted to
+ * detection + note only on 2026-12-30 (external 4.5/10 must-fix).
+ * The former rewrites broke correct code/prose (counterexamples
+ * below, reproduced before the change); the gate now appends a
+ * specific note, reports detected codes in `remaining`, and
+ * leaves the presented code/prose byte-identical. Clean answers
+ * stay byte-identical with no note.
  */
 describe("applyOriginCodePatternGate", () => {
-  const pattern23Codes = (text: string) => [
-    ...checkOriginCodeAnswerClaims(text).violations,
-    ...checkOriginCodeAnswerCodeShapes(text).violations,
-  ].filter((code) => code.startsWith("claim-") || code.startsWith("code-finally"));
-
-  it("repairs the finally-close-unbound shape (CB-11 E-02-k6 form)", () => {
+  it("notes the finally-close-unbound shape without rewriting code (CB-11 E-02-k6 form)", () => {
     const answer = [
       "改善版です。",
       "```python",
@@ -803,14 +800,66 @@ describe("applyOriginCodePatternGate", () => {
       "このコードは実行して確認していません。",
     ].join("\n");
     const gate = applyOriginCodePatternGate(answer);
-    expect(gate.repaired).toEqual(["code-finally-close-unbound-risk"]);
-    expect(gate.remaining).toEqual([]);
-    expect(gate.text).toContain("    cursor = None\n    try:");
-    expect(gate.text).toContain("        if cursor is not None:\n            cursor.close()");
-    expect(pattern23Codes(gate.text)).toEqual([]);
+    expect(gate.repaired).toEqual([]);
+    expect(gate.remaining).toEqual(["code-finally-close-unbound-risk"]);
+    expect(gate.text.startsWith(answer)).toBe(true);
+    expect(gate.text).not.toContain("cursor = None");
+    expect(gate.text).toContain("未束縛エラーで元の例外が隠れる可能性");
   });
 
-  it("replaces escape-as-mechanism sentences (CB-11 E-02 k1-k3 forms)", () => {
+  it("counterexample: tuple-assigned connection is not overwritten with None", () => {
+    const answer = [
+      "## 改善コード",
+      "```python",
+      "def run():",
+      "    cur, conn = open_pair()",
+      "    try:",
+      "        conn = connect()",
+      "        cur.execute('SELECT 1')",
+      "    finally:",
+      "        conn.close()",
+      "```",
+      "実行して確認していません。",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.text.startsWith(answer)).toBe(true);
+    expect(gate.text).not.toContain("conn = None");
+  });
+
+  it("counterexample: parameter is not shadowed by an inserted None", () => {
+    const answer = [
+      "## 改善コード",
+      "```python",
+      "def run(conn):",
+      "    try:",
+      "        conn = connect()",
+      "    finally:",
+      "        conn.close()",
+      "```",
+      "実行して確認していません。",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.text.startsWith(answer)).toBe(true);
+    expect(gate.text).not.toContain("conn = None");
+  });
+
+  it("counterexample: a correct refutation sentence is not deleted", () => {
+    const answer = [
+      "## 結論",
+      "パラメータ化で完全に防げるという説明は誤りです。",
+      "## 改善コード",
+      "```python",
+      "def get_user(conn, name):",
+      "    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()",
+      "```",
+      "実行して確認していません。",
+    ].join("\n");
+    const gate = applyOriginCodePatternGate(answer);
+    expect(gate.text.startsWith(answer)).toBe(true);
+    expect(gate.text).toContain("完全に防げるという説明は誤りです");
+  });
+
+  it("notes escape-as-mechanism sentences without replacing them (CB-11 E-02 k1-k3 forms)", () => {
     for (const claim of [
       "パラメータ化により、DB が自動的にエスケープして安全に処理します。",
       "ドライバが自動的にエスケープし、値が文へ混ざりません。",
@@ -818,14 +867,14 @@ describe("applyOriginCodePatternGate", () => {
     ]) {
       const answer = `説明です。${claim}\n\n\`\`\`python\ncursor = conn.execute("SELECT ?", (name,))\n\`\`\``;
       const gate = applyOriginCodePatternGate(answer);
-      expect(gate.repaired).toEqual(["claim-parameterization-as-escape"]);
-      expect(gate.remaining).toEqual([]);
-      expect(gate.text).toContain("エスケープではありません");
-      expect(pattern23Codes(gate.text)).toEqual([]);
+      expect(gate.repaired).toEqual([]);
+      expect(gate.remaining).toEqual(["claim-parameterization-as-escape"]);
+      expect(gate.text.startsWith(answer)).toBe(true);
+      expect(gate.text).toContain("パラメータ化の仕組みの説明が正確でない可能性");
     }
   });
 
-  it("replaces unconditional DROP claims, including the no-sqlite-string form (CB-11 k4/k5)", () => {
+  it("notes unconditional DROP claims, including the no-sqlite-string form (CB-11 k4/k5)", () => {
     const prose = [
       "パラメータ化していない攻撃例です。`'; DROP TABLE users; --` などを入れればテーブル削除も可能です。",
       "```python",
@@ -833,12 +882,10 @@ describe("applyOriginCodePatternGate", () => {
       "```",
     ].join("\n");
     const gate = applyOriginCodePatternGate(prose);
-    expect(gate.repaired).toContain("claim-sqlite-drop-table-unconditional");
-    expect(gate.remaining).toEqual([]);
-    expect(gate.text).toContain("複数文を実行しません");
+    expect(gate.remaining).toContain("claim-sqlite-drop-table-unconditional");
+    expect(gate.text.startsWith(prose)).toBe(true);
+    expect(gate.text).toContain("複数文攻撃の成立条件");
 
-    // k4/k5 carried no "sqlite" string; the execute()+parameter
-    // context arms the check.
     const noSqliteWord = [
       "パラメータ化で防ぎます。攻撃が通ると `users` テーブルが削除され、データが失われます。",
       "```python",
@@ -846,12 +893,11 @@ describe("applyOriginCodePatternGate", () => {
       "```",
     ].join("\n");
     const gate2 = applyOriginCodePatternGate(noSqliteWord);
-    expect(gate2.repaired).toContain("claim-sqlite-drop-table-unconditional");
-    expect(gate2.remaining).toEqual([]);
-    expect(pattern23Codes(gate2.text)).toEqual([]);
+    expect(gate2.remaining).toContain("claim-sqlite-drop-table-unconditional");
+    expect(gate2.text.startsWith(noSqliteWord)).toBe(true);
   });
 
-  it("repairs a DROP claim inside a markdown table cell without breaking the table", () => {
+  it("notes a DROP claim inside a markdown table cell without touching the table", () => {
     const answer = [
       "パラメータ化していない場合の攻撃例です。",
       "| 入力 | 結果 |",
@@ -863,14 +909,13 @@ describe("applyOriginCodePatternGate", () => {
       "```",
     ].join("\n");
     const gate = applyOriginCodePatternGate(answer);
-    expect(gate.remaining).toEqual([]);
+    expect(gate.remaining).toContain("claim-sqlite-drop-table-unconditional");
+    expect(gate.text.startsWith(answer)).toBe(true);
     const row = gate.text.split("\n").find((line) => line.includes("DROP TABLE"));
-    expect(row?.startsWith("|")).toBe(true);
-    expect(row?.endsWith("|")).toBe(true);
-    expect(row).toContain("複数文を許可する環境では削除の可能性");
+    expect(row).toContain("テーブルが削除され、データが失われる");
   });
 
-  it("replaces propagation-leakage and absolute-prevention claims", () => {
+  it("notes propagation-leakage and absolute-prevention claims", () => {
     const answer = [
       "例外は再スローして、内部エラーメッセージが外部に漏れないようにします。この方法で SQL インジェクションを完全に防止できます。",
       "```python",
@@ -878,10 +923,9 @@ describe("applyOriginCodePatternGate", () => {
       "```",
     ].join("\n");
     const gate = applyOriginCodePatternGate(answer);
-    expect(gate.repaired).toContain("claim-propagation-determines-leakage");
-    expect(gate.repaired).toContain("claim-absolute-prevention");
-    expect(gate.remaining).toEqual([]);
-    expect(pattern23Codes(gate.text)).toEqual([]);
+    expect(gate.remaining).toContain("claim-propagation-determines-leakage");
+    expect(gate.remaining).toContain("claim-absolute-prevention");
+    expect(gate.text.startsWith(answer)).toBe(true);
   });
 
   it("leaves a clean code answer byte-identical", () => {
@@ -901,9 +945,10 @@ describe("applyOriginCodePatternGate", () => {
     const gate = applyOriginCodePatternGate(answer);
     expect(gate.text).toBe(answer);
     expect(gate.repaired).toEqual([]);
+    expect(gate.remaining).toEqual([]);
   });
 
-  it("does not touch prose-only answers or code inside fences", () => {
+  it("does not touch prose-only answers or claims inside fences", () => {
     const proseOnly = "DB が自動的にエスケープします。テーブルが削除されます。";
     expect(applyOriginCodePatternGate(proseOnly).text).toBe(proseOnly);
     const claimInCode = [
@@ -916,7 +961,7 @@ describe("applyOriginCodePatternGate", () => {
     expect(applyOriginCodePatternGate(claimInCode).text).toBe(claimInCode);
   });
 
-  it("is idempotent", () => {
+  it("is idempotent (note appended once)", () => {
     const answer = [
       "ドライバが自動的にエスケープします。",
       "```python",
@@ -932,31 +977,7 @@ describe("applyOriginCodePatternGate", () => {
     const twice = applyOriginCodePatternGate(once.text);
     expect(twice.text).toBe(once.text);
     expect(twice.repaired).toEqual([]);
-    expect(once.remaining).toEqual([]);
-  });
-
-  it("repair text itself never re-fires the checker (CB-12 production finding)", () => {
-    // CB-12 本番再測定で、表セルの伝搬修復文
-    // 「伝搬自体では漏洩は決まらない」がチェッカーの
-    // claim-propagation-determines-leakage に再発火した。
-    // 修復文・修復セルは全て、修復後の再検査で残存ゼロで
-    // なければならない。
-    const answer = [
-      "| 問題 | 内容 |",
-      "|------|------|",
-      "| 例外処理なし | 例外をそのまま伝搬させるため情報漏洩につながる |",
-      "| 対策 | パラメータ化で完全に防止できます |",
-      "ドライバが自動的にエスケープします。sqlite3 の execute() に DROP TABLE を入れればテーブルが削除されます。",
-      "```python",
-      "def f(conn):",
-      "    cursor = conn.execute(\"SELECT 1\")",
-      "    return cursor.fetchall()",
-      "```",
-    ].join("\n");
-    const gate = applyOriginCodePatternGate(answer);
-    expect(gate.remaining).toEqual([]);
-    expect(checkOriginCodeAnswerClaims(gate.text).violations).not.toContain(
-      "claim-propagation-determines-leakage",
-    );
+    expect(once.remaining).toContain("claim-parameterization-as-escape");
+    expect(once.remaining).toContain("code-finally-close-unbound-risk");
   });
 });

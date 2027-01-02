@@ -124,6 +124,7 @@ import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChat
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
 import { applyOriginCommercialNumericGate, resolveOriginCommercialNumericGateMode } from "./originCommercialNumericGate.js";
 import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { extractPromptOriginalCode } from "./originCodeClaude57.js";
 import { cleanWeeklyQualityAnswer } from "./originWeeklyQuality.js";
 import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
 import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
@@ -3633,27 +3634,34 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // dropped. Code-generated links never pass through model text.
       const urlGate = stripUnverifiedAnswerUrls(assertionGate.text, extractOriginAnswerUrls(lastUserMessage));
       if (urlGate.removedCount > 0) console.info("[origin-chat] unverified answer URLs stripped", { requestId, removedCount: urlGate.removedCount });
-      // Code pattern gate (pass condition (b), pattern-2/3 zero
-      // occurrence): generation discipline alone did not reach
-      // zero in CB-10/CB-11, so a code answer's finally-close
-      // shape and pattern-3 claim sentences are deterministically
-      // repaired here, before the audit/date/publication gates
-      // and evidence extraction see the text. Answers without a
-      // fenced code block pass through untouched.
+      // Code pattern gate (pass condition (b), pattern-2/3):
+      // detection + specific note only since 2026-12-30 (external
+      // 4.5 must-fix). The former deterministic rewrites broke
+      // correct code/prose (tuple-assigned connection overwritten
+      // with None, parameter shadowed, correct refutation sentence
+      // deleted), so presented code/prose is never rewritten here;
+      // detected shapes are delivered with the note and logged in
+      // `remaining`. Answers without a fenced code block pass
+      // through untouched.
       const codePatternGate = applyOriginCodePatternGate(urlGate.text);
       if (codePatternGate.repaired.length > 0 || codePatternGate.remaining.length > 0) {
         console.info("[origin-chat] code pattern gate", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
       }
       // Code answer quality guard (2026-12-27): default OFF.
-      // Shadow logs violation codes only; disclose applies the
-      // re-verified deterministic P0 repair (COALESCE / expected
-      // total / attack condition) and appends a violation-specific
-      // disclosure for anything remaining. Rollback: off.
-      // Disclose mode only: a P0 surviving deterministic repair
-      // (missing fix code) gets ONE bounded regeneration through
-      // the same free route, adopted only after guard re-check;
-      // any failure keeps the safe-fail disclosure. Split-review
-      // aggregates are never regenerated.
+      // Shadow logs violation codes only; disclose appends
+      // append-only caveats (attack condition / row order) and a
+      // violation-specific disclosure for anything remaining. It
+      // never rewrites presented code/prose (COALESCE / expected
+      // total rewrites were stopped after external
+      // counterexamples). Rollback: off.
+      // Disclose mode only: a surviving P0 (missing fix code)
+      // gets ONE bounded regeneration through the same free
+      // route, adopted only after guard re-check plus the
+      // verified-adoption gate (syntax sanity, original function
+      // names preserved, no new dangerous operation or URL,
+      // pattern gate re-run clean); any failure keeps the
+      // safe-fail disclosure. Split-review aggregates are never
+      // regenerated.
       const codeQualityGuard = await applyOriginCodeAnswerQualityGuardWithRegeneration(
         codePatternGate.text,
         env,
@@ -3671,6 +3679,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               assertOriginZeroCostExecutionResultWithFailover(regeneration, planningResult.plan.modelId);
               return regeneration.text;
             },
+        { originalCode: extractPromptOriginalCode(lastUserMessage) },
       );
       if (codeQualityGuard.violations.length > 0) {
         console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });

@@ -120,42 +120,6 @@ export function detectCoalesceExplanationContradiction(answer: string): boolean 
   );
 }
 
-export function repairCoalesceExplanation(answer: string): string {
-  if (!detectCoalesceExplanationContradiction(answer)) return answer;
-  let out = answer;
-  // Whole contradictory sentence pair in prose (not inside code fences:
-  // these patterns contain Japanese prose, so code is untouched).
-  out = out.replace(
-    /改善(?:コード|案)では[^。]*NULL`?\s*になります。[^。]*COALESCE[^。]*必要があります。/g,
-    "改善コードではCOALESCE(SUM(...), 0)により、アイテムがない注文でも0を返し、元のsum()の結果と一致します。",
-  );
-  out = out.replace(
-    /改善\(COALESCEなし\)は\s*`?\(id,\s*(?:None|NULL)\)`?/g,
-    "改善(COALESCE適用済み)は `(id, 0)`",
-  );
-  out = out.replace(
-    /改善コードの[^。]*COALESCE[^。]*必要があります。/g,
-    "改善コードはCOALESCE(SUM(...), 0)により、対象がない場合でも0を返し、元のsum()の結果と一致します。",
-  );
-  out = out.replace(
-    /(改善(?:案|版)は\s*`?\([A-Za-z_][A-Za-z0-9_]*,\s*)(?:None|NULL)(\)`?)\s*※COALESCEが必要。?/g,
-    "$10$2 ※COALESCE適用済み。",
-  );
-  out = out.replace(
-    /改善案はNULL（COALESCEで0に修正が必要）/g,
-    "改善案は0（COALESCE適用済み）",
-  );
-  out = out.replace(
-    /(改善(?:案|コード)?(?:\(COALESCEなし\))?は\s*\(id,\s*)(?:None|NULL)(\))/g,
-    "$10$2",
-  );
-  out = out.replace(
-    /(改善(?:案|コード)?は\s*)(?:None|NULL)(?=[、。\s])/g,
-    "$10",
-  );
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // 3. Confirmation code standalone check + repair
 // ---------------------------------------------------------------------------
@@ -215,22 +179,6 @@ export function checkConfirmationStandalone(answer: string): StandaloneCheck {
     (n) => earlierDefined.has(n) && !confDefined.has(n) && !BUILTINS.has(n),
   );
   return { standalone: missing.length === 0, missingNames: missing, confirmationBlockIndex: confIdx };
-}
-
-/** Prepend the improvement code into the confirmation block when needed. */
-export function repairConfirmationStandalone(answer: string): string {
-  const check = checkConfirmationStandalone(answer);
-  if (check.standalone) return answer;
-  const blocks = extractCodeBlocks(answer);
-  const conf = blocks[check.confirmationBlockIndex];
-  // Improvement block = first earlier block defining a missing name.
-  const improvement = blocks
-    .slice(0, check.confirmationBlockIndex)
-    .find((b) => check.missingNames.some((n) => definedNames(b.code).has(n)));
-  if (!improvement) return answer;
-  const repairedBlock =
-    "```" + conf.lang + "\n" + improvement.code.trimEnd() + "\n\n" + conf.code + "```";
-  return answer.slice(0, conf.start) + repairedBlock + answer.slice(conf.end);
 }
 
 // ---------------------------------------------------------------------------

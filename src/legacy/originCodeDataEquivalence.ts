@@ -849,181 +849,74 @@ function hasFinallyCloseUnboundRisk(code: string): boolean {
 
 /**
  * Delivery gate for the code-function pass condition (b)
- * (pattern-2 / pattern-3 zero occurrence), 2026-12-12.
+ * (pattern-2 / pattern-3 zero occurrence), 2026-12-12; converted
+ * to detection + note only on 2026-12-30 (external 4.5/10
+ * must-fix round).
  *
- * Generation discipline alone demonstrably does not reach zero:
- * CB-10 (2026-12-02) and CB-11 (2026-12-04) both failed (b) with
- * the disciplines in place, and the deterministic checker above
- * was measurement-only — nothing in the delivery path consumed
- * it. This gate closes that gap deterministically, in the same
- * style as the other delivery gates (assertion, unverified-URL,
- * business-planning audit): detect with the shared checker
- * shapes, repair the narrow detected form, re-check.
- *
- * Repairs, by construction re-check-clean:
- * - Pattern 2 (finally-close-unbound): insert `<name> = None`
- *   before the `try:` and guard the close with an existence
- *   check — the exact discipline form. Only the plain
- *   `<name>.close()` statement shape is rewritten.
- * - Pattern 3 claims: the violating sentence is replaced whole
- *   with a fixed correct statement (phrase surgery across
- *   variants produces broken prose; a standard sentence is
- *   always grammatical and true). In a markdown table row only
- *   the violating cell is replaced, with a short correct cell.
+ * This gate used to deterministically REWRITE the detected
+ * shapes: insert `<name> = None` before a `try:` and guard the
+ * finally-close, and replace pattern-3 claim sentences/cells
+ * whole with fixed statements. Counterexamples reproduced
+ * locally showed those rewrites break correct code/prose:
+ * - `cur, conn = open_pair()` before the try: the tuple target
+ *   was not recognised as assigned, so `conn = None` was inserted
+ *   and destroyed the outer connection the finally was closing.
+ * - `def run(conn):` with reassignment in the try: the inserted
+ *   `conn = None` shadowed the parameter.
+ * - A correct refutation sentence ("完全に防げるという説明は
+ *   誤りです") was replaced whole, deleting the refutation.
+ * Vocabulary/shape-gated rewriting is therefore stopped here
+ * too, matching the quality guard: detect with the shared
+ * checker shapes, append a specific note, never rewrite the
+ * presented code or prose. Tradeoff, stated plainly: pattern-2/3
+ * occurrences are no longer driven to zero by this gate; they
+ * are delivered with the note and counted in `remaining`.
  *
  * Scope: answers carrying a fenced code block. A prose-only
- * answer is left untouched — the measured pattern is code-review
- * answers presenting code, and editing general prose on these
- * shapes risks false-positive rewrites outside that class.
+ * answer is left untouched.
  */
 
 export interface OriginCodePatternGateResult {
   text: string;
-  /** Violation codes repaired away (empty when nothing fired). */
+  /** Always empty: this gate no longer rewrites (kept for callers). */
   repaired: readonly string[];
-  /** Violation codes still present after repair (should be empty). */
+  /** Violation codes detected and noted, still present in the text. */
   remaining: readonly string[];
-}
-
-const PATTERN3_REPLACEMENTS: ReadonlyArray<{
-  code: string;
-  sentence: string;
-  cell: string;
-  fires: (sentence: string, answerText: string) => boolean;
-}> = [
-  {
-    code: "claim-sqlite-drop-table-unconditional",
-    sentence: "複数文の実行を許可するドライバ環境では、DROP TABLE のような攻撃でテーブルが削除される可能性があります。Python の sqlite3 の execute() は複数文を実行しません",
-    cell: "複数文を許可する環境では削除の可能性（sqlite3 の execute() は複数文を実行しない）",
-    fires: (sentence, answerText) =>
-      hasDropClaimContext(answerText) && DROP_SUCCESS_CLAIM.test(sentence) && !DROP_CONDITION.test(sentence),
-  },
-  {
-    code: "claim-parameterization-as-escape",
-    sentence: "パラメータ化は、値と文の構造を分けて渡す仕組みであり、エスケープではありません",
-    cell: "パラメータ化は値と構造の分離（エスケープではない）",
-    fires: (sentence) => ESCAPE_AS_MECHANISM.test(sentence) && !ESCAPE_CORRECTION.test(sentence),
-  },
-  {
-    code: "claim-propagation-determines-leakage",
-    sentence: "例外の伝搬それ自体で情報漏洩が決まるわけではありません。漏れるかどうかは、呼び出し側が何を表示するかで決まります",
-    cell: "伝搬それ自体で漏洩するわけではない（表示側の問題）",
-    fires: (sentence) =>
-      PROPAGATION_TERM.test(sentence)
-      && LEAKAGE_TERM.test(sentence)
-      && !CALLER_HANDLING.test(sentence)
-      && !PROPAGATION_NEGATION.test(sentence),
-  },
-  {
-    code: "claim-absolute-prevention",
-    sentence: "この対策で攻撃の多くを防げますが、完全には防げません",
-    cell: "多くを防げるが完全ではない",
-    fires: (sentence) => ABSOLUTE_PREVENTION.test(sentence) && !ABSOLUTE_NEGATION.test(sentence),
-  },
-];
-
-/** Repairs pattern-3 sentences in one prose segment (no code fences inside). */
-function repairPattern3Prose(segment: string, answerText: string, repaired: Set<string>): string {
-  return segment.split("\n").map((line) => {
-    const trimmed = line.trim();
-    // Markdown table row: replace only the violating cell so the
-    // table shape survives (CB-11 k5 carried the DROP claim in an
-    // attack-example table's result column).
-    if (trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length > 1) {
-      const cells = line.split("|");
-      let changed = false;
-      const nextCells = cells.map((cell) => {
-        for (const rule of PATTERN3_REPLACEMENTS) {
-          if (rule.fires(cell, answerText)) {
-            repaired.add(rule.code);
-            changed = true;
-            return ` ${rule.cell} `;
-          }
-        }
-        return cell;
-      });
-      return changed ? nextCells.join("|") : line;
-    }
-    // Sentence units split on 。, terminator kept with its unit —
-    // the same segmentation the checker measures.
-    const units = line.split(/(?<=。)/);
-    return units.map((unit) => {
-      const hasTerminator = unit.endsWith("。");
-      const body = hasTerminator ? unit.slice(0, -1) : unit;
-      for (const rule of PATTERN3_REPLACEMENTS) {
-        if (rule.fires(body, answerText)) {
-          repaired.add(rule.code);
-          // Keep any leading list marker / indentation of the
-          // original unit; the replacement is a full sentence.
-          const prefix = body.match(/^\s*(?:[-*・]\s*)?/)?.[0] ?? "";
-          return `${prefix}${rule.sentence}${hasTerminator ? "。" : ""}`;
-        }
-      }
-      return unit;
-    }).join("");
-  }).join("\n");
-}
-
-/**
- * Repairs the finally-close-unbound shape in one code block:
- * None-initialise each unbound closed name before its `try:` and
- * guard the close. Returns the block unchanged when the plain
- * statement shape is not found.
- */
-function repairFinallyCloseUnbound(code: string): string {
-  let lines = code.split("\n");
-  // One name per pass; loop because a block may carry several
-  // try/finally pairs. Bounded to keep the transform total.
-  for (let pass = 0; pass < 8; pass++) {
-    const indentOf = (line: string) => line.length - line.trimStart().length;
-    let repairedThisPass = false;
-    for (let i = 0; i < lines.length && !repairedThisPass; i++) {
-      const tryHeader = lines[i].match(/^(\s*)try\s*:/);
-      if (!tryHeader) continue;
-      const indent = tryHeader[1];
-      let finallyIndex = -1;
-      for (let j = i + 1; j < lines.length; j++) {
-        const line = lines[j];
-        if (line.trim() === "") continue;
-        if (indentOf(line) < indent.length) break;
-        if (indentOf(line) === indent.length) {
-          const trimmed = line.trim();
-          if (/^finally\s*:/.test(trimmed)) {
-            finallyIndex = j;
-            break;
-          }
-          if (/^(except\b[^:]*|else)\s*:/.test(trimmed)) continue;
-          break;
-        }
-      }
-      if (finallyIndex < 0) continue;
-      const before = assignedNamesBefore(lines, i);
-      const inTry = assignedNamesBefore(lines.slice(i + 1, finallyIndex), finallyIndex - i - 1);
-      for (let j = finallyIndex + 1; j < lines.length; j++) {
-        const line = lines[j];
-        if (line.trim() === "") continue;
-        if (indentOf(line) <= indent.length) break;
-        const close = line.match(/^(\s*)(\w+)\.close\(\)\s*$/);
-        if (!close) continue;
-        const [, closeIndent, name] = close;
-        if (before.has(name) || !inTry.has(name)) continue;
-        const next = [...lines];
-        next[j] = `${closeIndent}if ${name} is not None:\n${closeIndent}    ${name}.close()`;
-        next.splice(i, 0, `${indent}${name} = None`);
-        lines = next;
-        repairedThisPass = true;
-        break;
-      }
-    }
-    if (!repairedThisPass) break;
-  }
-  return lines.join("\n");
 }
 
 const PATTERN23_CODES = new Set([
   "code-finally-close-unbound-risk",
-  ...PATTERN3_REPLACEMENTS.map((rule) => rule.code),
+  "claim-sqlite-drop-table-unconditional",
+  "claim-parameterization-as-escape",
+  "claim-propagation-determines-leakage",
+  "claim-absolute-prevention",
 ]);
+
+const PATTERN_NOTE_JA: Record<string, string> = {
+  "code-finally-close-unbound-risk":
+    "finally節で、try内で初めて代入される名前をcloseしており、代入前に例外が起きると未束縛エラーで元の例外が隠れる可能性があります",
+  "claim-sqlite-drop-table-unconditional":
+    "複数文攻撃の成立条件（ドライバ環境）が示されていません",
+  "claim-parameterization-as-escape":
+    "パラメータ化の仕組みの説明が正確でない可能性があります",
+  "claim-propagation-determines-leakage":
+    "例外の扱いと情報公開の関係の説明が正確でない可能性があります",
+  "claim-absolute-prevention":
+    "対策の効果を絶対的に述べている可能性があります",
+};
+
+const PATTERN_NOTE_EN: Record<string, string> = {
+  "code-finally-close-unbound-risk":
+    "The finally block closes a name first assigned inside the try; if the assignment raises, an unbound-name error can mask the original exception",
+  "claim-sqlite-drop-table-unconditional":
+    "The condition for a multi-statement attack (driver environment) is not stated",
+  "claim-parameterization-as-escape":
+    "The explanation of how parameterization works may be inaccurate",
+  "claim-propagation-determines-leakage":
+    "The explanation of exception handling versus information disclosure may be inaccurate",
+  "claim-absolute-prevention":
+    "The effect of the countermeasure may be stated absolutely",
+};
 
 function pattern23Violations(answerText: string): string[] {
   return [
@@ -1036,38 +929,24 @@ export function applyOriginCodePatternGate(answerText: string): OriginCodePatter
   if (!answerText.includes("```")) {
     return { text: answerText, repaired: [], remaining: [] };
   }
-  const before = pattern23Violations(answerText);
-  if (before.length === 0) {
+  const remaining = [...new Set(pattern23Violations(answerText))];
+  if (remaining.length === 0) {
     return { text: answerText, repaired: [], remaining: [] };
   }
-  const repaired = new Set<string>();
-  // Split into fenced blocks and prose segments, preserving the
-  // original text byte-for-byte outside repaired spans.
-  const segments: string[] = [];
-  let lastIndex = 0;
-  for (const match of answerText.matchAll(FENCED_BLOCK)) {
-    const start = match.index;
-    if (start > lastIndex) {
-      segments.push(repairPattern3Prose(answerText.slice(lastIndex, start), answerText, repaired));
-    }
-    const [whole, info, body] = match;
-    if (info !== "self-report" && hasFinallyCloseUnboundRisk(body)) {
-      const fixedBody = repairFinallyCloseUnbound(body);
-      if (fixedBody !== body) repaired.add("code-finally-close-unbound-risk");
-      segments.push(whole.replace(body, fixedBody));
-    } else {
-      segments.push(whole);
-    }
-    lastIndex = start + whole.length;
+  const prose = answerText.replace(/```[\s\S]*?```/g, " ");
+  const english = /[A-Za-z]{4,}/.test(prose) && !/[ぁ-んァ-ヶ一-龠]/.test(prose);
+  const labels = english ? PATTERN_NOTE_EN : PATTERN_NOTE_JA;
+  const note = english
+    ? [
+        "Note: the answer above contains the following unverified points. The presented code has not been executed or verified.",
+        ...remaining.map((code) => `- ${labels[code] ?? code}`),
+      ].join("\n")
+    : [
+        "※ 上記の回答には次の未確認点が含まれます。提示コードは実行して確認していません。",
+        ...remaining.map((code) => `・${labels[code] ?? code}`),
+      ].join("\n");
+  if (answerText.includes(note)) {
+    return { text: answerText, repaired: [], remaining };
   }
-  if (lastIndex < answerText.length) {
-    segments.push(repairPattern3Prose(answerText.slice(lastIndex), answerText, repaired));
-  }
-  const text = segments.join("");
-  const remaining = pattern23Violations(text);
-  return {
-    text,
-    repaired: [...repaired].filter((code) => !remaining.includes(code)),
-    remaining,
-  };
+  return { text: answerText + "\n\n" + note, repaired: [], remaining };
 }
