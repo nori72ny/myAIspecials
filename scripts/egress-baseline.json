@@ -1,0 +1,17 @@
+{
+  "note": "2027-01-02再実測。現行main 02b8689319e3de091a0f0e374d436a4cc23e8e48 (PR #2010 影配線マージ後) を git archive で展開したclean treeで実測(到達可能280、既定バインディング37/22ファイル)。影配線前実測(到達可能275)からの変化: directFetch 3→2、globalThisFetch 0→1 (src/server/gate/gateFetch.ts の実送信口)、他は不変。件数が変わるPRはこのファイルも同PRで更新し、差分で推移を示す。reachableFilesは意図的に固定しない(無関係PRの到達可能集合変化で落とさない。件数変化のみ強制)。許可リスト28件は全件PENDING-APPROVALのまま。",
+  "unlisted": {
+    "defaultBinding": 37,
+    "globalThisFetch": 1,
+    "directFetch": 2,
+    "httpsRequest": 1,
+    "netAgent": 2,
+    "webSocket": 0,
+    "pgPool": 0,
+    "defaultSenderFallback": 8,
+    "nodeNetImport": 3,
+    "childProcessImport": 0,
+    "pgImport": 0,
+    "httpClientImport": 0
+  }
+}
