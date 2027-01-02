@@ -1364,6 +1364,34 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(artifact.content).toContain('Ready');
   });
 
+  it('rejects Direct Touch commits outside edit mode and latches sandbox errors before ready', () => {
+    const revisions: ArtifactBlock[] = [];
+    render(<ArtifactWorkspace artifact={{ ...artifact, content: '<main><p>Ready</p></main>' }} isOpen language="ja" onClose={() => undefined} onArtifactRevision={(next) => revisions.push(next)} />);
+    const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
+    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_DIRECT_TOUCH', type: 'commit', edits: [{ index: 0, text: 'Forged outside edit mode' }] } })));
+    expect(revisions).toHaveLength(0);
+    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'runtime-error', message: 'broken first', timestamp: Date.now() } })));
+    act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { source: 'ORIGIN_SANDBOX_BOUNDARY', type: 'ready', timestamp: Date.now() } })));
+    expect(screen.getByTestId('restore-last-known-good')).toHaveProperty('disabled', true);
+  });
+
+  it('sends sandbox INIT only once, allows the INIT rewrite load, and recovers on a later load', () => {
+    render(<ArtifactWorkspace artifact={artifact} isOpen language="ja" onClose={() => undefined} />);
+    const frame = screen.getByTitle('プレビュー') as HTMLIFrameElement;
+    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    expect(postMessage.mock.calls.filter(([message]) => (message as { source?: string }).source === 'ORIGIN_SANDBOX_INIT')).toHaveLength(1);
+    fireEvent.load(frame);
+    expect(postMessage.mock.calls.filter(([message]) => (message as { source?: string }).source === 'ORIGIN_SANDBOX_INIT')).toHaveLength(1);
+    expect(screen.queryByTestId('sandbox-runtime-boundary')).toBeNull();
+    expect(screen.getByTitle('プレビュー')).toBe(frame);
+    fireEvent.load(frame);
+    expect(postMessage.mock.calls.filter(([message]) => (message as { source?: string }).source === 'ORIGIN_SANDBOX_INIT')).toHaveLength(1);
+    expect(screen.getByTestId('sandbox-runtime-boundary').textContent).toContain('安全な表示範囲の外');
+    expect(screen.getByTitle('プレビュー')).not.toBe(frame);
+    postMessage.mockRestore();
+  });
+
   it('completes non-void HTML closing tags without duplicating existing or self-closing tags', () => {
     expect(completeArtifactClosingTag('<main><article>', 15)).toEqual({ content: '<main><article></article>', cursor: 15, completed: true });
     expect(completeArtifactClosingTag('<img>', 5).completed).toBe(false);
