@@ -131,6 +131,9 @@ describe("official anchor: headline is the first statement of the asked figure",
     // release mentions the asked figure in its component
     // sentence before its headline sentence. The component must
     // not become the headline, and must not back the winner.
+    // Licence rescue (2027-01-02) presents the official
+    // headline ▲0.0% instead of abstaining; the component
+    // winner 0.3% is never the stated value.
     const sources: RecoveryValueSourceInput[] = [
       {
         title: "四半期別GDP速報（2026年7-9月期・1次速報）",
@@ -151,8 +154,10 @@ describe("official anchor: headline is the first statement of the asked figure",
       mode: "enforce",
       nowMs: NOW,
     });
-    expect(result.fired).toBe(false);
-    expect(result.reason).toBe("no-official-support");
+    expect(result.fired).toBe(true);
+    expect(result.value).toBe("-0.0%");
+    expect(result.resolution).toBe("official-headline");
+    expect(result.text?.split("\n")[0]).not.toContain("では0.3%です");
   });
 
   it("recognizes the shortened indicator form （失業率） as naming the asked figure", () => {

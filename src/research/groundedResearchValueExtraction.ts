@@ -226,6 +226,17 @@ export interface RecoveryCandidateValue {
   mentionsAskedIndicator?: boolean;
   /** How many distinct indicator terms the sentence names. */
   indicatorTermMentionCount?: number;
+  /**
+   * The sentence states the asked figure WITH the subgroup the
+   * question asked for, qualifier adjacent to the indicator
+   * （正社員有効求人倍率 / 東京都の有効求人倍率） — licence-rescue
+   * slice. The lead rule ranks it above the unqualified
+   * headline statement, so an official release's subgroup
+   * figure is its headline when the subgroup is what was
+   * asked; a qualifier naming a different indicator
+   * （東京都の就業率 for a 完全失業率 ask) does not qualify.
+   */
+  statesAskedSubgroupFigure?: boolean;
   /** The comparison basis stated immediately before the value. */
   rateBasis?: RecoveryRateBasis;
   /**
@@ -494,6 +505,196 @@ export function classifyRecoveryStatementMeaning(sentence: string): RecoveryStat
 
 /** A value presented as a part of a larger figure, not the figure itself. */
 const COMPONENT_MARKERS = /寄与度|内訳|構成要素|目盛り/;
+
+/**
+ * Subgroup-scope binding (licence-rescue slice, 2027-01-02
+ * production measurement): a statistics release states the
+ * headline figure AND its subgroup figures in one document
+ * （有効求人倍率1.20倍 / 正社員1.02倍 / 福井県1.83倍・沖縄県0.97倍；
+ * 完全失業率2.4% / 男性2.3%・女性2.5% / 15～64歳2.2%). Only the
+ * component markers above kept subgroup values out of the vote,
+ * so a subgroup value with wider media restatement out-polled
+ * the headline value, won without official-headline support,
+ * and the template abstained with the official headline sitting
+ * in the pool. A value whose own sentence scopes it to a
+ * subgroup the question did not ask for is a component of the
+ * asked figure, exactly as a 寄与度 is: it does not vote, does
+ * not arbitrate, and cannot be a source's headline. When the
+ * question DOES name the subgroup （東京都の… / 正社員の… /
+ * 男性の…), the same statement is the asked figure and binds
+ * as before.
+ *
+ * The binding is positional: a qualifier scopes the values
+ * stated after it in its sentence ("有効求人倍率は1.20倍で、
+ * 正社員は1.02倍" — the headline value precedes the qualifier
+ * and stays headline), a 全国 / 全体 restatement resets the
+ * scope ("都道府県別では全国は1.20倍、福井県は1.83倍"), and a
+ * qualifier the sentence explicitly includes in the figure
+ * （正社員を含む有効求人倍率） scopes nothing.
+ */
+const PREFECTURE_NAMES = [
+  "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県",
+  "茨城県", "栃木県", "群馬県", "埼玉県", "千葉県", "東京都", "神奈川県",
+  "新潟県", "富山県", "石川県", "福井県", "山梨県", "長野県", "岐阜県",
+  "静岡県", "愛知県", "三重県", "滋賀県", "京都府", "大阪府", "兵庫県",
+  "奈良県", "和歌山県", "鳥取県", "島根県", "岡山県", "広島県", "山口県",
+  "徳島県", "香川県", "愛媛県", "高知県", "福岡県", "佐賀県", "長崎県",
+  "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県",
+] as const;
+
+interface SubgroupQualifier {
+  pattern: RegExp;
+  /** Whether the question itself asks for this subgroup. */
+  asked: (question: string, matched: string) => boolean;
+}
+
+const SUBGROUP_QUALIFIERS: readonly SubgroupQualifier[] = [
+  {
+    pattern: /正社員|非正社員|正規雇用|非正規雇用|正規の職員|非正規の職員|パートタイム|フルタイム|契約社員|派遣社員|新規学卒/g,
+    asked: (question, matched) => question.includes(matched),
+  },
+  {
+    // 新規有効求人倍率 is a different quantity from 有効求人倍率.
+    pattern: /新規(?=有効求人|求人)/g,
+    asked: (question) => question.includes("新規"),
+  },
+  {
+    pattern: /男性|女性/g,
+    asked: (question, matched) => question.includes(matched) || question.includes("男女"),
+  },
+  {
+    pattern: /都道府県別|市区町村別|地域別|県別|産業別|業種別|職業別|職種別|企業規模別|規模別|雇用形態別|学歴別|男女別|年齢階級別|年齢別/g,
+    asked: (question, matched) =>
+      question.includes(matched) ||
+      question.includes(matched.replace(/別$/, "")) ||
+      (matched === "県別" && /都道府県|地域別/.test(question)),
+  },
+  {
+    pattern: new RegExp(PREFECTURE_NAMES.join("|"), "g"),
+    asked: (question, matched) =>
+      question.includes(matched) ||
+      question.includes(matched.replace(/(?:都|府|県)$/, "")),
+  },
+  {
+    // Age bands only: "15歳以上の完全失業率" is the figure's
+    // definition, not a subgroup of it.
+    pattern: /\d{1,3}\s*[～~〜-]\s*\d{1,3}\s*歳|\d{1,3}\s*歳代|\d{1,3}\s*歳台/g,
+    asked: (question) => question.includes("歳"),
+  },
+  {
+    pattern: /若年層|若年者|高齢者/g,
+    asked: (question, matched) => question.includes(matched.slice(0, 2)),
+  },
+  {
+    pattern: /大企業|中小企業|小規模企業/g,
+    asked: (question, matched) => question.includes(matched),
+  },
+  {
+    // The unadjusted variant of a seasonally adjusted headline.
+    pattern: /原数値/g,
+    asked: (question) => question.includes("原数値"),
+  },
+];
+
+/** A 全国 / 全体 restatement: the headline scope, stated explicitly. */
+const HEADLINE_SCOPE_RESET = /全国|全体/g;
+
+/**
+ * Whether the value at `valueIndex` in its (normalized) sentence
+ * is scoped to a subgroup the question did not ask for. A
+ * parenthetical qualifier immediately after the value
+ * ("1.02倍（正社員）") scopes it too.
+ */
+export function isSubgroupScopedValue(
+  sentence: string,
+  valueIndex: number | undefined,
+  question: string,
+  valueEnd?: number,
+): boolean {
+  const normalizedQuestion = (question ?? "").normalize("NFKC");
+  const limit = valueIndex ?? sentence.length;
+  let scoped = false;
+  let scopedAt = -1;
+  const events: { index: number; reset: boolean; asked: boolean }[] = [];
+  for (const qualifier of SUBGROUP_QUALIFIERS) {
+    for (const match of sentence.matchAll(qualifier.pattern)) {
+      const index = match.index ?? 0;
+      if (index >= limit) continue;
+      // "正社員を含む有効求人倍率" includes the subgroup in the
+      // figure; it does not scope the figure to the subgroup.
+      const after = sentence.slice(index + match[0].length, index + match[0].length + 6);
+      if (/^を?含(?:む|めた|めて)/.test(after)) continue;
+      events.push({ index, reset: false, asked: qualifier.asked(normalizedQuestion, match[0]) });
+    }
+  }
+  for (const match of sentence.matchAll(HEADLINE_SCOPE_RESET)) {
+    const index = match.index ?? 0;
+    if (index >= limit) continue;
+    const after = sentence.slice(index + match[0].length, index + match[0].length + 4);
+    if (/^(?:は|では|の|平均|値)/.test(after)) {
+      events.push({ index, reset: true, asked: false });
+    }
+  }
+  events.sort((a, b) => a.index - b.index);
+  for (const event of events) {
+    if (event.reset) {
+      scoped = false;
+      scopedAt = -1;
+    } else if (!event.asked) {
+      scoped = true;
+      scopedAt = event.index;
+    }
+  }
+  if (scoped && scopedAt >= 0) return true;
+  // Parenthetical qualifier right after the value: 1.02倍（正社員）.
+  if (valueEnd !== undefined) {
+    const tail = sentence.slice(valueEnd, valueEnd + 16);
+    const paren = tail.match(/^[（(]([^）)]{1,12})[）)]/);
+    if (paren) {
+      for (const qualifier of SUBGROUP_QUALIFIERS) {
+        qualifier.pattern.lastIndex = 0;
+        const match = qualifier.pattern.exec(paren[1]);
+        if (match && !qualifier.asked(normalizedQuestion, match[0])) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the sentence states the asked figure with a subgroup
+ * qualifier the question asked for, the qualifier adjacent to
+ * an indicator term from the question （正社員有効求人倍率 /
+ * 東京都の有効求人倍率 / 男性の完全失業率）. Adjacency to the
+ * ASKED indicator is what separates it from a qualifier naming
+ * a different figure in the same release （東京都の就業率）.
+ */
+export function statesAskedSubgroupFigure(
+  sentence: string,
+  valueIndex: number | undefined,
+  question: string,
+): boolean {
+  const normalizedQuestion = (question ?? "").normalize("NFKC");
+  const limit = valueIndex ?? sentence.length;
+  const indicatorTerms = recoveryIndicatorTerms(question);
+  for (const qualifier of SUBGROUP_QUALIFIERS) {
+    for (const match of sentence.matchAll(qualifier.pattern)) {
+      const index = match.index ?? 0;
+      if (index >= limit) continue;
+      if (!qualifier.asked(normalizedQuestion, match[0])) continue;
+      const rest = sentence.slice(index + match[0].length, limit);
+      const adjacent = rest.replace(/^の/, "");
+      if (
+        indicatorTerms.some(
+          (term) => term !== match[0] && adjacent.startsWith(term),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export type RecoverySourceRole = "decision-release" | "briefing" | "major-report" | "minutes-archive" | "index-page" | "unknown";
 
@@ -1299,11 +1500,25 @@ export function extractRecoveryCandidateValues(
           ? { statementScope: extractRecoveryStatementScope(normalizedSentence) }
           : {}),
         inLeadSentence: false,
-        isComponentValue: COMPONENT_MARKERS.test(normalizedSentence),
+        isComponentValue:
+          COMPONENT_MARKERS.test(normalizedSentence) ||
+          isSubgroupScopedValue(
+            normalizedSentence,
+            raw.valueIndex,
+            question,
+            raw.valueIndex !== undefined
+              ? raw.valueIndex + raw.displayValue.length
+              : undefined,
+          ),
         packetSentenceIndex: sentenceIndex,
         ...(meta ? { sourceRole: meta.role } : {}),
         mentionsAskedIndicator,
         indicatorTermMentionCount,
+        statesAskedSubgroupFigure: statesAskedSubgroupFigure(
+          normalizedSentence,
+          raw.valueIndex,
+          question,
+        ),
         ...(type === "rate_percent" &&
         recoveryRateBasisForValue(normalizedSentence, raw.valueIndex)
           ? { rateBasis: recoveryRateBasisForValue(normalizedSentence, raw.valueIndex) }
@@ -1347,6 +1562,11 @@ export function extractRecoveryCandidateValues(
     // 失業率） outranks one naming only an incidental question
     // term (a region: 東京都の就業率は…).
     if (candidate.statementMeaning === "background") return 2;
+    // Licence-rescue slice: when the question asks for a
+    // subgroup figure, the statement naming that subgroup with
+    // the indicator is the source's headline for this ask,
+    // above the unqualified headline statement.
+    if (candidate.statesAskedSubgroupFigure) return -1;
     const mentions = candidate.indicatorTermMentionCount ?? 0;
     if (mentions >= 2) return 0;
     if (mentions === 1) return 1;

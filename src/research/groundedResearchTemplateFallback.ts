@@ -294,17 +294,30 @@ function groupHasOfficialHeadlineRecord(
  * nothing here (basis arbitration below may still settle a
  * basis-distinguished contest).
  */
-function officialHeadlineLicenceKey(
+/**
+ * The licence's state, for the rescue path and the alignment
+ * observation: the licensed group when one settles, else why
+ * not — no official headline at all, official headlines split
+ * across groups, or the agreed official headline belongs to a
+ * superseded edition. Codes only; no value leaves this module
+ * through the state.
+ */
+interface OfficialHeadlineLicenceState {
+  key?: string;
+  failure?: "no-official-headline" | "official-headline-split" | "official-headline-superseded";
+}
+
+function officialHeadlineLicenceState(
   records: readonly OriginFactRecord[],
   ledgerCandidates: readonly RecoveryCandidateValue[],
-): string | undefined {
+): OfficialHeadlineLicenceState {
   const qualifying = records.filter(
     (record) =>
       record.role === "headline" &&
       record.informationStatus === "published" &&
       recordHasOfficialDomain(record),
   );
-  if (qualifying.length === 0) return undefined;
+  if (qualifying.length === 0) return { failure: "no-official-headline" };
   const firstByStatement = new Map<string, OriginFactRecord>();
   for (const record of qualifying) {
     if (!firstByStatement.has(record.statementId)) {
@@ -313,10 +326,10 @@ function officialHeadlineLicenceKey(
   }
   const firsts = [...firstByStatement.values()];
   const first = firsts[0];
-  if (!first) return undefined;
+  if (!first) return { failure: "no-official-headline" };
   const key = groupKey(first.value, first.unit);
   if (!firsts.every((record) => groupKey(record.value, record.unit) === key)) {
-    return undefined;
+    return { failure: "official-headline-split" };
   }
   const poolNewestEditionSortKey = ledgerCandidates.reduce<number | undefined>(
     (max, candidate) =>
@@ -334,7 +347,54 @@ function officialHeadlineLicenceKey(
         poolNewestEditionSortKey === undefined ||
         candidate.editionSortKey >= poolNewestEditionSortKey),
   );
-  return editionOk ? key : undefined;
+  return editionOk ? { key } : { failure: "official-headline-superseded" };
+}
+
+function officialHeadlineLicenceKey(
+  records: readonly OriginFactRecord[],
+  ledgerCandidates: readonly RecoveryCandidateValue[],
+): string | undefined {
+  return officialHeadlineLicenceState(records, ledgerCandidates).key;
+}
+
+/**
+ * Winner-vs-official-headline alignment (licence-rescue slice,
+ * 2027-01-02): how the vote / arbitration winner stands to the
+ * pool's official headline group, as a code for routing's
+ * triage shadow — the 2027-01-02 production abstentions
+ * (miss=no-official-support, 0/6) could not be split without
+ * guessing because routing recorded no such observation. The
+ * code describes the winner BEFORE any licence rescue, so a
+ * rescued firing reads "licence-differs-from-winner" alongside
+ * resolution "official-headline" instead of hiding the split.
+ * Never carries a value.
+ */
+export type WinnerOfficialAlignment =
+  | "aligned"
+  | "licence-differs-from-winner"
+  | "official-headline-split"
+  | "official-headline-superseded"
+  | "no-official-headline"
+  | "licence-settled"
+  | "no-winner";
+
+function winnerOfficialAlignment(input: {
+  records: readonly OriginFactRecord[];
+  ledgerCandidates: readonly RecoveryCandidateValue[];
+  winnerKey: string | undefined;
+  settledByLicence: boolean;
+}): WinnerOfficialAlignment {
+  if (input.settledByLicence) return "licence-settled";
+  if (!input.winnerKey) {
+    const state = officialHeadlineLicenceState(input.records, input.ledgerCandidates);
+    return state.failure ?? "no-winner";
+  }
+  if (groupHasOfficialHeadlineRecord(input.records, input.winnerKey)) return "aligned";
+  const state = officialHeadlineLicenceState(input.records, input.ledgerCandidates);
+  if (state.key) {
+    return state.key === input.winnerKey ? "aligned" : "licence-differs-from-winner";
+  }
+  return state.failure ?? "no-official-headline";
 }
 
 /**
@@ -450,6 +510,12 @@ export interface RecoveryTemplateFallbackResult {
   voteStatus?: "confirmed" | "contested" | "single" | "none";
   /** How the winning value was settled when the template fired. */
   resolution?: "vote" | "freshness-arbitration" | "official-headline" | "basis-arbitration";
+  /**
+   * How the vote / arbitration winner stood to the pool's
+   * official headline group before any licence rescue (code
+   * only, never a value). Present whenever the vote ran.
+   */
+  winnerOfficialAlignment?: WinnerOfficialAlignment;
   /**
    * Fact-ledger L2: the display values the ledger marks
    * contested (stated, but not the settled value), carried for
@@ -778,7 +844,9 @@ export function tryRecoveryTemplateFallback(
     ),
   });
   base.factLedger = summarizeOriginFactRecords(records);
-  if (!vote) return { ...base, reason: "no-candidates", voteStatus: "none" };
+  if (!vote) {
+    return { ...base, reason: "no-candidates", voteStatus: "none", winnerOfficialAlignment: "no-winner" };
+  }
 
   const stats = groupStatsOf(candidates);
   // Edition discipline (round 7, measure S-1), mirroring PR-3's:
@@ -895,6 +963,12 @@ export function tryRecoveryTemplateFallback(
       winnerKey = licensedKey;
       resolution = "official-headline";
     } else {
+      base.winnerOfficialAlignment = winnerOfficialAlignment({
+        records,
+        ledgerCandidates,
+        winnerKey: undefined,
+        settledByLicence: false,
+      });
       return { ...base, reason: "not-confirmed", voteStatus: vote.status };
     }
   }
@@ -917,13 +991,28 @@ export function tryRecoveryTemplateFallback(
         winnerKey = basisKey;
         resolution = "basis-arbitration";
       } else {
+        base.winnerOfficialAlignment = winnerOfficialAlignment({
+          records,
+          ledgerCandidates,
+          winnerKey: undefined,
+          settledByLicence: false,
+        });
         return { ...base, reason: "contested-without-freshness-winner", voteStatus: vote.status };
       }
     }
   }
 
-  const winnerStats = stats.get(winnerKey);
-  const winnerGroup = vote.groups.find(
+  // Alignment observation, read off the settled winner before
+  // any rescue below replaces it.
+  base.winnerOfficialAlignment = winnerOfficialAlignment({
+    records,
+    ledgerCandidates,
+    winnerKey,
+    settledByLicence: resolution === "official-headline",
+  });
+
+  let winnerStats = stats.get(winnerKey);
+  let winnerGroup = vote.groups.find(
     (group) => groupKey(group.normalizedValue, group.unit) === winnerKey,
   );
   if (!winnerStats || !winnerGroup) {
@@ -945,7 +1034,64 @@ export function tryRecoveryTemplateFallback(
     RECOVERY_TEMPLATE_OFFICIAL_SUPPORT_TYPES.has(type) &&
     !groupHasOfficialHeadlineRecord(records, winnerKey)
   ) {
-    return { ...base, reason: "no-official-support", voteStatus: vote.status };
+    // Licence rescue (licence-rescue slice, 2027-01-02): the
+    // licence was previously consulted only when NO winner had
+    // settled, so a confirmed / freshness-arbitration winner
+    // without official support abstained even when the pool
+    // held the official headline statement of the figure —
+    // production's statistics questions abstained 0/6 with
+    // miss=no-official-support while the official release sat
+    // in the pool. Before abstaining, consult the licence
+    // (then basis arbitration, for a split licence whose
+    // groups differ only by comparison basis): a rescued group
+    // replaces the winner and must still pass every guard
+    // below — official support by construction, then period
+    // identification and the freshness window unchanged. A
+    // rescued group bound to a strictly older edition than
+    // the refused winner never replaces it: the official
+    // headline of a superseded edition is not the latest
+    // value, however official. No licence, a split licence
+    // with no basis reading, or a superseded licence keeps
+    // the abstention exactly as before.
+    const rescueKey =
+      officialHeadlineLicenceKey(records, ledgerCandidates) ??
+      basisArbitrationKey({ question: input.question, candidates, eligibleKeys, records });
+    const rescueStats = rescueKey ? stats.get(rescueKey) : undefined;
+    const rescueGroup = rescueKey
+      ? vote.groups.find((group) => groupKey(group.normalizedValue, group.unit) === rescueKey)
+      : undefined;
+    const rescueSuperseded =
+      rescueStats?.editionSortKey !== undefined &&
+      winnerStats.editionSortKey !== undefined &&
+      rescueStats.editionSortKey < winnerStats.editionSortKey;
+    // A winner stated as a REVISED figure （改定値） may be the
+    // official value after revision, with the pool's official
+    // headline still the pre-revision release of the same
+    // edition: rescuing would present the superseded figure.
+    // Abstain instead, exactly as before.
+    const winnerIsRevised = candidates.some(
+      (candidate) =>
+        groupKey(candidate.normalizedValue, candidate.unit) === winnerKey &&
+        candidate.statementStatus === "revised",
+    );
+    if (
+      !rescueKey ||
+      rescueKey === winnerKey ||
+      !rescueStats ||
+      !rescueGroup ||
+      rescueSuperseded ||
+      winnerIsRevised ||
+      !groupHasOfficialHeadlineRecord(records, rescueKey)
+    ) {
+      return { ...base, reason: "no-official-support", voteStatus: vote.status };
+    }
+    winnerKey = rescueKey;
+    resolution =
+      rescueKey === officialHeadlineLicenceKey(records, ledgerCandidates)
+        ? "official-headline"
+        : "basis-arbitration";
+    winnerStats = rescueStats;
+    winnerGroup = rescueGroup;
   }
 
   // DR-P24 measure 4: for the statistical scalar types, a winner
@@ -1109,6 +1255,9 @@ export function tryRecoveryTemplateFallback(
     type,
     voteStatus: vote.status,
     resolution,
+    ...(base.winnerOfficialAlignment
+      ? { winnerOfficialAlignment: base.winnerOfficialAlignment }
+      : {}),
     ...(base.factLedger ? { factLedger: base.factLedger } : {}),
     ...(contestedValues.length > 0 ? { contestedValues } : {}),
     text,
