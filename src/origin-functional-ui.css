@@ -533,3 +533,15 @@
     min-height: calc(100% - 44px) !important;
   }
 }
+@media (max-width: 639px) and (max-height: 640px) {
+  /* The bottom-pinned group sits lower on short screens now, so a
+     long input pushes the composer top to ~100dvh - 316px and the
+     add menu (46dvh cap, anchored above the composer) overflowed
+     the top edge at 390x560 (menu y = -20px, E2E
+     mobile-composer-layout). Cap the panel to the space above a
+     fully grown composer, keeping an 8px top clearance; the panel
+     already scrolls internally. */
+  .origin-app main .origin-composer .origin-add-menu__panel {
+    max-height: min(46dvh, calc(100dvh - 332px));
+  }
+}

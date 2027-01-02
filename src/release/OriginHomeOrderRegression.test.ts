@@ -45,6 +45,9 @@ describe('ORIGIN home order unification (round 9)', () => {
     expect(block).toContain('height: calc(100% - 68px) !important;');
     expect(block).toContain('@media (max-width: 639px) and (max-height: 560px)');
     expect(block).toContain('height: calc(100% - 44px) !important;');
+    // The lower group pushed the add menu off the top edge at
+    // 390x560 with a long input (menu y = -20px); cap its height.
+    expect(block).toContain('max-height: min(46dvh, calc(100dvh - 332px));');
   });
 
   it('keeps functional CSS within the design-token-lock !important budget', () => {
