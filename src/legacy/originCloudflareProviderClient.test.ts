@@ -18,11 +18,19 @@ import {
 } from "../lib/orchestration/OriginExecutionPolicy";
 import { getOriginCapacityLedgerSnapshot, originCapacityBudgetDayKey, resetOriginCapacityLedgerForTests } from "./originProviderCapacityLedger";
 import { DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG } from "../lib/orchestration/OriginCloudflareFreeModelCatalog";
+import { evidenceDuringMs } from "../lib/orchestration/OriginEvidenceWindow.fixtures";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 const PROOF_TOKEN = "synthetic-proof-token-0123456789";
 const AI_TOKEN = "synthetic-ai-token-0123456789";
-const NOW_MS = Date.parse("2026-12-30T12:00:00.000Z");
+// Derived from the catalog so an evidence refresh moves the fixture with
+// it instead of breaking CI until someone updates a hardcoded date (the
+// 2026-12-30 refresh failed three CI jobs that way). Day-boundary fixtures
+// derive from NOW_MS for the same reason.
+const NOW_MS = evidenceDuringMs(DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG);
+const UTC_DAY_START_MS = Math.floor(NOW_MS / 86_400_000) * 86_400_000;
+const LATE_SAME_DAY_MS = UTC_DAY_START_MS + 86_400_000 - 60_000;
+const NEXT_UTC_DAY_MS = UTC_DAY_START_MS + 86_400_000;
 
 const enabledEnv = {
   ORIGIN_CF_FAILOVER_ENABLED: "true",
@@ -780,8 +788,7 @@ describe("executeOriginCloudflareProvider", () => {
 
     // Same UTC day, one minute before midnight: skipped before any network
     // call — not even the plan-proof reads are paid again.
-    const lateSameDay = Date.parse("2026-12-30T23:59:00.000Z");
-    await expect(executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: lateSameDay }))
+    await expect(executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: LATE_SAME_DAY_MS }))
       .rejects.toMatchObject({ name: "OriginCloudflarePreflightError", reason: "pool-exhausted" });
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
@@ -798,8 +805,7 @@ describe("executeOriginCloudflareProvider", () => {
     });
     await expect(executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NOW_MS }))
       .rejects.toMatchObject({ code: "PROVIDER_RATE_LIMITED" });
-    const nextUtcDay = Date.parse("2026-12-31T00:00:00.000Z");
-    const result = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: nextUtcDay });
+    const result = await executeOriginCloudflareProvider(request, enabledEnv, fetchMock as unknown as OriginFetch, { nowMs: NEXT_UTC_DAY_MS });
     expect(result.text).toBe("回復後の確認結果です。");
     expect(inferenceCalls).toBe(2);
   });

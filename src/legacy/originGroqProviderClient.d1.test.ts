@@ -26,6 +26,7 @@ import {
   ORIGIN_GROQ_QWEN_MODEL_ID,
   type OriginGroqFreeModelEvidence,
 } from "../lib/orchestration/OriginGroqFreeModelCatalog";
+import { evidenceDuringMs } from "../lib/orchestration/OriginEvidenceWindow.fixtures";
 
 /**
  * Stage D-1 (FREE_CAPACITY_EXPANSION_DESIGN_2026-11-22): planned
@@ -37,7 +38,9 @@ import {
 
 // Synthetic test fixture only; not a real credential (kept clearly fake on purpose).
 const SYNTHETIC_KEY = "synthetic-groq-api-key-for-tests-only";
-const NOW_MS = Date.parse("2026-12-14T12:00:00.000Z");
+// Derived from the catalog so an evidence refresh moves the fixture with
+// it instead of breaking CI until someone updates a hardcoded date.
+const NOW_MS = evidenceDuringMs(DEFAULT_ORIGIN_GROQ_FREE_MODEL_CATALOG);
 
 const KEY_FIELD = "GROQ" + "_API_KEY";
 const groqEnv = { [KEY_FIELD]: SYNTHETIC_KEY } as NodeJS.ProcessEnv;

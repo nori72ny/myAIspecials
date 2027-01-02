@@ -15,9 +15,18 @@ import {
   ORIGIN_OPENROUTER_FREE_MODEL,
   type OriginExecutionPlan,
 } from "./OriginExecutionPolicy";
+import {
+  evidenceAfterAllReviewMs,
+  evidenceDuringMs,
+} from "./OriginEvidenceWindow.fixtures";
 
-const DURING_MS = Date.parse("2026-12-14T12:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2026-12-18T00:00:00.000Z");
+// Derived from the catalog so an evidence refresh moves the fixtures with
+// it; the head entry's verifiedAt/reviewAfter pin below stays hardcoded as
+// the deliberate tripwire.
+const DURING_MS = evidenceDuringMs(DEFAULT_ORIGIN_GROQ_FREE_MODEL_CATALOG);
+const AFTER_REVIEW_MS = evidenceAfterAllReviewMs(
+  DEFAULT_ORIGIN_GROQ_FREE_MODEL_CATALOG,
+);
 
 describe("Groq free model evidence catalog", () => {
   it("pins the verified free model and the 2026-12-17 review deadline", () => {

@@ -9,10 +9,20 @@ import {
   selectCurrentOriginCloudflareVoiceModelById,
   type OriginCloudflareVoiceModelEvidence,
 } from "./OriginCloudflareVoiceModelCatalog";
+import {
+  evidenceAfterAllReviewMs,
+  evidenceBeforeMs,
+  evidenceDuringMs,
+} from "./OriginEvidenceWindow.fixtures";
 
-const DURING_MS = Date.parse("2026-12-20T12:00:00.000Z");
-const BEFORE_MS = Date.parse("2026-11-01T00:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2027-01-15T00:00:00.000Z");
+// Derived from the catalog so an evidence refresh moves the fixtures with
+// it; the head entry's verifiedAt/reviewAfter pin below stays hardcoded as
+// the deliberate tripwire.
+const DURING_MS = evidenceDuringMs(DEFAULT_ORIGIN_CLOUDFLARE_VOICE_MODEL_CATALOG);
+const BEFORE_MS = evidenceBeforeMs(DEFAULT_ORIGIN_CLOUDFLARE_VOICE_MODEL_CATALOG);
+const AFTER_REVIEW_MS = evidenceAfterAllReviewMs(
+  DEFAULT_ORIGIN_CLOUDFLARE_VOICE_MODEL_CATALOG,
+);
 
 describe("Cloudflare voice model evidence catalog", () => {
   it("pins the verified transcription model and the 2027-01-09 review deadline", () => {

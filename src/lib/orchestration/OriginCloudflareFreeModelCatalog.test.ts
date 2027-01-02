@@ -10,9 +10,18 @@ import {
   selectCurrentOriginCloudflareFreeModelById,
   type OriginCloudflareFreeModelEvidence,
 } from "./OriginCloudflareFreeModelCatalog";
+import {
+  evidenceAfterAllReviewMs,
+  evidenceDuringMs,
+} from "./OriginEvidenceWindow.fixtures";
 
-const DURING_MS = Date.parse("2026-12-30T12:00:00.000Z");
-const AFTER_ALL_REVIEW_MS = Date.parse("2027-01-09T12:00:00.000Z");
+// Derived from the catalog so an evidence refresh moves the fixtures with
+// it; the head entry's verifiedAt/reviewAfter pin below stays hardcoded as
+// the deliberate tripwire.
+const DURING_MS = evidenceDuringMs(DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG);
+const AFTER_ALL_REVIEW_MS = evidenceAfterAllReviewMs(
+  DEFAULT_ORIGIN_CLOUDFLARE_FREE_MODEL_CATALOG,
+);
 // The light candidate's own window (2026-11-09 to 2026-11-20, capped by its
 // planned deprecation) no longer overlaps the primary window after the
 // 2026-11-22 evidence refresh, so light-model selections are exercised at

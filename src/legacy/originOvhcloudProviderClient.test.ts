@@ -15,9 +15,17 @@ import {
   DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG,
   ORIGIN_OVHCLOUD_FREE_MODEL_ID,
 } from "../lib/orchestration/OriginOvhcloudFreeModelCatalog";
+import {
+  evidenceAfterAllReviewMs,
+  evidenceDuringMs,
+} from "../lib/orchestration/OriginEvidenceWindow.fixtures";
 
-const NOW_MS = Date.parse("2026-12-22T12:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2027-01-21T00:00:00.000Z");
+// Derived from the catalog so an evidence refresh moves the fixtures with
+// it instead of breaking CI until someone updates hardcoded dates.
+const NOW_MS = evidenceDuringMs(DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG);
+const AFTER_REVIEW_MS = evidenceAfterAllReviewMs(
+  DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG,
+);
 const enabledEnv = { ORIGIN_OVH_FAILOVER_ENABLED: "true" } as NodeJS.ProcessEnv;
 
 const catalogEntry = DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG[0];
