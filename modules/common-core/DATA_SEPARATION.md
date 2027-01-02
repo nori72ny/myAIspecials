@@ -8,8 +8,11 @@ ORIGIN（`nori72ny/myAIspecials`）は public リポジトリ、SOLA
 ## 分離の形
 
 - **コードは同一**：`modules/common-core/` の `src/`・`test/`・
-  `contract/`・`package.json` と `scripts/run-common-core-tests.mjs` は
-  ORIGIN／SOLA でバイト同一に保つ。本ファイルも同一。
+  `contract/`・`package.json` と `scripts/` の共通スクリプト（ランナー・pin-env・ログ／パリティ／期限／base差分検査・form判定・変異）は
+  ORIGIN／SOLA でバイト同一に保つ。本ファイルも同一。モジュールの
+  `package.json` 3件はパリティdigestの対象（59共有ファイル）に含む
+  （D-3 v27。形別なのはリポジトリ直下の `package.json` のみで、
+  パリティ走査範囲外）。
 - **データは分離**：`s2-capability-ledger/data/` のみが異なる。
   - ORIGIN（public）：マスク台帳
     （`ledgerVersion` が `-masked-public` で終わる）。構造・レコード
@@ -60,3 +63,15 @@ ORIGIN（`nori72ny/myAIspecials`）は public リポジトリ、SOLA
   データの正本は private 側のみ」という範囲までである。
 
 合格ではない。外部合格は0件のままである。
+
+## form判定とsourceRefsDigest（D-03／D-06、Perplexity v29）
+
+- form判定は部分文字列走査でなく構造判定（`scripts/form-detect.mjs`）:
+  マスク形は `-masked-public` 接尾辞＋`expiresAtRedacted: true` あり＋
+  `expiresAt` なし、実データ形は接尾辞なし＋標識なし。混在・欠落・
+  不整合は fail closed（exit 1）で `form=unknown` を証拠表示しない。
+- パリティ出力は共有59ファイルのdigestに加え `sourceRefsDigest`
+  （recordId／file／locator の正規化sha256）と件数を出す。台帳データ
+  自体は共有digest対象外のまま、出典参照の変更だけは検出できる。
+  実データ形の `sourceRefsDigest` は private 側で生成して要約へ載せる
+  こと（本パッケージでは未取得、判断材料として明示する）。

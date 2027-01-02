@@ -4,17 +4,27 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensurePinnedEnv } from '../../../../scripts/pin-env.mjs';
 import { existsSync } from 'node:fs';
 import { loadLedger, validateLedger, summarizeLedger, freshnessReport, evidenceReadiness, verifyEvidenceAnchor, ledgerDigest, runShadowRouting } from './ledger.mjs';
 // D-1 (Perplexity v23): every evidence-producing entry point pins
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
 // evidence-looking output on an unmeasured runtime.
-const SUPPORTED_NODE_MAJORS = [22, 24];
+const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
   console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
   process.exit(1);
 }
+// D-1 (Perplexity v23) + major-1 (Perplexity v25): pin the
+// evidence environment via the shared module. v25 collapsed in a
+// FORCE_COLOR/CLICOLOR_FORCE caller environment: the v23 copy
+// stripped FORCE_COLOR only (CLICOLOR_FORCE/CLICOLOR survived
+// into test children) and four of six entry points pinned
+// nothing. ensurePinnedEnv re-execs once under the pinned env
+// when the caller env is hostile; it runs after the Node-major
+// guard so unsupported majors still fail closed first.
+ensurePinnedEnv(import.meta.url);
 
 // Optional args: [ledgerPath] [pinPath] [--now=<ISO>] in any order
 // (tests point the paths at copies; v8 integration: --now must not
@@ -91,7 +101,7 @@ if (existsSync(manifestPath)) {
     console.log('  error: EVIDENCE_MANIFEST_MISMATCH');
     process.exit(1);
   }
-  manifestStatus = `verified anchorStatus=${manifest.anchorStatus} externalInspection=${manifest.externalInspection?.score ?? 'unknown'}`;
+  manifestStatus = `verified anchorStatus=${manifest.anchorStatus} externalInspection=${manifest.externalInspection?.score ?? 'unknown'}/10`;
 }
 
 // D5: freshness is judged at run time, not at the ledger's fixed
@@ -180,7 +190,9 @@ try { shadow = runShadowRouting(ledger); } catch {
 console.log(`ledger: ${ledger.ledgerId} ${ledger.ledgerVersion} asOf=${ledger.asOf} status=${ledger.status}`);
 console.log(`records: ${summary.total} byOwner=${JSON.stringify(summary.byOwner)}`);
 console.log(`byStage: ${JSON.stringify(summary.byStage)}`);
-console.log(`INDEPENDENTLY-PASSED: ${summary.independentlyPassed} / allAxesMin>=9.0: ${summary.allAxesMinAtLeast9} (external pass = 0, not a pass)`);
+// D-05 (Perplexity v29): label both counts; the old slash display
+// ("0 / allAxesMin>=9.0: 0") read as a fraction.
+console.log(`INDEPENDENTLY-PASSED count=${summary.independentlyPassed}; allAxesMin>=9.0 count=${summary.allAxesMinAtLeast9} (external pass = 0, not a pass)`);
 console.log(`evidence readiness: fresh=${readiness.fresh}/${readiness.total} stale=${readiness.stale} unknown=${readiness.unknown} ` +
   `stalePassed=${readiness.stalePassedRecordIds.length} unknownPassed=${readiness.unknownPassedRecordIds.length} ` +
   `readyForPassCounting=${readiness.readyForPassCounting} reasons=${readiness.reasons.join(',') || 'none'} (not a pass)`);

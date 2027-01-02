@@ -81,14 +81,14 @@ test('D-2: mapped/6to4/global controls keep previous judgement', () => {
 test('D-3: Node majors pinned in engines and runner, current major supported', () => {
   for (const m of ['s1-core-contract', 's2-capability-ledger', 's3-core-hardening']) {
     const pkg = JSON.parse(readFileSync(join(core, m, 'package.json'), 'utf8'));
-    assert.equal(pkg.engines?.node, '22.x || 24.x', `${m} engines`);
+    assert.equal(pkg.engines?.node, '20.x || 22.x || 24.x', `${m} engines`); // v24: Node 20 measured
   }
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
-  assert.ok(runner.includes('const SUPPORTED_NODE_MAJORS = [22, 24];'),
+  assert.ok(runner.includes('const SUPPORTED_NODE_MAJORS = [20, 22, 24];'),
     'runner pins supported majors');
   assert.ok(runner.includes('unsupported node major'), 'runner fails closed');
   const major = Number(process.versions.node.split('.')[0]);
-  assert.ok([22, 24].includes(major), `current node ${process.version} is a pinned major`);
+  assert.ok([20, 22, 24].includes(major), `current node ${process.version} is a pinned major`);
 });
 
 test('D-3: WIRING section 28 keeps Node 22 unmeasured, matrix required', () => {
@@ -143,9 +143,9 @@ test('D-4: rolled-over instants fail closed; leap day and offsets keep judgement
   assert.equal(edge.status, 0, `${edge.stdout}${edge.stderr}`);
 });
 
-test('D-2/D-4: mutation check covers thirty mutants and all are killed', () => {
+test('D-2/D-4: mutation check covers thirty-five mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 30, 'thirty mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 37, 'thirty-seven mutants declared');
   for (const needle of ['NAT64 outright-refusal guard removed',
     'ledger deadline null expiry accepted']) {
     assert.ok(src.includes(needle), `mutant declared: ${needle}`);
@@ -153,7 +153,7 @@ test('D-2/D-4: mutation check covers thirty mutants and all are killed', () => {
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 30, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 37, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -178,13 +178,13 @@ test('D-4/D-6: WIRING section 28 keeps ledger STALE and wiring unwired', () => {
   }
 });
 
-test('D-1..D-6: counts agree at 319 / 27 with v21 provenance', () => {
+test('D-1..D-6: counts agree at 367 / 33 with v21 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 27);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 319);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('319件'), 'doc states 319');
+  assert.equal(mins.length, 33);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 367);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('367件'), 'doc states 319');
   assert.ok(runner.includes('Perplexity v21 D-1..D-6 +10'), 'runner provenance');
 });

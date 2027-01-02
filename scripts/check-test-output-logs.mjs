@@ -6,15 +6,26 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensurePinnedEnv } from './pin-env.mjs';
+import { detectForm } from './form-detect.mjs';
 // D-1 (Perplexity v23): every evidence-producing entry point pins
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
 // evidence-looking output on an unmeasured runtime.
-const SUPPORTED_NODE_MAJORS = [22, 24];
+const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
   console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
   process.exit(1);
 }
+// D-1 (Perplexity v23) + major-1 (Perplexity v25): pin the
+// evidence environment via the shared module. v25 collapsed in a
+// FORCE_COLOR/CLICOLOR_FORCE caller environment: the v23 copy
+// stripped FORCE_COLOR only (CLICOLOR_FORCE/CLICOLOR survived
+// into test children) and four of six entry points pinned
+// nothing. ensurePinnedEnv re-execs once under the pinned env
+// when the caller env is hostile; it runs after the Node-major
+// guard so unsupported majors still fail closed first.
+ensurePinnedEnv(import.meta.url);
 // Holdout 2027-01-01: unknown arguments fail closed instead of
 // being silently ignored (the v20 CLI-strictness class).
 if (process.argv.length > 2) {
@@ -57,21 +68,70 @@ let failed = false;
     }
   }
 }
+const ledgerText = existsSync(join(core,
+  's2-capability-ledger/data/capability-ledger.json'))
+  ? readFileSync(join(core,
+    's2-capability-ledger/data/capability-ledger.json'), 'utf8') : '';
+// D-06 (Perplexity v29): same structural judgement as parity;
+// the substring scan let a mixed/real ledger claim masked logs.
+const judgedForm = detectForm(ledgerText);
+if (!judgedForm.ok) {
+  console.error(`[log-check] FAIL: form judgement failed (${judgedForm.reason ?? judgedForm.form})`);
+  process.exit(1);
+}
+const expectedForm = judgedForm.form;
+// D1 (Perplexity v28): exact-title proof. v27 shape checks still
+// called a staged log "current" when a pass name was replaced by
+// a substring of the sources ('contract'), the header form was
+// swapped masked<->real, durations were 0ms with a fake
+// platform/arch, or pass lines were shuffled. Titles are now
+// extracted exactly (literal and ${CONST} template titles) in
+// sorted-file declaration order and must equal the logged names
+// as a sequence; the header must name this module and the form
+// the ledger actually is; environment platform/arch are
+// allowlisted and every duration must be > 0.
+const titlesOf = (mod) => {
+  const titles = [];
+  for (const f of readdirSync(join(core, mod, 'test'))
+      .filter((x) => x.endsWith('.node-check.mjs')).sort()) {
+    const src = readFileSync(join(core, mod, 'test', f), 'utf8');
+    for (const m of src.matchAll(
+        /^test\('((?:[^'\\]|\\.)*)',|^test\(`([^`]*)`,/gm)) {
+      let title = m[1] ?? m[2];
+      title = title.replace(/\$\{(\w+)\}/g, (_, name) => {
+        const c = new RegExp(`const ${name} = (\\d+)`).exec(src);
+        return c ? c[1] : `\${${name}}`;
+      }).replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+      titles.push(title);
+    }
+  }
+  return titles;
+};
 for (const mod of modules) {
   const expected = mins.filter(([f]) => f.startsWith(`${mod}/`))
     .reduce((s, [, n]) => s + n, 0);
   const logPath = join(core, mod, 'test-output.log');
   if (!existsSync(logPath)) { console.error(`[log-check] FAIL ${mod}: log missing`); failed = true; continue; }
   const log = readFileSync(logPath, 'utf8');
-  const header = /^# .*tests=(\d+) pass=(\d+)/m.exec(log);
-  const names = [...log.matchAll(/^✔ (.+?) \(\d+(?:\.\d+)?ms\)$/gm)].map((m) => m[1]);
-  const src = readdirSync(join(core, mod, 'test'))
-    .filter((f) => f.endsWith('.node-check.mjs'))
-    .map((f) => readFileSync(join(core, mod, 'test', f), 'utf8')).join('\n');
-  const stale = names.filter((n) => !src.includes(n) && !src.includes(n.replace(/ \(.*\)$/, '')));
-  if (!header || Number(header[1]) !== expected || Number(header[2]) !== expected
-      || names.length !== expected || stale.length > 0) {
-    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} staleNames=${stale.length}`);
+  const header = new RegExp(`^# ${mod} test-output\\.log -- .*\\((masked|real) form, tests=(\\d+) pass=(\\d+);.*not CI evidence.*\\)$`, 'm').exec(log);
+  const names = [...log.matchAll(/^✔ (.+?) \((\d+(?:\.\d+)?)ms\)$/gm)]
+    .map((m) => m[1]);
+  const durationsOk = [...log.matchAll(/^✔ .+? \((\d+(?:\.\d+)?)ms\)$/gm)]
+    .every((m) => Number(m[1]) > 0);
+  const titles = titlesOf(mod);
+  const exactTitlesOk = titles.length === names.length
+    && titles.every((t, i) => t === names[i]);
+  const lines = log.split('\n').filter((l) => l.length > 0);
+  const envOk = /^environment: node=v(20|22|24)\.\d+\.\d+ platform=(linux|darwin|win32) arch=(x64|arm64) timezone=UTC$/
+    .test(lines[1] ?? '');
+  const shapeOk = lines.length === expected + 2
+    && lines.slice(2).every((l) => /^✔ .+ \(\d+(?:\.\d+)?ms\)$/.test(l));
+  const dupNames = names.length - new Set(names).size;
+  const formOk = header !== null && header[1] === expectedForm;
+  if (!header || Number(header[2]) !== expected || Number(header[3]) !== expected
+      || names.length !== expected || !exactTitlesOk || !durationsOk
+      || !envOk || !shapeOk || dupNames > 0 || !formOk) {
+    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} exactTitlesOk=${exactTitlesOk} durationsOk=${durationsOk} dupNames=${dupNames} envOk=${envOk} shapeOk=${shapeOk} formOk=${formOk}`);
     failed = true;
   } else console.log(`[log-check] ${mod}: ${names.length}/${expected} current`);
 }

@@ -51,11 +51,13 @@ test('D-1: runner evidence is independent of caller FORCE_COLOR/NODE_OPTIONS/TZ'
   mkdirSync(join(dir, 'scripts'), { recursive: true });
   copyFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'),
     join(dir, 'scripts', 'run-common-core-tests.mjs'));
+  copyFileSync(join(repo, 'scripts', 'pin-env.mjs'),
+    join(dir, 'scripts', 'pin-env.mjs')); // v25: shared env pinning
   const runnerSrc = readFileSync(
     join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const expected = [...runnerSrc.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)]
     .map((m) => [m[1], Number(m[2])]);
-  assert.equal(expected.length, 27);
+  assert.equal(expected.length, 33);
   for (const [f, min] of expected) {
     const full = join(dir, 'modules', 'common-core', f);
     mkdirSync(join(full, '..'), { recursive: true });
@@ -79,7 +81,7 @@ test('D-1: runner evidence is independent of caller FORCE_COLOR/NODE_OPTIONS/TZ'
   // evidence, and every test child, must not run it again.
   assert.equal(r.stdout.split('PRELOAD-MARKER').length - 1, 1,
     'preload ran only in the pre-pin process, not in evidence run');
-  assert.match(r.stdout, /running 27 test file\(s\)/);
+  assert.match(r.stdout, /running 33 test file\(s\)/);
   assert.match(r.stdout, /\[common-core\] total \d+\/\d+/);
 });
 
@@ -89,18 +91,20 @@ test('D-1: every evidence entry point pins Node majors and the reporter', () => 
     'scripts/check-form-parity.mjs', 'scripts/check-test-output-logs.mjs',
     'modules/common-core/s2-capability-ledger/src/validate-ledger.mjs']) {
     const src = readFileSync(join(repo, rel), 'utf8');
-    assert.ok(src.includes('const SUPPORTED_NODE_MAJORS = [22, 24];'),
+    assert.ok(src.includes('const SUPPORTED_NODE_MAJORS = [20, 22, 24];'),
       `${rel} pins node majors`);
   }
   for (const rel of ['scripts/run-common-core-tests.mjs',
     'scripts/mutation-check.mjs']) {
     const src = readFileSync(join(repo, rel), 'utf8');
     assert.ok(src.includes("'--test-reporter=spec'"), `${rel} pins reporter`);
-    assert.ok(src.includes('delete childEnv.FORCE_COLOR;')
-      || src.includes('delete env.FORCE_COLOR;'), `${rel} sanitises env`);
+    // v25: sanitisation lives in the shared pin-env module; entry
+    // points must call it, not carry a copy-pasted delete list.
+    assert.ok(src.includes('ensurePinnedEnv(import.meta.url)')
+      && src.includes('pinnedEnv('), `${rel} uses shared env pinning`);
   }
   const major = Number(process.versions.node.split('.')[0]);
-  assert.ok([22, 24].includes(major), `current node ${process.version}`);
+  assert.ok([20, 22, 24].includes(major), `current node ${process.version}`);
 });
 
 test('D-4: duplicate JSON keys fail closed, never last-wins fresh', () => {
@@ -153,10 +157,10 @@ test('D-4: duplicate or missing recordId fails closed; bundled ledger keeps judg
   assert.match(bundled.stdout, /records=23 /);
 });
 
-test('D-3: mutation check covers thirty mutants and all are killed', () => {
+test('D-3: mutation check covers thirty-five mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 30,
-    'thirty mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 37,
+    'thirty-seven mutants declared');
   for (const needle of ['impossible-TLD guard removed (H-1',
     'bracketed-IPv4 DNS guard removed (H-2',
     'canonical hidden-property guard removed (H-3',
@@ -168,7 +172,7 @@ test('D-3: mutation check covers thirty mutants and all are killed', () => {
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 30,
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 37,
     r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
@@ -205,16 +209,16 @@ test('D-1/D-4: WIRING section 32 records env pinning and ledger residuals', () =
   }
 });
 
-test('D-1..D-5: counts agree at 319 / 27 with v23 provenance', () => {
+test('D-1..D-5: counts agree at 367 / 33 with v23 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(
     join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 27);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 319);
+  assert.equal(mins.length, 33);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 367);
   for (const doc of [readme, wiring]) {
-    assert.ok(doc.includes('319件'), 'doc states 319');
+    assert.ok(doc.includes('367件'), 'doc states 319');
   }
   assert.ok(runner.includes('Perplexity v23 D-1..D-5 +10'),
     'runner provenance');

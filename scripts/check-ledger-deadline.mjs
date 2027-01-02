@@ -6,15 +6,25 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensurePinnedEnv } from './pin-env.mjs';
 // D-1 (Perplexity v23): every evidence-producing entry point pins
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
 // evidence-looking output on an unmeasured runtime.
-const SUPPORTED_NODE_MAJORS = [22, 24];
+const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
   console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
   process.exit(1);
 }
+// D-1 (Perplexity v23) + major-1 (Perplexity v25): pin the
+// evidence environment via the shared module. v25 collapsed in a
+// FORCE_COLOR/CLICOLOR_FORCE caller environment: the v23 copy
+// stripped FORCE_COLOR only (CLICOLOR_FORCE/CLICOLOR survived
+// into test children) and four of six entry points pinned
+// nothing. ensurePinnedEnv re-execs once under the pinned env
+// when the caller env is hostile; it runs after the Node-major
+// guard so unsupported majors still fail closed first.
+ensurePinnedEnv(import.meta.url);
 
 const args = process.argv.slice(2);
 // D-2 (Perplexity v20): strict argument parsing. A missing value or an
@@ -22,14 +32,28 @@ const args = process.argv.slice(2);
 // print fresh for a ledger the caller never named (fail-open).
 const opt = (() => {
   const seen = new Map();
-  for (let i = 0; i < args.length; i += 2) {
-    const k = args[i]; const v = args[i + 1];
+  for (let i = 0; i < args.length; i += 1) {
+    const k = args[i];
+    // D-04 (Perplexity v29): --fail-on-warning is a valueless flag;
+    // CI uses it so the 7-day warning window cannot stay green
+    // until the deadline silently passes (exit 3, distinct from
+    // STALE exit 2 and unreadable exit 1).
+    if (k === '--fail-on-warning') {
+      if (seen.has(k)) {
+        console.error(`[ledger-deadline] FAIL: bad argument ${k}`);
+        process.exit(1);
+      }
+      seen.set(k, '1');
+      continue;
+    }
+    const v = args[i + 1];
     if (!['--now', '--ledger'].includes(k) || v === undefined
         || v.startsWith('--') || seen.has(k)) {
       console.error(`[ledger-deadline] FAIL: bad argument ${k ?? ''}`);
       process.exit(1);
     }
     seen.set(k, v);
+    i += 1;
   }
   return (k) => seen.get(k) ?? null;
 })();
@@ -186,7 +210,9 @@ if (latestMeasured !== null && asOf < latestMeasured) {
 const windowEnd = oldest === null ? null : oldest + 30 * DAY;
 const deadline = [windowEnd, earliestExpiry].filter((x) => x !== null)
   .reduce((a, b) => Math.min(a, b), Infinity);
-const stale = now > deadline;
+// D-04 (Perplexity v29): the deadline instant itself is stale;
+// now > deadline read fresh at exactly the deadline (exit 0).
+const stale = now >= deadline;
 // D-4 (Perplexity v14): name WHY it is stale, and never let a masked
 // form read as plainly fresh when expiry values are redacted away:
 // state=fresh-with-redacted-unknown means the 30-day window is fresh
@@ -195,7 +221,18 @@ const stale = now > deadline;
 const staleReason = !stale ? 'none'
   : (earliestExpiry !== null && now > earliestExpiry ? 'expiresAt' : 'window-30d');
 const state = stale ? 'STALE' : (redacted > 0 ? 'fresh-with-redacted-unknown' : 'fresh');
+// D-3 (Perplexity v26): one day before the deadline this check
+// still printed plain fresh/exit 0 with no warning, so the
+// 2027-01-05 09:00 JST re-update could be missed silently.
+// Warn inside 7 days (exit code unchanged; STALE stays exit 2).
+const warning = !stale && (deadline - now) <= 7 * DAY
+  ? 'deadline-within-7d' : 'none';
+// D-05 (Perplexity v29): daysLeft floors to 2dp; toFixed rounded
+// 2.996 up to 3.00, overstating the time left. Displayed
+// remaining time must never exceed the real remaining time.
+const daysLeft = (Math.floor(((deadline - now) / DAY) * 100) / 100).toFixed(2);
 console.log(`[ledger-deadline] records=${records.length} oldest=${new Date(oldest).toISOString()} `
-  + `deadline=${new Date(deadline).toISOString()} daysLeft=${((deadline - now) / DAY).toFixed(2)} `
-  + `expiresAtRedacted=${redacted} state=${state} staleReason=${staleReason}`);
-process.exit(stale ? 2 : 0);
+  + `deadline=${new Date(deadline).toISOString()} daysLeft=${daysLeft} `
+  + `expiresAtRedacted=${redacted} state=${state} staleReason=${staleReason} warning=${warning}`);
+const warningFails = opt('--fail-on-warning') !== null && warning !== 'none';
+process.exit(stale ? 2 : warningFails ? 3 : 0);

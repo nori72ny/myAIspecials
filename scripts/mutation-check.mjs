@@ -3,14 +3,19 @@
 // (Perplexity v18) + D-4 (Perplexity v19) + D-5 (Perplexity v20)
 // + D-2/D-4 (Perplexity v21) + D-3 (Perplexity v23):
 // mutation check expanded 2 -> 6 -> 8 -> 10 -> 13 -> 15 -> 18 -> 22
-// -> 24 -> 30 mutants (v20 adds approval-signature verify,
+// -> 24 -> 30 -> 31 -> 32 mutants (v20 adds approval-signature verify,
 // ledger-chain prev-hash, ledger-deadline invalid-record and
 // log-check unlisted-file guards, so mutants are no longer
 // validator-only; v21 adds the NAT64 outright-refusal and ledger
 // null-expiry guards; v23 adds the holdout H-1 TLD, H-2 bracketed
 // IPv4, H-3 canonical hidden-property and H-5 log-check CLI guards
 // that shipped in the 309 form without mutants, plus the v23
-// runner env-sanitisation and ledger duplicate-key guards. H-4
+// runner env-sanitisation and ledger duplicate-key guards; v24 adds
+// the Node-20 reproduction pin (reverting SUPPORTED_NODE_MAJORS to
+// [22, 24] must fail the v24 regressions on any major); v25 moves
+// the env mutants onto the shared pin-env module and adds the
+// CLICOLOR_FORCE pin (dropping it from HOSTILE_ENV_KEYS must fail
+// the v25 regressions). H-4
 // snapshot and H-6 parity non-regular guards still have no mutant:
 // the H-6 mutant would block on a FIFO read instead of failing)
 // (canonical-IPv4 guard, endpoint format, DNS-answer check,
@@ -29,6 +34,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { ensurePinnedEnv, pinnedEnv } from './pin-env.mjs';
 // Holdout 2027-01-01: unknown arguments fail closed instead of
 // being silently ignored (the v20 CLI-strictness class).
 if (process.argv.length > 2) {
@@ -39,32 +45,21 @@ if (process.argv.length > 2) {
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
 // evidence-looking output on an unmeasured runtime.
-const SUPPORTED_NODE_MAJORS = [22, 24];
+const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
   console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
   process.exit(1);
 }
 
-// D-1 (Perplexity v23): sanitising child env is not enough -- a
-// caller's NODE_OPTIONS preload already ran inside THIS process
-// before any guard could execute. If the caller environment carries
-// injection/colour/timezone variables, re-exec once under a pinned
-// environment so the evidence process itself is the pinned one.
-if (!process.env.COMMON_CORE_ENV_PINNED
-    && (process.env.NODE_OPTIONS || process.env.NODE_PATH
-      || process.env.FORCE_COLOR
-      || (process.env.TZ && process.env.TZ !== 'UTC'))) {
-  const pinnedEnv = { ...process.env, COMMON_CORE_ENV_PINNED: '1',
-    NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
-  delete pinnedEnv.NODE_OPTIONS;
-  delete pinnedEnv.NODE_PATH;
-  delete pinnedEnv.FORCE_COLOR;
-  const { spawnSync: respawn } = await import('node:child_process');
-  const r = respawn(process.execPath,
-    [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
-    { env: pinnedEnv, stdio: 'inherit' });
-  process.exit(r.status ?? 1);
-}
+// D-1 (Perplexity v23) + major-1 (Perplexity v25): pin the
+// evidence environment via the shared module. v25 collapsed in a
+// FORCE_COLOR/CLICOLOR_FORCE caller environment: the v23 copy
+// stripped FORCE_COLOR only (CLICOLOR_FORCE/CLICOLOR survived
+// into test children) and four of six entry points pinned
+// nothing. ensurePinnedEnv re-execs once under the pinned env
+// when the caller env is hostile; it runs after the Node-major
+// guard so unsupported majors still fail closed first.
+ensurePinnedEnv(import.meta.url);
 
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -205,18 +200,53 @@ const MUTANTS = [
     to: 'if (false) { // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs' },
   { name: 'runner env sanitisation removed (D-1 v23)',
-    file: 'scripts/run-common-core-tests.mjs',
-    from: 'delete pinnedEnv.NODE_OPTIONS;',
-    to: '/* MUTANT: preload inherited by pinned re-exec */',
+    file: 'scripts/pin-env.mjs',
+    from: 'for (const k of HOSTILE_ENV_KEYS) delete env[k];',
+    to: '/* MUTANT: hostile env inherited by pinned re-exec */',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs' },
+  { name: 'LC_ALL pin removed (D-2 v27)',
+    file: 'scripts/pin-env.mjs',
+    from: '|| LOCALE_ENV_KEYS.some((k) => env[k]',
+    to: '|| false && LOCALE_ENV_KEYS.some((k) => env[k] // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v27-regressions.node-check.mjs' },
+  { name: 'LD_PRELOAD pin removed (D-6 v26)',
+    file: 'scripts/pin-env.mjs',
+    from: "'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH',",
+    to: "'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', // MUTANT",
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v26-regressions.node-check.mjs' },
+  { name: 'CLICOLOR_FORCE pin removed (major-1 v25)',
+    file: 'scripts/pin-env.mjs',
+    from: "'FORCE_COLOR', 'CLICOLOR_FORCE', 'CLICOLOR',",
+    to: "'FORCE_COLOR', 'CLICOLOR', // MUTANT",
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v25-regressions.node-check.mjs' },
   { name: 'ledger duplicate-key guard removed (D-4 v23)',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'if (dupKey !== null) {',
     to: 'if (false) { // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs' },
+  { name: 'Node 20 reproduction pin removed (major-1 v24)',
+    file: 'scripts/run-common-core-tests.mjs',
+    from: 'const SUPPORTED_NODE_MAJORS = [20, 22, 24];',
+    to: 'const SUPPORTED_NODE_MAJORS = [22, 24]; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v24-regressions.node-check.mjs' },
+  { name: 'log-check exact-title guard removed (D1 v28)',
+    file: 'scripts/check-test-output-logs.mjs',
+    from: 'const exactTitlesOk = titles.length',
+    to: 'const exactTitlesOk = true || titles.length',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v28-regressions.node-check.mjs' },
+  { name: 'form mixed-judgement guard removed (D-06 v29)',
+    file: 'scripts/form-detect.mjs',
+    from: 'maskedSuffix && redacted > 0 && expires === 0',
+    to: 'maskedSuffix && redacted > 0 && expires >= 0', // MUTANT
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v29-regressions.node-check.mjs' },
+  { name: 'deadline warning strict guard removed (D-04 v29)',
+    file: 'scripts/check-ledger-deadline.mjs',
+    from: 'const warningFails = opt(',
+    to: 'const warningFails = false && opt(',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v29-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
-    from: 'const stale = now > deadline;',
+    from: 'const stale = now >= deadline;',
     to: 'const stale = false; // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v13-regressions.node-check.mjs' },
 ];
@@ -229,14 +259,10 @@ for (const m of MUTANTS) {
   const src = readFileSync(p, 'utf8');
   if (!src.includes(m.from)) { console.error(`[mutation] FAIL ${m.name}: anchor missing`); failed = true; continue; }
   writeFileSync(p, src.replace(m.from, m.to));
-  // D-1 (Perplexity v23): same env pinning as the runner, so a
-  // caller's FORCE_COLOR/NODE_OPTIONS cannot change kill verdicts.
-  const env = { ...process.env, COMMON_CORE_MUTATION_NESTED: '1',
-    NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
-  delete env.NODE_TEST_CONTEXT;
-  delete env.NODE_OPTIONS;
-  delete env.NODE_PATH;
-  delete env.FORCE_COLOR;
+  // D-1 (Perplexity v23) + major-1 (v25): shared pinnedEnv, so a
+  // caller's FORCE_COLOR/CLICOLOR_FORCE/NODE_OPTIONS cannot change
+  // kill verdicts.
+  const env = pinnedEnv(process.env, { COMMON_CORE_MUTATION_NESTED: '1' });
   const r = spawnSync(process.execPath,
     ['--test', '--test-reporter=spec', join(dir, m.test)],
     { encoding: 'utf8', env, timeout: 120000 });
