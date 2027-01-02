@@ -863,6 +863,46 @@ function isDuplicateTitle(a: string, b: string): boolean {
   return intersection / (leftGrams.size + rightGrams.size - intersection) >= 0.2;
 }
 
+/**
+ * 短い見出しと長い見出しの同一事象判定（2027-01-02 本番
+ * 実測・外部再監査7.5/10重大1件への対策）。本番で
+ * 「グーグル、クリスマスのハッキングで2つのAIモデルの
+ * コードが盗まれたと発表」と「「Gemini」2モデルのコード
+ * 流出」が同一事象の疑いのまま並んだ。文字バイグラムの
+ * Jaccard は 0.136 で閾値0.2に届かないが、短い方の
+ * バイグラムが長い方に含まれる割合（包含率）は 0.40
+ * あった。包含率だけでは別事象の誤統合が起きうるため、
+ * 同一 vendor かつ公開日時が72時間以内という条件を
+ * 重ねた場合に限り同一事象として寄せる。日時が取れて
+ * いない・vendor が判定できない場合は寄せない（保守側）。
+ * 極端に短い見出しの偶然の一致を避けるため、短い方の
+ * バイグラム8件以上・共通4件以上も条件にする。
+ */
+export const ORIN_AI_NEWS_CONTAINMENT_THRESHOLD = 0.35;
+export const ORIN_AI_NEWS_SAME_STORY_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+function isDuplicateHeadline(
+  a: OrinAiNewsHeadlineItem,
+  b: OrinAiNewsHeadlineItem,
+): boolean {
+  if (isDuplicateTitle(a.title, b.title)) return true;
+  const vendorA = a.vendor ?? classifyOrinAiNewsHeadline(a.title, a.source).vendor;
+  const vendorB = b.vendor ?? classifyOrinAiNewsHeadline(b.title, b.source).vendor;
+  if (!vendorA || vendorA !== vendorB) return false;
+  const dateA = Date.parse(a.publishedAt ?? "");
+  const dateB = Date.parse(b.publishedAt ?? "");
+  if (!Number.isFinite(dateA) || !Number.isFinite(dateB)) return false;
+  if (Math.abs(dateA - dateB) > ORIN_AI_NEWS_SAME_STORY_WINDOW_MS) return false;
+  const leftGrams = titleBigrams(normalizeTitleForDedup(a.title));
+  const rightGrams = titleBigrams(normalizeTitleForDedup(b.title));
+  const smaller = Math.min(leftGrams.size, rightGrams.size);
+  if (smaller < 8) return false;
+  let intersection = 0;
+  for (const gram of leftGrams) if (rightGrams.has(gram)) intersection += 1;
+  if (intersection < 4) return false;
+  return intersection / smaller >= ORIN_AI_NEWS_CONTAINMENT_THRESHOLD;
+}
+
 /** 「最新」として表示する記事の鮮度上限（これより古い日付の記事は後回し）。 */
 export const ORIN_AI_NEWS_FRESH_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -884,7 +924,7 @@ export function selectOrinAiNewsHeadlines(
 ): OrinAiNewsHeadlineItem[] {
   const kept: { item: OrinAiNewsHeadlineItem; index: number }[] = [];
   candidates.forEach((item, index) => {
-    const dupIndex = kept.findIndex((entry) => isDuplicateTitle(entry.item.title, item.title));
+    const dupIndex = kept.findIndex((entry) => isDuplicateHeadline(entry.item, item));
     if (dupIndex < 0) {
       kept.push({ item, index });
       return;

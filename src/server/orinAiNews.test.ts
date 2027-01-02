@@ -893,3 +893,65 @@ describe("selectOrinAiNewsHeadlines date priority (2027-01-02 production measure
     ]);
   });
 });
+
+describe("selectOrinAiNewsHeadlines containment dedup (2027-01-02 production measurement)", () => {
+  const NOW = Date.parse("2027-01-02T00:00:00Z");
+  function item(title: string, source: string, publishedAt?: string) {
+    const cls = classifyOrinAiNewsHeadline(title, source);
+    return {
+      title,
+      url: "https://example.com/article",
+      source,
+      category: cls.category,
+      ...(cls.vendor ? { vendor: cls.vendor } : {}),
+      ...(publishedAt ? { publishedAt } : {}),
+      urlReason: "resolved" as const,
+      dateReason: publishedAt ? "article-metadata" as const : "blocked" as const,
+    };
+  }
+  // 本番実測ペア：Jaccard 0.136（閾値0.2未満）だが包含率0.40、
+  // 同一vendor（Google / Gemini）、日時差約20時間。
+  const long = () => item(
+    "グーグル、クリスマスのハッキングで2つのAIモデルのコードが盗まれたと発表",
+    "Business Insider Japan", "2026-12-30T22:00:00.000Z");
+  const short = (publishedAt?: string) => item(
+    "「Gemini」2モデルのコード流出", "Yahoo!ニュース", publishedAt);
+
+  it("merges the production same-story pair via containment + vendor + 72h", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      long(), short("2026-12-30T01:53:17.000Z"),
+      item("Anthropic、AIが使う新言語「Rattle」を公開", "ITmedia", "2026-12-29T21:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+    expect(selected.filter((e) => e.vendor === "Google / Gemini")).toHaveLength(1);
+  });
+
+  it("does not merge when the dates are more than 72h apart", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      long(), short("2026-12-27T01:53:17.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+  });
+
+  it("does not merge when one side has no date", () => {
+    const selected = selectOrinAiNewsHeadlines([long(), short()], 7, NOW);
+    expect(selected).toHaveLength(2);
+  });
+
+  it("does not merge a different vendor with similar wording", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("グーグル、クリスマスのハッキングで2つのAIモデルのコードが盗まれたと発表",
+        "Business Insider Japan", "2026-12-30T22:00:00.000Z"),
+      item("「Claude」2モデルのコード流出", "Yahoo!ニュース", "2026-12-30T01:53:17.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+  });
+
+  it("does not merge distinct same-vendor stories within 72h", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("Google、Gemini 5を正式発表し新機能を公開", "ITmedia", "2027-01-01T00:00:00.000Z"),
+      item("グーグル、検索の表示順位を変更する実験を開始", "Impress Watch", "2027-01-01T06:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+  });
+});
