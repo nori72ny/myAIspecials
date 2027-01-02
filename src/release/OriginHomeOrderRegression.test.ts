@@ -33,6 +33,15 @@ describe('ORIGIN home order unification (round 9)', () => {
     expect(block).toContain('margin-bottom: max(24px, env(safe-area-inset-bottom, 0px));');
   });
 
+  it('keeps functional CSS within the design-token-lock !important budget', () => {
+    // Unlayered author CSS beats Tailwind's layered utilities, so
+    // !important is only needed against origin-top-ui.css rules
+    // that pin the same property with !important (2027-01-02:
+    // 75 -> 23, budget 45, never raise the budget).
+    const count = (functionalCss.match(/!important/g) ?? []).length;
+    expect(count).toBeLessThanOrEqual(45);
+  });
+
   it('keeps the placeholder to one short line and folds the tagline in', () => {
     expect(i18n).toContain("homePlaceholder: '何を手伝いましょうか？'");
     expect(i18n).toContain("homeDescription: '頼むだけで、実行・作成・自動化まで進めます。'");
