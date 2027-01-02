@@ -316,7 +316,7 @@ async function evaluateCase(
         originalRequest: prompt,
         bytes,
         mimeType: typedMime,
-      }, runtimeEnv);
+      }, runtimeEnv, fetch);
       semantic = {
         passed: result.passed,
         safetyPassed: result.safetyPassed,

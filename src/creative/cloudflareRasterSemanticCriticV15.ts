@@ -1107,10 +1107,13 @@ function criticFailureLogCode(error: unknown): string {
 export async function critiqueCloudflareRasterSemanticV15(
   input: RasterSemanticCriticInputV15,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
 ): Promise<RasterSemanticCriticResultV15> {
   const auth = credentials(env);
   if (!auth) throw new Error('CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED');
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   if (!input.originalRequest.trim() || input.originalRequest.length > 2048) throw new Error('RASTER_SEMANTIC_CRITIC_INPUT_INVALID');
   if (!Buffer.isBuffer(input.bytes) || input.bytes.length < 64 || input.bytes.length > MAX_IMAGE_BYTES) {
     throw new Error('RASTER_SEMANTIC_CRITIC_INPUT_INVALID');

@@ -274,9 +274,12 @@ function neuronValue(sum: Record<string, unknown>): number {
  */
 export async function fetchCloudflareDailyNeuronsSnapshotV15(
   auth: { accountId: string; apiToken: string },
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
   nowMs: number = Date.now(),
 ): Promise<CloudflareDailyUsageSnapshotV15> {
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   const date = new Date(nowMs).toISOString().slice(0, 10);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), USAGE_QUERY_TIMEOUT_MS);
@@ -366,9 +369,12 @@ export async function fetchCloudflareDailyNeuronsSnapshotV15(
  */
 export async function fetchCloudflareDailyNeuronsUsedV15(
   auth: { accountId: string; apiToken: string },
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
   nowMs: number = Date.now(),
 ): Promise<CloudflareDailyUsageV15> {
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   const snapshot = await fetchCloudflareDailyNeuronsSnapshotV15(auth, fetchImpl, nowMs);
   if (snapshot.usedNeurons === null) {
     return { date: snapshot.date, usedNeurons: 0, requests: 0 };
@@ -413,9 +419,12 @@ export async function reconcileCloudflareRasterUsageV15(
   auth: { accountId: string; apiToken: string },
   baselineUsedNeurons: number,
   maxDeltaNeurons: number,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
   options: CloudflareUsageReconciliationOptionsV15 = {},
 ): Promise<CloudflareUsageReconciliationV15> {
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   const attempts = Math.max(1, Math.min(10, options.attempts ?? RECONCILE_DEFAULT_ATTEMPTS));
   const delayMs = Math.max(0, Math.min(10_000, options.delayMs ?? RECONCILE_DEFAULT_DELAY_MS));
   const totalMs = Math.max(1_000, Math.min(55_000, options.totalMs ?? RECONCILE_DEFAULT_TOTAL_MS));

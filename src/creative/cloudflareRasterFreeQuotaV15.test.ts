@@ -338,6 +338,13 @@ describe('cloudflareRasterFreeQuotaV15 reconciliation decision', () => {
       .toMatchObject({ deliver: false, method: null, totalReportedNeurons: 700, reason: 'per-request-usage-over-reserve' });
   });
 
+  it('fails closed without an injected fetch (B4a: no default sender)', async () => {
+    await expect(fetchCloudflareDailyNeuronsSnapshotV15(AUTH, undefined as unknown as typeof fetch))
+      .rejects.toThrow('IMAGE_FETCH_NOT_INJECTED');
+    await expect(reconcileCloudflareRasterUsageV15(AUTH, 0, 100, undefined as unknown as typeof fetch))
+      .rejects.toThrow('IMAGE_FETCH_NOT_INJECTED');
+  });
+
   it('fails closed when the reported total is implausibly zero and the aggregate cannot carry it', () => {
     expect(decideCloudflareUsageReconciliationV15(unreconciled(0), RESERVE, [0, 0]))
       .toMatchObject({ deliver: false, method: null, reason: 'per-request-usage-implausible' });

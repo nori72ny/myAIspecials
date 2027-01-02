@@ -443,11 +443,14 @@ type CandidateAttemptV15 = {
 export async function generateCloudflareRasterImageFreeProofV15(
   input: RasterImageRequestV15,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
   options: CloudflareRasterFreeProofOptionsV15 = {},
 ): Promise<CloudflareRasterFreeProofResultV15> {
   const auth = credentials(env);
   if (!auth) throw new Error('CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED');
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
 
   const model = (env.ORIGIN_CLOUDFLARE_IMAGE_MODEL?.trim()
     || CLOUDFLARE_RASTER_FREE_PROOF_DEFAULT_MODEL_V15) as CloudflareRasterPricedModelV15;

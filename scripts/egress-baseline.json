@@ -1,7 +1,7 @@
 {
-  "note": "2027-01-02 置換バッチB3(search/ai-news/mcp-oauth)実配線で更新。推移: defaultSenderFallback 8件 → 0件 (search providers/entity-gate/grounding 3、ai-news 3、mcp oauth discovery/token 2)、defaultBinding 31件/16ファイル不変、defaultOriginSearchFetch除去でdirectFetch 2→1。他指標は不変(globalThisFetch 1、httpsRequest 1、netAgent 2、nodeNetImport 3)。合成点(createOriginApp)からgateFetch('search')をchat/streaming/research/grounded/agent文脈へ、gateFetch('ai-news')をai-newsへ、mcpProductionRuntimeからgateFetch('mcp',guardedNodeFetch)をdiscovery/tokenへ伝播。既定OFFではgateFetchが実fetchそのものを返すため本処理挙動不変、未注入はfail closed。単一egress成立・合格ではない(残りdefaultBinding 31件等)。件数が変わるPRはこのファイルも同PRで更新し、差分で推移を示す。reachableFilesは意図的に固定しない。許可リスト28件は全件PENDING-APPROVALのまま。",
+  "note": "2027-01-02 置換バッチB4a(image cloudflare free系)実配線で更新。推移: defaultBinding 31件/16ファイル → 23件/12ファイル (cloudflareRasterFreeGenerationV15 1、cloudflareRasterFreeQuotaV15 3、cloudflareRasterImageProviderV15 3、cloudflareRasterSemanticCriticV15 1)。他指標は不変(globalThisFetch 1、directFetch 1、httpsRequest 1、netAgent 2、defaultSenderFallback 0、nodeNetImport 3)。fetch必須化・未注入はIMAGE_FETCH_NOT_INJECTEDでfail closed(無効・未設定の早期returnは従来どおり)。合成点(createOriginApp)からgateFetch('image')をraster routerへ伝播し、routerの素fetch渡しを除去。既定OFFではgateFetchが実fetchそのものを返すため本処理挙動不変。単一egress成立・合格ではない(残りdefaultBinding 23件等)。件数が変わるPRはこのファイルも同PRで更新し、差分で推移を示す。reachableFilesは意図的に固定しない。許可リスト28件は全件PENDING-APPROVALのまま。",
   "unlisted": {
-    "defaultBinding": 31,
+    "defaultBinding": 23,
     "globalThisFetch": 1,
     "directFetch": 1,
     "httpsRequest": 1,

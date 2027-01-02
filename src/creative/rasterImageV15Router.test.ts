@@ -37,7 +37,9 @@ function cfEnvelope(result: unknown, status = 200): Response {
 function app(env: NodeJS.ProcessEnv = {}) {
   const instance = express();
   instance.use(express.json({ limit: '64kb' }));
-  instance.use(createRasterImageV15Router(env));
+  // B4a: fetch is injected explicitly; delegation resolves the
+  // stubbed global at call time, as the previous bare fetch did.
+  instance.use(createRasterImageV15Router(env, ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args)) as typeof fetch));
   return instance;
 }
 
@@ -1051,4 +1053,9 @@ describe('rasterImageV15Router', () => {
     expect(state.imageRuns).toBe(0);
   });
 
+
+  it('fails closed at construction without an injected fetch (B4a)', () => {
+    expect(() => createRasterImageV15Router(CF_ENV, undefined as unknown as typeof fetch))
+      .toThrow('IMAGE_FETCH_NOT_INJECTED');
+  });
 });
