@@ -151,7 +151,7 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
   ['tsconfig.json', ['166577ad1b6c79a81519689f71b0769e7f465ff3']],
   ['scripts/design-token-lock.js', [
     'a47fc4b878f84bf3b0bf303e6bf7ea5093e27803',
-    // 2027-01-02 design foundation stage 3: !important ceiling ratchet.
+    // 2027-01-02 design foundation stage 3: !important ceiling ratchet (functional ceiling 45 after 320px fix).
     '344722631a1b7613f9dea8bf673e36352215d72b',
   ]],
 ]);
