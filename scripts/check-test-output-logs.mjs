@@ -79,9 +79,22 @@ for (const mod of modules) {
     .filter((f) => f.endsWith('.node-check.mjs'))
     .map((f) => readFileSync(join(core, mod, 'test', f), 'utf8')).join('\n');
   const stale = names.filter((n) => !src.includes(n) && !src.includes(n.replace(/ \(.*\)$/, '')));
+  // D-4 (Perplexity v27): proof scope. Counts + name-existence
+  // alone called a staged log "current" even with one pass name
+  // duplicated over another and a failure line appended, and the
+  // environment line was never judged. A current log is exactly:
+  // header, pinned environment line (supported Node major,
+  // timezone=UTC), then unique pass lines and nothing else.
+  const lines = log.split('\n').filter((l) => l.length > 0);
+  const envOk = /^environment: node=v(20|22|24)\.\d+\.\d+ platform=\S+ arch=\S+ timezone=UTC$/
+    .test(lines[1] ?? '');
+  const shapeOk = lines.length === expected + 2
+    && lines.slice(2).every((l) => /^✔ .+ \(\d+(?:\.\d+)?ms\)$/.test(l));
+  const dupNames = names.length - new Set(names).size;
   if (!header || Number(header[1]) !== expected || Number(header[2]) !== expected
-      || names.length !== expected || stale.length > 0) {
-    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} staleNames=${stale.length}`);
+      || names.length !== expected || stale.length > 0
+      || !envOk || !shapeOk || dupNames > 0) {
+    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} staleNames=${stale.length} dupNames=${dupNames} envOk=${envOk} shapeOk=${shapeOk}`);
     failed = true;
   } else console.log(`[log-check] ${mod}: ${names.length}/${expected} current`);
 }

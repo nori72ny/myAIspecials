@@ -44,6 +44,19 @@ export const HOSTILE_ENV_KEYS = [
   'DYLD_FRAMEWORK_PATH', 'OPENSSL_CONF', 'NODE_EXTRA_CA_CERTS',
 ];
 
+// D-2 (Perplexity v27): LC_ALL overrides LANG and every LC_*
+// category in POSIX locale resolution, yet the v26 pin judged
+// only LANG/LANGUAGE: needsPin({LC_ALL:'ja_JP.UTF-8'}) was false
+// and LC_CTYPE/LC_MESSAGES/LC_TIME survived pinnedEnv (even via
+// extra), so a locale-only caller environment produced evidence
+// in the unpinned process. Judge and strip the whole class.
+export const LOCALE_ENV_KEYS = [
+  'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'LC_COLLATE', 'LC_TIME',
+  'LC_NUMERIC', 'LC_MONETARY', 'LC_PAPER', 'LC_NAME', 'LC_ADDRESS',
+  'LC_TELEPHONE', 'LC_MEASUREMENT', 'LC_IDENTIFICATION',
+];
+const PINNED_LOCALE = /^C(\.UTF-?8)?$/i;
+
 // True when the caller environment would make this process produce
 // evidence under unpinned conditions.
 export function needsPin(env = process.env) {
@@ -51,8 +64,9 @@ export function needsPin(env = process.env) {
     || Boolean(env.TZ && env.TZ !== 'UTC')
     // D-6 (v26): locale survived pinnedEnv (LANG=ja_JP.UTF-8 kept),
     // so message language / collation could vary the evidence.
-    || Boolean(env.LANG && !/^C(\.UTF-?8)?$/i.test(env.LANG))
-    || Boolean(env.LANGUAGE && env.LANGUAGE !== 'C');
+    || Boolean(env.LANG && !PINNED_LOCALE.test(env.LANG))
+    || Boolean(env.LANGUAGE && env.LANGUAGE !== 'C')
+    || LOCALE_ENV_KEYS.some((k) => env[k] && !PINNED_LOCALE.test(env[k]));
 }
 
 // The one pinned child environment. Extra entries are applied
@@ -60,9 +74,13 @@ export function needsPin(env = process.env) {
 // them and every hostile key is deleted after them, so a caller
 // passing { FORCE_COLOR: '1' } as extra still gets a clean env.
 export function pinnedEnv(base = process.env, extra = {}) {
-  const env = { ...base, ...extra, NO_COLOR: '1', TZ: 'UTC',
-    LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' }; // D-6 v26 locale pin
+  const env = { ...base, ...extra };
   for (const k of HOSTILE_ENV_KEYS) delete env[k];
+  // D-2 (v27): strip every LC_* category after extra, then force
+  // the pinned locale; extra can never re-add a category.
+  for (const k of LOCALE_ENV_KEYS) delete env[k];
+  env.NO_COLOR = '1'; env.TZ = 'UTC';
+  env.LC_ALL = 'C'; env.LANG = 'C'; env.LANGUAGE = 'C';
   delete env.NODE_TEST_CONTEXT;
   // Pin bookkeeping never leaks into children: a spawned entry
   // point must judge its own environment from scratch.

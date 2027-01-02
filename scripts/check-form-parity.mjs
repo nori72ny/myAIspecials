@@ -31,9 +31,16 @@ ensurePinnedEnv(import.meta.url);
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = join(repoRoot, 'modules', 'common-core');
 // Excluded by design (form-specific): ledger data, pin, S2 README,
-// test-output.log files, package.json.
+// test-output.log files. D-3 (Perplexity v27): the blanket
+// package.json exclusion also exempted the three MODULE
+// package.json files, which DATA_SEPARATION requires
+// byte-identical (engines included) -- they could drift between
+// forms while the digest still agreed (sharedFiles=51). Only the
+// repo-root package.json is form-specific, and it is outside the
+// walked trees (modules/common-core + scripts), so no package.json
+// exclusion belongs here; shared files are 55 (51 + 3 module package.json + v27 test file).
 const EXCLUDE = [/s2-capability-ledger\/data\//, /s2-capability-ledger\/README\.md$/,
-  /test-output\.log$/, /package\.json$/];
+  /test-output\.log$/];
 const files = [];
 // D-3 (Perplexity v20): a symlinked shared file would hash content
 // from outside the tree, so two forms could agree on a digest neither

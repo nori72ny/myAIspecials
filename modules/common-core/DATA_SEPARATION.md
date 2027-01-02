@@ -9,7 +9,10 @@ ORIGIN（`nori72ny/myAIspecials`）は public リポジトリ、SOLA
 
 - **コードは同一**：`modules/common-core/` の `src/`・`test/`・
   `contract/`・`package.json` と `scripts/run-common-core-tests.mjs` は
-  ORIGIN／SOLA でバイト同一に保つ。本ファイルも同一。
+  ORIGIN／SOLA でバイト同一に保つ。本ファイルも同一。モジュールの
+  `package.json` 3件はパリティdigestの対象（55共有ファイル）に含む
+  （D-3 v27。形別なのはリポジトリ直下の `package.json` のみで、
+  パリティ走査範囲外）。
 - **データは分離**：`s2-capability-ledger/data/` のみが異なる。
   - ORIGIN（public）：マスク台帳
     （`ledgerVersion` が `-masked-public` で終わる）。構造・レコード
