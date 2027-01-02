@@ -365,7 +365,9 @@ function decodeCloudflareResult(body: unknown): Buffer {
 export async function verifyCloudflareRasterFreeModelV15(
   model: string,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
 ): Promise<RasterProviderStatusV15> {
   const auth = credentials(env);
   if (!/^@cf\/[a-z0-9-]+\/[a-z0-9.-]+$/i.test(model) || model.length > 160) {
@@ -395,6 +397,7 @@ export async function verifyCloudflareRasterFreeModelV15(
     externalNetwork: true,
     reason: 'CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED',
   };
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   try {
     const proof = await verifyWorkersFreePlan(auth.accountId, auth.apiToken, model, fetchImpl);
     return {
@@ -433,7 +436,9 @@ export async function verifyCloudflareRasterFreeModelV15(
 
 export async function getCloudflareRasterStatusV15(
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
 ): Promise<RasterProviderStatusV15> {
   const auth = credentials(env);
   const model = env.ORIGIN_CLOUDFLARE_IMAGE_MODEL?.trim() || DEFAULT_MODEL;
@@ -461,6 +466,7 @@ export async function getCloudflareRasterStatusV15(
     externalNetwork: true,
     reason: 'CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED',
   };
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
 
   try {
     const proof = await verifyWorkersFreePlan(auth.accountId, auth.apiToken, model, fetchImpl);
@@ -501,10 +507,13 @@ export async function getCloudflareRasterStatusV15(
 export async function generateCloudflareRasterImageV15(
   input: RasterImageRequestV15,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
 ): Promise<CloudflareRasterImageResultV15> {
   const auth = credentials(env);
   if (!auth) throw new Error('CLOUDFLARE_WORKERS_AI_NOT_CONFIGURED');
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   const model = env.ORIGIN_CLOUDFLARE_IMAGE_MODEL?.trim() || DEFAULT_MODEL;
   if (!ALLOWED_MODELS.has(model)) throw new Error('CLOUDFLARE_WORKERS_AI_MODEL_UNVERIFIED');
 

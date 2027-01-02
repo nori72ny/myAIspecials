@@ -82,7 +82,8 @@ function webp(width: number, height: number) {
 
 describe('cloudflareRasterImageProviderV15', () => {
   it('fails closed without server-only Cloudflare credentials', async () => {
-    await expect(getCloudflareRasterStatusV15({})).resolves.toMatchObject({
+    const fetchMock = vi.fn();
+    await expect(getCloudflareRasterStatusV15({}, fetchMock as unknown as typeof fetch)).resolves.toMatchObject({
       configured: false,
       ready: false,
       zeroCostVerified: false,
@@ -92,6 +93,7 @@ describe('cloudflareRasterImageProviderV15', () => {
       paymentMethodRequired: false,
       secretDelivery: 'server-only',
     });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('accepts only a non-paid Workers account state', async () => {

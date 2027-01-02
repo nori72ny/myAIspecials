@@ -180,7 +180,13 @@ const NON_RETRYABLE_GENERATION_CODES = new Set([
   'CLOUDFLARE_USAGE_RECONCILIATION_FAILED',
 ]);
 
-export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env) {
+export function createRasterImageV15Router(
+  _env: NodeJS.ProcessEnv = process.env,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4a)。
+  fetchImpl: typeof fetch,
+) {
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   const router = Router();
 
   router.get('/api/creative/v1.5/raster/status', (_req, res) => {
@@ -395,7 +401,7 @@ export function createRasterImageV15Router(_env: NodeJS.ProcessEnv = process.env
       const delivery = await generateCloudflareRasterImageFreeProofV15(
         { ...input, width: plan.width, height: plan.height },
         _env,
-        fetch,
+        fetchImpl,
         {
           maxCandidates: candidatePolicyForRasterRequestV15(input.prompt, plan.purpose).recommendedCandidates,
           planContext: {

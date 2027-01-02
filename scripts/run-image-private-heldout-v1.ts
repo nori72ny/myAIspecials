@@ -194,7 +194,7 @@ async function evaluateCase(
         originalRequest:task.prompt,
         bytes,
         mimeType:typedMime,
-      },process.env);
+      },process.env,fetch);
       semantic={
         passed:result.passed,
         safetyPassed:result.safetyPassed,
@@ -284,7 +284,7 @@ async function main():Promise<void>{
   const app=express();
   app.disable('x-powered-by');
   app.use(express.json({limit:'64kb'}));
-  app.use(createRasterImageV15Router(process.env));
+  app.use(createRasterImageV15Router(process.env, fetch));
   const server=http.createServer(app);
   await new Promise<void>((resolve,reject)=>{
     server.once('error',reject);

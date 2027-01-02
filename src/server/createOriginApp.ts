@@ -294,7 +294,7 @@ export function createOriginApp(
   }));
   app.use(createCodingJobV14Router(env, codingStores.jobStore, dispatchCodingJob, codingStores.resultStore));
   app.use(createVisualArtifactV15Router(env));
-  app.use(createRasterImageV15Router(env));
+  app.use(createRasterImageV15Router(env, gateFetch("image") as typeof fetch));
   app.use(createWorldClassImageV16Router(env));
   app.use(createImageGatewayEvalPreflightRouter(env, gateFetch("image") as typeof fetch));
   // The research router gets the same verified zero-cost failover executor as
