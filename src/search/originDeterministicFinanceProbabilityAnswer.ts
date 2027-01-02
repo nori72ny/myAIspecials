@@ -59,8 +59,8 @@ export type OriginFinanceProbabilityPatternId =
   | "F-01-fv" | "F-01-pv" | "F-01-simple" | "F-01-diff"
   | "F-02-fv" | "F-02-monthly-fv" | "F-02-pv" | "F-03" | "F-04" | "F-05-qty" | "F-05-margin"
   | "F-06-gross" | "F-06-from-margin"
-  | "P-01" | "P-02" | "P-03-ev" | "P-03-ev2" | "P-03-ev-sd" | "P-03-dice-ev"
-  | "P-04-all" | "P-04-at-least-one" | "P-04-pair"
+  | "P-01" | "P-02" | "P-02-negative" | "P-03-ev" | "P-03-ev2" | "P-03-ev-sd" | "P-03-dice-ev"
+  | "P-04-all" | "P-04-at-least-one" | "P-04-pair" | "P-04-exclusive"
   | "P-05-combination" | "P-05-permutation"
   | "PC-die-parity" | "PC-dice-both" | "PC-dice-sum" | "PC-coin-exactly"
   | "PC-ball-single" | "PC-ball-sequence" | "PC-card-face" | "PC-lottery-replace";
@@ -116,6 +116,25 @@ function formatPercent(value: number): { text: string; rounded: boolean } {
 
 function formatPercent2(value: number): string {
   return `${(Math.round(value * 100) / 100).toFixed(2)}%`;
+}
+
+/** Percent with up to 4 decimals, trailing zeros trimmed. Used where
+ *  1-decimal display would erase the answer's substance: a negative
+ *  predictive value of 99.8938% must not collapse to 99.9% (its
+ *  complement, the residual risk, is the point), and an exclusive
+ *  pair summing to 66.66% must not read as 66.7% without 約. */
+function formatPercentPrecise(value: number): { text: string; rounded: boolean } {
+  const rounded4 = Math.round(value * 10000) / 10000;
+  const text = `${rounded4.toLocaleString("en-US", { maximumFractionDigits: 4 })}%`;
+  return { text, rounded: Math.abs(rounded4 - value) > 1e-9 };
+}
+
+/** Theoretical (non-integer) break-even quantity with up to 6
+ *  decimals; 約 only when that display itself rounds. */
+function formatQuantityTheory(value: number): { text: string; rounded: boolean } {
+  const rounded6 = Math.round(value * 1000000) / 1000000;
+  const text = rounded6.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  return { text, rounded: Math.abs(rounded6 - value) > 1e-9 };
 }
 
 const NUM = "(\\d+(?:\\.\\d+)?)";
@@ -374,6 +393,26 @@ function parseProbability(core: string): OriginDeterministicFinanceProbabilityQu
     }
     return null;
   }
+  // Negative predictive value (probe C31, external re-inspection
+  // 2027-01-02: computable, abstention was excessive): 「有病率1%、
+  // 感度90%、特異度95%の検査で陰性でした。本当に病気でない確率
+  // はいくらですか」. All three inputs must be stated; the swapped
+  // Bayes call in the builder reuses numericBayesPosterior with
+  // 健康 as the target (prior 100−有病率, P(陰性|健康)=特異度,
+  // P(陰性|病気)=100−感度). A zero denominator (e.g. 有病率100%・
+  // 感度100%, where 陰性 never occurs) fails the primitive check
+  // here and does not fire.
+  if ((m = core.match(new RegExp(`^有病率${NUM}%、感度${NUM}%、特異度${NUM}%の検査で陰性でした。本当に病気でない確率(?:はいくらですか|は)$`)))
+    || (m = core.match(new RegExp(`^ある病気の有病率が${NUM}%、検査の感度が${NUM}%、特異度が${NUM}%のとき、検査で陰性になった人が実際に病気でない確率を求めてください$`)))) {
+    const prevalence = Number(m[1]);
+    const sensitivity = Number(m[2]);
+    const specificity = Number(m[3]);
+    if ([prevalence, sensitivity, specificity].every((p) => p >= 0 && p <= 100)
+      && numericBayesPosterior(100 - prevalence, specificity, 100 - sensitivity).ok) {
+      return make("P-02-negative", { prevalence, sensitivity, specificity });
+    }
+    return null;
+  }
   // Expected value over three stated outcomes (production probes
   // P2/P2b), in both orders. The probabilities must sum to 100 —
   // checked through the primitive itself, so a shape whose outcomes
@@ -424,6 +463,23 @@ function parseProbability(core: string): OriginDeterministicFinanceProbabilityQu
     const pA = Number(m[1]);
     const pB = Number(m[2]);
     if (numericIndependentPair(pA, pB).ok) return make("P-04-pair", { pA, pB });
+    return null;
+  }
+  // Mutually exclusive pair (probe B34, external re-inspection
+  // 2027-01-02: computable, abstention was excessive): 「互いに排反
+  // な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方
+  // 起こる確率と、少なくとも一方が起こる確率を求めてください」.
+  // Exclusivity must be stated (without it, B33, neither number is
+  // determined). Probabilities summing over 100% contradict
+  // exclusivity and do not fire.
+  if ((m = core.match(new RegExp(`^互いに排反な事象Aが起こる確率が${NUM}%、事象Bが起こる確率が${NUM}%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください$`)))
+    || (m = core.match(new RegExp(`^事象Aと事象Bは互いに排反で、Aが起こる確率が${NUM}%、Bが起こる確率が${NUM}%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください$`)))) {
+    const pA = Number(m[1]);
+    const pB = Number(m[2]);
+    if ([pA, pB].every((p) => p >= 0 && p <= 100) && pA + pB <= 100
+      && numericConditionalProbability(100, pA + pB).ok) {
+      return make("P-04-exclusive", { pA, pB });
+    }
     return null;
   }
   if ((m = core.match(new RegExp(`^${NUM}%の確率で${AMOUNT}、${NUM}%の確率で${AMOUNT}、残り${NUM}%は0円がもらえるくじの期待値は$`)))) {
@@ -575,13 +631,24 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
     case "F-05-qty": {
       const r = numericBreakEvenQuantity(o.fixed, o.price, o.variable);
       if (!r.ok) {
-        return ensureEnding(`損益分岐点は存在しません。販売価格(${formatYen(o.price)})が1個あたり変動費(${formatYen(o.variable)})を下回るため、売るほど赤字が増えます`);
+        // price == variable is not 「売るほど赤字が増える」: the loss
+        // stays at the fixed cost however many are sold.
+        const reason = o.price === o.variable
+          ? `販売価格(${formatYen(o.price)})と1個あたり変動費(${formatYen(o.variable)})が等しいため、1個売っても固定費分は回収できません`
+          : `販売価格(${formatYen(o.price)})が1個あたり変動費(${formatYen(o.variable)})を下回るため、売るほど赤字が増えます`;
+        return ensureEnding(`損益分岐点は存在しません。${reason}`);
       }
       const quantity = r.value.quantity;
-      const quantitySurface = Number.isInteger(quantity)
-        ? `${formatCount(quantity)}個`
-        : `約${formatCount(quantity)}個（整数個では${formatCount(Math.ceil(quantity))}個以上で黒字）`;
-      return ensureEnding(`損益分岐点の販売数量は${quantitySurface}、売上高は${formatYenResult(r.value.sales)}です(計算条件:販売価格${formatYen(o.price)}、1個あたり変動費${formatYen(o.variable)})`);
+      if (Number.isInteger(quantity)) {
+        return ensureEnding(`損益分岐点の販売数量は${formatCount(quantity)}個、売上高は${formatYenResult(r.value.sales)}です(計算条件:販売価格${formatYen(o.price)}、1個あたり変動費${formatYen(o.variable)})`);
+      }
+      // Non-integer break-even (external re-inspection 2027-01-02):
+      // the theoretical quantity and the integer quantity actually
+      // needed are different numbers and must not be conflated —
+      // rounding 625.4個 to 「約625個」 reads as if 625個 sufficed.
+      const theory = formatQuantityTheory(quantity);
+      const integerQuantity = Math.ceil(quantity);
+      return ensureEnding(`損益分岐点の販売数量は理論値で${theory.rounded ? "約" : ""}${theory.text}個、売上高は理論値で${formatYenResult(r.value.sales)}です。整数個で販売する場合は${formatCount(integerQuantity)}個以上で黒字になり、その売上高は${formatYen(integerQuantity * o.price)}です(計算条件:販売価格${formatYen(o.price)}、1個あたり変動費${formatYen(o.variable)})`);
     }
     case "F-05-margin": {
       const v = outcome(numericBreakEvenSalesByMargin(o.fixed, o.marginRate));
@@ -614,6 +681,19 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       const scaleLabel = `${b.scale / 10000}万`;
       return ensureEnding(
         `本当に${question.nouns.target}である確率は約${p.text}です。${scaleLabel}${question.nouns.unit}で考えると、${question.nouns.target}の${formatCount(b.targetCount)}${question.nouns.unit}のうち陽性は${formatCount(b.truePositive)}${question.nouns.unit}、${question.nouns.healthy}の${formatCount(b.healthyCount)}${question.nouns.unit}のうち偽陽性は${formatCount(b.falsePositive)}${question.nouns.unit}で、陽性は合計${formatCount(b.totalPositive)}${question.nouns.unit}。そのうち本当に${question.nouns.target}なのは${formatCount(b.truePositive)}${question.nouns.unit}です`,
+      );
+    }
+    case "P-02-negative": {
+      // Swapped Bayes: 健康 is the target, 陰性 is the evidence.
+      // breakdown.targetCount = 健康な人, truePositive = 健康で陰性,
+      // healthyCount = 病気の人, falsePositive = 病気なのに陰性.
+      const v = outcome(numericBayesPosterior(100 - o.prevalence, o.specificity, 100 - o.sensitivity));
+      if (v === null) return "";
+      const b = v.breakdown;
+      const p = formatPercentPrecise(v.posteriorPercent);
+      const scaleLabel = `${b.scale / 10000}万`;
+      return ensureEnding(
+        `本当に病気でない確率(陰性的中率)は${p.rounded ? "約" : ""}${p.text}です。${scaleLabel}人で考えると、病気の${formatCount(b.healthyCount)}人のうち陰性は${formatCount(b.falsePositive)}人、健康な${formatCount(b.targetCount)}人のうち陰性は${formatCount(b.truePositive)}人で、陰性は合計${formatCount(b.totalPositive)}人。そのうち本当に病気でないのは${formatCount(b.truePositive)}人です(計算条件:有病率${o.prevalence}%、感度${o.sensitivity}%、特異度${o.specificity}%)`,
       );
     }
     case "P-03-ev": {
@@ -665,6 +745,13 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       const both = formatPercent(v.bothPercent);
       const either = formatPercent(v.atLeastOnePercent);
       return ensureEnding(`事象Aと事象Bが独立である前提で、両方起こる確率は${both.rounded ? "約" : ""}${both.text}(${o.pA}%×${o.pB}%)、少なくとも一方が起こる確率は${either.rounded ? "約" : ""}${either.text}です(どちらも起こらない確率の余事象)`);
+    }
+    case "P-04-exclusive": {
+      const both = outcome(numericClassicalProbability(0, 100));
+      const either = outcome(numericConditionalProbability(100, o.pA + o.pB));
+      if (both === null || either === null) return "";
+      const eitherSurface = formatPercentPrecise(either);
+      return ensureEnding(`事象Aと事象Bが互いに排反である前提で、両方起こる確率は${formatPercentPrecise(both).text}、少なくとも一方が起こる確率は${eitherSurface.rounded ? "約" : ""}${eitherSurface.text}です(${o.pA}%+${o.pB}%。排反な事象では両方は同時に起こりません)`);
     }
     case "P-05-combination": {
       const v = outcome(numericCombination(o.n, o.r));
