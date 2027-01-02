@@ -215,6 +215,8 @@
      curve for the sidebar / drawer and its scrim — fast start, long
      quiet settle, never a bounce or overshoot. */
   --ease-panel: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-fast: 140ms;
+  --duration-base: 200ms;
   --duration-panel: 300ms;
 }
 
@@ -375,7 +377,7 @@
   :focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
   * { scrollbar-color: var(--border-strong) transparent; scrollbar-width: thin; }
 }
 
@@ -525,12 +527,12 @@
 }
 @keyframes origin-scrim-in { from { opacity: 0; } to { opacity: 1; } }
 .origin-sidebar-item {
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--text-secondary);
   font-weight: 500;
   /* 背景色は遷移させない：選択が移るとき旧項目の淡色が残り、
      新項目と一瞬二重選択に見える（日次巡回2026-12-27）。 */
-  transition: color 140ms ease;
+  transition: color var(--duration-fast) ease;
 }
 .origin-sidebar-item:hover:not(:disabled) { background: var(--bg-surface-muted); color: var(--text-primary); }
 /* UI/UX P1: sidebar group labels (11 items grouped 5 + 4 so the eye
@@ -963,7 +965,7 @@ body:has([data-testid="artifact-live-steering"]) .origin-pwa-update-notice {
    answer qualifies for (see selectAnswerRefinementOptions in
    OriginAnswerMarkdown). */
 .origin-answer-actions .origin-answer-refinements button { flex: 0 0 auto; min-width: 0; min-height: 44px; height: 44px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
-.origin-answer-actions .origin-answer-refinements button .origin-answer-refinement-label { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: inherit; font-size: 14px; white-space: nowrap; }
+.origin-answer-actions .origin-answer-refinements button .origin-answer-refinement-label { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: var(--radius-full); background: transparent; color: inherit; font-size: 14px; white-space: nowrap; }
 .origin-answer-actions .origin-answer-refinements button:hover { color: var(--text-primary); }
 .origin-answer-actions .origin-answer-refinements button:hover .origin-answer-refinement-label { background: var(--accent-soft); }
 

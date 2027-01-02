@@ -72,6 +72,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
   });
   const [card, setCard] = useState<{ cardId: string; label: string; expiresAt: number } | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const stopConfirmRef = useRef<HTMLDivElement | null>(null);
   // 承認カード作成直後にカード自体が見える位置へ寄せる（2026-12-25
   // Preview実測: 狭幅では「詳しい操作」から作るとカードがスクロール
   // 領域上方で画面外だった）。新しいカードのときだけ1回。block:'nearest'
@@ -697,6 +698,20 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
     onStopStateChange?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stop.state]);
+  // A1初期可視性（2026-12-31同一SHA再測）: detailsを一度も開かない
+  // 初期状態で緊急停止すると、停止確認欄はdetails外・スクロール領域外に
+  // あってもパネル自体が画面外で、初期表示では押せなかった（pc1280
+  // y=936/800、390px y=1233/844。スクロールすれば到達可能だった）。
+  // 停止要求へ遷移したとき（既に停止要求中で表示されたときも含む）に
+  // 1回だけ、確認欄が画面中央に来るよう即時スクロールする。安全操作の
+  // ため滑らか移動は使わない。ack等で状態が変わらない間は再実行せず、
+  // 手動スクロールを邪魔しない。判定・承認・停止状態には触れない。
+  useEffect(() => {
+    if (stop.state !== 'stop_requested') return;
+    const el = stopConfirmRef.current;
+    if (!el || typeof el.scrollIntoView !== 'function') return;
+    el.scrollIntoView({ block: 'center', behavior: 'auto' });
+  }, [stop.state]);
   // 承認カードの残り秒数を1秒ごとに更新する。
   useEffect(() => {
     if (!card) return;
@@ -735,7 +750,7 @@ export function OriginJarvisUnifiedPanel({ endpoint, brain, deviceResolution, pe
       {/* 停止確認はスクロール領域の外（ヘッダー直下）に固定する。390px実測で
           領域内だと初期位置で下部バーに覆われ中心が押せなかったため（2026-12-26）。 */}
       {stop.state === 'stop_requested' && (
-        <div data-testid="origin-jarvis-unified-stop-confirm" className="origin-jarvis__card origin-jarvis__stop-confirm">
+        <div ref={stopConfirmRef} data-testid="origin-jarvis-unified-stop-confirm" className="origin-jarvis__card origin-jarvis__stop-confirm">
           {companionConnected ? (<>
           <p role="alert" className="origin-jarvis__card-note">
             停止を完了するには、残りの停止確認を押してください。

@@ -147,6 +147,14 @@ export const ORIN_AI_NEWS_ENRICH_CONCURRENCY = 4;
  * 打ち切る（リンクは保ち、日時だけ出さない）。
  */
 export const ORIN_AI_NEWS_VERIFY_TIMEOUT_MS = 3_000;
+/**
+ * 遮断（blocked）時の代替取得1回分の上限（2027-01-02）。
+ * 本取得が遮断応答を返した場合だけ、同じ記事 URL を
+ * モバイル UA＋Accept 系ヘッダで1回だけ引き直す。全体の
+ * 追加待ちはこの上限まで（遮断された見出しだけ、並行数4の
+ * 枠組みは不変）で、本取得の期限（3秒）は削らない。
+ */
+export const ORIN_AI_NEWS_VERIFY_FALLBACK_TIMEOUT_MS = 2_000;
 export const ORIN_AI_NEWS_TIMEOUT_MS = 20_000;
 export const ORIN_AI_NEWS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const ORIN_AI_NEWS_STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
@@ -560,6 +568,23 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
  * 403・429・5xx・通信失敗・期限切れは、サーバー側が遮断
  * されているだけで利用者は到達できる可能性があるため、
  * リンクは保ち、日時だけ出さない（未検証の日時を混ぜない）。
+ *
+ * 遮断時の代替経路（2027-01-02、本番実測で日時欠落2件が
+ * 両方 blocked だったことへの対策）：遮断応答が返った場合
+ * だけ、同じ記事 URL をモバイル UA＋Accept／Accept-Language
+ * 付きで1回だけ引き直す。根拠は同日の実測で、BigGo
+ * ファイナンスの記事はデスクトップ UA では bot 確認ページ
+ * へ 302 されたが、モバイル UA では 200 で記事ページが
+ * 取れ datePublished も読めた（2/2）。AMP 変形
+ * （?output=1・/amp・?amp=1）は同媒体でもビジネス+IT
+ * でも効かず、URL を変えると別記事の日時を拾う危険も
+ * あるため採用しない。ビジネス+IT は全変形が 403
+ * （IP 側の遮断とみられる）で、この代替でも届かない
+ * 場合は従来どおり日時なし＋blocked を維持する。
+ * 日時の取得元は代替でも記事ページ自身のみで、抽出・
+ * 鮮度・妥当性の検査は本取得と同一の経路を通す。
+ * 代替が失敗・別ホストへ遷移・404 等でも、本取得の
+ * 結果（リンク保持＋blocked）を悪化させない。
  */
 interface OrinAiNewsVerification {
   url: string | null;
@@ -568,20 +593,20 @@ interface OrinAiNewsVerification {
   dateReason: OrinAiNewsDateReason;
 }
 
-async function verifyArticleUrl(
+/** 代替取得の UA（モバイル表示の記事ページを引くための汎用 UA）。 */
+const ORIN_AI_NEWS_FALLBACK_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+async function attemptVerifyArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
   signal: AbortSignal,
   nowMs: number,
+  headers: Record<string, string>,
 ): Promise<OrinAiNewsVerification> {
-  // 安全でない記事URLは取得もリンク表示もしない（SSRF遮断。
-  // 通信失敗時の「リンクは保つ」扱いとは分ける）。
-  if (!isSafeHttpsUrl(url)) {
-    return { url: null, urlReason: "unresolved", dateReason: "no-url" };
-  }
   try {
     const response = await fetchWithSafeHttpsRedirects(fetchImpl, url, {
-      headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+      headers,
       signal,
     });
     // redirect 先は hop ごとに検査済み。注入fetchが内部で辿った
@@ -608,6 +633,72 @@ async function verifyArticleUrl(
     }
     return { url, urlReason: "resolved", dateReason: "unreachable" };
   }
+}
+
+async function verifyArticleUrl(
+  fetchImpl: OriginSearchFetch,
+  url: string,
+  verifyTimeoutMs: number,
+  nowMs: number,
+): Promise<OrinAiNewsVerification> {
+  // 安全でない記事URLは取得もリンク表示もしない（SSRF遮断。
+  // 通信失敗時の「リンクは保つ」扱いとは分ける）。
+  if (!isSafeHttpsUrl(url)) {
+    return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+  }
+  const primaryController = new AbortController();
+  const primaryTimer = setTimeout(() => primaryController.abort(), verifyTimeoutMs);
+  let primary: OrinAiNewsVerification;
+  try {
+    primary = await attemptVerifyArticleUrl(
+      fetchImpl,
+      url,
+      primaryController.signal,
+      nowMs,
+      { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+    );
+  } finally {
+    clearTimeout(primaryTimer);
+  }
+  // 代替は遮断応答が返った場合だけ1回。期限切れ・通信失敗
+  // （unreachable）は予算を使い切っているか再取得でも回復
+  // しにくいため引き直さない。404／410 確定・日時取得済み・
+  // メタデータなしも引き直さない。
+  if (primary.dateReason !== "blocked" || !primary.url) return primary;
+  if (!isSafeHttpsUrl(primary.url) || isOrinAiNewsRedirectorUrl(primary.url)) return primary;
+  const primaryHostname = new URL(primary.url).hostname;
+  const fallbackController = new AbortController();
+  const fallbackTimer = setTimeout(
+    () => fallbackController.abort(),
+    ORIN_AI_NEWS_VERIFY_FALLBACK_TIMEOUT_MS,
+  );
+  let fallback: OrinAiNewsVerification;
+  try {
+    fallback = await attemptVerifyArticleUrl(
+      fetchImpl,
+      primary.url,
+      fallbackController.signal,
+      nowMs,
+      {
+        "User-Agent": ORIN_AI_NEWS_FALLBACK_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ja,en;q=0.8",
+      },
+    );
+  } finally {
+    clearTimeout(fallbackTimer);
+  }
+  // 代替で記事ページが読めた場合だけ採用する。遷移先が別
+  // ホスト（hostname 完全一致でない）なら別記事・ログイン
+  // ページ等の可能性があるため日時を採用しない。代替の
+  // 404・遮断・通信失敗でも本取得の結果を維持する。
+  if (!fallback.url || !isSafeHttpsUrl(fallback.url)) return primary;
+  if (new URL(fallback.url).hostname !== primaryHostname) return primary;
+  if (fallback.dateReason === "article-metadata" || fallback.dateReason === "article-visible") {
+    return fallback;
+  }
+  if (fallback.dateReason === "no-metadata") return fallback;
+  return primary;
 }
 
 
@@ -706,14 +797,9 @@ async function enrichHeadlineItem(
       const cls = classifyOrinAiNewsHeadline(item.title, item.source);
       return { title: item.title, url: null, source: item.source, category: cls.category, ...(cls.vendor ? { vendor: cls.vendor } : {}), urlReason: "unresolved", dateReason: "no-url" };
     }
-    const verifyController = new AbortController();
-    const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
-    let verified: OrinAiNewsVerification;
-    try {
-      verified = await verifyArticleUrl(fetchImpl, url, verifyController.signal, nowMs);
-    } finally {
-      clearTimeout(verifyTimer);
-    }
+    // 到達確認の期限管理は verifyArticleUrl 側（本取得
+    // verifyTimeoutMs＋遮断時の代替1回分まで）。
+    const verified = await verifyArticleUrl(fetchImpl, url, verifyTimeoutMs, nowMs);
     const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
@@ -787,8 +873,9 @@ function completenessScore(item: OrinAiNewsHeadlineItem): number {
 
 /**
  * 候補から表示分を選ぶ（再々監査 2026-12-12）。重複は最も
- * 完全な1件に寄せ、完全さの順（同点は元の順序を保つ）に
- * 並べて表示数まで出す。
+ * 完全な1件に寄せ、カテゴリ優先→完全さ→日時降順（同点は
+ * 元の順序を保つ）に並べる。表示枠の埋め方は日時取得済み
+ * 優先（2027-01-02、下記）の3層で、表示数まで出す。
  */
 export function selectOrinAiNewsHeadlines(
   candidates: OrinAiNewsHeadlineItem[],
@@ -812,17 +899,51 @@ export function selectOrinAiNewsHeadlines(
       || completenessScore(b.item) - completenessScore(a.item)
       || (Date.parse(b.item.publishedAt ?? "") || 0) - (Date.parse(a.item.publishedAt ?? "") || 0)
       || a.index - b.index);
-  // 鮮度（2026-12-30 本番実測：86日前の記事が「最新」に
-  // 混入した）。記事日付が鮮度上限より古い見出しは、他に
-  // 候補がある限り表示から外し、足りない時だけ末尾で補う。
-  // 日時なしは古いとは限らないため対象にしない。
-  const isStale = (item: OrinAiNewsHeadlineItem): boolean => {
-    const ms = Date.parse(item.publishedAt ?? "");
+  // 日時取得済み優先（2027-01-02 本番実測：表示7件中、日時
+  // 5/7。欠落2件は blocked で、取得側の代替経路は本番出口
+  // IP では遮断され効かなかったため、選別側で対処する）。
+  // 診断：従来の並びはカテゴリ優先度が完全性より上にあり、
+  // 完全性（日時 +1）は同優先度内の tie-break に過ぎない。
+  // そのため優先度の高い日時なし記事（新バージョン 200＋
+  // ベンチマーク 20 等）は、日時取得済みの低優先度候補が
+  // 残っていてもそれを押しのけて表示に入っていた。鮮度判定
+  // でも日時なしは「古くない」側に置かれ、鮮度切れの日時
+  // 取得済みより前に来ていた。
+  // 対策：表示枠は「鮮度内の日時取得済み」→「日時なし」→
+  // 「鮮度切れの日時取得済み」の順に埋め、各層内では従来の
+  // 並び（カテゴリ優先→完全性→日時降順→安定順）を保つ。
+  // 日時なしは、鮮度内の日時取得済み候補が表示数に満たない
+  // 場合の補充に回る。重要カテゴリ（新バージョン・仕様変更
+  // 等）の日時なしにも例外は設けない：例外を設けると、遮断
+  // 媒体の日時なし記事が再び日時取得済み候補を押しのけ、
+  // 対策の目的を果たさないため。重要度は日時取得済み層内の
+  // 順序と、補充に回った日時なし層内の順序に反映される。
+  // 日時なしを鮮度切れより前に置くのは従来どおり（日時なし
+  // は古いとは限らず、鮮度切れは古いことが確定している
+  // ため。2026-12-30 本番実測で86日前の記事が「最新」に
+  // 混入したことへの鮮度上限もこの層分けで維持する）。
+  // publishedAt が解釈できない値の場合も日時なしとして扱う。
+  // 候補数（14件）は拡大しない：候補を増やすと解決・到達
+  // 確認の上流取得と待ち時間が比例して増える一方、本番で
+  // 鮮度内の日時取得済み候補が表示数に満たなかった証拠は
+  // まだ無い（分かっているのは表示が 5/7 だったことだけ）。
+  // 本番再測定で候補内の日時取得済み件数が表示数未満だと
+  // 分かれば、その時点で候補拡大を別途判断する。
+  const dateMs = (item: OrinAiNewsHeadlineItem): number => Date.parse(item.publishedAt ?? "");
+  const isDatedFresh = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
+    return Number.isFinite(ms) && nowMs - ms <= ORIN_AI_NEWS_FRESH_LIMIT_MS;
+  };
+  const isDatedStale = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
     return Number.isFinite(ms) && nowMs - ms > ORIN_AI_NEWS_FRESH_LIMIT_MS;
   };
-  const fresh = ranked.filter((entry) => !isStale(entry.item));
-  const stale = ranked.filter((entry) => isStale(entry.item));
-  return [...fresh, ...stale].slice(0, displayCount).map((entry) => entry.item);
+  const datedFresh = ranked.filter((entry) => isDatedFresh(entry.item));
+  const undated = ranked.filter((entry) => !Number.isFinite(dateMs(entry.item)));
+  const datedStale = ranked.filter((entry) => isDatedStale(entry.item));
+  return [...datedFresh, ...undated, ...datedStale]
+    .slice(0, displayCount)
+    .map((entry) => entry.item);
 }
 
 /** 同時実行数を絞って候補を処理する（上流の制限との衝突を減らす）。 */
