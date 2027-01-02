@@ -82,7 +82,12 @@ describe("tryBuildRankListAnswer", () => {
     });
     expect(answer).not.toBeNull();
     expect(answer!.text).toContain("- 1位 琵琶湖 [S3]");
-    expect(answer!.text).toContain("- 2位 霞ヶ浦 [S4]");
+    // Elimination cites every source the derivation used (the
+    // rank-1 source S3 AND the ahead-names source S4) and says
+    // it is a derivation — never the サロマ湖 page alone
+    // (2027-01-02 re-inspection, major defect).
+    expect(answer!.text).toContain("- 2位 霞ヶ浦 [S3]");
+    expect(answer!.text).toContain("[S4](https://ja.wikipedia.org/wiki/サロマ湖)（消去法で導出：");
     expect(answer!.text).toContain("- 3位 サロマ湖（約152平方キロメートル） [S4]");
     expect(answer!.text).not.toContain("スペリオル湖");
     expect(answer!.text).not.toContain("桧原湖");
@@ -350,5 +355,218 @@ describe("2027-01-02 external inspection shapes", () => {
     if (attempt.established && attempt.via === "packet-sentences") {
       expect(attempt.text).not.toContain("- S2: 諏訪湖");
     }
+  });
+});
+
+/**
+ * 2027-01-02 re-inspection (ChatGPT, 7.7/10, one major
+ * defect): Q1's elimination-derived 2位 霞ヶ浦 cited only the
+ * サロマ湖 page (claim/citation mismatch); Q3 presented
+ * 富士山's 三角点 elevation 3775.56m as the plain height;
+ * confirmed ranges stayed narrow because the rank-table
+ * reader missed common table/prose shapes. These tests pin
+ * the structural fixes: mechanical citation correspondence,
+ * elimination citing all derivation sources with the
+ * derivation stated (or falling back to unconfirmed),
+ * definition-noted values with 最高地点 preferred, and the
+ * widened table/prose reading without guessing.
+ */
+describe("2027-01-02 re-inspection shapes (7.7/10, major 1)", () => {
+  const MOUNTAIN_QUESTION = "日本の山を高い順に教えてください。";
+
+  it("elimination without a verified rank-1 leg falls back to the unresolved group, never a lone mismatched link", () => {
+    // Only the サロマ湖 page: 霞ヶ浦=2位 cannot be derived
+    // (rank 1 unverified), so no 2位 claim and no citation
+    // pretending the サロマ湖 page states it.
+    const answer = tryBuildRankListAnswer({
+      question: L1_QUESTION,
+      sources: [saroma()],
+      language: "ja",
+    });
+    expect(answer).not.toBeNull();
+    expect(answer!.text).not.toContain("- 2位 霞ヶ浦");
+    expect(answer!.text).toContain("3位より上位（順位の内訳は出典で確認できず）: 琵琶湖、霞ヶ浦 [S1]");
+    expect(answer!.text).toContain("- 3位 サロマ湖（約152平方キロメートル） [S1]");
+  });
+
+  it("三角点 value yields to the 最高地点 value stated in the same source", () => {
+    const fuji = source({
+      title: "富士山",
+      url: "https://ja.wikipedia.org/wiki/富士山",
+      excerpt:
+        "富士山（ふじさん）は、日本最高峰の山である。標高3775.56m（三角点）、最高地点3776.14mである。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [fuji],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 富士山（最高地点3776.14m） [S1]");
+    expect(answer!.text).not.toContain("3775.56");
+  });
+
+  it("a lone 三角点 value rides only with its definition note, never as the plain height", () => {
+    const fuji = source({
+      title: "富士山",
+      url: "https://ja.wikipedia.org/wiki/富士山",
+      excerpt: "富士山は日本最高峰である。三角点の標高は3775.56mである。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [fuji],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 富士山（三角点の標高3775.56m） [S1]");
+    expect(answer!.text).not.toContain("富士山（3775.56m）");
+  });
+
+  it("a value whose digits are not in the cited source is stripped, keeping the verified rank", () => {
+    // The list sentence states a value; the sibling subject
+    // value must not replace it with digits from elsewhere,
+    // and a parenthetical without a number is not a value.
+    const list = source({
+      title: "日本の湖沼一覧",
+      url: "https://example.jp/lakes",
+      excerpt: "日本の湖は面積順に、1位 琵琶湖（滋賀県）、2位 霞ヶ浦（茨城県）である。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [list],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 琵琶湖 [S1]");
+    expect(answer!.text).toContain("- 2位 霞ヶ浦 [S1]");
+    expect(answer!.text).not.toContain("（滋賀県）");
+  });
+
+  it("reads a table whose intro mentions 順位 before the real header, with wide rows", () => {
+    const table = source({
+      title: "日本の山一覧 (高さ順)",
+      url: "https://example.jp/mountains-table",
+      excerpt:
+        "日本の山の順位は標高で決まる。順位 山名 よみ 山系 都道府県 緯度 経度 標高/m 備考 1 富士山 ふじさん 独立峰 山梨県 静岡県 35.36 138.73 3776.14 最高峰 2 北岳 きただけ 赤石山脈 山梨県 35.67 138.24 3193.2 なし 3 奥穂高岳 おくほたかだけ 飛騨山脈 長野県 岐阜県 36.29 137.65 3190 なし",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [table],
+      language: "ja",
+    });
+    // 緯度/経度 are not metric columns; the 標高 column value
+    // is the first metric number in each wide row.
+    expect(answer!.text).toContain("- 1位 富士山（標高3776.14m） [S1]");
+    expect(answer!.text).toContain("- 2位 北岳（標高3193.2m） [S1]");
+    expect(answer!.text).toContain("- 3位 奥穂高岳（標高3190m） [S1]");
+  });
+
+  it("reads glued rank-table rows (no spaces survived flattening)", () => {
+    const table = source({
+      title: "日本の山一覧 (高さ順)",
+      url: "https://example.jp/mountains-glued",
+      excerpt:
+        "日本の山一覧（高さ順）。順位山名よみ標高/m1富士山ふじさん3776.142北岳きただけ3193.23奥穂高岳おくほたかだけ3190",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [table],
+      language: "ja",
+    });
+    expect(answer).not.toBeNull();
+    expect(answer!.text).toContain("- 1位 富士山（標高3776.14m） [S1]");
+    expect(answer!.text).toContain("- 2位 北岳（標高3193.2m） [S1]");
+    expect(answer!.text).toContain("- 3位 奥穂高岳（標高3190m） [S1]");
+  });
+
+  it("prefers a 最高地点 table column and notes a 三角点 column", () => {
+    const both = source({
+      title: "日本の山一覧 (高さ順)",
+      url: "https://example.jp/mountains-both",
+      excerpt:
+        "日本の山一覧（高さ順）。順位 山名 よみ 三角点標高/m 最高地点/m 1 富士山 ふじさん 3775.56 3776.14 2 北岳 きただけ 3192.0 3193.2",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [both],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 富士山（最高地点3776.14m） [S1]");
+    expect(answer!.text).not.toContain("3775.56");
+
+    const triangulationOnly = source({
+      title: "日本の山一覧 (高さ順)",
+      url: "https://example.jp/mountains-tri",
+      excerpt:
+        "日本の山一覧（高さ順）。順位 山名 よみ 三角点標高/m 1 富士山 ふじさん 3775.56 2 北岳 きただけ 3192.0",
+    });
+    const noted = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [triangulationOnly],
+      language: "ja",
+    });
+    expect(noted!.text).toContain("- 1位 富士山（三角点の標高3775.56m） [S1]");
+  });
+
+  it("reads name-before-rank and numbered-list prose, and 国内最大 superlative", () => {
+    const prose = source({
+      title: "日本の高い山",
+      url: "https://example.jp/mountains-prose",
+      excerpt: "日本の山では、富士山が1位、北岳が2位、奥穂高岳が3位である。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: MOUNTAIN_QUESTION,
+      sources: [prose],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 富士山 [S1]");
+    expect(answer!.text).toContain("- 2位 北岳 [S1]");
+    expect(answer!.text).toContain("- 3位 奥穂高岳 [S1]");
+
+    const numbered = source({
+      title: "日本の湖沼ランキング",
+      url: "https://example.jp/lakes-numbered",
+      excerpt: "日本の湖の面積ランキングは、1.琵琶湖（669.26平方キロメートル）、2.霞ヶ浦（168.20平方キロメートル）、3.サロマ湖（151.63平方キロメートル）である。",
+    });
+    const lakes = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [numbered],
+      language: "ja",
+    });
+    expect(lakes!.text).toContain("- 1位 琵琶湖（669.26平方キロメートル） [S1]");
+    expect(lakes!.text).toContain("- 2位 霞ヶ浦（168.20平方キロメートル） [S1]");
+    expect(lakes!.text).toContain("- 3位 サロマ湖（151.63平方キロメートル） [S1]");
+
+    const domestic = source({
+      title: "琵琶湖",
+      url: "https://ja.wikipedia.org/wiki/琵琶湖",
+      excerpt: "琵琶湖は国内最大の湖である。面積は669.26平方キロメートルである。",
+    });
+    const domesticAnswer = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [domestic],
+      language: "ja",
+    });
+    expect(domesticAnswer!.text).toContain("- 1位 琵琶湖（669.26平方キロメートル） [S1]");
+  });
+
+  it("reads the name-after explicit and superlative forms", () => {
+    const after = source({
+      title: "日本の湖",
+      url: "https://example.jp/lakes-after",
+      excerpt: "日本最大の湖は琵琶湖である。日本で2番目に大きい湖は霞ヶ浦である。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [after],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 琵琶湖 [S1]");
+    expect(answer!.text).toContain("- 2位 霞ヶ浦 [S1]");
+  });
+
+  it("synthesis contract carries citation correspondence, elimination, and definition rules", () => {
+    const contract = rankOrderSynthesisContract(L2_QUESTION, "ja");
+    expect(contract).toContain("引用は主張と対応");
+    expect(contract).toContain("消去法で導いた順位は、導出に使った全ての出典を併記");
+    expect(contract).toContain("三角点の標高のように定義の異なる値");
+    expect(contract).toContain("最高地点の値があればそちらを優先");
   });
 });
