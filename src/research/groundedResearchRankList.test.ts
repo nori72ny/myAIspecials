@@ -193,3 +193,162 @@ describe("synthesis contract", () => {
     expect(ordinary).not.toContain("順位リスト形式");
   });
 });
+
+/**
+ * 2027-01-02 external inspection (ChatGPT, 6.2/10, no major
+ * factual defect): Q1 lake superlative 9.1 (source correspondence
+ * 7.5, unrelated sources, no area value), Q2 lake ranking 8.6
+ * (source correspondence 7.0, no 1st/2nd breakdown, unrelated
+ * sources), Q3 mountain ranking 5.0 (rank form 1.0: no explicit
+ * rank sentence in evidence, fell to excerpt dump, 筑波山 mixed
+ * in). Fixtures use the real rank-table shapes (日本の山一覧
+ * （高さ順）/ 湖沼面積一覧: 順位・名称・読み・値の行) as
+ * flattened excerpts.
+ */
+describe("2027-01-02 external inspection shapes", () => {
+  const mountainTable = () => source({
+    title: "日本の山一覧 (高さ順)",
+    url: "https://ja.wikipedia.org/wiki/日本の山一覧_(高さ順)",
+    excerpt:
+      "日本の山一覧（高さ順）は、標高順の日本の山の一覧。高さ順の100山リストは、国土地理院発行の日本の山岳標高一覧に準拠した、標高順の100山の一覧。 順位 山名 よみ 標高/m 山系 都道府県 1 富士山 ふじさん 3776.14 独立峰 山梨県 静岡県 2 北岳 きただけ 3193.2 赤石山脈（南アルプス） 山梨県 3 奥穂高岳 おくほたかだけ 3190 飛騨山脈（北アルプス） 長野県 岐阜県 3 間ノ岳 あいのたけ 3190 赤石山脈（南アルプス） 山梨県 静岡県 5 槍ヶ岳 やりがたけ 3180 飛騨山脈（北アルプス） 長野県",
+  });
+  const tsukuba = () => source({
+    title: "筑波山",
+    url: "https://ja.wikipedia.org/wiki/筑波山",
+    excerpt: "筑波山（つくばさん）は、茨城県つくば市にある標高877mの山で、日本百名山の一つである。",
+  });
+
+  it("Q3 shape: mountain rank-table rows become the rank list (ties kept), 筑波山 and its source excluded", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "日本の山を高い順に教えてください。",
+      sources: [tsukuba(), mountainTable()],
+      language: "ja",
+      nowMs: Date.parse("2027-01-02T00:00:00.000Z"),
+    });
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("rank-list");
+    expect(attempt.text).toContain("- 1位 富士山（標高3776.14m） [S2]");
+    expect(attempt.text).toContain("- 2位 北岳（標高3193.2m） [S2]");
+    expect(attempt.text).toContain("- 3位 奥穂高岳（標高3190m） [S2]");
+    expect(attempt.text).toContain("- 3位 間ノ岳（標高3190m） [S2]");
+    expect(attempt.text).toContain("- 5位 槍ヶ岳（標高3180m） [S2]");
+    expect(attempt.text).not.toContain("筑波山");
+    expect(attempt.text).not.toContain("そのままお伝えします");
+    // Source list: only the contributing table page, S-number preserved.
+    expect(attempt.text).toContain("- S2: 日本の山一覧 (高さ順)");
+    expect(attempt.text).not.toContain("- S1:");
+  });
+
+  it("Q2 shape: lake area table gives the 1st/2nd breakdown with header unit and stated as-of date", () => {
+    const lakeTable = source({
+      title: "日本の湖沼一覧",
+      url: "https://example.jp/lakes-ranking",
+      excerpt:
+        "日本の湖の面積の大きい順の一覧。面積は2025年10月1日時点の値。 順位 湖沼 読み方 都道府県 面積（km²） 最大の深さ（m） 1 琵琶湖 びわこ 滋賀県 669.26 103.8 2 霞ヶ浦 かすみがうら 茨城県 168.20 11.9 3 サロマ湖 さろまこ 北海道 151.63 19.6",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [greatLakes(), lakeTable],
+      language: "ja",
+    });
+    expect(answer).not.toBeNull();
+    expect(answer!.text).toContain("- 1位 琵琶湖（面積669.26km²、2025年10月1日時点） [S2]");
+    expect(answer!.text).toContain("- 2位 霞ヶ浦（面積168.20km²、2025年10月1日時点） [S2]");
+    expect(answer!.text).toContain("- 3位 サロマ湖（面積151.63km²、2025年10月1日時点） [S2]");
+    expect(answer!.text).not.toContain("スペリオル湖");
+    expect(answer!.usedSourceIndices).toEqual([1]);
+  });
+
+  it("Q1 shape: superlative rank 1 carries the area value stated in a sibling sentence of the same source", () => {
+    const biwaWithArea = source({
+      title: "琵琶湖",
+      url: "https://ja.wikipedia.org/wiki/琵琶湖",
+      excerpt: "琵琶湖（びわこ）は、滋賀県にある日本最大の湖である。面積は669.26平方キロメートルである。",
+    });
+    const attempt = tryGroundedResearchReconstruction({
+      question: L1_QUESTION,
+      sources: [greatLakes(), biwaWithArea],
+      language: "ja",
+      nowMs: Date.parse("2027-01-02T00:00:00.000Z"),
+    });
+    expect(attempt.via).toBe("rank-list");
+    expect(attempt.text).toContain("- 1位 琵琶湖（669.26平方キロメートル） [S2]");
+    expect(attempt.text).toContain("2位以降は、取得した出典では確認できませんでした");
+    expect(attempt.text).not.toContain("五大湖");
+    expect(attempt.text).not.toContain("- S1:");
+  });
+
+  it("reads 「N位は名称（値）」 list prose and 日本最高峰 superlative", () => {
+    const prose = source({
+      title: "日本の高い山",
+      url: "https://example.jp/mountains",
+      excerpt: "日本の山は、1位は富士山（3,776m）、2位は北岳（3,193m）である。富士山は日本最高峰である。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: "日本の山を高い順に教えてください。",
+      sources: [prose],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 富士山（3,776m） [S1]");
+    expect(answer!.text).toContain("- 2位 北岳（3,193m） [S1]");
+  });
+
+  it("「琵琶湖に次ぐ」 states rank 2 and forces rank 1 by elimination", () => {
+    const kasumigaura = source({
+      title: "霞ヶ浦",
+      url: "https://ja.wikipedia.org/wiki/霞ヶ浦",
+      excerpt: "霞ヶ浦は、茨城県にある湖で、日本では琵琶湖に次ぐ大きさの湖である。面積は168.20km²である。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [kasumigaura],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 琵琶湖 [S1]");
+    expect(answer!.text).toContain("- 2位 霞ヶ浦（168.20km²） [S1]");
+  });
+
+  it("rank question with no stated rank abstains in rank form, never an excerpt dump", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "日本の山を高い順に教えてください。",
+      sources: [tsukuba()],
+      language: "ja",
+      nowMs: Date.parse("2027-01-02T00:00:00.000Z"),
+    });
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("rank-list");
+    expect(attempt.sentenceCount).toBe(0);
+    expect(attempt.text).toContain("順位の形で確認できた項目がありませんでした");
+    expect(attempt.text).toContain("1位以降の順位は、取得した出典では確認できませんでした");
+    expect(attempt.text).not.toContain("筑波山");
+    expect(attempt.text).not.toContain("そのままお伝えします");
+    expect(attempt.text).not.toContain("## 出典");
+  });
+
+  it("a non-monotone or headerless number-name sequence is not read as a rank table", () => {
+    const proseNumbers = source({
+      title: "日本の山の話",
+      url: "https://example.jp/mountain-talk",
+      excerpt: "日本の山の話。順位 山名 標高 1 富士山 ふじさん 100 2 北岳 きただけ 9999",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: "日本の山を高い順に教えてください。",
+      sources: [proseNumbers],
+      language: "ja",
+    });
+    expect(answer).toBeNull();
+  });
+
+  it("packet-sentences landing lists only contributing sources", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "琵琶湖について教えてください。",
+      sources: [biwa(), suwa()],
+      language: "ja",
+      nowMs: Date.parse("2027-01-02T00:00:00.000Z"),
+    });
+    expect(attempt.via).not.toBe("rank-list");
+    if (attempt.established && attempt.via === "packet-sentences") {
+      expect(attempt.text).not.toContain("- S2: 諏訪湖");
+    }
+  });
+});
