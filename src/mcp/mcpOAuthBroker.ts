@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { McpOAuthAuthorization, oauthIdentityHash, oauthProviderHash, type McpOAuthIdentity, type McpOAuthPendingStore, type McpOAuthProvider } from './mcpOAuthAuthorization.js';
-import { McpOAuthTokenClient, type McpOAuthTokenEndpoint } from './mcpOAuthTokenClient.js';
+import type { McpOAuthTokenEndpoint } from './mcpOAuthTokenClient.js';
 import { McpOAuthTokenCipher, oauthFailure, validateOAuthOwner, type McpOAuthGrant, type McpOAuthGrantStore, type McpOAuthTokens } from './mcpOAuthTokens.js';
 
 /** Server-only broker. No global credential cache; no default environment/provider activation. */
@@ -10,8 +10,10 @@ export class McpOAuthBroker {
   constructor(private readonly options: {
     providers: readonly McpOAuthProvider[]; pendingStore: McpOAuthPendingStore; grantStore: McpOAuthGrantStore;
     pkceKey: Buffer; tokenCipher: McpOAuthTokenCipher; clientSecrets?: Readonly<Record<string, string>>;
-    /** Trusted test seam; production defaults to guarded Node HTTPS. */
-    createTokenClient?: (provider: McpOAuthProvider) => McpOAuthTokenEndpoint;
+    /** Required (single-egress B3): the composition root builds the
+     *  token client with a gateFetch('mcp', guardedNodeFetch) factory.
+     *  The broker has no default sender of its own. */
+    createTokenClient: (provider: McpOAuthProvider) => McpOAuthTokenEndpoint;
     /** Optional pre-authorization discovery verification. Failures block OAuth before state/grant creation. */
     verifyProvider?: (provider: McpOAuthProvider) => Promise<void>;
   }) {
@@ -19,7 +21,7 @@ export class McpOAuthBroker {
     this.providers = new Map(options.providers.map(value => {
       const provider = structuredClone(value);
       return [provider.serverId, { provider, configHash: oauthProviderHash(provider),
-        client: options.createTokenClient?.(provider) ?? new McpOAuthTokenClient(provider, options.clientSecrets?.[provider.serverId]) }];
+        client: options.createTokenClient(provider) }];
     }));
   }
   /** Public metadata only: lets management UI distinguish reviewed OAuth servers without exposing provider endpoints or credentials. */

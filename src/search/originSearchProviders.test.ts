@@ -1980,3 +1980,15 @@ describe("composeOriginFxText", () => {
     expect(text).toContain("円ドル（JPY/USD）: 1円 = 0.006378ドル");
   });
 });
+
+describe("single-egress B3: no default sender", () => {
+  it("fails closed with fetch-not-injected when fetchImpl is not injected", async () => {
+    await expect(searchGdeltHeadlines("test query", {})).rejects.toMatchObject({
+      name: "OriginSearchProviderError",
+      code: "fetch-not-injected",
+    });
+    await expect(
+      searchGdeltHeadlines("test query", { fetchImpl: undefined as never }),
+    ).rejects.toBeInstanceOf(OriginSearchProviderError);
+  });
+});

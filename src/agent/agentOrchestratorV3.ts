@@ -609,7 +609,7 @@ export interface AgentRunConsumptionStore {
   consume(runId: string, expiresAt: number): Promise<boolean>;
 }
 
-export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process.env, consumptionStore?: AgentRunConsumptionStore, deps?: { codeDelegation?: AgentCodeDelegationPort; runStore?: AgentRunStore; writeLockStore?: AgentRunWriteLockStore; attachmentStore?: AgentAttachmentStore; modelCall?: AgentModelExecutor }): Router {
+export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process.env, consumptionStore?: AgentRunConsumptionStore, deps?: { codeDelegation?: AgentCodeDelegationPort; runStore?: AgentRunStore; writeLockStore?: AgentRunWriteLockStore; attachmentStore?: AgentAttachmentStore; modelCall?: AgentModelExecutor; searchFetchImpl?: ToolExecutionContext['searchFetchImpl'] }): Router {
   const router = express.Router();
   // Outer guard: express-rate-limit, the standard library that static
   // analysis (CodeQL js/missing-rate-limiting) recognizes as rate limiting.
@@ -651,6 +651,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     codeDelegation: deps?.codeDelegation,
     env,
     ...(deps?.modelCall ? { modelCall: deps.modelCall } : {}),
+    ...(deps?.searchFetchImpl ? { searchFetchImpl: deps.searchFetchImpl } : {}),
   };
   const runStore = deps?.runStore;
   const writeLockStore = deps?.writeLockStore;

@@ -148,3 +148,11 @@ describe('MCP OAuth token endpoint boundary', () => {
     expect(requests.map(value => value.get('token_type_hint'))).toEqual(['refresh_token', 'access_token']);
   });
 });
+
+describe('single-egress B3: no default sender', () => {
+  it('fails closed at construction when guardedFetchFactory is not injected', () => {
+    expect(() => new McpOAuthTokenClient(provider, undefined, {
+      guardedFetchFactory: undefined as never,
+    })).toThrow('MCP_OAUTH_FETCH_NOT_INJECTED');
+  });
+});

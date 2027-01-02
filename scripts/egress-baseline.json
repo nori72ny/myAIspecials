@@ -1,14 +1,14 @@
 {
-  "note": "2027-01-02 置換バッチB1(auth+voice)+B2(oidc-jwks+github-dispatch)実配線で更新。推移: defaultBinding 37件/22ファイル → 31件/16ファイル (B1で-3、B2で-3)。他指標は不変(globalThisFetch 1、directFetch 2、httpsRequest 1、netAgent 2、defaultSenderFallback 8、nodeNetImport 3)。fetch必須化・未注入fail closed、合成点(createOriginApp/mcpProductionRuntime)からgateFetch(分類)を伝播。既定OFFではgateFetchが実fetchそのものを返すため本処理挙動不変。単一egress成立・合格ではない(残り31件)。件数が変わるPRはこのファイルも同PRで更新し、差分で推移を示す。reachableFilesは意図的に固定しない。許可リスト28件は全件PENDING-APPROVALのまま。",
+  "note": "2027-01-02 置換バッチB3(search/ai-news/mcp-oauth)実配線で更新。推移: defaultSenderFallback 8件 → 0件 (search providers/entity-gate/grounding 3、ai-news 3、mcp oauth discovery/token 2)、defaultBinding 31件/16ファイル不変、defaultOriginSearchFetch除去でdirectFetch 2→1。他指標は不変(globalThisFetch 1、httpsRequest 1、netAgent 2、nodeNetImport 3)。合成点(createOriginApp)からgateFetch('search')をchat/streaming/research/grounded/agent文脈へ、gateFetch('ai-news')をai-newsへ、mcpProductionRuntimeからgateFetch('mcp',guardedNodeFetch)をdiscovery/tokenへ伝播。既定OFFではgateFetchが実fetchそのものを返すため本処理挙動不変、未注入はfail closed。単一egress成立・合格ではない(残りdefaultBinding 31件等)。件数が変わるPRはこのファイルも同PRで更新し、差分で推移を示す。reachableFilesは意図的に固定しない。許可リスト28件は全件PENDING-APPROVALのまま。",
   "unlisted": {
     "defaultBinding": 31,
     "globalThisFetch": 1,
-    "directFetch": 2,
+    "directFetch": 1,
     "httpsRequest": 1,
     "netAgent": 2,
     "webSocket": 0,
     "pgPool": 0,
-    "defaultSenderFallback": 8,
+    "defaultSenderFallback": 0,
     "nodeNetImport": 3,
     "childProcessImport": 0,
     "pgImport": 0,

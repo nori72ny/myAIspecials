@@ -1,6 +1,5 @@
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpOAuthProvider } from './mcpOAuthAuthorization.js';
-import { createNodeMcpFetch } from './mcpNodeFetch.js';
 import { oauthFailure, validOAuthTokens, type McpOAuthTokens } from './mcpOAuthTokens.js';
 
 export interface McpOAuthTokenEndpoint {
@@ -19,14 +18,15 @@ export class McpOAuthTokenClient implements McpOAuthTokenEndpoint {
   private readonly authorization?: string;
   private readonly clientSecret?: string;
   private readonly rawClientSecret?: string;
-  constructor(provider: McpOAuthProvider, clientSecret?: string, options: {
-    /** Trusted test/integration seam; production callers must leave this unset. */
-    guardedFetchFactory?: (endpoint: string) => FetchLike;
-  } = {}) {
+  constructor(provider: McpOAuthProvider, clientSecret: string | undefined, options: {
+    /** Required: guarded factory bound to gateFetch('mcp', guardedNodeFetch)
+     *  by the composition root (single-egress B3). No default sender;
+     *  a missing/non-function value fails closed at construction. */
+    guardedFetchFactory: (endpoint: string, allowDeleteBody?: boolean) => FetchLike;
+  }) {
     this.provider = structuredClone(provider);
-    const factory = options.guardedFetchFactory ?? ((endpoint: string, allowDeleteBody = false) => createNodeMcpFetch({
-      endpoint, allowedOrigins: [new URL(endpoint).origin], maxResponseBytes: 32768, allowDeleteBody,
-    }));
+    const factory = options?.guardedFetchFactory;
+    if (typeof factory !== 'function') oauthFailure('MCP_OAUTH_FETCH_NOT_INJECTED');
     this.tokenFetch = factory(provider.tokenEndpoint);
     if (provider.revocationEndpoint) this.revokeFetch = factory(provider.revocationEndpoint, provider.revocationMethod === 'github-delete-grant');
     if (provider.tokenEndpointAuthMethod === 'client_secret_basic' || provider.tokenEndpointAuthMethod === 'client_secret_post') {

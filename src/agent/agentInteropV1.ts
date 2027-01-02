@@ -343,6 +343,7 @@ export type AgentInteropV1Deps = {
   attachmentStore?: AgentAttachmentStore;
   codeDelegation?: AgentCodeDelegationPort;
   modelCall?: AgentModelExecutor;
+  searchFetchImpl?: ToolExecutionContext['searchFetchImpl'];
   runTool?: AgentRunToolRunner;
   verifyArtifact?: AgentRunArtifactVerifier;
   verifyCompletion?: () => Promise<{ ok: boolean }>;
@@ -365,6 +366,7 @@ export function createAgentInteropV1Router(
     codeDelegation: deps?.codeDelegation,
     env,
     ...(deps?.modelCall ? { modelCall: deps.modelCall } : {}),
+    ...(deps?.searchFetchImpl ? { searchFetchImpl: deps.searchFetchImpl } : {}),
   };
 
   // CORS for the SOLA browser app (see INTEROP_ALLOWED_ORIGIN above).

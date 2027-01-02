@@ -167,11 +167,17 @@ export function createOriginApp(
   const dispatchCodingJob = (jobId: string, dispatchEnv: NodeJS.ProcessEnv) =>
     dispatchCodingJobV14(jobId, dispatchEnv, gateFetch("github-dispatch") as typeof fetch);
   const agentCodeDelegation = createAgentCodingDelegationV14({ env, jobStore: codingStores.jobStore, dispatch: dispatchCodingJob });
+  // Single-egress B3: search/ai-news senders are bound here at the
+  // composition root. Gate OFF returns the real fetch itself, so
+  // behaviour is unchanged; downstream modules have no default
+  // sender and fail closed when un-injected.
+  const searchFetchImpl = gateFetch("search") as never;
   app.use(createAgentOrchestratorV3Router(env, agentRunConsumptionStore, {
     codeDelegation: agentCodeDelegation,
     runStore: agentRunStore,
     writeLockStore: agentWriteLockStore,
     attachmentStore: agentAttachmentStore,
+    searchFetchImpl,
   }));
   // ORIGIN×SOLA interop (design §7.3): mounted before the legacy agent
   // router for the same reason as the voice router — the legacy router's
@@ -186,8 +192,9 @@ export function createOriginApp(
     writeLockStore: agentWriteLockStore,
     attachmentStore: agentAttachmentStore,
     codeDelegation: agentCodeDelegation,
+    searchFetchImpl,
   }));
-  app.use(createAgentOrchestratorRouter());
+  app.use(createAgentOrchestratorRouter({ searchFetchImpl }));
   app.use(createOriginLegacyProviderBoundaryRouter());
   app.get(["/health", "/api/health"], (_req, res) => res.status(200).json({
     status: "ok",
@@ -277,7 +284,7 @@ export function createOriginApp(
   if (integrations.mcpSession) app.use(integrations.mcpSession);
   if (integrations.mcpAgent) app.use(integrations.mcpAgent);
   app.use(createMcpManagementRouter(integrations.mcp));
-  app.use(createGroundedResearchV11Router({ env }));
+  app.use(createGroundedResearchV11Router({ env, searchGrounding: { fetchImpl: searchFetchImpl } }));
   app.use(createArtifactV12Router());
   app.use(createWebAppBuilderV13Router());
   app.use(createWebPublicationV131Router(env, webPublicationStore));
@@ -294,13 +301,13 @@ export function createOriginApp(
   // the chat router so freshness queries it intercepts are answered with the
   // citation-validated synthesis instead of a raw extractive dump; synthesis
   // failure degrades safely back to that extractive report inside the router.
-  app.use(createOriginResearchRouter({ env, researchSynthesis: (request) => executeOriginSynthesisWithFailover(request, env) }));
+  app.use(createOriginResearchRouter({ env, searchGrounding: { fetchImpl: searchFetchImpl }, researchSynthesis: (request) => executeOriginSynthesisWithFailover(request, env) }));
   // Browser clients request text/event-stream. Handle provider-eligible requests here
   // so deltas come directly from OpenRouter's upstream SSE stream. The legacy router
   // remains the fail-closed JSON/local-answer path and is never used to fake provider
   // streaming for eligible requests.
-  app.use(createOriginStreamingChatRouter({ env }));
-  app.use(createOriginChatRouter({ env }));
+  app.use(createOriginStreamingChatRouter({ env, searchGrounding: { fetchImpl: searchFetchImpl } }));
+  app.use(createOriginChatRouter({ env, searchGrounding: { fetchImpl: searchFetchImpl } }));
   app.all("/api/chat", originChatBoundaryGuard);
   app.all(["/api", "/api/{*splat}"], (_req, res) => res.status(404).json({ code: "ORIGIN_API_ROUTE_NOT_FOUND", message: "指定されたAPIは利用できません。", retryable: false, requestId: createOriginRequestId() }));
   return app;

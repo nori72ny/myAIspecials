@@ -116,7 +116,11 @@ describe('MCP guarded adapter over actual TLS sockets', () => {
     const origin = allowedOrigins[0];
     const client = new McpOAuthTokenClient({ serverId: 'fixture', issuer: origin, authorizationEndpoint: `${origin}/authorize`, tokenEndpoint: `${origin}/token`,
       revocationEndpoint: `${origin}/revoke`, clientId: 'origin', redirectUri: 'https://origin.example.test/callback', resource: endpoint,
-      scopes: ['read'], pkceS256: true, responseIssuer: true, zeroCostApproved: true });
+      scopes: ['read'], pkceS256: true, responseIssuer: true, zeroCostApproved: true }, undefined, {
+      guardedFetchFactory: (ep: string, allowDeleteBody = false) => createNodeMcpFetch({
+        endpoint: ep, allowedOrigins: [new URL(ep).origin], maxResponseBytes: 32768, allowDeleteBody,
+      }),
+    });
     const tokens = await client.exchange(new URLSearchParams({ grant_type: 'authorization_code', code: randomBytes(32).toString('hex'),
       code_verifier: randomBytes(32).toString('base64url'), client_id: 'origin', redirect_uri: 'https://origin.example.test/callback', resource: endpoint }));
     const fresh = await client.refresh(tokens); expect(fresh.refreshToken).toBe(second); expect(await client.revoke(fresh)).toBe(true);

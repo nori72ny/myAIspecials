@@ -1,5 +1,5 @@
 import express, { type Router } from 'express';
-import { executeToolWithPermission, type ToolName, type ToolParams } from './toolRegistry.js';
+import { executeToolWithPermission, type ToolExecutionContext, type ToolName, type ToolParams } from './toolRegistry.js';
 import { verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
 import { verifyBeforeReportingCompletion } from './completionVerificationGate.js';
 import { getCheckpoint, rollbackToCheckpoint, saveCheckpoint } from './checkpointManager.js';
@@ -38,7 +38,9 @@ function requireAuthenticatedApproval(req: express.Request, operation: AgentAppr
   return typeof token === 'string' && token.length <= 200 && authenticateAgentRequest(req) && consumeApproval(token, operation);
 }
 
-export function createAgentOrchestratorRouter(): Router {
+export function createAgentOrchestratorRouter(
+  deps: { searchFetchImpl?: ToolExecutionContext['searchFetchImpl'] } = {},
+): Router {
   const router = express.Router();
 
   // Same baseline guards as the v3 router and the other provider-consuming
@@ -94,7 +96,7 @@ export function createAgentOrchestratorRouter(): Router {
       const executionApproval = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
       void (async () => {
         try {
-          const runTool = async (name: ToolName, input: ToolParams) => executeToolWithPermission(name, input, executionApproval);
+          const runTool = async (name: ToolName, input: ToolParams) => executeToolWithPermission(name, input, executionApproval, { searchFetchImpl: deps.searchFetchImpl });
           const graph: AgentTaskGraph = { goal: `resume ${toolName}`, tasks: [{ id: checkpoint.taskId, title: toolName, dependsOn: [], status: 'queued', attempts: 0, maxAttempts: 3 }] };
           const execution = await resumeTaskGraph(graph, checkpoint.executionId, async () => runTool(toolName, (params ?? {}) as ToolParams), async (result) => result.artifact
             ? verifyAndSelfFixArtifact(result.artifact, toolName, runTool, (params ?? {}) as ToolParams)
@@ -118,7 +120,7 @@ export function createAgentOrchestratorRouter(): Router {
       const executionApproval = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
       void (async () => {
         try {
-          const runTool = async (name: ToolName, input: ToolParams) => executeToolWithPermission(name, input, executionApproval);
+          const runTool = async (name: ToolName, input: ToolParams) => executeToolWithPermission(name, input, executionApproval, { searchFetchImpl: deps.searchFetchImpl });
           const graph = createAgentTaskGraph(`execute ${toolName}`, [toolName]);
           const execution = await executeNextTask(graph, async () => runTool(toolName, toolParams), async (result) => result.artifact
             ? verifyAndSelfFixArtifact(result.artifact, toolName, runTool, toolParams)

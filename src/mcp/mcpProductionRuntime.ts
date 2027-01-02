@@ -7,6 +7,7 @@ import { PostgresMcpOAuthGrantStore } from './mcpOAuthGrantStore.js';
 import { PostgresMcpOAuthPendingStore } from './mcpOAuthPendingStore.js';
 import { McpOAuthTokenCipher } from './mcpOAuthTokens.js';
 import { verifyMcpOAuthDiscovery } from './mcpOAuthDiscovery.js';
+import { McpOAuthTokenClient } from './mcpOAuthTokenClient.js';
 import { PostgresMcpConnectionStore } from './mcpPostgresStore.js';
 import { PostgresMcpToolGrantStore } from './mcpToolGrantStore.js';
 import { createSupabaseMcpAuthenticatorFromEnv } from './mcpSupabaseAuth.js';
@@ -289,6 +290,23 @@ export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv, gateFe
     pkceKey: key32(pkceRaw.trim()),
     tokenCipher: tokenCipher(keyringRaw),
     clientSecrets: reviewed.clientSecrets,
+    // Single-egress B3: token/revoke traffic uses the same guarded
+    // Node fetch wrapped by gateFetch('mcp') as discovery; the broker
+    // and token client have no default sender. Gate OFF returns the
+    // guarded fetch itself, so behaviour is unchanged.
+    createTokenClient: provider => new McpOAuthTokenClient(
+      provider,
+      reviewed.clientSecrets?.[provider.serverId],
+      {
+        guardedFetchFactory: (endpoint: string, allowDeleteBody = false) =>
+          gateFetch('mcp', createNodeMcpFetch({
+            endpoint,
+            allowedOrigins: [new URL(endpoint).origin],
+            maxResponseBytes: 32768,
+            allowDeleteBody,
+          }) as never) as never,
+      },
+    ),
     verifyProvider: async provider => {
       const server = reviewed.servers.find(candidate => candidate.id === provider.serverId);
       if (!server) throw new Error('MCP_OAUTH_DISCOVERY_FAILED');
