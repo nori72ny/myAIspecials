@@ -42,6 +42,12 @@ import {
   observeAgentRunCompletionGateShadow,
   type AgentRunCompletionGateShadowSink,
 } from './agentRunCompletionGateShadow.js';
+import { evaluateAgentRunCompletionGate } from './agentRunCompletionGate.js';
+import {
+  agentCompletionGateEnforceEnabled,
+  decideCompletionGateEnforce,
+  type AgentRunCompletionGateEnforceSink,
+} from './agentRunCompletionGateEnforce.js';
 import {
   appendAgentRunDispatchEvent,
   deriveDispatchSequenceFromStepEvidence,
@@ -1088,6 +1094,25 @@ export interface AgentRunAdvancerDeps {
   /** Shadow record sink; defaults to the console.info line the
    * shadow wiring shipped with. Injectable for measurement/tests. */
   completionGateShadowSink?: AgentRunCompletionGateShadowSink;
+  /** Completion-gate enforce switch (2027-01-02). Independent of
+   * the shadow switch: when absent,
+   * ORIGIN_AGENT_COMPLETION_GATE_ENFORCE_ENABLED decides; default
+   * OFF and OFF changes nothing about this advance (the gate is
+   * not even evaluated). ON stops the completion mark when the
+   * gate verdict is incomplete/invalid and finishes the run as
+   * failed with AGENT_COMPLETION_GATE_INCOMPLETE / _INVALID —
+   * the completion-verification precedent (failRun), never held
+   * (resume re-plans and could re-dispatch completed writes) and
+   * never progress (the step loop already exited; it would block
+   * identically on every later advance). Dispatch evidence is
+   * recorded when either switch is on, so enforce-only operation
+   * still supplies the trajectory. */
+  completionGateEnforceEnabled?: boolean;
+  /** Enforce block record sink; defaults to a console.info line
+   * carrying verdict, error code, blocker codes and counts only.
+   * Injectable for measurement/tests. A throwing sink never
+   * un-blocks the completion. */
+  completionGateEnforceSink?: AgentRunCompletionGateEnforceSink;
   toolContext?: ToolExecutionContext;
   runTool?: AgentRunToolRunner;
   verifyArtifact?: AgentRunArtifactVerifier;
@@ -1167,6 +1192,13 @@ export async function advanceAgentRun(
   const rateLimitHoldOn = deps.rateLimitHoldEnabled ?? agentRateLimitHoldEnabled(process.env);
   const completionGateShadowOn = deps.completionGateShadowEnabled
     ?? agentCompletionGateShadowEnabled(process.env);
+  const completionGateEnforceOn = deps.completionGateEnforceEnabled
+    ?? agentCompletionGateEnforceEnabled(process.env);
+  // Dispatch evidence recording follows either switch; each
+  // switch's own effect (shadow record / enforce block) stays
+  // independent. Both OFF: nothing is appended, saved, supplied
+  // or evaluated — the advance is unchanged.
+  const completionGateEvidenceOn = completionGateShadowOn || completionGateEnforceOn;
 
   const lease = await runStore.claim(snapshot.runId, driverId, leaseSeconds);
   if (!lease) return { kind: 'busy', record: snapshot };
@@ -1184,8 +1216,8 @@ export async function advanceAgentRun(
   // disables further appends for this advance and the shadow supply
   // falls back to step-evidence derivation (or nothing).
   let dispatchLog: AgentRunDispatchEvent[] = [];
-  let dispatchLogUsable = completionGateShadowOn;
-  if (completionGateShadowOn && record.dispatchLog !== undefined) {
+  let dispatchLogUsable = completionGateEvidenceOn;
+  if (completionGateEvidenceOn && record.dispatchLog !== undefined) {
     const seeded = normalizeAgentRunDispatchLog(record.dispatchLog);
     if (seeded.valid) {
       dispatchLog = seeded.events;
@@ -1661,12 +1693,12 @@ export async function advanceAgentRun(
           : {}),
         ...(startLiveDetail ? { liveDetail: startLiveDetail } : {}),
       };
-      // Dispatch append (shadow-only): recorded BEFORE the tool
+      // Dispatch append (evidence switches only): recorded BEFORE the tool
       // runs, in the same fenced write as the running mark, so the
       // evidence exists even if the tool then throws. A step whose
       // params failed to resolve never dispatches and is not
       // recorded. Attempt is the executor's numbering (prior
-      // attempts + 1). Shadow must never break the run: if the
+      // attempts + 1). Evidence recording must never break the run: if the
       // dispatch-carrying write throws, retry once without the log
       // and stop appending for this advance.
       let dispatchPatch: { dispatchLog: AgentRunDispatchEvent[] } | undefined;
@@ -2071,7 +2103,7 @@ export async function advanceAgentRun(
   // runs recorded before the wiring, which refuses (null) rather
   // than substituting plan order. No supply = trajectory stays
   // unevaluated, exactly as before the wiring.
-  const executedToolNames = completionGateShadowOn
+  const executedToolNames = completionGateEvidenceOn
     ? (dispatchLogUsable && dispatchLog.length > 0
       ? dispatchSequenceFromLog(dispatchLog)
       : deriveDispatchSequenceFromStepEvidence(plan, stepsState).sequence ?? undefined)
@@ -2085,6 +2117,27 @@ export async function advanceAgentRun(
       console.info('ORIGIN_AGENT_COMPLETION_GATE_SHADOW', JSON.stringify(shadowRecord));
     }),
   });
+  // Enforce mode (independent switch, default OFF): actually stop
+  // the completion mark on an incomplete/invalid verdict. The
+  // block finishes the run as failed with the decision's error
+  // code via failRun — the same terminal shape as a failed
+  // completion verification — and the sink record carries the
+  // blocker codes and counts. OFF: decideCompletionGateEnforce
+  // does not evaluate the gate at all.
+  const enforceDecision = decideCompletionGateEnforce({
+    enabled: completionGateEnforceOn,
+    evaluate: () => evaluateAgentRunCompletionGate({
+      plan,
+      stepsState,
+      ...(executedToolNames ? { executedToolNames } : {}),
+    }),
+    sink: deps.completionGateEnforceSink ?? ((enforceRecord) => {
+      console.info('ORIGIN_AGENT_COMPLETION_GATE_ENFORCE_BLOCKED', JSON.stringify(enforceRecord));
+    }),
+  });
+  if (enforceDecision.action === 'block') {
+    return failRun(enforceDecision.errorCode);
+  }
   const finished = await runStore.finish(record.runId, driverId, 'completed');
   if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
   return {
