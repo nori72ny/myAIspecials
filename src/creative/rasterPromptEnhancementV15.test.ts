@@ -32,6 +32,15 @@ describe('rasterPromptEnhancementV15', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('fails soft without sending when no sender is injected (B4b)', async () => {
+    await expect(enhanceRasterPromptV15(
+      PROMPT, ENV, undefined as unknown as typeof fetch, NOW_IN_WINDOW,
+    )).resolves.toMatchObject({
+      prompt: PROMPT, applied: false, reason: 'PROMPT_ENHANCEMENT_FETCH_NOT_INJECTED',
+      externalNetworkRequests: 0,
+    });
+  });
+
   it('fails soft when the free-model evidence is stale', async () => {
     const fetchMock = vi.fn();
     await expect(enhanceRasterPromptV15(

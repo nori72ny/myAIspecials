@@ -61,7 +61,9 @@ function sanitizeEnhanced(value: unknown): string | null {
 export async function enhanceRasterPromptV15(
   prompt: string,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4b)。
+  fetchImpl: typeof fetch,
   nowMs: number = Date.now(),
 ): Promise<RasterPromptEnhancementV15> {
   const original = { prompt, applied: false, model: null, externalNetworkRequests: 0 } as const;
@@ -74,6 +76,11 @@ export async function enhanceRasterPromptV15(
   const catalog = selectCurrentOriginFreeModel(undefined, nowMs);
   if (!catalog.ok) return { ...original, reason: 'PROMPT_ENHANCEMENT_EVIDENCE_UNAVAILABLE' };
   const model = catalog.model.modelId;
+  // Fail-soft contract preserved: a missing injected sender sends nothing
+  // and returns the original prompt instead of falling back to global fetch.
+  if (typeof fetchImpl !== 'function') {
+    return { ...original, reason: 'PROMPT_ENHANCEMENT_FETCH_NOT_INJECTED' };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ENHANCEMENT_TIMEOUT_MS);

@@ -7,7 +7,23 @@ import {
   selectRasterProviderV15,
 } from './rasterProviderRegistryV15';
 
+// 明示注入用スタブ: 資格情報なしではネットワークへ出ないことを証明する。
+const noNetworkFetch: typeof fetch = async () => {
+  throw new Error('NETWORK_MUST_NOT_BE_CALLED');
+};
+
 describe('rasterProviderRegistryV15', () => {
+  it('fails closed without an injected sender for supported tasks (B4b)', async () => {
+    await expect(
+      selectRasterProviderV15('text-to-image', {}, undefined as unknown as typeof fetch),
+    ).rejects.toThrow('IMAGE_FETCH_NOT_INJECTED');
+    // 対応providerが無いtaskは従来どおりネットワークなしで返す。
+    const unsupported = await selectRasterProviderV15(
+      'inpaint', {}, undefined as unknown as typeof fetch,
+    );
+    expect(unsupported).toMatchObject({ ready: false, reason: 'NO_PROVIDER_SUPPORTS_TASK' });
+  });
+
   it('exposes only free-only server-side providers with no paid fallback', () => {
     const providers = rasterProviderRegistryV15();
     expect(providers).toHaveLength(2);
@@ -39,7 +55,7 @@ describe('rasterProviderRegistryV15', () => {
   });
 
   it('keeps reference editing fail-closed until the same verified Free provider is ready', async () => {
-    const edit = await selectRasterProviderV15('edit', {});
+    const edit = await selectRasterProviderV15('edit', {}, noNetworkFetch);
     expect(edit).toMatchObject({
       ready: false,
       task: 'edit',
@@ -47,7 +63,7 @@ describe('rasterProviderRegistryV15', () => {
       reason: 'NO_VERIFIED_ZERO_COST_PROVIDER_READY',
     });
     for (const task of ['inpaint', 'outpaint', 'variation'] as const) {
-      const selection = await selectRasterProviderV15(task, {});
+      const selection = await selectRasterProviderV15(task, {}, noNetworkFetch);
       expect(selection).toMatchObject({
         ready: false,
         task,
@@ -58,7 +74,7 @@ describe('rasterProviderRegistryV15', () => {
   });
 
   it('falls through to Pollinations only when a scoped zero-budget key can be verified', async () => {
-    const selection = await selectRasterProviderV15('text-to-image', {});
+    const selection = await selectRasterProviderV15('text-to-image', {}, noNetworkFetch);
     expect(selection.ready).toBe(false);
     if ('statuses' in selection) {
       expect(selection.reason).toBe('NO_VERIFIED_ZERO_COST_PROVIDER_READY');

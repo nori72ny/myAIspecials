@@ -34,8 +34,9 @@ export type RasterProviderDescriptorV15 = {
 
 export type RasterProviderRuntimeV15 = {
   descriptor: RasterProviderDescriptorV15;
-  status(env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch): Promise<RasterProviderStatusV15>;
-  generate(input: RasterImageRequestV15, env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch): Promise<RasterImageResultV15>;
+  // gateFetch('image') 経由の送信口を必須注入する (置換バッチB4b)。
+  status(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<RasterProviderStatusV15>;
+  generate(input: RasterImageRequestV15, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<RasterImageResultV15>;
 };
 
 const CLOUDFLARE_DESCRIPTOR: RasterProviderDescriptorV15 = {
@@ -79,13 +80,13 @@ const POLLINATIONS_DESCRIPTOR: RasterProviderDescriptorV15 = {
 const PROVIDERS: readonly RasterProviderRuntimeV15[] = [
   {
     descriptor: CLOUDFLARE_DESCRIPTOR,
-    status: (env = process.env, fetchImpl = fetch) => getCloudflareRasterStatusV15(env, fetchImpl),
-    generate: (input, env = process.env, fetchImpl = fetch) => generateCloudflareRasterImageV15(input, env, fetchImpl),
+    status: (env, fetchImpl) => getCloudflareRasterStatusV15(env, fetchImpl),
+    generate: (input, env, fetchImpl) => generateCloudflareRasterImageV15(input, env, fetchImpl),
   },
   {
     descriptor: POLLINATIONS_DESCRIPTOR,
-    status: (env = process.env, fetchImpl = fetch) => getRasterProviderStatusV15(env, fetchImpl),
-    generate: (input, env = process.env, fetchImpl = fetch) => generateRasterImageV15(input, env, fetchImpl),
+    status: (env, fetchImpl) => getRasterProviderStatusV15(env, fetchImpl),
+    generate: (input, env, fetchImpl) => generateRasterImageV15(input, env, fetchImpl),
   },
 ];
 
@@ -147,6 +148,14 @@ async function selectRasterProviderWithCacheV15(
     supportsTask: boolean;
     status: RasterProviderStatusV15 | null;
   }[] = [];
+
+  // 未注入は fail closed。ただし対応providerが無いtaskは従来どおり
+  // ネットワークなしで NO_PROVIDER_SUPPORTS_TASK を返す (差分0)。
+  if (typeof fetchImpl !== 'function'
+    && PROVIDERS.some(provider => !excludedProviderIds.has(provider.descriptor.id)
+      && provider.descriptor.capabilities.some(capability => capability.task === task))) {
+    throw new Error('IMAGE_FETCH_NOT_INJECTED');
+  }
 
   let anySupport = false;
   for (const provider of PROVIDERS) {
@@ -229,7 +238,9 @@ async function selectRasterProviderWithCacheV15(
 export async function selectRasterProviderV15(
   task: RasterTaskV15,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4b)。
+  fetchImpl: typeof fetch,
 ): Promise<RasterProviderSelectionV15> {
   return selectRasterProviderWithCacheV15(task, env, new Map(), fetchImpl);
 }
@@ -238,7 +249,9 @@ export async function selectRasterProviderExcludingV15(
   task: RasterTaskV15,
   env: NodeJS.ProcessEnv,
   excludedProviderIds: readonly string[],
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4b)。
+  fetchImpl: typeof fetch,
 ): Promise<RasterProviderSelectionV15> {
   return selectRasterProviderWithCacheV15(task, env, new Map(), fetchImpl, new Set(excludedProviderIds));
 }

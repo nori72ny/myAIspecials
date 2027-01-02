@@ -343,9 +343,12 @@ async function verifyScopedPollinationsKeyV15(
 export async function discoverZeroCostPollinationsModelV15(
   apiKey: string,
   preferredModel = DEFAULT_MODEL,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4b)。
+  fetchImpl: typeof fetch,
 ): Promise<string | null> {
   if (!apiKey.trim()) return null;
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
   const response = await timedFetch(
     `${POLLINATIONS_ORIGIN}/v1/models`,
     { method: 'GET', headers: authHeaders(apiKey), cache: 'no-store' },
@@ -363,7 +366,9 @@ export async function discoverZeroCostPollinationsModelV15(
 
 export async function getRasterProviderStatusV15(
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4b)。
+  fetchImpl: typeof fetch,
 ): Promise<RasterProviderStatusV15> {
   const apiKey = env.POLLINATIONS_API_KEY?.trim() ?? '';
   if (!apiKey) {
@@ -380,6 +385,7 @@ export async function getRasterProviderStatusV15(
       reason: 'POLLINATIONS_KEY_NOT_CONFIGURED',
     };
   }
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
 
   try {
     const requestedModel = env.ORIGIN_IMAGE_MODEL || DEFAULT_MODEL;
@@ -545,11 +551,14 @@ async function observeLatestZeroCostUsageV15(
 export async function generateRasterImageV15(
   input: RasterImageRequestV15,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
+  // 門番 (gateFetch 'image') 経由の送信口を必須注入する。
+  // 既定の global fetch へは落ちない (置換バッチB4b)。
+  fetchImpl: typeof fetch,
   usageVerification: UsageVerificationOptionsV15 = {},
 ): Promise<RasterImageResultV15> {
   const apiKey = env.POLLINATIONS_API_KEY?.trim() ?? '';
   if (!apiKey) throw new Error('POLLINATIONS_KEY_NOT_CONFIGURED');
+  if (typeof fetchImpl !== 'function') throw new Error('IMAGE_FETCH_NOT_INJECTED');
 
   const prompt = normalizePrompt(input);
   const requestedModel = input.model?.trim() || env.ORIGIN_IMAGE_MODEL || DEFAULT_MODEL;
