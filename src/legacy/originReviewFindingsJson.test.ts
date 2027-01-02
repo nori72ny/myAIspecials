@@ -1,0 +1,305 @@
+import { describe, expect, it } from "vitest";
+import {
+  ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION,
+  isOriginReviewFindingsJsonInstruction,
+  parseOriginReviewFindingsJson,
+  parseOriginReviewFindingsJsonWithDiagnostic,
+  renderOriginReviewFindings,
+} from "./originReviewFindingsJson.js";
+
+const payload = {
+  conclusion: "SQLインジェクションがあります。",
+  findings: [
+    {
+      severity: "low",
+      location: "2行目",
+      title: "軽微な点",
+      mechanism: "仕組み",
+      fix: "対処",
+    },
+    {
+      severity: "critical",
+      location: "1行目",
+      title: "文字列連結",
+      mechanism: "' OR '1'='1 で全件返ります。",
+      fix: "? プレースホルダを使います。",
+    },
+  ],
+  improvedCode: "conn.execute('SELECT * FROM t WHERE name = ?', (name,))",
+  equivalence: "同じ行が返ります。",
+  boundary: "該当なしでは空です。",
+  verificationCheck: "assert run() == []",
+  selfReport: null,
+};
+
+describe("originReviewFindingsJson", () => {
+  it("instruction is minimal, JSON-only, max five findings", () => {
+    expect(isOriginReviewFindingsJsonInstruction(ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION)).toBe(true);
+    expect(ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION).toContain("At most 5 findings");
+    expect(ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION).toContain("First character must be {");
+    // Far below the previous dense rulebook (~3,300 chars).
+    expect(ORIGIN_REVIEW_FINDINGS_JSON_INSTRUCTION.length).toBeLessThan(2_600);
+  });
+
+  it("parses and renders five sections with unexecuted disclosure", () => {
+    const parsed = parseOriginReviewFindingsJson(JSON.stringify(payload));
+    expect(parsed).not.toBeNull();
+    const rendered = renderOriginReviewFindings(parsed!);
+    for (const heading of ["## 結論", "## 理由", "## 改善コード", "## 結果の同等性と境界条件", "## 未実行の開示"]) {
+      expect(rendered).toContain(heading);
+    }
+    expect(rendered).toContain("このコードは実行して確認していません。");
+    // Severity order: critical before low regardless of model order.
+    expect(rendered.indexOf("文字列連結")).toBeLessThan(rendered.indexOf("軽微な点"));
+  });
+
+  it("partially adopts contract violations instead of rejecting the whole payload", () => {
+    // Sixth finding dropped, first five kept.
+    const six = parseOriginReviewFindingsJson(JSON.stringify({
+      ...payload,
+      findings: Array.from({ length: 6 }, (_, i) => ({ ...payload.findings[0], title: `t${i}` })),
+    }));
+    expect(six?.findings).toHaveLength(5);
+    // Invalid severity becomes medium.
+    const badSeverity = parseOriginReviewFindingsJson(JSON.stringify({
+      ...payload,
+      findings: [{ ...payload.findings[0], severity: "fatal" }],
+    }));
+    expect(badSeverity?.findings[0].severity).toBe("medium");
+    // Invalid selfReport becomes null; the rest survives.
+    const badSelfReport = parseOriginReviewFindingsJson(JSON.stringify({
+      ...payload,
+      selfReport: { inputCount: 1 },
+    }));
+    expect(badSelfReport?.selfReport).toBeNull();
+    expect(badSelfReport?.conclusion).toBe(payload.conclusion);
+    // Over-cap fields truncate to the cap.
+    const overCap = parseOriginReviewFindingsJson(JSON.stringify({
+      ...payload,
+      conclusion: "x".repeat(321),
+      equivalence: "y".repeat(900),
+      findings: [{ ...payload.findings[0], mechanism: "z".repeat(600) }],
+    }));
+    expect(overCap?.conclusion).toHaveLength(320);
+    expect(overCap?.equivalence).toHaveLength(800);
+    expect(overCap?.findings[0].mechanism).toHaveLength(480);
+    // Missing optional fields default to empty; missing findings to [].
+    const sparse = parseOriginReviewFindingsJson(JSON.stringify({ conclusion: "結論のみ。" }));
+    expect(sparse).toMatchObject({ findings: [], improvedCode: "", equivalence: "", boundary: "", verificationCheck: "", selfReport: null });
+  });
+
+  it("rejects only empty / not-json / schema with reason code and body length", () => {
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("   "))
+      .toEqual({ payload: null, rejectReason: "empty", bodyChars: 0 });
+    const prose = parseOriginReviewFindingsJsonWithDiagnostic("結論です。");
+    expect(prose.payload).toBeNull();
+    expect(prose.rejectReason).toBe("not-json");
+    expect(prose.bodyChars).toBe("結論です。".length);
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("{broken").rejectReason).toBe("not-json");
+    const noConclusion = parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ findings: [] }));
+    expect(noConclusion.payload).toBeNull();
+    expect(noConclusion.rejectReason).toBe("schema");
+    expect(noConclusion.rejectDetail).toBe("conclusion-missing");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ conclusion: "  ", findings: [] })).rejectDetail)
+      .toBe("conclusion-empty");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(JSON.stringify({ conclusion: 42, findings: [] })).rejectDetail)
+      .toBe("conclusion-non-string");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(`{broken ${"あ".repeat(400)}`).rejectDetail)
+      .toBe("broken-json");
+    expect(noConclusion.bodyChars).toBeGreaterThan(0);
+    expect(parseOriginReviewFindingsJson("結論です。")).toBeNull();
+  });
+
+  it("renders self-report fence and zero findings", () => {
+    const parsed = parseOriginReviewFindingsJson(JSON.stringify({
+      ...payload,
+      findings: [],
+      improvedCode: "",
+      verificationCheck: "",
+      selfReport: {
+        inputCount: 1, outputCount: 1, missingIds: [], addedIds: [],
+        duplicateIds: [], zeroDetailInputCount: 1, zeroDetailAllRetained: true,
+        inputIds: ["a"], outputIds: ["a"], outputValues: { a: 0 },
+      },
+    }));
+    expect(parsed).not.toBeNull();
+    const rendered = renderOriginReviewFindings(parsed!);
+    expect(rendered).toContain("対象範囲に指摘はありません。");
+    expect(rendered).toContain("```self-report");
+    expect(rendered).toContain("zeroDetailAllRetained");
+  });
+
+  it("rescues embedded / repairable JSON and structured prose only", () => {
+    const embedded = parseOriginReviewFindingsJsonWithDiagnostic(
+      `確認しました。\n${JSON.stringify(payload)}\n以上です。`);
+    expect(embedded.payload?.conclusion).toBe(payload.conclusion);
+    expect(embedded.rescued).toBe("extracted-json");
+    const trailing = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"結論です。","findings":[],}');
+    expect(trailing.payload?.conclusion).toBe("結論です。");
+    expect(trailing.rescued).toBe("repaired-json");
+    const rawNewline = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"一行目\n二行目です。","findings":[]}');
+    expect(rawNewline.payload?.conclusion).toContain("二行目");
+    const proseBody = [
+      "## 結論", "文字列連結によるSQLインジェクションがあります。入力値がそのままSQL文へ埋め込まれるため、攻撃文字列で条件を書き換えられます。",
+      "## 理由", "- 攻撃例 `' OR '1'='1` で全件が返ります。", "- 入力検証だけでは不十分で、パラメータ化が必要です。",
+      "## 改善コード", "```python", "conn.execute('SELECT * FROM t WHERE name = ?', (name,))", "```",
+      "## 境界条件", "該当なしの場合は空の結果が返り、通常の名前では従来どおり一致する行だけが返ります。同等性はプレースホルダの型変換を前提に保たれます。攻撃文字列が値として扱われるため、条件の書き換えは起きず、通常入力の結果も変わりません。",
+    ].join("\n");
+    const prose = parseOriginReviewFindingsJsonWithDiagnostic(proseBody);
+    expect(prose.rescued).toBe("structured-prose");
+    expect(renderOriginReviewFindings(prose.payload!)).toContain("未実行の開示");
+    // Unstructured / refusal / broken-JSON prose stays rejected.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("あ".repeat(400)).payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`).payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      `{broken ${"あ".repeat(400)}`).payload).toBeNull();
+  });
+
+  it("adopts residual schema shapes deterministically (2026-12-27)", () => {
+    // Alternate conclusion key.
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ summary: "要約です。", findings: [] }))?.conclusion)
+      .toBe("要約です。");
+    // Conclusion as string array / text object.
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ conclusion: ["一行目。", "二行目。"], findings: [] }))?.conclusion)
+      .toContain("二行目");
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ conclusion: { text: "結論文です。" }, findings: [] }))?.conclusion)
+      .toBe("結論文です。");
+    // No conclusion: derived from the first finding's own title.
+    const derived = parseOriginReviewFindingsJson(JSON.stringify({
+      findings: [{ severity: "HIGH", title: "文字列連結", description: "仕組み", recommendation: "対処" }],
+      improved_code: "conn.execute('SELECT 1')",
+    }));
+    expect(derived?.conclusion).toBe("主な指摘: 文字列連結");
+    expect(derived?.findings[0]).toMatchObject({ severity: "high", mechanism: "仕組み", fix: "対処" });
+    expect(derived?.improvedCode).toContain("SELECT 1");
+    // One wrapper level.
+    expect(parseOriginReviewFindingsJson(JSON.stringify({ payload: payload }))?.conclusion)
+      .toBe(payload.conclusion);
+    // Lone finding object.
+    const lone = parseOriginReviewFindingsJson(JSON.stringify(
+      { severity: "critical", title: "単独指摘", mechanism: "仕組み", fix: "対処" }));
+    expect(lone?.findings).toHaveLength(1);
+    expect(lone?.conclusion).toBe("主な指摘: 単独指摘");
+    // Longest candidate wins even when small objects precede it.
+    const preceded = parseOriginReviewFindingsJsonWithDiagnostic(
+      `{"a":1} {"b":2} {"c":3} {"d":4} ${JSON.stringify(payload)}`);
+    expect(preceded.payload?.conclusion).toBe(payload.conclusion);
+    // Python literals / unquoted keys / single-quoted strings repair.
+    const pythonish = parseOriginReviewFindingsJsonWithDiagnostic(
+      "{conclusion: '結論です。', findings: [], selfReport: None, ok: True}");
+    expect(pythonish.payload?.conclusion).toBe("結論です。");
+    expect(pythonish.rescued).toBe("repaired-json");
+    // Bullet-structured prose without review headings.
+    const bullets = [
+      "文字列連結によるSQLインジェクションがあります。入力値がそのままSQL文へ埋め込まれるため、攻撃文字列で条件を書き換えられます。",
+      "- 攻撃例 `' OR '1'='1` で全件が返ります。",
+      "- 入力検証だけでは不十分で、パラメータ化が必要です。",
+      "- プレースホルダへ置き換えると値は値として扱われます。",
+      "- 該当なしの場合は空の結果が返ります。",
+      "- 通常の名前では従来どおり一致する行だけが返ります。",
+      "入力検証は補助にはなりますが、パラメータ化の代わりにはなりません。パラメータ化は文の構造と値を分離する仕組みであり、エスケープとは異なります。攻撃文字列が値として渡される限り、条件式として解釈されることはありません。空文字や該当なしの場合も、従来と同じく空の結果が返ることを机上で確認しました。複数文の実行が必要な攻撃は、単文実行の前提では成立しません。",
+    ].join("\n");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(bullets).rescued).toBe("structured-prose");
+    // Refusal prose still rejects, now with a sub-shape detail.
+    const refusal = parseOriginReviewFindingsJsonWithDiagnostic(
+      `申し訳ありませんが対応できません。${"あ".repeat(400)}`);
+    expect(refusal.payload).toBeNull();
+    expect(refusal.rejectDetail).toBe("prose-refusal");
+  });
+
+  it("adopts E-02 residual shapes deterministically (2026-12-27 round 2)", () => {
+    // Truncated mid-object: no balanced span, completion closes it.
+    const truncated = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"SQLインジェクションがあります。","findings":[{"severity":"critical","title":"文字列連結","mechanism":"入力がそのまま埋め込まれます","fix":"プレースホルダ化"');
+    expect(truncated.payload?.conclusion).toContain("SQLインジェクション");
+    expect(truncated.payload?.findings).toHaveLength(1);
+    expect(truncated.rescued).toBe("completed-json");
+    // Truncated inside a string value.
+    const cutString = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"結論です。","findings":[],"improvedCode":"conn.execute(\'SELECT * FROM users WHERE name = ?\', (name,))');
+    expect(cutString.payload?.conclusion).toBe("結論です。");
+    // Comments and invalid escapes (SQL sample with \') repair.
+    const commented = parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"結論です。", // 攻撃例\n"findings":[],"improvedCode":"x = \'\\\' OR \\\'1\\\'=\\\'1\'"}');
+    expect(commented.payload?.conclusion).toBe("結論です。");
+    // Top-level bare findings array, record and string forms.
+    const bareArray = parseOriginReviewFindingsJson(JSON.stringify(
+      [{ severity: "critical", title: "文字列連結", mechanism: "仕組み", fix: "対処" }]));
+    expect(bareArray?.conclusion).toBe("主な指摘: 文字列連結");
+    const stringFindings = parseOriginReviewFindingsJson(JSON.stringify(
+      { vulnerabilities: ["文字列連結によるSQLインジェクション"] }));
+    expect(stringFindings?.findings[0]?.title).toContain("SQLインジェクション");
+    expect(stringFindings?.conclusion).toContain("主な指摘:");
+    // Wider keys: verdict + findings record map + issue title key.
+    const widened = parseOriginReviewFindingsJson(JSON.stringify({
+      verdict: "脆弱性があります。",
+      findings: { f1: { severity: "high", issue: "文字列連結", description: "仕組み" } },
+    }));
+    expect(widened?.conclusion).toBe("脆弱性があります。");
+    expect(widened?.findings[0]?.title).toBe("文字列連結");
+    // Untitled finding: conclusion derives from its mechanism text.
+    const untitled = parseOriginReviewFindingsJson(JSON.stringify({
+      findings: [{ severity: "high", mechanism: "入力値がSQL文へ直接連結されています" }],
+    }));
+    expect(untitled?.conclusion).toContain("直接連結");
+    // Still rejected: truncated refusal / empty object / placeholder-free.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic("{}").payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"","findings":[]}').rejectDetail).toBe("conclusion-empty");
+  });
+
+  it("adopts last-failure broken-json shapes via loose repair (2026-12-27 round 3)", () => {
+    // Unescaped double quotes inside string values (code sample).
+    const unescaped = parseOriginReviewFindingsJson(
+      '{"conclusion":"彼は"危険"と言った","findings":[],"improvedCode":"conn.execute("SELECT * FROM t WHERE name = ?", (name,))"}');
+    expect(unescaped?.conclusion).toBe('彼は"危険"と言った');
+    expect(unescaped?.improvedCode).toContain('"SELECT');
+    // Smart quotes and fullwidth separators.
+    expect(parseOriginReviewFindingsJson(
+      '{“conclusion”：“危険です”，“findings”：[]}')?.conclusion).toBe("危険です");
+    // Missing commas / colon, "=" and ";" separators.
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です" "findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion" "危険です","findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion"="危険です";"findings"=[]}')?.conclusion).toBe("危険です");
+    // NaN/undefined, malformed \u escape, raw control character.
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です","findings":[],"selfReport":undefined,"score":NaN}')?.conclusion)
+      .toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険\\u12です","findings":[]}')?.conclusion).toBe("危険u12です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険\u0001です","findings":[]}')?.conclusion).toBe("危険\u0001です");
+    // Japanese unquoted key, unquoted value, backtick and
+    // multi-line single-quoted strings, "#" comment.
+    expect(parseOriginReviewFindingsJson(
+      '{結論:"危険です",findings:[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":危険です,"findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":`危険です`,"findings":[]}')?.conclusion).toBe("危険です");
+    expect(parseOriginReviewFindingsJson(
+      "{'conclusion':'危険\nです','findings':[]}")?.conclusion).toBe("危険\nです");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です", # comment\n"findings":[]}')?.conclusion).toBe("危険です");
+    // Mismatched closer and "..." placeholder.
+    const mismatched = parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です","findings":[{"title":"a","mechanism":"m"]}');
+    expect(mismatched?.findings[0]?.title).toBe("a");
+    expect(parseOriginReviewFindingsJson(
+      '{"conclusion":"危険です","findings":[...]}')?.conclusion).toBe("危険です");
+    // Still rejected: loose repair never invents a conclusion.
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"findings":[{"title":"a" "mechanism":"m"}]}').payload?.conclusion)
+      .toBe("主な指摘: a");
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"foo":"bar" "baz":"qux"}').payload).toBeNull();
+    expect(parseOriginReviewFindingsJsonWithDiagnostic(
+      '{"conclusion":"" "findings":[]}').payload).toBeNull();
+  });
+});

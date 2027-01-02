@@ -68,6 +68,25 @@ export function interopConfigured(env: NodeJS.ProcessEnv): boolean {
   return secret(env) !== null;
 }
 
+/**
+ * Session-issuance opt-in (unauthenticated-chain fix, 2026-12-24).
+ *
+ * /api/interop/v1/session minted an `agent.run` Bearer for any caller
+ * presenting a same-origin Origin header, which a non-browser client
+ * can forge — unauthenticated issuance of an execution capability.
+ * Until issuance is bound to a real owner session, it is disabled by
+ * default and only the exact string 'true' re-enables it (same
+ * fail-closed switch style as ORIGIN_AGENT_ATTACHMENTS_ENABLED).
+ * Tokens already issued stay verifiable until their 10-minute TTL
+ * expires; enabling this switch knowingly restores Origin-header-only
+ * issuance and is an explicit risk acceptance, not a fix.
+ */
+export const ORIGIN_INTEROP_SESSION_ENABLED_ENV = 'ORIGIN_INTEROP_SESSION_ENABLED' as const;
+
+export function interopSessionIssuanceEnabled(env: NodeJS.ProcessEnv): boolean {
+  return env[ORIGIN_INTEROP_SESSION_ENABLED_ENV] === 'true';
+}
+
 function sign(encodedPayload: string, key: Buffer): string {
   return createHmac('sha256', key).update(encodedPayload).digest('base64url');
 }

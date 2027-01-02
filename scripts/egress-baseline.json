@@ -1,0 +1,17 @@
+{
+  "note": "2027-01-02 置換バッチB1(auth+voice)+B2(oidc-jwks+github-dispatch)実配線で更新。推移: defaultBinding 37件/22ファイル → 31件/16ファイル (B1で-3、B2で-3)。他指標は不変(globalThisFetch 1、directFetch 2、httpsRequest 1、netAgent 2、defaultSenderFallback 8、nodeNetImport 3)。fetch必須化・未注入fail closed、合成点(createOriginApp/mcpProductionRuntime)からgateFetch(分類)を伝播。既定OFFではgateFetchが実fetchそのものを返すため本処理挙動不変。単一egress成立・合格ではない(残り31件)。件数が変わるPRはこのファイルも同PRで更新し、差分で推移を示す。reachableFilesは意図的に固定しない。許可リスト28件は全件PENDING-APPROVALのまま。",
+  "unlisted": {
+    "defaultBinding": 31,
+    "globalThisFetch": 1,
+    "directFetch": 2,
+    "httpsRequest": 1,
+    "netAgent": 2,
+    "webSocket": 0,
+    "pgPool": 0,
+    "defaultSenderFallback": 8,
+    "nodeNetImport": 3,
+    "childProcessImport": 0,
+    "pgImport": 0,
+    "httpClientImport": 0
+  }
+}

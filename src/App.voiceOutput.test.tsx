@@ -72,7 +72,9 @@ describe('App voice output (VC-1)', () => {
   it('shows the read-aloud button on assistant answers when the switch is on', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     render(<App messages={MESSAGES} />);
-    const button = screen.getByTestId('speak-answer-button-a1');
+    // 回答Markdownは遅延読込（UI/UX再検査 候補2、2026-12-26）のため
+    // 読み上げボタンはチャンク到着後に現れる。
+    const button = await screen.findByTestId('speak-answer-button-a1', {}, { timeout: 10000 });
     // 監査 2026-12-05：読み上げボタンは回答下の操作項目へ統合され、
     // 枠なし・背景なしのゴーストアイコンになった。文字は出さない
     // ため、存在と名前は aria-label で確認する。
@@ -81,7 +83,7 @@ describe('App voice output (VC-1)', () => {
     expect(button.textContent).toBe('');
     fireEvent.click(button);
     expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual(['こんにちは。', 'お手伝いします。']);
-  });
+  }, 20000);
 
   it('shows no read-aloud button anywhere when the switch is off', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });

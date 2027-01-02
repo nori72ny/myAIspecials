@@ -12,7 +12,8 @@ import { AgentRunSession } from './agentRunContract.js';
 import { approvalDigest, type AgentApprovalOperation } from './agentApproval.js';
 import { issueApprovalCapability, issuePlanCapability, latestApprovalExpiryForPlan, PLAN_TTL_MS, v3CapabilityConfigured, verifyApprovalCapability, verifyPlanCapability, type AgentApprovalAuthModeV3 } from './agentV3Capability.js';
 import { planAgentToolsV3, type AgentToolStepV3 } from './agentToolPlannerV3.js';
-import { agentOperatorAuthorizationModeV3, agentOperatorConfiguredV3, authenticateAgentOperatorV3 } from './agentOperatorAuthV3.js';
+import { buildNumericTableMarkdown, isInlineNumericTableGoal } from './agentNumericTable.js';
+import { agentOperatorAuthorizationModeV3, agentOperatorConfiguredV3, authenticateAgentOperatorV3, browserApprovalEnabledV3 } from './agentOperatorAuthV3.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import { advanceAgentRun, resolveStepParams, textualArtifactOf } from './agentRunAdvancer.js';
 import { evaluateAgentRunPiggyback, type AgentRunPiggybackSummary, type AgentRunReplanOutcome, type AgentRunReplanPort } from './agentRunPiggybackEvaluation.js';
@@ -33,7 +34,7 @@ import {
   type AgentRunRecordStatus,
   type AgentRunResumeCondition,
 } from './agentRunRecord.js';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked, isStrictSameHostOriginHeader } from '../server/originSecurity.js';
 import {
   agentAttachmentsEnabled,
   agentAttachmentSetTotals,
@@ -257,23 +258,22 @@ function stepInputsFromPlanSnapshot(plan: readonly AgentRunPlanStep[]): AgentSte
 
 /**
  * Browser approval is only meaningful for requests a browser actually made:
- * fetch POSTs always carry an Origin header, and it must be same-origin
- * (matching Host, or the configured APP_URL) under the same rule the chat
- * boundary applies. Requests without a valid same-origin Origin header fall
- * back to the operator credential path.
+ * fetch POSTs always carry an Origin header, and it must be strictly
+ * same-host (serialized Origin + matching Host + https; http only for
+ * localhost development) with non-contradictory Fetch Metadata.
+ * 外部8.05/10是正: the configured APP_URL cross-host exception that the
+ * chat boundary keeps for its configured route does NOT apply to browser
+ * approval / browser-mode execution / interop session issuance — the
+ * same exclusion the owner-auth entrances already enforce (7.55/10
+ * major-2 fix). A page on the canonical origin calling a different host
+ * is cross-origin (SameSite=Strict cookies do not ride it), so no
+ * legitimate browser flow needs the exception. `env` is retained only
+ * for call-site compatibility and is deliberately not consulted.
+ * Requests without a valid same-origin Origin header fall back to the
+ * operator credential path.
  */
-export function isSameOriginBrowserRequest(req: express.Request, env: NodeJS.ProcessEnv): boolean {
-  const origin = req.get('origin');
-  if (!origin) return false;
-  let parsed: URL;
-  try { parsed = new URL(origin); } catch { return false; }
-  const host = req.get('host');
-  if (host && parsed.host === host) return true;
-  const configured = env.APP_URL;
-  if (configured) {
-    try { if (new URL(configured).origin === parsed.origin) return true; } catch { /* fall through */ }
-  }
-  return false;
+export function isSameOriginBrowserRequest(req: express.Request, _env: NodeJS.ProcessEnv): boolean {
+  return !isFetchMetadataBlocked(req, {}) && isStrictSameHostOriginHeader(req, true);
 }
 
 function extractExplicitPath(normalized: string): string | undefined {
@@ -383,12 +383,20 @@ function generatedParams(toolName: ToolName, goal: string, options?: { contentFr
         : /xlsx|\bexcel\b/i.test(normalized) ? 'xlsx'
           : /\bcsv\b/i.test(normalized) ? 'csv'
             : 'markdown';
+    // Inline numeric table (production run defect, 2026-12-24): the
+    // goal carries the series, so the table body is computed
+    // deterministically here and rides as the document content —
+    // never the brief/outline boilerplate, which would present
+    // template prose as if the 合計/平均/前月比 had been worked out.
+    const numericTable = !fenced && isInlineNumericTableGoal(normalized)
+      ? buildNumericTableMarkdown(normalized)
+      : null;
     return {
-      title: extractDocumentTitle(normalized),
+      title: numericTable ? (/売上/.test(normalized) ? '月別売上表' : '数値表') : extractDocumentTitle(normalized),
       format,
       brief: normalized,
       outline: specOutline.length > 0 ? specOutline : documentOutlineFor(normalized),
-      ...(fenced ? { content: fenced } : {}),
+      ...(fenced ? { content: fenced } : numericTable ? { content: numericTable } : {}),
     };
   }
   if (toolName === 'code_interpreter') {
@@ -486,6 +494,22 @@ function logAgentRunAdvanceFailed(errorCode: string): void {
 function logAgentAttachmentStoreFailure(operation: string, error: unknown): void {
   console.error('ORIGIN_AGENT_ATTACHMENT_STORE_FAILED', {
     operation,
+    name: safeRunStoreErrorField(error, 'name'),
+    code: safeRunStoreErrorField(error, 'code'),
+  });
+}
+
+/**
+ * Records an unexpected /plan failure for production triage, under
+ * the same name/code-only policy as the run-store failure log: the
+ * goal text and the error message are never logged. Without this
+ * record (and the JSON 500 the handler answers with) an unexpected
+ * exception surfaced only as Express's default HTML error page,
+ * which the browser collapsed into a generic plan failure with no
+ * status or code to diagnose from (2026-12-23 triage).
+ */
+function logAgentPlanFailure(error: unknown): void {
+  console.error('ORIGIN_AGENT_PLAN_FAILED', {
     name: safeRunStoreErrorField(error, 'name'),
     code: safeRunStoreErrorField(error, 'code'),
   });
@@ -648,7 +672,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
       ready: approvalSigningConfigured && operatorAuthenticationConfigured && replayProtectionConfigured,
       approvalSigningConfigured,
       replayProtectionConfigured,
-      browserApprovalEnabled: approvalSigningConfigured && replayProtectionConfigured,
+      browserApprovalEnabled: browserApprovalEnabledV3(env) && approvalSigningConfigured && replayProtectionConfigured,
       // File-input foundation (F3, design §1.3): the agent screen
       // renders its attachment UI only when the server switch is on,
       // so a disabled feature is never shown as if it existed.
@@ -675,6 +699,18 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
   });
 
   router.post('/api/agent/v3/plan', agentV3RateLimitGuard, agentV3RateLimiter, async (req, res) => {
+    try {
+      await handlePlanRequest(req, res);
+    } catch (error) {
+      logAgentPlanFailure(error);
+      if (!res.headersSent) {
+        return res.status(500).json({ ok: false, code: 'AGENT_PLAN_INTERNAL_ERROR' });
+      }
+      return undefined;
+    }
+  });
+
+  async function handlePlanRequest(req: express.Request, res: express.Response) {
     if (!v3CapabilityConfigured(env)) return res.status(503).json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' });
     const goal = req.body?.goal;
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 4000) return res.status(400).json({ ok: false, code: 'INVALID_AGENT_GOAL' });
@@ -774,7 +810,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
         },
       } : {}),
     });
-  });
+  }
 
   /**
    * Shared approval issuance for both authorization modes. The plan
@@ -826,14 +862,20 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
   /**
    * Browser approval: the human approves the exact plan in their own
    * same-origin browser session. No operator credential is involved; the
-   * authorization evidence is (1) a same-origin Origin header, which only a
-   * page served from this origin can produce in a browser, (2) possession of
-   * the HMAC-signed plan capability, and (3) an explicit confirm flag. The
-   * issued approval capability is short-lived, bound to the exact operation
-   * digest, marked authMode 'browser', and still single-use through the
-   * shared replay-consumption store at execution time.
+   * authorization evidence is (1) a same-origin Origin header, (2)
+   * possession of the HMAC-signed plan capability, and (3) an explicit
+   * confirm flag. An Origin header is forgeable by any non-browser
+   * client, so this evidence is not authentication: the endpoint is
+   * disabled unless ORIGIN_BROWSER_APPROVAL_ENABLED=true (see
+   * browserApprovalEnabledV3), and browser-mode execute/runs creation
+   * are gated on the same switch so a previously minted browser
+   * approval cannot be spent while it is off. The issued approval
+   * capability is short-lived, bound to the exact operation digest,
+   * marked authMode 'browser', and still single-use through the shared
+   * replay-consumption store at execution time.
    */
   router.post('/api/agent/v3/browser-approval', agentV3RateLimitGuard, agentV3RateLimiter, (req, res) => {
+    if (!browserApprovalEnabledV3(env)) return res.status(503).json({ ok: false, code: 'AGENT_BROWSER_APPROVAL_DISABLED' });
     if (!v3CapabilityConfigured(env)) return res.status(503).json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' });
     if (!isSameOriginBrowserRequest(req, env)) return res.status(403).json({ ok: false, code: 'AGENT_BROWSER_ORIGIN_REQUIRED' });
     if (req.body?.confirm !== true) return res.status(400).json({ ok: false, code: 'AGENT_CONFIRMATION_REQUIRED' });
@@ -894,7 +936,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     // endpoint (authMode 'browser'); the modes never substitute for each
     // other, and every other request shape keeps the historical failures.
     const operatorAuthenticated = agentOperatorConfiguredV3(env) && authenticateAgentOperatorV3(req, env);
-    const browserEligible = !operatorAuthenticated && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
+    const browserEligible = !operatorAuthenticated && browserApprovalEnabledV3(env) && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
     if (!operatorAuthenticated && !browserEligible) {
       if (!agentOperatorConfiguredV3(env)) return res.status(503).json({ ok: false, code: 'AGENT_OPERATOR_AUTH_NOT_CONFIGURED' });
       return res.status(401).json({ ok: false, code: 'AGENT_AUTHENTICATION_REQUIRED' });
@@ -1082,7 +1124,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     if (agentOperatorConfiguredV3(env) && authenticateAgentOperatorV3(req, env)) {
       return { auth: { mode: 'operator', ownerBinding: OPERATOR_RUN_OWNER_BINDING } };
     }
-    if (v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env)) {
+    if (browserApprovalEnabledV3(env) && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env)) {
       if (typeof planToken !== 'string' || !planToken) return { status: 403, code: 'AGENT_PLAN_CAPABILITY_INVALID' };
       const plan = verifyPlanCapability(planToken, env, Date.now());
       if (!plan || (runId !== undefined && plan.runId !== runId)) return { status: 403, code: 'AGENT_PLAN_CAPABILITY_INVALID' };
@@ -1225,7 +1267,7 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     const steps = parseStepInputs((req.body ?? {}) as Record<string, unknown>);
     if (!steps) return res.status(400).json({ ok: false, code: 'INVALID_AGENT_EXECUTION_STEPS' });
     const operatorAuthenticated = agentOperatorConfiguredV3(env) && authenticateAgentOperatorV3(req, env);
-    const browserEligible = !operatorAuthenticated && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
+    const browserEligible = !operatorAuthenticated && browserApprovalEnabledV3(env) && v3CapabilityConfigured(env) && isSameOriginBrowserRequest(req, env);
     if (!operatorAuthenticated && !browserEligible) {
       if (!agentOperatorConfiguredV3(env)) return res.status(503).json({ ok: false, code: 'AGENT_OPERATOR_AUTH_NOT_CONFIGURED' });
       return res.status(401).json({ ok: false, code: 'AGENT_AUTHENTICATION_REQUIRED' });
@@ -1460,6 +1502,13 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
         // the at_time resume condition for the window's recovery, and
         // the same instant is reported here as retryAt.
         return res.status(202).json({ ok: true, protocolVersion: 3, runId, status: 'held', advanced: false, code: 'AGENT_RUN_RATE_LIMITED', rateLimit: { retryAt: new Date(outcome.retryAt).toISOString() }, run: view, ...runEnvelope });
+      case 'coding_job_dispatched':
+        // Coding-job dispatch hold (stage 1, 2026-12-24): the step
+        // dispatched a V14 coding job and the run is held on that
+        // dependency — 実行中（コード画面で確認）, not a failure and
+        // not a completion. The job id is not a secret and is named
+        // so the user can find the job on the code screen.
+        return res.status(202).json({ ok: true, protocolVersion: 3, runId, status: 'held', advanced: true, code: 'AGENT_RUN_CODING_JOB_DISPATCHED', codingJob: { jobId: outcome.jobId }, run: view, ...runEnvelope });
       case 'write_lock_busy':
         // Writer lock (PR 1-E): another run currently holds the
         // repository write lock. The write step waits in the queue —
@@ -1761,6 +1810,18 @@ export function createAgentOrchestratorV3Router(env: NodeJS.ProcessEnv = process
     }
     if (record.status !== 'held') {
       return res.status(409).json({ ok: false, code: 'AGENT_RUN_NOT_HELD', runId, run: publicAgentRunView(record), ...runEnvelope });
+    }
+
+    // Double-dispatch guard (stage 1, 2026-12-24): a run held on a
+    // dispatched coding job must not re-enter the resume flow —
+    // re-planning and re-approving would queue the same step again
+    // and dispatch a second job for the same request. The run stays
+    // held until result collection (stage 2) or cancellation; the
+    // job id is named so the user can check it on the code screen.
+    if (record.hold?.reason === 'dependency_wait'
+      && record.hold.resumeCondition.kind === 'dependency'
+      && record.hold.resumeCondition.targetKind === 'coding_job') {
+      return res.status(409).json({ ok: false, code: 'AGENT_RUN_CODING_JOB_PENDING', runId, codingJob: { jobId: record.hold.resumeCondition.targetId }, run: publicAgentRunView(record), ...runEnvelope });
     }
 
     // Attachment-aware re-plan (design AGENT_RESUME_ATTACHMENT_

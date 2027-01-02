@@ -1,6 +1,6 @@
 import type { ToolName, ToolParams, ToolResult } from './toolRegistry.js';
 
-export type VerificationIssue = 'empty' | 'malformed' | 'syntax';
+export type VerificationIssue = 'empty' | 'malformed' | 'syntax' | 'uncertified';
 
 export type VerificationResult = {
   ok: boolean;
@@ -38,7 +38,54 @@ function binaryEnvelopeProbe(artifact: string): string | null {
   return JSON.stringify({ ...envelope, contentBase64: '' });
 }
 
+/**
+ * A dispatched-but-uncertified coding job is a receipt, not a
+ * deliverable (production run defect, 2026-12-24): the code tool
+ * returns ok:true with `completionCertified: false`, and this
+ * verifier's non-empty/bracket checks passed it, so the step and the
+ * run reported 完了 while no result had been produced or checked.
+ * Completion may only be reported after the artifact itself is
+ * verified, so an uncertified dispatch never passes here. Detection
+ * is structural (the envelope's own fields), not textual.
+ */
+export function isUncertifiedDispatchArtifact(artifact: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(artifact);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const envelope = parsed as Record<string, unknown>;
+  return envelope.kind === 'coding-job'
+    && envelope.completionCertified === false;
+}
+
+/**
+ * The job id named by an uncertified dispatch receipt, or null when
+ * the artifact is not such a receipt or names no usable job. The
+ * advancer parks the run as held on this dependency (stage 1,
+ * 2026-12-24) instead of failing it: dispatch succeeded and the job
+ * is running elsewhere, so the honest state is "not finished yet",
+ * never 完了 and never 失敗. A receipt without a job id cannot be
+ * tracked, so it stays on the fail-closed path.
+ */
+export function uncertifiedDispatchJobId(artifact: string): string | null {
+  if (!isUncertifiedDispatchArtifact(artifact)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(artifact);
+  } catch {
+    return null;
+  }
+  const envelope = parsed as Record<string, unknown>;
+  const jobId = envelope.jobId;
+  if (typeof jobId !== 'string' || jobId.length === 0 || jobId.length > 128) return null;
+  return jobId;
+}
+
 function detectIssues(artifact: string, toolName: ToolName): VerificationIssue[] {
+  if (isUncertifiedDispatchArtifact(artifact)) return ['uncertified'];
   const issues: VerificationIssue[] = [];
   const value = artifact.trim();
   if (!value) issues.push('empty');
@@ -93,6 +140,20 @@ export async function verifyAndSelfFixArtifact(
   }
   let issues = detectIssues(current, toolName);
   if (!issues.length) return { ok: true, artifact: current.slice(0, MAX_ARTIFACT_CHARS), attempts: 0, selfFixed: false, issues: [], diagnosis: 'Artifact passed local verification.' };
+  // Uncertified dispatch: no repair pass can certify work that has
+  // not run, and re-running the tool would dispatch a second job.
+  // Fail closed immediately, keeping the receipt as the artifact so
+  // the job id stays visible for diagnosis.
+  if (issues.includes('uncertified')) {
+    return {
+      ok: false,
+      artifact: current.slice(0, MAX_ARTIFACT_CHARS),
+      attempts: 0,
+      selfFixed: false,
+      issues,
+      diagnosis: 'Artifact is a dispatched coding job whose completion is not certified; it is not a verified deliverable.',
+    };
+  }
 
   for (let attempt = 1; attempt <= MAX_REPAIR_ATTEMPTS; attempt += 1) {
     if (rerun) {

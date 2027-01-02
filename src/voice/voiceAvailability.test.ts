@@ -17,11 +17,11 @@ describe('voice availability store', () => {
   it('publishes the probe result and notifies subscribers', async () => {
     const listener = vi.fn();
     const unsubscribe = subscribeVoiceAvailability(listener);
-    const disabled = vi.fn(async () => jsonResponse({ ok: false, code: 'VOICE_TRANSCRIBE_DISABLED' }, 503));
+    const disabled = vi.fn(async () => jsonResponse({ status: 'ok', voiceTranscribeEnabled: false }));
     await expect(refreshVoiceAvailability(disabled as unknown as typeof fetch)).resolves.toBe('unavailable');
     expect(getVoiceAvailability()).toBe('unavailable');
     expect(listener).toHaveBeenCalled();
-    const enabled = vi.fn(async () => jsonResponse({ ok: false, code: 'VOICE_AUDIO_EMPTY' }, 400));
+    const enabled = vi.fn(async () => jsonResponse({ status: 'ok', voiceTranscribeEnabled: true }));
     await expect(refreshVoiceAvailability(enabled as unknown as typeof fetch)).resolves.toBe('available');
     expect(getVoiceAvailability()).toBe('available');
     unsubscribe();

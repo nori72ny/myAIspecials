@@ -37,9 +37,14 @@ class FakeSynthesis {
 
 class FakeRecognition {
   static instances: FakeRecognition[] = [];
+  // Local-only gate (2026-12-24): the fake models a browser whose
+  // on-device Japanese pack is ready, so sessions may start.
+  static async available(): Promise<string> { return 'available'; }
+  static async install(): Promise<boolean> { return true; }
   lang = '';
   continuous = false;
   interimResults = false;
+  processLocally = false;
   onresult: ((event: unknown) => void) | null = null;
   onend: (() => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
@@ -113,8 +118,8 @@ describe('App voice conversation (VC-2)', () => {
     const start = await screen.findByTestId('voice-conversation-start');
     // Top-screen simplification (2026-11-29, spec §1): the entry is
     // the composer's navy pill — visible label 「会話」, with the
-    // full 「オリンと会話」 carried as its accessible name.
-    expect(start.getAttribute('aria-label')).toBe('オリンと会話');
+    // full 「ピクセルと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('ピクセルと会話');
     expect(start.textContent).toContain('会話');
     fireEvent.click(start);
 
@@ -122,7 +127,7 @@ describe('App voice conversation (VC-2)', () => {
     // microphone opens.
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
     });
@@ -160,7 +165,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(5);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
       // The fixed acknowledgment lands the moment the turn is
@@ -204,7 +209,7 @@ describe('App voice conversation (VC-2)', () => {
     fireEvent.click(await screen.findByTestId('voice-conversation-start'));
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
     });
@@ -226,7 +231,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(5);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
       // The fixed acknowledgment lands when the turn is accepted
@@ -258,7 +263,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(8);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
       expect(ORIN_CONVERSATION_ACK_PHRASES).toContain(texts[2]);
@@ -313,7 +318,7 @@ describe('App voice conversation (VC-2)', () => {
       fireEvent.click(await screen.findByTestId('voice-conversation-start'));
       await waitFor(() => {
         expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、ピクセルです。',
           '何をお手伝いしましょうか？',
         ]);
       });
@@ -335,7 +340,7 @@ describe('App voice conversation (VC-2)', () => {
         const texts = synthesis.spoken.map((utterance) => utterance.text);
         expect(texts).toHaveLength(5);
         expect(texts.slice(0, 2)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、ピクセルです。',
           '何をお手伝いしましょうか？',
         ]);
         // The fixed acknowledgment lands when the turn is
@@ -366,7 +371,7 @@ describe('App voice conversation (VC-2)', () => {
         const texts = synthesis.spoken.map((utterance) => utterance.text);
         expect(texts).toHaveLength(8);
         expect(texts.slice(0, 2)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、ピクセルです。',
           '何をお手伝いしましょうか？',
         ]);
         expect(ORIN_CONVERSATION_ACK_PHRASES).toContain(texts[2]);
@@ -431,11 +436,11 @@ describe('App voice conversation (VC-2)', () => {
     // Research mode on, then the conversation starts.
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
     fireEvent.click(screen.getByRole('menuitem', { name: '詳しく調べる' }));
-    expect(screen.getByTestId('research-mode')).toBeTruthy();
+    expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
     fireEvent.click(await screen.findByTestId('voice-conversation-start'));
     await waitFor(() => {
       expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
     });
@@ -457,7 +462,7 @@ describe('App voice conversation (VC-2)', () => {
       const texts = synthesis.spoken.map((utterance) => utterance.text);
       expect(texts).toHaveLength(5);
       expect(texts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
       // The fixed acknowledgment lands when the turn is accepted
@@ -503,7 +508,7 @@ describe('App voice conversation (VC-2)', () => {
       fireEvent.click(await screen.findByTestId('voice-conversation-start'));
       await waitFor(() => {
         expect(synthesis.spoken.map((utterance) => utterance.text)).toEqual([
-          'こんにちは、オリンです。',
+          'こんにちは、ピクセルです。',
           '何をお手伝いしましょうか？',
         ]);
       });
@@ -532,7 +537,7 @@ describe('App voice conversation (VC-2)', () => {
       const heldTexts = synthesis.spoken.map((utterance) => utterance.text);
       expect(heldTexts).toHaveLength(3);
       expect(heldTexts.slice(0, 2)).toEqual([
-        'こんにちは、オリンです。',
+        'こんにちは、ピクセルです。',
         '何をお手伝いしましょうか？',
       ]);
       expect(ORIN_CONVERSATION_ACK_PHRASES).toContain(heldTexts[2]);
@@ -541,9 +546,12 @@ describe('App voice conversation (VC-2)', () => {
     }
   });
 
-  it('shows no conversation bar when the switch is off', async () => {
+  it('shows only the wake/end guide, no conversation controls, when the switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(installFetch(false)); });
     render(<App language="ja" />);
-    expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「ハイ、ピクセル」（Hi, Pixel）');
+    expect(screen.queryByTestId('voice-conversation-start')).toBeNull();
+    expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });
 });

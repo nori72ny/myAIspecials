@@ -60,8 +60,9 @@ import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.
  * would send, the completion allowance is what remains under the ceiling, and when
  * even a minimal completion no longer fits, the route is skipped before any request
  * is sent (fail closed) instead of gambling on a mid-answer rate limit. The evidence
- * catalog entry is deliberately short-lived (reviewAfter 2026-12-14) and the route
- * fails closed when it expires, exactly like the other routes. The API key is used
+ * catalog entry is deliberately short-lived (reviewAfter 2026-12-17, bridging the
+ * 2026-12-14 limit changeover until a console re-check confirms the post-change
+ * token caps) and the route fails closed when it expires, exactly like the other routes. The API key is used
  * only in the Authorization header; it never appears in results, errors, or logs.
  *
  * Route activation (2026-11-08): as first shipped, this gate made the route

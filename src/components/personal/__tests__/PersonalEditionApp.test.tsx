@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PERSONAL_SETTINGS } from '../../../hooks/usePersonalSettings';
 import PersonalEditionApp from '../PersonalEditionApp';
+import { dispatchJarvisMinimize } from '../../../agent/originJarvisGuideBridge';
 
 type MockAppProps = Record<string, unknown> & {
   onOpenAgent?: () => void;
@@ -70,7 +71,7 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
     expect(window.location.search).toBe('?workspace=agent');
     expect(originalChat.closest('[hidden]')).toBeTruthy();
-    expect(screen.getByTestId('origin-shell-header').textContent).toContain('エージェント');
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('おまかせ');
 
     fireEvent.click(screen.getByTestId('sidebar-nav-chat'));
     expect(screen.getByTestId('mock-origin-app')).toBe(originalChat);
@@ -222,7 +223,7 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     window.history.replaceState(null, '', '/?workspace=agent');
     fireEvent(window, new PopStateEvent('popstate'));
     expect(await screen.findByRole('region', { name: 'Agent Workspace' })).toBeTruthy();
-    expect(screen.getByTestId('origin-shell-header').textContent).toContain('エージェント');
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('おまかせ');
 
     window.history.replaceState(null, '', '/?workspace=coding');
     fireEvent(window, new PopStateEvent('popstate'));
@@ -307,7 +308,7 @@ describe('PersonalEditionApp single-surface wrapper', () => {
     expect(pill).toBeTruthy();
     expect(pill!.className).toContain('h-9');
     expect(pill!.className).toContain('rounded-full');
-    expect(pill!.className).toContain('text-[13px]');
+    expect(pill!.className).toContain('text-sm');
 
     fireEvent.click(artifact);
     expect(artifact.getAttribute('aria-selected')).toBe('true');
@@ -446,6 +447,35 @@ describe('PersonalEditionApp sidebar shell (layout stage 1)', () => {
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 
+  it('closes the overlay sidebar on a normal-question minimize signal so the answer is not blurred', () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true });
+    try {
+      render(<PersonalEditionApp />);
+      toggleSidebarFromChat();
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(true);
+      act(() => { dispatchJarvisMinimize(); });
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(false);
+      expect(screen.getByTestId('origin-sidebar').getAttribute('aria-hidden')).toBe('true');
+      expect(screen.queryByTestId('sidebar-scrim')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+    }
+  });
+
+  it('keeps the push-style sidebar open on minimize at desktop widths', () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    try {
+      render(<PersonalEditionApp />);
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(true);
+      act(() => { dispatchJarvisMinimize(); });
+      expect((latestAppProps() as SidebarAppProps).sidebarOpen).toBe(true);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+    }
+  });
+
   it('closes with the in-sidebar close button', () => {
     render(<PersonalEditionApp />);
     toggleSidebarFromChat();
@@ -467,7 +497,7 @@ describe('PersonalEditionApp unified shell header (design batch 6, spec A)', () 
     expect(header.querySelector('[data-testid="sidebar-toggle"]')).toBeTruthy();
     expect(header.querySelector('[data-testid="history-drawer-toggle"]')).toBeTruthy();
     // チャットでは画面タイトルを出さない（仕様A §2.2）。
-    expect(header.textContent).not.toContain('エージェント');
+    expect(header.textContent).not.toContain('おまかせ');
     expect(header.textContent).not.toContain('残っている依頼');
     // 旧ツールヘッダーの region は廃止された。
     expect(screen.queryByRole('region', { name: 'Workspace tool header' })).toBeNull();
@@ -515,6 +545,7 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
       'sidebar-nav-coding',
       'sidebar-image',
       'sidebar-documents',
+      'sidebar-artifacts',
       'sidebar-nav-ai-news',
       'sidebar-nav-remaining',
       'sidebar-feature-catalog',
@@ -555,6 +586,65 @@ describe('PersonalEditionApp sidebar image entry (design batch 6, spec B)', () =
 
     fireEvent.click(entry);
     expect(screen.getByTestId('mock-origin-app').closest('[hidden]')).toBeNull();
+    expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
+    // デザインP1：見出しは画面名（チャット）のまま、資料作成は
+    // 解除可能なモードチップで示す。操作行に aria-current は付けない。
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('チャット');
+    expect(screen.getByTestId('documents-mode-chip').textContent).toContain('資料作成モード');
+    expect(screen.getByTestId('sidebar-documents').getAttribute('aria-current')).toBeNull();
+    // チップの×でモードだけ外れる（画面はチャットのまま）。
+    fireEvent.click(screen.getByTestId('documents-mode-chip-close'));
+    expect(screen.queryByTestId('documents-mode-chip')).toBeNull();
+    expect(screen.getByTestId('sidebar-documents').className).not.toContain('origin-nav-active');
+    fireEvent.click(screen.getByTestId('sidebar-documents'));
+    expect(screen.getByTestId('documents-mode-chip')).toBeTruthy();
+    // サイドバーの選択色も資料へ移り、チャットと二重にならない
+    // （日次巡回2026-12-27）。
+    expect(screen.getByTestId('sidebar-documents').className).toContain('origin-nav-active');
+    expect(screen.getByTestId('sidebar-nav-chat').className).not.toContain('origin-nav-active');
+    expect(screen.getByTestId('origin-sidebar').querySelectorAll('.origin-nav-active')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('sidebar-nav-chat'));
+    expect(screen.getByTestId('origin-shell-header').textContent).toContain('チャット');
+    expect(screen.queryByTestId('documents-mode-chip')).toBeNull();
+    expect(screen.getByTestId('sidebar-nav-chat').className).toContain('origin-nav-active');
+    expect(screen.getByTestId('sidebar-documents').className).not.toContain('origin-nav-active');
+    // 残っている依頼でも選択は1件だけ（日次巡回2026-12-27二重選択）。
+    fireEvent.click(screen.getByTestId('sidebar-nav-remaining'));
+    expect(screen.getByTestId('sidebar-nav-remaining').className).toContain('origin-nav-active');
+    expect(screen.getByTestId('origin-sidebar').querySelectorAll('.origin-nav-active')).toHaveLength(1);
+  });
+
+  it('opens the artifact list from the sidebar and opens the chosen artifact (external P0)', () => {
+    const artifacts = [
+      { id: 'a-1', type: 'markdown' as const, title: '古い企画書', language: 'markdown', content: '# old', isComplete: true },
+      { id: 'a-2', type: 'markdown' as const, title: '新しい企画書', language: 'markdown', content: '# new', isComplete: true },
+    ];
+    render(<PersonalEditionApp artifacts={artifacts} />);
+
+    const entry = screen.getByTestId('sidebar-artifacts');
+    expect(entry.textContent).toContain('成果物');
+    expect(entry.getAttribute('aria-current')).toBeNull();
+
+    fireEvent.click(entry);
+    const panel = screen.getByTestId('artifact-list-panel');
+    // 新しい順に並び、最新以外も選べる。
+    expect(screen.getByTestId('artifact-list-item-0').textContent).toContain('新しい企画書');
+    expect(screen.getByTestId('artifact-list-item-1').textContent).toContain('古い企画書');
+
+    fireEvent.click(screen.getByTestId('artifact-list-item-1'));
+    expect(screen.queryByTestId('artifact-list-panel')).toBeNull();
+    expect(panel.isConnected).toBe(false);
+    // 選んだ（最新ではない）成果物がワークスペースで開く。
+    expect(screen.getByLabelText('作成物ワークスペース').textContent).toContain('古い企画書');
+  });
+
+  it('shows an empty state with a documents entrance when no artifacts exist (external P0)', () => {
+    render(<PersonalEditionApp />);
+
+    fireEvent.click(screen.getByTestId('sidebar-artifacts'));
+    expect(screen.getByTestId('artifact-list-panel').textContent).toContain('成果物はまだありません');
+    fireEvent.click(screen.getByTestId('artifact-list-make-documents'));
+    expect(screen.queryByTestId('artifact-list-panel')).toBeNull();
     expect((latestAppProps() as { documentsSignal?: number }).documentsSignal).toBe(1);
   });
 

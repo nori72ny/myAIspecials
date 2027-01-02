@@ -1,5 +1,5 @@
 import { Router, type Request, type Response as ExpressResponse } from 'express';
-import { createOriginChatRateLimiter } from '../server/originSecurity.js';
+import { createOriginChatRateLimiter, isFetchMetadataBlocked, isStrictSameHostOriginHeader } from '../server/originSecurity.js';
 import {
   MCP_ACCESS_SESSION_COOKIE,
   createSupabaseMcpAccessTokenVerifier,
@@ -109,7 +109,7 @@ export function createSupabaseMcpOwnerSessionRouter(options: McpOwnerSessionRout
   const appOrigin = exactAppOrigin(options.appOrigin);
   if (!appOrigin) throw new Error('MCP_SESSION_CONFIG_INVALID');
   const verifyAccessToken = createSupabaseMcpAccessTokenVerifier(options);
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl; // 必須注入 (McpSupabaseAuthOptions)。既定送信口なし
   const timeoutMs = options.timeoutMs ?? 5_000;
   const supabaseOrigin = new URL(options.supabaseUrl).origin;
   const key = options.publishableKey;
@@ -122,7 +122,9 @@ export function createSupabaseMcpOwnerSessionRouter(options: McpOwnerSessionRout
   router.use('/api/mcp/session', createOriginChatRateLimiter(Date.now, ['POST']));
 
   function mutation(req: Request): void {
-    if (req.get('origin') !== appOrigin || req.get('x-origin-mcp-intent') !== 'manage') throw new McpOwnerSessionError('MCP_CROSS_ORIGIN_BLOCKED', 403);
+    // 外部8.05/10是正: 正規Origin完全一致に加え実Host一致も必須
+    // （別Hostへの正規Origin明示・ヘッダ無し偽装を通さない）。
+    if (req.get('origin') !== appOrigin || req.get('x-origin-mcp-intent') !== 'manage' || isFetchMetadataBlocked(req, {}) || !isStrictSameHostOriginHeader(req, true)) throw new McpOwnerSessionError('MCP_CROSS_ORIGIN_BLOCKED', 403);
     if (!req.is('application/json')) throw new McpOwnerSessionError('MCP_JSON_REQUIRED', 415);
   }
 
@@ -208,8 +210,10 @@ export function createSupabaseMcpOwnerSessionRouter(options: McpOwnerSessionRout
 }
 
 export function createSupabaseMcpOwnerSessionRouterFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  fetchImpl?: McpSupabaseAuthFetch,
+  env: NodeJS.ProcessEnv,
+  // Required argument: gateFetch('auth'), or explicit undefined = not
+  // injected = no session router (fail closed, no global-fetch fallback).
+  fetchImpl: McpSupabaseAuthFetch | undefined,
 ) {
   const appOrigin = env.APP_URL?.trim();
   const auth = readSupabaseMcpAuthOptionsFromEnv(env, fetchImpl);

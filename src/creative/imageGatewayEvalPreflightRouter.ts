@@ -20,7 +20,10 @@ function numeric(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function createImageGatewayEvalPreflightRouter(env: NodeJS.ProcessEnv = process.env) {
+export function createImageGatewayEvalPreflightRouter(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch,
+) {
   const router = Router();
 
   router.get('/api/eval/image-gateway/credits', async (req, res) => {
@@ -40,7 +43,7 @@ export function createImageGatewayEvalPreflightRouter(env: NodeJS.ProcessEnv = p
       });
     }
 
-    const creditsResponse = await fetch(`${GATEWAY_BASE}/credits`, {
+    const creditsResponse = await fetchImpl(`${GATEWAY_BASE}/credits`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
       redirect: 'error',
       cache: 'no-store',
@@ -62,7 +65,7 @@ export function createImageGatewayEvalPreflightRouter(env: NodeJS.ProcessEnv = p
       });
     }
 
-    const modelsResponse = await fetch(`${GATEWAY_BASE}/models`, {
+    const modelsResponse = await fetchImpl(`${GATEWAY_BASE}/models`, {
       headers: { Accept: 'application/json' },
       redirect: 'error',
       cache: 'no-store',

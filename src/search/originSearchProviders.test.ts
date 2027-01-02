@@ -7,6 +7,7 @@ import {
   convertOriginFxAmount,
   decodeOriginPageHtml,
   extractOriginPageText,
+  windowOriginExtractText,
   extractTavilyPages,
   fetchFrankfurterRate,
   fetchJmaAreaTable,
@@ -1634,8 +1635,18 @@ describe("extractOriginPageText", () => {
   it("caps the text at the extract route's 2,000 characters and collapses whitespace", () => {
     const html = `<main><p>${"本文テキストです。\n".repeat(400)}</p></main>`;
     const text = extractOriginPageText(html);
-    expect(text.length).toBe(2000);
+    expect(text.length).toBeLessThanOrEqual(2000); // windowed at sentence boundaries
     expect(text).not.toContain("\n");
+  });
+
+  it("windows a long page to its value sentences instead of the table of contents (agent 4Q Skytree)", () => {
+    const toc = "コンテンツにスキップ Wikipedia 検索 目次 1 概要 + 1.1 計画の基本的情報 + 1.2 高さ + 1.3 デザイン + 2 電波塔としての役割 + 3 展望台 + 4 歴史 + 5 脚注 + 6 外部リンク。";
+    const filler = "この塔は多くの人に親しまれています。".repeat(80);
+    const value = "東京スカイツリーの高さは634mで、自立式電波塔としては世界一の高さです。";
+    const text = windowOriginExtractText(`${toc}${filler}${value}${filler}`);
+    expect(text.length).toBeLessThanOrEqual(2000);
+    expect(text).toContain("634m");
+    expect(text).not.toContain("コンテンツにスキップ");
   });
 
   it("returns an empty string for a page with no readable text", () => {

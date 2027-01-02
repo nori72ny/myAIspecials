@@ -1,3 +1,7 @@
+import {
+  extractOriginImageClassificationInput,
+  type OriginImageStyle,
+} from './originImageStyle.js';
 import { resolveRasterVisualTemplateV15 } from './rasterVisualTemplatesV15.js';
 import { WORLD_CLASS_ORIGINALITY_CONSTRAINT_V16 } from './worldClassImagePromptCompilerV16.js';
 import {
@@ -66,20 +70,49 @@ const STYLE_RULES: readonly [RegExp, string][] = [
   [/(?:vector|ベクター|フラットイラスト)/i, 'clean vector-like forms, crisp geometry, flat controlled surfaces'],
 ];
 
-function purposeFor(input: string): RasterVisualPurposeV15 {
-  if (/(?:ロゴ|logo)/i.test(input)) return 'logo';
-  if (/(?:アイコン|app icon|favicon|icon)/i.test(input)) return 'icon';
+// Purpose is classified from the user's request text only (see
+// extractOriginImageClassificationInput): generated style directives
+// and composition guidance are stripped before this runs, English
+// alternatives carry word boundaries, and negated mentions
+// ("ロゴなし", "no logos", "広告っぽくなく") never select a purpose.
+const PURPOSE_NEGATED_AFTER =
+  /^(?:風|調|っぽい|っぽく)?(?:なし|無し|不要|ではなく|じゃなく|じゃない|ではない|っぽくなく|っぽくない|を避けて|は避けて|以外|抜き)/u;
+const PURPOSE_NEGATED_BEFORE =
+  /\b(?:no|not|without|avoid|avoiding|never|instead\s+of|rather\s+than)\s+(?:(?:a|an|the|any)\s+)?$/iu;
+
+function hasPurposeMention(input: string, pattern: RegExp): boolean {
+  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  for (const match of input.matchAll(global)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const after = input.slice(end, end + 16);
+    const before = input.slice(Math.max(0, start - 28), start);
+    if (!PURPOSE_NEGATED_AFTER.test(after) && !PURPOSE_NEGATED_BEFORE.test(before)) return true;
+  }
+  return false;
+}
+
+function purposeFor(input: string, style: OriginImageStyle | null): RasterVisualPurposeV15 {
+  if (hasPurposeMention(input, /(?:ロゴ|\blogos?\b)/i)) return 'logo';
+  if (hasPurposeMention(input, /(?:アイコン|\bapp icon\b|\bfavicon\b|\bicons?\b)/i)) return 'icon';
   // Preserve product-specific art direction when a product is also being advertised.
-  if (/(?:商品広告|product\\s+ad|product\\s+photography|物撮り|EC|パッケージ|ボトル|化粧品|料理|ジュエリー|時計|バッグ)/i.test(input)) return 'product';
-  if (/(?:広告|ad(?:vertisement)?|campaign|キャンペーン|訴求)/i.test(input)) return 'advertisement';
-  if (/(?:商品|product)/i.test(input)) return 'product';
-  if (/(?:Instagram|インスタ|SNS|social|X投稿|LinkedIn)/i.test(input)) return 'social';
-  if (/(?:ポスター|poster)/i.test(input)) return 'poster';
-  if (/(?:サムネ|thumbnail|YouTube)/i.test(input)) return 'thumbnail';
-  if (/(?:人物|portrait|ポートレート|顔写真)/i.test(input)) return 'portrait';
-  if (/(?:インフォグラフィック|infographic|図解)/i.test(input)) return 'infographic';
-  if (/(?:UI|画面|dashboard|app screen|mockup)/i.test(input)) return 'ui-visual';
-  if (/(?:イラスト|illustration|draw|描いて|anime|アニメ|漫画|manga|水彩|油絵|vector)/i.test(input)) return 'illustration';
+  if (hasPurposeMention(input, /(?:商品広告|商品写真|商品画像|\bproduct\s+ad\b|\bproduct\s+photography\b|物撮り|\bEC(?![A-Za-z])|パッケージ|ボトル|化粧品|料理|ジュエリー|時計|バッグ)/i)) return 'product';
+  if (hasPurposeMention(input, /(?:広告|\badvertisements?\b|\bads?\b|\bcampaign\b|キャンペーン|訴求)/i)) return 'advertisement';
+  if (hasPurposeMention(input, /(?:商品|\bproducts?\b)/i)) return 'product';
+  if (hasPurposeMention(input, /(?:\bInstagram\b|インスタ|\bSNS\b|\bsocial\b|X投稿|\bLinkedIn\b)/i)) return 'social';
+  if (hasPurposeMention(input, /(?:ポスター|\bposter\b)/i)) return 'poster';
+  if (hasPurposeMention(input, /(?:サムネ|\bthumbnail\b|\bYouTube\b)/i)) return 'thumbnail';
+  if (hasPurposeMention(input, /(?:人物|\bportrait\b|ポートレート|顔写真)/i)) return 'portrait';
+  if (hasPurposeMention(input, /(?:インフォグラフィック|\binfographic\b|図解)/i)) return 'infographic';
+  if (hasPurposeMention(input, /(?:\bUI\b|画面|\bdashboard\b|\bapp screen\b|\bmockup\b)/i)) return 'ui-visual';
+  // An explicitly selected style decides the medium when the request
+  // itself names no purpose: photo selection is a photograph even
+  // though the request says 「描いて」, every other selected style is
+  // an illustration. Cinematic is a mood modifier over a photographic
+  // scene unless the request says otherwise.
+  if (style === 'photo' || style === 'cinematic') return 'photograph';
+  if (style) return 'illustration';
+  if (hasPurposeMention(input, /(?:イラスト|\billustration\b|\bdraw\b|描いて|\banime\b|アニメ|漫画|\bmanga\b|水彩|油絵|\bvector\b)/i)) return 'illustration';
   return 'photograph';
 }
 
@@ -101,7 +134,13 @@ function quotedText(input: string): string[] {
   if (values.length === 0) {
     const explicit = input.match(/(?:文字|テキスト|コピー|見出し|title|headline|caption|text)\s*(?:は|:|：)\s*([^。\n]{1,120})/i)?.[1];
     const normalizedExplicit = explicit ? explicit.trim().replace(/[。,.，]+$/g, '') : '';
-    if (normalizedExplicit && !values.includes(normalizedExplicit)) values.push(normalizedExplicit);
+    // A negation directive ("文字は入れないで", "文字は不要です") is an
+    // instruction to keep text OUT, never a required string. Capturing
+    // it as exactText made every no-text scene fail closed as
+    // TEXT_UNVERIFIED (retro style 0/12, 2026-12-27..30: textHandling
+    // defect count 1, all other axes clean, score 93, below floor).
+    const isNegationDirective = /^(?:入れない|表示しない|載せない|なし|無し|不要|いらない|要らない)/.test(normalizedExplicit);
+    if (normalizedExplicit && !isNegationDirective && !values.includes(normalizedExplicit)) values.push(normalizedExplicit);
   }
   if (values.length === 0) {
     // Clarification continuation (2026-11-29 repair): the app resumes a
@@ -257,7 +296,7 @@ function originalityConstraintsFor(purpose: RasterVisualPurposeV15): string[] {
 function compiledPrompt(input: string, plan: Omit<RasterVisualPlanV15, 'compiledPrompt' | 'negativePrompt'>): string {
   const exactTextInstruction = plan.exactText.length
     ? `Critical text will be rendered later by ORIGIN deterministic typography: ${plan.exactText.map((value) => `"${value}"`).join(', ')}. Reserve a clean high-contrast typography-safe region, but do not render this critical text yourself. Do not invent additional words or logos and avoid drawing conflicting copy.`
-    : 'Do not invent logos, labels, watermarks, signatures, or unnecessary text.';
+    : 'Do not render any text, letters, numbers, labels, logos, watermarks, or signatures anywhere in the image. Any signboards, banners, curtains, posters, or panels that belong to the scene must be completely blank and unlettered.';
   return [
     'Create a polished production-quality image from the following user request.',
     `User request: ${input.trim()}`,
@@ -277,12 +316,26 @@ export function planRasterVisualRequestV15(
   input: string,
   requestedSize?: { width?: number; height?: number },
 ): RasterVisualPlanV15 {
-  const originalRequest = input.normalize('NFKC').trim();
-  const purpose = purposeFor(originalRequest);
-  const template = resolveRasterVisualTemplateV15(originalRequest, requestedSize);
-  const exactText = quotedText(originalRequest);
-  const noText = explicitlyRequestsNoText(originalRequest);
-  const questions = questionsFor(originalRequest, requestedSize);
+  const normalized = input.normalize('NFKC').trim();
+  // Classification (purpose, template, exact text, questions, measured
+  // specs) reads only the user's request plus the selected-style
+  // metadata. The assembled generation prompt — style directives and
+  // composition guidance included — is kept for art direction and the
+  // compiled prompt, with the style marker removed.
+  const classification = extractOriginImageClassificationInput(normalized);
+  const classificationText = classification.requestText;
+  const originalRequest = normalized
+    .replace(/\[\[origin-image-style:[a-z0-9]+\]\]/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const purpose = purposeFor(classificationText, classification.style);
+  const template = resolveRasterVisualTemplateV15(classificationText, requestedSize);
+  const noText = explicitlyRequestsNoText(classificationText);
+  // An explicit no-text request wins over any quoted string in the
+  // same request: nothing is required text, so nothing can fail the
+  // deterministic text verification (see quotedText note above).
+  const exactText = noText ? [] : quotedText(classificationText);
+  const questions = questionsFor(classificationText, requestedSize);
   const base = {
     version: 'raster-visual-plan-v1' as const,
     originalRequest,
@@ -301,8 +354,8 @@ export function planRasterVisualRequestV15(
     camera: cameraFor(purpose),
     exactText,
     requiresDeterministicTypography: !noText && (exactText.length > 0 || purpose === 'infographic' || purpose === 'ui-visual' || purpose === 'poster' || purpose === 'thumbnail'),
-    requestedPlainBand: extractRequestedPlainBandV15(originalRequest),
-    clockHandSpec: extractClockHandSpecV15(originalRequest),
+    requestedPlainBand: extractRequestedPlainBandV15(classificationText),
+    clockHandSpec: extractClockHandSpecV15(classificationText),
   };
   const negatives = [
     'low quality',

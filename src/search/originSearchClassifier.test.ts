@@ -7,6 +7,7 @@ import {
   extractOriginWeatherPlace,
   isOriginSuppliedValueCalculation,
   minimizeOriginSearchQuery,
+  originRankingOnlyNameCategory,
   originSuperlativeNameCategory,
   originSuperlativeRetrievalQueries,
   ORIGIN_SEARCH_FRESHNESS_REQUIREMENTS,
@@ -550,10 +551,10 @@ describe("supplied-value tax calculation guard (DR-P22)", () => {
     expect(result.rule).toBe("supplied-value-calculation");
   });
 
-  it("keeps a rate question on the policy route (mandatory)", () => {
+  it("serves a bare rate question from the stable-fact table (default on, 2026-12-20)", () => {
     const result = classifyOriginSearchQuestion("消費税率は何%ですか");
-    expect(result.type).toBe("policy");
-    expect(result.rule).toBe("policy-signal");
+    expect(result.type).toBe("no_search");
+    expect(result.rule).toBe("stable-fact-table");
   });
 
   it("keeps an institutional applicability question on the policy route", () => {
@@ -762,6 +763,15 @@ describe("originSuperlativeNameCategory — systematic phrasing coverage (§72(b
     ["日本で一番高い山の名前はなに？", "山"],
     ["国内最大の湖の名前を教えてください", "湖"],
     ["日本で最も古い城の名称は？", "城"],
+    // §116 observation (2026-12-13): the bare は？ identity form
+    // and ranking requests fabricated the ranking on the direct
+    // path. Both are identity asks over the superlative category.
+    ["日本で一番大きい湖は？面積の大きい順に教えてください。", "湖"],
+    ["日本で一番大きい湖は？", "湖"],
+    ["日本で一番長い川を長さの順に教えてください", "川"],
+    ["世界で一番高い山のランキングを教えてください", "山"],
+    ["国内最大の湖を面積順で教えてください", "湖"],
+    ["日本で一番深い湖の順位を教えてください", "湖"],
   ])("returns the category for: %s", (message, category) => {
     expect(originSuperlativeNameCategory(message)).toBe(category);
   });
@@ -770,6 +780,9 @@ describe("originSuperlativeNameCategory — systematic phrasing coverage (§72(b
     ["日本で一番長い川の長さは何kmですか？"],
     ["世界で一番高い山の標高は何mですか？"],
     ["日本で一番長い川はどこにありますか？"],
+    // A measure ask with no ranking request stays on the value
+    // path even in the bare-は？ neighbourhood (§116 fix boundary).
+    ["日本で一番大きい湖の面積は何km2ですか？"],
     ["一番人気のラーメン屋の名前を教えてください"],
     ["日本で一番売れている車の名前を教えてください"],
   ])("stays null for: %s", (message) => {
@@ -793,6 +806,10 @@ describe("originSuperlativeRetrievalQueries — retrieval phrasings (DR-P81, §9
     ["世界で一番大きな湖の名前を教えてください", ["世界で一番大きな湖", "世界 最も大きい 湖", "世界 一番大きい 湖"]],
     ["世界で一番流域面積が広い川はどこですか？", ["世界で一番流域面積が広い川", "世界 最も流域面積が広い 川", "世界 一番流域面積が広い 川"]],
     ["日本で最も深い湖の名前を教えてください", ["日本で最も深い湖", "日本 最も深い 湖", "日本 一番深い 湖"]],
+    // §116: the ranking-request shape derives the same variants
+    // from its superlative phrase; the ranking tail is not part
+    // of any retrieval query.
+    ["日本で一番大きい湖は？面積の大きい順に教えてください。", ["日本で一番大きい湖", "日本 最も大きい 湖", "日本 一番大きい 湖"]],
   ])("returns the phrasings for: %s", (message, queries) => {
     expect(originSuperlativeRetrievalQueries(message)).toEqual(queries);
   });
@@ -821,6 +838,21 @@ describe("classifyOriginSearchQuestion superlative name questions (DR-P83)", () 
     expect(classifyOriginSearchQuestion("日本で一番高い山の名前を教えてください").type).toBe("stable");
   });
 
+  it("classifies the §116 bare-は？ ranking request as stable with the raw query", () => {
+    // Production 2026-12-13: this exact phrasing fell through to
+    // no_search/default and the direct path fabricated the lake
+    // ranking. It must take the grounded superlative-name route.
+    const message = "日本で一番大きい湖は？面積の大きい順に教えてください。";
+    const result = classifyOriginSearchQuestion(message);
+    expect(result.type).toBe("stable");
+    expect(result.rule).toBe("superlative-name");
+    // The classification query is the NFKC-normalized text (？→?),
+    // as for every superlative-name question.
+    expect(result.query).toBe(message.normalize("NFKC"));
+    expect(classifyOriginSearchQuestion("日本で一番大きい湖は？").type).toBe("stable");
+    expect(classifyOriginSearchQuestion("世界で一番高い山のランキングを教えてください").type).toBe("stable");
+  });
+
   it("keeps superlative measure questions on the default path", () => {
     expect(classifyOriginSearchQuestion("日本で一番長い川の長さは何kmですか").type).toBe("no_search");
     expect(classifyOriginSearchQuestion("日本で一番深い湖の水深は何メートルですか").type).toBe("no_search");
@@ -829,6 +861,117 @@ describe("classifyOriginSearchQuestion superlative name questions (DR-P83)", () 
   it("keeps plain stable-fact questions on the default path", () => {
     expect(classifyOriginSearchQuestion("富士山の高さは？").type).toBe("no_search");
     expect(classifyOriginSearchQuestion("日本の首都はどこですか？").type).toBe("no_search");
+  });
+});
+
+describe("ranking-only requests — no superlative marker (§116 residual)", () => {
+  // 「日本の湖を面積の大きい順に教えて」 carries no superlative
+  // marker, so the §116 fix did not reach it: measured
+  // 2026-12-31 it classified no_search/default and the direct
+  // path could fabricate the ranking. The generic category plus
+  // a measurable ranking ask is the same ordered-proper-noun
+  // surface and must take the grounded route.
+  it.each([
+    ["日本の湖を面積の大きい順に教えて", "湖"],
+    ["日本の山を高い順に教えて", "山"],
+    ["日本の湖を面積順に教えてください", "湖"],
+    ["日本の川を長さの順に教えてください", "川"],
+    ["世界の湖を面積の大きい順に教えてください", "湖"],
+    ["日本の湖の面積ランキングを教えてください", "湖"],
+    ["日本の山の高さランキングを教えて", "山"],
+    ["湖を大きい順に並べてください", "湖"],
+    ["大きい順に湖を並べて", "湖"],
+    ["日本の湖を大きい順に3つ教えて", "湖"],
+    ["日本の山を標高の高い順に5つ教えてください", "山"],
+    ["日本の島を面積の大きい順に教えてください", "島"],
+    ["日本の城を古い順に教えてください", "城"],
+    ["日本の滝を落差の大きい順に教えてください", "滝"],
+    ["日本のダムを高さの順に教えてください", "ダム"],
+    ["日本の湖を面積の小さい順に教えてください", "湖"],
+    ["日本の川を短い順に教えてください", "川"],
+    ["面積の大きい順に日本の湖を教えて", "湖"],
+    ["北海道の山を高い順に教えてください", "山"],
+    ["日本の河川を長さの順に教えてください", "川"],
+    ["日本の湖沼を面積順に教えてください", "湖"],
+    ["日本の湖を大きい方から教えてください", "湖"],
+    ["日本の湖を面積の降順に並べてください", "湖"],
+    ["日本の湖ランキングを教えてください", "湖"],
+    ["日本の湖トップ5を教えてください", "湖"],
+    ["日本の湖を五十音順に教えてください", "湖"],
+  ])("returns the category for: %s", (message, category) => {
+    expect(originRankingOnlyNameCategory(message)).toBe(category);
+    // The shared predicate carries it, so the response-policy
+    // promotion, retrieval and name verification all apply.
+    expect(originSuperlativeNameCategory(message)).toBe(category);
+  });
+
+  it.each([
+    // Supplied-value sorting and lexical sorting are
+    // deterministic direct answers.
+    ["3, 1, 2を大きい順に並べてください"],
+    ["りんご、みかん、バナナを五十音順に並べてください"],
+    ["次の数字を小さい順に並べてください：5、2、9"],
+    ["1から10までを大きい順に数えてください"],
+    ["次の湖を大きい順に並べてください：琵琶湖670、霞ヶ浦220、サロマ湖152"],
+    ["次の湖を五十音順に並べてください：琵琶湖、霞ヶ浦、サロマ湖"],
+    // A supplied member list of proper names is not the
+    // generic-category shape.
+    ["琵琶湖と霞ヶ浦とサロマ湖を面積の大きい順に並べてください"],
+    ["富士山と北岳と奥穂高岳を高い順に並べてください"],
+    // Creative, fictional and subjective sets stay direct.
+    ["私の好きな湖を大きい順にランキングにして"],
+    ["架空の湖を面積の大きい順に考えて"],
+    ["日本の湖人気ランキングを教えてください"],
+    ["おすすめの湖を大きい順に教えてください"],
+    // How-to, code and definition asks stay direct.
+    ["日本の湖を面積の大きい順に並べる方法を教えてください"],
+    ["湖を大きい順に並べるプログラムを書いてください"],
+    ["日本の湖ランキングとは何ですか"],
+    // No ranking ask: enumeration and procedure shapes are
+    // outside this slice and keep their existing routes.
+    ["日本の湖の名前を教えてください"],
+    ["日本の山の名前をいくつか教えてください"],
+    ["手順を順番に教えてください"],
+    ["湖の名前を思いつく順に教えてください"],
+    ["日本の湖を訪れた順に教えてください"],
+    ["日本の湖について教えてください"],
+  ])("stays null for: %s", (message) => {
+    expect(originRankingOnlyNameCategory(message)).toBeNull();
+    expect(originSuperlativeNameCategory(message)).toBeNull();
+  });
+
+  it("classifies ranking-only requests as stable with the raw query", () => {
+    const lake = classifyOriginSearchQuestion("日本の湖を面積の大きい順に教えて");
+    expect(lake.type).toBe("stable");
+    expect(lake.rule).toBe("ranking-name");
+    expect(lake.query).toBe("日本の湖を面積の大きい順に教えて");
+    const mountain = classifyOriginSearchQuestion("日本の山を高い順に教えて");
+    expect(mountain.type).toBe("stable");
+    expect(mountain.rule).toBe("ranking-name");
+    // The superlative shape keeps its own rule name.
+    expect(classifyOriginSearchQuestion("日本で一番大きい湖は？").rule).toBe("superlative-name");
+  });
+
+  it("keeps correct direct answers on the default path", () => {
+    for (const message of [
+      "3, 1, 2を大きい順に並べてください",
+      "りんご、みかん、バナナを五十音順に並べてください",
+      "架空の湖を面積の大きい順に考えて",
+      "日本の湖を面積の大きい順に並べる方法を教えてください",
+      "日本の湖の名前を教えてください",
+    ]) {
+      expect(classifyOriginSearchQuestion(message).type, message).toBe("no_search");
+    }
+  });
+
+  it.each([
+    ["日本の湖を面積の大きい順に教えて", ["日本の湖 面積 ランキング", "日本 湖 面積順", "日本の湖 大きい順"]],
+    ["日本の山を高い順に教えて", ["日本の山 高い順", "日本 山 高い順", "日本の山 ランキング"]],
+    ["北海道の山を高い順に教えてください", ["北海道の山 高い順", "北海道 山 高い順", "北海道の山 ランキング"]],
+    ["湖を大きい順に並べてください", ["湖 大きい順", "湖 ランキング"]],
+    ["日本の湖ランキングを教えてください", ["日本の湖 ランキング", "日本 湖 ランキング", "日本の湖 順位"]],
+  ])("derives ranking-list retrieval phrasings for: %s", (message, queries) => {
+    expect(originSuperlativeRetrievalQueries(message)).toEqual(queries);
   });
 });
 
@@ -881,5 +1024,34 @@ describe("comparison requests (register §100, Tavily migration 2026-12-06)", ()
     expect(extractOriginUnnamedEnumeration("上位10社を教えてください")).toBeNull();
     expect(extractOriginUnnamedEnumeration("主要な変更点を教えてください")).toBeNull();
     expect(extractOriginUnnamedEnumeration("普通の質問です")).toBeNull();
+  });
+});
+
+describe("generative-creation requests (search false-fire reduction)", () => {
+  it("does not search for creation requests carrying signal vocabulary", () => {
+    for (const question of [
+      "今日の夕飯の献立を3つ考えて",
+      "今の気持ちを短い俳句にして",
+      "ニュースレターの書き方を教えて",
+      "人口の多い都市を舞台にした短編小説のあらすじを考えて",
+      "株価チャートの見方を初心者向けに説明して",
+      "最新のファッションを取り入れたコーディネート案を考えて",
+      "台風の日に家で楽しめる遊びを提案して",
+      "write a haiku about the moon",
+    ]) {
+      const result = classifyOriginSearchQuestion(question);
+      expect(result.type, question).toBe("no_search");
+      expect(result.rule, question).toBe("generative-creation");
+    }
+  });
+
+  it("keeps factual neighbours of creation shapes on their signal routes", () => {
+    expect(classifyOriginSearchQuestion("今日の天気に合わせたコーディネートを提案して").type).toBe("weather");
+    expect(classifyOriginSearchQuestion("今日のニュースを題材に俳句を書いて").type).toBe("news");
+    expect(classifyOriginSearchQuestion("最新のAI動向を踏まえて企画案を考えて").type).toBe("fresh_general");
+    expect(classifyOriginSearchQuestion("競合3社の料金を比較した表を作って").type).toBe("comparison");
+    expect(classifyOriginSearchQuestion("年金制度の申請のやり方を教えて").type).toBe("policy");
+    expect(classifyOriginSearchQuestion("最新のiPhoneの価格を調べて表を作って").type).toBe("price_spec");
+    expect(classifyOriginSearchQuestion("人口の多い都市のランキングを教えて").type).toBe("policy");
   });
 });

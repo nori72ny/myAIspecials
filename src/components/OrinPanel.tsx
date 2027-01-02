@@ -17,7 +17,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import OriginCatState, { ORIGIN_CAT_SEASON_FULL_SRC, resolveOriginCatSeason } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import type { OriginLanguage } from '../i18n';
 import {
   getVoiceOutputAvailability,
@@ -37,6 +37,19 @@ import {
   type OrinFeatureIcon,
 } from './orinFeatureCatalog';
 import { useOrinPanelRuns } from './useOrinPanelRuns';
+
+/**
+ * 「資料を作る」の下書き（外部検査P0、2026-12-16「資料作成の実体
+ * 不足」）。従来の下書き「資料の企画・構成を相談したい」は相談の
+ * 一文で、送信しても通常チャットの回答になるだけで、ファイル
+ * 生成の経路（提案資料デッキ判定 isProposalDeckChatRequest が
+ * 「企画資料」を含む依頼を PPTX 生成へ回す）に入らなかった。
+ * 下書き自体を、生成経路に入る依頼文＋埋めるだけの項目にし、
+ * 入口の約束（ファイルでお渡し）と実体を一致させる。サイドバー
+ * 経由（App の documentsSignal）もこの正本を使う。
+ */
+export const DOCUMENTS_DRAFT_JA = '企画資料を作成し、PPTXファイルで渡してください。足りない点があれば、作る前に不足だけ聞き返してください。\nテーマ：';
+export const DOCUMENTS_DRAFT_EN = 'Create a proposal document and hand it over as a PPTX file. If anything is missing, ask only about what is missing before you start.\nTheme: ';
 
 /**
  * オリンパネル（第1段：設計 ORIN_PANEL_DESIGN_2026-11-24、
@@ -279,11 +292,6 @@ export default function OrinPanel({
   }, [open, tab, language]);
 
   if (!open) return null;
-  const season = resolveOriginCatSeason(new Date());
-  // 完成イラストがある季節（冬・お正月）だけカード内に図版を出す。
-  // クリスマスは完成イラストを用意しないため、この値が無い間は
-  // 図版を出さず、待機姿の差し替え（上のプロフィール絵）だけが効く。
-  const seasonFullSrc = season !== null ? ORIGIN_CAT_SEASON_FULL_SRC[season] : undefined;
   const runsReady = runsState.kind === 'ready';
   const groups = runsReady ? runsState.groups : null;
 
@@ -302,7 +310,7 @@ export default function OrinPanel({
     if (action === 'creative' && onOpenCreative) { onClose(); onOpenCreative(); return; }
     if (action === 'documents' && onOpenDocuments) {
       onClose();
-      onOpenDocuments(ja ? '資料の企画・構成を相談したい' : 'I would like help planning a document');
+      onOpenDocuments(ja ? DOCUMENTS_DRAFT_JA : DOCUMENTS_DRAFT_EN);
       return;
     }
     onClose();
@@ -521,6 +529,7 @@ export default function OrinPanel({
               <button
                 type="button"
                 aria-expanded={isExpanded}
+                data-gesture-allow="orin-panel-steps-toggle" data-gesture-action="toggle"
                 onClick={() => toggleExpanded(row.id)}
                 className="origin-secondary-button inline-flex min-h-9 items-center px-3 text-[13px] font-semibold"
               >
@@ -530,7 +539,7 @@ export default function OrinPanel({
             {row.agentLink && onOpenAgent && (
               <button
                 type="button"
-                data-testid="origin-orin-panel-agent-link"
+                data-testid="origin-orin-panel-agent-link" data-gesture-allow="orin-panel-agent-link" data-gesture-action="navigate"
                 onClick={() => { onClose(); onOpenAgent(); }}
                 className="origin-secondary-button inline-flex min-h-9 items-center px-3 text-[13px] font-semibold"
               >
@@ -567,9 +576,9 @@ export default function OrinPanel({
   // （文言もカタログと同一）で、進捗データは使わない。開ける
   // 画面だけを出す（ハンドラが無いものは出さない）。
   const emptyActions: Array<{ id: OrinFeatureAction; label: string }> = [
-    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'エージェントに任せる' : 'Delegate to the agent' }] : []),
+    ...(onOpenAgent ? [{ id: 'agent' as const, label: ja ? 'ピクセルにおまかせ' : 'Delegate to the agent' }] : []),
     ...(onOpenCoding ? [{ id: 'coding' as const, label: ja ? 'コードを書く・直す' : 'Write or fix code' }] : []),
-    ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? '画像を作る' : 'Create images' }] : []),
+    ...(onOpenCreative ? [{ id: 'creative' as const, label: ja ? 'カード・ポスターを作る' : 'Create cards and posters' }] : []),
   ];
   // ページ切り替えの方向はタブのインデックス比較で決める（拡張設計 §3.3）。
   const selectTab = (next: OrinPanelTab) => {
@@ -582,19 +591,20 @@ export default function OrinPanel({
       <div className="origin-orin-panel__topbar">
         <button
           type="button"
-          data-testid="origin-orin-panel-back"
+          data-testid="origin-orin-panel-back" data-gesture-allow="orin-panel-back" data-gesture-action="navigate"
           onClick={onClose}
           className="origin-orin-panel__back"
         >
           <ChevronLeft aria-hidden="true" size={20} />
           {ja ? '戻る' : 'Back'}
         </button>
-        <span className="text-sm font-bold">Orin</span>
+        <span className="text-sm font-bold">{ja ? 'ピクセル' : 'Pixel'}</span>
         <span aria-hidden="true" className="w-16" />
       </div>
       <button
         type="button"
         onClick={onClose}
+        data-gesture-allow="orin-panel-close" data-gesture-action="close"
         aria-label={ja ? '閉じる' : 'Close'}
         className="origin-secondary-button origin-close-button origin-orin-panel__close absolute right-3 top-3"
       >
@@ -603,32 +613,22 @@ export default function OrinPanel({
       <div className="origin-orin-panel__scroll">
         <div className="flex flex-col items-center px-2 text-center">
           <span data-testid="origin-orin-profile-art" className="inline-flex">
-            <OriginCatState state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
+            <MarosukePresence state="idle" size={ORIN_PANEL_ART_SIZE_PX} />
           </span>
-          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">Orin</h2>
-          <p data-testid="origin-orin-profile-intro" className="m-0 mt-2 max-w-xs text-sm leading-[1.6]">
+          <h2 data-testid="origin-orin-profile-name" className="m-0 mt-3 text-xl font-bold">{ja ? 'ピクセル / Pixel' : 'Pixel'}</h2>
+          <p data-testid="origin-orin-profile-intro" className="origin-phrase-break m-0 mt-2 max-w-xs text-sm leading-[1.6]">
             {ja
-              ? 'こんにちは、オリンです。調べものや資料づくりなど、やりたいことを伝えてください。'
-              : "Hi, I'm Orin. Tell me what you'd like to do — looking things up, making documents, and more."}
+              ? 'こんにちは、ピクセルです。調べものや資料づくりなど、やりたいことを伝えてください。'
+              : "Hi, I'm Pixel. Tell me what you'd like to do — looking things up, making documents, and more."}
           </p>
-          {seasonFullSrc !== undefined && (
-            <figure data-testid="origin-orin-profile-season" className="m-0 mt-4">
-              <img
-                src={seasonFullSrc}
-                alt=""
-                draggable={false}
-                className="h-auto w-full max-w-[300px] rounded-2xl"
-              />
-              <figcaption className="origin-muted mt-2 text-[13px]">
-                {season === 'winter'
-                  ? (ja ? '雪景色のオリン' : 'Orin in a snowy scene')
-                  : (ja ? 'お正月のオリン' : 'Orin for the New Year')}
-              </figcaption>
-            </figure>
-          )}
+          <p data-testid="origin-orin-voice-guide" className="origin-muted m-0 mt-2 max-w-xs text-sm leading-[1.6]">
+            {ja
+              ? '声では、呼びかけ待受ONで「ハイ、ピクセル」と言うと開始、会話中は「バイバイ、ピクセル」で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）。'
+              : 'By voice: with wake waiting on, say "Hi, Pixel" to start; during the conversation, say "Bye-bye, Pixel" to end ("Hi, Norin", "Hi, Marosuke" and "Hi, Orin" also work).'}
+          </p>
         </div>
         <div className="origin-orin-panel__tabs">
-          <div className="origin-orin-panel__tabs-inner" role="tablist" aria-label={ja ? 'オリンのパネル' : "Orin's panel"}>
+          <div className="origin-orin-panel__tabs-inner" role="tablist" aria-label={ja ? 'ピクセルのパネル' : "Pixel's panel"}>
             {ORIN_PANEL_TABS.map((tabId, index) => {
               const TabIcon = TAB_ICONS[tabId];
               return (
@@ -640,7 +640,7 @@ export default function OrinPanel({
                   aria-selected={tab === tabId}
                   aria-label={tabLabels[tabId]}
                   title={tabLabels[tabId]}
-                  data-testid={`origin-orin-panel-tab-${tabId}`}
+                  data-testid={`origin-orin-panel-tab-${tabId}`} data-gesture-allow={`orin-panel-tab:${tabId}`} data-gesture-action="toggle"
                   onClick={() => selectTab(tabId)}
                   className={`origin-orin-panel__tab ${tab === tabId ? 'is-selected' : ''}`}
                 >
@@ -694,7 +694,7 @@ export default function OrinPanel({
                       <button
                         key={action.id}
                         type="button"
-                        data-testid={`origin-orin-panel-empty-action-${action.id}`}
+                        data-testid={`origin-orin-panel-empty-action-${action.id}`} data-gesture-allow={`orin-empty-action:${action.id}`} data-gesture-action="navigate"
                         onClick={() => openFeature(action.id)}
                         className="origin-orin-panel__empty-action"
                       >
@@ -705,11 +705,11 @@ export default function OrinPanel({
                 )}
                 <button
                   type="button"
-                  data-testid="origin-orin-panel-empty-guide"
+                  data-testid="origin-orin-panel-empty-guide" data-gesture-allow="orin-panel-guide" data-gesture-action="navigate"
                   className="origin-orin-panel__empty-guide"
                   onClick={() => selectTab('features')}
                 >
-                  {ja ? 'できることを見る' : 'See what Orin can do'}
+                  {ja ? 'できることを見る' : 'See what Pixel can do'}
                 </button>
               </>
             ) : (

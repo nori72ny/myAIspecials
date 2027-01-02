@@ -60,6 +60,12 @@ describe('V1.4 GitHub OIDC production smoke verifier', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('fails closed without an injected fetch instead of fetching JWKS via the global fetch', async () => {
+    const { token, fetchImpl } = tokenFixture();
+    await expect(verifyCodingJobSmokeOidcV14(token, { fetchImpl: undefined as never, nowMs })).resolves.toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('accepts the same bounded workflow when GitHub triggers it on schedule', async () => {
     const { token, fetchImpl } = tokenFixture({ event_name: 'schedule' });
     const verified = await verifyCodingJobSmokeOidcV14(token, { fetchImpl, nowMs });

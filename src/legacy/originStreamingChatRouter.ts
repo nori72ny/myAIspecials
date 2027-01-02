@@ -49,7 +49,7 @@ import {
   resolveRecoveryRefusalValidationMode,
   RECOVERY_REFUSAL_RETRY_INSTRUCTION,
 } from "../research/groundedResearchRefusalValidation.js";
-import { executeOriginProviderStreamWithFailover } from "./originProviderFailover.js";
+import { executeOriginProviderStreamWithFailover, originVerificationBudgetAvailable } from "./originProviderFailover.js";
 import { createDefaultOriginResearchExecutor, type OriginSearchGroundingDeps } from "../search/originSearchGrounding.js";
 import { researchCurrentInformation } from "./originResearchSource.js";
 import { attemptOriginGateHoldResearchRetry, type OriginGateHoldResearchRetryRecord, type OriginResearchExecutor } from "./originChatRouter.js";
@@ -73,6 +73,10 @@ import {
 } from "./originIntentPremiseGuard.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originAnswerMayCarryRiskyUrl, originAnswerNeedsAssertionGate, isSelfContainedCodeTaskRequest, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
+import { applyOriginCommercialNumericGate, originAnswerMayCarryCommercialNumeric, resolveOriginCommercialNumericGateMode } from "./originCommercialNumericGate.js";
+import { resolveOriginCodeAnswerQualityGuardMode } from "./originCodeAnswerQualityGuard.js";
+import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { cleanWeeklyQualityAnswer, weeklyQualityCleanupMayArm } from "./originWeeklyQuality.js";
 import { normalizeLatexToPlainText } from "../lib/orchestration/OriginLatexPlainText.js";
 import {
   buildProposalDeckChatArtifact,
@@ -400,7 +404,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         },
         messages: contextResult.window.messages,
         systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
-        cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
+        cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction, planningResult.plan.taskType) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix,
         groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { forDeck: deckRequested, alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + deckGroqSuffix + voiceTurnSuffix + detailLengthSuffix,
         // Progressive display for responses that need no verification: the
         // upstream executor forwards each fragment as it is generated (after
@@ -541,6 +545,25 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         !deckRequested &&
         !deckRecordsPlan &&
         (isSelfContainedCodeTaskRequest(lastUserMessage) || lastUserMessage.includes("```"));
+      // Code answer quality guard: same arming scope as the code
+      // pattern gate, and only when its switch is not off (default
+      // off arms nothing, so streaming display is unchanged).
+      const codeQualityGuardArmed =
+        codePatternGateArmed &&
+        resolveOriginCodeAnswerQualityGuardMode(env) !== "off";
+      // Weekly quality 2026-12-28 (major 2): a budget/planning
+      // answer is buffered so unrelated code disclosure / false
+      // auto-check notes can be removed before release.
+      const weeklyCleanupArmed =
+        !deckRequested && !deckRecordsPlan && weeklyQualityCleanupMayArm(lastUserMessage);
+      // Commercial numeric gate (§110 DR-P92): a question naming a
+      // commercial figure or entity is buffered so unsourced
+      // commercial-figure sentences can be removed before release.
+      const commercialNumericGateArmed =
+        resolveOriginCommercialNumericGateMode(env) === "enforce" &&
+        !deckRequested &&
+        !deckRecordsPlan &&
+        originAnswerMayCarryCommercialNumeric(lastUserMessage);
       // Answer verification, shadow (V-PR-3; design sections 3-5):
       // the class-A core — an answer the review policy requires an
       // independent check for — joins the buffer-armed set, so the
@@ -554,7 +577,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
       // router behaves exactly as before; the enforce value resolves
       // to shadow until V-PR-4, exactly as in the blocking router.
       const answerVerificationArmed =
-        resolveOriginAnswerVerificationEffectiveMode(env) === "shadow" &&
+        resolveOriginAnswerVerificationEffectiveMode(env) === "shadow" && originVerificationBudgetAvailable(startedAt, now()) &&
         reviewDecision.required &&
         !deckRequested &&
         !deckRecordsPlan;
@@ -602,7 +625,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           // are buffered like the assertion-gate ones and replaced
           // after completion by the deterministic chat rendering
           // (design §5, §13-5 (a): hold until complete).
-          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed) {
+          if (assertionGateArmed || deckRecordsPlan || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed || weeklyCleanupArmed || commercialNumericGateArmed) {
             bufferedDeltas.push(delta);
             return;
           }
@@ -796,7 +819,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
           deckViolationCodes = outcome.violationCodes;
         }
         emitDelta(outcome.chatText);
-      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || latexNormalized) {
+      } else if (assertionGateArmed || auditGateArmed || premiseRecordsGateArmed || publicationGateArmed || dateGateArmed || answerVerificationArmed || premiseGuardArmed || urlGateArmed || generalNumericGateArmed || codePatternGateArmed || codeQualityGuardArmed || weeklyCleanupArmed || commercialNumericGateArmed || latexNormalized) {
         const assertionGate = assertionGateArmed
           ? applyOriginUngroundedAssertionGate(lastUserMessage, adoptedResult.text, false)
           : { replaced: false, text: adoptedResult.text };
@@ -866,6 +889,62 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
             gatedText = codePatternGate.text;
             flushBuffered = false;
             console.info("[origin-chat] code pattern gate (stream)", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
+          }
+        }
+        if (codeQualityGuardArmed) {
+          // Buffered delivery only (this branch): disclose-mode P0
+          // surviving deterministic repair gets ONE silent bounded
+          // regeneration, adopted only after guard re-check; any
+          // failure keeps the safe-fail disclosure.
+          const codeQualityGuard = await applyOriginCodeAnswerQualityGuardWithRegeneration(
+            gatedText,
+            env,
+            async (instruction) => {
+              const regeneration = await streamExecute(
+                {
+                  ...providerRequest,
+                  messages: [
+                    ...providerRequest.messages,
+                    { role: "assistant", content: gatedText },
+                    { role: "user", content: instruction },
+                  ],
+                },
+                { onDelta: () => {} },
+              );
+              if (regeneration.actualCostUsd !== 0 || regeneration.usage.costUsd !== 0) {
+                throw new OriginProviderError("PROVIDER_COST_UNVERIFIED", "無料実行の費用を確認できません。", 502, false);
+              }
+              return regeneration.text;
+            },
+          );
+          if (codeQualityGuard.violations.length > 0) {
+            console.info("[origin-chat] code answer quality guard (stream)", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });
+          }
+          if (codeQualityGuard.text !== gatedText) {
+            gatedText = codeQualityGuard.text;
+            flushBuffered = false;
+          }
+        }
+        // Weekly quality 2026-12-28 (major 2): same cleanup as the
+        // non-streaming router, on the buffered text before release.
+        {
+          const weeklyCleanup = cleanWeeklyQualityAnswer({ requestText: lastUserMessage, answerText: gatedText });
+          if (weeklyCleanup.removed.length > 0) {
+            console.info("[origin-chat] weekly quality cleanup (stream)", { requestId, removed: weeklyCleanup.removed });
+            gatedText = weeklyCleanup.text;
+            flushBuffered = false;
+          }
+        }
+        // Commercial numeric gate (§110 DR-P92): after weekly
+        // cleanup, before the date gate — same relative order as
+        // the non-streaming router. Only armed turns reach here
+        // buffered; a changed answer is emitted once below.
+        if (commercialNumericGateArmed) {
+          const commercialNumericGate = applyOriginCommercialNumericGate(lastUserMessage, gatedText, { mode: resolveOriginCommercialNumericGateMode(env) });
+          if (commercialNumericGate.removedCount > 0) {
+            gatedText = commercialNumericGate.text;
+            flushBuffered = false;
+            console.info("[origin-chat] commercial numeric gate (stream)", { requestId, mode: commercialNumericGate.mode, removedCount: commercialNumericGate.removedCount, replaced: commercialNumericGate.replaced });
           }
         }
         // DR-P10: an adopted detail expansion is part of gatedText
@@ -1213,7 +1292,7 @@ export function createOriginStreamingChatRouter(options: OriginStreamingChatRout
         // "enforce" configuration is recorded here exactly as
         // shadow is (the runner's stage label stays "shadow").
         // Enforcement lives only in the non-streaming router.
-        resolveOriginCodeEquivalenceVerificationEffectiveMode(env) !== "off" &&
+        resolveOriginCodeEquivalenceVerificationEffectiveMode(env) !== "off" && originVerificationBudgetAvailable(startedAt, now()) &&
         publicationGateAnswerText !== null &&
         !deckRequested &&
         !deckRecordsPlan

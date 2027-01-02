@@ -7,7 +7,9 @@ import { cn } from '../utils';
 import LocationSettings from './LocationSettings';
 import McpConnectionsSettings from './McpConnectionsSettings';
 import PersonalizationSettings from './PersonalizationSettings';
-import VoiceOutputSettings, { useVoiceSettingsSectionVisible } from './VoiceOutputSettings';
+import MarosukeCustomizeSettings from './marosuke/MarosukeCustomizeSettings';
+import VoiceOutputSettings from './VoiceOutputSettings';
+import OwnerLoginSettings from './OwnerLoginSettings';
 import { setSessionCredential, useSessionCredential } from '../security/sessionCredentials';
 
 interface Props {
@@ -29,6 +31,7 @@ interface Props {
 
 const FULL_RELEASE_SHA = /^[0-9a-f]{40}$/i;
 type ReleaseIdentity = { status: 'loading' } | { status: 'ready'; sha: string } | { status: 'unavailable' };
+type SettingsTab = 'appearance' | 'conversation' | 'connection';
 type HistoryStatus = { kind: 'idle' } | { kind: 'success'; message: string } | { kind: 'error'; message: string };
 
 export default function SettingsModalLegacy({
@@ -46,10 +49,16 @@ export default function SettingsModalLegacy({
   const scrollRegionRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const importInputRef = useRef<HTMLInputElement>(null);
-  // 目次と本体の同期（外部監査⑦／X-06、2026-12-07）：声の節は
-  // 条件を満たす時だけ描画されるため、目次も同じ判定で出し分け
-  // る。判定の正本は VoiceOutputSettings 側のフック。
-  const voiceSectionVisible = useVoiceSettingsSectionVisible();
+  // UI/UX P1-3（2026-12-24）：設定を「見た目／会話／連携・安全」の
+  // 3分類タブに整理する。項目・挙動・保存は変えず、表示の分類のみ。
+  // 非表示のパネルもマウントしたまま hidden にするため、入力中の
+  // 状態（個人化の編集・開いた details 等）はタブ切替で失われない。
+  // キー案内から開かれたときは、その節のある「連携・安全」を初期
+  // タブにする。
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    focusSection === 'coding' || focusSection === 'admin' ? 'connection' : 'appearance',
+  );
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [mcpConfigured, setMcpConfigured] = useState(false);
   const [releaseIdentity, setReleaseIdentity] = useState<ReleaseIdentity>({ status: 'loading' });
   const [showFullReleaseSha, setShowFullReleaseSha] = useState(false);
@@ -76,6 +85,9 @@ export default function SettingsModalLegacy({
         // Controls inside a closed <details> are not rendered and cannot
         // take focus; its <summary> stays focusable so the disclosure can
         // still be opened from the keyboard.
+        // Controls in a non-selected settings tab panel are hidden
+        // and cannot take focus (UI/UX P1-3).
+        if (element.closest('[hidden]')) return false;
         const details = element.closest('details');
         if (details && !details.open && element.tagName !== 'SUMMARY') return false;
         // Elements the author deliberately removed from the tab order
@@ -98,6 +110,10 @@ export default function SettingsModalLegacy({
   // 管理者キーの節は閉じた <details> の中にあるため、先に開いてから
   // 移動する。通常の開き方では focusSection が無いため、従来どおり
   // 閉じるボタンへのフォーカスが担う。
+  useEffect(() => {
+    if (isOpen && (focusSection === 'coding' || focusSection === 'admin')) setActiveTab('connection');
+  }, [isOpen, focusSection]);
+
   useEffect(() => {
     if (!isOpen || (focusSection !== 'coding' && focusSection !== 'admin')) return;
     const timer = window.setTimeout(() => {
@@ -171,6 +187,24 @@ export default function SettingsModalLegacy({
     catch (error) { setHistoryStatus({ kind: 'error', message: error instanceof Error ? error.message : t.historyImportFailed }); }
   };
   const resetHistory = () => { onResetHistory(); setHistoryStatus({ kind: 'success', message: t.historyCleared }); };
+  const settingsTabs: SettingsTab[] = ['appearance', 'conversation', 'connection'];
+  const selectTab = (tab: SettingsTab) => {
+    setActiveTab(tab);
+    // A newly shown panel starts at its top, under the sticky header.
+    const region = scrollRegionRef.current;
+    if (region && typeof region.scrollTo === 'function') region.scrollTo({ top: 0 });
+  };
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % settingsTabs.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index + settingsTabs.length - 1) % settingsTabs.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = settingsTabs.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    selectTab(settingsTabs[nextIndex]);
+    tabRefs.current[nextIndex]?.focus();
+  };
 
   const handleBackdropPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -196,8 +230,15 @@ export default function SettingsModalLegacy({
             paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
           }}
         >
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="origin-dialog-overlay pointer-events-none absolute inset-0" aria-hidden="true" />
-          <motion.div data-testid="settings-modal" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="origin-surface relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border sm:max-h-[calc(100dvh-2rem)]" onPointerDown={stopPointer} style={{ overscrollBehavior: 'contain' }}>
+          {/* No fade-in from opacity 0 (external inspection P0,
+              2026-12-16, "settings white screen"): starting both the
+              scrim and the modal fully transparent left a blank
+              cream/white screen until the animation's first frames
+              ran, which slow devices and immediate screenshots read
+              as an empty page. The modal is visible from the first
+              frame; only the exit fade remains. */}
+          <motion.div initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="origin-dialog-overlay pointer-events-none absolute inset-0" aria-hidden="true" />
+          <motion.div data-testid="settings-modal" initial={false} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="origin-surface relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border sm:max-h-[calc(100dvh-2rem)]" onPointerDown={stopPointer} style={{ overscrollBehavior: 'contain' }}>
             <div ref={scrollRegionRef} data-testid="settings-scroll-region" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {/* The dialog header lives inside the scroll region as a
                   sticky bar (external evaluation fix batch 2,
@@ -211,10 +252,16 @@ export default function SettingsModalLegacy({
                   the region's scroll-padding-top (index.css) is set
                   to the bar's measured height so rows revealed by
                   focus or scrollIntoView stop clear below it. */}
-              <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-4">
+              {/* UI/UX再検査（2026-12-26）：分類タブバーもスクロールで
+                  消えないよう、sticky top-0 のヘッダー内に収める。
+                  タブバー単独を top:0 にするとヘッダーと重なり、
+                  ヘッダー高さ分ずらすと説明文の折り返しで高さが
+                  変わる画面幅で隙間・重なりが出るため、一体化が正。 */}
+              <div className="origin-settings-sticky-header sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 pb-3 pt-4">
+                <div className="flex items-center justify-between">
                 <div><h2 id="settings-title" className="text-base font-bold">{t.settings}</h2><p id="settings-description" className="origin-muted mt-1 text-[13px]">{t.settingsDescription}</p></div>
-                <button ref={closeButtonRef} type="button" onClick={(event) => { stopPointer(event); onClose(); }} data-testid="close-settings-button" aria-label={t.closeSettings} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button>
-              </div>
+                <button ref={closeButtonRef} type="button" onClick={(event) => { stopPointer(event); onClose(); }} data-testid="close-settings-button" data-gesture-allow="settings-close" data-gesture-action="close" aria-label={t.closeSettings} className="origin-secondary-button origin-close-button"><X aria-hidden="true" size={18} /></button>
+                </div>
               {/* The bottom padding also sets where a scroll to the
                   very bottom stops (external evaluation fix batch 3,
                   2026-11-25): with pb-8 the max-scroll stop left the
@@ -229,45 +276,53 @@ export default function SettingsModalLegacy({
                   no text line is cut at the bottom stop on either
                   form. Reveal stops are unaffected: they are
                   governed by the region's scroll-padding-top. */}
-              {/* 設定の目次（P2、週次品質検査 第2回 欠陥#5、2026-11-30）：
-                  縦に長いモーダルで目的の節を探せるよう、主要な節への
-                  移動ボタンを先頭に置く。移動先は各節の見出しで、
-                  スクロール位置はスクロール領域の scroll-padding-top が
-                  固定ヘッダーの下に合わせてくれる。 */}
-              <nav aria-label={settings.language === 'ja' ? '設定の目次' : 'Settings contents'} className="flex flex-wrap gap-1.5 px-5 pt-4">
+              {/* UI/UX P1-3（2026-12-24）：従来の目次チップ列を
+                  「見た目／会話／連携・安全」の3分類タブへ置き換える。
+                  左右キー・Home・End で移動でき、選択中のタブは
+                  aria-selected と塗りで示す（roving tabindex）。 */}
+              <div role="tablist" aria-label={settings.language === 'ja' ? '設定の分類' : 'Settings categories'} className="origin-settings-tabbar grid grid-cols-3 gap-1.5 pt-3">
                 {([
-                  ['language-heading', t.languageHeading],
-                  ['appearance-heading', t.appearanceHeading],
-                  // Q18-02 (2026-11-30): the design-theme section was the
-                  // one section missing from this index. Its position
-                  // mirrors the section order in the modal body (right
-                  // after the appearance section).
-                  ['design-theme-heading', settings.language === 'ja' ? '見た目のテーマ' : 'Visual theme'],
-                  ['history-heading', t.historyHeading],
-                  ['personal-heading', t.personal.heading],
-                  ['orin-voice-heading', settings.language === 'ja' ? 'オリンの声' : "Orin's voice"],
-                  ['location-heading', settings.language === 'ja' ? '現在地' : 'Current location'],
-                  ['coding-execution-heading', settings.language === 'ja' ? 'コード実行' : 'Code execution'],
-                  ['safety-heading', t.safetyHeading],
-                ] as const).filter(([targetId]) => targetId !== 'orin-voice-heading' || voiceSectionVisible).map(([targetId, label]) => (
-                  <button
-                    key={targetId}
-                    type="button"
-                    onClick={(event) => { stopPointer(event); document.getElementById(targetId)?.scrollIntoView({ block: 'start' }); }}
-                    className="origin-secondary-button inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-semibold"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </nav>
-              <div className="space-y-6 p-5 pb-5">
+                  ['appearance', settings.language === 'ja' ? '見た目' : 'Appearance'],
+                  ['conversation', settings.language === 'ja' ? '会話' : 'Conversation'],
+                  ['connection', settings.language === 'ja' ? '連携・安全' : 'Connections & safety'],
+                ] as const).map(([tabId, label], index) => {
+                  const selected = activeTab === tabId;
+                  return (
+                    <button
+                      key={tabId}
+                      ref={(element) => { tabRefs.current[index] = element; }}
+                      type="button"
+                      role="tab"
+                      id={`settings-tab-${tabId}`}
+                      aria-selected={selected}
+                      aria-controls={`settings-panel-${tabId}`}
+                      tabIndex={selected ? 0 : -1}
+                      data-testid={`settings-tab-${tabId}`}
+                      onClick={(event) => { stopPointer(event); selectTab(tabId); }}
+                      onKeyDown={(event) => handleTabKeyDown(event, index)}
+                      className={cn('flex min-h-11 items-center justify-center rounded-full border px-1 py-1 text-center text-[13px] font-bold leading-tight transition', settings.language === 'ja' && 'whitespace-nowrap', selected ? 'origin-primary-button border-transparent' : 'origin-secondary-button')}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              </div>
+              <div className="p-5 pb-5">
+              <div role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden={activeTab !== 'appearance'} className="space-y-6">
               <section aria-labelledby="language-heading" className="space-y-3"><h3 id="language-heading" className="flex items-center gap-2 text-sm font-bold"><Globe className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />{t.languageHeading}</h3><div className="grid grid-cols-2 gap-2">{[{ id: 'ja', label: t.languageJapanese }, { id: 'en', label: t.languageEnglish }].map((language) => { const selected = settings.language === language.id; return <button type="button" key={language.id} onClick={(event) => { stopPointer(event); update({ language: language.id as Settings['language'] }); }} aria-pressed={selected} style={{ minHeight: 48 }} className={cn('flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition', selected ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}>{selected && <Check className="h-4 w-4" aria-hidden="true" />}{language.label}</button>; })}</div></section>
-              <section aria-labelledby="appearance-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="appearance-heading" className="text-sm font-bold">{t.appearanceHeading}</h3><div className="grid grid-cols-3 gap-2">{[{ id: 'light', label: t.themeLight, icon: Sun }, { id: 'dark', label: t.themeDark, icon: Moon }, { id: 'system', label: t.themeSystem, icon: Laptop }].map((theme) => { const selected = selectedTheme === theme.id; return <button type="button" key={theme.id} onClick={(event) => { stopPointer(event); update({ selectedTheme: theme.id as Settings['selectedTheme'] }); }} aria-pressed={selected} style={{ minHeight: 48 }} className={cn('flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl border px-2 py-1 text-sm font-semibold transition', selected ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}><theme.icon className="h-4 w-4" aria-hidden="true" />{theme.label}</button>; })}</div><p className="origin-muted text-[13px] leading-5">{t.systemThemeDescription}</p></section>
-              <section data-testid="origin-design-theme-section" aria-labelledby="design-theme-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="design-theme-heading" className="text-sm font-bold">{settings.language === 'ja' ? '見た目のテーマ' : 'Visual theme'}</h3><div role="group" aria-labelledby="design-theme-heading" className="grid grid-cols-3 gap-2">{([{ id: 'minimal', label: settings.language === 'ja' ? 'ミニマル' : 'Minimal' }, { id: 'luxury', label: settings.language === 'ja' ? 'ラグジュアリー' : 'Luxury' }, { id: 'glass', label: settings.language === 'ja' ? 'グラス' : 'Glass' }] as const).map((theme) => <button type="button" key={theme.id} data-testid={`design-theme-${theme.id}`} aria-pressed={selectedDesignTheme === theme.id} onClick={(event) => { stopPointer(event); update({ designTheme: theme.id }); }} style={{ minHeight: 48 }} className={cn('flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl border px-2 py-1 text-sm font-semibold transition', selectedDesignTheme === theme.id ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}>{theme.label}</button>)}</div><p className="origin-muted text-[13px] leading-5">{settings.language === 'ja' ? '成果物のプレビューにも、同じデザインがすぐに反映されます。' : 'Artifact previews immediately reflect the same design.'}</p></section>
+              <section aria-labelledby="appearance-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="appearance-heading" className="text-sm font-bold">{t.appearanceHeading}</h3><div className="grid grid-cols-3 gap-2">{[{ id: 'light', label: t.themeLight, icon: Sun }, { id: 'dark', label: t.themeDark, icon: Moon }, { id: 'system', label: t.themeSystem, icon: Laptop }].map((theme) => { const selected = selectedTheme === theme.id; return <button type="button" key={theme.id} onClick={(event) => { stopPointer(event); update({ selectedTheme: theme.id as Settings['selectedTheme'] }); }} aria-pressed={selected} style={{ minHeight: 48 }} className={cn('flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-xl border px-1 py-1 text-[13px] font-semibold transition', selected ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}><theme.icon className="h-4 w-4" aria-hidden="true" />{theme.label}</button>; })}</div><p className="origin-muted text-[13px] leading-5">{t.systemThemeDescription}</p></section>
+              <section data-testid="origin-design-theme-section" aria-labelledby="design-theme-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="design-theme-heading" className="text-sm font-bold">{settings.language === 'ja' ? '見た目のテーマ' : 'Visual theme'}</h3><div role="group" aria-labelledby="design-theme-heading" className="grid grid-cols-3 gap-2">{([{ id: 'minimal', label: settings.language === 'ja' ? 'ミニマル' : 'Minimal' }, { id: 'luxury', label: settings.language === 'ja' ? 'ラグジュアリー' : 'Luxury' }, { id: 'glass', label: settings.language === 'ja' ? 'グラス' : 'Glass' }] as const).map((theme) => <button type="button" key={theme.id} data-testid={`design-theme-${theme.id}`} aria-pressed={selectedDesignTheme === theme.id} onClick={(event) => { stopPointer(event); update({ designTheme: theme.id }); }} style={{ minHeight: 48 }} className={cn('flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-xl border px-1 py-1 text-[13px] font-semibold transition', selectedDesignTheme === theme.id ? 'origin-primary-button origin-brand-button border-transparent' : 'origin-secondary-button')}>{theme.label}</button>)}</div><p className="origin-muted text-[13px] leading-5">{settings.language === 'ja' ? '成果物のプレビューにも、同じデザインがすぐに反映されます。' : 'Artifact previews immediately reflect the same design.'}</p></section>
+              <MarosukeCustomizeSettings />
+              </div>
+              <div role="tabpanel" id="settings-panel-conversation" aria-labelledby="settings-tab-conversation" hidden={activeTab !== 'conversation'} className="space-y-6">
               <section aria-labelledby="history-heading" className="space-y-3 border-t border-[var(--border-default)] pt-5"><h3 id="history-heading" className="text-sm font-bold">{t.historyHeading}</h3><p className="origin-muted text-[13px] leading-5">{t.historyCount(savedConversationCount)}</p><input ref={importInputRef} type="file" accept="application/json,.json" tabIndex={-1} className="sr-only" aria-label={t.historyFileLabel} onChange={(event) => void handleImport(event)} /><div className="flex flex-wrap gap-2"><button type="button" onClick={(event) => { stopPointer(event); onExportHistory(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-sm font-semibold"><Download className="h-4 w-4 shrink-0" aria-hidden="true" />{t.exportHistory}</button><button type="button" onClick={(event) => { stopPointer(event); importInputRef.current?.click(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-sm font-semibold"><Upload className="h-4 w-4 shrink-0" aria-hidden="true" />{t.importHistory}</button><button type="button" onClick={(event) => { stopPointer(event); resetHistory(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center text-sm font-semibold"><RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />{t.clearHistory}</button></div><p className="origin-muted text-[13px] leading-5">{t.historyResetNote}</p><p role="status" aria-live="polite" className={cn('text-sm leading-5', historyStatus.kind === 'error' ? 'text-[var(--danger)]' : 'origin-muted')}>{historyStatus.kind === 'idle' ? t.portableHistoryNotice : historyStatus.message}</p></section>
               <PersonalizationSettings language={settings.language} enabled={settings.personalizationEnabled !== false} onToggleEnabled={(next) => update({ personalizationEnabled: next })} alterEgoEnabled={settings.alterEgoEnabled === true} onToggleAlterEgo={(next) => update({ alterEgoEnabled: next })} alterEgoPersona={settings.alterEgoPersona} onChangeAlterEgoPersona={(next) => update({ alterEgoPersona: next })} sourceSessionIds={sourceSessionIds} onOpenSourceSession={onOpenSourceSession} />
               <VoiceOutputSettings language={settings.language} />
+              </div>
+              <div role="tabpanel" id="settings-panel-connection" aria-labelledby="settings-tab-connection" hidden={activeTab !== 'connection'} className="space-y-6">
               <LocationSettings language={settings.language} enabled={settings.useCurrentLocationEnabled === true} onToggle={(next) => update({ useCurrentLocationEnabled: next })} />
+              <OwnerLoginSettings language={settings.language} />
               {/* 2つのキー節への案内。キーの注意書き（ORIGIN専用／
                   APIキーではない／保存されない）の正本は「コード実行」
                   の節の1箇所に一本化した（品質検査 Q6-15 の是正、
@@ -310,9 +365,10 @@ export default function SettingsModalLegacy({
                   wrap order but hid the exit from keyboard users).
                   Back-to-top hands focus back to the header's close
                   button, so focus never leaves the trap. */}
-              <div data-testid="settings-bottom-actions" className="flex flex-wrap gap-2 border-t border-[var(--border-default)] pt-5">
-                <button type="button" data-testid="settings-back-to-top" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); closeButtonRef.current?.focus({ preventScroll: true }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
-                <button type="button" data-testid="settings-close-bottom" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
+              </div>
+              <div data-testid="settings-bottom-actions" className="mt-6 flex flex-wrap gap-2 border-t border-[var(--border-default)] pt-5">
+                <button type="button" data-testid="settings-back-to-top" data-gesture-allow="settings-back-to-top" data-gesture-action="scroll" onClick={(event) => { stopPointer(event); scrollRegionRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); closeButtonRef.current?.focus({ preventScroll: true }); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? 'トップへ戻る' : 'Back to top'}</button>
+                <button type="button" data-testid="settings-close-bottom" data-gesture-allow="settings-close" data-gesture-action="close" onClick={(event) => { stopPointer(event); onClose(); }} className="origin-secondary-button inline-flex min-h-12 flex-[1_1_auto] items-center justify-center rounded-xl px-3 text-sm font-semibold">{settings.language === 'ja' ? '設定を閉じる' : 'Close settings'}</button>
               </div>
               </div>
             </div>

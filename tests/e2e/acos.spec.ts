@@ -41,7 +41,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     // サイドバー導入（レイアウト段階1）で、PC 幅ではブランド表示は
     // サイドバー最上部が担い、ヘッダー側のロックアップは隠れる
     // （設計メモ SIDEBAR_LAYOUT_DESIGN_2026-11-16 §5 判断点5）。
-    await expect(page.getByTestId('origin-sidebar').getByRole('img', { name: 'ORIGIN' })).toBeVisible();
+    await expect(page.getByTestId('origin-sidebar').getByRole('button', { name: 'ORIGIN トップ画面へ戻る' })).toBeVisible();
     await expect(page.locator('header').getByRole('img', { name: 'ORIGIN' })).toHaveCount(0);
     await expect(page.getByText('Personal 2.0', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: '今日は何をしますか？' })).toBeVisible();
@@ -151,7 +151,7 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     const presence = page.getByTestId('origin-orin-presence');
     await expect(presence).toBeVisible();
     await expect(page.getByTestId('origin-orin-presence-name')).toBeVisible();
-    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('Orin');
+    await expect(page.getByTestId('origin-orin-presence-name')).toHaveText('ピクセル');
     await expect(page.getByTestId('origin-orin-presence-status')).toHaveCount(0);
     await expect(presence).toHaveCSS('position', 'sticky');
     // スクローラの最初の要素子であること（行の位置の固定）。
@@ -178,11 +178,15 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     // 行は会話ログより前に積まれ、メッセージと重ならない
     // （重なりゼロの構造確認：プレゼンスの下端は最初の
     // ユーザーメッセージの上端以下）。
-    const presenceBox = await presence.boundingBox();
-    const firstMessageBox = await page.locator('.origin-chat-user').first().boundingBox();
-    expect(presenceBox).not.toBeNull();
-    expect(firstMessageBox).not.toBeNull();
-    expect(presenceBox!.y + presenceBox!.height).toBeLessThanOrEqual(firstMessageBox!.y + 1);
+    // Poll until the dock shrink settles before measuring the
+    // overlap contract (same timing discipline as the dock-band
+    // measurement fix); the threshold itself is unchanged.
+    await expect.poll(async () => {
+      const presenceBox = await presence.boundingBox();
+      const firstMessageBox = await page.locator('.origin-chat-user').first().boundingBox();
+      if (!presenceBox || !firstMessageBox) return Number.POSITIVE_INFINITY;
+      return presenceBox.y + presenceBox.height - firstMessageBox.y;
+    }, { timeout: 10_000 }).toBeLessThanOrEqual(1);
   });
 
   test('protects Japanese IME composition and keeps the composer available after answering', async ({ page }) => {
@@ -740,6 +744,8 @@ test.describe('ORIGIN Personal 2.0 critical journey', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/);
     await page.getByRole('button', { name: 'English' }).click();
     await expect(page.getByRole('heading', { name: 'What are we working on today?' })).toBeVisible();
+    // UI/UX P1-3: history controls live in the Conversation tab.
+    await settingsDialog.getByTestId('settings-tab-conversation').click();
     await expect(settingsDialog.getByRole('button', { name: 'Export' })).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Import' })).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Start new' })).toBeVisible();

@@ -202,6 +202,19 @@ describe("MultiAIOrchestrator", () => {
     expect(instruction).toContain("openrouter/auto");
   });
 
+  it("does not let fenced identifiers steer classification (code-fail8)", () => {
+    const review = (code: string) =>
+      classifyTask({ goal: `次のPythonコードをレビューしてください。\n\`\`\`python\n${code}\n\`\`\`` });
+    // city/cid contain "ci"; price/is_prime contain "pr".
+    expect(review("def get_city(cid):\n    return cid")).toBe("review");
+    expect(review("def is_prime(price):\n    return price > 0")).toBe("review");
+  });
+
+  it("still classifies whole-word ci/pr in prose", () => {
+    expect(classifyTask({ goal: "CIが落ちる理由を教えて" })).toBe("test");
+    expect(classifyTask({ goal: "このPRをレビューして" })).toBe("review");
+  });
+
   it("preserves explicit task type while still applying safety approval", () => {
     const decision = routeTask({ goal: "本番へデプロイする手順を書く", taskType: "documentation" });
     expect(decision.taskType).toBe("documentation");

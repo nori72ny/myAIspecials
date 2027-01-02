@@ -26,6 +26,10 @@ export interface OrinAiNewsHeadline {
   urlReason?: string;
   /** 日時が付いた／付かなかった理由（サーバーの理由コード）。 */
   dateReason?: string;
+  /** 選定区分（2026-12-23方針）。古い応答では undefined。 */
+  category?: 'new-version' | 'new-feature' | 'spec-change' | 'other';
+  /** 対象企業・モデル系統（判定できた場合のみ）。 */
+  vendor?: string;
 }
 
 const URL_REASONS = new Set(['resolved', 'unresolved', 'gone']);
@@ -78,7 +82,11 @@ export function parseOrinAiNewsPayload(raw: unknown): OrinAiNewsPayload | null {
     const dateReason = typeof entry.dateReason === 'string' && DATE_REASONS.has(entry.dateReason)
       ? entry.dateReason
       : undefined;
-    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason });
+    const category = entry.category === 'new-version' || entry.category === 'new-feature' || entry.category === 'spec-change' || entry.category === 'other'
+      ? entry.category
+      : undefined;
+    const vendor = typeof entry.vendor === 'string' && entry.vendor.trim() ? entry.vendor.trim() : undefined;
+    items.push({ title: entry.title.trim(), url, source: entry.source.trim(), publishedAt, urlReason, dateReason, category, vendor });
     if (items.length >= 7) break;
   }
   return { fetchedAt: raw.fetchedAt, items };
@@ -144,14 +152,16 @@ export function orinAiNewsDigestIsFresh(updatedAt: string, now: number): boolean
   return now - updatedMs <= 7 * 24 * 60 * 60 * 1000;
 }
 
-/** ダイジェストの更新日表示（「11月25日更新」）。 */
+/** ダイジェストの更新日表示（「2026年11月25日更新」）。 */
 export function orinAiNewsDigestUpdatedText(updatedAt: string, ja: boolean): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(updatedAt);
   if (!match) return null;
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return ja ? `${month}月${day}日更新` : `Updated ${EN_MONTHS[month - 1]} ${day}`;
+  // 年まで出す（日次巡回 2026-12-21）：月日だけだと、数週間前の
+  // まとめが直近のものに見える。年つきで鮮度を誤読させない。
+  return ja ? `${match[1]}年${month}月${day}日更新` : `Updated ${EN_MONTHS[month - 1]} ${day}, ${match[1]}`;
 }
 
 /** 見出し層の取得時刻表示（「15:04 時点」）。 */

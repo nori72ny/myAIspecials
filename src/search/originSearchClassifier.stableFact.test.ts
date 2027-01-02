@@ -4,9 +4,9 @@ import { classifyOriginSearchQuestion } from "./originSearchClassifier";
 /**
  * Stable-fact classifier guard (STABLE_FACTS_AND_ESTAT_DESIGN_
  * 2026-11-28 §1.6 point 1): only with the rollout switch ON does a
- * table question classify as no_search / stable-fact-table. In
- * shadow (the default) and off, classification is byte-for-byte
- * the legacy behavior — the questions still promote as policy.
+ * table question classify as no_search / stable-fact-table. The
+ * default is on (2026-12-20); in explicit shadow and off,
+ * classification is the legacy behavior — policy promotion.
  */
 let savedMode: string | undefined;
 beforeEach(() => {
@@ -28,7 +28,7 @@ describe("stable-fact classifier guard", () => {
   });
 
   it("keeps the legacy policy classification in shadow and off", () => {
-    delete process.env.ORIGIN_STABLE_FACT_TABLE_MODE;
+    process.env.ORIGIN_STABLE_FACT_TABLE_MODE = "shadow";
     expect(classifyOriginSearchQuestion("日本の消費税率は？").rule).toBe("policy-signal");
     process.env.ORIGIN_STABLE_FACT_TABLE_MODE = "off";
     expect(classifyOriginSearchQuestion("日本の消費税率は？").rule).toBe("policy-signal");

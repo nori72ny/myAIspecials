@@ -423,3 +423,14 @@ describe("conditional-definition rule (CB-7)", () => {
     expect(compact.length).toBeLessThanOrEqual(9_350);
   });
 });
+
+describe("explicit research intent is prose-only (code-fail8 N-03)", () => {
+  it("a fenced function named search does not ground the request", () => {
+    const message = "次のPythonコードをレビューしてください。\n```python\ndef search(conn, name):\n    return conn.execute('SELECT * FROM users WHERE name = ?', (name,)).fetchall()\n```";
+    expect(requiresOriginGroundedResearch(message)).toBe(false);
+  });
+  it("explicit research in prose still grounds", () => {
+    expect(requiresOriginGroundedResearch("最新の料金を検索してください")).toBe(true);
+    expect(requiresOriginGroundedResearch("please search for the latest price")).toBe(true);
+  });
+});

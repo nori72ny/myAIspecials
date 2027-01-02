@@ -1,12 +1,18 @@
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { historySessionTitle, type ConversationMessage, type ConversationSession } from './App';
-import SettingsModal from './components/SettingsModal';
+// UI/UX re-inspection fix (2026-12-26, candidate 2): settings only
+// render after the user opens them (SettingsModal returns null while
+// closed), so the modal chunk loads on first open instead of adding
+// to the initial transfer.
+const SettingsModal = lazy(() => import('./components/SettingsModal'));
 import SettingsErrorBoundary from './components/SettingsErrorBoundary';
 import SplashScreen from './components/SplashScreen';
 import FocusModeController from './components/FocusModeController';
 import { resolveOriginCatSeason } from './components/OriginCatState';
 import PersonalEditionApp from './components/personal/PersonalEditionApp';
+import CoordinatorLedgerShadow from './coordinator/CoordinatorLedgerShadow';
+import OriginConfirmPreview from './components/OriginConfirmPreview';
 import { isCreativeArtifactMetaV15, type CreativeArtifactMetaV15 } from './creative/creativeStudioV15';
 import { usePersonalSettings } from './hooks/usePersonalSettings';
 import { getTranslations } from './i18n';
@@ -17,13 +23,10 @@ import { installActiveContextChatBridge } from './services/activeContextChatBrid
 import { installOriginLocationBridge } from './location/originLocationBridge';
 import { refreshVoiceAvailability } from './voice/voiceAvailability';
 import { refreshVoiceOutputAvailability } from './voice/voiceOutputAvailability';
-import '@fontsource/m-plus-rounded-1c/400.css';
-import '@fontsource/m-plus-rounded-1c/500.css';
-import '@fontsource/m-plus-rounded-1c/700.css';
-import '@fontsource/m-plus-rounded-1c/800.css';
-import '@fontsource/noto-sans-jp/400.css';
-import '@fontsource/noto-sans-jp/500.css';
-import '@fontsource/noto-sans-jp/700.css';
+// Font sheets live in ./bootFonts and load async after first render
+// (boot-load diet, 2026-12-27 — see that file). Do not re-add static
+// @fontsource imports here: they put ~745KB of swap-display CSS back
+// on the render-blocking path.
 import './index.css';
 import './ultra-optics.css';
 import './audit-2026-priority.css';
@@ -40,12 +43,19 @@ installOriginLocationBridge();
 // at startup. The composer reads the result from the availability store
 // and shows the microphone button only when the endpoint proves it is
 // enabled; components never probe on mount.
-void refreshVoiceAvailability();
 // Voice output (VC-1): probe the health status' voiceOutputEnabled
 // switch the same way. The read-aloud button and the "Orin's voice"
 // settings section read the store and stay hidden until the server
 // proves the switch is on.
-void refreshVoiceOutputAvailability();
+// Boot-load diet (2026-12-27): both probes are deferred to idle time
+// (scheduleIdle caps the wait at 1200ms) so their fetches do not
+// compete with the initial JS/CSS/font transfer or first paint. The
+// buttons they gate stay hidden until the stores resolve, exactly as
+// before — they simply resolve a beat after the composer is usable.
+scheduleIdle(() => {
+  void refreshVoiceAvailability();
+  void refreshVoiceOutputAvailability();
+});
 
 const HISTORY_EXPORT_VERSION = 1;
 const HISTORY_STORAGE_KEY = 'origin_personal_history';
@@ -380,12 +390,18 @@ function PersonalReleaseRoot() {
     <FocusModeController language={settings.language} />
     <SplashScreen ready={hasPainted} oncePerSession />
     <PersonalEditionApp settings={settings} onOpenSettings={(section) => { setSettingsFocusSection(section ?? null); setIsSettingsOpen(true); }} messages={messages} sessions={sessions} artifacts={artifacts} onArchiveSession={archiveSession} onRestoreSession={restoreSession} onDeleteSession={deleteSession} onRenameSession={renameSession} onMessagesChange={(next) => { dirtyDuringHydration.current.messages = true; if (!storageReadFailed) journalMessages(next); setMessages(next); }} onArtifactsChange={(next) => { dirtyDuringHydration.current.artifacts = true; setArtifacts(next); }} resetSignal={resetSignal} />
-    <SettingsErrorBoundary>
+    {isSettingsOpen && <SettingsErrorBoundary onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} resetKey={isSettingsOpen}>
+      <Suspense fallback={<p role="status" className="sr-only">設定を読み込んでいます</p>}>
       <SettingsModal isOpen={isSettingsOpen} focusSection={settingsFocusSection} onClose={() => { setIsSettingsOpen(false); setSettingsFocusSection(null); }} settings={settings} updateSettings={updateSettings} savedConversationCount={sessions.length} onExportHistory={exportHistory} onImportHistory={importHistory} onResetHistory={resetConversation} sourceSessionIds={new Set(sessions.map((session) => session.id))} onOpenSourceSession={openSourceSession} />
-    </SettingsErrorBoundary>
+      </Suspense>
+    </SettingsErrorBoundary>}
     {updateReady && <div role="status" className="origin-pwa-update-notice"><span>{t.pwaUpdateNotice}</span><button type="button" className="origin-pwa-update-notice__apply" onClick={() => window.dispatchEvent(new CustomEvent(PWA_APPLY_UPDATE_EVENT))}>{t.pwaUpdateApply}</button></div>}
     {(!isHydrated || storageHealth !== 'ready') && <p data-testid="origin-storage-status" role="status" className="sr-only">{!isHydrated ? 'この端末への保存を準備しています。' : 'この端末に保存できないため、このセッションはメモリ上だけで続けています。'}</p>}
   </>;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><PersonalReleaseRoot /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><PersonalReleaseRoot /><CoordinatorLedgerShadow /><OriginConfirmPreview /></StrictMode>);
+// Async font sheets (see ./bootFonts): kicked off right after the
+// first render is scheduled so they download in parallel without
+// blocking first paint or composer input.
+void import('./bootFonts');

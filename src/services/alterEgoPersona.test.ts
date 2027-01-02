@@ -46,7 +46,7 @@ describe('buildAlterEgoInstruction', () => {
   const instruction = buildAlterEgoInstruction();
 
   it('frames the mode as Orin himself with a switched personality, not a different character', () => {
-    expect(instruction).toContain('you are Orin');
+    expect(instruction).toContain('you are Pixel');
     expect(instruction).toContain('personality switches');
     expect(instruction).toContain('not a different character');
   });
@@ -101,7 +101,7 @@ describe('buildAlterEgoInstruction', () => {
     // The owner's actual data (his work, family, values, decision
     // style, accounts) lives only in the on-device store. None of it
     // may ever be baked into this instruction.
-    for (const personalValue of ['福利厚生', '長野', '自分らしさ', 'まず試す', 'nori72ny', 'Pixel', 'gmail']) {
+    for (const personalValue of ['福利厚生', '長野', '自分らしさ', 'まず試す', 'nori72ny', 'Pixel 9a', 'gmail']) {
       expect(instruction).not.toContain(personalValue);
     }
   });

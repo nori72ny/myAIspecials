@@ -125,10 +125,12 @@
  *    layer, the retry it gates). At most one retry per question.
  *
  * Switch: ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE. Only the exact value
- * "true" enables the routing; anything else — including an unset
- * variable — is off, so production behaviour is unchanged until the
- * mode is deliberately registered (the Stage 1 common rule for new
- * switches, and the same "true"-only shape as the provider switches).
+ * "false" disables the routing; anything else — including an unset
+ * variable — is on. Default-on was adopted 2026-12-20: production
+ * registered "true" while Preview had no value (and no Tavily key),
+ * so the keyless official-page fetch never ran in Preview and the
+ * decisive question failed without an official source. The direct
+ * fetch is keyless and spends no search credit.
  * Only extracted search keywords are ever sent — the additional
  * queries are built from the grounding layer's minimized query and
  * the curated release names, so the no-raw-text discipline is
@@ -157,11 +159,11 @@ import {
 // from the routing module keep working.
 export { isRegionalOfficialSource, type OfficialMaterialSourceShape };
 
-/** Only the exact string "true" enables official-source routing. */
+/** Only the exact string "false" disables official-source routing. */
 export function resolveOriginOfficialSourceRoutingEnabled(
   env: NodeJS.ProcessEnv | undefined,
 ): boolean {
-  return env?.ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE === "true";
+  return env?.ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE !== "false";
 }
 
 /**
@@ -252,6 +254,10 @@ export interface OriginOfficialSourceTopic {
    * as an ordinary sentence.
    */
   releasePageUrls?: readonly string[];
+  /** Formal titles parallel to releasePageUrls (external audit
+   * 2026-12-14: the census summary was cited as 人口推計， the
+   * topic's releaseTerms, which names a different statistic). */
+  releasePageTitles?: readonly string[];
   /**
    * The topic's release index page (measure 5-3c, link-follow
    * variant): for publishers whose value sentence exists only
@@ -306,6 +312,33 @@ export const ORIGIN_OFFICIAL_SOURCE_TOPICS: readonly OriginOfficialSourceTopic[]
     domains: ["stat.go.jp", "e-stat.go.jp"],
     releaseTerms: "人口推計",
     edition: { cycle: "monthly", lagMonths: 2 },
+    // Census final-figure pages (external advice ChatGPT
+    // 2026-12-13, URLs confirmed live the same day): generic
+    // search ranks preliminary-coverage news first and never
+    // reaches the statistics bureau's basic-aggregation
+    // release. The index page names the aggregation and its
+    // publication date; the summary PDF's table carries the
+    // exact total. Direct fetch is the fact path; search is
+    // only discovery.
+    releasePageUrls: [
+      "https://www.stat.go.jp/data/kokusei/2025/kekka.htm",
+      "https://www.stat.go.jp/data/kokusei/2025/kekka/pdf/summary_01.pdf",
+    ],
+    releasePageTitles: [
+      "令和7年国勢調査 人口等基本集計 結果",
+      "令和7年国勢調査 人口等基本集計 結果の要約",
+    ],
+  },
+  {
+    // Facility official page (external audit 2026-12-14): the
+    // height answer cited Wikipedia while the operator's own
+    // outline page states 634m (confirmed live 2026-12-14).
+    id: "tokyo-skytree-official",
+    pattern: /スカイツリー/,
+    domains: ["tokyo-skytree.jp"],
+    releaseTerms: "東京スカイツリー 公式アウトライン",
+    releasePageUrls: ["https://www.tokyo-skytree.jp/about/outline/"],
+    releasePageTitles: ["東京スカイツリー 公式アウトライン"],
   },
   {
     id: "employment-and-pension",
@@ -383,6 +416,7 @@ export interface OriginOfficialSourceQuery {
    * fetches these URLs directly into the candidate pool.
    */
   releasePageUrls?: readonly string[];
+  releasePageTitles?: readonly string[];
   /**
    * The topic's release index page (measure 5-3c, link-follow
    * variant), carried from the topic table: when this query is
@@ -460,7 +494,16 @@ export function planOriginOfficialSourceQueries(
     // the second half of the gate — no topic match still plans
     // nothing — so a current-value phrasing alone never spends a
     // query on an unmapped subject.
-    if (answerType !== "other" || !isStatisticalCurrentValueRequest(normalized)) {
+    // Facility official pages (external audit 2026-12-14): a
+    // height question about a curated facility is not statistical,
+    // but the operator's own page is the primary source and must
+    // enter the pool ahead of encyclopedia entries.
+    const facilityOfficial = /高さ/.test(normalized)
+      && ORIGIN_OFFICIAL_SOURCE_TOPICS.some(
+        (topic) => topic.id.endsWith("-official") && topic.pattern.test(normalized),
+      );
+    if (!facilityOfficial
+      && (answerType !== "other" || !isStatisticalCurrentValueRequest(normalized))) {
       return null;
     }
   }
@@ -488,6 +531,7 @@ export function planOriginOfficialSourceQueries(
         ? { expectedEdition, editionTerms: originOfficialEditionQueryTerms(expectedEdition) }
         : {}),
       ...(topic.releasePageUrls ? { releasePageUrls: topic.releasePageUrls } : {}),
+      ...(topic.releasePageTitles ? { releasePageTitles: topic.releasePageTitles } : {}),
       ...(topic.releaseIndexPage ? { releaseIndexPage: topic.releaseIndexPage } : {}),
     });
   }

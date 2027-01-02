@@ -104,8 +104,10 @@ import {
  * ORIGIN_CHAT_TOTAL_BUDGET_MS: the primary attempt budget runs inside it, and the
  * Cloudflare route (plan proof + inference) is raced against the time remaining when
  * it starts and aborted when the total expires. Worst-case dispatch is therefore the
- * total budget itself (45s), and even a grounded chat request (grounding ~8s +
- * dispatch 45s) stays far inside the 120s function limit. Composition at the total:
+ * total budget itself (90s since 2026-12-25 wait separation: the sole
+ * Cloudflare route's long generations exceeded 45s while the function
+ * limit is 120s; streaming is the UI default so the wait is not silent,
+ * and firstDeltaMs is logged on success and failure). Composition at the total:
  * a fast primary failure (~1s) leaves the proof (~1s typical, 10s worst for a single
  * read) and inference the remaining ~34-44s, well above observed generation times;
  * a hanging primary consumes its 8s first, still leaving ~27s+ for the second route.
@@ -320,11 +322,22 @@ export const ORIGIN_PRIMARY_ATTEMPT_BUDGET_MS = 8_000;
  * than this. Enforced by the dispatcher with real elapsed time (the injectable
  * nowMs clock exists for evidence freshness, not for timers).
  */
-export const ORIGIN_CHAT_TOTAL_BUDGET_MS = 45_000;
+export const ORIGIN_CHAT_TOTAL_BUDGET_MS = 105_000;
 /** How long the primary is skipped after a rate-limit or timeout failure. */
 export const ORIGIN_PRIMARY_CIRCUIT_COOLDOWN_MS = 300_000;
-/** Timeout given to the Cloudflare route plan; the Cloudflare client caps inference at its own 52s maximum. */
-export const ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS = 52_000;
+/** Timeout given to the Cloudflare route plan; the Cloudflare client caps inference at its own 90s maximum (wait separation 2026-12-25). */
+export const ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS = 100_000;
+/**
+ * Time reserved at the end of the total budget for verification and
+ * response shaping (generation-amount contract 2026-12-25): total
+ * 105s inside the 120s function limit, route cap 100s, and extra-
+ * generation verification runs only while at least this much of the
+ * total budget remains; otherwise it is recorded as not run.
+ */
+export const ORIGIN_VERIFICATION_RESERVE_MS = 15_000;
+export function originVerificationBudgetAvailable(startedAtMs: number, nowMs: number): boolean {
+  return nowMs - startedAtMs <= ORIGIN_CHAT_TOTAL_BUDGET_MS - ORIGIN_VERIFICATION_RESERVE_MS;
+}
 /**
  * Time kept free at the end of the total budget for the third (Groq) route while
  * that route is configured (PKG-4 PR-1). The second route's bounded race is capped
@@ -823,6 +836,17 @@ function upstreamAttemptFields(error: OriginProviderError): Partial<OriginProvid
     // summary can attribute the failure to a model pool. Routes whose
     // clients do not rotate never set the field.
     ...(diagnostic?.modelAttempts ? { modelAttempts: diagnostic.modelAttempts } : {}),
+    // Empty-response breakdown (2026-12-25): finish/usage/limit/shape only,
+    // never body text, so a 502 empty answer is attributable from the log.
+    ...(diagnostic?.finishReason !== undefined ? { finishReason: diagnostic.finishReason } : {}),
+    ...(diagnostic?.usagePromptTokens !== undefined ? { usagePromptTokens: diagnostic.usagePromptTokens } : {}),
+    ...(diagnostic?.usageCompletionTokens !== undefined ? { usageCompletionTokens: diagnostic.usageCompletionTokens } : {}),
+    ...(diagnostic?.usageReasoningTokens !== undefined ? { usageReasoningTokens: diagnostic.usageReasoningTokens } : {}),
+    ...(diagnostic?.completionLimitReached !== undefined ? { completionLimitReached: diagnostic.completionLimitReached } : {}),
+    ...(diagnostic?.emptyResponseShape !== undefined ? { emptyResponseShape: diagnostic.emptyResponseShape } : {}),
+    ...(diagnostic?.findingsJsonRejectReason !== undefined ? { findingsJsonRejectReason: diagnostic.findingsJsonRejectReason } : {}),
+    ...(diagnostic?.findingsJsonRejectDetail !== undefined ? { findingsJsonRejectDetail: diagnostic.findingsJsonRejectDetail } : {}),
+    ...(diagnostic?.responseBodyChars !== undefined ? { responseBodyChars: diagnostic.responseBodyChars } : {}),
   };
 }
 
@@ -881,6 +905,35 @@ function isDirectChatDispatch(request: OriginProviderExecutionRequest): boolean 
 }
 
 /**
+ * Whether the Groq route can actually serve this dispatch: configured
+ * (API key present) AND its free-model evidence is current, proven by
+ * the same route-plan construction the route itself runs. A configured
+ * route whose evidence has expired is skipped before execution on
+ * every dispatch (evidence-stale), so it must not hold the Cloudflare
+ * reserve, the 25s Cloudflare attempt cap, the circuit-open skip, or
+ * the Groq-first order: while it cannot serve, Cloudflare is the
+ * serving route and keeps the full remaining total budget
+ * (2026-12-25 timeout structure fix). The Groq attempt itself is
+ * still entered and recorded as an evidence-stale skip, so attempt
+ * evidence is unchanged.
+ */
+function groqRouteEffective(
+  request: OriginProviderExecutionRequest,
+  env: NodeJS.ProcessEnv,
+  options?: OriginProviderFailoverOptions,
+): boolean {
+  if (!isOriginGroqRouteConfigured(env)) return false;
+  const planResult = buildOriginGroqRoutePlan(
+    { ...request.plan, timeoutMs: Math.max(request.plan.timeoutMs, ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS) },
+    {
+      groqFreeModelCatalog: options?.groqCatalog,
+      nowMs: options?.nowMs,
+    },
+  );
+  return planResult.ok === true;
+}
+
+/**
  * Whether the Groq-first order governs this dispatch: the Groq route
  * exists, and either the dispatch is a direct chat dispatch under
  * the owner switch (S-1), or the caller forced the order through
@@ -890,7 +943,7 @@ function isDirectChatDispatch(request: OriginProviderExecutionRequest): boolean 
  * exactly.
  */
 function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: NodeJS.ProcessEnv, options?: OriginProviderFailoverOptions): boolean {
-  if (!isOriginGroqRouteConfigured(env)) return false;
+  if (!groqRouteEffective(request, env, options)) return false;
   if (options?.forceGroqFirstOrder === true) return true;
   return isOriginGroqFirstEnabled(env)
     && isDirectChatDispatch(request);
@@ -898,7 +951,8 @@ function groqFirstOrderApplies(request: OriginProviderExecutionRequest, env: Nod
 
 /**
  * The slice of the remaining budget the second route may consume. While the
- * third (Groq) route is configured, the reserve for that route is subtracted so
+ * third (Groq) route is effective (configured with current evidence; see
+ * groqRouteEffective), the reserve for that route is subtracted so
  * the third route always starts with at least the reserve left (PKG-4 PR-1);
  * earlier routes that finish sooner leave the third route more than the reserve.
  * Without a configured third route the second route keeps the full remainder.
@@ -917,7 +971,7 @@ function cloudflareSliceMs(request: OriginProviderExecutionRequest, options: Ori
     const attemptBudgetMs = Math.max(1, options.cloudflareAttemptBudgetMs ?? ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS);
     return Math.min(remainingMs, attemptBudgetMs);
   }
-  if (!isOriginGroqRouteConfigured(env)) return remainingMs;
+  if (!groqRouteEffective(request, env, options)) return remainingMs;
   const reserveMs = Math.max(0, options.groqReserveMs ?? ORIGIN_GROQ_ROUTE_RESERVE_MS);
   const attemptBudgetMs = Math.max(1, options.cloudflareAttemptBudgetMs ?? ORIGIN_CLOUDFLARE_ATTEMPT_BUDGET_MS);
   return Math.min(remainingMs - reserveMs, attemptBudgetMs);
@@ -1852,7 +1906,7 @@ async function failOverStreamFromCloudflareRoute(
     },
   };
   const circuit = cloudflareCircuitOpen(options);
-  if (circuit && isOriginGroqRouteConfigured(env)) {
+  if (circuit && groqRouteEffective(request, env, options)) {
     const skipped = cloudflareAttemptEvidence("skipped", {
       skipReason: ORIGIN_CLOUDFLARE_CIRCUIT_SKIP_REASON,
       errorCode: circuit.errorCode,
@@ -1975,7 +2029,7 @@ async function failOverFromCloudflareRoute(
   skippedFallbackError: () => OriginProviderError,
 ): Promise<OriginProviderExecutionResult> {
   const circuit = cloudflareCircuitOpen(options);
-  if (circuit && isOriginGroqRouteConfigured(env)) {
+  if (circuit && groqRouteEffective(request, env, options)) {
     const skipped = cloudflareAttemptEvidence("skipped", {
       skipReason: ORIGIN_CLOUDFLARE_CIRCUIT_SKIP_REASON,
       errorCode: circuit.errorCode,
@@ -2069,8 +2123,10 @@ function circuitPrimaryError(circuit: OriginPrimaryCircuitState, options: Origin
  * two-route behavior above — which is the production state until the owner
  * registers the key. With the key, the route is raced against the same total
  * budget as the second route, its executor enforces the 8,000 tokens/minute
- * ceiling before sending, and its evidence catalog entry expires on 2026-12-14,
- * after which the route disables itself (fail closed). Inside the
+ * ceiling before sending, and its evidence catalog entry expires on 2026-12-17
+ * (a short bridge over the 2026-12-14 limit changeover, pending a console
+ * re-check of the post-change token caps), after which the route disables
+ * itself (fail closed). Inside the
  * route, the executor may rotate once from openai/gpt-oss-120b to
  * openai/gpt-oss-20b (a separate per-model quota bucket with its own catalog
  * evidence) when the primary model fails with a rate-limit or overload error;

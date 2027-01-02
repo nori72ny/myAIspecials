@@ -14,6 +14,7 @@ import {
 import { getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { buildAlterEgoResearchStyleSuffix } from "../services/alterEgoPersona.js";
 import { verifyAtomicClaims } from "../agent/agentClaimVerification.js";
+import { rankOrderSynthesisContract } from "./groundedResearchRankList.js";
 
 export type GroundedResearchSynthesisValidationCode =
   | "EMPTY_SYNTHESIS"
@@ -521,6 +522,7 @@ export function buildGroundedResearchSynthesisPrompt(
       // route timed out on. The section keeps its anchor line and
       // the requested-output contract below.
       "Return a user-facing answer only. Use the exact citation tokens from the provided sources.",
+      rankOrderSynthesisContract(query, language),
       buildGroundedResearchOutputContract(requestedOutputs, language),
     ].filter(Boolean).join("\n");
   }
@@ -546,6 +548,7 @@ export function buildGroundedResearchSynthesisPrompt(
     // verbatim-numbers rules live in the system instruction that
     // always accompanies this prompt and are not repeated here.
     "ユーザー向け回答だけを返してください。出典情報の引用トークンを完全一致で使用してください。",
+    rankOrderSynthesisContract(query, language),
     buildGroundedResearchOutputContract(requestedOutputs, language),
   ].filter(Boolean).join("\n");
 }

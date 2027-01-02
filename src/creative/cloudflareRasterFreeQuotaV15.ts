@@ -34,7 +34,7 @@
  * Any ambiguity (usage API errors, malformed payloads, stale pricing
  * evidence, deltas that cannot be reconciled) fails closed: no image is
  * delivered. Neuron prices/allocation below were rechecked against the
- * official pricing page on 2026-11-22 (originally verified on 2026-11-06;
+ * official pricing page on 2026-12-28 (originally verified on 2026-11-06;
  * see IMAGE_GEN_BENCHMARK_2026-11-06.md);
  * the evidence window mirrors the chat free-model catalog cadence, and
  * execution stops when the evidence goes stale instead of trusting old prices.
@@ -48,10 +48,18 @@ export const CLOUDFLARE_WORKERS_AI_PRICING_SOURCE_V15 =
 
 export const CLOUDFLARE_FREE_DAILY_NEURONS_V15 = 10_000;
 
-/** FLUX.2 Klein 4B published rates, Neurons per 512x512 tile. */
-export const FLUX2_KLEIN_4B_INPUT_NEURONS_PER_TILE_V15 = 5.37;
-export const FLUX2_KLEIN_4B_OUTPUT_NEURONS_PER_TILE_V15 = 26.05;
-export const FLUX2_KLEIN_TILE_PIXELS_V15 = 512;
+/**
+ * FLUX.2 Klein 4B published rates, Neurons per megapixel (official pricing
+ * page updated 2026-12-23, rechecked 2026-12-28). The first output
+ * megapixel is a flat 104.20 Neurons regardless of image size; subsequent
+ * output megapixels are also 104.20 each and input-image megapixels are
+ * 21.48 each. This replaces the retired per-512px-tile rates
+ * (5.37 input / 26.05 output), under which a 256x256 image reserved only
+ * 32 Neurons even though the flat first-megapixel charge is 104.20.
+ */
+export const FLUX2_KLEIN_4B_FIRST_OUTPUT_MP_NEURONS_V15 = 104.20;
+export const FLUX2_KLEIN_4B_EXTRA_OUTPUT_MP_NEURONS_V15 = 104.20;
+export const FLUX2_KLEIN_4B_INPUT_MP_NEURONS_V15 = 21.48;
 
 /**
  * FLUX.2 Klein 9B published rates, Neurons per megapixel. The first output
@@ -94,16 +102,18 @@ export interface CloudflareRasterPricingEvidenceV15 {
 export const CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15: CloudflareRasterPricingEvidenceV15 = {
   providerId: 'cloudflare-workers-ai-free',
   modelId: '@cf/black-forest-labs/flux-2-klein-4b',
-  verifiedAt: '2026-12-11T18:29:00.000Z',
-  reviewAfter: '2026-12-21T18:29:00.000Z',
+  verifiedAt: '2026-12-28T09:28:00.000Z',
+  reviewAfter: '2027-01-07T09:28:00.000Z',
   sourceUrl: CLOUDFLARE_WORKERS_AI_PRICING_SOURCE_V15,
   sourceDescription:
-    'Cloudflare Workers AI official pricing page (updated 2026-12-09) rechecked on 2026-12-11: '
+    'Cloudflare Workers AI official pricing page (updated 2026-12-23) rechecked on 2026-12-28: '
     + 'free allocation is 10,000 Neurons/day (00:00 UTC reset) for Workers Free and Paid; '
     + 'requests beyond the allocation fail with an error, and the Workers Free plan has no '
     + 'Neuron billing row at all (overage billing exists only on Workers Paid). '
-    + 'FLUX.2 Klein 4B is priced at 5.37 Neurons input and 26.05 Neurons output per 512px tile '
-    + '(about 110 Neurons per 1024x1024 image); FLUX.2 Klein 9B is priced at 1,363.64 Neurons '
+    + 'FLUX.2 Klein 4B is priced at 104.20 Neurons for the first output megapixel, '
+    + '104.20 Neurons per subsequent output megapixel, and 21.48 Neurons per input-image '
+    + 'megapixel (104.20 Neurons per 1024x1024 image, matching the live cf-ai-neurons '
+    + 'header); FLUX.2 Klein 9B is priced at 1,363.64 Neurons '
     + 'for the first output megapixel plus 181.82 Neurons per subsequent output megapixel and '
     + 'per input-image megapixel (about 1,373 Neurons per 1024x1024 image, roughly 11x the 4B '
     + 'cost, for about 6-7 images per day). Both models are Apache 2.0. The 4B remains the '
@@ -142,16 +152,13 @@ export function assertCloudflareRasterPricingEvidenceCurrentV15(nowMs: number = 
   }
 }
 
-function tilesFor(width: number, height: number): number {
-  return Math.ceil(width / FLUX2_KLEIN_TILE_PIXELS_V15) * Math.ceil(height / FLUX2_KLEIN_TILE_PIXELS_V15);
-}
-
 /**
  * Deterministic upper-bound Neuron estimate for one FLUX.2 Klein request.
- * 4B: every output tile is charged at input+output rates (the published ~110
- * Neurons per 1024x1024 image charges the input rate only once, so this is a
- * strict over-estimate), and every reference-image tile is charged the same
- * way. 9B: the flat first-output-megapixel charge plus per-megapixel rates
+ * 4B: output megapixels are rounded up to whole megapixels at the
+ * first/subsequent-megapixel rate (both 104.20), so even a 256x256 image
+ * reserves the full flat first-megapixel charge; reference images are
+ * rounded up per image at the input-megapixel rate. 9B: the flat
+ * first-output-megapixel charge plus per-megapixel rates
  * for the remaining output area and for reference images, with fractional
  * megapixels rounded up. Over-estimating is intentional: the pre-check must
  * never under-reserve, and reconciliation enforces the bound afterwards.
@@ -173,11 +180,22 @@ export function estimateCloudflareRasterGenerationNeuronsV15(input: {
       + inputMp * FLUX2_KLEIN_9B_INPUT_MP_NEURONS_V15,
     );
   }
-  const outputTiles = tilesFor(input.width, input.height);
-  const referenceTiles = (input.referenceImages ?? [])
-    .reduce((sum, reference) => sum + tilesFor(reference.width, reference.height), 0);
-  const perTile = FLUX2_KLEIN_4B_INPUT_NEURONS_PER_TILE_V15 + FLUX2_KLEIN_4B_OUTPUT_NEURONS_PER_TILE_V15;
-  return Math.ceil((outputTiles + referenceTiles) * perTile);
+  // The pricing page defines the first megapixel as 1024x1024, so a
+  // megapixel here is 1024*1024 pixels (the live cf-ai-neurons header for
+  // a 1024x1024 image is exactly the 104.20 first-megapixel charge).
+  const megapixelPixels = 1024 * 1024;
+  const outputMp = (input.width * input.height) / megapixelPixels;
+  const wholeOutputMp = Math.max(1, Math.ceil(outputMp));
+  const referenceMp = (input.referenceImages ?? [])
+    .reduce(
+      (sum, reference) => sum + Math.max(1, Math.ceil((reference.width * reference.height) / megapixelPixels)),
+      0,
+    );
+  return Math.ceil(
+    FLUX2_KLEIN_4B_FIRST_OUTPUT_MP_NEURONS_V15
+    + (wholeOutputMp - 1) * FLUX2_KLEIN_4B_EXTRA_OUTPUT_MP_NEURONS_V15
+    + referenceMp * FLUX2_KLEIN_4B_INPUT_MP_NEURONS_V15,
+  );
 }
 
 export type CloudflareDailyUsageV15 = {

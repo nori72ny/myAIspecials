@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { agentRunResultTitle, composeAgentResearchRunResult, executeToolWithPermission, extractAgentResearchFallbackResult, type ToolExecutionContext, type ToolName, type ToolParams, type ToolResult } from './toolRegistry.js';
-import { verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
+import { isUncertifiedDispatchArtifact, uncertifiedDispatchJobId, verifyAndSelfFixArtifact } from './autoVerificationEngine.js';
 import { verifyBeforeReportingCompletion } from './completionVerificationGate.js';
 import { saveCheckpoint } from './checkpointManager.js';
 import { assertCanReportCompleted } from './taskExecutionGate.js';
@@ -37,6 +37,18 @@ import {
   type PutAgentRunStepArtifactInput,
 } from './agentRunRecord.js';
 import { containsLikelySecret } from './safeFilePolicy.js';
+import {
+  agentCompletionGateShadowEnabled,
+  observeAgentRunCompletionGateShadow,
+  type AgentRunCompletionGateShadowSink,
+} from './agentRunCompletionGateShadow.js';
+import {
+  appendAgentRunDispatchEvent,
+  deriveDispatchSequenceFromStepEvidence,
+  dispatchSequenceFromLog,
+  normalizeAgentRunDispatchLog,
+  type AgentRunDispatchEvent,
+} from './agentRunDispatchLog.js';
 import type { AgentModelCallTiming } from './agentModelCall.js';
 import {
   AGENT_RUN_MAX_DELEGATED_STEPS_PER_ADVANCE,
@@ -130,6 +142,14 @@ import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
  *   bound the step fails terminally with the provider's code, exactly
  *   as with the switch OFF. Parse and coverage verification are never
  *   touched: the hold changes only what a rate limit DOES to a run.
+ * - The coding-job dispatch hold (stage 1, 2026-12-24): a step whose
+ *   tool dispatched a V14 coding job and returned the uncertified
+ *   receipt parks the run as `held` (reason `dependency_wait`,
+ *   dependency on the job) instead of failing it — dispatch is
+ *   neither a verified completion nor a failure. The step is
+ *   `blocked` carrying the job id, and no advance ever re-executes
+ *   it, so the same request cannot dispatch twice. Result
+ *   collection into the run is a later stage.
  */
 
 export const AGENT_RUN_ADVANCE_DEFAULT_BUDGET_MS = 100_000;
@@ -1057,6 +1077,17 @@ export interface AgentRunAdvancerDeps {
    * ORIGIN_AGENT_RATE_LIMIT_HOLD_ENABLED env decides; either way the
    * default is OFF and OFF changes nothing about this advance. */
   rateLimitHoldEnabled?: boolean;
+  /** Completion-gate shadow switch (dispatch wiring, 2027-01-02).
+   * When absent, ORIGIN_AGENT_COMPLETION_GATE_SHADOW_ENABLED decides;
+   * default OFF. ON is record-only: each actual dispatch is appended
+   * to the run's dispatch log and saved with the step-start progress
+   * write, and the shadow verdict is supplied the real dispatch
+   * sequence. OFF appends, saves and supplies nothing — the advance
+   * is byte-identical to before the wiring. */
+  completionGateShadowEnabled?: boolean;
+  /** Shadow record sink; defaults to the console.info line the
+   * shadow wiring shipped with. Injectable for measurement/tests. */
+  completionGateShadowSink?: AgentRunCompletionGateShadowSink;
   toolContext?: ToolExecutionContext;
   runTool?: AgentRunToolRunner;
   verifyArtifact?: AgentRunArtifactVerifier;
@@ -1078,6 +1109,7 @@ export type AdvanceAgentRunOutcome =
   | { kind: 'failed'; record: AgentRunRecord; errorCode: string }
   | { kind: 'held'; record: AgentRunRecord; provider: string; resetAt: number }
   | { kind: 'rate_limited'; record: AgentRunRecord; retryAt: number }
+  | { kind: 'coding_job_dispatched'; record: AgentRunRecord; jobId: string }
   | { kind: 'write_lock_busy'; record: AgentRunRecord; holderRunId: string | null; lockExpiresAt: number | null }
   | { kind: 'progress'; record: AgentRunRecord }
   | { kind: 'busy'; record: AgentRunRecord }
@@ -1133,6 +1165,8 @@ export async function advanceAgentRun(
   const leaseSeconds = options.leaseSeconds ?? AGENT_RUN_ADVANCE_DEFAULT_LEASE_SECONDS;
   const stepArtifactsOn = deps.stepArtifactsEnabled ?? agentStepArtifactsEnabled(process.env);
   const rateLimitHoldOn = deps.rateLimitHoldEnabled ?? agentRateLimitHoldEnabled(process.env);
+  const completionGateShadowOn = deps.completionGateShadowEnabled
+    ?? agentCompletionGateShadowEnabled(process.env);
 
   const lease = await runStore.claim(snapshot.runId, driverId, leaseSeconds);
   if (!lease) return { kind: 'busy', record: snapshot };
@@ -1144,6 +1178,21 @@ export async function advanceAgentRun(
   }
 
   const stepsState: AgentRunStepState[] = plan.map((_, index) => stepStateFor(record, index));
+  // Dispatch evidence (shadow-only, see deps): seeded from the
+  // persisted log so a resumed advance continues the same sequence.
+  // A malformed persisted log is not repaired into evidence: it
+  // disables further appends for this advance and the shadow supply
+  // falls back to step-evidence derivation (or nothing).
+  let dispatchLog: AgentRunDispatchEvent[] = [];
+  let dispatchLogUsable = completionGateShadowOn;
+  if (completionGateShadowOn && record.dispatchLog !== undefined) {
+    const seeded = normalizeAgentRunDispatchLog(record.dispatchLog);
+    if (seeded.valid) {
+      dispatchLog = seeded.events;
+    } else {
+      dispatchLogUsable = false;
+    }
+  }
   const executionApproval = { approved: true, costInUSD: 0, safetyPolicyPassed: true };
   const runTool: AgentRunToolRunner = deps.runTool
     ?? ((name, input) => executeToolWithPermission(name, input, executionApproval, {
@@ -1261,6 +1310,51 @@ export async function advanceAgentRun(
     const finished = await runStore.finish(record.runId, driverId, 'held', hold);
     if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
     return { kind: 'rate_limited', record: finished, retryAt };
+  };
+
+  /**
+   * Coding-job dispatch hold (stage 1, 2026-12-24): a step whose tool
+   * dispatched a V14 coding job and returned the uncertified receipt
+   * parks the run as `held` on that dependency instead of failing it.
+   * The job is running elsewhere; the honest state is "not finished
+   * yet" (実行中（コード画面で確認）), never 完了 — the verifier's
+   * uncertified refusal is untouched — and never the terminal 失敗
+   * the user saw while the job was in fact running. Collecting the
+   * job's result into the run is stage 2; until then the hold's
+   * dependency condition names the job, the resume endpoint refuses
+   * to re-plan a coding-job hold, and the step itself is `blocked`
+   * carrying the job id so no later advance can re-execute it and
+   * dispatch a second job for the same request. The step's quota
+   * charge was already journaled with the execution's progress
+   * write; parking writes only the step state, so nothing is
+   * charged twice.
+   */
+  const parkCodingJobStep = async (
+    index: number,
+    jobId: string,
+    liveDetail: AgentRunStepLiveDetail | undefined,
+  ): Promise<AdvanceAgentRunOutcome> => {
+    stepsState[index] = {
+      id: `task-${index + 1}`,
+      status: 'blocked',
+      attempts: stepsState[index].attempts,
+      errorCode: 'AGENT_CODING_JOB_NOT_CERTIFIED',
+      codingJobId: jobId,
+      ...(liveDetail ? { liveDetail } : {}),
+    };
+    if (!await runStore.updateProgress(record.runId, driverId, { stepsState })) {
+      return { kind: 'busy', record: { ...record, stepsState } };
+    }
+    const hold: AgentRunHold = {
+      reason: 'dependency_wait',
+      resumeCondition: { kind: 'dependency', targetKind: 'coding_job', targetId: jobId },
+      heldSince: now(),
+      resumeAttempts: record.priorResumeAttempts === null ? 0 : record.priorResumeAttempts + 1,
+    };
+    await releaseWriteLock();
+    const finished = await runStore.finish(record.runId, driverId, 'held', hold);
+    if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
+    return { kind: 'coding_job_dispatched', record: finished, jobId };
   };
 
   // Replay protection: exactly one reservation per run lifetime, shared with
@@ -1416,6 +1510,18 @@ export async function advanceAgentRun(
     for (let index = startIndex; index >= 0 && index < plan.length; index += 1) {
       currentStepIndex = index;
       const step = plan[index];
+      // Double-dispatch guard (stage 1, 2026-12-24): a step that
+      // already dispatched a coding job is never executed again, by
+      // any path that queues the run with its step state carried
+      // over. The resume endpoint refuses coding-job holds first;
+      // this is the advancer-side backstop, and it re-parks the run
+      // on the same job instead of dispatching a second one.
+      const dispatchedState = stepsState[index];
+      if (dispatchedState.status === 'blocked'
+        && dispatchedState.errorCode === 'AGENT_CODING_JOB_NOT_CERTIFIED'
+        && dispatchedState.codingJobId) {
+        return parkCodingJobStep(index, dispatchedState.codingJobId, dispatchedState.liveDetail);
+      }
       const elapsed = now() - startedAt;
       if (index > startIndex) {
         // Chunk boundary: stop between steps when the budget is spent, but
@@ -1550,9 +1656,52 @@ export async function advanceAgentRun(
         ...(stepStateBeforeExecution.rateLimitHolds
           ? { rateLimitHolds: stepStateBeforeExecution.rateLimitHolds }
           : {}),
+        ...(stepStateBeforeExecution.codingJobId
+          ? { codingJobId: stepStateBeforeExecution.codingJobId }
+          : {}),
         ...(startLiveDetail ? { liveDetail: startLiveDetail } : {}),
       };
-      if (!await runStore.updateProgress(record.runId, driverId, { stepsState })) {
+      // Dispatch append (shadow-only): recorded BEFORE the tool
+      // runs, in the same fenced write as the running mark, so the
+      // evidence exists even if the tool then throws. A step whose
+      // params failed to resolve never dispatches and is not
+      // recorded. Attempt is the executor's numbering (prior
+      // attempts + 1). Shadow must never break the run: if the
+      // dispatch-carrying write throws, retry once without the log
+      // and stop appending for this advance.
+      let dispatchPatch: { dispatchLog: AgentRunDispatchEvent[] } | undefined;
+      if (dispatchLogUsable && !('error' in resolved)) {
+        const appended = appendAgentRunDispatchEvent(dispatchLog, {
+          stepIndex: index,
+          attempt: stepStateBeforeExecution.attempts + 1,
+          toolName: step.toolName,
+          dispatchedAt: stepStartedAt,
+        });
+        if (appended.appended) {
+          dispatchLog = appended.log;
+          dispatchPatch = { dispatchLog };
+        } else if (appended.reason === 'cap_exceeded') {
+          // A capped log is partial evidence: stop appending and
+          // do not supply it as a complete trajectory.
+          dispatchLogUsable = false;
+          dispatchLog = [];
+        }
+        // 'duplicate' is a replay of an already-recorded attempt:
+        // the persisted log already carries it; nothing to save.
+      }
+      let stepStartSaved: boolean;
+      try {
+        stepStartSaved = await runStore.updateProgress(record.runId, driverId, {
+          stepsState,
+          ...(dispatchPatch ?? {}),
+        });
+      } catch (error) {
+        if (!dispatchPatch) throw error;
+        dispatchLogUsable = false;
+        dispatchLog = [];
+        stepStartSaved = await runStore.updateProgress(record.runId, driverId, { stepsState });
+      }
+      if (!stepStartSaved) {
         await releaseWriteLock();
         return { kind: 'busy', record: { ...record, stepsState, status: 'running' } };
       }
@@ -1571,7 +1720,13 @@ export async function advanceAgentRun(
           ? 'TOOL_EXECUTION_BLOCKED'
           : executionRecord.toolFailureMessage !== undefined
             ? toolFailureCodeFromMessage(executionRecord.toolFailureMessage)
-            : 'ARTIFACT_VERIFICATION_FAILED';
+            : executionRecord.artifact && isUncertifiedDispatchArtifact(executionRecord.artifact)
+              // Dispatched is not done (2026-12-24): name the state
+              // instead of a generic verification failure, so the
+              // run never reports 完了 for an uncertified job and
+              // the reason stays visible rather than silent.
+              ? 'AGENT_CODING_JOB_NOT_CERTIFIED'
+              : 'ARTIFACT_VERIFICATION_FAILED';
       // Live-view detail (PR-L1): built fail-soft from what this step
       // actually did, and written with the same progress update as the
       // step state itself — a live-detail problem can never cost the
@@ -1688,6 +1843,15 @@ export async function advanceAgentRun(
           && executionRecord?.toolExecuted) {
           const parked = await tryParkRateLimitedStep(index, stepStateBeforeExecution, liveDetail);
           if (parked) return parked;
+        }
+        // Coding-job dispatch hold (stage 1, 2026-12-24): the tool
+        // executed and dispatched a job whose completion is not
+        // certified. That is neither a verified completion nor a
+        // failure — park held on the job. A receipt naming no job
+        // cannot be tracked and keeps the fail-closed path.
+        if (failureCode === 'AGENT_CODING_JOB_NOT_CERTIFIED' && executionRecord?.toolExecuted) {
+          const jobId = executionRecord.artifact ? uncertifiedDispatchJobId(executionRecord.artifact) : null;
+          if (jobId) return parkCodingJobStep(index, jobId, liveDetail);
         }
         return failRun(failureCode);
       }
@@ -1898,6 +2062,29 @@ export async function advanceAgentRun(
     if (!completionVerification.ok) return failRun('COMPLETION_VERIFICATION_FAILED');
   }
   await releaseWriteLock();
+  // Shadow mode (record-only): evaluate the deterministic completion
+  // gate and log its verdict; never branch on the result. Off unless
+  // ORIGIN_AGENT_COMPLETION_GATE_SHADOW_ENABLED === 'true'.
+  // Trajectory supply: the recorded dispatch sequence when this
+  // advance (or an earlier shadow-ON advance) actually recorded
+  // dispatches; otherwise the honest step-evidence derivation for
+  // runs recorded before the wiring, which refuses (null) rather
+  // than substituting plan order. No supply = trajectory stays
+  // unevaluated, exactly as before the wiring.
+  const executedToolNames = completionGateShadowOn
+    ? (dispatchLogUsable && dispatchLog.length > 0
+      ? dispatchSequenceFromLog(dispatchLog)
+      : deriveDispatchSequenceFromStepEvidence(plan, stepsState).sequence ?? undefined)
+    : undefined;
+  observeAgentRunCompletionGateShadow({
+    plan,
+    stepsState,
+    ...(executedToolNames ? { executedToolNames } : {}),
+    enabled: completionGateShadowOn,
+    sink: deps.completionGateShadowSink ?? ((shadowRecord) => {
+      console.info('ORIGIN_AGENT_COMPLETION_GATE_SHADOW', JSON.stringify(shadowRecord));
+    }),
+  });
   const finished = await runStore.finish(record.runId, driverId, 'completed');
   if (!finished) return { kind: 'progress', record: { ...record, stepsState, status: 'running' } };
   return {

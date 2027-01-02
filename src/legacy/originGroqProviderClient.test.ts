@@ -39,8 +39,8 @@ import { getOriginCapacityLedgerSnapshot, resetOriginCapacityLedgerForTests } fr
 
 // Synthetic test fixture only; not a real credential (kept clearly fake on purpose).
 const SYNTHETIC_KEY = "synthetic-groq-api-key-for-tests-only";
-const NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2026-12-15T00:00:00.000Z");
+const NOW_MS = Date.parse("2026-12-14T12:00:00.000Z");
+const AFTER_REVIEW_MS = Date.parse("2026-12-18T00:00:00.000Z");
 
 const groqEnv = { GROQ_API_KEY: SYNTHETIC_KEY } as NodeJS.ProcessEnv;
 
@@ -148,8 +148,8 @@ describe("executeOriginGroqProvider", () => {
     expect(headers.Authorization).toBe(`Bearer ${SYNTHETIC_KEY}`);
     const body = JSON.parse(String(init.body)) as { model: string; max_tokens: number; messages: Array<{ role: string; content: string }> };
     expect(body.model).toBe(ORIGIN_GROQ_FREE_MODEL_ID);
-    // taskType "review" budgets 4,096 completion tokens; the small input leaves it uncapped.
-    expect(body.max_tokens).toBe(4096);
+    // taskType "review" budgets 2,048 completion tokens (E-05 timeout fix); the small input leaves it uncapped.
+    expect(body.max_tokens).toBe(2048);
     expect(body.messages[0].role).toBe("system");
     expect(body.messages[1]).toEqual({ role: "user", content: "確認してください" });
   });
@@ -618,8 +618,8 @@ describe("isOriginGroqQwenRotationEnabled (kill switch, default OFF)", () => {
 
 describe("executeOriginGroqProvider qwen second rotation stage", () => {
   // Inside all three evidence windows: every entry runs
-  // 2026-12-03 to 2026-12-14 after the 2026-12-03 refresh.
-  const QWEN_NOW_MS = Date.parse("2026-12-11T12:00:00.000Z");
+  // 2026-12-13 to 2026-12-17 after the 2026-12-13 refresh.
+  const QWEN_NOW_MS = Date.parse("2026-12-14T12:00:00.000Z");
   const qwenEnv = { GROQ_API_KEY: SYNTHETIC_KEY, ORIGIN_GROQ_QWEN_ROTATION_ENABLED: "true" } as NodeJS.ProcessEnv;
   const qwenSuccessBody = (content = "第3経路（第2ローテーション先）の回答です。"): Record<string, unknown> => ({
     model: ORIGIN_GROQ_QWEN_MODEL_ID,
@@ -1192,9 +1192,10 @@ describe("Groq deck completion-budget floor (DOCUMENT_WAVE2 unit 3)", () => {
   it("leaves a small deck request's payload shape otherwise unchanged", async () => {
     const standard = await captureBody(request);
     const deck = await captureBody({ ...request, deckRequest: true });
-    // taskType "review" already budgets 4,096 and the input is small:
-    // the floor changes nothing.
-    expect(deck.max_tokens).toBe(standard.max_tokens);
+    // taskType "review" budgets 2,048 (E-05 timeout fix); the deck
+    // floor raises deck requests to 4,096, messages unchanged.
+    expect(standard.max_tokens).toBe(2_048);
+    expect(deck.max_tokens).toBe(4_096);
     expect(deck.messages).toEqual(standard.messages);
   });
 });

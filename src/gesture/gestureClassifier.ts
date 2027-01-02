@@ -22,20 +22,21 @@
  * This module receives coordinates only.
  */
 
+import { OneEuroFilter2D } from './gestureFilter';
+
 export interface HandLandmark {
   x: number;
   y: number;
   z?: number;
 }
 
+// Pinch click/grab/drag/pause moved to gestureStateMachine
+// (2026-12-15 integration); debouncer keeps open/secondary/
+// scroll/swipe only.
 export type GestureAction =
   | { type: 'GESTURE_OPEN' }
-  | { type: 'GESTURE_SELECT' }
   | { type: 'GESTURE_SECONDARY' }
-  | { type: 'GESTURE_DRAG_START' }
-  | { type: 'GESTURE_DRAG_END' }
   | { type: 'GESTURE_SCROLL'; deltaY: number }
-  | { type: 'GESTURE_PAUSE_TOGGLE'; paused: boolean }
   | { type: 'GESTURE_SWIPE_LEFT' }
   | { type: 'GESTURE_SWIPE_RIGHT' };
 
@@ -57,6 +58,30 @@ const FINGERS = [
 ] as const;
 
 export const PINCH_DISTANCE_THRESHOLD = 0.04;
+// Gemini advice 2026-12-12: normalize pinch distance by hand
+// size (wrist to middle-finger MCP) so camera distance does not
+// change the threshold; hysteresis enter 0.25 / exit 0.38 of
+// hand size, 100ms hold, 150ms lost-hand grace.
+export const PINCH_ENTER_RATIO = 0.25;
+export const PINCH_EXIT_RATIO = 0.38;
+export const PINCH_HOLD_MS = 100;
+export const HAND_LOST_GRACE_MS = 150;
+export const HAND_CONFIDENCE_MIN = 0.7;
+
+export function landmarksFinite(landmarks: readonly HandLandmark[]): boolean {
+  return landmarks.length >= 21
+    && landmarks.every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+}
+
+export function normalizedPinchRatio(
+  landmarks: readonly HandLandmark[],
+  fingertip: number,
+): number {
+  if (!landmarksFinite(landmarks)) return Number.POSITIVE_INFINITY;
+  const handSize = distance(landmarks[WRIST] as HandLandmark, landmarks[9] as HandLandmark);
+  if (handSize <= 0) return Number.POSITIVE_INFINITY;
+  return distance(landmarks[THUMB_TIP] as HandLandmark, landmarks[fingertip] as HandLandmark) / handSize;
+}
 
 function distance(a: HandLandmark, b: HandLandmark): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -70,6 +95,13 @@ function fingerExtended(landmarks: readonly HandLandmark[], tip: number, pip: nu
     > distance(landmarks[pip] as HandLandmark, wrist);
 }
 
+/** Flexed (not extended) flags for index/middle/ring/pinky.
+ * The state machine uses all-flexed for fist-pause detection. */
+export function flexedFingers(landmarks: readonly HandLandmark[]): boolean[] {
+  if (!landmarksFinite(landmarks)) return [false, false, false, false];
+  return FINGERS.map((finger) => !fingerExtended(landmarks, finger.tip, finger.pip));
+}
+
 /**
  * Classifies one frame's pose. Returns 'other' for anything
  * that is not one of the static poses, including malformed
@@ -80,12 +112,19 @@ function fingerExtended(landmarks: readonly HandLandmark[], tip: number, pip: nu
  * two fingers up = scroll, fist = pause/resume tracking.
  */
 export function classifyGesturePose(landmarks: readonly HandLandmark[]): GesturePose {
-  if (landmarks.length < 21) return 'other';
+  // NaN comparisons are all false, which used to read as
+  // all-flexed = closed-fist (pause). Malformed = 'other'.
+  if (!landmarksFinite(landmarks)) return 'other';
   const extended = FINGERS.map((finger) => fingerExtended(landmarks, finger.tip, finger.pip));
   const thumb = landmarks[THUMB_TIP] as HandLandmark;
-  const indexPinch = distance(thumb, landmarks[8] as HandLandmark) < PINCH_DISTANCE_THRESHOLD;
-  const middlePinch = distance(thumb, landmarks[12] as HandLandmark) < PINCH_DISTANCE_THRESHOLD;
+  const indexPinch = normalizedPinchRatio(landmarks, 8) < PINCH_ENTER_RATIO;
+  const middlePinch = normalizedPinchRatio(landmarks, 12) < PINCH_ENTER_RATIO;
   // Pinches first: contact poses also have most fingers extended.
+  // Closest fingertip wins when both ratios are under threshold.
+  if (indexPinch && middlePinch) {
+    return normalizedPinchRatio(landmarks, 8) <= normalizedPinchRatio(landmarks, 12)
+      ? 'pinch' : 'middle-pinch';
+  }
   if (indexPinch && extended[1] && extended[2] && extended[3]) return 'pinch';
   if (middlePinch && extended[0] && extended[2] && extended[3]) return 'middle-pinch';
   if (extended[0] && extended[1] && !extended[2] && !extended[3]) return 'two-finger';
@@ -95,92 +134,77 @@ export function classifyGesturePose(landmarks: readonly HandLandmark[]): Gesture
 }
 
 export interface GesturePointerOptions {
-  /** Center region of the camera frame mapped to the full
-   * screen, so the arm does not stretch to the edges
-   * (owner reference). Fractions of frame width/height. */
   regionMin?: number;
   regionMax?: number;
-  /** Exponential smoothing factor in (0, 1]; lower is smoother. */
+  /** @deprecated EMA smoothing replaced by One Euro filter. */
   smoothing?: number;
+  mincutoff?: number;
+  beta?: number;
 }
 
+export interface GestureViewport { width: number; height: number }
+
 /**
- * Maps the index fingertip to a screen pointer: mirror x (the
- * camera view is mirrored so movement feels natural), expand
- * the comfortable center region to the full screen, clamp, and
- * smooth with an exponential moving average so the pointer
- * does not jitter. Pure and deterministic.
+ * Maps index fingertip to screen px: mirror x, expand center
+ * region, clamp, One Euro smoothing (mincutoff 1.0 / beta 0.01).
  */
 export class GesturePointerMapper {
   private readonly regionMin: number;
   private readonly regionMax: number;
-  private readonly smoothing: number;
-  private current: { x: number; y: number } | undefined;
+  private readonly filter: OneEuroFilter2D;
 
   constructor(options: GesturePointerOptions = {}) {
     this.regionMin = options.regionMin ?? 0.2;
     this.regionMax = options.regionMax ?? 0.8;
-    this.smoothing = options.smoothing ?? 0.35;
+    this.filter = new OneEuroFilter2D({ mincutoff: options.mincutoff, beta: options.beta });
   }
 
-  reset(): void {
-    this.current = undefined;
-  }
+  reset(): void { this.filter.reset(); }
 
-  /** Returns the smoothed pointer in [0,1]x[0,1] screen space,
-   * or undefined when landmarks are unusable. */
-  push(landmarks: readonly HandLandmark[]): { x: number; y: number } | undefined {
-    if (landmarks.length < 21) return undefined;
+  /** Center-region mapped screen px, unfiltered. */
+  pushRaw(landmarks: readonly HandLandmark[], viewport: GestureViewport): { x: number; y: number } | undefined {
+    if (!landmarksFinite(landmarks)) return undefined;
+    if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return undefined;
     const tip = landmarks[8] as HandLandmark;
     const span = this.regionMax - this.regionMin;
     const mapAxis = (value: number): number =>
       Math.min(1, Math.max(0, (value - this.regionMin) / span));
-    const target = { x: mapAxis(1 - tip.x), y: mapAxis(tip.y) };
-    if (!this.current) {
-      this.current = target;
-    } else {
-      this.current = {
-        x: this.current.x + (target.x - this.current.x) * this.smoothing,
-        y: this.current.y + (target.y - this.current.y) * this.smoothing,
-      };
-    }
-    return { ...this.current };
+    return { x: mapAxis(1 - tip.x) * viewport.width, y: mapAxis(tip.y) * viewport.height };
+  }
+
+  /** Filtered screen px pointer. */
+  push(
+    landmarks: readonly HandLandmark[],
+    nowMs = 0,
+    viewport: GestureViewport = { width: 1, height: 1 },
+  ): { x: number; y: number } | undefined {
+    const raw = this.pushRaw(landmarks, viewport);
+    if (!raw) return undefined;
+    return this.filter.step({ t: nowMs, ...raw });
   }
 }
 
 export interface GestureDebounceOptions {
-  /** Hold time to confirm a static pose (design: 400ms, pinch 250ms). */
   holdMs?: number;
   pinchHoldMs?: number;
-  /** Pinch held past this becomes a drag (owner reference:
-   * quick pinch = click, pinch and hold = drag). */
-  dragHoldMs?: number;
-  /** Minimum gap between fired actions (design: 1.0-1.2s). */
   cooldownMs?: number;
-  /** Swipe: wrist x travel within the window (design: 25% in 300ms). */
   swipeWindowMs?: number;
   swipeTravel?: number;
-  /** Scroll: fingertip y travel that emits one scroll step. */
   scrollStep?: number;
 }
 
-interface PoseSample {
-  pose: GesturePose;
-  sinceMs: number;
-  fired: boolean;
-}
+interface PoseSample { pose: GesturePose; sinceMs: number; fired: boolean }
 
 /**
- * Debounce state machine over pose samples: a static pose must
- * hold continuously before it fires once, then a cooldown
- * suppresses repeats. Swipe is detected from wrist travel while
- * the palm is open. Feed samples at the throttled inference
- * rate (design: 15fps); timestamps are injected for testability.
+ * Debouncer for non-pinch poses only (open / middle-pinch
+ * secondary / two-finger scroll / swipe). Pinch click, grab,
+ * drag and fist pause are decided by gestureStateMachine;
+ * while that machine is pinch/grabbed/dragging/paused the
+ * caller sets suppression so scroll/swipe cannot fire.
  */
 export class GestureDebouncer {
   private readonly holdMs: number;
   private readonly pinchHoldMs: number;
-  private readonly dragHoldMs: number;
   private readonly cooldownMs: number;
   private readonly swipeWindowMs: number;
   private readonly swipeTravel: number;
@@ -188,14 +212,12 @@ export class GestureDebouncer {
   private current: PoseSample | undefined;
   private lastFiredAtMs = Number.NEGATIVE_INFINITY;
   private wristTrail: { x: number; atMs: number }[] = [];
-  private paused = false;
-  private dragging = false;
   private scrollAnchorY: number | undefined;
+  private suppressed = false;
 
   constructor(options: GestureDebounceOptions = {}) {
     this.holdMs = options.holdMs ?? 400;
-    this.pinchHoldMs = options.pinchHoldMs ?? 250;
-    this.dragHoldMs = options.dragHoldMs ?? 600;
+    this.pinchHoldMs = options.pinchHoldMs ?? PINCH_HOLD_MS;
     this.cooldownMs = options.cooldownMs ?? 1000;
     this.swipeWindowMs = options.swipeWindowMs ?? 300;
     this.swipeTravel = options.swipeTravel ?? 0.25;
@@ -206,25 +228,26 @@ export class GestureDebouncer {
     this.current = undefined;
     this.lastFiredAtMs = Number.NEGATIVE_INFINITY;
     this.wristTrail = [];
-    this.paused = false;
-    this.dragging = false;
     this.scrollAnchorY = undefined;
+    this.suppressed = false;
   }
 
-  get isPaused(): boolean {
-    return this.paused;
+  setSuppressed(value: boolean): void {
+    this.suppressed = value;
+    if (value) { this.wristTrail = []; this.scrollAnchorY = undefined; }
   }
+  get isSuppressed(): boolean { return this.suppressed; }
 
-  /**
-   * Feeds one frame. Returns the action to fire, or undefined.
-   * `landmarks` may be empty when no hand is visible.
-   */
   push(landmarks: readonly HandLandmark[], nowMs: number): GestureAction | undefined {
+    if (this.suppressed) return undefined;
+    if (!Number.isFinite(nowMs) || !landmarksFinite(landmarks)) {
+      this.current = undefined; this.wristTrail = []; this.scrollAnchorY = undefined;
+      return undefined;
+    }
     const pose = landmarks.length >= 21 ? classifyGesturePose(landmarks) : 'other';
     const inCooldown = nowMs - this.lastFiredAtMs < this.cooldownMs;
 
-    // Swipe: open palm, wrist travels far enough within window.
-    if (pose === 'open-palm' && landmarks.length >= 21 && !this.paused) {
+    if (pose === 'open-palm' && landmarks.length >= 21) {
       const wristX = (landmarks[WRIST] as HandLandmark).x;
       this.wristTrail.push({ x: wristX, atMs: nowMs });
       this.wristTrail = this.wristTrail.filter((point) => nowMs - point.atMs <= this.swipeWindowMs);
@@ -235,8 +258,6 @@ export class GestureDebouncer {
           this.lastFiredAtMs = nowMs;
           this.wristTrail = [];
           this.current = undefined;
-          // Camera frames are mirrored for the user: wrist moving
-          // toward smaller x reads as a rightward swipe on screen.
           return { type: travel < 0 ? 'GESTURE_SWIPE_RIGHT' : 'GESTURE_SWIPE_LEFT' };
         }
       }
@@ -244,15 +265,7 @@ export class GestureDebouncer {
       this.wristTrail = [];
     }
 
-    // Drag release: the pinch ended while dragging.
-    if (this.dragging && pose !== 'pinch') {
-      this.dragging = false;
-      this.current = undefined;
-      return { type: 'GESTURE_DRAG_END' };
-    }
-
-    // Two-finger scroll: vertical fingertip travel in steps.
-    if (pose === 'two-finger' && landmarks.length >= 21 && !this.paused) {
+    if (pose === 'two-finger' && landmarks.length >= 21) {
       const tipY = (landmarks[8] as HandLandmark).y;
       if (this.scrollAnchorY === undefined) {
         this.scrollAnchorY = tipY;
@@ -267,7 +280,8 @@ export class GestureDebouncer {
     }
     this.scrollAnchorY = undefined;
 
-    if (pose === 'other') {
+    // Pinch / fist are state-machine territory: never fire here.
+    if (pose !== 'open-palm' && pose !== 'middle-pinch') {
       this.current = undefined;
       return undefined;
     }
@@ -275,35 +289,11 @@ export class GestureDebouncer {
       this.current = { pose, sinceMs: nowMs, fired: false };
       return undefined;
     }
-    // Pinch held past the drag threshold becomes a drag, even
-    // though the quick-pinch select already fired.
-    if (
-      pose === 'pinch'
-      && !this.dragging
-      && !this.paused
-      && nowMs - this.current.sinceMs >= this.dragHoldMs
-    ) {
-      this.dragging = true;
-      return { type: 'GESTURE_DRAG_START' };
-    }
-    const requiredHold = pose === 'pinch' || pose === 'middle-pinch'
-      ? this.pinchHoldMs
-      : this.holdMs;
+    const requiredHold = pose === 'middle-pinch' ? this.pinchHoldMs : this.holdMs;
     if (!this.current.fired && !inCooldown && nowMs - this.current.sinceMs >= requiredHold) {
-      // Fist toggles pause even while paused (it is the resume
-      // gesture); every other action is suppressed while paused.
-      if (pose === 'closed-fist') {
-        this.current.fired = true;
-        this.lastFiredAtMs = nowMs;
-        this.paused = !this.paused;
-        return { type: 'GESTURE_PAUSE_TOGGLE', paused: this.paused };
-      }
-      if (this.paused) return undefined;
       this.current.fired = true;
       this.lastFiredAtMs = nowMs;
-      if (pose === 'open-palm') return { type: 'GESTURE_OPEN' };
-      if (pose === 'middle-pinch') return { type: 'GESTURE_SECONDARY' };
-      return { type: 'GESTURE_SELECT' };
+      return pose === 'open-palm' ? { type: 'GESTURE_OPEN' } : { type: 'GESTURE_SECONDARY' };
     }
     return undefined;
   }

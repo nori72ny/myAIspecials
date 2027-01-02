@@ -259,14 +259,8 @@
     padding-inline: 6px !important;
     white-space: nowrap;
   }
-  .artifact-workspace__actions > [role="group"] button[data-testid="artifact-action-details"] {
-    font-size: 0 !important;
-  }
-  .artifact-workspace__actions > [role="group"] button[data-testid="artifact-action-details"]::after {
-    content: "•••";
-    font-size: 17px;
-    letter-spacing: 2px;
-  }
+  /* UX audit 53: the MoreHorizontal icon already draws the dots;
+     a CSS ::after duplicated them ("… …"). */
   [data-testid="artifact-workspace"] .origin-code-panel { padding: 12px !important; }
 }
 @media (max-width: 380px) {
@@ -281,5 +275,201 @@
   .origin-chat > div:last-child > div {
     width: calc(100% - 16px) !important;
     margin-bottom: max(4px, env(safe-area-inset-bottom));
+  }
+}
+
+/* UI/UX re-inspection round 5 (2026-12-30): single focus frame.
+   The composer box already shows focus via focus-within border, and
+   the starter chip pill carries its own border; the global
+   :focus-visible outline on the inner textarea / chip button drew a
+   second frame inside the first. Keep one frame: the container's. */
+.origin-composer textarea:focus-visible {
+  outline: none;
+}
+.origin-starter-chip:focus-visible {
+  outline: none;
+}
+.origin-starter-chip:focus-visible .origin-starter-chip__pill {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* UI/UX re-inspection round 6 (2027-01-01): at 320px the last mode
+   preset tab (資料) was clipped. Cause: the preset row is
+   flex-nowrap + overflow-x-auto (App.tsx) and five shrink-0 tabs at
+   px-3 / text-sm need ~340px (14 full-width chars x 14px + 24px
+   padding x 5 + 6px gaps x 4), wider than the 304px available inside
+   the p-2 chat scroller at 320px, so the row scrolled and 資料 sat
+   off-screen. Below 380px the tabs compact (13px text, 8px inline
+   padding, 44px minimum width so the tap target never shrinks):
+   worst case 57+70+57+44+44 (incl. 1px borders) + 24px gaps
+   = 296px <= 304px, so all
+   five tabs fit one line without scrolling. Height stays min-h-11.
+   The conversation rail variant keeps overflow-x-auto as a fallback
+   for its narrower strip; it only gets shorter there. */
+@media (max-width: 379px) {
+  [data-testid="composer-preset-row"] > button {
+    min-width: 44px;
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+}
+
+/* UI/UX re-inspection round 7 (2027-01-01): the starter chips'
+   mint fill (--accent-soft #CCFBF1, four in a row) out-shouted the
+   composer and read casual-bright against the calm business-casual
+   direction. Restyle as a quiet outline pill: surface ground,
+   operable-element border (--border-strong keeps the 3:1 non-text
+   floor; the suggested fixed #E2E0D8 frame measures ~1.3:1 and
+   would vanish, and fixed light colors would break dark themes),
+   primary text, accent wash only on hover. Tokens only, so every
+   theme follows. The base rule lives in origin-top-ui.css, which
+   imports this file first, so the override carries higher
+   specificity (.origin-app main ...) instead of editing that file
+   while design-unification PR #1976 touches it. */
+.origin-app main .origin-starter-chip__pill {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.origin-app main .origin-starter-chip:hover .origin-starter-chip__pill {
+  background: var(--accent-soft);
+}
+
+/* UI/UX re-inspection round 8 (2027-01-02) P0: at 320x568 the four
+   starter chips wrapped one per row (container 182px) and the
+   sticky bottom composer (voice guide + input, z-index 20) covered
+   chips 2-4, leaving them invisible and untappable (layout axis
+   7.5 -> 6.2, measured overlap 162px, centre hit-test failed for
+   all four chips). Two-part fix, short phone screens only
+   (<=639px wide and <=640px tall; widened from <=379px on
+   2027-01-02 after 390x480 measured a 123px overlap and 430x520
+   62px with the same sticky composer; 390x844 is untouched and
+   keeps its 92px container):
+   1. Chips compact so two fit per row: 13px text (8 full-width
+      chars = 104px) + 15px icon + 6px gap + 16px inline padding
+      + 2px border = ~143px per pill, two pills + 8px gap = ~294px
+      <= 304px available at 320px. Container 182px -> 90px.
+   2. The vertical stack above/below the chips compacts so the
+      sticky composer no longer reaches them: presence disc
+      96px -> 56px (name row and tap target unchanged), voice
+      guide padding 12px -> 4px block / 12px text / 1.45 line
+      height (full text incl. old names stays visible, measured
+      107px -> 78px), composer padding/gap tightened.
+   Measured on the production-asset mirror with this CSS injected:
+   320x568 chips 2x2, container 90px, composer top 348px, overlap
+   0px, all four chip centres hit-test to the chip, tap height
+   44px kept, no horizontal overflow, errors 0. Specificity
+   (.origin-app main ...) outranks the base rules in
+   origin-top-ui.css, which imports this file first. */
+@media (max-width: 639px) and (max-height: 640px) {
+  .origin-app main [data-testid="origin-starter-chips"] {
+    column-gap: 8px;
+  }
+  .origin-app main .origin-starter-chip__pill {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  .origin-app main .origin-orin-presence__disc {
+    width: 56px !important;
+    height: 56px !important;
+  }
+  .origin-app main .origin-orin-presence__disc > * {
+    max-width: 100% !important;
+    max-height: 100% !important;
+  }
+  .origin-app main [data-testid="voice-conversation-bar"] {
+    padding: 4px 8px !important;
+    margin-bottom: 4px !important;
+    font-size: 12px !important;
+    line-height: 1.45 !important;
+  }
+  .origin-app main .origin-home-composer .origin-composer {
+    padding: 4px !important;
+    gap: 2px !important;
+  }
+}
+
+/* Short-height tiers (2027-01-02): widening the block above to
+   <=639px wide was not enough at 390x480 (overlap 123px before):
+   the stack header 66 + presence 108 + intro 107 + chips 90 +
+   voice 86 + composer 106 + bottom padding 24 = ~605px against a
+   480px viewport, so the sticky bottom block covered all four
+   chips. Below 560px tall the stack compacts further (disc
+   56px -> 40px, heading 22px, voice guide tighter with its full
+   text incl. old names still visible, composer input 40px,
+   bottom padding 24px -> 8px); below 500px tall one more step
+   (disc 32px, heading 20px, voice 11px/1.35, intro text 12px,
+   top padding removed) so 320x480 also clears. Chip tap height
+   stays 44px and no text is removed at any tier. Measured on the
+   production-asset mirror with this CSS injected: 390x480
+   overlap 123px -> 0px, 430x520 62px -> 0px, 320x480 -> 0px,
+   all chip centres hit-test to the chip; 320x568 unchanged
+   (container 90px, overlap 0px) and 390x844 untouched
+   (container 92px, overlap 0px), no horizontal overflow,
+   errors 0. At >=640px wide the chips sit below the composer
+   in flow, so short landscape heights scroll instead of being
+   covered; that layout is unchanged here. */
+@media (max-width: 639px) and (max-height: 560px) {
+  .origin-app main .origin-orin-presence__disc {
+    width: 40px !important;
+    height: 40px !important;
+  }
+  .origin-app main .origin-orin-presence__tap {
+    padding-block: 2px !important;
+  }
+  .origin-app main .origin-home-intro > h1 {
+    font-size: 22px !important;
+    line-height: 1.3 !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 4px !important;
+    font-size: 13px !important;
+    line-height: 1.45 !important;
+  }
+  .origin-app main [data-testid="voice-conversation-bar"] {
+    padding: 3px 8px !important;
+    line-height: 1.4 !important;
+  }
+  .origin-app main .origin-home-layout .origin-home-composer {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .origin-app main .origin-home-composer .origin-composer__input {
+    min-height: 40px !important;
+  }
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout > div.origin-home-composer:nth-of-type(2),
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout > div.origin-home-composer:nth-of-type(2) {
+    margin-top: 6px !important;
+  }
+}
+@media (max-width: 639px) and (max-height: 500px) {
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    padding-block: 0 !important;
+  }
+  .origin-app main .origin-home-intro {
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+  }
+  .origin-app main .origin-orin-presence__disc {
+    width: 32px !important;
+    height: 32px !important;
+  }
+  .origin-app main .origin-home-intro > h1 {
+    font-size: 20px !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+  }
+  .origin-app main [data-testid="voice-conversation-bar"] {
+    padding: 2px 8px !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+  .origin-app main .origin-home-composer .origin-composer__input {
+    font-size: 14px !important;
+    line-height: 1.35 !important;
+    padding-block: 4px !important;
   }
 }

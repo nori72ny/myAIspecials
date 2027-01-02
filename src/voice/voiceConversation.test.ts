@@ -7,6 +7,7 @@ import {
   ORIN_CONVERSATION_OPENING_TEXT,
   ORIN_CONVERSATION_OPENING_TEXT_ALTER_EGO,
   VoiceConversationController,
+  voiceConversationNoticeForRecognizerError,
   VOICE_CONVERSATION_ACK_ID,
   VOICE_CONVERSATION_CLOSING_ID,
   VOICE_CONVERSATION_DAILY_LIMIT,
@@ -130,6 +131,7 @@ function setup(extraDeps: {
   conversationTone?: () => VoiceConversationTone | null;
   wakeWaitingPreferred?: () => boolean;
   onWakeWaitingChange?: (enabled: boolean) => void;
+  checkLocalRecognition?: () => Promise<boolean>;
 } = {}) {
   const recognitions: FakeRecognition[] = [];
   const speech = new FakeSpeech();
@@ -295,6 +297,41 @@ describe('VoiceConversationController turn-taking', () => {
     expect(ctx.controller.getState().turnsUsedToday).toBe(1);
     ctx.controller.notifyUserSent();
     expect(ctx.controller.getState().phase).toBe('thinking');
+  });
+
+  it('keeps the last interim transcript when recognition ends without a final result', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: false, transcript: '明日の天気' }]);
+    recognition.emitResult([{ isFinal: false, transcript: '明日の天気は？' }]);
+    recognition.emitEnd();
+    // Android recognizers can end a session having only ever
+    // reported interim text; discarding it reads as the owner
+    // never having spoken.
+    expect(ctx.sent).toEqual(['明日の天気は？']);
+    expect(ctx.controller.getState().turnsUsedToday).toBe(1);
+  });
+
+  it('appends a trailing interim segment after a final one without duplicating it', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: false, transcript: '明日' }]);
+    recognition.emitResult([{ isFinal: true, transcript: '明日の' }]);
+    recognition.emitResult([{ isFinal: false, transcript: '天気は？' }]);
+    recognition.emitEnd();
+    expect(ctx.sent).toEqual(['明日の天気は？']);
+  });
+
+  it('does not duplicate interim text that a final result superseded', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    const recognition = ctx.recognitions.at(-1)!;
+    recognition.emitResult([{ isFinal: false, transcript: '明日の天気' }]);
+    recognition.emitResult([{ isFinal: true, transcript: '明日の天気は？' }]);
+    recognition.emitEnd();
+    expect(ctx.sent).toEqual(['明日の天気は？']);
   });
 
   it('speaks the summary of the final answer once the send is confirmed', () => {
@@ -518,6 +555,39 @@ describe('VoiceConversationController caps and failures', () => {
     expect(controller.getState().notice).toBe('unsupported');
   });
 
+  it('does not start any session when local recognition is unconfirmed', async () => {
+    const ctx = setup({ checkLocalRecognition: async () => false });
+    ctx.controller.setWakeWaiting(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    ctx.speech.finishPlayback();
+    ctx.scheduler.fireByMs(VOICE_CONVERSATION_NEXT_TURN_DELAY_MS);
+    expect(ctx.recognitions.every((recognition) => !recognition.started)).toBe(true);
+    expect(ctx.controller.getState().notice).toBe('local-unavailable');
+    expect(ctx.controller.getState().wakeWaiting).toBe(false);
+  });
+
+  it('starts listening once local recognition is confirmed', async () => {
+    const ctx = setup({ checkLocalRecognition: async () => true, startStyle: 'listen' });
+    ctx.controller.startConversation();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctx.controller.getState().phase).toBe('listening');
+    expect(ctx.recognitions.some((recognition) => recognition.started)).toBe(true);
+    expect(ctx.controller.getState().notice).toBeNull();
+  });
+
+  it('disarms with local-unavailable on language-not-supported instead of retrying', async () => {
+    const ctx = setup({ checkLocalRecognition: async () => true, startStyle: 'listen' });
+    ctx.controller.startConversation();
+    await Promise.resolve();
+    await Promise.resolve();
+    ctx.recognitions.at(-1)!.emitError('language-not-supported');
+    expect(ctx.controller.getState().notice).toBe('local-unavailable');
+    expect(ctx.controller.getState().wakeWaiting).toBe(false);
+    expect(ctx.controller.getState().phase).toBe('idle');
+  });
+
   it('ends the conversation on microphone permission denial', () => {
     const ctx = setup();
     startToListening(ctx);
@@ -688,6 +758,44 @@ describe('VoiceConversationController turn-start resilience', () => {
     retried.emitResult([{ isFinal: true, transcript: '天気は？' }]);
     retried.emitEnd();
     expect(ctx.sent).toEqual(['明日の天気は？']);
+  });
+
+  it('names the microphone when audio-capture persists past the retry budget', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    // Every reopened turn session hits the same unusable
+    // microphone; after the retry budget the notice must name
+    // the microphone instead of the generic failure.
+    for (const delay of VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS) {
+      ctx.recognitions.at(-1)!.emitError('audio-capture');
+      expect(ctx.controller.getState().notice).toBeNull();
+      ctx.scheduler.fireByMs(delay);
+    }
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    expect(ctx.controller.getState().phase).toBe('idle');
+    expect(ctx.controller.getState().notice).toBe('microphone-unavailable');
+    ctx.controller.dispose();
+  });
+
+  it('names the network when a network error persists past the turn retry budget', () => {
+    const ctx = setup();
+    startToListening(ctx);
+    for (const delay of VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS) {
+      ctx.recognitions.at(-1)!.emitError('network');
+      expect(ctx.controller.getState().notice).toBeNull();
+      ctx.scheduler.fireByMs(delay);
+    }
+    ctx.recognitions.at(-1)!.emitError('network');
+    expect(ctx.controller.getState().phase).toBe('idle');
+    expect(ctx.controller.getState().notice).toBe('network-unavailable');
+    ctx.controller.dispose();
+  });
+
+  it('maps only known recognizer causes to a named notice', () => {
+    expect(voiceConversationNoticeForRecognizerError('audio-capture')).toBe('microphone-unavailable');
+    expect(voiceConversationNoticeForRecognizerError('network')).toBe('network-unavailable');
+    expect(voiceConversationNoticeForRecognizerError('some-future-error')).toBe('failed');
+    expect(voiceConversationNoticeForRecognizerError(null)).toBe('failed');
   });
 
   it('never retries a permission error: it ends the conversation at once', () => {
@@ -1044,10 +1152,26 @@ describe('VoiceConversationController wake phrase', () => {
     ctx.scheduler.fireByMs(3000);
     ctx.recognitions.at(-1)!.emitError('network');
     expect(ctx.controller.getState().wakeWaiting).toBe(true);
-    expect(ctx.controller.getState().notice).toBe('failed');
+    // The notice names the persisted cause (network), not the
+    // generic failure, so the owner knows to check the connection.
+    expect(ctx.controller.getState().notice).toBe('network-unavailable');
     // Still retrying at the capped delay — recovery needs no touch.
     ctx.scheduler.fireByMs(10000);
     expect(ctx.recognitions.at(-1)!.started).toBe(true);
+  });
+
+  it('names the microphone after repeated wake audio-capture failures, standby still armed', () => {
+    const ctx = setup();
+    startToWakeWaiting(ctx);
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    ctx.scheduler.fireByMs(1000);
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    ctx.scheduler.fireByMs(3000);
+    expect(ctx.controller.getState().notice).toBeNull();
+    ctx.recognitions.at(-1)!.emitError('audio-capture');
+    expect(ctx.controller.getState().wakeWaiting).toBe(true);
+    expect(ctx.controller.getState().notice).toBe('microphone-unavailable');
+    ctx.controller.dispose();
   });
 
   it('reopens the wake session when its start throws instead of sitting armed but dead', () => {

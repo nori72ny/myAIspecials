@@ -30,6 +30,8 @@ function requestPath(input: RequestInfo | URL): string {
 }
 
 const echoFetch = () => vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  // 疎通確認（/api/health）は navigator の模擬と一致させる。真のオフラインでは届かない。
+  if (requestPath(input) === '/api/health' && !window.navigator.onLine) throw new TypeError('Failed to fetch');
   if (requestPath(input) !== '/api/chat') return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   const body = JSON.parse((init?.body as string) ?? '{}') as { messages: { content: string }[] };
   return jsonChatResponse(`回答：${body.messages.at(-1)?.content ?? ''}`);

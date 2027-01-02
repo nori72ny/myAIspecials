@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import OriginCatState, { ORIGIN_CAT_VIDEO_SRC, type OriginCatStateKind } from './OriginCatState';
+import { type OriginCatStateKind } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import type { OriginLanguage } from '../i18n';
 
 /**
@@ -415,12 +416,7 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
   // P4 改訂（2026-11-23）で廃止した（定数のコメント参照）。
   const compact = pillText !== null;
   const catSize = compact ? ORIN_PRESENCE_CAT_SIZE_COMPACT_PX : ORIN_PRESENCE_CAT_SIZE_PX;
-  // 待機中（テキストが消えきって・動画でない状態）だけ、円盤の中で
-  // 静かな呼吸を付ける。テキストのフェードアウト中はまだ付けない。
-  // 「動画でない状態」は OriginCatState の状態→動画対応表で判定する
-  // （M2-3 で working 以外に searching も動画になったため、状態名の
-  // 固定比較ではなく対応表の有無で一般化した）。
-  const breathing = pillText === null && ORIGIN_CAT_VIDEO_SRC[state] === undefined;
+  // ピクセルの呼吸・浮遊は MarosukeCharacter 側の動きが担う。
   // 作業中の文には末尾に点滅ドットを付ける（2026-11-20 18:17）。
   // 文自体が省略記号（…）で終わる場合はドットがその役割を引き
   // 継ぐため、表示では省略記号を外す（二重の点々を避ける）。
@@ -433,37 +429,51 @@ export default function OrinFloatingPresence({ text, active = false, state, lang
       <button
         type="button"
         className={`origin-orin-presence__tap${pillText === null ? ' is-idle' : ''}${compact ? ' is-compact' : ''}`}
+        data-gesture-allow="orin-presence-open" data-gesture-action="open"
         onClick={onOpenWorkSheet}
         // WCAG 2.5.3 label-in-name (external evaluation fix,
         // 2026-11-25, axe serious): the visible name tag reads
         // "Orin", so the accessible name starts with it instead of
         // naming only the action.
-        aria-label={ja ? 'Orin（いまの作業を表示）' : 'Orin (Show current work)'}
+        aria-label={ja ? 'ピクセル（いまの作業を表示）' : 'Pixel (Show current work)'}
       >
+        {/* 一体吹き出し（レーンC、2026-12-16）：名前タグと状態文を
+            別々の浮遊要素にせず、アバターの横の吹き出し1枚に
+            まとめる。待機中は名前だけの小さな吹き出し、作業中は
+            同じ吹き出しの中に「Orin＋状態文」が縦に並ぶ。猫自体に
+            枠は付けない（2026-11-20 オーナー指示「オリンの枠は
+            いらない」は維持し、枠は吹き出し側だけが持つ）。状態文が
+            不透明な面の上に乗るため、スクロール中の本文の上でも
+            ハロー頼みにならずコントラストが確定する。 */}
         <span className="origin-orin-presence__unit">
           <span key={joySignal} className={`origin-orin-presence__disc inline-flex${joySignal > 0 ? ' origin-cat-joy' : ''}${speaking && !reduced ? ' is-speaking' : ''}`} data-speaking={speaking ? 'true' : undefined}>
-            <OriginCatState state={state} size={catSize} breathing={breathing} />
+            <MarosukePresence state={state} size={catSize} />
           </span>
-          <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">Orin</span>
-        </span>
-        {pillText !== null && (
-          <span
-            className={`origin-orin-presence__status${pillRevealed ? ' is-visible' : ''}`}
-            data-testid="origin-orin-presence-status"
-            role="status"
-            aria-live="polite"
-            style={{ opacity: pillRevealed ? 1 : 0 }}
-          >
-            {pillDisplayText}
-            {active && (
-              <span className="origin-orin-presence__dots" data-testid="origin-orin-presence-dots" aria-hidden="true">
-                <span>.</span>
-                <span>.</span>
-                <span>.</span>
+          <span className={`origin-orin-presence__bubble${pillText !== null ? ' has-status' : ''}`} data-testid="origin-orin-presence-bubble">
+            <span className="origin-orin-presence__name-row">
+              <span className={`origin-orin-presence__state-dot${active && pillText !== null ? ' is-active' : ''}`} aria-hidden="true" />
+              <span className="origin-orin-presence__name" data-testid="origin-orin-presence-name">{ja ? 'ピクセル' : 'Pixel'}</span>
+            </span>
+            {pillText !== null && (
+              <span
+                className={`origin-orin-presence__status${pillRevealed ? ' is-visible' : ''}`}
+                data-testid="origin-orin-presence-status"
+                role="status"
+                aria-live="polite"
+                style={{ opacity: pillRevealed ? 1 : 0 }}
+              >
+                {pillDisplayText}
+                {active && (
+                  <span className="origin-orin-presence__dots" data-testid="origin-orin-presence-dots" aria-hidden="true">
+                    <span>.</span>
+                    <span>.</span>
+                    <span>.</span>
+                  </span>
+                )}
               </span>
             )}
           </span>
-        )}
+        </span>
       </button>
     </div>
   );

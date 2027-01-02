@@ -3,6 +3,8 @@ import {
   transcribeOriginVoiceAudio,
   type OriginVoiceDailyLimiter,
 } from './cloudflareVoiceTranscription.js';
+import type { NextFunction } from 'express';
+import { isAllowedOriginHeader, isFetchMetadataBlocked } from '../server/originSecurity.js';
 
 /**
  * POST /api/voice/transcribe (PR-V2, design: VOICE_INPUT_RECON_2026-11-12).
@@ -17,7 +19,9 @@ import {
  * The same-origin rule from requireSafeOriginChatRequest applies here,
  * minus its JSON content-type requirement (this endpoint takes audio,
  * not JSON): when an Origin header is present it must parse and match
- * the request host or the configured APP_URL origin.
+ * the request host or the configured APP_URL origin. Fetch metadata
+ * that is not same-origin (cross-site / same-site / none / malformed)
+ * is also blocked, with or without an Origin header.
  */
 
 const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
@@ -50,24 +54,10 @@ function fail(res: Response, status: number, code: string, retryable = false) {
   });
 }
 
-function safeOrigin(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
 function originAllowed(req: Request, env: NodeJS.ProcessEnv): boolean {
-  const requestOrigin = safeOrigin(req.get('origin'));
-  if (req.get('origin') && !requestOrigin) return false;
-  if (!requestOrigin) return true;
-  const configuredOrigin = safeOrigin(env.APP_URL);
-  const requestHost = req.get('host');
-  const sameHost = requestHost ? new URL(requestOrigin).host === requestHost : false;
-  const configuredMatch = configuredOrigin ? requestOrigin === configuredOrigin : false;
-  return sameHost || configuredMatch;
+  // 共通ガード（2026-12-30、M-01/M-02＋N-01/N-02）: fetch metadata
+  // 矛盾と非正規Origin（http同Host・path付き等）は外部呼出前に塞ぐ。
+  return !isFetchMetadataBlocked(req, env) && isAllowedOriginHeader(req, env);
 }
 
 function parseDeclaredDurationMs(req: Request): { ok: true; value: number | null } | { ok: false } {
@@ -84,14 +74,34 @@ function parseDeclaredDurationMs(req: Request): { ok: true; value: number | null
 }
 
 export interface OriginVoiceTranscribeRouterDependencies {
-  fetchImpl?: typeof fetch;
+  // Required: gateFetch('voice') from the composition root. No default
+  // sender; if a caller bypasses the type and omits it, transcription
+  // fails closed (VOICE_FETCH_NOT_INJECTED) once the kill switch is on,
+  // and stays VOICE_TRANSCRIBE_DISABLED while it is off.
+  fetchImpl: typeof fetch;
   limiter?: OriginVoiceDailyLimiter;
   now?: () => number;
 }
 
+/**
+ * M-04: 本文（最大2MB）解析の前に置く前段ガード。createOriginApp が
+ * raw body parser より前に配線し、越境要求に解析コストを使わせない。
+ * ルーター内の originAllowed 再確認は多重防御として残す。
+ */
+export function requireSafeOriginVoiceTranscribe(env: NodeJS.ProcessEnv = process.env) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.method.toUpperCase() !== 'POST') { next(); return; }
+    if (!originAllowed(req, env)) {
+      fail(res, 403, 'CROSS_ORIGIN_REQUEST_BLOCKED');
+      return;
+    }
+    next();
+  };
+}
+
 export function createOriginVoiceTranscribeRouter(
   env: NodeJS.ProcessEnv = process.env,
-  dependencies: OriginVoiceTranscribeRouterDependencies = {},
+  dependencies: OriginVoiceTranscribeRouterDependencies,
 ) {
   const router = Router();
 
@@ -116,7 +126,7 @@ export function createOriginVoiceTranscribeRouter(
       { audio, declaredDurationMs: duration.value },
       {
         env,
-        fetchImpl: dependencies.fetchImpl,
+        fetchImpl: dependencies?.fetchImpl,
         limiter: dependencies.limiter,
         nowMs: dependencies.now ? dependencies.now() : undefined,
       },

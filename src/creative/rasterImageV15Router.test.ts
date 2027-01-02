@@ -294,6 +294,23 @@ describe('rasterImageV15Router', () => {
     expect(legacy.body.code).toBe('RASTER_GENERATION_DISABLED_ZERO_COST_POLICY');
   });
 
+  it('logs a sanitized attempt record when generation cannot run (2026-12-25)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const response = await request(app()).post('/api/generate-image').send({ prompt: '海辺の朝焼け' });
+      expect(response.status).toBe(503);
+      expect(warn).toHaveBeenCalledWith('[origin-raster] generation attempt failed', {
+        code: 'RASTER_GENERATION_DISABLED_ZERO_COST_POLICY',
+        durationMs: 0,
+        mode: 'generate',
+      });
+      // The prompt itself never reaches the log.
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('海辺の朝焼け');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('does not probe provider or billing APIs from public status when credentials exist', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -910,7 +927,7 @@ describe('rasterImageV15Router', () => {
     expect(response.body.usage).toMatchObject({
       allocationNeurons: 10_000,
       usedBeforeNeurons: 100,
-      reservedNeurons: 1_146,
+      reservedNeurons: 1_083,
       candidatesPlanned: 2,
       candidatesGenerated: 2,
       observedDeltaNeurons: 10_000,

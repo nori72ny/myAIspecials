@@ -42,6 +42,26 @@ describe("parseOriginDeterministicCalculationQuestion — tax constructions", ()
       .toBe("200万円の消費税10%込みの金額は、2,200,000円（220万円）です。");
   });
 
+  it("accepts conditional addition forms (daily patrol 2026-12-23 abstention)", () => {
+    expect(answerFor("1234円に消費税10%を加えると何円ですか"))
+      .toBe("1234円の消費税10%込みの金額は、1,357円です（円未満は四捨五入しました）。");
+    expect(answerFor("1234円に10%の消費税を加えたら何円ですか"))
+      .toBe("1234円の消費税10%込みの金額は、1,357円です（円未満は四捨五入しました）。");
+    expect(answerFor("5000円に消費税8%を足すといくらですか"))
+      .toBe("5000円の消費税8%込みの金額は、5,400円です。");
+    expect(answerFor("5000円に消費税8%を上乗せすると何円ですか"))
+      .toBe("5000円の消費税8%込みの金額は、5,400円です。");
+  });
+
+  it("accepts percent addition without naming the tax (unseen shapes)", () => {
+    expect(answerFor("1234円に10%を加えると何円ですか"))
+      .toBe("1234円に10%を加えた金額は、1,357円です（円未満は四捨五入しました）。");
+    expect(answerFor("5000円の10%増しは何円ですか"))
+      .toBe("5000円に10%を加えた金額は、5,500円です。");
+    expect(answerFor("800円に2割を足したら何円ですか"))
+      .toBe("800円に2割を加えた金額は、960円です。");
+  });
+
   it("handles composite magnitude amounts", () => {
     expect(answerFor("1億2000万円の消費税10%込みの金額は？"))
       .toBe("1億2000万円の消費税10%込みの金額は、132,000,000円（13,200万円）です。");
@@ -100,7 +120,7 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
   it("answers symbolic yen arithmetic", () => {
     expect(answerFor("200円+300円は？")).toBe("200円 + 300円 = 500円です。");
     expect(answerFor("100 ÷ 4")).toBe("100 ÷ 4 = 25です。");
-    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 3.333333です。");
+    expect(answerFor("10 ÷ 3")).toBe("10 ÷ 3 = 約3.333333です。");
   });
 
   it("answers division by zero with a deterministic explanation, not a refusal", () => {
@@ -118,7 +138,7 @@ describe("parseOriginDeterministicCalculationQuestion — arithmetic", () => {
 describe("parseOriginDeterministicCalculationQuestion — unit conversion", () => {
   it("converts length", () => {
     expect(answerFor("100cmは何mですか")).toBe("100cmは、1mです。");
-    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、3.106856マイルです。");
+    expect(answerFor("5kmは何マイルですか")).toBe("5kmは、約3.106856マイルです。");
   });
 
   it("converts weight via the 換算 form", () => {
@@ -170,5 +190,67 @@ describe("parseOriginDeterministicCalculationQuestion — factual near-misses st
     const classification = classifyOriginSearchQuestion("200万円の消費税10%込みの金額は？");
     expect(classification.type).toBe("no_search");
     expect(classification.rule).toBe("deterministic-calculation-answer");
+  });
+});
+
+describe("periodic-fee / reward constructions (2027-01-02 false abstention)", () => {
+  it("case 1: 月額500円→年間6,000円 (the production false abstention)", () => {
+    expect(answerFor("月額500円のプランは年間いくらですか。"))
+      .toBe("月額500円の年間料金（500円×12か月）は、6,000円です。");
+    expect(answerFor("月額500円を12か月払うといくらですか"))
+      .toBe("月額500円の年間料金（500円×12か月）は、6,000円です。");
+    expect(answerFor("月々1,980円なら1年で合計いくらですか"))
+      .toBe("月額1980円の年間料金（1980円×12か月）は、23,760円です。");
+  });
+
+  it("case 2: 年会費12,000円→月換算1,000円", () => {
+    expect(answerFor("年会費12,000円は月換算でいくらですか"))
+      .toBe("年額12000円の月換算（12000円÷12か月）は、1,000円です。");
+    expect(answerFor("年額12000円を月額に換算するといくらですか"))
+      .toBe("年額12000円の月換算（12000円÷12か月）は、1,000円です。");
+    // Non-whole division is stated as approximate, never exact.
+    expect(answerFor("年会費10,000円は月あたりいくらですか"))
+      .toContain("約833.33円");
+  });
+
+  it("case 3: 還元率1%で10万円→1,000ポイント", () => {
+    expect(answerFor("還元率1%で10万円使うと何ポイントですか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("10万円利用すると還元率1%で何ポイントもらえますか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("ポイント還元率0.5%で20000円使うと何ポイントですか"))
+      .toBe("還元率0.5%で20000円利用した場合のポイントは、100ポイントです。");
+  });
+
+  it("case 4: a fee/rate asked FOR (no supplied amount) never parses", () => {
+    for (const message of [
+      "プレミアム旅行カードの年会費はいくらですか。",
+      "人気の動画配信サービスの月額料金はいくらですか。",
+      "このカードの還元率は何%ですか。",
+      "月額500円のプランの年会費はいくらですか。",
+      "還元率1%のカードはおすすめですか。",
+      "月額500円のプランは年間いくらですか。提携ホテル数も教えてください。",
+    ]) {
+      expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+    }
+  });
+
+  it("classifies the three calculations as no_search (never research)", () => {
+    for (const message of [
+      "月額500円のプランは年間いくらですか。",
+      "年会費12,000円は月換算でいくらですか",
+      "還元率1%で10万円使うと何ポイントですか",
+    ]) {
+      const classification = classifyOriginSearchQuestion(message);
+      expect(classification.type, message).toBe("no_search");
+    }
+  });
+
+  it("leaves ordinary questions untouched", () => {
+    expect(parseOriginDeterministicCalculationQuestion("日本の首都はどこですか。簡単に教えてください。")).toBeNull();
+    // Capital is a stable fact: no_search already, but never via
+    // the calculation guard.
+    expect(classifyOriginSearchQuestion("日本の首都はどこですか。簡単に教えてください。").rule)
+      .not.toBe("deterministic-calculation-answer");
   });
 });

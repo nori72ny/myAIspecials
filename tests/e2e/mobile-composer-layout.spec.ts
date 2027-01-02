@@ -182,7 +182,12 @@ test.describe('mobile composer layout', () => {
     // collects above the bottom-pinned composer instead of inside
     // the group (measured before the fix: presence-to-heading
     // 151px, heading-to-description 64px).
-    expect(headingBox!.y - (presenceBox!.y + presenceBox!.height)).toBeLessThanOrEqual(48);
+    // Preview residual (2026-12-16): on tall phones the void above
+    // the composer still read as ~1/3 of the screen, so the intro
+    // shares it above the heading (margin 10dvh, cap 96px); the
+    // presence-to-heading gap contract is <=112px and the heading
+    // stays in the upper band (<55% asserted above).
+    expect(headingBox!.y - (presenceBox!.y + presenceBox!.height)).toBeLessThanOrEqual(112);
     expect(descriptionBox!.y - (headingBox!.y + headingBox!.height)).toBeLessThanOrEqual(24);
     // Chip placement (top-screen simplification spec §3,
     // 2026-11-29) supersedes the 2026-11-25 group membership: the
@@ -192,8 +197,22 @@ test.describe('mobile composer layout', () => {
     // (asserted with slack) and the row staying a single line,
     // while the intro group keeps them below itself in order.
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(chipsBox!.y);
-    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(16);
-    expect(chipsBox!.height).toBeLessThanOrEqual(48);
+    // The always-visible wake/end guide line (2026-12-24 Preview
+    // finding) sits between the chips and the composer: its
+    // two-line height at 390px is part of this gap by design.
+    // Core-flow preset row (2026-12-27): on the home screen the
+    // one-tap mode preset row (44px + 8px margin) also sits in
+    // this gap, directly above the composer, as a single line.
+    // Info-box guide (design spec 2026-12-28): the wake/end guide
+    // is now a boxed surface (py-3, 13px/1.6) instead of a plain
+    // 12px line, so the measured gap at 390px is 177.2px; the
+    // contract is the boxed guide + preset row, not a void.
+    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(180);
+    // UI/UX re-inspection fix (2026-12-26, candidate 5): below
+    // 640px the chips wrap to two rows instead of scrolling
+    // sideways with the 3rd chip cut at the right edge, so the
+    // container is two 44px rows plus the 4px row gap.
+    expect(chipsBox!.height).toBeLessThanOrEqual(96);
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
     expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);

@@ -22,8 +22,11 @@ import { InMemoryAgentRunStore } from './agentRunStoreMemory.fixture.js';
  */
 
 const SECRET = 'interop-test-secret'.repeat(3);
-const env = { ORIGIN_INTEROP_SECRET: SECRET, APP_URL: 'https://origin.example' };
-const T0 = Date.parse('2026-12-06T00:00:00.000Z');
+const env = { ORIGIN_INTEROP_SECRET: SECRET, APP_URL: 'https://origin.example', ORIGIN_INTEROP_SESSION_ENABLED: 'true' };
+// Anchored to the real clock: run expiry validation compares
+// against wall time, so a fixed past date rots (2026-12-13 CI:
+// T0 + run TTL fell behind real now and creation 400'd).
+const T0 = Date.now();
 const GOAL = 'package.json の中身を確認して';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -96,6 +99,7 @@ describe('POST /api/interop/v1/session', () => {
     const { app, auditEvents } = appFor();
     const response = await request(app)
       .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
       .set('Origin', 'https://origin.example')
       .send({ scopes: ['agent.run'] });
     expect(response.status).toBe(201);
@@ -114,10 +118,37 @@ describe('POST /api/interop/v1/session', () => {
     expect(response.body.code).toBe('AUTH_REQUIRED');
   });
 
+  it('refuses contradictory fetch metadata (same-host Origin + cross-site)', async () => {
+    const { app, auditEvents } = appFor();
+    const response = await request(app)
+      .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
+      .set('Origin', 'https://origin.example')
+      .set('Sec-Fetch-Site', 'cross-site')
+      .send({ scopes: ['agent.run'] });
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe('AUTH_REQUIRED');
+    expect(auditEvents.some((event) => event.event === 'session-issued')).toBe(false);
+  });
+
+  // 外部8.05/10是正: ヘッダ無し＋APP_URL Origin明示・別Hostでも発行しない。
+  it('refuses headerless APP_URL origin on a different host', async () => {
+    const { app, auditEvents } = appFor();
+    const response = await request(app)
+      .post('/api/interop/v1/session')
+      .set('Host', 'other.example')
+      .set('Origin', 'https://origin.example')
+      .send({ scopes: ['agent.run'] });
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe('AUTH_REQUIRED');
+    expect(auditEvents.some((event) => event.event === 'session-issued')).toBe(false);
+  });
+
   it('refuses scopes for capabilities this slice does not implement', async () => {
     const { app } = appFor();
     const response = await request(app)
       .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
       .set('Origin', 'https://origin.example')
       .send({ scopes: ['image.generate'] });
     expect(response.status).toBe(422);
@@ -125,7 +156,7 @@ describe('POST /api/interop/v1/session', () => {
   });
 
   it('fails closed when the interop secret is not configured', async () => {
-    const { app } = appFor({ env: { APP_URL: 'https://origin.example' } });
+    const { app } = appFor({ env: { APP_URL: 'https://origin.example', ORIGIN_INTEROP_SESSION_ENABLED: 'true' } });
     const response = await request(app)
       .post('/api/interop/v1/session')
       .set('Origin', 'https://origin.example')
@@ -629,5 +660,35 @@ describe('GET /api/interop/v1/runs/:runId carries the final answer (interop resu
     expect(interopResultText('verification_runner', JSON.stringify({ ok: true }))).toBeUndefined();
     expect(interopResultText('web_search_grounding', JSON.stringify({ provider: 'wikipedia', sources: [] }))).toBeUndefined();
     expect(interopResultText('web_search_grounding', 'not json')).toBeUndefined();
+  });
+});
+
+describe('POST /api/interop/v1/session default-off (unauthenticated-chain fix)', () => {
+  it('refuses to mint for a forged same-origin Origin header unless explicitly enabled', async () => {
+    const { app, auditEvents } = appFor({
+      env: { ORIGIN_INTEROP_SECRET: SECRET, APP_URL: 'https://origin.example' },
+    });
+    const response = await request(app)
+      .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
+      .set('Origin', 'https://origin.example')
+      .send({ scopes: ['agent.run'] });
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('INTEROP_SESSION_DISABLED');
+    expect(response.body.token).toBeUndefined();
+    expect(auditEvents.some((event) => event.event === 'session-issued')).toBe(false);
+  });
+
+  it('treats any value other than the exact string true as disabled', async () => {
+    const { app } = appFor({
+      env: { ORIGIN_INTEROP_SECRET: SECRET, APP_URL: 'https://origin.example', ORIGIN_INTEROP_SESSION_ENABLED: '1' },
+    });
+    const response = await request(app)
+      .post('/api/interop/v1/session')
+      .set('Host', 'origin.example')
+      .set('Origin', 'https://origin.example')
+      .send({ scopes: ['agent.run'] });
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('INTEROP_SESSION_DISABLED');
   });
 });

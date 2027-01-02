@@ -41,10 +41,14 @@ afterEach(() => {
 });
 
 describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
-  it('shows the profile header with the unified name "Orin" and the two labelled tabs (C-5)', () => {
+  it('shows the profile header with the name "ピクセル" and the two labelled tabs (C-5)', () => {
     renderPanel();
     const panel = screen.getByTestId('origin-orin-panel');
-    expect(within(panel).getByTestId('origin-orin-profile-name').textContent).toBe('Orin');
+    expect(within(panel).getByTestId('origin-orin-profile-name').textContent).toBe('ピクセル / Pixel');
+    // 呼びかけ主表示（2026-12-24表示不足是正）: 開始・終了の両方を
+    // パネルで明示し、旧呼びかけは補助表記に留める。
+    expect(within(panel).getByTestId('origin-orin-voice-guide').textContent)
+      .toBe('声では、呼びかけ待受ONで「ハイ、ピクセル」と言うと開始、会話中は「バイバイ、ピクセル」で終了できます（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）。');
     // タブはアイコン＋短い文字ラベルの併記（デザイン是正 C-5）。
     // 可視ラベルが accessible name と一致する。
     const workTab = within(panel).getByTestId('origin-orin-panel-tab-work');
@@ -58,19 +62,12 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     expect(within(panel).getByTestId('origin-orin-panel-tab-indicator')).toBeTruthy();
   });
 
-  it('shows the Christmas profile art without a season figure in December (appearance patterns Phase 1, 2026-11-26)', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 11, 25, 12, 0));
-    try {
-      renderPanel();
-      const panel = screen.getByTestId('origin-orin-panel');
-      // 12月は待機姿がクリスマス差し替えになる。
-      expect(within(panel).getByTestId('origin-cat-state').getAttribute('src')).toBe('/brand/origin-cat-christmas.webp');
-      // クリスマスは完成イラストが無いため、季節図版は出さない。
-      expect(within(panel).queryByTestId('origin-orin-profile-season')).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+  it('shows marosuke as the profile art with no old-cat season figure (2026-12-24 default switch)', () => {
+    renderPanel();
+    const panel = screen.getByTestId('origin-orin-panel');
+    expect(within(panel).getByTestId('marosuke-character')).toBeTruthy();
+    expect(within(panel).queryByTestId('origin-cat-state')).toBeNull();
+    expect(within(panel).queryByTestId('origin-orin-profile-season')).toBeNull();
   });
 
   it('slides the tab page from the side of the tab being opened (direction by tab index)', () => {
@@ -112,9 +109,9 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     const onOpenCoding = vi.fn();
     const onOpenCreative = vi.fn();
     renderPanel({ onClose, onOpenAgent, onOpenCoding, onOpenCreative });
-    expect(screen.getByTestId('origin-orin-panel-empty-action-agent').textContent).toBe('エージェントに任せる');
+    expect(screen.getByTestId('origin-orin-panel-empty-action-agent').textContent).toBe('ピクセルにおまかせ');
     expect(screen.getByTestId('origin-orin-panel-empty-action-coding').textContent).toBe('コードを書く・直す');
-    expect(screen.getByTestId('origin-orin-panel-empty-action-creative').textContent).toBe('画像を作る');
+    expect(screen.getByTestId('origin-orin-panel-empty-action-creative').textContent).toBe('カード・ポスターを作る');
     fireEvent.click(screen.getByTestId('origin-orin-panel-empty-action-coding'));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenCoding).toHaveBeenCalledTimes(1);
@@ -268,7 +265,12 @@ describe('OrinPanel (panel design 2026-11-24, expansion 2026-11-25)', () => {
     const row = within(features).getByTestId('origin-orin-panel-feature-documents');
     expect(row.tagName).toBe('BUTTON');
     fireEvent.click(row);
-    expect(onOpenDocuments).toHaveBeenCalledWith('資料の企画・構成を相談したい');
+    // 外部検査P0（2026-12-16）：下書きはファイル生成経路に入る
+    // 依頼文＋項目テンプレート（相談の一文ではない）。
+    expect(onOpenDocuments).toHaveBeenCalledTimes(1);
+    const draft = onOpenDocuments.mock.calls[0][0] as string;
+    expect(draft).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(draft).toContain('テーマ：');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

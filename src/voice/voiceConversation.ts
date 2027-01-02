@@ -1,5 +1,7 @@
 import {
+  browserSpeechRecognitionPresent,
   createBrowserSpeechRecognition,
+  ensureLocalJapaneseRecognition,
   extractTranscripts,
   matchEndPhrase,
   matchWakePhrase,
@@ -128,7 +130,7 @@ import { readAlterEgoEnabled } from '../hooks/usePersonalSettings';
 export const VOICE_CONVERSATION_OPENING_ID = 'orin-conversation-opening';
 /** The fixed opening line Orin speaks when conversation mode
  * starts. A greeting only — no claims, no chat content. */
-export const ORIN_CONVERSATION_OPENING_TEXT = 'こんにちは、オリンです。何をお手伝いしましょうか？';
+export const ORIN_CONVERSATION_OPENING_TEXT = 'こんにちは、ピクセルです。何をお手伝いしましょうか？';
 
 /** Playback id for the closing line, mirroring the opening's, so
  * it never looks like an answer is being read. */
@@ -214,7 +216,22 @@ const MAX_EMPTY_RESTARTS = 5;
 export const VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS: readonly number[] = [400, 1000, 2000];
 
 export type VoiceConversationPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
-export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'permission-denied' | 'failed';
+export type VoiceConversationNotice = 'daily-limit' | 'unsupported' | 'local-unavailable' | 'permission-denied' | 'microphone-unavailable' | 'network-unavailable' | 'failed';
+
+/**
+ * Maps a recognizer error that persisted past its retry budget to
+ * the notice naming that cause, so the owner gets a next step
+ * they can act on (fix the microphone / check the connection)
+ * instead of the generic failure. Unknown or absent causes stay
+ * generic — never guess a cause the recognizer did not report.
+ */
+export function voiceConversationNoticeForRecognizerError(
+  error: string | null,
+): VoiceConversationNotice {
+  if (error === 'audio-capture') return 'microphone-unavailable';
+  if (error === 'network') return 'network-unavailable';
+  return 'failed';
+}
 
 export interface VoiceConversationState {
   mode: 'off' | 'on';
@@ -258,6 +275,12 @@ export const DEFAULT_VOICE_CONVERSATION_STYLE: VoiceConversationStyleProfile = {
 
 export interface VoiceConversationDeps {
   createRecognition?: SpeechRecognitionFactory;
+  /** Local-only gate checked before any session opens (owner
+   * decision 2026-12-24): resolves true only when on-device
+   * Japanese recognition is confirmed ready. Defaults to the real
+   * browser check; when a recognition factory is injected (tests)
+   * the gate is skipped unless this is also provided. */
+  checkLocalRecognition?: () => Promise<boolean>;
   speech?: VoiceConversationSpeech;
   buildSummary?: (finalAnswerText: string) => string;
   storage?: () => VoiceStorageLike | null;
@@ -349,6 +372,14 @@ export class VoiceConversationController {
   private sessionId = 0;
   private sessionKind: SessionKind | null = null;
   private accumulatedFinal = '';
+  /** The latest interim (not yet finalized) segment of the current
+   * turn. Some recognizers — Android Chrome in particular — can end
+   * a session having only ever reported interim text, or with a
+   * trailing segment still interim; finalizeTurn promotes this
+   * instead of discarding what the owner said. Cleared whenever a
+   * final result supersedes it, so it can never duplicate text a
+   * final result already delivered. */
+  private lastInterim = '';
   private seedText = '';
   private emptyRestarts = 0;
   /** True once the current speaking phase has actually been observed
@@ -377,10 +408,25 @@ export class VoiceConversationController {
    * turn; reset whenever a fresh floor opens a turn and whenever
    * a session actually hears something. */
   private turnStartRetries = 0;
+  /** Last recognizer error behind the current turn-start retry
+   * chain, so exhausting the budget can name the actual cause
+   * (e.g. 'audio-capture' = no usable microphone) instead of the
+   * generic failure notice. Cleared with the retry count. */
+  private lastTurnStartError: string | null = null;
   /** Consecutive failed wake-session openings; drives the
    * WAKE_RETRY_DELAYS_MS backoff and resets whenever a wake
    * session ends normally or hears anything. */
   private wakeRetryCount = 0;
+  /** Last recognizer error behind the current wake-retry chain,
+   * so the repeated-failure notice can name the actual cause
+   * (microphone vs network) instead of the generic failure.
+   * Cleared wherever the retry count resets. */
+  private lastWakeError: string | null = null;
+  /** Local-only gate cache: 'unknown' until the first check
+   * resolves. A user-initiated start resets 'unavailable' so a
+   * language pack installed in the meantime is picked up. */
+  private localGate: 'unknown' | 'available' | 'unavailable' = 'unknown';
+  private localGateCheckInFlight = false;
   private progressTimer: unknown = null;
   private progressCount = 0;
   private progressPhase: VoiceProgressPhase = 'long-wait';
@@ -415,6 +461,57 @@ export class VoiceConversationController {
     } catch {
       return null;
     }
+  }
+
+  /** Notice for a null recognizer: 'local-unavailable' when the
+   * browser has recognition but on-device processing could not be
+   * confirmed (the session must not start), plain 'unsupported'
+   * when there is no recognizer at all. */
+  private unavailableNotice(): VoiceConversationNotice {
+    if (!this.deps.createRecognition && browserSpeechRecognitionPresent()) {
+      return 'local-unavailable';
+    }
+    return 'unsupported';
+  }
+
+  private localGateApplies(): boolean {
+    return !this.deps.createRecognition || !!this.deps.checkLocalRecognition;
+  }
+
+  /**
+   * Runs the local-only availability check once, then re-opens the
+   * session kind that was waiting on it — but only if the surface
+   * still wants that session (mode on, nothing already listening).
+   * On failure the reason surfaces as a notice and standby disarms
+   * instead of retrying into a recognizer that must not start.
+   * The stored wake preference is left alone: a later load (or a
+   * user-initiated start, which resets the gate) rechecks.
+   */
+  private runLocalGateCheck(kind: SessionKind): void {
+    if (this.localGateCheckInFlight) return;
+    this.localGateCheckInFlight = true;
+    const check = this.deps.checkLocalRecognition ?? ensureLocalJapaneseRecognition;
+    void check()
+      .catch(() => false)
+      .then((ready) => {
+        this.localGateCheckInFlight = false;
+        if (this.disposed) return;
+        this.localGate = ready ? 'available' : 'unavailable';
+        if (!ready) {
+          this.setState({
+            wakeWaiting: false,
+            phase: this.state.phase === 'listening' ? 'idle' : this.state.phase,
+            notice: 'local-unavailable',
+          });
+          return;
+        }
+        if (this.state.mode !== 'on' || this.recognition) return;
+        if (kind === 'wake' && this.state.wakeWaiting && this.state.phase === 'idle') {
+          this.beginSession('wake');
+        } else if (kind === 'turn' && this.state.phase === 'listening') {
+          this.beginTurnSession();
+        }
+      });
   }
 
   private storage(): VoiceStorageLike | null {
@@ -510,10 +607,15 @@ export class VoiceConversationController {
     this.listeners.forEach((listener) => listener());
   }
 
-  /** True when this device/browser can hold a voice conversation at
-   * all (recognition exists and speech synthesis exists). */
+  /** True when the conversation entry should be offered: a
+   * recognizer exists (even if local-only processing will turn out
+   * unconfirmable — pressing the entry then explains why instead
+   * of the entry silently vanishing) and speech synthesis exists. */
   supported(): boolean {
-    return this.createRecognition() !== null && this.speech().supported();
+    const recognitionPresent = this.deps.createRecognition
+      ? this.createRecognition() !== null
+      : browserSpeechRecognitionPresent();
+    return recognitionPresent && this.speech().supported();
   }
 
   // -- Daily cap ----------------------------------------------------------
@@ -571,11 +673,23 @@ export class VoiceConversationController {
    * decides about retries, for wake sessions the failure is
    * surfaced exactly as before.
    */
-  private beginSession(kind: SessionKind): 'started' | 'unavailable' | 'failed' {
+  private beginSession(kind: SessionKind): 'started' | 'unavailable' | 'failed' | 'pending' {
+    // Local-only gate (2026-12-24): no session — wake standby
+    // included — opens until on-device Japanese recognition is
+    // confirmed. 'pending' means the async check is running and
+    // will re-open this session kind itself if it passes.
+    if (this.localGateApplies() && this.localGate !== 'available') {
+      if (this.localGate === 'unavailable') {
+        this.setState({ wakeWaiting: false, notice: 'local-unavailable' });
+        return 'unavailable';
+      }
+      this.runLocalGateCheck(kind);
+      return 'pending';
+    }
     const recognition = this.preparedFirstRecognition ?? this.createRecognition();
     this.preparedFirstRecognition = null;
     if (!recognition) {
-      this.setState({ notice: 'unsupported' });
+      this.setState({ notice: this.unavailableNotice() });
       return 'unavailable';
     }
     this.stopSession();
@@ -647,14 +761,20 @@ export class VoiceConversationController {
     }
   }
 
-  private scheduleTurnStartRetry(): void {
+  private scheduleTurnStartRetry(error?: string): void {
     if (this.state.mode !== 'on') return;
+    if (error !== undefined) this.lastTurnStartError = error;
     const delay = VOICE_CONVERSATION_TURN_START_RETRY_DELAYS_MS[this.turnStartRetries];
     if (delay === undefined) {
       // Budget spent: rest like any other exhausted loop, with
       // the failure on the status line instead of a silent stall.
+      // Name the persisted cause (unusable microphone, network)
+      // with its next step, rather than the generic failure the
+      // owner cannot act on.
+      const notice = voiceConversationNoticeForRecognizerError(this.lastTurnStartError);
       this.turnStartRetries = 0;
-      this.setState({ notice: 'failed' });
+      this.lastTurnStartError = null;
+      this.setState({ notice });
       this.enterIdleOrWake();
       return;
     }
@@ -669,6 +789,16 @@ export class VoiceConversationController {
   private handleRecognitionError(error: string, kind: SessionKind): void {
     if (error === 'aborted') return; // we stopped it ourselves
     if (error === 'no-speech') return; // onend drives what happens next
+    if (error === 'language-not-supported') {
+      // The on-device Japanese pack is not actually ready despite
+      // the gate (or was removed): do not retry-loop, and never
+      // fall back to server-side recognition. A user-initiated
+      // start rechecks (and may install) from scratch.
+      this.localGate = 'unavailable';
+      this.stopSession();
+      this.setState({ wakeWaiting: false, phase: 'idle', notice: 'local-unavailable' });
+      return;
+    }
     if (error === 'not-allowed' || error === 'service-not-allowed') {
       this.stopSession();
       this.setState({ mode: 'off', wakeWaiting: false, phase: 'idle', notice: 'permission-denied' });
@@ -692,9 +822,9 @@ export class VoiceConversationController {
     // the retried session continues accumulating it.
     this.stopSession();
     if (kind === 'wake') {
-      if (this.state.wakeWaiting) this.scheduleWakeRetry();
+      if (this.state.wakeWaiting) this.scheduleWakeRetry(error);
     } else if (this.state.mode === 'on' && this.state.phase === 'listening') {
-      this.scheduleTurnStartRetry();
+      this.scheduleTurnStartRetry(error);
     } else {
       this.setState({ phase: 'idle', notice: 'failed' });
     }
@@ -706,14 +836,26 @@ export class VoiceConversationController {
     // A session that hears anything proves the audio path works;
     // the start-retry budget starts fresh from here.
     this.turnStartRetries = 0;
-    if (finalText) this.accumulatedFinal += finalText;
+    this.lastTurnStartError = null;
+    if (finalText) {
+      this.accumulatedFinal += finalText;
+      // The final result supersedes the interim segment it
+      // finalized; only an interim segment reported after it is a
+      // trailing segment finalizeTurn may still need.
+      this.lastInterim = '';
+    }
+    if (interimText) this.lastInterim = interimText;
     const heard = `${this.seedText}${this.accumulatedFinal}`;
     this.setState({ interimText: interimText ? `${heard}${interimText}` : heard });
   }
 
   private finalizeTurn(): void {
-    const text = `${this.seedText}${this.accumulatedFinal}`.trim();
+    // Promote a trailing interim segment the recognizer never
+    // finalized (see lastInterim): the owner said it, and treating
+    // the turn as silence would discard their words.
+    const text = `${this.seedText}${this.accumulatedFinal}${this.lastInterim}`.trim();
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = '';
     this.setState({ interimText: '' });
     if (this.state.mode !== 'on') return;
@@ -771,7 +913,9 @@ export class VoiceConversationController {
     }
     this.clearPendingTimer();
     this.turnStartRetries = 0;
+    this.lastTurnStartError = null;
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = seed;
     this.setState({ phase: 'listening', interimText: seed, notice: null });
     this.beginTurnSession();
@@ -791,6 +935,7 @@ export class VoiceConversationController {
   private handleWakeResult(heard: string): void {
     if (!heard) return;
     this.wakeRetryCount = 0; // a live session proves the path works
+    this.lastWakeError = null;
     const match = matchWakePhrase(heard);
     if (!match.matched) return; // discarded on the spot, by design
     this.stopSession();
@@ -799,6 +944,7 @@ export class VoiceConversationController {
 
   private handleWakeEnd(): void {
     this.wakeRetryCount = 0; // a session that ends normally is healthy
+    this.lastWakeError = null;
     if (this.state.mode !== 'on' || !this.state.wakeWaiting) return;
     if (this.state.phase !== 'idle') return;
     this.schedule(() => {
@@ -814,10 +960,14 @@ export class VoiceConversationController {
    * the retry itself continues at the capped delay so a
    * recognizer that recovers (network back, audio path free) is
    * picked up without the owner touching anything. */
-  private scheduleWakeRetry(): void {
+  private scheduleWakeRetry(error?: string): void {
+    if (error !== undefined) this.lastWakeError = error;
     this.wakeRetryCount += 1;
     if (this.wakeRetryCount >= WAKE_FAILURE_NOTICE_THRESHOLD) {
-      this.setState({ notice: 'failed', phase: 'idle' });
+      // Standby keeps retrying at the cap; the notice names the
+      // persisted cause so the owner can fix it meanwhile.
+      const notice = voiceConversationNoticeForRecognizerError(this.lastWakeError);
+      this.setState({ notice, phase: 'idle' });
     } else {
       this.setState({ phase: 'idle' });
     }
@@ -911,11 +1061,17 @@ export class VoiceConversationController {
 
   startConversation(): void {
     if (this.state.mode === 'on') return;
+    // A user-initiated start rechecks the local-only gate: a
+    // language pack installed since the last failure counts.
+    if (this.localGate === 'unavailable') this.localGate = 'unknown';
+    if (this.localGateApplies() && this.localGate === 'unknown') {
+      this.runLocalGateCheck('turn');
+    }
     // The support probe instance is not thrown away: it becomes the
     // first session's recognizer.
     const probe = this.createRecognition();
     if (probe === null || !this.speech().supported()) {
-      this.setState({ notice: 'unsupported' });
+      this.setState({ notice: probe === null ? this.unavailableNotice() : 'unsupported' });
       return;
     }
     if (this.state.dailyLimitReached) {
@@ -1003,6 +1159,7 @@ export class VoiceConversationController {
     this.stopSession();
     this.speech().stop();
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = '';
     this.setState({ mode: 'off', wakeWaiting: false, phase: 'idle', interimText: '', notice: null });
     // While the owner's wake-waiting preference is on, ending a
@@ -1030,6 +1187,7 @@ export class VoiceConversationController {
       return;
     }
     this.wakeRetryCount = 0;
+    this.lastWakeError = null;
     this.setState({ mode: 'on', wakeWaiting: true, phase: 'idle', notice: null });
     if (!this.recognition) this.beginSession('wake');
   }
@@ -1065,6 +1223,7 @@ export class VoiceConversationController {
     if (!enabled) {
       this.deps.onWakeWaitingChange?.(false);
       this.wakeRetryCount = 0;
+    this.lastWakeError = null;
       this.setState({ wakeWaiting: false });
       if (this.sessionKind === 'wake') {
         this.stopSession();
@@ -1076,8 +1235,13 @@ export class VoiceConversationController {
       this.setState({ notice: 'daily-limit' });
       return;
     }
+    // Turning standby on is a user gesture: recheck the local-only
+    // gate (and let install run under that gesture) instead of
+    // staying disarmed from an earlier failure.
+    if (this.localGate === 'unavailable') this.localGate = 'unknown';
     this.deps.onWakeWaitingChange?.(true);
     this.wakeRetryCount = 0;
+    this.lastWakeError = null;
     this.setState({ wakeWaiting: true, notice: null });
     if (this.state.mode !== 'on') {
       // Wake waiting implies conversation mode: starting the mode
@@ -1096,6 +1260,7 @@ export class VoiceConversationController {
     if (this.state.mode !== 'on') return;
     if (this.sessionKind === 'turn') this.stopSession();
     this.accumulatedFinal = '';
+    this.lastInterim = '';
     this.seedText = '';
     this.setState({ phase: 'thinking', interimText: '' });
     this.progressPhase = 'long-wait';

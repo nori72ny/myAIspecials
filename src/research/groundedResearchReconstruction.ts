@@ -64,6 +64,10 @@ import {
 } from "./groundedResearchTemplateFallback.js";
 import { extractRecoveryValues } from "./groundedResearchValueExtraction.js";
 import {
+  buildRankOrderAbstention,
+  tryBuildRankListAnswer,
+} from "./groundedResearchRankList.js";
+import {
   buildOriginFactRecords,
   type OriginFactRecord,
 } from "./originFactLedger.js";
@@ -83,7 +87,7 @@ export const GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES = 5;
  */
 export const GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS = 240;
 
-export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences";
+export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list";
 
 export interface GroundedResearchReconstructionAttempt {
   established: boolean;
@@ -157,12 +161,26 @@ function sourceDateAnnotation(source: OriginResearchSource, language: "ja" | "en
   return originSourcePeriodAnnotation(source, language);
 }
 
-/** The unified source list (all retrieved sources, grounded numbering). */
+/**
+ * The unified source list (grounded numbering). When
+ * `onlyIndices` is given, only the sources that actually
+ * contributed to the displayed answer are listed — retrieved
+ * but unused sources (out-of-scope excerpts that rode along on
+ * relevance alone) no longer pad the list (2027-01-02 external
+ * inspection Q1/Q2). Original S-numbers are preserved, so body
+ * citations still resolve.
+ */
 function buildReconstructionSourceList(
   sources: readonly OriginResearchSource[],
   language: "ja" | "en",
+  onlyIndices?: readonly number[],
 ): string {
-  const lines = sources.map((source, index) => {
+  const shown = onlyIndices
+    ? [...new Set(onlyIndices)].sort((a, b) => a - b)
+        .filter((index) => sources[index] !== undefined)
+        .map((index) => ({ source: sources[index], index }))
+    : sources.map((source, index) => ({ source, index }));
+  const lines = shown.map(({ source, index }) => {
     const id = `S${index + 1}`;
     const domain = sourceDomain(source);
     const head = language === "en"
@@ -200,7 +218,7 @@ function buildLedgerPartialAnswer(input: {
   question: string;
   sources: readonly OriginResearchSource[];
   language: "ja" | "en";
-}): { text: string; sentenceCount: number } | null {
+}): { text: string; sentenceCount: number; usedSourceIndices: number[] } | null {
   const { question, sources, language } = input;
   // A multi-indicator question is not one fact's question: the
   // vote declines it by design (multi-indicator-question) and
@@ -358,24 +376,31 @@ function buildLedgerPartialAnswer(input: {
         ? `(Other values (${unconfirmedValues.join(", ")}) also appear in the sources, but they could not be confirmed, so they are not stated as the answer.)`
         : `（このほかに ${unconfirmedValues.join("、")} という記述もありましたが、裏付けが取れなかったため、答えとしては確定できませんでした。）`);
     }
-    blocks.push(buildReconstructionSourceList(sources, language));
-    return { text: blocks.join("\n\n"), sentenceCount: 1 };
+    const usedSourceIndices = [Number(/^stmt-(\d+)-/.exec(quote.record.statementId)?.[1] ?? -1)]
+      .filter((index) => index >= 0);
+    blocks.push(buildReconstructionSourceList(sources, language, usedSourceIndices));
+    return { text: blocks.join("\n\n"), sentenceCount: 1, usedSourceIndices };
   }
 
   // Confirmed values that disagree: the disagreement is the
   // finding, stated as such — never a silent pick.
   const quotes: string[] = [];
+  const quoteSourceIndices: number[] = [];
   for (const group of confirmed.slice(0, 3)) {
     const quote = bestQuoteOf(group);
-    if (quote) quotes.push(quote.line);
+    if (quote) {
+      quotes.push(quote.line);
+      const index = Number(/^stmt-(\d+)-/.exec(quote.record.statementId)?.[1] ?? -1);
+      if (index >= 0) quoteSourceIndices.push(index);
+    }
   }
   if (quotes.length < 2) return null;
   blocks.push(language === "en"
     ? "The retrieved sources state different values, so the value could not be settled. The confirmed statements are:"
     : "取得した出典によって値が分かれており、確定できませんでした。確認できた記述は次のとおりです。");
   blocks.push(quotes.join("\n"));
-  blocks.push(buildReconstructionSourceList(sources, language));
-  return { text: blocks.join("\n\n"), sentenceCount: quotes.length };
+  blocks.push(buildReconstructionSourceList(sources, language, quoteSourceIndices));
+  return { text: blocks.join("\n\n"), sentenceCount: quotes.length, usedSourceIndices: quoteSourceIndices };
 }
 
 /**
@@ -495,6 +520,42 @@ export function tryGroundedResearchReconstruction(input: {
     ...(vote.reason ? { voteReason: vote.reason } : {}),
     ...(vote.factLedger ? { factLedger: vote.factLedger } : {}),
   };
+  // Rank-order questions (2027-01-01 lake remeasurement): the
+  // requested shape is a rank list, and neither the scalar vote
+  // nor the excerpt dump answers in that shape. When the excerpts
+  // state explicit ranks, the deterministic rank list
+  // (groundedResearchRankList.ts) carries the landing — confirmed
+  // ranks only, unresolved upper groups and gaps named, nothing
+  // filled from memory. It precedes the ledger/packet stages for
+  // this shape only; non-rank questions never reach it.
+  if (sources.length > 0) {
+    const rankList = tryBuildRankListAnswer({ question, sources, language });
+    if (rankList) {
+      return {
+        ...base,
+        established: true,
+        via: "rank-list",
+        text: `${rankList.text}\n\n${buildReconstructionSourceList(sources, language, rankList.usedSourceIndices)}`,
+        sentenceCount: rankList.entryCount,
+      };
+    }
+    // Rank-order question, no rank stated at the asked scope:
+    // keep the asked shape and abstain in rank form instead of
+    // falling through to the verbatim excerpt dump, which mixed
+    // out-of-scope excerpts into a non-answer (2027-01-02
+    // external inspection Q3). No source contributed a rank, so
+    // no source list rides.
+    const abstention = buildRankOrderAbstention(question, language);
+    if (abstention) {
+      return {
+        ...base,
+        established: true,
+        via: "rank-list",
+        text: abstention,
+        sentenceCount: 0,
+      };
+    }
+  }
   // Fact-ledger L4: the partial-answer stage sits between the
   // vote and the raw packet sentences — when the vote cannot
   // settle the pool but the ledger holds confirmed facts, the
@@ -571,7 +632,17 @@ export function tryGroundedResearchReconstruction(input: {
   if (sentenceLines.length > 0) {
     blocks.push(sentenceLines.join("\n"));
   }
-  blocks.push(buildReconstructionSourceList(sources, language));
+  // Packet-sentences landing: list only the sources whose
+  // sentences are actually shown. The vote landing keeps the
+  // full list — its confirming sources are named in prose, not
+  // by index, so they cannot be narrowed here honestly.
+  blocks.push(voteLine
+    ? buildReconstructionSourceList(sources, language)
+    : buildReconstructionSourceList(
+        sources,
+        language,
+        selected.map((sentence) => sentence.sourceIndex),
+      ));
 
   return {
     ...base,

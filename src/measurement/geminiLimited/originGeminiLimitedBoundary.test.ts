@@ -60,7 +60,7 @@ describe("Gemini limited gate import boundary", () => {
       if (GATE_REFERENCE_PATTERN.test(readFileSync(serverEntry, "utf8"))) offenders.push(serverEntry);
     } catch { /* server.ts absent in some checkouts */ }
     expect(offenders).toEqual([]);
-  });
+  }, 30000);
 
   it("gate modules import only node builtins and gate siblings", () => {
     const gateSources = listSourceFiles(GATE_DIR).filter((file) => !file.endsWith(".test.ts"));

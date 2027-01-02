@@ -1,6 +1,7 @@
 import { secureFetch } from "../../services/mission-engine/src/application/agent/ToolExecutor.js";
 import { ORIGIN_ENTITY_ATTRIBUTE_NOUNS } from "../search/originEntityGate.js";
 import { originSuperlativeLooseCategory } from "../search/originSearchClassifier.js";
+import { isSafeHttpsUrl } from "../search/originSafeHttpsUrl.js";
 import type { ResearchProviderName } from "../research/researchProviderVocabulary.js";
 import type { OriginSourceAuthorityTier } from "../search/originSearchProviders.js";
 import type { OriginComparisonClassificationOrigin } from "../search/originComparisonRegistry.js";
@@ -442,12 +443,14 @@ function safeResultUrl(rawHref: string): string | null {
     const parsed = new URL(decoded, SEARCH_ORIGINS.duckduckgoHtml);
     if (parsed.hostname === "duckduckgo.com" && parsed.pathname === "/l/") {
       const target = parsed.searchParams.get("uddg");
-      if (target) {
-        const targetUrl = new URL(target);
-        if (targetUrl.protocol === "https:") return targetUrl.toString();
-      }
+      // 展開先も共通のSSRF判定を通す（旧実装はhttps判定のみで
+      // 資格情報・IPリテラルが素通りしていた。2026-12-24是正）。
+      if (target && isSafeHttpsUrl(target)) return new URL(target).toString();
+      return null;
     }
-    if (parsed.protocol === "https:" && !parsed.hostname.endsWith("duckduckgo.com")) return parsed.toString();
+    const hostname = parsed.hostname.toLowerCase();
+    const isDuckDuckGo = hostname === "duckduckgo.com" || hostname.endsWith(".duckduckgo.com");
+    if (!isDuckDuckGo && isSafeHttpsUrl(parsed.toString())) return parsed.toString();
   } catch {
     return null;
   }
@@ -520,11 +523,11 @@ function parseDuckDuckGoResults(html: string, retrievedAt: string, limit = 6): O
 
 function safeHttpsResultUrl(rawHref: string): string | null {
   const decoded = decodeHtml(rawHref).replace(/^<!\[CDATA\[|\]\]>$/g, "").trim();
+  // 共通のSSRF判定へ1本化（旧実装はIPリテラル・sub.localhost・
+  // localhost. が素通りしていた。2026-12-24是正）。
+  if (!isSafeHttpsUrl(decoded)) return null;
   try {
-    const parsed = new URL(decoded);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
-    if (parsed.hostname.toLowerCase() === "localhost") return null;
-    return parsed.toString();
+    return new URL(decoded).toString();
   } catch {
     return null;
   }
@@ -547,7 +550,7 @@ function parseBingRssResults(xml: string, retrievedAt: string, limit = 8): Origi
     const url = safeHttpsResultUrl(xmlItemValue(item, "link"));
     if (!title || !excerpt || !url) continue;
     const domain = new URL(url).hostname.replace(/^www\./i, "");
-    if (domain.endsWith("bing.com") || sources.some((source) => source.url === url)) continue;
+    if (domain === "bing.com" || domain.endsWith(".bing.com") || sources.some((source) => source.url === url)) continue;
     sources.push({
       title,
       url,

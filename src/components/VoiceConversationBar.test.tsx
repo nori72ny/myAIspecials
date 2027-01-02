@@ -57,10 +57,11 @@ function healthFetch(enabled: boolean) {
   }) as unknown as typeof fetch;
 }
 
-function makeController(recognitionSupported = true) {
+function makeController(recognitionSupported = true, checkLocalRecognition?: () => Promise<boolean>) {
   const speech = new FakeSpeech();
   const controller = new VoiceConversationController({
     createRecognition: recognitionSupported ? () => new FakeRecognition() : () => null,
+    checkLocalRecognition,
     speech,
     storage: () => null,
     now: () => new Date(2026, 10, 25, 12, 0, 0).getTime(),
@@ -86,29 +87,38 @@ afterEach(() => {
 });
 
 describe('VoiceConversationBar', () => {
-  it('renders nothing while the voice-output switch is off', async () => {
+  it('keeps the wake/end guide visible while the voice-output switch is off (2026-12-24 Preview finding)', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(false)); });
     const { controller } = makeController();
     render(<VoiceConversationBar language="ja" controller={controller} />);
-    expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
+    // Controls stay fail-closed, but the guide line itself is
+    // always on the top screen, Japanese and English together.
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「ハイ、ピクセル」（Hi, Pixel）');
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「バイバイ、ピクセル」（Bye-bye, Pixel）');
+    expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
+    expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
   });
 
-  it('renders nothing when the browser cannot recognize speech', async () => {
+  it('keeps the wake/end guide visible when the browser cannot recognize speech', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller } = makeController(false);
     render(<VoiceConversationBar language="ja" controller={controller} />);
-    expect(screen.queryByTestId('voice-conversation-bar')).toBeNull();
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「ハイ、ピクセル」（Hi, Pixel）');
+    expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });
 
-  it('shows a single 「オリンと会話」 entry button that starts the conversation at once', async () => {
+  it('shows a single 「ピクセルと会話」 entry button that starts the conversation at once', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
     render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
     const start = screen.getByTestId('voice-conversation-start');
     // Top-screen simplification (2026-11-29, spec §1): the entry is
     // the composer's navy pill — visible label 「会話」, with the
-    // full 「オリンと会話」 carried as its accessible name.
-    expect(start.getAttribute('aria-label')).toBe('オリンと会話');
+    // full 「ピクセルと会話」 carried as its accessible name.
+    expect(start.getAttribute('aria-label')).toBe('ピクセルと会話');
     expect(start.textContent).toContain('会話');
     expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
 
@@ -116,7 +126,7 @@ describe('VoiceConversationBar', () => {
     expect(controller.getState().mode).toBe('on');
     // Orin opens: the greeting is spoken before any listening.
     expect(speech.spoken).toHaveLength(1);
-    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('オリンが話しています');
+    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('ピクセルが話しています');
 
     await finishOpening(speech);
     expect(controller.getState().phase).toBe('listening');
@@ -125,7 +135,15 @@ describe('VoiceConversationBar', () => {
     controller.stopConversation();
   });
 
-  it('tells the owner while listening that 「バイバイ、オリン」 ends the conversation', async () => {
+  it('shows the wake/end phrases as the main display while idle (2026-12-24 display fix)', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const { controller } = makeController();
+    render(<VoiceConversationBar language="ja" controller={controller} />);
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toBe('呼びかけ待受ONで開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます');
+  });
+
+  it('tells the owner while listening that 「バイバイ、ピクセル」 ends the conversation', async () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller, speech } = makeController();
     render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
@@ -145,8 +163,23 @@ describe('VoiceConversationBar', () => {
     expect(controller.getState().wakeWaiting).toBe(true);
     expect(controller.getState().phase).toBe('idle');
     expect(speech.spoken).toEqual([]);
-    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、オリン」と呼びかけてください');
+    expect(screen.getByTestId('voice-conversation-bar').textContent).toContain('「ハイ、ピクセル」と呼びかけてください（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）');
     controller.setWakeWaiting(false);
+    controller.stopConversation();
+  });
+
+  it('explains instead of starting when on-device recognition is unconfirmed', async () => {
+    await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
+    const { controller } = makeController(true, async () => false);
+    render(<><VoiceConversationBar language="ja" controller={controller} /><VoiceConversationEntry language="ja" controller={controller} /></>);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('voice-conversation-start'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(controller.getState().notice).toBe('local-unavailable');
+    expect(screen.getByTestId('voice-conversation-notice').textContent)
+      .toContain('端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません');
     controller.stopConversation();
   });
 

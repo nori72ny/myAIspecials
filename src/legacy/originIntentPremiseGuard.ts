@@ -150,10 +150,10 @@ export const ORIGIN_STABLE_FACT_REGISTRY: readonly OriginStableFactEntry[] = [
     conceptTerms: ["消費税"],
     premiseLabel: "消費税率",
     allowedRatesPercent: [10, 8],
-    verifiedAt: "2026-11-22T00:00:00.000Z",
-    reviewAfter: "2026-12-22T00:00:00.000Z",
+    verifiedAt: "2026-12-19T23:52:00.000Z",
+    reviewAfter: "2027-01-18T23:52:00.000Z",
     sourceDescription:
-      "日本の消費税率：標準10%・軽減8%。2019年10月1日の軽減税率制度開始以来不変で、国税庁の一次情報（消費税の軽減税率制度・税率案内）に基づき2026-11-22に確認。reviewAfter（2026-12-22）を過ぎたら一次情報で再確認するまで本項目は fail closed（C-2 は停止する）。",
+      "日本の消費税率：標準10%・軽減8%。2019年10月1日の軽減税率制度開始以来不変で、国税庁の一次情報（No.6101、令和8年4月1日現在法令等）に基づき2026-12-20に再確認。なお飲食料品の税率引下げは2027年4月1日からと案内されており、本窓はその前に失効する。reviewAfter（2027-01-18）を過ぎたら一次情報で再確認するまで本項目は fail closed（C-2 は停止する）。",
   },
 ];
 

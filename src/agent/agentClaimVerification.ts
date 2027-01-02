@@ -286,7 +286,12 @@ function extractClaimsFromText(
   titleSubjects: ReadonlySet<string>,
   listRank?: number,
 ): ExtractedClaim[] {
-  const normalized = normalizeNumericText(text);
+  // Citation links carry entity names in their URLs
+  // ([S2](https://ja.wikipedia.org/wiki/サロマ湖)); subject
+  // extraction must read the sentence, not the link target,
+  // or a fabricated 津軽湖 inherits サロマ湖 as its subject.
+  const normalized = normalizeNumericText(
+    text.replace(/\[([^\]]*)\]\(https?:\/\/[^)]*\)/g, '$1'));
   const sentences = normalized.split(/(?<=[。！？])/).filter((s) => s.trim() !== '');
   // Sentence offsets in the normalized text, for subject context.
   const sentenceAt = (index: number): string => {
@@ -486,7 +491,13 @@ function supportedPresentationCheck(
     const previousYearBasis = claim.asOfYear !== undefined
       && claim.asOfMonth === undefined
       && claim.asOfYear < nowYear;
-    if (olderThan180Days || previousYearBasis) {
+    // A census final figure is the latest official basis even
+    // when its reference date is over 180 days old; freshness
+    // downgrade would replace the conclusion with a preliminary
+    // or estimate figure (production 2026-12-14).
+    const censusFinal = /国勢調査/.test(tied.text)
+      && (/人口等基本集計|確定/.test(tied.text) || /確定/.test(claim.sentence));
+    if (!censusFinal && (olderThan180Days || previousYearBasis)) {
       return {
         verdict: 'insufficient',
         reason: `「今」への回答として時点が古い（${claim.asOfYear}年${claim.asOfMonth ? `${claim.asOfMonth}月` : ''}${evidenceStatus ?? ''}）`,
@@ -548,7 +559,11 @@ function verifyNumeralClaim(
     // Generic subject （日本など): a predicate tie is the
     // attribution evidence available.
     const predicateTied = claim.predicate
-      ? matching.find((ev) => ev.text.includes(claim.predicate as string) || ev.text.includes('総人口'))
+      ? matching.find((ev) => ev.text.includes(claim.predicate as string)
+          || ev.text.includes('総人口')
+          // Official summary excerpt states 「我が国の人口は…」
+          // without the 総人口 wording (production 2026-12-14).
+          || ((claim.predicate as string).includes('人口') && ev.text.includes('人口')))
       : undefined;
     if (predicateTied) {
       return supportedPresentationCheck(claim, predicateTied, options)
@@ -588,6 +603,15 @@ function verifyRankClaim(
   const rank = claim.rank as number;
   const subject = claim.subject;
   const rankEvidence = evidence.filter((ev) => ev.ranks.includes(rank));
+  // Rank 1 is also stated as a superlative （日本最大の湖）; a
+  // list item "1. 琵琶湖" over superlative evidence is supported,
+  // not dropped (external audit 2026-12-12: list started at 2).
+  if (rank === 1 && subject && evidence.some((ev) =>
+    ev.superlative
+    && (ev.primarySubject === subject || ev.sourceTitle.includes(subject)
+      || ev.text.includes(`${subject}は`) || ev.text.includes(`${subject}が`)))) {
+    return { verdict: 'supported', reason: '最上級の証拠が1位を裏付ける' };
+  }
   if (subject && rankEvidence.some((ev) =>
     ev.primarySubject === subject
     || ev.sourceTitle.includes(subject)
@@ -780,13 +804,27 @@ const TIME_SENSITIVE_DIMENSIONS = new Set(['people', 'money', 'percent', 'count'
  * rung); stage 3 goes primary-source oriented （統計/公式）.
  * Deterministic; the caller caps stages and dedupes queries.
  */
+// Instruction wording is not search content: a goal like
+// 「日本の人口を調べて、出典付きで答えてください」sent verbatim
+// as the escalation query returned population-migration and
+// city pages instead of the census figure (production
+// re-measure 2026-12-13). Strip instruction clauses wherever
+// they sit, not only at the end.
+export function stripGoalInstructionWording(goal: string): string {
+  return goal
+    .replace(/[、,]?\s*(?:出典|引用|根拠)(?:付き|つき)?で(?:答えて|回答して|教えて)(?:ください)?/gu, '')
+    .replace(/[、,]?\s*(?:を)?(?:調べて|教えて|答えて|回答して|知りたい)(?:ください)?/gu, '')
+    .replace(/(?:について)?[。.？?]*$/u, '')
+    .trim();
+}
+
 export function buildEscalationQuery(
   claim: AtomicClaim,
   goal: string,
   stage: 2 | 3,
   now: Date = new Date(),
 ): string {
-  const subject = claim.subject ?? goal.replace(/(?:について)?(?:を)?(?:調べて|教えて)(?:ください)?[。.？?]*$/u, '').trim();
+  const subject = claim.subject ?? stripGoalInstructionWording(goal);
   const attribute = claim.predicate
     ?? (claim.dimension ? DIMENSION_ATTRIBUTE[claim.dimension] : undefined)
     ?? (claim.kind === 'rank' ? '順位' : '');
@@ -800,7 +838,7 @@ export function buildEscalationQuery(
     // census preliminary.
     return ASKS_CURRENT_RE.test(goal)
       ? `${base} ${now.getFullYear()}年 推計`
-      : `${base} 最新`;
+      : claim.dimension === 'people' ? `${base} 確定値` : `${base} 最新`;
   }
   return timeSensitive ? `${base} 統計` : `${base} 公式`;
 }
@@ -927,6 +965,23 @@ export function evidenceSufficiency(
       }
     });
     if (!hasOfficial) gaps.push('domain-trust');
+    // Preliminary-only evidence (external re-audit 2026-12-13):
+    // the census preliminary figure was exact, but the final
+    // figure had been published months earlier and the answer
+    // never looked for it. 速報 in the evidence without a
+    // statistics-bureau source is a trust gap that escalates.
+    const hasStatisticsBureau = sources.some((source) => {
+      if (!source.url) return false;
+      try {
+        const host = new URL(source.url).hostname;
+        return host === 'stat.go.jp' || host.endsWith('.stat.go.jp') || host === 'e-stat.go.jp';
+      } catch {
+        return false;
+      }
+    });
+    if (!hasStatisticsBureau && /速報/.test(evidenceText) && !gaps.includes('domain-trust')) {
+      gaps.push('domain-trust');
+    }
   }
   return gaps;
 }
@@ -954,8 +1009,7 @@ export function buildGoalReformulationQuery(goal: string, stage: 2 | 3): string 
       ? `日本で一番${superlativeWord}${category}はどこですか`
       : `日本で最も${superlativeWord}${category}はどこですか`;
   }
-  const keywords = goal
-    .replace(/(?:について)?(?:を)?(?:調べて|教えて|知りたい)(?:ください)?[。.？?]*$/u, '')
+  const keywords = stripGoalInstructionWording(goal)
     .replace(/順位|ランキング/g, '')
     .trim();
   return stage === 2 ? keywords : `${keywords} ${attribute ?? '一覧'}`.trim();

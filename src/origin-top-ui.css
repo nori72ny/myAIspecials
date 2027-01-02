@@ -1,5 +1,20 @@
 @import './origin-functional-ui.css';
 
+/* Z-index scale (Orin re-inspection P0, 2026-12-16): one place
+   owns layering so floating chrome can never paint over a panel,
+   drawer or modal again. Presence 30 < gesture 40 < gesture
+   pointer 45 < header (history drawer anchor) 50 < panel/modal
+   70. The gesture pointer used to sit at 9999 and showed through
+   every modal scrim. */
+:root {
+  --z-presence: 30;
+  --z-gesture: 40;
+  --z-gesture-pointer: 45;
+  --z-header: 50;
+  --z-panel: 70;
+  --z-modal: 70;
+}
+
 /* ORIGIN canonical shell — Release 2
    Visual source of truth for the primary ORIGIN shell. Preserved responsive interaction contracts load above. */
 /* Shell colors follow the theme tokens so dark mode darkens the whole
@@ -24,7 +39,7 @@
   border-color: var(--border-default) !important;
   box-shadow: none !important;
   overflow: visible !important;
-  z-index: 50;
+  z-index: var(--z-header);
   backdrop-filter: blur(10px) saturate(103%);
 }
 /* Header icon buttons are ghosts, but close buttons keep the single
@@ -36,7 +51,7 @@
   border-color: transparent !important;
   background: transparent !important;
   box-shadow: none !important;
-  border-radius: 12px !important;
+  border-radius: var(--radius-card) !important;
 }
 .origin-header .origin-secondary-button:not(.origin-close-button):hover:not(:disabled),
 .origin-header .origin-secondary-button:not(.origin-close-button):focus-visible {
@@ -47,12 +62,12 @@
   min-height: 64px !important;
   border: 1px solid var(--border-strong) !important;
   border-radius: var(--radius-composer) !important;
-  padding: 8px !important;
+  padding: var(--space-2) !important;
   background: var(--bg-surface) !important;
   color: var(--text-primary) !important;
   box-shadow: var(--shadow-1) !important;
 }
-/* The textarea itself carries no outline (ComposerV12 strips it
+/* The textarea itself carries no outline (OriginComposer strips it
    so the box reads as one surface), so this container ring is
    the composer's focus indicator. It must be unmistakable for
    keyboard users (external audit, 2026-12-11: the earlier 14%
@@ -77,7 +92,10 @@
 .origin-composer textarea,
 .origin-composer__input {
   min-height: 44px !important;
-  max-height: 176px !important;
+  /* Keyboard-shortened viewports (lane C, 2026-12-16): cap by
+     dvh as well so a long draft cannot push the send row off
+     screen; at normal heights 176px still governs. */
+  max-height: min(176px, 32dvh) !important;
   padding: 11px 12px !important;
   border: 0 !important;
   background: transparent !important;
@@ -104,7 +122,7 @@
    the surface itself stays transparent — no card, no border, no shadow. */
 .origin-chat-assistant {
   width: 100%;
-  max-width: 45rem;
+  max-width: var(--content-answer);
   margin-inline: auto;
   background: transparent !important;
   border-color: transparent !important;
@@ -190,7 +208,7 @@
 }
 [data-testid="origin-core-logo"] .origin-logo-glow {
   inset: -5px !important;
-  border-radius: 999px !important;
+  border-radius: var(--radius-full) !important;
   background: radial-gradient(circle, color-mix(in oklch, var(--accent-primary) 24%, transparent) 0%, color-mix(in oklch, var(--accent-primary) 10%, transparent) 40%, transparent 72%) !important;
   filter: blur(10px) !important;
   opacity: .72 !important;
@@ -198,7 +216,7 @@
 .origin-add-menu__panel {
   width: min(21rem, calc(100vw - 2rem));
   border: 1px solid var(--border-default);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   background: color-mix(in oklch, var(--bg-elevated) 92%, transparent);
   -webkit-backdrop-filter: blur(16px) saturate(1.5);
   backdrop-filter: blur(16px) saturate(1.5);
@@ -234,7 +252,7 @@
   color: var(--text-primary);
 }
 .origin-add-menu__description {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 16px;
   color: var(--text-secondary);
 }
@@ -259,7 +277,7 @@
 }
 .origin-personal-shell .origin-workspace {
   border: 1px solid var(--border-default) !important;
-  border-radius: 16px !important;
+  border-radius: var(--radius-panel) !important;
   box-shadow: 0 3px 10px color-mix(in oklch, var(--shadow-color) 18%, transparent);
 }
 @media (max-width: 639px) {
@@ -305,7 +323,7 @@
   .origin-app main .origin-composer {
     min-height: 60px !important;
     border-radius: var(--radius-composer) !important;
-    padding: 8px !important;
+    padding: var(--space-2) !important;
     border-width: 1px !important;
     box-shadow: var(--shadow-1) !important;
   }
@@ -322,7 +340,7 @@
   .origin-app main .origin-composer__input {
     min-height: 44px !important;
     max-height: min(158px, 30dvh) !important;
-    padding: 8px 10px 6px !important;
+    padding: var(--space-2) 10px 6px !important;
     font-size: 16px !important;
     line-height: 1.5 !important;
   }
@@ -332,17 +350,17 @@
   }
   .origin-add-menu__panel {
     padding: 6px !important;
-    border-radius: 16px !important;
+    border-radius: var(--radius-panel) !important;
     gap: 2px !important;
     box-shadow: var(--shadow-2) !important;
   }
   .origin-add-menu__panel > button {
-    border-radius: 12px !important;
+    border-radius: var(--radius-card) !important;
     padding: 9px 12px !important;
     font-size: 14px !important;
   }
   [data-testid="history-drawer"] {
-    border-radius: 16px !important;
+    border-radius: var(--radius-panel) !important;
   }
   .origin-personal-shell :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
     font-size: 16px !important;
@@ -415,13 +433,13 @@
     flex: 1 1 auto !important;
     min-height: 0 !important;
     justify-content: center !important;
-    padding-block: 8px !important;
+    padding-block: var(--space-2) !important;
   }
   .origin-app main .origin-home-composer {
     flex: 0 0 auto !important;
     margin-top: 0 !important;
     margin-bottom: 0 !important;
-    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px)) !important;
   }
 }
 
@@ -440,7 +458,7 @@
     padding-bottom: 0 !important;
   }
   .origin-app main .origin-home-composer {
-    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px)) !important;
   }
   .origin-app main .origin-home-composer > .origin-composer {
     position: relative !important;
@@ -450,7 +468,7 @@
 
 @media (max-width: 639px) and (max-height: 680px) {
   .origin-app main .origin-home-composer {
-    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px)) !important;
   }
 }
 
@@ -470,19 +488,19 @@
        (84px until the 2026-11-28 size enlargement), as in the
        height rule above. */
     min-height: calc(100% - 108px) !important;
-    padding-block: 16px 0 !important;
+    padding-block: var(--space-4) 0 !important;
     justify-content: flex-start !important;
   }
   .origin-app main .origin-home-intro {
     flex: 1 1 auto !important;
     min-height: 0 !important;
     justify-content: center !important;
-    padding-block: 8px !important;
+    padding-block: var(--space-2) !important;
   }
   .origin-app main .origin-home-composer {
     flex: 0 0 auto !important;
     margin-top: 0 !important;
-    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px)) !important;
   }
   .origin-app main .origin-home-composer > .origin-composer {
     position: relative !important;
@@ -492,7 +510,7 @@
 
 @media (max-width: 639px) and (max-height: 680px) {
   .origin-app main .origin-home-composer {
-    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px)) !important;
   }
 }
 
@@ -703,7 +721,7 @@
     padding-block: 4px !important;
   }
   .origin-app main [data-testid="origin-core-logo"] {
-    margin-bottom: 8px !important;
+    margin-bottom: var(--space-2) !important;
   }
   .origin-app main .origin-home-intro h1 {
     font-size: 24px !important;
@@ -737,7 +755,7 @@
 @media (min-width: 640px) {
   .origin-app main .origin-home-intro {
     margin-top: auto !important;
-    padding-top: 24px !important;
+    padding-top: var(--space-6) !important;
   }
 }
 
@@ -879,11 +897,11 @@
   display: flex;
   justify-content: center;
   box-sizing: border-box;
-  padding: 0 12px;
+  padding: 0 max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
   pointer-events: none;
   position: sticky;
   top: 0;
-  z-index: 30;
+  z-index: var(--z-presence);
 }
 .origin-orin-presence__tap {
   display: flex;
@@ -898,6 +916,7 @@
   margin: 0;
   padding: 6px;
   border: none;
+  border-radius: var(--radius-composer);
   background: transparent;
   box-shadow: none;
   color: var(--text-primary);
@@ -928,7 +947,7 @@
      通常フロー内の行になり、本文が円盤の下を通らなくなった
      ため、透けて読む必要自体が無くなった。reduced-motion
      では下の media 規則で即時に切り替える。 */
-  transition: transform 200ms ease-out;
+  transition: transform var(--duration-base) ease-out;
 }
 .origin-orin-presence__disc::after {
   content: "";
@@ -965,21 +984,21 @@
    対描画が担う。焼き込みクリーム前提の減光フィルターと深い円盤影
    （#1402 の調整）は透過化に伴い廃止した（2026-11-21 再デザイン）。 */
 .origin-orin-presence__status {
+  display: block;
   min-width: 0;
+  margin-top: 1px;
+  color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.45;
-  text-align: center;
+  line-height: 1.5;
+  text-align: left;
   overflow-wrap: break-word;
-  /* 枠なしテキスト（2026-11-20 12:06）：背景も枠も持たず、
-     キャンバス色（--bg-primary）の柔らかいハローだけで、
-     下を流れる会話文の上でも読めるようにする。 */
-  text-shadow:
-    0 0 4px var(--bg-primary),
-    0 0 8px var(--bg-primary),
-    0 0 14px var(--bg-primary),
-    0 1px 3px var(--bg-primary);
+  text-wrap: balance;
+  /* 一体吹き出し（レーンC、2026-12-16）：状態文は吹き出しの
+     不透明な面（--bg-surface）の上に乗るため、従来の
+     キャンバス色ハロー（text-shadow）は不要になった。
+     コントラストは面との組で確定する（本文色で約16.9:1）。 */
   transition: opacity 180ms ease-out;
 }
 /* 作業中ドット（2026-11-20 18:17）：作業中の状態文の末尾に
@@ -997,34 +1016,87 @@
    吹き出しの尾は左端の小さな回転正方形（下と左の境界線を
    本体と揃える）。タグは待機・作業中の両状態で常に出る。 */
 .origin-orin-presence__unit {
+  /* Single-parent card (Orin re-inspection P0, 2026-12-16): the
+     art and the name/status live on ONE surface with no gap, so
+     they read as one card instead of a cat next to a floating
+     pill. Block padding stays 0 so the idle row keeps its 108px
+     contract (96px art + tap padding 6px x2). */
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-}
-.origin-orin-presence__name {
-  position: relative;
-  padding: 3px 10px;
-  border: 1px solid var(--border-default);
-  border-radius: 999px;
+  gap: 0;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 14px 0 6px;
+  /* Ring via inset shadow, not border: a 1px border grew the idle
+     row to 110px and broke the 108px contract (E2E 2026-12-16). */
+  border: none;
+  border-radius: var(--radius-composer);
   background: var(--bg-surface);
-  color: var(--accent-primary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--border-default), var(--shadow-1);
 }
-.origin-orin-presence__name::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: 50%;
+/* 一体吹き出し（レーンC、2026-12-16）：名前と状態文を1枚の
+   吹き出しに統合する。待機中は名前だけの小さな吹き出し
+   （従来の名前タグとほぼ同じ見かけ）、作業中は同じ吹き出しが
+   縦に伸びて「Orin＋状態文」を出す。猫自体には枠を付けない
+   （2026-11-20 オーナー指示を維持）。尾は左端の小さな回転
+   正方形で、本体の面・境界線と揃える。幅は狭い画面でも
+   アバターと並んで収まるよう 60vw で頭打ちにし、状態文は
+   吹き出しの中で折り返す（切り捨てない）。 */
+.origin-orin-presence__bubble {
+  /* Frameless inside the single-parent card above: the card
+     (__unit) owns the surface, border and shadow; this column
+     only stacks the name row over the status line. No tail, no
+     second surface, no gap between art and text. */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  max-width: min(60vw, 17rem);
+  padding: 5px 0 5px 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+.origin-orin-presence__bubble.has-status {
+  padding: 7px 0 8px 2px;
+}
+.origin-orin-presence__name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* 状態ドット：作業中はアクセント色で脈打ち、待機中は静かな
+   灰色。文を読まなくても稼働中かどうかが分かる。装飾のため
+   aria-hidden（読み上げは状態文が担う）。 */
+.origin-orin-presence__state-dot {
   width: 7px;
   height: 7px;
-  transform: translateY(-50%) rotate(45deg);
-  border-bottom: 1px solid var(--border-default);
-  border-left: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+}
+.origin-orin-presence__state-dot.is-active {
+  background: var(--accent-primary);
+  animation: origin-orin-presence-pulse 1.6s ease-in-out infinite;
+}
+/* 脈打ちの @keyframes はパネル側のドット（__row-dot.is-pulsing
+   等）からも参照されていたが定義が無く、アニメーションが
+   無効だった（レーンCで発見・定義）。 */
+@keyframes origin-orin-presence-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.origin-orin-presence__name {
+  color: var(--accent-primary);
+  font-family: var(--font-brand);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .origin-orin-presence__dots {
   display: inline-flex;
@@ -1050,7 +1122,7 @@
 /* 自動縮小のトランジション（2026-11-20 10:10）：絵の寸法変化を
    約200msで滑らかにする。対象はプレゼンス内の絵だけに絞る。 */
 .origin-orin-presence [data-testid="origin-cat-state"] {
-  transition: width 200ms ease-out, height 200ms ease-out;
+  transition: width var(--duration-base) ease-out, height var(--duration-base) ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .origin-orin-presence__status {
@@ -1069,6 +1141,9 @@
     transition: none;
   }
   .origin-orin-presence__dots > span {
+    animation: none;
+  }
+  .origin-orin-presence__state-dot.is-active {
     animation: none;
   }
 }
@@ -1100,15 +1175,37 @@
   padding: 4px 6px;
 }
 .origin-orin-presence.is-docked .origin-orin-presence__disc > img,
-.origin-orin-presence.is-docked .origin-orin-presence__disc > video {
+.origin-orin-presence.is-docked .origin-orin-presence__disc > video,
+.origin-orin-presence.is-docked .origin-orin-presence__disc > svg {
   width: 40px !important;
   height: 40px !important;
 }
 .origin-orin-presence.is-docked .origin-orin-presence__status {
+  margin-top: 0;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* ドック時は帯そのものが面になるため、吹き出しの枠・尾・影を
+   落として「名前＋状態文」の横並びにする（帯の中で二重の
+   カードにしない）。状態文は帯の幅で省略表示するが、全文は
+   オリンパネル側で読める。 */
+.origin-orin-presence.is-docked .origin-orin-presence__unit {
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.origin-orin-presence.is-docked .origin-orin-presence__bubble {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  max-width: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Conversation scroller clearance for Orin's presence.
@@ -1289,7 +1386,7 @@
 .origin-orin-panel {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: var(--z-panel);
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
@@ -1335,6 +1432,9 @@
   -webkit-tap-highlight-color: transparent;
 }
 .origin-orin-panel__close {
+  /* Above the scrolling profile (art / intro) at every width, so
+     nothing in the panel can cover the only close control. */
+  z-index: 2;
   /* Shown at every width (external evaluation round 4, 2026-11-25):
      below 1024px this button used to be display:none, which left
      the sheet's only visible close control as the back label —
@@ -1433,7 +1533,7 @@
    The underline indicator measures the button width at runtime,
    so it follows the wider labelled buttons without a code change. */
 .origin-orin-panel__tab-label {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
@@ -1499,9 +1599,9 @@
 }
 
 /* Panel type scale (expansion design §5.2): page heading
-   16/700, section headings 12/700 secondary with 0.04em
+   16/700, section headings 13/700 secondary with 0.04em
    tracking, row titles 15/500, sub lines 13/400 at line-height
-   1.6, progress 13/600 accent, next-step labels 12/600 accent.
+   1.6, progress 13/600 accent, next-step labels 13/600 accent.
    Weight 800 (font-black) is not used anywhere in the panel. */
 .origin-orin-panel__page-title {
   margin: 24px 0 0;
@@ -1516,7 +1616,7 @@
 .origin-orin-panel__section-title {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.5;
@@ -1541,7 +1641,7 @@
   width: 8px;
   height: 8px;
   flex: none;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--border-strong);
 }
 .origin-orin-panel__row-dot.is-pulsing {
@@ -1560,14 +1660,14 @@
   margin-left: auto;
   flex: none;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 400;
 }
 .origin-orin-panel__row-sub {
   display: block;
   margin: 2px 0 0 16px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1575,7 +1675,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--accent-primary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.6;
 }
@@ -1583,7 +1683,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1591,7 +1691,7 @@
   display: block;
   margin: 2px 0 0 16px;
   color: var(--accent-primary);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.6;
 }
@@ -1612,7 +1712,7 @@
   gap: 6px;
   padding: 3px 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .origin-orin-panel__step-index {
@@ -1622,7 +1722,7 @@
   width: 6px;
   height: 6px;
   flex: none;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--border-strong);
 }
 .origin-orin-panel__step-dot.is-running {
@@ -1639,7 +1739,7 @@
 .origin-orin-panel__step-status {
   margin-left: auto;
   flex: none;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 /* Remaining-requests rows (expansion design §7): rows that
@@ -1709,7 +1809,7 @@
   /* 12px, not the full pill (audit A2, 2026-11-28): the pill was
      the panel's lone shape outlier; the radius language of the
      app is the rounded rectangle (primary 8px / chips 16px). */
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--bg-surface);
   color: var(--text-primary);
   font-size: 14px;
@@ -1731,7 +1831,7 @@
   min-height: 44px;
   padding: 8px 16px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: transparent;
   color: var(--accent-primary);
   font-size: 14px;
@@ -1751,7 +1851,7 @@
 .origin-orin-panel__empty-sub {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
   text-align: center;
@@ -1813,7 +1913,7 @@ button.origin-orin-panel__feature-row {
 }
 .origin-orin-panel__feature-label {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 .origin-orin-panel__feature-label.is-partial {
@@ -1830,9 +1930,12 @@ button.origin-orin-panel__feature-row {
      wraps in full; row heights vary instead. */
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
+  /* 語中改行（「資料づ／くり」等）を避け文節で折る（日次巡回
+     2026-12-28）。未対応ブラウザは通常の折り返しに戻る。 */
+  word-break: auto-phrase;
 }
 .origin-orin-panel__feature-chevron {
   flex: none;
@@ -1863,7 +1966,7 @@ button.origin-orin-panel__feature-row {
   overflow: hidden;
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
 }
@@ -1874,14 +1977,14 @@ button.origin-orin-panel__feature-row {
   gap: 4px;
   margin-top: 4px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.5;
 }
 .origin-orin-panel__news-updated {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 400;
 }
 .origin-orin-panel__news-head {
@@ -1905,6 +2008,14 @@ button.origin-orin-panel__feature-row {
   margin-bottom: 10px;
   border-radius: 4px;
   background: var(--bg-subtle);
+  animation: origin-skeleton-pulse 1.4s ease-in-out infinite;
+}
+@keyframes origin-skeleton-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .origin-orin-panel__skeleton-bar { animation: none; }
 }
 .origin-orin-panel__skeleton-bar:nth-child(2) {
   width: 82%;
@@ -1946,7 +2057,7 @@ button.origin-orin-panel__feature-row {
   .origin-orin-panel {
     position: absolute;
     inset: 0 0 0 auto;
-    z-index: auto;
+    z-index: var(--z-panel);
     width: min(360px, 33.333vw);
     border-left: 1px solid var(--border-default);
     background: var(--bg-surface);
@@ -1981,6 +2092,23 @@ button.origin-orin-panel__feature-row {
 .origin-ai-news-page__summary {
   display: block;
   overflow: visible;
+}
+
+/* AI news low-contrast fix (UI/UX P0, 2026-12-24): the page's meta,
+   source, summary and updated lines were 13px in --text-secondary and
+   read as thin pale grey on the warm paper background. On this page
+   only, step them up to 14px in a primary-leaning mix (still clearly
+   secondary to the 15px titles, but comfortably above 4.5:1 in both
+   themes because the mix starts from --text-primary). */
+.origin-ai-news-page .origin-muted,
+.origin-ai-news-page .origin-orin-panel__row-meta,
+.origin-ai-news-page .origin-orin-panel__row-sub,
+.origin-ai-news-page .origin-orin-panel__news-meta,
+.origin-ai-news-page .origin-orin-panel__news-source,
+.origin-ai-news-page .origin-orin-panel__news-summary,
+.origin-ai-news-page .origin-orin-panel__news-updated {
+  color: color-mix(in oklch, var(--text-primary) 76%, var(--bg-primary));
+  font-size: 14px;
 }
 
 /* No conversation clearance is needed any more: the Orin presence
@@ -2061,19 +2189,29 @@ button.origin-orin-panel__feature-row {
    requires; the visible 36px pill (spec §3) is carried by the inner
    span, so the row's hit area grows without changing the pill's
    shape, frame or hover surface. */
+/* Candidate chips wear the accent wash (UI/UX再検査 2026-12-26):
+   the transparent/white pill read as a foreign body next to the teal
+   accent. --accent-strong text on --accent-soft measures 8.41:1 in
+   light (#134E4A on #CCFBF1) and 6.41:1 in dark (#5EEAD4 on
+   #134E4A); the hover deepens the wash toward --accent-primary and
+   stays above 7:1 in light. Tokens only, so luxury/glass themes
+   follow their own accent family. */
 .origin-starter-chip {
   border: 0;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--accent-strong, #134E4A);
+  opacity: 1;
   cursor: pointer;
 }
 .origin-starter-chip__pill {
-  border: 1px solid var(--border-default);
-  background: transparent;
-  transition: background-color 140ms ease;
+  border: 1px solid var(--accent-border, #5E8F86);
+  background: var(--accent-soft, #E6F2EF);
+  color: var(--accent-strong, #134E4A);
+  opacity: 1;
+  transition: background-color var(--duration-fast) ease;
 }
 .origin-starter-chip:hover .origin-starter-chip__pill {
-  background: var(--bg-surface-muted);
+  background: color-mix(in oklch, var(--accent-soft) 82%, var(--accent-primary));
 }
 .origin-starter-chip__icon {
   flex: none;
@@ -2083,6 +2221,15 @@ button.origin-orin-panel__feature-row {
   justify-content: center;
   justify-content: safe center;
   scrollbar-width: none;
+  /* 2026-12-24 Preview finding: the row read as a chip cut off
+     at the right edge. Wrapping broke the mobile home geometry
+     contracts (E2E 2026-12-25), so the row stays one line and
+     scrollability is made explicit instead: a stronger right
+     fade plus end padding, so the last chip is never sliced
+     mid-label at rest and the fade reads as "more to the right". */
+  padding-right: 32px;
+  mask-image: linear-gradient(to right, black calc(100% - 40px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 40px), transparent);
 }
 .origin-app main [data-testid="origin-starter-chips"]::-webkit-scrollbar {
   display: none;
@@ -2116,23 +2263,22 @@ button.origin-orin-panel__feature-row {
   height: 36px;
   min-width: 36px;
   padding-inline: 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--accent-strong);
   color: var(--text-on-accent);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
-  transition: background-color 140ms ease;
+  transition: background-color var(--duration-fast) ease;
 }
 .origin-conversation-entry:hover .origin-conversation-entry__pill {
   background: var(--accent-hover);
 }
 @media (max-width: 639px) {
+  /* UX audit 53 (2026-12-15): keep the 「会話」 label visible on
+     mobile so this entry cannot be confused with the composer's
+     microphone (voice-input) button. */
   .origin-conversation-entry__pill {
-    width: 36px;
-    padding-inline: 0;
-  }
-  .origin-conversation-entry__label {
-    display: none;
+    padding-inline: 10px;
   }
 }
 
@@ -2168,4 +2314,431 @@ button.origin-orin-panel__feature-row {
   .origin-orin-panel--work-empty .origin-orin-panel__page > [data-testid="origin-orin-panel-work"] {
     margin-block: auto;
   }
+}
+
+/* Gesture control placement (2026-12-13, lane 6 review with external
+   guidance). Material 3 puts a floating action 16dp from the corner
+   at 56dp (mini 40dp), and video-call self-view lives as a small
+   corner picture-in-picture; ORIGIN's composer owns the bottom edge
+   and the header owns the top, so the gesture entry rests top-right
+   just below the 60px header instead of the former arbitrary
+   top:130 wide white pill. Off state is a compact 44px pill (icon +
+   short label, design tokens so dark theme follows); on state the
+   pill fills with the accent and a PiP card opens beneath it with
+   the landmark canvas overlaid on the preview. */
+.origin-gesture {
+  position: fixed;
+  top: calc(60px + 12px + env(safe-area-inset-top, 0px));
+  right: clamp(12px, 2.5vw, 20px);
+  z-index: var(--z-gesture);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.origin-gesture__button {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--shadow-2);
+  transition: background-color var(--duration-fast) ease, color 140ms ease, transform 140ms ease;
+}
+.origin-gesture__button:hover:not(:disabled) {
+  background: var(--bg-surface-muted);
+}
+.origin-gesture__button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.origin-gesture__button[aria-pressed="true"] {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+.origin-gesture__button:disabled {
+  opacity: 0.65;
+}
+.origin-gesture__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
+}
+.origin-gesture__button[aria-pressed="true"] .origin-gesture__dot {
+  opacity: 1;
+  animation: origin-gesture-pulse 1600ms ease-in-out infinite;
+}
+@keyframes origin-gesture-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.35); }
+}
+.origin-gesture__caption {
+  /* 背景を持たせ、背後の入力欄等の文字と重なって読めなくならない
+     （外部再検査第3回）。操作は奪わない。 */
+  max-width: 168px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  pointer-events: none;
+  text-align: right;
+  /* 語中改行（「端末内だ／け」）を避け文節で折る（日次巡回
+     2026-12-26再発）。未対応ブラウザは通常の折り返しに戻る。 */
+  word-break: auto-phrase;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.origin-gesture__pip {
+  pointer-events: auto;
+  width: 148px;
+  padding: 6px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-2);
+}
+.origin-gesture__preview {
+  position: relative;
+  width: 136px;
+  height: 102px;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--bg-surface-muted);
+}
+.origin-gesture__preview video,
+.origin-gesture__preview canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.origin-gesture__preview video {
+  transform: scaleX(-1);
+}
+.origin-gesture__pose {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.origin-gesture__status {
+  pointer-events: auto;
+  max-width: 224px;
+  padding: var(--space-2) 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  box-shadow: var(--shadow-2);
+}
+.origin-gesture__pointer {
+  position: fixed;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-primary);
+  background: color-mix(in oklch, var(--accent-primary) 14%, transparent);
+  pointer-events: none;
+  z-index: var(--z-gesture-pointer);
+}
+@media (max-width: 639px) {
+  /* Icon-only circle on phones: the labelled pill covered Orin's
+     name tag in the presence row (measured 390px, 2026-12-13). */
+  .origin-gesture__button {
+    width: 48px;
+    height: 48px;
+    min-height: 48px;
+    padding: 0;
+    justify-content: center;
+    font-size: 0;
+    gap: 0;
+  }
+  .origin-gesture__dot {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+  }
+  .origin-gesture__button {
+    position: relative;
+  }
+  .origin-gesture__pip {
+    width: 124px;
+  }
+  .origin-gesture__preview {
+    width: 112px;
+    height: 84px;
+  }
+  .origin-gesture__caption {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .origin-gesture__button[aria-pressed="true"] .origin-gesture__dot {
+    animation: none;
+  }
+  .origin-gesture__button {
+    transition: none;
+  }
+}
+
+/* External UX audit 51-54, lane B (2026-12-16): while any modal
+   dialog is open, Orin must not show through the scrim behind it
+   (the light-theme scrim is only 36% opaque, so the disc and name
+   tag read as part of the dialog). visibility keeps the 108px
+   presence row geometry, so nothing shifts when the dialog closes.
+   Dialogs portal to <body> (settings) or render inside the shell
+   (image panel/lightbox, delegation, research report); anchoring
+   on body covers both. */
+body:has([aria-modal="true"]) .origin-orin-presence {
+  visibility: hidden;
+}
+
+/* Orin re-inspection P0 (2026-12-16), defects 1+3+5: the fixed
+   gesture pill (top-right, z-40) painted over the open Orin
+   panel's art/intro and its close button, over the history
+   drawer, and showed through modal scrims (its pointer sat at
+   z-9999). Retreat instead of competing: while a panel, drawer
+   or modal owns the screen the whole gesture chrome hides and
+   takes no pointer events, so the panel close button is always
+   reachable and nothing shows through a backdrop. It returns
+   the moment the surface closes; camera state is untouched. */
+body:has(.origin-orin-panel) .origin-gesture,
+body:has([data-testid="history-drawer"]) .origin-gesture,
+body:has([aria-modal="true"]) .origin-gesture {
+  visibility: hidden;
+  pointer-events: none !important;
+}
+body:has(.origin-orin-panel) .origin-gesture__button,
+body:has([data-testid="history-drawer"]) .origin-gesture__button,
+body:has([aria-modal="true"]) .origin-gesture__button {
+  pointer-events: none !important;
+}
+
+/* Orin re-inspection P0 (2026-12-16), defect 2: dark contrast,
+   pinned explicitly. The dark accent ground is light blue
+   (oklch 0.82), so its label must be the near-black
+   --text-on-accent (11.11:1), never white (1.75:1) or the
+   secondary grey a generic dark rule used to force (1.06:1).
+   The Orin card text sits on the dark surface: name
+   --accent-primary 7.76:1, status --text-primary 13.87:1. */
+:root[data-theme="dark"] .origin-conversation-entry__pill {
+  background: var(--accent-strong);
+  color: var(--text-on-accent);
+}
+:root[data-theme="dark"] .origin-conversation-entry:hover .origin-conversation-entry__pill {
+  background: var(--accent-hover);
+  color: var(--text-on-accent);
+}
+:root[data-theme="dark"] .origin-orin-presence__unit {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+}
+:root[data-theme="dark"] .origin-orin-presence__name {
+  color: var(--accent-primary);
+}
+:root[data-theme="dark"] .origin-orin-presence__status {
+  color: var(--text-primary);
+}
+
+/* External UX audit 51-54, lane B (2026-12-16): mobile home void.
+   The intro packed at the top and the chips rode the auto margin
+   down to the composer, leaving the whole flexible void between
+   the description and the chips. A capped top margin on the intro
+   moves the heading/description group down toward the chips and
+   shrinks that void by the same amount, without touching the
+   composer bottom pin or the chips' auto margin. The cap keeps
+   the heading inside its E2E band (<=40% of the scroll viewport):
+   at 390x844 the shift is 84px, at short viewports it floors. */
+@media (max-width: 639px) {
+  .origin-app main .origin-home-intro {
+    /* Preview residual (2026-12-16): the 3vh cap left a ~1/3-screen
+       void between the description and the chips on tall phones.
+       10dvh (cap 96px) shares the void above the heading as well;
+       at 390x844 the heading top stays ~33% of the viewport,
+       inside its <=40% band, and the lower void shrinks by ~60px. */
+    margin-top: clamp(16px, 10dvh, 96px) !important;
+  }
+}
+@media (max-width: 639px) and (max-height: 760px) {
+  .origin-app main .origin-home-intro {
+    margin-top: clamp(12px, 5dvh, 40px) !important;
+  }
+}
+
+/* Preview residual (2026-12-16): with the add menu open, Orin
+   (sticky, z-30) and the gesture button (fixed, z-40) painted
+   above the menu scrim (z-15) and stayed sharp behind it. Blur
+   and dim them like the rest of the screen and take their
+   pointer events away until the menu closes. */
+body:has(.origin-add-menu[open]) .origin-orin-presence,
+body:has(.origin-add-menu[open]) .origin-gesture {
+  filter: blur(3px);
+  opacity: 0.55;
+  pointer-events: none !important;
+}
+body:has(.origin-add-menu[open]) .origin-gesture__button {
+  pointer-events: none !important;
+}
+
+/* Lane C device pass (2026-12-16): landscape phones, keyboard
+   height and side safe areas.
+   - Header: in landscape the notch / camera cutout sits on the
+     left or right edge, so the header's inline padding takes
+     the side insets (portrait insets are 0 and nothing moves).
+   - Short landscape (max-height 500px, e.g. a phone on its
+     side): the width crosses the 640px breakpoint, so the
+     desktop geometry applied — a 96px Orin row plus a 32px
+     heading plus the composer overflowed a ~390px-tall viewport
+     and the home screen scrolled. The presence art shrinks to
+     56px, the heading to 24px and the intro's top padding
+     collapses, so presence + heading + description + chips +
+     composer fit one short screen again. Tap targets stay
+     >= 44px (the tap element keeps its padding and min size).
+   - The composer textarea cap follows the dynamic viewport so
+     a multi-line draft cannot push the send row off a
+     keyboard-shortened screen. */
+.origin-header {
+  padding-left: max(12px, env(safe-area-inset-left, 0px)) !important;
+  padding-right: max(12px, env(safe-area-inset-right, 0px)) !important;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .origin-orin-presence__tap {
+    padding: 4px 6px;
+  }
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > img,
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > video,
+  .origin-orin-presence:not(.is-docked) .origin-orin-presence__disc > svg {
+    width: 56px !important;
+    height: 56px !important;
+  }
+  .origin-orin-presence__bubble {
+    max-width: min(44vw, 17rem);
+  }
+  .origin-app main .origin-home-layout {
+    padding-top: 4px !important;
+  }
+  .origin-app main .origin-home-intro {
+    padding-top: var(--space-2) !important;
+  }
+  .origin-app main .origin-home-intro h1 {
+    font-size: 24px !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 6px !important;
+    font-size: 14px !important;
+    line-height: 1.6 !important;
+  }
+}
+
+/* UI/UX re-inspection fix (2026-12-26, candidates 1+5): short-height
+   heading compression and mobile starter-chip right-edge clipping.
+   Measured defect: at 390x480 with a mode attached the heading's
+   height compressed to 0 (320x568 mode: 16.9px) because the mobile
+   home layout was height-locked to calc(100% - 108px) and the intro
+   (flex 0 1 auto) plus the chip row absorbed the shortage by
+   shrinking under overflow hidden / line-clamp; the scroller never
+   gained scroll room, so the heading was unrecoverable. The layout
+   now keeps that height only as a minimum: when the content is
+   taller (short viewport, mode chip + hint, long draft, wrapped
+   chips) the layout grows and .origin-chat-scroll scrolls, and no
+   home zone shrinks. Normal-height geometry is unchanged because
+   the minimum still equals the old fixed height and the chips'
+   auto top margin still absorbs the void above the composer.
+   Chips: below 640px the row wraps instead of scrolling sideways,
+   so at 390px/320px every chip is fully visible without a horizontal
+   gesture (measured before: 3rd chip cut at the right edge at
+   390px, 3rd/4th off-screen at 320px). Tap height stays 44px
+   (h-11 on the button); the extra row's height is absorbed by the
+   same auto margin, or by scrolling on short viewports. */
+@media (max-width: 639px) {
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-2 > .origin-home-layout,
+  .origin-app main > div.min-h-0.flex-1.overflow-y-auto.p-4 > .origin-home-layout {
+    height: auto !important;
+    min-height: calc(100% - 108px) !important;
+  }
+  .origin-app main .origin-home-intro {
+    flex: 0 0 auto !important;
+  }
+  .origin-app main .origin-home-intro > h1,
+  .origin-app main .origin-home-intro > p {
+    flex-shrink: 0 !important;
+  }
+  .origin-app main [data-testid="origin-starter-chips"] {
+    flex: 0 0 auto !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    overflow-x: visible !important;
+    row-gap: 4px !important;
+    /* The one-line row's right fade + end padding (scrollability
+       cue) would slice the wrapped rows and steal 32px of line
+       width (320px wrapped to three rows); wrapped chips need
+       neither. */
+    padding-right: 0 !important;
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
+  }
+}
+/* Short landscape phones cross the 640px breakpoint, so the mobile
+   block above does not reach them; the same no-shrink rule keeps
+   the heading and chips whole there and lets the scroller scroll. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .origin-app main .origin-home-intro,
+  .origin-app main [data-testid="origin-starter-chips"] {
+    flex-shrink: 0 !important;
+  }
+  .origin-app main .origin-home-intro > h1,
+  .origin-app main .origin-home-intro > p {
+    flex-shrink: 0 !important;
+  }
+}
+
+/* Short-viewport compaction for the wrapped chips (same fix): the
+   second chip row adds 48px, which at 320x568 pushed the composer
+   59px past the fold. Below 640px height the intro's top margin and
+   paddings (sized for tall phones) collapse so heading, wrapped
+   chips and composer fit one short screen again; anything taller
+   (mode attached, long draft) scrolls per the block above. The
+   composer's bottom safe-area padding is untouched. */
+@media (max-width: 639px) and (max-height: 640px) {
+  .origin-app main .origin-home-intro {
+    margin-top: 4px !important;
+    padding-block: 0 !important;
+  }
+  .origin-app main .origin-home-intro > p {
+    margin-top: 6px !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+  }
+  .origin-app main [data-testid="origin-starter-chips"] {
+    row-gap: 2px !important;
+  }
+}
+@media (max-width: 639px) {
+  .origin-app main .origin-home-composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    background: var(--bg-primary, #fff);
+  }
+}
+
+/* 呼びかけ案内・注記文の語中改行（「オリ／ン」「資料づ／くり」）
+   防止（日次巡回2026-12-26・27再発）。auto-phrase 未対応環境では
+   通常折り返しにフォールバックする。 */
+.origin-phrase-break {
+  word-break: auto-phrase;
 }

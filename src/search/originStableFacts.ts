@@ -29,10 +29,13 @@
  * numbers for a table question.
  *
  * Rollout switch ORIGIN_STABLE_FACT_TABLE_MODE: "off" disables,
- * "on" serves the table, anything else (including unset) is
- * "shadow" — the match is recorded and the answer keeps its
- * legacy route. Serving ("on") changes production behaviour and
- * is enabled only by deliberate registration.
+ * "shadow" records matches without serving, anything else
+ * (including unset) serves the table. Default-on was adopted
+ * 2026-12-20 after the Preview decisive-question failure: the
+ * bundled entries are evidence-reviewed with review deadlines,
+ * and leaving serving to a production-only env registration made
+ * Preview (no Tavily/Groq keys) fall back to a slow model call
+ * with no official source for a stable facility fact.
  */
 import { originJstCivilDate } from "../lib/orchestration/OriginDateWeekdayVerification.js";
 
@@ -109,7 +112,9 @@ export const ORIGIN_STABLE_FACTS: readonly OriginStableFact[] = [
     // statement's own footnote puts the new guideline into
     // effect on 2026-09-24. Maintained at the 2026-10-30 meeting.
     effectiveFrom: "2026-09-24",
-    effectiveUntil: null,
+    // Superseded by the 2026-12-18 decision below, applicable
+    // from the next business day, 2026-12-21.
+    effectiveUntil: "2026-12-21",
     // Confirmed first-hand on boj.or.jp on 2026-11-29 (the
     // 2026-10-30 statement: "around 1.25 percent", 8-1 vote).
     confirmedAt: "2026-11-29T05:32:00+09:00",
@@ -134,20 +139,77 @@ export const ORIGIN_STABLE_FACTS: readonly OriginStableFact[] = [
       "日銀の金利",
     ],
   },
+  {
+    id: "boj-policy-rate",
+    claimClass: "S2",
+    displayName: "日銀の政策金利（無担保コール翌日物の誘導目標）",
+    valueText: "1.5%程度",
+    // Decided at the 2026-12-18 Monetary Policy Meeting
+    // (7-2 vote); the statement's footnote puts the new
+    // guideline into effect on the next business day,
+    // 2026-12-21.
+    effectiveFrom: "2026-12-21",
+    effectiveUntil: null,
+    // Confirmed first-hand on boj.or.jp on 2026-12-20
+    // (k261218a.pdf: "around 1.5 percent").
+    confirmedAt: "2026-12-20T08:52:00+09:00",
+    // Next meeting is 2027-01-21/22; the review deadline is
+    // its final day + 3 days, as with the predecessor.
+    reviewAfter: "2027-01-25",
+    sourcePublisher: "日本銀行",
+    sourceTitle: "金融政策決定会合の運営",
+    sourceUrl: "https://www.boj.or.jp/mopo/mpmsche_minu/index.htm",
+    supplement: "2026年12月18日の金融政策決定会合で決定され、2026年12月21日から適用されています。",
+    aliases: [
+      "日銀の政策金利",
+      "日銀政策金利",
+      "日本銀行の政策金利",
+      "日銀の誘導目標",
+      "政策金利",
+      "無担保コール翌日物の誘導目標",
+      "無担保コールレートの誘導目標",
+      "コールレートの誘導目標",
+      "日銀の金利",
+    ],
+  },
+  {
+    id: "tokyo-skytree-height",
+    claimClass: "S1",
+    displayName: "東京スカイツリーの高さ",
+    valueText: "634m",
+    effectiveFrom: "2012-05-22",
+    effectiveUntil: null,
+    // Confirmed first-hand on the operator's official outline
+    // page on 2026-12-20 ("高さ634メートル" / "タワーの高さ
+    // 634 m"). The same page is the curated official-source
+    // release page in originOfficialSourceRouting.
+    confirmedAt: "2026-12-20T14:26:00+09:00",
+    reviewAfter: "2027-12-20",
+    sourcePublisher: "東京スカイツリー公式サイト",
+    sourceTitle: "アウトライン",
+    sourceUrl: "https://www.tokyo-skytree.jp/about/outline/",
+    supplement: "世界一の高さを誇る自立式電波塔です。",
+    aliases: [
+      "東京スカイツリーの高さ",
+      "スカイツリーの高さ",
+      "東京スカイツリー",
+      "スカイツリー",
+    ],
+  },
 ];
 
 export type OriginStableFactTableMode = "off" | "shadow" | "on";
 
-/** The rollout switch. Only the exact values "off" / "on" leave
- * the default; everything else — including unset — is "shadow",
- * so the observation the rollout depends on cannot be lost to a
- * typo, and serving is never enabled by accident. */
+/** The rollout switch. Only the exact values "off" / "shadow"
+ * leave the default; everything else — including unset — serves
+ * the table ("on"), so Preview and production answer bundled
+ * stable facts identically without an env registration. */
 export function resolveOriginStableFactTableMode(
   env: NodeJS.ProcessEnv | undefined,
 ): OriginStableFactTableMode {
   if (env?.ORIGIN_STABLE_FACT_TABLE_MODE === "off") return "off";
-  if (env?.ORIGIN_STABLE_FACT_TABLE_MODE === "on") return "on";
-  return "shadow";
+  if (env?.ORIGIN_STABLE_FACT_TABLE_MODE === "shadow") return "shadow";
+  return "on";
 }
 
 /** Normalization shared by the alias dictionary and the question:
@@ -182,8 +244,13 @@ const STABLE_FACT_LEADING_MODIFIERS: readonly string[] = [
  * them (repeatedly, both ends) nothing may remain. */
 const STABLE_FACT_FRAME_TOKENS: readonly string[] = [
   "を教えてください", "について教えて", "を教えて", "教えて",
-  "は何パーセント", "は何%", "は何", "はいくら", "はどのくらい",
-  "はどれくらい", "を知りたい", "を聞きたい", "ですか", "ますか",
+  // Weekly quality 2026-12-28 Q1: asking for the source alongside
+  // the value is exactly what the table answer carries; it must
+  // not disqualify the bare ask.
+  "出典も教えてください", "出典も教えて", "出典付きで教えて", "出典付きで",
+  "出典も", "出典を", "出典",
+  "は何パーセント", "は何%", "は何", "はいくら", "はどのくらい", "はどれくらい", "は何メートル", "何メートル", "メートル",
+  "を知りたい", "を聞きたい", "ですか", "ますか",
   "ください", "パーセント", "は", "が", "を", "に", "何", "%", "か",
 ];
 
@@ -271,7 +338,15 @@ export function resolveOriginStableFactAnswer(message: string, nowMs: number): O
   const match = matchOriginStableFactQuestion(message);
   if (!match) return { status: "none" };
   const today = jstCivilDateString(nowMs);
-  const { fact } = match;
+  // Successor entries share the id and aliases; serve the one
+  // whose applicability period contains today. Before the
+  // first period / after the last, fall through to the
+  // matched entry so expiry reasons stay accurate.
+  const fact = ORIGIN_STABLE_FACTS.find((entry) =>
+    entry.id === match.fact.id
+    && today >= entry.effectiveFrom
+    && (entry.effectiveUntil === null || today < entry.effectiveUntil),
+  ) ?? match.fact;
   if (today < fact.effectiveFrom) return { status: "expired", fact, reason: "before-effective" };
   if (fact.effectiveUntil !== null && today >= fact.effectiveUntil) {
     return { status: "expired", fact, reason: "after-effective-until" };

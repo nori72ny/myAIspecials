@@ -83,9 +83,11 @@ function preliminaryClaimsValid(payload: JwtPayload, nowSeconds: number): payloa
   return true;
 }
 
-async function resolveSigningKey(kid: string, fetchImpl: FetchLike, nowMs: number): Promise<KeyObject | null> {
+async function resolveSigningKey(kid: string, fetchImpl: FetchLike | undefined, nowMs: number): Promise<KeyObject | null> {
   const cached = keyCache.get(kid);
   if (cached && cached.expiresAt > nowMs) return cached.key;
+  // 門番経由の注入が無い場合は JWKS を取りに行かず fail closed。
+  if (typeof fetchImpl !== 'function') return null;
   try {
     const response = await fetchImpl(JWKS_URL, {
       method: 'GET',
@@ -121,7 +123,7 @@ async function resolveSigningKey(kid: string, fetchImpl: FetchLike, nowMs: numbe
 
 export async function verifyCodingJobSmokeOidcV14(
   token: string,
-  options: { fetchImpl?: FetchLike; nowMs?: number } = {},
+  options: { fetchImpl: FetchLike; nowMs?: number },
 ): Promise<VerifiedCodingSmokeOidcV14 | null> {
   if (typeof token !== 'string' || Buffer.byteLength(token, 'utf8') > MAX_TOKEN_BYTES) return null;
   const parts = token.split('.');
@@ -141,8 +143,7 @@ export async function verifyCodingJobSmokeOidcV14(
   } catch {
     return null;
   }
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const key = await resolveSigningKey(header.kid, fetchImpl, nowMs);
+  const key = await resolveSigningKey(header.kid, options?.fetchImpl, nowMs);
   if (!key) return null;
   const verified = verifySignature('RSA-SHA256', Buffer.from(`${headerText}.${payloadText}`, 'ascii'), key, signature);
   if (!verified) return null;

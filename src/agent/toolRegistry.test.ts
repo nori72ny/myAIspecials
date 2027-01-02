@@ -682,6 +682,93 @@ describe('excerpt chrome cleaning and the extractive fallback (external comparis
     expect(fallback?.body).not.toContain('サイトマップ');
   });
 
+  it('prefers the basis-date exact-figure sentence over a merged headline (population re-audit)', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [{
+        title: '日本の人口1億2304万人、5年間で309万人減 2025年国勢調査速報値 - 日本経済新聞',
+        url: 'https://www.nikkei.com/article/example',
+        excerpt: '日本の人口1億2304万人、5年間で309万人減 2025年国勢調査速報値 総務省は29日、2025年国勢調査の人口速報値を公表した。25年10月1日時点の外国人を含む日本の総人口は1億2304万9524人で、20年の前回調査から309万6575人減った。',
+      }],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('25年10月1日時点');
+    expect(fallback?.body).toContain('1億2304万9524人');
+  });
+
+  it('does not lift a partial-population headline over the total figure', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        {
+          title: '日本人の人口1億2000万人割れ、1984年以来42年ぶり 人口動態調査 - 日本経済新聞',
+          url: 'https://www.nikkei.com/article/example',
+          excerpt: '日本人の人口1億2000万人割れ、1984年以来42年ぶり 人口動態調査 多様な観点からニュースを考える 総務省は29日、住民基本台帳に基づく1月1日時点の人口動態調査を発表した。',
+        },
+        {
+          title: '日本の人口 5年間で約310万人減（FNNプライムオンライン）',
+          url: 'https://example.com/fnn',
+          excerpt: '去年行われた国勢調査の速報によりますと、10月1日時点での日本の人口は1億2304万9524人でした。',
+        },
+      ],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('1億2304万9524人');
+  });
+
+  it('does not lift a non-Japanese sentence for a Japanese goal', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        {
+          title: '日本人口 - 維基百科',
+          url: 'https://zh.wikipedia.org/wiki/example',
+          excerpt: '日本是世界人口第十一大國,在已開發國家中排名第二,僅次於美國。',
+        },
+        {
+          title: '日本の人口 5年間で約310万人減（FNNプライムオンライン）',
+          url: 'https://example.com/fnn',
+          excerpt: '去年行われた国勢調査の速報によりますと、10月1日時点での日本の人口は1億2304万9524人でした。',
+        },
+      ],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('1億2304万9524人');
+  });
+
+  it('does not lift a stale-year sentence for a current-value goal', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [
+        {
+          title: '人口',
+          url: 'https://ja.wikipedia.org/wiki/example',
+          excerpt: 'なお、日本の総務省の2007年の年次推計では、総人口127,771千人に対し、老年人口27,464千人で21.5%であった。',
+        },
+        {
+          title: '日本の人口 5年間で約310万人減（FNNプライムオンライン）',
+          url: 'https://example.com/fnn',
+          excerpt: '去年行われた国勢調査の速報によりますと、10月1日時点での日本の人口は1億2304万9524人でした。',
+        },
+      ],
+    });
+    const fallback = extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact);
+    expect(fallback?.body).toContain('1億2304万9524人');
+    expect(fallback?.body).not.toContain('2007年');
+  });
+
+  it('returns undefined over irrelevant sources instead of lifting a wrong-subject sentence', () => {
+    const artifact = JSON.stringify({
+      provider: 'tavily',
+      sources: [{
+        title: '世界人口',
+        url: 'https://ja.wikipedia.org/wiki/example',
+        excerpt: '人口が1億人を超えている国は全部で16か国ある(2025年年央推計値)。国際連合の推計では2022年に80億人に達した。',
+      }],
+    });
+    expect(extractAgentResearchFallbackResult('日本の人口を調べて、出典付きで答えてください', artifact)).toBeUndefined();
+  });
+
   it('returns undefined when no source sentence carries a numeral', () => {
     const artifact = JSON.stringify({
       provider: 'wikipedia',
@@ -920,7 +1007,9 @@ describe('claim verification and search escalation (P0+P1, 2026-12-11)', () => {
     expect(researchExecutor).toHaveBeenCalledTimes(2);
     expect(composed?.body).not.toContain('1億2,304万');
     expect(composed?.body).toContain('（出典で確認できませんでした）');
-    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 1 });
+    // Correction recomposition (2026-12-13) spends the second
+    // model call even when escalation found nothing.
+    expect(composed?.numericGate).toMatchObject({ escalationStages: 3, modelCalls: 2 });
   });
 
   it('keeps the original body without recomposition when escalation supports it (budget 1)', async () => {

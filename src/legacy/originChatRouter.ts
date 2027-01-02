@@ -6,7 +6,7 @@ import { extractProvidedOriginEvidence } from "../lib/orchestration/OriginAnswer
 import { removeDanglingOriginCitationFragments } from "../lib/orchestration/OriginClaimCitation.js";
 import { enterAlterEgoMode, getAlterEgoPersonaId, isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
 import { DEFAULT_ORIGIN_CONTEXT_POLICY, minimizeOriginContext, type OriginContextPolicy } from "../lib/orchestration/OriginContextPolicy.js";
-import { buildOriginExecutionPlan, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_PROVIDER_ID, ORIGIN_GROQ_FREE_PROVIDER_ID, type OriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
+import { buildOriginCloudflareRoutePlan, buildOriginExecutionPlan, ORIGIN_CLOUDFLARE_WORKERS_AI_FREE_PROVIDER_ID, ORIGIN_GROQ_FREE_PROVIDER_ID, type OriginExecutionPlan } from "../lib/orchestration/OriginExecutionPolicy.js";
 import type { OriginFreeModelEvidence } from "../lib/orchestration/OriginFreeModelCatalog.js";
 import { decideOriginReviewForMessage } from "../lib/orchestration/OriginReviewPolicy.js";
 import { voiceConversationTurnSuffix } from "../voice/voiceConversationTurn.js";
@@ -26,7 +26,7 @@ import { applyOriginDateWeekdayVerificationGate } from "../lib/orchestration/Ori
 import { resolveOriginAgentWorkPlan, type OriginResolvedWorkPlan } from "../lib/orchestration/OriginServiceRegistry.js";
 import { generateOriginSupervisorArtifactsV2, ORIGIN_SUPERVISOR_VERSION_V2 } from "../lib/orchestration/OriginSupervisorV2.js";
 import { buildOriginProviderFailureDiagnostic, measureOriginProviderRequestChars, originDetailExpansionRequired, originExplicitBrevityRequested, originExplicitDetailRequested, OriginProviderError, summarizeOriginProviderAttempts, type OriginProviderAttemptDiagnostic, type OriginProviderExecutionRequest, type OriginProviderExecutionResult } from "./originProviderClient.js";
-import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover, type OriginProviderFailoverOptions } from "./originProviderFailover.js";
+import { assertOriginZeroCostExecutionResultWithFailover, executeOriginProviderWithFailover, executeOriginSynthesisWithFailover, originVerificationBudgetAvailable, type OriginProviderFailoverOptions } from "./originProviderFailover.js";
 import { ORIGIN_CLOUDFLARE_FREE_MODEL } from "../lib/orchestration/OriginCloudflareFreeModelCatalog.js";
 import { ORIGIN_GROQ_FREE_MODEL_ID } from "../lib/orchestration/OriginGroqFreeModelCatalog.js";
 import { assertGroundedResearchRecordsZeroCost, createGroundedResearchRecordsRetryExecutorWithDetail, createGroundedResearchSynthesisProviderRetryExecutor, type GroundedResearchSynthesisProviderRetryExecutor, type GroundedResearchSynthesisProviderRetryOutcome } from "./originRecordsRetryRoute.js";
@@ -107,6 +107,7 @@ import {
 import { buildComparisonRows, createComparisonBuildDiagnostics, renderComparisonFailureNote, renderComparisonTableAnswer, sanitizeComparisonRowsForDelivery, validateComparisonTableDelivery, verifiedComparisonSources } from "../research/originComparisonTable.js";
 import { comparisonCatalogForCompanies, comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
 import { resolveRecoveryTemplateFallbackMode, tryRecoveryTemplateFallback, type RecoveryTemplateFallbackResult } from "../research/groundedResearchTemplateFallback.js";
+import { evaluateSynthesisTriageShadow, resolveSynthesisTriageShadowEnabled, type SynthesisTriageShadowRecord } from "../research/groundedResearchSynthesisTriageShadow.js";
 import { logResearchDirectAnswerShadow, resolveResearchDirectAnswerMode, tryResearchDirectAnswer } from "../research/groundedResearchDirectAnswer.js";
 import {
   analyzeRefusalLikeOutput,
@@ -121,6 +122,12 @@ import {
 } from "../research/groundedResearchRefusalValidation.js";
 import { applyOriginUngroundedAssertionGate, extractOriginAnswerUrls, originChatSystemInstruction, originCloudflareRouteSystemInstruction, originCurrentDateInstruction, originDetailExpansionInstruction, originDetailLengthInstruction, originGroqRouteSystemInstruction, requiresOriginGroundedResearchRouted, stripUnverifiedAnswerUrls } from "./originChatResponsePolicy.js";
 import { applyOriginCodePatternGate } from "./originCodeDataEquivalence.js";
+import { applyOriginCommercialNumericGate, resolveOriginCommercialNumericGateMode } from "./originCommercialNumericGate.js";
+import { applyOriginCodeAnswerQualityGuardWithRegeneration } from "./originCodeGuardRepairPlan.js";
+import { cleanWeeklyQualityAnswer } from "./originWeeklyQuality.js";
+import { executeOriginCloudflareProvider } from "./originCloudflareProviderClient.js";
+import { getOriginCapacityLedgerSnapshot } from "./originProviderCapacityLedger.js";
+import { resolveOriginSplitReviewMode, tryOriginSplitReview } from "./originSplitReviewWiring.js";
 import { rasterProviderRuntimeStatusV15 } from "../creative/rasterProviderRegistryV15.js";
 import { hasOriginWeatherLocation, isOriginFollowUpToPreviousAnswer, isOriginWeatherRequest, isRefinementOfPreviousAnswer, originClientPolicy, parseOriginLocationContext, parseOriginLocationFailure, screenConversationForSend, type OriginChatBody, validateOriginChatMessages } from "./originChatValidation.js";
 import { buildOriginDirectionsAnswer, buildOriginLocationAwareResearchQuery, isOriginCurrentLocationDependent, parseOriginDirectionsQuestion } from "../location/originDirections.js";
@@ -1325,7 +1332,8 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         if (stableFactResolution.status === "hit") {
           const content = verifyOriginStableFactAnswer(lastUserMessage, stableFactResolution.answer, now());
           const reason = "安定事実テーブルに収載された公式の値から、検索もモデルも使わずに決定的に回答しました。";
-          return res.json({ content, answer: answerEnvelope(content, "ja", "not-required", reason), routing: { ...applicationRouting(requestId, reason), answerMode: "stable-fact" } });
+          const stableEvidence = [{ label: `${stableFactResolution.fact.sourcePublisher}「${stableFactResolution.fact.sourceTitle}」`, sourceUrl: stableFactResolution.fact.sourceUrl, evidenceLevel: "provided" as const, checks: { safeUrl: "passed" as const, content: "not-run" as const, freshness: "not-run" as const, claimSupport: "not-run" as const } }];
+          return res.json({ content, answer: answerEnvelope(content, "ja", "not-required", reason, stableEvidence), routing: { ...applicationRouting(requestId, reason), answerMode: "stable-fact" } });
         }
       } else if (stableFactMode === "shadow") {
         const stableFactRecord = originStableFactShadowRecord(lastUserMessage, now());
@@ -1895,6 +1903,13 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // attempt record so a slow or rejected dispatch can be
       // attributed to its payload from the response alone.
       let synthesisPayloadChars: number | undefined;
+      // Synthesis triage stage 1, shadow half
+      // (SYNTHESIS_RELIABILITY_DESIGN_2026-11-27 §8.2 / §9 PR-B):
+      // evaluated immediately before the synthesis dispatch below
+      // and recorded on every downstream routing block. Records
+      // only — delivery, route order, and validation are
+      // untouched; enforce is a separate coordinator ruling.
+      let synthesisTriageShadow: SynthesisTriageShadowRecord | undefined;
 
       // Research-latency design: the synthesis stage starts only
       // while more than the reserve is left; past that, the landing
@@ -1964,6 +1979,39 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
         );
         if (synthesisPlan.ok === true) {
           const synthesisStartedAt = now();
+          // Triage shadow (§8.2): would the deterministic route
+          // have been able to deliver this latest-value scalar
+          // with zero model calls? Evaluated on the exact pool
+          // the dispatch is about to read, before either the
+          // records or the text path runs. The verdict is
+          // recorded (log + routing, counts and codes only) and
+          // otherwise ignored — synthesis proceeds exactly as
+          // before. Switch ORIGIN_SYNTHESIS_TRIAGE_MODE=off
+          // disables recording.
+          if (resolveSynthesisTriageShadowEnabled(env)) {
+            synthesisTriageShadow = evaluateSynthesisTriageShadow({
+              question: lastUserMessage,
+              sources: grounded.sources,
+              nowMs: now(),
+              language: grounded.language,
+            });
+            console.info("[origin-chat] synthesis triage shadow", {
+              requestId,
+              synthesisTriageWouldTriage: synthesisTriageShadow.wouldTriage,
+              synthesisTriageAnswerType: synthesisTriageShadow.answerType,
+              synthesisTriageMissReasons: synthesisTriageShadow.missReasons,
+              ...(synthesisTriageShadow.voteStatus
+                ? { synthesisTriageVoteStatus: synthesisTriageShadow.voteStatus }
+                : {}),
+              ...(synthesisTriageShadow.resolution
+                ? { synthesisTriageResolution: synthesisTriageShadow.resolution }
+                : {}),
+              synthesisTriageAnchorConfigured: synthesisTriageShadow.anchor.configured,
+              synthesisTriageAnchorFetched: synthesisTriageShadow.anchor.fetched,
+              synthesisTriageValueSentenceSourceCount:
+                synthesisTriageShadow.anchor.valueSentenceSourceCount,
+            });
+          }
           // Records path (SYNTHESIS_RECORDS_DESIGN_2026-11-14 §14.3,
           // R-PR-3): when no output form was requested (§7.4 keeps
           // supervisor-artifact and inline-form requests on the text
@@ -2147,6 +2195,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                       ...(recordsResult.attempts ? { providerRouteAttempts: recordsResult.attempts } : {}),
                       ...(synthesisProviderAttempts.length > 0 ? { synthesisProviderAttempts } : {}),
                       ...(recordsOutcome.payloadChars !== undefined ? { recordsPayloadChars: recordsOutcome.payloadChars } : {}),
+                      ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
                       requestedOutputs: researchRequestedOutputs,
                       supervisorMode: researchRequestedOutputs.length > 0 ? ORIGIN_SUPERVISOR_VERSION_V2 : "research-only",
                       supervisorStatus: supervisorArtifacts.status,
@@ -2761,6 +2810,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                   ...(synthesisResult.attempts ? { providerRouteAttempts: synthesisResult.attempts } : {}),
                   ...(synthesisProviderAttempts.length > 0 ? { synthesisProviderAttempts } : {}),
                   ...(synthesisPayloadChars !== undefined ? { synthesisPayloadChars } : {}),
+                  ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
                   requestedOutputs: researchRequestedOutputs,
                   supervisorMode: researchRequestedOutputs.length > 0 ? ORIGIN_SUPERVISOR_VERSION_V2 : "research-only",
                   supervisorStatus: supervisorArtifacts.status,
@@ -2957,7 +3007,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // precedence), the publication gate still applies, and when
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
-      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
+      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
       if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0 && !researchResult.comparison) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,
@@ -3326,6 +3376,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             ? { synthesisProviderAttempts }
             : {}),
           ...(synthesisPayloadChars !== undefined ? { synthesisPayloadChars } : {}),
+          ...(synthesisTriageShadow ? { synthesisTriageShadow } : {}),
           requestedOutputs: researchRequestedOutputs,
           supervisorMode: researchRequestedOutputs.length > 0 ? "research-output-contract-v1" : "research-only",
           downstreamDeliverablePending: researchNeedsDownstreamDeliverable,
@@ -3382,8 +3433,95 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       const detailLengthSuffix = !voiceTurnSuffix && originExplicitDetailRequested(contextResult.window.messages) && !originExplicitBrevityRequested(contextResult.window.messages)
         ? `\n\n${originDetailLengthInstruction(/[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en")}`
         : "";
-      const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix };
-      let result = await execute(providerRequest); assertOriginZeroCostExecutionResultWithFailover(result, planningResult.plan.modelId);
+      const providerRequest: OriginProviderExecutionRequest = { plan: { ...planningResult.plan, timeoutMs: Math.min(planningResult.plan.timeoutMs, MAX_PROVIDER_ATTEMPT_TIMEOUT_MS) }, messages: contextResult.window.messages, systemInstruction: fullSystemInstruction + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, cloudflareSystemInstruction: originCloudflareRouteSystemInstruction(fullSystemInstruction, planningResult.plan.taskType) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix, groqSystemInstruction: originGroqRouteSystemInstruction(answerQualityPolicy.businessPlanning, { alterEgo: isAlterEgoMode(), alterEgoPersona: getAlterEgoPersonaId() }) + premiseGuardBlockSuffix + voiceTurnSuffix + detailLengthSuffix };
+      // Split review (design E05_SPLIT_WIRING_DESIGN_2026-12-26):
+      // default OFF keeps the single-shot path byte-identical. Shadow
+      // records the decision only (no generation). Enforce runs units
+      // on the direct Cloudflare executor only -- code fragments never
+      // enter failover, so they cannot flow to another route -- and
+      // adopts the deterministic form-A rendering when at least one
+      // unit succeeded (partial ranges are disclosed in the text).
+      // Zero successful units fall back to the unchanged single-shot
+      // path rather than fabricating routing evidence for a failed
+      // aggregate. Each unit result is zero-cost asserted inside the
+      // Cloudflare executor; the aggregate re-checks $0 before use.
+      let result: OriginProviderExecutionResult | null = null;
+      let splitReviewAdopted = false;
+      const splitReviewMode = resolveOriginSplitReviewMode(env);
+      if (splitReviewMode !== "off") {
+        const unitResults: OriginProviderExecutionResult[] = [];
+        const split = await tryOriginSplitReview({
+          mode: splitReviewMode,
+          classification: planningResult.plan.taskType,
+          message: lastUserMessage,
+          dayNeuronEstimate: getOriginCapacityLedgerSnapshot(now()).cloudflareNeurons.trackedEstimateNeurons,
+          runner: async (prompt, timeoutMs) => {
+            const planResult = buildOriginCloudflareRoutePlan(
+              { ...planningResult.plan, timeoutMs },
+              { nowMs: now() },
+            );
+            if (planResult.ok === false) {
+              return { kind: "error" as const, errorCode: "evidence-stale", retryable: false };
+            }
+            try {
+              const unitResult = await executeOriginCloudflareProvider(
+                {
+                  plan: planResult.plan,
+                  messages: [{ role: "user", content: prompt }],
+                  systemInstruction: "",
+                  cloudflareSystemInstruction: "",
+                  splitReviewUnitRequest: true,
+                },
+                env,
+              );
+              unitResults.push(unitResult);
+              return { kind: "body" as const, body: unitResult.text };
+            } catch (error) {
+              if (error instanceof OriginProviderError) {
+                const upstream = error.diagnostic?.upstreamErrorCode;
+                return {
+                  kind: "error" as const,
+                  errorCode: error.status === 429 ? "429" : upstream ? `${error.code}:${upstream}` : error.code,
+                  retryable: error.retryable,
+                };
+              }
+              return { kind: "error" as const, errorCode: "RUNNER_ERROR", retryable: false };
+            }
+          },
+        });
+        console.info("[origin-chat] split review decision", {
+          requestId,
+          splitReviewMode,
+          reason: split.decision.reason,
+          batchCount: split.decision.batchCount,
+          ...(split.status ? { status: split.status } : {}),
+          unitsSucceeded: unitResults.length,
+        });
+        if (split.text && unitResults.length > 0) {
+          if (unitResults.some((unit) => unit.actualCostUsd !== 0 || unit.usage.costUsd !== 0)) {
+            throw new OriginProviderError("PROVIDER_COST_UNVERIFIED", "無料実行の費用を確認できません。", 502, false);
+          }
+          const first = unitResults[0]!;
+          result = {
+            text: split.text,
+            transportRequestCount: unitResults.reduce((sum, unit) => sum + (unit.transportRequestCount ?? 0), 0),
+            actualCostUsd: 0,
+            providerDataPolicy: first.providerDataPolicy,
+            routingEvidence: first.routingEvidence,
+            usage: {
+              promptTokens: unitResults.reduce((sum, unit) => sum + (unit.usage.promptTokens ?? 0), 0),
+              completionTokens: unitResults.reduce((sum, unit) => sum + (unit.usage.completionTokens ?? 0), 0),
+              totalTokens: unitResults.reduce((sum, unit) => sum + (unit.usage.totalTokens ?? 0), 0),
+              costUsd: 0,
+            },
+          };
+          splitReviewAdopted = true;
+        }
+      }
+      if (result === null) {
+        result = await execute(providerRequest);
+        assertOriginZeroCostExecutionResultWithFailover(result, planningResult.plan.modelId);
+      }
       // Recovery build Stage 1, PR-5: refusal output validation
       // with ONE bounded re-execution (J-05: the round-5 direct path
       // ended in a one-line model refusal for a benign question with
@@ -3403,7 +3541,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // the single retry. The publication gate's hold (I-04's shape)
       // is a gate outcome, not a model refusal, and is out of scope
       // here by design.
-      const directRefusalMode = resolveRecoveryRefusalValidationMode(env);
+      const directRefusalMode = splitReviewAdopted ? "off" : resolveRecoveryRefusalValidationMode(env);
       if (directRefusalMode !== "off") {
         const directLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
         const refusalAnalysis = analyzeRefusalLikeOutput(result.text, directLanguage);
@@ -3449,7 +3587,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // Truncated answers are out of scope — the provider clients'
       // segment continuation already owns cut-off recovery. Voice
       // turns are exempt, as in stage 1.
-      if (!voiceTurnSuffix && result.truncated !== true && originDetailExpansionRequired(planningResult.plan.taskType, contextResult.window.messages, result.text)) {
+      if (!splitReviewAdopted && !voiceTurnSuffix && result.truncated !== true && originDetailExpansionRequired(planningResult.plan.taskType, contextResult.window.messages, result.text)) {
         const expansionLanguage = /[ぁ-んァ-ヶ一-龠]/.test(lastUserMessage) ? "ja" : "en";
         try {
           const expansion = await execute({
@@ -3503,6 +3641,37 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       if (codePatternGate.repaired.length > 0 || codePatternGate.remaining.length > 0) {
         console.info("[origin-chat] code pattern gate", { requestId, repaired: codePatternGate.repaired, remaining: codePatternGate.remaining });
       }
+      // Code answer quality guard (2026-12-27): default OFF.
+      // Shadow logs violation codes only; disclose applies the
+      // re-verified deterministic P0 repair (COALESCE / expected
+      // total / attack condition) and appends a violation-specific
+      // disclosure for anything remaining. Rollback: off.
+      // Disclose mode only: a P0 surviving deterministic repair
+      // (missing fix code) gets ONE bounded regeneration through
+      // the same free route, adopted only after guard re-check;
+      // any failure keeps the safe-fail disclosure. Split-review
+      // aggregates are never regenerated.
+      const codeQualityGuard = await applyOriginCodeAnswerQualityGuardWithRegeneration(
+        codePatternGate.text,
+        env,
+        splitReviewAdopted
+          ? undefined
+          : async (instruction) => {
+              const regeneration = await execute({
+                ...providerRequest,
+                messages: [
+                  ...providerRequest.messages,
+                  { role: "assistant", content: codePatternGate.text },
+                  { role: "user", content: instruction },
+                ],
+              });
+              assertOriginZeroCostExecutionResultWithFailover(regeneration, planningResult.plan.modelId);
+              return regeneration.text;
+            },
+      );
+      if (codeQualityGuard.violations.length > 0) {
+        console.info("[origin-chat] code answer quality guard", { requestId, mode: codeQualityGuard.mode, violations: codeQualityGuard.violations, disclosed: codeQualityGuard.disclosed, action: codeQualityGuard.action, repaired: codeQualityGuard.repairedViolations, remaining: codeQualityGuard.remainingViolations, regenerated: codeQualityGuard.regenerated });
+      }
       // Numeric audit gate (stage 1 shadow / stage 2 enforcement):
       // planning/marketing answers are re-checked deterministically.
       // In shadow mode (the default) the outcome is only logged and the
@@ -3510,10 +3679,26 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // (ORIGIN_BUSINESS_PLANNING_AUDIT_MODE=enforce) the gate returns
       // the text to deliver — deterministically corrected figures plus
       // a plain-language disclosure note for what could not be fixed.
+      // Weekly quality 2026-12-28 (major 2): drop model-mimicked
+      // unrelated code disclosure / false auto-check notes before
+      // the audit gate and delivery see the text.
+      const weeklyCleanup = cleanWeeklyQualityAnswer({ requestText: lastUserMessage, answerText: codeQualityGuard.text });
+      if (weeklyCleanup.removed.length > 0) {
+        console.info("[origin-chat] weekly quality cleanup", { requestId, removed: weeklyCleanup.removed });
+      }
+      // Commercial numeric gate (§110 DR-P92, PR #1764 rebased):
+      // this direct path holds no retrieved sources, so a sentence
+      // asserting a commercial figure (fee / rate / partner count)
+      // has nothing behind it. Runs after weekly cleanup, before
+      // the audit/date/publication gates see the text.
+      const commercialNumericGate = applyOriginCommercialNumericGate(lastUserMessage, weeklyCleanup.text, { mode: resolveOriginCommercialNumericGateMode(env) });
+      if (commercialNumericGate.removedCount > 0) {
+        console.info("[origin-chat] commercial numeric gate", { requestId, mode: commercialNumericGate.mode, removedCount: commercialNumericGate.removedCount, replaced: commercialNumericGate.replaced });
+      }
       const auditGate = applyOriginBusinessPlanningAuditGate({
         requestId,
         profile: answerQualityPolicy.businessPlanning,
-        answerText: codePatternGate.text,
+        answerText: commercialNumericGate.text,
         requestText: lastUserMessage,
         fallbackText: intentInput,
         env,
@@ -3554,7 +3739,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // never altered.
       logOriginNumericLedgerShadow({
         requestId,
-        answerText: codePatternGate.text,
+        answerText: codeQualityGuard.text,
         requestText: lastUserMessage,
       });
       // Premise-examination form (formulation layer, first step;
@@ -3660,7 +3845,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // behaviour around it exactly.
       let directAnswerVerification: Record<string, unknown> | null = null;
       let directVerificationEnvelope: { status: OriginAnswerVerificationStatus; summary: string; limitation: string | null } | null = null;
-      if (resolveOriginAnswerVerificationEffectiveMode(env) === "shadow") {
+      if (resolveOriginAnswerVerificationEffectiveMode(env) === "shadow" && originVerificationBudgetAvailable(startedAt, now())) {
         const publicationGateFired = publicationGate.summary !== null
           && (publicationGateFiringKinds(publicationGate.summary).length > 0
             || publicationGate.summary.counts["official-price"] > 0);
@@ -3732,7 +3917,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // request.
       let directCodeEquivalenceVerification: Record<string, unknown> | null = null;
       const codeEquivalenceEffectiveMode = resolveOriginCodeEquivalenceVerificationEffectiveMode(env);
-      if (codeEquivalenceEffectiveMode !== "off") {
+      if (codeEquivalenceEffectiveMode !== "off" && originVerificationBudgetAvailable(startedAt, now())) {
         const codeEquivalenceTarget = classifyOriginCodeEquivalenceTarget({
           message: lastUserMessage,
           answerText: deliverableText,
@@ -3773,10 +3958,14 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                 // The same deterministic gates the original answer
                 // passed, in the same order, on the regenerated text.
                 const retryAssertionGate = applyOriginUngroundedAssertionGate(lastUserMessage, normalizeLatexToPlainText(retryResult.text), false);
+                const retryCommercialNumericGate = applyOriginCommercialNumericGate(lastUserMessage, retryAssertionGate.text, { mode: resolveOriginCommercialNumericGateMode(env) });
+                if (retryCommercialNumericGate.removedCount > 0) {
+                  console.info("[origin-chat] commercial numeric gate (retry)", { requestId, mode: retryCommercialNumericGate.mode, removedCount: retryCommercialNumericGate.removedCount, replaced: retryCommercialNumericGate.replaced });
+                }
                 const retryAuditGate = applyOriginBusinessPlanningAuditGate({
                   requestId,
                   profile: answerQualityPolicy.businessPlanning,
-                  answerText: retryAssertionGate.text,
+                  answerText: retryCommercialNumericGate.text,
                   requestText: lastUserMessage,
                   fallbackText: intentInput,
                   env,

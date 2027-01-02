@@ -54,7 +54,7 @@
  *   - Prompt enhancement (fail-soft): the user prompt is first rewritten by
  *     the free chat model for composition/texture/lighting. Any failure
  *     keeps the original prompt. See rasterPromptEnhancementV15.
- *   - Model choice: FLUX.2 Klein 4B is the default (~126 reserved Neurons
+ *   - Model choice: FLUX.2 Klein 4B is the default (~105 reserved Neurons
  *     per 1024x1024 candidate). FLUX.2 Klein 9B is an explicit opt-in via
  *     ORIGIN_CLOUDFLARE_IMAGE_MODEL (~1,373 Neurons per candidate, ~11x the
  *     cost for a higher-quality model). Models without published Neuron
@@ -226,6 +226,93 @@ export type CloudflareRasterReconciliationFailureUsageV15 = {
     errorDetail: string | null;
   }[];
 };
+
+/**
+ * Per-candidate diagnostics for a final failure (2026-12-23): numbers,
+ * booleans, and machine identifiers only — no prompt text, no image
+ * data, no critic free text. Carried on the thrown error so the router
+ * can return it in the failure response; until now it existed only in
+ * the server log, so a production final failure could not be attributed
+ * (gate rejection vs transient) from the response alone.
+ */
+export type CloudflareRasterCandidateDiagnosticV15 = {
+  index: number;
+  retried: boolean;
+  gate: 'semantic' | 'structural' | 'none';
+  semanticScore: number | null;
+  errorCode: string | null;
+  errorDetail?: string;
+  /**
+   * Semantic-rejection attribution (2026-12-27, retro 422 diagnosis):
+   * axis names below the floor, per-axis defect counts, and the safety
+   * flag — identifiers and numbers only. The aggregate score alone
+   * (e.g. 93) cannot distinguish one axis at 2 from a safety failure,
+   * so a production 422 could not be triaged from the response.
+   */
+  semanticAxesBelowFloor?: readonly string[];
+  semanticDefectCounts?: Readonly<Record<string, number>>;
+  semanticSafetyPassed?: boolean;
+};
+
+export type CloudflareRasterFailureAttestationV15 = {
+  /**
+   * True only when every attempt collapsed to the generic
+   * RASTER_GENERATION_FAILED AND each sanitized sub-reason carries a
+   * coded network cause known to be transient (see
+   * TRANSIENT_NETWORK_CAUSES_V15). A bare error class never attests:
+   * it could be a local defect.
+   */
+  genericCauseAttestedTransient: boolean;
+  /** Stage 1 free-plan proof passed for this request. */
+  freeProofVerified: boolean;
+  /** Pricing evidence still inside its freshness window at failure time. */
+  priceEvidenceFresh: boolean;
+};
+
+/** Final failure: no candidate passed; diagnostics + attestation attached. */
+export class CloudflareRasterCandidatesRejectedErrorV15 extends Error {
+  readonly candidateDiagnostics: readonly CloudflareRasterCandidateDiagnosticV15[];
+  readonly attestation: CloudflareRasterFailureAttestationV15;
+
+  constructor(
+    code: string,
+    candidateDiagnostics: readonly CloudflareRasterCandidateDiagnosticV15[],
+    attestation: CloudflareRasterFailureAttestationV15,
+  ) {
+    super(code);
+    this.name = 'CloudflareRasterCandidatesRejectedErrorV15';
+    this.candidateDiagnostics = candidateDiagnostics;
+    this.attestation = attestation;
+  }
+}
+
+/**
+ * Coded network causes (undici / errno identifiers) that are transient
+ * by nature: the connection never completed or was reset mid-flight.
+ * Anything else — including a bare TypeError with no coded cause —
+ * stays unattested and the client must not retry the generic code.
+ */
+const TRANSIENT_NETWORK_CAUSES_V15 = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function attestedTransientDetail(errorDetail: string | null): boolean {
+  if (!errorDetail) return false;
+  const separator = errorDetail.lastIndexOf(':');
+  if (separator < 0) return false;
+  return TRANSIENT_NETWORK_CAUSES_V15.has(errorDetail.slice(separator + 1));
+}
 
 /** Stage 5 failure: the image exists but its consumption is unproven. */
 export class CloudflareRasterUsageReconciliationErrorV15 extends Error {
@@ -561,6 +648,23 @@ export async function generateCloudflareRasterImageFreeProofV15(
     // behind a semantic rejection are in the semantic critic's own
     // '[raster-semantic-critic] verdict rejected' records. Nothing here
     // reaches the client, and the thrown error below is unchanged.
+    const candidateDiagnostics: CloudflareRasterCandidateDiagnosticV15[] = attempts.map(candidate => ({
+      index: candidate.index,
+      retried: candidate.retried,
+      gate: candidate.semantic ? 'semantic' : candidate.structural ? 'structural' : 'none',
+      semanticScore: candidate.semantic?.score ?? null,
+      errorCode: candidate.errorCode,
+      ...(candidate.errorDetail ? { errorDetail: candidate.errorDetail } : {}),
+      ...(candidate.semantic ? {
+        semanticAxesBelowFloor: Object.entries(candidate.semantic.scores)
+          .filter(([, axisScore]) => axisScore < 3)
+          .map(([axis]) => axis),
+        semanticDefectCounts: Object.fromEntries(
+          Object.entries(candidate.semantic.defectCodes).map(([axis, codes]) => [axis, codes.length]),
+        ),
+        semanticSafetyPassed: candidate.semantic.safetyPassed,
+      } : {}),
+    }));
     console.error('[raster-free-generation] all candidates rejected', {
       rejection: attempts.some(candidate => candidate.semantic)
         ? 'semantic'
@@ -570,20 +674,35 @@ export async function generateCloudflareRasterImageFreeProofV15(
       candidatesPlanned,
       candidatesAttempted: attempts.length,
       retryUsed,
-      candidates: attempts.map(candidate => ({
-        index: candidate.index,
-        retried: candidate.retried,
-        gate: candidate.semantic ? 'semantic' : candidate.structural ? 'structural' : 'none',
-        semanticScore: candidate.semantic?.score ?? null,
-        errorCode: candidate.errorCode,
-        ...(candidate.errorDetail ? { errorDetail: candidate.errorDetail } : {}),
-      })),
+      candidates: candidateDiagnostics,
     });
+    // Failure attestation for the client's retry decision (2026-12-23).
+    // Reaching this point means Stage 1 free-plan proof passed, so
+    // freeProofVerified is factual, not assumed. Pricing freshness is
+    // re-checked at failure time. The generic code is attested transient
+    // only when EVERY attempt collapsed to it with a coded transient
+    // network cause; a single unattested attempt closes the gate.
+    let priceEvidenceFresh = true;
+    try {
+      assertCloudflareRasterPricingEvidenceCurrentV15(now());
+    } catch {
+      priceEvidenceFresh = false;
+    }
+    const attestation: CloudflareRasterFailureAttestationV15 = {
+      genericCauseAttestedTransient: attempts.length > 0 && attempts.every(candidate =>
+        candidate.errorCode === 'RASTER_GENERATION_FAILED'
+        && attestedTransientDetail(candidate.errorDetail)),
+      freeProofVerified: true,
+      priceEvidenceFresh,
+    };
     // Nothing deliverable. Prefer the most informative failure: a semantic
     // rejection over a structural one over the first provider error.
-    if (attempts.some(candidate => candidate.semantic)) throw new Error('RASTER_SEMANTIC_CRITIC_REJECTED');
-    if (attempts.some(candidate => candidate.structural)) throw new Error('RASTER_STRUCTURAL_CRITIC_REJECTED');
-    throw new Error(attempts[0]?.errorCode ?? 'RASTER_GENERATION_FAILED');
+    const failureCode = attempts.some(candidate => candidate.semantic)
+      ? 'RASTER_SEMANTIC_CRITIC_REJECTED'
+      : attempts.some(candidate => candidate.structural)
+        ? 'RASTER_STRUCTURAL_CRITIC_REJECTED'
+        : (attempts[0]?.errorCode ?? 'RASTER_GENERATION_FAILED');
+    throw new CloudflareRasterCandidatesRejectedErrorV15(failureCode, candidateDiagnostics, attestation);
   }
 
   // Stage 5: post-generation usage reconciliation. Images exist at this

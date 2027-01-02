@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { Mic, Square, Volume2, X } from 'lucide-react';
+import { AudioLines, Mic, Square, Volume2, X } from 'lucide-react';
 import type { OriginLanguage } from '../i18n';
 import {
   getVoiceOutputAvailability,
@@ -13,6 +13,10 @@ import {
 
 interface Props {
   language: OriginLanguage;
+  /** Guide line shows on the home screen only; in a conversation
+   *  its height pushed the sticky presence bar over the first
+   *  message (E2E 2026-12-25). Controls/notices unaffected. */
+  guideVisible?: boolean;
   /** Injectable for tests; the app uses the shared controller. */
   controller?: VoiceConversationController;
 }
@@ -46,7 +50,7 @@ interface Props {
  * in-conversation control band and any notice that has to surface
  * while the mode rests.
  */
-export default function VoiceConversationBar({ language, controller = voiceConversation }: Props) {
+export default function VoiceConversationBar({ language, controller = voiceConversation, guideVisible = true }: Props) {
   const availability = useSyncExternalStore(
     subscribeVoiceOutputAvailability,
     getVoiceOutputAvailability,
@@ -70,17 +74,39 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     }
   }, [availability, supported, controller]);
 
-  if (availability !== 'available' || !supported) return null;
-
   const ja = language === 'ja';
   const { mode, phase, wakeWaiting, interimText, notice } = state;
+
+  // The wake/end guide line is always visible above the composer
+  // (2026-12-24 Preview finding: gating it on availability/support
+  // hid it entirely in environments where conversation cannot
+  // start, so the phrases were nowhere on the top screen). Only
+  // the controls stay fail-closed; the guide itself starts
+  // nothing. Japanese and English phrases are shown together.
+  const guide = guideVisible ? (
+    <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
+      <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
+        {ja
+          ? '呼びかけ待受ONで開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます'
+          : 'With wake standby ON, start: "Hi, Pixel"（ハイ、ピクセル）/ End: "Bye-bye, Pixel"（バイバイ、ピクセル）. Former names also work'}
+      </p>
+    </div>
+  ) : null;
+
+  if (availability !== 'available' || !supported) return guide;
 
   const noticeText = notice === 'daily-limit'
     ? (ja ? '今日の会話の上限に達しました' : 'You have reached today’s conversation limit')
     : notice === 'unsupported'
       ? (ja ? 'このブラウザでは会話を使えません' : 'Conversation is not available in this browser')
+      : notice === 'local-unavailable'
+        ? (ja ? '端末内での音声認識を確認できないため、会話と呼びかけ待受を開始しません。対応ブラウザで日本語の音声認識パックを導入してから、もう一度お試しください' : 'On-device speech recognition could not be confirmed, so conversation and wake-phrase standby will not start. Install the Japanese on-device recognition pack in a supported browser, then try again')
       : notice === 'permission-denied'
         ? (ja ? 'マイクの使用が許可されませんでした。ブラウザの設定でマイクを許可してください' : 'Microphone access was not allowed. Please allow the microphone in your browser settings')
+      : notice === 'network-unavailable'
+        ? (ja ? '音声認識で通信エラーが続きました。接続を確認してから、もう一度お試しください。文字入力はそのまま使えます' : 'Speech recognition kept hitting a network error. Check your connection, then try again. Text input still works')
+      : notice === 'microphone-unavailable'
+        ? (ja ? 'マイクを使えませんでした。接続を確認し、他のアプリがマイクを使っていないか確かめてから、もう一度お試しください。文字入力はそのまま使えます' : 'The microphone could not be used. Check its connection and that no other app is using it, then try again. Text input still works')
         : notice === 'failed'
           ? (ja ? 'うまくいきませんでした。もう一度お試しください' : 'Something did not work. Please try again')
           : null;
@@ -101,11 +127,21 @@ export default function VoiceConversationBar({ language, controller = voiceConve
 
   if (mode === 'off') {
     // The idle entry moved into the composer's action row
-    // (VoiceConversationEntry); above the composer only a pending
-    // notice (daily limit, permission, failure) still surfaces.
-    if (!noticeText) return null;
+    // (VoiceConversationEntry). Above the composer, one muted line
+    // keeps the wake/end phrases visible as the main display
+    // (owner rename 2026-12-23: 「ハイ、ピクセル」 starts when wake
+    // waiting is armed, 「バイバイ、ピクセル」 ends the conversation;
+    // the former 「ハイ、オリン」 stays accepted as a secondary
+    // note), plus any pending notice (daily limit, permission,
+    // failure). Recognition accepts both phrase pairs
+    // (voiceSpeechRecognition WAKE_PHRASES / END_PHRASES).
     return (
-      <div data-testid="voice-conversation-bar" className="mb-2 px-1 text-sm">
+      <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
+        <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
+          {ja
+            ? '呼びかけ待受ONで開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます'
+            : 'With wake standby ON, start: "Hi, Pixel"（ハイ、ピクセル）/ End: "Bye-bye, Pixel"（バイバイ、ピクセル）. Former names also work'}
+        </p>
         {noticeRow}
       </div>
     );
@@ -116,9 +152,9 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     : phase === 'thinking'
         ? (ja ? '考え中です' : 'Thinking…')
         : phase === 'speaking'
-          ? (ja ? 'オリンが話しています' : 'Orin is speaking')
+          ? (ja ? 'ピクセルが話しています' : 'Pixel is speaking')
           : wakeWaiting
-            ? (ja ? '「ハイ、オリン」と呼びかけてください' : 'Say "Hi, Orin" to start')
+            ? (ja ? '「ハイ、ピクセル」と呼びかけてください（「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」でも使えます）' : 'Say "Hi, Pixel" to start ("Hi, Norin", "Hi, Marosuke" and "Hi, Orin" also work)')
             : (ja ? '待機中です' : 'Standing by');
 
   const mainLabel = phase === 'listening'
@@ -161,7 +197,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
           </button>
           <button
             type="button"
-            data-testid="voice-conversation-stop"
+            data-testid="voice-conversation-stop" data-gesture-allow="voice-conversation-stop" data-gesture-action="close"
             aria-label={ja ? '会話を終える' : 'End conversation'}
             onClick={() => controller.stopConversation()}
             className="origin-secondary-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-2 text-sm font-semibold"
@@ -174,7 +210,7 @@ export default function VoiceConversationBar({ language, controller = voiceConve
         <p data-testid="voice-conversation-interim" className="origin-muted m-0 mt-1 truncate text-sm">{interimText}</p>
       )}
       {phase === 'listening' && !interimText && (
-        <p className="origin-muted m-0 mt-1 text-sm">{ja ? '終わるときは「バイバイ、オリン」と言ってください' : 'Say "Bye-bye, Orin" to end'}</p>
+        <p className="origin-muted m-0 mt-1 text-sm">{ja ? '終わるときは「バイバイ、ピクセル」と言ってください（「バイバイ、のりん」「バイバイ、まろすけ」「バイバイ、オリン」でも使えます）' : 'Say "Bye-bye, Pixel" to end ("Bye-bye, Norin", "Bye-bye, Marosuke" and "Bye-bye, Orin" also work)'}</p>
       )}
       {noticeRow}
     </div>
@@ -212,12 +248,13 @@ export function VoiceConversationEntry({ language, controller = voiceConversatio
     <button
       type="button"
       data-testid="voice-conversation-start"
-      aria-label={ja ? 'オリンと会話' : 'Talk with Orin'}
+      aria-label={ja ? 'ピクセルと会話' : 'Talk with Pixel'}
+      title={ja ? 'ピクセルと声で会話する' : 'Talk with Pixel by voice'}
       onClick={() => controller.pressMainButton()}
       className="origin-conversation-entry"
     >
       <span className="origin-conversation-entry__pill">
-        <Mic aria-hidden="true" size={16} />
+        <AudioLines aria-hidden="true" size={16} />
         <span className="origin-conversation-entry__label">{ja ? '会話' : 'Talk'}</span>
       </span>
     </button>

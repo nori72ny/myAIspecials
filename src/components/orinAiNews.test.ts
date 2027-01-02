@@ -88,8 +88,8 @@ describe('orinAiNews time texts', () => {
   });
 
   it('renders the digest updated date and the fetch time', () => {
-    expect(orinAiNewsDigestUpdatedText('2026-11-25', true)).toBe('11月25日更新');
-    expect(orinAiNewsDigestUpdatedText('2026-11-25', false)).toBe('Updated Nov 25');
+    expect(orinAiNewsDigestUpdatedText('2026-11-25', true)).toBe('2026年11月25日更新');
+    expect(orinAiNewsDigestUpdatedText('2026-11-25', false)).toBe('Updated Nov 25, 2026');
     expect(orinAiNewsDigestUpdatedText('25/11/2026', true)).toBeNull();
     const fetched = orinAiNewsFetchedAtText('2026-11-25T06:04:00.000Z', true);
     expect(fetched).toMatch(/^\d{2}:\d{2} 時点$/);

@@ -907,7 +907,7 @@ const PATTERN3_REPLACEMENTS: ReadonlyArray<{
   {
     code: "claim-propagation-determines-leakage",
     sentence: "例外の伝搬それ自体で情報漏洩が決まるわけではありません。漏れるかどうかは、呼び出し側が何を表示するかで決まります",
-    cell: "伝搬自体では漏洩は決まらない（表示側の問題）",
+    cell: "伝搬それ自体で漏洩するわけではない（表示側の問題）",
     fires: (sentence) =>
       PROPAGATION_TERM.test(sentence)
       && LEAKAGE_TERM.test(sentence)

@@ -131,7 +131,7 @@ const KANJI = String.raw`[〇零一二三四五六七八九十百千万億兆]+`
 // this way; a single-group extractor fragments the value into
 // pieces that then fail to match the same figure written
 // differently on the other side.
-const COMPOUND = String.raw`(?:${NUM}\s*兆\s*(?:${NUM}\s*億\s*)?(?:${NUM}\s*万\s*)?(?:${NUM})?|${NUM}\s*億\s*(?:${NUM}\s*万\s*)?(?:${NUM})?|${NUM}\s*万\s*(?:${NUM})?)`;
+const COMPOUND = String.raw`(?:${NUM}\s*兆\s*(?:${NUM}\s*億\s*)?(?:${NUM}\s*万\s*)?(?:${NUM}\s*千\s*)?(?:${NUM})?|${NUM}\s*億\s*(?:${NUM}\s*万\s*)?(?:${NUM}\s*千\s*)?(?:${NUM})?|${NUM}\s*万\s*(?:${NUM}\s*千\s*)?(?:${NUM})?|${NUM}\s*千\s*(?:${NUM})?)`;
 const CLAIM_RE = new RegExp(
   String.raw`(約|およそ|ほぼ)?\s*(${COMPOUND}|${NUM}|${KANJI})\s*(${UNIT_RE})?` +
   String.raw`(?:\s*[〜~～\-–—]\s*(${COMPOUND}|${NUM}|${KANJI})\s*(${UNIT_RE})?)?` +
@@ -139,7 +139,7 @@ const CLAIM_RE = new RegExp(
   'g',
 );
 
-const SCALE_MUL: Record<string, number> = { 万: 1e4, 億: 1e8, 兆: 1e12 };
+const SCALE_MUL: Record<string, number> = { 千: 1e3, 万: 1e4, 億: 1e8, 兆: 1e12 };
 
 function toValue(token: string): { value: number; sig: number; scaled: boolean } | null {
   const trimmed = token.replace(/\s+/g, '');
@@ -157,11 +157,11 @@ function toValue(token: string): { value: number; sig: number; scaled: boolean }
   let digits = '';
   let scaled = false;
   let rest = trimmed;
-  const groupRe = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?([万億兆])?/;
+  const groupRe = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?([千万億兆])?/;
   while (rest.length > 0) {
     const m = groupRe.exec(rest);
     if (!m) return null;
-    const numText = (m[0] as string).replace(/[万億兆]$/, '');
+    const numText = (m[0] as string).replace(/[千万億兆]$/, '');
     const n = Number(numText.replace(/,/g, ''));
     if (!Number.isFinite(n)) return null;
     const scale = m[2];

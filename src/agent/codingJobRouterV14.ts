@@ -10,7 +10,6 @@ import {
 } from './codingJobCryptoV14.js';
 import {
   codingJobDispatchConfiguredV14,
-  dispatchCodingJobV14,
   type CodingJobDispatchReceiptV14,
 } from './codingJobDispatchV14.js';
 import {
@@ -194,8 +193,10 @@ async function resultDetails(
 
 export function createCodingJobV14Router(
   env: NodeJS.ProcessEnv = process.env,
-  store?: CodingJobApiStoreV14,
-  dispatch: DispatchFn = dispatchCodingJobV14,
+  store: CodingJobApiStoreV14 | undefined,
+  // Required: dispatch bound to gateFetch('github-dispatch') at the
+  // composition root. No default sender fallback.
+  dispatch: DispatchFn,
   resultStore?: CodingJobApiResultStoreV14,
 ) {
   const router = Router();

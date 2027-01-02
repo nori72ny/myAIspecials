@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Pool, type QueryResult } from 'pg';
 import { createAgentRunSchemaEnsuringExecutor } from './agentRunSchema.js';
+import { normalizeAgentRunDispatchLog } from './agentRunDispatchLog.js';
 import {
   AGENT_RUN_ID_PATTERN,
   AGENT_RUN_OWNER_BINDING_PATTERN,
@@ -19,6 +20,7 @@ import {
   normalizeAgentRunPlanDigest,
   normalizeAgentRunPriorResumeAttempts,
   normalizeAgentRunPriority,
+  normalizeAgentRunDispatchLogForWrite,
   normalizeAgentRunQuotaLedger,
   normalizeAgentRunStepsState,
   validateCreateAgentRunInput,
@@ -53,7 +55,7 @@ const MAX_ARTIFACT_SWEEP = 1000;
 const DEFAULT_ARTIFACT_SWEEP = 100;
 
 const RECORD_RETURNING = `run_id, owner_binding, goal, status, plan, plan_digest,
-  steps_state, parent_run_id, priority, hold, quota_ledger, prior_resume_attempts,
+  steps_state, parent_run_id, priority, hold, quota_ledger, dispatch_log, prior_resume_attempts,
   floor(extract(epoch from approval_deadline_at) * 1000)::text as approval_deadline_ms,
   version,
   floor(extract(epoch from created_at) * 1000)::text as created_ms,
@@ -144,6 +146,23 @@ function parseRecord(row: DbRow): AgentRunRecord {
   }
   if (status === 'held' && priorResumeAttempts !== hold?.resumeAttempts) throw new Error('AGENT_RUN_DB_ROW_INVALID');
   const quotaLedger = parseJsonb(row.quota_ledger, (raw) => normalizeAgentRunQuotaLedger(raw));
+  // Dispatch evidence is shadow-measurement material: a malformed
+  // persisted log degrades to "trajectory unknown" (absent) instead
+  // of bricking the run record. Only an exactly well-formed log is
+  // handed back, so a partial log can never pose as complete
+  // trajectory evidence for the completion gate.
+  let dispatchLog: AgentRunRecord['dispatchLog'];
+  try {
+    const rawDispatchLog = typeof row.dispatch_log === 'string'
+      ? JSON.parse(row.dispatch_log) as unknown
+      : row.dispatch_log;
+    const normalizedDispatchLog = normalizeAgentRunDispatchLog(rawDispatchLog);
+    if (normalizedDispatchLog.valid && normalizedDispatchLog.events.length > 0) {
+      dispatchLog = normalizedDispatchLog.events;
+    }
+  } catch {
+    dispatchLog = undefined;
+  }
   let parentRunId: string | null = null;
   if (row.parent_run_id !== null) {
     if (typeof row.parent_run_id !== 'string' || !AGENT_RUN_ID_PATTERN.test(row.parent_run_id) || row.parent_run_id === runId) {
@@ -171,6 +190,7 @@ function parseRecord(row: DbRow): AgentRunRecord {
     priority,
     hold,
     quotaLedger,
+    ...(dispatchLog ? { dispatchLog } : {}),
     approvalDeadlineAt,
     priorResumeAttempts,
     version,
@@ -495,19 +515,24 @@ export class PostgresAgentRunStore implements AgentRunStore {
     const hasStepsState = patch.stepsState !== undefined;
     const hasLedger = patch.quotaLedger !== undefined;
     const hasArtifacts = patch.artifacts !== undefined;
-    if (!hasStepsState && !hasLedger && !hasArtifacts) throw new Error('AGENT_RUN_PROGRESS_INPUT_INVALID');
+    const hasDispatchLog = patch.dispatchLog !== undefined;
+    if (!hasStepsState && !hasLedger && !hasArtifacts && !hasDispatchLog) throw new Error('AGENT_RUN_PROGRESS_INPUT_INVALID');
     const stepsStateJson = hasStepsState ? JSON.stringify(normalizeAgentRunStepsState(patch.stepsState)) : null;
     const ledgerJson = hasLedger ? JSON.stringify(normalizeAgentRunQuotaLedger(patch.quotaLedger)) : null;
+    const dispatchLogJson = hasDispatchLog
+      ? JSON.stringify(normalizeAgentRunDispatchLogForWrite(patch.dispatchLog))
+      : null;
     if (!hasArtifacts) {
       const result = await this.database.query(
         `update public.origin_agent_runs
          set steps_state = case when $3 then $4::jsonb else steps_state end,
              quota_ledger = case when $5 then $6::jsonb else quota_ledger end,
+             dispatch_log = case when $7 then $8::jsonb else dispatch_log end,
              updated_at = clock_timestamp(), version = version + 1
          where run_id = $1 and driver_id = $2 and status = 'running'
            and lease_expires_at > clock_timestamp() and expires_at > clock_timestamp()
          returning run_id`,
-        [runId, driverId, hasStepsState, stepsStateJson, hasLedger, ledgerJson],
+        [runId, driverId, hasStepsState, stepsStateJson, hasLedger, ledgerJson, hasDispatchLog, dispatchLogJson],
       );
       return result.rowCount === 1;
     }
@@ -531,11 +556,17 @@ export class PostgresAgentRunStore implements AgentRunStore {
       artifact_sha256: artifact.artifactSha256,
     })));
     const batchTotalChars = artifacts.reduce((sum, artifact) => sum + artifact.charCount, 0);
+    // Parameter order is part of the existing statement contract
+    // (batch $7, batch chars $8, cap $9 — pinned by
+    // agentRunStepArtifacts.test.ts): the dispatch log rides after
+    // the artifact parameters ($10/$11) so adding it renumbers
+    // nothing that already shipped.
     const result = await this.database.query(
       `with progress as (
          update public.origin_agent_runs
          set steps_state = case when $3 then $4::jsonb else steps_state end,
              quota_ledger = case when $5 then $6::jsonb else quota_ledger end,
+             dispatch_log = case when $10 then $11::jsonb else dispatch_log end,
              updated_at = clock_timestamp(), version = version + 1
          where run_id = $1 and driver_id = $2 and status = 'running'
            and lease_expires_at > clock_timestamp() and expires_at > clock_timestamp()
@@ -575,6 +606,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
       [
         runId, driverId, hasStepsState, stepsStateJson, hasLedger, ledgerJson,
         batchJson, batchTotalChars, MAX_AGENT_RUN_ARTIFACTS_TOTAL_CHARS,
+        hasDispatchLog, dispatchLogJson,
       ],
     );
     return result.rowCount === 1;

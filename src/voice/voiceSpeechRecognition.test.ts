@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  browserSpeechRecognitionPresent,
   createBrowserSpeechRecognition,
   END_PHRASE,
+  ensureLocalJapaneseRecognition,
   extractTranscripts,
+  localJapaneseRecognitionAvailability,
   matchEndPhrase,
   matchWakePhrase,
   normalizeHeardText,
@@ -59,6 +62,9 @@ describe('normalizeHeardText', () => {
 describe('matchWakePhrase', () => {
   it('matches the plain phrase', () => {
     expect(matchWakePhrase('ハイ、オリン').matched).toBe(true);
+    expect(matchWakePhrase('ハイ、ピクセル').matched).toBe(true);
+    expect(matchWakePhrase('ハイ、まろすけ').matched).toBe(true);
+    expect(matchWakePhrase('はいピクセル、明日の天気を教えて').remainder).toBe('明日の天気を教えて');
     expect(matchWakePhrase('はいおりん').matched).toBe(true);
   });
 
@@ -75,12 +81,16 @@ describe('matchWakePhrase', () => {
 });
 
 describe('matchEndPhrase', () => {
-  it('is the owner-corrected phrase 「バイバイ、オリン」', () => {
-    expect(END_PHRASE).toBe('バイバイ、オリン');
+  it('primary phrase is 「バイバイ、ピクセル」 and former phrase stays accepted', () => {
+    expect(END_PHRASE).toBe('バイバイ、ピクセル');
   });
 
   it('matches the plain phrase and its spelling variants', () => {
     expect(matchEndPhrase('バイバイ、オリン')).toBe(true);
+    expect(matchEndPhrase('バイバイ、ピクセル')).toBe(true);
+    expect(matchEndPhrase('バイバイ、まろすけ')).toBe(true);
+    expect(matchEndPhrase('バイバイ、ピクセル、ありがとう')).toBe(true);
+    expect(matchEndPhrase('バイバイ、ピクセルってどういう意味？')).toBe(false);
     expect(matchEndPhrase('バイバイ オリン')).toBe(true);
     expect(matchEndPhrase('ばいばいおりん')).toBe(true);
     expect(matchEndPhrase('バイバイ、オリン。')).toBe(true);
@@ -122,5 +132,102 @@ describe('browser factory', () => {
       onresult: null, onend: null, onerror: null,
       start() {}, stop() {}, abort() {},
     }))).toBe(true);
+  });
+});
+
+describe('local-only gate (2026-12-24)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  class LocalRecognition {
+    lang = '';
+    continuous = false;
+    interimResults = false;
+    processLocally = false;
+    onresult = null;
+    onend = null;
+    onerror = null;
+    start() {}
+    stop() {}
+    abort() {}
+  }
+
+  class ServerOnlyRecognition {
+    lang = '';
+    continuous = false;
+    interimResults = false;
+    onresult = null;
+    onend = null;
+    onerror = null;
+    start() {}
+    stop() {}
+    abort() {}
+  }
+
+  it('forces processLocally and returns the recognizer when it reads back true', () => {
+    vi.stubGlobal('window', { SpeechRecognition: LocalRecognition });
+    const recognition = createBrowserSpeechRecognition();
+    expect(recognition).not.toBeNull();
+    expect(recognition?.processLocally).toBe(true);
+    expect(browserSpeechRecognitionPresent()).toBe(true);
+  });
+
+  it('returns null when the browser has no processLocally (fail closed)', () => {
+    vi.stubGlobal('window', { webkitSpeechRecognition: ServerOnlyRecognition });
+    expect(createBrowserSpeechRecognition()).toBeNull();
+    // The constructor exists, so the surface can explain instead of vanishing.
+    expect(browserSpeechRecognitionPresent()).toBe(true);
+  });
+
+  it('returns null when processLocally does not read back true', () => {
+    class IgnoringRecognition extends ServerOnlyRecognition {
+      constructor() {
+        super();
+        Object.defineProperty(this, 'processLocally', {
+          get: () => false,
+          set: () => { /* ignored */ },
+        });
+      }
+    }
+    vi.stubGlobal('window', { SpeechRecognition: IgnoringRecognition });
+    expect(createBrowserSpeechRecognition()).toBeNull();
+  });
+
+  it('availability is unsupported without available(), and ensure() is false', async () => {
+    vi.stubGlobal('window', { SpeechRecognition: LocalRecognition });
+    expect(await localJapaneseRecognitionAvailability()).toBe('unsupported');
+    expect(await ensureLocalJapaneseRecognition()).toBe(false);
+  });
+
+  it('ensure() passes when the Japanese pack is available', async () => {
+    class AvailableRecognition extends LocalRecognition {
+      static async available(options: { langs: string[]; processLocally: boolean }) {
+        expect(options).toEqual({ langs: ['ja-JP'], processLocally: true });
+        return 'available';
+      }
+    }
+    vi.stubGlobal('window', { SpeechRecognition: AvailableRecognition });
+    expect(await ensureLocalJapaneseRecognition()).toBe(true);
+  });
+
+  it('ensure() installs a downloadable pack and rechecks', async () => {
+    let installed = false;
+    class DownloadableRecognition extends LocalRecognition {
+      static async available() { return installed ? 'available' : 'downloadable'; }
+      static async install() { installed = true; return true; }
+    }
+    vi.stubGlobal('window', { SpeechRecognition: DownloadableRecognition });
+    expect(await ensureLocalJapaneseRecognition()).toBe(true);
+    expect(installed).toBe(true);
+  });
+
+  it('ensure() stays false when install fails or pack is unavailable', async () => {
+    class UnavailableRecognition extends LocalRecognition {
+      static async available() { return 'unavailable'; }
+      static async install() { return true; }
+    }
+    vi.stubGlobal('window', { SpeechRecognition: UnavailableRecognition });
+    expect(await ensureLocalJapaneseRecognition()).toBe(false);
   });
 });

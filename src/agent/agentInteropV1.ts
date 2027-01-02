@@ -24,6 +24,7 @@ import { containsLikelySecret } from './safeFilePolicy.js';
 import {
   INTEROP_RUN_OWNER_BINDING,
   interopConfigured,
+  interopSessionIssuanceEnabled,
   isInteropCapability,
   issueInteropToken,
   verifyInteropToken,
@@ -426,14 +427,23 @@ export function createAgentInteropV1Router(
 
   // -- Session issuance (§7.2 案1) ------------------------------------
   // The owner's browser is redirected to ORIGIN once; a page on the
-  // ORIGIN origin (same-origin request, exactly the browser proof the
-  // runs API already uses) mints the short-lived token here. SOLA
-  // cannot mint: it holds no secret and this route refuses any
-  // non-same-origin caller.
+  // ORIGIN origin mints the short-lived token here. A same-origin
+  // Origin header is forgeable by any non-browser client, so it is
+  // not authentication: issuance is disabled unless
+  // ORIGIN_INTEROP_SESSION_ENABLED=true (see
+  // interopSessionIssuanceEnabled), and even then this route refuses
+  // any non-same-origin caller.
   router.post('/api/interop/v1/session', rateLimitGuard, postLimiter, (req, res) => {
+    if (!interopSessionIssuanceEnabled(env)) {
+      return reject(res, 503, 'INTEROP_SESSION_DISABLED');
+    }
     if (!interopConfigured(env)) {
       return reject(res, 503, 'INTEROP_NOT_CONFIGURED');
     }
+    // M-04＋外部8.05/10是正: 発行口は同Host厳格判定のみ。APP_URL越境
+    // 例外・Fetch Metadata矛盾・非直列化Originでは発行しない。
+    // requests側はSOLAの越境呼出が設計どおりのため対象外
+    // （トークン認証が本体）。
     if (!isSameOriginBrowserRequest(req, env)) {
       return reject(res, 403, 'AUTH_REQUIRED');
     }

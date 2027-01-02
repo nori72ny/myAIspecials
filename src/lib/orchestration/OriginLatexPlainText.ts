@@ -78,7 +78,14 @@ function renderLatex(segment: string): string {
         if (num && den) {
           const n = renderLatex(num.inner).trim();
           const d = renderLatex(den.inner).trim();
-          out += isSimpleOperand(n) && isSimpleOperand(d) ? `${n}/${d}` : `(${n})/(${d})`;
+          // A digit directly before or after the fraction would
+          // fuse with it in plain text (\frac{10}{110}8% rendered
+          // as "10/1108%", daily patrol 2026-12-23): parenthesise
+          // the whole fraction so the boundary stays visible.
+          const beforeDigit = /[0-9]$/.test(out);
+          const afterDigit = /[0-9]/.test(segment[den.next] ?? "");
+          const rendered = isSimpleOperand(n) && isSimpleOperand(d) ? `${n}/${d}` : `(${n})/(${d})`;
+          out += beforeDigit || afterDigit ? `(${rendered})` : rendered;
           i = den.next;
           continue;
         }

@@ -49,10 +49,13 @@ const TRANSCRIPT = '音声で入れた文章です';
 function installFetch(probeCode: string) {
   const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : (input as { url?: string })?.url ?? '';
+    if (url.includes('/api/health')) {
+      return jsonResponse({ status: 'ok', voiceTranscribeEnabled: probeCode === 'VOICE_AUDIO_EMPTY' });
+    }
     if (url.includes('/api/voice/transcribe')) {
       const body = init?.body as Blob | undefined;
       if (!body || body.size === 0) {
-        return jsonResponse({ ok: false, code: probeCode, message: 'probe' }, probeCode === 'VOICE_AUDIO_EMPTY' ? 400 : 503);
+        return jsonResponse({ ok: false, code: 'VOICE_AUDIO_EMPTY', message: 'empty' }, 400);
       }
       return jsonResponse({
         ok: true,
@@ -132,7 +135,7 @@ describe('App voice input (PR-V3)', () => {
     // The transcription was inserted for review only: no chat request was
     // made and no conversation message exists.
     const calledUrls = fetchMock.mock.calls.map((call) => String(call[0]));
-    expect(calledUrls.every((url) => url.includes('/api/voice/transcribe'))).toBe(true);
+    expect(calledUrls.every((url) => url.includes('/api/voice/transcribe') || url.includes('/api/health'))).toBe(true);
     expect(calledUrls.some((url) => url.includes('/api/chat'))).toBe(false);
     expect(document.querySelector('[role="log"] article')).toBeNull();
     expect(screen.queryByTestId('voice-recording')).toBeNull();
@@ -141,6 +144,9 @@ describe('App voice input (PR-V3)', () => {
   it('shows the plain daily-limit notice when the server reports the cap', async () => {
     const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : '';
+      if (url.includes('/api/health')) {
+        return jsonResponse({ status: 'ok', voiceTranscribeEnabled: true });
+      }
       if (url.includes('/api/voice/transcribe')) {
         const body = init?.body as Blob | undefined;
         if (!body || body.size === 0) return jsonResponse({ ok: false, code: 'VOICE_AUDIO_EMPTY' }, 400);

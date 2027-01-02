@@ -82,9 +82,9 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     expect(screen.getByTestId('origin-ai-news-page').textContent).toContain('今週のまとめ');
   });
 
-  it('relabels a stale digest and drops the weekly claim (external audit 2026-12-11)', async () => {
-    // updatedAt 2026-11-25 から15日後。古い同梱データを「今週」
-    // と言わず、固定の解説として出す（項目自体は残す）。
+  it('hides a stale digest entirely instead of keeping its warning note (UI/UX P0 2026-12-24)', async () => {
+    // updatedAt 2026-11-25 から15日後。古い同梱データと注意書きを
+    // 最新情報の画面に残さず、最新の見出しだけを出す。
     vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 10, 12, 0, 0).getTime());
     stubFetch((url) => {
       if (url.includes('/api/orin/ai-news')) {
@@ -99,10 +99,12 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     render(<OrinAiNewsPage language="ja" />);
     const page = screen.getByTestId('origin-ai-news-page');
     expect(await within(page).findByText('テスト見出し')).toBeTruthy();
-    expect(page.textContent).toContain('AIのまとめ（固定の解説）');
+    expect(page.textContent).not.toContain('前回のまとめ');
     expect(page.textContent).not.toContain('今週のまとめ');
     expect(page.textContent).not.toContain('週に一度のまとめ');
-    expect(page.textContent).toContain('11月25日更新');
+    expect(page.textContent).not.toContain('11月25日更新');
+    expect(page.textContent).not.toContain('更新が止まっています');
+    expect(screen.queryByTestId('origin-ai-news-digest-stale')).toBeNull();
   });
 
   it('does not promise linked headlines when every url is null (external audit 2026-12-11)', async () => {
@@ -169,5 +171,19 @@ describe('OrinAiNewsPage (expansion design §8, moved to a sidebar page 2026-11-
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('OrinAiNewsPage category badge (2026-12-23)', () => {
+  it('shows new-version badge with vendor', async () => {
+    stubFetch(() => new Response(JSON.stringify({
+      ok: true,
+      fetchedAt: new Date().toISOString(),
+      items: [{ title: 'Gemini 5を発表', url: 'https://example.com/n', source: 'ITmedia', category: 'new-version', vendor: 'Google / Gemini', publishedAt: new Date().toISOString() }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    render(<OrinAiNewsPage language="ja" />);
+    expect(await screen.findByTestId('origin-ai-news-category')).toBeTruthy();
+    expect(screen.getByTestId('origin-ai-news-category').textContent).toContain('新バージョン');
+    expect(screen.getByTestId('origin-ai-news-category').textContent).toContain('Google / Gemini');
   });
 });

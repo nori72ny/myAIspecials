@@ -24,6 +24,7 @@ import {
   numericCagr,
   numericContributionPercent,
   numericDivisionRemainder,
+  numericFixedAmountOff,
   numericGeometricMean,
   numericInverseScaleDays,
   numericMean,
@@ -32,6 +33,7 @@ import {
   numericMode,
   numericMovingAverage,
   numericPearsonCorrelation,
+  numericPercentAdjust,
   numericPercentChange,
   numericPercentOf,
   numericPointDifference,
@@ -92,6 +94,28 @@ function formatYen(value: number): string {
   return `${formatNumber(rounded, 0)}円`;
 }
 
+/**
+ * A computed yen result: 「約」 appears only when whole-yen rounding
+ * actually bites (999円→879.12円 must not read as an exact 879円;
+ * an exact 530,000円 must not gain a spurious 約). The tolerance
+ * absorbs float error at large magnitudes without hiding a real
+ * sub-yen fraction. Input echoes keep plain formatYen.
+ */
+function formatYenResult(value: number): string {
+  const tolerance = Math.max(1e-6, Math.abs(value) * Number.EPSILON * 8);
+  const rounded = Math.abs(value - Math.round(value)) > tolerance;
+  return `${rounded ? "約" : ""}${formatYen(value)}`;
+}
+
+/** A computed non-yen result: 「約」 when display rounding bites
+ *  (1÷3 must not read as an exact 0.333333; B26). */
+function formatNumberResult(value: number, maxDecimals: number): string {
+  const factor = 10 ** maxDecimals;
+  const rounded = Math.round(value * factor) / factor;
+  const tolerance = Math.max(1e-12, Math.abs(value) * Number.EPSILON * 8);
+  return `${Math.abs(value - rounded) > tolerance ? "約" : ""}${formatNumber(value, maxDecimals)}`;
+}
+
 function formatPercent(value: number, maxDecimals = 1): string {
   return `${formatNumber(value, maxDecimals)}%`;
 }
@@ -115,7 +139,16 @@ function parseYenToken(token: string): number | null {
     matched = true;
     total += Number(segment[1]) * (segment[2] ? (MAGNITUDE[segment[2]] as number) : 1);
   }
-  return matched && Number.isFinite(total) ? total : null;
+  if (!matched || !Number.isFinite(total)) return null;
+  // Boundary B21/B24 (2027-01-02): a yen amount beyond the safe
+  // integer range cannot be echoed or computed exactly (digit loss
+  // in the answer surface), and a sub-yen input (100.5円) has no
+  // defined rounding rule — both abstain instead of firing. The
+  // tolerance snaps magnitude forms (6.4万円) whose float product
+  // lands a hair off the whole yen.
+  const whole = Math.round(total);
+  if (Math.abs(total - whole) > 1e-6 || Math.abs(whole) > Number.MAX_SAFE_INTEGER) return null;
+  return whole;
 }
 
 function parseNumberList(text: string): number[] | null {
@@ -294,7 +327,11 @@ function parseExpressionShape(core: string): OriginDeterministicNumericQuestion 
     return make("division-by-zero", "", "");
   }
   if (evaluated === null) return null;
-  const result = evaluated.yen ? formatYen(evaluated.value) : formatNumber(evaluated.value, 6);
+  // Safe-integer boundary (C36 family): an operand or result past
+  // MAX_SAFE_INTEGER would print digit-loss digits as if exact.
+  if (tokens.some((t) => t.type === "number" && Math.abs(t.value) > Number.MAX_SAFE_INTEGER)
+    || Math.abs(evaluated.value) > Number.MAX_SAFE_INTEGER) return null;
+  const result = evaluated.yen ? formatYenResult(evaluated.value) : formatNumberResult(evaluated.value, 6);
   // Q17-02: the surface is rebuilt from the parsed tokens, never
   // echoed raw — the asker's unseparated digits (12345×678) made the
   // expression side disagree with the separated result side.
@@ -319,27 +356,79 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
     const step1 = outcome(numericPercentOf(base, Number(a[2])));
     if (step1 === null) return null;
     const step2 = outcome(numericPercentOf(step1, Number(a[3])));
-    if (step2 === null) return null;
+    if (step2 === null || Math.abs(step1) > Number.MAX_SAFE_INTEGER || Math.abs(step2) > Number.MAX_SAFE_INTEGER) return null;
     return make(
       "A-02",
       `${formatNumber(base, 6)}円の${a[2]}%の、さらに${a[3]}%`,
-      formatYen(step2),
-      `途中: ${formatNumber(base, 6)}円の${a[2]}%は${formatYen(step1)}`,
+      formatYenResult(step2),
+      `途中: ${formatNumber(base, 6)}円の${a[2]}%は${formatYenResult(step1)}`,
     );
   }
   // A-02b: 「50000円を10%増やしてから、10%減らすといくらになりますか」
-  const b2 = core.match(new RegExp(`^${YEN_TOKEN}円を${NUM}%(増やし|減らし)てから、?${NUM}%(増やす|減らす)といくらになりますか$`));
+  // and the した後 paraphrase 「64000円を35%増やした後、20%減らすと
+  // いくらになりますか」 (production probe A2b, 2026-12-30).
+  const b2 = core.match(new RegExp(`^${YEN_TOKEN}円を${NUM}%(増やし|減らし)(てから|た後)、?${NUM}%(増やす|減らす)といくらになりますか$`));
   if (b2) {
     const base = parseYenToken(b2[1] as string);
     if (base === null) return null;
-    const apply = (v: number, rate: number, op: string) => (op.startsWith("増") ? v * (1 + rate / 100) : v * (1 - rate / 100));
-    const step1 = apply(base, Number(b2[2]), b2[3] as string);
-    const step2 = apply(step1, Number(b2[4]), b2[5] as string);
+    const step1 = outcome(numericPercentAdjust(base, Number(b2[2]), (b2[3] as string).startsWith("増") ? "increase" : "decrease"));
+    if (step1 === null) return null;
+    const step2 = outcome(numericPercentAdjust(step1, Number(b2[5]), (b2[6] as string).startsWith("増") ? "increase" : "decrease"));
+    if (step2 === null || Math.abs(step1) > Number.MAX_SAFE_INTEGER || Math.abs(step2) > Number.MAX_SAFE_INTEGER) return null;
+    // The answer surface is nominalised (〜した金額は、) instead of echoing
+    // the question's verb phrase: the old surface produced the ungrammatical
+    // 「64,000円を35%増やした後20%減らすは、…」 (dictionary form + は), which
+    // the 2027-01-01 external inspection flagged. The てから/た後 connector
+    // is normalised to した後、さらに in both variants.
+    const firstVerbPast = (b2[3] as string).startsWith("増") ? "増やした" : "減らした";
+    const secondVerbPast = (b2[6] as string).startsWith("増") ? "増やした" : "減らした";
     return make(
       "A-02",
-      `${formatNumber(base, 6)}円を${b2[2]}%${b2[3]}てから${b2[4]}%${b2[5]}`,
-      formatYen(step2),
-      `途中: ${formatYen(step1)}`,
+      `${formatNumber(base, 6)}円を${b2[2]}%${firstVerbPast}後、さらに${b2[5]}%${secondVerbPast}金額`,
+      formatYenResult(step2),
+      `途中: ${b2[2]}%${firstVerbPast}後は${formatYenResult(step1)}`,
+    );
+  }
+  // A-02d: price wording 「64000円の商品を35%値上げした後、さらに
+  // 20%値下げすると最終価格はいくらですか」 (production probe A2).
+  const d = core.match(new RegExp(
+    `^${YEN_TOKEN}円の商品を${NUM}%(値上げ|値下げ)した後、?さらに${NUM}%(値上げ|値下げ)すると最終価格はいくらですか$`,
+  ));
+  if (d) {
+    const base = parseYenToken(d[1] as string);
+    if (base === null) return null;
+    const step1 = outcome(numericPercentAdjust(base, Number(d[2]), d[3] === "値上げ" ? "increase" : "decrease"));
+    if (step1 === null) return null;
+    const step2 = outcome(numericPercentAdjust(step1, Number(d[4]), d[5] === "値上げ" ? "increase" : "decrease"));
+    if (step2 === null || Math.abs(step1) > Number.MAX_SAFE_INTEGER || Math.abs(step2) > Number.MAX_SAFE_INTEGER) return null;
+    return make(
+      "A-02",
+      `${formatNumber(base, 6)}円の商品を${d[2]}%${d[3]}した後、さらに${d[4]}%${d[5]}した最終価格`,
+      formatYenResult(step2),
+      `途中: ${d[2]}%${d[3]}後は${formatYenResult(step1)}`,
+    );
+  }
+  // A-06 coupon variant: 「定価48000円の商品を15%引きし、さらに
+  // クーポンで2000円引くと最終価格はいくらですか」 (probe A6).
+  // Percent-off first, then the fixed amount — order is stated, so
+  // the chain is unambiguous; a coupon above the discounted price
+  // fails in the primitive and does not fire.
+  const coupon = core.match(new RegExp(
+    `^定価${YEN_TOKEN}円の商品を${NUM}%引きし、?さらにクーポンで${YEN_TOKEN}円引くと最終価格はいくらですか$`,
+  ));
+  if (coupon) {
+    const base = parseYenToken(coupon[1] as string);
+    const amount = parseYenToken(coupon[3] as string);
+    if (base === null || amount === null) return null;
+    const discounted = outcome(numericPercentAdjust(base, Number(coupon[2]), "decrease"));
+    if (discounted === null) return null;
+    const final = outcome(numericFixedAmountOff(discounted, amount));
+    if (final === null) return null;
+    return make(
+      "A-06",
+      `定価${formatNumber(base, 6)}円の商品を${coupon[2]}%引きし、さらにクーポンで${formatNumber(amount, 6)}円引いた最終価格`,
+      formatYenResult(final),
+      `途中: ${coupon[2]}%引き後は${formatYenResult(discounted)}`,
     );
   }
   // A-02c: 「400円の125%はいくらですか[?。]元の金額から何%増えていますか」
@@ -355,7 +444,7 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
     return make(
       "A-02",
       `${formatNumber(base, 6)}円の${c[2]}%`,
-      formatYen(value),
+      formatYenResult(value),
       `元の金額からは${formatSignedPercent(change.rateFraction)}`,
     );
   }
@@ -367,6 +456,28 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
 /* ------------------------------------------------------------------ */
 
 function parseRateChange(core: string): OriginDeterministicNumericQuestion | null {
+  // Points-first wording (probe C02): 「支持率が40%から50%に上がり
+  // ました。何ポイント増え、何%増えましたか」. The direction words
+  // must agree with the actual direction; a mismatch (上がりました
+  // with a fall) is a contradictory question and does not fire.
+  const directed = core.match(new RegExp(
+    `^(.+?)が${NUM}%から${NUM}%に(上がりました|下がりました)。何ポイント(増え|減り)、何%(増えましたか|減りましたか)$`,
+  ));
+  if (directed) {
+    const from = Number(directed[2]);
+    const to = Number(directed[3]);
+    const rising = directed[4] === "上がりました";
+    if (rising !== (to > from) || (directed[5] === "増え") !== rising
+      || (directed[6] === "増えましたか") !== rising) return null;
+    const points = outcome(numericPointDifference(from, to));
+    const change = outcome(numericPercentChange(from, to));
+    if (points === null || change === null) return null;
+    return make(
+      "A-03",
+      `${directed[1]}が${directed[2]}%から${directed[3]}%への変化`,
+      `${formatNumber(Math.abs(points), 2)}ポイント${rising ? "増え" : "減り"}、相対では${formatSignedPercent(change.rateFraction)}（${rising ? "上昇" : "下落"}）`,
+    );
+  }
   const patterns = [
     new RegExp(`^(.+?)が${NUM}%から${NUM}%になりました。何%(?:上がりましたか|下がりましたか|増えましたか|減りましたか)[?。]?何ポイント(?:上がりましたか|下がりましたか|増えましたか|減りましたか)$`),
     new RegExp(`^(.+?)が${NUM}%から${NUM}%になりました。ポイント差と、相対的な(?:増え方|減り方)を教えてください$`),
@@ -412,6 +523,31 @@ function parseRatioShare(core: string): OriginDeterministicNumericQuestion | nul
       `${formatNumber(v1, 6)}円は${formatNumber(v2, 6)}円の${formatNumber(ratio, 2)}倍、${formatNumber(v3, 6)}円は${formatNumber(v4, 6)}円の${formatPercent(share)}`,
     );
   }
+  // Ratio split (probe C03): 「24000円を3:5の比で分けると、それぞれ
+  // いくらですか」. Each share goes through the proportional-scale
+  // primitive (total over the sum of parts, scaled by the part);
+  // a non-positive part does not fire.
+  const split = core.match(new RegExp(
+    `^${YEN_TOKEN}円を${NUM}:${NUM}の比で分けると、それぞれいくらですか$`,
+  ));
+  if (split) {
+    const total = parseYenToken(split[1] as string);
+    const partA = Number(split[2]);
+    const partB = Number(split[3]);
+    if (total === null || partA <= 0 || partB <= 0) return null;
+    const shareA = outcome(numericProportionalScale(total, partA + partB, partA));
+    const shareB = outcome(numericProportionalScale(total, partA + partB, partB));
+    if (shareA === null || shareB === null) return null;
+    const surfaceA = formatYenResult(shareA.value);
+    const surfaceB = formatYenResult(shareB.value);
+    const rounded = surfaceA.startsWith("約") || surfaceB.startsWith("約");
+    return make(
+      "A-04",
+      `${formatNumber(total, 6)}円を${split[2]}:${split[3]}の比で分けた金額`,
+      `${split[2]}の分は${surfaceA}、${split[3]}の分は${surfaceB}`,
+      rounded ? "円未満を四捨五入して表示" : undefined,
+    );
+  }
   const b = core.match(new RegExp(`^Aは${NUM}、Bは${NUM}です。AはBの何倍で、BはAの何%ですか$`));
   if (b) {
     const va = Number(b[1]);
@@ -442,6 +578,23 @@ function parseMixedUnits(core: string): OriginDeterministicNumericQuestion | nul
       "A-05",
       `${time[1]}時間${time[2]}分と${time[3]}分の合計`,
       `${totalMinutes}分（${hours}時間${minutes}分）`,
+    );
+  }
+  // Two durations summed (probe C04): 「1時間45分と2時間30分の合計
+  // は何時間何分ですか」. A minutes field of 60+ is not a stated
+  // duration in this shape and does not fire.
+  const timeSum = core.match(/^(\d+)時間(\d+)分と(\d+)時間(\d+)分の合計は何時間何分ですか$/);
+  if (timeSum) {
+    const minutesA = Number(timeSum[2]);
+    const minutesB = Number(timeSum[4]);
+    if (minutesA >= 60 || minutesB >= 60) return null;
+    const totalMinutes = Number(timeSum[1]) * 60 + minutesA + Number(timeSum[3]) * 60 + minutesB;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return make(
+      "A-05",
+      `${timeSum[1]}時間${timeSum[2]}分と${timeSum[3]}時間${timeSum[4]}分の合計`,
+      `${hours}時間${minutes}分（合計${totalMinutes}分）`,
     );
   }
   const weight = core.match(/^(\d+(?:\.\d+)?)kg(\d+(?:\.\d+)?)gから(\d+(?:\.\d+)?)kg(\d+(?:\.\d+)?)gを引くと何gですか$/);
@@ -476,8 +629,8 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     return make(
       "A-06",
       `税抜${formatNumber(base, 6)}円の${a[2]}%引きに消費税${a[3]}%をかけた支払額`,
-      formatYen(chain.totalYen),
-      `割引後は${formatYen(chain.discountedYen)}、税額は${formatYen(chain.taxYen)}`,
+      formatYenResult(chain.totalYen),
+      `割引後は${formatYenResult(chain.discountedYen)}、税額は${formatYenResult(chain.taxYen)}`,
     );
   }
   const b = core.match(new RegExp(
@@ -487,12 +640,14 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     const total = parseYenToken(b[2] as string);
     const rate = Number(b[1]);
     if (total === null) return null;
-    const excluded = Math.round((total * 100) / (100 + rate));
-    const tax = total - excluded;
+    // Keep the unrounded value so the 約 marker can see the rounding;
+    // the tax side stays total − displayed-excluded so the pair sums.
+    const excludedRaw = (total * 100) / (100 + rate);
+    const tax = total - Math.round(excludedRaw);
     return make(
       "A-06",
       `消費税${b[1]}%込みの${formatNumber(total, 6)}円の税抜価格と税額`,
-      `税抜価格は${formatYen(excluded)}、税額は${formatYen(tax)}`,
+      `税抜価格は${formatYenResult(excludedRaw)}、税額は${formatYen(tax)}`,
     );
   }
   // Tax-included via the 加えた wording with a 税込価格 tail — a
@@ -509,8 +664,52 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     return make(
       "A-06",
       `${formatNumber(base, 6)}円に消費税${added[2]}%を加えた税込価格`,
-      formatYen(chain.totalYen),
-      `税額は${formatYen(chain.taxYen)}`,
+      formatYenResult(chain.totalYen),
+      `税額は${formatYenResult(chain.taxYen)}`,
+    );
+  }
+  // Tax first, then discount on the tax-included price:
+  // 「税抜価格12000円の商品に消費税10%を加え、その税込価格から
+  // 5%割引した支払額はいくらですか」 (production probe A4). The
+  // order is stated explicitly; the reverse order (discount, then
+  // tax) is shape `a` above and is not interchangeable in wording.
+  const taxThenDiscount = core.match(new RegExp(
+    `^税抜価格${YEN_TOKEN}円(?:の商品)?に消費税${NUM}%を加え、?その税込価格から${NUM}%割引した支払額はいくらですか$`,
+  ));
+  if (taxThenDiscount) {
+    const base = parseYenToken(taxThenDiscount[1] as string);
+    if (base === null) return null;
+    const chain = outcome(numericTaxChain(base, null, Number(taxThenDiscount[2])));
+    if (chain === null) return null;
+    const payment = outcome(numericPercentAdjust(chain.totalYen, Number(taxThenDiscount[3]), "decrease"));
+    if (payment === null) return null;
+    return make(
+      "A-06",
+      `税抜価格${formatNumber(base, 6)}円に消費税${taxThenDiscount[2]}%を加え、その税込価格から${taxThenDiscount[3]}%割引した支払額`,
+      formatYenResult(payment),
+      `途中: 税込価格は${formatYenResult(chain.totalYen)}`,
+    );
+  }
+  // Purchase wording (probe C35): 「10000円の商品を消費税8%で買う
+  // と税込いくらですか」. The stated price is read as the tax-excluded
+  // basis and the answer names that basis; a 税込-prefixed amount
+  // never matches (anchored), so an already-inclusive price is not
+  // taxed twice. The exact percent-adjust value keeps the 約 marker
+  // honest when the result has a sub-yen fraction.
+  const purchase = core.match(new RegExp(
+    `^${YEN_TOKEN}円の商品を消費税${NUM}%で買うと税込(?:価格は)?いくらですか$`,
+  ));
+  if (purchase) {
+    const base = parseYenToken(purchase[1] as string);
+    const rate = Number(purchase[2]);
+    if (base === null || rate <= 0 || rate > 100) return null;
+    const total = outcome(numericPercentAdjust(base, rate, "increase"));
+    if (total === null) return null;
+    return make(
+      "A-06",
+      `税抜${formatNumber(base, 6)}円の商品に消費税${purchase[2]}%を加えた税込価格`,
+      formatYenResult(total),
+      `税額は${formatYenResult(total - base)}`,
     );
   }
   // Kanji shape: 「三千円の二割引きはいくらですか」
@@ -524,7 +723,7 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
     return make(
       "A-06",
       `${kanji[1]}円（${formatYen(base)}）の${kanji[2]}割引き`,
-      formatYen(value),
+      formatYenResult(value),
       `${kanji[2]}割は${wari * 10}%`,
     );
   }
@@ -545,8 +744,28 @@ function parseProportions(core: string): OriginDeterministicNumericQuestion | nu
     return make(
       "A-07",
       `${direct[1]}${direct[2]}で${formatNumber(total, 6)}円の品物の${direct[4]}${direct[2]}分`,
-      formatYen(scaled.value),
-      `1${direct[2]}あたり${formatYen(scaled.unitValue)}`,
+      formatYenResult(scaled.value),
+      `1${direct[2]}あたり${formatYenResult(scaled.unitValue)}`,
+    );
+  }
+  // 商品/で wording (probe C05): 「6個で1500円の商品は、10個で
+  // いくらですか」. Unlike the 品物 shape above, the unit must match
+  // on both sides (backreference) and counts are whole units.
+  const directGoods = core.match(new RegExp(
+    `^(\\d+)(個|枚|本)で${YEN_TOKEN}円の商品は、(\\d+)\\2でいくらですか$`,
+  ));
+  if (directGoods) {
+    const total = parseYenToken(directGoods[3] as string);
+    const fromQty = Number(directGoods[1]);
+    const toQty = Number(directGoods[4]);
+    if (total === null || fromQty < 1 || toQty < 1) return null;
+    const scaled = outcome(numericProportionalScale(total, fromQty, toQty));
+    if (scaled === null) return null;
+    return make(
+      "A-07",
+      `${directGoods[1]}${directGoods[2]}で${formatNumber(total, 6)}円の商品の${directGoods[4]}${directGoods[2]}分（単価が一定の場合）`,
+      formatYenResult(scaled.value),
+      `1${directGoods[2]}あたり${formatYenResult(scaled.unitValue)}`,
     );
   }
   const inverse = core.match(new RegExp(`^${NUM}人で${NUM}日かかる作業は、${NUM}人では何日かかりますか(?:\\?\\([^)]*\\)|\\?)?$`));
@@ -592,6 +811,24 @@ function parsePerUnit(core: string): OriginDeterministicNumericQuestion | null {
       "A-08",
       `${formatNumber(total, 6)}円を${remainder[2]}人で等しく分けた場合`,
       `1人${formatYen(div.quotient)}で、余りは${formatYen(div.remainder)}`,
+    );
+  }
+  // Split with the remainder asked in 何円 wording:
+  // 「23500円を7人で割り勘すると、1人あたり何円で、余りは何円
+  // ですか」 (production probe A5).
+  const splitRemainder = core.match(new RegExp(
+    `^${YEN_TOKEN}円を(\\d+)人で割り勘すると、?1人あたり(?:何円|いくら)で、?余りは(?:何円|いくら)ですか$`,
+  ));
+  if (splitRemainder) {
+    const total = parseYenToken(splitRemainder[1] as string);
+    const people = Number(splitRemainder[2]);
+    if (total === null || !Number.isInteger(total) || people < 1) return null;
+    const div = outcome(numericDivisionRemainder(total, people));
+    if (div === null) return null;
+    return make(
+      "A-08",
+      `${formatNumber(total, 6)}円を${splitRemainder[2]}人で割り勘した場合`,
+      `1人あたり${formatYen(div.quotient)}で、余りは${formatYen(div.remainder)}`,
     );
   }
   const speed = core.match(new RegExp(`^${NUM}kmを${NUM}時間で走る車の平均速度は時速何kmですか$`));
@@ -642,14 +879,70 @@ function parseListStatistics(core: string): OriginDeterministicNumericQuestion |
   return null;
 }
 
+/**
+ * List-first statistics (probes C07/C09): 「12,18,18,24,30,36の平均
+ * と中央値と最頻値はいくらですか」「10,20,30,40,50の母標準偏差は
+ * いくらですか」. These parse the RAW core (before questionCore
+ * strips digit commas as thousand separators, which would merge the
+ * list into one number). A standard-deviation ask without the 母/標本
+ * marker still does not fire (coordinator ruling in the header).
+ */
+function parseListFirstStatistics(rawCore: string): OriginDeterministicNumericQuestion | null {
+  const list = "(-?\\d+(?:\\.\\d+)?(?:[,、]-?\\d+(?:\\.\\d+)?)+)";
+  const parseSignedList = (text: string): number[] | null => {
+    const values = text.split(/[,、]/).map((part) => Number(part.trim()));
+    return values.length >= 2 && values.every((v) => Number.isFinite(v)) ? values : null;
+  };
+  const combined = rawCore.match(new RegExp(`^${list}の平均と中央値と最頻値はいくらですか$`));
+  if (combined) {
+    const values = parseSignedList(combined[1] as string);
+    if (values === null) return null;
+    const mean = numericMean(values);
+    const median = numericMedian(values);
+    const mode = numericMode(values);
+    if (!mean.ok || !median.ok || !mode.ok) return null;
+    // Every value distinct: the primitive returns all of them, but
+    // there is no mode to name — say so instead of listing the data.
+    const modeSurface = mode.value.length === values.length && values.length > 1
+      ? "なし（すべて異なる値）"
+      : mode.value.map((v) => formatNumberResult(v, 4)).join("、");
+    return make(
+      "S-01",
+      `数値${combined[1]}の平均・中央値・最頻値`,
+      `平均は${formatNumberResult(mean.value, 4)}、中央値は${formatNumberResult(median.value, 4)}、最頻値は${modeSurface}`,
+    );
+  }
+  const dispersion = rawCore.match(new RegExp(`^${list}の(母|標本)(標準偏差|分散)はいくらですか$`));
+  if (dispersion) {
+    const values = parseSignedList(dispersion[1] as string);
+    if (values === null) return null;
+    const kind = dispersion[2] === "母" ? "population" : "sample";
+    const r = dispersion[3] === "標準偏差"
+      ? numericStandardDeviation(values, kind)
+      : numericVariance(values, kind);
+    if (!r.ok) return null;
+    return make(
+      "S-03",
+      `数値${dispersion[1]}の${dispersion[2]}${dispersion[3]}（${kind === "population" ? "母集団" : "標本"}として計算）`,
+      formatNumberResult(r.value, 4),
+    );
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ */
 /* S-02: weighted mean shapes                                          */
 /* ------------------------------------------------------------------ */
 
 function parseWeighted(core: string): OriginDeterministicNumericQuestion | null {
   // Scores by headcount: 「80点が3人、90点が2人、70点が5人のクラス全体の平均点は」
-  if (core.endsWith("のクラス全体の平均点は")) {
-    const body = core.slice(0, core.length - "のクラス全体の平均点は".length);
+  const classTail = core.endsWith("のクラス全体の平均点はいくらですか")
+    ? "のクラス全体の平均点はいくらですか"
+    : core.endsWith("のクラス全体の平均点は")
+      ? "のクラス全体の平均点は"
+      : null;
+  if (classTail) {
+    const body = core.slice(0, core.length - classTail.length);
     const pairs = [...body.matchAll(/(\d+(?:\.\d+)?)点が(\d+)人/g)];
     const reconstructed = pairs.map((p) => `${p[1]}点が${p[2]}人`).join("、");
     if (pairs.length >= 2 && reconstructed === body) {
@@ -710,7 +1003,126 @@ function parseDispersion(core: string): OriginDeterministicNumericQuestion | nul
 /* S-04: percent change / contribution                                 */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Supplied-value growth rate / multiplier (production probe A3,
+ * 2026-12-30): 「昨年の売上が420万円、今年の売上が546万円のとき、
+ * 増加率は何%で、何倍ですか」 supplies both values, yet no parser
+ * owned the shape, so the freshness marker （今年） promoted it to
+ * the grounded path, which abstained for stale sources. The
+ * classifier and both routers already try this parser BEFORE any
+ * search determination, so owning the whole-question shape here is
+ * the entire fix — no classifier relaxation, and a question that
+ * asks FOR a current rate (「日本の最新の実質GDP成長率」) supplies
+ * no pair of values and never lands here. Both the rate and the
+ * multiplier are always stated, whichever was asked; a decrease is
+ * named 減少率 (with the signed 増減率 alongside), never dressed as
+ * a negative 増加率. A zero base fails in the primitive and does
+ * not fire (fail closed), as does any extra clause.
+ */
+const GROWTH_ASK =
+  "(?:(?:増加率|減少率|増減率)は何%で、?何倍ですか"
+  + "|何倍で、?(?:増加率|減少率|増減率)は何%ですか"
+  + "|(?:増加率|減少率|増減率)と倍率を教えてください"
+  + "|倍率と(?:増加率|減少率|増減率)を教えてください"
+  + "|(?:増加率|減少率|増減率)は何%(?:ですか)?"
+  + "|何倍(?:ですか)?"
+  + "|(?:増加率|減少率|増減率)と倍率は(?:何%と何倍ですか)?)";
+
+function growthRateResult(from: number, to: number): string | null {
+  const change = outcome(numericPercentChange(from, to));
+  const ratio = outcome(numericRatio(to, from));
+  if (change === null || ratio === null) return null;
+  const multiplier = `倍率は${formatNumber(ratio, 4)}倍`;
+  if (change.rateFraction > 0) {
+    return `増加率は${formatSignedPercent(change.rateFraction)}で、${multiplier}`;
+  }
+  if (change.rateFraction < 0) {
+    return `減少率は${formatPercent(Math.abs(change.rateFraction) * 100)}`
+      + `（増減率では${formatSignedPercent(change.rateFraction)}）で、${multiplier}`;
+  }
+  return `増減率は±0%（変化なし）で、${multiplier}`;
+}
+
+function parseSuppliedGrowthRate(core: string): OriginDeterministicNumericQuestion | null {
+  // Period pair with a shared noun: the two subjects must name the
+  // same quantity in two periods, so an unrelated pair
+  // (「昨年の売上…今年の利益…」) stays unparsed.
+  const periodPair = core.match(new RegExp(
+    `^(?:昨年|去年|前年|前月|先月|前期|前回)の(?<noun>[^\\d、。]{1,20}?)(?:が|は)(?<from>${YEN_TOKEN})円、`
+    + `(?:今年|本年|今月|今期|今回)の\\k<noun>(?:が|は)(?<to>${YEN_TOKEN})円(?:のとき、|です。)${GROWTH_ASK}$`,
+  ));
+  if (periodPair?.groups) {
+    const from = parseYenToken(periodPair.groups.from as string);
+    const to = parseYenToken(periodPair.groups.to as string);
+    if (from === null || to === null) return null;
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    return make(
+      "S-04",
+      `${periodPair.groups.noun}の${formatNumber(from, 6)}円から${formatNumber(to, 6)}円への変化`,
+      result,
+    );
+  }
+  // Same period pair in a plain count unit, identical on both sides.
+  const countPair = core.match(new RegExp(
+    `^(?:昨年|去年|前年|前月|先月|前期|前回)の(?<noun>[^\\d、。]{1,20}?)(?:が|は)(?<from>${NUM})(?<unit>人|個|件|台|本|枚)、`
+    + `(?:今年|本年|今月|今期|今回)の\\k<noun>(?:が|は)(?<to>${NUM})\\k<unit>(?:のとき、|です。)${GROWTH_ASK}$`,
+  ));
+  if (countPair?.groups) {
+    const from = Number(countPair.groups.from);
+    const to = Number(countPair.groups.to);
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    const unit = countPair.groups.unit as string;
+    return make(
+      "S-04",
+      `${countPair.groups.noun}の${formatNumber(from, 6)}${unit}から${formatNumber(to, 6)}${unit}への変化`,
+      result,
+    );
+  }
+  // One subject, from→to stated as a completed change.
+  const completed = core.match(new RegExp(
+    `^(?<subj>[^\\d、。]{1,30}?)(?:が|は)(?<from>${YEN_TOKEN})円から(?<to>${YEN_TOKEN})円に`
+    + `(?:なりました|増えました|減りました|変化しました)。${GROWTH_ASK}$`,
+  ));
+  if (completed?.groups) {
+    const from = parseYenToken(completed.groups.from as string);
+    const to = parseYenToken(completed.groups.to as string);
+    if (from === null || to === null) return null;
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    return make(
+      "S-04",
+      `${completed.groups.subj}の${formatNumber(from, 6)}円から${formatNumber(to, 6)}円への変化`,
+      result,
+    );
+  }
+  // Bare from→to with the rate / multiplier ask (extends the
+  // 増減率は shape below to also state the multiplier, and to the
+  // 増加率・減少率・倍率 wordings).
+  const bare = core.match(new RegExp(
+    `^(?<subj>[^\\d、。]{0,20}?)(?<from>${YEN_TOKEN})円から(?<to>${YEN_TOKEN})円への`
+    + `(?:(?:増加率|減少率|増減率)(?:と倍率)?|倍率(?:と(?:増加率|減少率|増減率))?)は$`,
+  ));
+  if (bare?.groups) {
+    const from = parseYenToken(bare.groups.from as string);
+    const to = parseYenToken(bare.groups.to as string);
+    if (from === null || to === null) return null;
+    const result = growthRateResult(from, to);
+    if (result === null) return null;
+    const subj = bare.groups.subj as string;
+    return make(
+      "S-04",
+      `${subj ? `${subj}の` : ""}${formatNumber(from, 6)}円から${formatNumber(to, 6)}円への変化`,
+      result,
+    );
+  }
+  return null;
+}
+
 function parseChangeAndContribution(core: string): OriginDeterministicNumericQuestion | null {
+  const growth = parseSuppliedGrowthRate(core);
+  if (growth) return growth;
   const change = core.match(new RegExp(`^(?:売上)?${NUM}(万円|円)?から${NUM}(?:万円|円)?への増減率は$`));
   if (change) {
     const unitScale = change[2] === "万円" ? 10_000 : 1;
@@ -737,6 +1149,27 @@ function parseChangeAndContribution(core: string): OriginDeterministicNumericQue
 /* ------------------------------------------------------------------ */
 
 function parseCagr(core: string): OriginDeterministicNumericQuestion | null {
+  // Subject-first wording (probe C10): 「売上が100万円から3年で
+  // 133.1万円になった年平均成長率はいくらですか」. Both amounts go
+  // through the yen-token parser (万 magnitudes, sub-yen abstains);
+  // the primitive fails closed on a non-positive start or years.
+  const subject = core.match(new RegExp(
+    `^([^\\d、。]{1,20}?)が${YEN_TOKEN}円から${NUM}年で${YEN_TOKEN}円になった年平均成長率はいくらですか$`,
+  ));
+  if (subject) {
+    const from = parseYenToken(subject[2] as string);
+    const to = parseYenToken(subject[4] as string);
+    if (from === null || to === null) return null;
+    const r = outcome(numericCagr(from, to, Number(subject[3])));
+    if (r === null) return null;
+    const pct = r * 100;
+    const rounded = Math.abs(pct * 10 - Math.round(pct * 10)) > 1e-6;
+    return make(
+      "S-05",
+      `${subject[1]}が${formatNumber(from, 6)}円から${subject[3]}年で${formatNumber(to, 6)}円になった年平均成長率（CAGR、毎年一定率で増えた場合）`,
+      `${rounded ? "約" : ""}${formatPercent(pct)}`,
+    );
+  }
   const m = core.match(new RegExp(
     `^${NUM}(万円|円)?が${NUM}年で${NUM}(?:万円|円)?になりました。年平均成長率\\(CAGR\\)は$`,
   ));
@@ -794,8 +1227,18 @@ export function parseOriginDeterministicNumericQuestion(
 ): OriginDeterministicNumericQuestion | null {
   const core = questionCore(message ?? "");
   if (!core) return null;
+  // List-first statistics need the commas questionCore strips, so
+  // they read a raw core (NFKC + whitespace + trailing punctuation).
+  const rawNormalized = (message ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .trim();
+  let rawEnd = rawNormalized.length;
+  while (rawEnd > 0 && TRAILING_PUNCTUATION.has(rawNormalized[rawEnd - 1] as string)) rawEnd -= 1;
+  const rawCore = rawNormalized.slice(0, rawEnd).trim();
   return (
-    parseTaxChains(core)
+    parseListFirstStatistics(rawCore)
+    ?? parseTaxChains(core)
     ?? parsePercentChains(core)
     ?? parseRateChange(core)
     ?? parseRatioShare(core)

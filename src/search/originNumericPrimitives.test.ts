@@ -40,8 +40,12 @@ import {
   numericGrossFromMargin,
   numericGrossProfit,
   numericIndependentAll,
+  numericFixedAmountOff,
   numericIndependentAtLeastOne,
+  numericIndependentPair,
   numericLoanPayment,
+  numericMonthlyAnnuityFutureValue,
+  numericPercentAdjust,
   numericPermutation,
   numericSimpleFutureValue,
   numericTwoDiceSum,
@@ -230,5 +234,37 @@ describe("originNumericPrimitives — AHP (Phase 2 asset)", () => {
       [1, 2],
       [1 / 3, 1],
     ])).toMatchObject({ ok: false, reason: "domain-error" });
+  });
+});
+
+describe("originNumericPrimitives — 2026-12-30 widening primitives", () => {
+  it("percent adjust and fixed amount off, with domain failures", () => {
+    expect(numericPercentAdjust(64000, 35, "increase")).toMatchObject({ ok: true, value: 86400 });
+    expect(numericPercentAdjust(86400, 20, "decrease")).toMatchObject({ ok: true, value: 69120 });
+    expect(numericPercentAdjust(1000, 150, "decrease")).toMatchObject({ ok: false, reason: "domain-error" });
+    expect(numericFixedAmountOff(40800, 2000)).toMatchObject({ ok: true, value: 38800 });
+    expect(numericFixedAmountOff(40800, 50000)).toMatchObject({ ok: false, reason: "domain-error" });
+  });
+  it("monthly annuity future value (month-end deposits, monthly rate)", () => {
+    const r = numericMonthlyAnnuityFutureValue(30000, 0.2, 36);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(Math.abs(r.value.total - 1118671.12) < 0.01).toBe(true);
+      expect(r.value.contributions).toBe(1080000);
+    }
+    expect(numericMonthlyAnnuityFutureValue(30000, 0, 36)).toMatchObject({ ok: true, value: { total: 1080000 } });
+    expect(numericMonthlyAnnuityFutureValue(0, 0.2, 36)).toMatchObject({ ok: false, reason: "domain-error" });
+    expect(numericMonthlyAnnuityFutureValue(30000, 0.2, 0)).toMatchObject({ ok: false, reason: "domain-error" });
+  });
+  it("independent pair: both and at-least-one, cross-checked", () => {
+    const pair = numericIndependentPair(40, 30);
+    expect(pair.ok).toBe(true);
+    if (pair.ok) {
+      expect(Math.abs(pair.value.bothPercent - 12) < 1e-9).toBe(true);
+      expect(Math.abs(pair.value.atLeastOnePercent - 58) < 1e-9).toBe(true);
+    }
+    const zeroPair = numericIndependentPair(0, 30);
+    expect(zeroPair.ok && zeroPair.value.bothPercent === 0 && Math.abs(zeroPair.value.atLeastOnePercent - 30) < 1e-9).toBe(true);
+    expect(numericIndependentPair(140, 30)).toMatchObject({ ok: false, reason: "domain-error" });
   });
 });

@@ -13,6 +13,8 @@ async function openPersonalSection(page: Page) {
   await page.getByTestId('sidebar-settings').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
+  // UI/UX P1-3: 「あなたについて」は「会話」タブにある。
+  await dialog.getByTestId('settings-tab-conversation').click();
   await expect(dialog.getByRole('heading', { name: 'あなたについて' })).toBeVisible();
   return dialog;
 }

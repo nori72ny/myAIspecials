@@ -121,10 +121,33 @@ function walkDir(dir, callback) {
   });
 }
 
+
+// !important ceiling ratchet (design foundation stage 3, 2027-01-02):
+// counts may only go down. Lower the ceiling when a slice removes some;
+// never raise it to make a change pass.
+const IMPORTANT_CEILINGS = {
+  'src/index.css': 39,
+  'src/origin-functional-ui.css': 45,
+  'src/origin-top-ui.css': 226,
+  'src/ultra-optics.css': 17,
+};
+function checkImportantCeilings() {
+  const errors = [];
+  for (const [rel, ceiling] of Object.entries(IMPORTANT_CEILINGS)) {
+    const filePath = path.join(__dirname, '..', rel);
+    if (!fs.existsSync(filePath)) continue;
+    const count = (fs.readFileSync(filePath, 'utf8').match(/!important/g) || []).length;
+    if (count > ceiling) {
+      errors.push({ file: rel, line: 0, pattern: '!important ceiling', match: `${count} > ${ceiling}`, message: 'Remove !important or scope the rule instead of raising the ceiling.' });
+    }
+  }
+  return errors;
+}
+
 console.log('=== Design Token Lock Verification ===');
 console.log('Checking for forbidden arbitrary properties (padding, shadow, color, animation)...');
 
-let totalErrors = [];
+let totalErrors = checkImportantCeilings();
 walkDir(SRC_DIR, (filePath) => {
   const errors = checkFile(filePath);
   if (errors.length > 0) {

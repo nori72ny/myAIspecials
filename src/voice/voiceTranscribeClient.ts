@@ -4,15 +4,15 @@
  *
  * Two calls live here:
  *
- * - Availability probe. The kill switch (env ORIGIN_VOICE_TRANSCRIBE_ENABLED,
- *   default OFF) is the server's very first check, before any input
- *   validation, quota reservation, or provider call. An empty-body POST
- *   therefore answers VOICE_TRANSCRIBE_DISABLED while the feature is off
- *   and VOICE_AUDIO_EMPTY once it is on, and can never consume the daily
- *   cap or spend Neurons. The composer shows the microphone button only
- *   when the probe proves the feature is on; every other outcome (off,
- *   network failure, unexpected shape) resolves to "not available" so the
- *   button never becomes a broken path (fail closed).
+ * - Availability probe. The health status carries
+ *   `voiceTranscribeEnabled` (the kill switch, default OFF), so the
+ *   probe is a plain GET /api/health — no empty-body POST to the
+ *   transcribe endpoint at startup (that surfaced as a recurring
+ *   HTTP 400 in production network logs). The composer shows the
+ *   microphone button only when the probe proves the feature is on;
+ *   every other outcome (off, network failure, unexpected shape)
+ *   resolves to "not available" so the button never becomes a broken
+ *   path (fail closed).
  *
  * - Transcription. The recorded audio Blob is sent as the raw request
  *   body, exactly as recorded; it is never stored anywhere on the client
@@ -51,23 +51,22 @@ async function readJsonBody(response: Response): Promise<Record<string, unknown>
 }
 
 /**
- * True only when the server proves the voice endpoint is enabled. The
- * probe sends an empty audio body on purpose (see the header comment):
- * while the kill switch is OFF the server refuses before looking at the
- * body, and while it is ON the empty body is rejected as empty — neither
- * path reserves daily quota or calls the provider.
+ * True only when the server health status proves the voice endpoint
+ * is enabled. Never posts to the transcribe endpoint: transcription
+ * is called only with real recorded audio after a microphone press.
  */
 export async function probeVoiceInputAvailability(
   fetchImpl: typeof fetch = fetch,
 ): Promise<boolean> {
   try {
-    const response = await fetchImpl(VOICE_TRANSCRIBE_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'audio/webm' },
-      body: new Blob([], { type: 'audio/webm' }),
+    const response = await fetchImpl('/api/health', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
     });
+    if (!response.ok) return false;
     const body = await readJsonBody(response);
-    return body?.code === 'VOICE_AUDIO_EMPTY';
+    return body?.voiceTranscribeEnabled === true;
   } catch {
     return false;
   }
@@ -78,6 +77,8 @@ export async function requestVoiceTranscription(
   durationMs: number,
   fetchImpl: typeof fetch = fetch,
 ): Promise<VoiceTranscriptionOutcome> {
+  // Empty audio never leaves the client (no recurring 400s).
+  if (!audio || audio.size === 0) return { ok: false, notice: 'failed' };
   let response: Response;
   try {
     response = await fetchImpl(VOICE_TRANSCRIBE_ENDPOINT, {

@@ -134,6 +134,23 @@ export type RecoveryValueSourceInput = Pick<
     publishedAt?: string;
   };
 
+/** Granularity of a value statement's reference period. */
+export type RecoveryPeriodKind = "month" | "quarter" | "annual-average" | "annual";
+
+/**
+ * The comparison basis a rate statement attaches to its value
+ * (anchor-reinforcement slice, 2027-01-02): 前期比 (quarter on
+ * quarter), 年率換算 (annualized), 前年同期比 (year on year).
+ * Values on different bases are different quantities stated in
+ * one sentence — the GDP release's 前期比0.3% and 年率換算1.2%
+ * do not contradict each other, exactly as values for different
+ * reference periods do not (contested-resolution slice). The
+ * basis is read only when its marker sits immediately before
+ * the value, so a change marker governing a different number
+ * ("前年同期比0.1ポイント低下し、2.4%") never labels the level.
+ */
+export type RecoveryRateBasis = "quarter-on-quarter" | "annualized" | "year-on-year";
+
 export interface RecoveryCandidateValue {
   type: RecoveryAnswerType;
   /** The value as written in the source (NFKC-normalized surface). */
@@ -163,6 +180,18 @@ export interface RecoveryCandidateValue {
    */
   editionSortKey?: number;
   editionLabel?: string;
+  /**
+   * The granularity of the reference period this statement is
+   * bound to (contested-resolution slice, 2027-01-01): a monthly
+   * or quarterly edition, or an annual figure （年平均 / 年分 /
+   * 年度）. The distinction is load-bearing at the presentation
+   * layer: an annual-average value is a different period's figure,
+   * never the latest monthly value, so a winner bound only to
+   * annual periods may be stated as current only when the
+   * question itself asks for the annual figure. Absent when no
+   * period could be read (hand-built candidates included).
+   */
+  periodKind?: RecoveryPeriodKind;
   /** True when this occurrence is the source's title sentence. */
   inTitleOnly: boolean;
   /** The packet sentence's rule score (PR-2). */
@@ -184,6 +213,21 @@ export interface RecoveryCandidateValue {
   isComponentValue?: boolean;
   packetSentenceIndex?: number;
   sourceRole?: RecoverySourceRole;
+  /**
+   * Whether the value's own sentence names the asked figure
+   * (anchor-reinforcement slice, 2027-01-02): a substantive
+   * indicator term from the question occurs in the sentence.
+   * The lead rule reads it — a multi-indicator release's first
+   * candidate sentence is often a DIFFERENT indicator's figure
+   * （就業率 before 完全失業率 in the Labour Force Survey
+   * summary), and that sentence must not demote the asked
+   * figure's own statement to a component.
+   */
+  mentionsAskedIndicator?: boolean;
+  /** How many distinct indicator terms the sentence names. */
+  indicatorTermMentionCount?: number;
+  /** The comparison basis stated immediately before the value. */
+  rateBasis?: RecoveryRateBasis;
   /**
    * The applicability scope stated in the value's own sentence
    * (§68(b), 2026-12-03): a qualifier that limits WHO or WHEN the
@@ -480,6 +524,8 @@ interface RawCandidate {
   displayValue: string;
   normalizedValue: string;
   unit?: string;
+  /** Character offset of the value in its sentence, for period binding. */
+  valueIndex?: number;
 }
 
 /**
@@ -534,6 +580,183 @@ function newestEditionInText(text: string): OriginOfficialEdition | null {
   return best;
 }
 
+/**
+ * A reference-period expression stated inside a sentence, with its
+ * position (contested-resolution slice, 2027-01-01).
+ *
+ * The production failure this fixes: a statistics release states
+ * BOTH the latest monthly value and older-period values in one
+ * document ("2026年11月の完全失業率は2.4%でした。2025年平均の
+ * 完全失業率は2.5%でした。"). The annual-average sentence names
+ * its period in a form the edition reader does not parse
+ * （年平均 is not ○月分）, so the candidate fell back to its
+ * SOURCE's edition — the November release itself — and the
+ * 2025 annual value entered the vote wearing the newest edition,
+ * the official domain, and the release's publication date. It
+ * out-scored the actual November value; the template then
+ * refused the winner for lacking an official headline and the
+ * answer landed as an abstention / citation list, even though
+ * the pool held the current value with official support.
+ * Values for different reference periods do not contradict each
+ * other, so the fix is binding, not gate relaxation: a value
+ * whose own sentence states its period binds to THAT period and
+ * never inherits the source's edition. The vote's existing
+ * edition discipline then disqualifies the older-period group,
+ * exactly as it already did for ○月分-shaped stale editions.
+ *
+ * Forms read here, beyond the edition reader's ○月分 / ○-○月期 /
+ * ○月1日現在 (which are scanned too, so a sentence naming two
+ * periods binds each value to its own): the plain monthly form
+ * (2026年11月の / 2026年11月時点 — a full date 2026年11月30日
+ * is a publication/event date, not a reference period, and does
+ * not match), 第N四半期 quarters, 年平均 annual averages,
+ * 年分 annual editions, and 年度 fiscal years. Sort keys follow
+ * the edition convention (year * 100 + final month): an annual
+ * figure sorts at its period's end (December; a fiscal year at
+ * its closing March), so a previous year's annual average is
+ * strictly older than this year's latest month, while a
+ * same-year annual figure ties the December month and the
+ * contest is left unresolved rather than guessed.
+ */
+export interface RecoverySentencePeriod {
+  sortKey: number;
+  label: string;
+  kind: RecoveryPeriodKind;
+  /** Character offset of the expression in the (normalized) sentence. */
+  index: number;
+  /** Character offset just past the expression. */
+  end: number;
+}
+
+function warekiToGregorian(token: string): number {
+  return 2018 + (token === "元" ? 1 : Number(token));
+}
+
+export function scanRecoverySentencePeriods(sentence: string): RecoverySentencePeriod[] {
+  const found: RecoverySentencePeriod[] = [];
+  const push = (
+    match: RegExpMatchArray,
+    sortKey: number,
+    kind: RecoveryPeriodKind,
+  ): void => {
+    const index = match.index ?? 0;
+    found.push({ sortKey, label: match[0], kind, index, end: index + match[0].length });
+  };
+  const monthOk = (month: number): boolean =>
+    Number.isInteger(month) && month >= 1 && month <= 12;
+  // Annual average first: 2025年平均 / 令和7年平均 / 2025年度平均.
+  for (const match of sentence.matchAll(/(20\d{2})年度?平均/g)) {
+    push(match, Number(match[1]) * 100 + 12, "annual-average");
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年度?平均/g)) {
+    push(match, warekiToGregorian(match[1]) * 100 + 12, "annual-average");
+  }
+  // Monthly editions, composite and plain （○月分）.
+  for (const match of sentence.matchAll(/(20\d{2})年[（(]令和(?:元|\d{1,2})年[）)](\d{1,2})月分/g)) {
+    if (monthOk(Number(match[2]))) push(match, Number(match[1]) * 100 + Number(match[2]), "month");
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年(\d{1,2})月分/g)) {
+    if (monthOk(Number(match[2]))) {
+      push(match, warekiToGregorian(match[1]) * 100 + Number(match[2]), "month");
+    }
+  }
+  for (const match of sentence.matchAll(/(20\d{2})年(\d{1,2})月分/g)) {
+    if (monthOk(Number(match[2]))) push(match, Number(match[1]) * 100 + Number(match[2]), "month");
+  }
+  // Reference dates （○月1日現在）.
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年(\d{1,2})月1日現在/g)) {
+    if (monthOk(Number(match[2]))) {
+      push(match, warekiToGregorian(match[1]) * 100 + Number(match[2]), "month");
+    }
+  }
+  for (const match of sentence.matchAll(/(20\d{2})年(\d{1,2})月1日現在/g)) {
+    if (monthOk(Number(match[2]))) push(match, Number(match[1]) * 100 + Number(match[2]), "month");
+  }
+  // Quarters: ○-○月期 ranges and 第N四半期.
+  for (const match of sentence.matchAll(/(20\d{2})年(\d{1,2})[-~〜～](\d{1,2})月期/g)) {
+    const start = Number(match[2]);
+    const end = Number(match[3]);
+    if ([1, 4, 7, 10].includes(start) && end === start + 2) {
+      push(match, Number(match[1]) * 100 + end, "quarter");
+    }
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年(\d{1,2})[-~〜～](\d{1,2})月期/g)) {
+    const start = Number(match[2]);
+    const end = Number(match[3]);
+    if ([1, 4, 7, 10].includes(start) && end === start + 2) {
+      push(match, warekiToGregorian(match[1]) * 100 + end, "quarter");
+    }
+  }
+  for (const match of sentence.matchAll(/(20\d{2})年第([1-4])四半期/g)) {
+    push(match, Number(match[1]) * 100 + Number(match[2]) * 3, "quarter");
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年第([1-4])四半期/g)) {
+    push(match, warekiToGregorian(match[1]) * 100 + Number(match[2]) * 3, "quarter");
+  }
+  // Annual editions （年分） and fiscal years （年度）.
+  for (const match of sentence.matchAll(/(20\d{2})年分/g)) {
+    push(match, Number(match[1]) * 100 + 12, "annual");
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年分/g)) {
+    push(match, warekiToGregorian(match[1]) * 100 + 12, "annual");
+  }
+  for (const match of sentence.matchAll(/(20\d{2})年度/g)) {
+    push(match, (Number(match[1]) + 1) * 100 + 3, "annual");
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年度/g)) {
+    push(match, (warekiToGregorian(match[1]) + 1) * 100 + 3, "annual");
+  }
+  // Plain monthly reference (2026年11月の / 2026年11月時点）: the
+  // month must be followed by a reference particle, never by a
+  // day number (a full date is when something happened, not the
+  // period a statistic describes) and never by から (a change's
+  // starting point, whose value the rate extractor already drops).
+  for (const match of sentence.matchAll(/(20\d{2})年(\d{1,2})月(?=の|時点|は|、|）|\))/g)) {
+    if (monthOk(Number(match[2]))) push(match, Number(match[1]) * 100 + Number(match[2]), "month");
+  }
+  for (const match of sentence.matchAll(/令和(元|\d{1,2})年(\d{1,2})月(?=の|時点|は|、|）|\))/g)) {
+    if (monthOk(Number(match[2]))) {
+      push(match, warekiToGregorian(match[1]) * 100 + Number(match[2]), "month");
+    }
+  }
+  // Resolve overlaps: earliest start wins, the longer expression
+  // wins a shared start （年度平均 over 年度, ○月分 over plain ○月）.
+  found.sort((a, b) => a.index - b.index || b.end - a.end);
+  const periods: RecoverySentencePeriod[] = [];
+  for (const period of found) {
+    if (periods.some((kept) => period.index < kept.end && kept.index < period.end)) continue;
+    periods.push(period);
+  }
+  return periods;
+}
+
+/**
+ * The period a value at `valueIndex` binds to: the nearest period
+ * expression stated before it (the usual "2026年11月の…は2.4%"
+ * shape), else the nearest one after it ("2.4%（2026年11月）"),
+ * else undefined — the caller then falls back to the source's
+ * edition, exactly as before this slice.
+ */
+function periodForValue(
+  periods: readonly RecoverySentencePeriod[],
+  valueIndex: number | undefined,
+): RecoverySentencePeriod | undefined {
+  if (periods.length === 0) return undefined;
+  if (valueIndex === undefined) {
+    return periods.reduce((best, period) => (period.sortKey > best.sortKey ? period : best));
+  }
+  let before: RecoverySentencePeriod | undefined;
+  for (const period of periods) {
+    if (period.end <= valueIndex && (!before || period.index > before.index)) before = period;
+  }
+  if (before) return before;
+  let after: RecoverySentencePeriod | undefined;
+  for (const period of periods) {
+    if (period.index >= valueIndex && (!after || period.index < after.index)) after = period;
+  }
+  return after;
+}
+
 function extractRateCandidates(sentence: string, includeForecast = false): RawCandidate[] {
   if (!includeForecast && isForecastOnly(sentence)) return [];
   // Japanese official statistics write a negative rate with the
@@ -578,6 +801,7 @@ function extractRateCandidates(sentence: string, includeForecast = false): RawCa
       displayValue: `${negative ? "-" : ""}${match[2].replace(/^-/, "")}${match[3]}`,
       normalizedValue: canonicalNumber(value),
       unit,
+      valueIndex: match.index ?? 0,
     });
   });
   return out;
@@ -603,6 +827,7 @@ function extractPriceCandidates(sentence: string): RawCandidate[] {
       displayValue: `${num.text}円`,
       normalizedValue: canonicalNumber(num.value),
       unit: "円",
+      valueIndex: num.start,
     });
   }
   return out;
@@ -628,6 +853,7 @@ function extractAgeCandidates(sentence: string, includeForecast = false): RawCan
       displayValue: `${num.text}歳`,
       normalizedValue: canonicalNumber(num.value),
       unit: "歳",
+      valueIndex: num.start,
     });
   }
   return out;
@@ -692,6 +918,7 @@ function extractCountCandidates(
       displayValue: `${num.text}${surfaceUnit}`,
       normalizedValue: canonicalNumber(num.value),
       unit,
+      valueIndex: num.start,
     });
   }
   return out;
@@ -882,6 +1109,83 @@ function metaOfSource(source: RecoveryValueSourceInput): SourceMeta {
 // ---------------------------------------------------------------------------
 
 /**
+ * Question terms that name no figure: temporal / generic words a
+ * value sentence may carry without stating the asked indicator
+ * ("最新の調査では回答者の80%が…"). Excluded from the indicator
+ * keys below so such a sentence cannot claim the lead.
+ */
+const NON_INDICATOR_QUESTION_TERMS: ReadonlySet<string> = new Set([
+  "最新", "現在", "直近", "今月", "先月", "今年", "昨年", "日本",
+  "数値", "成長率", "教えて", "ください", "いくつ", "何人", "何歳",
+]);
+
+/**
+ * The asked figure's indicator terms, read off the question:
+ * kanji and katakana runs of two or more characters, minus the
+ * generic terms above. "最新の完全失業率" yields 完全失業率；
+ * "実質GDP成長率" yields 実質 (成長率 alone names no figure —
+ * a 名目GDP成長率 sentence must not claim a real-GDP lead).
+ * An empty result (a question naming no indicator term) leaves
+ * the lead rule exactly as it was.
+ */
+export function recoveryIndicatorTerms(question: string): string[] {
+  const normalized = (question ?? "").normalize("NFKC");
+  const terms: string[] = [];
+  for (const match of normalized.matchAll(/[\u4e00-\u9faf]{2,}|[ァ-ヶー]{2,}/g)) {
+    const term = match[0];
+    if (NON_INDICATOR_QUESTION_TERMS.has(term)) continue;
+    if (!terms.includes(term)) terms.push(term);
+    // The shortened form a release itself uses after naming the
+    // figure in full （完全失業率 → 失業率, 有効求人倍率 →
+    // 求人倍率）: the suffix of a rate/index term still names
+    // the asked figure, and a sentence using it is that
+    // figure's statement, not another indicator's.
+    if (term.length >= 4 && /(?:率|倍率|指数|金利)$/.test(term)) {
+      const shortened = term.slice(-3);
+      if (!terms.includes(shortened)) terms.push(shortened);
+    }
+  }
+  return terms;
+}
+
+const RATE_BASIS_MARKERS: readonly { marker: string; basis: RecoveryRateBasis }[] = [
+  { marker: "年率換算", basis: "annualized" },
+  { marker: "前年同期比", basis: "year-on-year" },
+  { marker: "前期比", basis: "quarter-on-quarter" },
+  { marker: "年率", basis: "annualized" },
+];
+
+/**
+ * The basis a rate value carries, when its marker sits
+ * immediately before it — only particles / sign between marker
+ * and value ("前期比0.3%", "年率換算では1.2%", "（年率換算1.2%）").
+ * A marker governing another number first ("前年同期比0.1
+ * ポイント低下し、2.4%") is not adjacent and reads as no
+ * basis: the level value is never dressed in a change's basis.
+ */
+export function recoveryRateBasisForValue(
+  sentence: string,
+  valueIndex: number | undefined,
+): RecoveryRateBasis | undefined {
+  if (valueIndex === undefined) return undefined;
+  let best: { end: number; basis: RecoveryRateBasis } | undefined;
+  for (const { marker, basis } of RATE_BASIS_MARKERS) {
+    let from = 0;
+    for (;;) {
+      const at = sentence.indexOf(marker, from);
+      if (at < 0 || at >= valueIndex) break;
+      const end = at + marker.length;
+      const between = sentence.slice(end, valueIndex);
+      if (/^[\s　]*(?:では|で|は|、|：|:)?[\s　]*[+＋\-−▲△]?[\s　]*$/.test(between)) {
+        if (!best || end > best.end) best = { end, basis };
+      }
+      from = at + marker.length;
+    }
+  }
+  return best?.basis;
+}
+
+/**
  * Extract typed candidate values from the evidence packet's
  * sentences. Each packet sentence is matched against the type's
  * patterns on an NFKC-normalized copy (full-width digits and the
@@ -933,15 +1237,43 @@ export function extractRecoveryCandidateValues(
       }
     }
   }
+  const indicatorTerms = recoveryIndicatorTerms(question);
   const candidates: RecoveryCandidateValue[] = [];
   packet.sentences.forEach((sentence, sentenceIndex) => {
     const meta = metas[sentence.sourceIndex];
     const normalizedSentence = normalizeSurface(sentence.text);
+    const indicatorTermMentionCount = indicatorTerms.filter((term) =>
+      normalizedSentence.includes(term),
+    ).length;
+    const mentionsAskedIndicator = indicatorTermMentionCount > 0;
     const statedDate = latestStatedDate(normalizedSentence);
-    const edition =
-      parseOriginOfficialEdition(normalizedSentence) ??
-      sourceEditions.get(sentence.sourceIndex);
+    const sourceEdition = sourceEditions.get(sentence.sourceIndex);
+    // Contested-resolution slice (2027-01-01): a value whose own
+    // sentence states its reference period — in any of the forms
+    // scanRecoverySentencePeriods reads, the edition reader's
+    // ○月分 included — binds to THAT period, position by
+    // position, and never inherits the source's edition. The
+    // inheritance is what dressed a previous year's annual
+    // average in the newest release's edition and made it
+    // contest (or out-score) the latest monthly value. Only a
+    // sentence stating no period at all falls back to the
+    // source's edition, exactly as before.
+    const sentencePeriods = scanRecoverySentencePeriods(normalizedSentence);
     for (const raw of extractRawCandidates(type, normalizedSentence, question, options?.includeForecast ?? false)) {
+      const sentencePeriod = periodForValue(sentencePeriods, raw.valueIndex);
+      const edition = sentencePeriod
+        ? {
+            sortKey: sentencePeriod.sortKey,
+            label: sentencePeriod.label,
+            kind: sentencePeriod.kind,
+          }
+        : sourceEdition
+          ? {
+              sortKey: sourceEdition.sortKey,
+              label: sourceEdition.label,
+              kind: (sourceEdition.quarter !== undefined ? "quarter" : "month") as RecoveryPeriodKind,
+            }
+          : undefined;
       candidates.push({
         type,
         displayValue: raw.displayValue,
@@ -953,7 +1285,11 @@ export function extractRecoveryCandidateValues(
         ...(meta?.publishedAt ? { publishedAt: meta.publishedAt } : {}),
         ...(statedDate ? { statedDate } : {}),
         ...(edition
-          ? { editionSortKey: edition.sortKey, editionLabel: edition.label }
+          ? {
+              editionSortKey: edition.sortKey,
+              editionLabel: edition.label,
+              periodKind: edition.kind,
+            }
           : {}),
         inTitleOnly: sentence.origin === "title",
         packetScore: sentence.score,
@@ -966,6 +1302,12 @@ export function extractRecoveryCandidateValues(
         isComponentValue: COMPONENT_MARKERS.test(normalizedSentence),
         packetSentenceIndex: sentenceIndex,
         ...(meta ? { sourceRole: meta.role } : {}),
+        mentionsAskedIndicator,
+        indicatorTermMentionCount,
+        ...(type === "rate_percent" &&
+        recoveryRateBasisForValue(normalizedSentence, raw.valueIndex)
+          ? { rateBasis: recoveryRateBasisForValue(normalizedSentence, raw.valueIndex) }
+          : {}),
       });
     }
   });
@@ -979,11 +1321,50 @@ export function extractRecoveryCandidateValues(
   // exists to separate is a source's first statement of the
   // figure from its later restatements (the PV-2 background
   // sentence), and that separation is unchanged.
+  //
+  // Anchor-reinforcement slice (2027-01-02): "the figure" is
+  // the ASKED figure. A multi-indicator release states several
+  // figures in its summary, and the first candidate sentence
+  // is often a different indicator's — the Labour Force Survey
+  // summary states 就業率62.9% before 完全失業率2.4%, so the
+  // official statement of the asked figure was demoted to a
+  // component and the template refused a confirmed latest
+  // value for no-official-support even though the deterministic
+  // anchor was fetched into the pool. The lead is therefore
+  // the first excerpt sentence that names the asked indicator
+  // and states a value as the figure itself (not a component,
+  // not a forecast); a source whose value sentences never name
+  // the indicator (label/value shape) keeps the previous rule,
+  // as does a source with only component/forecast candidates.
   const leadValueSentenceBySource = new Map<number, number>();
+  const leadRank = (candidate: RecoveryCandidateValue): number => {
+    const statedAsFigure =
+      !candidate.isComponentValue && candidate.statementStatus !== "forecast";
+    if (!statedAsFigure) return 3;
+    // A background restatement never outranks a statement of
+    // the figure, however many indicator terms it names; and a
+    // sentence naming the indicator in full （完全失業率 +
+    // 失業率） outranks one naming only an incidental question
+    // term (a region: 東京都の就業率は…).
+    if (candidate.statementMeaning === "background") return 2;
+    const mentions = candidate.indicatorTermMentionCount ?? 0;
+    if (mentions >= 2) return 0;
+    if (mentions === 1) return 1;
+    return 2;
+  };
+  const leadRankBySource = new Map<number, number>();
   for (const candidate of candidates) {
     if (candidate.inTitleOnly || candidate.packetSentenceIndex === undefined) continue;
+    const rank = leadRank(candidate);
+    const currentRank = leadRankBySource.get(candidate.sourceIndex);
     const current = leadValueSentenceBySource.get(candidate.sourceIndex);
-    if (current === undefined || candidate.packetSentenceIndex < current) {
+    if (
+      currentRank === undefined ||
+      rank < currentRank ||
+      (rank === currentRank &&
+        (current === undefined || candidate.packetSentenceIndex < current))
+    ) {
+      leadRankBySource.set(candidate.sourceIndex, rank);
       leadValueSentenceBySource.set(candidate.sourceIndex, candidate.packetSentenceIndex);
     }
   }

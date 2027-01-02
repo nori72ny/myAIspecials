@@ -20,7 +20,7 @@ describe('ORIGIN brand regression boundary', () => {
     expect(lockup).toContain('src={markSrc}');
     expect(lockup).toContain('origin-ribbon-logo');
     expect(lockup).toContain('origin-ribbon-wordmark');
-    expect(lockup).toContain('aria-label="ORIGIN"');
+    expect(lockup).toContain("'aria-label': 'ORIGIN'");
     expect(splashBrand).toContain('.origin-ribbon-logo__mark');
     expect(splashBrand).toContain('.origin-ribbon-wordmark');
     expect(splash).not.toContain('origin-sunrise');

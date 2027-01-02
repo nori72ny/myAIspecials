@@ -10,12 +10,13 @@
  * transcript is handed to the caller, which places it in the
  * composer for the owner to review and send themselves.
  *
- * Honest platform note (also in the design's benchmark-gap section):
- * on desktop Chrome the browser's recognition is backed by the
- * browser vendor's servers, not by on-device models; that is the
- * browser's own processing, exactly like the desktop-Chrome caveat
- * the design records for speechSynthesis voices. ORIGIN adds no
- * retention of its own on either side.
+ * Local-only rule (owner decision 2026-12-24): recognition may
+ * start only when on-device processing is forced and confirmed
+ * (`processLocally === true` read back, plus the Japanese language
+ * pack reported available). Where that cannot be confirmed the
+ * factory returns null and no session opens — fail closed, so
+ * surrounding speech is never handed to a browser vendor's server
+ * by the wake-phrase standby or any other route through here.
  */
 
 export interface SpeechRecognitionAlternativeLike {
@@ -41,6 +42,9 @@ export interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  /** On-device processing request (Chrome/Edge 139+). Absent where
+   * the browser cannot force local recognition. */
+  processLocally?: boolean;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onend: (() => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
@@ -51,23 +55,102 @@ export interface SpeechRecognitionLike {
 
 export type SpeechRecognitionFactory = () => SpeechRecognitionLike | null;
 
+interface SpeechRecognitionConstructorLike {
+  new (): SpeechRecognitionLike;
+  available?: (options: { langs: string[]; processLocally: boolean }) => Promise<string>;
+  install?: (options: { langs: string[]; processLocally: boolean }) => Promise<boolean>;
+}
+
 interface SpeechRecognitionWindow {
   SpeechRecognition?: unknown;
   webkitSpeechRecognition?: unknown;
 }
 
-/** The browser's recognition constructor, or null when the browser
- * has none (Firefox, older browsers). Never throws. */
-export function createBrowserSpeechRecognition(): SpeechRecognitionLike | null {
+function browserRecognitionConstructor(): SpeechRecognitionConstructorLike | null {
   if (typeof window === 'undefined') return null;
   const candidate = window as unknown as SpeechRecognitionWindow;
   const ctor = candidate.SpeechRecognition ?? candidate.webkitSpeechRecognition;
-  if (typeof ctor !== 'function') return null;
+  return typeof ctor === 'function' ? (ctor as SpeechRecognitionConstructorLike) : null;
+}
+
+/** Whether this browser has a recognition constructor at all,
+ * regardless of local-only support. Lets the surface keep its entry
+ * visible so pressing it can explain why recognition will not
+ * start, instead of silently disappearing. */
+export function browserSpeechRecognitionPresent(): boolean {
+  return browserRecognitionConstructor() !== null;
+}
+
+/**
+ * A recognizer with on-device processing forced, or null when the
+ * browser has none OR local processing cannot be confirmed
+ * (no `processLocally`, or the assignment does not read back true).
+ * Fail closed: a null here must never be retried into a server-side
+ * session. Never throws.
+ */
+export function createBrowserSpeechRecognition(): SpeechRecognitionLike | null {
+  const ctor = browserRecognitionConstructor();
+  if (!ctor) return null;
   try {
-    return new (ctor as new () => SpeechRecognitionLike)();
+    const recognition = new ctor();
+    if (!('processLocally' in recognition)) return null;
+    recognition.processLocally = true;
+    if (recognition.processLocally !== true) return null;
+    return recognition;
   } catch {
     return null;
   }
+}
+
+export type LocalRecognitionAvailability =
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable'
+  | 'unsupported';
+
+/**
+ * Whether the Japanese on-device language pack is ready. Anything
+ * other than 'available' means a session must not start yet:
+ * 'downloadable'/'downloading' may become ready via install (user
+ * gesture), the rest will not on this browser/device.
+ */
+export async function localJapaneseRecognitionAvailability(): Promise<LocalRecognitionAvailability> {
+  const ctor = browserRecognitionConstructor();
+  if (!ctor || typeof ctor.available !== 'function') return 'unsupported';
+  try {
+    const status = await ctor.available({ langs: ['ja-JP'], processLocally: true });
+    return status === 'available' || status === 'downloadable' || status === 'downloading'
+      ? status
+      : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/** Asks the browser to install the Japanese on-device pack. Needs a
+ * user gesture; resolves false when it cannot. Never throws. */
+export async function installLocalJapaneseRecognition(): Promise<boolean> {
+  const ctor = browserRecognitionConstructor();
+  if (!ctor || typeof ctor.install !== 'function') return false;
+  try {
+    return (await ctor.install({ langs: ['ja-JP'], processLocally: true })) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The full local-only gate used before any session opens: pack
+ * available now, or downloadable and install succeeds and a recheck
+ * confirms 'available'. Everything else is false (do not start).
+ */
+export async function ensureLocalJapaneseRecognition(): Promise<boolean> {
+  const status = await localJapaneseRecognitionAvailability();
+  if (status === 'available') return true;
+  if (status !== 'downloadable' && status !== 'downloading') return false;
+  if (!(await installLocalJapaneseRecognition())) return false;
+  return (await localJapaneseRecognitionAvailability()) === 'available';
 }
 
 export function speechRecognitionSupported(factory: SpeechRecognitionFactory = createBrowserSpeechRecognition): boolean {
@@ -107,8 +190,11 @@ export function extractTranscripts(event: SpeechRecognitionEventLike): Extracted
   return { finalText, interimText };
 }
 
-/** The owner's wake phrase (2026-11-23): 「ハイ、オリン」. */
-export const WAKE_PHRASE = 'ハイ、オリン';
+/** Primary wake phrase after the 2026-12-28 rename: 「ハイ、ピクセル」.
+ * The former 「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」 stay accepted during the transition so
+ * habit and recognition differences never lock the owner out. */
+export const WAKE_PHRASE = 'ハイ、ピクセル';
+export const WAKE_PHRASES = [WAKE_PHRASE, 'ハイ、のりん', 'ハイ、まろすけ', 'ハイ、オリン'] as const;
 
 /**
  * Normalizes heard text for wake-phrase matching: full/half width
@@ -124,7 +210,7 @@ export function normalizeHeardText(text: string): string {
     .toLowerCase();
 }
 
-const NORMALIZED_WAKE_PHRASE = normalizeHeardText(WAKE_PHRASE);
+const NORMALIZED_WAKE_PHRASES = WAKE_PHRASES.map((phrase) => normalizeHeardText(phrase));
 
 export interface WakePhraseMatch {
   matched: boolean;
@@ -142,12 +228,17 @@ export interface WakePhraseMatch {
  */
 export function matchWakePhrase(heard: string): WakePhraseMatch {
   const normalized = normalizeHeardText(heard);
-  const at = normalized.indexOf(NORMALIZED_WAKE_PHRASE);
+  let at = -1;
+  let matchedLength = 0;
+  for (const phrase of NORMALIZED_WAKE_PHRASES) {
+    const found = normalized.indexOf(phrase);
+    if (found >= 0 && (at < 0 || found < at)) { at = found; matchedLength = phrase.length; }
+  }
   if (at < 0) return { matched: false, remainder: '' };
   // Map the normalized end position back onto the original string:
   // normalization only removes or folds characters, so walking the
   // original while counting normalized characters finds the cut.
-  const endNormalized = at + NORMALIZED_WAKE_PHRASE.length;
+  const endNormalized = at + matchedLength;
   let counted = 0;
   let cut = heard.length;
   for (let index = 0; index < heard.length; index += 1) {
@@ -162,11 +253,11 @@ export function matchWakePhrase(heard: string): WakePhraseMatch {
   return { matched: true, remainder };
 }
 
-/** The owner's end phrase (2026-11-27, corrected 21:50):
- * 「バイバイ、オリン」. */
-export const END_PHRASE = 'バイバイ、オリン';
+/** Primary end phrase after the rename; former phrase stays accepted. */
+export const END_PHRASE = 'バイバイ、ピクセル';
+export const END_PHRASES = [END_PHRASE, 'バイバイ、のりん', 'バイバイ、まろすけ', 'バイバイ、オリン'] as const;
 
-const NORMALIZED_END_PHRASE = normalizeHeardText(END_PHRASE);
+const NORMALIZED_END_PHRASES = END_PHRASES.map((phrase) => normalizeHeardText(phrase));
 
 /**
  * Short farewells that may follow the end phrase without turning
@@ -188,8 +279,12 @@ const END_PHRASE_TRAILING_GREETINGS = ['ありがとう', 'またね', 'おや�
 export function matchEndPhrase(heard: string): boolean {
   const normalized = normalizeHeardText(heard);
   if (!normalized) return false;
-  if (normalized === NORMALIZED_END_PHRASE) return true;
-  if (!normalized.startsWith(NORMALIZED_END_PHRASE)) return false;
-  const remainder = normalized.slice(NORMALIZED_END_PHRASE.length);
-  return END_PHRASE_TRAILING_GREETINGS.includes(remainder);
+  for (const phrase of NORMALIZED_END_PHRASES) {
+    if (normalized === phrase) return true;
+    if (normalized.startsWith(phrase)) {
+      const remainder = normalized.slice(phrase.length);
+      if (END_PHRASE_TRAILING_GREETINGS.includes(remainder)) return true;
+    }
+  }
+  return false;
 }

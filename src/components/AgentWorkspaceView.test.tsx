@@ -35,7 +35,7 @@ vi.mock('../agent/agentPlanStore', async (importActual) => {
 });
 import { buildStoredAgentPlan, type StoredAgentPlan } from '../agent/agentPlanStore';
 
-import AgentWorkspaceView, { catStateForPhase } from './AgentWorkspaceView';
+import AgentWorkspaceView, { agentPlanFailureMessage, catStateForPhase } from './AgentWorkspaceView';
 import { getAgentActivitySnapshot, reportAgentActivity } from '../agent/agentActivityStore';
 import { setSessionCredential } from '../security/sessionCredentials';
 
@@ -185,6 +185,29 @@ describe('AgentWorkspaceView v3', () => {
     expect(screen.getByText('新しい依頼を待っています')).toBeTruthy();
   });
 
+  it('shows the guide intro, usage details, and example chips that only fill the input (2026-12-16)', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    // 見出し（名前候補）と、承認前に作業を始めない旨の短文が常時出る。
+    expect(screen.getByRole('heading', { name: 'ピクセルにおまかせ' })).toBeTruthy();
+    expect(screen.getByText(/承認するまで作業は始めません/)).toBeTruthy();
+    // 「使い方」詳細に再開方法と個人情報の注意が含まれる。
+    expect(screen.getByText('使い方')).toBeTruthy();
+    expect(screen.getByText(/「これまでの作業」から再開できます/)).toBeTruthy();
+    expect(screen.getByText(/パスワードや個人情報は書かないでください/)).toBeTruthy();
+    // 例チップは入力欄へ入るだけ（計画作成リクエストは飛ばない）。
+    fireEvent.click(screen.getByRole('button', { name: 'コードを作って、テストまで確認して' }));
+    expect((screen.getByLabelText('任せたいこと') as HTMLTextAreaElement).value).toBe('コードを作って、テストまで確認して');
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/agent/v3/plan')).toBe(false);
+  });
+
   it('keeps headings at weight 700 and primary buttons on the disabled canon (K-07/K-08)', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -197,7 +220,7 @@ describe('AgentWorkspaceView v3', () => {
     render(<AgentWorkspaceView />);
     await screen.findByText('エージェントを利用できます');
     // 見出しは正本のウェイト階層（700まで）に従い、900（font-black）は使わない。
-    const heading = screen.getByRole('heading', { name: 'エージェントに任せる' });
+    const heading = screen.getByRole('heading', { name: 'ピクセルにおまかせ' });
     expect(heading.className).toContain('font-bold');
     expect(heading.className).not.toContain('font-black');
     // 主ボタンの無効時は正本（index.css の :disabled 仕様）に任せ、
@@ -239,6 +262,49 @@ describe('AgentWorkspaceView v3', () => {
 
     await screen.findByText('添付データが多すぎて、一度に処理できる計画に収まりませんでした。ファイルを減らすか、分割してご依頼ください。');
     expect(screen.queryByText('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。')).toBeNull();
+  });
+
+  // 2026-12-23 triage: plan refusals used to collapse into one
+  // generic line, hiding the status/code that distinguishes rate
+  // limiting, an ambiguous goal, an unconfigured server and a
+  // non-JSON error page. Each cause now shows its own reason with
+  // the status and code preserved.
+  it.each([
+    ['rate limited', () => json({ ok: false, code: 'CHAT_RATE_LIMITED' }, 429),
+      '依頼が集中しています。少し待ってから、もう一度お試しください。（429 / CHAT_RATE_LIMITED）'],
+    ['ambiguous goal', () => json({ ok: false, code: 'AGENT_TOOL_SELECTION_AMBIGUOUS' }, 422),
+      '何を作る計画か特定できませんでした。対象と成果物を具体的に書いて、もう一度お試しください。（422 / AGENT_TOOL_SELECTION_AMBIGUOUS）'],
+    ['not configured', () => json({ ok: false, code: 'AGENT_APPROVAL_NOT_CONFIGURED' }, 503),
+      '今はエージェントを利用できません。時間をおいて、もう一度お試しください。（503 / AGENT_APPROVAL_NOT_CONFIGURED）'],
+    ['non-JSON error page', () => new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'Content-Type': 'text/html' } }),
+      'サーバー側で問題が起きました。依頼内容の問題ではありません。時間をおいて、もう一度お試しください。（502 / AGENT_PLAN_NON_JSON_RESPONSE）'],
+    ['internal error', () => json({ ok: false, code: 'AGENT_PLAN_INTERNAL_ERROR' }, 500),
+      'サーバー側で問題が起きました。依頼内容の問題ではありません。時間をおいて、もう一度お試しください。（500 / AGENT_PLAN_INTERNAL_ERROR）'],
+  ])('shows the plan failure reason for %s instead of the generic line', async (_label, planReply, expected) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/agent/v3/status') return json(readyStatus());
+      if (url === '/api/agent/v3/plan') return planReply();
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AgentWorkspaceView />);
+    await screen.findByText('エージェントを利用できます');
+    fireEvent.change(screen.getByLabelText('任せたいこと'), { target: { value: '競合比較の資料を作って' } });
+    fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
+
+    await screen.findByText(expected);
+    expect(screen.queryByText('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。')).toBeNull();
+  });
+
+  it('keeps unknown plan failures generic but preserves a safe status/code, and never echoes unsafe codes', () => {
+    expect(agentPlanFailureMessage(409, 'AGENT_ATTACHMENT_SET_NOT_OPEN'))
+      .toBe('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。（409 / AGENT_ATTACHMENT_SET_NOT_OPEN）');
+    expect(agentPlanFailureMessage(400, 'not a code <script>'))
+      .toBe('計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。（400）');
+    expect(agentPlanFailureMessage(201, 'AGENT_PLAN_INVALID_RESPONSE'))
+      .toContain('サーバー側で問題が起きました');
   });
 
   it('shows the plan once on the left and keeps the results panel empty while approval is pending', async () => {
@@ -478,8 +544,10 @@ describe('AgentWorkspaceView v3', () => {
       if (url === '/api/agent/v3/status') return json({ ...readyStatus(), browserApprovalEnabled: true });
       if (url === '/api/agent/v3/plan') return json(planResponse(), 201);
       if (url.startsWith('/api/agent/v3/runs?')) return json({ ok: true, runs: [] });
+      if (url === '/api/owner/session/status') return json({ ok: true, authenticated: true, csrfToken: 'owner-csrf-token' });
       if (url === '/api/agent/v3/browser-approval') {
         expect(new Headers(init?.headers).get('authorization')).toBeNull();
+        expect(new Headers(init?.headers).get('x-origin-csrf')).toBe('owner-csrf-token');
         const body = JSON.parse(String(init?.body));
         expect(body).toMatchObject({ runId: 'run-test-1', planToken: 'signed-plan-token', toolName: 'document_generator', confirm: true });
         expect(body.params).toEqual({ content: '文書案を作ってください' });
@@ -536,12 +604,14 @@ describe('AgentWorkspaceView v3', () => {
       '/api/agent/v3/runs/run-test-1/advance',
       '/api/agent/v3/runs?limit=50',
       '/api/agent/v3/status',
+      '/api/owner/session/status',
     ]);
     // The dependent chain keeps its order: plan, then browser approval,
     // then run creation, then advancement of the created run.
     expect(calledUrls.filter((url) => url !== '/api/agent/v3/runs?limit=50')).toEqual([
       '/api/agent/v3/status',
       '/api/agent/v3/plan',
+      '/api/owner/session/status',
       '/api/agent/v3/browser-approval',
       '/api/agent/v3/runs',
       '/api/agent/v3/runs/run-test-1/advance',
@@ -711,7 +781,7 @@ describe('AgentWorkspaceView v3', () => {
     expect(screen.getByText('保留中')).toBeTruthy();
     // PR-L2: the live panel shows its own cat next to the panel
     // headline, so the phase cat is scoped to the status row.
-    expect(within(screen.getByRole('status')).getByTestId('origin-cat-state').getAttribute('data-state')).toBe('waiting');
+    expect(within(screen.getByRole('status')).getByTestId('marosuke-character').getAttribute('data-activity')).toBe('idle');
     expect(saveCheckpointToIndexedDB).not.toHaveBeenCalled();
   });
 
@@ -913,10 +983,9 @@ describe('AgentWorkspaceView v3', () => {
     // 静止画だったが、2026-11-29 のオーナー実機指摘で動画化。
     // 専用素材が無い間は working の動画）。
     await waitFor(() => {
-      const panelCat = within(panel).getByTestId('origin-cat-state');
-      expect(panelCat.getAttribute('data-state')).toBe('making');
-      expect(panelCat.tagName).toBe('VIDEO');
-      expect(panelCat.getAttribute('src')).toBe('/brand/origin-cat-working.webm');
+      const panelCat = within(panel).getByTestId('marosuke-character');
+      expect(panelCat.getAttribute('data-activity')).toBe('drawing');
+      expect(panelCat.tagName.toLowerCase()).toBe('svg');
     });
 
     // Completion: the delivered artifact is the research sources
@@ -1148,9 +1217,9 @@ describe('catStateForPhase', () => {
     fireEvent.click(screen.getByRole('button', { name: '実行計画を作る' }));
 
     await screen.findByText('まだ実行していません · 承認待ち');
-    const cat = screen.getByTestId('origin-cat-state');
-    expect(cat.getAttribute('data-state')).toBe('waiting');
-    expect(cat.tagName).toBe('IMG');
+    const cat = screen.getByTestId('marosuke-character');
+    expect(cat.getAttribute('data-activity')).toBe('idle');
+    expect(cat.tagName.toLowerCase()).toBe('svg');
     // 状態別の絵も透過化されたため、他の配置と同じく台座（円盤）なしで
     // 透過絵そのままを出す。
     expect(cat.closest('[data-testid="origin-cat-pedestal"]')).toBeNull();
@@ -1412,7 +1481,7 @@ describe('agent screen guidance (weekly inspection 2026-11-30, defect #3)', () =
     expect(guide.textContent).toContain('調べて文書にまとめる');
     expect(guide.textContent).toContain('プログラムを書く・直す');
 
-    const example = screen.getByRole('button', { name: /例：年金の支給開始年齢/ });
+    const example = screen.getByRole('button', { name: /タップして入力：年金の支給開始年齢/ });
     fireEvent.click(example);
     expect((screen.getByLabelText('任せたいこと') as HTMLTextAreaElement).value)
       .toBe('年金の支給開始年齢の最新の制度を調べて、出典つきでまとめてください');

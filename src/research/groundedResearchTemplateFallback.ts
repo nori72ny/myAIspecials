@@ -5,6 +5,7 @@ import {
   voteRecoveryValues,
   type RecoveryAnswerType,
   type RecoveryCandidateValue,
+  type RecoveryRateBasis,
   type RecoveryValueSourceInput,
 } from "./groundedResearchValueExtraction.js";
 import {
@@ -273,16 +274,25 @@ function groupHasOfficialHeadlineRecord(
 
 /**
  * Fact-ledger L2, the official-headline licence: when the vote
- * settles nothing, a pool holding exactly ONE official headline
- * statement (one source, one statement) of a published value
- * still has a primary source for the figure — agreement across
- * outlets is not the only form of support, and an official
- * release stating its figure in its lead is one (§63's
- * principle). The licence settles that statement's group; when
- * the statement carries several values (a release's lead states
- * the quarterly and the annualized rate together), the first
- * stated value's group wins. The statement must not belong to a
- * superseded edition.
+ * settles nothing, a pool holding an official headline
+ * statement of a published value still has a primary source
+ * for the figure — agreement across outlets is not the only
+ * form of support, and an official release stating its figure
+ * in its lead is one (§63's principle). The licence settles
+ * that statement's group; when the statement carries several
+ * values (a release's lead states the quarterly and the
+ * annualized rate together), the first stated value's group
+ * wins. The statement must not belong to a superseded edition.
+ *
+ * Anchor-reinforcement slice (2027-01-02): several official
+ * headline statements licence the same group when every
+ * statement's first stated value is that group. The previous
+ * exactly-one-statement form made MORE official support defeat
+ * the licence — ESRI and the Cabinet Office both leading with
+ * 前期比0.3% settled nothing, where either alone would have.
+ * Statements leading with different values still licence
+ * nothing here (basis arbitration below may still settle a
+ * basis-distinguished contest).
  */
 function officialHeadlineLicenceKey(
   records: readonly OriginFactRecord[],
@@ -295,11 +305,19 @@ function officialHeadlineLicenceKey(
       recordHasOfficialDomain(record),
   );
   if (qualifying.length === 0) return undefined;
-  const statements = new Set(qualifying.map((record) => record.statementId));
-  if (statements.size !== 1) return undefined;
-  const first = qualifying[0];
+  const firstByStatement = new Map<string, OriginFactRecord>();
+  for (const record of qualifying) {
+    if (!firstByStatement.has(record.statementId)) {
+      firstByStatement.set(record.statementId, record);
+    }
+  }
+  const firsts = [...firstByStatement.values()];
+  const first = firsts[0];
   if (!first) return undefined;
   const key = groupKey(first.value, first.unit);
+  if (!firsts.every((record) => groupKey(record.value, record.unit) === key)) {
+    return undefined;
+  }
   const poolNewestEditionSortKey = ledgerCandidates.reduce<number | undefined>(
     (max, candidate) =>
       candidate.editionSortKey !== undefined &&
@@ -318,6 +336,78 @@ function officialHeadlineLicenceKey(
   );
   return editionOk ? key : undefined;
 }
+
+/**
+ * The consistent comparison basis of one value group, when its
+ * basis-tagged candidates all carry the same basis. Mixed or
+ * untagged groups have no readable basis and cannot take part
+ * in basis arbitration.
+ */
+function groupRateBasis(
+  candidates: readonly RecoveryCandidateValue[],
+  key: string,
+): RecoveryRateBasis | undefined {
+  const bases = new Set<RecoveryRateBasis>();
+  for (const candidate of candidates) {
+    if (groupKey(candidate.normalizedValue, candidate.unit) !== key) continue;
+    if (candidate.rateBasis) bases.add(candidate.rateBasis);
+  }
+  return bases.size === 1 ? [...bases][0] : undefined;
+}
+
+/** The basis the question itself specifies, when it names one. */
+function questionRateBasis(question: string): RecoveryRateBasis | undefined {
+  const normalized = (question ?? "").normalize("NFKC");
+  if (/年率/.test(normalized)) return "annualized";
+  if (/前年同期比/.test(normalized)) return "year-on-year";
+  if (/前期比/.test(normalized)) return "quarter-on-quarter";
+  return undefined;
+}
+
+/**
+ * Basis arbitration (anchor-reinforcement slice, 2027-01-02):
+ * the basis analogue of the period binding. 前期比0.3% and
+ * 年率換算1.2% for the same quarter are different quantities,
+ * not rival claims — counting them as a contest left GDP
+ * contested-unresolved whenever both bases held multi-domain
+ * support at the same edition and publication point. When
+ * every eligible group carries a distinct readable basis, the
+ * contest is between quantities, and the settled quantity is
+ * the one the question specifies — or, unspecified, the
+ * quarter-on-quarter figure the release itself leads with —
+ * provided an official headline states it (the §4 guard still
+ * runs afterwards, unchanged). A same-basis contest, an
+ * unreadable basis, or no official headline leaves the
+ * question unanswered, exactly as before.
+ */
+function basisArbitrationKey(input: {
+  question: string;
+  candidates: readonly RecoveryCandidateValue[];
+  eligibleKeys: ReadonlySet<string>;
+  records: readonly OriginFactRecord[];
+}): string | undefined {
+  const eligible = [...input.eligibleKeys];
+  if (eligible.length < 2) return undefined;
+  const basisByKey = new Map<string, RecoveryRateBasis>();
+  for (const key of eligible) {
+    const basis = groupRateBasis(input.candidates, key);
+    if (!basis) return undefined;
+    basisByKey.set(key, basis);
+  }
+  if (new Set(basisByKey.values()).size !== eligible.length) return undefined;
+  const targetBasis = questionRateBasis(input.question) ?? "quarter-on-quarter";
+  const target = eligible.find((key) => basisByKey.get(key) === targetBasis);
+  if (!target) return undefined;
+  if (!groupHasOfficialHeadlineRecord(input.records, target)) return undefined;
+  return target;
+}
+
+/** How a basis is named in the presented sentence (ja). */
+const RATE_BASIS_LABEL_JA: Readonly<Record<RecoveryRateBasis, string>> = {
+  "quarter-on-quarter": "前期比",
+  annualized: "年率換算で",
+  "year-on-year": "前年同期比",
+};
 
 /** The fresh_general ceiling: a confirmed value older than this is not stated as current. */
 export const RECOVERY_TEMPLATE_MAX_VALUE_AGE_MS = 365 * 24 * 60 * 60 * 1000;
@@ -359,7 +449,7 @@ export interface RecoveryTemplateFallbackResult {
     | "value-stale";
   voteStatus?: "confirmed" | "contested" | "single" | "none";
   /** How the winning value was settled when the template fired. */
-  resolution?: "vote" | "freshness-arbitration" | "official-headline";
+  resolution?: "vote" | "freshness-arbitration" | "official-headline" | "basis-arbitration";
   /**
    * Fact-ledger L2: the display values the ledger marks
    * contested (stated, but not the settled value), carried for
@@ -592,6 +682,13 @@ function buildTemplateText(input: {
   asOfIso: string;
   /** The reference period label (DR-P24 measure 2), when known. */
   periodLabel?: string;
+  /**
+   * The winner's comparison-basis label （前期比 / 年率換算で /
+   * 前年同期比）, when its statements carry a consistent basis:
+   * a basis-bound value presented without its basis is
+   * ambiguous between quantities (anchor-reinforcement slice).
+   */
+  basisLabel?: string;
   value: string;
   domains: readonly string[];
   confirmingSources: readonly RecoveryTemplateConfirmingSource[];
@@ -610,10 +707,11 @@ function buildTemplateText(input: {
     }
     return `For ${input.topic}, the information published as of ${input.asOfIso} gives ${input.value} (sources: ${input.domains.join(", ")}). Please check the official announcement for the definitive information.\n\n## Sources\n${lines.join("\n")}`;
   }
+  const statedValue = input.basisLabel ? `${input.basisLabel}${input.value}` : input.value;
   if (input.periodLabel) {
-    return `${input.topic}について、${input.periodLabel}の公表値では${input.value}です（出典：${input.domains.join("、")}）。確定の情報は公式の発表でご確認ください。\n\n## 出典\n${lines.join("\n")}`;
+    return `${input.topic}について、${input.periodLabel}の公表値では${statedValue}です（出典：${input.domains.join("、")}）。確定の情報は公式の発表でご確認ください。\n\n## 出典\n${lines.join("\n")}`;
   }
-  return `${input.topic}について、${japaneseDateLabel(input.asOfIso)}の公表情報では${input.value}です（出典：${input.domains.join("、")}）。確定の情報は公式の発表でご確認ください。\n\n## 出典\n${lines.join("\n")}`;
+  return `${input.topic}について、${japaneseDateLabel(input.asOfIso)}の公表情報では${statedValue}です（出典：${input.domains.join("、")}）。確定の情報は公式の発表でご確認ください。\n\n## 出典\n${lines.join("\n")}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -723,7 +821,7 @@ export function tryRecoveryTemplateFallback(
     // wins; a tie or a dateless pool does not fire (see the module
     // header for the pool cap and why this cannot contradict PR-3's
     // date-conflict guard).
-    const pool = [...eligibleKeys]
+    const rankedEligible = [...eligibleKeys]
       .map((key) => ({ key, entry: stats.get(key) }))
       .filter((item): item is { key: string; entry: GroupStats } => Boolean(item.entry))
       .sort(
@@ -731,8 +829,29 @@ export function tryRecoveryTemplateFallback(
           b.entry.baseScore - a.entry.baseScore ||
           b.entry.candidateCount - a.entry.candidateCount ||
           (a.key < b.key ? -1 : 1),
-      )
-      .slice(0, 2);
+      );
+    const pool = rankedEligible.slice(0, 2);
+    // Contested-resolution slice (2027-01-01; design §7.3 type B):
+    // the two-strongest cap exists to keep a weakly supported
+    // fringe value from winning on date alone, but it also
+    // excluded the one group that is not a fringe claim at all —
+    // the newest edition's value carrying an official source's
+    // headline statement — whenever two period-less values
+    // happened to hold wider domain support. That group is
+    // always admitted to the arbitration (the strongest such
+    // group, when support ranks it below the cap). Nothing else
+    // about the arbitration changes: it still wins only on a
+    // strictly newest edition / publication point, and a tie
+    // still leaves the question unanswered.
+    if (poolNewestEditionSortKey !== undefined) {
+      const officialNewest = rankedEligible.find(
+        (item) =>
+          !pool.some((pooled) => pooled.key === item.key) &&
+          item.entry.editionSortKey === poolNewestEditionSortKey &&
+          groupHasOfficialHeadlineRecord(records, item.key),
+      );
+      if (officialNewest) pool.push(officialNewest);
+    }
     // Round 7 (measure S-1): the arbitration compares EDITIONS
     // before publication points — a stale value restated in a
     // newer article must not win on its article's date (defect B
@@ -785,7 +904,21 @@ export function tryRecoveryTemplateFallback(
       winnerKey = licensedKey;
       resolution = "official-headline";
     } else {
-      return { ...base, reason: "contested-without-freshness-winner", voteStatus: vote.status };
+      // Basis arbitration: eligible groups distinguished only
+      // by comparison basis （前期比 vs 年率換算） are different
+      // quantities, not a contest (see basisArbitrationKey).
+      const basisKey = basisArbitrationKey({
+        question: input.question,
+        candidates,
+        eligibleKeys,
+        records,
+      });
+      if (basisKey) {
+        winnerKey = basisKey;
+        resolution = "basis-arbitration";
+      } else {
+        return { ...base, reason: "contested-without-freshness-winner", voteStatus: vote.status };
+      }
     }
   }
 
@@ -831,6 +964,30 @@ export function tryRecoveryTemplateFallback(
       (candidate) => candidate.editionSortKey !== undefined || candidate.statedDate !== undefined,
     );
     if (!periodIdentified) {
+      return { ...base, reason: "value-period-unidentified", voteStatus: vote.status };
+    }
+    // Contested-resolution slice (2027-01-01): a winner bound
+    // ONLY to annual periods （年平均 / 年分 / 年度） is an annual
+    // figure, not the latest periodic value. The extraction now
+    // reads those periods (so they no longer contest the latest
+    // month), which also means an annual-only pool's winner is
+    // period-identified where it previously was not — stating it
+    // as the current value would present last year's average as
+    // the latest figure. It fires only when the question itself
+    // asks for the annual figure; otherwise the question falls
+    // back to the ordinary path (abstention over a misbound
+    // value, as everywhere in this module).
+    const questionAsksAnnual = /年平均|年分|年間|年度平均|年度の|年度は/.test(
+      input.question.normalize("NFKC"),
+    );
+    const winnerPeriodKinds = winnerCandidates
+      .map((candidate) => candidate.periodKind)
+      .filter((kind) => kind !== undefined);
+    if (
+      !questionAsksAnnual &&
+      winnerPeriodKinds.length > 0 &&
+      winnerPeriodKinds.every((kind) => kind === "annual-average" || kind === "annual")
+    ) {
       return { ...base, reason: "value-period-unidentified", voteStatus: vote.status };
     }
   }
@@ -900,13 +1057,36 @@ export function tryRecoveryTemplateFallback(
     .map((source) => parseOriginOfficialEdition(source.title))
     .filter((edition): edition is OriginOfficialEdition => edition !== null)
     .sort((a, b) => b.sortKey - a.sortKey)[0];
-  const periodLabel = periodEdition ? periodLabelOf(periodEdition, language) : undefined;
+  // Contested-resolution slice (2027-01-01): when no confirming
+  // title states an edition, bind the opening sentence to the
+  // period the winning statements themselves state (the newest
+  // bound period among the winner's candidates — a plain monthly
+  // form, an annual average the question asked for) instead of
+  // leaving a page's publication date posing as the statistic's
+  // point in time.
+  const winnerBoundPeriodLabel = candidates
+    .filter(
+      (candidate) =>
+        groupKey(candidate.normalizedValue, candidate.unit) === winnerKey &&
+        candidate.editionSortKey !== undefined &&
+        candidate.editionLabel !== undefined,
+    )
+    .sort((a, b) => (b.editionSortKey ?? 0) - (a.editionSortKey ?? 0))[0]?.editionLabel;
+  const periodLabel = periodEdition
+    ? periodLabelOf(periodEdition, language)
+    : language === "ja"
+      ? winnerBoundPeriodLabel
+      : undefined;
 
+  const winnerBasis = groupRateBasis(candidates, winnerKey);
   const text = buildTemplateText({
     language,
     topic: templateTopic(input.question, language),
     asOfIso: asOf,
     ...(periodLabel ? { periodLabel } : {}),
+    ...(winnerBasis && language === "ja"
+      ? { basisLabel: RATE_BASIS_LABEL_JA[winnerBasis] }
+      : {}),
     value: winnerGroup.displayValue,
     domains: winnerGroup.domains,
     confirmingSources,

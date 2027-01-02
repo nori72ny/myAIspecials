@@ -11,21 +11,35 @@ import {
 import { sanitizePreEgress } from "../services/securitySanitizer.js";
 import {
   ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS,
+  ORIGIN_SPLIT_REVIEW_UNIT_COMPLETION_BUDGET_TOKENS,
   originRequestCompletionBudget,
   OriginProviderError,
+  safeOriginFinishReason,
   safeOriginUpstreamErrorCode,
+  type OriginProviderDiagnostic,
+  type OriginProviderEmptyResponseShape,
   type OriginFetch,
   type OriginProviderExecutionRequest,
   type OriginProviderExecutionResult,
 } from "./originProviderClient.js";
+import {
+  isOriginReviewFindingsJsonInstruction,
+  parseOriginReviewFindingsJsonWithDiagnostic,
+  renderOriginReviewFindings,
+} from "./originReviewFindingsJson.js";
 import { recordOriginCloudflareNeuronEstimate } from "./originProviderCapacityLedger.js";
+import {
+  decideOriginCodeTaskRoute,
+  originLightweightCodeTaskInstruction,
+} from "./originCodeTaskRoute.js";
 import type { OriginProviderStreamHandlers } from "./originProviderStreamClient.js";
 
 /**
  * Cloudflare Workers AI route (free-provider failover Phase 1, second route).
  *
- * This executor is only reachable through originProviderFailover when the owner enables
- * ORIGIN_CF_FAILOVER_ENABLED. It never runs on its own from a router, and it never relaxes
+ * This executor is reachable through originProviderFailover when the owner enables
+ * ORIGIN_CF_FAILOVER_ENABLED, and directly from the chat router for split-review
+ * units only (marked splitReviewUnitRequest, default-off switch). It never relaxes
  * the zero-cost contract: before inference it mechanically proves that the account is
  * on the Workers Free plan (no paid Workers subscription, exact $0 prices on any Workers
  * row, live model schema) using the read-only proof token. A completed positive proof is
@@ -43,7 +57,7 @@ export const ORIGIN_CF_PROOF_TOKEN_ENV = "ORIGIN_CF_PROOF_TOKEN" as const;
 export const ORIGIN_CF_AI_TOKEN_ENV = "ORIGIN_CF_AI_TOKEN" as const;
 
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
-const MAX_CF_REQUEST_TIMEOUT_MS = 52_000;
+const MAX_CF_REQUEST_TIMEOUT_MS = 100_000; // wait separation 2026-12-25: sole-route long generations need >52s; function limit is 120s
 const PROOF_REQUEST_TIMEOUT_MS = 10_000;
 // Published Workers AI rates for @cf/google/gemma-4-26b-a4b-it (Neurons per 1M tokens),
 // rechecked 2026-11-06 against the official pricing page. Used only to record an estimated
@@ -566,6 +580,38 @@ function extractUsage(body: CloudflareEnvelope): { promptTokens: number; complet
   return { promptTokens, completionTokens, totalTokens };
 }
 
+function extractReasoningTokens(body: CloudflareEnvelope): number | undefined {
+  const result = body.result && typeof body.result === "object" ? body.result as { usage?: unknown } : {};
+  const usage = (result.usage ?? body.usage) as { completion_tokens_details?: { reasoning_tokens?: unknown }; reasoning_tokens?: unknown } | undefined;
+  const raw = usage?.completion_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens;
+  return Number.isSafeInteger(raw) && Number(raw) >= 0 ? Number(raw) : undefined;
+}
+
+/** Shape flags for an empty successful response: which field was absent/empty. No body text. */
+function emptyResponseShape(result: unknown): OriginProviderEmptyResponseShape {
+  if (!result || typeof result !== "object") return "result-missing";
+  const record = result as { response?: unknown; choices?: unknown };
+  if (typeof record.response === "string") return "response-empty";
+  if (!Array.isArray(record.choices) || record.choices.length === 0) return "choices-empty";
+  const content = (record.choices[0] as { message?: { content?: unknown } } | undefined)?.message?.content;
+  return typeof content === "string" ? "content-empty" : "content-non-string";
+}
+
+function emptyResponseDiagnostic(body: CloudflareEnvelope, completionTokenBudget: number): OriginProviderDiagnostic {
+  const usage = extractUsage(body);
+  const result = body.result && typeof body.result === "object" ? body.result as { choices?: Array<{ finish_reason?: unknown }> } : {};
+  const finishReason = safeOriginFinishReason(result.choices?.[0]?.finish_reason);
+  const reasoningTokens = extractReasoningTokens(body);
+  return {
+    ...(finishReason ? { finishReason } : {}),
+    usagePromptTokens: usage.promptTokens,
+    usageCompletionTokens: usage.completionTokens,
+    ...(reasoningTokens !== undefined ? { usageReasoningTokens: reasoningTokens } : {}),
+    completionLimitReached: finishReason === "length" || (usage.completionTokens > 0 && usage.completionTokens >= completionTokenBudget),
+    emptyResponseShape: emptyResponseShape(body.result),
+  };
+}
+
 export interface OriginCloudflareExecutionOptions {
   catalog?: readonly OriginCloudflareFreeModelEvidence[];
   nowMs?: number;
@@ -595,6 +641,12 @@ interface OriginCloudflarePreparedInference {
   timeoutMs: number;
   /** (PKG-2b) The requested completion budget, fixed once so the truncation check compares against exactly the value sent as max_tokens. */
   completionTokenBudget: number;
+  /** Review/security findings-JSON contract: render deterministically, never stream raw JSON. */
+  findingsJson: boolean;
+  /** Split-review unit: raw unit JSON body, unit budget, thinking suppressed, never streamed raw. */
+  splitReviewUnit: boolean;
+  /** Lightweight code-task route (bugfix/code-only/explain): thinking suppressed. */
+  suppressThinking: boolean;
 }
 
 /**
@@ -628,8 +680,27 @@ async function prepareOriginCloudflareInference(
   const proof = await verifyOriginCloudflareWorkersFreePlanCached(fetchImpl, credentials, transport, nowMs);
   if (proof.ok === false) throw new OriginCloudflarePreflightError("plan-proof-failed", proof.reason);
 
+  // Code-fail8 wiring (2026-12-28): self-contained bugfix /
+  // code-only / explain requests take the lightweight instruction,
+  // bounded budget, and thinking suppression instead of the heavy
+  // compact base that timed out / emptied in the 47-case run.
+  // Split-review units and analyzer chunks keep their own contracts.
+  const lastUserMessage = [...providerRequest.messages].reverse()
+    .find((message) => message.role === "user")?.content ?? "";
+  const codeTaskRoute = providerRequest.splitReviewUnitRequest === true
+      || providerRequest.analyzerChunkRequest === true
+    ? null
+    : decideOriginCodeTaskRoute(lastUserMessage);
+  const lightweightCodeTask = codeTaskRoute?.lightweight === true;
   const messages = [
-    { role: "system", content: sanitizePreEgress(providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction) },
+    {
+      role: "system",
+      content: sanitizePreEgress(
+        lightweightCodeTask
+          ? originLightweightCodeTaskInstruction(codeTaskRoute?.kind ?? "none")
+          : providerRequest.cloudflareSystemInstruction ?? providerRequest.systemInstruction,
+      ),
+    },
     ...providerRequest.messages.map((message) => ({
       role: message.role === "user" ? "user" : "assistant",
       content: sanitizePreEgress(message.content),
@@ -644,10 +715,26 @@ async function prepareOriginCloudflareInference(
   // budget (originRequestCompletionBudget), which carries the
   // task-type band plus the rich-source synthesis floor and the
   // explicit-detail raise of the 2026-11-29 answer-length package.
-  const completionTokenBudget = providerRequest.analyzerChunkRequest === true
-    ? Math.max(originRequestCompletionBudget(providerRequest), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS)
-    : originRequestCompletionBudget(providerRequest);
-  return { messages, timeoutMs, completionTokenBudget };
+  const splitReviewUnit = providerRequest.splitReviewUnitRequest === true;
+  const completionTokenBudget = splitReviewUnit
+    ? ORIGIN_SPLIT_REVIEW_UNIT_COMPLETION_BUDGET_TOKENS
+    : providerRequest.analyzerChunkRequest === true
+      ? Math.max(originRequestCompletionBudget(providerRequest), ORIGIN_ANALYZER_CHUNK_COMPLETION_FLOOR_TOKENS)
+      : lightweightCodeTask && codeTaskRoute?.completionBudgetTokens != null
+        ? Math.min(originRequestCompletionBudget(providerRequest), codeTaskRoute.completionBudgetTokens)
+        : originRequestCompletionBudget(providerRequest);
+  return {
+    messages,
+    timeoutMs,
+    completionTokenBudget,
+    // A split unit carries its own JSON schema; the single-batch
+    // findings parse/render must not touch it (it would reject every
+    // unit as a contract violation).
+    findingsJson: !splitReviewUnit && !lightweightCodeTask
+      && isOriginReviewFindingsJsonInstruction(providerRequest.cloudflareSystemInstruction),
+    splitReviewUnit,
+    suppressThinking: lightweightCodeTask && codeTaskRoute?.suppressThinking === true,
+  };
 }
 
 /** Builds the route's verified result shape and asserts it, exactly as both executors return it. */
@@ -718,7 +805,7 @@ export async function executeOriginCloudflareProvider(
   const transport = { count: 0 };
   try {
     const prepared = await prepareOriginCloudflareInference(providerRequest, credentials, fetchImpl, options, transport);
-    const { messages, timeoutMs, completionTokenBudget } = prepared;
+    const { messages, timeoutMs, completionTokenBudget, findingsJson, splitReviewUnit, suppressThinking } = prepared;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
@@ -733,6 +820,12 @@ export async function executeOriginCloudflareProvider(
             messages,
             max_tokens: completionTokenBudget,
             temperature: 0.2,
+            // Findings-JSON route only: the model's built-in thinking
+            // otherwise consumes the whole 2,048 budget before any JSON
+            // body (measured E-05 length/empty). Cloudflare's official
+            // example passes this kwarg for this model. Normal chat
+            // bodies stay byte-identical to before.
+            ...((findingsJson || splitReviewUnit || suppressThinking) ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }),
           signal: controller.signal,
         },
@@ -755,8 +848,30 @@ export async function executeOriginCloudflareProvider(
       noteCloudflareUpstreamFailure(body, options.nowMs ?? Date.now());
       throw inferenceFailure(response.status, body);
     }
-    const text = extractInferenceText(body.result);
-    if (!text) throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true);
+    const rawText = extractInferenceText(body.result);
+    if (!rawText) {
+      throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
+        ...emptyResponseDiagnostic(body, completionTokenBudget),
+        ...(prepared.findingsJson ? { findingsJsonRejectReason: "empty" as const, responseBodyChars: 0 } : {}),
+      });
+    }
+    // Findings-JSON contract: deterministic partial adoption; only an
+    // empty body, unreadable JSON, or an empty conclusion rejects, and
+    // the diagnostic then carries the reason code plus body length —
+    // never the body, and never a content-empty mislabel for a
+    // non-empty body.
+    const parsedFindings = prepared.findingsJson ? parseOriginReviewFindingsJsonWithDiagnostic(rawText) : null;
+    const findings = parsedFindings?.payload ?? null;
+    if (prepared.findingsJson && findings === null) {
+      const { emptyResponseShape: _shape, ...diagnostic } = emptyResponseDiagnostic(body, completionTokenBudget);
+      throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
+        ...diagnostic,
+        findingsJsonRejectReason: parsedFindings?.rejectReason ?? "schema",
+        ...(parsedFindings?.rejectDetail ? { findingsJsonRejectDetail: parsedFindings.rejectDetail } : {}),
+        responseBodyChars: parsedFindings?.bodyChars ?? rawText.length,
+      });
+    }
+    const text = findings ? renderOriginReviewFindings(findings) : rawText;
     const usage = extractUsage(body);
     return composeOriginCloudflareResult(text, transport, providerRequest, usage, completionTokenBudget);
   } catch (error) {
@@ -792,7 +907,7 @@ export type OriginCloudflareStreamExecutor = (
 interface CloudflareStreamEvent {
   response?: unknown;
   usage?: unknown;
-  choices?: Array<{ delta?: { content?: unknown } }>;
+  choices?: Array<{ delta?: { content?: unknown }; finish_reason?: unknown }>;
 }
 
 function cloudflareStreamFragment(event: CloudflareStreamEvent): string {
@@ -850,7 +965,7 @@ export async function executeOriginCloudflareProviderStream(
   const transport = { count: 0 };
   try {
     const prepared = await prepareOriginCloudflareInference(providerRequest, credentials, fetchImpl, options, transport);
-    const incrementalRelease = providerRequest.streamRelease === "incremental";
+    const incrementalRelease = providerRequest.streamRelease === "incremental" && !prepared.findingsJson && !prepared.splitReviewUnit;
     const controller = new AbortController();
     // Unlike the blocking executor — whose timer only needs to cover the
     // wait for the response — the streaming timer stays armed for the whole
@@ -870,6 +985,9 @@ export async function executeOriginCloudflareProviderStream(
             max_tokens: prepared.completionTokenBudget,
             temperature: 0.2,
             stream: true,
+            // Same findings-JSON-only thinking suppression as the
+            // blocking executor; normal stream bodies are unchanged.
+            ...((prepared.findingsJson || prepared.splitReviewUnit || prepared.suppressThinking) ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }),
           signal: controller.signal,
         },
@@ -886,6 +1004,8 @@ export async function executeOriginCloudflareProviderStream(
       let output = "";
       let doneSeen = false;
       let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+      let streamFinishReason: string | undefined;
+      let streamReasoningTokens: number | undefined;
       await consumeCloudflareSseStream(response, (payload) => {
         if (payload === "[DONE]") { doneSeen = true; return; }
         let event: CloudflareStreamEvent;
@@ -896,7 +1016,10 @@ export async function executeOriginCloudflareProviderStream(
         }
         if (event.usage !== undefined) {
           usage = extractUsage({ usage: event.usage } as CloudflareEnvelope);
+          streamReasoningTokens = extractReasoningTokens({ usage: event.usage } as CloudflareEnvelope) ?? streamReasoningTokens;
         }
+        const observedFinish = safeOriginFinishReason(event.choices?.[0]?.finish_reason);
+        if (observedFinish) streamFinishReason = observedFinish;
         const fragment = cloudflareStreamFragment(event);
         if (fragment) {
           output += fragment;
@@ -904,9 +1027,34 @@ export async function executeOriginCloudflareProviderStream(
         }
       });
       if (!doneSeen || !output.trim()) {
-        throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true);
+        throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
+          ...(streamFinishReason ? { finishReason: streamFinishReason } : {}),
+          usagePromptTokens: usage.promptTokens,
+          usageCompletionTokens: usage.completionTokens,
+          ...(streamReasoningTokens !== undefined ? { usageReasoningTokens: streamReasoningTokens } : {}),
+          completionLimitReached: streamFinishReason === "length" || (usage.completionTokens > 0 && usage.completionTokens >= prepared.completionTokenBudget),
+          emptyResponseShape: !doneSeen ? "stream-no-done" : "stream-empty",
+          ...(prepared.findingsJson && doneSeen ? { findingsJsonRejectReason: "empty" as const, responseBodyChars: 0 } : {}),
+        });
       }
-      const result = composeOriginCloudflareResult(output.trim(), transport, providerRequest, usage, prepared.completionTokenBudget);
+      const parsedFindings = prepared.findingsJson ? parseOriginReviewFindingsJsonWithDiagnostic(output.trim()) : null;
+      const findings = parsedFindings?.payload ?? null;
+      if (prepared.findingsJson && findings === null) {
+        throw new OriginProviderError("PROVIDER_INVALID_RESPONSE", "無料AIから有効な応答を取得できません。", 502, true, undefined, {
+          ...(streamFinishReason ? { finishReason: streamFinishReason } : {}),
+          usagePromptTokens: usage.promptTokens,
+          usageCompletionTokens: usage.completionTokens,
+          ...(streamReasoningTokens !== undefined ? { usageReasoningTokens: streamReasoningTokens } : {}),
+          completionLimitReached: streamFinishReason === "length",
+          findingsJsonRejectReason: parsedFindings?.rejectReason ?? "schema",
+        ...(parsedFindings?.rejectDetail ? { findingsJsonRejectDetail: parsedFindings.rejectDetail } : {}),
+          responseBodyChars: parsedFindings?.bodyChars ?? output.trim().length,
+        });
+      }
+      const result = composeOriginCloudflareResult(
+        findings ? renderOriginReviewFindings(findings) : output.trim(),
+        transport, providerRequest, usage, prepared.completionTokenBudget,
+      );
       // Hold mode releases the verified full text once, at the end, exactly
       // like the blocking executor's single delivery; incremental mode has
       // already forwarded every fragment as it was generated.

@@ -8,6 +8,7 @@ import { containsLikelySecret } from './safeFilePolicy.js';
 import type { FileMutationCheckpoint } from './checkpointManager.js';
 import { researchCurrentInformation } from '../legacy/originResearchSource.js';
 import { createDefaultOriginResearchExecutor } from '../search/originSearchGrounding.js';
+import { windowOriginExtractText } from '../search/originSearchProviders.js';
 import { generateArtifactV12Async, type ArtifactType } from '../artifacts/artifactGeneratorV12.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
@@ -22,6 +23,7 @@ import {
   buildEntityEscalationQuery,
   buildEscalationQuery,
   buildGoalReformulationQuery,
+  stripGoalInstructionWording,
   conclusionClaimsNeedingEscalation,
   evidenceSufficiency,
   verifyAtomicClaims,
@@ -247,7 +249,7 @@ function parseResearchSourcesArtifact(raw: string): ResearchSourceShape[] | unde
     const title = typeof (entry as { title?: unknown }).title === 'string' ? (entry as { title: string }).title.trim() : '';
     const url = typeof (entry as { url?: unknown }).url === 'string' ? (entry as { url: string }).url.trim() : '';
     const excerpt = typeof (entry as { excerpt?: unknown }).excerpt === 'string' ? (entry as { excerpt: string }).excerpt.trim() : '';
-    if (title && url) sources.push({ title: title.slice(0, 200), url: url.slice(0, 500), excerpt: excerpt.slice(0, 800) });
+    if (title && url) sources.push({ title: title.slice(0, 200), url: url.slice(0, 500), excerpt: windowOriginExtractText(excerpt, 2000) });
     if (sources.length >= 8) break;
   }
   return sources;
@@ -284,7 +286,7 @@ const RUN_RESULT_COMPOSITION_INSTRUCTION = [
   '規則:(1)冒頭に、質問への直接の答え(結論)を1〜3文で書く。',
   '(2)続けて要点を箇条書きでまとめ、各要点の末尾に根拠の出典番号を[1]の形で付ける。要点は要約し、出典の抜粋をそのまま貼り付けない。',
   '(3)出典に書かれていない事実を足さない。質問の対象範囲(国・制度・期間)に合わない出典は使わない。',
-  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。数値は出典の表示値をそのまま使い、定義・範囲（広義・狭義・速報・基準日）が付いている場合は必ず併記する。公式統計（go.jp等）の出典がある場合はその数値を優先する。',
+  '(4)出典だけでは分からない点は「出典からは確認できません」と明記する。順位を問われた場合、出典で裏付けられる対象だけを順位として書き、裏付けのない順位を記憶で埋めない。数値は出典の表示値をそのまま使い、定義・範囲（広義・狭義・速報・基準日）が付いている場合は必ず併記する。公式統計（go.jp等）の出典がある場合はその数値を優先する。出典に書かれていない割合・比率を自分で計算して書かない。結論の数値は最も信頼できる1つの出典の実数を使い、基準日（時点）と統計区分を必ず併記する。人口を問われたら外国人を含む総人口を結論にし、日本人のみ等の部分統計を結論にしない（部分統計は区分を明記して補足に回す）。速報値と確定値の両方が出典にある場合は確定値を結論にし、速報値しか無い場合は速報値であることと基準日を明記する。公式統計の要約が千人単位の数値（例：1億2297万3千人）を示す場合は、それが確定値であり、千人単位であることを明記して結論に使い、速報値より優先する。統計の結論には基準日（時点）を必ず書く。根拠の無い比較・傾向の記述（地方で減少率が高い等）は書かない。異なる出典・異なる時点の数値を1つの回答に混ぜない。数値は結論の実数と基準日だけに絞り、順位・割合・増減数など出典の抜粋で確認できない数値は書かない。補足で述べる数値は結論を支える最小限にとどめ、出典の見出しの切り捨て概数（例：1億2304万人）ではなく本文の実数を書く。小数点以下まで精密な数値は、出典が示す測定対象・基準（三角点・最高地点など）を必ず併記し、区別できない精密数値は書かない。',
   '(5)最後に「出典」として、使った出典のタイトルとURLを列挙する。',
   '(6)長さは、単純な事実の質問なら全体で200〜400字程度、調査の要約でも1500字以内を目安にする。出典の数に比例して長くしない。',
   '形式:マークダウン。見出しは使わず、結論→要点→出典の順で簡潔に、日本語で書く。タイトル行は付けない(タイトルは呼び出し側が付ける)。',
@@ -373,9 +375,10 @@ export async function composeAgentResearchRunResult(
 
   const composeOnce = async (
     sources: ResearchSourceShape[],
+    correctionNote?: string,
   ): Promise<string | undefined> => {
     const listing = sources.map((source, index) => `[${index + 1}] ${source.title}\nURL: ${source.url}\n抜粋: ${source.excerpt}`).join('\n\n');
-    const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}`.slice(0, MAX_TEXT);
+    const userText = `依頼: ${trimmedGoal}\n\n出典:\n${listing}${correctionNote ? `\n\n訂正指示: ${correctionNote}` : ''}`.slice(0, MAX_TEXT);
     const result = await modelCall({ instruction: RUN_RESULT_COMPOSITION_INSTRUCTION, userText, goal: trimmedGoal });
     if (!result.ok) return undefined;
     const body = result.text.trim().slice(0, MAX_TEXT);
@@ -436,10 +439,32 @@ export async function composeAgentResearchRunResult(
     // Stage 3 prefers the evidence-named entity （霞ヶ浦 面積）:
     // ranking evidence names the missing entity, and ordinal
     // queries return garbage from the search layer.
-    const query = needing.length > 0
-      ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
-      : (stage === 3 ? buildEntityEscalationQuery(trimmedGoal, sources) : undefined)
-        ?? buildGoalReformulationQuery(trimmedGoal, stage);
+    // Domain-trust gap outranks claim-targeted queries: without
+    // a primary source the claim query keeps returning the same
+    // secondary coverage (production re-measure 2026-12-13:
+    // 「日本 総人口 確定値」never reached the statistics bureau).
+    // External advice (ChatGPT, 2026-12-13): decompose into
+    // survey name + aggregation + agency, and aim site: at the
+    // statistics bureau. Generic 「日本の人口」queries rank
+    // preliminary-coverage news first by design.
+    const query = sufficiencyGaps.includes('domain-trust')
+      ? (trimmedGoal.includes('人口')
+        ? (stage === 3
+          ? 'site:e-stat.go.jp 令和7年国勢調査 人口等基本集計 総人口 全国'
+          : 'site:stat.go.jp 令和7年国勢調査 人口等基本集計 総人口')
+        : (stage === 3
+          ? `${stripGoalInstructionWording(trimmedGoal)} 人口等基本集計 e-stat.go.jp`
+          : `${stripGoalInstructionWording(trimmedGoal)} 総務省統計局 確定値`))
+      : needing.length > 0
+        ? buildEscalationQuery(needing[0] as (typeof needing)[number], trimmedGoal, stage)
+        : sufficiencyGaps.includes('domain-trust')
+        // Trust gap: aim at the primary source by name
+        // (production re-measure 2026-12-13: reformulation
+        // queries 「日本の人口 人口」never reached the
+        // statistics bureau's final figure).
+        ? `${stripGoalInstructionWording(trimmedGoal)} 総務省統計局 確定値`
+        : (stage === 3 ? buildEntityEscalationQuery(trimmedGoal, sources) : undefined)
+          ?? buildGoalReformulationQuery(trimmedGoal, stage);
     if (!query || triedQueries.has(query)) break;
     triedQueries.add(query);
     escalationStages = stage;
@@ -463,7 +488,7 @@ export async function composeAgentResearchRunResult(
       .map((source) => ({
         title: source.title.slice(0, 200),
         url: source.url.slice(0, 500),
-        excerpt: cleanAgentResearchExcerpt(source.excerpt ?? '').slice(0, 1200),
+        excerpt: windowOriginExtractText(cleanAgentResearchExcerpt(source.excerpt ?? ''), 2000),
       }));
     if (added.length === 0) continue;
     sources = [...sources, ...added].slice(0, 12);
@@ -480,15 +505,60 @@ export async function composeAgentResearchRunResult(
   const conclusionUnverified = verification.claims.some((claim) =>
     claim.section === 'conclusion' && claim.kind !== 'superlative' && claim.verdict !== 'supported');
   const coverageMissing = answerCoverage(verification, trimmedGoal).missing.length > 0;
+  // Preliminary conclusion over merged final-figure evidence
+  // (production re-measure 2026-12-13): escalation brought the
+  // statistics bureau source, the original 速報 body stayed
+  // supported, and no recomposition ran — the answer shipped
+  // the preliminary figure although the final was in hand.
+  const preliminaryOverFinal = body.includes('速報')
+    && sources.some((source) => /確定|人口等基本集計/.test(`${source.title} ${source.excerpt}`));
   if (
-    sources.length > initialSources.length
-    && (conclusionUnverified || coverageMissing)
+    (conclusionUnverified || coverageMissing || preliminaryOverFinal)
     && modelCalls < budget
   ) {
-    const recomposed = await composeOnce(sources);
+    // Correction recomposition (production re-measure
+    // 2026-12-13): a contradicted conclusion never escalates
+    // (evidence is in hand), and without new sources no
+    // recomposition ran either, so the gate shipped a garbled
+    // partial （出典で確認できませんでした）（119736483人）.
+    // Recompose once with the failed numerals named, over the
+    // same evidence when escalation added nothing.
+    const failedRaws = verification.claims
+      .filter((claim) => claim.section === 'conclusion' && claim.verdict !== 'supported')
+      .map((claim) => claim.raw);
+    const correctionNote = failedRaws.length > 0
+      ? `前回の回答の数値（${failedRaws.join('、')}）は出典で裏付けられなかった。出典の抜粋に書かれている実数だけを使い、結論から書き直すこと。抜粋に無い数値は書かない。`
+      : preliminaryOverFinal
+        ? (() => {
+            const finalFigure = sources
+              .filter((source) => /人口等基本集計/.test(source.excerpt))
+              .map((source) => source.excerpt.match(/人口は\s*([0-9０-９,，\s]+億[0-9０-９,，\s]+万[0-9０-９\s]*千?\s*人)/)?.[1]?.replace(/\s+/g, ''))
+              .find(Boolean);
+            return finalFigure
+              ? `前回の回答は速報値だった。確定値は${finalFigure}（国勢調査・人口等基本集計）であり、これを結論にし、基準日と一次資料を明記して書き直すこと。速報値を結論にしないこと。`
+              : '前回の回答は速報値だった。出典に確定値がある場合は確定値を結論にし、基準日と一次資料を明記して書き直すこと。';
+          })()
+        : undefined;
+    const recomposed = await composeOnce(sources, correctionNote);
     modelCalls += 1;
     if (recomposed) {
       body = recomposed;
+    }
+  }
+
+  // Deterministic census conclusion (production re-measure
+  // 2026-12-14): with the basic-aggregation final figure in the
+  // evidence, composition still fluctuated between the final,
+  // the preliminary and resident-register figures. When the
+  // goal asks Japan's population and the final figure is in
+  // hand, the conclusion is fixed from the primary source.
+  if (/人口/.test(trimmedGoal) && !/日本人/.test(trimmedGoal)) {
+    const censusSource = sources.find((source) => /人口等基本集計/.test(`${source.title} ${source.excerpt}`));
+    const finalFigure = censusSource?.excerpt
+      .match(/人口は\s*([0-9０-９,，\s]+億[0-9０-９,，\s]+万[0-9０-９\s]*千?\s*人)/)?.[1]
+      ?.replace(/\s+/g, '');
+    if (censusSource && finalFigure && !body.includes(finalFigure)) {
+      body = `日本の総人口は、2025年10月1日時点で${finalFigure}です（令和7年国勢調査・人口等基本集計の確定値、千人単位）。\n\n**出典**\n- ${censusSource.title} – ${censusSource.url}`;
     }
   }
 
@@ -507,9 +577,21 @@ export async function composeAgentResearchRunResult(
       ...(escalatedSources ? { sources: escalatedSources } : {}),
     };
   }
+  // Deterministic source list: composition sometimes drops the
+  // 出典 section (external audit 2026-12-12 scored a correct
+  // 634m answer 5.0 on source consistency for missing sources).
+  // The gate note itself contains 出典 (「※出典で確認できなかった…」),
+  // so presence of the word is not presence of a source list
+  // (production re-measure 2026-12-13: skytree answer shipped
+  // with the note and no sources).
+  const hasSourceList = /(?:^|\n)\s*\*{0,2}出典\*{0,2}\s*(?:\n|$)/.test(gate.body)
+    || /https?:\/\//.test(gate.body);
+  const bodyWithSources = hasSourceList
+    ? gate.body
+    : `${gate.body}\n\n**出典**\n${sources.slice(0, 5).map((s) => `- ${s.title} – ${s.url}`).join('\n')}`;
   return {
     title: agentRunResultTitle(trimmedGoal),
-    body: gate.body,
+    body: bodyWithSources,
     numericGate: gate.summary,
     ...(escalatedSources ? { sources: escalatedSources } : {}),
   };
@@ -565,9 +647,33 @@ export function extractAgentResearchFallbackResult(
   if (!sources || sources.length === 0) return undefined;
   const trimmedGoal = goal.trim();
   if (!trimmedGoal) return undefined;
+  // Deterministic census conclusion on the fallback path too
+  // (production re-measure 2026-12-14): composition failure
+  // lifted the preliminary-coverage sentence although the
+  // basic-aggregation final figure was in the evidence.
+  if (/人口/.test(trimmedGoal) && !/日本人/.test(trimmedGoal)) {
+    const censusSource = sources.find((source) => /人口等基本集計/.test(`${source.title} ${source.excerpt}`));
+    const finalFigure = censusSource?.excerpt
+      .match(/人口は\s*([0-9０-９,，\s]+億[0-9０-９,，\s]+万[0-9０-９\s]*千?\s*人)/)?.[1]
+      ?.replace(/\s+/g, '');
+    if (censusSource && finalFigure) {
+      return {
+        title: agentRunResultTitle(trimmedGoal),
+        body: `日本の総人口は、2025年10月1日時点で${finalFigure}です（令和7年国勢調査・人口等基本集計の確定値、千人単位）。\n\n**出典**\n- ${censusSource.title} – ${censusSource.url}`,
+      };
+    }
+  }
   const bigrams = goalContentBigrams(trimmedGoal);
   if (bigrams.size === 0) return undefined;
   const goalAsksDate = FALLBACK_DATE_QUESTION_PATTERN.test(trimmedGoal);
+  // Relevance floor (production re-measure 2026-12-13): over
+  // irrelevant sources the fallback lifted a world-population
+  // sentence for a Japan-population goal. The goal's subject
+  // token (first content word) must appear in the sentence or
+  // its source title; otherwise no fallback is better than a
+  // confident wrong answer.
+  const subjectToken = (trimmedGoal.match(/[\u4e00-\u9fff\u30a0-\u30ff]{2,}/u)?.[0] ?? '')
+    .replace(/(?:の|は|が|を|に|へ|と|も)+$/u, '');
   let best: { sentence: string; sourceIndex: number; score: number } | undefined;
   sources.forEach((source, sourceIndex) => {
     const cleaned = cleanAgentResearchExcerpt(source.excerpt);
@@ -575,9 +681,54 @@ export function extractAgentResearchFallbackResult(
     for (const sentence of sentences) {
       if (sentence.length < 10 || sentence.length > 220) continue;
       if (!fallbackSentenceEligible(sentence, goalAsksDate)) continue;
+      if (subjectToken && !sentence.includes(subjectToken) && !source.title.includes(subjectToken)) continue;
       let score = 0;
       for (const bigram of bigrams) if (sentence.includes(bigram)) score += 1;
-      if (score < 1) continue;
+      if (score < 2) continue;
+      // External re-audit 2026-12-13 (population): the fallback
+      // lifted a headline+lead merged sentence carrying a
+      // truncated figure and no basis date, while the next
+      // sentence stated the exact figure as of a date. A
+      // basis-date sentence is the answer form statistics
+      // questions need; a long merged headline is not.
+      if (sentence.includes('時点')) score += 4;
+      else if (sentence.length > 60) score -= 3;
+      // Freshness (production re-measure 2026-12-13): over a
+      // Wikipedia excerpt the fallback lifted a 2007 estimate
+      // for a current-population goal. A sentence whose newest
+      // year is old, for a goal that names no year, is not the
+      // answer even when its wording overlaps best.
+      // Partial-statistic headline (production re-measure
+      // 2026-12-13): 「日本人の人口1億2000万人割れ」is not the
+      // total population the goal asks for. Prefer sentences
+      // stating 総人口; penalize partial-population headlines.
+      // Language match (production re-measure 2026-12-13):
+      // fallback lifted a Chinese Wikipedia sentence for a
+      // Japanese goal. A sentence with almost no kana is not
+      // an answer in the goal's language.
+      const kanaCount = (sentence.match(/[ぁ-んァ-ヶ]/g) ?? []).length;
+      if (/[ぁ-んァ-ヶ]/.test(trimmedGoal) && kanaCount < sentence.length * 0.05) continue;
+      // Subject-value statement (production re-measure,
+      // 2026-12-13): skytree fallback lifted a height-regulation
+      // sentence (295メートル) over the 634m statement. Prefer
+      // sentences that state the subject's value directly.
+      if (subjectToken && sentence.includes(subjectToken) && /は[^。]*\d/.test(sentence)) score += 4;
+      if (/規制|制限/.test(sentence)) score -= 4;
+      if (trimmedGoal.includes('高さ') && /足元|一辺/.test(sentence)) score -= 8;
+      if (trimmedGoal.includes('高さ') && /高さ/.test(sentence)) score += 4;
+      if (sentence.includes('総人口')) score += 4;
+      // Census final-figure source (production 2026-12-14):
+      // abstention fallback lifted a resident-register sentence
+      // over the statistics bureau basic-aggregation excerpt.
+      if (/人口等基本集計/.test(source.excerpt)) score += 6;
+      if (/人口等基本集計/.test(source.excerpt) && /[0-9０-９]\s*千人/.test(sentence)) score += 8;
+      if (/速報/.test(source.title) && trimmedGoal.includes('人口')) score -= 8;
+      if (/人口動態/.test(source.title) && trimmedGoal.includes('人口')) score -= 6;
+      if (/日本人の人口|日本人人口/.test(sentence) && !trimmedGoal.includes('日本人')) score -= 6;
+      const sentenceYears = [...sentence.matchAll(/(20\d{2})年/g)].map((m) => Number(m[1]));
+      const goalNamesYear = /20\d{2}年/.test(trimmedGoal);
+      if (!goalNamesYear && sentenceYears.length > 0
+        && Math.max(...sentenceYears) < new Date().getFullYear() - 2) score -= 6;
       if (!best || score > best.score) best = { sentence, sourceIndex, score };
     }
   });
@@ -1203,7 +1354,7 @@ const registry: Record<ToolName, ToolDefinition> = {
     sideEffects: 'none',
     requiresApproval: true,
     execute: async (params) => {
-      const query = textParam(params, 'query').trim();
+      const query = stripGoalInstructionWording(textParam(params, 'query').trim());
       if (!query) return { ok: false, tool: 'web_search_grounding', message: 'A research query is required.' };
       const result = await executeAgentResearch(query);
       if (!result.ok || result.sources.length < 1) {

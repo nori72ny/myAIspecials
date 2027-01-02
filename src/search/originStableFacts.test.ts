@@ -11,17 +11,17 @@ import {
 
 // 2026-11-29 09:00 JST — both entries current.
 const NOW = Date.UTC(2026, 10, 29, 0, 0, 0);
-// 2026-12-22 09:00 JST — past the BOJ entry's review deadline.
-const AFTER_BOJ_REVIEW = Date.UTC(2026, 11, 22, 0, 0, 0);
+// 2027-01-26 09:00 JST — past the successor BOJ entry's review deadline.
+const AFTER_BOJ_REVIEW = Date.UTC(2027, 0, 26, 0, 0, 0);
+// 2026-12-21 09:00 JST — successor BOJ rate applies from today.
+const BOJ_SUCCESSOR_DAY = Date.UTC(2026, 11, 21, 0, 0, 0);
 // 2027-04-01 09:00 JST — past the tax entry's review deadline.
 const AFTER_TAX_REVIEW = Date.UTC(2027, 3, 1, 0, 0, 0);
 // 2019-09-30 09:00 JST — before the current tax rates applied.
 const BEFORE_TAX_EFFECTIVE = Date.UTC(2019, 8, 30, 0, 0, 0);
 
 describe("stable fact catalog invariants", () => {
-  it("keeps ids unique and periods per id non-overlapping", () => {
-    const ids = ORIGIN_STABLE_FACTS.map((fact) => fact.id);
-    expect(new Set(ids).size).toBe(ids.length);
+  it("keeps periods per id non-overlapping (successors share the id)", () => {
     for (const fact of ORIGIN_STABLE_FACTS) {
       const sameId = ORIGIN_STABLE_FACTS.filter((other) => other.id === fact.id && other !== fact);
       for (const other of sameId) {
@@ -36,7 +36,7 @@ describe("stable fact catalog invariants", () => {
     for (const fact of ORIGIN_STABLE_FACTS) {
       expect(fact.reviewAfter > fact.confirmedAt.slice(0, 10)).toBe(true);
       const host = new URL(fact.sourceUrl).hostname;
-      expect(["nta.go.jp", "www.nta.go.jp", "boj.or.jp", "www.boj.or.jp"]).toContain(host);
+      expect(["nta.go.jp", "www.nta.go.jp", "boj.or.jp", "www.boj.or.jp", "www.tokyo-skytree.jp"]).toContain(host);
       if (fact.effectiveUntil !== null) {
         // A successor must start the day this entry ends.
         expect(ORIGIN_STABLE_FACTS.some(
@@ -51,22 +51,27 @@ describe("stable fact catalog invariants", () => {
     expect(tax.valueText).toContain("10%");
     expect(tax.valueText).toContain("8%");
     expect(tax.effectiveFrom).toBe("2019-10-01");
-    const boj = ORIGIN_STABLE_FACTS.find((fact) => fact.id === "boj-policy-rate")!;
-    expect(boj.valueText).toContain("1.25%");
-    expect(boj.effectiveFrom).toBe("2026-09-24");
-    // Next MPM is 2026-12-17/18; the deadline is its final day + 3.
-    expect(boj.reviewAfter).toBe("2026-12-21");
+    const bojEntries = ORIGIN_STABLE_FACTS.filter((fact) => fact.id === "boj-policy-rate");
+    expect(bojEntries).toHaveLength(2);
+    expect(bojEntries[0].valueText).toContain("1.25%");
+    expect(bojEntries[0].effectiveFrom).toBe("2026-09-24");
+    expect(bojEntries[0].effectiveUntil).toBe("2026-12-21");
+    // Decided 2026-12-18, applicable 2026-12-21; next MPM is
+    // 2027-01-21/22, so the deadline is its final day + 3.
+    expect(bojEntries[1].valueText).toContain("1.5%");
+    expect(bojEntries[1].effectiveFrom).toBe("2026-12-21");
+    expect(bojEntries[1].reviewAfter).toBe("2027-01-25");
   });
 });
 
 describe("stable fact table mode", () => {
-  it("defaults to shadow and only honors the exact off / on values", () => {
-    expect(resolveOriginStableFactTableMode(undefined)).toBe("shadow");
-    expect(resolveOriginStableFactTableMode({})).toBe("shadow");
+  it("defaults to on and only honors the exact off / shadow values", () => {
+    expect(resolveOriginStableFactTableMode(undefined)).toBe("on");
+    expect(resolveOriginStableFactTableMode({})).toBe("on");
     expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "off" })).toBe("off");
+    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "shadow" })).toBe("shadow");
     expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "on" })).toBe("on");
-    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "ON" })).toBe("shadow");
-    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "enabled" })).toBe("shadow");
+    expect(resolveOriginStableFactTableMode({ ORIGIN_STABLE_FACT_TABLE_MODE: "ON" })).toBe("on");
   });
 });
 
@@ -132,6 +137,14 @@ describe("resolution and the template", () => {
     expect(resolution.answer).toContain("2026年10月30日");
   });
 
+  it("serves the successor BOJ rate from its effective date", () => {
+    const resolution = resolveOriginStableFactAnswer("日銀の政策金利は何%ですか", BOJ_SUCCESSOR_DAY);
+    expect(resolution.status).toBe("hit");
+    if (resolution.status !== "hit") return;
+    expect(resolution.answer).toContain("**1.5%程度**");
+    expect(resolution.answer).toContain("2026年12月21日");
+  });
+
   it("expires instead of serving a stale value", () => {
     const boj = resolveOriginStableFactAnswer("日銀の政策金利は？", AFTER_BOJ_REVIEW);
     expect(boj).toMatchObject({ status: "expired", reason: "review-past" });
@@ -145,6 +158,25 @@ describe("resolution and the template", () => {
     const fact = ORIGIN_STABLE_FACTS.find((entry) => entry.id === "boj-policy-rate")!;
     const resolution = resolveOriginStableFactAnswer("政策金利は？", NOW);
     expect(resolution.status === "hit" && resolution.answer).toBe(buildOriginStableFactAnswer(fact));
+  });
+});
+
+describe("tokyo skytree height (Preview decisive question, 2026-12-20)", () => {
+  it("matches bare height asks and serves 634m with the official source", () => {
+    for (const question of ["東京スカイツリーの高さは？", "スカイツリーの高さは何メートルですか", "東京スカイツリーの高さを教えてください", "東京スカイツリーの高さは？出典も教えて", "スカイツリーの高さを出典付きで教えてください"]) {
+      expect(matchOriginStableFactQuestion(question)?.fact.id, question).toBe("tokyo-skytree-height");
+    }
+    const resolution = resolveOriginStableFactAnswer("東京スカイツリーの高さは？", Date.UTC(2026, 11, 20, 5, 0, 0));
+    expect(resolution.status).toBe("hit");
+    if (resolution.status !== "hit") return;
+    expect(resolution.answer).toContain("**634m**");
+    expect(resolution.answer).toContain("https://www.tokyo-skytree.jp/about/outline/");
+  });
+
+  it("does not match deck height, comparisons, or history", () => {
+    for (const question of ["東京スカイツリーの展望台の高さは？", "東京スカイツリーと東京タワーの高さの差は？", "東京スカイツリーの高さの歴史は？"]) {
+      expect(matchOriginStableFactQuestion(question), question).toBeNull();
+    }
   });
 });
 

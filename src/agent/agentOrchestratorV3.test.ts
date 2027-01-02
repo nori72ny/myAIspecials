@@ -5,7 +5,7 @@ import { createAgentOrchestratorV3Router, type AgentRunConsumptionStore } from '
 import { approvalDigest } from './agentApproval.js';
 import { issueApprovalCapability, issuePlanCapability } from './agentV3Capability.js';
 
-const env = { ORIGIN_AGENT_APPROVAL_SECRET: 'x'.repeat(40) };
+const env = { ORIGIN_AGENT_APPROVAL_SECRET: 'x'.repeat(40), ORIGIN_BROWSER_APPROVAL_ENABLED: 'true' };
 
 function appFor(testEnv: NodeJS.ProcessEnv = env, store?: AgentRunConsumptionStore) {
   const app = express();
@@ -151,6 +151,42 @@ describe('agent orchestrator v3', () => {
     expect(limited.headers['retry-after']).toBeDefined();
   });
 
+  it('answers an unexpected /plan exception as a JSON 500 with a code, never the HTML error page', async () => {
+    // The signing secret reads fine for the configured check, then
+    // throws when the plan capability is issued — an infrastructure
+    // failure mid-handler. Before the try/catch this surfaced as
+    // Express's default HTML 500, which the browser collapsed into
+    // a generic plan failure with no status or code.
+    let secretReads = 0;
+    const flakyEnv = {} as NodeJS.ProcessEnv;
+    Object.defineProperty(flakyEnv, 'ORIGIN_AGENT_APPROVAL_SECRET', {
+      get() {
+        secretReads += 1;
+        if (secretReads > 1) {
+          const failure = new Error('secret store detail must not leak');
+          (failure as Error & { code?: string }).code = 'E_PLAN_BOOM';
+          throw failure;
+        }
+        return env.ORIGIN_AGENT_APPROVAL_SECRET;
+      },
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await request(appFor(flakyEnv, { consume: async () => true }))
+        .post('/api/agent/v3/plan')
+        .send({ goal: '競合比較の資料を作って' });
+      expect(response.status).toBe(500);
+      expect(response.headers['content-type']).toContain('application/json');
+      expect(response.body).toEqual({ ok: false, code: 'AGENT_PLAN_INTERNAL_ERROR' });
+      // Name/code only in the log: no goal text, no error message.
+      expect(errorSpy).toHaveBeenCalledWith('ORIGIN_AGENT_PLAN_FAILED', { name: 'Error', code: 'E_PLAN_BOOM' });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('競合比較');
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('must not leak');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('uses a dedicated operator credential without exposing or accepting the signing key', async () => {
     const dedicatedEnv = {
       ORIGIN_AGENT_APPROVAL_SECRET: 's'.repeat(48),
@@ -206,6 +242,7 @@ describe('agent orchestrator v3', () => {
     const malformed = {
       ORIGIN_AGENT_APPROVAL_SECRET: 's'.repeat(48),
       ORIGIN_AGENT_OPERATOR_SECRET: 'short',
+      ORIGIN_BROWSER_APPROVAL_ENABLED: 'true',
     };
     const store: AgentRunConsumptionStore = { consume: async () => true };
     const app = appFor(malformed, store);
@@ -541,7 +578,7 @@ describe('agent orchestrator v3', () => {
 describe('agent orchestrator v3 browser approval', () => {
   const browserEnv = { ...env, APP_URL: 'https://example.test' };
   const store: AgentRunConsumptionStore = { consume: async () => true };
-  const origin = { Origin: 'https://example.test' };
+  const origin = { Origin: 'https://example.test', Host: 'example.test' };
 
   const planInBrowser = async (app: express.Express, goal: string) => {
     const plan = await request(app).post('/api/agent/v3/plan').send({ goal });
@@ -569,6 +606,32 @@ describe('agent orchestrator v3 browser approval', () => {
       .send({ runId: plan.runId, planToken: plan.planToken, steps: plan.steps });
     expect(noConfirm.status).toBe(400);
     expect(noConfirm.body.code).toBe('AGENT_CONFIRMATION_REQUIRED');
+  });
+
+  // 外部8.05/10是正: APP_URL例外・http降格・非直列化Origin・
+  // Fetch Metadata矛盾はブラウザ承認でも一切通さない（同Host厳格）。
+  it('refuses APP_URL cross-host, downgrade, non-serialized and contradictory browser approvals', async () => {
+    const app = appFor(browserEnv, store);
+    const plan = await planInBrowser(app, 'Inspect repository structure');
+    const body = { runId: plan.runId, planToken: plan.planToken, steps: plan.steps, confirm: true };
+    const cases: Array<Record<string, string>> = [
+      // ヘッダ無し＋APP_URL Origin明示・別Host（旧: 201）
+      { Origin: 'https://example.test', Host: 'other.example' },
+      // http降格・同Host（旧: 201）
+      { Origin: 'http://example.test', Host: 'example.test' },
+      // path付き非直列化Origin（旧: 201）
+      { Origin: 'https://example.test/path', Host: 'example.test' },
+      // userinfo付き（旧: 201）
+      { Origin: 'https://user@example.test', Host: 'example.test' },
+      // 同Host Origin＋cross-site申告の矛盾（旧: 201）
+      { Origin: 'https://example.test', Host: 'example.test', 'Sec-Fetch-Site': 'cross-site' },
+      { Origin: 'https://example.test', Host: 'example.test', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' },
+    ];
+    for (const headers of cases) {
+      const res = await request(app).post('/api/agent/v3/browser-approval').set(headers).send(body);
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('AGENT_BROWSER_ORIGIN_REQUIRED');
+    }
   });
 
   it('lets a browser user approve and execute without the operator credential', async () => {
@@ -683,5 +746,54 @@ describe('plannedStepsForGoal research-synthesis wiring (audit 2026-12-07)', () 
     ]);
     expect(steps[0]?.params).not.toHaveProperty('synthesisSource');
     expect(steps[0]?.params).not.toHaveProperty('contentFromStep');
+  });
+});
+
+describe('browser approval default-off (unauthenticated-chain fix)', () => {
+  const disabledEnv = { ORIGIN_AGENT_APPROVAL_SECRET: 'x'.repeat(40), APP_URL: 'https://example.test' };
+  const store: AgentRunConsumptionStore = { consume: async () => true };
+  const forgedOrigin = { Origin: 'https://example.test' };
+
+  it('blocks the plan -> browser-approval chain for a forged Origin header', async () => {
+    const app = appFor(disabledEnv, store);
+    const plan = await request(app).post('/api/agent/v3/plan').send({ goal: 'Inspect repository structure' });
+    expect(plan.status).toBe(201);
+
+    const approval = await request(app).post('/api/agent/v3/browser-approval')
+      .set(forgedOrigin)
+      .send({ runId: plan.body.runId, planToken: plan.body.planToken, steps: plan.body.steps, confirm: true });
+    expect(approval.status).toBe(503);
+    expect(approval.body.code).toBe('AGENT_BROWSER_APPROVAL_DISABLED');
+    expect(approval.body.approvalToken).toBeUndefined();
+
+    const status = await request(app).get('/api/agent/v3/status');
+    expect(status.body.browserApprovalEnabled).toBe(false);
+  });
+
+  it('does not let a previously minted browser approval execute while disabled', async () => {
+    const app = appFor(disabledEnv, store);
+    const plan = await request(app).post('/api/agent/v3/plan').send({ goal: 'Inspect repository structure' });
+    expect(plan.status).toBe(201);
+    const steps = plan.body.steps as Array<{ toolName: 'repository_explorer'; params: Record<string, unknown> }>;
+    const operation = { action: 'execute' as const, runId: plan.body.runId as string, toolName: steps[0].toolName, params: steps[0].params };
+    const browserApproval = issueApprovalCapability(
+      operation.runId, approvalDigest(operation), disabledEnv, Date.now(), 'browser',
+    ).token;
+    const result = await request(app).post('/api/agent/v3/execute')
+      .set(forgedOrigin)
+      .send({ runId: plan.body.runId, steps, approvalToken: browserApproval });
+    expect(result.status).toBe(401);
+    expect(result.body.code).toBe('AGENT_AUTHENTICATION_REQUIRED');
+  });
+
+  it('keeps the operator-credential approval path working while disabled', async () => {
+    const app = appFor(disabledEnv, store);
+    const plan = await request(app).post('/api/agent/v3/plan').send({ goal: 'Inspect repository structure' });
+    expect(plan.status).toBe(201);
+    const approval = await request(app).post('/api/agent/v3/approval')
+      .set('Authorization', `Bearer ${disabledEnv.ORIGIN_AGENT_APPROVAL_SECRET}`)
+      .send({ runId: plan.body.runId, planToken: plan.body.planToken, steps: plan.body.steps });
+    expect(approval.status).toBe(201);
+    expect(approval.body.authMode).toBe('operator');
   });
 });

@@ -14,7 +14,7 @@ import {
 } from "./OriginExecutionPolicy";
 
 const DURING_MS = Date.parse("2026-11-27T12:00:00.000Z");
-const AFTER_REVIEW_MS = Date.parse("2026-12-26T00:00:00.000Z");
+const AFTER_REVIEW_MS = Date.parse("2027-01-21T00:00:00.000Z");
 
 const sourcePlan: OriginExecutionPlan = {
   providerId: "openrouter-free",
@@ -31,13 +31,13 @@ const sourcePlan: OriginExecutionPlan = {
 };
 
 describe("OVHcloud free model evidence catalog", () => {
-  it("pins the measured anonymous model and the 2026-12-25 review deadline", () => {
+  it("pins the measured anonymous model and the 2027-01-20 review deadline", () => {
     const entry = DEFAULT_ORIGIN_OVHCLOUD_FREE_MODEL_CATALOG[0];
     expect(entry.providerId).toBe("ovhcloud-free");
     expect(entry.modelId).toBe(ORIGIN_OVHCLOUD_FREE_MODEL_ID);
     expect(entry.modelId).toBe("gpt-oss-20b");
-    expect(entry.verifiedAt).toBe("2026-11-25T00:00:00.000Z");
-    expect(entry.reviewAfter).toBe("2026-12-25T00:00:00.000Z");
+    expect(entry.verifiedAt).toBe("2026-12-21T11:17:00.000Z");
+    expect(entry.reviewAfter).toBe("2027-01-20T11:17:00.000Z");
     expect(entry.sourceUrl).toBe("https://www.ovhcloud.com/en/public-cloud/ai-endpoints/");
     expect(entry.sourceDescription).toContain("Zero data retention");
     expect(entry.sourceDescription).toContain("Annex 10");

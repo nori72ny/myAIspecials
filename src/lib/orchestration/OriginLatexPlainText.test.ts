@@ -20,6 +20,12 @@ describe("normalizeLatexToPlainText (Q17-01)", () => {
     expect(normalizeLatexToPlainText("式 \\[ \\frac{a+b}{c} \\]")).toContain("(a+b)/(c)");
   });
 
+  it("does not fuse a fraction with an adjacent digit (daily patrol 2026-12-23)", () => {
+    expect(normalizeLatexToPlainText("割合は \\( \\frac{10}{110}8\\% \\) です")).toContain("(10/110)8%");
+    expect(normalizeLatexToPlainText("割合は \\( 2\\frac{1}{2} \\) です")).toContain("2(1/2)");
+    expect(normalizeLatexToPlainText("式は \\[ x = \\frac{1}{2} \\] です")).toContain("x = 1/2");
+  });
+
   it("leaves ordinary text and stray backslashes untouched", () => {
     const path = "ファイルは C:\\Users\\nori にあります。価格は100\\u5186ではありません。";
     expect(normalizeLatexToPlainText(path)).toBe(path);

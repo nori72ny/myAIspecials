@@ -113,12 +113,17 @@ import {
   searchGdeltHeadlines,
   type OriginSearchFetch,
 } from "../search/originSearchProviders.js";
+import {
+  fetchWithSafeHttpsRedirects,
+  isSafeHttpsUrl,
+  OriginUnsafeUrlError,
+} from "../search/originSafeHttpsUrl.js";
 
 /** 固定クエリ（利用者の情報は一切含まない。従来のエンドポイントから移設）。 */
-export const ORIN_AI_NEWS_QUERY = "人工知能 OR 生成AI OR 大規模言語モデル OR \"artificial intelligence\" OR \"large language model\"";
+export const ORIN_AI_NEWS_QUERY = "(Gemini OR ChatGPT OR Claude OR Llama OR OpenAI OR Anthropic OR \"Meta AI\") (\"new model\" OR \"new version\" OR \"new feature\" OR release OR launch OR introduces)";
 /** 主系ソース（公開 RSS、鍵不要・固定クエリのみ）。 */
 export const ORIN_AI_NEWS_RSS_URL = "https://news.google.com/rss/search"
-  + `?q=${encodeURIComponent("人工知能 OR 生成AI OR 大規模言語モデル")}&hl=ja&gl=JP&ceid=JP:ja`;
+  + `?q=${encodeURIComponent("(Gemini OR ChatGPT OR Claude OR Llama OR OpenAI OR Anthropic OR Meta AI) (新バージョン OR 新モデル OR 新機能 OR 発表 OR 公開 OR リリース OR アップデート)")}&hl=ja&gl=JP&ceid=JP:ja`;
 export const ORIN_AI_NEWS_RSS_TIMEOUT_MS = 10_000;
 /** 表示する見出し数。 */
 export const ORIN_AI_NEWS_DISPLAY_COUNT = 7;
@@ -142,6 +147,14 @@ export const ORIN_AI_NEWS_ENRICH_CONCURRENCY = 4;
  * 打ち切る（リンクは保ち、日時だけ出さない）。
  */
 export const ORIN_AI_NEWS_VERIFY_TIMEOUT_MS = 3_000;
+/**
+ * 遮断（blocked）時の代替取得1回分の上限（2027-01-02）。
+ * 本取得が遮断応答を返した場合だけ、同じ記事 URL を
+ * モバイル UA＋Accept 系ヘッダで1回だけ引き直す。全体の
+ * 追加待ちはこの上限まで（遮断された見出しだけ、並行数4の
+ * 枠組みは不変）で、本取得の期限（3秒）は削らない。
+ */
+export const ORIN_AI_NEWS_VERIFY_FALLBACK_TIMEOUT_MS = 2_000;
 export const ORIN_AI_NEWS_TIMEOUT_MS = 20_000;
 export const ORIN_AI_NEWS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const ORIN_AI_NEWS_STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
@@ -158,7 +171,14 @@ export type OrinAiNewsDateReason =
   | "no-metadata"
   | "no-url";
 
+/** 選定区分（2026-12-23方針：新バージョン・新機能をメイン表示）。 */
+export type OrinAiNewsCategory = "new-version" | "new-feature" | "spec-change" | "other";
+
 export interface OrinAiNewsHeadlineItem {
+  /** 選定区分。画面は新バージョン／新機能の別を表示する。 */
+  category: OrinAiNewsCategory;
+  /** 対象企業・モデル系統（見出しから判定できた場合のみ）。 */
+  vendor?: string;
   title: string;
   /** 記事そのものの URL。解決できなかった中継 URL の見出しは null（画面はリンクにしない）。 */
   url: string | null;
@@ -241,13 +261,9 @@ function unescapeXmlText(raw: string): string {
     .trim();
 }
 
-function isSafeHttpsUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+// URL安全判定は originSafeHttpsUrl へ1本化した（2026-12-24 SSRF是正）。
+// 旧実装は https 判定のみで、IPリテラル・localhost・資格情報付きURLが
+// 記事URLとして素通りし、verifyArticleUrl が直接取得していた。
 
 /**
  * 出典名の正規化（再監査 2026-12-12）。NFKC で全角・半角を
@@ -399,14 +415,17 @@ export async function resolveOrinAiNewsArticleUrl(
   signal: AbortSignal,
 ): Promise<string | null> {
   const articleId = extractRedirectorArticleId(url);
-  if (!articleId) return null;
+  if (!articleId || !isSafeHttpsUrl(url)) return null;
   try {
-    const page = await fetchImpl(url, {
+    const page = await fetchWithSafeHttpsRedirects(fetchImpl, url, {
       headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
       signal,
     });
     const finalUrl = typeof page.url === "string" ? page.url : "";
-    if (finalUrl && isSafeHttpsUrl(finalUrl) && !isOrinAiNewsRedirectorUrl(finalUrl)) {
+    // 注入fetchが内部で辿った場合の多重防御: 最終URLが安全でなければ
+    // そのページの署名情報も使わない。
+    if (finalUrl && !isSafeHttpsUrl(finalUrl)) return null;
+    if (finalUrl && !isOrinAiNewsRedirectorUrl(finalUrl)) {
       return finalUrl;
     }
     if (!page.ok) return null;
@@ -428,7 +447,7 @@ export async function resolveOrinAiNewsArticleUrl(
     const body = new URLSearchParams({
       "f.req": JSON.stringify([[["Fbv4je", JSON.stringify(payload), null, "generic"]]]),
     }).toString();
-    const response = await fetchImpl(ORIN_AI_NEWS_DECODE_ENDPOINT, {
+    const response = await fetchWithSafeHttpsRedirects(fetchImpl, ORIN_AI_NEWS_DECODE_ENDPOINT, {
       method: "POST",
       headers: {
         "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT,
@@ -549,6 +568,23 @@ export function extractArticlePublishedAt(html: string, nowMs: number): OrinAiNe
  * 403・429・5xx・通信失敗・期限切れは、サーバー側が遮断
  * されているだけで利用者は到達できる可能性があるため、
  * リンクは保ち、日時だけ出さない（未検証の日時を混ぜない）。
+ *
+ * 遮断時の代替経路（2027-01-02、本番実測で日時欠落2件が
+ * 両方 blocked だったことへの対策）：遮断応答が返った場合
+ * だけ、同じ記事 URL をモバイル UA＋Accept／Accept-Language
+ * 付きで1回だけ引き直す。根拠は同日の実測で、BigGo
+ * ファイナンスの記事はデスクトップ UA では bot 確認ページ
+ * へ 302 されたが、モバイル UA では 200 で記事ページが
+ * 取れ datePublished も読めた（2/2）。AMP 変形
+ * （?output=1・/amp・?amp=1）は同媒体でもビジネス+IT
+ * でも効かず、URL を変えると別記事の日時を拾う危険も
+ * あるため採用しない。ビジネス+IT は全変形が 403
+ * （IP 側の遮断とみられる）で、この代替でも届かない
+ * 場合は従来どおり日時なし＋blocked を維持する。
+ * 日時の取得元は代替でも記事ページ自身のみで、抽出・
+ * 鮮度・妥当性の検査は本取得と同一の経路を通す。
+ * 代替が失敗・別ホストへ遷移・404 等でも、本取得の
+ * 結果（リンク保持＋blocked）を悪化させない。
  */
 interface OrinAiNewsVerification {
   url: string | null;
@@ -557,32 +593,168 @@ interface OrinAiNewsVerification {
   dateReason: OrinAiNewsDateReason;
 }
 
-async function verifyArticleUrl(
+/** 代替取得の UA（モバイル表示の記事ページを引くための汎用 UA）。 */
+const ORIN_AI_NEWS_FALLBACK_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+async function attemptVerifyArticleUrl(
   fetchImpl: OriginSearchFetch,
   url: string,
   signal: AbortSignal,
   nowMs: number,
+  headers: Record<string, string>,
 ): Promise<OrinAiNewsVerification> {
   try {
-    const response = await fetchImpl(url, {
-      headers: { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+    const response = await fetchWithSafeHttpsRedirects(fetchImpl, url, {
+      headers,
       signal,
     });
+    // redirect 先は hop ごとに検査済み。注入fetchが内部で辿った
+    // 場合に備え、最終URLも検査し、安全なら正規URLとして使う。
+    const finalUrl = typeof response.url === "string" && response.url ? response.url : url;
+    if (!isSafeHttpsUrl(finalUrl)) {
+      return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+    }
     if (response.status === 404 || response.status === 410) {
       return { url: null, urlReason: "gone", dateReason: "no-url" };
     }
-    if (!response.ok) return { url, urlReason: "resolved", dateReason: "blocked" };
+    if (!response.ok) return { url: finalUrl, urlReason: "resolved", dateReason: "blocked" };
     const extracted = extractArticlePublishedAt(await response.text(), nowMs);
-    if (!extracted) return { url, urlReason: "resolved", dateReason: "no-metadata" };
+    if (!extracted) return { url: finalUrl, urlReason: "resolved", dateReason: "no-metadata" };
     return {
-      url,
+      url: finalUrl,
       publishedAt: extracted.publishedAt,
       urlReason: "resolved",
       dateReason: extracted.kind === "metadata" ? "article-metadata" : "article-visible",
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof OriginUnsafeUrlError) {
+      return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+    }
     return { url, urlReason: "resolved", dateReason: "unreachable" };
   }
+}
+
+async function verifyArticleUrl(
+  fetchImpl: OriginSearchFetch,
+  url: string,
+  verifyTimeoutMs: number,
+  nowMs: number,
+): Promise<OrinAiNewsVerification> {
+  // 安全でない記事URLは取得もリンク表示もしない（SSRF遮断。
+  // 通信失敗時の「リンクは保つ」扱いとは分ける）。
+  if (!isSafeHttpsUrl(url)) {
+    return { url: null, urlReason: "unresolved", dateReason: "no-url" };
+  }
+  const primaryController = new AbortController();
+  const primaryTimer = setTimeout(() => primaryController.abort(), verifyTimeoutMs);
+  let primary: OrinAiNewsVerification;
+  try {
+    primary = await attemptVerifyArticleUrl(
+      fetchImpl,
+      url,
+      primaryController.signal,
+      nowMs,
+      { "User-Agent": ORIN_AI_NEWS_RESOLVE_USER_AGENT },
+    );
+  } finally {
+    clearTimeout(primaryTimer);
+  }
+  // 代替は遮断応答が返った場合だけ1回。期限切れ・通信失敗
+  // （unreachable）は予算を使い切っているか再取得でも回復
+  // しにくいため引き直さない。404／410 確定・日時取得済み・
+  // メタデータなしも引き直さない。
+  if (primary.dateReason !== "blocked" || !primary.url) return primary;
+  if (!isSafeHttpsUrl(primary.url) || isOrinAiNewsRedirectorUrl(primary.url)) return primary;
+  const primaryHostname = new URL(primary.url).hostname;
+  const fallbackController = new AbortController();
+  const fallbackTimer = setTimeout(
+    () => fallbackController.abort(),
+    ORIN_AI_NEWS_VERIFY_FALLBACK_TIMEOUT_MS,
+  );
+  let fallback: OrinAiNewsVerification;
+  try {
+    fallback = await attemptVerifyArticleUrl(
+      fetchImpl,
+      primary.url,
+      fallbackController.signal,
+      nowMs,
+      {
+        "User-Agent": ORIN_AI_NEWS_FALLBACK_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ja,en;q=0.8",
+      },
+    );
+  } finally {
+    clearTimeout(fallbackTimer);
+  }
+  // 代替で記事ページが読めた場合だけ採用する。遷移先が別
+  // ホスト（hostname 完全一致でない）なら別記事・ログイン
+  // ページ等の可能性があるため日時を採用しない。代替の
+  // 404・遮断・通信失敗でも本取得の結果を維持する。
+  if (!fallback.url || !isSafeHttpsUrl(fallback.url)) return primary;
+  if (new URL(fallback.url).hostname !== primaryHostname) return primary;
+  if (fallback.dateReason === "article-metadata" || fallback.dateReason === "article-visible") {
+    return fallback;
+  }
+  if (fallback.dateReason === "no-metadata") return fallback;
+  return primary;
+}
+
+
+/**
+ * 見出しの選定区分と対象系統（2026-12-23、ノリさん方針）。
+ * ベンチマーク対象（Google/Gemini、OpenAI/ChatGPT、
+ * Anthropic/Claude、Meta/Llama）の新バージョン・新モデル・
+ * 新機能をメインにし、提携・導入事例・市況・解説は後順位に
+ * する。判定は見出しと出典名の文字列だけによる決定的な
+ * 分類で、本文を読んでいない以上、区分は「見出し上の別」
+ * として表示する（捏造しない）。
+ */
+const ORIN_AI_NEWS_VENDORS: readonly { vendor: string; pattern: RegExp; benchmark: boolean }[] = [
+  { vendor: "Google / Gemini", pattern: /gemini|google|グーグル/i, benchmark: true },
+  { vendor: "OpenAI / ChatGPT", pattern: /chatgpt|openai|gpt[- ]?\d/i, benchmark: true },
+  { vendor: "Anthropic / Claude", pattern: /claude|anthropic|アンソロピック/i, benchmark: true },
+  { vendor: "Meta / Llama", pattern: /llama|meta ai|\bmeta\b|メタ/i, benchmark: true },
+  { vendor: "Microsoft / Copilot", pattern: /copilot|microsoft|マイクロソフト/i, benchmark: false },
+  { vendor: "xAI / Grok", pattern: /grok|xai/i, benchmark: false },
+  { vendor: "Apple", pattern: /apple intelligence|アップル/i, benchmark: false },
+];
+
+const NEW_VERSION_PATTERN =
+  /新バージョン|新モデル|未公開モデル|次世代|最新モデル|正式版|メジャーアップデート|前世代の(?:\d+倍|倍)|性能が(?:\d+倍|倍)|new (?:model|version)|next[- ]generation|(?:gpt|gemini|claude|llama)[- ]?\d+(?:\.\d+)?/i;
+const RELEASE_PATTERN =
+  /発表|公開|リリース|登場|ローンチ|提供開始|配信開始|一部(?:企業|ユーザー|顧客)に提供|提供を(?:開始|拡大)|launch(?:es|ed)?|releas(?:e|es|ed)|introduc(?:e|es|ed)|unveil(?:s|ed)?|announc(?:e|es|ed)/i;
+const NEW_FEATURE_PATTERN =
+  /新機能|新プログラム|新サービス|機能追加|機能を(?:追加|搭載)|対応開始|利用可能に|使えるように|アップデート|new feature|adds? (?:a |the )?(?:new )?feature|now available|rolling out/i;
+const SPEC_CHANGE_PATTERN =
+  /憲法を?改訂|憲法改訂|協働ルール|基盤ルール|行動原則|安全基準を?改訂|利用規約を?改訂|ポリシー(?:を)?(?:改訂|変更|新設)|ルールを新設|constitution|collaboration rules/i;
+const DEMOTE_PATTERN =
+  /提携|導入事例|導入を決定|株価|決算|投資|買収|資金調達|解説|とは[？?]|使い方|比較|ランキング|調査|アンケート|セミナー|株価|時価総額|訴訟|規制|ガイドライン/i;
+
+export interface OrinAiNewsClassification {
+  category: OrinAiNewsCategory;
+  vendor?: string;
+  /** 選定順位の基礎点（区分×ベンチマーク対象）。 */
+  priority: number;
+}
+
+export function classifyOrinAiNewsHeadline(title: string, source: string): OrinAiNewsClassification {
+  const text = `${title} ${source}`;
+  const found = ORIN_AI_NEWS_VENDORS.find((entry) => entry.pattern.test(text));
+  const demoted = DEMOTE_PATTERN.test(title);
+  let category: OrinAiNewsCategory = "other";
+  if (!demoted && (NEW_VERSION_PATTERN.test(title) || (RELEASE_PATTERN.test(title) && found))) {
+    category = "new-version";
+  } else if (!demoted && SPEC_CHANGE_PATTERN.test(title) && found?.benchmark) {
+    // ベンチマーク先の憲法・協働ルール等の基盤仕様変更もメイン対象。
+    category = "spec-change";
+  } else if (!demoted && NEW_FEATURE_PATTERN.test(title)) {
+    category = "new-feature";
+  }
+  const base = category === "new-version" ? 200 : category === "new-feature" || category === "spec-change" ? 100 : 0;
+  const priority = base + (found?.benchmark ? 20 : found ? 5 : 0) - (demoted ? 50 : 0);
+  return { category, ...(found ? { vendor: found.vendor } : {}), priority };
 }
 
 /**
@@ -622,30 +794,32 @@ async function enrichHeadlineItem(
       }
     }
     if (!url) {
-      return { title: item.title, url: null, source: item.source, urlReason: "unresolved", dateReason: "no-url" };
+      const cls = classifyOrinAiNewsHeadline(item.title, item.source);
+      return { title: item.title, url: null, source: item.source, category: cls.category, ...(cls.vendor ? { vendor: cls.vendor } : {}), urlReason: "unresolved", dateReason: "no-url" };
     }
-    const verifyController = new AbortController();
-    const verifyTimer = setTimeout(() => verifyController.abort(), verifyTimeoutMs);
-    let verified: OrinAiNewsVerification;
-    try {
-      verified = await verifyArticleUrl(fetchImpl, url, verifyController.signal, nowMs);
-    } finally {
-      clearTimeout(verifyTimer);
-    }
+    // 到達確認の期限管理は verifyArticleUrl 側（本取得
+    // verifyTimeoutMs＋遮断時の代替1回分まで）。
+    const verified = await verifyArticleUrl(fetchImpl, url, verifyTimeoutMs, nowMs);
+    const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
       url: verified.url,
       source: item.source,
+      category: cls.category,
+      ...(cls.vendor ? { vendor: cls.vendor } : {}),
       ...(verified.publishedAt ? { publishedAt: verified.publishedAt } : {}),
       urlReason: verified.urlReason,
       dateReason: verified.dateReason,
     };
   } catch {
-    const fallbackUrl = item.url && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
+    const fallbackUrl = item.url && isSafeHttpsUrl(item.url) && !isOrinAiNewsRedirectorUrl(item.url) ? item.url : null;
+    const cls = classifyOrinAiNewsHeadline(item.title, item.source);
     return {
       title: item.title,
       url: fallbackUrl,
       source: item.source,
+      category: cls.category,
+      ...(cls.vendor ? { vendor: cls.vendor } : {}),
       urlReason: fallbackUrl ? "resolved" : "unresolved",
       dateReason: fallbackUrl ? "unreachable" : "no-url",
     };
@@ -657,11 +831,22 @@ function normalizeTitleForDedup(title: string): string {
   return title.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
 }
 
+/** 正規化タイトルの文字バイグラム集合（同一記事判定用）。 */
+function titleBigrams(normalized: string): Set<string> {
+  const grams = new Set<string>();
+  for (let i = 0; i + 1 < normalized.length; i += 1) grams.add(normalized.slice(i, i + 2));
+  return grams;
+}
+
 /**
- * 同一記事の重複かどうか（再々監査 2026-12-12）。正規化
- * タイトルが一致するか、短い方（15文字以上）が長い方の
- * 前方に一致する場合を重複とする（出典違いの配信で末尾に
- * 媒体名等が付く形を拾う）。
+ * 同一記事の重複かどうか（再々監査 2026-12-12、同一記事の
+ * 寄せは 2026-12-30 本番実測で追加）。正規化タイトルが
+ * 一致するか、短い方（15文字以上）が長い方の前方に一致
+ * する場合に加え、文字バイグラムの Jaccard 類似度が 0.2
+ * 以上の場合も同一記事として寄せる（出典ごとに見出しの
+ * 言い回しが違う同一ニュースが表示7件中4件を占めた実測
+ * への対策。実測の同一記事ペアは 0.21〜0.49、別記事
+ * ペアは最大 0.04 で、閾値 0.2 はその中間に置く）。
  */
 function isDuplicateTitle(a: string, b: string): boolean {
   const left = normalizeTitleForDedup(a);
@@ -669,8 +854,57 @@ function isDuplicateTitle(a: string, b: string): boolean {
   if (!left || !right) return false;
   if (left === right) return true;
   const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
-  return shorter.length >= 15 && longer.startsWith(shorter);
+  if (shorter.length >= 15 && longer.startsWith(shorter)) return true;
+  const leftGrams = titleBigrams(left);
+  const rightGrams = titleBigrams(right);
+  if (leftGrams.size === 0 || rightGrams.size === 0) return false;
+  let intersection = 0;
+  for (const gram of leftGrams) if (rightGrams.has(gram)) intersection += 1;
+  return intersection / (leftGrams.size + rightGrams.size - intersection) >= 0.2;
 }
+
+/**
+ * 短い見出しと長い見出しの同一事象判定（2027-01-02 本番
+ * 実測・外部再監査7.5/10重大1件への対策）。本番で
+ * 「グーグル、クリスマスのハッキングで2つのAIモデルの
+ * コードが盗まれたと発表」と「「Gemini」2モデルのコード
+ * 流出」が同一事象の疑いのまま並んだ。文字バイグラムの
+ * Jaccard は 0.136 で閾値0.2に届かないが、短い方の
+ * バイグラムが長い方に含まれる割合（包含率）は 0.40
+ * あった。包含率だけでは別事象の誤統合が起きうるため、
+ * 同一 vendor かつ公開日時が72時間以内という条件を
+ * 重ねた場合に限り同一事象として寄せる。日時が取れて
+ * いない・vendor が判定できない場合は寄せない（保守側）。
+ * 極端に短い見出しの偶然の一致を避けるため、短い方の
+ * バイグラム8件以上・共通4件以上も条件にする。
+ */
+export const ORIN_AI_NEWS_CONTAINMENT_THRESHOLD = 0.35;
+export const ORIN_AI_NEWS_SAME_STORY_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+function isDuplicateHeadline(
+  a: OrinAiNewsHeadlineItem,
+  b: OrinAiNewsHeadlineItem,
+): boolean {
+  if (isDuplicateTitle(a.title, b.title)) return true;
+  const vendorA = a.vendor ?? classifyOrinAiNewsHeadline(a.title, a.source).vendor;
+  const vendorB = b.vendor ?? classifyOrinAiNewsHeadline(b.title, b.source).vendor;
+  if (!vendorA || vendorA !== vendorB) return false;
+  const dateA = Date.parse(a.publishedAt ?? "");
+  const dateB = Date.parse(b.publishedAt ?? "");
+  if (!Number.isFinite(dateA) || !Number.isFinite(dateB)) return false;
+  if (Math.abs(dateA - dateB) > ORIN_AI_NEWS_SAME_STORY_WINDOW_MS) return false;
+  const leftGrams = titleBigrams(normalizeTitleForDedup(a.title));
+  const rightGrams = titleBigrams(normalizeTitleForDedup(b.title));
+  const smaller = Math.min(leftGrams.size, rightGrams.size);
+  if (smaller < 8) return false;
+  let intersection = 0;
+  for (const gram of leftGrams) if (rightGrams.has(gram)) intersection += 1;
+  if (intersection < 4) return false;
+  return intersection / smaller >= ORIN_AI_NEWS_CONTAINMENT_THRESHOLD;
+}
+
+/** 「最新」として表示する記事の鮮度上限（これより古い日付の記事は後回し）。 */
+export const ORIN_AI_NEWS_FRESH_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 見出しの完全さ（リンク＋日時＞リンクのみ＞日時のみ＞なし）。 */
 function completenessScore(item: OrinAiNewsHeadlineItem): number {
@@ -679,16 +913,18 @@ function completenessScore(item: OrinAiNewsHeadlineItem): number {
 
 /**
  * 候補から表示分を選ぶ（再々監査 2026-12-12）。重複は最も
- * 完全な1件に寄せ、完全さの順（同点は元の順序を保つ）に
- * 並べて表示数まで出す。
+ * 完全な1件に寄せ、カテゴリ優先→完全さ→日時降順（同点は
+ * 元の順序を保つ）に並べる。表示枠の埋め方は日時取得済み
+ * 優先（2027-01-02、下記）の3層で、表示数まで出す。
  */
 export function selectOrinAiNewsHeadlines(
   candidates: OrinAiNewsHeadlineItem[],
   displayCount: number = ORIN_AI_NEWS_DISPLAY_COUNT,
+  nowMs: number = Date.now(),
 ): OrinAiNewsHeadlineItem[] {
   const kept: { item: OrinAiNewsHeadlineItem; index: number }[] = [];
   candidates.forEach((item, index) => {
-    const dupIndex = kept.findIndex((entry) => isDuplicateTitle(entry.item.title, item.title));
+    const dupIndex = kept.findIndex((entry) => isDuplicateHeadline(entry.item, item));
     if (dupIndex < 0) {
       kept.push({ item, index });
       return;
@@ -697,8 +933,55 @@ export function selectOrinAiNewsHeadlines(
       kept[dupIndex] = { item, index: kept[dupIndex].index };
     }
   });
-  return kept
-    .sort((a, b) => completenessScore(b.item) - completenessScore(a.item) || a.index - b.index)
+  const ranked = kept.sort((a, b) =>
+    classifyOrinAiNewsHeadline(b.item.title, b.item.source).priority
+      - classifyOrinAiNewsHeadline(a.item.title, a.item.source).priority
+      || completenessScore(b.item) - completenessScore(a.item)
+      || (Date.parse(b.item.publishedAt ?? "") || 0) - (Date.parse(a.item.publishedAt ?? "") || 0)
+      || a.index - b.index);
+  // 日時取得済み優先（2027-01-02 本番実測：表示7件中、日時
+  // 5/7。欠落2件は blocked で、取得側の代替経路は本番出口
+  // IP では遮断され効かなかったため、選別側で対処する）。
+  // 診断：従来の並びはカテゴリ優先度が完全性より上にあり、
+  // 完全性（日時 +1）は同優先度内の tie-break に過ぎない。
+  // そのため優先度の高い日時なし記事（新バージョン 200＋
+  // ベンチマーク 20 等）は、日時取得済みの低優先度候補が
+  // 残っていてもそれを押しのけて表示に入っていた。鮮度判定
+  // でも日時なしは「古くない」側に置かれ、鮮度切れの日時
+  // 取得済みより前に来ていた。
+  // 対策：表示枠は「鮮度内の日時取得済み」→「日時なし」→
+  // 「鮮度切れの日時取得済み」の順に埋め、各層内では従来の
+  // 並び（カテゴリ優先→完全性→日時降順→安定順）を保つ。
+  // 日時なしは、鮮度内の日時取得済み候補が表示数に満たない
+  // 場合の補充に回る。重要カテゴリ（新バージョン・仕様変更
+  // 等）の日時なしにも例外は設けない：例外を設けると、遮断
+  // 媒体の日時なし記事が再び日時取得済み候補を押しのけ、
+  // 対策の目的を果たさないため。重要度は日時取得済み層内の
+  // 順序と、補充に回った日時なし層内の順序に反映される。
+  // 日時なしを鮮度切れより前に置くのは従来どおり（日時なし
+  // は古いとは限らず、鮮度切れは古いことが確定している
+  // ため。2026-12-30 本番実測で86日前の記事が「最新」に
+  // 混入したことへの鮮度上限もこの層分けで維持する）。
+  // publishedAt が解釈できない値の場合も日時なしとして扱う。
+  // 候補数（14件）は拡大しない：候補を増やすと解決・到達
+  // 確認の上流取得と待ち時間が比例して増える一方、本番で
+  // 鮮度内の日時取得済み候補が表示数に満たなかった証拠は
+  // まだ無い（分かっているのは表示が 5/7 だったことだけ）。
+  // 本番再測定で候補内の日時取得済み件数が表示数未満だと
+  // 分かれば、その時点で候補拡大を別途判断する。
+  const dateMs = (item: OrinAiNewsHeadlineItem): number => Date.parse(item.publishedAt ?? "");
+  const isDatedFresh = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
+    return Number.isFinite(ms) && nowMs - ms <= ORIN_AI_NEWS_FRESH_LIMIT_MS;
+  };
+  const isDatedStale = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
+    return Number.isFinite(ms) && nowMs - ms > ORIN_AI_NEWS_FRESH_LIMIT_MS;
+  };
+  const datedFresh = ranked.filter((entry) => isDatedFresh(entry.item));
+  const undated = ranked.filter((entry) => !Number.isFinite(dateMs(entry.item)));
+  const datedStale = ranked.filter((entry) => isDatedStale(entry.item));
+  return [...datedFresh, ...undated, ...datedStale]
     .slice(0, displayCount)
     .map((entry) => entry.item);
 }
@@ -737,8 +1020,10 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
   let inflight: Promise<OrinAiNewsResult> | null = null;
 
   const fetchOnce = async (): Promise<OrinAiNewsResult> => {
+    const rawFetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
     const sources = await searchGdeltHeadlines(ORIN_AI_NEWS_QUERY, {
-      fetchImpl: deps.fetchImpl,
+      // 固定endpointでも redirect 先は hop ごとに再検査する。
+      fetchImpl: (url, init) => fetchWithSafeHttpsRedirects(rawFetchImpl, url, init),
       timeoutMs,
     });
     // 代替ソースでも到達確認と日時の取得元は主系と同じにする
@@ -757,7 +1042,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
         sleep,
       ),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched, ORIN_AI_NEWS_DISPLAY_COUNT, now()) };
   };
 
   const fetchWithRateLimitRetry = async (): Promise<OrinAiNewsResult> => {
@@ -780,7 +1065,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
     const timer = setTimeout(() => controller.abort(), rssTimeoutMs);
     let text: string;
     try {
-      const response = await fetchImpl(ORIN_AI_NEWS_RSS_URL, {
+      const response = await fetchWithSafeHttpsRedirects(fetchImpl, ORIN_AI_NEWS_RSS_URL, {
         headers: { "User-Agent": "ORIGIN-Personal/1.0 (https://origin-personal.vercel.app; ai-news)" },
         signal: controller.signal,
       });
@@ -790,6 +1075,9 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       text = await response.text();
     } catch (error) {
       if (error instanceof OrinAiNewsUnavailableError) throw error;
+      if (error instanceof OriginUnsafeUrlError) {
+        throw new OrinAiNewsUnavailableError({ code: "rss-unsafe-redirect" });
+      }
       if (controller.signal.aborted) throw new OrinAiNewsUnavailableError({ code: "rss-timeout" });
       throw new OrinAiNewsUnavailableError({ code: "rss-network" });
     } finally {
@@ -808,7 +1096,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
       ORIN_AI_NEWS_ENRICH_CONCURRENCY,
       (item) => enrichHeadlineItem(fetchImpl, item, resolveTimeoutMs, ORIN_AI_NEWS_VERIFY_TIMEOUT_MS, now(), sleep),
     );
-    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched) };
+    return { fetchedAt: new Date(now()).toISOString(), stale: false, items: selectOrinAiNewsHeadlines(enriched, ORIN_AI_NEWS_DISPLAY_COUNT, now()) };
   };
 
   return {

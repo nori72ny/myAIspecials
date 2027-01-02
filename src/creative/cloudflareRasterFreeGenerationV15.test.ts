@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   generateCloudflareRasterImageFreeProofV15,
+  CloudflareRasterCandidatesRejectedErrorV15,
   CloudflareRasterUsageReconciliationErrorV15,
 } from './cloudflareRasterFreeGenerationV15';
 import { CLOUDFLARE_RASTER_PRICING_EVIDENCE_V15 } from './cloudflareRasterFreeQuotaV15';
@@ -248,10 +249,10 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       date: new Date(NOW_IN_WINDOW()).toISOString().slice(0, 10),
       allocationNeurons: 10_000,
       usedBeforeNeurons: 100,
-      estimatedGenerationNeurons: 32,
+      estimatedGenerationNeurons: 105,
       semanticCriticReservedNeurons: 256,
       // 1 planned candidate + 1 budgeted retry, reserved up front.
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       candidatesPlanned: 1,
       candidatesGenerated: 1,
       retryBudgeted: true,
@@ -367,9 +368,17 @@ describe('cloudflareRasterFreeGenerationV15', () => {
         retryUsed: true,
       });
       // FAILING_CRITIC_ANSWER: axis mean 13/7, i.e. a 0-100 score of 46.
+      const semanticAttribution = {
+        semanticAxesBelowFloor: ['promptAdherence', 'composition', 'subjectIntegrity', 'styleExecution', 'artifactControl', 'professionalUsefulness'],
+        semanticDefectCounts: {
+          promptAdherence: 5, composition: 3, subjectIntegrity: 3, styleExecution: 3,
+          textHandling: 1, artifactControl: 3, professionalUsefulness: 5,
+        },
+        semanticSafetyPassed: true,
+      };
       expect(selectionRecords[0]?.candidates).toEqual([
-        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
-        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED' },
+        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
+        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
       ]);
       // Numbers and identifiers only: the critic's listed-issue text and
       // its summary never reach the record.
@@ -456,6 +465,95 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     }
   });
 
+  it('attests a generic failure as transient only with a coded network cause on every attempt', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const state = baseState();
+      const inner = dispatchFetch(state);
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).includes('/ai/run/@cf/black-forest-labs/flux-')) {
+          const failure = new TypeError('fetch failed');
+          (failure as { cause?: unknown }).cause = Object.assign(
+            new Error('read ECONNRESET'),
+            { code: 'ECONNRESET' },
+          );
+          throw failure;
+        }
+        return inner(url, init);
+      });
+      const error = await generateCloudflareRasterImageFreeProofV15(
+        INPUT, ENV, fetchMock as unknown as typeof fetch, { now: NOW_IN_WINDOW },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+      const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
+      expect(rejected.message).toBe('RASTER_GENERATION_FAILED');
+      expect(rejected.attestation).toEqual({
+        genericCauseAttestedTransient: true,
+        freeProofVerified: true,
+        priceEvidenceFresh: true,
+      });
+      expect(rejected.candidateDiagnostics).toEqual([
+        { index: 0, retried: false, gate: 'none', semanticScore: null, errorCode: 'RASTER_GENERATION_FAILED', errorDetail: 'TypeError:ECONNRESET' },
+        { index: 1, retried: true, gate: 'none', semanticScore: null, errorCode: 'RASTER_GENERATION_FAILED', errorDetail: 'TypeError:ECONNRESET' },
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not attest a generic failure whose sub-reason has no coded transient cause', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const state = baseState();
+      const inner = dispatchFetch(state);
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).includes('/ai/run/@cf/black-forest-labs/flux-')) {
+          throw new TypeError('fetch failed');
+        }
+        return inner(url, init);
+      });
+      const error = await generateCloudflareRasterImageFreeProofV15(
+        INPUT, ENV, fetchMock as unknown as typeof fetch, { now: NOW_IN_WINDOW },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+      const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
+      expect(rejected.attestation.genericCauseAttestedTransient).toBe(false);
+      expect(rejected.candidateDiagnostics[0]?.errorDetail).toBe('TypeError');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('carries per-candidate gate and score diagnostics on a semantic rejection', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const state = baseState({ criticAnswer: FAILING_CRITIC_ANSWER });
+      const fetchMock = dispatchFetch(state);
+      const error = await generateCloudflareRasterImageFreeProofV15(
+        INPUT, ENV, fetchMock as unknown as typeof fetch, { now: NOW_IN_WINDOW },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+      const rejected = error as CloudflareRasterCandidatesRejectedErrorV15;
+      expect(rejected.message).toBe('RASTER_SEMANTIC_CRITIC_REJECTED');
+      expect(rejected.attestation.genericCauseAttestedTransient).toBe(false);
+      const semanticAttribution = {
+        semanticAxesBelowFloor: ['promptAdherence', 'composition', 'subjectIntegrity', 'styleExecution', 'artifactControl', 'professionalUsefulness'],
+        semanticDefectCounts: {
+          promptAdherence: 5, composition: 3, subjectIntegrity: 3, styleExecution: 3,
+          textHandling: 1, artifactControl: 3, professionalUsefulness: 5,
+        },
+        semanticSafetyPassed: true,
+      };
+      expect(rejected.candidateDiagnostics).toEqual([
+        { index: 0, retried: false, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
+        { index: 1, retried: true, gate: 'semantic', semanticScore: 46, errorCode: 'RASTER_SEMANTIC_CRITIC_REJECTED', ...semanticAttribution },
+      ]);
+      expect(JSON.stringify(rejected.candidateDiagnostics)).not.toContain('SUBJECT_WRONG');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('does not log a selection record when a candidate is delivered', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -512,7 +610,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(delivery.result.costEvidence).toBe('per-request-usage-reported; aggregate-reconciliation-deferred');
     expect(delivery.usage).toMatchObject({
       usedBeforeNeurons: 100,
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       observedDeltaNeurons: null,
       usedAfterNeurons: null,
       reconciliationMethod: 'per-request-reported',
@@ -535,7 +633,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(state.imageRuns).toBe(2); // failed candidate + budgeted retry
     expect(state.criticRuns).toBe(2);
     expect(delivery.quality.retryUsed).toBe(true);
-    // (140 generation + 35 critic) x 2 attempts, all inside the 576 reserve.
+    // (140 generation + 35 critic) x 2 attempts, all inside the 722 reserve.
     expect(delivery.usage.reportedNeurons).toBe(350);
     expect(delivery.usage.reconciliationMethod).toBe('per-request-reported');
   });
@@ -594,7 +692,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(state.criticRuns).toBe(2);
     expect(delivery.result.costEvidence).toBe('per-request-usage-reported; aggregate-reconciliation-deferred');
     expect(delivery.usage).toMatchObject({
-      reservedNeurons: 864,
+      reservedNeurons: 1083,
       observedDeltaNeurons: null,
       usedAfterNeurons: null,
       reconciliationMethod: 'per-request-reported',
@@ -658,7 +756,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       // loser critic is counted at its reserve cap, so that shape on
       // its own now delivers (see the cap-accounting test above); this
       // variant raises the generation reports so the accounted total
-      // (300 + 256 + 300 + 35 = 891) exceeds the 864 reserve and the
+      // (400 + 256 + 400 + 35 = 1091) exceeds the 1083 reserve and the
       // delivery still fails closed — on the over-reserve total. The
       // 案1 record is unchanged: the failure record and the server log
       // still name the classification the exception path captured
@@ -666,7 +764,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       // recoverable from the record and the log alone.
       const state = baseState({
         lagUsage: true,
-        generationReportedNeurons: 300,
+        generationReportedNeurons: 400,
         criticReportedNeurons: 35,
         criticFailFirstCalls: 1,
       });
@@ -678,7 +776,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       expect(error).toBeInstanceOf(CloudflareRasterUsageReconciliationErrorV15);
       const failure = error as CloudflareRasterUsageReconciliationErrorV15;
       expect(failure.usage.reconciliationReason).toBe('per-request-usage-over-reserve');
-      expect(failure.usage.reportedNeurons).toBe(891);
+      expect(failure.usage.reportedNeurons).toBe(1091);
       expect(failure.usage.unreportedCalls).toHaveLength(1);
       const unreported = failure.usage.unreportedCalls[0]!;
       expect(unreported.call).toBe('semantic-critic');
@@ -740,7 +838,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
   it('delivers on complete per-request reports when the aggregate delta lands far over the reserve', async () => {
     // Production batch repro (2026-11-07): under consecutive requests, the
     // delta that lands inside this request's polling window is the backlog
-    // of earlier requests (here: a 5,000-Neuron jump against a 576
+    // of earlier requests (here: a 5,000-Neuron jump against a 722
     // reserve). The aggregate cannot attribute it to this request, so the
     // request's own complete, in-bounds reports carry the delivery. With
     // complete reports the window is never even opened, so the backlog
@@ -760,7 +858,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(delivery.result.costEvidence).toBe('per-request-usage-reported; aggregate-reconciliation-deferred');
     expect(delivery.usage).toMatchObject({
       usedBeforeNeurons: 100,
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       observedDeltaNeurons: null,
       usedAfterNeurons: null,
       reconciliationMethod: 'per-request-reported',
@@ -857,7 +955,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       date: new Date(NOW_IN_WINDOW()).toISOString().slice(0, 10),
       allocationNeurons: 10_000,
       usedBeforeNeurons: 100,
-      reservedNeurons: 576,
+      reservedNeurons: 722,
       candidatesPlanned: 1,
       candidatesGenerated: 1,
       observedDeltaNeurons: 0,
@@ -903,7 +1001,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       expect(records[0]).toMatchObject({
         reconciliationReason: 'per-request-usage-incomplete',
         reconciliationMethod: null,
-        reservedNeurons: 576,
+        reservedNeurons: 722,
         reportedNeurons: null,
         reportedCalls: [
           { candidateIndex: 0, retried: false, call: 'generation', reportedNeurons: null },
@@ -959,7 +1057,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     const state = baseState({
       lagUsage: true,
       generationReportedNeurons: 400,
-      criticReportedNeurons: 300,
+      criticReportedNeurons: 400,
     });
     const fetchMock = dispatchFetch(state);
     await expect(generateCloudflareRasterImageFreeProofV15(
@@ -967,7 +1065,7 @@ describe('cloudflareRasterFreeGenerationV15', () => {
       { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST },
     )).rejects.toThrow('CLOUDFLARE_USAGE_RECONCILIATION_FAILED');
     expect(state.imageRuns).toBe(1);
-    // The reports are complete (700 > the 576 reserve), so the polling
+    // The reports are complete (800 > the 722 reserve), so the polling
     // window is skipped and decide fails closed on the primary evidence
     // alone: only the baseline GraphQL read happened.
     const graphqlCalls = fetchMock.mock.calls.filter(
@@ -1061,13 +1159,13 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(state.criticRuns).toBe(2);
     // Same outcome the serial loop produced for these candidates: the
     // higher-scoring second candidate wins, the reserve was computed for
-    // 2 candidates + the retry up front (3 x (32 + 256)), and
+    // 2 candidates + the retry up front (3 x (105 + 256)), and
     // reconciliation is carried by the complete per-request reports
     // (104.2 generation + 41.3 critic, per candidate).
     expect(delivery.usage).toMatchObject({
       candidatesPlanned: 2,
       candidatesGenerated: 2,
-      reservedNeurons: 864,
+      reservedNeurons: 1083,
       reconciliationMethod: 'per-request-reported',
       reportedNeurons: 291,
     });

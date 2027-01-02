@@ -156,7 +156,57 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(input.value).toBe('');
 
     rerender(<App language="ja" documentsSignal={1} />);
-    expect(input.value).toBe('資料の企画・構成を相談したい');
+    // 外部検査P0（2026-12-16）：相談の一文ではなく、ファイル生成
+    // 経路に入る依頼文＋埋めるだけの項目が入る。
+    expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(input.value).toContain('テーマ：');
+    expect(input.value).toContain('不足だけ聞き返してください');
+  });
+
+  it('clears an untouched documents template when leaving chat, but keeps an edited draft (daily patrol 2026-12-21)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toContain('テーマ：');
+    // 別画面へ移って戻っても、未編集テンプレートは残らない。
+    rerender(<App language="ja" documentsSignal={1} chatVisible={false} />);
+    expect(input.value).toBe('');
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toBe('');
+    // 書き足した下書きは別画面へ移っても消えない。
+    rerender(<App language="ja" documentsSignal={2} chatVisible />);
+    expect(input.value).toContain('テーマ：');
+    fireEvent.change(input, { target: { value: `${input.value}新商品の企画` } });
+    rerender(<App language="ja" documentsSignal={2} chatVisible={false} />);
+    expect(input.value).toContain('新商品の企画');
+  });
+
+  it('does not overwrite an existing draft with the documents template (daily patrol 2026-12-21)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '書きかけの下書き' } });
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(input.value).toBe('書きかけの下書き');
+    // 無言で終わると資料ボタンが無反応に見える（2026-12-23）。
+    // 下書きを残した通知と、後ろへ追加する選択肢が必ず見える。
+    const notice = screen.getByTestId('documents-draft-notice');
+    expect(notice.textContent).toContain('入力中の文章を残しました');
+    fireEvent.click(screen.getByTestId('documents-draft-append'));
+    expect(input.value).toContain('書きかけの下書き');
+    expect(input.value).toContain('企画資料を作成し、PPTXファイルで渡してください');
+    expect(input.value).toContain('テーマ：');
+    expect(screen.queryByTestId('documents-draft-notice')).toBeNull();
+  });
+
+  it('dismissing the documents draft notice keeps the existing draft untouched (2026-12-23)', () => {
+    const { rerender } = render(<App language="ja" documentsSignal={0} chatVisible />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '別の書きかけ' } });
+    rerender(<App language="ja" documentsSignal={1} chatVisible />);
+    expect(screen.getByTestId('documents-draft-notice')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('documents-draft-dismiss'));
+    expect(screen.queryByTestId('documents-draft-notice')).toBeNull();
+    expect(input.value).toBe('別の書きかけ');
   });
 
   it('keeps header, composer, and attachment controls at least 44px in both dimensions', () => {
@@ -192,10 +242,12 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByRole('menuitem', { name: 'ファイルを添付' })).toBeTruthy();
 
     const header = document.querySelector('.origin-header') as HTMLElement;
-    // ヘッダーのボタンは履歴トグルだけ（設定・新しい会話はサイドバー
-    // へ集約、PR-D）。オリンはヘッダーに置かず、上部中央の浮遊
-    // プレゼンスに一本化した（2026-11-14 08:59）。
-    expect(within(header).getAllByRole('button')).toHaveLength(1);
+    // ヘッダーのボタンは履歴トグルとロゴ（トップへ戻る、2026-12-16
+    // オーナー指示）だけ（設定・新しい会話はサイドバーへ集約、PR-D）。
+    // オリンはヘッダーに置かず、上部中央の浮遊プレゼンスに一本化した
+    // （2026-11-14 08:59）。
+    expect(within(header).getAllByRole('button')).toHaveLength(2);
+    expect(within(header).getByRole('button', { name: 'ORIGIN トップ画面へ戻る' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '新しい会話を始める' })).toBeNull();
     for (const control of within(header).getAllByRole('button')) {
       expect(control.className).toContain('whitespace-nowrap');
@@ -204,12 +256,14 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     fireEvent.click(screen.getByTestId('history-drawer-toggle'));
     expect(screen.getByTestId('history-drawer')).toBeTruthy();
-    // Batch 2 (2026-11-25): the drawer anchors 16px below the main
-    // top at every width (the sm:top-20 step is gone), so together
-    // with the vertically centred home hero it clears the heading
-    // and the description instead of covering them (pc-04).
-    expect(screen.getByTestId('history-drawer').className).toContain('top-16');
-    expect(screen.getByTestId('history-drawer').className).not.toContain('sm:top-20');
+    // Anchor contract (Orin re-inspection P0, 2026-12-16): the
+    // drawer hangs from the toggle's own box (top = toggle
+    // bottom + 8px, right edges aligned), so it can never paint
+    // over the history button itself. The old header-anchored
+    // top-16 is retired.
+    expect(screen.getByTestId('history-drawer').className).toContain('top-[calc(100%+8px)]');
+    expect(screen.getByTestId('history-drawer').className).toContain('right-0');
+    expect(screen.getByTestId('history-drawer').className).not.toContain('top-16');
   });
 
   it('keeps the composer wide, icon-only, and minimally self-explanatory while preserving touch targets (send action at 44px)', () => {
@@ -278,7 +332,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     const chipRow = screen.getByTestId('origin-starter-chips');
     const chips = within(chipRow).getAllByRole('button');
-    expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを調べる', '企画書を作る', '画像を描く', 'メールの下書き']);
+    expect(chips.map((chip) => chip.textContent)).toEqual(['ニュースを3行で', '企画資料たたき台', '公園の絵を描いて', 'お礼メール下書き']);
     for (const chip of chips) {
       // Top-screen simplification (2026-11-29, spec §3): the visible
       // pill stays a 36px pill in one row (h-9), carried by an inner
@@ -297,10 +351,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
     const chipRow = screen.getByTestId('origin-starter-chips');
     const chips = within(chipRow).getAllByRole('button');
-    expect(chips.map((chip) => chip.textContent)).toEqual(['Check the news', 'Draft a proposal', 'Draw an image', 'Draft an email']);
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Today's news in 3 lines", 'Draft a proposal deck', 'Draw a park illustration', 'Draft a thank-you email']);
   });
 
-  it('sends the starter chip prompt immediately on tap and leaves the empty state (PR-C)', async () => {
+  it('fills the mail chip draft into the composer for editing instead of sending it (preview residual 2026-12-16)', async () => {
     const chatReply = (content: string) => new Response(JSON.stringify({
       content,
       routing: { modelId: 'google/gemma-4-31b-it:free', freeOnly: true, cost: 0, actualCostUsd: 0, estimatedCostUsd: 0, usage: { costUsd: 0 }, providerRouting: { requestedModel: 'google/gemma-4-31b-it:free', servedModel: 'google/gemma-4-31b-it:free', fallbackUsed: false } },
@@ -313,20 +367,286 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
 
-      fireEvent.click(screen.getByRole('button', { name: 'メールの下書き' }));
+      fireEvent.click(screen.getByRole('button', { name: 'お礼メール下書き' }));
 
-      // Tapping sends the fixed prompt at once (no draft is placed in the
-      // composer): the prompt becomes the first user turn and the home-only
-      // chip row disappears with the empty state.
-      expect(await screen.findByText('お礼のメールの下書きを作ってください')).toBeTruthy();
-      const chatCalls = fetchMock.mock.calls.filter(([input]) => requestPath(input) === '/api/chat');
-      expect(chatCalls).toHaveLength(1);
-      expect(String((chatCalls[0]?.[1] as RequestInit)?.body)).toContain('お礼のメールの下書きを作ってください');
-      expect(screen.queryByTestId('origin-starter-chips')).toBeNull();
-      expect(screen.queryByTestId('origin-home-request')).toBeNull();
+      // 相手・内容が無いと作れない依頼は即送信せず、埋めるだけの
+      // 下書きを入力欄へ入れて確認してから送る（他のチップは即送信）。
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      expect(input.value).toContain('お礼のメールの下書きを作ってください');
+      expect(input.value).toContain('相手：');
+      expect(input.value).toContain('お礼の内容：');
+      const chatCalls = fetchMock.mock.calls.filter(([input2]) => requestPath(input2) === '/api/chat');
+      expect(chatCalls).toHaveLength(0);
+      expect(screen.getByTestId('origin-starter-chips')).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('does not send or overwrite a draft when a starter chip is pressed (UI/UX P0)', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(<App language="ja" />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '書きかけの文章' } });
+      fireEvent.click(screen.getByRole('button', { name: 'ニュースを3行で' }));
+      // 即送信せず、書きかけも消さず、確認を出す
+      expect(input.value).toBe('書きかけの文章');
+      expect(screen.getByTestId('starter-chip-draft-notice')).toBeTruthy();
+      const chatCalls = fetchMock.mock.calls.filter(([input2]) => requestPath(input2) === '/api/chat');
+      expect(chatCalls).toHaveLength(0);
+      // 追記する：両方残る
+      fireEvent.click(screen.getByTestId('starter-chip-append'));
+      expect(input.value).toContain('書きかけの文章');
+      expect(input.value).toContain('今日の主なニュース');
+      expect(screen.queryByTestId('starter-chip-draft-notice')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('starter chip confirmation can keep or replace the draft (UI/UX P0)', () => {
+    render(<App language="ja" />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '残したい下書き' } });
+    fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
+    fireEvent.click(screen.getByTestId('starter-chip-keep'));
+    expect(input.value).toBe('残したい下書き');
+    fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
+    fireEvent.click(screen.getByTestId('starter-chip-replace'));
+    expect(input.value).toContain('緑の多い公園');
+    expect(input.value).not.toContain('残したい下書き');
+  });
+
+  describe('composer mode chip (P1-7 stage 2)', () => {
+    const openMenuAndPick = (name: string) => {
+      fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
+      fireEvent.click(screen.getByRole('menuitem', { name }));
+    };
+
+    it('attaches and removes a mode chip without losing the draft (x, Esc, re-select toggle)', () => {
+      const onOpenAgent = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '書きかけの依頼' } });
+
+      openMenuAndPick('ピクセルにおまかせ');
+      expect(onOpenAgent).not.toHaveBeenCalled();
+      const chip = screen.getByTestId('composer-mode-chip');
+      expect(chip.textContent).toContain('ピクセルにおまかせ');
+      expect(chip.textContent).toContain('計画を確認');
+      expect(input.placeholder).toContain('おまかせしたいこと');
+      expect(input.value).toBe('書きかけの依頼');
+
+      // ×で解除しても下書きは消えない
+      fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+
+      // 再付与して Esc で解除
+      openMenuAndPick('ピクセルにおまかせ');
+      expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+
+      // ＋メニュー再選択はトグル解除、aria-pressed が付く
+      openMenuAndPick('ピクセルにおまかせ');
+      fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
+      expect(screen.getByRole('menuitem', { name: 'ピクセルにおまかせ' }).getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(screen.getByRole('menuitem', { name: 'ピクセルにおまかせ' }));
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+    });
+
+    it('sends agent/coding modes to their screens with the request text and keeps the draft', () => {
+      const onOpenAgent = vi.fn();
+      const onOpenCoding = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} onOpenCoding={onOpenCoding} />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+
+      // 空欄では agent 送信不可＋理由表示
+      openMenuAndPick('ピクセルにおまかせ');
+      expect((screen.getByTestId('start-request-button') as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByTestId('composer-mode-hint').textContent).toContain('依頼文を書いて');
+
+      fireEvent.change(input, { target: { value: '競合を調べて資料にまとめて' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(onOpenAgent).toHaveBeenCalledOnce();
+      expect(onOpenAgent).toHaveBeenCalledWith('競合を調べて資料にまとめて');
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('競合を調べて資料にまとめて');
+
+      openMenuAndPick('コード');
+      expect(onOpenCoding).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('start-request-button'));
+      expect(onOpenCoding).toHaveBeenCalledOnce();
+      expect(onOpenCoding).toHaveBeenCalledWith('競合を調べて資料にまとめて');
+      expect(input.value).toBe('競合を調べて資料にまとめて');
+    });
+
+    it('starter chips: complete prompts act in one tap, templates fill the composer', async () => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        render(<App language="ja" />);
+        const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+
+        // 1タップ化：ニュースはチップ1回で調査送信まで進む（送信ボタン不要）
+        fireEvent.click(screen.getByRole('button', { name: 'ニュースを3行で' }));
+        await vi.waitFor(() => {
+          expect(fetchMock.mock.calls.filter(([req]) => requestPath(req).includes('/api/research'))).toHaveLength(1);
+        });
+        expect(input.value).toBe('');
+
+        cleanup();
+        render(<App language="ja" />);
+        fireEvent.click(screen.getByRole('button', { name: '企画資料たたき台' }));
+        expect(screen.getByTestId('composer-mode-chip').textContent).toContain('資料を作る');
+        expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('テーマ：');
+
+        cleanup();
+        render(<App language="ja" />);
+        // 1タップ化：画像はチップ1回でプロンプト入りパネルが開く（生成はパネル確認）
+        fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
+        expect(screen.getByTestId('origin-image-generation-panel')).toBeTruthy();
+        expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+
+        cleanup();
+        render(<App language="ja" />);
+        fireEvent.click(screen.getByRole('button', { name: 'お礼メール下書き' }));
+        expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+        expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('相手：');
+        expect(fetchMock.mock.calls.filter(([req]) => requestPath(req) === '/api/chat')).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('starter chip confirmation also attaches the mode on resolve', () => {
+      render(<App language="ja" />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '残したい下書き' } });
+      fireEvent.click(screen.getByRole('button', { name: '公園の絵を描いて' }));
+      expect(screen.getByTestId('starter-chip-draft-notice')).toBeTruthy();
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      fireEvent.click(screen.getByTestId('starter-chip-keep'));
+      expect(input.value).toBe('残したい下書き');
+      expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
+    });
+
+    it('preset row attaches and removes a mode in one tap without the add menu', () => {
+      const onOpenAgent = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '書きかけの依頼' } });
+
+      const preset = screen.getByTestId('composer-preset-research');
+      expect(preset.getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(preset);
+      expect(screen.getByTestId('composer-mode-chip').textContent).toContain('詳しく調べる');
+      expect(screen.getByTestId('composer-preset-research').getAttribute('aria-pressed')).toBe('true');
+      expect(input.value).toBe('書きかけの依頼');
+
+      // 同じプリセットをもう1タップで解除、下書きは残る
+      fireEvent.click(screen.getByTestId('composer-preset-research'));
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('書きかけの依頼');
+
+      // 受け口のある agent は出て、無い coding は出ない（＋メニューと同じ境界）
+      expect(screen.getByTestId('composer-preset-agent')).toBeTruthy();
+      expect(screen.queryByTestId('composer-preset-coding')).toBeNull();
+      expect(onOpenAgent).not.toHaveBeenCalled();
+    });
+
+    it('shows the attachment boundary before sending (text check / handoff names only)', async () => {
+      const onOpenAgent = vi.fn();
+      render(<App language="ja" onOpenAgent={onOpenAgent} />);
+      expect(screen.queryByTestId('attachment-boundary-note')).toBeNull();
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      const memo = new File(['週次レポートの下書きメモ'], 'memo.txt', { type: 'text/plain' });
+      fireEvent.change(fileInput, { target: { files: [memo] } });
+      const note = await screen.findByTestId('attachment-boundary-note');
+      expect(note.textContent).toContain('個人情報チェック');
+
+      // 引き継ぎモードではファイル名だけが運ばれることを送信前に示す
+      // 段階開示A案（2026-12-30）: プリセット行は入力開始後に現れる
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '引き継いで' } });
+      fireEvent.click(screen.getByTestId('composer-preset-agent'));
+      expect(screen.getByTestId('attachment-boundary-note').textContent).toContain('ファイル名だけ');
+      expect(onOpenAgent).not.toHaveBeenCalled();
+    });
+
+    it('image mode send opens the panel with the prompt and clears the mode', () => {
+      render(<App language="ja" />);
+      const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+      openMenuAndPick('画像を生成');
+      expect(screen.queryByTestId('origin-image-generation-panel')).toBeNull();
+      fireEvent.change(input, { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
+      expect(screen.getByTestId('origin-image-generation-panel')).toBeTruthy();
+      expect((screen.getByTestId('origin-image-prompt') as HTMLTextAreaElement).value).toBe('夕焼けの海辺');
+      expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+      expect(input.value).toBe('夕焼けの海辺');
+    });
+
+    it('disables handoff-mode send while offline with a reason', async () => {
+      const onOpenAgent = vi.fn();
+      const online = Object.getOwnPropertyDescriptor(window.navigator, 'onLine');
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+      try {
+        render(<App language="ja" onOpenAgent={onOpenAgent} />);
+        await waitFor(() => expect(screen.getByTestId('origin-offline-status')).toBeTruthy());
+        openMenuAndPick('ピクセルにおまかせ');
+        fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '任せたい依頼' } });
+        expect((screen.getByTestId('start-request-button') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('composer-mode-hint').textContent).toContain('オフライン');
+        expect(onOpenAgent).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        if (online) Object.defineProperty(window.navigator, 'onLine', online);
+        else delete (window.navigator as { onLine?: boolean }).onLine;
+      }
+    });
+
+    it('does not offer queue send for handoff modes while generating', async () => {
+      let resolveChat: ((response: Response) => void) | null = null;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        if (requestPath(input) === '/api/chat') {
+          return new Promise<Response>((resolve) => { resolveChat = resolve; });
+        }
+        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const onOpenAgent = vi.fn();
+        render(<App language="ja" onOpenAgent={onOpenAgent} />);
+        fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '最初の質問' } });
+        fireEvent.click(screen.getByTestId('start-request-button'));
+        await waitFor(() => expect(screen.getByTestId('stop-generation-button')).toBeTruthy());
+        // 通常モードではキュー送信が出る
+        expect(screen.getByTestId('queue-send-button')).toBeTruthy();
+
+        openMenuAndPick('ピクセルにおまかせ');
+        fireEvent.change(screen.getByTestId('origin-chat-request'), { target: { value: '任せたい依頼' } });
+        // agent モードではキュー送信を出さず、無効化＋理由表示
+        expect(screen.queryByTestId('queue-send-button')).toBeNull();
+        expect((screen.getByTestId('send-request-button') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('composer-mode-hint').textContent).toContain('終わってから');
+        expect(onOpenAgent).not.toHaveBeenCalled();
+
+        resolveChat?.(new Response(JSON.stringify({
+          content: '回答です',
+          routing: { modelId: 'google/gemma-4-31b-it:free', freeOnly: true, cost: 0, actualCostUsd: 0, estimatedCostUsd: 0, usage: { costUsd: 0 }, providerRouting: { requestedModel: 'google/gemma-4-31b-it:free', servedModel: 'google/gemma-4-31b-it:free', fallbackUsed: false } },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        await screen.findByText('回答です');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 
   it('opens renderable artifacts in preview first and exposes source only on demand', () => {
@@ -350,7 +670,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(screen.getByTitle('プレビュー')).toBeTruthy();
   });
 
-  it('renders Markdown artifacts as finished content before source text', () => {
+  it('renders Markdown artifacts as finished content before source text', async () => {
     const markdownArtifact: ArtifactBlock = {
       id: 'artifact-md',
       type: 'markdown',
@@ -363,7 +683,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     render(<ArtifactWorkspace artifact={markdownArtifact} isOpen language="ja" onClose={() => undefined} />);
 
     expect(screen.getByTestId('artifact-markdown-preview')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'レポート', level: 1 })).toBeTruthy();
+    // The markdown renderer is lazy (UI/UX re-inspection fix
+    // 2026-12-26, candidate 2): raw text shows first, then the
+    // finished rendering replaces it once the chunk arrives.
+    expect(await screen.findByRole('heading', { name: 'レポート', level: 1 }, { timeout: 10000 })).toBeTruthy();
     expect(screen.getByRole('list').textContent).toContain('結論A');
     expect(screen.queryByRole('button', { name: 'コードを表示' })).toBeNull();
     expect(screen.queryByTestId('responsive-viewport-bar')).toBeNull();
@@ -392,9 +715,16 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     expect(menu.hasAttribute('open')).toBe(true);
     expect(screen.getByRole('menu', { name: '追加機能' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+    // P1-7第2段：＋メニューは遷移・パネル即開きをせず、モードチップ付与のみ。
+    expect(screen.queryByTestId('origin-image-generation-panel')).toBeNull();
+    expect(screen.getByTestId('composer-mode-chip').textContent).toContain('画像を生成');
+    fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺、映画的な光' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
     const imagePanel = screen.getByTestId('origin-image-generation-panel');
     expect(imagePanel).toBeTruthy();
+    expect((screen.getByTestId('origin-image-prompt') as HTMLTextAreaElement).value).toBe('夕焼けの海辺、映画的な光');
+    expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
     fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺、映画的な光' } });
     fireEvent.change(screen.getByTestId('origin-image-ratio'), { target: { value: '9:16' } });
     fireEvent.change(screen.getByTestId('origin-image-resolution'), { target: { value: '1536' } });
@@ -406,18 +736,29 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '詳しく調べる' }));
     // 詳しく調べるは専用画面へは遷移せず、チャット内のリサーチモードが
     // 有効になる（画面構成の見直し 2026-11-09、オーナー承認）。
-    expect(screen.getByTestId('research-mode')).toBeTruthy();
+    expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
     expect(menu.hasAttribute('open')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'モードをやめる' }));
-    expect(screen.queryByTestId('research-mode')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
+    expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'エージェントに任せる' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ピクセルにおまかせ' }));
+    // モード付与だけでは遷移しない。送信で依頼文を持って遷移する。
+    expect(onOpenAgent).not.toHaveBeenCalled();
+    expect(screen.getByTestId('composer-mode-chip').textContent).toContain('ピクセルにおまかせ');
+    fireEvent.click(screen.getByTestId('start-request-button'));
     expect(onOpenAgent).toHaveBeenCalledOnce();
+    expect(onOpenAgent).toHaveBeenCalledWith('夕焼けの海辺、映画的な光');
+    expect(screen.queryByTestId('composer-mode-chip')).toBeNull();
+    // 下書きは保持される
+    expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toBe('夕焼けの海辺、映画的な光');
 
     fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'コード' }));
+    expect(onOpenCoding).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('start-request-button'));
     expect(onOpenCoding).toHaveBeenCalledOnce();
+    expect(onOpenCoding).toHaveBeenCalledWith('夕焼けの海辺、映画的な光');
 
     // 「詳細・作業状況」は 2026-11-09 の画面構成再編で廃止したため、
     // メニューには現れない（SCREEN_NECESSITY_REVIEW_2026-11-09.md）。
@@ -460,7 +801,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     const armResearchMode = () => {
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
       fireEvent.click(screen.getByRole('menuitem', { name: '詳しく調べる' }));
-      expect(screen.getByTestId('research-mode')).toBeTruthy();
+      expect(screen.getByTestId('composer-mode-chip')).toBeTruthy();
     };
 
     it('runs research from the composer and keeps the sourced report in the conversation', async () => {
@@ -490,7 +831,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
       // モードを解除すれば、同じ会話の続きは通常チャットとして送れる
       // （レポートが会話に残るため、続けて質問できる）。
-      fireEvent.click(screen.getByRole('button', { name: 'モードをやめる' }));
+      fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
       const composer = screen.getByTestId('origin-chat-request');
       fireEvent.change(composer, { target: { value: 'ありがとう、続きを教えて' } });
       fireEvent.click(screen.getByTestId('send-request-button'));
@@ -522,7 +863,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
 
       // モードを解除した後でも、再試行は通常チャットではなく調査として
       // 同じ質問を送り直す。
-      fireEvent.click(screen.getByRole('button', { name: 'モードをやめる' }));
+      fireEvent.click(screen.getByRole('button', { name: 'モードを外す' }));
       fireEvent.click(retryButton);
       await waitFor(() => expect(fetchMock.mock.calls.filter(([input]) => requestPath(input) === '/api/research/v1.1/query')).toHaveLength(2));
       const researchCalls = fetchMock.mock.calls.filter(([input]) => requestPath(input) === '/api/research/v1.1/query');
@@ -576,8 +917,8 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       // オリンの状態ピルが一文で表し、会話内に1行表示は置かない。
       // 旧吹き出しは出ない。
       expect(screen.queryByTestId('origin-orin-bubble')).toBeNull();
-      const presenceCat = within(presence).getByTestId('origin-cat-state');
-      expect(presenceCat.getAttribute('data-state')).toBe('searching');
+      const presenceCat = within(presence).getByTestId('marosuke-character');
+      expect(presenceCat.getAttribute('data-activity')).toBe('searching');
       // ヘッダーにオリンは置かない（浮遊プレゼンスに一本化）。
       expect(screen.queryByTestId('origin-header-orin')).toBeNull();
       expect(document.querySelector('.origin-header [data-testid="origin-cat-state"]')).toBeNull();
@@ -670,7 +1011,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       // Plan B: the panel does not pre-check the raster status endpoint
       // (which never reports ready), so the submit button is enabled by
       // the form alone and no status request is ever issued.
@@ -709,7 +1053,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -718,10 +1065,9 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
       // オーナー実機指摘で動画化。専用素材が無い間は working の動画）。
       const presence = await screen.findByTestId('origin-orin-presence');
       await waitFor(() => {
-        const presenceCat = within(presence).getByTestId('origin-cat-state');
-        expect(presenceCat.getAttribute('data-state')).toBe('making');
-        expect(presenceCat.tagName).toBe('VIDEO');
-        expect(presenceCat.getAttribute('src')).toBe('/brand/origin-cat-working.webm');
+        const presenceCat = within(presence).getByTestId('marosuke-character');
+        expect(presenceCat.getAttribute('data-activity')).toBe('drawing');
+        expect(presenceCat.tagName.toLowerCase()).toBe('svg');
       });
 
       resolveGeneration?.(new Response(JSON.stringify({
@@ -748,7 +1094,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       expect(screen.getByTestId('origin-image-generate-submit')).toHaveProperty('disabled', false);
       fireEvent.change(screen.getByTestId('origin-image-prompt'), {
         target: { value: 'test@sample.co.jp のプロフィール画像を作って' },
@@ -793,7 +1142,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -821,7 +1173,10 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
 
@@ -1200,7 +1555,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     expect(homeInput.value).toBe('送信していない下書き');
     // オリンパネルの開閉では消えない（パネルは App の内側に描かれ、
     // 入力欄の状態には触れない）。
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     expect(screen.getByTestId('origin-orin-panel')).toBeTruthy();
     fireEvent.click(within(screen.getByTestId('origin-orin-panel')).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByTestId('origin-orin-panel')).toBeNull();
@@ -1362,6 +1717,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     let imageCallCount = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (requestPath(input) === '/api/health' && !window.navigator.onLine) throw new TypeError('Failed to fetch');
       if (requestPath(input) === '/api/generate-image') {
         imageCallCount += 1;
         if (imageCallCount === 1) {
@@ -2244,7 +2600,7 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     vi.unstubAllGlobals();
   });
 
-  it('restores the failed draft into the composer when a failure notice says the input is preserved', async () => {
+  it('keeps the failed draft only in the conversation, with an edit entry to bring it back (preview residual 2026-12-16)', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       code: 'PROVIDER_RATE_LIMITED',
       retryable: true,
@@ -2256,9 +2612,26 @@ it('keeps the unsent composer draft across Orin panel open/close and conversatio
     fireEvent.click(screen.getByTestId('start-request-button'));
 
     await waitFor(() => expect(screen.getByText('今、無料AIが混み合っています。入力した内容は残っています。少し待ってから、もう一度お試しください。')).toBeTruthy());
-    // The notice claims the input is preserved; the composer must
-    // actually hold the failed draft again (2026-11-29 repair).
+    // 送信文は会話にだけ残し、入力欄へ自動で戻さない（二重表示の
+    // 是正）。編集したい時だけ「内容を編集」で入力欄へ戻る。
+    expect(screen.getAllByText('混雑時の動作を確認')).toHaveLength(1);
+    expect((screen.getByTestId('origin-chat-request') as HTMLTextAreaElement).value).toBe('');
+    fireEvent.click(screen.getByTestId('chat-edit-failed-button'));
     expect((screen.getByTestId('origin-chat-request') as HTMLTextAreaElement).value).toBe('混雑時の動作を確認');
+    vi.unstubAllGlobals();
+  });
+
+  it('does not send the documents template while its theme field is empty (preview residual 2026-12-16)', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App language="ja" />);
+    const input = screen.getByTestId('origin-home-request') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '企画資料を作成し、PPTXファイルで渡してください。\nテーマ：\n対象（誰向け）：\n目的：\n入れたい内容：' } });
+    fireEvent.click(screen.getByTestId('start-request-button'));
+    expect(await screen.findByText(/まず「テーマ：」の後に/)).toBeTruthy();
+    // 会話へ積まず、入力欄に残したまま。生成経路へも送らない。
+    expect((screen.getByTestId('origin-home-request') as HTMLTextAreaElement).value).toContain('テーマ：');
+    expect(fetchMock.mock.calls.filter(([input2]) => requestPath(input2) === '/api/chat')).toHaveLength(0);
     vi.unstubAllGlobals();
   });
 
@@ -3481,10 +3854,10 @@ describe('cat visibility on the top screen and while generating (owner request 2
     // 2026-11-20 12:06：台座も窓枠も付けず、円盤だけが浮く）。
     // 待機中の姿は季節で差し替わる（冬＝雪景色、1月1日〜10日＝お正月）。
     // ここでは「プレゼンスに猫が1体だけ」の確認が目的なので、季節版も含める。
-    const idleSrcs = ['/brand/origin-cat.webp', '/brand/origin-cat-winter.webp', '/brand/origin-cat-newyear.webp', '/brand/origin-cat-christmas.webp'];
-    const brandCats = screen.getAllByTestId('origin-cat-state').filter((node) => idleSrcs.includes(node.getAttribute('src') ?? ''));
+    const brandCats = screen.getAllByTestId('marosuke-character');
     expect(brandCats).toHaveLength(1);
-    expect(brandCats[0].tagName).toBe('IMG');
+    expect(brandCats[0].tagName.toLowerCase()).toBe('svg');
+    expect(screen.queryByTestId('origin-cat-state')).toBeNull();
     expect(brandCats[0].closest('[data-testid="origin-cat-pedestal"]')).toBeNull();
     expect(brandCats[0].closest('[data-testid="origin-orin-presence"]')).not.toBeNull();
   });
@@ -3500,15 +3873,15 @@ describe('cat visibility on the top screen and while generating (owner request 2
     // 上部中央のオリンの状態ピルが一文で表す。名前タグ「Orin」は
     // 作業中も円盤の横に出続ける（2026-11-24 オーナー指示）。
     expect(presence.textContent).toContain('回答を準備しています');
-    expect(within(presence).getByTestId('origin-orin-presence-name').textContent).toBe('Orin');
+    expect(within(presence).getByTestId('origin-orin-presence-name').textContent).toBe('ピクセル');
     expect(screen.queryByTestId('origin-orin-bubble')).toBeNull();
     expect(screen.queryByTestId('origin-thinking')).toBeNull();
     // 状態はプレゼンスのオリンが表す。送信中はタイピング動画で
     // 実際に動く（2026-11-20 18:17：静止画では稼働中か分からない
     // という実機判定を受けた対応。台座なし）。
-    const presenceCat = within(presence).getByTestId('origin-cat-state');
-    expect(presenceCat.tagName).toBe('VIDEO');
-    expect(presenceCat.getAttribute('data-state')).toBe('working');
+    const presenceCat = within(presence).getByTestId('marosuke-character');
+    expect(presenceCat.tagName.toLowerCase()).toBe('svg');
+    expect(presenceCat.getAttribute('data-activity')).toBe('coding');
     expect(presenceCat.closest('[data-testid="origin-cat-pedestal"]')).toBeNull();
     // ヘッダーにオリンは置かない（浮遊プレゼンスに一本化）。
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
@@ -3522,13 +3895,13 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
 
   it('opens from the floating presence and shows the profile plus the empty work state while nothing is in progress', () => {
     render(<App language="ja" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const sheet = screen.getByTestId('origin-orin-panel');
     // パネルではタブ画面の空状態として「いまは作業していません」を
     // 1行出す（パネル設計 §4.5、2026-11-24。旧カードの空状態廃止
     // とは別判断）。名前表記は「Orin」に統一（同日の統括裁定）。
     expect(within(sheet).getByTestId('origin-orin-panel-empty').textContent).toBe('いまは作業していません');
-    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('Orin');
+    expect(within(sheet).getByTestId('origin-orin-profile-name').textContent).toBe('ピクセル / Pixel');
   });
 
   it('shows the agent plan steps (not just the current step) in the work sheet', () => {
@@ -3547,7 +3920,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     });
     try {
       render(<App language="ja" onOpenAgent={vi.fn()} />);
-      fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+      fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
       const sheet = screen.getByTestId('origin-orin-panel');
       // 一覧が引けない環境では共有ストアの要約が項目になり、進捗は
       // %＋n/m 併記で出る。ステップ列は開くと見える（設計 §4.1）。
@@ -3579,7 +3952,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     fireEvent.click(screen.getByTestId('start-request-button'));
     await screen.findByTestId('origin-orin-presence');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const sheet = screen.getByTestId('origin-orin-panel');
     expect(within(sheet).getByText('回答を準備しています')).toBeTruthy();
     expect(sheet.textContent).toContain('作業中');
@@ -3592,7 +3965,7 @@ describe('Orin panel (stage 1, owner request 2026-11-24)', () => {
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     expect(await screen.findByText('シート確認の回答')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const reopened = screen.getByTestId('origin-orin-panel');
     expect(within(reopened).getByText('質問への回答')).toBeTruthy();
     expect(reopened.textContent).toContain('完了');
@@ -3618,8 +3991,8 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     expect(screen.queryByTestId('origin-research-progress')).toBeNull();
     // 状態はプレゼンスの大きなオリンが表し、ヘッダーにオリンは置かない。
     // 送信中はタイピング動画（working）で稼働を見せる（2026-11-20 18:17）。
-    const presenceCat = within(presence).getByTestId('origin-cat-state');
-    expect(presenceCat.getAttribute('data-state')).toBe('working');
+    const presenceCat = within(presence).getByTestId('marosuke-character');
+    expect(presenceCat.getAttribute('data-activity')).toBe('coding');
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
     expect(document.querySelector('.origin-header [data-testid="origin-cat-state"]')).toBeNull();
   });
@@ -3632,12 +4005,12 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // （ヘッダー側の同名ボタンは廃止した。PR #1253 のマージ結果で
     // 起きた同名操作の二重化に対する回帰テスト）。
     expect(screen.queryByTestId('origin-header-orin')).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Orin（いまの作業を表示）' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'ピクセル（いまの作業を表示）' })).toHaveLength(1);
     fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '単一操作の確認' } });
     fireEvent.click(screen.getByTestId('start-request-button'));
     await screen.findByTestId('origin-orin-presence-status');
     // 作業中もただ1つで、それはプレゼンスの中にある。
-    const controls = screen.getAllByRole('button', { name: 'Orin（いまの作業を表示）' });
+    const controls = screen.getAllByRole('button', { name: 'ピクセル（いまの作業を表示）' });
     expect(controls).toHaveLength(1);
     expect(screen.getByTestId('origin-orin-presence').contains(controls[0])).toBe(true);
   });
@@ -3653,9 +4026,9 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     // いたが、新仕様（2026-11-15、Muse アプリのアバタータップ式）は
     // 中央カード／下部シートで重ならないため、プレゼンスは残したまま
     // タップの「喜ぶ」動きを見せる。
-    fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
     const card = screen.getByTestId('origin-orin-panel');
-    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('Orin');
+    expect(within(card).getByTestId('origin-orin-profile-name').textContent).toBe('ピクセル / Pixel');
     const presence = screen.getByTestId('origin-orin-presence');
     expect(presence.querySelector('.origin-cat-joy')).not.toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: '閉じる' }));
@@ -3685,16 +4058,16 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     await waitFor(() => expect(screen.getByTestId('origin-orin-presence').textContent).toContain('できました'));
     await waitFor(() => expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull(), { timeout: 5000 });
     const presence = screen.getByTestId('origin-orin-presence');
-    expect((within(presence).getByTestId('origin-cat-state') as HTMLElement).style.width).toBe('96px');
+    expect(within(presence).getByTestId('marosuke-character').getAttribute('width')).toBe('96');
   });
 
   it('places Orin at the head of the scroll content so it scrolls away with the conversation (K-01, 2026-11-24)', async () => {
     const { container } = render(<App language="ja" />);
     const presence = await screen.findByTestId('origin-orin-presence');
-    const cat = within(presence).getByTestId('origin-cat-state') as HTMLElement;
+    const cat = within(presence).getByTestId('marosuke-character') as HTMLElement;
     const disc = cat.parentElement as HTMLElement;
     // 待機中は通常の96px（2026-11-28 の実機判定で拡大）。薄くもなっていない。
-    expect(cat.style.width).toBe('96px');
+    expect(cat.getAttribute('width')).toBe('96');
     expect(disc.classList.contains('is-scrolling')).toBe(false);
     const scroller = container.querySelector('.origin-chat-scroll') as HTMLElement;
     expect(scroller).toBeTruthy();
@@ -3712,12 +4085,12 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     fireEvent.scroll(scroller);
     // スクロールしても、絵は縮まず薄くもならない（浮遊前提の
     // 自動縮小・フェードは P4 で廃止済み。K-01 でも維持する）。
-    await waitFor(() => expect(cat.style.width).toBe('96px'));
+    await waitFor(() => expect(cat.getAttribute('width')).toBe('96'));
     expect(disc.classList.contains('is-scrolling')).toBe(false);
     // 先頭に戻っても同じ大きさのまま。
     scrollTop = 0;
     fireEvent.scroll(scroller);
-    await waitFor(() => expect(cat.style.width).toBe('96px'));
+    await waitFor(() => expect(cat.getAttribute('width')).toBe('96'));
     expect(disc.classList.contains('is-scrolling')).toBe(false);
   });
 
@@ -3858,7 +4231,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
       const pill = await screen.findByTestId('origin-orin-presence-status');
       expect(pill.textContent).toBe('ウェブで調べる...');
       expect(within(pill).getByTestId('origin-orin-presence-dots')).toBeTruthy();
-      expect(within(screen.getByTestId('origin-orin-presence')).getByTestId('origin-cat-state').getAttribute('data-state')).toBe('working');
+      expect(within(screen.getByTestId('origin-orin-presence')).getByTestId('marosuke-character').getAttribute('data-activity')).toBe('coding');
       // ステップが進むとピルの文も切り替わる。
       act(() => {
         reportAgentActivity({
@@ -3925,7 +4298,7 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     try {
       render(<App language="ja" />);
       expect((await screen.findByTestId('origin-orin-presence-status')).textContent).toBe('文書を作る...');
-      fireEvent.click(screen.getByRole('button', { name: 'Orin（いまの作業を表示）' }));
+      fireEvent.click(screen.getByRole('button', { name: 'ピクセル（いまの作業を表示）' }));
       expect(screen.getByTestId('origin-orin-panel')).toBeTruthy();
       await waitFor(() => expect(screen.queryByTestId('origin-orin-presence-status')).toBeNull(), { timeout: 5000 });
     } finally {
@@ -3946,14 +4319,18 @@ describe('Orin floating presence (owner request 2026-11-14, revised 08:59)', () 
     try {
       render(<App language="ja" />);
       fireEvent.click(screen.getByTestId('origin-add-menu-toggle'));
-      fireEvent.click(screen.getByRole('menuitem', { name: '画像生成' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '画像を生成' }));
+      // P1-7第2段：＋メニューはモード付与のみ。送信で画像パネルが開く。
+      fireEvent.change(screen.getByTestId('origin-home-request'), { target: { value: '夕焼けの海辺' } });
+      fireEvent.click(screen.getByTestId('start-request-button'));
       fireEvent.change(screen.getByTestId('origin-image-prompt'), { target: { value: '夕焼けの海辺' } });
       fireEvent.click(screen.getByTestId('origin-image-generate-submit'));
-      // 描画中のピルは作業の要約（絵を描いています）だけを出し、
-      // 依頼文そのものは決して含まない（2026-11-20 18:17 の実機
-      // 判定：入力した文字をそのまま表示しない）。作業中のため
-      // 稼働ドットが末尾に付く。
-      await waitFor(() => expect(screen.getByTestId('origin-orin-presence-status').textContent).toBe('絵を描いています...'));
+      // 描画中のピルは作業の要約だけを出し、依頼文そのものは決して
+      // 含まない（2026-11-20 18:17 の実機判定：入力した文字をその
+      // まま表示しない）。2026-12-21 実測を受け、開始直後は
+      // 「画像の準備中です」→経過秒＋目安の待ち表示になった。
+      // 作業中のため稼働ドットが末尾に付く。
+      await waitFor(() => expect(screen.getByTestId('origin-orin-presence-status').textContent).toMatch(/絵を描いています/));
       expect(screen.getByTestId('origin-orin-presence-status').textContent).not.toContain('夕焼けの海辺');
       resolveGeneration?.(new Response(JSON.stringify({
         code: 'PROVIDER_UNAVAILABLE',
@@ -4406,14 +4783,43 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     // never wrap and run off the drawer's right edge at every width
     // (lane-6 full-page inspection, 2026-12-01, Q19-01).
     expect(screen.getByTestId('history-drawer').className).toContain('whitespace-normal');
+    // Rename/delete live behind the per-row menu (lane B): the row
+    // itself carries no exposed delete button.
+    expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
     fireEvent.click(within(list).getByTestId('history-session-delete-0'));
     // Nothing is deleted until the confirmation is pressed.
     expect(onDeleteSession).not.toHaveBeenCalled();
     expect(screen.getByText('この履歴を削除しますか？')).toBeTruthy();
     fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
-    expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del' }));
+    // Deletion is deferred behind the Undo bar (lane B): the row is
+    // gone immediately, but persistence waits out the Undo window.
+    expect(onDeleteSession).not.toHaveBeenCalled();
     await waitFor(() => expect(within(list).queryByText('消す会話')).toBeNull());
     expect(within(list).getByText('残す会話')).toBeTruthy();
+    expect(screen.getByTestId('history-delete-undo-bar').textContent).toContain('消す会話');
+    fireEvent.click(screen.getByTestId('history-delete-undo'));
+    await waitFor(() => expect(within(list).getByText('消す会話')).toBeTruthy());
+    expect(onDeleteSession).not.toHaveBeenCalled();
+  });
+
+  it('commits a deferred history deletion when the Undo window expires', () => {
+    const onDeleteSession = vi.fn();
+    const target = sessionAt('session-del-expire', Date.now(), '期限切れで消す会話');
+    render(<App messages={[]} sessions={[target]} onDeleteSession={onDeleteSession} language="ja" />);
+    fireEvent.click(screen.getByTestId('history-drawer-toggle'));
+    const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
+    fireEvent.click(within(list).getByTestId('history-session-delete-0'));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(within(list).getByTestId('history-session-delete-confirm-0'));
+      expect(onDeleteSession).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(8000); });
+      expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-del-expire' }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renames a stored session from the list and shows the new title', async () => {
@@ -4422,6 +4828,7 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     render(<App messages={[]} sessions={[target]} onRenameSession={onRenameSession} language="ja" />);
     fireEvent.click(screen.getByTestId('history-drawer-toggle'));
     const list = screen.getByTestId('history-session-list');
+    fireEvent.click(within(list).getByTestId('history-session-menu-0'));
     fireEvent.click(within(list).getByTestId('history-session-rename-0'));
     const input = within(list).getByTestId('history-session-rename-input-0') as HTMLInputElement;
     expect(input.value).toBe('古い名前の会話');
@@ -4439,5 +4846,6 @@ describe('history list improvements (weekly inspection 2026-11-30, defect #6)', 
     expect(within(list).getByTestId('history-session-item-0').textContent).toContain('現在の会話');
     expect(within(list).queryByTestId('history-session-delete-0')).toBeNull();
     expect(within(list).queryByTestId('history-session-rename-0')).toBeNull();
+    expect(within(list).queryByTestId('history-session-menu-0')).toBeNull();
   });
 });

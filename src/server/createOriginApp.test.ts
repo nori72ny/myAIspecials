@@ -124,6 +124,7 @@ describe("createOriginApp provider isolation", () => {
       service: "acos-2",
       releaseSha: "d128f5dcc826d4dfae83f7b004f38af1dad9bc14",
       voiceOutputEnabled: false,
+      voiceTranscribeEnabled: false,
       codeTaskRoutingMode: "off",
       freeOnly: true,
       paidFallbackEnabled: false,
@@ -142,6 +143,18 @@ describe("createOriginApp provider isolation", () => {
 
     expect(enabled.body.voiceOutputEnabled).toBe(true);
     expect(truthy.body.voiceOutputEnabled).toBe(false);
+  });
+
+  it("reports voiceTranscribeEnabled only when the exact switch value is set", async () => {
+    const enabled = await request(createOriginApp({
+      ORIGIN_VOICE_TRANSCRIBE_ENABLED: "true",
+    })).get("/api/health");
+    const truthy = await request(createOriginApp({
+      ORIGIN_VOICE_TRANSCRIBE_ENABLED: "1",
+    })).get("/api/health");
+
+    expect(enabled.body.voiceTranscribeEnabled).toBe(true);
+    expect(truthy.body.voiceTranscribeEnabled).toBe(false);
   });
 
   it("reports codeTaskRoutingMode only for the exact switch values", async () => {
@@ -225,7 +238,7 @@ describe("createOriginApp provider isolation", () => {
     expect(response.headers["content-security-policy"]).not.toContain("frame-ancestors *");
     expect(response.headers["content-security-policy"]).toContain("object-src 'none'");
     expect(response.headers["content-security-policy"]).toContain("base-uri 'self'");
-    expect(response.headers["content-security-policy"]).not.toContain("unsafe-eval");
+    expect(response.headers["content-security-policy"]).not.toContain("'unsafe-eval'");
   });
 
   it("isolates executable artifact CSP without relaxing the parent production policy", async () => {
@@ -276,6 +289,69 @@ describe("createOriginApp provider isolation", () => {
     expect(response.status).toBe(403);
     expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("blocks cross-origin artifact generation before any rendering work", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/artifacts/v1.2/generate")
+      .set("Origin", "https://attacker.example")
+      .send({ type: "markdown", title: "t", content: "c" });
+
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-JSON artifact generation like other consuming routes", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/artifacts/v1.2/generate")
+      .set("Content-Type", "text/plain")
+      .send("type=markdown");
+
+    expect(response.status).toBe(415);
+    expect(response.body.code).toBe("UNSUPPORTED_MEDIA_TYPE");
+  });
+
+  it("keeps same-origin artifact generation working", async () => {
+    const app = createOriginApp();
+    const generated = await request(app)
+      .post("/api/artifacts/v1.2/generate")
+      .send({ type: "markdown", title: "t", content: "c" });
+    expect(generated.status).toBe(200);
+    expect(generated.headers["x-origin-artifact-verified"]).toBe("true");
+
+  });
+
+  it("blocks cross-origin agent v3 plan requests before capability issuance", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/agent/v3/plan")
+      .set("Origin", "https://attacker.example")
+      .send({ goal: "Create a sales report." });
+
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-JSON agent v3 requests like other consuming routes", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/agent/v3/plan")
+      .set("Content-Type", "text/plain")
+      .send("goal=report");
+
+    expect(response.status).toBe(415);
+    expect(response.body.code).toBe("UNSUPPORTED_MEDIA_TYPE");
+  });
+
+  it("keeps no-Origin agent v3 requests reaching the handler unchanged", async () => {
+    const response = await request(createOriginApp())
+      .post("/api/agent/v3/plan")
+      .send({ goal: "Create a sales report." });
+
+    // No capability secret is configured in this suite, so reaching the
+    // handler is the fail-closed 503, exactly as before the Origin gate.
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe("AGENT_APPROVAL_NOT_CONFIGURED");
   });
 
   it("rate limits repeated legacy agent requests before the approval handler", async () => {
@@ -455,8 +531,8 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // the article itself, never from the RSS index time
     // (re-audit 2026-12-12).
     expect(response.body.items).toEqual([
-      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia", urlReason: "unresolved", dateReason: "no-url" },
-      { title: "AI regulation & policy update", url: null, source: "Reuters", urlReason: "unresolved", dateReason: "no-url" },
+      { title: "生成AIの新モデルを発表", url: null, source: "ITmedia", category: "new-version" as const, urlReason: "unresolved", dateReason: "no-url" },
+      { title: "AI regulation & policy update", url: null, source: "Reuters", category: "other" as const, urlReason: "unresolved", dateReason: "no-url" },
     ]);
     // The outbound calls are the RSS feed with the fixed topic
     // query (the primary route since 2026-11-27) plus resolution
@@ -465,7 +541,7 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     expect(fetchSpy).toHaveBeenCalledTimes(5);
     const calledUrl = String(fetchSpy.mock.calls[0][0]);
     expect(calledUrl).toContain("news.google.com/rss");
-    expect(decodeURIComponent(calledUrl)).toContain("人工知能");
+    expect(decodeURIComponent(calledUrl)).toContain("新バージョン");
     expect(String(fetchSpy.mock.calls[1][0])).toBe("https://news.google.com/rss/articles/AAA");
     expect(String(fetchSpy.mock.calls[2][0])).toBe("https://news.google.com/rss/articles/BBB");
   });
@@ -490,8 +566,8 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     // GDELT seendate is not displayed either; the stubbed article
     // fetch returns no date metadata, so no date ships.
     expect(response.body.items).toEqual([
-      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", urlReason: "resolved", dateReason: "no-metadata" },
-      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", urlReason: "resolved", dateReason: "no-metadata" },
+      { title: "AIの新しい発表", url: "https://example.com/ai-news-1", source: "example.com", category: "other" as const, urlReason: "resolved", dateReason: "no-metadata" },
+      { title: "Another AI headline", url: "https://example.org/ai-news-2", source: "example.org", category: "other" as const, urlReason: "resolved", dateReason: "no-metadata" },
     ]);
     // RSS failure + GDELT + one reachability check per article.
     expect(fetchSpy).toHaveBeenCalledTimes(4);
@@ -516,6 +592,69 @@ describe("createOriginApp Orin panel AI news outlet (expansion design §8.4)", (
     const response = await request(createOriginApp({})).get("/api/orin/ai-news");
     expect(response.status).toBe(502);
     expect(response.body).toMatchObject({ ok: false, code: "AI_NEWS_UNAVAILABLE", reason: "rss-network" });
+  });
+
+  it("blocks cross-site voice transcription before the 2mb body parser (403, not 413)", async () => {
+    const response = await request(createOriginApp({}))
+      .post("/api/voice/transcribe")
+      .set("Content-Type", "audio/webm")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send(Buffer.alloc(2 * 1024 * 1024 + 1));
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+  });
+
+  // 外部8.42/10是正（全ルート到達可能性の証明）: 越境ブラウザ発
+  // POSTは、消費系プレフィックス・legacy agent・MCP管理のいずれでも
+  // ハンドラ到達前に403。認証入口は既定OFFの503が先（不変）。
+  // healthは公開情報のため従来どおり200を固定する。
+  it("blocks cross-site POST on every consuming mount before handlers", async () => {
+    const app = createOriginApp({});
+    const paths = [
+      "/api/chat",
+      "/api/research/v1.1/query",
+      "/api/artifacts/v1.2/generate",
+      "/api/builder/projects",
+      "/api/coding/v1.4/jobs",
+      "/api/creative/v1.5/raster",
+      "/api/creative/v1.6/world-class",
+      "/api/generate-image",
+      "/api/agent/v3/plan",
+      "/api/agent/approval",
+    ];
+    for (const path of paths) {
+      const response = await request(app).post(path)
+        .set("Origin", "https://evil.example")
+        .set("Sec-Fetch-Site", "cross-site")
+        .set("Sec-Fetch-Mode", "cors")
+        .set("Sec-Fetch-Dest", "empty")
+        .send({});
+      expect(response.status, path).toBe(403);
+      expect(response.body.code, path).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    }
+    const mcp = await request(app).post("/api/mcp/connections")
+      .set("Origin", "https://evil.example")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send({});
+    // MCP未構成時は503で fail closed（構成時はmutation判定で403。
+    // 構成時の越境遮断は mcpManagementRouter.test が固定）。
+    expect(mcp.status).toBe(503);
+    expect(mcp.body.code).toBe("MCP_NOT_CONFIGURED");
+    const login = await request(app).post("/api/owner/session/login")
+      .set("Origin", "https://evil.example")
+      .set("Sec-Fetch-Site", "cross-site")
+      .send({ passphrase: "x" });
+    expect(login.status).toBe(503);
+    expect(login.body.code).toBe("OWNER_AUTH_DISABLED");
+    const news = await request(app).get("/api/orin/ai-news")
+      .set("Sec-Fetch-Site", "cross-site")
+      .set("Sec-Fetch-Mode", "no-cors")
+      .set("Sec-Fetch-Dest", "image");
+    expect(news.status).toBe(403);
+    expect(news.body.code).toBe("CROSS_ORIGIN_REQUEST_BLOCKED");
+    const health = await request(app).get("/api/health")
+      .set("Sec-Fetch-Site", "cross-site");
+    expect(health.status).toBe(200);
   });
 
   it("reports the primary route's upstream HTTP status in the 502 body", async () => {

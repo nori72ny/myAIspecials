@@ -53,8 +53,15 @@ import {
 } from "./originGroqProviderClient.js";
 import {
   assertOriginZeroCostExecutionResultWithFailover,
-  ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS,
 } from "./originProviderFailover.js";
+
+/**
+ * Records-retry route cap (unchanged by the 2026-12-25 chat wait
+ * separation): a research synthesis retry stays inside its own window,
+ * so its plan timeout and first-result-too-slow threshold keep 52s
+ * even though the general chat budget rose to 90s.
+ */
+const ORIGIN_RECORDS_RETRY_ROUTE_TIMEOUT_MS = 52_000;
 
 /** The dispatcher's fixed route order: 1 OpenRouter, 2 Cloudflare, 3 Groq. */
 export type GroundedResearchServingRoute = 1 | 2 | 3;
@@ -322,7 +329,7 @@ async function executeGroundedResearchRetryRoute(
       return { kind: "skipped", skipDetail: "cloudflare-not-credentialed" };
     }
     const planResult = buildOriginCloudflareRoutePlan(
-      { ...request.plan, timeoutMs: Math.max(request.plan.timeoutMs, ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS) },
+      { ...request.plan, timeoutMs: Math.max(request.plan.timeoutMs, ORIGIN_RECORDS_RETRY_ROUTE_TIMEOUT_MS) },
       { cloudflareFreeModelCatalog: deps.cloudflareCatalog, nowMs: deps.nowMs },
     );
     if (planResult.ok === false) return { kind: "skipped", skipDetail: `cloudflare-plan-failed:${planResult.code}` };
@@ -339,7 +346,7 @@ async function executeGroundedResearchRetryRoute(
     return { kind: "skipped", skipDetail: "groq-not-configured" };
   }
   const planResult = buildOriginGroqRoutePlan(
-    { ...request.plan, timeoutMs: Math.max(request.plan.timeoutMs, ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS) },
+    { ...request.plan, timeoutMs: Math.max(request.plan.timeoutMs, ORIGIN_RECORDS_RETRY_ROUTE_TIMEOUT_MS) },
     { groqFreeModelCatalog: deps.groqCatalog, nowMs: deps.nowMs },
   );
   if (planResult.ok === false) return { kind: "skipped", skipDetail: `groq-plan-failed:${planResult.code}` };
@@ -387,7 +394,7 @@ async function deriveGroundedResearchRecordsRetryExecution(
   for (let index = attempts.length - 1; index >= 0; index -= 1) {
     const attempt = attempts[index];
     if (attempt.outcome !== "succeeded") continue;
-    if (attempt.durationMs !== undefined && attempt.durationMs >= ORIGIN_CLOUDFLARE_ROUTE_TIMEOUT_MS) {
+    if (attempt.durationMs !== undefined && attempt.durationMs >= ORIGIN_RECORDS_RETRY_ROUTE_TIMEOUT_MS) {
       return { kind: "skipped", skipDetail: "first-result-too-slow" };
     }
     break;

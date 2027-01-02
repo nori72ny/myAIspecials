@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_description">手のジェスチャーでポインタ操作をします。画面内容は読み取らないため、購入・削除・承認のボタンと他のボタンを区別できません。重要な画面ではジェスチャーを終了し、指で操作してください。映像は端末外へ送りません。</string>
+</resources>

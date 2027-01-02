@@ -4,6 +4,12 @@ import type { AgentTaskStatus } from './agentTaskGraph.js';
 import type { ToolName, ToolParams } from './toolRegistry.js';
 import type { AgentNumericGateSummary } from './agentNumericGate.js';
 import { APPROVAL_TTL_MS, PLAN_TTL_MS } from './agentV3Capability.js';
+import {
+  normalizeAgentRunDispatchLog,
+  type AgentRunDispatchEvent,
+} from './agentRunDispatchLog.js';
+
+export type { AgentRunDispatchEvent } from './agentRunDispatchLog.js';
 
 /**
  * Persistent agent run records (multitask Phase 1 foundation).
@@ -572,6 +578,19 @@ export type AgentRunStepState = {
    * AGENT_RUN_RATE_LIMIT_HOLD_MAX_PER_STEP against it at park time.
    */
   rateLimitHolds?: number;
+  /**
+   * The V14 coding job this step dispatched (stage 1, 2026-12-24).
+   * Set exactly when the step's tool returned an uncertified dispatch
+   * receipt: the step is `blocked` with errorCode
+   * AGENT_CODING_JOB_NOT_CERTIFIED and the run is held on the
+   * dependency. The id rides the step state (not only the hold) so
+   * the advancer's double-dispatch guard still recognizes the step
+   * if the run is ever queued again with its step state carried
+   * over — re-executing it would dispatch a second job for the same
+   * request. Optional and additive: older records read back
+   * unchanged.
+   */
+  codingJobId?: string;
 };
 
 export type AgentRunHoldReason =
@@ -613,6 +632,17 @@ export type AgentRunRecord = {
   priority: number;
   hold: AgentRunHold | null;
   quotaLedger: AgentRunQuotaLedger;
+  /**
+   * Append-only dispatch evidence (2027-01-02 dispatch wiring):
+   * one entry per actual tool dispatch, in dispatch order, written
+   * only while the completion-gate shadow switch is ON (record-only
+   * measurement; OFF writes nothing and this stays absent/empty).
+   * Counts, indexes and tool names only — never params, goal or
+   * artifact bodies. Absent on records created before the wiring
+   * and on stores that do not persist it; readers must treat
+   * absence as "trajectory unknown", never as "nothing ran".
+   */
+  dispatchLog?: AgentRunDispatchEvent[];
   /**
    * The instant after which an `awaiting_approval` run is approval-lapsed
    * (design §8.3 entry 3, PR 1-G). Non-null exactly while the run is in
@@ -694,6 +724,13 @@ export type TransitionAgentRunInput = {
 export type AgentRunProgressPatch = {
   stepsState?: AgentRunStepState[];
   quotaLedger?: AgentRunQuotaLedger;
+  /**
+   * The run's full dispatch log after this write's appends
+   * (dispatch wiring). Whole-log replace, like stepsState: the
+   * advancer holds the authoritative in-memory log under its
+   * driver lease, so no merge is needed or attempted.
+   */
+  dispatchLog?: AgentRunDispatchEvent[];
   /**
    * Step artifacts produced by the steps this write completes
    * (step-artifact persistence, PR-1). They are upserted inside the
@@ -1659,7 +1696,7 @@ export function normalizeAgentRunStepsState(stepsState: AgentRunStepState[] | un
   const seen = new Set<string>();
   const normalized = stepsState.map((step) => {
     if (!isPlainObject(step)) throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
-    const { id, status, attempts, artifactRef, summary, errorCode, liveDetail, rateLimitHolds } = step as Record<string, unknown>;
+    const { id, status, attempts, artifactRef, summary, errorCode, liveDetail, rateLimitHolds, codingJobId } = step as Record<string, unknown>;
     if (typeof id !== 'string' || !STEP_ID_PATTERN.test(id) || seen.has(id)) throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
     seen.add(id);
     if (typeof status !== 'string' || !STEP_STATUSES.has(status)) throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
@@ -1694,6 +1731,12 @@ export function normalizeAgentRunStepsState(stepsState: AgentRunStepState[] | un
         throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
       }
       normalizedStep.rateLimitHolds = Number(rateLimitHolds);
+    }
+    if (codingJobId !== undefined) {
+      if (typeof codingJobId !== 'string' || codingJobId.length === 0 || codingJobId.length > 128) {
+        throw new Error('AGENT_RUN_STEPS_STATE_INVALID');
+      }
+      normalizedStep.codingJobId = codingJobId;
     }
     return normalizedStep;
   });
@@ -1896,4 +1939,27 @@ export function validateCreateAgentRunInput(input: CreateAgentRunInput, now = Da
     priorResumeAttempts: hold ? hold.resumeAttempts : null,
     expiresAt: input.expiresAt,
   };
+}
+
+const AGENT_RUN_DISPATCH_TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * Strict write-side validation of a dispatch log (dispatch wiring).
+ * Unlike the read side — where a malformed persisted log degrades
+ * to "trajectory unknown" instead of bricking the run — a write
+ * carrying anything but an exactly well-formed log is a caller bug
+ * and is refused whole: partial or repaired evidence must never be
+ * persisted as if it were the real dispatch sequence. Tool names
+ * are additionally pinned to the tool-name shape so no free text
+ * (params, goal fragments, secret-like strings) can ride the log.
+ */
+export function normalizeAgentRunDispatchLogForWrite(
+  value: readonly AgentRunDispatchEvent[] | undefined,
+): AgentRunDispatchEvent[] {
+  const normalized = normalizeAgentRunDispatchLog(value);
+  if (!normalized.valid
+    || normalized.events.some((event) => !AGENT_RUN_DISPATCH_TOOL_NAME_PATTERN.test(event.toolName))) {
+    throw new Error('AGENT_RUN_DISPATCH_LOG_INVALID');
+  }
+  return normalized.events;
 }

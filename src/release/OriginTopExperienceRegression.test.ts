@@ -1,3 +1,4 @@
+// CI再実行用（2026-12-16、production dependency security auditの一過性失敗の再確認）
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -52,7 +53,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // K-20 (2026-11-24): the add-menu panel takes the panel radius (16px)
     // and the popover shadow token at every width.
     const addMenuPanelRule = topUi.match(/\.origin-add-menu__panel \{[^}]*\}/)?.[0] ?? '';
-    expect(addMenuPanelRule).toContain('border-radius: 16px;');
+    expect(addMenuPanelRule).toContain('border-radius: var(--radius-panel);');
     expect(addMenuPanelRule).toContain('box-shadow: var(--shadow-2);');
     expect(topUi).toContain('box-shadow: var(--shadow-2) !important;');
     expect(topUi).not.toContain('left: 0 !important;');
@@ -65,9 +66,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(functionalUi).toContain('top: 70px !important;');
     expect(functionalUi).toContain('max-height: calc(100dvh - 92px) !important;');
     expect(functionalUi).toContain('overflow-y: auto !important;');
-    expect(functionalUi).not.toContain('border-radius: 16px !important;');
+    expect(functionalUi).not.toContain('border-radius: var(--radius-panel) !important;');
     expect(topUi).toContain('[data-testid="history-drawer"]');
-    expect(topUi).toContain('border-radius: 16px !important;');
+    expect(topUi).toContain('border-radius: var(--radius-panel) !important;');
     expect(topUi).not.toContain('top: 70px !important;');
     expect(topUi).not.toContain('max-height: calc(100dvh - 92px) !important;');
     expect(topUi).not.toContain('overflow-y: auto !important;');
@@ -95,9 +96,9 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(auditCss).not.toContain('--accent-hover:');
     expect(auditCss).not.toContain('--accent-soft:');
     expect(auditCss).not.toContain('.origin-primary-button');
-    expect(indexCss).toContain('--accent-primary: oklch(0.375 0.075 260);');
-    expect(indexCss).toContain('--accent-hover: oklch(0.325 0.075 260);');
-    expect(indexCss).toContain('--accent-border: oklch(0.85 0.02 260);');
+    expect(indexCss).toContain('--accent-primary: #0F766E;');
+    expect(indexCss).toContain('--accent-hover: #115E59;');
+    expect(indexCss).toContain('--accent-border: #5E8F86;');
   });
 
   it('locks the canonical Release 2 composer instead of the superseded flagship treatment', () => {
@@ -105,7 +106,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('.origin-composer {');
     expect(topUi).toContain('min-height: 64px !important;');
     expect(topUi).toContain('min-height: 44px !important;');
-    expect(topUi).toContain('max-height: 176px !important;');
+    expect(topUi).toContain('max-height: min(176px, 32dvh) !important;');
     expect(topUi).not.toContain('min-height: 96px !important;');
     expect(topUi).toContain('background: var(--bg-surface) !important;');
     expect(topUi).toContain('color: var(--text-primary) !important;');
@@ -177,7 +178,7 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(ultraOptics).toContain('filter: blur(24px);');
     expect(ultraOptics).not.toContain('0 4px 14px color-mix(in oklch, var(--shadow-color) 24%, transparent)');
     expect(splashBrand).toContain('filter: blur(14px);');
-    expect(splashBrand).toContain('filter: drop-shadow(0 12px 24px rgb(9 34 76 / 22%));');
+    expect(splashBrand).toContain('filter: drop-shadow(0 12px 24px rgb(19 78 74 / 22%));');
     expect(ultraOptics).not.toContain('backdrop-filter: blur(16px);');
     expect(ultraOptics).not.toContain('filter: blur(34px);');
     expect(ultraOptics).not.toContain('0 10px 28px color-mix(in oklch, var(--shadow-color) 36%, transparent)');
@@ -222,15 +223,20 @@ describe('ORIGIN top experience regression boundary', () => {
     // While a response is generating, the composer's primary (filled)
     // button at the right end is the stop button: a Lucide Square
     // glyph under testid stop-generation-button, still wired to the
-    // same abort handler. The queue-send button keeps its testid,
+    // abort handler and (PR #1853) also stopping the image retry gate
+    // first, so a pending automatic image retry cannot fire after the
+    // user stops generation. The queue-send button keeps its testid,
     // label and handler but is demoted to the secondary treatment on
     // the stop button's left. Before PR-B the hierarchy was inverted:
     // queue-send was primary and stop was a subdued origin-stop-button
     // carrying a text glyph, restyled neutral by PR-α2 so it never
     // reads as a destructive action.
-    expect(app).toContain('data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => abortRef.current?.abort()} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0"');
+    expect(app).toContain('data-testid="stop-generation-button" aria-label={t.stopGeneration} title={t.stopGeneration} onClick={() => { imageRetryGateRef.current?.stop(); abortRef.current?.abort(); }} className="origin-primary-button origin-brand-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0"');
     expect(app).toContain('<Square aria-hidden="true" fill="currentColor" size={18} />');
-    expect(app).toContain('data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={() => void handleSend()}');
+    // P1-7第2段：queue-send も単一入力欄の振り分け入口
+    // handleComposerSend を通る（通常モードは生成中キュー、遷移系
+    // モードは blocked で無効化され、無言でキュー実行されない）。
+    expect(app).toContain('data-testid="queue-send-button" aria-label={t.queueSend} title={t.queueSend} onClick={handleComposerSend} disabled={composerSendDecision.action === \'blocked\'}');
     expect(app).toContain('className="origin-secondary-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-0 disabled:cursor-not-allowed"');
     expect(app).not.toContain('origin-stop-button');
     expect(app).not.toContain('origin-danger-button');
@@ -313,12 +319,15 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('.origin-orin-presence.is-docked');
   });
 
-  it('keeps secondary text at the 13px floor in the add menu and the Orin name tag (K-18)', () => {
+  it('keeps secondary text at the 14px floor in the add menu and the Orin name tag (K-18, UI/UX P0 2026-12-24)', () => {
     const descriptionRule = topUi.match(/\.origin-add-menu__description \{[^}]*\}/)?.[0] ?? '';
-    expect(descriptionRule).toContain('font-size: 13px;');
+    expect(descriptionRule).toContain('font-size: 14px;');
     const nameRule = topUi.match(/\.origin-orin-presence__name \{[^}]*\}/)?.[0] ?? '';
-    expect(nameRule).toContain('font-size: 13px;');
-    expect(nameRule).toContain('padding: 3px 10px;');
+    // 一体吹き出し（レーンC、2026-12-16）：名前は吹き出し内の
+    // 見出しとして 14px/700 のブランド書体になり、余白は
+    // 吹き出し側が持つ。13px 下限は上回る。
+    expect(nameRule).toContain('font-size: 14px;');
+    expect(nameRule).toContain('font-family: var(--font-brand);');
   });
 
   it('caps the desktop home intro placement so the heading band does not stretch (K-22)', () => {
@@ -338,10 +347,25 @@ describe('ORIGIN top experience regression boundary', () => {
     const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
     expect(indexCss).not.toContain('.origin-chat-assistant {');
     const assistantRule = topUi.match(/\.origin-chat-assistant \{[^}]*\}/)?.[0] ?? '';
-    expect(assistantRule).toContain('max-width: 45rem;');
+    expect(assistantRule).toContain('max-width: var(--content-answer);');
     expect(assistantRule).toContain('margin-inline: auto;');
     expect(assistantRule).toContain('background: transparent !important;');
     expect(assistantRule).toContain('box-shadow: none !important;');
+  });
+
+  it('wears the accent wash on starter chips and unifies the answer column at 720px (UI/UX再検査 2026-12-26)', () => {
+    const chipRule = topUi.match(/\.origin-starter-chip \{[^}]*\}/)?.[0] ?? '';
+    expect(chipRule).toContain('color: var(--accent-strong, #134E4A);');
+    const pillRule = topUi.match(/\.origin-starter-chip__pill \{[^}]*\}/)?.[0] ?? '';
+    expect(pillRule).toContain('background: var(--accent-soft, #E6F2EF);');
+    expect(pillRule).toContain('border: 1px solid var(--accent-border, #5E8F86);');
+    const indexCss = readFileSync(resolve(root, 'index.css'), 'utf8');
+    expect(indexCss).toContain('--content-answer: 720px;');
+    expect(indexCss).toContain('.origin-answer-markdown { min-width: 0; max-width: var(--content-answer);');
+    // 会話ログと下部コンポーザーも同じ720px列に揃う（ホーム等は880px維持）。
+    expect(app).toContain('origin-conversation-log mx-auto flex w-full max-w-[var(--content-answer)]');
+    expect(app).toContain('safe-area-bottom mx-auto w-full max-w-[var(--content-answer)]');
+    expect(indexCss).toContain('--content-reading: 880px;');
   });
 
   it('keeps the mic button hover on the surface token instead of raw black/white (K-28)', () => {
@@ -377,6 +401,14 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(sidebar).toContain('<PanelLeftClose aria-hidden="true" size={18} strokeWidth={1.9} />');
   });
 
+  it('pins explicit fallback colors on home heading/description/chips (2026-12-26 invisible-top finding)', () => {
+    const headingRule = indexCss.match(/\.origin-home-heading \{[^}]*\}/)?.[0] ?? '';
+    expect(headingRule).toContain('color: var(--text-primary, oklch(0.225 0.012 70));');
+    const descRule = indexCss.match(/\.origin-home-description \{[^}]*\}/)?.[0] ?? '';
+    expect(descRule).toContain('color: var(--text-secondary, oklch(0.47 0.012 258));');
+    expect(app).toContain('origin-home-heading font-brand');
+  });
+
   it('balances the home description folds so a line does not end right after a proper noun (K-32)', () => {
     // D-23：モバイルで説明文が「ORIGIN」の直後で折り返し3行に
     // なった。keep-all に加えて行バランスを指定する。
@@ -394,8 +426,8 @@ describe('ORIGIN top experience regression boundary', () => {
     // 週次品質検査 第2回 欠陥#7：吹き出しの色が地の色とほぼ同明度で
     // 回答との区別が付かなかった。選択色トーン（--accent-soft と
     // 同値）を正本とする。
-    expect(indexCss).toContain('--bubble-from: oklch(0.93 0.030 262);');
-    expect(indexCss).toContain('--bubble-from: oklch(0.30 0.07 265);');
+    expect(indexCss).toContain('--bubble-from: #E6F2EF;');
+    expect(indexCss).toContain('--bubble-from: #134E4A;');
     expect(indexCss).not.toContain('--bubble-from: oklch(0.958 0.003 258);');
   });
 
@@ -423,6 +455,16 @@ describe('ORIGIN top experience regression boundary', () => {
     // デザイン是正バッチ6（仕様A §2.5）：ドロワーがシェルのヘッダーへ
     // 移ったため、アンカーはシェル全体へ付け替えた（挙動は不変）。
     expect(topUi).toContain('.origin-personal-shell:has([data-testid="history-drawer"]) .origin-orin-presence__name');
+    // Lane B (external UX audit 51-54, 2026-12-16): Orin never
+    // shows through a modal scrim, and the mobile home intro takes
+    // a capped top margin so the void no longer collects entirely
+    // between the description and the chips.
+    expect(topUi).toContain('body:has([aria-modal="true"]) .origin-orin-presence');
+    // Preview residual (2026-12-16): the 24px cap still left a
+    // ~1/3-screen void on tall phones, so the intro shares the
+    // void above the heading (10dvh, cap 96px) and the E2E gap
+    // contract moved to <=112px (mobile-composer-layout.spec.ts).
+    expect(topUi).toContain('margin-top: clamp(16px, 10dvh, 96px) !important;');
     // Panel tabs meet the 44px floor. Panel expansion
     // (2026-11-25, ORIN_PANEL_EXPANSION_DESIGN §3/§6) supersedes
     // the pill segmented control and the per-row availability
@@ -464,7 +506,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // affect where a free scroll position lands), and the
     // release-identity disclosure carries a chevron.
     expect(indexCss).toContain('[data-testid="settings-scroll-region"]');
-    expect(indexCss).toContain('scroll-padding-top: 83px;');
+    expect(indexCss).toContain('scroll-padding-top: 135px;'); // UI/UX再検査 2026-12-26: タブバー一体化でヘッダー実測135.09px
     expect(indexCss).not.toContain('scroll-padding-top: 24px;');
     expect(indexCss).toContain('.release-identity__chevron');
     // Batch 2 (blind re-evaluation of the batch-1 production): the
@@ -483,7 +525,7 @@ describe('ORIGIN top experience regression boundary', () => {
     // The Orin tap target's accessible name contains the visible
     // "Orin" label (WCAG 2.5.3).
     const presence = readFileSync(resolve(root, 'components/OrinFloatingPresence.tsx'), 'utf8');
-    expect(presence).toContain("aria-label={ja ? 'Orin（いまの作業を表示）' : 'Orin (Show current work)'}");
+    expect(presence).toContain("aria-label={ja ? 'ピクセル（いまの作業を表示）' : 'Pixel (Show current work)'}");
     // The sidebar close button serves only the drawer forms; at lg
     // the header toggle is the single sidebar control.
     const sidebar = readFileSync(resolve(root, 'components/personal/OriginSidebar.tsx'), 'utf8');
@@ -511,14 +553,42 @@ describe('ORIGIN top experience regression boundary', () => {
     // The coding start button keeps the readable class-level
     // disabled recipe (no opacity wash) and the agent plan button
     // gains its missing-step hint; both workspace goal textareas
-    // drop the resize handle.
+    // drop the resize handle. UX audit 53 (2026-12-16): while the
+    // button only prompts for the execution key it is secondary
+    // (the draft button carries the primary emphasis instead), and
+    // it becomes primary once it actually starts the work; the
+    // button classes own the text colour, so no text-white utility.
     const coding = readFileSync(resolve(root, 'components/CodingJobWorkspaceV14.tsx'), 'utf8');
-    expect(coding).toContain('className="origin-primary-button mt-3 min-h-11 w-full rounded-xl px-4 font-bold text-white disabled:cursor-not-allowed"');
+    expect(coding).toContain("className={`${promptForCredential ? 'origin-secondary-button' : 'origin-primary-button'} mt-3 min-h-11 w-full rounded-xl px-4 font-bold disabled:cursor-not-allowed`}");
     expect(coding).toContain('作りたいもの・直したいことを書くと始められます。');
     expect(coding).toContain('resize-none');
     const agent = readFileSync(resolve(root, 'components/AgentWorkspaceView.tsx'), 'utf8');
     expect(agent).toContain('agent-plan-button-hint');
     expect(agent).toContain('「任せたいこと」を書くと、このボタンを押せます。');
     expect(agent).toContain('resize-none');
+  });
+
+  it('keeps the home heading uncompressed and wraps mobile chips (UI/UX re-inspection 2026-12-26, candidates 1+2+5)', () => {
+    // Candidate 1: the mobile home layout height is a minimum, not
+    // a lock, and no home zone shrinks, so short viewports scroll
+    // instead of compressing the heading to 0px (390x480 + mode).
+    const fixBlock = topUi.slice(topUi.indexOf('UI/UX re-inspection fix (2026-12-26, candidates 1+5)'));
+    expect(fixBlock).toContain('height: auto !important;');
+    expect(fixBlock).toContain('min-height: calc(100% - 108px) !important;');
+    expect(fixBlock).toContain('flex: 0 0 auto !important;');
+    // Candidate 5: chips wrap below 640px without the one-line
+    // row's right fade/end padding slicing the wrapped rows.
+    expect(fixBlock).toContain('flex-wrap: wrap !important;');
+    expect(fixBlock).toContain('mask-image: none !important;');
+    expect(fixBlock).toContain('padding-right: 0 !important;');
+    // The home screen never auto-scrolls to the bottom (that hid
+    // the heading above the fold once the content could overflow).
+    expect(app).toContain("if (scroller.querySelector('.origin-home-layout')) return;");
+    // Candidate 2: the markdown renderer and the settings modal
+    // load on demand, not in the initial transfer.
+    expect(app).toContain("lazy(() => import('./components/personal/OriginAnswerMarkdown'))");
+    expect(main).toContain("lazy(() => import('./components/SettingsModal'))");
+    expect(app).not.toContain("from './components/personal/OriginAnswerMarkdown'");
+    expect(main).not.toContain("from './components/SettingsModal'");
   });
 });

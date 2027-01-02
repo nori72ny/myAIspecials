@@ -1,0 +1,13 @@
+/* ピクセル設定プレビュー。
+   以前は節内 sticky 固定だったが、スクロール時に色選択ボタン列の
+   上部を覆って読めなくなる実画面指摘（2026-12-24 Preview）のため
+   通常配置に戻す。プレビューは節の先頭で常に見え、選択肢を覆わない。 */
+.marosuke-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  background: var(--bg-surface);
+}

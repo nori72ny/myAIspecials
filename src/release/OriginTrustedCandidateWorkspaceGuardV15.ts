@@ -85,13 +85,75 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
     // these advisories on 2026-12-10 (PR #1732); exact dependency-only
     // lockfile blob after review of the single-entry lockfile delta.
     '34fa36955b4228417430aafa26ae844d5650457c',
+    // 2026-12-12 @mediapipe/tasks-vision 0.10.14 added for Jarvis
+    // gesture mode (on-device hand landmarks, model served from
+    // own origin); exact lockfile blob after review of the
+    // single-entry lockfile delta.
+    'dd42b87e5d57750cc9937a482c41c60d083821df',
+    // 2026-12-16 semver 6.3.1 -> 6.3.2 and 7.8.5 -> 7.8.6 (transitive
+    // via @babel/core and dev tooling) for GHSA-rfgr-cjwv-66j6 /
+    // CVE-2026-137201 (Moderate: ReDoS in range parsing; vulnerable
+    // ranges >=6.0.0 <6.3.2 and >=7.0.0 <7.8.6, advisory published
+    // 2026-12-15). The CI production dependency audit (npm audit
+    // --omit=dev --audit-level=low) began failing on this advisory
+    // on 2026-12-16 (PR #1821); exact dependency-only lockfile blob
+    // after review of the five-entry lockfile delta.
+    'a2cae6cecb34a22de28ce876afd43b794f54caa9',
+    // 2026-12-22 js-yaml 3.15.2 -> 3.15.3 (dev transitive via
+    // @istanbuljs/load-nyc-config) for GHSA-2xrw-5p2q-h55j (High);
+    // exact dependency-only lockfile blob after review of the
+    // single-entry lockfile delta. CI npm audit target not yet
+    // confirmed to be js-yaml.
+    'b5e6e70b107317d2bb09db9b3cd5f71d059597f5',
+    // 2026-12-22 parse5 8.0.1 -> 8.1.1 (dev transitive via jsdom)
+    // for GHSA-wp8c-jm64-5g84 / CVE-2026-133245 (High, CVSS 8.7:
+    // denial of service through incorrect low-surrogate pairing;
+    // vulnerable >=7.0.0 <8.1.1), confirmed as the sole high
+    // finding in CI npm audit on PR #1855; parse5 8.1.1 also moves
+    // its entities dependency 8.0.0 -> 9.0.0. Exact
+    // dependency-only lockfile blob after review of the
+    // two-entry lockfile delta.
+    'd97159ea93c327aaf39fc4cbf1ba24da90b0dd8c',
+    // 2026-12-23 es-toolkit 1.48.1 -> 1.53.1 (production transitive
+    // via recharts) for GHSA-mc5p-3gj7-h877 / CVE-2026-144776
+    // (High, CVSS 8.1; vulnerable >=1.26.0 <1.53.1) and hono
+    // 4.13.18 -> 4.13.26 (production transitive via
+    // @modelcontextprotocol/sdk) for GHSA-fchq-xxfc-3c5m /
+    // CVE-2026-154431 (Low, CVSS 3.7; vulnerable <4.13.26), both
+    // advisories published 2026-12-23 and confirmed as the CI
+    // production dependency audit failures on PR #1862. Exact
+    // dependency-only lockfile blob after review of the
+    // two-entry lockfile delta.
+    '38ce7c9eec7f89c5fab5ea322edf2a32bf15237d',
+    // 2026-12-31 ws 8.23.1 -> 8.23.4 (transitive via @google/genai) for
+    // GHSA-rx28-c24h-x234 / GHSA-w7p6-25gg-jppr (both High; vulnerable
+    // range 8.0.0 - 8.23.1, fixed in 8.23.2+). The CI production
+    // dependency audit (npm audit --omit=dev --audit-level=low) began
+    // failing on these advisories on 2026-12-31 (PR #1997); exact
+    // dependency-only lockfile blob after review of the single-entry
+    // lockfile delta.
+    'b03798c45bd4fb8e75d01741a8277b21140aba35',
   ]],
   ['vite.config.ts', [
     'fa396109dd321106533a27070567fb77f30b6e90',
     'fe7ee794c628063f6cc39fc13d503eb5a0becf80',
+    // 2026-12-14 gesture WASM self-host copy plugin.
+    '0d018446d70a27646c8b9727d89affbeb7a182de',
+    // 2026-12-26 UI/UX再検査 候補2: DOMPurifyをvendor-markdownから
+    // vendor-libsへ移し、遅延読込化した回答Markdownを初期
+    // modulepreloadから外す。exact blob only.
+    '7ac64600dd0c19ee03156b450e7c65289cd548ab',
+    // 2026-12-27 UI/UX優先1 起動・初期ロード: フォントCSSの
+    // woffフォールバック除去・フォントサブセットのインライン禁止・
+    // manualChunksをReact coreのみへ是正。exact blob only.
+    'b7d814c683918ba7339cea08ee90c757ed708f60',
   ]],
   ['tsconfig.json', ['166577ad1b6c79a81519689f71b0769e7f465ff3']],
-  ['scripts/design-token-lock.js', ['a47fc4b878f84bf3b0bf303e6bf7ea5093e27803']],
+  ['scripts/design-token-lock.js', [
+    'a47fc4b878f84bf3b0bf303e6bf7ea5093e27803',
+    // 2027-01-02 design foundation stage 3: !important ceiling ratchet (functional ceiling 45 after 320px fix).
+    '344722631a1b7613f9dea8bf673e36352215d72b',
+  ]],
 ]);
 const TRUSTED_ROOT_AUTO_CONFIGS_V15 = ['vite.config.ts'] as const;
 

@@ -21,7 +21,11 @@ type VerifyOidc = (token: string) => Promise<VerifiedCodingSmokeOidcV14 | null>;
 
 type SmokeRouterDeps = {
   verifyOidc?: VerifyOidc;
-  internalFetch?: FetchLike;
+  // 門番 (gateFetch) 経由の送信口を必須注入する。既定の global fetch へは
+  // 落ちない。oidc-jwks 分類と github-dispatch 系 (内部 jobs 呼び出し) で
+  // 分類を分けるため2本受け取る。
+  internalFetch: FetchLike;
+  oidcFetch: FetchLike;
   productionOrigin?: string;
 };
 
@@ -83,11 +87,14 @@ function exactStartBody(body: unknown, expectedReleaseSha: string): boolean {
 
 export function createCodingJobSmokeV14Router(
   env: NodeJS.ProcessEnv = process.env,
-  deps: SmokeRouterDeps = {},
+  deps: SmokeRouterDeps,
 ) {
   const router = Router();
-  const verifyOidc = deps.verifyOidc ?? ((token: string) => verifyCodingJobSmokeOidcV14(token));
-  const internalFetch = deps.internalFetch ?? fetch;
+  const verifyOidc = deps?.verifyOidc
+    ?? ((token: string) => (typeof deps?.oidcFetch === 'function'
+      ? verifyCodingJobSmokeOidcV14(token, { fetchImpl: deps.oidcFetch })
+      : Promise.resolve(null)));
+  const internalFetch = deps?.internalFetch;
   const productionOrigin = deps.productionOrigin ?? PRODUCTION_ORIGIN;
 
   router.post('/api/coding/v1.4/smoke', async (req, res) => {
@@ -105,6 +112,9 @@ export function createCodingJobSmokeV14Router(
     const operatorSecret = internalOperatorSecret(env);
     if (!operatorSecret) {
       return res.status(503).json({ ok: false, code: 'CODING_SMOKE_OPERATOR_NOT_READY' });
+    }
+    if (typeof internalFetch !== 'function') {
+      return res.status(503).json({ ok: false, code: 'CODING_SMOKE_FETCH_NOT_INJECTED' });
     }
     try {
       const upstream = await internalFetch(`${productionOrigin}/api/coding/v1.4/jobs`, {
@@ -160,6 +170,9 @@ export function createCodingJobSmokeV14Router(
     const operatorSecret = internalOperatorSecret(env);
     if (!operatorSecret) {
       return res.status(503).json({ ok: false, code: 'CODING_SMOKE_OPERATOR_NOT_READY' });
+    }
+    if (typeof internalFetch !== 'function') {
+      return res.status(503).json({ ok: false, code: 'CODING_SMOKE_FETCH_NOT_INJECTED' });
     }
     try {
       const upstream = await internalFetch(`${productionOrigin}/api/coding/v1.4/jobs/${encodeURIComponent(jobId)}`, {

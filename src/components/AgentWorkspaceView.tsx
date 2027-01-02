@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import OriginCatState, { type OriginCatStateKind } from './OriginCatState';
+import { type OriginCatStateKind } from './OriginCatState';
+import MarosukePresence from './marosuke/MarosukePresence';
 import AgentTaskBoard from './AgentTaskBoard';
 import { getSessionCredential } from '../security/sessionCredentials';
+import { fetchOwnerCsrfToken, ownerCsrfHeaders } from '../security/ownerCsrfClient';
 import AgentLivePanel, { AgentResearchSourceCards, parseAgentAnswerArtifact, parseAgentResearchArtifact } from './AgentLivePanel';
 import FormattedMarkdown from './FormattedMarkdown';
 import { saveCheckpointToIndexedDB } from '../agent/indexedDbCheckpointStore';
@@ -26,7 +28,10 @@ import {
 } from '../agent/agentRunClient';
 import { X } from 'lucide-react';
 import { buildAgentCapabilityGuide } from './orinFeatureCatalog';
+import { AGENT_GUIDE_COPY } from './agentGuideCopy';
+import OriginComposer from './OriginComposer';
 import { reportAgentActivity, type AgentActivityStepStatus } from '../agent/agentActivityStore';
+import { agentPartialLedgerEnabled, shadowAuditAgentReport } from '../agent/agentPartialLedger';
 import { detectSensitiveInput } from '../lib/orchestration/SensitiveInputDetector';
 
 // 状態確認の時間上限（デザイン是正バッチ6、切り分け案1）。
@@ -93,6 +98,39 @@ function parsePlanAttachments(value: unknown): AgentPlanAttachments | undefined 
     if (typeof file.name === 'string' && typeof file.charCount === 'number') files.push({ name: file.name, charCount: file.charCount });
   }
   return { fileCount: record.fileCount, totalChars: record.totalChars, files };
+}
+
+// Plan failures keep their HTTP status and server code (2026-12-23
+// triage): collapsing every refusal into one generic line hid whether
+// the cause was rate limiting, an ambiguous goal, an unconfigured
+// server, or a non-JSON error page, and left nothing to diagnose from.
+// Only a safe token code is echoed — never free text from the body.
+const SAFE_PLAN_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,79}$/;
+
+export function agentPlanFailureMessage(status: number, code?: string, limitKind?: string): string {
+  const safeCode = code && SAFE_PLAN_ERROR_CODE.test(code) ? code : undefined;
+  const detail = safeCode ? `（${status} / ${safeCode}）` : `（${status}）`;
+  if (safeCode === 'AGENT_ATTACHMENT_TOO_LARGE') {
+    return limitKind === 'chunks'
+      ? '添付データの量が上限を超えています。ファイルを減らすか、分割してご依頼ください。'
+      : '添付データが多すぎて、一度に処理できる計画に収まりませんでした。ファイルを減らすか、分割してご依頼ください。';
+  }
+  if (status === 429 || safeCode === 'CHAT_RATE_LIMITED') {
+    return `依頼が集中しています。少し待ってから、もう一度お試しください。${detail}`;
+  }
+  if (safeCode === 'AGENT_TOOL_SELECTION_AMBIGUOUS' || safeCode === 'AGENT_MULTI_TOOL_PLAN_REQUIRED') {
+    return `何を作る計画か特定できませんでした。対象と成果物を具体的に書いて、もう一度お試しください。${detail}`;
+  }
+  if (safeCode === 'INVALID_AGENT_GOAL') {
+    return `依頼内容を確認できませんでした。内容をご確認のうえ、もう一度お試しください。${detail}`;
+  }
+  if (status === 503 || safeCode === 'AGENT_APPROVAL_NOT_CONFIGURED') {
+    return `今はエージェントを利用できません。時間をおいて、もう一度お試しください。${detail}`;
+  }
+  if (status >= 500 || safeCode === 'AGENT_PLAN_INTERNAL_ERROR' || safeCode === 'AGENT_PLAN_NON_JSON_RESPONSE' || safeCode === 'AGENT_PLAN_INVALID_RESPONSE') {
+    return `サーバー側で問題が起きました。依頼内容の問題ではありません。時間をおいて、もう一度お試しください。${detail}`;
+  }
+  return `計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。${detail}`;
 }
 
 // 'held' and 'recorded' are the runs-path end states (PR-D2/D3): the
@@ -326,15 +364,18 @@ function phaseLabel(phase: Phase): string {
  */
 function planStatusBadge(phase: Phase): { text: string; className: string } {
   if (phase === 'executing' || phase === 'recorded') {
-    return { text: '実行しています', className: 'text-[13px] font-bold text-origin-success' };
+    return { text: '実行しています', className: 'text-sm font-bold text-origin-success' };
   }
-  if (phase === 'completed') return { text: '実行が終わりました', className: 'text-[13px] font-bold text-origin-muted' };
-  if (phase === 'failed') return { text: '実行が止まりました', className: 'text-[13px] font-bold text-origin-muted' };
-  if (phase === 'held') return { text: '実行は保留中です', className: 'text-[13px] font-bold text-origin-muted' };
-  return { text: 'まだ実行していません · 承認待ち', className: 'text-[13px] font-bold text-origin-warning' };
+  if (phase === 'completed') return { text: '実行が終わりました', className: 'text-sm font-bold text-origin-muted' };
+  if (phase === 'failed') return { text: '実行が止まりました', className: 'text-sm font-bold text-origin-muted' };
+  if (phase === 'held') return { text: '実行は保留中です', className: 'text-sm font-bold text-origin-muted' };
+  return { text: 'まだ実行していません · 承認待ち', className: 'text-sm font-bold text-origin-warning' };
 }
 
-export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: {
+export default function AgentWorkspaceView({ initialGoal = '', onGoalChange, onOpenSettings, language = 'ja' }: {
+  /** ホーム文・前回の下書きの引き継ぎ（UI/UX P0）。シェルが保持する。 */
+  initialGoal?: string;
+  onGoalChange?: (goal: string) => void;
   /** 「これまでの作業」の権限なし表示からの「設定を開く」導線（Q6-05）。 */
   onOpenSettings?: (section?: 'coding' | 'admin') => void;
   language?: 'ja' | 'en';
@@ -343,7 +384,12 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
   // （見出し・ラベル・主要ボタン）を対象とし、実行ログ本文の
   // 多言語化は別途の全面対応に残す。
   const ja = language !== 'en';
-  const [goal, setGoal] = useState('');
+  const [goal, setGoalState] = useState(() => initialGoal.trim().slice(0, 4000));
+  // 編集のたびにシェルへ書き戻し、画面を離れても下書きが消えない
+  // ようにする。上書き確認で置き換えた場合（initialGoal の変化）も
+  // ここで反映する。
+  const setGoal = (value: string) => { setGoalState(value); onGoalChange?.(value); };
+  useEffect(() => { setGoalState((current) => (current === initialGoal ? current : initialGoal)); }, [initialGoal]);
   const [capability, setCapability] = useState<AgentCapability | null>(null);
   const [checkingCapability, setCheckingCapability] = useState(true);
   const [plan, setPlan] = useState<AgentPlan | null>(null);
@@ -455,7 +501,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             attachments: stored.attachments,
           });
           setBoardPlanToken(stored.planToken);
-          setGoal(stored.goal);
+          if (!initialGoal.trim()) setGoal(stored.goal);
           setPhase('awaiting_approval');
           setLog((current) => [...current, '承認待ちの計画を復元しました。内容を確認して承認してください。']);
           return;
@@ -654,12 +700,11 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
     setPhase('planning');
     setLog(['実行計画を作っています。']);
     setArtifact('計画を作成しています…');
-    // A plan-time refusal the user can act on: an oversize
-    // attachment set is refused with AGENT_ATTACHMENT_TOO_LARGE
-    // (plan-time, with the reason attached — see the 422 body),
-    // and the generic "could not create a plan" line below would
-    // hide that reason. Keep the plain-language reason in this
-    // variable so the catch block can show it instead.
+    // A plan-time refusal the user can act on must not collapse
+    // into the generic "could not create a plan" line: the status
+    // and code decide the plain-language reason (see
+    // agentPlanFailureMessage), kept here so the catch block can
+    // show it instead.
     let planFailureReason: string | undefined;
     try {
       const response = await fetch('/api/agent/v3/plan', {
@@ -675,14 +720,24 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
         body: JSON.stringify({ goal: trimmed, ...(attachmentSetId ? { attachmentSetId } : {}) }),
         signal: controller.signal,
       });
-      const data = await response.json() as Partial<AgentPlan> & { ok?: boolean; code?: string; limitKind?: string; steps?: Array<{ toolName?: unknown; params?: unknown }>; attachments?: unknown };
-      if (!response.ok || data.ok !== true || typeof data.runId !== 'string' || typeof data.planToken !== 'string' || !Array.isArray(data.plan) || !isAgentTool(data.selectedTool) || !data.params || typeof data.params !== 'object' || Array.isArray(data.params)) {
-        if (data.code === 'AGENT_ATTACHMENT_TOO_LARGE') {
-          planFailureReason = data.limitKind === 'chunks'
-            ? '添付データの量が上限を超えています。ファイルを減らすか、分割してご依頼ください。'
-            : '添付データが多すぎて、一度に処理できる計画に収まりませんでした。ファイルを減らすか、分割してご依頼ください。';
-        }
-        throw new Error(data.code ?? 'AGENT_PLAN_FAILED');
+      // A non-JSON body (an HTML error page from a stale deploy or
+      // a proxy) is a server-side failure, not a bad request: keep
+      // the status and say so instead of letting response.json()
+      // throw into the generic line.
+      let data: (Partial<AgentPlan> & { ok?: boolean; code?: string; limitKind?: string; steps?: Array<{ toolName?: unknown; params?: unknown }>; attachments?: unknown }) | null = null;
+      try {
+        data = await response.json() as typeof data;
+      } catch {
+        planFailureReason = agentPlanFailureMessage(response.status, 'AGENT_PLAN_NON_JSON_RESPONSE');
+        throw new Error('AGENT_PLAN_NON_JSON_RESPONSE');
+      }
+      if (!data || typeof data !== 'object' || !response.ok || data.ok !== true || typeof data.runId !== 'string' || typeof data.planToken !== 'string' || !Array.isArray(data.plan) || !isAgentTool(data.selectedTool) || !data.params || typeof data.params !== 'object' || Array.isArray(data.params)) {
+        planFailureReason = agentPlanFailureMessage(
+          response.status,
+          data && typeof data.code === 'string' ? data.code : response.ok ? 'AGENT_PLAN_INVALID_RESPONSE' : undefined,
+          data && typeof data.limitKind === 'string' ? data.limitKind : undefined,
+        );
+        throw new Error(data && typeof data.code === 'string' ? data.code : 'AGENT_PLAN_FAILED');
       }
       const parsedSteps: AgentToolStep[] = Array.isArray(data.steps)
         ? data.steps
@@ -721,7 +776,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
     } catch (error) {
       if ((error as Error).name !== 'AbortError') {
         setPhase('failed');
-        setLog((current) => [...current, planFailureReason ?? '計画を作成できませんでした。依頼内容をご確認のうえ、もう一度お試しください。']);
+        setLog((current) => [...current, planFailureReason ?? '通信に失敗しました。接続をご確認のうえ、もう一度お試しください。']);
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -763,7 +818,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
     try {
       const approvalResponse = await fetch(credential ? '/api/agent/v3/approval' : '/api/agent/v3/browser-approval', {
         method: 'POST',
-        headers: credential ? authorizationHeaders(credential) : { 'Content-Type': 'application/json' },
+        headers: credential ? authorizationHeaders(credential) : { 'Content-Type': 'application/json', ...ownerCsrfHeaders(await fetchOwnerCsrfToken()) },
         cache: 'no-store',
         body: JSON.stringify({
           runId: plan.runId,
@@ -833,15 +888,32 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
       // view is fed into the panel as it arrives (design §5.1).
       setLiveSession({ runId: plan.runId, steps: plan.steps, auth: runAuth });
       setLiveRunView(null);
+      let lastRunView: AgentRunView | null = null;
       const outcome = await driveAgentRun(plan.runId, runAuth, controller.signal, {
         budgetMs: AGENT_RUN_SMALL_ADVANCE_BUDGET_MS,
-        onProgress: (view) => { if (view.runId === plan.runId) setLiveRunView(view); },
+        onProgress: (view) => { if (view.runId === plan.runId) { lastRunView = view; setLiveRunView(view); } },
       });
       if (outcome.kind === 'completed') {
         setArtifact(outcome.artifact ?? '実行が完了しました。');
         if (outcome.artifact) await persistCheckpoint(localRunCheckpoint(plan.runId, outcome.artifact, savedResultTitle(plan.goal)));
         setPhase('completed');
-        setLog((current) => [...current, '作業の実行と確認が完了しました。', outcome.artifact ? '結果を端末内に保存しました。' : '']);
+        // 部分成功台帳シャドウ（既定OFF、?agentLedger=preview のみ）:
+        // 報告文と台帳の矛盾を検出して記録・表示するだけ。書き換え・遮断はしない。
+        const shadow = shadowAuditAgentReport({
+          enabled: agentPartialLedgerEnabled(),
+          steps: plan.steps.map((step, index) => {
+            const state = lastRunView?.stepsState.find((item) => item.id === `task-${index + 1}`) ?? lastRunView?.stepsState[index];
+            const finishedAt = state?.liveDetail?.finishedAt;
+            return {
+              id: `task-${index + 1}`,
+              title: toolLabel(step.toolName),
+              status: state?.status === 'completed' ? 'done' : (state?.status ?? 'not-run'),
+              ...(typeof finishedAt === 'number' ? { evidence: `finishedAt:${finishedAt}` } : {}),
+            };
+          }),
+          reportText: `${outcome.artifact ?? '実行が完了しました。'}\n作業の実行と確認が完了しました。`,
+        });
+        setLog((current) => [...current, '作業の実行と確認が完了しました。', outcome.artifact ? '結果を端末内に保存しました。' : '', ...(shadow?.note ? [shadow.note] : [])]);
         setPlan(null);
         return;
       }
@@ -946,49 +1018,50 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
               : '「任せたいこと」を書くと、このボタンを押せます。';
   const planBadge = planStatusBadge(phase);
 
-  return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label="エージェント">
+  return <section className="flex min-h-full flex-col bg-origin-paper p-3 text-origin-ink md:p-5" aria-label={ja ? AGENT_GUIDE_COPY.heading.ja : AGENT_GUIDE_COPY.heading.en}>
     <div className="mx-auto grid w-full max-w-[var(--content-wide)] items-start gap-4 lg:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.35fr)]">
       <aside className="origin-workspace rounded-2xl p-4">
         {/* 見出しの三重重なり解消（UI/UX評価 2026-11-25）：ワークスペース
             ヘッダーにも「エージェント」があり、眉見出しまで同じ語を
             重ねると見出しが3段に積み上がる。眉見出しは置かず、
-            見出しは「エージェントに任せる」の1本にする。 */}
-        <h1 className="text-xl font-bold">{ja ? 'エージェントに任せる' : 'Delegate to the agent'}</h1>
-        <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? '任せたいことを書くと、まず実行計画を作ります。内容を確認して承認すると、計画に沿って作業し、結果を表示します。調べる・まとめる・文書にするような、手順の多い作業に向いています。' : 'Describe what you want done and it first makes a plan. Review and approve the plan, and it works through it and shows the result. Best for multi-step work like researching, summarizing, and drafting documents.'}</p>
-
-        {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
-            一覧と、そのまま依頼文に使える例文。能力の正本は
-            orinFeatureCatalog のエージェント案内。例文ボタンは
-            依頼文へ例を入れるところまで（送信はしない）。 */}
-        <section aria-label={ja ? '何を頼めるか' : 'What you can ask'} className="mt-4">
-          <h2 className="text-sm font-bold">{ja ? '何を頼めるか' : 'What you can ask'}</h2>
-          <ul className="mt-2 space-y-3">
-            {buildAgentCapabilityGuide().map((item) => (
-              <li key={item.id}>
-                <p className="text-sm font-semibold">{ja ? item.name.ja : item.name.en}</p>
-                <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
-                {item.requiresAttachments && !capability?.attachmentsEnabled && (
-                  <p className="mt-0.5 text-[13px] leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
-                )}
-                <button type="button" onClick={() => setGoal(item.example.ja)}
-                  disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
-                  className="origin-secondary-button mt-1 min-h-11 px-3 py-2 text-left text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-                  {ja ? `例：${item.example.ja}` : `Example: ${item.example.en}`}
-                </button>
-              </li>
-            ))}
+            見出しは「オリンにおまかせ」の1本にする。 */}
+        <h1 className="text-xl font-bold">{ja ? AGENT_GUIDE_COPY.heading.ja : AGENT_GUIDE_COPY.heading.en}</h1>
+        {/* 説明の常時表示（2026-12-16 オーナー依頼）：何ができるかと
+            承認前に作業を始めないことを見出し直下に置き、詳細手順は
+            「使い方」の折りたたみ（既存の details 作法）に分ける。
+            文言の正本は agentGuideCopy。 */}
+        <p className="mt-1 text-sm leading-6 text-origin-muted">{ja ? AGENT_GUIDE_COPY.intro.ja : AGENT_GUIDE_COPY.intro.en}</p>
+        <details className="mt-2 border-t border-origin-border pt-1 text-sm">
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">{ja ? AGENT_GUIDE_COPY.usageTitle.ja : AGENT_GUIDE_COPY.usageTitle.en}</summary>
+          <ol className="space-y-1 leading-6 text-origin-muted">
+            {(ja ? AGENT_GUIDE_COPY.usageSteps.ja : AGENT_GUIDE_COPY.usageSteps.en).map((step) => <li key={step}>{step}</li>)}
+          </ol>
+          <ul className="mt-2 space-y-1 leading-6 text-origin-muted">
+            {(ja ? AGENT_GUIDE_COPY.usageNotes.ja : AGENT_GUIDE_COPY.usageNotes.en).map((note) => <li key={note}>・{note}</li>)}
           </ul>
-        </section>
+        </details>
+
+        {/* 例チップ3件（2026-12-16 ガイド）：タップで入力欄へ入るだけ。
+            即送信・即計画作成はしない。 */}
+        <div className="mt-4 flex flex-wrap gap-2" aria-label={ja ? '依頼の例' : 'Example requests'}>
+          {(ja ? AGENT_GUIDE_COPY.exampleChips.ja : AGENT_GUIDE_COPY.exampleChips.en).map((chip) => (
+            <button key={chip} type="button" onClick={() => setGoal(goal.trim() && goal.trim() !== chip ? `${goal.trimEnd()}\n${chip}` : chip)}
+              disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
+              className="origin-secondary-button min-h-11 rounded-full px-3 py-2 text-left text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+              {chip}
+            </button>
+          ))}
+        </div>
 
         <label htmlFor="agent-goal" className="mt-4 block text-sm font-bold">{ja ? '任せたいこと' : 'What to delegate'}</label>
-        <textarea id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
+        <OriginComposer autoResize={{ min: 112, max: 176 }} id="agent-goal" value={goal} onChange={(event) => setGoal(event.target.value)} maxLength={4000}
           disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
           placeholder={ja ? '例：このテーマを調べて要点をまとめ、文書案を作ってください' : 'Example: Research this topic, summarize the key points, and draft a document'}
           className="mt-2 min-h-28 w-full resize-none rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-6 outline-none focus:ring-2 focus:ring-origin-brand disabled:cursor-not-allowed disabled:opacity-70" />
 
         {capability?.attachmentsEnabled && <div className="mt-3">
           <span className="block text-sm font-bold">{ja ? '添付データ' : 'Attached data'}</span>
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">作業に使うデータを添付できます。テキスト形式のファイルを{MAX_AGENT_ATTACHMENT_FILES}件まで、合計{MAX_AGENT_ATTACHMENT_TOTAL_CHARS.toLocaleString()}文字まで。添付したデータも、計画の承認の対象になります。</p>
+          <p className="mt-1 text-sm leading-5 text-origin-muted">作業に使うデータを添付できます。テキスト形式のファイルを{MAX_AGENT_ATTACHMENT_FILES}件まで、合計{MAX_AGENT_ATTACHMENT_TOTAL_CHARS.toLocaleString()}文字まで。添付したデータも、計画の承認の対象になります。</p>
           <input ref={attachmentInputRef} type="file" multiple accept=".txt,.csv,.tsv,.md,.json,text/*" className="hidden" aria-label={ja ? '添付ファイルを選ぶ' : 'Choose files to attach'}
             onChange={(event) => {
               const selected = Array.from(event.target.files ?? []);
@@ -1009,10 +1082,34 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
                   className="flex h-9 w-9 items-center justify-center rounded-full text-origin-muted disabled:cursor-not-allowed disabled:opacity-50"><X aria-hidden="true" size={14} /></button>
               </li>)}
             </ul>
-            <p className="mt-1 text-[13px] leading-5 text-origin-muted">{ja ? '取り消すと、添付したファイルはすべて削除されます。' : 'Removing deletes all attached files.'}</p>
+            <p className="mt-1 text-sm leading-5 text-origin-muted">{ja ? '取り消すと、添付したファイルはすべて削除されます。' : 'Removing deletes all attached files.'}</p>
           </>}
           {attachmentError && <p role="alert" className="mt-2 text-[13px] font-semibold leading-5 text-origin-warning">{attachmentError}</p>}
         </div>}
+
+        {/* 「何を頼めるか」（週次品質検査 2026-11-30 欠陥#3）：能力の
+            一覧と、そのまま依頼文に使える例文。能力の正本は
+            orinFeatureCatalog のエージェント案内。例文ボタンは
+            依頼文へ例を入れるところまで（送信はしない）。 */}
+        <details aria-label={ja ? '何を頼めるか' : 'What you can ask'} className="mt-4">
+          <summary className="min-h-11 cursor-pointer py-2 text-sm font-bold">{ja ? '何を頼めるか（例を見る）' : 'What you can ask (see examples)'}</summary>
+          <ul className="mt-2 space-y-3">
+            {buildAgentCapabilityGuide().map((item) => (
+              <li key={item.id}>
+                <p className="text-sm font-semibold">{ja ? item.name.ja : item.name.en}</p>
+                <p className="mt-0.5 text-sm leading-5 text-origin-muted">{ja ? item.description.ja : item.description.en}</p>
+                {item.requiresAttachments && !capability?.attachmentsEnabled && (
+                  <p className="mt-0.5 text-sm leading-5 text-origin-muted">{ja ? 'ファイル添付が使えるときに使えます。' : 'Available when file attachments are enabled.'}</p>
+                )}
+                <button type="button" onClick={() => setGoal(goal.trim() && goal.trim() !== item.example.ja ? `${goal.trimEnd()}\n${item.example.ja}` : item.example.ja)}
+                  disabled={phase === 'planning' || Boolean(plan) || phase === 'executing'}
+                  className="origin-secondary-button mt-1 min-h-11 w-full px-3 py-2 text-left text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+                  {ja ? `タップして入力：${item.example.ja}` : `Tap to fill: ${item.example.en}`}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
 
         {/* 状態の二重表示の解消（デザイン是正バッチ9、D5、2026-11-27）：
             使えるかどうかは左の文が一度だけ言い、右の文は「いまの
@@ -1021,10 +1118,10 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             が同じ行に並び、確認中も「確認しています…」と「確認中」が
             重なっていた。段階は使えるときにしか存在しないため、
             右の文は ready のときだけ描く。 */}
-        <div role="status" className="mt-3 flex items-center justify-between gap-3 text-[13px]">
-          <span className="text-origin-muted">{checkingCapability ? (ja ? 'エージェントが利用できるか確認しています…' : 'Checking whether the agent is available…') : ready ? (ja ? 'エージェントを利用できます' : 'The agent is available') : (ja ? 'エージェントは今は使えません' : 'The agent is not available right now')}</span>
+        <div role="status" aria-busy={checkingCapability} className="mt-3 flex items-center justify-between gap-3 text-[13px]">
+          <span className="flex items-center gap-2 text-origin-muted">{checkingCapability && <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" />}{checkingCapability ? (ja ? 'エージェントが利用できるか確認しています…' : 'Checking whether the agent is available…') : ready ? (ja ? 'エージェントを利用できます' : 'The agent is available') : (ja ? 'エージェントは今は使えません' : 'The agent is not available right now')}</span>
           <span className="flex items-center gap-2">
-            <OriginCatState state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
+            <MarosukePresence state={catStateForPhase(phase, checkingCapability, ready)} size={40} />
             {ready && (
               <span className="font-bold text-origin-success">
                 {phaseLabel(phase)}
@@ -1051,7 +1148,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             2026-11-30 (weekly inspection defect #3): every disabled
             state names its reason here, not only the empty goal. */}
         {planButtonHint && (
-          <p id="agent-plan-button-hint" className="mt-2 text-[13px] leading-5 text-origin-muted">{planButtonHint}</p>
+          <p id="agent-plan-button-hint" className="mt-2 text-sm leading-5 text-origin-muted">{planButtonHint}</p>
         )}
 
         {plan && <section className="mt-4 rounded-xl border border-origin-border p-3" aria-label="実行計画">
@@ -1060,16 +1157,16 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             <span className={planBadge.className}>{planBadge.text}</span>
           </div>
           <ol className="mt-2 space-y-2 text-sm">{plan.plan.map((step, index) => <li key={step.id} className="flex gap-2">
-            <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-origin-brand-soft text-[13px] font-bold text-origin-brand">{index + 1}</span>
+            <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-origin-brand-soft text-sm font-bold text-origin-brand">{index + 1}</span>
             <span>{step.title}</span>
           </li>)}</ol>
 
-          <p className="mt-4 block text-[13px] font-bold text-origin-muted">行う作業</p>
+          <p className="mt-4 block text-sm font-bold text-origin-muted">行う作業</p>
           <div aria-label="行う作業" className="mt-1 min-h-11 w-full rounded-xl border border-origin-border bg-origin-surface-muted px-3 py-3 text-sm font-semibold">
             {plan.steps.map((step) => toolLabel(step.toolName)).join(' → ')}
           </div>
-          {plan.attachments && <p className="mt-2 text-[13px] leading-5 text-origin-muted">添付データ: {plan.attachments.fileCount}件（{plan.attachments.files.map((file) => file.name).join('、')}、合計{plan.attachments.totalChars.toLocaleString()}文字）。このデータも承認の対象です。</p>}
-          <p className="mt-1 text-[13px] leading-5 text-origin-muted">承認すると、上に表示された作業だけを行います。内容を変えたいときは、計画をやめて作り直してください。</p>
+          {plan.attachments && <p className="mt-2 text-sm leading-5 text-origin-muted">添付データ: {plan.attachments.fileCount}件（{plan.attachments.files.map((file) => file.name).join('、')}、合計{plan.attachments.totalChars.toLocaleString()}文字）。このデータも承認の対象です。</p>}
+          <p className="mt-1 text-sm leading-5 text-origin-muted">承認すると、上に表示された作業だけを行います。内容を変えたいときは、計画をやめて作り直してください。</p>
           {!plannedParamsReady && <p role="alert" className="mt-2 text-[13px] font-semibold leading-5 text-origin-warning">場所や対象など、必要な情報が足りません。依頼文に足して、計画を作り直してください。</p>}
 
           <div className="mt-3 grid grid-cols-2 gap-2">
@@ -1087,7 +1184,7 @@ export default function AgentWorkspaceView({ onOpenSettings, language = 'ja' }: 
             説明する進み具合の置き場所と重なっていた。枠は最初の
             記録が出た時点で現れる。 */}
         {log.length > 0 && (
-          <div className="mt-4 max-h-36 overflow-auto rounded-xl border border-origin-border bg-origin-surface p-3 text-[13px] leading-5 text-origin-muted" aria-label="実行履歴">
+          <div className="mt-4 max-h-36 overflow-auto rounded-xl border border-origin-border bg-origin-surface p-3 text-sm leading-5 text-origin-muted" aria-label="実行履歴">
             {log.filter(Boolean).map((line, index) => <div key={`${index}-${line}`}>{line}</div>)}
           </div>
         )}

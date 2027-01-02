@@ -16,18 +16,18 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('probeVoiceInputAvailability', () => {
-  it('reports available only when the enabled endpoint rejects the empty probe body as empty', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({ ok: false, code: 'VOICE_AUDIO_EMPTY' }, 400));
+  it('reports available only when health proves the switch is on, without posting to transcribe', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ status: 'ok', voiceTranscribeEnabled: true }));
     await expect(probeVoiceInputAvailability(fetchImpl as unknown as typeof fetch)).resolves.toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(VOICE_TRANSCRIBE_ENDPOINT);
-    expect(init.method).toBe('POST');
-    expect((init.body as Blob).size).toBe(0);
+    expect(url).toBe('/api/health');
+    expect(init.method).toBe('GET');
+    expect(init.body).toBeUndefined();
   });
 
   it('reports unavailable while the kill switch is off', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({ ok: false, code: 'VOICE_TRANSCRIBE_DISABLED' }, 503));
+    const fetchImpl = vi.fn(async () => jsonResponse({ status: 'ok', voiceTranscribeEnabled: false }));
     await expect(probeVoiceInputAvailability(fetchImpl as unknown as typeof fetch)).resolves.toBe(false);
   });
 
@@ -103,5 +103,16 @@ describe('formatVoiceElapsed', () => {
     expect(formatVoiceElapsed(9)).toBe('0:09');
     expect(formatVoiceElapsed(60)).toBe('1:00');
     expect(formatVoiceElapsed(65)).toBe('1:05');
+  });
+});
+
+describe('requestVoiceTranscription empty-audio guard', () => {
+  it('never sends empty audio', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ ok: true, text: 'x' }));
+    const outcome = await requestVoiceTranscription(
+      new Blob([], { type: 'audio/webm' }), 0, fetchImpl as unknown as typeof fetch,
+    );
+    expect(outcome).toEqual({ ok: false, notice: 'failed' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

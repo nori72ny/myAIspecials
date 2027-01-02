@@ -68,3 +68,24 @@ export function authenticateAgentOperatorV3(req: Request, env: NodeJS.ProcessEnv
   if (!configured || !presented || configured.secret.length !== presented.length) return false;
   return timingSafeEqual(configured.secret, presented);
 }
+
+/**
+ * Browser approval opt-in (unauthenticated-chain fix, 2026-12-24).
+ *
+ * A same-origin Origin header is not authentication: a non-browser
+ * client can forge it freely, so plan issuance (unauthenticated) ->
+ * browser-approval (Origin header + confirm only) -> execute/runs was
+ * an unauthenticated path to agent execution. Until a real owner
+ * session exists for the browser surface, browser-mode approval is
+ * disabled by default and only the exact string 'true' re-enables it
+ * — the same fail-closed switch style as
+ * ORIGIN_AGENT_ATTACHMENTS_ENABLED. The operator-credential path
+ * (/api/agent/v3/approval, operator execute/runs) is unaffected.
+ * Enabling this switch knowingly restores the Origin-header-only
+ * approval evidence; it is an explicit risk acceptance, not a fix.
+ */
+export const ORIGIN_BROWSER_APPROVAL_ENABLED_ENV = 'ORIGIN_BROWSER_APPROVAL_ENABLED' as const;
+
+export function browserApprovalEnabledV3(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[ORIGIN_BROWSER_APPROVAL_ENABLED_ENV] === 'true';
+}
