@@ -90,6 +90,26 @@
  *    The reader is widened without guessing: every header
  *    candidate is tried, sequences are still structurally
  *    validated, and nothing is filled from list order alone.
+ *
+ * The next re-inspection (4.8/10, one major defect, regressing
+ * from 7.7) showed Q1 landing on the excerpt dump again and
+ * Q2/Q3 confirmed ranges staying short. The structural causes
+ * closed across this module, the router's final assembly,
+ * source selection, and Wikipedia excerpt enrichment:
+ *  - the rank landing was conditional (precedence blockers and
+ *    a publication-gate hold could each silently return the
+ *    partial excerpt list as the final answer), so the router
+ *    now guarantees a rank-order question lands in rank form
+ *    or rank-form abstention, never the excerpt list;
+ *  - the list page that states the whole ranking was dropped
+ *    at selection (duplicate-domain / over-limit) behind
+ *    out-of-scope articles, and when selected its excerpt was
+ *    the article's first 2,000 chars (intro prose), so the
+ *    table rows never reached this reader;
+ *  - an ahead group whose names exactly fill the open slots
+ *    and each carry a stated comparable value now resolves by
+ *    value-ordered elimination (citing every leg), instead of
+ *    staying an unresolved upper group.
  * No model, no network: pure over the kept sources.
  */
 import type { OriginResearchSource } from "../legacy/originResearchSource.js";
@@ -105,6 +125,67 @@ export function isRankOrderQuestion(question: string): boolean {
   const text = (question ?? "").normalize("NFKC").trim();
   if (!text || BARE_NUMERIC_SORT_PATTERN.test(text)) return false;
   return RANK_REQUEST_PATTERN.test(text);
+}
+
+/**
+ * Whether a candidate final answer is actually in rank form
+ * (2027-01-02 re-inspection, 4.8/10, one major defect): Q1's
+ * final answer was a source-excerpt list with out-of-scope
+ * lakes mixed in, not a ranking at all. A rank-order question's
+ * final answer must state ranks (「1位 …」/「2番目」) or abstain
+ * in rank form; anything else — an excerpt dump, a scalar
+ * template, a non-rank synthesis draft — must not land.
+ */
+export function rankAnswerHasRankForm(text: string): boolean {
+  const normalized = (text ?? "").normalize("NFKC");
+  return /\d{1,3}\s*位/.test(normalized)
+    || /\d{1,3}\s*番目/.test(normalized)
+    || normalized.includes("順位の形で確認できた項目がありませんでした");
+}
+
+/**
+ * A page whose title says it IS a ranking/list （日本の湖沼一覧,
+ * 日本の山一覧（高さ順）, …): for a rank-order question this is
+ * the page that states the whole ranking, so selection and
+ * excerpt enrichment treat it as such instead of letting it
+ * fall to the duplicate-domain / over-limit drop behind
+ * out-of-scope articles (Q1: 日本の湖沼一覧 was in the pool
+ * and not selected, while 五大湖・桧原湖・氷底湖 were).
+ */
+export function isRankListPageTitle(title: string): boolean {
+  const normalized = (title ?? "").normalize("NFKC");
+  return /(一覧|ランキング|順位)/.test(normalized)
+    || /[（(][^）)]*順[）)]/.test(normalized)
+    || /(面積順|高さ順|標高順|人口順|長さ順|深さ順|大きい順|高い順)/.test(normalized);
+}
+
+/**
+ * Compose an excerpt from a list page's full plain-text
+ * extract that actually contains the rank table: the lead
+ * (scope wording) plus the segment starting at the first
+ * 順位/ランキング header, bounded. The standing enrichment
+ * takes the extract's first 2,000 chars, which on a list page
+ * is intro prose — the table rows the rank reader needs sit
+ * past it, so Q2/Q3 confirmed only the ranks prose stated
+ * (3位+上位 group / 1位 only) although the list page itself
+ * was retrieved. Returns null when the extract carries no
+ * rank header at all (the caller keeps its excerpt).
+ */
+export function composeRankTableExcerpt(extract: string, maxChars = 8000): string | null {
+  const text = (extract ?? "").replace(/\r/g, "");
+  if (!text) return null;
+  const headerAt = text.search(/順位|ランキング/);
+  if (headerAt < 0) return null;
+  const lead = text.slice(0, 600).replace(/\s+/g, " ").trim();
+  const segment = text
+    .slice(Math.max(0, headerAt - 200), headerAt + maxChars)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!segment) return null;
+  const composed = lead && !segment.startsWith(lead.slice(0, 60))
+    ? `${lead} ${segment}`
+    : segment;
+  return composed.slice(0, maxChars + 600);
 }
 
 /**
@@ -1007,7 +1088,74 @@ export function tryBuildRankListAnswer(input: {
         derivation: `消去法で導出：${knownPart ? `${knownPart}は確認済みで、` : ""}${abovePart}残りがこの名称`,
       }]);
     } else if (unknownNames.length > 0 && openSlots.length > 0) {
-      unresolved.push({ ...group, names: unknownNames });
+      // Value-ordered elimination (2027-01-02 re-inspection Q2
+      // completeness): the ahead names exactly fill the open
+      // slots and every one carries a stated, comparable value
+      // for the asked metric, so their order among themselves
+      // is forced by those values — e.g. サロマ湖3位の上位
+      // 琵琶湖・霞ヶ浦 with both areas stated resolves 1位/2位
+      // without a separate rank-1 statement. The derivation
+      // cites the ahead sentence AND every value source and
+      // says how it was derived; missing/incomparable/tied
+      // values keep the group unresolved, never order-guessed.
+      const unitFamily = (value: string): string | null => {
+        if (/(km²|km2|㎢|平方キロメートル)$/.test(value)) return "km2";
+        if (/(平方メートル|m²|㎡)$/.test(value)) return "m2";
+        if (/(キロメートル|km)$/.test(value)) return "km";
+        if (/(メートル|m)$/.test(value)) return "m";
+        const unit = new RegExp(`(${VALUE_UNITS})$`).exec(value)?.[1];
+        return unit ?? null;
+      };
+      const valued = unknownNames.map((name) => {
+        const stated = subjectValues.get(name);
+        if (!stated) return null;
+        const digits = /[\d,]+(?:\.\d+)?/.exec(stated.value)?.[0].replace(/,/g, "");
+        const family = unitFamily(stated.value);
+        if (!digits || !family) return null;
+        // The value's own source must contain the name and the
+        // digits (citation correspondence, as for any entry).
+        const valueText = sourceText[stated.sourceIndex] ?? "";
+        if (!valueText.includes(name) || !valueText.replace(/,/g, "").includes(digits)) return null;
+        return { name, stated, numeric: Number(digits), family };
+      });
+      const valueOrdered = unknownNames.length === openSlots.length
+        && openSlots.length >= 2
+        && valued.every((item) => item !== null)
+        && new Set(valued.map((item) => item!.family)).size === 1
+        && new Set(valued.map((item) => item!.numeric)).size === valued.length
+        && group.names.every((name) => group.evidenceText.includes(name));
+      if (valueOrdered) {
+        const orderedValued = [...valued]
+          .map((item) => item!)
+          .sort((a, b) => (ascending ? a.numeric - b.numeric : b.numeric - a.numeric));
+        const derivationSources = [...new Set([
+          group.sourceIndex,
+          ...knownSlots.flatMap((entry) => entry.sourceIndices),
+          ...orderedValued.map((item) => item.stated.sourceIndex),
+        ])].sort((a, b) => a - b);
+        const abovePart = aboveEntry
+          ? `${group.aboveRank}位 ${aboveEntry.name}の出典が上位に挙げる${group.names.join("・")}`
+          : `上位に挙げられた${group.names.join("・")}`;
+        openSlots.forEach((rank, index) => {
+          const item = orderedValued[index];
+          confirmed.set(rank, [{
+            rank,
+            name: item.name,
+            value: item.stated.value,
+            ...(item.stated.note ? { valueNote: item.stated.note } : {}),
+            valuePriority: item.stated.priority,
+            valueSourceIndex: item.stated.sourceIndex,
+            ...(item.stated.asOf ? { asOf: item.stated.asOf } : {}),
+            sourceIndex: group.sourceIndex,
+            sourceIndices: derivationSources,
+            evidence: "elimination",
+            evidenceText: group.evidenceText,
+            derivation: `消去法と値の比較で導出：${abovePart}のうち、出典に示された値の${ascending ? "小さい" : "大きい"}順`,
+          }]);
+        });
+      } else {
+        unresolved.push({ ...group, names: unknownNames });
+      }
     }
   }
 
