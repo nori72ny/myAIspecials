@@ -426,7 +426,14 @@ function findJpNumbers(sentence: string): JpNumberMatch[] {
 // ---------------------------------------------------------------------------
 
 const FORECAST_MARKERS = /予測|予想|見通し|見込|想定|仮定|シナリオ|展望/;
-const FACT_MARKERS = /決定|公表|速報|結果|引き上げた|引き下げた|となった|でした|成立/;
+// Past-tense result forms （となりました / 上回りました / 下回りました)
+// are unambiguous statements of a published figure — the standard
+// second sentence of an official release ("有効求人倍率は1.20倍と
+// なり、前月を0.01ポイント上回りました") carried no marker and
+// classified "unknown" (2027-01-02 production measurement). The
+// non-past forms （となる / 上回る) stay unmarked: they head
+// forecast phrasing ("1.20倍を上回る見通し").
+const FACT_MARKERS = /決定|公表|速報|結果|引き上げた|引き下げた|となった|となりました|上回りました|下回りました|でした|成立/;
 
 /**
  * A scheduled-publication phrase ("公表予定" / "発表予定" and
