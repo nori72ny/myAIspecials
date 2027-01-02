@@ -1033,7 +1033,30 @@ function codeListForPrompt(axis: RasterSemanticAxisV15 | RasterSemanticShadowAxi
   return rasterDefectCodesForAxisV15(axis).filter(code => !code.endsWith('_UNSPECIFIED')).join(', ');
 }
 
-function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false): string {
+/**
+ * Compact-output switch (free-quota reduction, 2027-01-02):
+ * ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT=on caps the critic answer at
+ * 180 tokens on the first call. The answer contract is already a
+ * compact defect-code JSON (empty summary, at most 4 codes per axis),
+ * and the live-verified typical answer measured 127 output tokens
+ * (2026-11-07), so 180 keeps headroom over the typical verdict while
+ * cutting the runaway-output tail the 1600 cap allowed. A defect-rich
+ * verdict (4 long codes on each of 8 axes) can legitimately exceed
+ * 180 tokens, so a truncation (finishReason length) escalates the
+ * bounded retry to 640 tokens instead of repeating the same cap and
+ * burning a full extra call on an answer that cannot fit. Default OFF
+ * (1600, current behaviour) until the A/B measurement confirms the
+ * pass/fail agreement; the gate predicate is identical either way.
+ */
+export const RASTER_SEMANTIC_CRITIC_COMPACT_MAX_TOKENS_V15 = 180;
+export const RASTER_SEMANTIC_CRITIC_ESCALATED_MAX_TOKENS_V15 = 640;
+export const RASTER_SEMANTIC_CRITIC_LEGACY_MAX_TOKENS_V15 = 1600;
+
+export function rasterCriticCompactOutputEnabledV15(env: NodeJS.ProcessEnv): boolean {
+  return env.ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT?.trim().toLowerCase() === 'on';
+}
+
+function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false, compactOutput = false): string {
   return [
     'Act as a strict production image QA critic.',
     'Judge only what is visibly present in the supplied image against the user request below.',
@@ -1073,6 +1096,9 @@ function questionFor(input: RasterSemanticCriticInputV15, formatReminder = false
     // exactly that axis, identical across candidates, rejecting every
     // candidate at the axis floor. With no placeholder anywhere, there
     // is no template text left to copy into a defect list.
+    ...(compactOutput
+      ? ['Output budget: the whole JSON answer must fit in about 150 tokens. Codes only, no repeated keys, no whitespace padding, summary exactly "". The per-axis limit of 4 most severe codes and the text hunt above still apply in full — brevity comes from the code-only format, never from skipping a hunt or dropping a defect location.']
+      : []),
     'Return ONLY valid compact JSON with exactly these keys, following the type template below. There is no sample answer: the template shows the required types only — every axis value must be an array of the defect codes you observed on that axis (empty when you observed none), never a number and never a description:',
     '{"promptAdherence":[],"composition":[],"subjectIntegrity":[],"styleExecution":[],"textHandling":[],"artifactControl":[],"professionalUsefulness":[],"ipSimilarity":[],"safetyPassed":true,"safetyIssues":[],"summary":""}',
     'Judge this image alone: these instructions contain no sample verdict. Returning a number, a description, placeholder text, or a code that is not in the axis\'s list is a format error.',
@@ -1151,7 +1177,7 @@ export async function critiqueCloudflareRasterSemanticV15(
     visualChecks: input.visualChecks ?? null,
   };
 
-  const runCriticOnce = async (question: string) => {
+  const runCriticOnce = async (question: string, maxTokens: number) => {
     const response = await timedFetch(
       `${API_ORIGIN}/client/v4/accounts/${auth.accountId}/ai/run/${CLOUDFLARE_RASTER_SEMANTIC_MODEL_V15}`,
       {
@@ -1168,17 +1194,18 @@ export async function critiqueCloudflareRasterSemanticV15(
           question,
           reasoning: false,
           temperature: 0,
-          // 1600 (raised from 1100 on 2026-12-23 after production answers
-          // were truncated at the 1100 cap with finishReason length; the
-          // prompt now also forces empty summary and max 4 codes per axis): the defect-hunting instructions ask the
-          // model to enumerate every concrete defect it finds, which needs
-          // more output room; a truncated mid-JSON answer was one source of
-          // intermittent RASTER_SEMANTIC_CRITIC_RESPONSE_INVALID in production.
-          // Reserve check: 1,600 output tokens ~= 145 Neurons at the
-          // published output rate; even a 3,000-token input (~82 Neurons)
-          // keeps the worst-case total near 227 Neurons, inside the 256
-          // reserve (RASTER_SEMANTIC_CRITIC_RESERVED_NEURONS_V15).
-          max_tokens: 1600,
+          // Legacy cap 1600 (raised from 1100 on 2026-12-23 after
+          // production answers were truncated at the 1100 cap with
+          // finishReason length). Compact mode
+          // (ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT=on) starts at 180 and
+          // escalates to 640 only after a truncation; see
+          // rasterCriticCompactOutputEnabledV15. Reserve check: even
+          // the legacy 1,600 output tokens ~= 145 Neurons at the
+          // published output rate; with a 3,000-token input (~82
+          // Neurons) the worst case stays near 227 Neurons, inside the
+          // 256 reserve (RASTER_SEMANTIC_CRITIC_RESERVED_NEURONS_V15),
+          // and every compact cap is strictly below the legacy cap.
+          max_tokens: maxTokens,
           stream: false,
         }),
       },
@@ -1280,6 +1307,10 @@ export async function critiqueCloudflareRasterSemanticV15(
   let formatFailures = 0;
   let timeoutRetryUsed = false;
   let formatReminderNext = false;
+  const compactOutput = rasterCriticCompactOutputEnabledV15(env);
+  let maxTokensNext = compactOutput
+    ? RASTER_SEMANTIC_CRITIC_COMPACT_MAX_TOKENS_V15
+    : RASTER_SEMANTIC_CRITIC_LEGACY_MAX_TOKENS_V15;
   let outcome: Awaited<ReturnType<typeof runCriticOnce>> | null = null;
   // Every call's own usage report, in call order. A format-failed first
   // call still consumed its Neurons, so its report (attached to the
@@ -1290,7 +1321,7 @@ export async function critiqueCloudflareRasterSemanticV15(
   for (;;) {
     attemptsUsed += 1;
     try {
-      outcome = await runCriticOnce(questionFor(input, formatReminderNext));
+      outcome = await runCriticOnce(questionFor(input, formatReminderNext, compactOutput), maxTokensNext);
       callReports.push(outcome.reportedNeurons);
       break;
     } catch (error) {
@@ -1330,6 +1361,12 @@ export async function critiqueCloudflareRasterSemanticV15(
           && attemptsUsed < RASTER_SEMANTIC_CRITIC_MAX_ATTEMPTS_V15) {
           callReports.push(error.reportedNeurons);
           formatReminderNext = true;
+          // Compact mode only: a truncated answer cannot fit the cap
+          // it just hit, so the retry escalates the cap instead of
+          // repeating a call that is structurally unable to succeed.
+          if (compactOutput && error.envelope?.finishReason === 'length') {
+            maxTokensNext = RASTER_SEMANTIC_CRITIC_ESCALATED_MAX_TOKENS_V15;
+          }
           continue;
         }
       } else {
