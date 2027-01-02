@@ -208,3 +208,15 @@ describe("resolveOriginEntityGateMode", () => {
     expect(resolveOriginEntityGateMode(undefined)).toBe("enforce");
   });
 });
+
+describe("single-egress B3: no default sender", () => {
+  it("resolves unconfirmable without an injected fetchImpl", async () => {
+    await expect(resolveOriginEntityExistence(REAL_PERSON)).resolves.toEqual({
+      status: "unconfirmable",
+      source: null,
+    });
+    await expect(
+      resolveOriginEntityExistence(REAL_PERSON, { fetchImpl: undefined as never }),
+    ).resolves.toEqual({ status: "unconfirmable", source: null });
+  });
+});

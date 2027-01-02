@@ -41,9 +41,16 @@ describe('toolRegistry safety boundary', () => {
     });
   });
 
-  it('wires web_search_grounding to the composed grounding executor with the stable no-search fallback', () => {
+  it('wires web_search_grounding to the composed grounding executor with the stable no-search fallback', async () => {
+    // Single-egress B3: the executor is composed per execution with
+    // the gateFetch('search') sender threaded through the tool
+    // context; there is no module-level default sender.
+    createExecutorSpy.mockClear();
+    composedResearch.mockResolvedValue({ ok: false, sources: [], failure: { stage: 'web-search', code: 'NO_RESULTS' } });
+    const searchFetchImpl = vi.fn() as never;
+    await executeToolWithPermission('web_search_grounding', { query: '配線確認' }, approved, { searchFetchImpl });
     expect(createExecutorSpy).toHaveBeenCalledTimes(1);
-    expect(createExecutorSpy.mock.calls[0]?.[0]).toEqual({ noSearchFallbackType: 'stable' });
+    expect(createExecutorSpy.mock.calls[0]?.[0]).toEqual({ noSearchFallbackType: 'stable', fetchImpl: searchFetchImpl });
     // The legacy implementation stays on as the composer's own fallback.
     expect(createExecutorSpy.mock.calls[0]?.[1]).toBe(researchCurrentInformation);
   });

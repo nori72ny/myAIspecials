@@ -165,3 +165,45 @@ describe("silent-rounding marker (2027-01-02 boundary slice)", () => {
     expect(parseAmountToken("12345678901234567890")).toBeNull();
   });
 });
+
+describe("B34 mutually exclusive pair + C31 negative predictive value (2027-01-02 external)", () => {
+  it("B34 fires with exclusivity stated as the condition, in both wordings", () => {
+    const a = answerFor("互いに排反な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください");
+    expect(a).toContain("両方起こる確率は0%");
+    expect(a).toContain("少なくとも一方が起こる確率は70%");
+    expect(a).toContain("互いに排反である前提");
+    expect(answerFor("事象Aと事象Bは互いに排反で、Aが起こる確率が40%、Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください")).toContain("70%");
+    // Full-width notation normalizes and fires the same shape.
+    expect(answerFor("互いに排反な事象Ａが起こる確率が４０％、事象Ｂが起こる確率が３０％のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください")).toContain("70%");
+  });
+  it("B34 inconsistent or unstated exclusivity does not fire", () => {
+    expect(parseOriginDeterministicFinanceProbabilityQuestion("互いに排反な事象Aが起こる確率が60%、事象Bが起こる確率が50%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください")).toBeNull();
+    expect(parseOriginDeterministicFinanceProbabilityQuestion("事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください")).toBeNull();
+  });
+  it("C31 fires at 4-decimal precision with natural frequencies, in both wordings", () => {
+    const a = answerFor("有病率1%、感度90%、特異度95%の検査で陰性でした。本当に病気でない確率はいくらですか");
+    expect(a).toContain("約99.8938%");
+    expect(a).toContain("陰性的中率");
+    expect(a).toContain("1万人");
+    expect(a).toContain("9,415人");
+    expect(a).toContain("9,405人");
+    expect(a).toContain("有病率1%、感度90%、特異度95%");
+    expect(answerFor("ある病気の有病率が1%、検査の感度が90%、特異度が95%のとき、検査で陰性になった人が実際に病気でない確率を求めてください")).toContain("約99.8938%");
+  });
+  it("C31 under-specified, out-of-range and impossible-negative variants do not fire", () => {
+    expect(parseOriginDeterministicFinanceProbabilityQuestion("有病率1%、感度90%の検査で陰性でした。本当に病気でない確率はいくらですか")).toBeNull();
+    expect(parseOriginDeterministicFinanceProbabilityQuestion("有病率1%、感度90%、特異度195%の検査で陰性でした。本当に病気でない確率はいくらですか")).toBeNull();
+    expect(parseOriginDeterministicFinanceProbabilityQuestion("有病率100%、感度100%、特異度95%の検査で陰性でした。本当に病気でない確率はいくらですか")).toBeNull();
+  });
+  it("non-integer break-even: theoretical value, integer need and both sales figures", () => {
+    const a = answerFor("固定費500320円、販売価格2000円、1個あたり変動費1200円の損益分岐点の販売数量と売上高は");
+    expect(a).toContain("理論値で625.4個");
+    expect(a).toContain("626個以上で黒字");
+    expect(a).not.toContain("約625個");
+    // Repeating decimal theory carries 約; integer need is the ceiling.
+    const b = answerFor("固定費100000円、販売価格2000円、1個あたり変動費1700円の損益分岐点の販売数量と売上高は");
+    expect(b).toContain("理論値で約333.333333個");
+    expect(b).toContain("334個以上で黒字");
+    expect(b).toContain("668,000円");
+  });
+});

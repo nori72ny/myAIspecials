@@ -108,7 +108,6 @@
  * 理由は項目ごとに理由コードで応答に残し、画面にも出す。
  */
 import {
-  defaultOriginSearchFetch,
   OriginSearchProviderError,
   searchGdeltHeadlines,
   type OriginSearchFetch,
@@ -216,7 +215,10 @@ export class OrinAiNewsUnavailableError extends Error {
 }
 
 export interface OrinAiNewsServiceDeps {
-  fetchImpl?: OriginSearchFetch;
+  /** Required: gateFetch('ai-news') injected by the composition
+   *  root. There is no default sender; a missing/non-function
+   *  value (type bypass) fails closed as fetch-not-injected. */
+  fetchImpl: OriginSearchFetch;
   timeoutMs?: number;
   rssTimeoutMs?: number;
   resolveTimeoutMs?: number;
@@ -1034,7 +1036,7 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinAiNewsService {
+export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps): OrinAiNewsService {
   const timeoutMs = deps.timeoutMs ?? ORIN_AI_NEWS_TIMEOUT_MS;
   const rssTimeoutMs = deps.rssTimeoutMs ?? ORIN_AI_NEWS_RSS_TIMEOUT_MS;
   const resolveTimeoutMs = deps.resolveTimeoutMs ?? ORIN_AI_NEWS_RESOLVE_TIMEOUT_MS;
@@ -1048,7 +1050,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
   let inflight: Promise<OrinAiNewsResult> | null = null;
 
   const fetchOnce = async (): Promise<OrinAiNewsResult> => {
-    const rawFetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+    const rawFetchImpl = deps.fetchImpl;
     const sources = await searchGdeltHeadlines(ORIN_AI_NEWS_QUERY, {
       // 固定endpointでも redirect 先は hop ごとに再検査する。
       fetchImpl: (url, init) => fetchWithSafeHttpsRedirects(rawFetchImpl, url, init),
@@ -1057,7 +1059,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
     // 代替ソースでも到達確認と日時の取得元は主系と同じにする
     // （GDELT の seendate は表示に使わない）。候補・重複・
     // 選別の形も主系と揃える。
-    const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+    const fetchImpl = deps.fetchImpl;
     const enriched = await mapWithConcurrency(
       sources.slice(0, ORIN_AI_NEWS_CANDIDATE_COUNT),
       ORIN_AI_NEWS_ENRICH_CONCURRENCY,
@@ -1088,7 +1090,7 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
 
   /** 主系ソース（公開 RSS）の取得。失敗は rss- 接頭辞の理由で分ける。 */
   const fetchRssHeadlines = async (): Promise<OrinAiNewsResult> => {
-    const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+    const fetchImpl = deps.fetchImpl;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), rssTimeoutMs);
     let text: string;
@@ -1129,6 +1131,11 @@ export function createOrinAiNewsService(deps: OrinAiNewsServiceDeps = {}): OrinA
 
   return {
     getHeadlines(): Promise<OrinAiNewsResult> {
+      if (typeof deps.fetchImpl !== "function") {
+        const failure: OrinAiNewsFailure = { code: "fetch-not-injected" };
+        deps.onFailure?.(failure);
+        return Promise.reject(new OrinAiNewsUnavailableError(failure));
+      }
       if (cache && now() - cache.fetchedAtMs <= cacheTtlMs) {
         return Promise.resolve(cache.result);
       }

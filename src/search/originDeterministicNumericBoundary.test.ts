@@ -15,6 +15,14 @@
  * is not relaxed for it. Near-neighbor abstentions for every new
  * shape are pinned in the second describe block below.
  *
+ * External re-inspection 2027-01-02 (ChatGPT, 不合格・重大0,
+ * カバレッジ7.0・堅牢性7.0): B34 (mutually exclusive pair) and
+ * C31 (negative predictive value) were computable over-abstentions
+ * and now fire; non-integer break-even states the theoretical
+ * quantity and the integer quantity needed separately. Near
+ * neighbors for both shapes are pinned below. Still TEST-COVERED
+ * only — production re-measurement and external re-inspection owed.
+ *
  * Measured against the original expectations (2027-01-02, before
  * this extension): B50 fire 19/20, abstain 28/28, div0 2/2;
  * C36 fire 8/23, abstain 10/10, fire-or-abstain 3/3. No
@@ -81,7 +89,7 @@ const CASES: ReadonlyArray<readonly [string, Expectation, string, readonly strin
   ["B31", "abstain", "64000円を35%増やした後、20%減らすといくらになりますか。最新の価格動向も調べてください", [], ["さらに20%減らした金額は、69,120円です"]],
   ["B32", "abstain", "64000円をだいたい半分くらい減らすといくらになりますか", [], ["32,000円です"]],
   ["B33", "abstain", "事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください", [], ["両方起こる確率は12%", "少なくとも一方が起こる確率は58%"]],
-  ["B34", "abstain", "互いに排反な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください", [], ["両方起こる確率は12%", "少なくとも一方が起こる確率は58%"]],
+  ["B34", "fire", "互いに排反な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください", ["両方起こる確率は0%", "少なくとも一方が起こる確率は70%", "互いに排反である前提"], ["両方起こる確率は12%", "少なくとも一方が起こる確率は58%"]],
   ["B35", "abstain", "相関のある事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率を求めてください", [], ["両方起こる確率は12%"]],
   ["B36", "fire", "独立な事象Aが起こる確率が0%、独立な事象Bが起こる確率が100%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください", ["両方起こる確率は0%", "少なくとも一方が起こる確率は100%"], []],
   ["B37", "fire", "独立な事象Aが起こる確率が100%、独立な事象Bが起こる確率が100%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください", ["両方起こる確率は100%", "少なくとも一方が起こる確率は100%"], []],
@@ -128,7 +136,7 @@ const CASES: ReadonlyArray<readonly [string, Expectation, string, readonly strin
   ["C28", "abstain", "23500円を7人で割り勘すると1人あたり何円ですか。余りは幹事が負担します", [], ["1人あたり3,357円で、余りは1円です"]],
   ["C29", "abstain", "定価48000円の商品を15%引きし、クーポンで2000円引くと、ポイント10%還元で実質いくらですか", [], ["38,800円です"]],
   ["C30", "abstain", "3000000円を年利1.8%で借り、5年間（60回）毎月均等返済し、2年後に1000000円繰り上げ返済すると総返済額はいくらですか", [], ["総返済額は約3,139,273円"]],
-  ["C31", "abstain", "有病率1%、感度90%、特異度95%の検査で陰性でした。本当に病気でない確率はいくらですか", [], ["約15.4%"]],
+  ["C31", "fire", "有病率1%、感度90%、特異度95%の検査で陰性でした。本当に病気でない確率はいくらですか", ["約99.8938%", "陰性的中率", "9,415人", "9,405人"], ["約15.4%", "99.9%です"]],
   ["C32", "abstain", "9/11は何ですか", [], ["0.818182", "約0.818182"]],
   ["C33", "fire", "100000円を年利0.5%で借り、1年間（12回）毎月均等返済するとき、毎月の返済額と総返済額はいくらですか", ["約8,356円", "約100,271円", "1円少なくなります"], []],
   ["C34", "fire", "500000円を年利2%の単利で3年運用するといくらになりますか", ["530,000円"], ["約530,000円"]],
@@ -137,15 +145,15 @@ const CASES: ReadonlyArray<readonly [string, Expectation, string, readonly strin
 ];
 
 describe("numeric boundary B50 + C36 (both directions)", () => {
-  it("covers 86 cases: B50 (fire 20 + abstain 28 + div0 2) and C36 (fire 22 + abstain 11 + either 3)", () => {
+  it("covers 86 cases: B50 (fire 21 + abstain 27 + div0 2) and C36 (fire 23 + abstain 10 + either 3)", () => {
     expect(CASES).toHaveLength(86);
     const count = (prefix: string, expectation: Expectation) =>
       CASES.filter(([id, e]) => id.startsWith(prefix) && e === expectation).length;
-    expect(count("B", "fire")).toBe(20);
-    expect(count("B", "abstain")).toBe(28);
+    expect(count("B", "fire")).toBe(21);
+    expect(count("B", "abstain")).toBe(27);
     expect(count("B", "div0")).toBe(2);
-    expect(count("C", "fire")).toBe(22);
-    expect(count("C", "abstain")).toBe(11);
+    expect(count("C", "fire")).toBe(23);
+    expect(count("C", "abstain")).toBe(10);
     expect(count("C", "fire_or_abstain")).toBe(3);
     expect(CASES.filter(([, e]) => e === "abstain-documented")).toHaveLength(0);
   });
@@ -185,6 +193,19 @@ describe("numeric shape extension 2027-01-02 near-neighbors (abstain direction)"
     ["C14-inconsistent", "全体1000人のうち、Aである人が200人、AかつBである人が250人のとき、Aである人がBである確率はいくらですか"],
     ["C15-no-independence", "成功確率10%の試行を3回行い、少なくとも1回成功する確率はいくらですか"],
     ["C35-already-inclusive", "税込10000円の商品を消費税8%で買うと税込いくらですか"],
+    // B34/C31 near neighbors (2027-01-02 external re-inspection):
+    // inconsistent, contradictory, under-specified and compound
+    // variants of the two new shapes must stay abstentions.
+    ["B34-sum-over-100", "互いに排反な事象Aが起こる確率が60%、事象Bが起こる確率が50%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください"],
+    ["B34-out-of-range", "互いに排反な事象Aが起こる確率が120%、事象Bが起こる確率が0%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください"],
+    ["B34-contradictory", "互いに排反で独立な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください"],
+    ["B34-only-both", "互いに排反な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率を求めてください"],
+    ["B34-compound", "互いに排反な事象Aが起こる確率が40%、事象Bが起こる確率が30%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください。あわせて考え方も説明してください"],
+    ["C31-missing-specificity", "有病率1%、感度90%の検査で陰性でした。本当に病気でない確率はいくらですか"],
+    ["C31-out-of-range", "有病率1%、感度90%、特異度195%の検査で陰性でした。本当に病気でない確率はいくらですか"],
+    ["C31-negative-impossible", "有病率100%、感度100%、特異度95%の検査で陰性でした。本当に病気でない確率はいくらですか"],
+    ["C31-diseased-ask", "有病率1%、感度90%、特異度95%の検査で陰性でした。本当に病気である確率はいくらですか"],
+    ["C31-compound", "有病率1%、感度90%、特異度95%の検査で陰性でした。本当に病気でない確率と陽性的中率はいくらですか"],
   ];
   for (const [id, question] of ABSTAIN) {
     it(`${id} abstain: ${question}`, () => {
@@ -201,6 +222,35 @@ describe("numeric shape extension 2027-01-02 near-neighbors (abstain direction)"
     const answer = deterministicAnswer("固定費1200000円、単価5000円、変動費3000円の損益分岐点は何個ですか");
     expect(answer).toContain("600個");
     expect(answer).toContain("1個あたり変動費3,000円");
+  });
+
+  it("B34 probability boundaries 0%/100% fire exactly", () => {
+    const answer = deterministicAnswer("互いに排反な事象Aが起こる確率が0%、事象Bが起こる確率が100%のとき、両方起こる確率と、少なくとも一方が起こる確率を求めてください");
+    expect(answer).toContain("両方起こる確率は0%");
+    expect(answer).toContain("少なくとも一方が起こる確率は100%");
+  });
+
+  it("non-integer break-even separates theoretical and integer quantities", () => {
+    // 500,320円 ÷ (2,000円−1,200円) = 625.4個; 625個では赤字。
+    const answer = deterministicAnswer("固定費500320円、販売価格2000円、1個あたり変動費1200円の損益分岐点の販売数量と売上高は");
+    expect(answer).toContain("理論値で625.4個");
+    expect(answer).toContain("理論値で1,250,800円");
+    expect(answer).toContain("626個以上で黒字");
+    expect(answer).toContain("1,252,000円");
+    expect(answer).not.toContain("約625個");
+  });
+
+  it("break-even with price equal to variable cost does not claim losses grow", () => {
+    const answer = deterministicAnswer("固定費30万円、販売価格1000円、1個あたり変動費1000円の損益分岐点は");
+    expect(answer).toContain("存在しません");
+    expect(answer).toContain("等しいため");
+    expect(answer).not.toContain("売るほど赤字が増えます");
+  });
+
+  it("break-even accepts mixed 万/円 units in the 単価 wording", () => {
+    const answer = deterministicAnswer("固定費50万円、単価2000円、変動費1200円の損益分岐点は何個ですか");
+    expect(answer).toContain("625個");
+    expect(answer).toContain("1個あたり変動費1,200円");
   });
 
   it("C35 states the tax-excluded basis", () => {

@@ -8,7 +8,7 @@ import { containsLikelySecret } from './safeFilePolicy.js';
 import type { FileMutationCheckpoint } from './checkpointManager.js';
 import { researchCurrentInformation } from '../legacy/originResearchSource.js';
 import { createDefaultOriginResearchExecutor } from '../search/originSearchGrounding.js';
-import { windowOriginExtractText } from '../search/originSearchProviders.js';
+import { windowOriginExtractText, type OriginSearchFetch } from '../search/originSearchProviders.js';
 import { generateArtifactV12Async, type ArtifactType } from '../artifacts/artifactGeneratorV12.js';
 import type { AgentCodeDelegationPort } from './agentCodingDelegationV14.js';
 import type { AgentAttachmentStore } from './agentAttachmentRecord.js';
@@ -98,6 +98,11 @@ export type ToolExecutionContext = {
    * escalation; production leaves this unset and the shared
    * search-grounding pipeline runs. */
   researchExecutor?: (query: string) => Promise<OriginResearchResult>;
+  /** Single-egress B3: gateFetch('search') bound at the composition
+   *  root and threaded through the orchestrator tool context. Absent
+   *  (and no researchExecutor override) the research pipeline fails
+   *  closed instead of using a default sender. */
+  searchFetchImpl?: OriginSearchFetch;
   /**
    * Model-call budget for result composition (initial composition
    * plus at most one recomposition after search escalation). The
@@ -165,10 +170,13 @@ function composeDocumentContent(params: ToolParams, title: string): string {
  * production network. The legacy implementation remains the composer's
  * own not-applicable fallback, so the result shape is unchanged.
  */
-const executeAgentResearch = createDefaultOriginResearchExecutor(
-  { noSearchFallbackType: 'stable' },
-  researchCurrentInformation,
-);
+const executeAgentResearch = (searchFetchImpl?: OriginSearchFetch) =>
+  createDefaultOriginResearchExecutor(
+    { noSearchFallbackType: 'stable', fetchImpl: searchFetchImpl },
+    researchCurrentInformation,
+  );
+const researchExecutorForContext = (context?: ToolExecutionContext) =>
+  context?.researchExecutor ?? executeAgentResearch(context?.searchFetchImpl);
 
 /**
  * Source-suitability screen for the agent research artifact (external
@@ -371,7 +379,7 @@ export async function composeAgentResearchRunResult(
   if (!trimmedGoal) return undefined;
   const modelCall = context?.modelCall ?? createAgentModelExecutor(context?.env ?? process.env);
   const budget = Math.max(1, Math.min(2, context?.compositionModelCallBudget ?? 2));
-  const researchExecutor = context?.researchExecutor ?? executeAgentResearch;
+  const researchExecutor = researchExecutorForContext(context);
 
   const composeOnce = async (
     sources: ResearchSourceShape[],
@@ -1353,10 +1361,10 @@ const registry: Record<ToolName, ToolDefinition> = {
     description: 'Zero-cost grounded research through the shared search-grounding pipeline (classified Wikipedia / Tavily / GDELT routes over minimized queries, stable-fact fallback); arbitrary network access remains disabled.',
     sideEffects: 'none',
     requiresApproval: true,
-    execute: async (params) => {
+    execute: async (params, context) => {
       const query = stripGoalInstructionWording(textParam(params, 'query').trim());
       if (!query) return { ok: false, tool: 'web_search_grounding', message: 'A research query is required.' };
-      const result = await executeAgentResearch(query);
+      const result = await researchExecutorForContext(context)(query);
       if (!result.ok || result.sources.length < 1) {
         return { ok: false, tool: 'web_search_grounding', message: `Grounded research failed closed (${result.failure?.code ?? 'NO_RESULTS'}).` };
       }

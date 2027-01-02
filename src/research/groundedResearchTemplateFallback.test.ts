@@ -533,7 +533,9 @@ describe("fact-ledger L2 arbitration", () => {
     // it); the official release states +0.3% only as a component
     // and ▲0.0% as its headline. The old guard counted the
     // official component as backing; the L2 guard requires an
-    // official HEADLINE fact for the winner's group.
+    // official HEADLINE fact for the winner's group. Licence
+    // rescue (2027-01-02) then presents the official headline
+    // itself — never the component-backed winner.
     const sources: RecoveryValueSourceInput[] = [
       esriSource(),
       source("news-a.example", "実質GDPは前期比+0.3%となった。"),
@@ -546,7 +548,10 @@ describe("fact-ledger L2 arbitration", () => {
       nowMs: NOW,
     });
     expect(result.voteStatus).toBe("confirmed");
-    expect(result.fired).toBe(false);
-    expect(result.reason).toBe("no-official-support");
+    expect(result.fired).toBe(true);
+    expect(result.value).toBe("-0.0%");
+    expect(result.resolution).toBe("official-headline");
+    expect(result.winnerOfficialAlignment).toBe("licence-differs-from-winner");
+    expect(result.text?.split("\n")[0]).not.toContain("0.3%");
   });
 });
