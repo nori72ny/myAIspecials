@@ -54,14 +54,14 @@ describe("publication gate shadow mode (non-streaming router)", () => {
       .send({ messages: [{ role: "user", content: "手紙の書き出しの例を教えてください。" }] });
 
     expect(response.status).toBe(200);
-    expect(response.body.content).toBe(FABRICATED_LAW_ANSWER);
+    expect(response.body.content).toBe("デジタル資産保護法は2021年4月1日から施行されました。\n\n※出典で確認できない数値の記述は除きました。"); // §110 gate removed the unsourced fee sentence
     const gateCall = infoSpy.mock.calls.find(([message]) => String(message).includes("publication gate (shadow)"));
     expect(gateCall).toBeDefined();
     const fields = gateCall?.[1] as Record<string, unknown>;
     expect(fields.requestId).toBe("origin-publication-gate-test");
     expect(fields.publicationGateLawNameCount).toBe(1);
     expect(fields.publicationGateLawEnforcementCount).toBe(1);
-    expect(fields.publicationGateAmountFeeCount).toBe(1);
+    expect(fields.publicationGateAmountFeeCount).toBe(0); // §110 commercial gate removed the fee sentence before this gate
     expect(fields.lawNameUnverifiedCount).toBe(1);
     // §70(a) (2026-12-03): the firing candidate's name is recorded
     // in the log fields (a hold whose trigger is nowhere recorded
@@ -184,7 +184,7 @@ describe("publication gate enforcement mode (non-streaming router)", () => {
     })).post("/api/chat").send({ messages: [{ role: "user", content: codeReviewRequest }] });
 
     expect(response.status).toBe(200);
-    expect(response.body.content).toBe(FABRICATED_LAW_ANSWER);
+    expect(response.body.content).toBe("デジタル資産保護法は2021年4月1日から施行されました。\n\n※出典で確認できない数値の記述は除きました。"); // §110 gate removed the unsourced fee sentence
     expect(response.body.routing.publicationGateAction).toBeUndefined();
     expect(response.body.routing.researchOutcome).toBeUndefined();
     const enforceCall = infoSpy.mock.calls.find(([message]) => String(message).includes("publication gate (enforce)"));
