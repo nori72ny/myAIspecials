@@ -3,14 +3,16 @@
 // (Perplexity v18) + D-4 (Perplexity v19) + D-5 (Perplexity v20)
 // + D-2/D-4 (Perplexity v21) + D-3 (Perplexity v23):
 // mutation check expanded 2 -> 6 -> 8 -> 10 -> 13 -> 15 -> 18 -> 22
-// -> 24 -> 30 mutants (v20 adds approval-signature verify,
+// -> 24 -> 30 -> 31 mutants (v20 adds approval-signature verify,
 // ledger-chain prev-hash, ledger-deadline invalid-record and
 // log-check unlisted-file guards, so mutants are no longer
 // validator-only; v21 adds the NAT64 outright-refusal and ledger
 // null-expiry guards; v23 adds the holdout H-1 TLD, H-2 bracketed
 // IPv4, H-3 canonical hidden-property and H-5 log-check CLI guards
 // that shipped in the 309 form without mutants, plus the v23
-// runner env-sanitisation and ledger duplicate-key guards. H-4
+// runner env-sanitisation and ledger duplicate-key guards; v24 adds
+// the Node-20 reproduction pin (reverting SUPPORTED_NODE_MAJORS to
+// [22, 24] must fail the v24 regressions on any major). H-4
 // snapshot and H-6 parity non-regular guards still have no mutant:
 // the H-6 mutant would block on a FIFO read instead of failing)
 // (canonical-IPv4 guard, endpoint format, DNS-answer check,
@@ -39,7 +41,7 @@ if (process.argv.length > 2) {
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
 // evidence-looking output on an unmeasured runtime.
-const SUPPORTED_NODE_MAJORS = [22, 24];
+const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
   console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
   process.exit(1);
@@ -214,6 +216,11 @@ const MUTANTS = [
     from: 'if (dupKey !== null) {',
     to: 'if (false) { // MUTANT',
     test: 'modules/common-core/s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs' },
+  { name: 'Node 20 reproduction pin removed (major-1 v24)',
+    file: 'scripts/run-common-core-tests.mjs',
+    from: 'const SUPPORTED_NODE_MAJORS = [20, 22, 24];',
+    to: 'const SUPPORTED_NODE_MAJORS = [22, 24]; // MUTANT',
+    test: 'modules/common-core/s3-core-hardening/test/perplexity-v24-regressions.node-check.mjs' },
   { name: 'ledger deadline never STALE',
     file: 'scripts/check-ledger-deadline.mjs',
     from: 'const stale = now > deadline;',

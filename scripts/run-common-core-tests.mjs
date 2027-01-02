@@ -86,6 +86,8 @@ if (!process.env.COMMON_CORE_ENV_PINNED
 //   total           = 309  (26 expected files)
 //   Perplexity v23 D-1..D-5 +10 (perplexity-v23-regressions)
 //   total           = 319  (27 expected files)
+//   Perplexity v24 major-1 +8 (perplexity-v24-regressions)
+//   total           = 327  (28 expected files)
 const EXPECTED_FILES = [
   ['s1-core-contract/test/core-contract.node-check.mjs', 68],
   ['s2-capability-ledger/test/capability-ledger.node-check.mjs', 24],
@@ -114,16 +116,24 @@ const EXPECTED_FILES = [
   ['s3-core-hardening/test/perplexity-v21-regressions.node-check.mjs', 10],
   ['s3-core-hardening/test/holdout-20270101-regressions.node-check.mjs', 8],
   ['s3-core-hardening/test/perplexity-v23-regressions.node-check.mjs', 10],
+  ['s3-core-hardening/test/perplexity-v24-regressions.node-check.mjs', 8],
 ];
 
-// D-3 (Perplexity v21): pin the Node majors this suite may produce
-// evidence on. Local evidence is node v24.22.1; the CI proposal
-// pins 22, which is a CANDIDATE, not measured evidence -- allowing
-// a major here does not claim it was run. Any other major fails
-// closed instead of silently producing a log that looks like the
-// pinned evidence. Module package.json engines states the same
-// range (22.x || 24.x); keep the two in one change.
-const SUPPORTED_NODE_MAJORS = [22, 24];
+// D-3 (Perplexity v21) + major-1 (Perplexity v24): pin the Node
+// majors this suite may produce evidence on. v24 failed third-party
+// reproduction outright: the inspector's sandbox runs Node 20, and
+// the [22, 24] pin rejected it before a single test ran, so 319/319
+// could not be reproduced and A1-A4 were unjudgeable. The suite
+// uses no post-20 API (direct Node v20.19.5 run: every failure was
+// the guard/meta-pin cascade, no API incompatibility), so 20 is
+// added WITH its measurement in the same change (WIRING section 34:
+// 327/327 on Node 20 and 24 locally; 22 remains a CI-matrix
+// candidate, not measured evidence -- allowing a major here does
+// not claim it was run). Any other major still fails closed instead
+// of silently producing a log that looks like the pinned evidence.
+// Module package.json engines states the same range
+// (20.x || 22.x || 24.x); keep the two in one change.
+const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 const nodeMajor = Number(process.versions.node.split('.')[0]);
 if (!SUPPORTED_NODE_MAJORS.includes(nodeMajor)) {
   console.error(`[common-core] FAIL: unsupported node major ${nodeMajor} (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-3 v21)`);
@@ -164,7 +174,7 @@ console.log(`[common-core] environment: node=${process.version} platform=${proce
 // NODE_OPTIONS/NODE_PATH were inherited by every test child (a
 // --require preload ran inside the evidence); TZ/LANG made the same
 // suite print different environment lines. Pin the reporter and
-// sanitise the child environment so 22/24, TTY/pipe and CI/local
+// sanitise the child environment so 20/22/24, TTY/pipe and CI/local
 // produce the same-shaped evidence. Judgement code never reads
 // these variables; this is about reproducible evidence only.
 const childEnv = { ...process.env, NO_COLOR: '1', TZ: 'UTC', LC_ALL: 'C' };
