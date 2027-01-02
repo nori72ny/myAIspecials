@@ -335,3 +335,55 @@
 .origin-app main .origin-starter-chip:hover .origin-starter-chip__pill {
   background: var(--accent-soft);
 }
+
+/* UI/UX re-inspection round 8 (2027-01-02) P0: at 320x568 the four
+   starter chips wrapped one per row (container 182px) and the
+   sticky bottom composer (voice guide + input, z-index 20) covered
+   chips 2-4, leaving them invisible and untappable (layout axis
+   7.5 -> 6.2, measured overlap 162px, centre hit-test failed for
+   all four chips). Two-part fix, short small screens only
+   (<=379px wide and <=640px tall; 390x844 is untouched and keeps
+   its 92px container):
+   1. Chips compact so two fit per row: 13px text (8 full-width
+      chars = 104px) + 15px icon + 6px gap + 16px inline padding
+      + 2px border = ~143px per pill, two pills + 8px gap = ~294px
+      <= 304px available at 320px. Container 182px -> 90px.
+   2. The vertical stack above/below the chips compacts so the
+      sticky composer no longer reaches them: presence disc
+      96px -> 56px (name row and tap target unchanged), voice
+      guide padding 12px -> 4px block / 12px text / 1.45 line
+      height (full text incl. old names stays visible, measured
+      107px -> 78px), composer padding/gap tightened.
+   Measured on the production-asset mirror with this CSS injected:
+   320x568 chips 2x2, container 90px, composer top 348px, overlap
+   0px, all four chip centres hit-test to the chip, tap height
+   44px kept, no horizontal overflow, errors 0. Specificity
+   (.origin-app main ...) outranks the base rules in
+   origin-top-ui.css, which imports this file first. */
+@media (max-width: 379px) and (max-height: 640px) {
+  .origin-app main [data-testid="origin-starter-chips"] {
+    column-gap: 8px;
+  }
+  .origin-app main .origin-starter-chip__pill {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  .origin-app main .origin-orin-presence__disc {
+    width: 56px !important;
+    height: 56px !important;
+  }
+  .origin-app main .origin-orin-presence__disc > * {
+    max-width: 100% !important;
+    max-height: 100% !important;
+  }
+  .origin-app main [data-testid="voice-conversation-bar"] {
+    padding: 4px 8px !important;
+    margin-bottom: 4px !important;
+    font-size: 12px !important;
+    line-height: 1.45 !important;
+  }
+  .origin-app main .origin-home-composer .origin-composer {
+    padding: 4px !important;
+    gap: 2px !important;
+  }
+}
