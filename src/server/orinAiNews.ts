@@ -934,6 +934,13 @@ function isDuplicateHeadline(
 /** 「最新」として表示する記事の鮮度上限（これより古い日付の記事は後回し）。 */
 export const ORIN_AI_NEWS_FRESH_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** 鮮度の最低枠：この時間以内の記事を表示に最低何件入れるか。 */
+export const ORIN_AI_NEWS_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
+export const ORIN_AI_NEWS_RECENT_MIN_COUNT = 4;
+
+/** 多様性の上限：同一 vendor は表示に最大何件まで入れるか。 */
+export const ORIN_AI_NEWS_VENDOR_MAX_COUNT = 2;
+
 /** 見出しの完全さ（リンク＋日時＞リンクのみ＞日時のみ＞なし）。 */
 function completenessScore(item: OrinAiNewsHeadlineItem): number {
   return (item.url ? 2 : 0) + (item.publishedAt ? 1 : 0);
@@ -1009,8 +1016,73 @@ export function selectOrinAiNewsHeadlines(
   const datedFresh = ranked.filter((entry) => isDatedFresh(entry.item));
   const undated = ranked.filter((entry) => !Number.isFinite(dateMs(entry.item)));
   const datedStale = ranked.filter((entry) => isDatedStale(entry.item));
-  return [...datedFresh, ...undated, ...datedStale]
-    .slice(0, displayCount)
+  const tiered = [...datedFresh, ...undated, ...datedStale];
+
+  // 鮮度・多様性・並び（2027-01-02 本番実測：表示7件の並びが
+  // カテゴリ優先のままで日時順になっておらず、Anthropic が
+  // 3件（うち2件は4〜6日前）占め、48時間以内は4件ちょうど
+  // だった）。選別は次の順で枠を埋める：
+  // 1. 48時間以内の日時取得済みを最低4件（表示数が4未満なら
+  //    表示数まで）先に確保する。候補に48時間以内が4件未満
+  //    しか無い回はあるだけ入れる（無いものは作れない）。
+  // 2. 残り枠は従来の層順（鮮度内日時取得済み→日時なし→
+  //    鮮度切れ）・カテゴリ優先で埋める。
+  // どちらでも同一 vendor は最大2件までとし、3件目以降は
+  // 別 vendor の候補に枠を譲る。vendor が判定できない記事は
+  // 同一 vendor とは数えない（不明同士を同一と決めつけない）。
+  // 48時間枠と vendor 上限が両立しない候補構成（48時間以内が
+  // 同一 vendor に偏る等）では vendor 上限を優先する：鮮度枠は
+  // 「上限の中で確保できる最大件数」までになる。ただし上限を
+  // 守ると表示数自体が埋まらない候補構成では、最後に上限を
+  // 緩めて層順で補充する（表示件数を落とすより多様性の例外を
+  // 明示して出す方が、欠落理由の透明性と両立するため）。
+  const limit = Math.max(0, displayCount);
+  const vendorOf = (item: OrinAiNewsHeadlineItem): string | undefined =>
+    item.vendor ?? classifyOrinAiNewsHeadline(item.title, item.source).vendor;
+  const isRecent = (item: OrinAiNewsHeadlineItem): boolean => {
+    const ms = dateMs(item);
+    return Number.isFinite(ms) && nowMs - ms <= ORIN_AI_NEWS_RECENT_WINDOW_MS;
+  };
+  const selected: typeof tiered = [];
+  const selectedSet = new Set<(typeof tiered)[number]>();
+  const vendorCounts = new Map<string, number>();
+  const tryAdd = (entry: (typeof tiered)[number], respectVendorCap: boolean): boolean => {
+    if (selected.length >= limit || selectedSet.has(entry)) return false;
+    const vendor = vendorOf(entry.item);
+    if (respectVendorCap && vendor
+      && (vendorCounts.get(vendor) ?? 0) >= ORIN_AI_NEWS_VENDOR_MAX_COUNT) return false;
+    selected.push(entry);
+    selectedSet.add(entry);
+    if (vendor) vendorCounts.set(vendor, (vendorCounts.get(vendor) ?? 0) + 1);
+    return true;
+  };
+  const recentQuota = Math.min(ORIN_AI_NEWS_RECENT_MIN_COUNT, limit);
+  let recentCount = 0;
+  for (const entry of tiered) {
+    if (recentCount >= recentQuota) break;
+    if (isRecent(entry.item) && tryAdd(entry, true)) recentCount += 1;
+  }
+  for (const entry of tiered) tryAdd(entry, true);
+  if (selected.length < limit) {
+    for (const entry of tiered) tryAdd(entry, false);
+  }
+
+  // 表示順は日時降順（新しい順）。カテゴリ優先は「どれを選ぶ
+  // か」にだけ使い、「どの順で見せるか」は時系列に統一する。
+  // 日時なしは日時では並べられないため、鮮度内の日時取得済み
+  // の後・鮮度切れ（古いことが確定）の前に置く従来の層分けを
+  // 保ち、層内はカテゴリ優先の順を保つ。同日時の日時取得済み
+  // 同士もカテゴリ優先の順を保つ。
+  const rankPosition = new Map(ranked.map((entry, position) => [entry, position]));
+  const tierOf = (entry: (typeof tiered)[number]): number =>
+    isDatedFresh(entry.item) ? 0 : isDatedStale(entry.item) ? 2 : 1;
+  return [...selected]
+    .sort((a, b) =>
+      tierOf(a) - tierOf(b)
+      || (tierOf(a) === 1
+        ? (rankPosition.get(a) ?? 0) - (rankPosition.get(b) ?? 0)
+        : dateMs(b.item) - dateMs(a.item)
+          || (rankPosition.get(a) ?? 0) - (rankPosition.get(b) ?? 0)))
     .map((entry) => entry.item);
 }
 

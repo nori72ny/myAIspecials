@@ -1016,3 +1016,115 @@ describe("selectOrinAiNewsHeadlines containment dedup (2027-01-02 production mea
     expect(selected).toHaveLength(2);
   });
 });
+
+describe("selectOrinAiNewsHeadlines freshness/order/diversity (2027-01-02 production measurement)", () => {
+  // 本番実測（2027-01-02 13:28 JST、releaseSha 2418c4e5）：
+  // 表示7件の並びがカテゴリ優先のままで日時順でなく、
+  // Anthropic が3件（うち2件は4〜6日前）占め、48時間以内は
+  // 4件ちょうどだった。
+  const NOW = Date.parse("2027-01-02T04:28:41.000Z");
+
+  function item(title: string, source: string, publishedAt?: string) {
+    const cls = classifyOrinAiNewsHeadline(title, source);
+    return {
+      title,
+      url: "https://example.com/article",
+      source,
+      category: cls.category,
+      ...(cls.vendor ? { vendor: cls.vendor } : {}),
+      ...(publishedAt ? { publishedAt } : {}),
+      urlReason: "resolved" as const,
+      dateReason: publishedAt ? "article-metadata" as const : "blocked" as const,
+    };
+  }
+  const recentCount = (selected: { publishedAt?: string }[]) =>
+    selected.filter((entry) => entry.publishedAt
+      && NOW - Date.parse(entry.publishedAt) <= 48 * 60 * 60 * 1000).length;
+
+  it("displays dated headlines in descending date order, not category order", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("Google、Gemini 5を発表", "ITmedia", "2026-12-30T00:00:00.000Z"),
+      item("【鈴木えみさん】AI×美容の上手な活用法は？ Meta大平かりんさんと語る！", "MAQUIA", "2027-01-01T12:00:00.000Z"),
+      item("対話AI「Claude」、AI作りの研究を頼むと旧版に切り替わる", "Yahoo!ニュース", "2027-01-02T03:01:39.000Z"),
+      item("OpenAI、大晦日にAI研究手稿55本を公開 ペンローズの宇宙検閲仮説に直接挑戦", "BigGo ファイナンス", "2027-01-01T07:35:18.000Z"),
+    ], 7, NOW);
+    expect(selected.map((entry) => entry.publishedAt)).toEqual([
+      "2027-01-02T03:01:39.000Z",
+      "2027-01-01T12:00:00.000Z",
+      "2027-01-01T07:35:18.000Z",
+      "2026-12-30T00:00:00.000Z",
+    ]);
+  });
+
+  it("keeps at least 4 headlines from the last 48h when candidates allow it", () => {
+    // 旧・高優先度（新バージョン）5件が枠を占めうる構成でも、
+    // 48時間以内（境界ちょうど含む）の低優先度4件を確保する。
+    const selected = selectOrinAiNewsHeadlines([
+      item("Google、Gemini 5を発表", "ITmedia", "2026-12-29T00:00:00.000Z"),
+      item("OpenAI、GPT-6を発表", "ITmedia", "2026-12-29T01:00:00.000Z"),
+      item("Anthropic、Claudeの新バージョンを公開", "ITmedia", "2026-12-29T02:00:00.000Z"),
+      item("Meta、Llamaの新モデルを発表", "ITmedia", "2026-12-29T03:00:00.000Z"),
+      item("Microsoft、Copilotの新バージョンを発表", "ITmedia", "2026-12-29T04:00:00.000Z"),
+      item("量子コンピュータの誤り訂正で新記録を達成", "出典A", "2027-01-02T00:00:00.000Z"),
+      item("自動運転バスの実証実験が地方都市で開始", "出典B", "2027-01-01T12:00:00.000Z"),
+      item("半導体工場の増設計画が正式に発表された", "出典C", "2027-01-01T00:00:00.000Z"),
+      item("農業ドローンの散布精度が向上した", "出典D", "2026-12-31T04:28:41.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(7);
+    expect(recentCount(selected)).toBeGreaterThanOrEqual(4);
+  });
+
+  it("caps one vendor at 2 headlines while other candidates exist", () => {
+    const selected = selectOrinAiNewsHeadlines([
+      item("対話AI「Claude」、AI作りの研究を頼むと旧版に切り替わる", "Yahoo!ニュース", "2027-01-02T03:01:39.000Z"),
+      item("Anthropic、Claudeの新バージョンを公開", "ITmedia", "2026-12-31T00:00:00.000Z"),
+      item("「Claude 3D Builds」β版公開 自然言語で3D設計から動作検証まで：メカ設計ニュース", "MONOist", "2026-12-28T02:00:00.000Z"),
+      item("Anthropic、AIが使う新言語「Rattle」を公開", "ITmedia", "2026-12-27T00:00:00.000Z"),
+      item("Google、Gemini 5を発表", "ITmedia", "2027-01-01T00:00:00.000Z"),
+      item("OpenAI、大晦日にAI研究手稿55本を公開 ペンローズの宇宙検閲仮説に直接挑戦", "BigGo ファイナンス", "2027-01-01T07:35:18.000Z"),
+      item("【鈴木えみさん】AI×美容の上手な活用法は？ Meta大平かりんさんと語る！", "MAQUIA", "2027-01-01T12:00:00.000Z"),
+      item("量子コンピュータの誤り訂正で新記録を達成", "出典A", "2026-12-31T12:00:00.000Z"),
+      item("自動運転バスの実証実験が地方都市で開始", "出典B", "2026-12-30T12:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(7);
+    expect(selected.filter((entry) => entry.vendor === "Anthropic / Claude").length)
+      .toBeLessThanOrEqual(2);
+    expect(recentCount(selected)).toBeGreaterThanOrEqual(4);
+  });
+
+  it("relaxes the vendor cap only when the pool cannot fill the display", () => {
+    // 代替候補が無い構成では表示件数を落とさず上限を緩める
+    // （例外条件の明示。代替がある通常構成では上限が効く）。
+    // vendor は出典名で判定させる（見出し同士の同一事象判定に
+    // 寄せられないよう、話題の異なる見出しを使う）。
+    const selected = selectOrinAiNewsHeadlines([
+      item("量子コンピュータの誤り訂正で新記録を達成", "Anthropic公式", "2027-01-02T00:00:00.000Z"),
+      item("自動運転バスの実証実験が地方都市で開始", "Anthropic公式", "2027-01-01T00:00:00.000Z"),
+      item("農業ドローンの散布精度が向上した", "Anthropic公式", "2026-12-31T00:00:00.000Z"),
+    ], 3, NOW);
+    expect(selected).toHaveLength(3);
+    expect(selected.every((entry) => entry.vendor === "Anthropic / Claude")).toBe(true);
+  });
+
+  it("fixes the 2027-01-02 production shape: order, 48h count and vendor cap together", () => {
+    // 本番7件そのまま＋代替候補2件。旧選別では Anthropic 3件・
+    // 日時順でない並びだった。
+    const selected = selectOrinAiNewsHeadlines([
+      item("OpenAI、大晦日にAI研究手稿55本を公開 ペンローズの宇宙検閲仮説に直接挑戦", "BigGo ファイナンス", "2027-01-01T07:35:18.000Z"),
+      item("グーグル、クリスマスのハッキングで2つのAIモデルのコードが盗まれたと発表", "Business Insider Japan", "2026-12-30T22:00:00.000Z"),
+      item("「Claude 3D Builds」β版公開 自然言語で3D設計から動作検証まで：メカ設計ニュース", "MONOist", "2026-12-28T02:00:00.000Z"),
+      item("AnthropicがAIモデル「Claude Opus 5.6」「Claude Sonnet 5.6」を発表／MetaがAIエージェント「Muse」同士が連携する「Muse Network」を提供開始：週末の「気になるニュース」一気読み！（1/3 ページ） - ITmedia PC USER", "ITmedia", "2026-12-26T21:00:00.000Z"),
+      item("「Grok 5」のベータ版がリリースされる、Claude Opus 5.6やGPT-6.3 Astraと競る性能でコスパ良好", "GIGAZINE", "2027-01-01T06:54:00.000Z"),
+      item("対話AI「Claude」、AI作りの研究を頼むと旧版に切り替わる 悪用防ぐ米社の線引きに反発も（いけとも） - エキスパート", "Yahoo!ニュース", "2027-01-02T03:01:39.000Z"),
+      item("【鈴木えみさん】AI×美容の上手な活用法は？ Meta大平かりんさんと語る！", "MAQUIA", "2027-01-01T12:00:00.000Z"),
+      item("Microsoft、Copilotに新機能を追加", "Impress Watch", "2027-01-01T20:00:00.000Z"),
+      item("量子コンピュータの誤り訂正で新記録を達成", "出典A", "2026-12-31T00:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(7);
+    expect(recentCount(selected)).toBeGreaterThanOrEqual(4);
+    expect(selected.filter((entry) => entry.vendor === "Anthropic / Claude").length)
+      .toBeLessThanOrEqual(2);
+    const dates = selected.map((entry) => Date.parse(entry.publishedAt ?? ""));
+    expect(dates).toEqual([...dates].sort((a, b) => b - a));
+  });
+});
