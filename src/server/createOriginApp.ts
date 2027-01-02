@@ -19,6 +19,7 @@ import { createCodingDatabaseStoresFromEnvV14 } from "../agent/codingDatabaseSto
 import { createAgentCodingDelegationV14 } from "../agent/agentCodingDelegationV14.js";
 import { createCodingJobV14Router } from "../agent/codingJobRouterV14.js";
 import { createCodingJobSmokeV14Router } from "../agent/codingJobSmokeRouterV14.js";
+import { dispatchCodingJobV14 } from "../agent/codingJobDispatchV14.js";
 import { createGroundedResearchV11Router } from "../research/groundedResearchV11Router.js";
 import { createArtifactV12Router } from "../artifacts/artifactV12Router.js";
 import { createWebAppBuilderV13Router } from "../builder/webAppBuilderV13Router.js";
@@ -155,11 +156,17 @@ export function createOriginApp(
     },
   });
   app.use(ownerSensitiveRateLimitGuard, createOwnerSensitiveGate(env, ownerSessionStore));
-  app.use(createOriginVoiceTranscribeRouter(env));
+  app.use(createOriginVoiceTranscribeRouter(env, { fetchImpl: gateFetch("voice") as typeof fetch }));
   // The code delegation is one shared instance for the v3 router and
   // the interop router, so an interop run's code steps delegate through
   // the same port as a v3 run's.
-  const agentCodeDelegation = createAgentCodingDelegationV14({ env, jobStore: codingStores.jobStore });
+  // Single-egress B2: GitHub dispatch is bound to gateFetch('github-dispatch')
+  // here at the composition root; routers/delegation receive it as a
+  // required dependency and have no default sender. Gate OFF returns the
+  // real fetch itself, so behaviour is unchanged.
+  const dispatchCodingJob = (jobId: string, dispatchEnv: NodeJS.ProcessEnv) =>
+    dispatchCodingJobV14(jobId, dispatchEnv, gateFetch("github-dispatch") as typeof fetch);
+  const agentCodeDelegation = createAgentCodingDelegationV14({ env, jobStore: codingStores.jobStore, dispatch: dispatchCodingJob });
   app.use(createAgentOrchestratorV3Router(env, agentRunConsumptionStore, {
     codeDelegation: agentCodeDelegation,
     runStore: agentRunStore,
@@ -274,8 +281,11 @@ export function createOriginApp(
   app.use(createArtifactV12Router());
   app.use(createWebAppBuilderV13Router());
   app.use(createWebPublicationV131Router(env, webPublicationStore));
-  app.use(createCodingJobSmokeV14Router(env));
-  app.use(createCodingJobV14Router(env, codingStores.jobStore, undefined, codingStores.resultStore));
+  app.use(createCodingJobSmokeV14Router(env, {
+    internalFetch: gateFetch("github-dispatch") as typeof fetch,
+    oidcFetch: gateFetch("oidc-jwks") as typeof fetch,
+  }));
+  app.use(createCodingJobV14Router(env, codingStores.jobStore, dispatchCodingJob, codingStores.resultStore));
   app.use(createVisualArtifactV15Router(env));
   app.use(createRasterImageV15Router(env));
   app.use(createWorldClassImageV16Router(env));

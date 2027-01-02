@@ -92,6 +92,19 @@ describe('transcribeOriginVoiceAudio', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('fails closed without an injected fetch once enabled, and stays disabled (unchanged) while OFF', async () => {
+    const enabled = await transcribeOriginVoiceAudio(
+      { audio: AUDIO },
+      { env: enabledEnv(), nowMs: DURING_MS, limiter: createOriginVoiceDailyLimiter() },
+    );
+    expect(enabled).toMatchObject({ ok: false, code: 'VOICE_FETCH_NOT_INJECTED', httpStatus: 503, retryable: false });
+    const disabled = await transcribeOriginVoiceAudio(
+      { audio: AUDIO },
+      { env: {}, nowMs: DURING_MS, limiter: createOriginVoiceDailyLimiter() },
+    );
+    expect(disabled).toMatchObject({ ok: false, code: 'VOICE_TRANSCRIBE_DISABLED', httpStatus: 503, retryable: false });
+  });
+
   it('transcribes through the direct ai/run call when every gate passes', async () => {
     const { fetchImpl, calls, runCalls } = mockFetch();
     const result = await transcribeOriginVoiceAudio(

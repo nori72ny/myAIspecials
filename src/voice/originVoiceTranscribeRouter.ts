@@ -74,7 +74,11 @@ function parseDeclaredDurationMs(req: Request): { ok: true; value: number | null
 }
 
 export interface OriginVoiceTranscribeRouterDependencies {
-  fetchImpl?: typeof fetch;
+  // Required: gateFetch('voice') from the composition root. No default
+  // sender; if a caller bypasses the type and omits it, transcription
+  // fails closed (VOICE_FETCH_NOT_INJECTED) once the kill switch is on,
+  // and stays VOICE_TRANSCRIBE_DISABLED while it is off.
+  fetchImpl: typeof fetch;
   limiter?: OriginVoiceDailyLimiter;
   now?: () => number;
 }
@@ -97,7 +101,7 @@ export function requireSafeOriginVoiceTranscribe(env: NodeJS.ProcessEnv = proces
 
 export function createOriginVoiceTranscribeRouter(
   env: NodeJS.ProcessEnv = process.env,
-  dependencies: OriginVoiceTranscribeRouterDependencies = {},
+  dependencies: OriginVoiceTranscribeRouterDependencies,
 ) {
   const router = Router();
 
@@ -122,7 +126,7 @@ export function createOriginVoiceTranscribeRouter(
       { audio, declaredDurationMs: duration.value },
       {
         env,
-        fetchImpl: dependencies.fetchImpl,
+        fetchImpl: dependencies?.fetchImpl,
         limiter: dependencies.limiter,
         nowMs: dependencies.now ? dependencies.now() : undefined,
       },

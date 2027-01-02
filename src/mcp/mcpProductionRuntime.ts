@@ -248,8 +248,11 @@ function tokenCipher(raw: string): McpOAuthTokenCipher {
  */
 export type McpProductionRuntime = McpManagementDependencies & { agentRouter?: ReturnType<typeof createMcpAgentRouter> };
 
-export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = process.env, gateFetch?: GateFetch): McpProductionRuntime | undefined {
+export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv, gateFetch: GateFetch): McpProductionRuntime | undefined {
   if (!isMcpEnabled(env)) return undefined;
+  // Required injection (single-egress B1): a missing/non-function gateFetch
+  // (type bypass) fails closed instead of falling back to the global fetch.
+  if (typeof gateFetch !== 'function') return invalid();
   if (env.FREE_ONLY !== ENABLED) return invalid();
 
   const appOrigin = env.APP_URL?.trim();
@@ -257,7 +260,12 @@ export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = proce
   const appUrl = new URL(appOrigin);
   if (appUrl.protocol !== 'https:' || appUrl.origin !== appOrigin || appUrl.pathname !== '/' || appUrl.search || appUrl.hash) return invalid();
 
-  const authenticate = createSupabaseMcpAuthenticatorFromEnv(env);
+  // Single-egress B1: auth traffic goes through gateFetch('auth') injected
+  // by the composition root (api/index.ts / server.ts). Without injection
+  // the authenticator is undefined and startup fails closed below; there
+  // is no fallback to the global fetch. Gate OFF returns the real fetch
+  // itself, so behaviour is unchanged.
+  const authenticate = createSupabaseMcpAuthenticatorFromEnv(env, gateFetch('auth'));
   const configRaw = env.ORIGIN_MCP_REVIEWED_SERVERS_JSON;
   const databaseRaw = env.ORIGIN_MCP_DATABASE_URL;
   const databaseCaRaw = env.ORIGIN_MCP_DATABASE_CA_BASE64;
@@ -290,15 +298,13 @@ export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = proce
       await verifyMcpOAuthDiscovery({
         server,
         provider,
-        ...(gateFetch ? {
-          guardedFetchFactory: (endpoint: string, fixedHeaders?: Readonly<Record<string, string>>) =>
-            gateFetch('mcp', createNodeMcpFetch({
-              endpoint,
-              allowedOrigins: [new URL(endpoint).origin],
-              maxResponseBytes: 32 * 1024,
-              fixedHeaders,
-            }) as never) as never,
-        } : {}),
+        guardedFetchFactory: (endpoint: string, fixedHeaders?: Readonly<Record<string, string>>) =>
+          gateFetch('mcp', createNodeMcpFetch({
+            endpoint,
+            allowedOrigins: [new URL(endpoint).origin],
+            maxResponseBytes: 32 * 1024,
+            fixedHeaders,
+          }) as never) as never,
       });
     },
   });
@@ -356,10 +362,11 @@ export function createMcpProductionRuntimeFromEnv(env: NodeJS.ProcessEnv = proce
  * If MCP is enabled but Auth/session configuration is incomplete, startup fails closed
  * rather than exposing a partially configured login or refresh surface.
  */
-export function createMcpProductionSessionRouterFromEnv(env: NodeJS.ProcessEnv = process.env, gateFetch?: GateFetch) {
+export function createMcpProductionSessionRouterFromEnv(env: NodeJS.ProcessEnv, gateFetch: GateFetch) {
   if (!isMcpEnabled(env)) return undefined;
+  if (typeof gateFetch !== 'function') return invalid();
   if (env.FREE_ONLY !== ENABLED) return invalid();
-  const router = createSupabaseMcpOwnerSessionRouterFromEnv(env, gateFetch ? gateFetch('auth') : undefined);
+  const router = createSupabaseMcpOwnerSessionRouterFromEnv(env, gateFetch('auth'));
   if (!router) return invalid();
   return router;
 }

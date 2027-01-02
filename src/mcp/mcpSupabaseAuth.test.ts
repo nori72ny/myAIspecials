@@ -75,7 +75,15 @@ describe('Supabase MCP session authentication', () => {
   });
 
   it('remains disabled for incomplete or invalid environment configuration', () => {
-    expect(createSupabaseMcpAuthenticatorFromEnv({})).toBeUndefined();
-    expect(createSupabaseMcpAuthenticatorFromEnv({ SUPABASE_URL: 'http://unsafe.test/', SUPABASE_PUBLISHABLE_KEY: 'key', ORIGIN_OWNER_SUPABASE_USER_IDS: owner })).toBeUndefined();
+    const fetchImpl = vi.fn(async () => response({ id: owner }));
+    expect(createSupabaseMcpAuthenticatorFromEnv({}, fetchImpl)).toBeUndefined();
+    expect(createSupabaseMcpAuthenticatorFromEnv({ SUPABASE_URL: 'http://unsafe.test/', SUPABASE_PUBLISHABLE_KEY: 'key', ORIGIN_OWNER_SUPABASE_USER_IDS: owner }, fetchImpl)).toBeUndefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without an injected fetch even when the environment is complete (no global-fetch fallback)', () => {
+    const completeEnv = { SUPABASE_URL: 'https://project.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'publishable-fixture', ORIGIN_OWNER_SUPABASE_USER_IDS: owner };
+    expect(createSupabaseMcpAuthenticatorFromEnv(completeEnv, undefined)).toBeUndefined();
+    expect(createSupabaseMcpAuthenticatorFromEnv(completeEnv, vi.fn(async () => response({ id: owner })))).toBeTypeOf('function');
   });
 });

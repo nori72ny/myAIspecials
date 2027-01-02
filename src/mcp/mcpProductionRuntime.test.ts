@@ -2,6 +2,11 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createMcpProductionRuntimeFromEnv, createMcpProductionSessionRouterFromEnv } from './mcpProductionRuntime.js';
+import { createGateFetch } from '../server/gate/gateFetch.js';
+
+// Single-egress B1: gateFetch is a required injection. OFF mode returns
+// the real fetch itself, matching production composition (api/index.ts).
+const gateFetch = createGateFetch({});
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const fixtureCa = Buffer.from([
@@ -56,30 +61,34 @@ function enabledEnv(): NodeJS.ProcessEnv {
 
 describe('MCP production runtime composition', () => {
   it('remains disabled without an explicit enable flag, including the owner-session surface', () => {
-    expect(createMcpProductionRuntimeFromEnv({})).toBeUndefined();
-    expect(createMcpProductionSessionRouterFromEnv({})).toBeUndefined();
-    expect(createMcpProductionRuntimeFromEnv({ ...enabledEnv(), ORIGIN_MCP_ENABLED: 'false' })).toBeUndefined();
-    expect(createMcpProductionSessionRouterFromEnv({ ...enabledEnv(), ORIGIN_MCP_ENABLED: 'false' })).toBeUndefined();
+    expect(createMcpProductionRuntimeFromEnv({}, gateFetch)).toBeUndefined();
+    expect(createMcpProductionSessionRouterFromEnv({}, gateFetch)).toBeUndefined();
+    expect(createMcpProductionRuntimeFromEnv({ ...enabledEnv(), ORIGIN_MCP_ENABLED: 'false' }, gateFetch)).toBeUndefined();
+    expect(createMcpProductionSessionRouterFromEnv({ ...enabledEnv(), ORIGIN_MCP_ENABLED: 'false' }, gateFetch)).toBeUndefined();
+    // No injection (type bypass) with MCP enabled fails closed; disabled stays undefined.
+    expect(() => createMcpProductionRuntimeFromEnv(enabledEnv(), undefined as never)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionSessionRouterFromEnv(enabledEnv(), undefined as never)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(createMcpProductionRuntimeFromEnv({}, undefined as never)).toBeUndefined();
   });
 
   it.each(['TRUE', 'True', '1', 'yes', ' true'])(
     'treats a non-exact enable flag (%s) as disabled at both composition points',
     value => {
       const env = { ...enabledEnv(), ORIGIN_MCP_ENABLED: value };
-      expect(createMcpProductionRuntimeFromEnv(env)).toBeUndefined();
-      expect(createMcpProductionSessionRouterFromEnv(env)).toBeUndefined();
+      expect(createMcpProductionRuntimeFromEnv(env, gateFetch)).toBeUndefined();
+      expect(createMcpProductionSessionRouterFromEnv(env, gateFetch)).toBeUndefined();
     },
   );
 
   it('constructs the reviewed OAuth runtime and owner-session router only when prerequisites are present', () => {
     const env = enabledEnv();
-    const runtime = createMcpProductionRuntimeFromEnv(env);
+    const runtime = createMcpProductionRuntimeFromEnv(env, gateFetch);
     expect(runtime).toBeDefined();
     expect(runtime?.appOrigin).toBe('https://origin.example.com');
     expect(runtime?.oauth?.supports('docs')).toBe(true);
     expect(runtime?.oauth?.supports('unknown')).toBe(false);
     expect(runtime?.agentRouter).toBeUndefined();
-    expect(createMcpProductionSessionRouterFromEnv(env)).toBeDefined();
+    expect(createMcpProductionSessionRouterFromEnv(env, gateFetch)).toBeDefined();
   });
 
   it('accepts an explicitly reviewed GitHub-style OAuth profile without resource/issuer response requirements', () => {
@@ -115,7 +124,7 @@ describe('MCP production runtime composition', () => {
     };
     env.ORIGIN_MCP_GITHUB_CLIENT_SECRET = 'fixture-secret';
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    const runtime = createMcpProductionRuntimeFromEnv(env);
+    const runtime = createMcpProductionRuntimeFromEnv(env, gateFetch);
     expect(runtime?.oauth?.supports('docs')).toBe(true);
     expect(runtime?.agentRouter).toBeDefined();
   });
@@ -127,7 +136,7 @@ describe('MCP production runtime composition', () => {
     config[0].executionMode = 'read-only';
     config[0].transportProfile = 'github-file-readonly';
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
   });
 
   it('rejects automatic read-only execution for unverified provider endpoint shapes', () => {
@@ -135,7 +144,7 @@ describe('MCP production runtime composition', () => {
     const config = JSON.parse(env.ORIGIN_MCP_REVIEWED_SERVERS_JSON!) as Array<Record<string, unknown>>;
     config[0].executionMode = 'read-only';
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
   });
 
   it.each([
@@ -179,7 +188,7 @@ describe('MCP production runtime composition', () => {
     };
     env.ORIGIN_MCP_GITHUB_CLIENT_SECRET = 'fixture-secret';
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
   });
 
   it.each([
@@ -191,24 +200,24 @@ describe('MCP production runtime composition', () => {
     ['ORIGIN_MCP_TOKEN_KEYRING_JSON', '{}'],
   ] as const)('fails closed when enabled configuration %s is invalid', (name, value) => {
     const env = { ...enabledEnv(), [name]: value };
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
     if (name === 'FREE_ONLY' || name === 'SUPABASE_PUBLISHABLE_KEY') {
-      expect(() => createMcpProductionSessionRouterFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+      expect(() => createMcpProductionSessionRouterFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
     }
   });
 
   it('rejects database URL SSL parameters so they cannot override the verified CA policy', () => {
     for (const suffix of ['?sslmode=disable', '?sslmode=require', '?sslrootcert=/tmp/other.pem']) {
       const env = { ...enabledEnv(), ORIGIN_MCP_DATABASE_URL: `postgres://fixture:fixture@db.example.com:5432/origin${suffix}` };
-      expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+      expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
     }
   });
 
   it('requires an exact HTTPS application origin for owner-session cookies and OAuth callbacks', () => {
     for (const appUrl of ['http://origin.example.com', 'https://origin.example.com/path', 'https://origin.example.com?x=1']) {
       const env = { ...enabledEnv(), APP_URL: appUrl };
-      expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
-      expect(() => createMcpProductionSessionRouterFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+      expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+      expect(() => createMcpProductionSessionRouterFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
     }
   });
 
@@ -217,7 +226,7 @@ describe('MCP production runtime composition', () => {
     const config = JSON.parse(env.ORIGIN_MCP_REVIEWED_SERVERS_JSON!) as Array<Record<string, unknown>>;
     (config[0].oauth as Record<string, unknown>).redirectUri = 'https://evil.example.com/callback';
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
   });
 
   it('requires an explicit server-side secret reference for reviewed confidential clients', () => {
@@ -227,9 +236,9 @@ describe('MCP production runtime composition', () => {
     oauth.tokenEndpointAuthMethod = 'client_secret_basic';
     oauth.clientSecretEnv = 'ORIGIN_MCP_DOCS_CLIENT_SECRET';
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
     env.ORIGIN_MCP_DOCS_CLIENT_SECRET = 'fixture-secret';
-    expect(createMcpProductionRuntimeFromEnv(env)?.oauth?.supports('docs')).toBe(true);
+    expect(createMcpProductionRuntimeFromEnv(env, gateFetch)?.oauth?.supports('docs')).toBe(true);
   });
 
   it.each([
@@ -244,6 +253,6 @@ describe('MCP production runtime composition', () => {
     const config = JSON.parse(env.ORIGIN_MCP_REVIEWED_SERVERS_JSON!) as Array<Record<string, unknown>>;
     Object.assign(config[0].zeroCostEvidence as Record<string, unknown>, change);
     env.ORIGIN_MCP_REVIEWED_SERVERS_JSON = JSON.stringify(config);
-    expect(() => createMcpProductionRuntimeFromEnv(env)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
+    expect(() => createMcpProductionRuntimeFromEnv(env, gateFetch)).toThrow('MCP_RUNTIME_CONFIG_INVALID');
   });
 });

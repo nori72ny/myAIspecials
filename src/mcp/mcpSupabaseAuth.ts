@@ -10,7 +10,9 @@ export interface McpSupabaseAuthOptions {
   supabaseUrl: string;
   publishableKey: string;
   allowedOwnerIds: readonly string[];
-  fetchImpl?: McpSupabaseAuthFetch;
+  // 必須: 合成点で構築した gateFetch('auth') を注入する。
+  // 既定で global fetch に落ちる経路は持たない (単一egress)。
+  fetchImpl: McpSupabaseAuthFetch;
   timeoutMs?: number;
 }
 export interface McpSupabaseVerifiedSession {
@@ -39,11 +41,11 @@ function normalize(options: McpSupabaseAuthOptions): NormalizedAuth {
   const key = options.publishableKey;
   const owners = new Set(options.allowedOwnerIds.map(value => value.toLowerCase()));
   const timeoutMs = options.timeoutMs ?? 5_000;
-  if (!origin || !key || key.length > 2_048 || /[\r\n]/.test(key) || owners.size < 1 || owners.size > 20
+  if (!origin || !key || typeof options.fetchImpl !== 'function' || key.length > 2_048 || /[\r\n]/.test(key) || owners.size < 1 || owners.size > 20
     || [...owners].some(value => !UUID.test(value)) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 10_000) {
     throw new Error('MCP_AUTH_CONFIG_INVALID');
   }
-  return { origin, key, owners, timeoutMs, fetchImpl: options.fetchImpl ?? fetch };
+  return { origin, key, owners, timeoutMs, fetchImpl: options.fetchImpl };
 }
 
 function cookie(req: Request): string | undefined {
@@ -146,9 +148,13 @@ export function createSupabaseMcpAuthenticator(options: McpSupabaseAuthOptions) 
 }
 
 export function readSupabaseMcpAuthOptionsFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  fetchImpl?: McpSupabaseAuthFetch,
+  env: NodeJS.ProcessEnv,
+  // Required argument: pass gateFetch('auth') from the composition root.
+  // Explicit undefined means "not injected" and disables auth (fail closed);
+  // there is no fallback to the global fetch.
+  fetchImpl: McpSupabaseAuthFetch | undefined,
 ): McpSupabaseAuthOptions | undefined {
+  if (typeof fetchImpl !== 'function') return undefined;
   const supabaseUrl = env.SUPABASE_URL?.trim();
   const publishableKey = env.SUPABASE_PUBLISHABLE_KEY?.trim();
   const allowedOwnerIds = env.ORIGIN_OWNER_SUPABASE_USER_IDS?.split(',').map(value => value.trim()).filter(Boolean);
@@ -157,8 +163,8 @@ export function readSupabaseMcpAuthOptionsFromEnv(
 }
 
 export function createSupabaseMcpAuthenticatorFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  fetchImpl?: McpSupabaseAuthFetch,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: McpSupabaseAuthFetch | undefined,
 ) {
   const options = readSupabaseMcpAuthOptionsFromEnv(env, fetchImpl);
   if (!options) return undefined;
