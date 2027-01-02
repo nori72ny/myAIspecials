@@ -550,7 +550,9 @@ describe('App voice conversation (VC-2)', () => {
     await act(async () => { await refreshVoiceOutputAvailability(installFetch(false)); });
     render(<App language="ja" />);
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「ハイ、ピクセル」（Hi, Pixel）');
+      .toContain('「ハイ、ピクセル」');
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('Hi, Pixel');
     expect(screen.queryByTestId('voice-conversation-start')).toBeNull();
     expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });

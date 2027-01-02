@@ -26,12 +26,17 @@ async function bottomSafeAreaInset(page: Page): Promise<number> {
   });
 }
 
-// The home composer's frame never sits closer than this to the scroll
-// viewport's bottom edge: its bottom padding is
-// max(24px, env(safe-area-inset-bottom, 0px)), so the frame clears the
+// The home group's last element never sits closer than this to the
+// scroll viewport's bottom edge: its bottom margin is
+// max(24px, env(safe-area-inset-bottom, 0px)), so the group clears the
 // Android gesture bar in standalone PWAs where env() resolves to 0
 // (owner report, 2026-11-16). Larger real insets still win via max().
+// Home order unification (2027-01-02): below 640px the starter chips
+// sit 12px below the composer (heading -> composer -> chips, as on
+// desktop), so the chips carry this bottom floor, not the composer.
+// On short screens (<=640px tall) the floor tightens to 8px.
 const COMPOSER_BOTTOM_FLOOR_PX = 24;
+const SHORT_SCREEN_BOTTOM_FLOOR_PX = 8;
 
 test.describe('mobile composer layout', () => {
   test('keeps the first-screen composer low, wide, and visually quiet at 390px', async ({ page }) => {
@@ -72,8 +77,14 @@ test.describe('mobile composer layout', () => {
     expect(inputBox!.width).toBeGreaterThanOrEqual(composerBox!.width - 28);
     expect(composerBox!.height).toBeGreaterThanOrEqual(100);
     expect(composerBox!.height).toBeLessThanOrEqual(136);
-    expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
-    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
+    // Order unification (2027-01-02): the chips follow the composer
+    // at a fixed 12px joint and carry the bottom floor pin.
+    const chipsBox = await page.getByTestId('origin-starter-chips').boundingBox();
+    expect(chipsBox).not.toBeNull();
+    expect(chipsBox!.y - (composerBox!.y + composerBox!.height)).toBeGreaterThanOrEqual(10);
+    expect(chipsBox!.y - (composerBox!.y + composerBox!.height)).toBeLessThanOrEqual(14);
+    expect(chipsBox!.y + chipsBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
+    expect(chipsBox!.y + chipsBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
     // Two-row placement: the input row comes first; the action rail
     // below it carries the conversation entry / add menu on the left
     // and the send action on the right, on one shared baseline.
@@ -116,7 +127,8 @@ test.describe('mobile composer layout', () => {
     await page.goto('/');
     const safeAreaBottom = await bottomSafeAreaInset(page);
     const scrollBottom = await scrollViewportBottom(page);
-    const bottomOffset = Math.max(COMPOSER_BOTTOM_FLOOR_PX, safeAreaBottom) + await scrollViewportBottomPadding(page);
+    // 568px tall is a short screen: the bottom floor is 8px.
+    const bottomOffset = Math.max(SHORT_SCREEN_BOTTOM_FLOOR_PX, safeAreaBottom) + await scrollViewportBottomPadding(page);
 
     const composer = page.locator('.origin-composer');
     const input = page.getByTestId('origin-home-request');
@@ -133,13 +145,21 @@ test.describe('mobile composer layout', () => {
     expect(inputBox && composerBox ? inputBox.width >= composerBox.width - 140 : false).toBe(true);
     expect(addBox?.width).toBeGreaterThanOrEqual(44);
     expect(sendBox?.width).toBeGreaterThanOrEqual(44);
-    expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
-    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
+    // Order unification (2027-01-02): chips 12px below the composer
+    // carry the bottom pin; the layout height subtracts the shrunken
+    // 68px presence row at this height so the group reaches the
+    // scroll viewport's bottom instead of floating 40px short.
+    const chipsBox = await page.getByTestId('origin-starter-chips').boundingBox();
+    expect(chipsBox).not.toBeNull();
+    expect(chipsBox!.y - (composerBox!.y + composerBox!.height)).toBeGreaterThanOrEqual(10);
+    expect(chipsBox!.y - (composerBox!.y + composerBox!.height)).toBeLessThanOrEqual(14);
+    expect(chipsBox!.y + chipsBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
+    expect(chipsBox!.y + chipsBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   });
 });
 
-  test('keeps the home group tight at the top and pins the composer to the bottom at 390px', async ({ page }) => {
+  test('keeps the home group tight at the top and pins the chips to the bottom at 390px', async ({ page }) => {
     const viewport = { width: 390, height: 844 };
     await page.setViewportSize(viewport);
     await page.goto('/');
@@ -179,7 +199,7 @@ test.describe('mobile composer layout', () => {
     // 2026-11-14 calibration, which centred the intro and capped
     // the description-to-composer distance at 30% of the viewport:
     // the group's gaps are the contract, and the flexible void
-    // collects above the bottom-pinned composer instead of inside
+    // collects above the bottom-pinned group instead of inside
     // the group (measured before the fix: presence-to-heading
     // 151px, heading-to-description 64px).
     // Preview residual (2026-12-16): on tall phones the void above
@@ -189,33 +209,23 @@ test.describe('mobile composer layout', () => {
     // stays in the upper band (<55% asserted above).
     expect(headingBox!.y - (presenceBox!.y + presenceBox!.height)).toBeLessThanOrEqual(112);
     expect(descriptionBox!.y - (headingBox!.y + headingBox!.height)).toBeLessThanOrEqual(24);
-    // Chip placement (top-screen simplification spec §3,
-    // 2026-11-29) supersedes the 2026-11-25 group membership: the
-    // chips leave the intro group and attach to the composer —
-    // directly above it below 640px — so the cohesion contract for
-    // the chips is now the fixed 12px joint to the composer
-    // (asserted with slack) and the row staying a single line,
-    // while the intro group keeps them below itself in order.
-    expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(chipsBox!.y);
-    // The always-visible wake/end guide line (2026-12-24 Preview
-    // finding) sits between the chips and the composer: its
-    // two-line height at 390px is part of this gap by design.
-    // Core-flow preset row (2026-12-27): on the home screen the
-    // one-tap mode preset row (44px + 8px margin) also sits in
-    // this gap, directly above the composer, as a single line.
-    // Info-box guide (design spec 2026-12-28): the wake/end guide
-    // is now a boxed surface (py-3, 13px/1.6) instead of a plain
-    // 12px line, so the measured gap at 390px is 177.2px; the
-    // contract is the boxed guide + preset row, not a void.
-    expect(composerBox!.y - (chipsBox!.y + chipsBox!.height)).toBeLessThanOrEqual(180);
+    // Chip placement (home order unification, 2027-01-02)
+    // supersedes the 2026-11-29 spec §3 placement: below 640px the
+    // order matches desktop — heading, description, voice guide,
+    // composer, then the chips 12px below the composer — so the
+    // cohesion contract is the fixed 12px joint under the composer
+    // (asserted with slack), the chips carrying the bottom floor
+    // pin, and the intro group staying above the composer in order.
+    expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
+    expect(chipsBox!.y - (composerBox!.y + composerBox!.height)).toBeGreaterThanOrEqual(10);
+    expect(chipsBox!.y - (composerBox!.y + composerBox!.height)).toBeLessThanOrEqual(14);
     // UI/UX re-inspection fix (2026-12-26, candidate 5): below
     // 640px the chips wrap to two rows instead of scrolling
     // sideways with the 3rd chip cut at the right edge, so the
     // container is two 44px rows plus the 4px row gap.
     expect(chipsBox!.height).toBeLessThanOrEqual(96);
-    expect(descriptionBox!.y + descriptionBox!.height).toBeLessThan(composerBox!.y);
-    expect(composerBox!.y + composerBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
-    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
+    expect(chipsBox!.y + chipsBox!.height).toBeGreaterThanOrEqual(scrollBottom - bottomOffset - 1);
+    expect(chipsBox!.y + chipsBox!.height).toBeLessThanOrEqual(scrollBottom - bottomOffset + 1);
   });
 
 for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 390, height: 560 }]) {

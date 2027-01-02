@@ -35,25 +35,27 @@ describe('ORIGIN top experience regression boundary', () => {
     // K-19 (2026-11-24): the composer action-class geometry contract had
     // no rendered element and was removed as dead CSS.
     expect(functionalUi).not.toContain('.origin-composer__action');
-    expect(functionalUi).toContain('min-height: 44px !important;');
+    expect(functionalUi).toContain('min-height: 44px;');
     expect(functionalUi).toContain('minmax(44px, 1fr)');
     expect(topUi).not.toContain('.artifact-workspace__header');
     expect(topUi).not.toContain('.artifact-workspace__actions > [role="group"]');
   });
 
   it('keeps mobile add-menu geometry functional and its appearance visual', () => {
-    expect(functionalUi).toContain('left: 0 !important;');
-    expect(functionalUi).toContain('bottom: calc(100% + 8px) !important;');
-    expect(functionalUi).toContain('max-height: min(46dvh, 400px) !important;');
-    expect(functionalUi).toContain('min-height: 44px !important;');
+    expect(functionalUi).toContain('left: 0;');
+    expect(functionalUi).toContain('bottom: calc(100% + 8px);');
+    expect(functionalUi).toContain('max-height: min(46dvh, 400px);');
+    expect(functionalUi).toContain('min-height: 44px;');
     expect(functionalUi).not.toContain('bottom: calc(env(safe-area-inset-bottom, 0px) + 82px) !important;');
     expect(functionalUi).not.toContain('background: rgba(15, 23, 42, 0.18);');
     expect(functionalUi).not.toContain('box-shadow: 0 24px 70px');
     expect(topUi).toContain('background: var(--scrim);');
-    // K-20 (2026-11-24): the add-menu panel takes the panel radius (16px)
+    // K-20 (2026-11-24): the add-menu panel takes the panel radius token
+    // (--radius-panel, 16px in index.css)
     // and the popover shadow token at every width.
     const addMenuPanelRule = topUi.match(/\.origin-add-menu__panel \{[^}]*\}/)?.[0] ?? '';
     expect(addMenuPanelRule).toContain('border-radius: var(--radius-panel);');
+    expect(indexCss).toContain('--radius-panel: 16px;');
     expect(addMenuPanelRule).toContain('box-shadow: var(--shadow-2);');
     expect(topUi).toContain('box-shadow: var(--shadow-2) !important;');
     expect(topUi).not.toContain('left: 0 !important;');
@@ -62,10 +64,10 @@ describe('ORIGIN top experience regression boundary', () => {
 
   it('keeps mobile history containment functional and its appearance visual', () => {
     expect(functionalUi).toContain('[data-testid="history-drawer"]');
-    expect(functionalUi).toContain('position: fixed !important;');
-    expect(functionalUi).toContain('top: 70px !important;');
-    expect(functionalUi).toContain('max-height: calc(100dvh - 92px) !important;');
-    expect(functionalUi).toContain('overflow-y: auto !important;');
+    expect(functionalUi).toContain('position: fixed;');
+    expect(functionalUi).toContain('top: 70px;');
+    expect(functionalUi).toContain('max-height: calc(100dvh - 92px);');
+    expect(functionalUi).toContain('overflow-y: auto;');
     expect(functionalUi).not.toContain('border-radius: var(--radius-panel) !important;');
     expect(topUi).toContain('[data-testid="history-drawer"]');
     expect(topUi).toContain('border-radius: var(--radius-panel) !important;');
@@ -76,7 +78,7 @@ describe('ORIGIN top experience regression boundary', () => {
 
   it('keeps mobile chat containment in functional CSS instead of the visual primitive layer', () => {
     expect(functionalUi).toContain('.origin-chat [role="log"] { padding-inline: 12px; }');
-    expect(functionalUi).toContain('width: calc(100% - 16px) !important;');
+    expect(functionalUi).toContain('width: calc(100% - 16px);');
     expect(functionalUi).toContain('margin-bottom: max(4px, env(safe-area-inset-bottom));');
     expect(ultraOptics).not.toContain('.origin-chat [role="log"] { padding-inline: 12px; }');
     expect(ultraOptics).not.toContain('width: calc(100% - 16px) !important;');
@@ -138,20 +140,20 @@ describe('ORIGIN top experience regression boundary', () => {
     expect(topUi).toContain('font-size: 16px !important;');
     expect(topUi).not.toContain('min-height: 116px !important;');
     expect(topUi).not.toContain('max-height: min(176px, 28dvh) !important;');
-    expect(functionalUi).toContain('display: flex !important;');
+    expect(functionalUi).toContain('display: flex;');
     // Two-row composer (simplification spec §1, 2026-11-29): the
     // mobile direction override stacks the input over the action
     // rail like every other width; the single-row override that
     // squeezed the input beside the rail is retired.
-    expect(functionalUi).toContain('flex-direction: column !important;');
-    expect(functionalUi).toContain('align-items: stretch !important;');
+    expect(functionalUi).toContain('flex-direction: column;');
+    expect(functionalUi).toContain('align-items: stretch;');
     expect(functionalUi).not.toContain('flex-direction: row !important;');
     expect(functionalUi).not.toContain('grid-template-columns: minmax(0, 1fr) 44px;');
     expect(functionalUi).not.toContain('grid-template-rows: auto 44px;');
     // K-19 (2026-11-24): the 44px width/height pair belonged to the
     // removed dead action-class rule; live touch targets stay pinned by
     // the min-height rules here and in the canonical shell above.
-    expect(functionalUi).toContain('min-height: 44px !important;');
+    expect(functionalUi).toContain('min-height: 44px;');
     expect(topUi).not.toContain('max-height: 144px !important;');
     expect(functionalUi).not.toContain('bottom: max(10px, env(safe-area-inset-bottom));');
   });

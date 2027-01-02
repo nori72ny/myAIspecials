@@ -94,9 +94,13 @@ describe('VoiceConversationBar', () => {
     // Controls stay fail-closed, but the guide line itself is
     // always on the top screen, Japanese and English together.
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「ハイ、ピクセル」（Hi, Pixel）');
+      .toContain('「ハイ、ピクセル」');
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「バイバイ、ピクセル」（Bye-bye, Pixel）');
+      .toContain('Hi, Pixel');
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('「バイバイ、ピクセル」');
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('Bye-bye, Pixel');
     expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
     expect(screen.queryByTestId('voice-conversation-wake-toggle')).toBeNull();
   });
@@ -106,7 +110,9 @@ describe('VoiceConversationBar', () => {
     const { controller } = makeController(false);
     render(<VoiceConversationBar language="ja" controller={controller} />);
     expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toContain('「ハイ、ピクセル」（Hi, Pixel）');
+      .toContain('「ハイ、ピクセル」');
+    expect(screen.getByTestId('voice-conversation-guide').textContent)
+      .toContain('Hi, Pixel');
     expect(screen.queryByTestId('voice-conversation-main')).toBeNull();
   });
 
@@ -139,8 +145,11 @@ describe('VoiceConversationBar', () => {
     await act(async () => { await refreshVoiceOutputAvailability(healthFetch(true)); });
     const { controller } = makeController();
     render(<VoiceConversationBar language="ja" controller={controller} />);
-    expect(screen.getByTestId('voice-conversation-guide').textContent)
-      .toBe('呼びかけ待受ONで開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます');
+    // Round 9: one-line summary, full old-name/English text in the fold.
+    expect(screen.getByTestId('voice-conversation-guide-summary').textContent)
+      .toBe('音声で始める：「ハイ、ピクセル」／終わる：「バイバイ、ピクセル」');
+    expect(screen.getByTestId('voice-conversation-guide-detail').textContent)
+      .toBe('待受ONで開始、会話中に終了。旧名でも開始できます：「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」。英語：Hi, Pixel／Bye-bye, Pixel');
   });
 
   it('tells the owner while listening that 「バイバイ、ピクセル」 ends the conversation', async () => {

@@ -37,22 +37,22 @@ const tier500 = tier('@media (max-width: 639px) and (max-height: 500px)');
 describe('ORIGIN starter chips at short heights (390x480 overlap)', () => {
   it('applies the round-8 compaction to phone widths, not just <=379px', () => {
     expect(tier640).toContain('.origin-orin-presence__disc');
-    expect(tier640).toContain('width: 56px !important;');
+    expect(tier640).toContain('width: 56px;');
     expect(tier640).toContain('[data-testid="voice-conversation-bar"]');
     expect(functionalCss).not.toContain('@media (max-width: 379px) and (max-height: 640px)');
   });
 
   it('compacts further below 560px tall so 390x480 clears the chips', () => {
-    expect(tier560).toContain('width: 40px !important;');
+    expect(tier560).toContain('width: 40px;');
     expect(tier560).toContain('font-size: 22px !important;');
-    expect(tier560).toContain('padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)) !important;');
+    expect(tier560).toContain('padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));');
     expect(tier560).toContain('min-height: 40px !important;');
   });
 
   it('compacts once more below 500px tall so 320x480 also clears', () => {
-    expect(tier500).toContain('width: 32px !important;');
+    expect(tier500).toContain('width: 32px;');
     expect(tier500).toContain('font-size: 20px !important;');
-    expect(tier500).toContain('font-size: 11px !important;');
+    expect(tier500).toContain('font-size: 11px;');
     expect(tier500).toContain('padding-block: 0 !important;');
   });
 

@@ -180,7 +180,7 @@ test.describe('ORIGIN Personal 2.0 production surface', () => {
       const add = page.getByTestId('origin-add-menu-toggle');
       const send = page.getByTestId('start-request-button');
 
-      await expect(input).toHaveAttribute('placeholder', 'やりたいことを、そのまま入力してください');
+      await expect(input).toHaveAttribute('placeholder', '何を手伝いましょうか？');
       await expect(add).toHaveText('＋');
       await expect(send).toHaveText('');
       await expect(send.locator('svg')).toHaveCount(1);

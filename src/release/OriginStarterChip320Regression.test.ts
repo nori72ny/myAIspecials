@@ -35,9 +35,9 @@ describe('ORIGIN starter chips at 320px (round 8 P0)', () => {
 
   it('compacts the vertical stack so the sticky composer clears the chips', () => {
     expect(block).toContain('.origin-orin-presence__disc');
-    expect(block).toContain('width: 56px !important;');
+    expect(block).toContain('width: 56px;');
     expect(block).toContain('[data-testid="voice-conversation-bar"]');
-    expect(block).toContain('line-height: 1.45 !important;');
+    expect(block).toContain('line-height: 1.45;');
   });
 
   it('stays scoped to short small screens and keeps tap height', () => {
