@@ -12,6 +12,7 @@
 import type { OriginSearchProviderId } from "./originSearchProviderCatalog.js";
 import { isSafeHttpsUrl } from "./originSafeHttpsUrl.js";
 import { originSuperlativeNameCategory, originSuperlativeRetrievalQueries } from "./originSearchClassifier.js";
+import { composeRankTableExcerpt, isRankListPageTitle } from "../research/groundedResearchRankList.js";
 
 export { isSafeHttpsUrl } from "./originSafeHttpsUrl.js";
 
@@ -1598,6 +1599,50 @@ export async function searchWikipediaSourcesObserved(
       }
     } catch {
       // Enrichment is best-effort; the search snippets remain the evidence.
+    }
+  }
+  // Rank-table excerpt enrichment (2027-01-02 re-inspection
+  // Q2/Q3 completeness): a list page （日本の湖沼一覧 /
+  // 日本の山一覧（高さ順）) states the whole ranking in its
+  // table, but the enrichment above takes the extract's first
+  // 2,000 chars — intro prose, before the rows — so the
+  // deterministic rank reader confirmed only what prose
+  // stated (3位+上位 group / 1位 only). For list pages only,
+  // one batched keyless full-extract call composes the excerpt
+  // from the lead plus the 順位-header segment. Best-effort
+  // exactly like the enrichment above: any failure, or an
+  // extract with no rank header, keeps the standing excerpt.
+  const listIndexes = sources
+    .map((source, index) => (isRankListPageTitle(source.title) ? index : -1))
+    .filter((index) => index >= 0);
+  if (listIndexes.length > 0) {
+    try {
+      const titlesParam = listIndexes.map((index) => sourcePageKeys[index]).join("|");
+      const extractsUrl =
+        `${origin}/w/api.php?action=query&format=json&formatversion=2&prop=extracts` +
+        `&explaintext=1&exlimit=max&titles=${encodeURIComponent(titlesParam)}`;
+      const payload = await requestJson<WikipediaExtractsResponse>("wikipedia", deps, extractsUrl, { headers });
+      const extractByTitle = new Map<string, string>();
+      for (const page of payload?.query?.pages ?? []) {
+        if (typeof page?.title === "string" && typeof page?.extract === "string") {
+          extractByTitle.set(page.title, page.extract);
+        }
+      }
+      for (const index of listIndexes) {
+        const source = sources[index];
+        const extract = extractByTitle.get(source.title)
+          ?? extractByTitle.get((sourcePageKeys[index] ?? "").replace(/_/g, " "));
+        const composed = typeof extract === "string" ? composeRankTableExcerpt(extract) : null;
+        if (composed && composed.length > source.excerpt.length) {
+          sources[index] = {
+            ...source,
+            excerpt: composed,
+            evidenceLevel: "extracted",
+          };
+        }
+      }
+    } catch {
+      // Enrichment is best-effort; the standing excerpts remain the evidence.
     }
   }
   return { sources, screenedOutCount, screenedOutDomainCounts, screenedOutTierCounts, screenedOutTitles, rescuedCandidates };

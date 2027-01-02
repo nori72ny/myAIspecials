@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { OriginResearchSource } from "../legacy/originResearchSource.js";
 import {
+  composeRankTableExcerpt,
+  isRankListPageTitle,
   isRankOrderQuestion,
+  rankAnswerHasRankForm,
   rankOrderSynthesisContract,
   tryBuildRankListAnswer,
 } from "./groundedResearchRankList.js";
+import { selectOriginSearchSourcesWithObservation } from "../search/originSearchGrounding.js";
 import { tryGroundedResearchReconstruction } from "./groundedResearchReconstruction.js";
 import { buildGroundedResearchSynthesisPrompt } from "./groundedResearchSynthesisV12.js";
 
@@ -568,5 +572,137 @@ describe("2027-01-02 re-inspection shapes (7.7/10, major 1)", () => {
     expect(contract).toContain("消去法で導いた順位は、導出に使った全ての出典を併記");
     expect(contract).toContain("三角点の標高のように定義の異なる値");
     expect(contract).toContain("最高地点の値があればそちらを優先");
+  });
+});
+
+/**
+ * 2027-01-02 re-inspection (ChatGPT, 4.8/10, one major defect,
+ * regressing from 7.7): Q1 landed on the source-excerpt list
+ * (五大湖・桧原湖・氷底湖 mixed in, no rank form); Q2 confirmed
+ * only 3位 + an unresolved upper group (1・2位の内訳なし); Q3
+ * confirmed only 1位 富士山 (2位以降なし). Structural causes:
+ * the rank landing was conditional in the router, the list
+ * page was dropped at selection / its excerpt was intro prose
+ * only, and an ahead group with stated values stayed
+ * unresolved. These tests pin the fixes; the router-level
+ * guarantee is pinned in originChatRouterRankGuarantee.test.ts.
+ */
+describe("2027-01-02 re-inspection shapes (4.8/10, major 1)", () => {
+  it("Q2 completeness: ahead group with stated areas resolves 1位/2位 by value-ordered elimination", () => {
+    const biwaArea = source({
+      title: "琵琶湖",
+      url: "https://ja.wikipedia.org/wiki/琵琶湖",
+      excerpt: "琵琶湖は滋賀県にある湖である。面積は669.26平方キロメートルである。",
+    });
+    const kasumiArea = source({
+      title: "霞ヶ浦",
+      url: "https://ja.wikipedia.org/wiki/霞ヶ浦",
+      excerpt: "霞ヶ浦は茨城県にある湖である。面積は168.20km²である。",
+    });
+    const answer = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [saroma(), biwaArea, kasumiArea],
+      language: "ja",
+    });
+    expect(answer).not.toBeNull();
+    expect(answer!.text).toContain("- 1位 琵琶湖（669.26平方キロメートル）");
+    expect(answer!.text).toContain("- 2位 霞ヶ浦（168.20km²）");
+    expect(answer!.text).toContain("- 3位 サロマ湖（約152平方キロメートル）");
+    expect(answer!.text).toContain("消去法と値の比較で導出");
+    // Derivation cites the ahead sentence (S1) and both value sources.
+    expect(answer!.text).toContain("[S1]");
+    expect(answer!.text).toContain("[S2]");
+    expect(answer!.text).toContain("[S3]");
+    expect(answer!.text).not.toContain("順位の内訳は出典で確認できず");
+  });
+
+  it("value-ordered elimination stays unresolved when a value is missing or tied", () => {
+    const biwaArea = source({
+      title: "琵琶湖",
+      url: "https://ja.wikipedia.org/wiki/琵琶湖",
+      excerpt: "琵琶湖は滋賀県にある湖である。面積は669.26平方キロメートルである。",
+    });
+    const missing = tryBuildRankListAnswer({
+      question: L2_QUESTION,
+      sources: [saroma(), biwaArea],
+      language: "ja",
+    });
+    expect(missing!.text).not.toContain("- 1位");
+    expect(missing!.text).toContain("3位より上位（順位の内訳は出典で確認できず）: 琵琶湖、霞ヶ浦");
+  });
+
+  it("rank-form detection: excerpt list is not rank form, rank list and abstention are", () => {
+    expect(rankAnswerHasRankForm(
+      "公開情報を5件取得しましたが、要約した回答を作成できなかったため、確認できた範囲と出典の一覧をお伝えします。\n\n### S1 · ja.wikipedia.org\n\n[五大湖](https://ja.wikipedia.org/wiki/五大湖)",
+    )).toBe(false);
+    expect(rankAnswerHasRankForm("- 1位 琵琶湖 [S1](https://example.jp)")).toBe(true);
+    expect(rankAnswerHasRankForm(
+      "取得した出典では、順位の形で確認できた項目がありませんでした。",
+    )).toBe(true);
+  });
+
+  it("list-page titles are recognized; ordinary articles are not", () => {
+    expect(isRankListPageTitle("日本の湖沼一覧")).toBe(true);
+    expect(isRankListPageTitle("日本の山一覧 (高さ順)")).toBe(true);
+    expect(isRankListPageTitle("国の面積順リスト")).toBe(true);
+    expect(isRankListPageTitle("琵琶湖")).toBe(false);
+    expect(isRankListPageTitle("五大湖")).toBe(false);
+  });
+
+  it("composeRankTableExcerpt reaches the table rows past the intro prose", () => {
+    const intro = "日本の山一覧（高さ順）は、標高順の日本の山の一覧である。".repeat(60);
+    const extract = `${intro}\n\n== 高さ順の100山リスト ==\n順位 山名 よみ 標高/m 山系 都道府県\n1 富士山 ふじさん 3776.12 独立峰 山梨県 静岡県\n2 北岳 きただけ 3193.2 赤石山脈 山梨県\n3 奥穂高岳 おくほたかだけ 3190 飛騨山脈 長野県 岐阜県`;
+    const composed = composeRankTableExcerpt(extract);
+    expect(composed).not.toBeNull();
+    expect(composed).toContain("順位 山名 よみ 標高/m");
+    expect(composed).toContain("2 北岳 きただけ 3193.2");
+    // The composed excerpt feeds the rank reader end to end (Q3
+    // completeness: 2位以降も提示される).
+    const table = source({
+      title: "日本の山一覧 (高さ順)",
+      url: "https://ja.wikipedia.org/wiki/日本の山一覧_(高さ順)",
+      excerpt: composed!,
+    });
+    const answer = tryBuildRankListAnswer({
+      question: "日本の山を高い順に教えてください。",
+      sources: [table],
+      language: "ja",
+    });
+    expect(answer!.text).toContain("- 1位 富士山（標高3776.12m） [S1]");
+    expect(answer!.text).toContain("- 2位 北岳（標高3193.2m） [S1]");
+    expect(answer!.text).toContain("- 3位 奥穂高岳（標高3190m） [S1]");
+    expect(composeRankTableExcerpt("表のない文章である。")).toBeNull();
+  });
+
+  it("selection prefers the list page for a rank-order question (Q1 pool shape)", () => {
+    const candidate = (title: string, providerScore: number) => ({
+      title,
+      url: `https://ja.wikipedia.org/wiki/${encodeURIComponent(title)}`,
+      excerpt: `${title}についての記述である。`,
+      providerId: "wikipedia" as const,
+      domain: "ja.wikipedia.org",
+      authorityTier: "specialist" as const,
+      evidenceLevel: "snippet" as const,
+      providerScore,
+    });
+    const pool = [
+      candidate("五大湖", 0.95),
+      candidate("桧原湖", 0.9),
+      candidate("氷底湖", 0.85),
+      candidate("琵琶湖", 0.8),
+      candidate("サロマ湖", 0.75),
+      candidate("日本の湖沼一覧", 0.5),
+    ];
+    const { selected } = selectOriginSearchSourcesWithObservation(pool, 5, {
+      perArticleWikipedia: true,
+      rankOrderQuestion: true,
+    });
+    expect(selected.map((item) => item.title)).toContain("日本の湖沼一覧");
+    expect(selected[0]?.title).toBe("日本の湖沼一覧");
+    // Without the rank flag the standing order is unchanged.
+    const plain = selectOriginSearchSourcesWithObservation(pool, 5, {
+      perArticleWikipedia: true,
+    });
+    expect(plain.selected.map((item) => item.title)).not.toContain("日本の湖沼一覧");
   });
 });

@@ -54,6 +54,7 @@ import {
 import { buildComparisonRows, verifiedComparisonSources } from "../research/originComparisonTable.js";
 import { comparisonCatalogForGenre } from "../research/originComparisonCatalog.js";
 import { classifyRecoverySourceRole } from "../research/groundedResearchValueExtraction.js";
+import { isRankListPageTitle, isRankOrderQuestion } from "../research/groundedResearchRankList.js";
 import {
   defaultOriginSearchCache,
   ORIGIN_SEARCH_CACHE_TTL_MS,
@@ -1280,6 +1281,17 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
      */
     superlativeCategory?: string | null;
     /**
+     * A rank-order question （大きい順 / 高い順 / ランキング…):
+     * the list page that states the whole ranking
+     * （日本の湖沼一覧 / 日本の山一覧（高さ順）) outranks
+     * individual/out-of-scope articles in selection.
+     * Production Q1 (2027-01-02) kept 日本の湖沼一覧 in the
+     * pool but dropped it at selection (duplicate-domain /
+     * over-limit) behind 五大湖・桧原湖・氷底湖, so the
+     * deterministic rank reader never saw the table.
+     */
+    rankOrderQuestion?: boolean;
+    /**
      * The planned topics' own release-page URLs (DR-P29, register
      * §39): the deterministic pages the official routing itself
      * fetched because they are where the topic's value is
@@ -1463,6 +1475,8 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     const text = `${source.title}\n${source.excerpt}`;
     return SUPERLATIVE_STATING_PATTERN.test(text) && text.includes(category) ? -1 : 0;
   };
+  const rankListPageRank = (source: T): number =>
+    options?.rankOrderQuestion && isRankListPageTitle(source.title) ? -1 : 0;
   const sorted = [...unique].sort((a, b) => {
     const tierDiff = ORIGIN_TIER_WEIGHT[b.authorityTier] - ORIGIN_TIER_WEIGHT[a.authorityTier];
     if (tierDiff !== 0) return tierDiff;
@@ -1470,6 +1484,8 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     if (subRankDiff !== 0) return subRankDiff;
     const roleDiff = sourceRoleRank(a) - sourceRoleRank(b);
     if (roleDiff !== 0) return roleDiff;
+    const rankListDiff = rankListPageRank(a) - rankListPageRank(b);
+    if (rankListDiff !== 0) return rankListDiff;
     const statingDiff = superlativeStatingRank(a) - superlativeStatingRank(b);
     if (statingDiff !== 0) return statingDiff;
     const scoreDiff = (b.providerScore ?? 0) - (a.providerScore ?? 0);
@@ -3195,7 +3211,14 @@ export async function executeOriginSearchGrounding(
   // so the downstream synthesis and name verification see the
   // article whose text states the superlative.
   const superlativeCategory = originSuperlativeNameCategory(message);
-  const perArticleSelection = coverageAssessed || superlativeCategory !== null;
+  // Rank-order questions (2027-01-02 re-inspection Q1-Q3):
+  // per-article Wikipedia diversity, so the list page and the
+  // subject articles can coexist in the packet instead of the
+  // one-per-domain rule keeping only the first article, and
+  // the list page itself is selection-preferred (see the
+  // rankOrderQuestion selection option).
+  const rankOrderQuestion = isRankOrderQuestion(message);
+  const perArticleSelection = coverageAssessed || superlativeCategory !== null || rankOrderQuestion;
 
   let selection = selectOriginSearchSourcesWithObservation(
     kept,
@@ -3211,6 +3234,7 @@ export async function executeOriginSearchGrounding(
       expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
       perArticleWikipedia: perArticleSelection,
       superlativeCategory,
+      rankOrderQuestion,
       releasePageUrls: releasePageUrlSet,
     },
   );
@@ -3324,6 +3348,7 @@ export async function executeOriginSearchGrounding(
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: perArticleSelection,
       superlativeCategory,
+      rankOrderQuestion,
                   releasePageUrls: releasePageUrlSet,
                 },
               );
@@ -3484,6 +3509,7 @@ export async function executeOriginSearchGrounding(
               expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
               perArticleWikipedia: perArticleSelection,
       superlativeCategory,
+      rankOrderQuestion,
               releasePageUrls: releasePageUrlSet,
             },
           );
@@ -4052,6 +4078,7 @@ export async function executeOriginSearchGrounding(
                   expectedEdition: officialPlan?.queries[0]?.expectedEdition ?? null,
                   perArticleWikipedia: perArticleSelection,
       superlativeCategory,
+      rankOrderQuestion,
                   releasePageUrls: releasePageUrlSet,
                 },
               );
