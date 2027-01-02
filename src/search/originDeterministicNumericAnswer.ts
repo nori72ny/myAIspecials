@@ -1229,12 +1229,13 @@ export function parseOriginDeterministicNumericQuestion(
   if (!core) return null;
   // List-first statistics need the commas questionCore strips, so
   // they read a raw core (NFKC + whitespace + trailing punctuation).
-  const rawCore = (message ?? "")
+  const rawNormalized = (message ?? "")
     .normalize("NFKC")
     .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[。.？?！!]+$/, "")
     .trim();
+  let rawEnd = rawNormalized.length;
+  while (rawEnd > 0 && TRAILING_PUNCTUATION.has(rawNormalized[rawEnd - 1] as string)) rawEnd -= 1;
+  const rawCore = rawNormalized.slice(0, rawEnd).trim();
   return (
     parseListFirstStatistics(rawCore)
     ?? parseTaxChains(core)
