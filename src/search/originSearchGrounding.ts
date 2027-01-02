@@ -1417,7 +1417,23 @@ export function selectOriginSearchSourcesWithObservation<T extends OriginSearchS
     // there, so within its domain it outranks any search hit,
     // and the one-per-domain rule then drops the search hits
     // instead of the value page.
-    if (options?.releasePageUrls?.has(source.url.split("#")[0])) rank -= 8;
+    if (options?.releasePageUrls?.has(source.url.split("#")[0])) {
+      rank -= 8;
+      // Headline-pool slice (2027-01-02, build 4568857c): a topic
+      // may carry two release pages on one domain — the results
+      // (index) page plus its summary document (Labour Force
+      // Survey: tsuki/index.html + tsuki/pdf/gaiyou.pdf, both
+      // stat.go.jp). Both took the same -8, so pool order decided
+      // the domain's single slot and the index page, whose
+      // excerpt states no usable headline sentence, won over the
+      // summary that states the figure; the official headline
+      // then could not form even when both pages were fetched.
+      // The summary document (the curated .pdf release page)
+      // ranks one step above the index page within the release
+      // pages; non-release same-domain hits still lose the slot
+      // exactly as DR-P29 fixed.
+      if (/\.pdf(?:[?#]|$)/i.test(source.url)) rank -= 1;
+    }
     const expectedEdition = options?.expectedEdition ?? null;
     if (expectedEdition) {
       const edition = parseOriginOfficialEdition(source.title)
@@ -1923,6 +1939,20 @@ interface OfficialReleasePageFetchOutcome {
  * target is left to the extract fallback below. Fail-soft by
  * contract: any failure resolves to null.
  */
+/**
+ * Headline-pool slice (2027-01-02, build 4568857c): the text
+ * window for a deterministic release page and for the statistical
+ * official extract stage. The default 2000-char window keeps
+ * value-bearing sentences in document order, and a statistics
+ * release states many numeric sentences before the asked figure
+ * （就業者数・就業率 precede 完全失業率）, so the headline
+ * sentence was windowed out of the very document fetched to
+ * state it. These pages are fixed official URLs (or the adopted
+ * official source of a statistical question), so the wider
+ * window is bounded and carries no user text.
+ */
+const OFFICIAL_RELEASE_TEXT_WINDOW_CAP = 6000;
+
 async function fetchDirectReleasePageText(
   deps: ResolvedDeps,
   url: string,
@@ -1931,7 +1961,7 @@ async function fetchDirectReleasePageText(
   const html = await fetchKeylessPageHtml(deps, url, timeoutMs);
   if (!html) return null;
   if (/^\s*%PDF/.test(html)) return null;
-  const text = extractOriginPageText(html);
+  const text = extractOriginPageText(html, OFFICIAL_RELEASE_TEXT_WINDOW_CAP);
   return text ? text : null;
 }
 
@@ -1982,7 +2012,12 @@ async function fetchOfficialReleasePageCandidates(
       try {
         const extract = await extractTavilyPages(
           missing.map((target) => target.url),
-          { fetchImpl: deps.fetchImpl, timeoutMs, apiKey: tavilyApiKey(deps) },
+          {
+            fetchImpl: deps.fetchImpl,
+            timeoutMs,
+            apiKey: tavilyApiKey(deps),
+            windowCap: OFFICIAL_RELEASE_TEXT_WINDOW_CAP,
+          },
         );
         if (extract.creditsUsed > 0) deps.counter.record("tavily", extract.creditsUsed, deps.now());
         for (const [url, text] of extract.pages) texts.set(url, text);
@@ -4123,6 +4158,9 @@ export async function executeOriginSearchGrounding(
         }
         const extract = await extractTavilyPages(targets, {
           fetchImpl: deps.fetchImpl,
+          ...(statisticalOfficialExtract
+            ? { windowCap: OFFICIAL_RELEASE_TEXT_WINDOW_CAP }
+            : {}),
           timeoutMs: Math.max(1, remainingMs()),
           apiKey: tavilyApiKey(deps),
         });

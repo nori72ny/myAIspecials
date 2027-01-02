@@ -1200,15 +1200,19 @@ describe("searchTavilySources", () => {
     // text stating 何歳 matched nothing) and the head noun 年金
     // never standing as a term (the official page is titled
     // 老齢基礎年金…, which contains 年金 but not 国民年金).
-    // The fix keeps the screen strict — the official page still
-    // screens out at this layer, because its title carries no
-    // primary term — and repairs the two fusions where they
-    // belong: 原則 joins the generic prefixes (so 何歳 is a
-    // primary term and the freee page now passes the screen on
-    // its own terms), and the rescue bar's text match may be
-    // completed by the head-noun suffix once a primary term has
-    // matched (so the official page, whose text names 国民年金
-    // and whose title carries 年金, is rescuable).
+    // The fix repairs the two fusions where they belong: 原則
+    // joins the generic prefixes (so 何歳 is a primary term and
+    // the freee page passes the screen on its own terms), and
+    // the rescue bar's text match may be completed by the
+    // head-noun suffix once a primary term has matched (so the
+    // official page, whose text names 国民年金 and whose title
+    // carries 年金, is rescuable). Headline-pool slice
+    // (2027-01-02): the official page now also passes the screen
+    // itself — an official-tier candidate whose body names the
+    // compound indicator （国民年金） no longer needs a title
+    // hit, because ESRI's generically titled 「結果の概要」 was
+    // screen-dropped in production while a value-less index
+    // page took the domain slot and the rescue never fired.
     const { fetchImpl } = routedFetch([
       {
         match: "api.tavily.com/search",
@@ -1243,8 +1247,8 @@ describe("searchTavilySources", () => {
       topic: "general",
       timeRange: "year",
     });
-    expect(outcome.sources.map((source) => source.domain)).toEqual(["freee.co.jp"]);
-    expect(outcome.screenedOutCount).toBe(2);
+    expect(outcome.sources.map((source) => source.domain)).toEqual(["nenkin.go.jp", "freee.co.jp"]);
+    expect(outcome.screenedOutCount).toBe(1);
     // The rescue bar is where the official page is recovered:
     // its text matches the primary 国民年金 and the suffix 年金
     // completes the two-term match.
