@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
  * UI/UX external re-inspection round 8 (2027-01-02) P0: at 320x568
  * the four starter chips wrapped one per row (182px) and the sticky
  * bottom composer covered chips 2-4 (invisible, untappable,
- * measured overlap 162px). Short small screens only (<=379px wide
- * and <=640px tall): chips compact to two per row (container 90px),
+ * measured overlap 162px). Short phone screens only (<=639px wide
+ * and <=640px tall; widened from <=379px for the 390x480
+ * overlap): chips compact to two per row (container 90px),
  * presence disc 96px -> 56px, voice guide compacts with its full
  * text (old names included) still visible. Mirror-measured after:
  * overlap 0px, all chip centres hit-test to the chip, 390x844
@@ -15,8 +16,10 @@ import { describe, expect, it } from 'vitest';
  */
 const root = resolve(process.cwd(), 'src');
 const functionalCss = readFileSync(resolve(root, 'origin-functional-ui.css'), 'utf8');
+const tier1Start = functionalCss.indexOf('@media (max-width: 639px) and (max-height: 640px)');
 const block = functionalCss.slice(
-  functionalCss.lastIndexOf('@media (max-width: 379px) and (max-height: 640px)'),
+  tier1Start,
+  functionalCss.indexOf('@media (max-width: 639px) and (max-height: 560px)'),
 );
 
 describe('ORIGIN starter chips at 320px (round 8 P0)', () => {
@@ -38,7 +41,7 @@ describe('ORIGIN starter chips at 320px (round 8 P0)', () => {
   });
 
   it('stays scoped to short small screens and keeps tap height', () => {
-    expect(block.startsWith('@media (max-width: 379px) and (max-height: 640px)')).toBe(true);
+    expect(block.startsWith('@media (max-width: 639px) and (max-height: 640px)')).toBe(true);
     expect(block).not.toContain('min-height');
     expect(block).not.toMatch(/\.origin-starter-chip \{[^}]*height/);
   });
