@@ -27,10 +27,14 @@
  *
  * Establishment discipline: the reconstruction is established only
  * when the vote fires or at least one sentence survives every gate
- * above. Anything less returns not-established and the caller falls
- * back to the standing partial answer — the reconstruction can only
- * ever replace the sources-only template, never an adopted
- * synthesis, and never make a landing worse. Numeric discipline
+ * above — plus the two explicit-abstention landings (rank-order,
+ * and commercial-attribute asks whose retrieved sentences state no
+ * such figure), where quoting the retrieved text would pose as an
+ * answer it is not. Anything less returns not-established and the
+ * caller falls back to the standing partial answer — the
+ * reconstruction can only ever replace the sources-only template,
+ * never an adopted synthesis, and never make a landing worse.
+ * Numeric discipline
  * holds by construction: every number in the output comes from a
  * confirmed vote value or from inside a verbatim source sentence
  * cited to that source.
@@ -87,7 +91,7 @@ export const GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES = 5;
  */
 export const GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS = 240;
 
-export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list";
+export type GroundedResearchReconstructionVia = "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list" | "commercial-abstention";
 
 export interface GroundedResearchReconstructionAttempt {
   established: boolean;
@@ -404,6 +408,105 @@ function buildLedgerPartialAnswer(input: {
 }
 
 /**
+ * Commercial-attribute ask (2027-01-02 external re-inspection Q4):
+ * 「○○カードの年会費はいくらですか」 retrieved a generic
+ * credit-card article, synthesis was blocked, and the packet
+ * landing quoted sentences that merely contained カード (and, in
+ * one, an unrelated 「約150年」) — no fee was stated, yet no
+ * abstention was stated either: an unrelated quote dump posed as
+ * the answer. For a question that asks FOR a named commercial
+ * figure (fee / price / rate …), a quoted sentence may ride only
+ * when it states that attribute (or a synonym) together with a
+ * commercial value; when no selected sentence does, the landing
+ * is an explicit abstention, not the quote dump. Generic asks
+ * （価格・料金・費用） accept any yen/dollar value statement, since
+ * the value sentence often omits the generic noun; specific
+ * attributes （年会費・還元率・手数料…) must be named, so a
+ * sentence stating a DIFFERENT figure （入会金5,000円 answering a
+ * 年会費 question) cannot ride. 「無料」 is a stated value, and so
+ * is an explicitly undecided/unannounced figure （価格は未定です):
+ * the source HAS stated the figure's status, so abstaining with
+ * 「確認できませんでした」 would contradict it — the abstention
+ * therefore never fires when a quotable excerpt sentence states
+ * the figure/status, even if the packet relevance gate dropped
+ * that sentence from the quote pool. A compound ask that also
+ * asks a non-commercial facet （発売日と価格を教えて) keeps the
+ * unfiltered quote pool: filtering to the price sentence — or
+ * abstaining on the whole answer — would discard the other
+ * facet the sources state.
+ */
+const COMMERCIAL_ATTRIBUTE_ASKS: readonly {
+  ask: RegExp;
+  stated: RegExp;
+  labelJa: string;
+  labelEn: string;
+}[] = [
+  { ask: /年会費/, stated: /年会費|年額/, labelJa: "年会費", labelEn: "annual fee" },
+  { ask: /月額料金|月額/, stated: /月額|月々|毎月/, labelJa: "月額料金", labelEn: "monthly fee" },
+  { ask: /還元率|ポイント還元/, stated: /還元率|ポイント還元|還元/, labelJa: "還元率", labelEn: "return rate" },
+  { ask: /割引率/, stated: /割引率|割引/, labelJa: "割引率", labelEn: "discount rate" },
+  { ask: /手数料/, stated: /手数料/, labelJa: "手数料", labelEn: "fee" },
+  { ask: /入会金/, stated: /入会金/, labelJa: "入会金", labelEn: "joining fee" },
+  { ask: /利用料金|利用料/, stated: /利用料金|利用料/, labelJa: "利用料金", labelEn: "usage fee" },
+  { ask: /会費/, stated: /会費/, labelJa: "会費", labelEn: "membership fee" },
+  { ask: /送料/, stated: /送料/, labelJa: "送料", labelEn: "shipping fee" },
+  { ask: /参加費/, stated: /参加費/, labelJa: "参加費", labelEn: "participation fee" },
+  { ask: /保険料/, stated: /保険料/, labelJa: "保険料", labelEn: "insurance premium" },
+  { ask: /家賃/, stated: /家賃/, labelJa: "家賃", labelEn: "rent" },
+  { ask: /学費|授業料/, stated: /学費|授業料/, labelJa: "学費・授業料", labelEn: "tuition" },
+  { ask: /宿泊費|宿泊料金/, stated: /宿泊費|宿泊料金|宿泊料/, labelJa: "宿泊料金", labelEn: "lodging fee" },
+  { ask: /annual fee/i, stated: /annual fee/i, labelJa: "年会費", labelEn: "annual fee" },
+  { ask: /monthly fee/i, stated: /monthly fee/i, labelJa: "月額料金", labelEn: "monthly fee" },
+  { ask: /cashback|return rate/i, stated: /cashback|return rate/i, labelJa: "還元率", labelEn: "cashback rate" },
+  // Generic price asks last: a value statement alone may ride.
+  { ask: /価格|値段|料金|費用|代金/, stated: /価格|値段|料金|費用|代金|円|ドル|\$|無料/, labelJa: "料金・価格", labelEn: "price" },
+  { ask: /\bprice\b|\bcost\b/i, stated: /\bprice\b|\bcost\b|\$|dollars?|yen|free/i, labelJa: "料金・価格", labelEn: "price" },
+];
+
+const COMMERCIAL_VALUE_STATEMENT =
+  /(?:\d[\d,]*(?:\.\d+)?\s*(?:万|億|千)?\s*(?:円|ドル|ユーロ|ポイント|パーセント|%|％|yen|dollars?|points?)|[$¥]\s*\d|無料|未定|未発表|未公表|\bfree\b|not (?:yet )?(?:announced|disclosed|decided))/i;
+
+function commercialAttributeAsk(question: string) {
+  const normalized = (question ?? "").normalize("NFKC");
+  // Only a question asking FOR the figure: a calculation that
+  // supplies its own numbers is the deterministic branch's, and a
+  // comparison/recommendation ask is not settled by one figure.
+  if (!/(?:いくら|何円|何%|何％|何パーセント|何ポイント|教えて|ですか|でしょうか|how much|what (?:is|are) the)/i.test(normalized)) {
+    return null;
+  }
+  if (/おすすめ|比較|ランキング|選び方|どっち|どちら/.test(normalized)) return null;
+  return COMMERCIAL_ATTRIBUTE_ASKS.find((entry) => entry.ask.test(normalized)) ?? null;
+}
+
+/** Compound ask also asking a non-commercial facet （発売日と価格）. */
+const NON_COMMERCIAL_FACETS: readonly { ask: RegExp; stated: RegExp }[] = [
+  { ask: /発売日|発売時期|release date/i, stated: /発売|release/i },
+  { ask: /いつ|日程|スケジュール|when (?:is|does|will)/i, stated: /予定|発売|開催|実施/ },
+  { ask: /仕様|スペック|specifications?/i, stated: /仕様|スペック/ },
+  { ask: /機能/, stated: /機能/ },
+  { ask: /性能/, stated: /性能/ },
+  { ask: /方法|やり方/, stated: /方法|手順/ },
+  { ask: /理由/, stated: /理由/ },
+  { ask: /原因/, stated: /原因/ },
+  { ask: /違い/, stated: /違い|異なる/ },
+  { ask: /期限/, stated: /期限/ },
+  { ask: /営業時間/, stated: /営業時間/ },
+];
+
+function asksNonCommercialFacet(question: string): boolean {
+  const normalized = (question ?? "").normalize("NFKC");
+  return NON_COMMERCIAL_FACETS.some((facet) => facet.ask.test(normalized));
+}
+
+function sentenceStatesCommercialAttribute(
+  sentence: string,
+  ask: (typeof COMMERCIAL_ATTRIBUTE_ASKS)[number],
+): boolean {
+  const normalized = sentence.normalize("NFKC");
+  return ask.stated.test(normalized) && COMMERCIAL_VALUE_STATEMENT.test(normalized);
+}
+
+/**
  * Try the deterministic reconstruction over the kept grounded
  * sources. Pure and deterministic: no model, no network; the only
  * clock read is the caller-supplied `nowMs` handed to the value
@@ -509,7 +612,31 @@ export function tryGroundedResearchReconstruction(input: {
           ?? null;
         return period === latestEditionSortKey;
       });
-  const selected = eligible.slice(0, GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES);
+  const commercialAsk = vote.fired ? null : commercialAttributeAsk(question);
+  // Compound facet ask （発売日と価格）: keep the unfiltered pool so
+  // the non-commercial facet's sentences are not discarded.
+  const eligibleForAsk = commercialAsk && !asksNonCommercialFacet(question)
+    ? eligible.filter((sentence) => sentenceStatesCommercialAttribute(sentence.prepared, commercialAsk))
+    : eligible;
+  // The abstention claims the sources do not state the figure; that
+  // claim is false when a quotable excerpt sentence states the
+  // figure or its undecided status （価格は未定です), even if the
+  // relevance/substance gate kept it out of the quote pool.
+  const excerptStatesCommercialFigure = commercialAsk !== null && packet.sentences.some(
+    (sentence) => sentence.origin === "excerpt"
+      && sentence.text.length <= GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS
+      && sentenceStatesCommercialAttribute(sentence.text, commercialAsk),
+  );
+  // Same discipline for the compound facet: when an excerpt states
+  // the asked non-commercial facet （発売されます), abstaining on
+  // the whole answer would discard it; the partial landing stands.
+  const askedFacets = NON_COMMERCIAL_FACETS.filter((facet) => facet.ask.test(question.normalize("NFKC")));
+  const excerptStatesAskedFacet = askedFacets.length > 0 && packet.sentences.some(
+    (sentence) => sentence.origin === "excerpt"
+      && sentence.text.length <= GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS
+      && askedFacets.some((facet) => facet.stated.test(sentence.text.normalize("NFKC"))),
+  );
+  const selected = eligibleForAsk.slice(0, GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES);
 
   const base: GroundedResearchReconstructionAttempt = {
     established: false,
@@ -572,6 +699,23 @@ export function tryGroundedResearchReconstruction(input: {
         sentenceCount: partial.sentenceCount,
       };
     }
+  }
+  // Commercial-attribute ask with no sentence stating the figure:
+  // explicit abstention. Returning not-established would land on
+  // the sources-only partial (the same unrelated excerpts), and
+  // quoting them would pose as an answer — the Q4 defect. No
+  // source list rides: none of the retrieved sources stated the
+  // asked figure.
+  if (commercialAsk && sources.length > 0 && selected.length === 0 && !excerptStatesCommercialFigure && !excerptStatesAskedFacet) {
+    return {
+      ...base,
+      established: true,
+      via: "commercial-abstention",
+      text: language === "en"
+        ? `The retrieved sources do not state the ${commercialAsk.labelEn} you asked about, so I cannot confirm it and will not state a figure. Please check the official source.`
+        : `取得した出典からは、ご質問の${commercialAsk.labelJa}を確認できませんでした。具体的な数値は断定できないため、お答えしません。お手数ですが、公式の情報源でご確認ください。`,
+      sentenceCount: 0,
+    };
   }
   if (!vote.fired && selected.length === 0) return base;
   if (sources.length === 0) return base;
