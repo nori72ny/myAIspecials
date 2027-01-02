@@ -1407,7 +1407,10 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       const entityDetection = detectOriginEntityAttributeQuestion(lastUserMessage);
       if (entityDetection) {
         const resolveExistence = options.entityGate?.resolveExistence
-          ?? ((detection: OriginEntityDetection) => resolveOriginEntityExistence(detection));
+          // Single-egress B3: entity lookup rides the same injected
+          // gateFetch('search') as search grounding; un-injected it
+          // resolves unconfirmable (fail closed), never global fetch.
+          ?? ((detection: OriginEntityDetection) => resolveOriginEntityExistence(detection, { fetchImpl: searchGroundingDeps.fetchImpl }));
         let entityResolution: OriginEntityResolution;
         try {
           entityResolution = await resolveExistence(entityDetection);

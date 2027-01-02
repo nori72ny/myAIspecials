@@ -72,7 +72,6 @@ import {
   composeOriginMarketText,
   composeOriginWeatherText,
   decodeOriginPageHtml,
-  defaultOriginSearchFetch,
   extractOriginPageText,
   extractTavilyPages,
   fetchFrankfurterRate,
@@ -1852,7 +1851,10 @@ async function fetchKeylessPageHtml(
   url: string,
   timeoutMs: number,
 ): Promise<string | null> {
-  const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+  // Single-egress B3: no default sender; without an injected
+  // gateFetch('search') this fail-soft fetch resolves to null.
+  const fetchImpl = deps.fetchImpl;
+  if (typeof fetchImpl !== "function") return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
   try {

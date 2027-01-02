@@ -56,15 +56,19 @@ export type OriginSearchFetch = (
   },
 ) => Promise<OriginSearchFetchResponse>;
 
-export const defaultOriginSearchFetch: OriginSearchFetch = (url, init) =>
-  fetch(url, init) as Promise<OriginSearchFetchResponse>;
+// Single-egress B3: there is no default sender here. Callers inject
+// gateFetch('search') (or gateFetch('ai-news') for the headline outlet)
+// from the composition root; a missing fetchImpl fails closed below
+// instead of falling back to the global fetch. Gate OFF returns the
+// real fetch itself, so production behaviour is unchanged.
 
 export type OriginSearchProviderErrorCode =
   | "timeout"
   | "http"
   | "network"
   | "invalid-response"
-  | "no-results";
+  | "no-results"
+  | "fetch-not-injected";
 
 export class OriginSearchProviderError extends Error {
   readonly code: OriginSearchProviderErrorCode;
@@ -96,6 +100,9 @@ export interface OriginSearchSource {
 }
 
 export interface OriginSearchProviderDeps {
+  /** Injected gateFetch sender. Optional in the type so existing
+   *  composition shapes compile, but a missing/non-function value
+   *  fails closed at request time (fetch-not-injected). */
   fetchImpl?: OriginSearchFetch;
   timeoutMs?: number;
 }
@@ -203,7 +210,10 @@ async function requestText(
   url: string,
   init?: { method?: string; headers?: Record<string, string>; body?: string },
 ): Promise<string> {
-  const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+  const fetchImpl = deps.fetchImpl;
+  if (typeof fetchImpl !== "function") {
+    throw new OriginSearchProviderError(providerId, "fetch-not-injected");
+  }
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

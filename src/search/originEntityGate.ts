@@ -42,7 +42,7 @@
  * "enforce" — the safe side for a live fabrication defect.
  */
 import { isAlterEgoMode } from "../lib/orchestration/alterEgoRequestStore.js";
-import { defaultOriginSearchFetch, type OriginSearchFetch } from "./originSearchProviders.js";
+import type { OriginSearchFetch } from "./originSearchProviders.js";
 
 export type OriginEntityKind = "person" | "company";
 
@@ -356,7 +356,12 @@ export async function resolveOriginEntityExistence(
   detection: OriginEntityDetection,
   deps: OriginEntityGateDeps = {},
 ): Promise<OriginEntityResolution> {
-  const fetchImpl = deps.fetchImpl ?? defaultOriginSearchFetch;
+  // Single-egress B3: no default sender. Without an injected
+  // gateFetch('search') the lookup is unconfirmable (fail closed,
+  // same outcome as a network failure) and never touches the
+  // global fetch.
+  const fetchImpl = deps.fetchImpl;
+  if (typeof fetchImpl !== "function") return { status: "unconfirmable", source: null };
   const timeoutMs = deps.timeoutMs ?? ENTITY_GATE_DEFAULT_TIMEOUT_MS;
   const name = detection.name;
   const primaryLanguage: "ja" | "en" = /[ぁ-んァ-ヶ一-龠]/.test(name) ? "ja" : "en";

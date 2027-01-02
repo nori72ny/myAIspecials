@@ -1016,3 +1016,18 @@ describe("selectOrinAiNewsHeadlines containment dedup (2027-01-02 production mea
     expect(selected).toHaveLength(2);
   });
 });
+
+describe("single-egress B3: no default sender", () => {
+  it("fails closed with fetch-not-injected when fetchImpl is not injected", async () => {
+    const failures: unknown[] = [];
+    const service = createOrinAiNewsService({
+      fetchImpl: undefined as never,
+      onFailure: (failure) => failures.push(failure),
+    });
+    await expect(service.getHeadlines()).rejects.toMatchObject({
+      name: "OrinAiNewsUnavailableError",
+      failure: { code: "fetch-not-injected" },
+    });
+    expect(failures).toEqual([{ code: "fetch-not-injected" }]);
+  });
+});

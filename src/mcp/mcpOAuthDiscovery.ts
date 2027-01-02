@@ -1,7 +1,7 @@
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpOAuthProvider } from './mcpOAuthAuthorization.js';
 import type { McpServerChoice } from './mcpConnections.js';
-import { createNodeMcpFetch, mcpFixedHeadersForProfile } from './mcpNodeFetch.js';
+import { mcpFixedHeadersForProfile } from './mcpNodeFetch.js';
 
 const MAX_JSON_BYTES = 32 * 1024;
 const MAX_HEADER_BYTES = 8 * 1024;
@@ -95,18 +95,15 @@ async function firstMetadata(
 export async function verifyMcpOAuthDiscovery(options: {
   server: McpServerChoice;
   provider: McpOAuthProvider;
-  /** Trusted test seam. Production always uses the guarded Node adapter. */
-  guardedFetchFactory?: (endpoint: string, fixedHeaders?: Readonly<Record<string, string>>) => FetchLike;
+  /** Required: guarded factory bound to gateFetch('mcp', guardedNodeFetch)
+   *  by the composition root (single-egress B3). No default sender;
+   *  a missing/non-function value fails closed. */
+  guardedFetchFactory: (endpoint: string, fixedHeaders?: Readonly<Record<string, string>>) => FetchLike;
 }): Promise<void> {
   const serverEndpoint = strictHttps(options.server.endpoint);
   const provider = structuredClone(options.provider);
-  const factory = options.guardedFetchFactory ?? ((endpoint: string, fixedHeaders?: Readonly<Record<string, string>>) =>
-    createNodeMcpFetch({
-      endpoint,
-      allowedOrigins: [new URL(endpoint).origin],
-      maxResponseBytes: MAX_JSON_BYTES,
-      fixedHeaders,
-    }));
+  const factory = options.guardedFetchFactory;
+  if (typeof factory !== 'function') return fail();
 
   let challenge: Response;
   try {

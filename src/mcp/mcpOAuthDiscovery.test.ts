@@ -157,3 +157,13 @@ describe('MCP OAuth discovery verification', () => {
     })).rejects.toThrow('MCP_OAUTH_DISCOVERY_FAILED');
   });
 });
+
+describe('single-egress B3: no default sender', () => {
+  it('fails closed when guardedFetchFactory is not injected', async () => {
+    await expect(verifyMcpOAuthDiscovery({
+      server,
+      provider,
+      guardedFetchFactory: undefined as never,
+    })).rejects.toThrow('MCP_OAUTH_DISCOVERY_FAILED');
+  });
+});
