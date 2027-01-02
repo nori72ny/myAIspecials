@@ -79,11 +79,13 @@ test('major-1: runner reproduces the full staged suite on this major', () => {
   mkdirSync(join(dir, 'scripts'), { recursive: true });
   copyFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'),
     join(dir, 'scripts', 'run-common-core-tests.mjs'));
+  copyFileSync(join(repo, 'scripts', 'pin-env.mjs'),
+    join(dir, 'scripts', 'pin-env.mjs')); // v25: shared env pinning
   const runnerSrc = readFileSync(
     join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const expected = [...runnerSrc.matchAll(/\[('([^']+\.node-check\.mjs)'), (\d+)\]/g)]
     .map((m) => [m[2], Number(m[3])]);
-  assert.equal(expected.length, 28);
+  assert.equal(expected.length, 29);
   for (const [f, min] of expected) {
     const full = join(dir, 'modules', 'common-core', f);
     mkdirSync(join(full, '..'), { recursive: true });
@@ -93,10 +95,10 @@ test('major-1: runner reproduces the full staged suite on this major', () => {
   }
   const r = spawn([join(dir, 'scripts', 'run-common-core-tests.mjs')]);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, /running 28 test file\(s\)/);
+  assert.match(r.stdout, /running 29 test file\(s\)/);
   assert.match(r.stdout,
     new RegExp(`environment: node=v${process.versions.node.split('.')[0]}\\.`));
-  assert.match(r.stdout, /\[common-core\] total 327\/327/);
+  assert.match(r.stdout, /\[common-core\] total 335\/335/); // v25 form
 });
 
 test('major-1: unsupported majors still fail closed (widening is not removal)', () => {
@@ -113,16 +115,16 @@ test('major-1: unsupported majors still fail closed (widening is not removal)', 
   assert.ok(!r.stdout.includes('state=fresh'), r.stdout);
 });
 
-test('major-1: mutation check covers thirty-one mutants incl. the Node 20 pin', () => {
+test('major-1: mutation check covers thirty-two mutants incl. the Node 20 pin', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 31,
-    'thirty-one mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 32,
+    'thirty-two mutants declared');
   assert.ok(src.includes('Node 20 reproduction pin removed (major-1 v24)'),
     'node-20 mutant declared');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = spawn([join(repo, 'scripts', 'mutation-check.mjs')]);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 31,
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 32,
     r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
@@ -154,14 +156,14 @@ test('major-1: WIRING section 34 records Node 20 measurement honestly', () => {
   }
 });
 
-test('major-1: counts agree at 327 / 28 with v24 provenance', () => {
+test('major-1: counts agree at 335 / 29 with v24 provenance', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(
     join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\[('([^']+\.node-check\.mjs)'), (\d+)\]/g)];
-  assert.equal(mins.length, 28);
-  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 327);
-  assert.ok(readme.includes('327件'), 'README states 327');
+  assert.equal(mins.length, 29);
+  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 335);
+  assert.ok(readme.includes('335件'), 'README states 335');
   assert.ok(readme.includes('20.x／22.x／24.x'), 'README states Node range');
   assert.ok(runner.includes('Perplexity v24 major-1 +8'),
     'runner provenance');

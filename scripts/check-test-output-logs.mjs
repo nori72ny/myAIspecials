@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensurePinnedEnv } from './pin-env.mjs';
 // D-1 (Perplexity v23): every evidence-producing entry point pins
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
@@ -15,6 +16,15 @@ if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))
   console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
   process.exit(1);
 }
+// D-1 (Perplexity v23) + major-1 (Perplexity v25): pin the
+// evidence environment via the shared module. v25 collapsed in a
+// FORCE_COLOR/CLICOLOR_FORCE caller environment: the v23 copy
+// stripped FORCE_COLOR only (CLICOLOR_FORCE/CLICOLOR survived
+// into test children) and four of six entry points pinned
+// nothing. ensurePinnedEnv re-execs once under the pinned env
+// when the caller env is hostile; it runs after the Node-major
+// guard so unsupported majors still fail closed first.
+ensurePinnedEnv(import.meta.url);
 // Holdout 2027-01-01: unknown arguments fail closed instead of
 // being silently ignored (the v20 CLI-strictness class).
 if (process.argv.length > 2) {

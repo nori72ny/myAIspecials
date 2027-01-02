@@ -143,9 +143,9 @@ test('D-4: rolled-over instants fail closed; leap day and offsets keep judgement
   assert.equal(edge.status, 0, `${edge.stdout}${edge.stderr}`);
 });
 
-test('D-2/D-4: mutation check covers thirty-one mutants and all are killed', () => {
+test('D-2/D-4: mutation check covers thirty-two mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 31, 'thirty-one mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 32, 'thirty-two mutants declared');
   for (const needle of ['NAT64 outright-refusal guard removed',
     'ledger deadline null expiry accepted']) {
     assert.ok(src.includes(needle), `mutant declared: ${needle}`);
@@ -153,7 +153,7 @@ test('D-2/D-4: mutation check covers thirty-one mutants and all are killed', () 
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 31, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 32, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -178,13 +178,13 @@ test('D-4/D-6: WIRING section 28 keeps ledger STALE and wiring unwired', () => {
   }
 });
 
-test('D-1..D-6: counts agree at 327 / 28 with v21 provenance', () => {
+test('D-1..D-6: counts agree at 335 / 29 with v21 provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 28);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 327);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('327件'), 'doc states 319');
+  assert.equal(mins.length, 29);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 335);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('335件'), 'doc states 319');
   assert.ok(runner.includes('Perplexity v21 D-1..D-6 +10'), 'runner provenance');
 });
