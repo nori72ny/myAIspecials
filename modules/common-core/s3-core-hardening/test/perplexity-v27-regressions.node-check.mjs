@@ -78,13 +78,13 @@ test('D-3: parity digest covers module package.json (55 shared files)', () => {
     'blanket package.json exclusion removed');
   const r = spawn([join(repo, 'scripts/check-form-parity.mjs')]);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, /sharedFiles=55 sha256=[0-9a-f]{64}/,
+  assert.match(r.stdout, /sharedFiles=56 sha256=[0-9a-f]{64}/,
     '51 + 3 module package.json + v27 test file are parity-covered');
   const bad = spawn([join(repo, 'scripts/check-form-parity.mjs'),
     '--compare', '0'.repeat(64)]);
   assert.equal(bad.status, 1, 'digest mismatch still fails closed');
   const sep = readFileSync(join(core, 'DATA_SEPARATION.md'), 'utf8');
-  assert.ok(sep.includes('55共有ファイル'),
+  assert.ok(sep.includes('56共有ファイル'),
     'DATA_SEPARATION states the parity scope');
 });
 
@@ -125,12 +125,12 @@ test('D-6: module test entry points run the full suite, not a subset', () => {
 
 test('D-5: current-form documents agree (counts, Node 20 scope, parity)', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
-  assert.ok(readme.includes('351件'), 'README states 351');
-  assert.ok(readme.includes('期待ファイル31件'), 'README states 31 files');
-  assert.ok(readme.includes('351形のNode 20'),
-    '351-form Node 20 limit explicit');
-  assert.ok(readme.includes('343形は検査者がNode 20で再現'),
-    'inspector Node 20 reproduction scoped to the 343 form');
+  assert.ok(readme.includes('359件'), 'README states 359');
+  assert.ok(readme.includes('期待ファイル32件'), 'README states 31 files');
+  assert.ok(readme.includes('359形のNode 20'),
+    '359-form Node 20 limit explicit');
+  assert.ok(readme.includes('351形は検査者がNode 20で再現'),
+    'inspector Node 20 reproduction scoped to the 351 form');
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'),
     'utf8');
   const s37 = wiring.slice(wiring.indexOf('## 37.'));
@@ -153,18 +153,18 @@ test('D-1/D-7: CI failure and real-form limits stay open, not a pass', () => {
     'no false real-form evidence claim');
 });
 
-test('D-1..D-7 (v27): mutation covers thirty-four mutants; counts 351/31', () => {
+test('D-1..D-7 (v27): mutation covers thirty-five mutants; counts 359/32', () => {
   const src = readFileSync(join(repo, 'scripts/mutation-check.mjs'),
     'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 34,
-    'thirty-four mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 35,
+    'thirty-five mutants declared');
   assert.ok(src.includes('LC_ALL pin removed (D-2 v27)'),
     'lc-all mutant declared');
   const runner = readFileSync(
     join(repo, 'scripts/run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\[('([^']+\.node-check\.mjs)'), (\d+)\]/g)];
-  assert.equal(mins.length, 31);
-  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 351);
+  assert.equal(mins.length, 32);
+  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 359);
   assert.ok(runner.includes('Perplexity v27 D-1..D-7 +8'),
     'runner provenance');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
@@ -172,6 +172,6 @@ test('D-1..D-7 (v27): mutation covers thirty-four mutants; counts 351/31', () =>
     { FORCE_COLOR: '1', CLICOLOR_FORCE: '1' });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length,
-    34, r.stdout);
+    35, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });

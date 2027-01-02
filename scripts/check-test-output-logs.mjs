@@ -67,34 +67,64 @@ let failed = false;
     }
   }
 }
+const ledgerText = existsSync(join(core,
+  's2-capability-ledger/data/capability-ledger.json'))
+  ? readFileSync(join(core,
+    's2-capability-ledger/data/capability-ledger.json'), 'utf8') : '';
+const expectedForm = ledgerText.includes('expiresAtRedacted')
+  ? 'masked' : 'real';
+// D1 (Perplexity v28): exact-title proof. v27 shape checks still
+// called a staged log "current" when a pass name was replaced by
+// a substring of the sources ('contract'), the header form was
+// swapped masked<->real, durations were 0ms with a fake
+// platform/arch, or pass lines were shuffled. Titles are now
+// extracted exactly (literal and ${CONST} template titles) in
+// sorted-file declaration order and must equal the logged names
+// as a sequence; the header must name this module and the form
+// the ledger actually is; environment platform/arch are
+// allowlisted and every duration must be > 0.
+const titlesOf = (mod) => {
+  const titles = [];
+  for (const f of readdirSync(join(core, mod, 'test'))
+      .filter((x) => x.endsWith('.node-check.mjs')).sort()) {
+    const src = readFileSync(join(core, mod, 'test', f), 'utf8');
+    for (const m of src.matchAll(
+        /^test\('((?:[^'\\]|\\.)*)',|^test\(`([^`]*)`,/gm)) {
+      let title = m[1] ?? m[2];
+      title = title.replace(/\$\{(\w+)\}/g, (_, name) => {
+        const c = new RegExp(`const ${name} = (\\d+)`).exec(src);
+        return c ? c[1] : `\${${name}}`;
+      }).replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+      titles.push(title);
+    }
+  }
+  return titles;
+};
 for (const mod of modules) {
   const expected = mins.filter(([f]) => f.startsWith(`${mod}/`))
     .reduce((s, [, n]) => s + n, 0);
   const logPath = join(core, mod, 'test-output.log');
   if (!existsSync(logPath)) { console.error(`[log-check] FAIL ${mod}: log missing`); failed = true; continue; }
   const log = readFileSync(logPath, 'utf8');
-  const header = /^# .*tests=(\d+) pass=(\d+)/m.exec(log);
-  const names = [...log.matchAll(/^✔ (.+?) \(\d+(?:\.\d+)?ms\)$/gm)].map((m) => m[1]);
-  const src = readdirSync(join(core, mod, 'test'))
-    .filter((f) => f.endsWith('.node-check.mjs'))
-    .map((f) => readFileSync(join(core, mod, 'test', f), 'utf8')).join('\n');
-  const stale = names.filter((n) => !src.includes(n) && !src.includes(n.replace(/ \(.*\)$/, '')));
-  // D-4 (Perplexity v27): proof scope. Counts + name-existence
-  // alone called a staged log "current" even with one pass name
-  // duplicated over another and a failure line appended, and the
-  // environment line was never judged. A current log is exactly:
-  // header, pinned environment line (supported Node major,
-  // timezone=UTC), then unique pass lines and nothing else.
+  const header = new RegExp(`^# ${mod} test-output\\.log -- .*\\((masked|real) form, tests=(\\d+) pass=(\\d+);.*not CI evidence.*\\)$`, 'm').exec(log);
+  const names = [...log.matchAll(/^✔ (.+?) \((\d+(?:\.\d+)?)ms\)$/gm)]
+    .map((m) => m[1]);
+  const durationsOk = [...log.matchAll(/^✔ .+? \((\d+(?:\.\d+)?)ms\)$/gm)]
+    .every((m) => Number(m[1]) > 0);
+  const titles = titlesOf(mod);
+  const exactTitlesOk = titles.length === names.length
+    && titles.every((t, i) => t === names[i]);
   const lines = log.split('\n').filter((l) => l.length > 0);
-  const envOk = /^environment: node=v(20|22|24)\.\d+\.\d+ platform=\S+ arch=\S+ timezone=UTC$/
+  const envOk = /^environment: node=v(20|22|24)\.\d+\.\d+ platform=(linux|darwin|win32) arch=(x64|arm64) timezone=UTC$/
     .test(lines[1] ?? '');
   const shapeOk = lines.length === expected + 2
     && lines.slice(2).every((l) => /^✔ .+ \(\d+(?:\.\d+)?ms\)$/.test(l));
   const dupNames = names.length - new Set(names).size;
-  if (!header || Number(header[1]) !== expected || Number(header[2]) !== expected
-      || names.length !== expected || stale.length > 0
-      || !envOk || !shapeOk || dupNames > 0) {
-    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} staleNames=${stale.length} dupNames=${dupNames} envOk=${envOk} shapeOk=${shapeOk}`);
+  const formOk = header !== null && header[1] === expectedForm;
+  if (!header || Number(header[2]) !== expected || Number(header[3]) !== expected
+      || names.length !== expected || !exactTitlesOk || !durationsOk
+      || !envOk || !shapeOk || dupNames > 0 || !formOk) {
+    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} exactTitlesOk=${exactTitlesOk} durationsOk=${durationsOk} dupNames=${dupNames} envOk=${envOk} shapeOk=${shapeOk} formOk=${formOk}`);
     failed = true;
   } else console.log(`[log-check] ${mod}: ${names.length}/${expected} current`);
 }

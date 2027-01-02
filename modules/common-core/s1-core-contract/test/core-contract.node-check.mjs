@@ -1191,6 +1191,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
     's3-core-hardening/test/perplexity-v25-regressions.node-check.mjs',
     's3-core-hardening/test/perplexity-v26-regressions.node-check.mjs',
     's3-core-hardening/test/perplexity-v27-regressions.node-check.mjs',
+    's3-core-hardening/test/perplexity-v28-regressions.node-check.mjs',
   ];
   // v8 H3: the runner also enforces a per-file minimum test count,
   // so each staged dummy carries enough tests to clear every minimum.
@@ -1231,7 +1232,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // One expected file deleted (suite would silently shrink): FAIL by name.
   const shrunk = stage((d) => addFiles(d, EXPECTED.slice(0, -1)));
   assert.equal(shrunk.status, 1);
-  assert.match(shrunk.out, /perplexity-v27-regressions\.node-check\.mjs/); // last EXPECTED entry (351 form, v27)
+  assert.match(shrunk.out, /perplexity-v28-regressions\.node-check\.mjs/); // last EXPECTED entry (359 form, v28)
   // Empty modules dir: every expected file named.
   const empty = stage((d) => mkdirSync(join(d, 'modules', 'common-core'), { recursive: true }));
   assert.equal(empty.status, 1);
@@ -1242,7 +1243,7 @@ test('regression L-1/F-3: runner resolves from script location, requires every e
   // Perplexity v9 at v9 integration).
   const full = stage((d) => addFiles(d, EXPECTED));
   assert.equal(full.status, 0, full.out);
-  assert.match(full.out, /running 31 test file\(s\)/);
+  assert.match(full.out, /running 32 test file\(s\)/);
 });
 
 test('regression F-1 (Claude v6): destination-omitted external STRICT cannot skip send checks', () => {

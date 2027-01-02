@@ -129,30 +129,30 @@ test('D-1/D-2/D-5: CI, Preview, wiring stay open with acceptance steps', () => {
 
 test('D-7: current-form documents agree (counts, Node, CI wording)', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
-  assert.ok(readme.includes('351件'), 'README states 351');
-  assert.ok(readme.includes('期待ファイル31件'), 'README states 30 files');
+  assert.ok(readme.includes('359件'), 'README states 359');
+  assert.ok(readme.includes('期待ファイル32件'), 'README states 30 files');
   assert.ok(!readme.includes('20と24はローカル実測'),
     'README no longer claims Node 20 measured for the current form');
-  assert.ok(readme.includes('351形のNode 20'), 'Node 20 limit explicit');
+  assert.ok(readme.includes('359形のNode 20'), 'Node 20 limit explicit');
   assert.ok(readme.includes('演繹'), 'CI evidence labelled deductive');
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s36 = wiring.slice(wiring.indexOf('## 36.'));
-  assert.ok(s36.includes('351件') && s36.includes('31ファイル'),
+  assert.ok(s36.includes('343件') && s36.includes('30ファイル'),
     'section 36 counts');
   assert.ok(s36.includes('335維持'), 'section 36 provenance');
 });
 
-test('D-1..D-7: mutation covers thirty-four mutants; counts 351/31', () => {
+test('D-1..D-7: mutation covers thirty-five mutants; counts 359/32', () => {
   const src = readFileSync(join(repo, 'scripts/mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 34,
-    'thirty-four mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 35,
+    'thirty-five mutants declared');
   assert.ok(src.includes('LD_PRELOAD pin removed (D-6 v26)'),
     'ld-preload mutant declared');
   const runner = readFileSync(
     join(repo, 'scripts/run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\[('([^']+\.node-check\.mjs)'), (\d+)\]/g)];
-  assert.equal(mins.length, 31);
-  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 351);
+  assert.equal(mins.length, 32);
+  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 359);
   assert.ok(runner.includes('Perplexity v26 D-1..D-7 +8'),
     'runner provenance');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
@@ -160,7 +160,7 @@ test('D-1..D-7: mutation covers thirty-four mutants; counts 351/31', () => {
     FORCE_COLOR: '1', CLICOLOR_FORCE: '1',
   });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 34,
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 35,
     r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });

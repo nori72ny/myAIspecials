@@ -12,7 +12,7 @@
 - `src/normalize-decide.mjs` — 操作正規化層＋Cedar意味論の純関数判定。
 - `src/approval-signature.mjs` — Ed25519承認署名・検証・単回消費の試作。
 - `src/ledger-chain.mjs` — 台帳ハッシュ連鎖の検証器試作。
-- `test/*.node-check.mjs` — 性質ベース＋単体テスト31件。`test-output.log` が実行ログ。
+- `test/*.node-check.mjs` — 性質ベース＋単体テスト30ファイル。`test-output.log` が実行ログ。
 
 実行：`node --test test/property.node-check.mjs test/approval-signature.node-check.mjs test/ledger-chain.node-check.mjs`
 
@@ -63,7 +63,7 @@ mulberry32、seed=20261230、性質ごとに4,000ケース（合計20,000ケー�
 - H-3：署名ペイロードはS1承認カードの上位集合（`payloadType` 含む）で、1枚がS1・S3両方を通る。`makeApprovalResolver`／`verifiedApprovalsFromRecords` で検証済み承認を機械的に登録する。`decideRequest` でゲート＋ルーティングを1入口で判定する。
 - D4/D5/L-1/L-2：理由整列はコード単位比較、denyには必ずforbid理由、疎な配列もdeny。
 - H-4/D8：消費はS1統一ストア（ハッシュ連鎖・fsync・残留ロック回復・headピン）。M-2/F-04：台帳連鎖はheadピン必須（`allowUnpinned` 例外は v9 で廃止）、内外recordId一致、validUntil上限30日。
-- テスト31件。未配線のまま、合格ではない。鍵保管・承認者認証・失効・headピン保管・CI配線は残課題。
+- テスト30ファイル。未配線のまま、合格ではない。鍵保管・承認者認証・失効・headピン保管・CI配線は残課題。
 
 ## 外部再々々検査対応（2026-12-30、SOLA PR #17 Claude Sonnet 5.6、不合格・重大1件）
 - 重大（承認束縛オブジェクト未凍結＝承認後改変の亜種）＋probe P1〜P7を照合し隔離修正。承認構築出口（`approvalPayload`／`signApproval`／`resolveSignedApproval`／`verifiedApprovalsFromRecords`値／`normalizeOp`／判定結果）はdeepFreeze、検証側は各項目を1回だけ読む凍結スナップショットを判定し、`operationDigest`再計算照合を維持。getterの読み替え・解決後改変では束縛を変えられない。

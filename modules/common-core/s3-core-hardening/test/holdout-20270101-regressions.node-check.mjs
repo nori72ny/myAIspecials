@@ -112,16 +112,16 @@ test('H-7: WIRING section 29 records the holdout prep and its limits', () => {
   }
 });
 
-test('H-8: counts agree at 351 / 31 with holdout provenance', () => {
+test('H-8: counts agree at 359 / 32 with holdout provenance', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const runner = readFileSync(
     join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 31);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 351);
+  assert.equal(mins.length, 32);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 359);
   for (const doc of [readme, wiring]) {
-    assert.ok(doc.includes('351件'), 'doc states 319');
+    assert.ok(doc.includes('359件'), 'doc states 319');
   }
   assert.ok(runner.includes('holdout 2027-01-01 H-1..H-8 +8'),
     'runner provenance');

@@ -38,7 +38,7 @@ const core = join(repoRoot, 'modules', 'common-core');
 // forms while the digest still agreed (sharedFiles=51). Only the
 // repo-root package.json is form-specific, and it is outside the
 // walked trees (modules/common-core + scripts), so no package.json
-// exclusion belongs here; shared files are 55 (51 + 3 module package.json + v27 test file).
+// exclusion belongs here; shared files are 56 (51 + 3 module package.json + v27/v28 test files).
 const EXCLUDE = [/s2-capability-ledger\/data\//, /s2-capability-ledger\/README\.md$/,
   /test-output\.log$/];
 const files = [];
