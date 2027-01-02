@@ -9,6 +9,7 @@ import {
   RECOVERY_TEMPLATE_OFFICIAL_SUPPORT_TYPES,
   RECOVERY_TEMPLATE_TYPES,
   tryRecoveryTemplateFallback,
+  type WinnerOfficialAlignment,
 } from "./groundedResearchTemplateFallback.js";
 import { planOriginOfficialSourceQueries } from "../search/originOfficialSourceRouting.js";
 import {
@@ -120,6 +121,14 @@ export interface SynthesisTriageShadowRecord {
   voteStatus?: "confirmed" | "contested" | "single" | "none";
   /** How the value settled, when the template fired. */
   resolution?: "vote" | "freshness-arbitration" | "official-headline" | "basis-arbitration";
+  /**
+   * Winner-vs-official-headline alignment code (licence-rescue
+   * slice): whether the vote / arbitration winner was the
+   * official headline group, differed from it, or no official
+   * headline settled — read off the template, code only, never
+   * a value. Present when the vote ran.
+   */
+  winnerOfficialAlignment?: WinnerOfficialAlignment;
   /** One code per failed evaluated condition; empty iff wouldTriage. */
   missReasons: SynthesisTriageMissReason[];
   sourceCount: number;
@@ -257,6 +266,9 @@ export function evaluateSynthesisTriageShadow(
     });
     if (template.voteStatus) record.voteStatus = template.voteStatus;
     if (template.resolution) record.resolution = template.resolution;
+    if (template.winnerOfficialAlignment) {
+      record.winnerOfficialAlignment = template.winnerOfficialAlignment;
+    }
 
     const settled = template.fired || SETTLED_TEMPLATE_REASONS.has(template.reason ?? "");
     record.conditions.voteSettled = settled;
