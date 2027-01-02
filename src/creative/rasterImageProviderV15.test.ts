@@ -66,6 +66,19 @@ function pngBytes(width: number, height: number): Uint8Array {
 }
 
 describe('rasterImageProviderV15', () => {
+  it('fails closed without an injected sender when a key is configured (B4b)', async () => {
+    const missing = undefined as unknown as typeof fetch;
+    await expect(getRasterProviderStatusV15({ POLLINATIONS_API_KEY: 'sk_test' }, missing))
+      .rejects.toThrow('IMAGE_FETCH_NOT_INJECTED');
+    await expect(generateRasterImageV15({ prompt: 'test' }, { POLLINATIONS_API_KEY: 'sk_test' }, missing))
+      .rejects.toThrow('IMAGE_FETCH_NOT_INJECTED');
+    await expect(discoverZeroCostPollinationsModelV15('sk_test', 'tomdacatto/sana', missing))
+      .rejects.toThrow('IMAGE_FETCH_NOT_INJECTED');
+    // キー未設定の早期returnは従来どおり (差分0)。
+    await expect(getRasterProviderStatusV15({}, missing))
+      .resolves.toMatchObject({ configured: false, reason: 'POLLINATIONS_KEY_NOT_CONFIGURED' });
+  });
+
   it('selects the audited model only when its live registry price is exactly zero', async () => {
     const fetchMock = vi.fn(async () => json([pricedModel, freeModel])) as unknown as typeof fetch;
     await expect(discoverZeroCostPollinationsModelV15('sk_test', 'tomdacatto/sana', fetchMock)).resolves.toBe('tomdacatto/sana');
@@ -107,7 +120,7 @@ describe('rasterImageProviderV15', () => {
   });
 
   it('reports fail-closed status when no server-only provider key exists', async () => {
-    const status = await getRasterProviderStatusV15({});
+    const status = await getRasterProviderStatusV15({}, (async () => { throw new Error('NETWORK_MUST_NOT_BE_CALLED'); }) as typeof fetch);
     expect(status).toMatchObject({
       configured: false,
       ready: false,
