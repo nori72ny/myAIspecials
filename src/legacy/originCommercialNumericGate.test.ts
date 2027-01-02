@@ -262,3 +262,24 @@ describe("kanji numeral scan is linear (CodeQL polynomial-redos, alert 1070)", (
     expect(gate.text).toBe(answer);
   });
 });
+
+describe("commercial gate — mixed calculation + commercial ask (2027-01-02)", () => {
+  it("case 6: keeps the derivable calculation, removes only the ungrounded commercial figure", () => {
+    const answer = "月額500円の年間料金は6,000円です。年会費は12,000円で、提携ホテル数は300施設です。契約前に条件を確認することが大切です。サポート体制も合わせて見ておくと安心です。";
+    const gate = applyOriginCommercialNumericGate(
+      "月額500円のプランは年間いくらですか。年会費と提携ホテル数も教えてください。",
+      answer,
+    );
+    expect(gate.text).toContain("6,000円");
+    expect(gate.text).not.toContain("12,000");
+    expect(gate.text).not.toContain("300施設");
+    expect(gate.removedCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it("case 4: an ungrounded annual fee is never asserted as-is", () => {
+    const answer = "プレミアム旅行カードの年会費は12,000円です。還元率は2%です。";
+    const gate = applyOriginCommercialNumericGate("プレミアム旅行カードの年会費と還元率を教えてください。", answer);
+    expect(gate.text).not.toContain("12,000");
+    expect(gate.text).not.toContain("2%");
+  });
+});

@@ -192,3 +192,65 @@ describe("parseOriginDeterministicCalculationQuestion — factual near-misses st
     expect(classification.rule).toBe("deterministic-calculation-answer");
   });
 });
+
+describe("periodic-fee / reward constructions (2027-01-02 false abstention)", () => {
+  it("case 1: 月額500円→年間6,000円 (the production false abstention)", () => {
+    expect(answerFor("月額500円のプランは年間いくらですか。"))
+      .toBe("月額500円の年間料金（500円×12か月）は、6,000円です。");
+    expect(answerFor("月額500円を12か月払うといくらですか"))
+      .toBe("月額500円の年間料金（500円×12か月）は、6,000円です。");
+    expect(answerFor("月々1,980円なら1年で合計いくらですか"))
+      .toBe("月額1980円の年間料金（1980円×12か月）は、23,760円です。");
+  });
+
+  it("case 2: 年会費12,000円→月換算1,000円", () => {
+    expect(answerFor("年会費12,000円は月換算でいくらですか"))
+      .toBe("年額12000円の月換算（12000円÷12か月）は、1,000円です。");
+    expect(answerFor("年額12000円を月額に換算するといくらですか"))
+      .toBe("年額12000円の月換算（12000円÷12か月）は、1,000円です。");
+    // Non-whole division is stated as approximate, never exact.
+    expect(answerFor("年会費10,000円は月あたりいくらですか"))
+      .toContain("約833.33円");
+  });
+
+  it("case 3: 還元率1%で10万円→1,000ポイント", () => {
+    expect(answerFor("還元率1%で10万円使うと何ポイントですか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("10万円利用すると還元率1%で何ポイントもらえますか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("ポイント還元率0.5%で20000円使うと何ポイントですか"))
+      .toBe("還元率0.5%で20000円利用した場合のポイントは、100ポイントです。");
+  });
+
+  it("case 4: a fee/rate asked FOR (no supplied amount) never parses", () => {
+    for (const message of [
+      "プレミアム旅行カードの年会費はいくらですか。",
+      "人気の動画配信サービスの月額料金はいくらですか。",
+      "このカードの還元率は何%ですか。",
+      "月額500円のプランの年会費はいくらですか。",
+      "還元率1%のカードはおすすめですか。",
+      "月額500円のプランは年間いくらですか。提携ホテル数も教えてください。",
+    ]) {
+      expect(parseOriginDeterministicCalculationQuestion(message), message).toBeNull();
+    }
+  });
+
+  it("classifies the three calculations as no_search (never research)", () => {
+    for (const message of [
+      "月額500円のプランは年間いくらですか。",
+      "年会費12,000円は月換算でいくらですか",
+      "還元率1%で10万円使うと何ポイントですか",
+    ]) {
+      const classification = classifyOriginSearchQuestion(message);
+      expect(classification.type, message).toBe("no_search");
+    }
+  });
+
+  it("leaves ordinary questions untouched", () => {
+    expect(parseOriginDeterministicCalculationQuestion("日本の首都はどこですか。簡単に教えてください。")).toBeNull();
+    // Capital is a stable fact: no_search already, but never via
+    // the calculation guard.
+    expect(classifyOriginSearchQuestion("日本の首都はどこですか。簡単に教えてください。").rule)
+      .not.toBe("deterministic-calculation-answer");
+  });
+});

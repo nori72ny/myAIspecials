@@ -76,6 +76,15 @@ export type OriginDeterministicCalculationQuestion =
       unitSurface: string;
     }
   | {
+      kind: "periodic-fee";
+      language: "ja";
+      /** The conversion as stated, e.g. 「月額500円の年間料金」. */
+      leadSurface: string;
+      resultYen: number;
+      /** True when the division is not whole yen (answer says 約）. */
+      approximate: boolean;
+    }
+  | {
       kind: "division-by-zero";
       language: "ja";
     };
@@ -655,6 +664,96 @@ function parseUnitConversion(core: string): OriginDeterministicCalculationQuesti
 }
 
 /* ------------------------------------------------------------------ */
+/* Periodic-fee / reward constructions (2027-01-02 false abstention)   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 「月額500円のプランは年間いくらですか」 was promoted to grounded
+ * research on the commercial keywords （月額・プラン・いくら）, retrieval
+ * failed, and the answer abstained — although every input was in the
+ * question and the result is ×12. The same category error as Q9-01:
+ * a user-supplied periodic fee converted between month and year, and
+ * a user-supplied reward rate applied to a user-supplied spend, are
+ * arithmetic, not market facts, and need no source. The shapes stay
+ * whole-question strict: the fee/rate AND the amount must both be
+ * supplied, and the ask must be only the conversion. A question
+ * asking FOR a fee or a rate （「Xカードの年会費はいくら」,
+ * 「還元率は何%」) supplies no amount and never parses; a monthly
+ * fee asked as 年会費 does not parse either, because an annual fee
+ * can be a separate charge, not 12× the monthly one.
+ */
+function periodicFee(
+  leadSurface: string,
+  resultYen: number,
+): OriginDeterministicCalculationQuestion | null {
+  if (!Number.isFinite(resultYen) || Math.abs(resultYen) > Number.MAX_SAFE_INTEGER) return null;
+  return {
+    kind: "periodic-fee",
+    language: "ja",
+    leadSurface,
+    resultYen,
+    approximate: !Number.isInteger(resultYen),
+  };
+}
+
+function parsePeriodicFeeConstructions(core: string): OriginDeterministicCalculationQuestion | null {
+  // Monthly → annual: 「月額500円のプランは年間いくらですか」,
+  // 「月額500円を12か月払うといくらですか」,
+  // 「月々500円なら1年で合計いくらですか」.
+  const monthly = core.match(new RegExp(
+    `^(?:月額|月々|毎月)${AMOUNT_TOKEN}\\s*円(?:の(?:プラン|サービス|料金|会費|利用料|サブスク))?(?:は|なら|で|を)?(?:年間|年額|1年間|一年間|1年|一年|12か月分?|12ヶ月分?|12カ月分?)(?:払うと|支払うと|使うと|で|に|の(?:合計|料金|金額))?(?:合計)?${TAIL}$`,
+  ));
+  if (monthly) {
+    const amountYen = parseYenAmountToken(monthly[1]);
+    if (amountYen === null) return null;
+    const amountSurface = `${monthly[1].replace(/\s+/g, "")}円`;
+    return periodicFee(`月額${amountSurface}の年間料金（${amountSurface}×12か月）`, amountYen * 12);
+  }
+  // Annual → monthly: 「年会費12,000円は月換算でいくらですか」,
+  // 「年額12,000円を月額に換算するといくらですか」,
+  // 「年会費12,000円は月額いくらですか」.
+  const annual = core.match(new RegExp(
+    `^(?:年会費|年額|年間)${AMOUNT_TOKEN}\\s*円(?:の(?:プラン|カード|サービス))?(?:は|なら|を)?(?:月換算|月額換算|月あたり|1か月あたり|1ヶ月あたり|1カ月あたり|月額に換算すると|月に換算すると|月額|月々)(?:で|に)?${TAIL}$`,
+  ));
+  if (annual) {
+    const amountYen = parseYenAmountToken(annual[1]);
+    if (amountYen === null) return null;
+    const amountSurface = `${annual[1].replace(/\s+/g, "")}円`;
+    return periodicFee(`年額${amountSurface}の月換算（${amountSurface}÷12か月）`, amountYen / 12);
+  }
+  // Reward points: 「還元率1%で10万円使うと何ポイントですか」,
+  // 「10万円利用すると還元率1%で何ポイントもらえますか」.
+  // 1ポイント＝1円換算とは限らないので、結果はポイントで述べる。
+  const rewardTail = String.raw`(?:何ポイント|ポイントは|何円分|いくら)?(?:もらえますか|もらえる|付きますか|つきますか|ですか|です|でしょう|かな)?`;
+  const rewardRateFirst = core.match(new RegExp(
+    `^(?:ポイント)?還元率${RATE_TOKEN}で${AMOUNT_TOKEN}\\s*円(?:を)?(?:使う|利用する|使った|利用した|買い物する|決済する)?(?:と|場合|とき|時)?[、]?${rewardTail}$`,
+  ));
+  const rewardAmountFirst = core.match(new RegExp(
+    `^${AMOUNT_TOKEN}\\s*円(?:を)?(?:使う|利用する|使った|利用した|買い物する|決済する)と(?:ポイント)?還元率${RATE_TOKEN}で${rewardTail}$`,
+  ));
+  const reward = rewardRateFirst ?? rewardAmountFirst;
+  if (reward) {
+    const rate = rewardRateFirst
+      ? rateFromMatch(reward, 1, 2)
+      : rateFromMatch(reward, 2, 3);
+    const amountToken = rewardRateFirst ? reward[3] : reward[1];
+    const amountYen = parseYenAmountToken(amountToken ?? "");
+    if (amountYen === null || rate.percent > 100) return null;
+    const amountSurface = `${(amountToken ?? "").replace(/\s+/g, "")}円`;
+    const resultValue = (amountYen * rate.percent) / 100;
+    if (!Number.isFinite(resultValue) || Math.abs(resultValue) > Number.MAX_SAFE_INTEGER) return null;
+    return {
+      kind: "percent-of-unit",
+      language: "ja",
+      leadSurface: `還元率${rate.surface}で${amountSurface}利用した場合のポイント`,
+      resultValue,
+      unitSurface: "ポイント",
+    };
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
 /* Parser / builder                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -670,7 +769,8 @@ export function parseOriginDeterministicCalculationQuestion(
   const core = questionCore(message ?? "");
   if (!core || !/\d/.test(core)) return null;
   return (
-    parseTaxConstructions(core)
+    parsePeriodicFeeConstructions(core)
+    ?? parseTaxConstructions(core)
     ?? parsePercentConstructions(core)
     ?? parseArithmetic(core)
     ?? parseUnitConversion(core)
@@ -696,6 +796,8 @@ export function buildOriginDeterministicCalculationAnswer(
       const roundingNote = question.rounded ? "（円未満は四捨五入しました）" : "";
       return `${question.leadSurface}は、${formatYen(question.resultYen)}です${roundingNote}。`;
     }
+    case "periodic-fee":
+      return `${question.leadSurface}は、${question.approximate ? "約" : ""}${formatYen(question.resultYen)}です。`;
     case "percent-of-unit":
       return `${question.leadSurface}は、${formatNumberResult(question.resultValue, 2)}${question.unitSurface}です。`;
     case "arithmetic":
