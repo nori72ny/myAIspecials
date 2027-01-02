@@ -740,8 +740,23 @@ export interface OrinAiNewsClassification {
 }
 
 export function classifyOrinAiNewsHeadline(title: string, source: string): OrinAiNewsClassification {
-  const text = `${title} ${source}`;
-  const found = ORIN_AI_NEWS_VENDORS.find((entry) => entry.pattern.test(text));
+  // vendor は見出し中で最初に現れた系統を主対象とする
+  // （2027-01-02 本番実測：「「Grok 5」のベータ版がリリース
+  // される、Claude Opus 5.6やGPT-6.3 Astraと競る…」が、比較
+  // 対象の GPT 言及により OpenAI / ChatGPT と誤判定された。
+  // リスト順の先勝ちでは主対象でない比較言及が勝つため、
+  // 見出し内の出現位置が最も早い系統を選ぶ。見出しに系統が
+  // 無い場合のみ出典名で判定する）。
+  let found: (typeof ORIN_AI_NEWS_VENDORS)[number] | undefined;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const entry of ORIN_AI_NEWS_VENDORS) {
+    const match = entry.pattern.exec(title);
+    if (match && match.index < earliest) {
+      earliest = match.index;
+      found = entry;
+    }
+  }
+  if (!found) found = ORIN_AI_NEWS_VENDORS.find((entry) => entry.pattern.test(source));
   const demoted = DEMOTE_PATTERN.test(title);
   let category: OrinAiNewsCategory = "other";
   if (!demoted && (NEW_VERSION_PATTERN.test(title) || (RELEASE_PATTERN.test(title) && found))) {
@@ -877,8 +892,21 @@ function isDuplicateTitle(a: string, b: string): boolean {
  * いない・vendor が判定できない場合は寄せない（保守側）。
  * 極端に短い見出しの偶然の一致を避けるため、短い方の
  * バイグラム8件以上・共通4件以上も条件にする。
+ *
+ * 閾値は 2027-01-02 本番再測定で 0.35→0.25 へ下げた。
+ * 同一事象ペア「OpenAI、大晦日にAI研究手稿55本を公開
+ * ペンローズの宇宙検閲仮説に直接挑戦」と「OpenAIのAI、
+ * 「宇宙検閲官仮説」に反例を提示 ブラックホールに隠れ
+ * ない特異点」は Jaccard 0.161・包含率 0.286・同一
+ * vendor・日時差約19分で、0.35 ではすり抜けた。一方、
+ * 別事象ペア（Grok 5 ベータ版／Claude Opus 5.6 発表）は
+ * 包含率 0.255 だが vendor が異なる（xAI / Grok と
+ * Anthropic / Claude）ため寄せない。同 vendor の別事象
+ * （Claude 3D Builds／Claude Opus 5.6 発表）は包含率
+ * 0.20 で閾値未満。vendor 判定は見出し内最先出に直し、
+ * 比較言及による誤判定で別事象を寄せる経路を塞いだ。
  */
-export const ORIN_AI_NEWS_CONTAINMENT_THRESHOLD = 0.35;
+export const ORIN_AI_NEWS_CONTAINMENT_THRESHOLD = 0.25;
 export const ORIN_AI_NEWS_SAME_STORY_WINDOW_MS = 72 * 60 * 60 * 1000;
 
 function isDuplicateHeadline(
