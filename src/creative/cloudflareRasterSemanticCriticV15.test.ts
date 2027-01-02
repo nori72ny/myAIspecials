@@ -1370,6 +1370,24 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.adjustments).not.toContain('textHandling-deduped-from-3-to-1');
   });
 
+  it('explicit no-text request: one pseudo-text location caps textHandling below the floor', async () => {
+    const answer = semanticAnswer({ textHandling: ['TEXT_MARKS_UNWANTED'] });
+    const noText = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '温泉街の夕景を描いて。看板や文字は入れないで',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_CALIBRATION: 'on' }, criticFetch(answer) as unknown as typeof fetch);
+    expect(noText.scores.textHandling).toBe(2);
+    expect(noText.adjustments).toContain('textHandling-no-text-request-cap');
+
+    const ordinary = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '温泉街の夕景を描いて',
+      bytes: png(),
+      mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_CALIBRATION: 'on' }, criticFetch(answer) as unknown as typeof fetch);
+    expect(ordinary.scores.textHandling).toBe(3);
+  });
+
   it('calibration on: three minor defects count as two; off counts three', async () => {
     const answer = semanticAnswer({
       artifactControl: ['ARTIFACT_NOISE', 'EDGE_ARTIFACT', 'TEXTURE_DEFECT'],
