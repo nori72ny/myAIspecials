@@ -1,0 +1,600 @@
+{
+  "asOf": "2027-01-02T02:50:00+09:00",
+  "contractRef": "../s1-core-contract/contract/core-contract.json",
+  "honestyNotes": [
+    "外部合格は0件。全軸9.0以上（allAxesMin>=9.0）のレコードは0件で、INDEPENDENTLY-PASSEDは0件。2027-01-02外部再検査（共通CORE PR #1972 head 6c882295）は8.78/10・重大2件で不合格（前回8.58）。",
+    "UNVERIFIEDレコードの numerator/denominator/measuredValue は測定値ではなく、S1検証器の必須項目を満たすための未検証マーカー（valueSemantics参照）。能力の実力値として読まないこと。",
+    "外部点（/10）・本番再測定（件数）・世界比較目安（/100）は分母が異なるため混ぜない。metricDefinitionに各レコードの分母の意味を明記する。",
+    "allAxesMinは出典が全軸の最小値を特定できる場合のみ入れる。平均点や総合点から推定しない。",
+    "measuredAtは測定日（UNVERIFIEDは出典記録日）。時刻まで出典で特定できないものは日付のみとし、時刻を捏造しない。",
+    "公開側（ORIGIN）用マスク台帳：構造・件数・証拠段階・数値は実データ台帳と同一だが、接続方法・運用状態・証跡期限・出典詳細などの攻撃面記載は除去／一般化した。実データはprivate側（SOLA）のみに保持する。",
+    "分母はasOf時点の値であり現行測定と異なる場合がある。--counts未指定の検証では分母陳腐化は未確認であり、鮮度（30日窓）とは別に扱う。readyForPassCountingは鮮度unknown・期限切れ・INDEPENDENTLY-PASSED 0件のいずれかでfalse（fail closed）。"
+  ],
+  "ledgerId": "origin-sola-capability-ledger",
+  "ledgerVersion": "0.3.0-s2-shadow-readonly-masked-public",
+  "planRef": "../PLAN_COMMON_CORE_2026-12-28.md (S2)",
+  "policyRef": "../FORMAL_POLICY_V1_2026-12-28.md",
+  "provisionalThresholds": {
+    "adoptedByOwnerAt": "2026-12-28",
+    "capabilityOverrideMaxAgeDays": 30,
+    "capabilityOverrideMinDenominator": 10,
+    "defaultLead": "ORIGIN",
+    "passThresholdAllAxesMin": 9.0
+  },
+  "records": [
+    {
+      "capabilityId": "origin.agent",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN エージェント実行（オリンにおまかせ）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。幅広い依頼での本番実測値が出典にない（詳細はprivate台帳）",
+      "notes": "到達範囲の実測がないためUNVERIFIED。経路の存在を能力実測と数えない。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-agent-execution-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-agent-execution-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "agent-execution",
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "origin.code-generation",
+      "denominator": 47,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN コード生成 本番47件再測定（HTTP 200件数）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 37,
+      "metricDefinition": "本番47件中成功37件。単一版完走は未達。成功件数は回答品質の合格を意味しない（失敗内訳はprivate台帳）",
+      "notes": "未公開の修正は本レコードに含めない。",
+      "numerator": 37,
+      "owner": "ORIGIN",
+      "passed": false,
+      "productionRef": "masked:production-ref (real ref in private ledger)",
+      "recordId": "origin-code-production-47-20261228",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-code-production-47-20261228#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "code-generation",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.code-generation",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "ORIGIN コード指摘修正PR #1969 外部再検査点",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 4.5,
+      "metricDefinition": "外部再検査1回で4.5/10、公開不可・不合格。分子0は合格回数0。推移は全て不合格（詳細はprivate台帳）",
+      "notes": "allAxesMinは出典に軸別内訳がないため入れない（総合点4.5から推定しない）。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-code-external-pr1969-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-code-external-pr1969-20261229#1 (masked; source detail held in private ledger)"
+        },
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-code-external-pr1969-20261229#2 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "code-generation",
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    },
+    {
+      "capabilityId": "origin.image-generation",
+      "denominator": 24,
+      "evidenceStage": "EXECUTED",
+      "independent": false,
+      "labelJa": "ORIGIN 画像生成 追加24件第1日（成功件数）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 3,
+      "metricDefinition": "追加24件第1日：送信6/24・成功3/24。盲検・外部検査未了（失敗内訳はprivate台帳）",
+      "notes": "証跡期限の詳細はprivate台帳に保持し、公開側では一般化する。",
+      "numerator": 3,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-image-additional24-20261228",
+      "expiresAtRedacted": true,
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-image-additional24-20261228#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "image-generation",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.voice",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN 音声（呼びかけ・読み上げ）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。「ハイ、ピクセル」成功率・ガイド読み上げ・実音声・外部検査が未了で、成功率の実測値が出典にない",
+      "notes": "本人確認はあるが、成功率の分母付き実測ではないため能力値にしない。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-voice-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-voice-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "voice-interaction",
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "origin.jarvis",
+      "denominator": 12,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "JARVIS 本人操作12件",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "本人操作12件は未実施（0/12）。分母12は予定件数であり実測件数ではない",
+      "notes": "到達範囲・接続方法の詳細はprivate台帳に保持し、公開側では一般化する。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-jarvis-operator12-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-jarvis-operator12-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "jarvis-operation",
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "allAxesMin": 8.9,
+      "capabilityId": "origin.auth",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "本物認証 Draft PR #1922 外部再検査点",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 9.28,
+      "metricDefinition": "外部再検査1回で9.28/10、運用軸8.9のみ9.0未達のため不合格。分子0は合格回数0。allAxesMin=8.9は出典の「運用8.9のみ未達」から特定できる最小軸",
+      "notes": "総合9.28でも全軸9.0未満のため合格ではない。分母1（検査1回）は能力上書きの分母下限10を満たさない。運用状態の詳細はprivate台帳。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-auth-external-pr1922-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-auth-external-pr1922-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "authentication",
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    },
+    {
+      "capabilityId": "origin.interop",
+      "denominator": 2,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA interop session新規発行",
+      "measuredAt": "2026-12-25",
+      "measuredValue": 0,
+      "metricDefinition": "成功0/2（詳細はprivate台帳）",
+      "notes": "過去の契約実測は現在の到達可否として数えない。現在の状態の詳細はprivate台帳。",
+      "numerator": 0,
+      "owner": "ORIGIN",
+      "passed": false,
+      "productionRef": "masked:production-ref (real ref in private ledger)",
+      "recordId": "origin-interop-session-20261225",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-interop-session-20261225#1 (masked; source detail held in private ledger)"
+        },
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-interop-session-20261225#2 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "interop-session",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.chat-route",
+      "denominator": 1,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN 通常チャット（到達可否）",
+      "measuredAt": "2026-12-31",
+      "measuredValue": 1,
+      "metricDefinition": "到達可否の確認1/1（構成の詳細はprivate台帳）",
+      "notes": "passed=trueは到達可否という狭い指標のみ。回答品質の合格ではない。証跡期限はprivate台帳で更新済み（鮮度はunknownのまま、freshと表示しない）。詳細はprivate台帳。",
+      "numerator": 1,
+      "owner": "ORIGIN",
+      "passed": true,
+      "productionRef": "masked:production-ref (real ref in private ledger)",
+      "recordId": "origin-chat-free-route-20261229",
+      "expiresAtRedacted": true,
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-chat-free-route-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "chat-route",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.companion-app",
+      "denominator": 355,
+      "evidenceStage": "TEST-COVERED",
+      "independent": false,
+      "labelJa": "相棒アプリ テスト",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 355,
+      "metricDefinition": "相棒アプリのテスト355/355。実機確認・外部検査は未了",
+      "notes": "テスト合格はTEST-COVEREDであり本番進捗・外部合格ではない（PLAN証拠規律）。",
+      "numerator": 355,
+      "owner": "ORIGIN",
+      "passed": true,
+      "recordId": "origin-companion-tests-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-companion-tests-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "companion-app",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "origin.overall",
+      "denominator": 100,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "ORIGIN全体 世界比較レベル目安",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 45,
+      "metricDefinition": "世界比較レベル目安45/100（据え置き）。外部実測ではなく目安であり、外部点・本番再測定件数とは分母が異なる",
+      "notes": "実測・証拠で改善が確認できた場合のみ変更する（2026-12-25指示）。本台帳作成では変更しない。",
+      "numerator": 45,
+      "owner": "ORIGIN",
+      "passed": false,
+      "recordId": "origin-overall-world-level-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:origin-overall-world-level-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "unit": "percent",
+      "valueSemantics": "estimate-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.answer-accuracy",
+      "denominator": 154,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 回答精度 本番再測定121",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 149,
+      "metricDefinition": "本番再測定121は149/154と151/154の2回。分子は保守的に低い方の149を採用（失敗内訳はprivate台帳）",
+      "notes": "未公開の修正は含めない。本レコードは現行本番の上限として読む。",
+      "numerator": 149,
+      "owner": "SOLA",
+      "passed": false,
+      "productionRef": "masked:production-ref (real ref in private ledger)",
+      "recordId": "sola-answer-production-121-20261228",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-answer-production-121-20261228#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "answer-accuracy",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "sola.answer-accuracy",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "SOLA 外部検査第23回（Gemini Helium）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 7.8,
+      "metricDefinition": "外部検査1回：確認4軸平均7.8/10、5軸は判断できないため不合格。分子0は合格回数0。7.8は確認できた4軸の平均であり全軸平均ではない",
+      "notes": "allAxesMinは判断できない軸があるため入れない。次の手順の詳細はprivate台帳。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-external-round23-20261228",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-external-round23-20261228#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "answer-accuracy",
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    },
+    {
+      "capabilityId": "sola.search",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 検索・ニュース",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。再測定121の残り失敗は全てニュースだが、ニュース単独の分母が出典になく単独実測値を切り出せない",
+      "notes": "検索経路・残枠の詳細はprivate台帳に保持し、公開側では一般化する。本台帳作成では再測定しない。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-search-news-20261228",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-search-news-20261228#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "search-news",
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.analysis",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 分析（最重点・4層設計）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。本番実測値が出典にない（詳細はprivate台帳）",
+      "notes": "隔離修正の完了を本番能力と数えない。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-analysis-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-analysis-20261229#1 (masked; source detail held in private ledger)"
+        },
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-analysis-20261229#2 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "analysis",
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.document-creation",
+      "denominator": 1,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 資料作成",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "未検証マーカー（分母1は実測件数ではない）。資料作成単独の分母付き本番実測・外部点が現在の出典にない",
+      "notes": "能力が存在しないという主張ではなく、実測証拠がないという記録。測定方法の固定が先。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-document-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-document-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "document-creation",
+      "unit": "count",
+      "valueSemantics": "unverified-marker-not-a-measurement"
+    },
+    {
+      "capabilityId": "sola.calculation",
+      "denominator": 1,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 計算（本番・出典付き回答）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "現行本番で出典付き回答0/1（詳細はprivate台帳）。計算能力全体の分母ではない",
+      "notes": "未公開の修正は含めない。",
+      "numerator": 0,
+      "owner": "SOLA",
+      "passed": false,
+      "productionRef": "masked:production-ref (real ref in private ledger)",
+      "recordId": "sola-calculation-production-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-calculation-production-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "calculation",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "sola.privacy-guard",
+      "denominator": 1,
+      "evidenceStage": "PRODUCTION-VERIFIED",
+      "independent": false,
+      "labelJa": "SOLA 個人情報ガード",
+      "measuredAt": "2026-12-06",
+      "measuredValue": 1,
+      "metricDefinition": "個人情報ガードの確認ケース1/1。ケース総数の内訳は出典にないため分母は確認できた1件のみ（詳細はprivate台帳）",
+      "notes": "passed=trueは狭い確認ケースのみ。ガード全体の網羅実測ではない。",
+      "numerator": 1,
+      "owner": "SOLA",
+      "passed": true,
+      "productionRef": "masked:production-ref (real ref in private ledger)",
+      "recordId": "sola-privacy-guard-20261206",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-privacy-guard-20261206#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "privacy-guard",
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "sola.overall",
+      "denominator": 100,
+      "evidenceStage": "UNVERIFIED",
+      "independent": false,
+      "labelJa": "SOLA全体 世界比較レベル目安",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 63,
+      "metricDefinition": "世界比較レベル目安63/100（据え置き）。外部実測ではなく目安であり、外部点・本番再測定件数とは分母が異なる",
+      "notes": "実測・証拠で改善が確認できた場合のみ変更する。本台帳作成では変更しない。",
+      "numerator": 63,
+      "owner": "SOLA",
+      "passed": false,
+      "recordId": "sola-overall-world-level-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:sola-overall-world-level-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "unit": "percent",
+      "valueSemantics": "estimate-not-a-measurement"
+    },
+    {
+      "capabilityId": "shared.self-update",
+      "denominator": 29,
+      "evidenceStage": "EXECUTED",
+      "independent": false,
+      "labelJa": "マロなし自走基盤 実効（自己更新・相互評価）",
+      "measuredAt": "2026-12-29",
+      "measuredValue": 0,
+      "metricDefinition": "実効0/29。見出し27/100で合格ではない。分母29は実効判定の対象件数（内訳はprivate台帳）",
+      "notes": "S2の主表示はこの実効0/29を水増ししないこと。次の手順の詳細はprivate台帳。",
+      "numerator": 0,
+      "owner": "shared",
+      "passed": false,
+      "recordId": "shared-self-update-effectiveness-20261229",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:shared-self-update-effectiveness-20261229#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "shared.common-core-contract",
+      "denominator": 68,
+      "evidenceStage": "TEST-COVERED",
+      "independent": false,
+      "labelJa": "S1 共通CORE契約 隔離テスト",
+      "measuredAt": "2027-01-01",
+      "measuredValue": 68,
+      "metricDefinition": "S1契約の隔離テスト68/68（共通CORE 309件の内訳）。未配線・シャドウであり本番進捗ではない",
+      "notes": "暫定値（分母下限10件・鮮度30日・既定主導ORIGIN）は2026-12-28にノリ採用済み。",
+      "numerator": 68,
+      "owner": "shared",
+      "passed": true,
+      "recordId": "shared-s1-core-contract-20261228",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:shared-s1-core-contract-20261228#1 (masked; source detail held in private ledger)"
+        },
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:shared-s1-core-contract-20261228#2 (masked; source detail held in private ledger)"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "shared.external-audit",
+      "denominator": 7,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "外部7者厳格監査（合格者数）",
+      "measuredAt": "2026-12-28",
+      "measuredValue": 0,
+      "metricDefinition": "Gemini Helium・ChatGPT・Claude・Grok・Genspark・Manus・Antigravityの7者全て不合格（合格0/7）。外部合格0件",
+      "notes": "同系統レビューは一次証拠不足で全てUNVERIFIEDのため、独立合格証拠に数えない。",
+      "numerator": 0,
+      "owner": "shared",
+      "passed": false,
+      "recordId": "shared-external-audit7-20261228",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:shared-external-audit7-20261228#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "unit": "count",
+      "valueSemantics": "measured-count"
+    },
+    {
+      "capabilityId": "shared.common-core",
+      "denominator": 1,
+      "evidenceStage": "EXECUTED",
+      "independent": true,
+      "labelJa": "共通CORE外部再検査 2027-01-02（総合点）",
+      "measuredAt": "2027-01-02T02:49:00+09:00",
+      "measuredValue": 8.78,
+      "allAxesMin": 8.1,
+      "metricDefinition": "ChatGPT外部再検査（PR #1972 head 6c882295）総合8.78/10（前回8.58）、6軸最小8.10（完全性）、重大2件（M-01実行配線未完・M-02台帳鮮度/独立検証未完）で不合格。全軸9.0以上・重大0が合格条件",
+      "notes": "外部合格ではない。INDEPENDENTLY-PASSEDに数えない。M-02のうち台帳鮮度・証拠整備を隔離修正中、M-01配線と外部アンカーは未完。",
+      "numerator": 0,
+      "owner": "shared",
+      "passed": false,
+      "recordId": "shared-common-core-external-20270102",
+      "sourceRefs": [
+        {
+          "file": "private-source (masked)",
+          "locator": "private-ledger:shared-common-core-external-20270102#1 (masked; source detail held in private ledger)"
+        }
+      ],
+      "taskCategory": "external-audit",
+      "unit": "score10",
+      "valueSemantics": "external-score"
+    }
+  ],
+  "status": "shadow-unwired-readonly"
+}

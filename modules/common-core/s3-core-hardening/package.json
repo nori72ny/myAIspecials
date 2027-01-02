@@ -1,0 +1,1 @@
+{"description":"Isolated prototype: operation normalization gate, signed approvals, ledger hash chain. Unwired, dependency-free.","name":"s3-core-hardening","private":true,"engines":{"node":"22.x || 24.x"},"scripts":{"test":"node --test test/property.node-check.mjs test/approval-signature.node-check.mjs test/ledger-chain.node-check.mjs"},"type":"module"}

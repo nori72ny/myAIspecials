@@ -1,0 +1,78 @@
+// F-1 (Perplexity v13): test-output.log freshness check (read-only).
+// A log is current only if: header states form+counts, its pass-mark
+// count equals the runner minimums summed per module, and every logged
+// test name still exists in the current test sources. Stale logs
+// (e.g. the 224-form logs shipped in v13) exit 1. Local evidence only.
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+// D-1 (Perplexity v23): every evidence-producing entry point pins
+// the same Node majors as the runner (D-3 v21). A guard only on the
+// runner left mutation/deadline/parity/log-check free to emit
+// evidence-looking output on an unmeasured runtime.
+const SUPPORTED_NODE_MAJORS = [22, 24];
+if (!SUPPORTED_NODE_MAJORS.includes(Number(process.versions.node.split('.')[0]))) {
+  console.error(`FAIL: unsupported node major (${process.version}); supported majors are ${SUPPORTED_NODE_MAJORS.join(', ')} (D-1 v23)`);
+  process.exit(1);
+}
+// Holdout 2027-01-01: unknown arguments fail closed instead of
+// being silently ignored (the v20 CLI-strictness class).
+if (process.argv.length > 2) {
+  console.error('[log-check] FAIL: bad argument (no arguments accepted)');
+  process.exit(1);
+}
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const core = join(repoRoot, 'modules', 'common-core');
+const runner = readFileSync(join(repoRoot, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
+const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)]
+  .map((m) => [m[1], Number(m[2])]);
+const modules = [...new Set(mins.map(([f]) => f.split('/')[0]))];
+let failed = false;
+// D-3 (Perplexity v20): the runner also executes test files that are
+// not in its minimum table (minimum 1), so an unlisted file makes the
+// real total larger than the logged count while this check still said
+// current. Unlisted, missing or duplicated expected files fail here.
+{
+  const listed = mins.map(([f]) => f);
+  if (new Set(listed).size !== listed.length) {
+    console.error('[log-check] FAIL: duplicate expected file in runner table');
+    failed = true;
+  }
+  for (const mod of readdirSync(core, { withFileTypes: true })
+      .filter((d) => d.isDirectory()).map((d) => d.name)) {
+    const t = join(core, mod, 'test');
+    if (!existsSync(t)) continue;
+    for (const f of readdirSync(t).filter((x) => x.endsWith('.node-check.mjs'))) {
+      if (!listed.includes(`${mod}/test/${f}`)) {
+        console.error(`[log-check] FAIL ${mod}: unlisted test file ${f} (counts diverge)`);
+        failed = true;
+      }
+    }
+  }
+  for (const f of listed) {
+    if (!existsSync(join(core, f))) {
+      console.error(`[log-check] FAIL: expected test file missing ${f}`);
+      failed = true;
+    }
+  }
+}
+for (const mod of modules) {
+  const expected = mins.filter(([f]) => f.startsWith(`${mod}/`))
+    .reduce((s, [, n]) => s + n, 0);
+  const logPath = join(core, mod, 'test-output.log');
+  if (!existsSync(logPath)) { console.error(`[log-check] FAIL ${mod}: log missing`); failed = true; continue; }
+  const log = readFileSync(logPath, 'utf8');
+  const header = /^# .*tests=(\d+) pass=(\d+)/m.exec(log);
+  const names = [...log.matchAll(/^✔ (.+?) \(\d+(?:\.\d+)?ms\)$/gm)].map((m) => m[1]);
+  const src = readdirSync(join(core, mod, 'test'))
+    .filter((f) => f.endsWith('.node-check.mjs'))
+    .map((f) => readFileSync(join(core, mod, 'test', f), 'utf8')).join('\n');
+  const stale = names.filter((n) => !src.includes(n) && !src.includes(n.replace(/ \(.*\)$/, '')));
+  if (!header || Number(header[1]) !== expected || Number(header[2]) !== expected
+      || names.length !== expected || stale.length > 0) {
+    console.error(`[log-check] FAIL ${mod}: header=${header?.[0] ?? 'none'} logged=${names.length} expected=${expected} staleNames=${stale.length}`);
+    failed = true;
+  } else console.log(`[log-check] ${mod}: ${names.length}/${expected} current`);
+}
+process.exit(failed ? 1 : 0);
