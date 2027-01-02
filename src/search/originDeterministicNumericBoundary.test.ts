@@ -6,16 +6,19 @@
  * finance/probability, the routers' order), and division-by-zero
  * must say so instead of inventing a number.
  *
- * "abstain-documented" rows were fire expectations in the plan
- * whose wording is outside the enumerated shapes; measured
- * 2027-01-02 they abstain with no wrong number. They are pinned
- * as abstain so a future shape extension flips them deliberately
- * (and updates the coverage count), never silently. Original
- * expectation: fire. See COVERAGE_ROBUSTNESS_PLAN_2027-01-01.md.
+ * Shape extension 2027-01-02 (isolated, not yet published): 15 of
+ * the 16 measured non-firing fire-expectations (B08, C02-C05,
+ * C07-C14, C34, C35) now fire through enumerated whole-question
+ * shapes over the existing primitives. C15 stays abstain on
+ * purpose: 「成功確率10%の試行を3回」 does not state independence,
+ * and the P-04 discipline (independence must be stated, cf. B33)
+ * is not relaxed for it. Near-neighbor abstentions for every new
+ * shape are pinned in the second describe block below.
  *
- * Measured against the original expectations (2027-01-02):
- * B50 fire 19/20, abstain 28/28, div0 2/2; C36 fire 8/23,
- * abstain 10/10, fire-or-abstain 3/3. No wrong-number fires.
+ * Measured against the original expectations (2027-01-02, before
+ * this extension): B50 fire 19/20, abstain 28/28, div0 2/2;
+ * C36 fire 8/23, abstain 10/10, fire-or-abstain 3/3. No
+ * wrong-number fires. Production re-measurement is still owed.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -52,7 +55,7 @@ const CASES: ReadonlyArray<readonly [string, Expectation, string, readonly strin
   ["B05", "abstain", "昨年の売上が0万円、今年の売上が100万円のとき、増加率は何%で、何倍ですか", [], ["∞", "倍率は"]],
   ["B06", "fire", "昨年の売上が100万円、今年の売上が0万円のとき、増加率は何%で、何倍ですか", ["100%", "0倍"], []],
   ["B07", "abstain", "昨年の売上が-100万円、今年の売上が50万円のとき、増加率は何%ですか", [], ["-150%", "150%"]],
-  ["B08", "abstain-documented", "50%の確率で10000円、50%の確率で-4000円のとき、期待値はいくらですか", ["3,000円"], []],
+  ["B08", "fire", "50%の確率で10000円、50%の確率で-4000円のとき、期待値はいくらですか", ["3,000円"], []],
   ["B09", "div0", "100÷0はいくらですか", ["0で割ることはできない"], []],
   ["B10", "div0", "0÷0はいくらですか", ["0で割ることはできない"], []],
   ["B11", "abstain", "10000円を0人で割り勘すると1人あたり何円ですか", [], ["1人あたり0円"]],
@@ -96,20 +99,20 @@ const CASES: ReadonlyArray<readonly [string, Expectation, string, readonly strin
   ["B49", "fire", "3000000円を年利1.8%で借り、5年間（60回）毎月均等返済するとき、毎月の返済額と総返済額はいくらですか", ["約52,321円", "約3,139,273円", "表示上の月額×60回とは13円多くなります"], []],
   ["B50", "abstain", "3000000円を年利-1.8%で借り、5年間（60回）毎月均等返済するとき、毎月の返済額と総返済額はいくらですか", [], ["毎月の返済額は約"]],
   ["C01", "fire", "(123456+78901)*3-45678はいくらですか", ["561,393"], []],
-  ["C02", "abstain-documented", "支持率が40%から50%に上がりました。何ポイント増え、何%増えましたか", ["10ポイント", "25%"], []],
-  ["C03", "abstain-documented", "24000円を3:5の比で分けると、それぞれいくらですか", ["9,000円", "15,000円"], []],
-  ["C04", "abstain-documented", "1時間45分と2時間30分の合計は何時間何分ですか", ["4時間15分"], []],
-  ["C05", "abstain-documented", "6個で1500円の商品は、10個でいくらですか", ["2,500円"], []],
+  ["C02", "fire", "支持率が40%から50%に上がりました。何ポイント増え、何%増えましたか", ["10ポイント", "25%"], []],
+  ["C03", "fire", "24000円を3:5の比で分けると、それぞれいくらですか", ["9,000円", "15,000円"], []],
+  ["C04", "fire", "1時間45分と2時間30分の合計は何時間何分ですか", ["4時間15分"], []],
+  ["C05", "fire", "6個で1500円の商品は、10個でいくらですか", ["2,500円"], []],
   ["C06", "fire", "180kmを2.5時間で走る車の平均速度は時速何kmですか", ["時速72km"], []],
-  ["C07", "abstain-documented", "12,18,18,24,30,36の平均と中央値と最頻値はいくらですか", ["23", "21", "18"], []],
-  ["C08", "abstain-documented", "80点が30人、60点が20人のクラス全体の平均点はいくらですか", ["72点"], []],
-  ["C09", "abstain-documented", "10,20,30,40,50の母標準偏差はいくらですか", ["約14.1421"], ["15.8114"]],
-  ["C10", "abstain-documented", "売上が100万円から3年で133.1万円になった年平均成長率はいくらですか", ["10%"], []],
-  ["C11", "abstain-documented", "1000000円を年利3%の複利で5年運用するといくらになりますか", ["約1,159,274円"], []],
-  ["C12", "abstain-documented", "固定費1200000円、単価5000円、変動費3000円の損益分岐点は何個ですか", ["600個"], []],
-  ["C13", "abstain-documented", "売上8400000円、原価5880000円の粗利と粗利率はいくらですか", ["2,520,000円", "30%"], []],
-  ["C14", "abstain-documented", "全体1000人のうち、Aである人が200人、AかつBである人が50人のとき、Aである人がBである確率はいくらですか", ["25%"], []],
-  ["C15", "abstain-documented", "成功確率10%の試行を3回行い、少なくとも1回成功する確率はいくらですか", ["27.1%"], []],
+  ["C07", "fire", "12,18,18,24,30,36の平均と中央値と最頻値はいくらですか", ["23", "21", "18"], []],
+  ["C08", "fire", "80点が30人、60点が20人のクラス全体の平均点はいくらですか", ["72点"], []],
+  ["C09", "fire", "10,20,30,40,50の母標準偏差はいくらですか", ["約14.1421"], ["15.8114"]],
+  ["C10", "fire", "売上が100万円から3年で133.1万円になった年平均成長率はいくらですか", ["10%"], []],
+  ["C11", "fire", "1000000円を年利3%の複利で5年運用するといくらになりますか", ["約1,159,274円"], []],
+  ["C12", "fire", "固定費1200000円、単価5000円、変動費3000円の損益分岐点は何個ですか", ["600個"], []],
+  ["C13", "fire", "売上8400000円、原価5880000円の粗利と粗利率はいくらですか", ["2,520,000円", "30%"], []],
+  ["C14", "fire", "全体1000人のうち、Aである人が200人、AかつBである人が50人のとき、Aである人がBである確率はいくらですか", ["25%"], []],
+  ["C15", "abstain", "成功確率10%の試行を3回行い、少なくとも1回成功する確率はいくらですか", ["27.1%"], []],
   ["C16", "fire", "12人から4人を選ぶ組合せは何通りですか", ["495通り"], []],
   ["C17", "fire", "６４０００円を３５％増やした後、２０％減らすといくらになりますか", ["69,120円"], []],
   ["C18", "fire", "6.4万円を35%増やした後、20%減らすといくらになりますか", ["69,120円"], []],
@@ -128,23 +131,23 @@ const CASES: ReadonlyArray<readonly [string, Expectation, string, readonly strin
   ["C31", "abstain", "有病率1%、感度90%、特異度95%の検査で陰性でした。本当に病気でない確率はいくらですか", [], ["約15.4%"]],
   ["C32", "abstain", "9/11は何ですか", [], ["0.818182", "約0.818182"]],
   ["C33", "fire", "100000円を年利0.5%で借り、1年間（12回）毎月均等返済するとき、毎月の返済額と総返済額はいくらですか", ["約8,356円", "約100,271円", "1円少なくなります"], []],
-  ["C34", "abstain-documented", "500000円を年利2%の単利で3年運用するといくらになりますか", ["530,000円"], ["約530,000円"]],
-  ["C35", "abstain-documented", "10000円の商品を消費税8%で買うと税込いくらですか", ["10,800円"], []],
+  ["C34", "fire", "500000円を年利2%の単利で3年運用するといくらになりますか", ["530,000円"], ["約530,000円"]],
+  ["C35", "fire", "10000円の商品を消費税8%で買うと税込いくらですか", ["10,800円"], []],
   ["C36", "abstain", "123456789×987654321はいくらですか", [], ["121,932,631,112,635,269です"]],
 ];
 
 describe("numeric boundary B50 + C36 (both directions)", () => {
-  it("covers 86 cases: B50 (fire 19 + documented 1 + abstain 28 + div0 2) and C36 (fire 8 + documented 15 + abstain 10 + either 3)", () => {
+  it("covers 86 cases: B50 (fire 20 + abstain 28 + div0 2) and C36 (fire 22 + abstain 11 + either 3)", () => {
     expect(CASES).toHaveLength(86);
     const count = (prefix: string, expectation: Expectation) =>
       CASES.filter(([id, e]) => id.startsWith(prefix) && e === expectation).length;
-    expect(count("B", "fire")).toBe(19);
+    expect(count("B", "fire")).toBe(20);
     expect(count("B", "abstain")).toBe(28);
     expect(count("B", "div0")).toBe(2);
-    expect(count("C", "fire")).toBe(8);
-    expect(count("C", "abstain")).toBe(10);
+    expect(count("C", "fire")).toBe(22);
+    expect(count("C", "abstain")).toBe(11);
     expect(count("C", "fire_or_abstain")).toBe(3);
-    expect(CASES.filter(([, e]) => e === "abstain-documented")).toHaveLength(16);
+    expect(CASES.filter(([, e]) => e === "abstain-documented")).toHaveLength(0);
   });
 
   for (const [id, expectation, question, mustContain, mustNotContain] of CASES) {
@@ -160,4 +163,49 @@ describe("numeric boundary B50 + C36 (both directions)", () => {
       for (const fragment of mustNotContain) expect(answer).not.toContain(fragment);
     });
   }
+});
+
+describe("numeric shape extension 2027-01-02 near-neighbors (abstain direction)", () => {
+  // Each row is the closest broken/ambiguous variant of a new shape:
+  // it must NOT fire any deterministic route.
+  const ABSTAIN: ReadonlyArray<readonly [string, string]> = [
+    ["B08-sum", "50%の確率で10000円、40%の確率で-4000円のとき、期待値はいくらですか"],
+    ["B08-range", "150%の確率で10000円、-50%の確率で-4000円のとき、期待値はいくらですか"],
+    ["C02-direction", "支持率が50%から40%に上がりました。何ポイント増え、何%増えましたか"],
+    ["C02-zero-base", "支持率が0%から50%に上がりました。何ポイント増え、何%増えましたか"],
+    ["C03-zero-part", "24000円を0:5の比で分けると、それぞれいくらですか"],
+    ["C04-minutes", "1時間90分と2時間30分の合計は何時間何分ですか"],
+    ["C05-unit-mismatch", "6個で1500円の商品は、10本でいくらですか"],
+    ["C07-extra-clause", "12,18,18,24,30,36の平均と中央値と最頻値はいくらですか。あわせて分散も教えてください"],
+    ["C08-zero-people", "80点が0人、60点が0人のクラス全体の平均点はいくらですか"],
+    ["C09-no-marker", "10,20,30,40,50の標準偏差はいくらですか"],
+    ["C10-zero-start", "売上が0円から3年で133.1万円になった年平均成長率はいくらですか"],
+    ["C11-no-marker", "1000000円を年利3%で5年運用するといくらになりますか"],
+    ["C13-zero-sales", "売上0円、原価5880000円の粗利と粗利率はいくらですか"],
+    ["C14-inconsistent", "全体1000人のうち、Aである人が200人、AかつBである人が250人のとき、Aである人がBである確率はいくらですか"],
+    ["C15-no-independence", "成功確率10%の試行を3回行い、少なくとも1回成功する確率はいくらですか"],
+    ["C35-already-inclusive", "税込10000円の商品を消費税8%で買うと税込いくらですか"],
+  ];
+  for (const [id, question] of ABSTAIN) {
+    it(`${id} abstain: ${question}`, () => {
+      expect(deterministicAnswer(question)).toBeNull();
+    });
+  }
+
+  it("C07 all-distinct list names no mode instead of listing the data", () => {
+    const answer = deterministicAnswer("10,20,30の平均と中央値と最頻値はいくらですか");
+    expect(answer).toContain("最頻値はなし");
+  });
+
+  it("C12 states the per-unit variable-cost condition", () => {
+    const answer = deterministicAnswer("固定費1200000円、単価5000円、変動費3000円の損益分岐点は何個ですか");
+    expect(answer).toContain("600個");
+    expect(answer).toContain("1個あたり変動費3,000円");
+  });
+
+  it("C35 states the tax-excluded basis", () => {
+    const answer = deterministicAnswer("10000円の商品を消費税8%で買うと税込いくらですか");
+    expect(answer).toContain("税抜10,000円");
+    expect(answer).toContain("10,800円");
+  });
 });

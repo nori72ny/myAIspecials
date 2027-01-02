@@ -59,7 +59,7 @@ export type OriginFinanceProbabilityPatternId =
   | "F-01-fv" | "F-01-pv" | "F-01-simple" | "F-01-diff"
   | "F-02-fv" | "F-02-monthly-fv" | "F-02-pv" | "F-03" | "F-04" | "F-05-qty" | "F-05-margin"
   | "F-06-gross" | "F-06-from-margin"
-  | "P-01" | "P-02" | "P-03-ev" | "P-03-ev-sd" | "P-03-dice-ev"
+  | "P-01" | "P-02" | "P-03-ev" | "P-03-ev2" | "P-03-ev-sd" | "P-03-dice-ev"
   | "P-04-all" | "P-04-at-least-one" | "P-04-pair"
   | "P-05-combination" | "P-05-permutation"
   | "PC-die-parity" | "PC-dice-both" | "PC-dice-sum" | "PC-coin-exactly"
@@ -185,13 +185,24 @@ function make(
 function parseFinance(core: string): OriginDeterministicFinanceProbabilityQuestion | null {
   let m: RegExpMatchArray | null;
 
-  if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%の複利で(\\d+)年運用すると、いくらになりますか$`)))) {
+  // 年利 wording (probes C11/C34): 「1000000円を年利3%の複利で5年
+  // 運用するといくらになりますか」. The 複利/単利 marker stays
+  // mandatory — a bare 年利 shape does not say which, and abstains.
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年(?:率|利)${NUM}%の複利で(\\d+)年運用すると、?いくらになりますか$`)))) {
     const principal = parseAmountToken(m[1]);
-    if (principal !== null) return make("F-01-fv", { principal, rate: Number(m[2]), years: Number(m[3]) });
+    if (principal !== null
+      && numericCompoundFutureValue(principal, Number(m[2]), Number(m[3])).ok) {
+      return make("F-01-fv", { principal, rate: Number(m[2]), years: Number(m[3]) });
+    }
+    return null;
   }
-  if ((m = core.match(new RegExp(`^${AMOUNT}を年率${NUM}%の単利で(\\d+)年運用すると、いくらになりますか$`)))) {
+  if ((m = core.match(new RegExp(`^${AMOUNT}を年(?:率|利)${NUM}%の単利で(\\d+)年運用すると、?いくらになりますか$`)))) {
     const principal = parseAmountToken(m[1]);
-    if (principal !== null) return make("F-01-simple", { principal, rate: Number(m[2]), years: Number(m[3]) });
+    if (principal !== null
+      && numericSimpleFutureValue(principal, Number(m[2]), Number(m[3])).ok) {
+      return make("F-01-simple", { principal, rate: Number(m[2]), years: Number(m[3]) });
+    }
+    return null;
   }
   if ((m = core.match(new RegExp(`^年率${NUM}%で割り引くと、(\\d+)年後の${AMOUNT}の現在価値はいくらですか$`)))) {
     const future = parseAmountToken(m[3]);
@@ -277,14 +288,30 @@ function parseFinance(core: string): OriginDeterministicFinanceProbabilityQuesti
       return make("F-05-qty", { fixed, price, variable });
     }
   }
+  // 単価/変動費 wording (probe C12): 「固定費1200000円、単価5000円、
+  // 変動費3000円の損益分岐点は何個ですか」. 変動費 is read as the
+  // per-unit cost paired with 単価, and the builder states
+  // 1個あたり変動費 so the condition is visible in the answer.
+  if ((m = core.match(new RegExp(`^固定費${AMOUNT}、単価${AMOUNT}、変動費${AMOUNT}の損益分岐点は何個ですか$`)))) {
+    const fixed = parseAmountToken(m[1]);
+    const price = parseAmountToken(m[2]);
+    const variable = parseAmountToken(m[3]);
+    if (fixed !== null && price !== null && variable !== null) {
+      return make("F-05-qty", { fixed, price, variable });
+    }
+    return null;
+  }
   if ((m = core.match(new RegExp(`^固定費${AMOUNT}、粗利率${NUM}%の事業の損益分岐点売上高は$`)))) {
     const fixed = parseAmountToken(m[1]);
     if (fixed !== null) return make("F-05-margin", { fixed, marginRate: Number(m[2]) });
   }
-  if ((m = core.match(new RegExp(`^売上${AMOUNT}、原価${AMOUNT}の粗利と粗利率、原価率は$`)))) {
+  if ((m = core.match(new RegExp(`^売上${AMOUNT}、原価${AMOUNT}の粗利と粗利率(?:、原価率は|はいくらですか)$`)))) {
     const sales = parseAmountToken(m[1]);
     const cost = parseAmountToken(m[2]);
-    if (sales !== null && cost !== null) return make("F-06-gross", { sales, cost });
+    if (sales !== null && cost !== null && numericGrossProfit(sales, cost).ok) {
+      return make("F-06-gross", { sales, cost });
+    }
+    return null;
   }
   if ((m = core.match(new RegExp(`^売上が${AMOUNT}で粗利率が${NUM}%のとき、粗利と原価はいくらですか$`)))) {
     const sales = parseAmountToken(m[1]);
@@ -302,6 +329,20 @@ function parseProbability(core: string): OriginDeterministicFinanceProbabilityQu
 
   if ((m = core.match(/^全体(\d+)人中、Aに当てはまる人は(\d+)人、そのうちBにも当てはまる人は(\d+)人でした。Aの人がBでもある確率は$/))) {
     return make("P-01", { total: Number(m[1]), base: Number(m[2]), both: Number(m[3]) });
+  }
+  // Counts wording (probe C14): 「全体1000人のうち、Aである人が
+  // 200人、AかつBである人が50人のとき、Aである人がBである確率
+  // はいくらですか」. Inconsistent counts (both > base, or base >
+  // total) do not fire; the primitive re-checks both <= base.
+  if ((m = core.match(/^全体(\d+)人のうち、Aである人が(\d+)人、AかつBである人が(\d+)人のとき、Aである人がBである確率はいくらですか$/))) {
+    const total = Number(m[1]);
+    const base = Number(m[2]);
+    const both = Number(m[3]);
+    if (base >= 1 && both <= base && base <= total
+      && numericConditionalProbability(base, both).ok) {
+      return make("P-01", { total, base, both });
+    }
+    return null;
   }
   if ((m = core.match(new RegExp(`^有病率${NUM}%、感度${NUM}%、偽陽性率${NUM}%の検査で陽性でした。本当に病気である確率は$`)))) {
     return make("P-02", { prevalence: Number(m[1]), sensitivity: Number(m[2]), falsePositive: Number(m[3]) },
@@ -350,6 +391,26 @@ function parseProbability(core: string): OriginDeterministicFinanceProbabilityQu
         { probabilityPercent: operands.p3, value: v3 },
       ]);
       if (check.ok) return make("P-03-ev", operands);
+    }
+    return null;
+  }
+  // Two-outcome expected value, signed amounts allowed (probe B08):
+  // 「50%の確率で10000円、50%の確率で-4000円のとき、期待値はいく
+  // らですか」. A negative outcome is a stated loss, fully determined;
+  // each probability must be within 0..100 and they must sum to 100
+  // (primitive-checked), otherwise the shape does not fire.
+  if ((m = core.match(new RegExp(`^${NUM}%の確率で(-?\\d+)円、${NUM}%の確率で(-?\\d+)円のとき、期待値はいくらですか$`)))) {
+    const p1 = Number(m[1]);
+    const v1 = Number(m[2]);
+    const p2 = Number(m[3]);
+    const v2 = Number(m[4]);
+    const inRange = [p1, p2].every((p) => p >= 0 && p <= 100)
+      && [v1, v2].every((v) => Math.abs(v) <= Number.MAX_SAFE_INTEGER);
+    if (inRange && numericExpectedValue([
+      { probabilityPercent: p1, value: v1 },
+      { probabilityPercent: p2, value: v2 },
+    ]).ok) {
+      return make("P-03-ev2", { p1, v1, p2, v2 });
     }
     return null;
   }
@@ -516,7 +577,11 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       if (!r.ok) {
         return ensureEnding(`損益分岐点は存在しません。販売価格(${formatYen(o.price)})が1個あたり変動費(${formatYen(o.variable)})を下回るため、売るほど赤字が増えます`);
       }
-      return ensureEnding(`損益分岐点の販売数量は${formatCount(r.value.quantity)}個、売上高は${formatYenResult(r.value.sales)}です`);
+      const quantity = r.value.quantity;
+      const quantitySurface = Number.isInteger(quantity)
+        ? `${formatCount(quantity)}個`
+        : `約${formatCount(quantity)}個（整数個では${formatCount(Math.ceil(quantity))}個以上で黒字）`;
+      return ensureEnding(`損益分岐点の販売数量は${quantitySurface}、売上高は${formatYenResult(r.value.sales)}です(計算条件:販売価格${formatYen(o.price)}、1個あたり変動費${formatYen(o.variable)})`);
     }
     case "F-05-margin": {
       const v = outcome(numericBreakEvenSalesByMargin(o.fixed, o.marginRate));
@@ -559,6 +624,14 @@ export function buildOriginDeterministicFinanceProbabilityAnswer(
       ]));
       if (v === null) return "";
       return ensureEnding(`期待値は${formatYenResult(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)}+${o.p3}%×${formatYen(o.v3)})`);
+    }
+    case "P-03-ev2": {
+      const v = outcome(numericExpectedValue([
+        { probabilityPercent: o.p1, value: o.v1 },
+        { probabilityPercent: o.p2, value: o.v2 },
+      ]));
+      if (v === null) return "";
+      return ensureEnding(`期待値は${formatYenResult(v.expected)}です(${o.p1}%×${formatYen(o.v1)}+${o.p2}%×${formatYen(o.v2)})`);
     }
     case "P-03-ev-sd": {
       const v = outcome(numericExpectedValue([

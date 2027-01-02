@@ -456,6 +456,28 @@ function parsePercentChains(core: string): OriginDeterministicNumericQuestion | 
 /* ------------------------------------------------------------------ */
 
 function parseRateChange(core: string): OriginDeterministicNumericQuestion | null {
+  // Points-first wording (probe C02): 「支持率が40%から50%に上がり
+  // ました。何ポイント増え、何%増えましたか」. The direction words
+  // must agree with the actual direction; a mismatch (上がりました
+  // with a fall) is a contradictory question and does not fire.
+  const directed = core.match(new RegExp(
+    `^(.+?)が${NUM}%から${NUM}%に(上がりました|下がりました)。何ポイント(増え|減り)、何%(増えましたか|減りましたか)$`,
+  ));
+  if (directed) {
+    const from = Number(directed[2]);
+    const to = Number(directed[3]);
+    const rising = directed[4] === "上がりました";
+    if (rising !== (to > from) || (directed[5] === "増え") !== rising
+      || (directed[6] === "増えましたか") !== rising) return null;
+    const points = outcome(numericPointDifference(from, to));
+    const change = outcome(numericPercentChange(from, to));
+    if (points === null || change === null) return null;
+    return make(
+      "A-03",
+      `${directed[1]}が${directed[2]}%から${directed[3]}%への変化`,
+      `${formatNumber(Math.abs(points), 2)}ポイント${rising ? "増え" : "減り"}、相対では${formatSignedPercent(change.rateFraction)}（${rising ? "上昇" : "下落"}）`,
+    );
+  }
   const patterns = [
     new RegExp(`^(.+?)が${NUM}%から${NUM}%になりました。何%(?:上がりましたか|下がりましたか|増えましたか|減りましたか)[?。]?何ポイント(?:上がりましたか|下がりましたか|増えましたか|減りましたか)$`),
     new RegExp(`^(.+?)が${NUM}%から${NUM}%になりました。ポイント差と、相対的な(?:増え方|減り方)を教えてください$`),
@@ -501,6 +523,31 @@ function parseRatioShare(core: string): OriginDeterministicNumericQuestion | nul
       `${formatNumber(v1, 6)}円は${formatNumber(v2, 6)}円の${formatNumber(ratio, 2)}倍、${formatNumber(v3, 6)}円は${formatNumber(v4, 6)}円の${formatPercent(share)}`,
     );
   }
+  // Ratio split (probe C03): 「24000円を3:5の比で分けると、それぞれ
+  // いくらですか」. Each share goes through the proportional-scale
+  // primitive (total over the sum of parts, scaled by the part);
+  // a non-positive part does not fire.
+  const split = core.match(new RegExp(
+    `^${YEN_TOKEN}円を${NUM}:${NUM}の比で分けると、それぞれいくらですか$`,
+  ));
+  if (split) {
+    const total = parseYenToken(split[1] as string);
+    const partA = Number(split[2]);
+    const partB = Number(split[3]);
+    if (total === null || partA <= 0 || partB <= 0) return null;
+    const shareA = outcome(numericProportionalScale(total, partA + partB, partA));
+    const shareB = outcome(numericProportionalScale(total, partA + partB, partB));
+    if (shareA === null || shareB === null) return null;
+    const surfaceA = formatYenResult(shareA.value);
+    const surfaceB = formatYenResult(shareB.value);
+    const rounded = surfaceA.startsWith("約") || surfaceB.startsWith("約");
+    return make(
+      "A-04",
+      `${formatNumber(total, 6)}円を${split[2]}:${split[3]}の比で分けた金額`,
+      `${split[2]}の分は${surfaceA}、${split[3]}の分は${surfaceB}`,
+      rounded ? "円未満を四捨五入して表示" : undefined,
+    );
+  }
   const b = core.match(new RegExp(`^Aは${NUM}、Bは${NUM}です。AはBの何倍で、BはAの何%ですか$`));
   if (b) {
     const va = Number(b[1]);
@@ -531,6 +578,23 @@ function parseMixedUnits(core: string): OriginDeterministicNumericQuestion | nul
       "A-05",
       `${time[1]}時間${time[2]}分と${time[3]}分の合計`,
       `${totalMinutes}分（${hours}時間${minutes}分）`,
+    );
+  }
+  // Two durations summed (probe C04): 「1時間45分と2時間30分の合計
+  // は何時間何分ですか」. A minutes field of 60+ is not a stated
+  // duration in this shape and does not fire.
+  const timeSum = core.match(/^(\d+)時間(\d+)分と(\d+)時間(\d+)分の合計は何時間何分ですか$/);
+  if (timeSum) {
+    const minutesA = Number(timeSum[2]);
+    const minutesB = Number(timeSum[4]);
+    if (minutesA >= 60 || minutesB >= 60) return null;
+    const totalMinutes = Number(timeSum[1]) * 60 + minutesA + Number(timeSum[3]) * 60 + minutesB;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return make(
+      "A-05",
+      `${timeSum[1]}時間${timeSum[2]}分と${timeSum[3]}時間${timeSum[4]}分の合計`,
+      `${hours}時間${minutes}分（合計${totalMinutes}分）`,
     );
   }
   const weight = core.match(/^(\d+(?:\.\d+)?)kg(\d+(?:\.\d+)?)gから(\d+(?:\.\d+)?)kg(\d+(?:\.\d+)?)gを引くと何gですか$/);
@@ -626,6 +690,28 @@ function parseTaxChains(core: string): OriginDeterministicNumericQuestion | null
       `途中: 税込価格は${formatYenResult(chain.totalYen)}`,
     );
   }
+  // Purchase wording (probe C35): 「10000円の商品を消費税8%で買う
+  // と税込いくらですか」. The stated price is read as the tax-excluded
+  // basis and the answer names that basis; a 税込-prefixed amount
+  // never matches (anchored), so an already-inclusive price is not
+  // taxed twice. The exact percent-adjust value keeps the 約 marker
+  // honest when the result has a sub-yen fraction.
+  const purchase = core.match(new RegExp(
+    `^${YEN_TOKEN}円の商品を消費税${NUM}%で買うと税込(?:価格は)?いくらですか$`,
+  ));
+  if (purchase) {
+    const base = parseYenToken(purchase[1] as string);
+    const rate = Number(purchase[2]);
+    if (base === null || rate <= 0 || rate > 100) return null;
+    const total = outcome(numericPercentAdjust(base, rate, "increase"));
+    if (total === null) return null;
+    return make(
+      "A-06",
+      `税抜${formatNumber(base, 6)}円の商品に消費税${purchase[2]}%を加えた税込価格`,
+      formatYenResult(total),
+      `税額は${formatYenResult(total - base)}`,
+    );
+  }
   // Kanji shape: 「三千円の二割引きはいくらですか」
   const kanji = core.match(/^([一二三四五六七八九十百千万億]+)円の([一二三四五六七八九])割引きはいくらですか$/);
   if (kanji) {
@@ -660,6 +746,26 @@ function parseProportions(core: string): OriginDeterministicNumericQuestion | nu
       `${direct[1]}${direct[2]}で${formatNumber(total, 6)}円の品物の${direct[4]}${direct[2]}分`,
       formatYenResult(scaled.value),
       `1${direct[2]}あたり${formatYenResult(scaled.unitValue)}`,
+    );
+  }
+  // 商品/で wording (probe C05): 「6個で1500円の商品は、10個で
+  // いくらですか」. Unlike the 品物 shape above, the unit must match
+  // on both sides (backreference) and counts are whole units.
+  const directGoods = core.match(new RegExp(
+    `^(\\d+)(個|枚|本)で${YEN_TOKEN}円の商品は、(\\d+)\\2でいくらですか$`,
+  ));
+  if (directGoods) {
+    const total = parseYenToken(directGoods[3] as string);
+    const fromQty = Number(directGoods[1]);
+    const toQty = Number(directGoods[4]);
+    if (total === null || fromQty < 1 || toQty < 1) return null;
+    const scaled = outcome(numericProportionalScale(total, fromQty, toQty));
+    if (scaled === null) return null;
+    return make(
+      "A-07",
+      `${directGoods[1]}${directGoods[2]}で${formatNumber(total, 6)}円の商品の${directGoods[4]}${directGoods[2]}分（単価が一定の場合）`,
+      formatYenResult(scaled.value),
+      `1${directGoods[2]}あたり${formatYenResult(scaled.unitValue)}`,
     );
   }
   const inverse = core.match(new RegExp(`^${NUM}人で${NUM}日かかる作業は、${NUM}人では何日かかりますか(?:\\?\\([^)]*\\)|\\?)?$`));
@@ -773,14 +879,70 @@ function parseListStatistics(core: string): OriginDeterministicNumericQuestion |
   return null;
 }
 
+/**
+ * List-first statistics (probes C07/C09): 「12,18,18,24,30,36の平均
+ * と中央値と最頻値はいくらですか」「10,20,30,40,50の母標準偏差は
+ * いくらですか」. These parse the RAW core (before questionCore
+ * strips digit commas as thousand separators, which would merge the
+ * list into one number). A standard-deviation ask without the 母/標本
+ * marker still does not fire (coordinator ruling in the header).
+ */
+function parseListFirstStatistics(rawCore: string): OriginDeterministicNumericQuestion | null {
+  const list = "(-?\\d+(?:\\.\\d+)?(?:[,、]-?\\d+(?:\\.\\d+)?)+)";
+  const parseSignedList = (text: string): number[] | null => {
+    const values = text.split(/[,、]/).map((part) => Number(part.trim()));
+    return values.length >= 2 && values.every((v) => Number.isFinite(v)) ? values : null;
+  };
+  const combined = rawCore.match(new RegExp(`^${list}の平均と中央値と最頻値はいくらですか$`));
+  if (combined) {
+    const values = parseSignedList(combined[1] as string);
+    if (values === null) return null;
+    const mean = numericMean(values);
+    const median = numericMedian(values);
+    const mode = numericMode(values);
+    if (!mean.ok || !median.ok || !mode.ok) return null;
+    // Every value distinct: the primitive returns all of them, but
+    // there is no mode to name — say so instead of listing the data.
+    const modeSurface = mode.value.length === values.length && values.length > 1
+      ? "なし（すべて異なる値）"
+      : mode.value.map((v) => formatNumberResult(v, 4)).join("、");
+    return make(
+      "S-01",
+      `数値${combined[1]}の平均・中央値・最頻値`,
+      `平均は${formatNumberResult(mean.value, 4)}、中央値は${formatNumberResult(median.value, 4)}、最頻値は${modeSurface}`,
+    );
+  }
+  const dispersion = rawCore.match(new RegExp(`^${list}の(母|標本)(標準偏差|分散)はいくらですか$`));
+  if (dispersion) {
+    const values = parseSignedList(dispersion[1] as string);
+    if (values === null) return null;
+    const kind = dispersion[2] === "母" ? "population" : "sample";
+    const r = dispersion[3] === "標準偏差"
+      ? numericStandardDeviation(values, kind)
+      : numericVariance(values, kind);
+    if (!r.ok) return null;
+    return make(
+      "S-03",
+      `数値${dispersion[1]}の${dispersion[2]}${dispersion[3]}（${kind === "population" ? "母集団" : "標本"}として計算）`,
+      formatNumberResult(r.value, 4),
+    );
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ */
 /* S-02: weighted mean shapes                                          */
 /* ------------------------------------------------------------------ */
 
 function parseWeighted(core: string): OriginDeterministicNumericQuestion | null {
   // Scores by headcount: 「80点が3人、90点が2人、70点が5人のクラス全体の平均点は」
-  if (core.endsWith("のクラス全体の平均点は")) {
-    const body = core.slice(0, core.length - "のクラス全体の平均点は".length);
+  const classTail = core.endsWith("のクラス全体の平均点はいくらですか")
+    ? "のクラス全体の平均点はいくらですか"
+    : core.endsWith("のクラス全体の平均点は")
+      ? "のクラス全体の平均点は"
+      : null;
+  if (classTail) {
+    const body = core.slice(0, core.length - classTail.length);
     const pairs = [...body.matchAll(/(\d+(?:\.\d+)?)点が(\d+)人/g)];
     const reconstructed = pairs.map((p) => `${p[1]}点が${p[2]}人`).join("、");
     if (pairs.length >= 2 && reconstructed === body) {
@@ -987,6 +1149,27 @@ function parseChangeAndContribution(core: string): OriginDeterministicNumericQue
 /* ------------------------------------------------------------------ */
 
 function parseCagr(core: string): OriginDeterministicNumericQuestion | null {
+  // Subject-first wording (probe C10): 「売上が100万円から3年で
+  // 133.1万円になった年平均成長率はいくらですか」. Both amounts go
+  // through the yen-token parser (万 magnitudes, sub-yen abstains);
+  // the primitive fails closed on a non-positive start or years.
+  const subject = core.match(new RegExp(
+    `^([^\\d、。]{1,20}?)が${YEN_TOKEN}円から${NUM}年で${YEN_TOKEN}円になった年平均成長率はいくらですか$`,
+  ));
+  if (subject) {
+    const from = parseYenToken(subject[2] as string);
+    const to = parseYenToken(subject[4] as string);
+    if (from === null || to === null) return null;
+    const r = outcome(numericCagr(from, to, Number(subject[3])));
+    if (r === null) return null;
+    const pct = r * 100;
+    const rounded = Math.abs(pct * 10 - Math.round(pct * 10)) > 1e-6;
+    return make(
+      "S-05",
+      `${subject[1]}が${formatNumber(from, 6)}円から${subject[3]}年で${formatNumber(to, 6)}円になった年平均成長率（CAGR、毎年一定率で増えた場合）`,
+      `${rounded ? "約" : ""}${formatPercent(pct)}`,
+    );
+  }
   const m = core.match(new RegExp(
     `^${NUM}(万円|円)?が${NUM}年で${NUM}(?:万円|円)?になりました。年平均成長率\\(CAGR\\)は$`,
   ));
@@ -1044,8 +1227,18 @@ export function parseOriginDeterministicNumericQuestion(
 ): OriginDeterministicNumericQuestion | null {
   const core = questionCore(message ?? "");
   if (!core) return null;
+  // List-first statistics need the commas questionCore strips, so
+  // they read a raw core (NFKC + whitespace + trailing punctuation).
+  const rawNormalized = (message ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .trim();
+  let rawEnd = rawNormalized.length;
+  while (rawEnd > 0 && TRAILING_PUNCTUATION.has(rawNormalized[rawEnd - 1] as string)) rawEnd -= 1;
+  const rawCore = rawNormalized.slice(0, rawEnd).trim();
   return (
-    parseTaxChains(core)
+    parseListFirstStatistics(rawCore)
+    ?? parseTaxChains(core)
     ?? parsePercentChains(core)
     ?? parseRateChange(core)
     ?? parseRatioShare(core)
