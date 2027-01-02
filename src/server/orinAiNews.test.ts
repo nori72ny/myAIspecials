@@ -711,6 +711,24 @@ describe("classifyOrinAiNewsHeadline (2026-12-23: new version / new feature firs
     )).toMatchObject({ category: "spec-change", vendor: "Anthropic / Claude" });
   });
 
+  it("uses the first vendor mentioned in the headline, not comparison mentions", () => {
+    // 2027-01-02 本番実測：主対象は Grok 5 だが、比較対象の
+    // Claude / GPT 言及により OpenAI / ChatGPT と誤判定された。
+    expect(classifyOrinAiNewsHeadline(
+      "「Grok 5」のベータ版がリリースされる、Claude Opus 5.6やGPT-6.3 Astraと競る性能でコスパ良好",
+      "GIGAZINE",
+    )).toMatchObject({ category: "new-version", vendor: "xAI / Grok" });
+    // 先頭の系統が主対象（後段の別系統は比較・併記として扱う）。
+    expect(classifyOrinAiNewsHeadline(
+      "AnthropicがAIモデル「Claude Opus 5.6」を発表／MetaがAIエージェントを提供開始",
+      "ITmedia",
+    )).toMatchObject({ vendor: "Anthropic / Claude" });
+    expect(classifyOrinAiNewsHeadline(
+      "OpenAI、大晦日にAI研究手稿55本を公開 ペンローズの宇宙検閲仮説に直接挑戦",
+      "BigGo ファイナンス",
+    )).toMatchObject({ vendor: "OpenAI / ChatGPT" });
+  });
+
   it("selects new-version and new-feature headlines before general ones", () => {
     const mk = (title: string) => ({
       title, url: "https://example.com/x", source: "出典", category: "other" as const,
@@ -943,6 +961,49 @@ describe("selectOrinAiNewsHeadlines containment dedup (2027-01-02 production mea
       item("グーグル、クリスマスのハッキングで2つのAIモデルのコードが盗まれたと発表",
         "Business Insider Japan", "2026-12-30T22:00:00.000Z"),
       item("「Claude」2モデルのコード流出", "Yahoo!ニュース", "2026-12-30T01:53:17.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+  });
+
+  it("merges the 2027-01-02 production pair at containment 0.286 (threshold 0.25)", () => {
+    // 本番実測ペア：Jaccard 0.161・包含率0.286、同一vendor
+    // （OpenAI / ChatGPT）、日時差約19分。旧閾値0.35では
+    // 同一事象が2件並んだ。
+    const selected = selectOrinAiNewsHeadlines([
+      item("OpenAI、大晦日にAI研究手稿55本を公開 ペンローズの宇宙検閲仮説に直接挑戦",
+        "BigGo ファイナンス", "2027-01-01T07:35:18.000Z"),
+      item("OpenAIのAI、「宇宙検閲官仮説」に反例を提示 ブラックホールに隠れない特異点",
+        "Yahoo!ニュース", "2027-01-01T07:16:00.000Z"),
+      item("「Claude 3D Builds」β版公開 自然言語で3D設計から動作検証まで：メカ設計ニュース",
+        "MONOist", "2026-12-28T02:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+    expect(selected.filter((e) => e.vendor === "OpenAI / ChatGPT")).toHaveLength(1);
+  });
+
+  it("does not merge distinct stories at containment 0.255 when vendors differ", () => {
+    // 本番実測の別事象ペア：包含率0.255（新閾値0.25以上）だが
+    // vendor が xAI / Grok と Anthropic / Claude で異なる。
+    // vendor 誤判定（Grok記事→OpenAI）が直っている前提の回帰。
+    // 日時は72時間以内に揃え、vendor条件だけで分離されることを示す。
+    const selected = selectOrinAiNewsHeadlines([
+      item("「Grok 5」のベータ版がリリースされる、Claude Opus 5.6やGPT-6.3 Astraと競る性能でコスパ良好",
+        "GIGAZINE", "2027-01-01T06:54:00.000Z"),
+      item("AnthropicがAIモデル「Claude Opus 5.6」「Claude Sonnet 5.6」を発表／MetaがAIエージェント「Muse」同士が連携する「Muse Network」を提供開始：週末の「気になるニュース」一気読み！（1/3 ページ） - ITmedia PC USER",
+        "ITmedia", "2027-01-01T00:00:00.000Z"),
+    ], 7, NOW);
+    expect(selected).toHaveLength(2);
+    expect(selected.map((e) => e.vendor)).toEqual(
+      expect.arrayContaining(["xAI / Grok", "Anthropic / Claude"]));
+  });
+
+  it("does not merge distinct same-vendor stories at containment 0.20", () => {
+    // 本番実測の同vendor別事象ペア：包含率0.20で閾値未満。
+    const selected = selectOrinAiNewsHeadlines([
+      item("「Claude 3D Builds」β版公開 自然言語で3D設計から動作検証まで：メカ設計ニュース",
+        "MONOist", "2026-12-28T02:00:00.000Z"),
+      item("AnthropicがAIモデル「Claude Opus 5.6」「Claude Sonnet 5.6」を発表／MetaがAIエージェント「Muse」同士が連携する「Muse Network」を提供開始：週末の「気になるニュース」一気読み！（1/3 ページ） - ITmedia PC USER",
+        "ITmedia", "2026-12-26T21:00:00.000Z"),
     ], 7, NOW);
     expect(selected).toHaveLength(2);
   });
