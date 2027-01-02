@@ -152,7 +152,7 @@ const TRUSTED_VERIFICATION_BASELINE_V15 = new Map<string, readonly string[]>([
   ['scripts/design-token-lock.js', [
     'a47fc4b878f84bf3b0bf303e6bf7ea5093e27803',
     // 2027-01-02 design foundation stage 3: !important ceiling ratchet.
-    'f3c1f40ba3522f2c5f161f548d13bb3cb0427320',
+    '344722631a1b7613f9dea8bf673e36352215d72b',
   ]],
 ]);
 const TRUSTED_ROOT_AUTO_CONFIGS_V15 = ['vite.config.ts'] as const;
