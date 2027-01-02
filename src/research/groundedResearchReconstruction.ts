@@ -423,7 +423,17 @@ function buildLedgerPartialAnswer(input: {
  * the value sentence often omits the generic noun; specific
  * attributes （年会費・還元率・手数料…) must be named, so a
  * sentence stating a DIFFERENT figure （入会金5,000円 answering a
- * 年会費 question) cannot ride. 「無料」 is a stated value.
+ * 年会費 question) cannot ride. 「無料」 is a stated value, and so
+ * is an explicitly undecided/unannounced figure （価格は未定です):
+ * the source HAS stated the figure's status, so abstaining with
+ * 「確認できませんでした」 would contradict it — the abstention
+ * therefore never fires when a quotable excerpt sentence states
+ * the figure/status, even if the packet relevance gate dropped
+ * that sentence from the quote pool. A compound ask that also
+ * asks a non-commercial facet （発売日と価格を教えて) keeps the
+ * unfiltered quote pool: filtering to the price sentence — or
+ * abstaining on the whole answer — would discard the other
+ * facet the sources state.
  */
 const COMMERCIAL_ATTRIBUTE_ASKS: readonly {
   ask: RegExp;
@@ -454,7 +464,7 @@ const COMMERCIAL_ATTRIBUTE_ASKS: readonly {
 ];
 
 const COMMERCIAL_VALUE_STATEMENT =
-  /(?:\d[\d,]*(?:\.\d+)?\s*(?:万|億|千)?\s*(?:円|ドル|ユーロ|ポイント|パーセント|%|％|yen|dollars?|points?)|[$¥]\s*\d|無料|\bfree\b)/i;
+  /(?:\d[\d,]*(?:\.\d+)?\s*(?:万|億|千)?\s*(?:円|ドル|ユーロ|ポイント|パーセント|%|％|yen|dollars?|points?)|[$¥]\s*\d|無料|未定|未発表|未公表|\bfree\b|not (?:yet )?(?:announced|disclosed|decided))/i;
 
 function commercialAttributeAsk(question: string) {
   const normalized = (question ?? "").normalize("NFKC");
@@ -466,6 +476,26 @@ function commercialAttributeAsk(question: string) {
   }
   if (/おすすめ|比較|ランキング|選び方|どっち|どちら/.test(normalized)) return null;
   return COMMERCIAL_ATTRIBUTE_ASKS.find((entry) => entry.ask.test(normalized)) ?? null;
+}
+
+/** Compound ask also asking a non-commercial facet （発売日と価格）. */
+const NON_COMMERCIAL_FACETS: readonly { ask: RegExp; stated: RegExp }[] = [
+  { ask: /発売日|発売時期|release date/i, stated: /発売|release/i },
+  { ask: /いつ|日程|スケジュール|when (?:is|does|will)/i, stated: /予定|発売|開催|実施/ },
+  { ask: /仕様|スペック|specifications?/i, stated: /仕様|スペック/ },
+  { ask: /機能/, stated: /機能/ },
+  { ask: /性能/, stated: /性能/ },
+  { ask: /方法|やり方/, stated: /方法|手順/ },
+  { ask: /理由/, stated: /理由/ },
+  { ask: /原因/, stated: /原因/ },
+  { ask: /違い/, stated: /違い|異なる/ },
+  { ask: /期限/, stated: /期限/ },
+  { ask: /営業時間/, stated: /営業時間/ },
+];
+
+function asksNonCommercialFacet(question: string): boolean {
+  const normalized = (question ?? "").normalize("NFKC");
+  return NON_COMMERCIAL_FACETS.some((facet) => facet.ask.test(normalized));
 }
 
 function sentenceStatesCommercialAttribute(
@@ -583,9 +613,29 @@ export function tryGroundedResearchReconstruction(input: {
         return period === latestEditionSortKey;
       });
   const commercialAsk = vote.fired ? null : commercialAttributeAsk(question);
-  const eligibleForAsk = commercialAsk
+  // Compound facet ask （発売日と価格）: keep the unfiltered pool so
+  // the non-commercial facet's sentences are not discarded.
+  const eligibleForAsk = commercialAsk && !asksNonCommercialFacet(question)
     ? eligible.filter((sentence) => sentenceStatesCommercialAttribute(sentence.prepared, commercialAsk))
     : eligible;
+  // The abstention claims the sources do not state the figure; that
+  // claim is false when a quotable excerpt sentence states the
+  // figure or its undecided status （価格は未定です), even if the
+  // relevance/substance gate kept it out of the quote pool.
+  const excerptStatesCommercialFigure = commercialAsk !== null && packet.sentences.some(
+    (sentence) => sentence.origin === "excerpt"
+      && sentence.text.length <= GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS
+      && sentenceStatesCommercialAttribute(sentence.text, commercialAsk),
+  );
+  // Same discipline for the compound facet: when an excerpt states
+  // the asked non-commercial facet （発売されます), abstaining on
+  // the whole answer would discard it; the partial landing stands.
+  const askedFacets = NON_COMMERCIAL_FACETS.filter((facet) => facet.ask.test(question.normalize("NFKC")));
+  const excerptStatesAskedFacet = askedFacets.length > 0 && packet.sentences.some(
+    (sentence) => sentence.origin === "excerpt"
+      && sentence.text.length <= GROUNDED_RESEARCH_RECONSTRUCTION_SENTENCE_MAX_CHARS
+      && askedFacets.some((facet) => facet.stated.test(sentence.text.normalize("NFKC"))),
+  );
   const selected = eligibleForAsk.slice(0, GROUNDED_RESEARCH_RECONSTRUCTION_MAX_SENTENCES);
 
   const base: GroundedResearchReconstructionAttempt = {
@@ -656,7 +706,7 @@ export function tryGroundedResearchReconstruction(input: {
   // quoting them would pose as an answer — the Q4 defect. No
   // source list rides: none of the retrieved sources stated the
   // asked figure.
-  if (commercialAsk && sources.length > 0 && selected.length === 0) {
+  if (commercialAsk && sources.length > 0 && selected.length === 0 && !excerptStatesCommercialFigure && !excerptStatesAskedFacet) {
     return {
       ...base,
       established: true,

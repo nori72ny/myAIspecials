@@ -654,6 +654,61 @@ describe("commercial-attribute abstention (2027-01-02 external Q4)", () => {
     expect(attempt.text).toContain("年会費は無料です");
   });
 
+  it("年会費は未定です is a stated status and rides, never an abstention", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "○○カードの年会費はいくらですか",
+      sources: [source({
+        title: "○○カード案内",
+        url: "https://example.com/card",
+        domain: "example.com",
+        excerpt: "○○カードの年会費は未定です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).toBe("packet-sentences");
+    expect(attempt.text).toContain("年会費は未定です");
+    expect(attempt.text).not.toContain("確認できませんでした");
+  });
+
+  it("a compound 発売日と価格 ask is never swallowed by the commercial abstention", () => {
+    // CI regression (PR #2038): the kept source states both facets
+    // （来春発売予定 / 価格は未定）, yet the commercial abstention
+    // replaced the whole answer with 「料金・価格を確認できません
+    // でした…お答えしません」.
+    const attempt = tryGroundedResearchReconstruction({
+      question: "「iPhone 25」の発売日と価格を教えてください。",
+      sources: [source({
+        title: "iPhone 25の発売日",
+        url: "https://news.example/a",
+        domain: "news.example",
+        excerpt: "iPhone 25は来春発売予定と報じられています。価格は未定です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).not.toBe("commercial-abstention");
+    expect(attempt.text ?? "").not.toContain("お答えしません");
+  });
+
+  it("a compound ask keeps the stated non-commercial facet sentence", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: VEGA_QUESTION,
+      sources: [source({
+        title: "新型スマートフォン Vega X1 発表",
+        url: "https://example.com/vega-x1",
+        domain: "example.com",
+        excerpt: "Vega X1は2026年12月4日に発売されます。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    // Never the whole-answer commercial abstention: the stated
+    // release facet rides (packet quote or the partial landing).
+    expect(attempt.via).not.toBe("commercial-abstention");
+    expect(attempt.text ?? "").not.toContain("お答えしません");
+  });
+
   it("non-commercial questions keep the packet landing unchanged", () => {
     const attempt = tryGroundedResearchReconstruction({
       question: VEGA_QUESTION,
