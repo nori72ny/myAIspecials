@@ -71,4 +71,53 @@ describe('egress static check (gatekeeper bypass guard)', () => {
     expect(code).toBe(1);
     expect(stderr).toContain('baseline mismatch');
   }, 60_000);
+
+  it('detects holdout bypass forms (global/bracket/destructure/browser/dynamic/alias)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'egress-holdout-'));
+    const files: Record<string, string> = {
+      'api/index.ts': "import '../src/server/createOriginApp.js';\n",
+      'server.ts': "import './src/server/createOriginApp.js';\n",
+      'src/mcp/mcpProductionRuntime.ts': 'export {};\n',
+      'src/evil.ts': 'export const go = (u: string) => fetch(u);\n',
+      'src/server/createOriginApp.ts': [
+        "import '@/src/evil.js';",
+        "import dns from 'node:dns/promises';",
+        'export const a = (u: string) => global.fetch(u);',
+        "export const b = (u: string) => window['fetch'](u);",
+        'const { fetch: f } = globalThis;',
+        'export const c = (u: string) => f(u);',
+        'export const d = (u: string) => fetch?.(u);',
+        'export const e = (u: string, data: string) => navigator.sendBeacon(u, data);',
+        'export const g = (code: string) => eval(code);',
+        'export const h = (m: string) => import(m);',
+        'export const i = (host: string) => dns.lookup(host);',
+        "export const s = 'fetch(';",
+        '// fetch(',
+        '',
+      ].join('\n'),
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(root, dirname(rel)), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    }
+    const { code, stdout } = runChecker(['--root', root, '--no-defaults', '--json']);
+    expect(code).toBe(0);
+    const report = JSON.parse(stdout) as {
+      reachableFiles: number;
+      total: Record<string, number>;
+    };
+    // エイリアス先 src/evil.ts が到達可能集合に入る
+    expect(report.reachableFiles).toBe(5);
+    expect(report.total.directFetch).toBe(2); // evil.ts + fetch?.()
+    expect(report.total.globalThisFetch).toBe(3); // global. / window[] / 分割代入
+    expect(report.total.browserEgress).toBe(1); // sendBeacon
+    expect(report.total.dynamicCode).toBe(2); // eval + import(変数)
+    expect(report.total.nodeNetImport).toBe(1); // dns/promises
+  }, 60_000);
+
+  it('fails closed on unknown arguments (enforce typo cannot go silently green)', () => {
+    const { code, stderr } = runChecker(['--root', REPO_ROOT, '--enforc']);
+    expect(code).toBe(2);
+    expect(stderr).toContain('unknown argument');
+  }, 60_000);
 });
