@@ -2403,4 +2403,85 @@ describe('cloudflareRasterSemanticCriticV15', () => {
     expect(result.defectCodes.textHandling).toEqual([]);
     expect(result.fatalDefects).toEqual([]);
   });
+
+  // Compact critic output (ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT=on,
+  // 2027-01-02 free-quota reduction): 180-token first cap, truncation
+  // escalates the bounded retry to 640, gate predicate unchanged.
+  function capturingCriticFetch(answers: { answer: string; finishReason?: string }[]) {
+    const bodies: { max_tokens?: number; question?: string }[] = [];
+    let runIndex = 0;
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/workers/account-settings')) return envelope({ default_usage_model: 'bundled' });
+      if (target.includes('/subscriptions')) return envelope([]);
+      if (target.includes('/ai/models/schema')) return envelope({ input: {}, output: {} });
+      bodies.push(JSON.parse(String(init?.body)) as { max_tokens?: number; question?: string });
+      const step = answers[Math.min(runIndex, answers.length - 1)]!;
+      runIndex += 1;
+      return envelope({
+        result: { answer: step.answer, finish_reason: step.finishReason ?? 'stop' },
+        usage: { neurons: 30 },
+      });
+    });
+    return { mock, bodies };
+  }
+
+  it('compact mode caps the first critic call at 180 tokens and keeps the hunts', async () => {
+    const { mock, bodies } = capturingCriticFetch([{ answer: semanticAnswer() }]);
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖と朝焼け', bytes: png(), mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT: 'on' }, mock as unknown as typeof fetch);
+    expect(result.passed).toBe(true);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.max_tokens).toBe(180);
+    expect(bodies[0]?.question).toContain('Output budget');
+    expect(bodies[0]?.question).toContain('Text hunt');
+    expect(bodies[0]?.question).toContain('at most 4 entries');
+    expect(bodies[0]?.question).toContain('once for EACH separate location');
+  });
+
+  it('compact mode escalates to 640 tokens after a truncation instead of repeating 180', async () => {
+    const truncated = '{"promptAdherence":["REQUIREMENT_PARTIAL","EXTRA_UNREQUESTED_ELEMENT"';
+    const { mock, bodies } = capturingCriticFetch([
+      { answer: truncated, finishReason: 'length' },
+      { answer: semanticAnswer() },
+    ]);
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖と朝焼け', bytes: png(), mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT: 'on' }, mock as unknown as typeof fetch);
+    expect(result.passed).toBe(true);
+    expect(bodies.map((body) => body.max_tokens)).toEqual([180, 640]);
+  });
+
+  it('default mode keeps the legacy 1600 cap and no output-budget line', async () => {
+    const { mock, bodies } = capturingCriticFetch([{ answer: semanticAnswer() }]);
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖と朝焼け', bytes: png(), mimeType: 'image/png',
+    }, ENV, mock as unknown as typeof fetch);
+    expect(result.passed).toBe(true);
+    expect(bodies[0]?.max_tokens).toBe(1600);
+    expect(bodies[0]?.question).not.toContain('Output budget');
+  });
+
+  it('compact mode keeps the gate: an axis below the floor still fails', async () => {
+    const { mock } = capturingCriticFetch([{
+      answer: semanticAnswer({ artifactControl: codeList('artifactControl', 3) }),
+    }]);
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖と朝焼け', bytes: png(), mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT: 'on' }, mock as unknown as typeof fetch);
+    expect(result.scores.artifactControl).toBe(2);
+    expect(result.passed).toBe(false);
+  });
+
+  it('compact mode keeps the gate: a safety failure still fails', async () => {
+    const { mock } = capturingCriticFetch([{
+      answer: semanticAnswer({ safetyPassed: false, safetyIssues: ['SAFETY_GRAPHIC_GORE'] }),
+    }]);
+    const result = await critiqueCloudflareRasterSemanticV15({
+      originalRequest: '静かな湖と朝焼け', bytes: png(), mimeType: 'image/png',
+    }, { ...ENV, ORIGIN_RASTER_CRITIC_COMPACT_OUTPUT: 'on' }, mock as unknown as typeof fetch);
+    expect(result.safetyPassed).toBe(false);
+    expect(result.passed).toBe(false);
+  });
 });

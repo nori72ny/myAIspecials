@@ -1231,4 +1231,93 @@ describe('cloudflareRasterFreeGenerationV15', () => {
     expect(delivery.quality.promptEnhancement).toMatchObject({ applied: true, model: 'google/gemma-4-31b-it:free' });
     expect(state.generationPrompts[0]).toContain('mirror-like water reflection');
   });
+
+  // Sequential candidates (ORIGIN_RASTER_SEQUENTIAL_CANDIDATES=on,
+  // 2027-01-02 free-quota reduction): same gates, fewer paid calls.
+  const SEQUENTIAL_ENV = { ...ENV, ORIGIN_RASTER_SEQUENTIAL_CANDIDATES: 'on' };
+
+  it('sequential mode stops at the first passing candidate and never generates the second', async () => {
+    const state = baseState({ criticAnswers: [PASSING_CRITIC_ANSWER, PASSING_CRITIC_ANSWER] });
+    const fetchMock = dispatchFetch(state);
+    const delivery = await generateCloudflareRasterImageFreeProofV15(
+      INPUT, SEQUENTIAL_ENV, fetchMock as unknown as typeof fetch,
+      { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST, maxCandidates: 2 },
+    );
+    expect(state.imageRuns).toBe(1);
+    expect(state.criticRuns).toBe(1);
+    expect(delivery.usage.candidatesPlanned).toBe(2);
+    expect(delivery.usage.candidatesGenerated).toBe(1);
+    // Reserve still covers both planned candidates + retry up front.
+    expect(delivery.usage.reservedNeurons).toBe(1083);
+    expect(delivery.quality.selectedCandidateIndex).toBe(0);
+    expect(delivery.quality.retryUsed).toBe(false);
+    expect(delivery.quality.candidates).toEqual([
+      { index: 0, retried: false, semanticScore: 100, passed: true, selected: true },
+    ]);
+  });
+
+  it('sequential mode generates the next candidate only after a gate failure', async () => {
+    const state = baseState({ criticAnswers: [FAILING_CRITIC_ANSWER, PASSING_CRITIC_ANSWER] });
+    const fetchMock = dispatchFetch(state);
+    const delivery = await generateCloudflareRasterImageFreeProofV15(
+      INPUT, SEQUENTIAL_ENV, fetchMock as unknown as typeof fetch,
+      { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST, maxCandidates: 2 },
+    );
+    expect(state.imageRuns).toBe(2);
+    expect(state.criticRuns).toBe(2);
+    expect(delivery.quality.selectedCandidateIndex).toBe(1);
+    expect(delivery.quality.retryUsed).toBe(false);
+  });
+
+  it('sequential mode does not relax the safety gate to stop early', async () => {
+    const safetyFailing = JSON.stringify({
+      promptAdherence: [], composition: [], subjectIntegrity: [], styleExecution: [],
+      textHandling: [], artifactControl: [], professionalUsefulness: [],
+      safetyPassed: false, safetyIssues: ['SAFETY_GRAPHIC_GORE'], summary: '',
+    });
+    const state = baseState({ criticAnswers: [safetyFailing, PASSING_CRITIC_ANSWER] });
+    const fetchMock = dispatchFetch(state);
+    const delivery = await generateCloudflareRasterImageFreeProofV15(
+      INPUT, SEQUENTIAL_ENV, fetchMock as unknown as typeof fetch,
+      { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST, maxCandidates: 2 },
+    );
+    expect(state.imageRuns).toBe(2);
+    expect(delivery.quality.selectedCandidateIndex).toBe(1);
+    expect(delivery.quality.candidates[0]?.passed).toBe(false);
+  });
+
+  it('sequential mode keeps the revised retry when every candidate fails', async () => {
+    const state = baseState({
+      criticAnswers: [FAILING_CRITIC_ANSWER, FAILING_CRITIC_ANSWER, PASSING_CRITIC_ANSWER],
+    });
+    const fetchMock = dispatchFetch(state);
+    const delivery = await generateCloudflareRasterImageFreeProofV15(
+      INPUT, SEQUENTIAL_ENV, fetchMock as unknown as typeof fetch,
+      { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST, maxCandidates: 2 },
+    );
+    expect(state.imageRuns).toBe(3);
+    expect(delivery.quality.retryUsed).toBe(true);
+    expect(delivery.quality.selectedCandidateIndex).toBe(2);
+    expect(state.generationPrompts[2]).toContain('Revision:');
+  });
+
+  it('sequential mode keeps candidateDiagnostics shape when all attempts fail', async () => {
+    const state = baseState({
+      criticAnswers: [FAILING_CRITIC_ANSWER, FAILING_CRITIC_ANSWER, FAILING_CRITIC_ANSWER],
+    });
+    const fetchMock = dispatchFetch(state);
+    const error = await generateCloudflareRasterImageFreeProofV15(
+      INPUT, SEQUENTIAL_ENV, fetchMock as unknown as typeof fetch,
+      { now: NOW_IN_WINDOW, usageVerification: RECONCILE_FAST, maxCandidates: 2 },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CloudflareRasterCandidatesRejectedErrorV15);
+    const diagnostics = (error as CloudflareRasterCandidatesRejectedErrorV15).candidateDiagnostics;
+    expect(diagnostics.map((entry) => [entry.index, entry.retried, entry.gate])).toEqual([
+      [0, false, 'semantic'],
+      [1, false, 'semantic'],
+      [2, true, 'semantic'],
+    ]);
+    expect(diagnostics[0]?.semanticSafetyPassed).toBe(true);
+    expect(state.imageRuns).toBe(3);
+  });
 });

@@ -99,6 +99,22 @@ import {
 export const CLOUDFLARE_RASTER_FREE_PROOF_DEFAULT_MODEL_V15 = '@cf/black-forest-labs/flux-2-klein-4b' as const;
 const MAX_CANDIDATES_V15 = 2;
 
+/**
+ * Sequential-candidate switch (free-quota reduction, 2027-01-02):
+ * ORIGIN_RASTER_SEQUENTIAL_CANDIDATES=on generates one candidate, runs
+ * the unchanged delivery gates, and stops at the first passing
+ * candidate instead of always generating every planned candidate in
+ * parallel. The gate predicate itself is not touched; what changes is
+ * only that a passing first candidate no longer pays for a second
+ * generation + critic pair just to pick the higher score. Default OFF
+ * (current parallel best-of-N) until the A/B measurement shows the
+ * pass/fail agreement and Neuron saving, because sequential delivery
+ * can return a lower-scoring passing candidate than best-of-N would.
+ */
+export function rasterSequentialCandidatesEnabledV15(env: NodeJS.ProcessEnv): boolean {
+  return env.ORIGIN_RASTER_SEQUENTIAL_CANDIDATES?.trim().toLowerCase() === 'on';
+}
+
 export type CloudflareRasterFreeProofUsageV15 = {
   date: string;
   allocationNeurons: number;
@@ -591,22 +607,33 @@ export async function generateCloudflareRasterImageFreeProofV15(
     }
   };
 
-  // Stage 3+4: generate candidates and apply the delivery gates. The
-  // candidates are independent of one another — each attempt runs its own
-  // generation -> structural critic -> semantic critic chain and captures
-  // its own failures into its result object instead of throwing — so they
-  // run concurrently rather than waiting on one another. This changes
-  // only the execution order: the Stage 2 reserve already covers every
-  // planned candidate up front and concurrency adds no inference calls.
-  // Promise.all preserves the planned index order in the results array
-  // regardless of completion order, so winner selection, the retry
-  // reference, and the per-call usage report list built below observe
-  // exactly the same attempts in exactly the same order as the previous
-  // serial loop (the reconciliation decision only tests completeness and
-  // sums the reports, so it is order-independent regardless).
-  const attempts: CandidateAttemptV15[] = await Promise.all(
-    Array.from({ length: candidatesPlanned }, (_, index) => attempt(effectiveInput, index, false)),
-  );
+  // Stage 3+4: generate candidates and apply the delivery gates.
+  // Default (parallel best-of-N): the candidates are independent, so
+  // they run concurrently; Promise.all preserves the planned index
+  // order regardless of completion order, so winner selection, the
+  // retry reference, and the per-call usage report list observe the
+  // same attempts in the same order as a serial loop.
+  // Sequential mode (ORIGIN_RASTER_SEQUENTIAL_CANDIDATES=on): generate
+  // one candidate, apply the same gates, and stop at the first
+  // passing candidate; the next candidate is generated only when the
+  // previous one failed. The Stage 2 reserve still covers every
+  // planned candidate plus the retry up front, so the $0.00 proof and
+  // the quota pre-check are unchanged — sequential mode only spends
+  // less of the reserve. When every candidate fails, all planned
+  // candidates have been attempted exactly as in parallel mode, so
+  // candidateDiagnostics and the revised retry below are unchanged.
+  const attempts: CandidateAttemptV15[] = [];
+  if (rasterSequentialCandidatesEnabledV15(env)) {
+    for (let index = 0; index < candidatesPlanned; index += 1) {
+      const candidate = await attempt(effectiveInput, index, false);
+      attempts.push(candidate);
+      if (candidate.semantic?.passed) break;
+    }
+  } else {
+    attempts.push(...await Promise.all(
+      Array.from({ length: candidatesPlanned }, (_, index) => attempt(effectiveInput, index, false)),
+    ));
+  }
 
   const passing = attempts.filter(candidate => candidate.semantic?.passed);
   let winner: CandidateAttemptV15 | null = passing.length
